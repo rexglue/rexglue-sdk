@@ -421,7 +421,7 @@ void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
     }
   }
   if (!attrib) {
-    REX_ASSERT(fetch_instr.attributes.stride != 0);
+    // A shader not yet bound to a vertex declaration has stride 0, and the binding records it.
     VertexBinding vertex_binding;
     vertex_binding.binding_index = static_cast<int>(vertex_bindings_.size());
     vertex_binding.fetch_constant = op.GetFetchConstantIndex();
@@ -1025,6 +1025,7 @@ bool ParseVertexFetchInstruction(const VertexFetchInstruction& op,
   ParseFetchInstructionResult(op.GetDest(), op.GetDestSwizzle(), op.IsDestRelative(), instr.result);
 
   instr.attributes.data_format = xenos::GetVertexFormatReadAs(op.GetDataFormat());
+  instr.attributes.has_data_format = op.GetDataFormat() != xenos::VertexFormat::kUndefined;
   // The packed formats with 3 components repeat X in W. Other components that a format lacks are
   // not written.
   if (instr.attributes.data_format == xenos::VertexFormat::k_10_11_11 ||

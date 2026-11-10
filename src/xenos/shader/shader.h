@@ -366,6 +366,11 @@ struct ParsedVertexFetchInstruction {
 
   struct Attributes {
     xenos::VertexFormat data_format = xenos::VertexFormat::kUndefined;
+    /**
+     * True when the instruction encodes a vertex format. A compiled shader encodes none until it is
+     * bound to a vertex declaration, and data_format holds the format the console reads then.
+     */
+    bool has_data_format = false;
     i32 offset = 0;
     u32 stride = 0; /**< Stride in dwords. */
     i32 exp_adjust = 0;

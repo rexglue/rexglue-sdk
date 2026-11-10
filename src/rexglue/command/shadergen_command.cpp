@@ -1,0 +1,668 @@
+#include "shadergen_command.h"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdio>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <CLI/CLI.hpp>
+
+#include <rex/string/text.h>
+
+#include "xenos/shader/shader.h"
+#include "xenos/shader/shader_container.h"
+#include "xenos/shader/translator.h"
+
+namespace rexglue::cli {
+
+namespace {
+
+namespace fs = std::filesystem;
+using rex::i32;
+using rex::u32;
+using rex::u64;
+using rex::u8;
+using rex::gpu::InstructionOperand;
+using rex::gpu::InstructionStorageAddressingMode;
+using rex::xenos::ConstantRegisterSet;
+using rex::xenos::ShaderContainer;
+using rex::xenos::ShaderContainerType;
+using rex::xenos::ShaderUsage;
+
+enum class Feature : u8 {
+  kFloatConstants,
+  kRelativeAddressing,
+  kBoolConstants,
+  kLoopConstants,
+  kTextureBindings,
+  kVertexBindings,
+  kMiniFetch,
+  kMemoryExport,
+  kKill,
+  kDepthWrite,
+  kPointSizeWrite,
+  kCallOrReturn,
+  kLoops,
+  kPredicatedExec,
+  kPredicatedBreak,
+  kDynamicRegisterIndexing,
+  kCount,
+};
+
+constexpr size_t kFeatureCount = static_cast<size_t>(Feature::kCount);
+
+constexpr std::array<const char*, kFeatureCount> kFeatureNames = {
+    "float constants read",
+    "relative addressing",
+    "bool constants",
+    "loop constants",
+    "texture bindings",
+    "vertex bindings",
+    "mini fetch",
+    "memory export",
+    "kill",
+    "depth write",
+    "point size write",
+    "call or return",
+    "loops",
+    "predicated exec",
+    "predicated break",
+    "dynamic register indexing",
+};
+
+constexpr std::array<const char*, 14> kUsageNames = {
+    "Position", "BlendWeight", "BlendIndices", "Normal", "PointSize", "TexCoord", "Tangent",
+    "Binormal", "TessFactor",  "PositionT",    "Color",  "Fog",       "Depth",    "Sample",
+};
+
+const char* GetUsageName(ShaderUsage usage) {
+  return kUsageNames[static_cast<size_t>(usage)];
+}
+
+const char* GetRegisterSetName(ConstantRegisterSet set) {
+  switch (set) {
+    case ConstantRegisterSet::kBool:
+      return "bool";
+    case ConstantRegisterSet::kInt:
+      return "int";
+    case ConstantRegisterSet::kFloat:
+      return "float";
+    case ConstantRegisterSet::kSampler:
+      return "sampler";
+  }
+  return "unknown";
+}
+
+const char* GetDimensionName(rex::xenos::FetchOpDimension dimension) {
+  switch (dimension) {
+    case rex::xenos::FetchOpDimension::k1D:
+      return "1D";
+    case rex::xenos::FetchOpDimension::k2D:
+      return "2D";
+    case rex::xenos::FetchOpDimension::k3DOrStacked:
+      return "3D or stacked";
+    case rex::xenos::FetchOpDimension::kCube:
+      return "cube";
+  }
+  return "unknown";
+}
+
+std::string GetVertexFormatName(rex::xenos::VertexFormat format) {
+  using rex::xenos::VertexFormat;
+  switch (format) {
+    case VertexFormat::kUndefined:
+      return "undefined";
+    case VertexFormat::k_8_8_8_8:
+      return "8_8_8_8";
+    case VertexFormat::k_2_10_10_10:
+      return "2_10_10_10";
+    case VertexFormat::k_10_11_11:
+      return "10_11_11";
+    case VertexFormat::k_11_11_10:
+      return "11_11_10";
+    case VertexFormat::k_16_16:
+      return "16_16";
+    case VertexFormat::k_16_16_16_16:
+      return "16_16_16_16";
+    case VertexFormat::k_16_16_FLOAT:
+      return "16_16_FLOAT";
+    case VertexFormat::k_16_16_16_16_FLOAT:
+      return "16_16_16_16_FLOAT";
+    case VertexFormat::k_32:
+      return "32";
+    case VertexFormat::k_32_32:
+      return "32_32";
+    case VertexFormat::k_32_32_32_32:
+      return "32_32_32_32";
+    case VertexFormat::k_32_FLOAT:
+      return "32_FLOAT";
+    case VertexFormat::k_32_32_FLOAT:
+      return "32_32_FLOAT";
+    case VertexFormat::k_32_32_32_32_FLOAT:
+      return "32_32_32_32_FLOAT";
+    case VertexFormat::k_32_32_32_FLOAT:
+      return "32_32_32_FLOAT";
+  }
+  return std::format("unknown {}", static_cast<u32>(format));
+}
+
+/** Gives the report read access to the vertex bindings the analysis found. */
+class InfoShader final : public rex::gpu::Shader {
+ public:
+  using Shader::Shader;
+
+  [[nodiscard]] const std::vector<VertexBinding>& GetVertexBindings() const {
+    return vertex_bindings_;
+  }
+};
+
+/** What a walk over the control flow and instructions of the microcode found. */
+struct MicrocodeFeatures {
+  u32 relative_operands = 0;
+  bool has_call_or_return = false;
+  bool has_loop = false;
+  bool has_predicated_exec = false;
+  bool has_predicated_break = false;
+  bool has_mini_fetch = false;
+  std::vector<u32> vertex_fetch_addresses;
+};
+
+class FeatureTranslator final : public rex::gpu::ShaderTranslator {
+ public:
+  [[nodiscard]] const MicrocodeFeatures& GetFeatures() const { return features_; }
+
+ private:
+  void Reset() override {
+    ShaderTranslator::Reset();
+    features_ = {};
+    instruction_address_ = 0;
+  }
+
+  void ProcessExecInstructionBegin(const rex::gpu::ParsedExecInstruction& instr) override {
+    instruction_address_ = instr.instruction_address;
+    if (instr.type == rex::gpu::ParsedExecInstruction::Type::kPredicated) {
+      features_.has_predicated_exec = true;
+    }
+  }
+
+  void ProcessLoopStartInstruction(const rex::gpu::ParsedLoopStartInstruction&) override {
+    features_.has_loop = true;
+  }
+
+  void ProcessLoopEndInstruction(const rex::gpu::ParsedLoopEndInstruction& instr) override {
+    features_.has_loop = true;
+    if (instr.is_predicated_break) {
+      features_.has_predicated_break = true;
+    }
+  }
+
+  void ProcessCallInstruction(const rex::gpu::ParsedCallInstruction&) override {
+    features_.has_call_or_return = true;
+  }
+
+  void ProcessReturnInstruction(const rex::gpu::ParsedReturnInstruction&) override {
+    features_.has_call_or_return = true;
+  }
+
+  void ProcessVertexFetchInstruction(const rex::gpu::ParsedVertexFetchInstruction& instr) override {
+    features_.vertex_fetch_addresses.push_back(instruction_address_++);
+    features_.has_mini_fetch |= instr.is_mini_fetch;
+    CountRelative(instr.operands, instr.operand_count);
+  }
+
+  void ProcessTextureFetchInstruction(
+      const rex::gpu::ParsedTextureFetchInstruction& instr) override {
+    ++instruction_address_;
+    CountRelative(instr.operands, instr.operand_count);
+  }
+
+  void ProcessALUInstruction(const rex::gpu::ParsedALUInstruction& instr, u8) override {
+    ++instruction_address_;
+    CountRelative(instr.vector_operands, instr.vector_operand_count);
+    CountRelative(instr.scalar_operands, instr.scalar_operand_count);
+  }
+
+  void CountRelative(const InstructionOperand* operands, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+      if (operands[i].storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+        ++features_.relative_operands;
+      }
+    }
+  }
+
+  MicrocodeFeatures features_;
+  u32 instruction_address_ = 0;
+};
+
+/** The text and findings for one shader. */
+struct Analysis {
+  std::string info;
+  std::string disassembly;
+  std::array<bool, kFeatureCount> used = {};
+  u32 uncovered_float_registers = 0;
+  u32 unmapped_vertex_fetches = 0;
+  u32 unbound_vertex_fetches = 0;
+};
+
+template <typename Word>
+std::vector<u32> GetBitmapIndices(const Word* words, size_t word_count) {
+  constexpr u32 kBits = sizeof(Word) * 8;
+  std::vector<u32> indices;
+  for (size_t w = 0; w < word_count; ++w) {
+    for (u32 bit = 0; bit < kBits; ++bit) {
+      if ((words[w] >> bit) & 1) {
+        indices.push_back(static_cast<u32>(w) * kBits + bit);
+      }
+    }
+  }
+  return indices;
+}
+
+std::string FormatRanges(const std::vector<u32>& indices) {
+  std::string text;
+  for (size_t i = 0; i < indices.size();) {
+    size_t end = i;
+    while (end + 1 < indices.size() && indices[end + 1] == indices[end] + 1) {
+      ++end;
+    }
+    if (!text.empty()) {
+      text += ", ";
+    }
+    text += indices[i] == indices[end] ? std::format("{}", indices[i])
+                                       : std::format("{}-{}", indices[i], indices[end]);
+    i = end + 1;
+  }
+  return text.empty() ? "none" : text;
+}
+
+std::string FormatPixelOutputs(u32 outputs) {
+  std::string text = std::format("0x{:02X}", outputs);
+  const char* names[] = {"color0", "color1", "color2", "color3", "depth"};
+  for (u32 i = 0; i < 5; ++i) {
+    if (outputs & (1u << i)) {
+      text += std::format(" {}", names[i]);
+    }
+  }
+  return text;
+}
+
+std::string FormatHash(u64 hash) {
+  return std::format("{:016x}", hash);
+}
+
+void AppendContainerTables(const ShaderContainer& container, std::string& text) {
+  text += std::format("  container: {} bytes, {} microcode words\n", container.GetSize(),
+                      container.GetMicrocode().size());
+  text += std::format("  constants: {}\n", container.GetConstants().size());
+  for (const auto& constant : container.GetConstants()) {
+    text +=
+        std::format("    {} register {} count {} {}\n", GetRegisterSetName(constant.register_set),
+                    constant.register_index, constant.register_count, constant.name);
+  }
+  text += std::format("  float literals: {}\n", container.GetFloatLiterals().size());
+  for (const auto& literal : container.GetFloatLiterals()) {
+    text += std::format("    register {} floats {}:", container.GetFloatLiteralRegister(literal),
+                        literal.float_count);
+    for (size_t i = 0; i < literal.float_count && i < literal.values.size(); ++i) {
+      text += std::format(" {}", std::bit_cast<float>(literal.values[i]));
+    }
+    text += '\n';
+  }
+  text += std::format("  int literals: {}\n", container.GetIntLiterals().size());
+  for (const auto& literal : container.GetIntLiterals()) {
+    text += std::format("    register {}:", ShaderContainer::GetIntLiteralRegister(literal));
+    for (u32 value : literal.values) {
+      text += std::format(" 0x{:08X}", value);
+    }
+    text += '\n';
+  }
+  text += std::format("  bool literals: {} entries, layout not verified\n",
+                      container.GetBoolLiteralWordCount());
+  text += std::format("  vertex elements: {}\n", container.GetVertexElements().size());
+  for (const auto& element : container.GetVertexElements()) {
+    text += std::format("    {} {} address {}\n", GetUsageName(element.usage), element.usage_index,
+                        element.address);
+  }
+  text += std::format("  interpolators: {}\n", container.GetInterpolators().size());
+  for (const auto& interpolator : container.GetInterpolators()) {
+    text += std::format("    {} {} register {}\n", GetUsageName(interpolator.usage),
+                        interpolator.usage_index, interpolator.register_index);
+  }
+  if (container.GetType() == ShaderContainerType::kPixel) {
+    text += std::format("  pixel outputs: {}\n", FormatPixelOutputs(container.GetPixelOutputs()));
+  }
+}
+
+Analysis Analyze(const ShaderContainer& container) {
+  Analysis analysis;
+  const auto microcode = container.GetMicrocode();
+  InfoShader shader(container.GetType() == ShaderContainerType::kVertex
+                        ? rex::xenos::ShaderType::kVertex
+                        : rex::xenos::ShaderType::kPixel,
+                    container.GetHash(), microcode.data(), microcode.size());
+  rex::string::StringBuffer disassembly_buffer;
+  shader.AnalyzeUcode(disassembly_buffer, std::string());
+  analysis.disassembly = shader.GetUcodeDisassembly();
+
+  FeatureTranslator translator;
+  if (auto* translation = shader.GetOrCreateTranslation(0)) {
+    translator.TranslateAnalyzedShader(*translation);
+  }
+  const MicrocodeFeatures& features = translator.GetFeatures();
+  const auto& map = shader.GetConstantRegisterMap();
+
+  std::string& text = analysis.info;
+  AppendContainerTables(container, text);
+  text += "  analysis:\n";
+
+  const std::vector<u32> float_read = GetBitmapIndices(map.float_bitmap, 4);
+  if (map.float_dynamic_addressing) {
+    text += "    float constants read: dynamic addressing, all 256\n";
+  } else {
+    text += std::format("    float constants read: {}, registers {}\n", map.float_count,
+                        FormatRanges(float_read));
+  }
+  text += std::format("    relative addressing: {}, {} operands\n",
+                      features.relative_operands ? "used" : "not used", features.relative_operands);
+  const std::vector<u32> bool_used = GetBitmapIndices(map.bool_bitmap, 8);
+  const std::vector<u32> loop_used = GetBitmapIndices(&map.loop_bitmap, 1);
+  text += std::format("    bool constants: {}\n", FormatRanges(bool_used));
+  text += std::format("    loop constants: {}\n", FormatRanges(loop_used));
+
+  const auto& textures = shader.GetTextureBindings();
+  text += std::format("    texture bindings: {}\n", textures.size());
+  for (const auto& binding : textures) {
+    text += std::format("      fetch slot {} dimension {}\n", binding.fetch_constant,
+                        GetDimensionName(binding.fetch_instr.dimension));
+  }
+  const auto& vertex_bindings = shader.GetVertexBindings();
+  text += std::format("    vertex bindings: {}\n", vertex_bindings.size());
+  u32 vertex_fetch_total = 0;
+  for (const auto& binding : vertex_bindings) {
+    text += std::format("      fetch slot {} stride {} words\n", binding.fetch_constant,
+                        binding.stride_words);
+    for (const auto& attribute : binding.attributes) {
+      const auto& attributes = attribute.fetch_instr.attributes;
+      ++vertex_fetch_total;
+      if (!attributes.has_data_format) {
+        ++analysis.unbound_vertex_fetches;
+        text += "        format not set\n";
+      } else {
+        text += std::format("        format {} offset {}\n",
+                            GetVertexFormatName(attributes.data_format), attributes.offset);
+      }
+    }
+  }
+  text += std::format("    vertex fetches not bound to a declaration: {} of {}\n",
+                      analysis.unbound_vertex_fetches, vertex_fetch_total);
+
+  const auto yes_no = [](bool value) { return value ? "yes" : "no"; };
+  const bool memory_export = shader.GetMemExportEMWritten() != 0;
+  const bool point_size = (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b001) != 0;
+  text += std::format("    mini fetch: {}\n", yes_no(features.has_mini_fetch));
+  text += std::format("    memory export: {}\n", yes_no(memory_export));
+  text += std::format("    kill: {}\n", yes_no(shader.DoesKillPixels()));
+  text += std::format("    depth write: {}\n", yes_no(shader.IsDepthWritten()));
+  text += std::format("    point size write: {}\n", yes_no(point_size));
+  text += std::format("    call or return: {}\n", yes_no(features.has_call_or_return));
+  text += std::format("    loops: {}\n", yes_no(features.has_loop));
+  text += std::format("    predicated exec: {}\n", yes_no(features.has_predicated_exec));
+  text += std::format("    predicated break: {}\n", yes_no(features.has_predicated_break));
+  text += std::format("    dynamic register indexing: {}\n",
+                      yes_no(shader.HasRegisterDynamicAddressing()));
+
+  auto use = [&](Feature feature, bool value) {
+    analysis.used[static_cast<size_t>(feature)] = value;
+  };
+  use(Feature::kFloatConstants, map.float_count != 0);
+  use(Feature::kRelativeAddressing, features.relative_operands != 0);
+  use(Feature::kBoolConstants, !bool_used.empty());
+  use(Feature::kLoopConstants, !loop_used.empty());
+  use(Feature::kTextureBindings, !textures.empty());
+  use(Feature::kVertexBindings, !vertex_bindings.empty());
+  use(Feature::kMiniFetch, features.has_mini_fetch);
+  use(Feature::kMemoryExport, memory_export);
+  use(Feature::kKill, shader.DoesKillPixels());
+  use(Feature::kDepthWrite, shader.IsDepthWritten());
+  use(Feature::kPointSizeWrite, point_size);
+  use(Feature::kCallOrReturn, features.has_call_or_return);
+  use(Feature::kLoops, features.has_loop);
+  use(Feature::kPredicatedExec, features.has_predicated_exec);
+  use(Feature::kPredicatedBreak, features.has_predicated_break);
+  use(Feature::kDynamicRegisterIndexing, shader.HasRegisterDynamicAddressing());
+
+  text += "  cross checks:\n";
+  if (map.float_dynamic_addressing) {
+    text += "    float registers read without a constant or literal: not checked\n";
+  } else {
+    std::vector<u32> uncovered;
+    std::copy_if(float_read.begin(), float_read.end(), std::back_inserter(uncovered),
+                 [&](u32 index) { return !container.CoversFloatRegister(index); });
+    analysis.uncovered_float_registers = static_cast<u32>(uncovered.size());
+    text += std::format("    float registers read without a constant or literal: {}{}\n",
+                        uncovered.size(),
+                        uncovered.empty() ? "" : ", registers " + FormatRanges(uncovered));
+  }
+  std::vector<u32> unmapped;
+  for (u32 address : features.vertex_fetch_addresses) {
+    const auto elements = container.GetVertexElements();
+    const bool found = std::any_of(elements.begin(), elements.end(),
+                                   [&](const auto& element) { return element.address == address; });
+    if (!found) {
+      unmapped.push_back(address);
+    }
+  }
+  analysis.unmapped_vertex_fetches = static_cast<u32>(unmapped.size());
+  text += std::format("    vertex fetches without a vertex element: {}{}\n", unmapped.size(),
+                      unmapped.empty() ? "" : ", addresses " + FormatRanges(unmapped));
+  return analysis;
+}
+
+struct Options {
+  std::string path;
+  std::string output;
+};
+
+struct Summary {
+  u32 shaders = 0;
+  u32 vertex = 0;
+  u32 pixel = 0;
+  u32 skipped = 0;
+  u32 failed = 0;
+  std::array<u32, kFeatureCount> used = {};
+  u32 shaders_with_uncovered_floats = 0;
+  u32 uncovered_float_registers = 0;
+  u32 shaders_with_unmapped_fetches = 0;
+  u32 shaders_with_unbound_fetches = 0;
+  u32 unbound_vertex_fetches = 0;
+  u32 unmapped_vertex_fetches = 0;
+};
+
+void Print(const std::string& text) {
+  std::fwrite(text.data(), 1, text.size(), stdout);
+}
+
+[[nodiscard]] bool ReadFileBytes(const fs::path& path, std::vector<u8>& bytes) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    return false;
+  }
+  in.seekg(0, std::ios::end);
+  const std::streamoff size = in.tellg();
+  if (size < 0) {
+    return false;
+  }
+  in.seekg(0, std::ios::beg);
+  bytes.resize(static_cast<size_t>(size));
+  in.read(reinterpret_cast<char*>(bytes.data()), size);
+  return static_cast<bool>(in) || size == 0;
+}
+
+[[nodiscard]] bool WriteTextFile(const fs::path& path, const std::string& text) {
+  std::ofstream out(path, std::ios::binary);
+  out.write(text.data(), static_cast<std::streamsize>(text.size()));
+  return static_cast<bool>(out);
+}
+
+void PrintSummary(const Summary& summary) {
+  std::string text = "summary:\n";
+  text += std::format("  shaders: {} (vertex {}, pixel {})\n", summary.shaders, summary.vertex,
+                      summary.pixel);
+  text += std::format("  skipped files: {}\n", summary.skipped);
+  text += std::format("  failed files: {}\n", summary.failed);
+  for (size_t i = 0; i < kFeatureCount; ++i) {
+    text += std::format("  {}: {}\n", kFeatureNames[i], summary.used[i]);
+  }
+  text += std::format(
+      "  float registers read without a constant or literal: {} registers in {} "
+      "shaders\n",
+      summary.uncovered_float_registers, summary.shaders_with_uncovered_floats);
+  text += std::format("  vertex fetches without a vertex element: {} fetches in {} shaders\n",
+                      summary.unmapped_vertex_fetches, summary.shaders_with_unmapped_fetches);
+  text += std::format("  vertex fetches not bound to a declaration: {} fetches in {} shaders\n",
+                      summary.unbound_vertex_fetches, summary.shaders_with_unbound_fetches);
+  Print(text);
+}
+
+enum class Mode : u8 {
+  kInfo,
+  kDisasm,
+};
+
+[[nodiscard]] rex::Result<void> Run(Mode mode, const Options& options) {
+  const fs::path root(options.path);
+  const bool is_folder = fs::is_directory(root);
+
+  std::vector<fs::path> files;
+  if (is_folder) {
+    for (const auto& entry : fs::recursive_directory_iterator(root)) {
+      if (entry.is_regular_file()) {
+        files.push_back(entry.path());
+      }
+    }
+    std::sort(files.begin(), files.end());
+  } else {
+    files.push_back(root);
+  }
+
+  const fs::path output(options.output);
+  if (mode == Mode::kDisasm && !options.output.empty()) {
+    std::error_code error;
+    fs::create_directories(is_folder ? output : output.parent_path(), error);
+  }
+
+  Summary summary;
+  for (const fs::path& file : files) {
+    const std::string display =
+        is_folder ? fs::relative(file, root).generic_string() : file.filename().generic_string();
+    std::vector<u8> bytes;
+    if (!ReadFileBytes(file, bytes)) {
+      Print(std::format("failed {}: the file cannot be read\n", display));
+      ++summary.failed;
+      continue;
+    }
+    if (!ShaderContainer::HasContainerFlags(bytes)) {
+      if (is_folder) {
+        ++summary.skipped;
+      } else {
+        Print(std::format("failed {}: the file is not a shader container\n", display));
+        ++summary.failed;
+      }
+      continue;
+    }
+    auto parsed = ShaderContainer::Parse(bytes);
+    if (!parsed) {
+      Print(std::format("failed {}: {}\n", display, parsed.error().message));
+      ++summary.failed;
+      continue;
+    }
+    const ShaderContainer& container = *parsed;
+    const Analysis analysis = Analyze(container);
+    const std::string hash = FormatHash(container.GetHash());
+
+    ++summary.shaders;
+    ++(container.GetType() == ShaderContainerType::kVertex ? summary.vertex : summary.pixel);
+    for (size_t i = 0; i < kFeatureCount; ++i) {
+      summary.used[i] += analysis.used[i] ? 1 : 0;
+    }
+    summary.uncovered_float_registers += analysis.uncovered_float_registers;
+    summary.shaders_with_uncovered_floats += analysis.uncovered_float_registers ? 1 : 0;
+    summary.unbound_vertex_fetches += analysis.unbound_vertex_fetches;
+    summary.shaders_with_unbound_fetches += analysis.unbound_vertex_fetches ? 1 : 0;
+    summary.unmapped_vertex_fetches += analysis.unmapped_vertex_fetches;
+    summary.shaders_with_unmapped_fetches += analysis.unmapped_vertex_fetches ? 1 : 0;
+
+    if (mode == Mode::kInfo) {
+      Print(std::format("shader {} {} {}\n{}", hash,
+                        container.GetType() == ShaderContainerType::kVertex ? "vertex" : "pixel",
+                        display, analysis.info));
+    } else if (options.output.empty()) {
+      Print(std::format("// shader {} {}\n{}\n", hash, display, analysis.disassembly));
+    } else {
+      const fs::path target = is_folder ? output / (hash + ".txt") : output;
+      if (!WriteTextFile(target, analysis.disassembly)) {
+        Print(std::format("failed {}: the disassembly cannot be written to {}\n", display,
+                          target.generic_string()));
+        ++summary.failed;
+      }
+    }
+  }
+
+  if (mode == Mode::kInfo && is_folder) {
+    PrintSummary(summary);
+  }
+  if (summary.failed) {
+    return rex::Err<void>(rex::ErrorCategory::kFormat,
+                          std::format("{} of {} files failed", summary.failed, files.size()));
+  }
+  return {};
+}
+
+}  // namespace
+
+void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& pending) {
+  (void)ctx;
+  auto* shadergen =
+      parent.add_subcommand("shadergen", "Inspect compiled shader files")->fallthrough();
+  shadergen->require_subcommand(1);
+
+  auto info_options = std::make_shared<Options>();
+  auto* info = shadergen
+                   ->add_subcommand("info",
+                                    "Print what the compiled shaders in a file or folder "
+                                    "hold and what their microcode uses")
+                   ->fallthrough();
+  info->add_option("path", info_options->path, "A shader file or a folder searched recursively")
+      ->required()
+      ->check(CLI::ExistingPath);
+  info->callback([info_options, &pending]() {
+    pending = [info_options]() { return Run(Mode::kInfo, *info_options); };
+  });
+
+  auto disasm_options = std::make_shared<Options>();
+  auto* disasm = shadergen
+                     ->add_subcommand("disasm",
+                                      "Print the microcode disassembly of the compiled shaders in "
+                                      "a file or folder")
+                     ->fallthrough();
+  disasm->add_option("path", disasm_options->path, "A shader file or a folder searched recursively")
+      ->required()
+      ->check(CLI::ExistingPath);
+  disasm
+      ->add_option("--output", disasm_options->output,
+                   "Write the disassembly here. A file receives one shader and a folder receives "
+                   "one text file per shader named by hash")
+      ->type_name("PATH");
+  disasm->callback([disasm_options, &pending]() {
+    pending = [disasm_options]() { return Run(Mode::kDisasm, *disasm_options); };
+  });
+}
+
+}  // namespace rexglue::cli

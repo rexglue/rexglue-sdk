@@ -13,6 +13,8 @@ rexglue [global options] <command> [options]
 | [`init module`](#init-module) | Adds a DLL module to a project. |
 | [`init achievements`](#init-achievements) | Writes the achievements of a XEX to a TOML file. |
 | [`list shim`](#list-shim) | Lists the routines that the `[shim]` table accepts. |
+| [`shadergen info`](#shadergen-info) | Prints what compiled shader files hold and what their microcode uses. |
+| [`shadergen disasm`](#shadergen-disasm) | Prints the microcode disassembly of compiled shader files. |
 | [`vfs dump`](#vfs-dump) | Extracts a container file to a folder. |
 | [`recompile-tests`](../contributing.md#recompile-tests) | Writes recompiler tests from PowerPC test programs. Used only to develop the SDK. |
 
@@ -265,6 +267,52 @@ rexglue list shim [--group NAME] [--json]
 |---|---|
 | `--group NAME` | Lists one group only. |
 | `--json` | Prints an array of objects with `name`, `group`, `stub`, `requires_heap` and `description`. `stub` is true when the shim returns success without doing the work, and `requires_heap` is true when it needs the shim heap initialized. |
+
+## `shadergen info`
+
+Reads compiled Xbox 360 shader files and prints what each one holds. A compiled shader file is a container that carries the microcode, a constant table, literal definitions and the vertex and interpolator lists.
+
+```
+rexglue shadergen info <path>
+```
+
+| Argument | Meaning |
+|---|---|
+| `path` | Points to a shader file, or to a folder that is searched recursively. |
+
+For each shader the command prints the hash, the type (vertex or pixel) and the container tables. It then prints what the analysis of the microcode found:
+
+- The float constants read, as a count and as ranges of register indexes.
+- Whether any operand uses relative addressing, and how many.
+- The bool and loop constants used.
+- The texture bindings, with the fetch slot and dimension.
+- The vertex bindings, with the fetch slot, the stride and the format and offset of each attribute.
+- How many vertex fetches are not bound to a declaration. A compiled vertex shader carries no format, offset or stride in its fetch instructions, because the game fills them in when it binds the shader to a vertex declaration, so an unbound fetch prints "format not set" and its binding has stride 0.
+- Whether the shader uses mini fetch, memory export, kill, depth write, point size write, call or return, loops, predicated exec, predicated break or dynamic register indexing.
+- Two cross checks against the container. They count the float registers the microcode reads that have no constant table entry and no literal, and the vertex fetches whose address has no vertex element.
+
+The layout of the bool literal list is not verified, so the command prints only its entry count.
+
+The hash is the XXH3 64 hash of the container bytes, from the first byte for the virtual size plus the physical size from the header.
+
+Files in a folder that are not shader containers are skipped and counted. After a folder the command prints a summary with the number of shaders, the number that use each feature above, and the totals of the two cross checks. Files are read in path order and the output has a fixed order, so two runs can be compared with a diff.
+
+A file that cannot be parsed is reported with its path and the error, and the run continues. The exit code is nonzero when any file failed.
+
+## `shadergen disasm`
+
+Prints the microcode disassembly of compiled shader files.
+
+```
+rexglue shadergen disasm <path> [--output PATH]
+```
+
+| Argument | Meaning |
+|---|---|
+| `path` | Points to a shader file, or to a folder that is searched recursively. |
+| `--output PATH` | Writes the disassembly to this file for one shader, or to this folder for a folder, with one text file per shader named by its hash. Without it the disassembly goes to the terminal. |
+
+Files that are not shader containers are skipped, and parse failures are reported as for `shadergen info`.
 
 ## `vfs dump`
 

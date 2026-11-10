@@ -57,6 +57,13 @@ class CountedShader final : public rex::gpu::Shader {
   }
 };
 
+class BindingShader final : public rex::gpu::Shader {
+ public:
+  using Shader::Shader;
+
+  const std::vector<VertexBinding>& GetBindings() const { return vertex_bindings_; }
+};
+
 constexpr std::array<rex::u32, 2> kUcode{0, 0};
 
 /** exec_end of one fetch at address 1 with the given fetch opcode, as big-endian guest ucode. */
@@ -330,4 +337,20 @@ REX_TEST_CASE("An eA write without a c# addend marks the memexport stream unknow
     CHECK(shader.GetMemExportStreamConstants() == c.constants);
     CHECK(shader.HasUnknownMemExportStream() == c.unknown);
   }
+}
+
+REX_TEST_CASE("A vertex fetch not bound to a declaration analyzes to a binding with stride 0",
+              "[gpu][shader]") {
+  // An exece of the one fetch after it, and a full vertex fetch to r0.xyzw with format, stride and
+  // offset all 0.
+  constexpr std::array<rex::u32, 6> kUnbound{0x00011001, 0x00002000, 0, 0x00080000, 0x00000688, 0};
+  BindingShader shader(rex::xenos::ShaderType::kVertex, 3, kUnbound.data(), kUnbound.size(),
+                       std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, std::string());
+  REQUIRE(shader.IsUcodeAnalyzed());
+  REQUIRE(shader.GetBindings().size() == 1);
+  CHECK(shader.GetBindings()[0].stride_words == 0);
+  REQUIRE(shader.GetBindings()[0].attributes.size() == 1);
+  CHECK_FALSE(shader.GetBindings()[0].attributes[0].fetch_instr.attributes.has_data_format);
 }
