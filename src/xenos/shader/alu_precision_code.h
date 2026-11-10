@@ -17,7 +17,7 @@
 
 #include <rex/types.h>
 
-#include "gpu/xenos/pipeline/shader/alu_precision.h"
+#include "xenos/shader/alu_precision.h"
 
 namespace rex::gpu::alu {
 

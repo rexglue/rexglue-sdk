@@ -18,7 +18,7 @@
 #include <utility>
 
 #include <rex/assert.h>
-#include "gpu/xenos/pipeline/shader/translator.h"
+#include "xenos/shader/translator.h"
 #include <rex/logging/log_category.h>
 #include <rex/bit.h>
 

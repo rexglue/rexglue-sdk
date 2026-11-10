@@ -1,5 +1,5 @@
 /**
- * @file        gpu/xenos/physical_memory.h
+ * @file        xenos/physical_memory.h
  * @brief       Pointer access to guest physical memory
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>

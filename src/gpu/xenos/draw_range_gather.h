@@ -21,7 +21,7 @@
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 
 namespace rex::gpu {
 

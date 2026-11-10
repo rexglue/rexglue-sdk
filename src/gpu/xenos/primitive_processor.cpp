@@ -16,7 +16,7 @@
 
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/primitive_processor.h"
 #include <rex/xenos/register.h>
 #include <rex/xenos/format.h>
@@ -26,7 +26,7 @@
 #include <rex/bit.h>
 #include <rex/types.h>
 
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 
 namespace rex::gpu {
 

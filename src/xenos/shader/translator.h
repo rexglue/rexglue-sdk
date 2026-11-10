@@ -19,16 +19,15 @@
 #include <rex/types.h>
 #include <rex/utility.h>
 #include <rex/xenos/ucode.h>
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
 #include <rex/math.h>
 #include <rex/string/text.h>
-#include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
 
-class REX_GPU_XENOS_API ShaderTranslator : public rex::NonCopyable {
+class ShaderTranslator : public rex::NonCopyable {
  public:
   virtual ~ShaderTranslator();
 

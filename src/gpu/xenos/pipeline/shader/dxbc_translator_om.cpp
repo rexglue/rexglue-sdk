@@ -15,7 +15,7 @@
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
-#include "gpu/xenos/pipeline/shader/float16_extended_range.h"
+#include "xenos/shader/float16_extended_range.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include "gpu/xenos/draw_state.h"
 #include <rex/math.h>

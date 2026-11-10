@@ -29,7 +29,7 @@
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/xenos_graphics_driver_base.h"
 #include "gpu/xenos/guest_endian.h"
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 #include "gpu/xenos/xenos_counters.h"
 #include <rex/xenos/texture.h>
 #include "gpu/xenos/sampler_info.h"

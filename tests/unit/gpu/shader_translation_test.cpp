@@ -30,8 +30,8 @@
 #include <rex/utility.h>
 #include <rex/xenos/ucode.h>
 
-#include "gpu/xenos/pipeline/shader/shader.h"
-#include "gpu/xenos/pipeline/shader/translator.h"
+#include "xenos/shader/shader.h"
+#include "xenos/shader/translator.h"
 #include "temp_folder.h"
 #include "ucode_corpus.h"
 

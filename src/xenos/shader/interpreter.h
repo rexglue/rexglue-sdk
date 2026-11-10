@@ -20,7 +20,7 @@
 
 #include <rex/assert.h>
 #include <rex/xenos/ucode.h>
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include <rex/xenos/register.h>
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/state.h>

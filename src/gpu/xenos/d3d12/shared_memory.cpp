@@ -16,7 +16,7 @@
 #include <rex/assert.h>
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/d3d12/shared_memory.h"
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 #include <rex/logging/log_category.h>
 #include <rex/platform/perf.h>
 #include <rex/math.h>

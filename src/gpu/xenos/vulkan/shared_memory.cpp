@@ -18,7 +18,7 @@
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 #include <rex/logging/log_category.h>
 #include <rex/platform/perf.h>
 #include <rex/math.h>

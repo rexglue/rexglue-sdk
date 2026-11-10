@@ -35,8 +35,8 @@
 
 #include "fake_title_context.h"
 #include "gpu/xenos/draw_extent_estimator.h"
-#include "gpu/xenos/pipeline/shader/interpreter.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/interpreter.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "test_memory.h"

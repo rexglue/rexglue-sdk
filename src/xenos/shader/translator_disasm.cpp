@@ -13,7 +13,7 @@
 #include <set>
 #include <string>
 
-#include "gpu/xenos/pipeline/shader/translator.h"
+#include "xenos/shader/translator.h"
 #include <rex/math.h>
 
 namespace rex::gpu {

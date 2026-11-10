@@ -11,7 +11,7 @@
 
 #pragma once
 
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include <rex/xenos/fetch.h>
 
 namespace rex::gpu {

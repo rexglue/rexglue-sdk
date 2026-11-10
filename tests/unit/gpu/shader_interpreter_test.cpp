@@ -24,7 +24,7 @@
 #include <rex/xenos/register.h>
 #include <rex/xenos/ucode.h>
 
-#include "gpu/xenos/pipeline/shader/interpreter.h"
+#include "xenos/shader/interpreter.h"
 #include "fake_title_context.h"
 #include "test_memory.h"
 

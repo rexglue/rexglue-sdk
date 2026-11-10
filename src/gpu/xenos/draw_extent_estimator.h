@@ -15,8 +15,8 @@
 #include <optional>
 #include <vector>
 
-#include "gpu/xenos/pipeline/shader/interpreter.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/interpreter.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/register.h>
 #include <rex/memory.h>

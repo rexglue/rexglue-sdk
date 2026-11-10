@@ -12,7 +12,7 @@
 
 #include <string>
 
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include <rex/xenos/state.h>
 
 namespace rex::gpu::vulkan {

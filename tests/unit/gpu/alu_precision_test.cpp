@@ -26,9 +26,9 @@
 #include <rex/xenos/ucode.h>
 
 #include "fake_title_context.h"
-#include "gpu/xenos/pipeline/shader/alu_precision.h"
-#include "gpu/xenos/pipeline/shader/alu_precision_code.h"
-#include "gpu/xenos/pipeline/shader/interpreter.h"
+#include "xenos/shader/alu_precision.h"
+#include "xenos/shader/alu_precision_code.h"
+#include "xenos/shader/interpreter.h"
 #include "test_memory.h"
 
 namespace {

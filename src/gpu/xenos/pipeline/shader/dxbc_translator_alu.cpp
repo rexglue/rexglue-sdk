@@ -16,7 +16,7 @@
 #include <utility>
 
 #include <rex/assert.h>
-#include "gpu/xenos/pipeline/shader/alu_precision_code.h"
+#include "xenos/shader/alu_precision_code.h"
 #include "gpu/xenos/pipeline/shader/dxbc_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/bit.h>

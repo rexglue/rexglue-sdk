@@ -33,7 +33,7 @@
 #include <rex/math.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/title.h>
 #include <rex/xenos/register.h>
@@ -41,7 +41,7 @@
 
 #include "gpu/xenos/debug_markers.h"
 #include "gpu/xenos/host/renderdoc_api.h"
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 #include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/host/present_policy.h"
 #include "gpu/xenos/vulkan/guest_dynamic_state.h"

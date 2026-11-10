@@ -20,7 +20,7 @@
 
 #include <rex/assert.h>
 #include <rex/xenos/ucode.h>
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/bit.h>
 

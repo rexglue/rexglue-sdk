@@ -20,7 +20,7 @@
 #include <rex/platform/file.h>
 #include <rex/string/text.h>
 #include <rex/xenos/ucode.h>
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include <rex/math.h>
 #include <rex/memory.h>
 

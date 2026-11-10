@@ -17,11 +17,11 @@
 #include <format>
 
 #include <rex/assert.h>
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/dxbc_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
-#include "gpu/xenos/pipeline/shader/vertex_fetch_code.h"
+#include "xenos/shader/vertex_fetch_code.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include <rex/bit.h>
 

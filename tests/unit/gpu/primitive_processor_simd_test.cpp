@@ -25,7 +25,7 @@
 #include "fake_title_context.h"
 #include "gpu_test_double.h"
 #include "gpu/xenos/index_conversion.h"
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 #include "gpu/xenos/primitive_processor.h"
 #include "gpu/xenos/shared_memory.h"
 #include "gpu/xenos/xenos_settings.h"

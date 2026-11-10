@@ -25,7 +25,7 @@
 #include <rex/xenos/state.h>
 
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "ucode_corpus.h"
 

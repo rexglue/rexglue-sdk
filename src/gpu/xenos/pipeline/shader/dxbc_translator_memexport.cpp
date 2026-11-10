@@ -15,7 +15,7 @@
 
 #include <rex/assert.h>
 #include <rex/xenos/fetch.h>
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/bit.h>
 

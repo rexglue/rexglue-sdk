@@ -19,7 +19,7 @@
 #include <rex/xenos/fetch.h>
 
 #include "gpu/xenos/draw_range_gather.h"
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 
 namespace {
 

@@ -21,7 +21,7 @@
 #include <vector>
 
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
-#include "gpu/xenos/pipeline/shader/translator.h"
+#include "xenos/shader/translator.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>

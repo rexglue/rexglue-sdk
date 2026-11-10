@@ -1,7 +1,6 @@
 # rexgpu-xenos-base, the shared Xenos code, and the null, Vulkan and D3D12 driver modules
 
 set(REXGPU_XENOS_BASE_SOURCES
-    pipeline/shader/shader.cpp
     sampler_info.cpp
     xenos_graphics_driver_base.cpp
     command_processor.cpp
@@ -15,9 +14,6 @@ set(REXGPU_XENOS_BASE_SOURCES
     host/imgui_overlay.cpp
     host/surface.cpp
     host/xenos_presentation.cpp
-    pipeline/shader/interpreter.cpp
-    pipeline/shader/translator.cpp
-    pipeline/shader/translator_disasm.cpp
 )
 
 # SPIR-V shader translation
@@ -133,7 +129,7 @@ set(REXGPU_XENOS_PCH_HEADERS
     <rex/xenos/state.h>
     <rex/xenos/register.h>
     <rex/xenos/ucode.h>
-    <gpu/xenos/pipeline/shader/shader.h>
+    <xenos/shader/shader.h>
 )
 
 # Adds a Xenos driver library exported as rex::<export_name>.

@@ -1,5 +1,5 @@
 /**
- * @file        gpu/xenos/pipeline/shader/float16_extended_range.h
+ * @file        xenos/shader/float16_extended_range.h
  * @brief       Xenos float16 with the extended range, built from host IEEE float16 conversions.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>

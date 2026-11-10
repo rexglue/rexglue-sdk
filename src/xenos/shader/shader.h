@@ -32,7 +32,6 @@
 #include <rex/bit.h>
 #include <rex/string/text.h>
 #include <rex/types.h>
-#include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
 
@@ -108,7 +107,7 @@ inline char GetCharForSwizzle(SwizzleSource swizzle_source) {
   return kChars[static_cast<u32>(swizzle_source)];
 }
 
-struct REX_GPU_XENOS_API InstructionResult {
+struct InstructionResult {
   InstructionStorageTarget storage_target = InstructionStorageTarget::kNone;
   u32 storage_index = 0;
   InstructionStorageAddressingMode storage_addressing_mode =
@@ -181,7 +180,7 @@ enum class InstructionStorageSource : u8 {
   kTextureFetchConstant,
 };
 
-struct REX_GPU_XENOS_API InstructionOperand {
+struct InstructionOperand {
   InstructionStorageSource storage_source = InstructionStorageSource::kRegister;
   u32 storage_index = 0;
   InstructionStorageAddressingMode storage_addressing_mode =
@@ -228,7 +227,7 @@ struct REX_GPU_XENOS_API InstructionOperand {
   }
 };
 
-struct REX_GPU_XENOS_API ParsedExecInstruction {
+struct ParsedExecInstruction {
   u32 dword_index = 0;
 
   xenos::ucode::ControlFlowOpcode opcode;
@@ -257,7 +256,7 @@ struct REX_GPU_XENOS_API ParsedExecInstruction {
   void Disassemble(string::StringBuffer* out) const;
 };
 
-struct REX_GPU_XENOS_API ParsedLoopStartInstruction {
+struct ParsedLoopStartInstruction {
   u32 dword_index = 0;
 
   /**
@@ -274,7 +273,7 @@ struct REX_GPU_XENOS_API ParsedLoopStartInstruction {
   void Disassemble(string::StringBuffer* out) const;
 };
 
-struct REX_GPU_XENOS_API ParsedLoopEndInstruction {
+struct ParsedLoopEndInstruction {
   u32 dword_index = 0;
 
   bool is_predicated_break = false;
@@ -315,7 +314,7 @@ struct ParsedReturnInstruction {
   void Disassemble(string::StringBuffer* out) const;
 };
 
-struct REX_GPU_XENOS_API ParsedJumpInstruction {
+struct ParsedJumpInstruction {
   u32 dword_index = 0;
 
   u32 target_address = 0;
@@ -332,7 +331,7 @@ struct REX_GPU_XENOS_API ParsedJumpInstruction {
   void Disassemble(string::StringBuffer* out) const;
 };
 
-struct REX_GPU_XENOS_API ParsedAllocInstruction {
+struct ParsedAllocInstruction {
   u32 dword_index = 0;
 
   xenos::ucode::AllocType type = xenos::ucode::AllocType::kNone;
@@ -343,7 +342,7 @@ struct REX_GPU_XENOS_API ParsedAllocInstruction {
   void Disassemble(string::StringBuffer* out) const;
 };
 
-struct REX_GPU_XENOS_API ParsedVertexFetchInstruction {
+struct ParsedVertexFetchInstruction {
   xenos::ucode::FetchOpcode opcode;
   const char* opcode_name = nullptr;
 
@@ -382,7 +381,7 @@ struct REX_GPU_XENOS_API ParsedVertexFetchInstruction {
   void Disassemble(string::StringBuffer* out) const;
 };
 
-struct REX_GPU_XENOS_API ParsedTextureFetchInstruction {
+struct ParsedTextureFetchInstruction {
   xenos::ucode::FetchOpcode opcode;
   const char* opcode_name = nullptr;
   /** Texture dimension for opcodes that have multiple dimension forms. */
@@ -443,7 +442,7 @@ struct REX_GPU_XENOS_API ParsedTextureFetchInstruction {
   void Disassemble(string::StringBuffer* out) const;
 };
 
-struct REX_GPU_XENOS_API ParsedALUInstruction {
+struct ParsedALUInstruction {
   xenos::ucode::AluVectorOpcode vector_opcode = xenos::ucode::AluVectorOpcode::kAdd;
   xenos::ucode::AluScalarOpcode scalar_opcode = xenos::ucode::AluScalarOpcode::kAdds;
   const char* vector_opcode_name = nullptr;
@@ -531,7 +530,7 @@ bool ParseTextureFetchInstruction(const xenos::ucode::TextureFetchInstruction& o
 void ParseAluInstruction(const xenos::ucode::AluInstruction& op, xenos::ShaderType shader_type,
                          ParsedALUInstruction& instr);
 
-class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
+class Shader : public rex::NonCopyable {
  public:
   /**
    * Type of the vertex shader on the host.
@@ -661,7 +660,7 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
     u8 em_potentially_written_by_exec = 0;
   };
 
-  class REX_GPU_XENOS_API Translation {
+  class Translation {
    public:
     Translation(Shader& shader, u64 modification) : shader_(shader), modification_(modification) {}
     virtual ~Translation() {}

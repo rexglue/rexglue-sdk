@@ -18,10 +18,10 @@
 #include <span>
 
 #include <rex/assert.h>
-#include "gpu/xenos/pipeline/shader/alu_precision.h"
-#include "gpu/xenos/pipeline/shader/interpreter.h"
-#include "gpu/xenos/pipeline/shader/vertex_fetch_code.h"
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/shader/alu_precision.h"
+#include "xenos/shader/interpreter.h"
+#include "xenos/shader/vertex_fetch_code.h"
+#include "xenos/physical_memory.h"
 #include <rex/xenos/register.h>
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>

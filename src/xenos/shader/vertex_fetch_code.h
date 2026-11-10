@@ -1,5 +1,5 @@
 /**
- * @file        gpu/xenos/pipeline/shader/vertex_fetch_code.h
+ * @file        xenos/shader/vertex_fetch_code.h
  * @brief       Number conversions of vertex fetches, written once for the shader translators and
  * the shader interpreter.
  *
@@ -18,7 +18,7 @@
 #include <rex/types.h>
 #include <rex/xenos/format.h>
 
-#include "gpu/xenos/pipeline/shader/alu_precision_code.h"
+#include "xenos/shader/alu_precision_code.h"
 
 namespace rex::gpu::fetch {
 

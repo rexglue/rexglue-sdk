@@ -10,6 +10,10 @@ add_library(
   texture_extent.cpp
   texture_layout.cpp
   texture_conversion.cpp
+  shader/shader.cpp
+  shader/interpreter.cpp
+  shader/translator.cpp
+  shader/translator_disasm.cpp
 )
 add_library(rex::xenos ALIAS rexxenos)
 rex_target_headers(rexxenos DIRS xenos)

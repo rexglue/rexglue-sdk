@@ -18,7 +18,7 @@
 #include <rex/types.h>
 #include <rex/xenos/format.h>
 
-#include "gpu/xenos/pipeline/shader/float16_extended_range.h"
+#include "xenos/shader/float16_extended_range.h"
 
 namespace {
 

@@ -14,7 +14,7 @@
 #include <atomic>
 #include <vector>
 
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/state.h>

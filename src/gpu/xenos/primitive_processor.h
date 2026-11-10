@@ -24,7 +24,7 @@
 
 #include <rex/hash.h>
 #include <rex/assert.h>
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include <rex/types.h>
 #include <rex/utility.h>
 #include <rex/xenos/register.h>

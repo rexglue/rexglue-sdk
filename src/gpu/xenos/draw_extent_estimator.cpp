@@ -20,7 +20,7 @@
 #include <rex/xenos/ucode.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_extent_estimator.h"
-#include "gpu/xenos/physical_memory.h"
+#include "xenos/physical_memory.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>

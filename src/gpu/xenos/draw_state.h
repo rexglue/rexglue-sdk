@@ -25,7 +25,7 @@
 #include <rex/types.h>
 #include <rex/assert.h>
 #include "gpu/xenos/xenos_export.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/register.h>
 #include <rex/xenos/fetch.h>
