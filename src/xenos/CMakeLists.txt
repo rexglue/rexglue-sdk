@@ -11,6 +11,7 @@ add_library(
   texture_layout.cpp
   texture_conversion.cpp
   shader/shader.cpp
+  shader/shader_container.cpp
   shader/interpreter.cpp
   shader/translator.cpp
   shader/translator_disasm.cpp
