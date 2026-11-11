@@ -1,0 +1,989 @@
+/**
+ * @file        xenos/shader/hlsl_translator.cpp
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "xenos/shader/hlsl_translator.h"
+
+#include <algorithm>
+#include <bit>
+#include <charconv>
+#include <cctype>
+#include <cmath>
+#include <format>
+#include <memory>
+
+#include <rex/string/text.h>
+
+namespace rex::gpu {
+
+namespace {
+
+using xenos::ShaderContainerType;
+
+constexpr char kComponentLetters[] = "xyzw";
+
+char GetComponentLetter(SwizzleSource source) {
+  return kComponentLetters[static_cast<u32>(source) & 3];
+}
+
+bool IsIdentifier(const std::string& text) {
+  return !text.empty() &&
+         std::all_of(text.begin(), text.end(), [](char c) { return std::isalnum(c) || c == '_'; });
+}
+
+/** Reports whether a swizzle needs parentheses around the expression. */
+bool NeedsParentheses(const std::string& text) {
+  if (IsIdentifier(text)) {
+    return false;
+  }
+  const size_t open = text.find('(');
+  if (open == std::string::npos || open == 0 || !IsIdentifier(text.substr(0, open))) {
+    return true;
+  }
+  u32 depth = 0;
+  for (size_t i = open; i < text.size(); ++i) {
+    if (text[i] == '(') {
+      ++depth;
+    } else if (text[i] == ')') {
+      --depth;
+      if (depth == 0) {
+        return i + 1 != text.size();
+      }
+    }
+  }
+  return true;
+}
+
+std::string Parenthesize(const std::string& text) {
+  return NeedsParentheses(text) ? "(" + text + ")" : text;
+}
+
+std::string ReplaceAll(std::string text, std::string_view from, const std::string& to) {
+  size_t position = 0;
+  while ((position = text.find(from, position)) != std::string::npos) {
+    text.replace(position, from.size(), to);
+    position += to.size();
+  }
+  return text;
+}
+
+}  // namespace
+
+HlslShaderTranslator::HlslShaderTranslator(const xenos::ShaderContainer& container,
+                                           const xenos::ShaderBindingLayout& layout,
+                                           const Usage* hints)
+    : container_(container), layout_(layout), hints_(hints) {
+  SetLogErrors(false);
+}
+
+Result<std::string> HlslShaderTranslator::Translate(const xenos::ShaderContainer& container,
+                                                    const xenos::ShaderBindingLayout& layout) {
+  const auto microcode = container.GetMicrocode();
+  const auto run = [&](const Usage* hints, Usage* collected) -> Result<std::string> {
+    Shader shader(container.GetType() == ShaderContainerType::kVertex ? xenos::ShaderType::kVertex
+                                                                      : xenos::ShaderType::kPixel,
+                  container.GetHash(), microcode.data(), microcode.size());
+    string::StringBuffer disassembly_buffer;
+    shader.AnalyzeUcode(disassembly_buffer, std::string());
+
+    Shader::Translation* translation = shader.GetOrCreateTranslation(0);
+    HlslShaderTranslator translator(container, layout, hints);
+    if (!translator.TranslateAnalyzedShader(*translation)) {
+      std::string message = "the shader cannot be translated";
+      for (const Shader::Error& error : translation->GetErrors()) {
+        if (error.is_fatal) {
+          message = error.message;
+          break;
+        }
+      }
+      return Err<std::string>(ErrorCategory::kNotImplemented, message);
+    }
+    if (collected) {
+      *collected = translator.usage_;
+    }
+    const std::vector<u8>& bytes = translation->GetTranslatedBinary();
+    return std::string(bytes.begin(), bytes.end());
+  };
+
+  if (!layout.trim_output) {
+    return run(nullptr, nullptr);
+  }
+  // The first translation finds what the shader reads. Each later one leaves out what nothing read
+  // in the one before, which can leave more unread. It stops when a translation reads what the
+  // hints said, or after a few rounds. The output of any round is correct, because the hints only
+  // ever name more than the shader reads.
+  Usage hints;
+  Result<std::string> result = run(nullptr, &hints);
+  for (u32 round = 0; result && round < kMaxTrimRounds; ++round) {
+    Usage read;
+    result = run(&hints, &read);
+    if (read == hints) {
+      break;
+    }
+    hints = std::move(read);
+  }
+  return result;
+}
+
+void HlslShaderTranslator::Line(const std::string& text) {
+  if (!nodes_.empty()) {
+    nodes_.back().lines.push_back({indent_, text});
+  }
+}
+
+void HlslShaderTranslator::OpenBlock(const std::string& header) {
+  Line(header);
+  Line("{");
+  ++indent_;
+}
+
+void HlslShaderTranslator::CloseBlock() {
+  --indent_;
+  Line("}");
+}
+
+void HlslShaderTranslator::EmitTranslationError(const char* message, bool is_fatal) {
+  if (refused_) {
+    return;
+  }
+  refused_ = true;
+  refusal_ = message;
+  ShaderTranslator::EmitTranslationError(message, is_fatal);
+}
+
+void HlslShaderTranslator::Refuse(const std::string& feature) {
+  EmitTranslationError(feature.c_str());
+}
+
+std::string HlslShaderTranslator::ConstantName(std::string_view name, u32 register_index) {
+  std::string text(name);
+  if (!IsIdentifier(text) || std::isdigit(static_cast<unsigned char>(text[0]))) {
+    return std::format("c{}", register_index);
+  }
+  return text;
+}
+
+const xenos::ShaderConstant* HlslShaderTranslator::FindFloatConstant(u32 register_index) const {
+  // Entries can alias: a single entry inside an array. The widest entry wins, the first one on a
+  // tie, so every register resolves to one name and the narrower alias is never declared.
+  const xenos::ShaderConstant* found = nullptr;
+  for (const xenos::ShaderConstant& constant : container_.GetConstants()) {
+    if (constant.register_set == xenos::ConstantRegisterSet::kFloat &&
+        register_index >= constant.register_index &&
+        register_index < u32{constant.register_index} + constant.register_count &&
+        (!found || constant.register_count > found->register_count)) {
+      found = &constant;
+    }
+  }
+  return found;
+}
+
+HlslShaderTranslator::ConstantUse* HlslShaderTranslator::UseFloatConstant(
+    const xenos::ShaderConstant* constant) {
+  const u32 first = constant->register_index;
+  const u32 end = first + constant->register_count;
+  for (const auto& [other_first, other] : constants_used_) {
+    if (other_first == first) {
+      continue;
+    }
+    const u32 other_end = other_first + other.constant->register_count;
+    if (first < other_end && other_first < end) {
+      Refuse(std::format("the constants {} and {} overlap without one holding the other",
+                         ConstantName(constant->name, first),
+                         ConstantName(other.constant->name, other_first)));
+      return nullptr;
+    }
+  }
+  ConstantUse& use = constants_used_[first];
+  use.constant = constant;
+  use.name = ConstantName(constant->name, first);
+  return &use;
+}
+
+const xenos::ShaderFloatLiteral* HlslShaderTranslator::FindFloatLiteral(u32 register_index) const {
+  for (const xenos::ShaderFloatLiteral& literal : container_.GetFloatLiterals()) {
+    const i32 first = container_.GetFloatLiteralRegister(literal);
+    const i32 count = static_cast<i32>(literal.values.size() / 4);
+    if (static_cast<i32>(register_index) >= first &&
+        static_cast<i32>(register_index) < first + count) {
+      return &literal;
+    }
+  }
+  return nullptr;
+}
+
+std::string HlslShaderTranslator::GetSamplerName(u32 fetch_constant) {
+  SamplerUse& use = samplers_used_[fetch_constant];
+  if (use.name.empty()) {
+    use.name = std::format("s{}", fetch_constant);
+    for (const xenos::ShaderConstant& constant : container_.GetConstants()) {
+      if (constant.register_set == xenos::ConstantRegisterSet::kSampler &&
+          constant.register_index == fetch_constant) {
+        use.name = ConstantName(constant.name, fetch_constant);
+        break;
+      }
+    }
+  }
+  return use.name;
+}
+
+std::string HlslShaderTranslator::GetPredicateTest(bool condition) {
+  uses_predicate_ = true;
+  return condition ? "p0" : "!p0";
+}
+
+std::string HlslShaderTranslator::GetBoolTest(u32 bool_index, bool condition) const {
+  return std::format("{}{}({})", condition ? "" : "!", layout_.bool_macro, bool_index);
+}
+
+std::string HlslShaderTranslator::GetLoopConstant(u32 loop_index) {
+  for (const xenos::ShaderIntLiteral& literal : container_.GetIntLiterals()) {
+    const i32 first = xenos::ShaderContainer::GetIntLiteralRegister(literal);
+    if (static_cast<i32>(loop_index) >= first &&
+        static_cast<i32>(loop_index) < first + static_cast<i32>(literal.values.size())) {
+      loop_constants_used_.insert(loop_index);
+      return std::format("i{}", loop_index);
+    }
+  }
+  if (layout_.loop_constant_expression.empty()) {
+    Refuse(
+        std::format("loop constant {} has no literal and the layout has no loop constant "
+                    "expression",
+                    loop_index));
+    return "int4(0, 0, 0, 0)";
+  }
+  return ReplaceAll(layout_.loop_constant_expression, "{index}", std::to_string(loop_index));
+}
+
+std::string HlslShaderTranslator::FormatFloat(f32 value) {
+  std::string text = std::format("{}", value);
+  if (text.find_first_of(".en") == std::string::npos) {
+    text += ".0";
+  }
+  return text;
+}
+
+bool HlslShaderTranslator::GetOperandBase(const InstructionOperand& operand, std::string& base) {
+  switch (operand.storage_source) {
+    case InstructionStorageSource::kRegister:
+      if (operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+        Refuse("dynamic register indexing");
+        return false;
+      }
+      base = std::format("r{}", operand.storage_index);
+      return true;
+    case InstructionStorageSource::kConstantFloat: {
+      const u32 index = operand.storage_index;
+      if (operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute) {
+        if (FindFloatLiteral(index)) {
+          literal_registers_used_.insert(index);
+          base = std::format("c{}", index);
+          return true;
+        }
+        if (const xenos::ShaderConstant* constant = FindFloatConstant(index)) {
+          ConstantUse* use = UseFloatConstant(constant);
+          if (!use) {
+            return false;
+          }
+          if (constant->register_count > 1) {
+            use->is_indexed = true;
+            base = std::format("{}({})", use->name, index - constant->register_index);
+          } else {
+            base = use->name;
+          }
+          return true;
+        }
+        raw_constants_used_.insert(index);
+        base = std::format("c{}", index);
+        return true;
+      }
+      const xenos::ShaderConstant* constant = FindFloatConstant(index);
+      if (!constant || FindFloatLiteral(index)) {
+        Refuse("relative addressing of a constant outside the constant table");
+        return false;
+      }
+      std::string register_text = "a0";
+      if (operand.storage_addressing_mode == InstructionStorageAddressingMode::kLoopRelative) {
+        register_text = "loopAddress.x";
+        reads_loop_address_ = true;
+      } else {
+        uses_address_ = true;
+      }
+      const u32 offset = index - constant->register_index;
+      if (offset) {
+        register_text += std::format(" + {}", offset);
+      }
+      ConstantUse* use = UseFloatConstant(constant);
+      if (!use) {
+        return false;
+      }
+      if (constant->register_count > 1) {
+        use->is_indexed = true;
+        base = std::format("{}({})", use->name, register_text);
+      } else {
+        base = std::format("select((uint)({}) < 1u, {}, 0.0)", register_text, use->name);
+      }
+      return true;
+    }
+    default:
+      Refuse("an ALU operand from a fetch constant");
+      return false;
+  }
+}
+
+bool HlslShaderTranslator::GetLiteralComponent(u32 register_index, u32 component,
+                                               f32& value) const {
+  const xenos::ShaderFloatLiteral* literal = FindFloatLiteral(register_index);
+  if (!literal) {
+    return false;
+  }
+  const i32 first = container_.GetFloatLiteralRegister(*literal);
+  const size_t at = (size_t{register_index} - static_cast<size_t>(first)) * 4 + component;
+  if (at >= literal->values.size()) {
+    return false;
+  }
+  value = std::bit_cast<f32>(literal->values[at]);
+  return std::isfinite(value);
+}
+
+std::string HlslShaderTranslator::FormatLiteralComponent(const InstructionOperand& operand,
+                                                         u32 component, bool& folded) const {
+  folded = false;
+  if (!layout_.trim_output || operand.storage_source != InstructionStorageSource::kConstantFloat ||
+      operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+    return {};
+  }
+  const SwizzleSource source = operand.GetComponent(component);
+  f32 value = 0.0f;
+  if (static_cast<u32>(source) > 3 ||
+      !GetLiteralComponent(operand.storage_index, static_cast<u32>(source), value)) {
+    return {};
+  }
+  if (operand.is_absolute_value) {
+    value = std::fabs(value);
+  }
+  if (operand.is_negated) {
+    value = -value;
+  }
+  folded = true;
+  std::string text = FormatFloat(value);
+  // The text has to read back as the same float whether the compiler rounds it once or twice.
+  double parsed = 0.0;
+  std::from_chars(text.data(), text.data() + text.size(), parsed);
+  if (static_cast<f32>(parsed) != value || std::signbit(parsed) != std::signbit(value)) {
+    return std::format("asfloat(0x{:X}u)", std::bit_cast<u32>(value));
+  }
+  // The suffix makes it a 32 bit float. A bare number is a literal of unspecified precision, which
+  // the compiler folds at its own precision and which a template helper cannot deduce.
+  return text + "f";
+}
+
+namespace {
+
+u32 GetComponentBit(SwizzleSource source) {
+  return static_cast<u32>(source) < 4 ? 1u << static_cast<u32>(source) : 0u;
+}
+
+}  // namespace
+
+std::string HlslShaderTranslator::GetOperand(const InstructionOperand& operand,
+                                             u32 component_count) {
+  if (layout_.trim_output) {
+    std::vector<std::string> parts;
+    for (u32 i = 0; i < component_count; ++i) {
+      bool folded = false;
+      parts.push_back(FormatLiteralComponent(operand, i, folded));
+      if (!folded) {
+        parts.clear();
+        break;
+      }
+    }
+    if (!parts.empty()) {
+      if (component_count == 1) {
+        return parts[0];
+      }
+      std::string joined = std::format("float{}(", component_count);
+      for (u32 i = 0; i < component_count; ++i) {
+        joined += (i ? ", " : "") + parts[i];
+      }
+      return joined + ")";
+    }
+  }
+  std::string base;
+  if (!GetOperandBase(operand, base)) {
+    return "float4(0.0, 0.0, 0.0, 0.0)";
+  }
+  if (operand.storage_source == InstructionStorageSource::kRegister) {
+    u32 read = 0;
+    for (u32 i = 0; i < component_count; ++i) {
+      read |= GetComponentBit(operand.GetComponent(i));
+    }
+    usage_.register_reads[operand.storage_index] |= read;
+    registers_used_.insert(operand.storage_index);
+  }
+  std::string expression = base;
+  if (!(component_count == 4 && operand.IsStandardSwizzle())) {
+    expression = Parenthesize(base) + ".";
+    for (u32 i = 0; i < component_count; ++i) {
+      expression += GetComponentLetter(operand.GetComponent(i));
+    }
+  }
+  if (operand.is_absolute_value) {
+    expression = "abs(" + expression + ")";
+  }
+  if (operand.is_negated) {
+    expression = "-" + expression;
+  }
+  return expression;
+}
+
+std::string HlslShaderTranslator::GetOperandComponent(const InstructionOperand& operand,
+                                                      u32 index) {
+  bool folded = false;
+  std::string literal = FormatLiteralComponent(operand, index, folded);
+  if (folded) {
+    return literal;
+  }
+  std::string base;
+  if (!GetOperandBase(operand, base)) {
+    return "0.0";
+  }
+  if (operand.storage_source == InstructionStorageSource::kRegister) {
+    usage_.register_reads[operand.storage_index] |= GetComponentBit(operand.GetComponent(index));
+    registers_used_.insert(operand.storage_index);
+  }
+  std::string expression =
+      Parenthesize(base) + "." + GetComponentLetter(operand.GetComponent(index));
+  if (operand.is_absolute_value) {
+    expression = "abs(" + expression + ")";
+  }
+  if (operand.is_negated) {
+    expression = "-" + expression;
+  }
+  return expression;
+}
+
+u32 HlslShaderTranslator::GetLiveMask(const InstructionResult& result) const {
+  u32 mask = result.GetUsedWriteMask();
+  if (hints_ && result.storage_target == InstructionStorageTarget::kRegister) {
+    const auto found = hints_->register_reads.find(result.storage_index);
+    mask &= found == hints_->register_reads.end() ? 0u : found->second;
+  }
+  return mask;
+}
+
+bool HlslShaderTranslator::GetResultTarget(const InstructionResult& result, std::string& target,
+                                           bool& is_scalar) {
+  is_scalar = false;
+  switch (result.storage_target) {
+    case InstructionStorageTarget::kRegister:
+      if (result.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+        Refuse("dynamic register indexing");
+        return false;
+      }
+      target = std::format("r{}", result.storage_index);
+      return true;
+    case InstructionStorageTarget::kInterpolator: {
+      const auto interpolators = container_.GetInterpolators();
+      if (result.storage_index >= interpolators.size()) {
+        Refuse(std::format("interpolator {} is missing from the container", result.storage_index));
+        return false;
+      }
+      std::string_view semantic;
+      std::string_view stem;
+      xenos::GetUsageNames(interpolators[result.storage_index].usage, semantic, stem);
+      target = std::format("o{}{}", stem, interpolators[result.storage_index].usage_index);
+      return true;
+    }
+    case InstructionStorageTarget::kPosition:
+      target = "oPos";
+      return true;
+    case InstructionStorageTarget::kPointSizeEdgeFlagKillVertex:
+      target = "oPointSize";
+      is_scalar = true;
+      writes_point_size_ = true;
+      return true;
+    case InstructionStorageTarget::kColor:
+      target = std::format("oC{}", result.storage_index);
+      colour_outputs_ |= 1u << result.storage_index;
+      return true;
+    case InstructionStorageTarget::kDepth:
+      target = "oDepth";
+      is_scalar = true;
+      writes_depth_ = true;
+      return true;
+    case InstructionStorageTarget::kExportAddress:
+    case InstructionStorageTarget::kExportData:
+      Refuse("memory export");
+      return false;
+    default:
+      return false;
+  }
+}
+
+void HlslShaderTranslator::StoreResult(const InstructionResult& result, const std::string& value,
+                                       bool value_is_scalar) {
+  u32 mask = GetLiveMask(result);
+  if (!mask) {
+    return;
+  }
+  std::string target;
+  bool is_scalar = false;
+  if (!GetResultTarget(result, target, is_scalar)) {
+    return;
+  }
+  if (result.storage_target == InstructionStorageTarget::kRegister) {
+    registers_used_.insert(result.storage_index);
+  }
+  const std::string source = Parenthesize(value);
+  if (is_scalar) {
+    if (!(mask & 1)) {
+      return;
+    }
+    const SwizzleSource component = result.components[0];
+    if (component == SwizzleSource::k0 || component == SwizzleSource::k1) {
+      Line(std::format("{} = {};", target, component == SwizzleSource::k1 ? "1.0" : "0.0"));
+      return;
+    }
+    std::string expression =
+        value_is_scalar ? value : std::format("{}.{}", source, GetComponentLetter(component));
+    if (result.is_clamped) {
+      expression = "saturate(" + expression + ")";
+    }
+    Line(std::format("{} = {};", target, expression));
+    return;
+  }
+
+  std::string destination_mask;
+  std::string source_swizzle;
+  std::string zero_mask;
+  std::string one_mask;
+  for (u32 i = 0; i < 4; ++i) {
+    if (!(mask & (1u << i))) {
+      continue;
+    }
+    const SwizzleSource component = result.components[i];
+    if (component == SwizzleSource::k0) {
+      zero_mask += kComponentLetters[i];
+    } else if (component == SwizzleSource::k1) {
+      one_mask += kComponentLetters[i];
+    } else {
+      destination_mask += kComponentLetters[i];
+      source_swizzle += GetComponentLetter(component);
+    }
+  }
+  if (!destination_mask.empty()) {
+    std::string expression =
+        (value_is_scalar || (destination_mask == "xyzw" && source_swizzle == "xyzw"))
+            ? value
+            : std::format("{}.{}", source, source_swizzle);
+    if (result.is_clamped) {
+      expression = "saturate(" + expression + ")";
+    }
+    Line(std::format("{}.{} = {};", target, destination_mask, expression));
+  }
+  if (!zero_mask.empty()) {
+    Line(std::format("{}.{} = 0.0;", target, zero_mask));
+  }
+  if (!one_mask.empty()) {
+    Line(std::format("{}.{} = 1.0;", target, one_mask));
+  }
+}
+
+void HlslShaderTranslator::BeginInstructionPredicate(bool is_predicated, bool condition) {
+  if (is_predicated) {
+    OpenBlock(std::format("if ({})", GetPredicateTest(condition)));
+  }
+}
+
+void HlslShaderTranslator::EndInstructionPredicate(bool is_predicated) {
+  if (is_predicated) {
+    CloseBlock();
+  }
+}
+
+void HlslShaderTranslator::StartTranslation() {
+  is_pixel_ = IsPixelShader();
+  is_exact_ = layout_.exact_arithmetic;
+  hash_ = container_.GetHash();
+
+  if (GetCurrentShader().HasRegisterDynamicAddressing()) {
+    Refuse("dynamic register indexing");
+  }
+  if (GetCurrentShader().GetMemExportEMWritten()) {
+    Refuse("memory export");
+  }
+
+  for (const xenos::ShaderInterpolator& interpolator : container_.GetInterpolators()) {
+    const bool found = std::any_of(layout_.interpolators.begin(), layout_.interpolators.end(),
+                                   [&](const xenos::InterpolatorSignature& signature) {
+                                     return signature.usage == interpolator.usage &&
+                                            signature.usage_index == interpolator.usage_index;
+                                   });
+    if (!found) {
+      std::string_view semantic;
+      std::string_view stem;
+      xenos::GetUsageNames(interpolator.usage, semantic, stem);
+      Refuse(std::format("the layout has no interpolator {}{}", stem, interpolator.usage_index));
+    }
+  }
+}
+
+std::vector<u8> HlslShaderTranslator::CompleteTranslation() {
+  StructurePlan plan;
+  if (Structure(plan)) {
+    body_ = RenderStructured(plan);
+  } else {
+    body_ = RenderSwitch();
+    declare_loop_state_ =
+        reads_loop_address_ || std::any_of(nodes_.begin(), nodes_.end(), [](const CfNode& node) {
+          return node.kind == CfNode::Kind::kLoopStart;
+        });
+  }
+  const std::string text = BuildFile();
+  return std::vector<u8>(text.begin(), text.end());
+}
+
+std::string HlslShaderTranslator::BuildFile() const {
+  std::string out;
+  const auto add = [&out](const std::string& text) {
+    out += text;
+    out += '\n';
+  };
+
+  add(std::format("// {} shader hash=0x{:016X} arithmetic={}", is_pixel_ ? "pixel" : "vertex",
+                  hash_, is_exact_ ? "exact" : "plain"));
+  add(std::format("#include \"{}\"", layout_.header));
+  add("");
+
+  // Stage float constants.
+  const xenos::StageConstantBlock& stage =
+      is_pixel_ ? layout_.pixel_constants : layout_.vertex_constants;
+  if (!constants_used_.empty() || !raw_constants_used_.empty()) {
+    add("#ifdef __spirv__");
+    for (const auto& [first, use] : constants_used_) {
+      const u32 count = use.constant->register_count;
+      if (use.is_indexed) {
+        add(std::format(
+            "#define {0}(INDEX) select((uint)(INDEX) < {1}u, "
+            "vk::RawBufferLoad<float4>(g_PushConstants.{2} + ({3} + min((uint)(INDEX), {4}u)) * "
+            "16, 0x10), 0.0)",
+            use.name, count, stage.push_member, first, count - 1));
+      } else if (!layout_.trim_output) {
+        add(std::format("#define {} vk::RawBufferLoad<float4>(g_PushConstants.{} + {}, 0x10)",
+                        use.name, stage.push_member, first * 16));
+      }
+    }
+    for (u32 index : raw_constants_used_) {
+      if (!layout_.trim_output) {
+        add(std::format("#define c{} vk::RawBufferLoad<float4>(g_PushConstants.{} + {}, 0x10)",
+                        index, stage.push_member, index * 16));
+      }
+    }
+    add("#else");
+    add(std::format("cbuffer {} : register({})", stage.block_name, stage.cbuffer_register));
+    add("{");
+    for (const auto& [first, use] : constants_used_) {
+      if (use.is_indexed) {
+        add(std::format("\tfloat4 {}[{}] : packoffset(c{});", use.name,
+                        use.constant->register_count, first));
+      } else {
+        add(std::format("\tfloat4 {} : packoffset(c{});", use.name, first));
+      }
+    }
+    for (u32 index : raw_constants_used_) {
+      add(std::format("\tfloat4 c{} : packoffset(c{});", index, index));
+    }
+    add("};");
+    for (const auto& [first, use] : constants_used_) {
+      if (use.is_indexed) {
+        const u32 count = use.constant->register_count;
+        add(std::format(
+            "#define {0}(INDEX) select((uint)(INDEX) < {1}u, {0}[min((uint)(INDEX), {2}u)], 0.0)",
+            use.name, count, count - 1));
+      }
+    }
+    add("#endif");
+    add("");
+  }
+
+  // Shared block with the descriptor indexes.
+  static constexpr const char* kTableNames[4] = {
+      "Texture2DDescriptorIndex", "Texture3DDescriptorIndex", "TextureCubeDescriptorIndex",
+      "SamplerDescriptorIndex"};
+  add("#ifdef __spirv__");
+  for (const auto& [fetch_constant, use] : samplers_used_) {
+    for (u32 table = 0; table < 4; ++table) {
+      if (table < 3 && !use.dimensions[table]) {
+        continue;
+      }
+      add(std::format("#define {}_{} vk::RawBufferLoad<uint>(g_PushConstants.{} + {})", use.name,
+                      kTableNames[table], layout_.shared_push_member,
+                      table * layout_.descriptor_table_bytes + fetch_constant * 4));
+    }
+  }
+  add("#else");
+  add(std::format("cbuffer {} : register({})", layout_.shared_block_name,
+                  layout_.shared_cbuffer_register));
+  add("{");
+  for (const auto& [fetch_constant, use] : samplers_used_) {
+    for (u32 table = 0; table < 4; ++table) {
+      if (table < 3 && !use.dimensions[table]) {
+        continue;
+      }
+      const u32 offset = table * layout_.descriptor_table_bytes + fetch_constant * 4;
+      add(std::format("\tuint {}_{} : packoffset(c{}.{});", use.name, kTableNames[table],
+                      offset / 16, kComponentLetters[(offset % 16) / 4]));
+    }
+  }
+  add(std::format("\t{}();", layout_.shared_constants_macro));
+  add("};");
+  add("#endif");
+  add("");
+
+  // Signature.
+  std::vector<std::string> parameters;
+  const auto interpolator_parameters = [&](bool is_output) {
+    for (const xenos::InterpolatorSignature& signature : layout_.interpolators) {
+      std::string_view semantic;
+      std::string_view stem;
+      xenos::GetUsageNames(signature.usage, semantic, stem);
+      parameters.push_back(std::format("\t{}{} float4 {}{}{} : {}{}", is_output ? "out" : "in",
+                                       (!is_output && signature.centroid) ? " centroid" : "",
+                                       is_output ? 'o' : 'i', stem, signature.usage_index, semantic,
+                                       signature.usage_index));
+    }
+  };
+
+  if (!is_pixel_) {
+    if (writes_point_size_) {
+      parameters.push_back(
+          "#ifdef __spirv__\n\t[[vk::builtin(\"PointSize\")]] out float oPointSize : "
+          "PSIZE\n#endif");
+    }
+    std::vector<const InputUse*> inputs;
+    inputs.reserve(inputs_used_.size());
+    for (const auto& [key, use] : inputs_used_) {
+      inputs.push_back(&use);
+    }
+    std::sort(inputs.begin(), inputs.end(), [](const InputUse* a, const InputUse* b) {
+      return a->binding->location < b->binding->location;
+    });
+    for (const InputUse* use : inputs) {
+      std::string_view semantic;
+      std::string_view stem;
+      xenos::GetUsageNames(use->binding->usage, semantic, stem);
+      parameters.push_back(std::format("\t[[vk::location({})]] in {} {} : {}{}",
+                                       use->binding->location, use->binding->type, use->name,
+                                       semantic, use->binding->usage_index));
+    }
+    parameters.push_back("\tout float4 oPos : SV_Position");
+    interpolator_parameters(true);
+  } else {
+    // The inputs of a pixel shader take registers in declaration order and must match the outputs
+    // of the vertex shader register for register. These are the position, then the interpolators
+    // in layout order. The front face input comes after them, so it takes the next register and
+    // moves none.
+    parameters.push_back("\tin float4 iPos : SV_Position");
+    interpolator_parameters(false);
+    parameters.push_back(
+        "#ifdef __spirv__\n\tin bool iFace : SV_IsFrontFace\n#else\n\tin uint iFace : "
+        "SV_IsFrontFace\n#endif");
+    const u32 colours = (container_.GetPixelOutputs() & 0xFu) | colour_outputs_;
+    for (u32 i = 0; i < 4; ++i) {
+      if (colours & (1u << i)) {
+        parameters.push_back(std::format("\tout float4 oC{} : SV_Target{}", i, i));
+      }
+    }
+    if ((container_.GetPixelOutputs() & xenos::kPixelOutputDepth) || writes_depth_) {
+      parameters.push_back("\tout float oDepth : SV_Depth");
+    }
+  }
+
+  add("#ifndef __spirv__");
+  add(is_pixel_ ? "[shader(\"pixel\")]" : "[shader(\"vertex\")]");
+  add("#endif");
+  add("void main(");
+  for (size_t i = 0; i < parameters.size(); ++i) {
+    // A parameter with preprocessor lines takes its comma before the closing directive.
+    std::string text = parameters[i];
+    const bool last = i + 1 == parameters.size();
+    if (!last) {
+      if (text.find('#', 1) != std::string::npos) {
+        // iFace and point size blocks: comma after each declaration line.
+        std::string with_commas;
+        size_t start = 0;
+        while (start < text.size()) {
+          size_t end = text.find('\n', start);
+          if (end == std::string::npos) {
+            end = text.size();
+          }
+          std::string line = text.substr(start, end - start);
+          if (!line.empty() && line[0] != '#') {
+            line += ',';
+          }
+          with_commas += line;
+          if (end < text.size()) {
+            with_commas += '\n';
+          }
+          start = end + 1;
+        }
+        text = with_commas;
+      } else {
+        text += ',';
+      }
+    }
+    add(text);
+  }
+  add(")");
+  add("{");
+
+  // Literals.
+  for (const xenos::ShaderFloatLiteral& literal : container_.GetFloatLiterals()) {
+    const i32 first = container_.GetFloatLiteralRegister(literal);
+    for (size_t i = 0; i + 3 < literal.values.size(); i += 4) {
+      if (layout_.trim_output &&
+          !literal_registers_used_.count(static_cast<u32>(first + static_cast<i32>(i / 4)))) {
+        continue;
+      }
+      add(std::format("\tfloat4 c{} = asfloat(uint4(0x{:X}u, 0x{:X}u, 0x{:X}u, 0x{:X}u));",
+                      first + static_cast<i32>(i / 4), literal.values[i], literal.values[i + 1],
+                      literal.values[i + 2], literal.values[i + 3]));
+    }
+  }
+  for (const xenos::ShaderIntLiteral& literal : container_.GetIntLiterals()) {
+    const i32 first = xenos::ShaderContainer::GetIntLiteralRegister(literal);
+    for (size_t i = 0; i < literal.values.size(); ++i) {
+      if (layout_.trim_output && !loop_constants_used_.count(static_cast<u32>(first) + i)) {
+        continue;
+      }
+      const u32 word = literal.values[i];
+      add(std::format("\tint4 i{} = int4({}, {}, {}, {});", first + static_cast<i32>(i),
+                      static_cast<i8>(word & 0xFF), static_cast<i8>((word >> 8) & 0xFF),
+                      static_cast<i8>((word >> 16) & 0xFF), static_cast<i8>((word >> 24) & 0xFF)));
+    }
+  }
+
+  // Outputs.
+  if (!is_pixel_) {
+    add("#ifndef __spirv__");
+    if (writes_point_size_) {
+      add("\tfloat oPointSize = 0.0;");
+    }
+    add("#endif");
+    add("\toPos = 0.0;");
+    for (const xenos::InterpolatorSignature& signature : layout_.interpolators) {
+      std::string_view semantic;
+      std::string_view stem;
+      xenos::GetUsageNames(signature.usage, semantic, stem);
+      add(std::format("\to{}{} = 0.0;", stem, signature.usage_index));
+    }
+  } else {
+    const u32 colours = (container_.GetPixelOutputs() & 0xFu) | colour_outputs_;
+    for (u32 i = 0; i < 4; ++i) {
+      if (colours & (1u << i)) {
+        add(std::format("\toC{} = 0.0;", i));
+      }
+    }
+    if ((container_.GetPixelOutputs() & xenos::kPixelOutputDepth) || writes_depth_) {
+      add("\toDepth = 0.0;");
+    }
+  }
+  add("");
+
+  // On Vulkan each constant is loaded once here, not at every use.
+  if (layout_.trim_output) {
+    std::vector<std::string> loads;
+    for (const auto& [first, use] : constants_used_) {
+      if (!use.is_indexed) {
+        loads.push_back(
+            std::format("\tfloat4 {} = vk::RawBufferLoad<float4>(g_PushConstants.{} + {}, 0x10);",
+                        use.name, stage.push_member, first * 16));
+      }
+    }
+    for (u32 index : raw_constants_used_) {
+      loads.push_back(
+          std::format("\tfloat4 c{} = vk::RawBufferLoad<float4>(g_PushConstants.{} + {}, 0x10);",
+                      index, stage.push_member, index * 16));
+    }
+    if (!loads.empty()) {
+      add("#ifdef __spirv__");
+      for (const std::string& load : loads) {
+        add(load);
+      }
+      add("#endif");
+      add("");
+    }
+  }
+
+  // Registers.
+  std::set<u32> interpolator_registers;
+  if (is_pixel_) {
+    for (const xenos::ShaderInterpolator& interpolator : container_.GetInterpolators()) {
+      interpolator_registers.insert(interpolator.register_index);
+    }
+  }
+  u32 register_total = GetRegisterCount();
+  if (!interpolator_registers.empty()) {
+    register_total = std::max(register_total, *interpolator_registers.rbegin() + 1);
+  }
+  for (u32 i = 0; i < register_total; ++i) {
+    if (is_pixel_ && interpolator_registers.count(i)) {
+      continue;
+    }
+    if (layout_.trim_output && !registers_used_.count(i)) {
+      continue;
+    }
+    if (is_pixel_ && i == container_.GetPixelPositionRegister()) {
+      add(std::format("\tfloat4 r{} = {};", i, layout_.pixel_position_expression));
+    } else {
+      add(std::format("\tfloat4 r{} = 0.0;", i));
+    }
+  }
+  if (is_pixel_) {
+    for (const xenos::ShaderInterpolator& interpolator : container_.GetInterpolators()) {
+      if (layout_.trim_output && !registers_used_.count(interpolator.register_index)) {
+        continue;
+      }
+      std::string_view semantic;
+      std::string_view stem;
+      xenos::GetUsageNames(interpolator.usage, semantic, stem);
+      add(std::format("\tfloat4 r{} = i{}{};", interpolator.register_index, stem,
+                      interpolator.usage_index));
+    }
+  }
+  if (!layout_.trim_output || uses_address_) {
+    add("\tint a0 = 0;");
+  }
+  if (declare_loop_state_) {
+    add("\tint4 loopAddress = 0;");
+    add("\tuint4 loopCount = 0;");
+  }
+  if (!layout_.trim_output || uses_predicate_) {
+    add("\tbool p0 = false;");
+  }
+  if (!layout_.trim_output || uses_previous_scalar_) {
+    add("\tfloat ps = 0.0;");
+  }
+  if (uses_cube_) {
+    add("\tCubeMapData cubeMapData = (CubeMapData)0;");
+  }
+  add("");
+
+  out += body_;
+
+  // Epilogue.
+  for (const std::string& line : GetEpilogue(1)) {
+    add(line);
+  }
+  add("}");
+  return out;
+}
+
+}  // namespace rex::gpu

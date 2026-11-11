@@ -16,6 +16,7 @@
 
 #include <rex/hash.h>
 
+#include "gpu/shader_container_builder.h"
 #include "xenos/shader/shader_container.h"
 
 namespace {
@@ -24,179 +25,7 @@ using rex::u16;
 using rex::u32;
 using rex::u8;
 using namespace rex::xenos;
-
-struct FixtureConstant {
-  std::string name;
-  ConstantRegisterSet register_set;
-  u16 register_index;
-  u16 register_count;
-};
-
-struct FixtureFloat {
-  u16 register_index;
-  std::vector<u32> values;
-};
-
-struct FixtureInt {
-  u16 register_index;
-  std::vector<u32> values;
-};
-
-/** Field values of a container, assembled into bytes by Build. */
-struct Fixture {
-  bool vertex = true;
-  bool constant_table = true;
-  bool definition_table = true;
-  std::vector<FixtureConstant> constants;
-  std::vector<FixtureFloat> floats;
-  std::vector<FixtureInt> ints;
-  std::vector<u32> bools;
-  std::vector<ShaderVertexElement> elements;
-  std::vector<ShaderInterpolator> interpolators;
-  u32 pixel_outputs = 0;
-  u32 list_skip = 0;
-  std::vector<u32> microcode{0x11111111, 0x22222222, 0x33333333};
-};
-
-void PutU32(std::vector<u8>& out, u32 value) {
-  const rex::be_u32 stored(value);
-  const size_t at = out.size();
-  out.resize(at + sizeof(stored));
-  std::memcpy(out.data() + at, &stored, sizeof(stored));
-}
-
-void SetU32(std::vector<u8>& out, size_t offset, u32 value) {
-  const rex::be_u32 stored(value);
-  std::memcpy(out.data() + offset, &stored, sizeof(stored));
-}
-
-void PutU16(std::vector<u8>& out, u16 value) {
-  const rex::be_u16 stored(value);
-  const size_t at = out.size();
-  out.resize(at + sizeof(stored));
-  std::memcpy(out.data() + at, &stored, sizeof(stored));
-}
-
-/** Header offsets of Build, for the tests that corrupt one field. */
-constexpr size_t kFlagsAt = 0x0;
-constexpr size_t kVirtualSizeAt = 0x4;
-constexpr size_t kPhysicalSizeAt = 0x8;
-constexpr size_t kConstantTableAt = 0x10;
-constexpr size_t kDefinitionTableAt = 0x14;
-constexpr size_t kShaderAt = 0x18;
-
-struct Built {
-  std::vector<u8> bytes;
-  size_t constant_table_start = 0;
-  size_t definition_table_start = 0;
-  size_t shader_start = 0;
-};
-
-Built Build(const Fixture& f) {
-  Built built;
-  std::vector<u8>& v = built.bytes;
-  std::vector<u8> physical;
-
-  for (int i = 0; i < 9; ++i) {
-    PutU32(v, 0);
-  }
-  const u32 flags = 0x102A1100 | (f.vertex ? 1 : 0);
-  SetU32(v, kFlagsAt, flags);
-
-  if (f.constant_table) {
-    built.constant_table_start = v.size();
-    SetU32(v, kConstantTableAt, static_cast<u32>(v.size()));
-    PutU32(v, 0);
-    const size_t table = v.size();
-    for (int i = 0; i < 7; ++i) {
-      PutU32(v, 0);
-    }
-    SetU32(v, table + 12, static_cast<u32>(f.constants.size()));
-    SetU32(v, table + 16, 28);
-    size_t name_offset = 28 + 20 * f.constants.size();
-    for (const FixtureConstant& c : f.constants) {
-      PutU32(v, static_cast<u32>(name_offset));
-      PutU16(v, static_cast<u16>(c.register_set));
-      PutU16(v, c.register_index);
-      PutU16(v, c.register_count);
-      PutU16(v, 0);
-      PutU32(v, 0);
-      PutU32(v, 0);
-      name_offset += c.name.size() + 1;
-    }
-    for (const FixtureConstant& c : f.constants) {
-      v.insert(v.end(), c.name.begin(), c.name.end());
-      v.push_back(0);
-    }
-    while (v.size() % 4 != 0) {
-      v.push_back(0);
-    }
-  }
-
-  if (f.definition_table) {
-    built.definition_table_start = v.size();
-    SetU32(v, kDefinitionTableAt, static_cast<u32>(v.size()));
-    for (int i = 0; i < 5; ++i) {
-      PutU32(v, 0);
-    }
-    for (const FixtureFloat& lit : f.floats) {
-      PutU32(v, (u32{lit.register_index} << 16) | static_cast<u32>(lit.values.size()));
-      PutU32(v, static_cast<u32>(physical.size()));
-      for (u32 word : lit.values) {
-        PutU32(physical, word);
-      }
-      while (physical.size() % 16 != 0) {
-        PutU32(physical, 0);
-      }
-    }
-    PutU32(v, 0);
-    for (const FixtureInt& lit : f.ints) {
-      PutU32(v, (u32{lit.register_index} << 16) | static_cast<u32>(lit.values.size()));
-      for (u32 word : lit.values) {
-        PutU32(v, word);
-      }
-      PutU32(v, 0);
-    }
-    PutU32(v, 0);
-    for (u32 word : f.bools) {
-      PutU32(v, word);
-    }
-    PutU32(v, 0);
-  }
-
-  built.shader_start = v.size();
-  SetU32(v, kShaderAt, static_cast<u32>(v.size()));
-  const size_t shader_header = f.vertex ? 0x24 : 0x20;
-  for (size_t i = 0; i < shader_header / 4; ++i) {
-    PutU32(v, 0);
-  }
-  const size_t shader = built.shader_start;
-  SetU32(v, shader, static_cast<u32>(physical.size()));
-  SetU32(v, shader + 4, static_cast<u32>(f.microcode.size() * 4));
-  SetU32(v, shader + 0x14, static_cast<u32>(f.interpolators.size()) << 5);
-  SetU32(v, shader + 0x18, f.list_skip);
-  SetU32(v, shader + 0x1C, f.vertex ? static_cast<u32>(f.elements.size()) : f.pixel_outputs);
-  // Only a vertex shader has words to skip before its lists.
-  for (u32 i = 0; f.vertex && i < f.list_skip; ++i) {
-    PutU32(v, 0xFFFFFFFF);
-  }
-  for (const ShaderVertexElement& e : f.elements) {
-    PutU32(v, u32{e.address} | (static_cast<u32>(e.usage) << 12) | (u32{e.usage_index} << 16));
-  }
-  for (const ShaderInterpolator& i : f.interpolators) {
-    PutU32(v, u32{i.usage_index} | (static_cast<u32>(i.usage) << 4) | (u32{i.register_index} << 8));
-  }
-
-  SetU32(v, kVirtualSizeAt, static_cast<u32>(v.size()));
-  const size_t microcode_at = physical.size();
-  for (u32 word : f.microcode) {
-    PutU32(physical, word);
-  }
-  SetU32(v, shader, static_cast<u32>(microcode_at));
-  SetU32(v, kPhysicalSizeAt, static_cast<u32>(physical.size()));
-  v.insert(v.end(), physical.begin(), physical.end());
-  return built;
-}
+using namespace shader_test;
 
 Fixture FullVertex() {
   Fixture f;
@@ -337,7 +166,7 @@ REX_TEST_CASE("A container truncated inside the constant table is an error", "[g
 REX_TEST_CASE("A container truncated inside the definition table is an error", "[gpu][shader]") {
   const Built built = Build(FullVertex());
   ExpectFailure(CutAt(built.bytes, built.definition_table_start + 10), "definition table");
-  ExpectFailure(CutAt(built.bytes, built.definition_table_start + 24), "float literal");
+  ExpectFailure(CutAt(built.bytes, built.definition_table_start + 24), "past the");
 }
 
 REX_TEST_CASE("A container truncated inside the shader is an error", "[gpu][shader]") {
@@ -468,4 +297,16 @@ REX_TEST_CASE("Constant table entries cover registers without a base in either s
     CHECK(result->CoversFloatRegister(6));
     CHECK_FALSE(result->CoversFloatRegister(7));
   }
+}
+
+REX_TEST_CASE("A definition table that ends at the int literals has no bool literals",
+              "[gpu][shader]") {
+  Fixture f = FullPixel();
+  f.bools.clear();
+  f.bool_terminator = false;
+  auto result = ShaderContainer::Parse(Build(f).bytes);
+  REQUIRE(result.has_value());
+  CHECK(result->GetIntLiterals().size() == 2);
+  CHECK(result->GetBoolLiteralWordCount() == 0);
+  CHECK(result->GetInterpolators().size() == 2);
 }

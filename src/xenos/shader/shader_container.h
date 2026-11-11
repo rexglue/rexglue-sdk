@@ -94,7 +94,8 @@ struct ShaderIntLiteral {
    * int4. Use ShaderContainer::GetIntLiteralRegister for the index of the first int4.
    */
   u16 register_index = 0;
-  /** One word per int4, with the x, y, z and w bytes from the most significant byte down. */
+  /** One word per int4. The x, y, z and w values are the bytes of the word from the least
+   * significant byte up, each a signed 8 bit value. */
   std::vector<u32> values;
 };
 
@@ -202,8 +203,10 @@ class ShaderContainer {
   [[nodiscard]] std::span<const ShaderIntLiteral> GetIntLiterals() const { return int_literals_; }
 
   /**
-   * Returns the words of the bool literal list, which the parser does not decode because its
-   * layout is not verified. The words are big endian, as stored.
+   * Returns the words of the definition table that follow the int literals, which the parser does
+   * not decode because their layout is not verified. The words are big endian, as stored. The list
+   * is bound by the size in the definition table header and is empty in every container seen so
+   * far.
    */
   [[nodiscard]] std::span<const u8> GetBoolLiteralWords() const { return bool_literal_words_; }
 
@@ -222,6 +225,13 @@ class ShaderContainer {
     return interpolators_;
   }
 
+  /**
+   * Returns the register that the shader header names for the pixel position and facing, the byte
+   * at bits 8 to 15 of the fourth header word. The meaning is not verified beyond the register
+   * number, and it is 0 for a vertex shader.
+   */
+  [[nodiscard]] u8 GetPixelPositionRegister() const { return pixel_position_register_; }
+
   /** Returns the pixel outputs as a mask of the kPixelOutput bits, 0 for a vertex shader. */
   [[nodiscard]] u32 GetPixelOutputs() const { return pixel_outputs_; }
 
@@ -236,6 +246,7 @@ class ShaderContainer {
   std::vector<ShaderVertexElement> vertex_elements_;
   std::vector<ShaderInterpolator> interpolators_;
   u32 pixel_outputs_ = 0;
+  u8 pixel_position_register_ = 0;
 };
 
 }  // namespace rex::xenos

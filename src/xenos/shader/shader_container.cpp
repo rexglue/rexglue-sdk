@@ -5,6 +5,7 @@
 
 #include "xenos/shader/shader_container.h"
 
+#include <algorithm>
 #include <cstring>
 #include <format>
 #include <string>
@@ -178,15 +179,20 @@ Result<ShaderContainer> ShaderContainer::Parse(std::span<const u8> bytes) {
           std::format("the definition table at offset {} is truncated", definition_table_offset));
     }
     u64 position = u64{definition_table_offset} + kDefinitionTableHeaderSize;
+    const u64 table_end = position + reader.ReadU32(u64{definition_table_offset} + 16);
+    if (table_end > container.bytes_.size()) {
+      return fail(std::format("the definition table size runs to offset {}, past the {} data bytes",
+                              table_end, container.bytes_.size()));
+    }
     while (true) {
-      if (!reader.CanRead(position, 4)) {
+      if (position + 4 > table_end) {
         return fail("the float literal list is not terminated");
       }
       const u32 head = reader.ReadU32(position);
       if (head == 0) {
         break;
       }
-      if (!reader.CanRead(position, 8)) {
+      if (position + 8 > table_end) {
         return fail(std::format("the float literal at offset {} is truncated", position));
       }
       ShaderFloatLiteral literal;
@@ -207,7 +213,7 @@ Result<ShaderContainer> ShaderContainer::Parse(std::span<const u8> bytes) {
     }
     position += 4;
     while (true) {
-      if (!reader.CanRead(position, 4)) {
+      if (position + 4 > table_end) {
         return fail("the int literal list is not terminated");
       }
       const u32 head = reader.ReadU32(position);
@@ -217,8 +223,9 @@ Result<ShaderContainer> ShaderContainer::Parse(std::span<const u8> bytes) {
       ShaderIntLiteral literal;
       literal.register_index = static_cast<u16>(head >> 16);
       const u64 count = head & 0xFFFF;
-      if (!reader.CanRead(position, (count + 2) * 4)) {
-        return fail(std::format("the int literal at offset {} runs past the data", position));
+      if (position + (count + 2) * 4 > table_end) {
+        return fail(
+            std::format("the int literal at offset {} runs past the definition table", position));
       }
       literal.values.reserve(count);
       for (u64 i = 0; i < count; ++i) {
@@ -228,17 +235,13 @@ Result<ShaderContainer> ShaderContainer::Parse(std::span<const u8> bytes) {
       position += (count + 2) * 4;
     }
     position += 4;
-    u64 bool_end = position;
-    while (true) {
-      if (!reader.CanRead(bool_end, 4)) {
-        return fail("the bool literal list is not terminated");
-      }
-      if (reader.ReadU32(bool_end) == 0) {
-        break;
-      }
+    // The words left in the table after the int literals. No container seen so far has any.
+    u64 bool_end = std::min(position, table_end);
+    while (bool_end + 4 <= table_end && reader.ReadU32(bool_end) != 0) {
       bool_end += 4;
     }
-    container.bool_literal_words_ = container.bytes_.subspan(position, bool_end - position);
+    container.bool_literal_words_ = container.bytes_.subspan(
+        std::min(position, table_end), bool_end - std::min(position, table_end));
   }
 
   const u64 shader_header_size = is_vertex ? kVertexShaderHeaderSize : kPixelShaderHeaderSize;
@@ -261,6 +264,8 @@ Result<ShaderContainer> ShaderContainer::Parse(std::span<const u8> bytes) {
   }
 
   const u32 interpolator_count = (reader.ReadU32(u64{shader_offset} + 0x14) >> 5) & 0x1F;
+  container.pixel_position_register_ =
+      static_cast<u8>((reader.ReadU32(u64{shader_offset} + 0xC) >> 8) & 0xFF);
   const u32 list_skip = reader.ReadU32(u64{shader_offset} + 0x18);
   u32 element_count = 0;
   u64 list_base = u64{shader_offset} + shader_header_size;

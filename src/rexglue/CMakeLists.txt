@@ -7,6 +7,7 @@ add_library(
   command/project_scan.cpp
   command/test_recompiler.cpp
   command/package_registry.cpp
+  command/shadergen_layout.cpp
 )
 target_include_directories(
   rexglue-objects PRIVATE ${REXGLUE_ROOT}/src ${REXGLUE_ROOT}/thirdparty/disasm

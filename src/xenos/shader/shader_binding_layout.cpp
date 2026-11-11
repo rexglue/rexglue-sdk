@@ -1,0 +1,276 @@
+/**
+ * @file        xenos/shader/shader_binding_layout.cpp
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "xenos/shader/shader_binding_layout.h"
+
+#include <array>
+
+namespace rex::xenos {
+
+namespace {
+
+struct UsageNames {
+  std::string_view semantic;
+  std::string_view stem;
+};
+
+constexpr std::array<UsageNames, 14> kUsageNames = {{
+    {"POSITION", "Position"},
+    {"BLENDWEIGHT", "BlendWeight"},
+    {"BLENDINDICES", "BlendIndices"},
+    {"NORMAL", "Normal"},
+    {"PSIZE", "PointSize"},
+    {"TEXCOORD", "TexCoord"},
+    {"TANGENT", "Tangent"},
+    {"BINORMAL", "Binormal"},
+    {"TESSFACTOR", "TessFactor"},
+    {"POSITIONT", "PositionT"},
+    {"COLOR", "Color"},
+    {"FOG", "Fog"},
+    {"DEPTH", "Depth"},
+    {"SAMPLE", "Sample"},
+}};
+
+constexpr std::string_view kReferenceShaderHeader = R"HLSL(#ifndef REXGLUE_SHADER_HLSLI
+#define REXGLUE_SHADER_HLSLI
+
+#define REX_FLT_MAX asfloat(0x7f7fffff)
+#define REX_INFINITY asfloat(0x7f800000)
+
+#define SPEC_CONSTANT_ALPHA_TEST (1 << 1)
+
+#ifndef REX_MAX_CUBE_MAP_DIRECTIONS
+#define REX_MAX_CUBE_MAP_DIRECTIONS 8
+#endif
+
+#ifdef __spirv__
+
+struct PushConstants
+{
+    uint64_t VertexShaderConstants;
+    uint64_t PixelShaderConstants;
+    uint64_t SharedConstants;
+};
+
+[[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants;
+
+#define g_Booleans(i) vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 256 + (i) * 4)
+#define g_HalfPixelOffset vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 288)
+#define g_AlphaThreshold vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 296)
+
+[[vk::constant_id(0)]] const uint g_SpecConstants = 0;
+
+#define g_SpecConstants() g_SpecConstants
+
+#else
+
+#define DEFINE_SHARED_CONSTANTS() \
+    uint4 g_BooleansArray[2] : packoffset(c16); \
+    float2 g_HalfPixelOffset : packoffset(c18.x); \
+    float g_AlphaThreshold : packoffset(c18.z);
+
+#define g_Booleans(i) (g_BooleansArray[(i) / 4][(i) % 4])
+
+uint g_SpecConstants();
+
+#endif
+
+#define BOOL_BIT(n) ((g_Booleans((n) / 32u) & (1u << ((n) & 31u))) != 0)
+
+Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
+Texture3D<float4> g_Texture3DDescriptorHeap[] : register(t0, space1);
+TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(t0, space2);
+SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);
+
+float2 getTexture2DDimensions(Texture2D<float4> texture)
+{
+    uint2 dimensions;
+    texture.GetDimensions(dimensions.x, dimensions.y);
+    return float2(dimensions);
+}
+
+float3 getTexture3DDimensions(Texture3D<float4> texture)
+{
+    uint3 dimensions;
+    texture.GetDimensions(dimensions.x, dimensions.y, dimensions.z);
+    return float3(dimensions);
+}
+
+float4 tfetch2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
+{
+    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
+    return texture.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture2DDimensions(texture));
+}
+
+float4 tfetch3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, float3 offset)
+{
+    Texture3D<float4> texture = g_Texture3DDescriptorHeap[resourceDescriptorIndex];
+    return texture.Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], texCoord + offset / getTexture3DDimensions(texture));
+}
+
+float4 getWeights2D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float2 texCoord, float2 offset)
+{
+    Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];
+    float2 weights = frac(texCoord * getTexture2DDimensions(texture) + offset - 0.5);
+    return float4(select(isnan(weights), 0.0, weights), 0.0, 0.0);
+}
+
+float4 getWeights3D(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, float3 offset)
+{
+    Texture3D<float4> texture = g_Texture3DDescriptorHeap[resourceDescriptorIndex];
+    float3 weights = frac(texCoord * getTexture3DDimensions(texture) + offset - 0.5);
+    return float4(select(isnan(weights), 0.0, weights), 0.0);
+}
+
+struct CubeMapData
+{
+    float3 cubeMapDirections[REX_MAX_CUBE_MAP_DIRECTIONS];
+    uint cubeMapIndex;
+};
+
+float4 cube(float4 value, inout CubeMapData cubeMapData)
+{
+    uint index = min(cubeMapData.cubeMapIndex, REX_MAX_CUBE_MAP_DIRECTIONS - 1);
+    cubeMapData.cubeMapDirections[index] = value.xyz;
+    ++cubeMapData.cubeMapIndex;
+    return float4(0.0, 0.0, 0.0, index);
+}
+
+float4 tfetchCube(uint resourceDescriptorIndex, uint samplerDescriptorIndex, float3 texCoord, inout CubeMapData cubeMapData)
+{
+    uint index = min(uint(texCoord.z), REX_MAX_CUBE_MAP_DIRECTIONS - 1);
+    return g_TextureCubeDescriptorHeap[resourceDescriptorIndex].Sample(g_SamplerDescriptorHeap[samplerDescriptorIndex], cubeMapData.cubeMapDirections[index]);
+}
+
+template<typename T> T rexMul(T a, T b)
+{
+    return select(min(abs(a), abs(b)) == 0.0, (T)0.0, a * b);
+}
+
+template<typename T> T rexMax(T a, T b)
+{
+    return select(a >= b, a, b);
+}
+
+template<typename T> T rexMin(T a, T b)
+{
+    return select(a < b, a, b);
+}
+
+float rexLogc(float a)
+{
+    float result = log2(a);
+    return result == -REX_INFINITY ? -REX_FLT_MAX : result;
+}
+
+float rexRcpc(float a)
+{
+    float result = 1.0 / a;
+    result = result == -REX_INFINITY ? -REX_FLT_MAX : result;
+    return result == REX_INFINITY ? REX_FLT_MAX : result;
+}
+
+float rexRcpf(float a)
+{
+    float result = 1.0 / a;
+    result = result == REX_INFINITY ? 0.0 : result;
+    return result == -REX_INFINITY ? asfloat(0x80000000) : result;
+}
+
+float rexRsqc(float a)
+{
+    float result = rsqrt(a);
+    result = result == -REX_INFINITY ? -REX_FLT_MAX : result;
+    return result == REX_INFINITY ? REX_FLT_MAX : result;
+}
+
+float rexRsqf(float a)
+{
+    float result = rsqrt(a);
+    result = result == REX_INFINITY ? 0.0 : result;
+    return result == -REX_INFINITY ? asfloat(0x80000000) : result;
+}
+
+int rexAddress(float value)
+{
+    return (int)(isnan(value) ? 255.0 : clamp(value, -256.0, 255.0));
+}
+
+#endif
+)HLSL";
+
+void AddInput(ShaderBindingLayout& layout, ShaderUsage usage, u8 index, u32 location) {
+  VertexInputBinding& input = layout.vertex_inputs.emplace_back();
+  input.usage = usage;
+  input.usage_index = index;
+  input.location = location;
+}
+
+}  // namespace
+
+void GetUsageNames(ShaderUsage usage, std::string_view& semantic, std::string_view& stem) {
+  const size_t index = static_cast<size_t>(usage);
+  const UsageNames& names = kUsageNames[index < kUsageNames.size() ? index : 0];
+  semantic = names.semantic;
+  stem = names.stem;
+}
+
+const VertexInputBinding* ShaderBindingLayout::FindVertexInput(u64 shader_hash, ShaderUsage usage,
+                                                               u8 usage_index) const {
+  for (const VertexInputOverride& override_entry : vertex_input_overrides) {
+    if (override_entry.shader_hash != shader_hash) {
+      continue;
+    }
+    for (const VertexInputBinding& input : override_entry.inputs) {
+      if (input.usage == usage && input.usage_index == usage_index) {
+        return &input;
+      }
+    }
+  }
+  for (const VertexInputBinding& input : vertex_inputs) {
+    if (input.usage == usage && input.usage_index == usage_index) {
+      return &input;
+    }
+  }
+  return nullptr;
+}
+
+ShaderBindingLayout MakeReferenceLayout() {
+  ShaderBindingLayout layout;
+  layout.vertex_constants = {"VertexShaderConstants", "VertexShaderConstants", "b0, space4"};
+  layout.pixel_constants = {"PixelShaderConstants", "PixelShaderConstants", "b1, space4"};
+
+  u32 location = 0;
+  AddInput(layout, ShaderUsage::kPosition, 0, location++);
+  AddInput(layout, ShaderUsage::kPosition, 1, location++);
+  AddInput(layout, ShaderUsage::kBlendWeight, 0, location++);
+  AddInput(layout, ShaderUsage::kBlendIndices, 0, location++);
+  AddInput(layout, ShaderUsage::kNormal, 0, location++);
+  AddInput(layout, ShaderUsage::kTangent, 0, location++);
+  AddInput(layout, ShaderUsage::kBinormal, 0, location++);
+  for (u8 i = 0; i < 4; ++i) {
+    AddInput(layout, ShaderUsage::kTexCoord, i, location++);
+  }
+  AddInput(layout, ShaderUsage::kColor, 0, location++);
+  AddInput(layout, ShaderUsage::kColor, 1, location++);
+
+  for (u8 i = 0; i < 16; ++i) {
+    layout.interpolators.push_back({ShaderUsage::kTexCoord, i, false});
+  }
+  layout.interpolators.push_back({ShaderUsage::kColor, 0, true});
+  layout.interpolators.push_back({ShaderUsage::kColor, 1, true});
+  return layout;
+}
+
+std::string_view GetReferenceShaderHeader() {
+  return kReferenceShaderHeader;
+}
+
+}  // namespace rex::xenos

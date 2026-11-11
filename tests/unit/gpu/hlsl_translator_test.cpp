@@ -1,0 +1,2180 @@
+/**
+ * @file        tests/unit/gpu/hlsl_translator_test.cpp
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <algorithm>
+#include <bit>
+#include <initializer_list>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "gpu/microcode_builder.h"
+#include "gpu/shader_container_builder.h"
+#include "xenos/shader/hlsl_translator.h"
+#include "xenos/shader/shader_binding_layout.h"
+#include "xenos/shader/shader_container.h"
+
+namespace {
+
+using namespace shader_test;
+using rex::gpu::HlslShaderTranslator;
+using rex::xenos::MakeReferenceLayout;
+using rex::xenos::ShaderBindingLayout;
+
+constexpr u32 kExportPosition = 62;
+constexpr u32 kExportPointSize = 63;
+constexpr u32 kExportDepth = 61;
+constexpr u32 kExportAddress = 32;
+
+struct Emitted {
+  bool ok = false;
+  std::string text;
+  std::string error;
+};
+
+Emitted EmitWith(const Program& program, Fixture fixture, const ShaderBindingLayout& layout) {
+  fixture.microcode = program.Words();
+  const Built built = Build(fixture);
+  auto container = rex::xenos::ShaderContainer::Parse(built.bytes);
+  REQUIRE(container.has_value());
+  auto result = HlslShaderTranslator::Translate(*container, layout);
+  Emitted emitted;
+  emitted.ok = result.has_value();
+  if (result) {
+    emitted.text = *result;
+  } else {
+    emitted.error = result.error().message;
+  }
+  INFO(emitted.text);
+  INFO(emitted.error);
+  return emitted;
+}
+
+/** Emits with every instruction in the form the hardware executes it. */
+Emitted Emit(const Program& program, Fixture fixture, ShaderBindingLayout layout) {
+  layout.trim_output = false;
+  return EmitWith(program, std::move(fixture), layout);
+}
+
+Emitted Emit(const Program& program, Fixture fixture = Fixture{}) {
+  return Emit(program, std::move(fixture), MakeReferenceLayout());
+}
+
+/** Emits with what the shader does not need left out. */
+Emitted EmitTrimmed(const Program& program, Fixture fixture = Fixture{}, bool exact = false) {
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.exact_arithmetic = exact;
+  return EmitWith(program, std::move(fixture), layout);
+}
+
+Emitted EmitExact(const Program& program, Fixture fixture = Fixture{}) {
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.exact_arithmetic = true;
+  return Emit(program, std::move(fixture), layout);
+}
+
+/** A program with one exec that ends the shader, holding the given ALU instruction. */
+Program One(const Alu& alu) {
+  Program program;
+  program.Add(Exec(0, 1, Sequence({false}), true));
+  program.AddBody(alu);
+  return program;
+}
+
+Fixture Pixel() {
+  Fixture fixture;
+  fixture.vertex = false;
+  fixture.pixel_outputs = kPixelOutputColor0;
+  return fixture;
+}
+
+Alu VectorOp(AluVectorOpcode opcode, u32 destination = 2, u32 mask = 0b1111) {
+  Alu alu;
+  alu.vector_opcode = opcode;
+  alu.vector_dest = destination;
+  alu.vector_mask = mask;
+  alu.src1_register = 0;
+  alu.src2_register = 1;
+  alu.src3_register = 2;
+  return alu;
+}
+
+/** The scalar operand swizzle that selects a as the component a and b as the component b. */
+u32 ScalarSwizzle(u32 a, u32 b) {
+  return AluSwizzle(b, kY, kZ, a);
+}
+
+Alu ScalarOp(AluScalarOpcode opcode, u32 destination = 2, u32 mask = 0b0001) {
+  Alu alu;
+  alu.scalar_opcode = opcode;
+  alu.scalar_dest = destination;
+  alu.scalar_mask = mask;
+  alu.src3_register = 1;
+  alu.src3_swizzle = ScalarSwizzle(kX, kY);
+  return alu;
+}
+
+bool Has(const std::string& text, std::string_view needle) {
+  return text.find(needle) != std::string::npos;
+}
+
+/** True when a whole line of the text, without its indent, is the statement. */
+bool HasStatement(const std::string& text, std::string_view statement) {
+  size_t start = 0;
+  while (start < text.size()) {
+    size_t end = text.find('\n', start);
+    if (end == std::string::npos) {
+      end = text.size();
+    }
+    size_t first = start;
+    while (first < end && (text[first] == '\t' || text[first] == ' ')) {
+      ++first;
+    }
+    if (std::string_view(text).substr(first, end - first) == statement) {
+      return true;
+    }
+    start = end + 1;
+  }
+  return false;
+}
+
+/** True when the statements appear as whole lines of the text in this order. */
+bool InOrder(const std::string& text, std::initializer_list<std::string_view> statements) {
+  auto wanted = statements.begin();
+  size_t start = 0;
+  while (start < text.size() && wanted != statements.end()) {
+    size_t end = text.find('\n', start);
+    if (end == std::string::npos) {
+      end = text.size();
+    }
+    size_t first = start;
+    while (first < end && (text[first] == '\t' || text[first] == ' ')) {
+      ++first;
+    }
+    if (std::string_view(text).substr(first, end - first) == *wanted) {
+      ++wanted;
+    }
+    start = end + 1;
+  }
+  return wanted == statements.end();
+}
+
+#define CHECK_STATEMENT(text, statement) CHECK(HasStatement((text), (statement)))
+#define CHECK_HAS(text, needle) CHECK(Has((text), (needle)))
+#define CHECK_LACKS(text, needle) CHECK_FALSE(Has((text), (needle)))
+
+}  // namespace
+
+REX_TEST_CASE("The shader file names its type, its hash and the arithmetic mode",
+              "[gpu][shader][hlsl]") {
+  const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)));
+  REQUIRE(vertex.ok);
+  CHECK_HAS(vertex.text, "// vertex shader hash=0x");
+  CHECK_HAS(vertex.text, "arithmetic=plain");
+  CHECK_HAS(vertex.text, "#include \"rexglue_shader.hlsli\"");
+  const Emitted pixel = EmitExact(One(VectorOp(AluVectorOpcode::kAdd)), Pixel());
+  REQUIRE(pixel.ok);
+  CHECK_HAS(pixel.text, "// pixel shader hash=0x");
+  CHECK_HAS(pixel.text, "arithmetic=exact");
+}
+
+REX_TEST_CASE("The layout names the header the file includes", "[gpu][shader][hlsl]") {
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.header = "title_shader.hlsli";
+  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "#include \"title_shader.hlsli\"");
+}
+
+REX_TEST_CASE("The reference header defines every name the translator documents",
+              "[gpu][shader][hlsl]") {
+  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  const ShaderBindingLayout layout = MakeReferenceLayout();
+  for (const char* name : {"REX_FLT_MAX",
+                           "SPEC_CONSTANT_ALPHA_TEST",
+                           "REX_MAX_CUBE_MAP_DIRECTIONS",
+                           "g_PushConstants",
+                           "g_Booleans",
+                           "g_HalfPixelOffset",
+                           "g_AlphaThreshold",
+                           "g_SpecConstants",
+                           "DEFINE_SHARED_CONSTANTS",
+                           "BOOL_BIT",
+                           "g_Texture2DDescriptorHeap",
+                           "g_Texture3DDescriptorHeap",
+                           "g_TextureCubeDescriptorHeap",
+                           "g_SamplerDescriptorHeap",
+                           "tfetch2D",
+                           "tfetch3D",
+                           "tfetchCube",
+                           "getWeights2D",
+                           "getWeights3D",
+                           "CubeMapData",
+                           "cube(",
+                           "rexMul",
+                           "rexMax",
+                           "rexMin",
+                           "rexLogc",
+                           "rexRcpc",
+                           "rexRcpf",
+                           "rexRsqc",
+                           "rexRsqf",
+                           "rexAddress"}) {
+    INFO(name);
+    CHECK_HAS(header, name);
+  }
+  CHECK_HAS(header, layout.vertex_constants.push_member);
+  CHECK_HAS(header, layout.pixel_constants.push_member);
+  CHECK_HAS(header, layout.shared_push_member);
+  CHECK_HAS(header, layout.shared_constants_macro);
+  CHECK_HAS(header, layout.bool_macro);
+}
+
+REX_TEST_CASE("A vector add writes the components of its write mask", "[gpu][shader][hlsl]") {
+  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd, 2, 0b0011)));
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "v = r0 + r1;");
+  CHECK_HAS(emitted.text, "r2.xy = v.xy;");
+  CHECK_LACKS(emitted.text, "r2.z");
+}
+
+REX_TEST_CASE("Operand swizzle, negate and absolute value are applied", "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  alu.src1_register = 0x80 | 3;
+  alu.src1_swizzle = AluSwizzle(kW, kZ, kY, kX);
+  alu.src1_negate = true;
+  alu.src2_swizzle = AluSwizzle(kX, kX, kX, kX);
+  const Emitted emitted = Emit(One(alu));
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "v = -abs(r3.wzyx) + r1.xxxx;");
+}
+
+REX_TEST_CASE("Saturation clamps the stored components only", "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  alu.vector_clamp = true;
+  const Emitted emitted = Emit(One(alu));
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "r2.xyzw = saturate(v);");
+}
+
+REX_TEST_CASE("The vector operations take their plain forms", "[gpu][shader][hlsl]") {
+  struct Case {
+    AluVectorOpcode opcode;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {AluVectorOpcode::kMul, "v = r0 * r1;"},
+      {AluVectorOpcode::kMax, "v = max(r0, r1);"},
+      {AluVectorOpcode::kMin, "v = min(r0, r1);"},
+      {AluVectorOpcode::kSeq, "v = float4(r0 == r1);"},
+      {AluVectorOpcode::kSgt, "v = float4(r0 > r1);"},
+      {AluVectorOpcode::kSge, "v = float4(r0 >= r1);"},
+      {AluVectorOpcode::kSne, "v = float4(r0 != r1);"},
+      {AluVectorOpcode::kFrc, "v = frac(r0);"},
+      {AluVectorOpcode::kTrunc, "v = trunc(r0);"},
+      {AluVectorOpcode::kFloor, "v = floor(r0);"},
+      {AluVectorOpcode::kMad, "v = r0 * r1 + r2;"},
+      {AluVectorOpcode::kCndEq, "v = select(r0 == 0.0, r1, r2);"},
+      {AluVectorOpcode::kCndGe, "v = select(r0 >= 0.0, r1, r2);"},
+      {AluVectorOpcode::kCndGt, "v = select(r0 > 0.0, r1, r2);"},
+      {AluVectorOpcode::kDp4, "v = dot(r0, r1).xxxx;"},
+      {AluVectorOpcode::kDp3, "v = dot(r0.xyz, r1.xyz).xxxx;"},
+      {AluVectorOpcode::kDp2Add, "v = (dot(r0.xy, r1.xy) + r2.x).xxxx;"},
+      {AluVectorOpcode::kMax4, "v = max(max(va.x, va.y), max(va.z, va.w)).xxxx;"},
+      {AluVectorOpcode::kDst, "v = float4(1.0, va.y * vb.y, va.z, vb.w);"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.expected);
+    const Emitted emitted = Emit(One(VectorOp(test.opcode)));
+    REQUIRE(emitted.ok);
+    CHECK_HAS(emitted.text, test.expected);
+    CHECK_HAS(emitted.text, "float4 v;");
+    CHECK_LACKS(emitted.text, "precise");
+  }
+}
+
+REX_TEST_CASE("The exact vector operations follow the console rules", "[gpu][shader][hlsl]") {
+  struct Case {
+    AluVectorOpcode opcode;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {AluVectorOpcode::kMul, "v = rexMul(r0, r1);"},
+      {AluVectorOpcode::kMax, "v = rexMax(r0, r1);"},
+      {AluVectorOpcode::kMin, "v = rexMin(r0, r1);"},
+      {AluVectorOpcode::kDst, "v = float4(1.0, rexMul(va.y, vb.y), va.z, vb.w);"},
+      {AluVectorOpcode::kDp4, "precise float4 p = rexMul(r0, r1);"},
+      {AluVectorOpcode::kDp4, "v = (p.x + p.y + p.z + p.w).xxxx;"},
+      {AluVectorOpcode::kDp3, "v = (p.x + p.y + p.z).xxxx;"},
+      {AluVectorOpcode::kDp2Add, "v = (p.x + p.y + r2.x).xxxx;"},
+      {AluVectorOpcode::kMad, "precise float4 m = rexMul(r0, r1);"},
+      {AluVectorOpcode::kMad, "v = m + r2;"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.expected);
+    const Emitted emitted = EmitExact(One(VectorOp(test.opcode)));
+    REQUIRE(emitted.ok);
+    CHECK_HAS(emitted.text, test.expected);
+    CHECK_HAS(emitted.text, "precise float4 v;");
+  }
+}
+
+REX_TEST_CASE("The set predicate operations store the predicate and the pushed value",
+              "[gpu][shader][hlsl]") {
+  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kSetpGtPush)));
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "bool vp = va.w == 0.0 && vb.w > 0.0;");
+  CHECK_HAS(emitted.text, "v = (((va.x == 0.0 && vb.x > 0.0) ? -1.0 : va.x) + 1.0).xxxx;");
+  CHECK_HAS(emitted.text, "p0 = vp;");
+}
+
+REX_TEST_CASE("The maxa operation sets the address register", "[gpu][shader][hlsl]") {
+  const Emitted plain = Emit(One(VectorOp(AluVectorOpcode::kMaxA)));
+  REQUIRE(plain.ok);
+  CHECK_HAS(plain.text, "v = max(va, vb);");
+  CHECK_HAS(plain.text, "a0 = (int)clamp(floor(va.w + 0.5), -256.0, 255.0);");
+  const Emitted exact = EmitExact(One(VectorOp(AluVectorOpcode::kMaxA)));
+  REQUIRE(exact.ok);
+  CHECK_HAS(exact.text, "v = rexMax(va, vb);");
+  CHECK_HAS(exact.text, "a0 = rexAddress(floor(va.w + 0.5));");
+}
+
+REX_TEST_CASE("A cube operation keeps the direction for the cube fetch", "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kCube);
+  alu.src1_swizzle = AluSwizzle(kZ, kZ, kX, kY);
+  const Emitted emitted = Emit(One(alu), Pixel());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "v = cube(float4((r0.zzxy).zwx, 0.0), cubeMapData);");
+  CHECK_HAS(emitted.text, "CubeMapData cubeMapData = (CubeMapData)0;");
+}
+
+REX_TEST_CASE("The kill operations discard when the comparison holds", "[gpu][shader][hlsl]") {
+  const Emitted vector = Emit(One(VectorOp(AluVectorOpcode::kKillGt)), Pixel());
+  REQUIRE(vector.ok);
+  CHECK_HAS(vector.text, "bool vk = any(r0 > r1);");
+  CHECK_HAS(vector.text, "v = (vk ? 1.0 : 0.0).xxxx;");
+  CHECK_HAS(vector.text, "discard;");
+  const Emitted scalar = Emit(One(ScalarOp(AluScalarOpcode::kKillsOne)), Pixel());
+  REQUIRE(scalar.ok);
+  CHECK_HAS(scalar.text, "bool sk = r1.x == 1.0;");
+  CHECK_HAS(scalar.text, "s = sk ? 1.0 : 0.0;");
+  CHECK_HAS(scalar.text, "discard;");
+}
+
+REX_TEST_CASE("The scalar operations take their plain forms", "[gpu][shader][hlsl]") {
+  struct Case {
+    AluScalarOpcode opcode;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {AluScalarOpcode::kAdds, "s = r1.x + r1.y;"},
+      {AluScalarOpcode::kSubs, "s = r1.x - r1.y;"},
+      {AluScalarOpcode::kAddsPrev, "s = r1.x + ps;"},
+      {AluScalarOpcode::kSubsPrev, "s = r1.x - ps;"},
+      {AluScalarOpcode::kMuls, "s = r1.x * r1.y;"},
+      {AluScalarOpcode::kMulsPrev, "s = r1.x * ps;"},
+      {AluScalarOpcode::kMulsPrev2, "s = r1.x * ps;"},
+      {AluScalarOpcode::kMaxs, "s = max(r1.x, r1.y);"},
+      {AluScalarOpcode::kMins, "s = min(r1.x, r1.y);"},
+      {AluScalarOpcode::kSeqs, "s = (r1.x == 0.0) ? 1.0 : 0.0;"},
+      {AluScalarOpcode::kSgts, "s = (r1.x > 0.0) ? 1.0 : 0.0;"},
+      {AluScalarOpcode::kSges, "s = (r1.x >= 0.0) ? 1.0 : 0.0;"},
+      {AluScalarOpcode::kSnes, "s = (r1.x != 0.0) ? 1.0 : 0.0;"},
+      {AluScalarOpcode::kFrcs, "s = frac(r1.x);"},
+      {AluScalarOpcode::kTruncs, "s = trunc(r1.x);"},
+      {AluScalarOpcode::kFloors, "s = floor(r1.x);"},
+      {AluScalarOpcode::kExp, "s = exp2(r1.x);"},
+      {AluScalarOpcode::kLogc, "s = clamp(log2(r1.x), -REX_FLT_MAX, REX_FLT_MAX);"},
+      {AluScalarOpcode::kLog, "s = clamp(log2(r1.x), -REX_FLT_MAX, REX_FLT_MAX);"},
+      {AluScalarOpcode::kRcp, "s = clamp(rcp(r1.x), -REX_FLT_MAX, REX_FLT_MAX);"},
+      {AluScalarOpcode::kRcpc, "s = clamp(rcp(r1.x), -REX_FLT_MAX, REX_FLT_MAX);"},
+      {AluScalarOpcode::kRcpf, "s = clamp(rcp(r1.x), -REX_FLT_MAX, REX_FLT_MAX);"},
+      {AluScalarOpcode::kRsq, "s = clamp(rsqrt(r1.x), -REX_FLT_MAX, REX_FLT_MAX);"},
+      {AluScalarOpcode::kSqrt, "s = sqrt(r1.x);"},
+      {AluScalarOpcode::kSin, "s = sin(r1.x);"},
+      {AluScalarOpcode::kCos, "s = cos(r1.x);"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.expected);
+    const Emitted emitted = Emit(One(ScalarOp(test.opcode)));
+    REQUIRE(emitted.ok);
+    CHECK_HAS(emitted.text, test.expected);
+    CHECK_HAS(emitted.text, "float s;");
+    CHECK_HAS(emitted.text, "ps = s;");
+  }
+}
+
+REX_TEST_CASE("The exact scalar operations follow the console rules", "[gpu][shader][hlsl]") {
+  struct Case {
+    AluScalarOpcode opcode;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {AluScalarOpcode::kMuls, "s = rexMul(r1.x, r1.y);"},
+      {AluScalarOpcode::kMulsPrev, "s = rexMul(r1.x, ps);"},
+      {AluScalarOpcode::kMulsPrev2,
+       "s = (ps != -REX_FLT_MAX && isfinite(ps) && isfinite(r1.y) && r1.y > 0.0) ? "
+       "rexMul(r1.x, ps) : -REX_FLT_MAX;"},
+      {AluScalarOpcode::kMaxs, "s = rexMax(r1.x, r1.y);"},
+      {AluScalarOpcode::kMins, "s = rexMin(r1.x, r1.y);"},
+      {AluScalarOpcode::kLogc, "s = rexLogc(r1.x);"},
+      {AluScalarOpcode::kLog, "s = log2(r1.x);"},
+      {AluScalarOpcode::kRcpc, "s = rexRcpc(r1.x);"},
+      {AluScalarOpcode::kRcpf, "s = rexRcpf(r1.x);"},
+      {AluScalarOpcode::kRcp, "s = 1.0 / r1.x;"},
+      {AluScalarOpcode::kRsqc, "s = rexRsqc(r1.x);"},
+      {AluScalarOpcode::kRsqf, "s = rexRsqf(r1.x);"},
+      {AluScalarOpcode::kRsq, "s = rsqrt(r1.x);"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.expected);
+    const Emitted emitted = EmitExact(One(ScalarOp(test.opcode)));
+    REQUIRE(emitted.ok);
+    CHECK_HAS(emitted.text, test.expected);
+    CHECK_HAS(emitted.text, "precise float s;");
+  }
+}
+
+REX_TEST_CASE("The scalar set predicate operations store the predicate", "[gpu][shader][hlsl]") {
+  struct Case {
+    AluScalarOpcode opcode;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {AluScalarOpcode::kSetpEq, "bool sp = r1.x == 0.0;"},
+      {AluScalarOpcode::kSetpNe, "bool sp = r1.x != 0.0;"},
+      {AluScalarOpcode::kSetpGt, "bool sp = r1.x > 0.0;"},
+      {AluScalarOpcode::kSetpGe, "bool sp = r1.x >= 0.0;"},
+      {AluScalarOpcode::kSetpInv, "s = sp ? 0.0 : ((sa == 0.0) ? 1.0 : sa);"},
+      {AluScalarOpcode::kSetpPop, "float st = r1.x - 1.0;"},
+      {AluScalarOpcode::kSetpRstr, "s = sp ? 0.0 : sa;"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.expected);
+    const Emitted emitted = Emit(One(ScalarOp(test.opcode)));
+    REQUIRE(emitted.ok);
+    CHECK_HAS(emitted.text, test.expected);
+    CHECK_HAS(emitted.text, "p0 = sp;");
+  }
+  const Emitted clear = Emit(One(ScalarOp(AluScalarOpcode::kSetpClr)));
+  REQUIRE(clear.ok);
+  CHECK_HAS(clear.text, "s = REX_FLT_MAX;");
+  CHECK_HAS(clear.text, "p0 = false;");
+}
+
+REX_TEST_CASE("The scalar maxas operations set the address register", "[gpu][shader][hlsl]") {
+  const Emitted rounded = Emit(One(ScalarOp(AluScalarOpcode::kMaxAs)));
+  REQUIRE(rounded.ok);
+  CHECK_HAS(rounded.text, "a0 = (int)clamp(floor(sa + 0.5), -256.0, 255.0);");
+  const Emitted floored = Emit(One(ScalarOp(AluScalarOpcode::kMaxAsf)));
+  REQUIRE(floored.ok);
+  CHECK_HAS(floored.text, "a0 = (int)clamp(floor(sa), -256.0, 255.0);");
+  const Emitted exact = EmitExact(One(ScalarOp(AluScalarOpcode::kMaxAs)));
+  REQUIRE(exact.ok);
+  CHECK_HAS(exact.text, "a0 = rexAddress(floor(sa + 0.5));");
+}
+
+REX_TEST_CASE("A scalar operation with a constant takes the constant as its left operand",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.constants = {{"g_Scale", ConstantRegisterSet::kFloat, 4, 1}};
+  Alu alu = ScalarOp(AluScalarOpcode::kMulsc0);
+  alu.src3_register = 4;
+  alu.src3_temp = false;
+  // The temporary register 4 sits in bits 2 to 5 of the swizzle field, and the constant uses W.
+  alu.src3_swizzle = (4u << 0) | (((kX - 3) & 3u) << 6);
+  const Emitted plain = Emit(One(alu), fixture);
+  REQUIRE(plain.ok);
+  CHECK_HAS(plain.text, "s = g_Scale.x * r");
+  const Emitted exact = EmitExact(One(alu), fixture);
+  REQUIRE(exact.ok);
+  CHECK_HAS(exact.text, "s = rexMul(g_Scale.x, r");
+}
+
+REX_TEST_CASE("Both halves of a paired instruction compute before either is stored",
+              "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kMul, 1, 0b1111);
+  alu.scalar_opcode = AluScalarOpcode::kAdds;
+  alu.scalar_dest = 3;
+  alu.scalar_mask = 0b0001;
+  alu.src3_register = 1;
+  alu.src3_swizzle = ScalarSwizzle(kX, kY);
+  const Emitted emitted = Emit(One(alu));
+  REQUIRE(emitted.ok);
+  const size_t scalar = emitted.text.find("s = r1.x + r1.y;");
+  const size_t vector_store = emitted.text.find("r1.xyzw = v;");
+  REQUIRE(scalar != std::string::npos);
+  REQUIRE(vector_store != std::string::npos);
+  CHECK(scalar < vector_store);
+  CHECK_HAS(emitted.text, "r3.x = s;");
+  CHECK_HAS(emitted.text, "ps = s;");
+}
+
+REX_TEST_CASE("A half that writes nothing is skipped, so register 0 filler reads nothing",
+              "[gpu][shader][hlsl]") {
+  // The compiler pairs a real scalar operation with a vector max on r0 with an empty mask.
+  Alu alu = ScalarOp(AluScalarOpcode::kMuls);
+  alu.vector_opcode = AluVectorOpcode::kMax;
+  alu.vector_mask = 0;
+  const Emitted emitted = Emit(One(alu));
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "s = r1.x * r1.y;");
+  CHECK_LACKS(emitted.text, "float4 v;");
+  CHECK_LACKS(emitted.text, "max(");
+}
+
+REX_TEST_CASE("A float constant takes the name and the register of the constant table",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.constants = {{"g_Color", ConstantRegisterSet::kFloat, 4, 1}};
+  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  alu.src1_register = 4;
+  alu.src1_temp = false;
+  const Emitted emitted = Emit(One(alu), fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "v = g_Color + r1;");
+  CHECK_HAS(emitted.text,
+            "#define g_Color vk::RawBufferLoad<float4>(g_PushConstants.VertexShaderConstants + "
+            "64, 0x10)");
+  CHECK_HAS(emitted.text, "cbuffer VertexShaderConstants : register(b0, space4)");
+  CHECK_HAS(emitted.text, "float4 g_Color : packoffset(c4);");
+}
+
+REX_TEST_CASE("The pixel stage reads its own constant block", "[gpu][shader][hlsl]") {
+  Fixture fixture = Pixel();
+  fixture.constants = {{"g_Tint", ConstantRegisterSet::kFloat, 2, 1}};
+  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  alu.src1_register = 2;
+  alu.src1_temp = false;
+  const Emitted emitted = Emit(One(alu), fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "g_PushConstants.PixelShaderConstants + 32, 0x10)");
+  CHECK_HAS(emitted.text, "cbuffer PixelShaderConstants : register(b1, space4)");
+}
+
+REX_TEST_CASE("An element of a constant array reads by its offset from the first register",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.constants = {{"g_Matrix", ConstantRegisterSet::kFloat, 10, 4}};
+  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  alu.src1_register = 12;
+  alu.src1_temp = false;
+  const Emitted emitted = Emit(One(alu), fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "v = g_Matrix(2) * r1;");
+  CHECK_HAS(emitted.text, "#define g_Matrix(INDEX) select((uint)(INDEX) < 4u, vk::RawBufferLoad");
+  CHECK_HAS(emitted.text, "float4 g_Matrix[4] : packoffset(c10);");
+  CHECK_HAS(emitted.text,
+            "#define g_Matrix(INDEX) select((uint)(INDEX) < 4u, g_Matrix[min((uint)(INDEX), "
+            "3u)], 0.0)");
+}
+
+REX_TEST_CASE("Every relative operand indexes with the address register", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.constants = {{"g_Matrix", ConstantRegisterSet::kFloat, 10, 8}};
+  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  alu.src1_register = 10;
+  alu.src1_temp = false;
+  alu.src2_register = 13;
+  alu.src2_temp = false;
+  alu.const_0_relative = true;
+  alu.const_1_relative = true;
+  alu.const_address_register_relative = true;
+  const Emitted emitted = Emit(One(alu), fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "v = g_Matrix(a0) + g_Matrix(a0 + 3);");
+}
+
+REX_TEST_CASE("A loop relative constant indexes with the loop counter", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.constants = {{"g_Matrix", ConstantRegisterSet::kFloat, 10, 8}};
+  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  alu.src1_register = 11;
+  alu.src1_temp = false;
+  alu.const_0_relative = true;
+  const Emitted emitted = Emit(One(alu), fixture);
+  REQUIRE(emitted.ok);
+  // Outside any loop the loop address is zero.
+  CHECK_HAS(emitted.text, "v = g_Matrix(0 + 1) * r1;");
+  CHECK_LACKS(emitted.text, "loopAddress");
+}
+
+REX_TEST_CASE("A relative read of a single constant is bounded by one register",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.constants = {{"g_One", ConstantRegisterSet::kFloat, 6, 1}};
+  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  alu.src1_register = 6;
+  alu.src1_temp = false;
+  alu.const_0_relative = true;
+  alu.const_address_register_relative = true;
+  const Emitted emitted = Emit(One(alu), fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "select((uint)(a0) < 1u, g_One, 0.0)");
+}
+
+REX_TEST_CASE("A literal from the container is a local constant", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.floats = {{20, {0x3F800000, 0x40000000, 0x40400000, 0x40800000}}};
+  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  alu.src1_register = 20;
+  alu.src1_temp = false;
+  const Emitted emitted = Emit(One(alu), fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text,
+            "float4 c20 = asfloat(uint4(0x3F800000u, 0x40000000u, 0x40400000u, 0x40800000u));");
+  CHECK_HAS(emitted.text, "v = c20 * r1;");
+}
+
+REX_TEST_CASE("A pixel literal uses the register the microcode reads", "[gpu][shader][hlsl]") {
+  Fixture fixture = Pixel();
+  fixture.floats = {{256 + 7, {0x3F800000, 0, 0, 0}}};
+  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  alu.src1_register = 7;
+  alu.src1_temp = false;
+  const Emitted emitted = Emit(One(alu), fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "float4 c7 = asfloat(");
+  CHECK_HAS(emitted.text, "v = c7 + r1;");
+}
+
+REX_TEST_CASE("A register with no table entry and no literal reads the stage block by index",
+              "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  alu.src1_register = 30;
+  alu.src1_temp = false;
+  const Emitted emitted = Emit(One(alu));
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "v = c30 + r1;");
+  CHECK_HAS(emitted.text, "float4 c30 : packoffset(c30);");
+  CHECK_HAS(emitted.text,
+            "#define c30 vk::RawBufferLoad<float4>(g_PushConstants.VertexShaderConstants + 480");
+}
+
+REX_TEST_CASE("A relative read outside the constant table is refused", "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  alu.src1_register = 30;
+  alu.src1_temp = false;
+  alu.const_0_relative = true;
+  alu.const_address_register_relative = true;
+  const Emitted emitted = Emit(One(alu));
+  CHECK_FALSE(emitted.ok);
+  CHECK_HAS(emitted.error, "relative addressing of a constant outside the constant table");
+}
+
+REX_TEST_CASE("An instruction predicate wraps the instruction", "[gpu][shader][hlsl]") {
+  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  alu.predicated = true;
+  alu.predicate_condition = true;
+  const Emitted taken = Emit(One(alu));
+  REQUIRE(taken.ok);
+  CHECK_HAS(taken.text, "if (p0)");
+  alu.predicate_condition = false;
+  const Emitted not_taken = Emit(One(alu));
+  REQUIRE(not_taken.ok);
+  CHECK_HAS(not_taken.text, "if (!p0)");
+}
+
+REX_TEST_CASE("A conditional exec tests its bool constant", "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(CondExec(5, true, 0, 1, Sequence({false}), true));
+  program.Add(CondExec(130, false, 1, 1, Sequence({false})));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  program.AddBody(VectorOp(AluVectorOpcode::kMul));
+  const Emitted emitted = Emit(program);
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text, "if (BOOL_BIT(5))");
+  CHECK_STATEMENT(emitted.text, "if (!BOOL_BIT(130))");
+  // An exec that ends the shader ends it inside its condition. The shader goes on past this end,
+  // so the end finishes the shader itself.
+  CHECK(InOrder(emitted.text, {"if (BOOL_BIT(5))", "{", "r2.xyzw = v;",
+                               "oPos.xy += g_HalfPixelOffset * oPos.w;", "return;", "}"}));
+  CHECK_LACKS(emitted.text, "switch (pc)");
+}
+
+REX_TEST_CASE("A predicated exec tests the predicate", "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(PredExec(true, 0, 1, Sequence({false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  const Emitted emitted = Emit(program);
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text, {"if (p0)", "{", "r2.xyzw = v;", "}"}));
+  // The last end of the program falls out of the body into the epilogue.
+  CHECK_LACKS(emitted.text, "return;");
+  CHECK_LACKS(emitted.text, "break;");
+}
+
+REX_TEST_CASE("A program without jumps is plain statements", "[gpu][shader][hlsl]") {
+  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)));
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text, {"r2.xyzw = v;", "oPos.xy += g_HalfPixelOffset * oPos.w;", "}"}));
+  CHECK_LACKS(emitted.text, "do");
+  CHECK_LACKS(emitted.text, "while");
+  CHECK_LACKS(emitted.text, "switch (pc)");
+  CHECK_LACKS(emitted.text, "return;");
+}
+
+REX_TEST_CASE("A conditional jump over code becomes an if on the opposite test",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Jump(2, false, false, 7, true));
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(Exec(1, 1, Sequence({false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  const Emitted emitted = Emit(program);
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text, {"if (!BOOL_BIT(7))", "{", "r2.xyzw = v;", "}", "r3.xyzw = v;"}));
+  CHECK_LACKS(emitted.text, "switch (pc)");
+  CHECK_LACKS(emitted.text, "pc");
+
+  // A jump on the predicate, taken when the predicate is clear.
+  Program predicated;
+  predicated.Add(Jump(2, false, true, 0, false));
+  predicated.Add(Exec(0, 1, Sequence({false})));
+  predicated.Add(Exec(1, 1, Sequence({false}), true));
+  predicated.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  predicated.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  const Emitted on_predicate = Emit(predicated);
+  REQUIRE(on_predicate.ok);
+  CHECK(InOrder(on_predicate.text, {"if (p0)", "{", "r2.xyzw = v;", "}", "r3.xyzw = v;"}));
+}
+
+REX_TEST_CASE("A jump that ends a then block and goes to the next instruction does nothing",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Jump(3, false, false, 7, true));
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(Jump(3, true, false, 0, false));
+  program.Add(Exec(1, 1, Sequence({false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  const Emitted emitted = Emit(program);
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text, {"if (!BOOL_BIT(7))", "{", "r2.xyzw = v;", "}", "r3.xyzw = v;"}));
+  CHECK_FALSE(HasStatement(emitted.text, "else"));
+  CHECK_LACKS(emitted.text, "switch (pc)");
+}
+
+REX_TEST_CASE("A then block that ends in a jump over an else block gets an else",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Jump(3, false, false, 7, true));
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(Jump(4, true, false, 0, false));
+  program.Add(Exec(1, 1, Sequence({false})));
+  program.Add(Exec(2, 1, Sequence({false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 4));
+  const Emitted emitted = Emit(program);
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text, {"if (!BOOL_BIT(7))", "{", "r2.xyzw = v;", "}", "else", "{",
+                               "r3.xyzw = v;", "}", "r4.xyzw = v;"}));
+  CHECK_LACKS(emitted.text, "switch (pc)");
+}
+
+REX_TEST_CASE("An exit jump retargeted at an enclosing merge point is structured",
+              "[gpu][shader][hlsl]") {
+  // The inner then block jumps to the merge point of the outer diamond.
+  Program program;
+  program.Add(Jump(7, false, false, 1, true));
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(Jump(5, false, false, 2, true));
+  program.Add(Exec(1, 1, Sequence({false})));
+  program.Add(Jump(9, true, false, 0, false));
+  program.Add(Exec(2, 1, Sequence({false})));
+  program.Add(Jump(9, true, false, 0, false));
+  program.Add(Exec(3, 1, Sequence({false})));
+  program.Add(Exec(4, 1, Sequence({false})));
+  program.Add(Exec(5, 1, Sequence({false}), true));
+  for (u32 i = 0; i < 6; ++i) {
+    program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2 + i));
+  }
+  const Emitted emitted = Emit(program);
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text, {"if (!BOOL_BIT(1))", "{", "r2.xyzw = v;", "if (!BOOL_BIT(2))", "{",
+                               "r3.xyzw = v;", "}", "else", "{", "r4.xyzw = v;", "}", "}", "else",
+                               "{", "r5.xyzw = v;", "r6.xyzw = v;", "}", "r7.xyzw = v;"}));
+  CHECK_LACKS(emitted.text, "switch (pc)");
+}
+
+REX_TEST_CASE("Nested diamonds are structured", "[gpu][shader][hlsl]") {
+  // A diamond in the then block and another in the else block of an outer diamond.
+  Program program;
+  program.Add(Jump(6, false, false, 1, true));
+  program.Add(Jump(4, false, false, 2, true));
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(Jump(5, true, false, 0, false));
+  program.Add(Exec(1, 1, Sequence({false})));
+  program.Add(Jump(10, true, false, 0, false));
+  program.Add(Jump(9, false, false, 3, true));
+  program.Add(Exec(2, 1, Sequence({false})));
+  program.Add(Jump(10, true, false, 0, false));
+  program.Add(Exec(3, 1, Sequence({false})));
+  program.Add(Exec(4, 1, Sequence({false}), true));
+  for (u32 i = 0; i < 5; ++i) {
+    program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2 + i));
+  }
+  const Emitted emitted = Emit(program);
+  REQUIRE(emitted.ok);
+  CHECK_LACKS(emitted.text, "switch (pc)");
+  CHECK(InOrder(emitted.text, {"if (!BOOL_BIT(1))",
+                               "{",
+                               "if (!BOOL_BIT(2))",
+                               "{",
+                               "r2.xyzw = v;",
+                               "}",
+                               "else",
+                               "{",
+                               "r3.xyzw = v;",
+                               "}",
+                               "}",
+                               "else",
+                               "{",
+                               "if (!BOOL_BIT(3))",
+                               "{",
+                               "r4.xyzw = v;",
+                               "}",
+                               "else",
+                               "{",
+                               "r5.xyzw = v;",
+                               "}",
+                               "}",
+                               "r6.xyzw = v;"}));
+}
+
+REX_TEST_CASE("A jump to the merge point from inside a then block is an early exit",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Jump(4, false, false, 1, true));
+  program.Add(Jump(5, false, false, 2, true));
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(Jump(5, true, false, 0, false));
+  program.Add(Exec(1, 1, Sequence({false})));
+  program.Add(Exec(2, 1, Sequence({false}), true));
+  for (u32 i = 0; i < 3; ++i) {
+    program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2 + i));
+  }
+  const Emitted emitted = Emit(program);
+  REQUIRE(emitted.ok);
+  CHECK_LACKS(emitted.text, "switch (pc)");
+  CHECK(InOrder(emitted.text, {"if (!BOOL_BIT(1))", "{", "if (!BOOL_BIT(2))", "{", "r2.xyzw = v;",
+                               "}", "}", "else", "{", "r3.xyzw = v;", "}", "r4.xyzw = v;"}));
+}
+
+REX_TEST_CASE("An end that is not the last instruction finishes the shader itself",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Jump(3, false, false, 1, true));
+  program.Add(Exec(0, 1, Sequence({false}), true));
+  program.Add(Jump(4, true, false, 0, false));
+  program.Add(Exec(1, 1, Sequence({false})));
+  program.Add(Exec(2, 1, Sequence({false}), true));
+  for (u32 i = 0; i < 3; ++i) {
+    program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2 + i));
+  }
+  const Emitted vertex = Emit(program);
+  REQUIRE(vertex.ok);
+  CHECK(InOrder(vertex.text,
+                {"if (!BOOL_BIT(1))", "{", "r2.xyzw = v;", "oPos.xy += g_HalfPixelOffset * oPos.w;",
+                 "return;", "}", "else", "{", "r3.xyzw = v;", "}", "r4.xyzw = v;",
+                 "oPos.xy += g_HalfPixelOffset * oPos.w;"}));
+  CHECK_LACKS(vertex.text, "switch (pc)");
+
+  Fixture fixture = Pixel();
+  const Emitted pixel = Emit(program, fixture);
+  REQUIRE(pixel.ok);
+  CHECK(InOrder(pixel.text,
+                {"if (!BOOL_BIT(1))", "{", "r2.xyzw = v;", "[branch] if (g_SpecConstants() & 0x2)",
+                 "{", "clip(oC0.w - g_AlphaThreshold);", "}", "return;", "}"}));
+}
+
+REX_TEST_CASE("A jump backwards has no structured form and runs in the program counter loop",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(Jump(0, false, false, 1, true));
+  program.Add(Exec(1, 1, Sequence({false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  const Emitted emitted = Emit(program);
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text, {"uint pc = 0u;", "while (true)", "switch (pc)", "case 0:",
+                               "r2.xyzw = v;", "if (BOOL_BIT(1))", "pc = 0u;", "continue;"}));
+}
+
+REX_TEST_CASE("A jump over code that is not an if has no structured form", "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(Jump(3, true, false, 0, false));
+  program.Add(Exec(1, 1, Sequence({false})));
+  program.Add(Exec(2, 1, Sequence({false}), true));
+  for (u32 i = 0; i < 3; ++i) {
+    program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2 + i));
+  }
+  const Emitted emitted = Emit(program);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "while (true)");
+  CHECK_HAS(emitted.text, "switch (pc)");
+  CHECK_HAS(emitted.text, "case 0:");
+  CHECK_HAS(emitted.text, "case 3:");
+  CHECK_HAS(emitted.text, "pc = 3u;");
+  CHECK_HAS(emitted.text, "continue;");
+  // An end in the program counter loop leaves the loop.
+  CHECK_HAS(emitted.text, "break;");
+}
+
+REX_TEST_CASE("A loop is a for over the count of its loop constant", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  // Count 4, start 2, step 3, in the bytes of the loop constant from the lowest up.
+  fixture.ints = {{8992 + 7 * 4, {0x00030204}}};
+  Program program;
+  program.Add(LoopStart(7, 3));
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(LoopEnd(7, 1));
+  program.Add(Exec(1, 1, Sequence({false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(AluVectorOpcode::kMul, 3));
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "int4 i7 = int4(4, 2, 3, 0);");
+  CHECK(InOrder(emitted.text,
+                {"for (uint loopIndex1 = 0u; loopIndex1 < (uint(i7.x) & 0xFFu); ++loopIndex1)", "{",
+                 "r2.xyzw = v;", "}", "r3.xyzw = v;"}));
+  // Nothing in the body reads the loop address, so the loop declares none.
+  CHECK_LACKS(emitted.text, "loopAddress");
+  CHECK_LACKS(emitted.text, "loopCount");
+  CHECK_LACKS(emitted.text, "switch (pc)");
+}
+
+REX_TEST_CASE("A loop address read gets the start and the step of the loop constant",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.constants = {{"g_Matrix", ConstantRegisterSet::kFloat, 10, 8}};
+  fixture.ints = {{8992 + 7 * 4, {0x00030204}}};
+  Alu read = VectorOp(AluVectorOpcode::kAdd, 2);
+  read.src1_register = 10;
+  read.src1_temp = false;
+  read.const_0_relative = true;
+  read.const_address_register_relative = false;
+  Program program;
+  program.Add(LoopStart(7, 3));
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(LoopEnd(7, 1));
+  program.Add(Exec(1, 1, Sequence({false}), true));
+  program.AddBody(read);
+  program.AddBody(VectorOp(AluVectorOpcode::kMul, 3));
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text,
+                {"{", "int loopBase1 = i7.y & 0xFF;",
+                 "for (uint loopIndex1 = 0u; loopIndex1 < (uint(i7.x) & 0xFFu); ++loopIndex1)", "{",
+                 "int loopAddress1 = loopBase1 + int(loopIndex1) * i7.z;"}));
+  CHECK_HAS(emitted.text, "g_Matrix(loopAddress1)");
+  CHECK_LACKS(emitted.text, "loopAddress.x");
+  CHECK_LACKS(emitted.text, "switch (pc)");
+}
+
+REX_TEST_CASE("A repeated loop starts at the loop address of the loop around it",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.constants = {{"g_Matrix", ConstantRegisterSet::kFloat, 10, 8}};
+  fixture.ints = {{8992 + 3 * 4, {0x00010003}}, {8992 + 4 * 4, {0x00010302}}};
+  Alu read = VectorOp(AluVectorOpcode::kAdd, 2);
+  read.src1_register = 10;
+  read.src1_temp = false;
+  read.const_0_relative = true;
+  read.const_address_register_relative = false;
+  Program program;
+  program.Add(LoopStart(3, 5));
+  program.Add(LoopStart(4, 4, true));
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(LoopEnd(4, 2));
+  program.Add(LoopEnd(3, 1));
+  program.Add(Exec(1, 1, Sequence({false}), true));
+  program.AddBody(read);
+  program.AddBody(VectorOp(AluVectorOpcode::kMul, 3));
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(
+      emitted.text,
+      {"int loopBase1 = i3.y & 0xFF;",
+       "for (uint loopIndex1 = 0u; loopIndex1 < (uint(i3.x) & 0xFFu); ++loopIndex1)",
+       "int loopAddress1 = loopBase1 + int(loopIndex1) * i3.z;", "int loopBase2 = loopAddress1;",
+       "for (uint loopIndex2 = 0u; loopIndex2 < (uint(i4.x) & 0xFFu); ++loopIndex2)",
+       "int loopAddress2 = loopBase2 + int(loopIndex2) * i4.z;", "r2.xyzw = v;"}));
+  CHECK_HAS(emitted.text, "g_Matrix(loopAddress2)");
+  CHECK_LACKS(emitted.text, "switch (pc)");
+}
+
+REX_TEST_CASE("A predicated break leaves the loop after the body", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.ints = {{8992 + 3 * 4, {0x00010003}}};
+  Program program;
+  program.Add(LoopStart(3, 3));
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(LoopEnd(3, 1, true, false));
+  program.Add(Exec(1, 1, Sequence({false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(AluVectorOpcode::kMul, 3));
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text,
+                {"for (uint loopIndex1 = 0u; loopIndex1 < (uint(i3.x) & 0xFFu); ++loopIndex1)", "{",
+                 "r2.xyzw = v;", "if (!p0)", "break;", "}", "r3.xyzw = v;"}));
+  CHECK_LACKS(emitted.text, "switch (pc)");
+}
+
+REX_TEST_CASE("A loop inside an if and an if inside a loop are structured", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.ints = {{8992 + 7 * 4, {0x00000004}}};
+  // A loop in the then block of an if.
+  Program loop_in_if;
+  loop_in_if.Add(Jump(5, false, false, 1, true));
+  loop_in_if.Add(LoopStart(7, 4));
+  loop_in_if.Add(Exec(0, 1, Sequence({false})));
+  loop_in_if.Add(LoopEnd(7, 2));
+  loop_in_if.Add(Exec(1, 1, Sequence({false}), true));
+  loop_in_if.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  loop_in_if.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  const Emitted first = Emit(loop_in_if, fixture);
+  REQUIRE(first.ok);
+  CHECK_LACKS(first.text, "switch (pc)");
+  CHECK(InOrder(first.text,
+                {"if (!BOOL_BIT(1))", "{",
+                 "for (uint loopIndex1 = 0u; loopIndex1 < (uint(i7.x) & 0xFFu); ++loopIndex1)", "{",
+                 "r2.xyzw = v;", "}", "}", "r3.xyzw = v;"}));
+
+  // An if in the body of a loop.
+  Program if_in_loop;
+  if_in_loop.Add(LoopStart(7, 5));
+  if_in_loop.Add(Jump(3, false, false, 1, true));
+  if_in_loop.Add(Exec(0, 1, Sequence({false})));
+  if_in_loop.Add(Exec(1, 1, Sequence({false})));
+  if_in_loop.Add(LoopEnd(7, 1));
+  if_in_loop.Add(Exec(2, 1, Sequence({false}), true));
+  if_in_loop.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  if_in_loop.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  if_in_loop.AddBody(VectorOp(AluVectorOpcode::kAdd, 4));
+  const Emitted second = Emit(if_in_loop, fixture);
+  REQUIRE(second.ok);
+  CHECK_LACKS(second.text, "switch (pc)");
+  CHECK(InOrder(
+      second.text,
+      {"for (uint loopIndex1 = 0u; loopIndex1 < (uint(i7.x) & 0xFFu); ++loopIndex1)", "{",
+       "if (!BOOL_BIT(1))", "{", "r2.xyzw = v;", "}", "r3.xyzw = v;", "}", "r4.xyzw = v;"}));
+}
+
+REX_TEST_CASE("An end inside a loop finishes the shader itself", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.ints = {{8992 + 7 * 4, {0x00000004}}};
+  Program program;
+  program.Add(LoopStart(7, 3));
+  program.Add(CondExec(1, true, 0, 1, Sequence({false}), true));
+  program.Add(LoopEnd(7, 1));
+  program.Add(Exec(1, 1, Sequence({false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text,
+                {"for (uint loopIndex1 = 0u; loopIndex1 < (uint(i7.x) & 0xFFu); ++loopIndex1)", "{",
+                 "if (BOOL_BIT(1))", "{", "r2.xyzw = v;", "oPos.xy += g_HalfPixelOffset * oPos.w;",
+                 "return;", "}", "}", "r3.xyzw = v;"}));
+}
+
+REX_TEST_CASE("Loops with an address that does not follow the loop run in the program counter loop",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  // Count 4, start 2, step 3, in the bytes of the loop constant from the lowest up.
+  fixture.ints = {{8992 + 7 * 4, {0x00030204}}};
+  Program program;
+  program.Add(LoopStart(7, 4));
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(LoopEnd(7, 1));
+  program.Add(Exec(1, 1, Sequence({false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  program.AddBody(VectorOp(AluVectorOpcode::kMul));
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "int4 loopAddress = 0;");
+  CHECK_HAS(emitted.text, "uint4 loopCount = 0;");
+  CHECK_HAS(emitted.text, "int4 i7 = int4(4, 2, 3, 0);");
+  CHECK_HAS(emitted.text, "int4 loopConstant = i7;");
+  CHECK_HAS(emitted.text, "loopCount = uint4(uint(loopConstant.x) & 0xFFu, loopCount.xyz);");
+  CHECK_HAS(emitted.text, "loopAddress = int4(loopConstant.y & 0xFF, loopAddress.xyz);");
+  CHECK_HAS(emitted.text, "if (loopCount.x == 0u)");
+  CHECK_HAS(emitted.text, "pc = 4u;");
+  CHECK_HAS(emitted.text, "uint count = loopCount.x - 1u;");
+  CHECK_HAS(emitted.text, "bool breakLoop = count == 0u;");
+  CHECK_HAS(emitted.text, "loopAddress.x += loopConstant.z;");
+  CHECK_HAS(emitted.text, "pc = 1u;");
+
+  Program repeated;
+  repeated.Add(LoopStart(7, 4, true));
+  repeated.Add(Exec(0, 1, Sequence({false})));
+  repeated.Add(LoopEnd(7, 1, true, false));
+  repeated.Add(Exec(1, 1, Sequence({false}), true));
+  repeated.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  repeated.AddBody(VectorOp(AluVectorOpcode::kMul));
+  const Emitted again = Emit(repeated, fixture);
+  REQUIRE(again.ok);
+  CHECK_HAS(again.text, "loopAddress = int4(loopAddress.x, loopAddress.xyz);");
+  CHECK_HAS(again.text, "bool breakLoop = count == 0u || !p0;");
+}
+
+REX_TEST_CASE("A loop end with no loop start has no structured form", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.ints = {{8992 + 7 * 4, {0x00000004}}};
+  Program program;
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(LoopEnd(7, 0));
+  program.Add(Exec(1, 1, Sequence({false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "switch (pc)");
+}
+
+REX_TEST_CASE("A loop constant with no literal comes from the layout expression",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(LoopStart(5, 3));
+  program.Add(Exec(0, 1, Sequence({false})));
+  program.Add(LoopEnd(5, 1));
+  program.Add(Exec(1, 1, Sequence({false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  program.AddBody(VectorOp(AluVectorOpcode::kMul));
+  const Emitted refused = Emit(program);
+  CHECK_FALSE(refused.ok);
+  CHECK_HAS(refused.error, "loop constant 5 has no literal");
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.loop_constant_expression = "g_LoopConstants[{index}]";
+  const Emitted emitted = Emit(program, Fixture{}, layout);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "(uint(g_LoopConstants[5].x) & 0xFFu)");
+}
+
+REX_TEST_CASE("A 2D texture fetch names its descriptors and applies the offsets",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture = Pixel();
+  fixture.constants = {{"STex", ConstantRegisterSet::kSampler, 0, 1},
+                       {"Mask", ConstantRegisterSet::kSampler, 3, 1}};
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.source = 0;
+  fetch.offset_x = 1;
+  fetch.offset_y = -2;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, true}), true));
+  program.AddBody(fetch);
+  fetch.constant = 3;
+  fetch.destination = 2;
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text,
+            "r1.xyzw = tfetch2D(STex_Texture2DDescriptorIndex, STex_SamplerDescriptorIndex, "
+            "r0.xy, float2(0.5, -1.0));");
+  CHECK_HAS(emitted.text,
+            "r2.xyzw = tfetch2D(Mask_Texture2DDescriptorIndex, Mask_SamplerDescriptorIndex, "
+            "r0.xy, float2(0.5, -1.0));");
+  CHECK_HAS(emitted.text,
+            "#define STex_Texture2DDescriptorIndex vk::RawBufferLoad<uint>"
+            "(g_PushConstants.SharedConstants + 0)");
+  CHECK_HAS(emitted.text,
+            "#define STex_SamplerDescriptorIndex vk::RawBufferLoad<uint>"
+            "(g_PushConstants.SharedConstants + 192)");
+  CHECK_HAS(emitted.text,
+            "#define Mask_Texture2DDescriptorIndex vk::RawBufferLoad<uint>"
+            "(g_PushConstants.SharedConstants + 12)");
+  CHECK_HAS(emitted.text, "uint Mask_SamplerDescriptorIndex : packoffset(c12.w);");
+  CHECK_HAS(emitted.text, "DEFINE_SHARED_CONSTANTS();");
+}
+
+REX_TEST_CASE("A sampler with no table entry is named by its fetch slot", "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.constant = 9;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program, Pixel());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "s9_Texture2DDescriptorIndex");
+}
+
+REX_TEST_CASE("A 3D and a cube texture fetch use their own tables", "[gpu][shader][hlsl]") {
+  TexFetchFields volume;
+  volume.dimension = 2;
+  volume.destination = 1;
+  TexFetchFields cube;
+  cube.dimension = 3;
+  cube.destination = 2;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, true}), true));
+  program.AddBody(volume);
+  program.AddBody(cube);
+  const Emitted emitted = Emit(program, Pixel());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text,
+            "r1.xyzw = tfetch3D(s0_Texture3DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xyz, "
+            "float3(0.0, 0.0, 0.0));");
+  CHECK_HAS(emitted.text,
+            "r2.xyzw = tfetchCube(s0_TextureCubeDescriptorIndex, s0_SamplerDescriptorIndex, "
+            "r0.xyz, cubeMapData);");
+  CHECK_HAS(emitted.text, "(g_PushConstants.SharedConstants + 64)");
+  CHECK_HAS(emitted.text, "(g_PushConstants.SharedConstants + 128)");
+}
+
+REX_TEST_CASE("A weights fetch reads the filter weights", "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.opcode = static_cast<u32>(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
+  fetch.destination = 1;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program, Pixel());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "r1.xyzw = getWeights2D(s0_Texture2DDescriptorIndex");
+}
+
+REX_TEST_CASE("A texture fetch result swizzle writes constants and keeps components",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.destination_swizzle = FetchSwizzle(kW, kFetchKeep, kFetchZero, kFetchOne);
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program, Pixel());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "r1.x = tfetch2D(s0_Texture2DDescriptorIndex");
+  CHECK_HAS(emitted.text, ").w;");
+  CHECK_HAS(emitted.text, "r1.z = 0.0;");
+  CHECK_HAS(emitted.text, "r1.w = 1.0;");
+  CHECK_LACKS(emitted.text, "r1.y");
+}
+
+REX_TEST_CASE("A predicated texture fetch is wrapped in the predicate", "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.predicated = true;
+  fetch.predicate_condition = true;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program, Pixel());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "if (p0)");
+}
+
+REX_TEST_CASE("A vertex fetch reads the host input the layout names for its usage",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  // The vertex fetch is the first instruction after one control flow pair.
+  fixture.elements = {{ShaderUsage::kTexCoord, 1, 1}};
+  VtxFetchFields fetch;
+  fetch.destination = 3;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  const ShaderBindingLayout layout = MakeReferenceLayout();
+  const auto* binding = layout.FindVertexInput(0, ShaderUsage::kTexCoord, 1);
+  REQUIRE(binding != nullptr);
+  CHECK_HAS(emitted.text, "[[vk::location(" + std::to_string(binding->location) +
+                              ")]] in float4 iTexCoord1 : TEXCOORD1");
+  CHECK_HAS(emitted.text, "r3.xyzw = iTexCoord1;");
+}
+
+REX_TEST_CASE("A shader override replaces the vertex input for one hash only",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.elements = {{ShaderUsage::kPosition, 0, 1}};
+  VtxFetchFields fetch;
+  fetch.destination = 1;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+
+  fixture.microcode = program.Words();
+  const Built built = Build(fixture);
+  auto container = rex::xenos::ShaderContainer::Parse(built.bytes);
+  REQUIRE(container.has_value());
+
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  rex::xenos::VertexInputOverride override_entry;
+  override_entry.shader_hash = container->GetHash();
+  rex::xenos::VertexInputBinding input;
+  input.usage = ShaderUsage::kPosition;
+  input.usage_index = 0;
+  input.type = "uint4";
+  input.location = 21;
+  input.wrapper = "decodePosition({value}, {index})";
+  override_entry.inputs.push_back(input);
+  layout.vertex_input_overrides.push_back(override_entry);
+
+  const Emitted overridden = Emit(program, fixture, layout);
+  REQUIRE(overridden.ok);
+  CHECK_HAS(overridden.text, "[[vk::location(21)]] in uint4 iPosition0 : POSITION0");
+  CHECK_HAS(overridden.text, "r1.xyzw = decodePosition(iPosition0, 0);");
+
+  // Another shader keeps the table entry.
+  Program other = program;
+  other.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  const Emitted table = Emit(other, fixture, layout);
+  REQUIRE(table.ok);
+  CHECK_HAS(table.text, "in float4 iPosition0 : POSITION0");
+  CHECK_LACKS(table.text, "decodePosition");
+}
+
+REX_TEST_CASE("A host input of an integer type is read as float bits", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.elements = {{ShaderUsage::kNormal, 0, 1}};
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  for (auto& input : layout.vertex_inputs) {
+    if (input.usage == ShaderUsage::kNormal) {
+      input.type = "uint4";
+    }
+  }
+  VtxFetchFields fetch;
+  fetch.destination = 1;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program, fixture, layout);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "r1.xyzw = asfloat(iNormal0);");
+}
+
+REX_TEST_CASE("A vertex fetch with no vertex element is refused", "[gpu][shader][hlsl]") {
+  VtxFetchFields fetch;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program);
+  CHECK_FALSE(emitted.ok);
+  CHECK_HAS(emitted.error, "has no vertex element");
+}
+
+REX_TEST_CASE("A vertex element the layout lacks is refused", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.elements = {{ShaderUsage::kFog, 0, 1}};
+  VtxFetchFields fetch;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program, fixture);
+  CHECK_FALSE(emitted.ok);
+  CHECK_HAS(emitted.error, "the layout has no vertex input for Fog0");
+}
+
+REX_TEST_CASE("A pixel shader reads its interpolators into their registers",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture = Pixel();
+  fixture.pixel_position_register = 3;
+  fixture.interpolators = {{ShaderUsage::kTexCoord, 2, 0}, {ShaderUsage::kColor, 0, 1}};
+  Program program;
+  program.Add(Exec(0, 1, Sequence({false}), true));
+  Alu alu = VectorOp(AluVectorOpcode::kAdd, 3);
+  program.AddBody(alu);
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "in float4 iTexCoord2 : TEXCOORD2");
+  CHECK_HAS(emitted.text, "in centroid float4 iColor0 : COLOR0");
+  CHECK_HAS(emitted.text, "float4 r0 = iTexCoord2;");
+  CHECK_HAS(emitted.text, "float4 r1 = iColor0;");
+  CHECK_HAS(emitted.text,
+            "float4 r3 = float4((iPos.xy - 0.5) * float2(iFace ? 1.0 : -1.0, 1.0), 0.0, 0.0);");
+  CHECK_HAS(emitted.text, "in bool iFace : SV_IsFrontFace");
+  CHECK_HAS(emitted.text, "in uint iFace : SV_IsFrontFace");
+}
+
+namespace {
+
+/** The semantics of the parameters of main that go the given way, in declaration order. */
+std::vector<std::string> Semantics(const std::string& text, std::string_view direction) {
+  const size_t begin = text.find("void main(");
+  REQUIRE(begin != std::string::npos);
+  const size_t end = text.find(")\n{", begin);
+  REQUIRE(end != std::string::npos);
+  const std::string way = " " + std::string(direction) + " ";
+  std::vector<std::string> semantics;
+  size_t line_start = text.find('\n', begin) + 1;
+  while (line_start < end) {
+    const size_t line_end = text.find('\n', line_start);
+    std::string line = text.substr(line_start, line_end - line_start);
+    line_start = line_end + 1;
+    std::replace(line.begin(), line.end(), '\t', ' ');
+    const size_t colon = line.find(" : ");
+    if (line.empty() || line.front() == '#' || colon == std::string::npos ||
+        line.find(way) == std::string::npos) {
+      continue;
+    }
+    std::string semantic = line.substr(colon + 3);
+    if (!semantic.empty() && semantic.back() == ',') {
+      semantic.pop_back();
+    }
+    semantics.push_back(semantic);
+  }
+  return semantics;
+}
+
+}  // namespace
+
+REX_TEST_CASE("The pixel shader inputs equal the vertex shader outputs in order",
+              "[gpu][shader][hlsl]") {
+  Alu position = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+  position.export_data = true;
+  const Emitted vertex = Emit(One(position));
+  const Emitted pixel = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel());
+  REQUIRE(vertex.ok);
+  REQUIRE(pixel.ok);
+  const std::vector<std::string> outputs = Semantics(vertex.text, "out");
+  std::vector<std::string> inputs = Semantics(pixel.text, "in");
+  std::erase(inputs, "SV_IsFrontFace");
+  CHECK(outputs.size() == MakeReferenceLayout().interpolators.size() + 1);
+  CHECK(inputs == outputs);
+}
+
+REX_TEST_CASE("The front face input is the last input of a pixel shader", "[gpu][shader][hlsl]") {
+  Alu colour = VectorOp(AluVectorOpcode::kAdd, 0);
+  colour.export_data = true;
+  const Emitted pixel = Emit(One(colour), Pixel());
+  REQUIRE(pixel.ok);
+  std::vector<std::string> inputs = Semantics(pixel.text, "in");
+  // The SPIR-V and the Direct3D form of the input are two lines of one parameter.
+  inputs.erase(std::unique(inputs.begin(), inputs.end()), inputs.end());
+  REQUIRE(inputs.size() > 2);
+  CHECK(inputs.front() == "SV_Position");
+  CHECK(inputs.back() == "SV_IsFrontFace");
+  CHECK(std::ranges::count(inputs, "SV_IsFrontFace") == 1);
+  const size_t face = pixel.text.find("iFace : SV_IsFrontFace");
+  const size_t target = pixel.text.find("out float4 oC0 : SV_Target0");
+  REQUIRE(face != std::string::npos);
+  REQUIRE(target != std::string::npos);
+  CHECK(face < target);
+}
+
+REX_TEST_CASE("A pixel shader writes the colour outputs of its output mask and the depth",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture = Pixel();
+  fixture.pixel_outputs = kPixelOutputColor0 | kPixelOutputColor2 | kPixelOutputDepth;
+  Alu colour = VectorOp(AluVectorOpcode::kAdd, 0);
+  colour.export_data = true;
+  Alu depth = VectorOp(AluVectorOpcode::kAdd, kExportDepth, 0b0001);
+  depth.export_data = true;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({false, false}), true));
+  program.AddBody(colour);
+  program.AddBody(depth);
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "out float4 oC0 : SV_Target0");
+  CHECK_HAS(emitted.text, "out float4 oC2 : SV_Target2");
+  CHECK_LACKS(emitted.text, "oC1");
+  CHECK_HAS(emitted.text, "out float oDepth : SV_Depth");
+  CHECK_HAS(emitted.text, "oC0.xyzw = v;");
+  CHECK_HAS(emitted.text, "oDepth = v.x;");
+  CHECK_HAS(emitted.text, "[branch] if (g_SpecConstants() & 0x2)");
+  CHECK_HAS(emitted.text, "clip(oC0.w - g_AlphaThreshold);");
+}
+
+REX_TEST_CASE("The layout can turn the alpha test off", "[gpu][shader][hlsl]") {
+  Alu colour = VectorOp(AluVectorOpcode::kAdd, 0);
+  colour.export_data = true;
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.alpha_test = false;
+  const Emitted emitted = Emit(One(colour), Pixel(), layout);
+  REQUIRE(emitted.ok);
+  CHECK_LACKS(emitted.text, "clip(");
+}
+
+REX_TEST_CASE("A vertex shader exports the position and the interpolators", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.interpolators = {{ShaderUsage::kTexCoord, 3, 0}, {ShaderUsage::kColor, 1, 1}};
+  Alu position = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+  position.export_data = true;
+  Alu interpolator = VectorOp(AluVectorOpcode::kMul, 1, 0b0011);
+  interpolator.export_data = true;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({false, false}), true));
+  program.AddBody(position);
+  program.AddBody(interpolator);
+  const Emitted emitted = Emit(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "out float4 oPos : SV_Position");
+  CHECK_HAS(emitted.text, "out float4 oTexCoord3 : TEXCOORD3");
+  CHECK_HAS(emitted.text, "oPos.xyzw = v;");
+  CHECK_HAS(emitted.text, "oColor1.xy = v.xy;");
+  CHECK_HAS(emitted.text, "oPos.xy += g_HalfPixelOffset * oPos.w;");
+}
+
+REX_TEST_CASE("A vertex shader writes the point size", "[gpu][shader][hlsl]") {
+  Alu size = VectorOp(AluVectorOpcode::kAdd, kExportPointSize, 0b0001);
+  size.export_data = true;
+  const Emitted emitted = Emit(One(size));
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "[[vk::builtin(\"PointSize\")]] out float oPointSize : PSIZE");
+  CHECK_HAS(emitted.text, "oPointSize = v.x;");
+}
+
+REX_TEST_CASE("An interpolator the layout lacks is refused", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.interpolators = {{ShaderUsage::kTexCoord, 0, 0}};
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.interpolators.clear();
+  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)), fixture, layout);
+  CHECK_FALSE(emitted.ok);
+  CHECK_HAS(emitted.error, "the layout has no interpolator TexCoord0");
+}
+
+REX_TEST_CASE("Memory export is refused", "[gpu][shader][hlsl]") {
+  Alu address = VectorOp(AluVectorOpcode::kAdd, kExportAddress);
+  address.export_data = true;
+  const Emitted emitted = Emit(One(address));
+  CHECK_FALSE(emitted.ok);
+  CHECK(emitted.error == "memory export");
+}
+
+REX_TEST_CASE("Mini fetch is refused", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.elements = {{ShaderUsage::kPosition, 0, 1}};
+  VtxFetchFields full;
+  full.destination = 1;
+  VtxFetchFields mini;
+  mini.destination = 2;
+  mini.mini = true;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, true}), true));
+  program.AddBody(full);
+  program.AddBody(mini);
+  const Emitted emitted = Emit(program, fixture);
+  CHECK_FALSE(emitted.ok);
+  CHECK(emitted.error == "mini fetch");
+}
+
+REX_TEST_CASE("Call and return are refused", "[gpu][shader][hlsl]") {
+  Program call;
+  call.Add(Call(1));
+  call.Add(Exec(0, 1, Sequence({false}), true));
+  call.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  const Emitted called = Emit(call);
+  CHECK_FALSE(called.ok);
+  CHECK(called.error == "call");
+
+  Program ret;
+  ret.Add(Return());
+  ret.Add(Exec(0, 1, Sequence({false}), true));
+  ret.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  const Emitted returned = Emit(ret);
+  CHECK_FALSE(returned.ok);
+  CHECK(returned.error == "return");
+}
+
+REX_TEST_CASE("Dynamic register indexing is refused", "[gpu][shader][hlsl]") {
+  Alu destination = VectorOp(AluVectorOpcode::kAdd);
+  destination.vector_dest_relative = true;
+  const Emitted written = Emit(One(destination));
+  CHECK_FALSE(written.ok);
+  CHECK(written.error == "dynamic register indexing");
+
+  Alu source = VectorOp(AluVectorOpcode::kAdd);
+  source.src1_register = 0x40 | 1;
+  const Emitted read = Emit(One(source));
+  CHECK_FALSE(read.ok);
+  CHECK(read.error == "dynamic register indexing");
+}
+
+REX_TEST_CASE("Texture fetches the back end cannot express are refused", "[gpu][shader][hlsl]") {
+  struct Case {
+    TexFetchFields fetch;
+    const char* expected;
+  };
+  Case cases[5];
+  cases[0].fetch.dimension = 0;
+  cases[0].expected = "1D texture fetch";
+  cases[1].fetch.register_lod = true;
+  cases[1].expected = "texture fetch with register LOD";
+  cases[2].fetch.register_gradients = true;
+  cases[2].expected = "texture fetch with register gradients";
+  cases[3].fetch.unnormalized = true;
+  cases[3].expected = "texture fetch with unnormalized coordinates";
+  cases[4].fetch.opcode = static_cast<u32>(rex::xenos::ucode::FetchOpcode::kGetTextureComputedLOD);
+  cases[4].expected = "texture fetch operation getCompTexLOD2D";
+  for (const Case& test : cases) {
+    INFO(test.expected);
+    Program program;
+    program.Add(Exec(0, 1, Sequence({true}), true));
+    program.AddBody(test.fetch);
+    const Emitted emitted = Emit(program, Pixel());
+    CHECK_FALSE(emitted.ok);
+    CHECK(emitted.error == test.expected);
+  }
+}
+
+REX_TEST_CASE("A scalar result stores the one value in every component it writes",
+              "[gpu][shader][hlsl]") {
+  struct Case {
+    u32 mask;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {0b0001, "r2.x = s;"},    {0b0010, "r2.y = s;"},  {0b0100, "r2.z = s;"},
+      {0b1000, "r2.w = s;"},    {0b0110, "r2.yz = s;"}, {0b1010, "r2.yw = s;"},
+      {0b1111, "r2.xyzw = s;"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.expected);
+    const Emitted emitted = Emit(One(ScalarOp(AluScalarOpcode::kAdds, 2, test.mask)));
+    REQUIRE(emitted.ok);
+    CHECK_STATEMENT(emitted.text, test.expected);
+    CHECK_STATEMENT(emitted.text, "ps = s;");
+    CHECK_LACKS(emitted.text, "= s.");
+  }
+}
+
+REX_TEST_CASE("A clamped scalar result saturates the value once", "[gpu][shader][hlsl]") {
+  Alu alu = ScalarOp(AluScalarOpcode::kAdds, 2, 0b0110);
+  alu.scalar_clamp = true;
+  const Emitted emitted = Emit(One(alu));
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text, "r2.yz = saturate(s);");
+}
+
+REX_TEST_CASE("The retained previous scalar stores in any component", "[gpu][shader][hlsl]") {
+  struct Case {
+    u32 mask;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {0b0010, "r2.y = ps;"},
+      {0b0100, "r2.z = ps;"},
+      {0b1000, "r2.w = ps;"},
+      {0b1010, "r2.yw = ps;"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.expected);
+    Alu alu;
+    alu.scalar_opcode = AluScalarOpcode::kRetainPrev;
+    alu.scalar_dest = 2;
+    alu.scalar_mask = test.mask;
+    const Emitted emitted = Emit(One(alu));
+    REQUIRE(emitted.ok);
+    CHECK_STATEMENT(emitted.text, test.expected);
+    CHECK_LACKS(emitted.text, "ps.");
+  }
+}
+
+REX_TEST_CASE("A scalar result into a pixel colour output stores one value",
+              "[gpu][shader][hlsl]") {
+  Alu alu = ScalarOp(AluScalarOpcode::kAdds, 0, 0b1100);
+  alu.export_data = true;
+  const Emitted emitted = Emit(One(alu), Pixel());
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text, "oC0.zw = s;");
+}
+
+REX_TEST_CASE("A vector result selects its components by swizzle", "[gpu][shader][hlsl]") {
+  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd, 2, 0b0110)));
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text, "r2.yz = v.yz;");
+}
+
+REX_TEST_CASE("The reference header uses no infinity macro the language lacks",
+              "[gpu][shader][hlsl]") {
+  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  CHECK_HAS(header, "#define REX_INFINITY asfloat(0x7f800000)");
+  size_t position = 0;
+  while ((position = header.find("INFINITY", position)) != std::string::npos) {
+    INFO(position);
+    CHECK(position >= 4);
+    CHECK(header.substr(position - 4, 4) == "REX_");
+    position += 8;
+  }
+}
+
+REX_TEST_CASE("A single entry inside an array reads the array", "[gpu][shader][hlsl]") {
+  for (const bool alias_first : {false, true}) {
+    INFO(alias_first);
+    Fixture fixture;
+    const FixtureConstant matrix{"g_mWorld", ConstantRegisterSet::kFloat, 20, 4};
+    const FixtureConstant alias{"edgeColor", ConstantRegisterSet::kFloat, 21, 1};
+    fixture.constants = alias_first ? std::vector<FixtureConstant>{alias, matrix}
+                                    : std::vector<FixtureConstant>{matrix, alias};
+    Alu alu = VectorOp(AluVectorOpcode::kMul);
+    alu.src1_register = 21;
+    alu.src1_temp = false;
+    alu.src2_register = 20;
+    alu.src2_temp = false;
+    const Emitted emitted = Emit(One(alu), fixture);
+    REQUIRE(emitted.ok);
+    CHECK_STATEMENT(emitted.text, "v = g_mWorld(1) * g_mWorld(0);");
+    CHECK_STATEMENT(emitted.text, "float4 g_mWorld[4] : packoffset(c20);");
+    CHECK_LACKS(emitted.text, "edgeColor");
+    CHECK_HAS(emitted.text,
+              "#define g_mWorld(INDEX) select((uint)(INDEX) < 4u, vk::RawBufferLoad<float4>"
+              "(g_PushConstants.VertexShaderConstants + (20 + min((uint)(INDEX), 3u)) * 16, "
+              "0x10), 0.0)");
+  }
+}
+
+REX_TEST_CASE("A relative read of an aliased single entry reads the array", "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.constants = {{"edgeColor", ConstantRegisterSet::kFloat, 21, 1},
+                       {"g_mWorld", ConstantRegisterSet::kFloat, 20, 4}};
+  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  alu.src1_register = 21;
+  alu.src1_temp = false;
+  alu.const_0_relative = true;
+  alu.const_address_register_relative = true;
+  const Emitted emitted = Emit(One(alu), fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "g_mWorld(a0 + 1)");
+  CHECK_LACKS(emitted.text, "edgeColor");
+}
+
+REX_TEST_CASE("Two arrays that overlap in part are refused with both names",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.constants = {{"g_First", ConstantRegisterSet::kFloat, 10, 4},
+                       {"g_Second", ConstantRegisterSet::kFloat, 12, 4}};
+  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  alu.src1_register = 11;
+  alu.src1_temp = false;
+  alu.src2_register = 14;
+  alu.src2_temp = false;
+  const Emitted emitted = Emit(One(alu), fixture);
+  REQUIRE_FALSE(emitted.ok);
+  CHECK_HAS(emitted.error, "g_First");
+  CHECK_HAS(emitted.error, "g_Second");
+  CHECK_HAS(emitted.error, "overlap");
+}
+
+REX_TEST_CASE("Two arrays that overlap in part are fine while only one is read",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture;
+  fixture.constants = {{"g_First", ConstantRegisterSet::kFloat, 10, 4},
+                       {"g_Second", ConstantRegisterSet::kFloat, 12, 4}};
+  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  alu.src1_register = 11;
+  alu.src1_temp = false;
+  const Emitted emitted = Emit(One(alu), fixture);
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text, "float4 g_First[4] : packoffset(c10);");
+  CHECK_LACKS(emitted.text, "g_Second");
+}
+
+namespace {
+
+/** An instruction that exports the position from a register, which makes the register live. */
+Alu ReadToPosition(u32 reg, u32 swizzle = kIdentitySwizzle) {
+  Alu alu = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+  alu.export_data = true;
+  alu.src1_register = reg;
+  alu.src1_swizzle = swizzle;
+  alu.src2_register = 1;
+  return alu;
+}
+
+Program Two(const Alu& first, const Alu& second) {
+  Program program;
+  program.Add(Exec(0, 2, Sequence({false, false}), true));
+  program.AddBody(first);
+  program.AddBody(second);
+  return program;
+}
+
+}  // namespace
+
+REX_TEST_CASE("Only the registers the shader uses are declared", "[gpu][shader][hlsl][trim]") {
+  Alu write = VectorOp(AluVectorOpcode::kAdd, 2);
+  const Emitted emitted = EmitTrimmed(Two(write, ReadToPosition(2)));
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text, "float4 r0 = 0.0;");
+  CHECK_STATEMENT(emitted.text, "float4 r1 = 0.0;");
+  CHECK_STATEMENT(emitted.text, "float4 r2 = 0.0;");
+  CHECK_LACKS(emitted.text, "float4 r3");
+  // The predicate, the address register and the previous scalar are declared when used.
+  CHECK_LACKS(emitted.text, "bool p0");
+  CHECK_LACKS(emitted.text, "int a0");
+  CHECK_LACKS(emitted.text, "float ps");
+
+  // Every register is declared when trimming is off.
+  const Emitted full = Emit(Two(write, ReadToPosition(2)));
+  REQUIRE(full.ok);
+  CHECK_STATEMENT(full.text, "bool p0 = false;");
+  CHECK_STATEMENT(full.text, "int a0 = 0;");
+  CHECK_STATEMENT(full.text, "float ps = 0.0;");
+}
+
+REX_TEST_CASE("An interpolator register nothing uses is not declared",
+              "[gpu][shader][hlsl][trim]") {
+  Fixture fixture = Pixel();
+  fixture.interpolators = {{ShaderUsage::kTexCoord, 2, 0}, {ShaderUsage::kColor, 0, 1}};
+  Alu alu = VectorOp(AluVectorOpcode::kAdd, 3);
+  alu.src1_register = 1;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({false, false}), true));
+  program.AddBody(alu);
+  Alu out = VectorOp(AluVectorOpcode::kAdd, 0);
+  out.export_data = true;
+  out.src1_register = 3;
+  program.AddBody(out);
+  const Emitted emitted = EmitTrimmed(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text, "float4 r1 = iColor0;");
+  CHECK_LACKS(emitted.text, "float4 r0 = iTexCoord2;");
+  // The input stays in the signature, which the paired vertex shader fixes.
+  CHECK_HAS(emitted.text, "in float4 iTexCoord2 : TEXCOORD2");
+}
+
+REX_TEST_CASE("Only the literals the shader uses are declared", "[gpu][shader][hlsl][trim]") {
+  Fixture fixture;
+  fixture.floats = {{20, {0x3F800000, 0x40000000, 0x40400000, 0x7FC00000}}};
+  fixture.ints = {{8992 + 7 * 4, {0x00000004}}};
+  // The NaN is read whole, so the literal is declared.
+  Alu nan = VectorOp(AluVectorOpcode::kAdd, 2);
+  nan.src1_register = 20;
+  nan.src1_temp = false;
+  const Emitted used = EmitTrimmed(Two(nan, ReadToPosition(2)), fixture);
+  REQUIRE(used.ok);
+  CHECK_HAS(used.text, "float4 c20 = asfloat(uint4(0x3F800000u");
+  // Nothing reads the loop constant, so it is not declared.
+  CHECK_LACKS(used.text, "int4 i7");
+  const Emitted unused =
+      EmitTrimmed(Two(VectorOp(AluVectorOpcode::kAdd, 2), ReadToPosition(2)), fixture);
+  REQUIRE(unused.ok);
+  CHECK_LACKS(unused.text, "c20");
+}
+
+REX_TEST_CASE("A constant is loaded once at the top on Vulkan", "[gpu][shader][hlsl][trim]") {
+  Fixture fixture;
+  fixture.constants = {{"g_Color", ConstantRegisterSet::kFloat, 4, 1},
+                       {"g_Matrix", ConstantRegisterSet::kFloat, 10, 4}};
+  Alu alu = VectorOp(AluVectorOpcode::kMul, 2);
+  alu.src1_register = 4;
+  alu.src1_temp = false;
+  alu.src2_register = 11;
+  alu.src2_temp = false;
+  Alu raw = VectorOp(AluVectorOpcode::kAdd, 3);
+  raw.src1_register = 30;
+  raw.src1_temp = false;
+  Program program;
+  program.Add(Exec(0, 3, Sequence({false, false, false}), true));
+  program.AddBody(alu);
+  program.AddBody(raw);
+  Alu both = ReadToPosition(2);
+  both.src2_register = 3;
+  program.AddBody(both);
+  const Emitted emitted = EmitTrimmed(program, fixture);
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text, {"#ifdef __spirv__",
+                               "float4 g_Color = vk::RawBufferLoad<float4>(g_PushConstants."
+                               "VertexShaderConstants + 64, 0x10);",
+                               "float4 c30 = vk::RawBufferLoad<float4>(g_PushConstants."
+                               "VertexShaderConstants + 480, 0x10);",
+                               "#endif"}));
+  CHECK_LACKS(emitted.text, "#define g_Color");
+  CHECK_LACKS(emitted.text, "#define c30");
+  // The array keeps its bounded macro, and the Direct3D 12 block is unchanged.
+  CHECK_HAS(emitted.text, "#define g_Matrix(INDEX) select((uint)(INDEX) < 4u, vk::RawBufferLoad");
+  CHECK_STATEMENT(emitted.text, "float4 g_Color : packoffset(c4);");
+  CHECK_STATEMENT(emitted.text, "float4 c30 : packoffset(c30);");
+}
+
+REX_TEST_CASE("A result nothing reads is not computed", "[gpu][shader][hlsl][trim]") {
+  Program program;
+  program.Add(Exec(0, 3, Sequence({false, false, false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(AluVectorOpcode::kMul, 4));
+  program.AddBody(ReadToPosition(4));
+  const Emitted emitted = EmitTrimmed(program);
+  REQUIRE(emitted.ok);
+  CHECK_LACKS(emitted.text, "r2");
+  CHECK_STATEMENT(emitted.text, "r4.xyzw = r0 * r1;");
+  CHECK_STATEMENT(emitted.text, "oPos.xyzw = r4 + r1;");
+}
+
+REX_TEST_CASE("Only the components something reads are written", "[gpu][shader][hlsl][trim]") {
+  Alu write = VectorOp(AluVectorOpcode::kAdd, 2);
+  const Emitted emitted = EmitTrimmed(Two(write, ReadToPosition(2, AluSwizzle(kY, kZ, kZ, kY))));
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text, "r2.yz = (r0 + r1).yz;");
+  CHECK_LACKS(emitted.text, "r2.xyzw");
+  CHECK_LACKS(emitted.text, "r2.x ");
+}
+
+REX_TEST_CASE("A fetch nothing reads is not emitted and its sampler is not declared",
+              "[gpu][shader][hlsl][trim]") {
+  Fixture fixture = Pixel();
+  fixture.constants = {{"STex", ConstantRegisterSet::kSampler, 0, 1}};
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  Program dead;
+  dead.Add(Exec(0, 1, Sequence({true}), true));
+  dead.AddBody(fetch);
+  const Emitted unused = EmitTrimmed(dead, fixture);
+  REQUIRE(unused.ok);
+  CHECK_LACKS(unused.text, "tfetch2D");
+  CHECK_LACKS(unused.text, "STex");
+
+  Program live;
+  live.Add(Exec(0, 2, Sequence({true, false}), true));
+  live.AddBody(fetch);
+  Alu out = VectorOp(AluVectorOpcode::kAdd, 0);
+  out.export_data = true;
+  out.src1_register = 1;
+  live.AddBody(out);
+  const Emitted used = EmitTrimmed(live, fixture);
+  REQUIRE(used.ok);
+  CHECK_HAS(used.text, "r1.xyzw = tfetch2D(STex_Texture2DDescriptorIndex");
+}
+
+REX_TEST_CASE("One half that writes one value assigns it", "[gpu][shader][hlsl][trim]") {
+  const Emitted vector = EmitTrimmed(Two(VectorOp(AluVectorOpcode::kAdd, 2), ReadToPosition(2)));
+  REQUIRE(vector.ok);
+  CHECK_STATEMENT(vector.text, "r2.xyzw = r0 + r1;");
+  CHECK_LACKS(vector.text, "float4 v;");
+
+  // A scalar result into a component other than x, with nothing reading the previous scalar.
+  Alu scalar = ScalarOp(AluScalarOpcode::kAdds, 2, 0b0100);
+  const Emitted one = EmitTrimmed(Two(scalar, ReadToPosition(2, AluSwizzle(kZ, kZ, kZ, kZ))));
+  REQUIRE(one.ok);
+  CHECK_STATEMENT(one.text, "r2.z = r1.x + r1.y;");
+  CHECK_LACKS(one.text, "float s;");
+  CHECK_LACKS(one.text, "ps");
+
+  // The previous scalar is kept when a later instruction reads it.
+  Alu reader = ScalarOp(AluScalarOpcode::kAddsPrev, 3, 0b0001);
+  Program program;
+  program.Add(Exec(0, 3, Sequence({false, false, false}), true));
+  program.AddBody(scalar);
+  program.AddBody(reader);
+  Alu both = ReadToPosition(2, AluSwizzle(kZ, kZ, kZ, kZ));
+  both.src2_register = 3;
+  program.AddBody(both);
+  const Emitted kept = EmitTrimmed(program);
+  REQUIRE(kept.ok);
+  CHECK_STATEMENT(kept.text, "float ps = 0.0;");
+  CHECK_STATEMENT(kept.text, "ps = r1.x + r1.y;");
+  CHECK_STATEMENT(kept.text, "r2.z = ps;");
+  CHECK_STATEMENT(kept.text, "ps = r1.x + ps;");
+  CHECK_STATEMENT(kept.text, "r3.x = ps;");
+}
+
+REX_TEST_CASE("Two halves of one instruction keep their temporaries", "[gpu][shader][hlsl][trim]") {
+  Alu pair = VectorOp(AluVectorOpcode::kMul, 1, 0b1111);
+  pair.scalar_opcode = AluScalarOpcode::kAdds;
+  pair.scalar_dest = 3;
+  pair.scalar_mask = 0b0001;
+  pair.src3_register = 1;
+  pair.src3_swizzle = ScalarSwizzle(kX, kY);
+  Alu read_both = ReadToPosition(1);
+  read_both.src2_register = 3;
+  const Emitted emitted = EmitTrimmed(Two(pair, read_both));
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text, {"{", "float4 v;", "v = r0 * r1;", "float s;", "s = r1.x + r1.y;",
+                               "r1.xyzw = v;", "r3.x = s;", "}"}));
+}
+
+REX_TEST_CASE("The exact mode keeps its precise temporary", "[gpu][shader][hlsl][trim]") {
+  const Emitted emitted =
+      EmitTrimmed(Two(VectorOp(AluVectorOpcode::kMul, 2), ReadToPosition(2)), Fixture{}, true);
+  REQUIRE(emitted.ok);
+  CHECK(InOrder(emitted.text,
+                {"{", "precise float4 v;", "v = rexMul(r0, r1);", "r2.xyzw = v;", "}"}));
+}
+
+REX_TEST_CASE("An operand that is a literal is written as the number",
+              "[gpu][shader][hlsl][trim]") {
+  Fixture fixture;
+  // 0.5, 0.25, 2.0 and -3.0.
+  fixture.floats = {{20, {0x3F000000, 0x3E800000, 0x40000000, 0xC0400000}}};
+  Alu whole = VectorOp(AluVectorOpcode::kMul, 2);
+  whole.src1_register = 20;
+  whole.src1_temp = false;
+  const Emitted all = EmitTrimmed(Two(whole, ReadToPosition(2)), fixture);
+  REQUIRE(all.ok);
+  CHECK_STATEMENT(all.text, "r2.xyzw = float4(0.5f, 0.25f, 2.0f, -3.0f) * r1;");
+  CHECK_LACKS(all.text, "c20");
+
+  // A swizzle, a negate and an absolute value are applied to the number.
+  Alu one = ScalarOp(AluScalarOpcode::kMuls, 2, 0b0001);
+  one.src3_register = 20;
+  one.src3_temp = false;
+  one.src3_swizzle = ScalarSwizzle(kW, kY);
+  one.src3_negate = true;
+  const Emitted scalar = EmitTrimmed(Two(one, ReadToPosition(2)), fixture);
+  REQUIRE(scalar.ok);
+  CHECK_STATEMENT(scalar.text, "r2.x = 3.0f * -0.25f;");
+  CHECK_LACKS(scalar.text, "c20");
+}
+
+REX_TEST_CASE("A relative read indexes an array with the extent of its table entry",
+              "[gpu][shader][hlsl][trim]") {
+  Fixture fixture;
+  fixture.constants = {{"g_Matrix", ConstantRegisterSet::kFloat, 10, 8}};
+  Alu alu = VectorOp(AluVectorOpcode::kAdd, 2);
+  alu.src1_register = 10;
+  alu.src1_temp = false;
+  alu.const_0_relative = true;
+  alu.const_address_register_relative = true;
+  const Emitted emitted = EmitTrimmed(Two(alu, ReadToPosition(2)), fixture);
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text, "float4 g_Matrix[8] : packoffset(c10);");
+  // An index past the extent reads zero, as before.
+  CHECK_STATEMENT(
+      emitted.text,
+      "#define g_Matrix(INDEX) select((uint)(INDEX) < 8u, g_Matrix[min((uint)(INDEX), 7u)], 0.0)");
+  CHECK_STATEMENT(emitted.text, "r2.xyzw = g_Matrix(a0) + r1;");
+  CHECK_STATEMENT(emitted.text, "int a0 = 0;");
+}
+
+REX_TEST_CASE("The predicate is declared only when something tests or sets it",
+              "[gpu][shader][hlsl][trim]") {
+  Program program;
+  program.Add(PredExec(true, 0, 1, Sequence({false})));
+  program.Add(Exec(1, 1, Sequence({false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  program.AddBody(ReadToPosition(2));
+  const Emitted tested = EmitTrimmed(program);
+  REQUIRE(tested.ok);
+  CHECK_STATEMENT(tested.text, "bool p0 = false;");
+  CHECK_STATEMENT(tested.text, "if (p0)");
+  CHECK_LACKS(tested.text, "int a0");
+
+  Alu set = ScalarOp(AluScalarOpcode::kSetpEq, 2, 0b0001);
+  const Emitted written = EmitTrimmed(Two(set, ReadToPosition(2)));
+  REQUIRE(written.ok);
+  CHECK_STATEMENT(written.text, "bool p0 = false;");
+  CHECK_STATEMENT(written.text, "p0 = sp;");
+}
+
+REX_TEST_CASE("A folded literal is a 32 bit float in every helper", "[gpu][shader][hlsl][trim]") {
+  Fixture fixture;
+  // 0.5, 0.25, 2.0 and -3.0 in register 20, and 2^-10 in register 21.
+  fixture.floats = {{20, {0x3F000000, 0x3E800000, 0x40000000, 0xC0400000}},
+                    {21, {0x3A800000, 0x3A800000, 0x3A800000, 0x3A800000}}};
+  struct Case {
+    AluVectorOpcode opcode;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {AluVectorOpcode::kMul, "v = rexMul(float4(0.5f, 0.25f, 2.0f, -3.0f), r1);"},
+      {AluVectorOpcode::kMax, "v = rexMax(float4(0.5f, 0.25f, 2.0f, -3.0f), r1);"},
+      {AluVectorOpcode::kMin, "v = rexMin(float4(0.5f, 0.25f, 2.0f, -3.0f), r1);"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.expected);
+    Alu alu = VectorOp(test.opcode, 2);
+    alu.src1_register = 20;
+    alu.src1_temp = false;
+    const Emitted emitted = EmitTrimmed(Two(alu, ReadToPosition(2)), fixture, true);
+    REQUIRE(emitted.ok);
+    CHECK_STATEMENT(emitted.text, test.expected);
+    CHECK_LACKS(emitted.text, "0.5,");
+  }
+
+  // A scalar helper with the literal on the left and a register on the right.
+  Alu scalar = ScalarOp(AluScalarOpcode::kMulsc0);
+  scalar.src3_register = 21;
+  scalar.src3_temp = false;
+  scalar.src3_swizzle = (4u << 0) | (((kX - 3) & 3u) << 6);
+  const Emitted helper = EmitTrimmed(Two(scalar, ReadToPosition(2)), fixture, true);
+  REQUIRE(helper.ok);
+  CHECK_STATEMENT(helper.text, "s = rexMul(0.0009765625f, r4.x);");
+}
+
+REX_TEST_CASE("An expression of two folded literals is computed in 32 bit floats",
+              "[gpu][shader][hlsl][trim]") {
+  Fixture fixture;
+  fixture.floats = {{20, {0x3F000000, 0x3E800000, 0x40000000, 0xC0400000}}};
+  Alu both = ScalarOp(AluScalarOpcode::kMuls, 2, 0b0001);
+  both.src3_register = 20;
+  both.src3_temp = false;
+  both.src3_swizzle = ScalarSwizzle(kW, kY);
+  const Emitted plain = EmitTrimmed(Two(both, ReadToPosition(2)), fixture);
+  REQUIRE(plain.ok);
+  CHECK_STATEMENT(plain.text, "r2.x = -3.0f * 0.25f;");
+  const Emitted exact = EmitTrimmed(Two(both, ReadToPosition(2)), fixture, true);
+  REQUIRE(exact.ok);
+  CHECK_STATEMENT(exact.text, "s = rexMul(-3.0f, 0.25f);");
+  CHECK_LACKS(exact.text, "-3.0,");
+}
+
+REX_TEST_CASE("Awkward numbers keep their value and their suffix", "[gpu][shader][hlsl][trim]") {
+  Fixture fixture;
+  // The smallest denormal, the largest float, the smallest normal float and 0.1.
+  fixture.floats = {{20, {0x00000001, 0x7F7FFFFF, 0x00800000, 0x3DCCCCCD}}};
+  Alu alu = VectorOp(AluVectorOpcode::kMul, 2);
+  alu.src1_register = 20;
+  alu.src1_temp = false;
+  const Emitted emitted = EmitTrimmed(Two(alu, ReadToPosition(2)), fixture);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "float4(1e-45f, 3.4028235e+38f, 1.1754944e-38f, 0.1f) * r1;");
+}
+
+REX_TEST_CASE("An instruction read only by a removed instruction is removed too",
+              "[gpu][shader][hlsl][trim]") {
+  Program program;
+  program.Add(Exec(0, 4, 0, true));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  Alu second = VectorOp(AluVectorOpcode::kAdd, 3);
+  second.src1_register = 2;
+  program.AddBody(second);
+  Alu third = VectorOp(AluVectorOpcode::kAdd, 4);
+  third.src1_register = 3;
+  program.AddBody(third);
+  program.AddBody(ReadToPosition(0));
+  const Emitted emitted = EmitTrimmed(program);
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text, "oPos.xyzw = r0 + r1;");
+  CHECK_LACKS(emitted.text, "r2");
+  CHECK_LACKS(emitted.text, "r3");
+  CHECK_LACKS(emitted.text, "r4");
+
+  // Untrimmed, all of them stay.
+  const Emitted full = Emit(program);
+  REQUIRE(full.ok);
+  CHECK_STATEMENT(full.text, "r4.xyzw = v;");
+}
+
+REX_TEST_CASE("A chain of dead instructions longer than the round cap translates",
+              "[gpu][shader][hlsl][trim]") {
+  constexpr u32 kChain = 14;
+  // An exec holds a few instructions, so the chain is spread over several.
+  constexpr u32 kPerExec = 4;
+  constexpr u32 kTotal = kChain + 1;
+  Program program;
+  for (u32 first = 0; first < kTotal; first += kPerExec) {
+    const u32 count = kTotal - first < kPerExec ? kTotal - first : kPerExec;
+    program.Add(Exec(first, count, 0, first + count == kTotal));
+  }
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  for (u32 i = 1; i < kChain; ++i) {
+    Alu link = VectorOp(AluVectorOpcode::kAdd, 2 + i);
+    link.src1_register = 1 + i;
+    program.AddBody(link);
+  }
+  program.AddBody(ReadToPosition(0));
+  const Emitted emitted = EmitTrimmed(program);
+  REQUIRE(emitted.ok);
+  // Each round removes the end of the chain, so the head remains when the rounds run out.
+  CHECK_STATEMENT(emitted.text, "r2.xyzw = r0 + r1;");
+  CHECK_LACKS(emitted.text, "r15");
+  CHECK_STATEMENT(emitted.text, "oPos.xyzw = r0 + r1;");
+}

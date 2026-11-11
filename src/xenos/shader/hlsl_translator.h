@@ -1,0 +1,279 @@
+/**
+ * @file        xenos/shader/hlsl_translator.h
+ * @brief       HLSL back end of the shader translator
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ *
+ * @remarks     The shape of the emitted code follows XenosRecomp
+ *              (hedge-dev and contributors, 2025, MIT license).
+ */
+
+#pragma once
+
+#include <cstddef>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <rex/result.h>
+#include <rex/types.h>
+
+#include "xenos/shader/shader.h"
+#include "xenos/shader/shader_binding_layout.h"
+#include "xenos/shader/shader_container.h"
+#include "xenos/shader/translator.h"
+
+namespace rex::gpu {
+
+/**
+ * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
+ * the ShaderBindingLayout names where every input is, so the same shader builds for Direct3D 12 and
+ * for Vulkan from one file, with `__spirv__` selecting the host.
+ *
+ * The emitted file includes the header named by the layout. The header must provide the following
+ * names, and the tool writes a reference header that defines all of them.
+ * - `REX_FLT_MAX`, `SPEC_CONSTANT_ALPHA_TEST`, `REX_MAX_CUBE_MAP_DIRECTIONS`.
+ * - On Vulkan, `g_PushConstants` with one 64 bit address member for each push member of the layout,
+ *   `g_Booleans(word)`, `g_HalfPixelOffset`, `g_AlphaThreshold` and the specialization constant
+ *   `g_SpecConstants`. On Direct3D 12, the macro named by `shared_constants_macro`, which declares
+ * the rest of the shared constant buffer and the same names, and the function `g_SpecConstants()`.
+ * - The macro named by `bool_macro`, which tests a bool by its index in the unified file of 256
+ *   bools (vertex 0 to 127, pixel 128 to 255).
+ * - The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`,
+ *   `g_TextureCubeDescriptorHeap` and `g_SamplerDescriptorHeap`.
+ * - The functions `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D` and `getWeights3D`, the
+ *   struct `CubeMapData` and the function `cube`.
+ * - With `exact_arithmetic`: `rexMul`, `rexMax`, `rexMin`, `rexLogc`, `rexRcpc`, `rexRcpf`,
+ *   `rexRsqc`, `rexRsqf` and `rexAddress`.
+ *
+ * Control flow is emitted as `if`, `else` and `for` when the jumps and loops of the shader nest.
+ * Any other shape runs in a loop over a switch on a program counter, with the same results. A
+ * loop runs the count of its loop constant from the start address and by the step of the
+ * constant, and a loop address read inside it gets that address.
+ *
+ * The translation refuses a shader that uses mini fetch, memory export, call or return, dynamic
+ * register indexing, a texture fetch with register LOD, register gradients or unnormalized
+ * coordinates, a texture fetch operation other than tfetch and getWeights, a 1D texture, a vertex
+ * element or interpolator the layout lacks, or a loop constant with no literal and no loop
+ * constant expression. The error names the feature. Edge flag and kill vertex exports are ignored.
+ * Texture filters, anisotropy and LOD bias are left to the host samplers.
+ */
+class HlslShaderTranslator final : public ShaderTranslator {
+ public:
+  /** What a translation of the shader reads, which a second translation uses to leave out the rest.
+   */
+  struct Usage {
+    /** For each register that is read, the bit mask of its components that are read. */
+    std::map<u32, u32> register_reads;
+    /** The previous scalar result is read. */
+    bool reads_previous_scalar = false;
+
+    bool operator==(const Usage& other) const = default;
+  };
+
+  /** The most translations after the first that look for more to leave out. */
+  static constexpr u32 kMaxTrimRounds = 8;
+
+  /**
+   * Creates a translator.
+   *
+   * @param container The container the shader was parsed from, which supplies the names, the
+   * literals, the vertex elements, the interpolators and the pixel outputs.
+   * @param layout Where the emitted code finds its inputs. It must outlive the translator.
+   * @param hints What an earlier translation of the same shader read. With none, every result is
+   * kept.
+   */
+  HlslShaderTranslator(const xenos::ShaderContainer& container,
+                       const xenos::ShaderBindingLayout& layout, const Usage* hints = nullptr);
+
+  /**
+   * Analyzes and translates one container.
+   *
+   * @param container The container to translate.
+   * @param layout Where the emitted code finds its inputs.
+   * @return The HLSL text, or an error that names the feature the shader needs that the back end
+   * refuses.
+   */
+  [[nodiscard]] static Result<std::string> Translate(const xenos::ShaderContainer& container,
+                                                     const xenos::ShaderBindingLayout& layout);
+
+ protected:
+  void StartTranslation() override;
+  std::vector<u8> CompleteTranslation() override;
+  void EmitTranslationError(const char* message, bool is_fatal = true) override;
+
+  void ProcessLabel(u32 cf_index) override;
+  void ProcessControlFlowInstructionBegin(u32 cf_index) override;
+  void ProcessControlFlowInstructionEnd(u32 cf_index) override;
+  void ProcessExecInstructionBegin(const ParsedExecInstruction& instr) override;
+  void ProcessExecInstructionEnd(const ParsedExecInstruction& instr) override;
+  void ProcessLoopStartInstruction(const ParsedLoopStartInstruction& instr) override;
+  void ProcessLoopEndInstruction(const ParsedLoopEndInstruction& instr) override;
+  void ProcessCallInstruction(const ParsedCallInstruction& instr) override;
+  void ProcessReturnInstruction(const ParsedReturnInstruction& instr) override;
+  void ProcessJumpInstruction(const ParsedJumpInstruction& instr) override;
+  void ProcessVertexFetchInstruction(const ParsedVertexFetchInstruction& instr) override;
+  void ProcessTextureFetchInstruction(const ParsedTextureFetchInstruction& instr) override;
+  void ProcessALUInstruction(const ParsedALUInstruction& instr,
+                             u8 memexport_em_potentially_written_before) override;
+
+ private:
+  /** A float constant table entry that the shader reads. */
+  struct ConstantUse {
+    const xenos::ShaderConstant* constant = nullptr;
+    std::string name;
+    bool is_indexed = false;
+  };
+
+  /** A vertex input the shader reads. */
+  struct InputUse {
+    const xenos::VertexInputBinding* binding = nullptr;
+    std::string name;
+  };
+
+  /** The names of a sampler and the dimensions it is fetched with. */
+  struct SamplerUse {
+    std::string name;
+    bool dimensions[4] = {};
+  };
+
+  /** One line of emitted code, with its indent relative to the control flow instruction. */
+  struct OutputLine {
+    u32 indent = 0;
+    std::string text;
+  };
+
+  /** What one control flow instruction emitted, kept until the structure of the shader is known. */
+  struct CfNode {
+    enum class Kind : u8 { kNone, kExec, kJump, kLoopStart, kLoopEnd };
+    Kind kind = Kind::kNone;
+    /** Another instruction jumps here, so the switch form needs a case. */
+    bool is_label = false;
+    /** The code of an exec, including its condition block. */
+    std::vector<OutputLine> lines;
+    /** An exec that ends the shader, and the position in the lines where the end happens. */
+    bool is_end = false;
+    size_t end_at = 0;
+    u32 end_indent = 0;
+    /** The jump target, the address a loop start skips to, or the address a loop end repeats. */
+    u32 target = 0;
+    /** A conditional jump: the test that takes the jump and the test that does not. */
+    std::string taken;
+    std::string not_taken;
+    /** A loop: the int4 expression of the loop constant. */
+    std::string loop_constant;
+    bool is_repeat = false;
+    /** A loop end with a predicated break: the test that leaves the loop. */
+    std::string break_condition;
+  };
+
+  /** Where the structured form closes and splits its blocks. */
+  struct StructurePlan {
+    /** For each instruction index, how many blocks close before it. */
+    std::map<u32, u32> close_before;
+    /** The instruction indexes where a then block turns into its else block. */
+    std::set<u32> else_at;
+  };
+
+  // Output text.
+  void Line(const std::string& text);
+  void OpenBlock(const std::string& header);
+  void CloseBlock();
+
+  // Naming and lookups, in hlsl_translator.cpp.
+  void Refuse(const std::string& feature);
+  [[nodiscard]] static std::string ConstantName(std::string_view name, u32 register_index);
+  [[nodiscard]] const xenos::ShaderConstant* FindFloatConstant(u32 register_index) const;
+  [[nodiscard]] const xenos::ShaderFloatLiteral* FindFloatLiteral(u32 register_index) const;
+  [[nodiscard]] std::string GetSamplerName(u32 fetch_constant);
+  [[nodiscard]] std::string GetPredicateTest(bool condition);
+  /** Marks the use of a constant table entry, or refuses when it overlaps another used entry. */
+  [[nodiscard]] ConstantUse* UseFloatConstant(const xenos::ShaderConstant* constant);
+  [[nodiscard]] std::string GetBoolTest(u32 bool_index, bool condition) const;
+  [[nodiscard]] std::string GetLoopConstant(u32 loop_index);
+  [[nodiscard]] static std::string FormatFloat(f32 value);
+
+  // Operands and results, in hlsl_translator.cpp.
+  [[nodiscard]] bool GetOperandBase(const InstructionOperand& operand, std::string& base);
+  [[nodiscard]] std::string GetOperand(const InstructionOperand& operand, u32 component_count);
+  [[nodiscard]] std::string GetOperandComponent(const InstructionOperand& operand, u32 index);
+  void NotePreviousScalarRead();
+  void StoreResult(const InstructionResult& result, const std::string& value,
+                   bool value_is_scalar = false);
+  [[nodiscard]] bool GetResultTarget(const InstructionResult& result, std::string& target,
+                                     bool& is_scalar);
+
+  // Control flow, in hlsl_translator_flow.cpp.
+  void BeginExecPredicate(const ParsedExecInstruction& instr);
+  /** Finds the structure of the program. Returns false when a shape has none. */
+  [[nodiscard]] bool Structure(StructurePlan& plan) const;
+  [[nodiscard]] std::string RenderStructured(const StructurePlan& plan) const;
+  [[nodiscard]] std::string RenderSwitch() const;
+  /** The statements that finish the shader, each with `indent` tabs. */
+  [[nodiscard]] std::vector<std::string> GetEpilogue(u32 indent) const;
+
+  // ALU, in hlsl_translator_alu.cpp.
+  void EmitVectorOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
+  void EmitScalarOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
+  [[nodiscard]] std::string Multiply(const std::string& a, const std::string& b) const;
+  [[nodiscard]] std::string AddressFrom(const std::string& value, bool add_half) const;
+
+  // Instruction predicate, shared by ALU and fetch.
+  void BeginInstructionPredicate(bool is_predicated, bool condition);
+  void EndInstructionPredicate(bool is_predicated);
+
+  /** The components of a result that something reads, or that leave the shader. */
+  [[nodiscard]] u32 GetLiveMask(const InstructionResult& result) const;
+  /** The value of a component of a float literal, when it is a finite number. */
+  [[nodiscard]] bool GetLiteralComponent(u32 register_index, u32 component, f32& value) const;
+  [[nodiscard]] std::string FormatLiteralComponent(const InstructionOperand& operand, u32 component,
+                                                   bool& folded) const;
+
+  // Final text, in hlsl_translator.cpp.
+  [[nodiscard]] std::string BuildFile() const;
+
+  const xenos::ShaderContainer& container_;
+  const xenos::ShaderBindingLayout& layout_;
+  bool is_pixel_ = false;
+  bool is_exact_ = false;
+  u64 hash_ = 0;
+
+  std::string body_;
+  std::vector<CfNode> nodes_;
+  u32 indent_ = 0;
+  bool label_pending_ = false;
+  bool declare_loop_state_ = false;
+  bool refused_ = false;
+  std::string refusal_;
+
+  u32 instruction_address_ = 0;
+
+  // What the shader uses, which decides what the file declares.
+  std::map<u32, ConstantUse> constants_used_;
+  std::set<u32> raw_constants_used_;
+  std::set<u32> literal_registers_used_;
+  std::map<u32, SamplerUse> samplers_used_;
+  std::map<u32, InputUse> inputs_used_;
+  std::set<u32> loop_constants_used_;
+  bool uses_cube_ = false;
+  bool reads_loop_address_ = false;
+  const Usage* hints_ = nullptr;
+  /** What this translation read and declared. */
+  Usage usage_;
+  std::set<u32> registers_used_;
+  bool uses_predicate_ = false;
+  bool uses_address_ = false;
+  bool uses_previous_scalar_ = false;
+  bool writes_point_size_ = false;
+  bool writes_depth_ = false;
+  u32 colour_outputs_ = 0;
+  u32 colour_zero_written_ = 0;
+};
+
+}  // namespace rex::gpu

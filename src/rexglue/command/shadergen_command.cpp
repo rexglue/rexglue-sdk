@@ -8,6 +8,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -16,7 +17,10 @@
 
 #include <rex/string/text.h>
 
+#include "shadergen_layout.h"
+#include "xenos/shader/hlsl_translator.h"
 #include "xenos/shader/shader.h"
+#include "xenos/shader/shader_binding_layout.h"
 #include "xenos/shader/shader_container.h"
 #include "xenos/shader/translator.h"
 
@@ -468,6 +472,7 @@ Analysis Analyze(const ShaderContainer& container) {
 struct Options {
   std::string path;
   std::string output;
+  std::string layout;
 };
 
 struct Summary {
@@ -534,7 +539,25 @@ void PrintSummary(const Summary& summary) {
 enum class Mode : u8 {
   kInfo,
   kDisasm,
+  kHlsl,
 };
+
+/** What the hlsl verb wrote and what it refused. */
+struct HlslSummary {
+  u32 written = 0;
+  u32 refused = 0;
+  std::map<std::string, u32> refusals;
+};
+
+void PrintHlslSummary(const HlslSummary& summary) {
+  std::string text = "summary:\n";
+  text += std::format("  shaders written: {}\n", summary.written);
+  text += std::format("  shaders refused: {}\n", summary.refused);
+  for (const auto& [feature, count] : summary.refusals) {
+    text += std::format("    {}: {}\n", feature, count);
+  }
+  Print(text);
+}
 
 [[nodiscard]] rex::Result<void> Run(Mode mode, const Options& options) {
   const fs::path root(options.path);
@@ -556,6 +579,30 @@ enum class Mode : u8 {
   if (mode == Mode::kDisasm && !options.output.empty()) {
     std::error_code error;
     fs::create_directories(is_folder ? output : output.parent_path(), error);
+  }
+
+  rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  HlslSummary hlsl_summary;
+  if (mode == Mode::kHlsl) {
+    if (!options.layout.empty()) {
+      auto loaded = LoadShaderBindingLayout(options.layout);
+      if (!loaded) {
+        return rex::Err<void>(loaded.error());
+      }
+      layout = std::move(*loaded);
+    }
+    std::error_code error;
+    fs::create_directories(output, error);
+    if (error) {
+      return rex::Err<void>(rex::ErrorCategory::kIO, std::format("the folder {} cannot be created",
+                                                                 output.generic_string()));
+    }
+    const fs::path header_path = output / std::string(rex::xenos::kReferenceShaderHeaderName);
+    if (!WriteTextFile(header_path, std::string(rex::xenos::GetReferenceShaderHeader()))) {
+      return rex::Err<void>(
+          rex::ErrorCategory::kIO,
+          std::format("the header cannot be written to {}", header_path.generic_string()));
+    }
   }
 
   Summary summary;
@@ -584,8 +631,23 @@ enum class Mode : u8 {
       continue;
     }
     const ShaderContainer& container = *parsed;
-    const Analysis analysis = Analyze(container);
     const std::string hash = FormatHash(container.GetHash());
+    if (mode == Mode::kHlsl) {
+      auto text = rex::gpu::HlslShaderTranslator::Translate(container, layout);
+      if (!text) {
+        Print(std::format("refused {} {}: {}\n", hash, display, text.error().message));
+        ++hlsl_summary.refused;
+        ++hlsl_summary.refusals[text.error().message];
+      } else if (!WriteTextFile(output / (hash + ".hlsl"), *text)) {
+        Print(std::format("failed {}: the shader cannot be written to {}\n", display,
+                          (output / (hash + ".hlsl")).generic_string()));
+        ++summary.failed;
+      } else {
+        ++hlsl_summary.written;
+      }
+      continue;
+    }
+    const Analysis analysis = Analyze(container);
 
     ++summary.shaders;
     ++(container.GetType() == ShaderContainerType::kVertex ? summary.vertex : summary.pixel);
@@ -618,9 +680,13 @@ enum class Mode : u8 {
   if (mode == Mode::kInfo && is_folder) {
     PrintSummary(summary);
   }
-  if (summary.failed) {
+  if (mode == Mode::kHlsl) {
+    PrintHlslSummary(hlsl_summary);
+  }
+  if (summary.failed || hlsl_summary.refused) {
     return rex::Err<void>(rex::ErrorCategory::kFormat,
-                          std::format("{} of {} files failed", summary.failed, files.size()));
+                          std::format("{} of {} files failed or were refused",
+                                      summary.failed + hlsl_summary.refused, files.size()));
   }
   return {};
 }
@@ -630,7 +696,8 @@ enum class Mode : u8 {
 void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& pending) {
   (void)ctx;
   auto* shadergen =
-      parent.add_subcommand("shadergen", "Inspect compiled shader files")->fallthrough();
+      parent.add_subcommand("shadergen", "Inspect and translate compiled shader files")
+          ->fallthrough();
   shadergen->require_subcommand(1);
 
   auto info_options = std::make_shared<Options>();
@@ -662,6 +729,28 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->type_name("PATH");
   disasm->callback([disasm_options, &pending]() {
     pending = [disasm_options]() { return Run(Mode::kDisasm, *disasm_options); };
+  });
+
+  auto hlsl_options = std::make_shared<Options>();
+  auto* hlsl =
+      shadergen
+          ->add_subcommand("hlsl", "Translate the compiled shaders in a file or folder to HLSL")
+          ->fallthrough();
+  hlsl->add_option("path", hlsl_options->path, "A shader file or a folder searched recursively")
+      ->required()
+      ->check(CLI::ExistingPath);
+  hlsl->add_option("--output", hlsl_options->output,
+                   "The folder that receives one .hlsl file per shader named by hash, and the "
+                   "reference header")
+      ->required()
+      ->type_name("FOLDER");
+  hlsl->add_option("--layout", hlsl_options->layout,
+                   "A TOML file that names where the shader finds its inputs. Without it the "
+                   "reference layout is used")
+      ->check(CLI::ExistingFile)
+      ->type_name("FILE");
+  hlsl->callback([hlsl_options, &pending]() {
+    pending = [hlsl_options]() { return Run(Mode::kHlsl, *hlsl_options); };
   });
 }
 

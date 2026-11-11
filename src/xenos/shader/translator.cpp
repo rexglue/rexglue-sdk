@@ -723,7 +723,9 @@ void ShaderTranslator::EmitTranslationError(const char* message, bool is_fatal) 
   error.is_fatal = is_fatal;
   error.message = message;
   errors_.push_back(std::move(error));
-  REXGPU_ERROR("Shader translation {}error: {}", is_fatal ? "fatal " : "", message);
+  if (log_errors_) {
+    REXGPU_ERROR("Shader translation {}error: {}", is_fatal ? "fatal " : "", message);
+  }
 }
 
 void ShaderTranslator::TranslateControlFlowInstruction(const ControlFlowInstruction& cf) {

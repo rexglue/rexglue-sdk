@@ -15,6 +15,7 @@ rexglue [global options] <command> [options]
 | [`list shim`](#list-shim) | Lists the routines that the `[shim]` table accepts. |
 | [`shadergen info`](#shadergen-info) | Prints what compiled shader files hold and what their microcode uses. |
 | [`shadergen disasm`](#shadergen-disasm) | Prints the microcode disassembly of compiled shader files. |
+| [`shadergen hlsl`](#shadergen-hlsl) | Translates compiled shader files to HLSL. |
 | [`vfs dump`](#vfs-dump) | Extracts a container file to a folder. |
 | [`recompile-tests`](../contributing.md#recompile-tests) | Writes recompiler tests from PowerPC test programs. Used only to develop the SDK. |
 
@@ -313,6 +314,24 @@ rexglue shadergen disasm <path> [--output PATH]
 | `--output PATH` | Writes the disassembly to this file for one shader, or to this folder for a folder, with one text file per shader named by its hash. Without it the disassembly goes to the terminal. |
 
 Files that are not shader containers are skipped, and parse failures are reported as for `shadergen info`.
+
+## `shadergen hlsl`
+
+Translates compiled shader files to HLSL text that DXC builds for Direct3D 12 and for Vulkan.
+
+```
+rexglue shadergen hlsl <path> --output FOLDER [--layout FILE]
+```
+
+| Argument | Meaning |
+|---|---|
+| `path` | Points to a shader file, or to a folder that is searched recursively. |
+| `--output FOLDER` | Writes the results to this folder. Required. |
+| `--layout FILE` | Reads the shader binding layout from this TOML file. Without it the command uses the reference layout. See [Shader Binding Layout](shader-layout.md). |
+
+The command writes one `.hlsl` file per shader, named by its hash, and the header that the files include. The header comes from the `header` key of the layout, and the command writes the reference header under that name. Files that are not shader containers are skipped.
+
+A shader that uses a feature the back end does not translate is refused, and the command prints one line with the hash, the path and the feature. After the run the command prints a summary with the number of shaders written, the number refused and a count for each feature. The exit code is nonzero when a shader is refused or a file cannot be parsed or written.
 
 ## `vfs dump`
 
