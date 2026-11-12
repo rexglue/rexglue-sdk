@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <unordered_set>
@@ -14,6 +15,10 @@
 #include <format>
 
 #include "codegen/manifest.h"
+#include "codegen/file_io.h"
+#include "dxc_tool.h"
+#include "manifest_shaders.h"
+#include "shadergen_command.h"
 #include "codegen/project_recompiler.h"
 #include <rex/logging/log_category.h>
 #include "rexglue/log_categories.h"
@@ -59,7 +64,9 @@ void ReportStaleIncludes(const fs::path& manifest_path,
 [[nodiscard]] Result<void> RecompileProject(const fs::path& manifest_path, const CLIContext& ctx,
                                             const std::vector<std::string>& targets,
                                             bool ignore_stamp, const rex::codegen::Limits& limits,
-                                            const fs::path& depfile, u32 threads) {
+                                            const fs::path& depfile,
+                                            const std::vector<fs::path>& extra_inputs,
+                                            u32 threads) {
   auto manifest = rex::codegen::ManifestConfig::Load(manifest_path);
   if (!manifest) {
     return Err<void>(rex::ErrorCategory::kConfig, "Failed to load manifest");
@@ -75,6 +82,7 @@ void ReportStaleIncludes(const fs::path& manifest_path,
       .limits = limits,
       .threads = threads,
       .depfile = depfile,
+      .extra_inputs = extra_inputs,
       .sdk_version = REXGLUE_VERSION_FLOOR "-" REXGLUE_VERSION_CHANNEL,
       .tools = ctx.tools,
   };
@@ -94,6 +102,7 @@ struct ManifestSummary {
   std::string sdk_version;
   std::string entrypoint_out_dir;
   std::size_t module_count = 0;
+  std::optional<rex::codegen::ShadersConfig> shaders;
 };
 
 [[nodiscard]] rex::Result<ManifestSummary> LoadManifestSummary(const fs::path& manifest_path) {
@@ -106,6 +115,7 @@ struct ManifestSummary {
       .sdk_version = manifest->sdk_version.value_or(""),
       .entrypoint_out_dir = manifest->GetOutDirectory(),
       .module_count = manifest->modules.size(),
+      .shaders = manifest->shaders,
   });
 }
 
@@ -205,10 +215,50 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
   const std::string current_version = REXGLUE_VERSION_FLOOR;
   EmitProjectHeader(manifest_path, summary);
 
-  if (auto run_result =
-          RecompileProject(manifest_path, ctx, targets, ignore_stamp, limits, depfile, threads);
+  // The shaders build first, so the files they depend on reach the depfile of this run.
+  const fs::path manifest_dir = manifest_path.parent_path();
+  std::vector<fs::path> shader_inputs;
+  std::optional<fs::path> cache_source;
+  if (summary.shaders) {
+    ShaderBuildHooks hooks;
+    hooks.get_dxc_version = [](const fs::path& directory) -> Result<std::string> {
+      auto tool = FindDxc(directory);
+      if (!tool) {
+        return Err<std::string>(tool.error());
+      }
+      // Two builds of one dxc version differ in size or time, and the stamp must tell them apart.
+      std::error_code error;
+      const auto size = fs::file_size(tool->executable, error);
+      const auto time = fs::last_write_time(tool->executable, error).time_since_epoch().count();
+      return std::format("{} ({}, {} bytes, {})", tool->version, tool->executable.generic_string(),
+                         size, time);
+    };
+    hooks.build = &BuildShaderCache;
+    auto shaders = BuildManifestShaders(*summary.shaders, manifest_dir,
+                                        REXGLUE_VERSION_FLOOR "-" REXGLUE_VERSION_CHANNEL, hooks,
+                                        ignore_stamp || ctx.generate_despite_errors);
+    if (!shaders) {
+      return Err<void>(shaders.error());
+    }
+    shader_inputs = std::move(shaders->inputs);
+    if (!shaders->built) {
+      REXGLUE_INFO("Shader cache up to date: {}", shaders->cache_source.generic_string());
+    }
+    cache_source = shaders->cache_source.lexically_normal().lexically_relative(
+        (manifest_dir / summary.entrypoint_out_dir).lexically_normal());
+  }
+
+  if (auto run_result = RecompileProject(manifest_path, ctx, targets, ignore_stamp, limits, depfile,
+                                         shader_inputs, threads);
       !run_result) {
     return run_result;
+  }
+
+  const fs::path shaders_cmake = manifest_dir / summary.entrypoint_out_dir / kShadersCMakeFileName;
+  if (rex::codegen::WriteIfChanged(shaders_cmake, RenderShadersCMake(cache_source)) ==
+      rex::codegen::WriteOutcome::kFailed) {
+    return Err<void>(rex::ErrorCategory::kIO,
+                     std::format("Failed to write {}", shaders_cmake.generic_string()));
   }
 
   if (!rex::codegen::ManifestConfig::WriteSDKVersionStamp(manifest_path, current_version)) {

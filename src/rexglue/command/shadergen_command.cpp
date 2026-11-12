@@ -12,6 +12,8 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <CLI/CLI.hpp>
@@ -674,7 +676,8 @@ void PrintHlslSummary(const HlslSummary& summary) {
   Print(text);
 }
 
-[[nodiscard]] rex::Result<void> Run(Mode mode, const Options& options) {
+[[nodiscard]] rex::Result<void> Run(Mode mode, const Options& options,
+                                    ShaderBuildReport* build_report = nullptr) {
   const fs::path root(options.path);
   const bool is_folder = fs::is_directory(root);
 
@@ -929,15 +932,30 @@ void PrintHlslSummary(const HlslSummary& summary) {
       text += std::format("error: {}\n", failure);
     }
     Print(text);
+    if (build_report) {
+      build_report->dxc_version = build_output.dxc_version;
+      build_report->includes = build_output.includes;
+    }
     compile_failures = static_cast<u32>(build_output.failures.size());
     std::error_code error;
     fs::create_directories(output, error);
-    const fs::path cache_path = output / kShaderCacheFileName;
-    if (!compile_failures &&
-        !WriteTextFile(cache_path, RenderShaderCache(build_output.shaders, build_input.targets))) {
-      return rex::Err<void>(
-          rex::ErrorCategory::kIO,
-          std::format("the shader cache cannot be written to {}", cache_path.generic_string()));
+    if (!compile_failures) {
+      const ShaderCacheFiles cache = RenderShaderCache(build_output.shaders, build_input.targets);
+      // An object file of a target that was not built is written empty, so no stale objects stay.
+      const std::pair<fs::path, std::string_view> writes[] = {
+          {output / kShaderCacheDXILFileName,
+           {reinterpret_cast<const char*>(cache.dxil.data()), cache.dxil.size()}},
+          {output / kShaderCacheSPIRVFileName,
+           {reinterpret_cast<const char*>(cache.spirv.data()), cache.spirv.size()}},
+          {output / kShaderCacheFileName, cache.source},
+      };
+      for (const auto& [path, bytes] : writes) {
+        if (!WriteTextFile(path, std::string(bytes))) {
+          return rex::Err<void>(
+              rex::ErrorCategory::kIO,
+              std::format("the shader cache cannot be written to {}", path.generic_string()));
+        }
+      }
     }
   }
   if (summary.failed || hlsl_summary.refused) {
@@ -974,6 +992,19 @@ void PrintHlslSummary(const HlslSummary& summary) {
 }
 
 }  // namespace
+
+rex::Result<void> BuildShaderCache(const ShaderBuildJob& job, ShaderBuildReport& report) {
+  Options options;
+  options.path = job.input.generic_string();
+  options.output = job.output.generic_string();
+  options.layout = job.layout.generic_string();
+  for (const fs::path& directory : job.include_directories) {
+    options.include_directories.push_back(directory.generic_string());
+  }
+  options.targets = job.targets;
+  options.dxc_directory = job.dxc_directory.generic_string();
+  return Run(Mode::kBuild, options, &report);
+}
 
 void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& pending) {
   (void)ctx;

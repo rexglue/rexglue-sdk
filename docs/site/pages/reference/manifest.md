@@ -12,13 +12,14 @@ This page lists every section and key. See [Codegen Pipeline](../codegen/codegen
 | `[entrypoint]` | Required in a manifest without variants. Holds the keys of the entrypoint XEX. |
 | `[[modules]]` | Optional. Holds the keys of one DLL module per entry. |
 | `[variant.<name>]` | Holds the entrypoint of one variant. A manifest with variants has one such table per variant in place of `[entrypoint]`. See [Variants](#variants). |
+| `[shaders]` | Optional. Builds compiled shaders into a shader cache. See [`[shaders]`](#shaders). |
 | Any other top level key or table | The shared layer. |
 
 The shared layer is every key and table at the top level outside the sections above. It takes the same keys as `[entrypoint]` (see [Binary Tables](#binary-tables)) and applies to every binary. See [Merge Order](#merge-order) for how it combines with the keys of a binary.
 
 An address entry in the shared layer, such as a `[functions]` or `[shim]` entry, goes to the binary whose image contains the address. The image of a binary is its loaded address range. An entry whose address is in no image fails with `Manifest entries are in no binary image`.
 
-Relative paths in `file_path`, `out_directory_path`, `template_dir`, `game_root` and `hook_sources` resolve against the folder of the manifest.
+Relative paths in `file_path`, `out_directory_path`, `template_dir`, `game_root`, `hook_sources` and the keys of `[shaders]` resolve against the folder of the manifest.
 
 ### Example
 
@@ -99,6 +100,35 @@ includes = ["config/global/functions.toml"]
 file_path = "assets/asia/default.xex"
 includes = ["config/asia/functions.toml"]
 ```
+
+## `[shaders]`
+
+Builds the compiled Xbox 360 shaders of the project into a [shader cache](cli.md#shader-cache) during `rexglue codegen`. The section is optional, and `rexglue init` does not write it.
+
+```toml
+[shaders]
+input = "assets"
+layout = "config/shader_layout.toml"
+include_directories = ["shaders"]
+out_directory_path = "generated/shaders"
+targets = ["dxil", "spirv"]
+dxc_directory = ""
+```
+
+| Key | Type | Meaning |
+|---|---|---|
+| `input` | string | Required. A shader file, or a folder searched recursively for shader files. Files that are not shaders are skipped. |
+| `out_directory_path` | string | Required. The folder that receives `shader_cache.cpp` and `shader_cache.stamp`. |
+| `layout` | string | The [shader binding layout](shader-layout.md) file. Without it the reference layout is used. |
+| `include_directories` | array of strings | The folders DXC searches for `#include` files. |
+| `targets` | array of strings | `dxil`, `spirv` or both. Without it both are built. |
+| `dxc_directory` | string | The folder searched first for the `dxc` executable. See [`shadergen build`](cli.md#shadergen-build). |
+
+An unknown key fails the load, and the error lists the allowed keys.
+
+Codegen builds the shaders before it analyzes the binaries, with the same translation, rule checks and summary as [`shadergen build`](cli.md#shadergen-build). A shader that is refused or fails to compile fails the run. The build is skipped when nothing changed since the last run. The stamp in `shader_cache.stamp` covers the contents of the shader files, the layout and every file DXC included, the targets, the include folders, the version of the tool and the version of DXC, and the run needs `shader_cache.cpp` to exist. `--ignore-stamp` and `--force` turn off the skip for the shaders too.
+
+Every file the cache depends on is listed in the depfile of codegen, so the build reruns codegen when a shader, the layout or an included file changes. `rexglue_project` compiles the generated `shader_cache.cpp` into the host target, and the project reads the cache through `REX_SHADER_CACHE()`.
 
 ## Binary Tables
 
@@ -344,4 +374,5 @@ A key that seems to have no effect is often misspelled. Codegen logs a warning f
 
 - A missing or invalid `[project].name`, an invalid `[project].hook_sources`, or a `[mmio]` entry that is not an integer fails the load.
 - In a manifest with variants, more than eight variants, an invalid variant name, a variant without an `entrypoint` table, or a top level key that the [Variants](#variants) rules refuse fails the load.
+- A `[shaders]` table with an unknown key, a key of the wrong type, or no `input` or `out_directory_path` fails the load.
 - The old `[rexcrt]` table fails the load, and the error prints the matching `[shim]` text.

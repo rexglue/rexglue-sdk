@@ -102,6 +102,7 @@ The call does these steps:
 - Declares the `REXGLUE_RECOMP_MAX_FILE_SIZE` cache variable and stops when it is not a byte count.
 - Calls `rexglue_recomp_options`, which sets `REXGLUE_RECOMP_OPTIONS` and `REXGLUE_RECOMP_OPTIMIZED`.
 - Includes `sources.cmake` from the output folder, and writes an empty one first when codegen has not run. It then sets `REXGLUE_ENTRYPOINT_GENERATED_SOURCES`, `REXGLUE_ENTRYPOINT_PREFIX` and `REXGLUE_ENTRYPOINT_INCLUDE_DIR`, and puts the compiler options for the recompiled code on the generated sources.
+- Includes `shaders.cmake` from the output folder, and creates it empty when codegen has not written it. It sets `REXGLUE_SHADER_CACHE_SOURCE` to the generated `shader_cache.cpp` of the [`[shaders]`](manifest.md#shaders) manifest section, or to nothing. The source is an output of the codegen step, and `rexglue_setup_target` compiles it into the host target.
 - Calls `rexglue_add_codegen` for `foobar_codegen`.
 - Includes `dll_targets.cmake` when codegen has written it.
 
@@ -249,14 +250,14 @@ rexglue_add_codegen(<target> MANIFEST <file> OUTPUT_DIR <folder> WORKING_DIRECTO
 Defines a custom target that runs `rexglue codegen`. `rexglue_project` calls it to create `foobar_codegen`.
 
 - The target reruns when an input in its dependency file, `<target>.d` in the build folder, or `MAX_FILE_SIZE` changes.
-- The target writes `sources.cmake`, a configure dependency. A changed source list regenerates the build files.
+- The target writes `sources.cmake` and `shaders.cmake`. Both are configure dependencies. A change to either file regenerates the build files.
 - With `LISTS_RECORD`, a step after codegen compares the generated lists with the ones the last configure read, and regenerates the build files when they differ. This covers a list that a build in another build folder writes during the configure.
 
 | Argument | Meaning |
 |---|---|
 | `<target>` | The custom target. |
 | `MANIFEST` | Points to the [project manifest](manifest.md). |
-| `OUTPUT_DIR` | Points to the output folder that [`rexglue_project`](#rexglue_project) documents. It contains `codegen.build.stamp` and `sources.cmake`. |
+| `OUTPUT_DIR` | Points to the output folder that [`rexglue_project`](#rexglue_project) documents. It contains `codegen.build.stamp`, `sources.cmake` and `shaders.cmake`. |
 | `WORKING_DIRECTORY` | Sets the folder the tool runs in. |
 | `TOOL` | Gives the command that runs the tool, such as `$<TARGET_FILE:rex::rexglue>`. |
 | `MAX_FILE_SIZE` | Passed as `--max_file_size_bytes`. |

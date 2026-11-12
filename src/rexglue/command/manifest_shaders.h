@@ -1,0 +1,97 @@
+/**
+ * @file        rexglue/command/manifest_shaders.h
+ * @brief       Builds the shaders of the `[shaders]` manifest section during codegen
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#pragma once
+
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <rex/result.h>
+
+#include "codegen/manifest.h"
+
+namespace rexglue::cli {
+
+/** The file in the output folder that names what the shader cache was built from. */
+inline constexpr const char* kShaderCacheStampFileName = "shader_cache.stamp";
+
+/** The file in the entrypoint output folder that tells CMake which source holds the cache. */
+inline constexpr const char* kShadersCMakeFileName = "shaders.cmake";
+
+/** One build of the shader cache, with every path resolved against the manifest. */
+struct ShaderBuildJob {
+  std::filesystem::path input;
+  std::filesystem::path output;
+  /** The layout file, or empty for the reference layout. */
+  std::filesystem::path layout;
+  std::vector<std::filesystem::path> include_directories;
+  std::vector<std::string> targets;
+  std::filesystem::path dxc_directory;
+};
+
+/** What a build found out. */
+struct ShaderBuildReport {
+  std::string dxc_version;
+  /** The files DXC read through `#include`. */
+  std::set<std::filesystem::path> includes;
+};
+
+/** The two things the step needs from the shader tool, which tests replace. */
+struct ShaderBuildHooks {
+  /** Returns the version of the dxc executable that a build would use. */
+  std::function<rex::Result<std::string>(const std::filesystem::path& dxc_directory)>
+      get_dxc_version;
+  /** Translates and compiles the shaders and writes the cache file into `job.output`. */
+  std::function<rex::Result<void>(const ShaderBuildJob& job, ShaderBuildReport& report)> build;
+};
+
+/** What the step did. */
+struct ManifestShadersResult {
+  /** False when the stamp showed that nothing changed. */
+  bool built = false;
+  /** Every file the cache depends on, for the depfile of codegen. */
+  std::vector<std::filesystem::path> inputs;
+  /** The generated C++ file that holds the cache. */
+  std::filesystem::path cache_source;
+};
+
+/**
+ * Builds the shader cache of a manifest unless nothing changed.
+ *
+ * The step skips the build when the stamp in the output folder matches the contents of the shader
+ * files, the layout, every file DXC included in the last build, the targets, the include folders,
+ * the version of the tool and the version of DXC, and the cache file exists.
+ *
+ * @param config The `[shaders]` section. Its paths are relative to `manifest_dir`.
+ * @param manifest_dir The folder of the manifest.
+ * @param tool_version The version of the tool, which is part of the stamp.
+ * @param hooks The DXC version query and the build.
+ * @param force Builds even when the stamp matches.
+ * @return What the step did, or the error of the build.
+ */
+[[nodiscard]] rex::Result<ManifestShadersResult> BuildManifestShaders(
+    const rex::codegen::ShadersConfig& config, const std::filesystem::path& manifest_dir,
+    const std::string& tool_version, const ShaderBuildHooks& hooks, bool force);
+
+/**
+ * Renders `shaders.cmake`, which sets `REXGLUE_SHADER_CACHE_SOURCE` to the cache file or to
+ * nothing.
+ *
+ * @param cache_source The cache file relative to the folder of `shaders.cmake`, or none.
+ */
+[[nodiscard]] std::string RenderShadersCMake(
+    const std::optional<std::filesystem::path>& cache_source);
+
+}  // namespace rexglue::cli

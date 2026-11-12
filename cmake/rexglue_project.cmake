@@ -30,7 +30,8 @@ endfunction ()
 # current source folder, and defaults to generated. A macro, so that the variables below, and the
 # ones sources.cmake and dll_targets.cmake set, stay visible to the caller:
 # REXGLUE_ENTRYPOINT_GENERATED_SOURCES, REXGLUE_ENTRYPOINT_PREFIX, REXGLUE_ENTRYPOINT_INCLUDE_DIR,
-# REXGLUE_RECOMP_OPTIONS and REXGLUE_RECOMP_OPTIMIZED.
+# REXGLUE_RECOMP_OPTIONS, REXGLUE_RECOMP_OPTIMIZED and REXGLUE_SHADER_CACHE_SOURCE, which is the
+# generated shader cache source of the [shaders] manifest section or empty.
 macro (rexglue_project name)
   cmake_parse_arguments(_rexglue_project "" "OUTPUT_DIR" "" ${ARGN})
   if (_rexglue_project_UNPARSED_ARGUMENTS OR _rexglue_project_KEYWORDS_MISSING_VALUES)
@@ -64,22 +65,27 @@ macro (rexglue_project name)
 
   rexglue_recomp_options(REXGLUE_RECOMP_OPTIONS REXGLUE_RECOMP_OPTIMIZED)
 
-  # A project that has not run codegen gets an empty sources.cmake. The file is then a configure
-  # dependency, so the first codegen run that fills it regenerates the build files.
   set(_rexglue_project_sources
       "${CMAKE_CURRENT_SOURCE_DIR}/${_rexglue_project_OUTPUT_DIR}/sources.cmake"
   )
-  if (NOT EXISTS "${_rexglue_project_sources}")
-    file(WRITE "${_rexglue_project_sources}"
-         "set(GENERATED_SOURCES)\nset(GENERATED_PREFIX \"${name}\")\n"
-    )
-  endif ()
   set(_rexglue_project_lists "${CMAKE_CURRENT_BINARY_DIR}/${name}_codegen.lists.cmake")
   file(WRITE "${_rexglue_project_lists}" "")
   set_property(GLOBAL PROPERTY REXGLUE_GENERATED_LISTS_RECORD "${_rexglue_project_lists}")
-  _rexglue_record_generated_list("${_rexglue_project_sources}")
+  _rexglue_prepare_generated_list(
+    "${_rexglue_project_sources}" "set(GENERATED_SOURCES)\nset(GENERATED_PREFIX \"${name}\")\n"
+  )
   include("${_rexglue_project_sources}")
   unset(_rexglue_project_sources)
+
+  # The shader cache of the [shaders] manifest section.
+  set(_rexglue_project_shaders
+      "${CMAKE_CURRENT_SOURCE_DIR}/${_rexglue_project_OUTPUT_DIR}/shaders.cmake"
+  )
+  _rexglue_prepare_generated_list(
+    "${_rexglue_project_shaders}" "set(REXGLUE_SHADER_CACHE_SOURCE)\n"
+  )
+  include("${_rexglue_project_shaders}")
+  unset(_rexglue_project_shaders)
   set(REXGLUE_ENTRYPOINT_GENERATED_SOURCES ${GENERATED_SOURCES})
   set(REXGLUE_ENTRYPOINT_PREFIX ${GENERATED_PREFIX})
   set(REXGLUE_ENTRYPOINT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/${_rexglue_project_OUTPUT_DIR}")
@@ -104,7 +110,7 @@ macro (rexglue_project name)
     OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/${_rexglue_project_OUTPUT_DIR}"
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     TOOL $<TARGET_FILE:rex::rexglue> ${_rexglue_codegen_max_file_size}
-    SOURCES ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
+    SOURCES ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES} ${REXGLUE_SHADER_CACHE_SOURCE}
     LISTS_RECORD "${_rexglue_project_lists}"
   )
   unset(_rexglue_project_lists)
@@ -182,6 +188,9 @@ macro (rexglue_setup_target target_name)
                            ${REXGLUE_ENTRYPOINT_INCLUDE_DIR}
   )
   target_link_libraries(${target_name} PRIVATE rex::sdk)
+  if (REXGLUE_SHADER_CACHE_SOURCE)
+    target_sources(${target_name} PRIVATE ${REXGLUE_SHADER_CACHE_SOURCE})
+  endif ()
   if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/metadata/icons")
     rexglue_embed_metadata(
       ${target_name} DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/metadata/icons" PREFIX "icons"

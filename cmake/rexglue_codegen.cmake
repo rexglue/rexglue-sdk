@@ -10,6 +10,16 @@ function (_rexglue_record_generated_list list)
   file(APPEND "${_record}" "_rexglue_check_generated_list([==[${list}]==] ${_hash})\n")
 endfunction ()
 
+# _rexglue_prepare_generated_list(<file> <empty content>)
+# Writes the empty content when codegen has not written the list, then records the list. The file is
+# then a configure dependency, so the first codegen run that fills it regenerates the build files.
+function (_rexglue_prepare_generated_list list empty_content)
+  if (NOT EXISTS "${list}")
+    file(WRITE "${list}" "${empty_content}")
+  endif ()
+  _rexglue_record_generated_list("${list}")
+endfunction ()
+
 # rexglue_add_codegen(<target>
 #                     MANIFEST <manifest>
 #                     OUTPUT_DIR <folder>
@@ -20,15 +30,15 @@ endfunction ()
 #                     [LISTS_RECORD <file>])
 # Runs the codegen tool as a build step. The tool writes the depfile into the build folder, and the
 # step reruns when a listed input of the depfile changes or when MAX_FILE_SIZE changes. SOURCES are
-# the generated files the step is ordered before. The step writes sources.cmake, which
-# rexglue_project creates empty at configure when it is missing. The file is a configure
-# dependency, so a run that changes the list of sources regenerates the build files before anything
-# compiles them. dll_targets.cmake is a configure dependency too, and it lists the sources.cmake of
-# each DLL module as one. LISTS_RECORD is the record of the lists the configure read. A step after
-# codegen compares it with the lists and regenerates the build files when they differ, which the
-# file times miss when the codegen of another build folder writes a list during the configure. Stops
-# the configure when generated/rexglue.cmake calls it, which is the file an earlier SDK wrote into a
-# project.
+# the generated files the step is ordered before. The step writes sources.cmake and shaders.cmake,
+# which rexglue_project creates empty at configure when they are missing. The files are configure
+# dependencies, so a run that changes the list of sources regenerates the build files before
+# anything compiles them. dll_targets.cmake is a configure dependency too, and it lists the
+# sources.cmake of each DLL module as one. LISTS_RECORD is the record of the lists the configure
+# read. A step after codegen compares it with the lists and regenerates the build files when they
+# differ, which the file times miss when the codegen of another build folder writes a list during
+# the configure. Stops the configure when generated/rexglue.cmake calls it, which is the file an
+# earlier SDK wrote into a project.
 function (rexglue_add_codegen target_name)
   cmake_parse_arguments(
     PARSE_ARGV 1 ARG "" "MANIFEST;OUTPUT_DIR;WORKING_DIRECTORY;MAX_FILE_SIZE;LISTS_RECORD"
@@ -68,6 +78,7 @@ function (rexglue_add_codegen target_name)
   endif ()
   set(stamp "${ARG_OUTPUT_DIR}/codegen.build.stamp")
   set(source_list "${ARG_OUTPUT_DIR}/sources.cmake")
+  set(shader_list "${ARG_OUTPUT_DIR}/shaders.cmake")
   set(dll_list "${ARG_OUTPUT_DIR}/dll_targets.cmake")
   set(depfile "${CMAKE_CURRENT_BINARY_DIR}/${target_name}.d")
   set(size_option "")
@@ -75,7 +86,7 @@ function (rexglue_add_codegen target_name)
     set(size_option "--max_file_size_bytes=${ARG_MAX_FILE_SIZE}")
   endif ()
   add_custom_command(
-    OUTPUT "${stamp}" "${source_list}" ${ARG_SOURCES}
+    OUTPUT "${stamp}" "${source_list}" "${shader_list}" ${ARG_SOURCES}
     COMMAND ${ARG_TOOL} codegen "${ARG_MANIFEST}" --depfile "${depfile}" ${size_option}
     DEPFILE "${depfile}"
     WORKING_DIRECTORY "${ARG_WORKING_DIRECTORY}"
@@ -112,6 +123,6 @@ function (rexglue_add_codegen target_name)
   set_property(
     DIRECTORY
     APPEND
-    PROPERTY CMAKE_CONFIGURE_DEPENDS "${source_list}" "${dll_list}"
+    PROPERTY CMAKE_CONFIGURE_DEPENDS "${source_list}" "${shader_list}" "${dll_list}"
   )
 endfunction ()

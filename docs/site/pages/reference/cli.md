@@ -102,15 +102,16 @@ The limits bound the analysis passes and the size of the output files.
 
 ### Steps
 
-1. Skips each binary whose manifest settings, input files, limits and SDK version are unchanged since the last run, and whose generated files all exist. `--ignore-stamp` and `--force` turn off the skip.
-2. Analyzes each binary that is not skipped. If validation fails, codegen stops before it writes any generated file, unless `--force` is passed.
-3. Writes the files of each analyzed binary. A file whose content is unchanged keeps its time stamp. Codegen removes the generated files that the run no longer writes.
-4. Writes the stamp files.
-    - `codegen.stamp`, in each output folder, holds the fingerprint of the inputs of that binary and the list of its files. Step 1 reads it.
+1. When the manifest has a [`[shaders]`](manifest.md#shaders) section, builds the shader cache first, as [`shadergen build`](#shadergen-build) does, unless nothing changed since the last run.
+2. Skips each binary whose manifest settings, input files, limits and SDK version are unchanged since the last run, and whose generated files all exist. `--ignore-stamp` and `--force` turn off the skip.
+3. Analyzes each binary that is not skipped. If validation fails, codegen stops before it writes any generated file, unless `--force` is passed.
+4. Writes the files of each analyzed binary. A file whose content is unchanged keeps its time stamp. Codegen removes the generated files that the run no longer writes.
+5. Writes the stamp files.
+    - `codegen.stamp`, in each output folder, holds the fingerprint of the inputs of that binary and the list of its files. Step 2 reads it.
     - `codegen.build.stamp` holds the fingerprints of all binaries. It is in the entrypoint folder, or in the top level output folder of a manifest with [variants](manifest.md#variants). It is the output file of the build rule.
     - With `--depfile PATH`, the inputs of the run are written to that file in make syntax, as dependencies of `codegen.build.stamp`. The project build passes a file in the build folder.
-5. Scans the `src` folder next to the manifest, and lists each file and line that includes a header that this run removed.
-6. Writes the SDK version into `[project].sdk_version` and logs a summary, such as:
+6. Scans the `src` folder next to the manifest, and lists each file and line that includes a header that this run removed.
+7. Writes the SDK version into `[project].sdk_version` and logs a summary, such as:
 
     ```
     Codegen summary: 12 written, 3 unchanged, 0 deleted, 1 module(s) up to date
@@ -369,7 +370,9 @@ The command prints the text of `dxc --version`, the path of the `dxc` that ran, 
 
 ### Shader Cache
 
-`shader_cache.cpp` defines the shader cache declared in `rex/xenos/shader_cache.h`. It holds the DXIL and SPIR-V objects of every shader that compiled, as byte arrays, and one entry for each shader. An entry holds the hash, the stage, the specialization mask and the offset and size of each object. The entries are sorted by hash, and each object starts at a multiple of 4 bytes. The same shaders always give the same file.
+`shader_cache.cpp` defines the shader cache declared in `rex/xenos/shader_cache.h`. It holds one entry for each shader that compiled. An entry holds the hash, the stage, the specialization mask and the offset and size of each object. The entries are sorted by hash, and each object starts at a multiple of 4 bytes.
+
+The objects themselves are in two binary files beside it, `shader_cache_dxil.bin` and `shader_cache_spirv.bin`, which the source pulls in with `#embed`. A cache of thousands of shaders is hundreds of megabytes, and as text it would take the compiler far longer to read. A target that was not built has an empty file. The compiler lists both files as dependencies of the source, so a build recompiles the cache when they change. The same shaders always give the same three files, and a project keeps them together.
 
 A project links the file into its executable and reads the cache through `REX_SHADER_CACHE()`:
 

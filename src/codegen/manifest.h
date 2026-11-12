@@ -60,6 +60,16 @@ struct VariantConfig {
       game_root; /**< Game asset root of the variant, relative to the manifest. */
 };
 
+/** The `[shaders]` section for compiled shaders that codegen builds into a shader cache. */
+struct ShadersConfig {
+  std::string input;  /**< File or folder of compiled shaders. */
+  std::string layout; /**< Shader binding layout file, empty for the reference. */
+  std::vector<std::string> include_directories; /**< Folders DXC searches for `#include`. */
+  std::string out_directory_path;               /**< Folder that receives the generated files. */
+  std::vector<std::string> targets;             /**< `dxil` and `spirv`, empty for both. */
+  std::string dxc_directory;                    /**< Folder searched first for DXC, or empty. */
+};
+
 struct ManifestConfig {
   ManifestConfig() = default;
   ManifestConfig(const ManifestConfig&) = default;
@@ -75,9 +85,10 @@ struct ManifestConfig {
   std::vector<std::string> hook_sources; /**< Folders relative to manifest_dir scanned for hooks. */
   std::filesystem::path manifest_dir;    /**< Base for relative paths in the manifest. */
   std::vector<std::string> warnings;     /**< Unread or mistyped `[project]` keys. */
+  std::optional<ShadersConfig> shaders;  /**< The `[shaders]` section, if the manifest has one. */
   /**
-   * Top level keys other than `project`, `entrypoint`, `modules` and `variant`. Address keyed
-   * entries stay here until the images load, then go to the binary containing the address.
+   * Top level keys other than `project`, `entrypoint`, `modules`, `variant` and `shaders`. Address
+   * keyed entries stay here until the images load, then go to the binary containing the address.
    */
   RecompilerConfig shared;
   BinaryConfig entrypoint;             /**< Unused when the manifest has variants. */

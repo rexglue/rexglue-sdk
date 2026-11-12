@@ -21,17 +21,33 @@ namespace rexglue::cli {
 /** The name of the file that holds the shader cache. */
 inline constexpr const char* kShaderCacheFileName = "shader_cache.cpp";
 
+/** The names of the files that hold the DXIL and the SPIR-V objects, beside the cache source. */
+inline constexpr const char* kShaderCacheDXILFileName = "shader_cache_dxil.bin";
+inline constexpr const char* kShaderCacheSPIRVFileName = "shader_cache_spirv.bin";
+
+/** The files of a shader cache: the C++ source and the objects of each target it embeds. */
+struct ShaderCacheFiles {
+  /** The text of `shader_cache.cpp`. */
+  std::string source;
+  /** The bytes of `shader_cache_dxil.bin`, empty when no DXIL was built. */
+  std::vector<rex::u8> dxil;
+  /** The bytes of `shader_cache_spirv.bin`, empty when no SPIR-V was built. */
+  std::vector<rex::u8> spirv;
+};
+
 /**
- * Renders the C++ source that defines the shader cache of `rex/xenos/shader_cache.h`.
+ * Renders the shader cache of `rex/xenos/shader_cache.h`: a C++ source with the entries, which
+ * pulls the objects of each target in from a binary file beside it with `#embed`. The objects
+ * stay out of the text, so the source of a large cache compiles in moments.
  *
  * The entries are sorted by hash, and the objects follow each other in that order, each at an
- * offset that is a multiple of 4. The same shaders always give the same text.
+ * offset that is a multiple of 4. The same shaders always give the same files.
  *
  * @param shaders The compiled shaders.
  * @param targets The targets the shaders were built for. A target that was not built gets no bytes.
- * @return The text of the file.
+ * @return The source and the bytes of each object file.
  */
-[[nodiscard]] std::string RenderShaderCache(const std::vector<CompiledShader>& shaders,
-                                            const std::vector<ShaderTarget>& targets);
+[[nodiscard]] ShaderCacheFiles RenderShaderCache(const std::vector<CompiledShader>& shaders,
+                                                 const std::vector<ShaderTarget>& targets);
 
 }  // namespace rexglue::cli

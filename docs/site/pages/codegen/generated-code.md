@@ -31,6 +31,7 @@ The entrypoint folder also holds these files:
 | File | Purpose |
 |---|---|
 | `codegen.build.stamp` | The file that the build step for codegen produces. The build compares it against its inputs to determine when to rerun codegen. Holds the fingerprint of each binary. |
+| `shaders.cmake` | Sets `REXGLUE_SHADER_CACHE_SOURCE` to the `shader_cache.cpp` of the `[shaders]` manifest section, or to nothing when the manifest has none. |
 | `module_registry.cpp` | Registers the DLL modules with the runtime. Written only when the manifest lists `[[modules]]`. |
 | `dll_targets.cmake` | Defines a shared library target for each DLL module. Written only when the manifest lists `[[modules]]`. |
 | `rex_variants.h` | Lists the variants for the hook macros. A project without variants gets one that lists none. |

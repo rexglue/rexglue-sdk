@@ -48,42 +48,30 @@ std::vector<ShaderTarget> Both() {
   return {ShaderTarget::kDXIL, ShaderTarget::kSPIRV};
 }
 
-/** The bytes written between the braces of an array, or empty when there is no such array. */
-std::vector<rex::u8> ReadBytes(const std::string& text, const std::string& array) {
-  std::vector<rex::u8> bytes;
-  const size_t start = text.find(array);
-  if (start == std::string::npos) {
-    return bytes;
-  }
-  const size_t open = text.find('{', start);
-  const size_t close = text.find("};", open);
-  size_t at = open;
-  while ((at = text.find("0x", at)) != std::string::npos && at < close) {
-    bytes.push_back(static_cast<rex::u8>(std::stoul(text.substr(at + 2, 2), nullptr, 16)));
-    at += 4;
-  }
-  return bytes;
-}
-
 bool Mentions(const std::string& text, const std::string& needle) {
   return text.find(needle) != std::string::npos;
 }
 
 }  // namespace
 
-REX_TEST_CASE("The cache source is the same for the same shaders in any order",
+REX_TEST_CASE("The cache files are the same for the same shaders in any order",
               "[rexglue][shadergen][cache]") {
   std::vector<CompiledShader> forward = MakeShaders();
   std::vector<CompiledShader> backward = MakeShaders();
   std::reverse(backward.begin(), backward.end());
-  const std::string first = rexglue::cli::RenderShaderCache(forward, Both());
-  CHECK(first == rexglue::cli::RenderShaderCache(backward, Both()));
-  CHECK(first == rexglue::cli::RenderShaderCache(forward, Both()));
+  const rexglue::cli::ShaderCacheFiles first = rexglue::cli::RenderShaderCache(forward, Both());
+  const rexglue::cli::ShaderCacheFiles second = rexglue::cli::RenderShaderCache(backward, Both());
+  CHECK(first.source == second.source);
+  CHECK(first.dxil == second.dxil);
+  CHECK(first.spirv == second.spirv);
+  CHECK(first.source == rexglue::cli::RenderShaderCache(forward, Both()).source);
 }
 
-REX_TEST_CASE("The cache source sorts the entries by hash and aligns the objects",
+REX_TEST_CASE("The cache sorts the entries by hash and aligns the objects",
               "[rexglue][shadergen][cache]") {
-  const std::string text = rexglue::cli::RenderShaderCache(MakeShaders(), Both());
+  const rexglue::cli::ShaderCacheFiles files =
+      rexglue::cli::RenderShaderCache(MakeShaders(), Both());
+  const std::string& text = files.source;
 
   // The DXIL objects are 4, 1 and 6 bytes in hash order, each starting at a multiple of 4.
   CHECK(Mentions(text, "{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0x0, 0, 4, 0, 4},"));
@@ -92,22 +80,34 @@ REX_TEST_CASE("The cache source sorts the entries by hash and aligns the objects
   CHECK(text.find("0000000000000010") < text.find("0000000000000020"));
   CHECK(text.find("0000000000000020") < text.find("0000000000000030"));
 
-  const std::vector<rex::u8> dxil = ReadBytes(text, "kDXIL");
-  CHECK(dxil == std::vector<rex::u8>{0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0, 0, 0, 1, 2, 3, 4, 5, 6});
-  const std::vector<rex::u8> spirv = ReadBytes(text, "kSPIRV");
-  CHECK(spirv == std::vector<rex::u8>{1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 9, 8, 7, 6});
-  CHECK(Mentions(text, "kDXIL[14]"));
-  CHECK(Mentions(text, "kSPIRV[16]"));
+  CHECK(files.dxil ==
+        std::vector<rex::u8>{0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0, 0, 0, 1, 2, 3, 4, 5, 6});
+  CHECK(files.spirv == std::vector<rex::u8>{1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 9, 8, 7, 6});
+}
+
+REX_TEST_CASE("The cache source embeds the object file of each target",
+              "[rexglue][shadergen][cache]") {
+  const std::string text = rexglue::cli::RenderShaderCache(MakeShaders(), Both()).source;
+  CHECK(Mentions(text,
+                 "alignas(4) constexpr u8 kDXIL[14] = {\n#embed \"shader_cache_dxil.bin\"\n};"));
+  CHECK(Mentions(text,
+                 "alignas(4) constexpr u8 kSPIRV[16] = {\n#embed \"shader_cache_spirv.bin\"\n};"));
+  CHECK(Mentions(text, "#pragma clang diagnostic ignored \"-Wc23-extensions\""));
+  CHECK_FALSE(Mentions(text, "0xAA"));
 }
 
 REX_TEST_CASE("A target that was not built has no bytes and empty objects",
               "[rexglue][shadergen][cache]") {
-  const std::string text = rexglue::cli::RenderShaderCache(MakeShaders(), {ShaderTarget::kDXIL});
-  CHECK(Mentions(text, "{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0x0, 0, 4, 0, 0},"));
-  CHECK(Mentions(text, "constexpr u8 kSPIRV[1] = {0};"));
-  CHECK(ReadBytes(text, "kDXIL").size() == 14);
+  const rexglue::cli::ShaderCacheFiles files =
+      rexglue::cli::RenderShaderCache(MakeShaders(), {ShaderTarget::kDXIL});
+  CHECK(Mentions(files.source,
+                 "{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0x0, 0, 4, 0, 0},"));
+  CHECK(Mentions(files.source, "constexpr u8 kSPIRV[1] = {0};"));
+  CHECK_FALSE(Mentions(files.source, "shader_cache_spirv.bin"));
+  CHECK(files.dxil.size() == 14);
+  CHECK(files.spirv.empty());
 
-  const std::string neither = rexglue::cli::RenderShaderCache({}, Both());
+  const std::string neither = rexglue::cli::RenderShaderCache({}, Both()).source;
   CHECK(Mentions(neither, "constexpr rex::xenos::ShaderCacheEntry kEntries[1] = {};"));
   CHECK(Mentions(neither, "std::span<const ShaderCacheEntry>(kEntries, 0)"));
 }

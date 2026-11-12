@@ -79,6 +79,80 @@ constexpr std::array kAddressKeys = {"functions",
                                      "addresses",
                                      "mmio"};
 
+/** The keys of the `[shaders]` section, in the order the error message lists them. */
+constexpr std::string_view kShadersKeys[] = {"dxc_directory", "include_directories", "input",
+                                             "layout",        "out_directory_path",  "targets"};
+
+bool ReadShadersString(const toml::table& section, std::string_view key, std::string& out,
+                       const std::string& path) {
+  const auto* node = section.get(key);
+  if (!node) {
+    return true;
+  }
+  const auto value = node->value<std::string>();
+  if (!value) {
+    REXCG_FAIL(false, "Manifest [shaders].{} must be a string: {}", key, path);
+  }
+  out = *value;
+  return true;
+}
+
+bool ReadShadersList(const toml::table& section, std::string_view key,
+                     std::vector<std::string>& out, const std::string& path) {
+  const auto* node = section.get(key);
+  if (!node) {
+    return true;
+  }
+  const auto* array = node->as_array();
+  if (!array) {
+    REXCG_FAIL(false, "Manifest [shaders].{} must be an array of strings: {}", key, path);
+  }
+  for (const auto& item : *array) {
+    const auto value = item.value<std::string>();
+    if (!value || value->empty()) {
+      REXCG_FAIL(false, "Manifest [shaders].{} must hold non empty strings: {}", key, path);
+    }
+    out.push_back(*value);
+  }
+  return true;
+}
+
+std::optional<ShadersConfig> LoadShadersConfig(const toml::table& section,
+                                               const std::string& path) {
+  std::string allowed;
+  for (const std::string_view key : kShadersKeys) {
+    allowed += (allowed.empty() ? "" : ", ");
+    allowed += key;
+  }
+  for (const auto& [key, value] : section) {
+    const std::string_view name = key.str();
+    if (std::find(std::begin(kShadersKeys), std::end(kShadersKeys), name) ==
+        std::end(kShadersKeys)) {
+      REXCG_FAIL(std::nullopt,
+                 "Manifest [shaders] has the key '{}' that is not known; the allowed keys are {}: "
+                 "{}",
+                 name, allowed, path);
+    }
+  }
+  ShadersConfig config;
+  if (!ReadShadersString(section, "input", config.input, path) ||
+      !ReadShadersString(section, "layout", config.layout, path) ||
+      !ReadShadersString(section, "out_directory_path", config.out_directory_path, path) ||
+      !ReadShadersString(section, "dxc_directory", config.dxc_directory, path) ||
+      !ReadShadersList(section, "include_directories", config.include_directories, path) ||
+      !ReadShadersList(section, "targets", config.targets, path)) {
+    return std::nullopt;
+  }
+  if (config.input.empty()) {
+    REXCG_FAIL(std::nullopt, "Manifest [shaders] is missing the key 'input': {}", path);
+  }
+  if (config.out_directory_path.empty()) {
+    REXCG_FAIL(std::nullopt, "Manifest [shaders] is missing the key 'out_directory_path': {}",
+               path);
+  }
+  return config;
+}
+
 bool LoadBinaryConfig(const toml::table& tbl, const std::filesystem::path& base_dir,
                       std::string_view project_name, const RecompilerConfig& shared,
                       BinaryConfig& out, const std::string& source) {
@@ -144,6 +218,17 @@ std::optional<ManifestConfig> ManifestConfig::Load(const std::filesystem::path& 
     REXCG_FAIL(std::nullopt, "Manifest [project].hook_sources must be an array: {}", path.string());
   }
 
+  if (const auto* shaders = tbl.get("shaders")) {
+    const auto* section = shaders->as_table();
+    if (!section) {
+      REXCG_FAIL(std::nullopt, "Manifest [shaders] must be a table: {}", path.string());
+    }
+    manifest.shaders = LoadShadersConfig(*section, path.string());
+    if (!manifest.shaders) {
+      return std::nullopt;
+    }
+  }
+
   const bool has_variants = tbl.contains("variant");
   auto* variant_tables = tbl["variant"].as_table();
   if (variant_tables && variant_tables->size() > kMaxVariants) {
@@ -178,7 +263,7 @@ std::optional<ManifestConfig> ManifestConfig::Load(const std::filesystem::path& 
     REXCG_FAIL(std::nullopt, "Manifest missing [entrypoint] section: {}", path.string());
   }
   toml::table shared_table = tbl;
-  for (const char* key : {"project", "entrypoint", "modules", "variant"}) {
+  for (const char* key : {"project", "entrypoint", "modules", "variant", "shaders"}) {
     shared_table.erase(key);
   }
   if (!manifest.shared.LoadShared(shared_table, manifest.manifest_dir, path.string())) {
