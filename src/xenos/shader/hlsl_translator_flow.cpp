@@ -158,6 +158,9 @@ void HlslShaderTranslator::ProcessLabel(u32 /*cf_index*/) {
 }
 
 void HlslShaderTranslator::ProcessControlFlowInstructionBegin(u32 /*cf_index*/) {
+  if (label_pending_) {
+    ForgetAllCompareTaps();
+  }
   nodes_.emplace_back();
   nodes_.back().is_label = label_pending_;
   label_pending_ = false;
@@ -184,6 +187,9 @@ void HlslShaderTranslator::BeginExecPredicate(const ParsedExecInstruction& instr
 void HlslShaderTranslator::ProcessExecInstructionBegin(const ParsedExecInstruction& instr) {
   instruction_address_ = instr.instruction_address;
   nodes_.back().kind = CfNode::Kind::kExec;
+  exec_condition_ = {instr.type == ParsedExecInstruction::Type::kConditional,
+                     instr.bool_constant_index, instr.condition};
+  exec_is_predicated_ = instr.type == ParsedExecInstruction::Type::kPredicated;
   BeginExecPredicate(instr);
 }
 
@@ -197,10 +203,13 @@ void HlslShaderTranslator::ProcessExecInstructionEnd(const ParsedExecInstruction
   if (instr.type != ParsedExecInstruction::Type::kUnconditional) {
     CloseBlock();
   }
+  exec_condition_ = {};
+  exec_is_predicated_ = false;
 }
 
 void HlslShaderTranslator::ProcessJumpInstruction(const ParsedJumpInstruction& instr) {
   CfNode& node = nodes_.back();
+  ForgetAllCompareTaps();
   node.kind = CfNode::Kind::kJump;
   node.target = instr.target_address;
   switch (instr.type) {
@@ -219,6 +228,7 @@ void HlslShaderTranslator::ProcessJumpInstruction(const ParsedJumpInstruction& i
 
 void HlslShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartInstruction& instr) {
   CfNode& node = nodes_.back();
+  ForgetAllCompareTaps();
   node.kind = CfNode::Kind::kLoopStart;
   node.target = instr.loop_skip_address;
   node.is_repeat = instr.is_repeat;
@@ -227,6 +237,7 @@ void HlslShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartInst
 
 void HlslShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruction& instr) {
   CfNode& node = nodes_.back();
+  ForgetAllCompareTaps();
   node.kind = CfNode::Kind::kLoopEnd;
   node.target = instr.loop_body_address;
   node.loop_constant = GetLoopConstant(instr.loop_constant_index);

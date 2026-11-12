@@ -230,6 +230,12 @@ void HlslShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
   }
 
   EndInstructionPredicate(instr.is_predicated);
+
+  for (const InstructionResult* result : {&vector_result, &scalar_result}) {
+    if (result->storage_target == InstructionStorageTarget::kRegister) {
+      ForgetCompareTaps(result->storage_index, result->GetUsedWriteMask());
+    }
+  }
 }
 
 void HlslShaderTranslator::NotePreviousScalarRead() {
@@ -260,9 +266,13 @@ void HlslShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
                            : (instr.vector_opcode == AluVectorOpcode::kMax ? "max" : "min"),
                        GetOperand(operands[0], 4), GetOperand(operands[1], 4)));
       break;
-    case AluVectorOpcode::kSeq:
     case AluVectorOpcode::kSgt:
     case AluVectorOpcode::kSge:
+      if (TryEmitCompareFetch(instr)) {
+        break;
+      }
+      [[fallthrough]];
+    case AluVectorOpcode::kSeq:
     case AluVectorOpcode::kSne:
       Line(std::format("v = float4({} {} {});", GetOperand(operands[0], 4), op,
                        GetOperand(operands[1], 4)));

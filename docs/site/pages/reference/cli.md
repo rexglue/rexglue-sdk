@@ -286,11 +286,13 @@ For each shader the command prints the hash, the type (vertex or pixel) and the 
 - The float constants read, as a count and as ranges of register indexes.
 - Whether any operand uses relative addressing, and how many.
 - The bool and loop constants used.
-- The texture bindings, with the fetch slot and dimension.
+- The texture bindings, with the fetch slot, the name of the sampler and the dimension.
 - The vertex bindings, with the fetch slot, the stride and the format and offset of each attribute.
 - How many vertex fetches are not bound to a declaration. A compiled vertex shader carries no format, offset or stride in its fetch instructions, because the game fills them in when it binds the shader to a vertex declaration, so an unbound fetch prints "format not set" and its binding has stride 0.
 - Whether the shader uses mini fetch, memory export, kill, depth write, point size write, call or return, loops, predicated exec, predicated break or dynamic register indexing.
 - Two cross checks against the container. They count the float registers the microcode reads that have no constant table entry and no literal, and the vertex fetches whose address has no vertex element.
+
+Each float literal prints its value and its 32 bit pattern in hexadecimal, and each texture binding prints its sampler name. A [layout rule](shader-layout.md#look-rules) refers to both.
 
 The layout of the bool literal list is not verified, so the command prints only its entry count.
 
@@ -332,6 +334,8 @@ rexglue shadergen hlsl <path> --output FOLDER [--layout FILE]
 The command writes one `.hlsl` file per shader, named by its hash, and the header that the files include. The header comes from the `header` key of the layout, and the command writes the reference header under that name. Files that are not shader containers are skipped.
 
 A shader that uses a feature the back end does not translate is refused, and the command prints one line with the hash, the path and the feature. After the run the command prints a summary with the number of shaders written, the number refused and a count for each feature. The exit code is nonzero when a shader is refused or a file cannot be parsed or written.
+
+The summary has one line for each rule of the layout with the number of shaders it applied to and the number of rewrites it made. A rule that matched nothing is marked `unused` and makes the exit code nonzero unless it sets `allow_unused`. See [Rule Checks](shader-layout.md#rule-checks).
 
 ## `vfs dump`
 

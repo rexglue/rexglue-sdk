@@ -64,6 +64,24 @@ std::string Parenthesize(const std::string& text) {
   return NeedsParentheses(text) ? "(" + text + ")" : text;
 }
 
+/** Wraps an expression so it is one operand, unless one pair of parentheses holds all of it. */
+std::string Group(const std::string& text) {
+  if (IsIdentifier(text)) {
+    return text;
+  }
+  if (text.front() == '(') {
+    u32 depth = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+      depth += text[i] == '(' ? 1 : 0;
+      depth -= text[i] == ')' ? 1 : 0;
+      if (depth == 0) {
+        return i + 1 == text.size() ? text : "(" + text + ")";
+      }
+    }
+  }
+  return NeedsParentheses(text) ? "(" + text + ")" : text;
+}
+
 std::string ReplaceAll(std::string text, std::string_view from, const std::string& to) {
   size_t position = 0;
   while ((position = text.find(from, position)) != std::string::npos) {
@@ -80,10 +98,17 @@ HlslShaderTranslator::HlslShaderTranslator(const xenos::ShaderContainer& contain
                                            const Usage* hints)
     : container_(container), layout_(layout), hints_(hints) {
   SetLogErrors(false);
+  report_.compare_fetch.assign(layout.compare_fetch.size(), 0);
+  report_.compare_fetch_skipped.assign(layout.compare_fetch.size(), 0);
+  compare_tap_counts_.assign(layout.compare_fetch.size(), 0);
+  report_.literal_rule.assign(layout.literal_rules.size(), 0);
+  literal_rule_active_.assign(layout.literal_rules.size(), false);
+  literal_rewritten_.resize(layout.literal_rules.size());
 }
 
 Result<std::string> HlslShaderTranslator::Translate(const xenos::ShaderContainer& container,
-                                                    const xenos::ShaderBindingLayout& layout) {
+                                                    const xenos::ShaderBindingLayout& layout,
+                                                    RuleReport* report) {
   const auto microcode = container.GetMicrocode();
   const auto run = [&](const Usage* hints, Usage* collected) -> Result<std::string> {
     Shader shader(container.GetType() == ShaderContainerType::kVertex ? xenos::ShaderType::kVertex
@@ -106,6 +131,9 @@ Result<std::string> HlslShaderTranslator::Translate(const xenos::ShaderContainer
     }
     if (collected) {
       *collected = translator.usage_;
+    }
+    if (report) {
+      *report = translator.report_;
     }
     const std::vector<u8>& bytes = translation->GetTranslatedBinary();
     return std::string(bytes.begin(), bytes.end());
@@ -352,8 +380,41 @@ bool HlslShaderTranslator::GetLiteralComponent(u32 register_index, u32 component
   return std::isfinite(value);
 }
 
+std::string HlslShaderTranslator::RewriteLiteral(u32 register_index, u32 component, u32 bits) {
+  const f32 value = std::bit_cast<f32>(bits);
+  for (size_t i = 0; i < layout_.literal_rules.size(); ++i) {
+    if (!literal_rule_active_[i]) {
+      continue;
+    }
+    const xenos::LiteralRule& rule = layout_.literal_rules[i];
+    std::string anchor_text;
+    bool matched = false;
+    if (rule.has_equals) {
+      matched = bits == rule.equals;
+    } else {
+      for (const f32 anchor : rule.anchors) {
+        const f32 distance = value > anchor ? value - anchor : anchor - value;
+        if (value != anchor && distance <= rule.within) {
+          matched = true;
+          anchor_text = FormatFloat(anchor);
+          break;
+        }
+      }
+    }
+    if (!matched) {
+      continue;
+    }
+    if (literal_rewritten_[i].insert(register_index * 4 + component).second) {
+      ++report_.literal_rule[i];
+    }
+    return ReplaceAll(ReplaceAll(rule.expression, "{value}", std::format("asfloat(0x{:X}u)", bits)),
+                      "{anchor}", anchor_text);
+  }
+  return {};
+}
+
 std::string HlslShaderTranslator::FormatLiteralComponent(const InstructionOperand& operand,
-                                                         u32 component, bool& folded) const {
+                                                         u32 component, bool& folded) {
   folded = false;
   if (!layout_.trim_output || operand.storage_source != InstructionStorageSource::kConstantFloat ||
       operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
@@ -364,6 +425,16 @@ std::string HlslShaderTranslator::FormatLiteralComponent(const InstructionOperan
   if (static_cast<u32>(source) > 3 ||
       !GetLiteralComponent(operand.storage_index, static_cast<u32>(source), value)) {
     return {};
+  }
+  const std::string rewritten =
+      RewriteLiteral(operand.storage_index, static_cast<u32>(source), std::bit_cast<u32>(value));
+  if (!rewritten.empty()) {
+    folded = true;
+    std::string text = Group(rewritten);
+    if (operand.is_absolute_value) {
+      text = "abs(" + text + ")";
+    }
+    return operand.is_negated ? "-" + text : text;
   }
   if (operand.is_absolute_value) {
     value = std::fabs(value);
@@ -613,6 +684,21 @@ void HlslShaderTranslator::StartTranslation() {
   is_exact_ = layout_.exact_arithmetic;
   hash_ = container_.GetHash();
 
+  for (size_t i = 0; i < layout_.literal_rules.size(); ++i) {
+    const xenos::LiteralRule& rule = layout_.literal_rules[i];
+    bool applies = rule.stage == xenos::LiteralRuleStage::kAny ||
+                   (rule.stage == xenos::LiteralRuleStage::kPixel) == is_pixel_;
+    if (applies && !rule.when_sampler.empty()) {
+      applies =
+          std::any_of(container_.GetConstants().begin(), container_.GetConstants().end(),
+                      [&](const xenos::ShaderConstant& constant) {
+                        return constant.register_set == xenos::ConstantRegisterSet::kSampler &&
+                               constant.name == rule.when_sampler;
+                      });
+    }
+    literal_rule_active_[i] = applies;
+  }
+
   if (GetCurrentShader().HasRegisterDynamicAddressing()) {
     Refuse("dynamic register indexing");
   }
@@ -650,7 +736,7 @@ std::vector<u8> HlslShaderTranslator::CompleteTranslation() {
   return std::vector<u8>(text.begin(), text.end());
 }
 
-std::string HlslShaderTranslator::BuildFile() const {
+std::string HlslShaderTranslator::BuildFile() {
   std::string out;
   const auto add = [&out](const std::string& text) {
     out += text;
@@ -852,8 +938,25 @@ std::string HlslShaderTranslator::BuildFile() const {
           !literal_registers_used_.count(static_cast<u32>(first + static_cast<i32>(i / 4)))) {
         continue;
       }
+      const u32 literal_register = static_cast<u32>(first + static_cast<i32>(i / 4));
+      std::string components[4];
+      bool rewritten = false;
+      for (u32 k = 0; k < 4; ++k) {
+        components[k] = RewriteLiteral(literal_register, k, literal.values[i + k]);
+        rewritten |= !components[k].empty();
+      }
+      if (rewritten) {
+        for (u32 k = 0; k < 4; ++k) {
+          if (components[k].empty()) {
+            components[k] = std::format("asfloat(0x{:X}u)", literal.values[i + k]);
+          }
+        }
+        add(std::format("\tfloat4 c{} = float4({}, {}, {}, {});", literal_register, components[0],
+                        components[1], components[2], components[3]));
+        continue;
+      }
       add(std::format("\tfloat4 c{} = asfloat(uint4(0x{:X}u, 0x{:X}u, 0x{:X}u, 0x{:X}u));",
-                      first + static_cast<i32>(i / 4), literal.values[i], literal.values[i + 1],
+                      literal_register, literal.values[i], literal.values[i + 1],
                       literal.values[i + 2], literal.values[i + 3]));
     }
   }
@@ -973,6 +1076,12 @@ std::string HlslShaderTranslator::BuildFile() const {
   }
   if (uses_cube_) {
     add("\tCubeMapData cubeMapData = (CubeMapData)0;");
+  }
+  for (size_t rule = 0; rule < compare_tap_counts_.size(); ++rule) {
+    if (compare_tap_counts_[rule]) {
+      add(std::format("\tfloat2 compareUV{}[{}] = (float2[{}])0;", rule, kMaxCompareTaps,
+                      kMaxCompareTaps));
+    }
   }
   add("");
 

@@ -23,6 +23,8 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | `shared_push_member`, `shared_block_name`, `shared_cbuffer_register` | `SharedConstants`, `SharedConstants`, `b2, space4` | Where the constants shared by both stages live, which is the push constant member on Vulkan and the block name and register on Direct3D 12. |
 | `shared_constants_macro` | `DEFINE_SHARED_CONSTANTS` | The header macro that declares the shared constant buffer on Direct3D 12. |
 | `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the shared block. |
+| `fetch_offset_scale` | empty | An expression that scales the offset of a 2D texture fetch. See [Fetch Offset Scale](#fetch-offset-scale). |
+| `fetch_offset_scale_allow_unused` | `false` | Accepts a run in which no fetch has an offset to scale. See [Rule Checks](#rule-checks). |
 
 The float constants of each stage use a table of three keys:
 
@@ -99,6 +101,157 @@ centroid = true
 ```
 
 A table in the file replaces the whole reference table.
+
+## Look Rules
+
+A project changes how its shaders look by naming a function in its own HLSL header and telling the layout where to call it. The rules are keys of the layout file. The tool loads no code of the project.
+
+### Fetch Offset Scale
+
+A 2D texture fetch can carry an offset in half texel steps. With `fetch_offset_scale` set, a fetch with a non-zero offset multiplies the offset by the expression. A fetch with no offset is left alone. The text `{slot}` is replaced by the index of the fetch constant, so the expression can look up a scale for each sampler.
+
+```toml
+fetch_offset_scale = "FETCH_OFFSET_SCALE({slot})"
+```
+
+A fetch with an offset of one texel to the right in the second slot then reads:
+
+```hlsl
+r1.xyzw = tfetch2D(Mask_Texture2DDescriptorIndex, Mask_SamplerDescriptorIndex, r0.xy, float2(0.5, 0.0) * FETCH_OFFSET_SCALE(2));
+```
+
+The header of the project defines `FETCH_OFFSET_SCALE`. An expression with an operator outside its brackets, such as `g_Scale * {slot}.0`, is put in parentheses.
+
+### Compare Fetch
+
+A shader that tests a depth map compares the fetched depth with a reference depth, and the result is 0 or 1 for each sample. A project that wants a filtered result calls its own function with the coordinate of the fetch instead. A `[[compare_fetch]]` rule does that for the fetches of one sampler:
+
+```toml
+[[compare_fetch]]
+sampler = "ShadowMap"
+function = "shadowCompare({texture}, {uv}, {ref})"
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sampler` | required | The name of the sampler in the shader container. `shadergen info` prints the names. |
+| `function` | required | The expression of one compare, with a float result. `{texture}` is the texture descriptor index of the sampler, `{uv}` the coordinate of the fetch as a `float2`, and `{ref}` the component of the other operand. |
+| `allow_unused` | `false` | Accepts a run in which the rule rewrites nothing. |
+
+The back end follows the fetches and the compares of one shader in program order:
+
+- A 2D fetch from the sampler stores its coordinate when it is not predicated, has a zero offset and stores the x component of the result in a register. The component of the register now holds a tap.
+- A fetch stores the condition it ran under, which is none for an unconditional exec block, or the bool constant and its polarity for a conditional one. A fetch in a block under the predicate stores no tap, because the predicate changes while the shader runs.
+- Any other write to a component of that register forgets the tap. A label, a jump, a loop start and a loop end forget every tap, because the tap is not stored on every path that reaches the compare.
+- A compare uses a tap when the tap has no condition, or when the block of the compare has the same bool constant and polarity as the block of the fetch. Otherwise the compare is emitted as it is, and the tap stays for a later block.
+- A vector greater-than or greater-or-equal compare whose first operand is a register that holds a tap in every component the result needs is emitted for each of those components as a call of the function. The result register must differ from both operand registers, and the first operand has no negation or absolute value.
+- Any other compare is emitted as it is, and so is a fetch that a tap does not cover.
+
+One rule stores at most eight fetches in one shader, and the saved coordinates live in an array of eight `float2` values in the shader. A ninth fetch is emitted as an ordinary fetch, and a compare that reads it is emitted as an ordinary compare. The summary reports how many fetches went beyond the limit.
+
+A compare of one tap in the fifth sample reads:
+
+```hlsl
+compareUV0[4] = r0.xy;
+r1.x = tfetch2D(ShadowMap_Texture2DDescriptorIndex, ShadowMap_SamplerDescriptorIndex, r0.xy, float2(0.0, 0.0)).x;
+...
+v = float4(shadowCompare(ShadowMap_Texture2DDescriptorIndex, compareUV0[4], r3.x), 0.0, 0.0, 0.0);
+```
+
+The coordinate is saved before the fetch, because the shader can write the fetched value over the register that held the coordinate.
+
+### Literal Rules
+
+A shader keeps constants in its own literal table, and a look change sometimes needs one of them to depend on a value of the project. A `[[literal_rule]]` replaces a float literal with an expression. A rule matches a literal by its 32 bit pattern with `equals`, or by its distance from a list of anchors with `near`:
+
+```toml
+[[literal_rule]]
+when_sampler = "ShadowMap"
+stage = "pixel"
+equals = 0x3A800000
+expression = "({value} * g_ShadowScale)"
+
+[[literal_rule]]
+when_sampler = "ShadowMap"
+stage = "pixel"
+near = [0.5, 1.0]
+within = 0.0029296875
+expression = "({anchor} + ({value} - {anchor}) * g_ShadowScale)"
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `when_sampler` | empty | Applies the rule only to shaders that have a sampler with this name. Empty applies it to every shader. |
+| `stage` | both | `"vertex"` or `"pixel"`. |
+| `equals` | one of `equals` and `near` | The 32 bit pattern of the literal, for example `0x3A800000`. |
+| `near` | one of `equals` and `near` | A list of anchors. A literal matches when it differs from an anchor by at most `within` and is not equal to the anchor. The first anchor that matches is used. |
+| `within` | required with `near` | The largest distance from an anchor. |
+| `expression` | required | The HLSL expression that takes the place of the literal. `{value}` is the literal as an exact float, written `asfloat(0x...u)`. `{anchor}` is the anchor that matched, and only a `near` rule takes it. |
+| `allow_unused` | `false` | Accepts a run in which the rule rewrites nothing. |
+
+The rules are tried in file order, and the first one that matches a literal component rewrites it. Each component of a literal is matched on its own, and a shader that reads the same component many times counts one rewrite. A literal that is equal to an anchor keeps its value, so a rule with the anchors 0.5 and 1.0 leaves those two numbers as they are. The rewrite applies to the literal wherever the shader reads it, with the negation or absolute value of the operand kept outside the expression. A literal table entry with a rewritten component is declared as a `float4` of expressions:
+
+```hlsl
+float4 c7 = float4((asfloat(0x3A800000u) * g_ShadowScale), (0.5 + (asfloat(0x3F004000u) - 0.5) * g_ShadowScale), asfloat(0x3F000000u), asfloat(0x40000000u));
+```
+
+### Shadow Filtering Example
+
+A project changes the shadow look of its pixel shaders in three steps. It scales the sample offsets by the size of the shadow map, it filters each depth compare in its own function, and it scales the sample spread that the shader keeps in its literals. The three rules together read like this.
+
+```toml
+fetch_offset_scale = "SHADOW_OFFSET_SCALE({slot})"
+
+[[compare_fetch]]
+sampler = "ShadowMap"
+function = "shadowCompare({texture}, {uv}, {ref})"
+
+[[literal_rule]]
+when_sampler = "ShadowMap"
+stage = "pixel"
+equals = 0x3A800000
+expression = "({value} * g_ShadowScale)"
+
+[[literal_rule]]
+when_sampler = "ShadowMap"
+stage = "pixel"
+near = [0.5, 1.0]
+within = 0.0029296875
+expression = "({anchor} + ({value} - {anchor}) * g_ShadowScale)"
+```
+
+To write the rules, run `shadergen info` on the shaders. The listing of a shadow shader shows the sampler name `ShadowMap` in its texture bindings and the literal `0.0009765625 (0x3A800000)` in its float literals. The header of the project defines `SHADOW_OFFSET_SCALE`, `shadowCompare` and `g_ShadowScale`.
+
+A run over a folder then prints one line for each rule, and a rule with a misspelt sampler name fails the run with the list of the sampler names that the folder holds:
+
+```
+summary:
+  shaders written: 120
+  shaders refused: 0
+  rule fetch_offset_scale: 14 shaders, 22 rewrites
+  rule [[compare_fetch]] number 1 (ShadowMap): 9 shaders, 36 rewrites
+  rule [[literal_rule]] number 1 (equals 0x3A800000, sampler ShadowMap): 9 shaders, 9 rewrites
+  rule [[literal_rule]] number 2 (near 0.5, 1 within 0.0029296875, sampler ShadowMap): 9 shaders, 41 rewrites
+```
+
+### Rule Checks
+
+The command checks every rule so that a wrong name does not pass unnoticed:
+
+- A key the layout does not have, a placeholder an expression does not take and a brace that never closes are errors. The message names the key, the position of the rule in the file and the set that is allowed.
+- A rule that names a sampler no shader of the run has is an error. This holds for `sampler` and for `when_sampler`. The message lists the sampler names the run found, which catches a misspelt name.
+- A rule that matched nothing in the whole run is marked `unused` in the summary, and the command exits with an error. A rule that is meant to match nothing in some runs sets `allow_unused = true`. For `fetch_offset_scale` the key is `fetch_offset_scale_allow_unused`.
+- The summary prints one line for each rule with the number of shaders it applied to and the number of rewrites it made:
+
+```
+summary:
+  shaders written: 120
+  shaders refused: 0
+  rule fetch_offset_scale: 14 shaders, 22 rewrites
+  rule [[compare_fetch]] number 1 (ShadowMap): 9 shaders, 36 rewrites
+```
+
+The names a rule needs come from `shadergen info`. For every shader it prints the sampler name of each texture binding, and each float literal with its value and its 32 bit pattern in hexadecimal.
 
 ## Names the Header Provides
 

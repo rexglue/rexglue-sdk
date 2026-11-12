@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <format>
 
 #include "xenos/shader/hlsl_translator.h"
@@ -25,6 +26,23 @@ std::string ReplaceAll(std::string text, std::string_view from, const std::strin
     position += to.size();
   }
   return text;
+}
+
+/** True when the text has an operator outside every bracket, so it needs parentheses as a factor.
+ */
+bool NeedsGrouping(std::string_view text) {
+  int depth = 0;
+  for (char c : text) {
+    if (c == '(' || c == '[') {
+      ++depth;
+    } else if (c == ')' || c == ']') {
+      --depth;
+    } else if (depth == 0 &&
+               std::string_view(" +-*/%?:<>=&|!^~,").find(c) != std::string_view::npos) {
+      return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace
@@ -74,6 +92,34 @@ void HlslShaderTranslator::ProcessVertexFetchInstruction(
   BeginInstructionPredicate(instr.is_predicated, instr.predicate_condition);
   StoreResult(instr.result, value);
   EndInstructionPredicate(instr.is_predicated);
+  if (instr.result.storage_target == InstructionStorageTarget::kRegister) {
+    ForgetCompareTaps(instr.result.storage_index, instr.result.GetUsedWriteMask());
+  }
+}
+
+const xenos::ShaderConstant* HlslShaderTranslator::FindSamplerConstant(u32 fetch_constant) const {
+  for (const xenos::ShaderConstant& constant : container_.GetConstants()) {
+    if (constant.register_set == xenos::ConstantRegisterSet::kSampler &&
+        constant.register_index == fetch_constant) {
+      return &constant;
+    }
+  }
+  return nullptr;
+}
+
+void HlslShaderTranslator::ForgetCompareTaps(u32 register_index, u32 component_mask) {
+  if (compare_taps_.empty()) {
+    return;
+  }
+  for (u32 i = 0; i < 4; ++i) {
+    if (component_mask & (1u << i)) {
+      compare_taps_.erase(register_index * 4 + i);
+    }
+  }
+}
+
+void HlslShaderTranslator::ForgetAllCompareTaps() {
+  compare_taps_.clear();
 }
 
 void HlslShaderTranslator::ProcessTextureFetchInstruction(
@@ -141,18 +187,160 @@ void HlslShaderTranslator::ProcessTextureFetchInstruction(
   } else {
     const char* function = is_fetch ? (dimension_index == 0 ? "tfetch2D" : "tfetch3D")
                                     : (dimension_index == 0 ? "getWeights2D" : "getWeights3D");
-    const std::string offset =
+    std::string offset =
         dimension_index == 0
             ? std::format("float2({}, {})", FormatFloat(attributes.offset_x),
                           FormatFloat(attributes.offset_y))
             : std::format("float3({}, {}, {})", FormatFloat(attributes.offset_x),
                           FormatFloat(attributes.offset_y), FormatFloat(attributes.offset_z));
+    if (is_fetch && dimension_index == 0 && !layout_.fetch_offset_scale.empty() &&
+        (attributes.offset_x != 0.0f || attributes.offset_y != 0.0f)) {
+      const std::string scale = ReplaceAll(layout_.fetch_offset_scale, "{slot}",
+                                           std::to_string(instr.operands[1].storage_index));
+      offset += " * " + (NeedsGrouping(scale) ? "(" + scale + ")" : scale);
+      ++report_.fetch_offset_scale;
+    }
     expression = std::format("{}({}, {}, {}, {})", function, resource, sampler, coordinate, offset);
+  }
+
+  // A fetch from the sampler of a compare rule keeps its coordinate. The coordinate is saved before
+  // the fetch, because the shader can write the fetched value over the register it came from.
+  u32 rule_index = 0;
+  bool is_tap = false;
+  const xenos::ShaderConstant* sampler_constant =
+      FindSamplerConstant(instr.operands[1].storage_index);
+  if (is_fetch && dimension_index == 0 && !instr.is_predicated && !exec_is_predicated_ &&
+      sampler_constant && attributes.offset_x == 0.0f && attributes.offset_y == 0.0f &&
+      instr.result.storage_target == InstructionStorageTarget::kRegister) {
+    for (; rule_index < layout_.compare_fetch.size(); ++rule_index) {
+      if (layout_.compare_fetch[rule_index].sampler == sampler_constant->name) {
+        break;
+      }
+    }
+    bool stores_value = false;
+    for (u32 i = 0; i < 4; ++i) {
+      stores_value |= (instr.result.GetUsedWriteMask() & (1u << i)) &&
+                      instr.result.components[i] == SwizzleSource::kX;
+    }
+    if (rule_index < layout_.compare_fetch.size() && stores_value) {
+      if (compare_tap_counts_[rule_index] >= kMaxCompareTaps) {
+        ++report_.compare_fetch_skipped[rule_index];
+      } else {
+        is_tap = true;
+        Line(std::format("compareUV{}[{}] = {};", rule_index, compare_tap_counts_[rule_index],
+                         coordinate));
+      }
+    }
   }
 
   BeginInstructionPredicate(instr.is_predicated, instr.predicate_condition);
   StoreResult(instr.result, expression);
   EndInstructionPredicate(instr.is_predicated);
+
+  if (instr.result.storage_target == InstructionStorageTarget::kRegister) {
+    ForgetCompareTaps(instr.result.storage_index, instr.result.GetUsedWriteMask());
+    if (is_tap) {
+      for (u32 i = 0; i < 4; ++i) {
+        if ((instr.result.GetUsedWriteMask() & (1u << i)) &&
+            instr.result.components[i] == SwizzleSource::kX) {
+          compare_taps_[instr.result.storage_index * 4 + i] = {
+              rule_index, compare_tap_counts_[rule_index], exec_condition_};
+        }
+      }
+      ++compare_tap_counts_[rule_index];
+    }
+  }
+}
+
+bool HlslShaderTranslator::TryEmitCompareFetch(const ParsedALUInstruction& instr) {
+  if (compare_taps_.empty()) {
+    return false;
+  }
+  const InstructionResult& result = instr.vector_and_constant_result;
+  const InstructionOperand& tap_operand = instr.vector_operands[0];
+  const InstructionOperand& ref_operand = instr.vector_operands[1];
+  const auto is_plain_register = [](const InstructionOperand& operand) {
+    return operand.storage_source == InstructionStorageSource::kRegister &&
+           operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute &&
+           !operand.is_negated && !operand.is_absolute_value;
+  };
+  if (result.storage_target != InstructionStorageTarget::kRegister ||
+      result.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute ||
+      !is_plain_register(tap_operand) || result.storage_index == tap_operand.storage_index) {
+    return false;
+  }
+  if (ref_operand.storage_source == InstructionStorageSource::kRegister &&
+      (ref_operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute ||
+       result.storage_index == ref_operand.storage_index)) {
+    return false;
+  }
+
+  // The compare is per component, so the components of the result that something reads decide
+  // which components of the operands it needs.
+  const u32 mask = layout_.trim_output ? GetLiveMask(result) : result.GetUsedWriteMask();
+  u32 needed = 0;
+  for (u32 i = 0; i < 4; ++i) {
+    if ((mask & (1u << i)) && result.components[i] >= SwizzleSource::kX &&
+        result.components[i] <= SwizzleSource::kW) {
+      needed |=
+          1u << (static_cast<u32>(result.components[i]) - static_cast<u32>(SwizzleSource::kX));
+    }
+  }
+  if (!needed) {
+    return false;
+  }
+  std::array<const CompareTap*, 4> taps = {};
+  u32 rule_index = 0;
+  bool first = true;
+  for (u32 c = 0; c < 4; ++c) {
+    if (!(needed & (1u << c))) {
+      continue;
+    }
+    const SwizzleSource source = tap_operand.GetComponent(c);
+    if (static_cast<u32>(source) > 3) {
+      return false;
+    }
+    const auto found = compare_taps_.find(tap_operand.storage_index * 4 + static_cast<u32>(source));
+    if (found == compare_taps_.end() || (!first && found->second.rule != rule_index)) {
+      return false;
+    }
+    // A tap fetched under a bool constant test holds only in blocks under the same test.
+    if (found->second.condition.is_bool && !(found->second.condition == exec_condition_)) {
+      return false;
+    }
+    first = false;
+    rule_index = found->second.rule;
+    taps[c] = &found->second;
+  }
+
+  const xenos::CompareFetchRule& rule = layout_.compare_fetch[rule_index];
+  std::string texture;
+  for (const auto& [slot, use] : samplers_used_) {
+    const xenos::ShaderConstant* constant = FindSamplerConstant(slot);
+    if (constant && constant->name == rule.sampler) {
+      texture = use.name + "_Texture2DDescriptorIndex";
+    }
+  }
+  if (texture.empty()) {
+    return false;
+  }
+  std::string components[4];
+  for (u32 c = 0; c < 4; ++c) {
+    if (!taps[c]) {
+      components[c] = "0.0";
+      continue;
+    }
+    // The tap register stays read, so the fetch that wrote it and its saved coordinate stay.
+    (void)GetOperandComponent(tap_operand, c);
+    std::string call = ReplaceAll(rule.function, "{texture}", texture);
+    call = ReplaceAll(call, "{uv}", std::format("compareUV{}[{}]", rule_index, taps[c]->index));
+    call = ReplaceAll(call, "{ref}", GetOperandComponent(ref_operand, c));
+    components[c] = std::move(call);
+    ++report_.compare_fetch[rule_index];
+  }
+  Line(std::format("v = float4({}, {}, {}, {});", components[0], components[1], components[2],
+                   components[3]));
+  return true;
 }
 
 }  // namespace rex::gpu

@@ -42,12 +42,13 @@ struct Emitted {
   std::string error;
 };
 
-Emitted EmitWith(const Program& program, Fixture fixture, const ShaderBindingLayout& layout) {
+Emitted EmitWith(const Program& program, Fixture fixture, const ShaderBindingLayout& layout,
+                 HlslShaderTranslator::RuleReport* report = nullptr) {
   fixture.microcode = program.Words();
   const Built built = Build(fixture);
   auto container = rex::xenos::ShaderContainer::Parse(built.bytes);
   REQUIRE(container.has_value());
-  auto result = HlslShaderTranslator::Translate(*container, layout);
+  auto result = HlslShaderTranslator::Translate(*container, layout, report);
   Emitted emitted;
   emitted.ok = result.has_value();
   if (result) {
@@ -64,6 +65,14 @@ Emitted EmitWith(const Program& program, Fixture fixture, const ShaderBindingLay
 Emitted Emit(const Program& program, Fixture fixture, ShaderBindingLayout layout) {
   layout.trim_output = false;
   return EmitWith(program, std::move(fixture), layout);
+}
+
+/** Emits with every instruction in the form the hardware executes it and counts the rule rewrites.
+ */
+Emitted EmitRules(const Program& program, Fixture fixture, ShaderBindingLayout layout,
+                  HlslShaderTranslator::RuleReport& report) {
+  layout.trim_output = false;
+  return EmitWith(program, std::move(fixture), layout, &report);
 }
 
 Emitted Emit(const Program& program, Fixture fixture = Fixture{}) {
@@ -1204,6 +1213,65 @@ REX_TEST_CASE("A 2D texture fetch names its descriptors and applies the offsets"
   CHECK_HAS(emitted.text, "DEFINE_SHARED_CONSTANTS();");
 }
 
+REX_TEST_CASE("The fetch offset scale multiplies a non-zero offset by the layout expression",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture = Pixel();
+  fixture.constants = {{"STex", ConstantRegisterSet::kSampler, 0, 1},
+                       {"Mask", ConstantRegisterSet::kSampler, 3, 1}};
+  TexFetchFields scaled;
+  scaled.destination = 1;
+  scaled.constant = 3;
+  scaled.offset_x = 1;
+  scaled.offset_y = -2;
+  TexFetchFields plain;
+  plain.destination = 2;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, true}), true));
+  program.AddBody(scaled);
+  program.AddBody(plain);
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.fetch_offset_scale = "FETCH_OFFSET_SCALE({slot})";
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, fixture, layout, report);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text,
+            "r1.xyzw = tfetch2D(Mask_Texture2DDescriptorIndex, Mask_SamplerDescriptorIndex, "
+            "r0.xy, float2(0.5, -1.0) * FETCH_OFFSET_SCALE(3));");
+  CHECK_HAS(emitted.text,
+            "r2.xyzw = tfetch2D(STex_Texture2DDescriptorIndex, STex_SamplerDescriptorIndex, "
+            "r0.xy, float2(0.0, 0.0));");
+  CHECK(report.fetch_offset_scale == 1);
+}
+
+REX_TEST_CASE("The fetch offset scale is grouped when it has an operator", "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.offset_x = 1;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.fetch_offset_scale = "g_Scale * {slot}.0";
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, Pixel(), layout, report);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "float2(0.5, 0.0) * (g_Scale * 0.0));");
+}
+
+REX_TEST_CASE("Without a fetch offset scale no fetch is rewritten", "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.offset_x = 1;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, Pixel(), MakeReferenceLayout(), report);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "r0.xy, float2(0.5, 0.0));");
+  CHECK(report.fetch_offset_scale == 0);
+}
+
 REX_TEST_CASE("A sampler with no table entry is named by its fetch slot", "[gpu][shader][hlsl]") {
   TexFetchFields fetch;
   fetch.constant = 9;
@@ -2177,4 +2245,416 @@ REX_TEST_CASE("A chain of dead instructions longer than the round cap translates
   CHECK_STATEMENT(emitted.text, "r2.xyzw = r0 + r1;");
   CHECK_LACKS(emitted.text, "r15");
   CHECK_STATEMENT(emitted.text, "oPos.xyzw = r0 + r1;");
+}
+
+namespace {
+
+constexpr const char* kShadowFunction = "shadowCompare({texture}, {uv}, {ref})";
+
+ShaderBindingLayout MakeShadowLayout() {
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.compare_fetch.push_back({"ShadowMap", kShadowFunction, false});
+  return layout;
+}
+
+Fixture MakeShadowFixture() {
+  Fixture fixture = Pixel();
+  fixture.constants = {{"ShadowMap", ConstantRegisterSet::kSampler, 0, 1},
+                       {"Mask", ConstantRegisterSet::kSampler, 1, 1}};
+  return fixture;
+}
+
+/** A fetch of the x component of the sampler of a fetch slot into a register. */
+TexFetchFields TapFetch(u32 destination, u32 slot = 0) {
+  TexFetchFields fetch;
+  fetch.destination = destination;
+  fetch.constant = slot;
+  fetch.destination_swizzle = FetchSwizzle(kX, kFetchKeep, kFetchKeep, kFetchKeep);
+  return fetch;
+}
+
+/** A greater-than compare of two registers into the x component of a register. */
+Alu TapCompare(u32 destination, u32 tap, u32 ref) {
+  Alu alu = VectorOp(AluVectorOpcode::kSgt, destination, 0b0001);
+  alu.src1_register = tap;
+  alu.src2_register = ref;
+  return alu;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A compare of taps of the rule sampler becomes the rule function",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, false}), true));
+  program.AddBody(TapFetch(1));
+  program.AddBody(TapCompare(2, 1, 3));
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text, "compareUV0[0] = r0.xy;");
+  CHECK_STATEMENT(emitted.text,
+                  "v = float4(shadowCompare(ShadowMap_Texture2DDescriptorIndex, compareUV0[0], "
+                  "r3.x), 0.0, 0.0, 0.0);");
+  CHECK_STATEMENT(emitted.text, "float2 compareUV0[8] = (float2[8])0;");
+  CHECK_LACKS(emitted.text, "r1 > r3");
+  REQUIRE(report.compare_fetch.size() == 1);
+  CHECK(report.compare_fetch[0] == 1);
+  CHECK(report.compare_fetch_skipped[0] == 0);
+}
+
+REX_TEST_CASE("The coordinate is saved before the fetch that overwrites its register",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, false}), true));
+  program.AddBody(TapFetch(0));
+  program.AddBody(TapCompare(2, 0, 3));
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(emitted.ok);
+  const size_t save = emitted.text.find("compareUV0[0] = r0.xy;");
+  const size_t fetch = emitted.text.find("r0.x = tfetch2D(ShadowMap_Texture2DDescriptorIndex");
+  REQUIRE(save != std::string::npos);
+  REQUIRE(fetch != std::string::npos);
+  CHECK(save < fetch);
+  CHECK(report.compare_fetch[0] == 1);
+}
+
+REX_TEST_CASE("A write to the tap register forgets the tap", "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Exec(0, 3, Sequence({true, false, false}), true));
+  program.AddBody(TapFetch(1));
+  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 1, 0b0001));
+  program.AddBody(TapCompare(2, 1, 3));
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(emitted.ok);
+  CHECK_LACKS(emitted.text, "shadowCompare(");
+  CHECK(report.compare_fetch[0] == 0);
+}
+
+REX_TEST_CASE("A fetch from another sampler or with an offset or a predicate is not a tap",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields other = TapFetch(1, 1);
+  TexFetchFields offset = TapFetch(4);
+  offset.offset_x = 1;
+  TexFetchFields predicated = TapFetch(5);
+  predicated.predicated = true;
+  Program program;
+  program.Add(Exec(0, 6, Sequence({true, true, true, false, false, false}), true));
+  program.AddBody(other);
+  program.AddBody(offset);
+  program.AddBody(predicated);
+  program.AddBody(TapCompare(10, 1, 3));
+  program.AddBody(TapCompare(11, 4, 3));
+  program.AddBody(TapCompare(12, 5, 3));
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(emitted.ok);
+  CHECK_LACKS(emitted.text, "shadowCompare(");
+  CHECK_LACKS(emitted.text, "compareUV0");
+  CHECK(report.compare_fetch[0] == 0);
+}
+
+REX_TEST_CASE("A compare of a value that is not a tap is emitted as it is", "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, false}), true));
+  program.AddBody(TapFetch(1));
+  program.AddBody(TapCompare(2, 7, 3));
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(emitted.ok);
+  CHECK_LACKS(emitted.text, "shadowCompare(");
+  CHECK_HAS(emitted.text, "v = float4(r7 > r3);");
+}
+
+REX_TEST_CASE("A compare whose result overwrites a source is emitted as it is",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, false}), true));
+  program.AddBody(TapFetch(1));
+  program.AddBody(TapCompare(1, 1, 3));
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(emitted.ok);
+  CHECK_LACKS(emitted.text, "shadowCompare(");
+  CHECK(report.compare_fetch[0] == 0);
+}
+
+REX_TEST_CASE("A rule stores at most eight fetches in a shader", "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Exec(0, 5, Sequence({true, true, true, true, true})));
+  program.Add(Exec(5, 6, Sequence({true, true, true, true, false, false}), true));
+  for (u32 i = 1; i <= 9; ++i) {
+    program.AddBody(TapFetch(i));
+  }
+  program.AddBody(TapCompare(11, 1, 10));
+  program.AddBody(TapCompare(12, 9, 10));
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(emitted.ok);
+  CHECK(HlslShaderTranslator::kMaxCompareTaps == 8);
+  CHECK_HAS(emitted.text, "compareUV0[7] = r0.xy;");
+  CHECK_LACKS(emitted.text, "compareUV0[8] = r0.xy;");
+  CHECK_HAS(emitted.text, "compareUV0[0], r10.x)");
+  CHECK_HAS(emitted.text, "v = float4(r9 > r10);");
+  CHECK(report.compare_fetch[0] == 1);
+  CHECK(report.compare_fetch_skipped[0] == 1);
+}
+
+REX_TEST_CASE("A tap fetched under a bool constant is used by a later block with the same test",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(CondExec(5, true, 0, 1, Sequence({true})));
+  program.Add(CondExec(5, true, 1, 1, Sequence({false}), true));
+  program.AddBody(TapFetch(1));
+  program.AddBody(TapCompare(2, 1, 3));
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "shadowCompare(ShadowMap_Texture2DDescriptorIndex, compareUV0[0], r3.x)");
+  CHECK(report.compare_fetch[0] == 1);
+}
+
+REX_TEST_CASE("A tap is not used by a block under another bool constant or the other polarity",
+              "[gpu][shader][hlsl]") {
+  Program other_constant;
+  other_constant.Add(CondExec(5, true, 0, 1, Sequence({true})));
+  other_constant.Add(CondExec(6, true, 1, 1, Sequence({false}), true));
+  other_constant.AddBody(TapFetch(1));
+  other_constant.AddBody(TapCompare(2, 1, 3));
+  HlslShaderTranslator::RuleReport report;
+  const Emitted constant_emitted =
+      EmitRules(other_constant, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(constant_emitted.ok);
+  CHECK_LACKS(constant_emitted.text, "shadowCompare(");
+  CHECK(report.compare_fetch[0] == 0);
+
+  Program other_polarity;
+  other_polarity.Add(CondExec(5, true, 0, 1, Sequence({true})));
+  other_polarity.Add(CondExec(5, false, 1, 1, Sequence({false}), true));
+  other_polarity.AddBody(TapFetch(1));
+  other_polarity.AddBody(TapCompare(2, 1, 3));
+  const Emitted polarity_emitted =
+      EmitRules(other_polarity, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(polarity_emitted.ok);
+  CHECK_LACKS(polarity_emitted.text, "shadowCompare(");
+  CHECK(report.compare_fetch[0] == 0);
+
+  Program unconditional;
+  unconditional.Add(CondExec(5, true, 0, 1, Sequence({true})));
+  unconditional.Add(Exec(1, 1, Sequence({false}), true));
+  unconditional.AddBody(TapFetch(1));
+  unconditional.AddBody(TapCompare(2, 1, 3));
+  const Emitted unconditional_emitted =
+      EmitRules(unconditional, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(unconditional_emitted.ok);
+  CHECK_LACKS(unconditional_emitted.text, "shadowCompare(");
+  CHECK(report.compare_fetch[0] == 0);
+}
+
+REX_TEST_CASE("An unconditional tap is used inside a conditional block", "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true})));
+  program.Add(CondExec(5, true, 1, 1, Sequence({false}), true));
+  program.AddBody(TapFetch(1));
+  program.AddBody(TapCompare(2, 1, 3));
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "shadowCompare(ShadowMap_Texture2DDescriptorIndex, compareUV0[0], r3.x)");
+  CHECK(report.compare_fetch[0] == 1);
+}
+
+REX_TEST_CASE("A fetch under the predicate stores no tap", "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(PredExec(true, 0, 1, Sequence({true})));
+  program.Add(PredExec(true, 1, 1, Sequence({false}), true));
+  program.AddBody(TapFetch(1));
+  program.AddBody(TapCompare(2, 1, 3));
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(emitted.ok);
+  CHECK_LACKS(emitted.text, "shadowCompare(");
+  CHECK_LACKS(emitted.text, "compareUV0");
+  CHECK(report.compare_fetch[0] == 0);
+}
+
+REX_TEST_CASE("A jump between the fetch and the compare forgets the tap", "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true})));
+  program.Add(Jump(3, false, false, 7, true));
+  program.Add(Exec(1, 1, Sequence({false}), true));
+  program.AddBody(TapFetch(1));
+  program.AddBody(TapCompare(2, 1, 3));
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, MakeShadowFixture(), MakeShadowLayout(), report);
+  REQUIRE(emitted.ok);
+  CHECK_LACKS(emitted.text, "shadowCompare(");
+  CHECK(report.compare_fetch[0] == 0);
+}
+
+REX_TEST_CASE("A trimmed shader keeps the fetch whose value a compare rewrite reads",
+              "[gpu][shader][hlsl]") {
+  Alu colour = VectorOp(AluVectorOpcode::kAdd, 0);
+  colour.export_data = true;
+  colour.src1_register = 2;
+  colour.src2_register = 2;
+  Program program;
+  program.Add(Exec(0, 3, Sequence({true, false, false}), true));
+  program.AddBody(TapFetch(1));
+  program.AddBody(TapCompare(2, 1, 3));
+  program.AddBody(colour);
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitWith(program, MakeShadowFixture(), MakeShadowLayout(), &report);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "compareUV0[0] = r0.xy;");
+  CHECK_HAS(emitted.text, "shadowCompare(ShadowMap_Texture2DDescriptorIndex, compareUV0[0], r3.x)");
+  CHECK(report.compare_fetch[0] == 1);
+}
+
+namespace {
+
+constexpr u32 kKernelStride = 0x3A800000;
+constexpr u32 kNearHalf = 0x3F004000;
+constexpr u32 kHalf = 0x3F000000;
+constexpr u32 kTwo = 0x40000000;
+
+ShaderBindingLayout MakeLiteralLayout() {
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  rex::xenos::LiteralRule stride;
+  stride.when_sampler = "ShadowMap";
+  stride.stage = rex::xenos::LiteralRuleStage::kPixel;
+  stride.has_equals = true;
+  stride.equals = kKernelStride;
+  stride.expression = "({value} * g_Scale)";
+  layout.literal_rules.push_back(stride);
+  rex::xenos::LiteralRule kernel;
+  kernel.when_sampler = "ShadowMap";
+  kernel.stage = rex::xenos::LiteralRuleStage::kPixel;
+  kernel.anchors = {0.5f, 1.0f};
+  kernel.within = 3.0f / 1024.0f;
+  kernel.expression = "({anchor} + ({value} - {anchor}) * g_Scale)";
+  layout.literal_rules.push_back(kernel);
+  return layout;
+}
+
+Fixture MakeLiteralFixture() {
+  Fixture fixture = Pixel();
+  fixture.constants = {{"ShadowMap", ConstantRegisterSet::kSampler, 0, 1}};
+  fixture.floats = {{256 + 7, {kKernelStride, kNearHalf, kHalf, kTwo}}};
+  return fixture;
+}
+
+Alu ReadLiteral() {
+  Alu alu = VectorOp(AluVectorOpcode::kAdd, 0);
+  alu.export_data = true;
+  alu.src1_register = 7;
+  alu.src1_temp = false;
+  alu.src2_register = 1;
+  return alu;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A literal rule rewrites the literal by its pattern and near an anchor",
+              "[gpu][shader][hlsl]") {
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted =
+      EmitRules(One(ReadLiteral()), MakeLiteralFixture(), MakeLiteralLayout(), report);
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text,
+                  "float4 c7 = float4((asfloat(0x3A800000u) * g_Scale), (0.5 + "
+                  "(asfloat(0x3F004000u) - 0.5) * g_Scale), asfloat(0x3F000000u), "
+                  "asfloat(0x40000000u));");
+  REQUIRE(report.literal_rule.size() == 2);
+  CHECK(report.literal_rule[0] == 1);
+  CHECK(report.literal_rule[1] == 1);
+}
+
+REX_TEST_CASE("A literal equal to an anchor is left alone", "[gpu][shader][hlsl]") {
+  Fixture fixture = MakeLiteralFixture();
+  fixture.floats = {{256 + 7, {kHalf, 0x3F800000, kTwo, 0}}};
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(One(ReadLiteral()), fixture, MakeLiteralLayout(), report);
+  REQUIRE(emitted.ok);
+  CHECK_STATEMENT(emitted.text,
+                  "float4 c7 = asfloat(uint4(0x3F000000u, 0x3F800000u, 0x40000000u, 0x0u));");
+  CHECK(report.literal_rule[0] == 0);
+  CHECK(report.literal_rule[1] == 0);
+}
+
+REX_TEST_CASE("A trimmed shader rewrites the literal where it is folded into the code",
+              "[gpu][shader][hlsl]") {
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted =
+      EmitWith(One(ReadLiteral()), MakeLiteralFixture(), MakeLiteralLayout(), &report);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "(asfloat(0x3A800000u) * g_Scale)");
+  CHECK_HAS(emitted.text, "(0.5 + (asfloat(0x3F004000u) - 0.5) * g_Scale)");
+  CHECK_HAS(emitted.text, "0.5f");
+  CHECK(report.literal_rule[0] == 1);
+  CHECK(report.literal_rule[1] == 1);
+}
+
+REX_TEST_CASE("A rewritten literal keeps the negation of the operand", "[gpu][shader][hlsl]") {
+  Alu alu = ReadLiteral();
+  alu.src1_negate = true;
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitWith(One(alu), MakeLiteralFixture(), MakeLiteralLayout(), &report);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "-(asfloat(0x3A800000u) * g_Scale)");
+  CHECK_HAS(emitted.text, "-0.5f");
+}
+
+REX_TEST_CASE("A literal read twice counts once for each component", "[gpu][shader][hlsl]") {
+  Alu again = ReadLiteral();
+  again.vector_dest = 1;
+  again.export_data = false;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({false, false}), true));
+  program.AddBody(again);
+  program.AddBody(ReadLiteral());
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitWith(program, MakeLiteralFixture(), MakeLiteralLayout(), &report);
+  REQUIRE(emitted.ok);
+  CHECK(report.literal_rule[0] == 1);
+  CHECK(report.literal_rule[1] == 1);
+}
+
+REX_TEST_CASE("A literal rule needs its sampler and its stage", "[gpu][shader][hlsl]") {
+  Fixture other_sampler = MakeLiteralFixture();
+  other_sampler.constants = {{"Mask", ConstantRegisterSet::kSampler, 0, 1}};
+  HlslShaderTranslator::RuleReport report;
+  const Emitted missing = EmitRules(One(ReadLiteral()), other_sampler, MakeLiteralLayout(), report);
+  REQUIRE(missing.ok);
+  CHECK_LACKS(missing.text, "g_Scale");
+  CHECK(report.literal_rule[0] == 0);
+  CHECK(report.literal_rule[1] == 0);
+
+  Fixture vertex = MakeLiteralFixture();
+  vertex.vertex = true;
+  vertex.floats = {{7, {kKernelStride, kNearHalf, kHalf, kTwo}}};
+  Alu plain = ReadLiteral();
+  plain.export_data = false;
+  plain.vector_dest = 2;
+  const Emitted wrong_stage = EmitRules(One(plain), vertex, MakeLiteralLayout(), report);
+  REQUIRE(wrong_stage.ok);
+  CHECK_LACKS(wrong_stage.text, "g_Scale");
+  CHECK(report.literal_rule[0] == 0);
+}
+
+REX_TEST_CASE("A literal rule with no sampler applies to every shader of its stage",
+              "[gpu][shader][hlsl]") {
+  ShaderBindingLayout layout = MakeLiteralLayout();
+  layout.literal_rules[0].when_sampler.clear();
+  layout.literal_rules[0].stage = rex::xenos::LiteralRuleStage::kAny;
+  Fixture fixture = MakeLiteralFixture();
+  fixture.constants.clear();
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(One(ReadLiteral()), fixture, layout, report);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "(asfloat(0x3A800000u) * g_Scale)");
+  CHECK(report.literal_rule[0] == 1);
+  CHECK(report.literal_rule[1] == 0);
 }

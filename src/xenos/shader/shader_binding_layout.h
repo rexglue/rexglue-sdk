@@ -65,6 +65,56 @@ struct InterpolatorSignature {
   bool centroid = false;
 };
 
+/**
+ * A rule that rewrites the texture fetches of one sampler that feed a compare. The fetch stores
+ * the coordinate it was made at, and a greater-than or greater-or-equal compare of the fetched
+ * values calls the function once for each component, with the coordinate and the other operand.
+ */
+struct CompareFetchRule {
+  /** The name of the sampler in the shader container. */
+  std::string sampler;
+  /**
+   * The HLSL expression of one compare. The text "{texture}" is replaced by the texture
+   * descriptor index of the sampler, "{uv}" by the coordinate of the fetch as a float2 and
+   * "{ref}" by the component of the other operand. The value is the float result of the compare.
+   */
+  std::string function;
+  /** Accepts a run in which the rule rewrites nothing. */
+  bool allow_unused = false;
+};
+
+/** The stages a literal rule applies to. */
+enum class LiteralRuleStage : u8 { kAny, kVertex, kPixel };
+
+/**
+ * A rule that rewrites the float literals of a shader. A literal is matched by its 32 bit pattern
+ * or by being near an anchor, and the expression takes its place in the emitted code.
+ */
+struct LiteralRule {
+  /** Applies the rule only to shaders that have a sampler with this name, or to all when empty. */
+  std::string when_sampler;
+  /** The stage the rule applies to. */
+  LiteralRuleStage stage = LiteralRuleStage::kAny;
+  /** The rule matches the literal with the 32 bit pattern in `equals`. */
+  bool has_equals = false;
+  /** The 32 bit pattern of the literal to match. */
+  u32 equals = 0;
+  /**
+   * The rule matches a literal that differs from an anchor by at most `within` and is not equal to
+   * it. The first anchor that matches is used.
+   */
+  std::vector<f32> anchors;
+  /** The largest distance from an anchor. */
+  f32 within = 0.0f;
+  /**
+   * The HLSL expression that replaces the literal. The text "{value}" is replaced by the literal as
+   * an exact float, and "{anchor}" by the anchor that matched.
+   */
+  std::string expression;
+  /** Accepts a run in which the rule rewrites nothing. */
+  bool allow_unused = false;
+};
+
 /** Where one stage finds its float constants. */
 struct StageConstantBlock {
   /** The member of the push constant struct that holds the address of the block (Vulkan). */
@@ -151,6 +201,21 @@ struct ShaderBindingLayout {
    */
   std::string pixel_position_expression =
       "float4((iPos.xy - 0.5) * float2(iFace ? 1.0 : -1.0, 1.0), 0.0, 0.0)";
+
+  /**
+   * An HLSL expression of type float or float2 that scales the offset of a 2D texture fetch, or
+   * empty for no scaling. A fetch with a non-zero offset multiplies its offset by the expression.
+   * The text "{slot}" is replaced by the index of the fetch constant.
+   */
+  std::string fetch_offset_scale;
+  /** Accepts a run in which no fetch has an offset to scale. */
+  bool fetch_offset_scale_allow_unused = false;
+
+  /** The rules that rewrite a fetch that feeds a compare, in the order they are tried. */
+  std::vector<CompareFetchRule> compare_fetch;
+
+  /** The rules that rewrite float literals, in the order they are tried. */
+  std::vector<LiteralRule> literal_rules;
 
   /** The vertex declaration all shaders share, from usage and usage index to host attribute. */
   std::vector<VertexInputBinding> vertex_inputs;

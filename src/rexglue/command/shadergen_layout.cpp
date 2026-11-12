@@ -32,7 +32,10 @@ using rex::Result;
 using rex::u32;
 using rex::u64;
 using rex::u8;
+using rex::xenos::CompareFetchRule;
 using rex::xenos::InterpolatorSignature;
+using rex::xenos::LiteralRule;
+using rex::xenos::LiteralRuleStage;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderUsage;
 using rex::xenos::StageConstantBlock;
@@ -49,7 +52,13 @@ Result<void> CheckKeys(const toml::table& table, const std::string& context,
   for (const auto& [key, value] : table) {
     const std::string_view name = key.str();
     if (std::find(allowed.begin(), allowed.end(), name) == allowed.end()) {
-      return Fail(std::format("{}the key '{}' is not known", context, name));
+      std::string list;
+      for (std::string_view allowed_key : allowed) {
+        list += (list.empty() ? "" : ", ");
+        list += allowed_key;
+      }
+      return Fail(
+          std::format("{}the key '{}' is not known; the allowed keys are {}", context, name, list));
     }
   }
   return {};
@@ -66,6 +75,58 @@ Result<void> ReadString(const toml::table& table, std::string_view key, const st
     return Fail(std::format("{}'{}' must be a string", context, key));
   }
   out = *value;
+  return {};
+}
+
+/**
+ * Fails on a `{name}` in an expression that is not in the allowed set, or on a brace that does not
+ * close, so a misspelt placeholder is not copied into the shader.
+ */
+Result<void> CheckPlaceholders(const std::string& expression, const std::string& context,
+                               std::string_view key,
+                               std::initializer_list<std::string_view> allowed) {
+  std::string list;
+  for (std::string_view name : allowed) {
+    list += (list.empty() ? "" : ", ");
+    list += "{" + std::string(name) + "}";
+  }
+  if (list.empty()) {
+    list = "none";
+  }
+  size_t at = 0;
+  while ((at = expression.find('{', at)) != std::string::npos) {
+    const size_t end = expression.find('}', at);
+    if (end == std::string::npos) {
+      return Fail(
+          std::format("{}'{}' has a '{{' that is never closed; the allowed placeholders are {}",
+                      context, key, list));
+    }
+    const std::string_view name = std::string_view(expression).substr(at + 1, end - at - 1);
+    if (std::find(allowed.begin(), allowed.end(), name) == allowed.end()) {
+      return Fail(
+          std::format("{}'{}' has the placeholder '{{{}}}', which is not known; the allowed "
+                      "placeholders are {}",
+                      context, key, name, list));
+    }
+    at = end + 1;
+  }
+  return {};
+}
+
+/** Reads a string that the table must have and that must not be empty. */
+Result<void> RequireString(const toml::table& table, std::string_view key,
+                           const std::string& context,
+                           std::initializer_list<std::string_view> allowed, std::string& out) {
+  REX_TRY_VOID(ReadString(table, key, context, out));
+  if (out.empty()) {
+    std::string list;
+    for (std::string_view name : allowed) {
+      list += (list.empty() ? "" : ", ");
+      list += name;
+    }
+    return Fail(std::format("{}'{}' is required and must not be empty; the allowed keys are {}",
+                            context, key, list));
+  }
   return {};
 }
 
@@ -214,6 +275,10 @@ Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text) {
                                "shared_cbuffer_register",
                                "shared_constants_macro",
                                "descriptor_table_bytes",
+                               "fetch_offset_scale",
+                               "fetch_offset_scale_allow_unused",
+                               "compare_fetch",
+                               "literal_rule",
                                "vertex_constants",
                                "pixel_constants",
                                "vertex_input",
@@ -243,6 +308,10 @@ Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text) {
     REX_TRY_VOID(ReadString(root, "shared_cbuffer_register", top, layout.shared_cbuffer_register));
     REX_TRY_VOID(ReadString(root, "shared_constants_macro", top, layout.shared_constants_macro));
     REX_TRY_VOID(ReadU32(root, "descriptor_table_bytes", top, layout.descriptor_table_bytes));
+    REX_TRY_VOID(ReadString(root, "fetch_offset_scale", top, layout.fetch_offset_scale));
+    REX_TRY_VOID(CheckPlaceholders(layout.fetch_offset_scale, top, "fetch_offset_scale", {"slot"}));
+    REX_TRY_VOID(ReadBool(root, "fetch_offset_scale_allow_unused", top,
+                          layout.fetch_offset_scale_allow_unused));
     REX_TRY_VOID(ReadConstantBlock(root, "vertex_constants", layout.vertex_constants));
     REX_TRY_VOID(ReadConstantBlock(root, "pixel_constants", layout.pixel_constants));
 
@@ -302,6 +371,112 @@ Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text) {
           override_entry.inputs.push_back(std::move(input));
         }
         layout.vertex_input_overrides.push_back(std::move(override_entry));
+      }
+    }
+
+    if (const toml::node* node = root.get("compare_fetch")) {
+      const toml::array* array = node->as_array();
+      if (!array) {
+        return Fail("'compare_fetch' must be an array of tables");
+      }
+      for (size_t i = 0; i < array->size(); ++i) {
+        const toml::table* table = array->get(i)->as_table();
+        const std::string context = std::format("[[compare_fetch]] number {}: ", i + 1);
+        if (!table) {
+          return Fail(std::format("{}it must be a table", context));
+        }
+        const std::initializer_list<std::string_view> kKeys = {"sampler", "function",
+                                                               "allow_unused"};
+        REX_TRY_VOID(CheckKeys(*table, context, kKeys));
+        CompareFetchRule rule;
+        REX_TRY_VOID(RequireString(*table, "sampler", context, kKeys, rule.sampler));
+        REX_TRY_VOID(RequireString(*table, "function", context, kKeys, rule.function));
+        REX_TRY_VOID(
+            CheckPlaceholders(rule.function, context, "function", {"texture", "uv", "ref"}));
+        REX_TRY_VOID(ReadBool(*table, "allow_unused", context, rule.allow_unused));
+        for (size_t j = 0; j < layout.compare_fetch.size(); ++j) {
+          if (layout.compare_fetch[j].sampler == rule.sampler) {
+            return Fail(std::format("{}the sampler '{}' has the rule number {}", context,
+                                    rule.sampler, j + 1));
+          }
+        }
+        layout.compare_fetch.push_back(std::move(rule));
+      }
+    }
+
+    if (const toml::node* node = root.get("literal_rule")) {
+      const toml::array* array = node->as_array();
+      if (!array) {
+        return Fail("'literal_rule' must be an array of tables");
+      }
+      for (size_t i = 0; i < array->size(); ++i) {
+        const toml::table* table = array->get(i)->as_table();
+        const std::string context = std::format("[[literal_rule]] number {}: ", i + 1);
+        if (!table) {
+          return Fail(std::format("{}it must be a table", context));
+        }
+        const std::initializer_list<std::string_view> kKeys = {
+            "when_sampler", "stage", "equals", "near", "within", "expression", "allow_unused"};
+        REX_TRY_VOID(CheckKeys(*table, context, kKeys));
+        LiteralRule rule;
+        REX_TRY_VOID(ReadString(*table, "when_sampler", context, rule.when_sampler));
+        std::string stage;
+        REX_TRY_VOID(ReadString(*table, "stage", context, stage));
+        if (stage == "vertex") {
+          rule.stage = LiteralRuleStage::kVertex;
+        } else if (stage == "pixel") {
+          rule.stage = LiteralRuleStage::kPixel;
+        } else if (table->contains("stage")) {
+          return Fail(
+              std::format("{}'stage' must be \"vertex\" or \"pixel\", not \"{}\"", context, stage));
+        }
+        const bool has_near = table->contains("near");
+        rule.has_equals = table->contains("equals");
+        if (rule.has_equals && has_near) {
+          return Fail(std::format("{}'equals' and 'near' cannot be used together; use one of them",
+                                  context));
+        }
+        if (!rule.has_equals && !has_near) {
+          return Fail(
+              std::format("{}one of 'equals' or 'near' is required; the allowed keys are "
+                          "when_sampler, stage, equals, near, within, expression, "
+                          "allow_unused",
+                          context));
+        }
+        REX_TRY_VOID(RequireString(*table, "expression", context, kKeys, rule.expression));
+        if (rule.has_equals) {
+          REX_TRY_VOID(ReadU32(*table, "equals", context, rule.equals));
+          if (table->contains("within")) {
+            return Fail(std::format("{}'within' goes with 'near' and has no meaning with 'equals'",
+                                    context));
+          }
+          REX_TRY_VOID(CheckPlaceholders(rule.expression, context, "expression", {"value"}));
+        } else {
+          const toml::array* anchors = table->get_as<toml::array>("near");
+          if (!anchors || anchors->empty()) {
+            return Fail(
+                std::format("{}'near' must be a list of numbers with at least one", context));
+          }
+          for (const toml::node& anchor : *anchors) {
+            const auto number = anchor.value<double>();
+            if (!number) {
+              return Fail(std::format("{}'near' must be a list of numbers", context));
+            }
+            rule.anchors.push_back(static_cast<rex::f32>(*number));
+          }
+          const auto within =
+              table->contains("within") ? (*table)["within"].value<double>() : std::nullopt;
+          if (!within || *within < 0.0) {
+            return Fail(std::format(
+                "{}'within' is required with 'near' and must be a number that is not negative",
+                context));
+          }
+          rule.within = static_cast<rex::f32>(*within);
+          REX_TRY_VOID(
+              CheckPlaceholders(rule.expression, context, "expression", {"value", "anchor"}));
+        }
+        REX_TRY_VOID(ReadBool(*table, "allow_unused", context, rule.allow_unused));
+        layout.literal_rules.push_back(std::move(rule));
       }
     }
 

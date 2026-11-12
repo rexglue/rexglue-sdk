@@ -77,6 +77,21 @@ class HlslShaderTranslator final : public ShaderTranslator {
     bool operator==(const Usage& other) const = default;
   };
 
+  /** How often each layout rule rewrote the output of one shader. */
+  struct RuleReport {
+    /** The fetches whose offset `fetch_offset_scale` scaled. */
+    u32 fetch_offset_scale = 0;
+    /** For each `compare_fetch` rule, the compares it rewrote, one for each component. */
+    std::vector<u32> compare_fetch;
+    /** For each `compare_fetch` rule, the fetches left as they were beyond `kMaxCompareTaps`. */
+    std::vector<u32> compare_fetch_skipped;
+    /** For each `literal_rule`, the literal components it rewrote. */
+    std::vector<u32> literal_rule;
+  };
+
+  /** The most fetches one `compare_fetch` rule stores in one shader. */
+  static constexpr u32 kMaxCompareTaps = 8;
+
   /** The most translations after the first that look for more to leave out. */
   static constexpr u32 kMaxTrimRounds = 8;
 
@@ -97,11 +112,13 @@ class HlslShaderTranslator final : public ShaderTranslator {
    *
    * @param container The container to translate.
    * @param layout Where the emitted code finds its inputs.
+   * @param report Receives how often each rule of the layout rewrote this shader, or null.
    * @return The HLSL text, or an error that names the feature the shader needs that the back end
    * refuses.
    */
   [[nodiscard]] static Result<std::string> Translate(const xenos::ShaderContainer& container,
-                                                     const xenos::ShaderBindingLayout& layout);
+                                                     const xenos::ShaderBindingLayout& layout,
+                                                     RuleReport* report = nullptr);
 
  protected:
   void StartTranslation() override;
@@ -129,6 +146,25 @@ class HlslShaderTranslator final : public ShaderTranslator {
     const xenos::ShaderConstant* constant = nullptr;
     std::string name;
     bool is_indexed = false;
+  };
+
+  /** The bool constant test an exec block runs under, or none. */
+  struct ExecCondition {
+    bool is_bool = false;
+    u32 bool_index = 0;
+    bool polarity = false;
+
+    bool operator==(const ExecCondition&) const = default;
+  };
+
+  /** A texture fetch a compare can take its value from. */
+  struct CompareTap {
+    /** The index of the `compare_fetch` rule. */
+    u32 rule = 0;
+    /** The index of the coordinate in the array of the rule. */
+    u32 index = 0;
+    /** The condition the fetch ran under. A compare under the same condition can use the tap. */
+    ExecCondition condition;
   };
 
   /** A vertex input the shader reads. */
@@ -224,6 +260,14 @@ class HlslShaderTranslator final : public ShaderTranslator {
   [[nodiscard]] std::string Multiply(const std::string& a, const std::string& b) const;
   [[nodiscard]] std::string AddressFrom(const std::string& value, bool add_half) const;
 
+  // Compare fetch rules, in hlsl_translator_fetch.cpp.
+  [[nodiscard]] const xenos::ShaderConstant* FindSamplerConstant(u32 fetch_constant) const;
+  /** Forgets the fetches that wrote components of a register, given as a mask. */
+  void ForgetCompareTaps(u32 register_index, u32 component_mask);
+  void ForgetAllCompareTaps();
+  /** Emits the compare as calls of the rule function, or returns false to emit it as it is. */
+  [[nodiscard]] bool TryEmitCompareFetch(const ParsedALUInstruction& instr);
+
   // Instruction predicate, shared by ALU and fetch.
   void BeginInstructionPredicate(bool is_predicated, bool condition);
   void EndInstructionPredicate(bool is_predicated);
@@ -233,10 +277,12 @@ class HlslShaderTranslator final : public ShaderTranslator {
   /** The value of a component of a float literal, when it is a finite number. */
   [[nodiscard]] bool GetLiteralComponent(u32 register_index, u32 component, f32& value) const;
   [[nodiscard]] std::string FormatLiteralComponent(const InstructionOperand& operand, u32 component,
-                                                   bool& folded) const;
+                                                   bool& folded);
+  /** The text of the first literal rule that matches a literal component, or empty. */
+  [[nodiscard]] std::string RewriteLiteral(u32 register_index, u32 component, u32 bits);
 
   // Final text, in hlsl_translator.cpp.
-  [[nodiscard]] std::string BuildFile() const;
+  [[nodiscard]] std::string BuildFile();
 
   const xenos::ShaderContainer& container_;
   const xenos::ShaderBindingLayout& layout_;
@@ -261,11 +307,26 @@ class HlslShaderTranslator final : public ShaderTranslator {
   std::map<u32, SamplerUse> samplers_used_;
   std::map<u32, InputUse> inputs_used_;
   std::set<u32> loop_constants_used_;
+  /** The fetches whose values a compare can take from a coordinate, by register component. */
+  std::map<u32, CompareTap> compare_taps_;
+  /** For each `compare_fetch` rule, how many coordinates it has stored. */
+  std::vector<u32> compare_tap_counts_;
+  /** The bool constant test of the exec block being translated. */
+  ExecCondition exec_condition_;
+  /** The exec block being translated runs under the predicate. */
+  bool exec_is_predicated_ = false;
+  /** For each literal rule, whether it applies to this shader. */
+  std::vector<bool> literal_rule_active_;
+  /** For each literal rule, the literal components it rewrote, as register times four plus index.
+   */
+  std::vector<std::set<u32>> literal_rewritten_;
   bool uses_cube_ = false;
   bool reads_loop_address_ = false;
   const Usage* hints_ = nullptr;
   /** What this translation read and declared. */
   Usage usage_;
+  /** What the layout rules rewrote in this translation. */
+  RuleReport report_;
   std::set<u32> registers_used_;
   bool uses_predicate_ = false;
   bool uses_address_ = false;

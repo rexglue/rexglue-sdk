@@ -10,6 +10,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -155,6 +156,17 @@ std::string GetVertexFormatName(rex::xenos::VertexFormat format) {
       return "32_32_32_FLOAT";
   }
   return std::format("unknown {}", static_cast<u32>(format));
+}
+
+/** The name the container gives the sampler of a fetch constant, or "none". */
+std::string GetSamplerConstantName(const ShaderContainer& container, u32 fetch_constant) {
+  for (const auto& constant : container.GetConstants()) {
+    if (constant.register_set == ConstantRegisterSet::kSampler &&
+        constant.register_index == fetch_constant) {
+      return std::string(constant.name);
+    }
+  }
+  return "none";
 }
 
 /** Gives the report read access to the vertex bindings the analysis found. */
@@ -315,7 +327,8 @@ void AppendContainerTables(const ShaderContainer& container, std::string& text) 
     text += std::format("    register {} floats {}:", container.GetFloatLiteralRegister(literal),
                         literal.float_count);
     for (size_t i = 0; i < literal.float_count && i < literal.values.size(); ++i) {
-      text += std::format(" {}", std::bit_cast<float>(literal.values[i]));
+      text +=
+          std::format(" {} (0x{:08X})", std::bit_cast<float>(literal.values[i]), literal.values[i]);
     }
     text += '\n';
   }
@@ -383,7 +396,8 @@ Analysis Analyze(const ShaderContainer& container) {
   const auto& textures = shader.GetTextureBindings();
   text += std::format("    texture bindings: {}\n", textures.size());
   for (const auto& binding : textures) {
-    text += std::format("      fetch slot {} dimension {}\n", binding.fetch_constant,
+    text += std::format("      fetch slot {} sampler {} dimension {}\n", binding.fetch_constant,
+                        GetSamplerConstantName(container, binding.fetch_constant),
                         GetDimensionName(binding.fetch_instr.dimension));
   }
   const auto& vertex_bindings = shader.GetVertexBindings();
@@ -542,12 +556,89 @@ enum class Mode : u8 {
   kHlsl,
 };
 
+/** How many shaders one rule of the layout applied to and how many rewrites it made. */
+struct RuleCount {
+  /** How the summary names the rule. */
+  std::string name;
+  /** The table and position of the rule in the file, for an error. */
+  std::string position;
+  /** The sampler the rule names, or empty. */
+  std::string sampler;
+  /** The rule has `allow_unused` set. */
+  bool allow_unused = false;
+  u32 shaders = 0;
+  u32 rewrites = 0;
+  /** Fetches the rule left as they were because a limit was reached. */
+  u32 skipped = 0;
+
+  void Add(u32 count) {
+    shaders += count ? 1 : 0;
+    rewrites += count;
+  }
+  [[nodiscard]] bool IsUnused() const { return rewrites == 0; }
+};
+
 /** What the hlsl verb wrote and what it refused. */
 struct HlslSummary {
   u32 written = 0;
   u32 refused = 0;
   std::map<std::string, u32> refusals;
+  RuleCount fetch_offset_scale;
+  bool has_fetch_offset_scale = false;
+  /** One entry for each `compare_fetch` rule of the layout. */
+  std::vector<RuleCount> compare_fetch;
+  /** One entry for each `literal_rule` of the layout. */
+  std::vector<RuleCount> literal_rules;
+  /** The sampler names of every shader the run parsed. */
+  std::set<std::string> samplers;
+
+  [[nodiscard]] u32 CountUnusedRules() const {
+    u32 unused = (has_fetch_offset_scale && fetch_offset_scale.IsUnused() &&
+                  !fetch_offset_scale.allow_unused)
+                     ? 1
+                     : 0;
+    for (const auto* group : {&compare_fetch, &literal_rules}) {
+      for (const RuleCount& rule : *group) {
+        unused += (rule.IsUnused() && !rule.allow_unused) ? 1 : 0;
+      }
+    }
+    return unused;
+  }
+
+  /** The rules that name a sampler no shader of the run has, as lines of an error. */
+  [[nodiscard]] std::vector<std::string> GetUnknownSamplers() const {
+    std::string found;
+    for (const std::string& name : samplers) {
+      found += (found.empty() ? "" : ", ") + name;
+    }
+    if (found.empty()) {
+      found = "none";
+    }
+    std::vector<std::string> lines;
+    for (const auto* group : {&compare_fetch, &literal_rules}) {
+      for (const RuleCount& rule : *group) {
+        if (!rule.sampler.empty() && !samplers.count(rule.sampler)) {
+          lines.push_back(std::format(
+              "{}: the sampler '{}' is in no shader of the run; the samplers the run found are {}",
+              rule.position, rule.sampler, found));
+        }
+      }
+    }
+    return lines;
+  }
 };
+
+void PrintRuleCount(std::string& text, const RuleCount& rule) {
+  text +=
+      std::format("  rule {}: {} shaders, {} rewrites{}\n", rule.name, rule.shaders, rule.rewrites,
+                  rule.IsUnused() ? (rule.allow_unused ? ", unused (allowed)" : ", unused") : "");
+  if (rule.skipped) {
+    text += std::format(
+        "    {} fetches beyond the limit of {} for this rule in one shader were left as they "
+        "were\n",
+        rule.skipped, rex::gpu::HlslShaderTranslator::kMaxCompareTaps);
+  }
+}
 
 void PrintHlslSummary(const HlslSummary& summary) {
   std::string text = "summary:\n";
@@ -555,6 +646,15 @@ void PrintHlslSummary(const HlslSummary& summary) {
   text += std::format("  shaders refused: {}\n", summary.refused);
   for (const auto& [feature, count] : summary.refusals) {
     text += std::format("    {}: {}\n", feature, count);
+  }
+  if (summary.has_fetch_offset_scale) {
+    PrintRuleCount(text, summary.fetch_offset_scale);
+  }
+  for (const RuleCount& rule : summary.compare_fetch) {
+    PrintRuleCount(text, rule);
+  }
+  for (const RuleCount& rule : summary.literal_rules) {
+    PrintRuleCount(text, rule);
   }
   Print(text);
 }
@@ -590,6 +690,37 @@ void PrintHlslSummary(const HlslSummary& summary) {
         return rex::Err<void>(loaded.error());
       }
       layout = std::move(*loaded);
+    }
+    hlsl_summary.has_fetch_offset_scale = !layout.fetch_offset_scale.empty();
+    hlsl_summary.fetch_offset_scale.name = "fetch_offset_scale";
+    hlsl_summary.fetch_offset_scale.allow_unused = layout.fetch_offset_scale_allow_unused;
+    for (size_t i = 0; i < layout.compare_fetch.size(); ++i) {
+      RuleCount& rule = hlsl_summary.compare_fetch.emplace_back();
+      rule.position = std::format("[[compare_fetch]] number {}", i + 1);
+      rule.name = std::format("{} ({})", rule.position, layout.compare_fetch[i].sampler);
+      rule.sampler = layout.compare_fetch[i].sampler;
+      rule.allow_unused = layout.compare_fetch[i].allow_unused;
+    }
+    for (size_t i = 0; i < layout.literal_rules.size(); ++i) {
+      const rex::xenos::LiteralRule& literal = layout.literal_rules[i];
+      RuleCount& rule = hlsl_summary.literal_rules.emplace_back();
+      rule.position = std::format("[[literal_rule]] number {}", i + 1);
+      std::string match;
+      if (literal.has_equals) {
+        match = std::format("equals 0x{:08X}", literal.equals);
+      } else {
+        match = "near";
+        for (size_t k = 0; k < literal.anchors.size(); ++k) {
+          match += std::format("{} {}", k ? "," : "", literal.anchors[k]);
+        }
+        match += std::format(" within {}", literal.within);
+      }
+      if (!literal.when_sampler.empty()) {
+        match += ", sampler " + literal.when_sampler;
+      }
+      rule.name = std::format("{} ({})", rule.position, match);
+      rule.sampler = literal.when_sampler;
+      rule.allow_unused = literal.allow_unused;
     }
     std::error_code error;
     fs::create_directories(output, error);
@@ -633,7 +764,13 @@ void PrintHlslSummary(const HlslSummary& summary) {
     const ShaderContainer& container = *parsed;
     const std::string hash = FormatHash(container.GetHash());
     if (mode == Mode::kHlsl) {
-      auto text = rex::gpu::HlslShaderTranslator::Translate(container, layout);
+      for (const auto& constant : container.GetConstants()) {
+        if (constant.register_set == ConstantRegisterSet::kSampler) {
+          hlsl_summary.samplers.insert(std::string(constant.name));
+        }
+      }
+      rex::gpu::HlslShaderTranslator::RuleReport report;
+      auto text = rex::gpu::HlslShaderTranslator::Translate(container, layout, &report);
       if (!text) {
         Print(std::format("refused {} {}: {}\n", hash, display, text.error().message));
         ++hlsl_summary.refused;
@@ -644,6 +781,14 @@ void PrintHlslSummary(const HlslSummary& summary) {
         ++summary.failed;
       } else {
         ++hlsl_summary.written;
+        hlsl_summary.fetch_offset_scale.Add(report.fetch_offset_scale);
+        for (size_t i = 0; i < hlsl_summary.compare_fetch.size(); ++i) {
+          hlsl_summary.compare_fetch[i].Add(report.compare_fetch[i]);
+          hlsl_summary.compare_fetch[i].skipped += report.compare_fetch_skipped[i];
+        }
+        for (size_t i = 0; i < hlsl_summary.literal_rules.size(); ++i) {
+          hlsl_summary.literal_rules[i].Add(report.literal_rule[i]);
+        }
       }
       continue;
     }
@@ -687,6 +832,26 @@ void PrintHlslSummary(const HlslSummary& summary) {
     return rex::Err<void>(rex::ErrorCategory::kFormat,
                           std::format("{} of {} files failed or were refused",
                                       summary.failed + hlsl_summary.refused, files.size()));
+  }
+  if (mode == Mode::kHlsl) {
+    const std::vector<std::string> unknown = hlsl_summary.GetUnknownSamplers();
+    if (!unknown.empty()) {
+      std::string text;
+      for (const std::string& line : unknown) {
+        text += std::format("error: {}\n", line);
+      }
+      Print(text);
+      return rex::Err<void>(
+          rex::ErrorCategory::kConfig,
+          std::format("{} layout rules name a sampler no shader has", unknown.size()));
+    }
+  }
+  if (const u32 unused = hlsl_summary.CountUnusedRules()) {
+    return rex::Err<void>(
+        rex::ErrorCategory::kConfig,
+        std::format("{} layout rules matched nothing in the run; check their names, or set "
+                    "allow_unused on a rule that is meant to match nothing here",
+                    unused));
   }
   return {};
 }
