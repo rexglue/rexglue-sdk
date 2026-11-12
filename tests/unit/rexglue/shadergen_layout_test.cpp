@@ -10,7 +10,12 @@
 
 #include "rex_test.h"
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <regex>
 #include <string>
+#include <vector>
 
 #include "rexglue/command/shadergen_layout.h"
 
@@ -63,6 +68,39 @@ cbuffer_register = "b3, space1"
   CHECK(layout->vertex_constants.cbuffer_register == "b3, space1");
   // The pixel block keeps the reference values.
   CHECK(layout->pixel_constants.push_member == "PixelShaderConstants");
+}
+
+REX_TEST_CASE("Two vertex inputs with one usage and index are an error that names both",
+              "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout(
+      "[[vertex_input]]\nusage = \"Position\"\nlocation = 0\n"
+      "[[vertex_input]]\nusage = \"Normal\"\nlocation = 1\n"
+      "[[vertex_input]]\nusage = \"Position\"\nlocation = 2\n");
+  REQUIRE_FALSE(layout);
+  CHECK(Mentions(layout.error().message,
+                 "[[vertex_input]] number 3: the usage POSITION with index 0 repeats number 1"));
+}
+
+REX_TEST_CASE("Two vertex inputs with one location are an error that names both",
+              "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout(
+      "[[vertex_input]]\nusage = \"Position\"\nlocation = 3\n"
+      "[[vertex_input]]\nusage = \"Normal\"\nlocation = 3\n");
+  REQUIRE_FALSE(layout);
+  CHECK(Mentions(layout.error().message,
+                 "[[vertex_input]] number 2: the location 3 repeats number 1"));
+}
+
+REX_TEST_CASE("Two inputs of one override with one usage and index are an error that names both",
+              "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout(
+      "[[vertex_input_override]]\nshader = \"0x1\"\n"
+      "[[vertex_input_override.input]]\nusage = \"Position\"\nlocation = 0\n"
+      "[[vertex_input_override.input]]\nusage = \"Position\"\nlocation = 1\n");
+  REQUIRE_FALSE(layout);
+  CHECK(Mentions(layout.error().message,
+                 "[[vertex_input_override]] number 1: input number 2: the usage POSITION with "
+                 "index 0 repeats number 1"));
 }
 
 REX_TEST_CASE("A vertex input table in the file replaces the reference table",
@@ -432,4 +470,111 @@ expresion = "{value}"
   REQUIRE_FALSE(key);
   CHECK(Mentions(key.error().message, "expresion"));
   CHECK(Mentions(key.error().message, "the allowed keys are"));
+}
+
+namespace {
+
+std::vector<std::string> SplitLines(const std::string& text) {
+  std::vector<std::string> lines;
+  size_t start = 0;
+  while (start < text.size()) {
+    size_t end = text.find('\n', start);
+    if (end == std::string::npos) {
+      end = text.size();
+    }
+    lines.push_back(text.substr(start, end - start));
+    start = end + 1;
+  }
+  return lines;
+}
+
+}  // namespace
+
+REX_TEST_CASE("The layout template parses back to the reference layout", "[rexglue][shadergen]") {
+  const std::string text = rexglue::cli::MakeShaderBindingLayoutTemplate();
+  auto layout = rexglue::cli::ParseShaderBindingLayout(text);
+  REQUIRE(layout);
+  CHECK(*layout == rex::xenos::MakeReferenceLayout());
+}
+
+REX_TEST_CASE("The layout template holds every key of the table with a comment line above it",
+              "[rexglue][shadergen]") {
+  const std::string text = rexglue::cli::MakeShaderBindingLayoutTemplate();
+  const std::vector<std::string> lines = SplitLines(text);
+  const std::vector<std::string> names = rexglue::cli::GetShaderBindingLayoutKeyNames();
+  REQUIRE(names.size() > 20);
+  for (const std::string& name : names) {
+    size_t at = lines.size();
+    for (size_t i = 0; i < lines.size(); ++i) {
+      const std::string& line = lines[i];
+      if (line.rfind(name + " = ", 0) == 0 || line == "[" + name + "]" ||
+          line == "[[" + name + "]]" || line == "# [[" + name + "]]") {
+        at = i;
+        break;
+      }
+    }
+    INFO(name);
+    REQUIRE(at < lines.size());
+    REQUIRE(at > 0);
+    CHECK(lines[at - 1].rfind('#', 0) == 0);
+  }
+  // Every key line of a plain key has a comment above it, and the comments are one line each.
+  for (size_t i = 1; i < lines.size(); ++i) {
+    if (!lines[i].empty() && lines[i][0] != '#' && lines[i][0] != '[' &&
+        lines[i].find(" = ") != std::string::npos) {
+      INFO(lines[i]);
+      CHECK_FALSE(lines[i - 1].empty());
+    }
+  }
+}
+
+REX_TEST_CASE("The tables that are empty by default appear as examples that parse when turned on",
+              "[rexglue][shadergen]") {
+  const std::string text = rexglue::cli::MakeShaderBindingLayoutTemplate();
+  const std::regex example(R"(^# (\[\[?[a-z_.]+\]\]?|[a-z_]+ = .*)$)");
+  std::string turned_on;
+  for (const std::string& line : SplitLines(text)) {
+    std::smatch match;
+    turned_on += std::regex_match(line, match, example) ? match[1].str() : line;
+    turned_on += '\n';
+  }
+  auto layout = rexglue::cli::ParseShaderBindingLayout(turned_on);
+  REQUIRE(layout);
+  CHECK(layout->compare_fetch.size() == 1);
+  CHECK(layout->literal_rules.size() == 2);
+  CHECK(layout->vertex_input_overrides.size() == 1);
+  CHECK(layout->literal_rules[0].has_equals);
+  CHECK_FALSE(layout->literal_rules[1].has_equals);
+}
+
+REX_TEST_CASE("Writing the layout template refuses to overwrite a file unless forced",
+              "[rexglue][shadergen]") {
+  namespace fs = std::filesystem;
+  const fs::path folder = fs::temp_directory_path() / "rexglue_layout_template_test";
+  fs::remove_all(folder);
+  fs::create_directories(folder);
+  const fs::path file = folder / "layout.toml";
+
+  REQUIRE(rexglue::cli::WriteShaderBindingLayoutTemplate(file, false));
+  auto loaded = rexglue::cli::LoadShaderBindingLayout(file);
+  REQUIRE(loaded);
+  CHECK(*loaded == rex::xenos::MakeReferenceLayout());
+
+  {
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out << "# mine\n";
+  }
+  auto refused = rexglue::cli::WriteShaderBindingLayoutTemplate(file, false);
+  REQUIRE_FALSE(refused);
+  CHECK(Mentions(refused.error().message, "--force"));
+  {
+    std::ifstream kept(file, std::ios::binary);
+    std::string kept_text((std::istreambuf_iterator<char>(kept)), std::istreambuf_iterator<char>());
+    CHECK(kept_text == "# mine\n");
+  }
+
+  REQUIRE(rexglue::cli::WriteShaderBindingLayoutTemplate(file, true));
+  auto replaced = rexglue::cli::LoadShaderBindingLayout(file);
+  REQUIRE(replaced);
+  fs::remove_all(folder);
 }

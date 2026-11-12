@@ -45,6 +45,8 @@ struct VertexInputBinding {
    * replaced by the input and "{index}" by the usage index. The wrapper returns a float4.
    */
   std::string wrapper;
+
+  bool operator==(const VertexInputBinding&) const = default;
 };
 
 /** Vertex inputs for the one shader with a hash, replacing the table entries they name. */
@@ -53,6 +55,8 @@ struct VertexInputOverride {
   u64 shader_hash = 0;
   /** The entries that replace the table entries with the same usage and usage index. */
   std::vector<VertexInputBinding> inputs;
+
+  bool operator==(const VertexInputOverride&) const = default;
 };
 
 /** One interpolator of the fixed interface between the vertex and the pixel shader. */
@@ -63,6 +67,8 @@ struct InterpolatorSignature {
   u8 usage_index = 0;
   /** Declares the pixel shader input with centroid interpolation. */
   bool centroid = false;
+
+  bool operator==(const InterpolatorSignature&) const = default;
 };
 
 /**
@@ -81,6 +87,8 @@ struct CompareFetchRule {
   std::string function;
   /** Accepts a run in which the rule rewrites nothing. */
   bool allow_unused = false;
+
+  bool operator==(const CompareFetchRule&) const = default;
 };
 
 /** The stages a literal rule applies to. */
@@ -113,6 +121,8 @@ struct LiteralRule {
   std::string expression;
   /** Accepts a run in which the rule rewrites nothing. */
   bool allow_unused = false;
+
+  bool operator==(const LiteralRule&) const = default;
 };
 
 /** Where one stage finds its float constants. */
@@ -123,6 +133,8 @@ struct StageConstantBlock {
   std::string block_name;
   /** The constant buffer register and space (Direct3D 12), for example "b0, space4". */
   std::string cbuffer_register;
+
+  bool operator==(const StageConstantBlock&) const = default;
 };
 
 /**
@@ -235,6 +247,8 @@ struct ShaderBindingLayout {
    */
   [[nodiscard]] const VertexInputBinding* FindVertexInput(u64 shader_hash, ShaderUsage usage,
                                                           u8 usage_index) const;
+
+  bool operator==(const ShaderBindingLayout&) const = default;
 };
 
 /** Returns the layout that reproduces the shape of the XenosRecomp output. */

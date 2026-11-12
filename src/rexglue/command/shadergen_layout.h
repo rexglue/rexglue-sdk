@@ -12,7 +12,9 @@
 #pragma once
 
 #include <filesystem>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include <rex/result.h>
 
@@ -39,5 +41,28 @@ namespace rexglue::cli {
  */
 [[nodiscard]] rex::Result<rex::xenos::ShaderBindingLayout> LoadShaderBindingLayout(
     const std::filesystem::path& path);
+
+/**
+ * Returns the names of the keys at the top level of the layout file, in the order the template
+ * writes them. The parser and the template read the same table of keys.
+ */
+[[nodiscard]] std::vector<std::string> GetShaderBindingLayoutKeyNames();
+
+/**
+ * Returns a layout file that holds every key at its reference value, each with a one line comment
+ * on what it does and which placeholders its expression takes. The tables that are empty in the
+ * reference layout are examples in comments.
+ */
+[[nodiscard]] std::string MakeShaderBindingLayoutTemplate();
+
+/**
+ * Writes the template to a file.
+ *
+ * @param path The file to write.
+ * @param force Overwrites a file that exists. Without it an existing file is an error.
+ * @return Nothing, or an error that names the file.
+ */
+[[nodiscard]] rex::Result<void> WriteShaderBindingLayoutTemplate(const std::filesystem::path& path,
+                                                                 bool force);
 
 }  // namespace rexglue::cli

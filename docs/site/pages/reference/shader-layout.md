@@ -2,6 +2,14 @@
 
 The HLSL back end of [`shadergen hlsl`](cli.md#shadergen-hlsl) knows what a shader does, and the layout file names where each input of the emitted code lives in the host. A project that matches the reference layout needs no file. A project with its own constant buffers, vertex declarations or interpolators passes a TOML file with `--layout`.
 
+Start from the file that [`shadergen layout`](cli.md#shadergen-layout) writes instead of typing keys from memory:
+
+```
+rexglue shadergen layout --output shader_layout.toml
+```
+
+It holds every key the layout accepts at its reference value, each with a one line comment on what it does and which placeholders its expression takes. The tables that are empty by default are examples in comments. The command and the parser read the same table of keys, so a key cannot be in one and missing from the other.
+
 Every key is optional. A key that is missing keeps its reference value, and a key the layout does not have is an error that names it.
 
 ## Keys

@@ -487,6 +487,7 @@ struct Options {
   std::string path;
   std::string output;
   std::string layout;
+  bool force = false;
 };
 
 struct Summary {
@@ -894,6 +895,25 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->type_name("PATH");
   disasm->callback([disasm_options, &pending]() {
     pending = [disasm_options]() { return Run(Mode::kDisasm, *disasm_options); };
+  });
+
+  auto layout_options = std::make_shared<Options>();
+  auto* layout_command =
+      shadergen
+          ->add_subcommand("layout",
+                           "Write a commented shader layout file that holds every key at its "
+                           "reference value")
+          ->fallthrough();
+  layout_command
+      ->add_option("--output", layout_options->output,
+                   "The layout file to write. An existing file is an error without --force")
+      ->required()
+      ->type_name("FILE");
+  layout_command->add_flag("--force", layout_options->force, "Overwrite the file if it exists");
+  layout_command->callback([layout_options, &pending]() {
+    pending = [layout_options]() {
+      return WriteShaderBindingLayoutTemplate(layout_options->output, layout_options->force);
+    };
   });
 
   auto hlsl_options = std::make_shared<Options>();

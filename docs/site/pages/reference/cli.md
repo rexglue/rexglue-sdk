@@ -16,6 +16,7 @@ rexglue [global options] <command> [options]
 | [`shadergen info`](#shadergen-info) | Prints what compiled shader files hold and what their microcode uses. |
 | [`shadergen disasm`](#shadergen-disasm) | Prints the microcode disassembly of compiled shader files. |
 | [`shadergen hlsl`](#shadergen-hlsl) | Translates compiled shader files to HLSL. |
+| [`shadergen layout`](#shadergen-layout) | Writes a commented shader layout file that holds every key at its reference value. |
 | [`vfs dump`](#vfs-dump) | Extracts a container file to a folder. |
 | [`recompile-tests`](../contributing.md#recompile-tests) | Writes recompiler tests from PowerPC test programs. Used only to develop the SDK. |
 
@@ -336,6 +337,21 @@ The command writes one `.hlsl` file per shader, named by its hash, and the heade
 A shader that uses a feature the back end does not translate is refused, and the command prints one line with the hash, the path and the feature. After the run the command prints a summary with the number of shaders written, the number refused and a count for each feature. The exit code is nonzero when a shader is refused or a file cannot be parsed or written.
 
 The summary has one line for each rule of the layout with the number of shaders it applied to and the number of rewrites it made. A rule that matched nothing is marked `unused` and makes the exit code nonzero unless it sets `allow_unused`. See [Rule Checks](shader-layout.md#rule-checks).
+
+## `shadergen layout`
+
+Writes a shader binding layout file for `shadergen hlsl --layout`.
+
+```
+rexglue shadergen layout --output FILE [--force]
+```
+
+| Option | Meaning |
+|---|---|
+| `--output FILE` | The layout file to write. Required. |
+| `--force` | Overwrites the file if it exists. Without it an existing file is an error and the command leaves it as it is. |
+
+The file holds every key the layout accepts at its reference value, so it gives the reference layout as it is. Each key has a one line comment above it on what it does and which placeholders its expression takes. The tables that are empty by default (`[[compare_fetch]]`, `[[literal_rule]]` and `[[vertex_input_override]]`) are examples in comments. A project edits the file and deletes the keys it does not change. See [Shader Binding Layout](shader-layout.md).
 
 ## `vfs dump`
 

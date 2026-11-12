@@ -15,10 +15,12 @@
 #include <charconv>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iterator>
-#include <initializer_list>
 #include <optional>
 #include <string>
+#include <system_error>
+#include <vector>
 
 #include <toml++/toml.hpp>
 
@@ -46,22 +48,135 @@ Result<void> Fail(const std::string& message) {
   return Err<void>(ErrorCategory::kConfig, "shader layout: " + message);
 }
 
+/** One key of a table of the layout file, with the line the template shows above it. */
+struct SubKey {
+  SubKey(std::string_view key_name, std::string_view key_comment,
+         std::vector<std::string_view> key_placeholders = {})
+      : name(key_name), comment(key_comment), placeholders(std::move(key_placeholders)) {}
+
+  std::string_view name;
+  std::string_view comment;
+  /** The placeholders the value takes, or empty. */
+  std::vector<std::string_view> placeholders;
+};
+
+using SubKeys = std::vector<SubKey>;
+
+const SubKeys& GetConstantBlockKeys() {
+  static const SubKeys kKeys = {
+      {"push_member",
+       "The member of the push constant struct that holds the address of the block (Vulkan)."},
+      {"block_name", "The name of the constant buffer (Direct3D 12)."},
+      {"cbuffer_register", "The constant buffer register and space (Direct3D 12)."},
+  };
+  return kKeys;
+}
+
+const SubKeys& GetVertexInputKeys() {
+  static const SubKeys kKeys = {
+      {"usage",
+       "The usage of the vertex element: Position, BlendWeight, BlendIndices, Normal, PointSize, "
+       "TexCoord, Tangent, Binormal, TessFactor, Color and the other names of the shader "
+       "container."},
+      {"index", "The usage index of the vertex element."},
+      {"type",
+       "The HLSL type of the host attribute. A type that starts with uint or int is read with "
+       "asfloat when wrapper is empty."},
+      {"location", "The Vulkan location of the host attribute."},
+      {"wrapper",
+       "An expression that turns the input into a float4, or empty for a plain read.",
+       {"value", "index"}},
+  };
+  return kKeys;
+}
+
+const SubKeys& GetOverrideKeys() {
+  static const SubKeys kKeys = {
+      {"shader",
+       "The hash of the one shader the override applies to, in hexadecimal, as shadergen info "
+       "prints it."},
+      {"input",
+       "The vertex inputs that replace the entries of the table with the same usage and index, as "
+       "[[vertex_input_override.input]] tables."},
+  };
+  return kKeys;
+}
+
+const SubKeys& GetInterpolatorKeys() {
+  static const SubKeys kKeys = {
+      {"usage", "The usage of the interpolator."},
+      {"index", "The usage index of the interpolator."},
+      {"centroid", "Declares the pixel shader input with centroid interpolation."},
+  };
+  return kKeys;
+}
+
+const SubKeys& GetCompareFetchKeys() {
+  static const SubKeys kKeys = {
+      {"sampler", "The name of the sampler in the shader container, as shadergen info prints it."},
+      {"function", "The expression of one compare, with a float result.", {"texture", "uv", "ref"}},
+      {"allow_unused", "Accepts a run in which the rule rewrites nothing."},
+  };
+  return kKeys;
+}
+
+const SubKeys& GetLiteralRuleKeys() {
+  static const SubKeys kKeys = {
+      {"when_sampler",
+       "Applies the rule only to shaders that have a sampler with this name, or to all when left "
+       "out."},
+      {"stage", "The stage the rule applies to, vertex or pixel, or both when left out."},
+      {"equals", "The 32 bit pattern of the literal to match. Use equals or near, not both."},
+      {"near",
+       "A list of anchors. A literal within the distance of an anchor and not equal to it "
+       "matches."},
+      {"within", "The largest distance from an anchor. Required with near."},
+      {"expression",
+       "The HLSL expression that replaces the literal. Placeholders: {value}, and {anchor} with "
+       "near.",
+       {"value", "anchor"}},
+      {"allow_unused", "Accepts a run in which the rule rewrites nothing."},
+  };
+  return kKeys;
+}
+
+std::vector<std::string_view> GetNames(const SubKeys& keys) {
+  std::vector<std::string_view> names;
+  for (const SubKey& key : keys) {
+    names.push_back(key.name);
+  }
+  return names;
+}
+
+std::string JoinNames(const std::vector<std::string_view>& names) {
+  std::string list;
+  for (std::string_view name : names) {
+    list += (list.empty() ? "" : ", ");
+    list += name;
+  }
+  return list;
+}
+
+const SubKey& FindSubKey(const SubKeys& keys, std::string_view name) {
+  return *std::find_if(keys.begin(), keys.end(),
+                       [&](const SubKey& key) { return key.name == name; });
+}
+
 /** Fails on a key the table is not allowed to have, so a typo is not silently ignored. */
 Result<void> CheckKeys(const toml::table& table, const std::string& context,
-                       std::initializer_list<std::string_view> allowed) {
+                       const std::vector<std::string_view>& allowed) {
   for (const auto& [key, value] : table) {
     const std::string_view name = key.str();
     if (std::find(allowed.begin(), allowed.end(), name) == allowed.end()) {
-      std::string list;
-      for (std::string_view allowed_key : allowed) {
-        list += (list.empty() ? "" : ", ");
-        list += allowed_key;
-      }
-      return Fail(
-          std::format("{}the key '{}' is not known; the allowed keys are {}", context, name, list));
+      return Fail(std::format("{}the key '{}' is not known; the allowed keys are {}", context, name,
+                              JoinNames(allowed)));
     }
   }
   return {};
+}
+
+Result<void> CheckKeys(const toml::table& table, const std::string& context, const SubKeys& keys) {
+  return CheckKeys(table, context, GetNames(keys));
 }
 
 Result<void> ReadString(const toml::table& table, std::string_view key, const std::string& context,
@@ -83,8 +198,7 @@ Result<void> ReadString(const toml::table& table, std::string_view key, const st
  * close, so a misspelt placeholder is not copied into the shader.
  */
 Result<void> CheckPlaceholders(const std::string& expression, const std::string& context,
-                               std::string_view key,
-                               std::initializer_list<std::string_view> allowed) {
+                               std::string_view key, const std::vector<std::string_view>& allowed) {
   std::string list;
   for (std::string_view name : allowed) {
     list += (list.empty() ? "" : ", ");
@@ -115,17 +229,11 @@ Result<void> CheckPlaceholders(const std::string& expression, const std::string&
 
 /** Reads a string that the table must have and that must not be empty. */
 Result<void> RequireString(const toml::table& table, std::string_view key,
-                           const std::string& context,
-                           std::initializer_list<std::string_view> allowed, std::string& out) {
+                           const std::string& context, const SubKeys& keys, std::string& out) {
   REX_TRY_VOID(ReadString(table, key, context, out));
   if (out.empty()) {
-    std::string list;
-    for (std::string_view name : allowed) {
-      list += (list.empty() ? "" : ", ");
-      list += name;
-    }
     return Fail(std::format("{}'{}' is required and must not be empty; the allowed keys are {}",
-                            context, key, list));
+                            context, key, JoinNames(GetNames(keys))));
   }
   return {};
 }
@@ -211,7 +319,7 @@ Result<void> ReadConstantBlock(const toml::table& root, std::string_view key,
   if (!table) {
     return Fail(std::format("'{}' must be a table", key));
   }
-  REX_TRY_VOID(CheckKeys(*table, context, {"push_member", "block_name", "cbuffer_register"}));
+  REX_TRY_VOID(CheckKeys(*table, context, GetConstantBlockKeys()));
   REX_TRY_VOID(ReadString(*table, "push_member", context, block.push_member));
   REX_TRY_VOID(ReadString(*table, "block_name", context, block.block_name));
   REX_TRY_VOID(ReadString(*table, "cbuffer_register", context, block.cbuffer_register));
@@ -220,11 +328,13 @@ Result<void> ReadConstantBlock(const toml::table& root, std::string_view key,
 
 Result<void> ReadVertexInput(const toml::table& table, const std::string& context,
                              VertexInputBinding& input) {
-  REX_TRY_VOID(CheckKeys(table, context, {"usage", "index", "type", "location", "wrapper"}));
+  REX_TRY_VOID(CheckKeys(table, context, GetVertexInputKeys()));
   REX_TRY_VOID(ReadUsageAndIndex(table, context, input.usage, input.usage_index));
   REX_TRY_VOID(ReadString(table, "type", context, input.type));
   REX_TRY_VOID(ReadU32(table, "location", context, input.location));
   REX_TRY_VOID(ReadString(table, "wrapper", context, input.wrapper));
+  REX_TRY_VOID(CheckPlaceholders(input.wrapper, context, "wrapper",
+                                 FindSubKey(GetVertexInputKeys(), "wrapper").placeholders));
   return {};
 }
 
@@ -242,7 +352,606 @@ Result<u64> ParseHash(const std::string& text, const std::string& context) {
   return value;
 }
 
+/** Gets the array of tables a key holds, or null when the key is missing, or fails. */
+Result<void> GetTableArray(const toml::table& root, std::string_view key,
+                           const toml::array*& array) {
+  array = nullptr;
+  const toml::node* node = root.get(key);
+  if (!node) {
+    return {};
+  }
+  array = node->as_array();
+  if (!array) {
+    return Fail(std::format("'{}' must be an array of tables", key));
+  }
+  return {};
+}
+
+/**
+ * Fails when an input repeats the usage and index of an earlier input of the same list, or when
+ * check_location is set and the location of an earlier input.
+ */
+Result<void> CheckNewInput(const std::vector<VertexInputBinding>& earlier,
+                           const VertexInputBinding& input, const std::string& context,
+                           bool check_location) {
+  std::string_view semantic;
+  std::string_view stem;
+  rex::xenos::GetUsageNames(input.usage, semantic, stem);
+  for (size_t i = 0; i < earlier.size(); ++i) {
+    if (earlier[i].usage == input.usage && earlier[i].usage_index == input.usage_index) {
+      return Fail(std::format("{}the usage {} with index {} repeats number {}", context, semantic,
+                              input.usage_index, i + 1));
+    }
+    if (check_location && earlier[i].location == input.location) {
+      return Fail(
+          std::format("{}the location {} repeats number {}", context, input.location, i + 1));
+    }
+  }
+  return {};
+}
+
+Result<void> ReadVertexInputs(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::array* array = nullptr;
+  REX_TRY_VOID(GetTableArray(root, "vertex_input", array));
+  if (!array) {
+    return {};
+  }
+  layout.vertex_inputs.clear();
+  for (size_t i = 0; i < array->size(); ++i) {
+    const toml::table* table = array->get(i)->as_table();
+    const std::string context = std::format("[[vertex_input]] number {}: ", i + 1);
+    if (!table) {
+      return Fail(std::format("{}it must be a table", context));
+    }
+    VertexInputBinding input;
+    REX_TRY_VOID(ReadVertexInput(*table, context, input));
+    REX_TRY_VOID(CheckNewInput(layout.vertex_inputs, input, context, true));
+    layout.vertex_inputs.push_back(std::move(input));
+  }
+  return {};
+}
+
+Result<void> ReadVertexInputOverrides(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::array* array = nullptr;
+  REX_TRY_VOID(GetTableArray(root, "vertex_input_override", array));
+  if (!array) {
+    return {};
+  }
+  for (size_t i = 0; i < array->size(); ++i) {
+    const toml::table* table = array->get(i)->as_table();
+    const std::string context = std::format("[[vertex_input_override]] number {}: ", i + 1);
+    if (!table) {
+      return Fail(std::format("{}it must be a table", context));
+    }
+    REX_TRY_VOID(CheckKeys(*table, context, GetOverrideKeys()));
+    VertexInputOverride override_entry;
+    std::string hash_text;
+    REX_TRY_VOID(ReadString(*table, "shader", context, hash_text));
+    if (hash_text.empty()) {
+      return Fail(std::format("{}'shader' is required", context));
+    }
+    auto hash = ParseHash(hash_text, context);
+    if (!hash) {
+      return std::unexpected(hash.error());
+    }
+    override_entry.shader_hash = *hash;
+    const toml::array* inputs = table->get_as<toml::array>("input");
+    if (!inputs || inputs->empty()) {
+      return Fail(std::format("{}'input' must be an array of tables", context));
+    }
+    for (size_t j = 0; j < inputs->size(); ++j) {
+      const toml::table* input_table = inputs->get(j)->as_table();
+      const std::string input_context = std::format("{}input number {}: ", context, j + 1);
+      if (!input_table) {
+        return Fail(std::format("{}it must be a table", input_context));
+      }
+      VertexInputBinding input;
+      REX_TRY_VOID(ReadVertexInput(*input_table, input_context, input));
+      REX_TRY_VOID(CheckNewInput(override_entry.inputs, input, input_context, false));
+      override_entry.inputs.push_back(std::move(input));
+    }
+    layout.vertex_input_overrides.push_back(std::move(override_entry));
+  }
+  return {};
+}
+
+Result<void> ReadCompareFetchRules(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::array* array = nullptr;
+  REX_TRY_VOID(GetTableArray(root, "compare_fetch", array));
+  if (!array) {
+    return {};
+  }
+  const SubKeys& keys = GetCompareFetchKeys();
+  for (size_t i = 0; i < array->size(); ++i) {
+    const toml::table* table = array->get(i)->as_table();
+    const std::string context = std::format("[[compare_fetch]] number {}: ", i + 1);
+    if (!table) {
+      return Fail(std::format("{}it must be a table", context));
+    }
+    REX_TRY_VOID(CheckKeys(*table, context, keys));
+    CompareFetchRule rule;
+    REX_TRY_VOID(RequireString(*table, "sampler", context, keys, rule.sampler));
+    REX_TRY_VOID(RequireString(*table, "function", context, keys, rule.function));
+    REX_TRY_VOID(CheckPlaceholders(rule.function, context, "function",
+                                   FindSubKey(keys, "function").placeholders));
+    REX_TRY_VOID(ReadBool(*table, "allow_unused", context, rule.allow_unused));
+    for (size_t j = 0; j < layout.compare_fetch.size(); ++j) {
+      if (layout.compare_fetch[j].sampler == rule.sampler) {
+        return Fail(
+            std::format("{}the sampler '{}' has the rule number {}", context, rule.sampler, j + 1));
+      }
+    }
+    layout.compare_fetch.push_back(std::move(rule));
+  }
+  return {};
+}
+
+Result<void> ReadLiteralRules(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::array* array = nullptr;
+  REX_TRY_VOID(GetTableArray(root, "literal_rule", array));
+  if (!array) {
+    return {};
+  }
+  const SubKeys& keys = GetLiteralRuleKeys();
+  for (size_t i = 0; i < array->size(); ++i) {
+    const toml::table* table = array->get(i)->as_table();
+    const std::string context = std::format("[[literal_rule]] number {}: ", i + 1);
+    if (!table) {
+      return Fail(std::format("{}it must be a table", context));
+    }
+    REX_TRY_VOID(CheckKeys(*table, context, keys));
+    LiteralRule rule;
+    REX_TRY_VOID(ReadString(*table, "when_sampler", context, rule.when_sampler));
+    std::string stage;
+    REX_TRY_VOID(ReadString(*table, "stage", context, stage));
+    if (stage == "vertex") {
+      rule.stage = LiteralRuleStage::kVertex;
+    } else if (stage == "pixel") {
+      rule.stage = LiteralRuleStage::kPixel;
+    } else if (table->contains("stage")) {
+      return Fail(
+          std::format("{}'stage' must be \"vertex\" or \"pixel\", not \"{}\"", context, stage));
+    }
+    const bool has_near = table->contains("near");
+    rule.has_equals = table->contains("equals");
+    if (rule.has_equals && has_near) {
+      return Fail(
+          std::format("{}'equals' and 'near' cannot be used together; use one of them", context));
+    }
+    if (!rule.has_equals && !has_near) {
+      return Fail(std::format("{}one of 'equals' or 'near' is required; the allowed keys are {}",
+                              context, JoinNames(GetNames(keys))));
+    }
+    REX_TRY_VOID(RequireString(*table, "expression", context, keys, rule.expression));
+    if (rule.has_equals) {
+      REX_TRY_VOID(ReadU32(*table, "equals", context, rule.equals));
+      if (table->contains("within")) {
+        return Fail(
+            std::format("{}'within' goes with 'near' and has no meaning with 'equals'", context));
+      }
+      REX_TRY_VOID(CheckPlaceholders(rule.expression, context, "expression", {"value"}));
+    } else {
+      const toml::array* anchors = table->get_as<toml::array>("near");
+      if (!anchors || anchors->empty()) {
+        return Fail(std::format("{}'near' must be a list of numbers with at least one", context));
+      }
+      for (const toml::node& anchor : *anchors) {
+        const auto number = anchor.value<double>();
+        if (!number) {
+          return Fail(std::format("{}'near' must be a list of numbers", context));
+        }
+        rule.anchors.push_back(static_cast<rex::f32>(*number));
+      }
+      const auto within =
+          table->contains("within") ? (*table)["within"].value<double>() : std::nullopt;
+      if (!within || *within < 0.0) {
+        return Fail(std::format(
+            "{}'within' is required with 'near' and must be a number that is not negative",
+            context));
+      }
+      rule.within = static_cast<rex::f32>(*within);
+      REX_TRY_VOID(CheckPlaceholders(rule.expression, context, "expression", {"value", "anchor"}));
+    }
+    REX_TRY_VOID(ReadBool(*table, "allow_unused", context, rule.allow_unused));
+    layout.literal_rules.push_back(std::move(rule));
+  }
+  return {};
+}
+
+Result<void> ReadInterpolators(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::array* array = nullptr;
+  REX_TRY_VOID(GetTableArray(root, "interpolator", array));
+  if (!array) {
+    return {};
+  }
+  layout.interpolators.clear();
+  for (size_t i = 0; i < array->size(); ++i) {
+    const toml::table* table = array->get(i)->as_table();
+    const std::string context = std::format("[[interpolator]] number {}: ", i + 1);
+    if (!table) {
+      return Fail(std::format("{}it must be a table", context));
+    }
+    REX_TRY_VOID(CheckKeys(*table, context, GetInterpolatorKeys()));
+    InterpolatorSignature signature;
+    REX_TRY_VOID(ReadUsageAndIndex(*table, context, signature.usage, signature.usage_index));
+    REX_TRY_VOID(ReadBool(*table, "centroid", context, signature.centroid));
+    layout.interpolators.push_back(signature);
+  }
+  return {};
+}
+
+// ---- Writing the template.
+
+std::string EscapeString(std::string_view text) {
+  std::string out;
+  for (char c : text) {
+    if (c == '\\' || c == '"') {
+      out += '\\';
+    }
+    out += c;
+  }
+  return out;
+}
+
+void AddComment(std::string& out, std::string_view comment, std::string_view prefix = "# ") {
+  out += prefix;
+  out += comment;
+  out += '\n';
+}
+
+/** The comment of a key, with the placeholders its value takes. */
+std::string GetComment(std::string_view comment,
+                       const std::vector<std::string_view>& placeholders) {
+  std::string text(comment);
+  if (!placeholders.empty() && text.find("Placeholders") == std::string::npos) {
+    text += " Placeholders:";
+    for (size_t i = 0; i < placeholders.size(); ++i) {
+      text += std::format("{} {{{}}}", i ? "," : "", placeholders[i]);
+    }
+    text += '.';
+  }
+  return text;
+}
+
+/** Adds one table with the comments of its keys above them, for the first entry only. */
+void AddEntry(std::string& out, std::string_view header, const SubKeys& keys,
+              const std::vector<std::string>& values, bool with_comments) {
+  out += header;
+  out += '\n';
+  for (size_t i = 0; i < keys.size() && i < values.size(); ++i) {
+    if (values[i].empty()) {
+      continue;
+    }
+    if (with_comments) {
+      AddComment(out, GetComment(keys[i].comment, keys[i].placeholders));
+    }
+    out += std::format("{} = {}\n", keys[i].name, values[i]);
+  }
+}
+
+std::string Quote(std::string_view text) {
+  return std::format("\"{}\"", EscapeString(text));
+}
+
+std::string UsageStem(ShaderUsage usage) {
+  std::string_view semantic;
+  std::string_view stem;
+  rex::xenos::GetUsageNames(usage, semantic, stem);
+  return std::string(stem);
+}
+
+/** A key of the top level of the layout file. */
+struct LayoutKey {
+  std::string name;
+  std::string comment;
+  std::vector<std::string_view> placeholders;
+  /** Reads the key from the root table into the layout. */
+  std::function<Result<void>(const toml::table&, ShaderBindingLayout&)> read;
+  /** Adds the key at the value it has in the reference layout, with its comment. */
+  std::function<void(const ShaderBindingLayout&, std::string&)> render;
+  /** A table, which the template writes after all the plain keys. */
+  bool is_table = false;
+};
+
+LayoutKey StringKey(const std::string& name, const std::string& comment,
+                    std::string ShaderBindingLayout::* member,
+                    const std::vector<std::string_view>& placeholders = {}) {
+  LayoutKey key;
+  key.name = name;
+  key.comment = comment;
+  key.placeholders = placeholders;
+  key.read = [name, member, placeholders](const toml::table& root,
+                                          ShaderBindingLayout& layout) -> Result<void> {
+    REX_TRY_VOID(ReadString(root, name, std::string(), layout.*member));
+    if (!placeholders.empty()) {
+      REX_TRY_VOID(CheckPlaceholders(layout.*member, std::string(), name, placeholders));
+    }
+    return {};
+  };
+  key.render = [name, comment, member, placeholders](const ShaderBindingLayout& reference,
+                                                     std::string& out) {
+    AddComment(out, GetComment(comment, placeholders));
+    out += std::format("{} = {}\n\n", name, Quote(reference.*member));
+  };
+  return key;
+}
+
+LayoutKey BoolKey(const std::string& name, const std::string& comment,
+                  bool ShaderBindingLayout::* member) {
+  LayoutKey key;
+  key.name = name;
+  key.comment = comment;
+  key.read = [name, member](const toml::table& root, ShaderBindingLayout& layout) {
+    return ReadBool(root, name, std::string(), layout.*member);
+  };
+  key.render = [name, comment, member](const ShaderBindingLayout& reference, std::string& out) {
+    AddComment(out, comment);
+    out += std::format("{} = {}\n\n", name, reference.*member ? "true" : "false");
+  };
+  return key;
+}
+
+LayoutKey U32Key(const std::string& name, const std::string& comment,
+                 u32 ShaderBindingLayout::* member) {
+  LayoutKey key;
+  key.name = name;
+  key.comment = comment;
+  key.read = [name, member](const toml::table& root, ShaderBindingLayout& layout) {
+    return ReadU32(root, name, std::string(), layout.*member);
+  };
+  key.render = [name, comment, member](const ShaderBindingLayout& reference, std::string& out) {
+    AddComment(out, comment);
+    out += std::format("{} = {}\n\n", name, reference.*member);
+  };
+  return key;
+}
+
+LayoutKey ConstantBlockKey(const std::string& name, const std::string& comment,
+                           StageConstantBlock ShaderBindingLayout::* member) {
+  LayoutKey key;
+  key.name = name;
+  key.comment = comment;
+  key.is_table = true;
+  key.read = [name, member](const toml::table& root, ShaderBindingLayout& layout) {
+    return ReadConstantBlock(root, name, layout.*member);
+  };
+  key.render = [name, comment, member](const ShaderBindingLayout& reference, std::string& out) {
+    const StageConstantBlock& block = reference.*member;
+    AddComment(out, comment);
+    AddEntry(out, std::format("[{}]", name), GetConstantBlockKeys(),
+             {Quote(block.push_member), Quote(block.block_name), Quote(block.cbuffer_register)},
+             true);
+    out += '\n';
+  };
+  return key;
+}
+
+/** Adds the lines of an example as comments, with the comment of each key above it. */
+void AddExample(std::string& out, const SubKeys& keys, std::string_view header,
+                const std::vector<std::pair<std::string_view, std::string>>& lines) {
+  out += std::format("# {}\n", header);
+  for (const auto& [name, value] : lines) {
+    const auto found =
+        std::find_if(keys.begin(), keys.end(), [&](const SubKey& key) { return key.name == name; });
+    if (found != keys.end()) {
+      AddComment(out, GetComment(found->comment, found->placeholders), "#   ");
+    }
+    out += std::format("# {} = {}\n", name, value);
+  }
+}
+
+const std::vector<LayoutKey>& GetLayoutKeys() {
+  static const std::vector<LayoutKey> kKeys = [] {
+    std::vector<LayoutKey> list;
+    list.push_back(StringKey("header",
+                             "The file every emitted shader includes. The command writes the "
+                             "reference header under this name.",
+                             &ShaderBindingLayout::header));
+    list.push_back(BoolKey("exact_arithmetic",
+                           "Selects the console rules for multiply, max, min, reciprocal, "
+                           "reciprocal square root and log.",
+                           &ShaderBindingLayout::exact_arithmetic));
+    list.push_back(BoolKey("trim_output",
+                           "Leaves out registers, components and constants nothing reads. False "
+                           "emits every instruction as the hardware executes it.",
+                           &ShaderBindingLayout::trim_output));
+    list.push_back(StringKey(
+        "bool_macro",
+        "The macro that tests a bool constant by its index in the unified file of 256 bools.",
+        &ShaderBindingLayout::bool_macro));
+    list.push_back(StringKey("spec_constants_function",
+                             "The function that returns the specialization constant mask.",
+                             &ShaderBindingLayout::spec_constants_function));
+    list.push_back(StringKey("loop_constant_expression",
+                             "The int4 expression for a loop constant the shader does not define "
+                             "as a literal. Empty refuses such a shader.",
+                             &ShaderBindingLayout::loop_constant_expression, {"index"}));
+    list.push_back(BoolKey("alpha_test", "Adds the alpha test at the end of a pixel shader.",
+                           &ShaderBindingLayout::alpha_test));
+    list.push_back(U32Key("alpha_test_spec_mask",
+                          "The specialization mask bit that turns the alpha test on.",
+                          &ShaderBindingLayout::alpha_test_spec_mask));
+    list.push_back(StringKey("alpha_threshold",
+                             "The float the alpha of the first colour output is compared against.",
+                             &ShaderBindingLayout::alpha_threshold));
+    list.push_back(BoolKey("half_pixel_offset",
+                           "Adds the half pixel offset at the end of a vertex shader.",
+                           &ShaderBindingLayout::half_pixel_offset));
+    list.push_back(StringKey("half_pixel_offset_value",
+                             "The float2 the half pixel offset is read from.",
+                             &ShaderBindingLayout::half_pixel_offset_value));
+    list.push_back(
+        StringKey("pixel_position_expression",
+                  "The float4 expression for the register the shader header names for the pixel "
+                  "position. iPos and iFace are the position and front face inputs.",
+                  &ShaderBindingLayout::pixel_position_expression));
+    list.push_back(StringKey("shared_push_member",
+                             "The member of the push constant struct that holds the address of the "
+                             "shared block (Vulkan).",
+                             &ShaderBindingLayout::shared_push_member));
+    list.push_back(StringKey("shared_block_name",
+                             "The name of the shared constant buffer (Direct3D 12).",
+                             &ShaderBindingLayout::shared_block_name));
+    list.push_back(
+        StringKey("shared_cbuffer_register",
+                  "The constant buffer register and space of the shared block (Direct3D 12).",
+                  &ShaderBindingLayout::shared_cbuffer_register));
+    list.push_back(StringKey(
+        "shared_constants_macro",
+        "The header macro that declares the rest of the shared constant buffer (Direct3D 12).",
+        &ShaderBindingLayout::shared_constants_macro));
+    list.push_back(
+        U32Key("descriptor_table_bytes",
+               "The size in bytes of one table of texture or sampler indexes in the shared block.",
+               &ShaderBindingLayout::descriptor_table_bytes));
+    list.push_back(StringKey("fetch_offset_scale",
+                             "Scales the offset of a 2D texture fetch that has one by this "
+                             "expression. Empty leaves offsets alone.",
+                             &ShaderBindingLayout::fetch_offset_scale, {"slot"}));
+    list.push_back(BoolKey("fetch_offset_scale_allow_unused",
+                           "Accepts a run in which no fetch has an offset to scale.",
+                           &ShaderBindingLayout::fetch_offset_scale_allow_unused));
+
+    list.push_back(ConstantBlockKey("vertex_constants", "The float constants of the vertex stage.",
+                                    &ShaderBindingLayout::vertex_constants));
+    list.push_back(ConstantBlockKey("pixel_constants", "The float constants of the pixel stage.",
+                                    &ShaderBindingLayout::pixel_constants));
+
+    LayoutKey vertex_input;
+    vertex_input.name = "vertex_input";
+    vertex_input.comment =
+        "The vertex declaration all shaders share, from usage and usage index to host attribute. A "
+        "table here replaces the whole reference table.";
+    vertex_input.is_table = true;
+    vertex_input.read = ReadVertexInputs;
+    vertex_input.render = [comment = vertex_input.comment](const ShaderBindingLayout& reference,
+                                                           std::string& out) {
+      AddComment(out, comment);
+      bool first = true;
+      for (const VertexInputBinding& input : reference.vertex_inputs) {
+        AddEntry(out, "[[vertex_input]]", GetVertexInputKeys(),
+                 {Quote(UsageStem(input.usage)), std::to_string(input.usage_index),
+                  Quote(input.type), std::to_string(input.location), Quote(input.wrapper)},
+                 first);
+        first = false;
+        out += '\n';
+      }
+    };
+    list.push_back(std::move(vertex_input));
+
+    LayoutKey interpolator;
+    interpolator.name = "interpolator";
+    interpolator.comment =
+        "The interpolators every vertex shader writes and every pixel shader can read. A table "
+        "here replaces the whole reference table.";
+    interpolator.is_table = true;
+    interpolator.read = ReadInterpolators;
+    interpolator.render = [comment = interpolator.comment](const ShaderBindingLayout& reference,
+                                                           std::string& out) {
+      AddComment(out, comment);
+      bool first = true;
+      for (const InterpolatorSignature& signature : reference.interpolators) {
+        AddEntry(out, "[[interpolator]]", GetInterpolatorKeys(),
+                 {Quote(UsageStem(signature.usage)), std::to_string(signature.usage_index),
+                  signature.centroid ? "true" : "false"},
+                 first);
+        first = false;
+        out += '\n';
+      }
+    };
+    list.push_back(std::move(interpolator));
+
+    LayoutKey override_key;
+    override_key.name = "vertex_input_override";
+    override_key.comment = "Vertex inputs for one shader, replacing the table entries they name.";
+    override_key.is_table = true;
+    override_key.read = ReadVertexInputOverrides;
+    override_key.render = [comment = override_key.comment](const ShaderBindingLayout&,
+                                                           std::string& out) {
+      AddComment(out, comment);
+      AddExample(out, GetOverrideKeys(), "[[vertex_input_override]]",
+                 {{"shader", Quote("0x00112233AABBCCDD")}});
+      AddExample(out, GetVertexInputKeys(), "[[vertex_input_override.input]]",
+                 {{"usage", Quote("Position")},
+                  {"index", "0"},
+                  {"type", Quote("uint4")},
+                  {"location", "4"},
+                  {"wrapper", Quote("")}});
+      out += '\n';
+    };
+    list.push_back(std::move(override_key));
+
+    LayoutKey compare;
+    compare.name = "compare_fetch";
+    compare.comment =
+        "Rewrites the fetches of one sampler that feed a compare into a call of a function of the "
+        "project.";
+    compare.is_table = true;
+    compare.read = ReadCompareFetchRules;
+    compare.render = [comment = compare.comment](const ShaderBindingLayout&, std::string& out) {
+      AddComment(out, comment);
+      AddExample(out, GetCompareFetchKeys(), "[[compare_fetch]]",
+                 {{"sampler", Quote("ShadowMap")},
+                  {"function", Quote("shadowCompare({texture}, {uv}, {ref})")},
+                  {"allow_unused", "false"}});
+      out += '\n';
+    };
+    list.push_back(std::move(compare));
+
+    LayoutKey literal;
+    literal.name = "literal_rule";
+    literal.comment = "Rewrites float literals of a shader through an expression.";
+    literal.is_table = true;
+    literal.read = ReadLiteralRules;
+    literal.render = [comment = literal.comment](const ShaderBindingLayout&, std::string& out) {
+      AddComment(out, comment);
+      AddExample(out, GetLiteralRuleKeys(), "[[literal_rule]]",
+                 {{"when_sampler", Quote("ShadowMap")},
+                  {"stage", Quote("pixel")},
+                  {"equals", "0x3A800000"},
+                  {"expression", Quote("({value} * g_ShadowScale)")},
+                  {"allow_unused", "false"}});
+      out += '\n';
+      AddExample(out, GetLiteralRuleKeys(), "[[literal_rule]]",
+                 {{"near", "[0.5, 1.0]"},
+                  {"within", "0.0029296875"},
+                  {"expression", Quote("({anchor} + ({value} - {anchor}) * g_ShadowScale)")}});
+      out += '\n';
+    };
+    list.push_back(std::move(literal));
+    return list;
+  }();
+  return kKeys;
+}
+
 }  // namespace
+
+std::vector<std::string> GetShaderBindingLayoutKeyNames() {
+  std::vector<std::string> names;
+  for (const LayoutKey& key : GetLayoutKeys()) {
+    names.push_back(key.name);
+  }
+  return names;
+}
+
+std::string MakeShaderBindingLayoutTemplate() {
+  const ShaderBindingLayout reference = rex::xenos::MakeReferenceLayout();
+  std::string out =
+      "# Shader binding layout for rexglue shadergen hlsl --layout.\n"
+      "# Every key is at its reference value, so this file gives the reference layout. Edit the\n"
+      "# values you need and delete the keys you do not change. A key that is not here is an "
+      "error.\n"
+      "# Lines that start with # and then a table name are examples for tables that are empty by\n"
+      "# default. Remove the leading # of a whole example to turn it on.\n\n";
+  for (const bool tables : {false, true}) {
+    for (const LayoutKey& key : GetLayoutKeys()) {
+      if (key.is_table == tables) {
+        key.render(reference, out);
+      }
+    }
+  }
+  return out;
+}
 
 Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text) {
   toml::table root;
@@ -254,256 +963,17 @@ Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text) {
   }
 
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
-  const auto fail = [](const rex::Error& error) { return Err<ShaderBindingLayout>(error); };
-
-  const std::string top;
-  if (auto status = CheckKeys(root, top,
-                              {"header",
-                               "exact_arithmetic",
-                               "trim_output",
-                               "bool_macro",
-                               "spec_constants_function",
-                               "loop_constant_expression",
-                               "alpha_test",
-                               "alpha_test_spec_mask",
-                               "alpha_threshold",
-                               "half_pixel_offset",
-                               "half_pixel_offset_value",
-                               "pixel_position_expression",
-                               "shared_push_member",
-                               "shared_block_name",
-                               "shared_cbuffer_register",
-                               "shared_constants_macro",
-                               "descriptor_table_bytes",
-                               "fetch_offset_scale",
-                               "fetch_offset_scale_allow_unused",
-                               "compare_fetch",
-                               "literal_rule",
-                               "vertex_constants",
-                               "pixel_constants",
-                               "vertex_input",
-                               "vertex_input_override",
-                               "interpolator"});
-      !status) {
-    return fail(status.error());
+  std::vector<std::string_view> allowed;
+  for (const LayoutKey& key : GetLayoutKeys()) {
+    allowed.push_back(key.name);
   }
-
-  const auto run = [&]() -> Result<void> {
-    REX_TRY_VOID(ReadString(root, "header", top, layout.header));
-    REX_TRY_VOID(ReadBool(root, "exact_arithmetic", top, layout.exact_arithmetic));
-    REX_TRY_VOID(ReadBool(root, "trim_output", top, layout.trim_output));
-    REX_TRY_VOID(ReadString(root, "bool_macro", top, layout.bool_macro));
-    REX_TRY_VOID(ReadString(root, "spec_constants_function", top, layout.spec_constants_function));
-    REX_TRY_VOID(
-        ReadString(root, "loop_constant_expression", top, layout.loop_constant_expression));
-    REX_TRY_VOID(ReadBool(root, "alpha_test", top, layout.alpha_test));
-    REX_TRY_VOID(ReadU32(root, "alpha_test_spec_mask", top, layout.alpha_test_spec_mask));
-    REX_TRY_VOID(ReadString(root, "alpha_threshold", top, layout.alpha_threshold));
-    REX_TRY_VOID(ReadBool(root, "half_pixel_offset", top, layout.half_pixel_offset));
-    REX_TRY_VOID(ReadString(root, "half_pixel_offset_value", top, layout.half_pixel_offset_value));
-    REX_TRY_VOID(
-        ReadString(root, "pixel_position_expression", top, layout.pixel_position_expression));
-    REX_TRY_VOID(ReadString(root, "shared_push_member", top, layout.shared_push_member));
-    REX_TRY_VOID(ReadString(root, "shared_block_name", top, layout.shared_block_name));
-    REX_TRY_VOID(ReadString(root, "shared_cbuffer_register", top, layout.shared_cbuffer_register));
-    REX_TRY_VOID(ReadString(root, "shared_constants_macro", top, layout.shared_constants_macro));
-    REX_TRY_VOID(ReadU32(root, "descriptor_table_bytes", top, layout.descriptor_table_bytes));
-    REX_TRY_VOID(ReadString(root, "fetch_offset_scale", top, layout.fetch_offset_scale));
-    REX_TRY_VOID(CheckPlaceholders(layout.fetch_offset_scale, top, "fetch_offset_scale", {"slot"}));
-    REX_TRY_VOID(ReadBool(root, "fetch_offset_scale_allow_unused", top,
-                          layout.fetch_offset_scale_allow_unused));
-    REX_TRY_VOID(ReadConstantBlock(root, "vertex_constants", layout.vertex_constants));
-    REX_TRY_VOID(ReadConstantBlock(root, "pixel_constants", layout.pixel_constants));
-
-    if (const toml::node* node = root.get("vertex_input")) {
-      const toml::array* array = node->as_array();
-      if (!array) {
-        return Fail("'vertex_input' must be an array of tables");
-      }
-      layout.vertex_inputs.clear();
-      for (size_t i = 0; i < array->size(); ++i) {
-        const toml::table* table = array->get(i)->as_table();
-        const std::string context = std::format("[[vertex_input]] number {}: ", i + 1);
-        if (!table) {
-          return Fail(std::format("{}it must be a table", context));
-        }
-        VertexInputBinding input;
-        REX_TRY_VOID(ReadVertexInput(*table, context, input));
-        layout.vertex_inputs.push_back(std::move(input));
-      }
+  if (auto status = CheckKeys(root, std::string(), allowed); !status) {
+    return Err<ShaderBindingLayout>(status.error());
+  }
+  for (const LayoutKey& key : GetLayoutKeys()) {
+    if (auto status = key.read(root, layout); !status) {
+      return Err<ShaderBindingLayout>(status.error());
     }
-
-    if (const toml::node* node = root.get("vertex_input_override")) {
-      const toml::array* array = node->as_array();
-      if (!array) {
-        return Fail("'vertex_input_override' must be an array of tables");
-      }
-      for (size_t i = 0; i < array->size(); ++i) {
-        const toml::table* table = array->get(i)->as_table();
-        const std::string context = std::format("[[vertex_input_override]] number {}: ", i + 1);
-        if (!table) {
-          return Fail(std::format("{}it must be a table", context));
-        }
-        REX_TRY_VOID(CheckKeys(*table, context, {"shader", "input"}));
-        VertexInputOverride override_entry;
-        std::string hash_text;
-        REX_TRY_VOID(ReadString(*table, "shader", context, hash_text));
-        if (hash_text.empty()) {
-          return Fail(std::format("{}'shader' is required", context));
-        }
-        auto hash = ParseHash(hash_text, context);
-        if (!hash) {
-          return std::unexpected(hash.error());
-        }
-        override_entry.shader_hash = *hash;
-        const toml::array* inputs = table->get_as<toml::array>("input");
-        if (!inputs || inputs->empty()) {
-          return Fail(std::format("{}'input' must be an array of tables", context));
-        }
-        for (size_t j = 0; j < inputs->size(); ++j) {
-          const toml::table* input_table = inputs->get(j)->as_table();
-          const std::string input_context = std::format("{}input number {}: ", context, j + 1);
-          if (!input_table) {
-            return Fail(std::format("{}it must be a table", input_context));
-          }
-          VertexInputBinding input;
-          REX_TRY_VOID(ReadVertexInput(*input_table, input_context, input));
-          override_entry.inputs.push_back(std::move(input));
-        }
-        layout.vertex_input_overrides.push_back(std::move(override_entry));
-      }
-    }
-
-    if (const toml::node* node = root.get("compare_fetch")) {
-      const toml::array* array = node->as_array();
-      if (!array) {
-        return Fail("'compare_fetch' must be an array of tables");
-      }
-      for (size_t i = 0; i < array->size(); ++i) {
-        const toml::table* table = array->get(i)->as_table();
-        const std::string context = std::format("[[compare_fetch]] number {}: ", i + 1);
-        if (!table) {
-          return Fail(std::format("{}it must be a table", context));
-        }
-        const std::initializer_list<std::string_view> kKeys = {"sampler", "function",
-                                                               "allow_unused"};
-        REX_TRY_VOID(CheckKeys(*table, context, kKeys));
-        CompareFetchRule rule;
-        REX_TRY_VOID(RequireString(*table, "sampler", context, kKeys, rule.sampler));
-        REX_TRY_VOID(RequireString(*table, "function", context, kKeys, rule.function));
-        REX_TRY_VOID(
-            CheckPlaceholders(rule.function, context, "function", {"texture", "uv", "ref"}));
-        REX_TRY_VOID(ReadBool(*table, "allow_unused", context, rule.allow_unused));
-        for (size_t j = 0; j < layout.compare_fetch.size(); ++j) {
-          if (layout.compare_fetch[j].sampler == rule.sampler) {
-            return Fail(std::format("{}the sampler '{}' has the rule number {}", context,
-                                    rule.sampler, j + 1));
-          }
-        }
-        layout.compare_fetch.push_back(std::move(rule));
-      }
-    }
-
-    if (const toml::node* node = root.get("literal_rule")) {
-      const toml::array* array = node->as_array();
-      if (!array) {
-        return Fail("'literal_rule' must be an array of tables");
-      }
-      for (size_t i = 0; i < array->size(); ++i) {
-        const toml::table* table = array->get(i)->as_table();
-        const std::string context = std::format("[[literal_rule]] number {}: ", i + 1);
-        if (!table) {
-          return Fail(std::format("{}it must be a table", context));
-        }
-        const std::initializer_list<std::string_view> kKeys = {
-            "when_sampler", "stage", "equals", "near", "within", "expression", "allow_unused"};
-        REX_TRY_VOID(CheckKeys(*table, context, kKeys));
-        LiteralRule rule;
-        REX_TRY_VOID(ReadString(*table, "when_sampler", context, rule.when_sampler));
-        std::string stage;
-        REX_TRY_VOID(ReadString(*table, "stage", context, stage));
-        if (stage == "vertex") {
-          rule.stage = LiteralRuleStage::kVertex;
-        } else if (stage == "pixel") {
-          rule.stage = LiteralRuleStage::kPixel;
-        } else if (table->contains("stage")) {
-          return Fail(
-              std::format("{}'stage' must be \"vertex\" or \"pixel\", not \"{}\"", context, stage));
-        }
-        const bool has_near = table->contains("near");
-        rule.has_equals = table->contains("equals");
-        if (rule.has_equals && has_near) {
-          return Fail(std::format("{}'equals' and 'near' cannot be used together; use one of them",
-                                  context));
-        }
-        if (!rule.has_equals && !has_near) {
-          return Fail(
-              std::format("{}one of 'equals' or 'near' is required; the allowed keys are "
-                          "when_sampler, stage, equals, near, within, expression, "
-                          "allow_unused",
-                          context));
-        }
-        REX_TRY_VOID(RequireString(*table, "expression", context, kKeys, rule.expression));
-        if (rule.has_equals) {
-          REX_TRY_VOID(ReadU32(*table, "equals", context, rule.equals));
-          if (table->contains("within")) {
-            return Fail(std::format("{}'within' goes with 'near' and has no meaning with 'equals'",
-                                    context));
-          }
-          REX_TRY_VOID(CheckPlaceholders(rule.expression, context, "expression", {"value"}));
-        } else {
-          const toml::array* anchors = table->get_as<toml::array>("near");
-          if (!anchors || anchors->empty()) {
-            return Fail(
-                std::format("{}'near' must be a list of numbers with at least one", context));
-          }
-          for (const toml::node& anchor : *anchors) {
-            const auto number = anchor.value<double>();
-            if (!number) {
-              return Fail(std::format("{}'near' must be a list of numbers", context));
-            }
-            rule.anchors.push_back(static_cast<rex::f32>(*number));
-          }
-          const auto within =
-              table->contains("within") ? (*table)["within"].value<double>() : std::nullopt;
-          if (!within || *within < 0.0) {
-            return Fail(std::format(
-                "{}'within' is required with 'near' and must be a number that is not negative",
-                context));
-          }
-          rule.within = static_cast<rex::f32>(*within);
-          REX_TRY_VOID(
-              CheckPlaceholders(rule.expression, context, "expression", {"value", "anchor"}));
-        }
-        REX_TRY_VOID(ReadBool(*table, "allow_unused", context, rule.allow_unused));
-        layout.literal_rules.push_back(std::move(rule));
-      }
-    }
-
-    if (const toml::node* node = root.get("interpolator")) {
-      const toml::array* array = node->as_array();
-      if (!array) {
-        return Fail("'interpolator' must be an array of tables");
-      }
-      layout.interpolators.clear();
-      for (size_t i = 0; i < array->size(); ++i) {
-        const toml::table* table = array->get(i)->as_table();
-        const std::string context = std::format("[[interpolator]] number {}: ", i + 1);
-        if (!table) {
-          return Fail(std::format("{}it must be a table", context));
-        }
-        REX_TRY_VOID(CheckKeys(*table, context, {"usage", "index", "centroid"}));
-        InterpolatorSignature signature;
-        REX_TRY_VOID(ReadUsageAndIndex(*table, context, signature.usage, signature.usage_index));
-        REX_TRY_VOID(ReadBool(*table, "centroid", context, signature.centroid));
-        layout.interpolators.push_back(signature);
-      }
-    }
-    return {};
-  };
-
-  if (auto status = run(); !status) {
-    return fail(status.error());
   }
   return layout;
 }
@@ -522,6 +992,23 @@ Result<ShaderBindingLayout> LoadShaderBindingLayout(const std::filesystem::path&
         std::format("{} in {}", layout.error().message, path.generic_string()));
   }
   return layout;
+}
+
+Result<void> WriteShaderBindingLayoutTemplate(const std::filesystem::path& path, bool force) {
+  std::error_code error;
+  if (!force && std::filesystem::exists(path, error)) {
+    return Err<void>(
+        ErrorCategory::kIO,
+        std::format("the file {} exists; pass --force to overwrite it", path.generic_string()));
+  }
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  const std::string text = MakeShaderBindingLayoutTemplate();
+  out.write(text.data(), static_cast<std::streamsize>(text.size()));
+  if (!out) {
+    return Err<void>(ErrorCategory::kIO,
+                     std::format("the file {} cannot be written", path.generic_string()));
+  }
+  return {};
 }
 
 }  // namespace rexglue::cli
