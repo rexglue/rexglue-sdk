@@ -12,6 +12,7 @@
 #pragma once
 
 #include <filesystem>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -32,9 +33,6 @@ enum class ShaderTarget : rex::u8 {
 
 /** The name of a target as the command line and the manifest write it. */
 [[nodiscard]] const char* GetShaderTargetName(ShaderTarget target);
-
-/** The file extension of an object of a target, without the dot. */
-[[nodiscard]] const char* GetShaderTargetExtension(ShaderTarget target);
 
 /**
  * Reads target names.
@@ -88,6 +86,8 @@ struct BuildInput {
 struct CompiledShader {
   rex::u64 hash = 0;
   rex::xenos::ShaderContainerType type = rex::xenos::ShaderContainerType::kVertex;
+  /** The specialization mask bits the shader reads. */
+  rex::u32 spec_mask = 0;
   std::vector<rex::u8> dxil;
   std::vector<rex::u8> spirv;
 };
@@ -117,5 +117,31 @@ struct BuildOutput {
  *         Shaders that fail to compile are in `output.failures`.
  */
 [[nodiscard]] rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output);
+
+/**
+ * Finds the input files that hold a shader of the same hash. A folder can keep one shader in
+ * several files, and the shader must be translated, compiled and cached once.
+ */
+class ShaderInputs {
+ public:
+  /**
+   * Stores the shader of one input file.
+   *
+   * @param hash The hash of the shader.
+   * @param file The name of the input file, for the error message.
+   * @param text What the shader translates to, or the reason it is refused.
+   * @return True for the first file of a hash, false for a repeat with the same text, or an error
+   *         that names both files when the same hash has a different text.
+   */
+  [[nodiscard]] rex::Result<bool> Add(rex::u64 hash, const std::string& file,
+                                      const std::string& text);
+
+ private:
+  struct Entry {
+    std::string file;
+    std::string text;
+  };
+  std::map<rex::u64, Entry> entries_;
+};
 
 }  // namespace rexglue::cli

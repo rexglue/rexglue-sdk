@@ -401,3 +401,25 @@ REX_TEST_CASE("A build compiles every shader for every target and reports every 
   CHECK(Mentions(output.failures[2], "0000000000000040 dxil:"));
   CHECK(Mentions(output.failures[3], "0000000000000040 spirv:"));
 }
+
+REX_TEST_CASE("Files that repeat a shader count once and a clash is an error",
+              "[rexglue][shadergen]") {
+  rexglue::cli::ShaderInputs inputs;
+  const std::string text = "float4 main() : SV_Target0 { return 0; }";
+
+  auto first = inputs.Add(0x10, "a.bin", text);
+  REQUIRE(first);
+  CHECK(*first);
+  auto repeat = inputs.Add(0x10, "copy/a.bin", text);
+  REQUIRE(repeat);
+  CHECK_FALSE(*repeat);
+  auto other = inputs.Add(0x20, "b.bin", text);
+  REQUIRE(other);
+  CHECK(*other);
+
+  auto clash = inputs.Add(0x10, "c.bin", text + " // changed");
+  REQUIRE_FALSE(clash);
+  CHECK(Mentions(clash.error().message, "a.bin"));
+  CHECK(Mentions(clash.error().message, "c.bin"));
+  CHECK(Mentions(clash.error().message, "0000000000000010"));
+}

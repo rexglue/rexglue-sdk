@@ -44,10 +44,6 @@ const char* GetShaderTargetName(ShaderTarget target) {
   return target == ShaderTarget::kDXIL ? "dxil" : "spirv";
 }
 
-const char* GetShaderTargetExtension(ShaderTarget target) {
-  return target == ShaderTarget::kDXIL ? "dxil" : "spv";
-}
-
 rex::Result<std::vector<ShaderTarget>> ParseShaderTargets(const std::vector<std::string>& names) {
   bool dxil = false;
   bool spirv = false;
@@ -149,6 +145,21 @@ bool IsInside(const fs::path& path, const fs::path& folder) {
 }
 
 }  // namespace
+
+rex::Result<bool> ShaderInputs::Add(rex::u64 hash, const std::string& file,
+                                    const std::string& text) {
+  const auto [at, inserted] = entries_.try_emplace(hash, Entry{file, text});
+  if (inserted) {
+    return true;
+  }
+  if (at->second.text != text) {
+    return rex::Err<bool>(
+        rex::ErrorCategory::kFormat,
+        std::format("the files {} and {} have the hash {:016x} and different content",
+                    at->second.file, file, hash));
+  }
+  return false;
+}
 
 rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
   auto found = FindDxc(input.dxc_directory);
@@ -288,6 +299,7 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
     CompiledShader compiled;
     compiled.hash = input.shaders[shader_index].hash;
     compiled.type = input.shaders[shader_index].type;
+    compiled.spec_mask = input.shaders[shader_index].spec_mask;
     for (size_t i = 0; i < jobs.size(); ++i) {
       if (jobs[i].shader != shader_index) {
         continue;

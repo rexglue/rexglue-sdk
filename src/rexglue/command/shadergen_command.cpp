@@ -19,6 +19,7 @@
 #include <rex/string/text.h>
 
 #include "shadergen_build.h"
+#include "shadergen_cache.h"
 #include "shadergen_layout.h"
 #include "xenos/shader/hlsl_translator.h"
 #include "xenos/shader/shader.h"
@@ -492,6 +493,7 @@ struct Options {
   std::vector<std::string> include_directories;
   std::vector<std::string> targets;
   std::string dxc_directory;
+  std::string emit_hlsl;
 };
 
 struct Summary {
@@ -586,6 +588,11 @@ struct RuleCount {
 
 /** What the hlsl verb wrote and what it refused. */
 struct HlslSummary {
+  /** The shader files parsed, with the repeats of a shader counted. */
+  u32 read = 0;
+  /** The parsed files that hold a shader an earlier file held. */
+  u32 repeated = 0;
+  /** The distinct shaders written. */
   u32 written = 0;
   u32 refused = 0;
   std::map<std::string, u32> refusals;
@@ -648,6 +655,8 @@ void PrintRuleCount(std::string& text, const RuleCount& rule) {
 
 void PrintHlslSummary(const HlslSummary& summary) {
   std::string text = "summary:\n";
+  text += std::format("  files read: {}\n", summary.read);
+  text += std::format("  files repeating a shader: {}\n", summary.repeated);
   text += std::format("  shaders written: {}\n", summary.written);
   text += std::format("  shaders refused: {}\n", summary.refused);
   for (const auto& [feature, count] : summary.refusals) {
@@ -682,6 +691,10 @@ void PrintHlslSummary(const HlslSummary& summary) {
   }
 
   const bool translates = mode == Mode::kHlsl || mode == Mode::kBuild;
+  const bool writes_hlsl =
+      mode == Mode::kHlsl || (mode == Mode::kBuild && !options.emit_hlsl.empty());
+  const fs::path hlsl_folder =
+      mode == Mode::kHlsl ? fs::path(options.output) : fs::path(options.emit_hlsl);
   const fs::path output(options.output);
   if (mode == Mode::kDisasm && !options.output.empty()) {
     std::error_code error;
@@ -748,8 +761,16 @@ void PrintHlslSummary(const HlslSummary& summary) {
       return rex::Err<void>(rex::ErrorCategory::kIO, std::format("the folder {} cannot be created",
                                                                  output.generic_string()));
     }
-    const fs::path header_path = output / std::string(rex::xenos::kReferenceShaderHeaderName);
-    if (mode == Mode::kHlsl &&
+    if (writes_hlsl) {
+      fs::create_directories(hlsl_folder, error);
+      if (error) {
+        return rex::Err<void>(
+            rex::ErrorCategory::kIO,
+            std::format("the folder {} cannot be created", hlsl_folder.generic_string()));
+      }
+    }
+    const fs::path header_path = hlsl_folder / std::string(rex::xenos::kReferenceShaderHeaderName);
+    if (writes_hlsl &&
         !WriteTextFile(header_path, std::string(rex::xenos::GetReferenceShaderHeader()))) {
       return rex::Err<void>(
           rex::ErrorCategory::kIO,
@@ -759,6 +780,7 @@ void PrintHlslSummary(const HlslSummary& summary) {
   }
 
   Summary summary;
+  ShaderInputs inputs;
   for (const fs::path& file : files) {
     const std::string display =
         is_folder ? fs::relative(file, root).generic_string() : file.filename().generic_string();
@@ -793,13 +815,25 @@ void PrintHlslSummary(const HlslSummary& summary) {
       }
       rex::gpu::HlslShaderTranslator::RuleReport report;
       auto text = rex::gpu::HlslShaderTranslator::Translate(container, layout, &report);
+      ++hlsl_summary.read;
+      auto added = inputs.Add(container.GetHash(), display,
+                              text ? *text : "refused: " + text.error().message);
+      if (!added) {
+        Print(std::format("failed {}: {}\n", display, added.error().message));
+        ++summary.failed;
+        continue;
+      }
+      if (!*added) {
+        ++hlsl_summary.repeated;
+        continue;
+      }
       if (!text) {
         Print(std::format("refused {} {}: {}\n", hash, display, text.error().message));
         ++hlsl_summary.refused;
         ++hlsl_summary.refusals[text.error().message];
-      } else if (mode == Mode::kHlsl && !WriteTextFile(output / (hash + ".hlsl"), *text)) {
+      } else if (writes_hlsl && !WriteTextFile(hlsl_folder / (hash + ".hlsl"), *text)) {
         Print(std::format("failed {}: the shader cannot be written to {}\n", display,
-                          (output / (hash + ".hlsl")).generic_string()));
+                          (hlsl_folder / (hash + ".hlsl")).generic_string()));
         ++summary.failed;
       } else {
         if (mode == Mode::kBuild) {
@@ -898,20 +932,12 @@ void PrintHlslSummary(const HlslSummary& summary) {
     compile_failures = static_cast<u32>(build_output.failures.size());
     std::error_code error;
     fs::create_directories(output, error);
-    for (const CompiledShader& shader : build_output.shaders) {
-      const std::string name = FormatHash(shader.hash);
-      for (ShaderTarget target : build_input.targets) {
-        const auto& object = target == ShaderTarget::kDXIL ? shader.dxil : shader.spirv;
-        std::ofstream out(output / (name + "." + GetShaderTargetExtension(target)),
-                          std::ios::binary);
-        out.write(reinterpret_cast<const char*>(object.data()),
-                  static_cast<std::streamsize>(object.size()));
-        if (!out) {
-          return rex::Err<void>(
-              rex::ErrorCategory::kIO,
-              std::format("the shader {} cannot be written to {}", name, output.generic_string()));
-        }
-      }
+    const fs::path cache_path = output / kShaderCacheFileName;
+    if (!compile_failures &&
+        !WriteTextFile(cache_path, RenderShaderCache(build_output.shaders, build_input.targets))) {
+      return rex::Err<void>(
+          rex::ErrorCategory::kIO,
+          std::format("the shader cache cannot be written to {}", cache_path.generic_string()));
     }
   }
   if (summary.failed || hlsl_summary.refused) {
@@ -1045,8 +1071,13 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->check(CLI::ExistingPath);
   build
       ->add_option("--output", build_options->output,
-                   "The folder that receives one object per shader and target, named by hash")
+                   "The folder that receives shader_cache.cpp, shader_cache_dxil.bin, "
+                   "shader_cache_spirv.bin and shared_constants.h")
       ->required()
+      ->type_name("FOLDER");
+  build
+      ->add_option("--emit-hlsl", build_options->emit_hlsl,
+                   "Keep the translated HLSL files, and the header they include, in this folder")
       ->type_name("FOLDER");
   build
       ->add_option("--layout", build_options->layout,

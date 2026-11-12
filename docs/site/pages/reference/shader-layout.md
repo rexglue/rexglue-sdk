@@ -286,6 +286,8 @@ A run over a folder then prints one line for each rule, and a rule with a misspe
 
 ```
 summary:
+  files read: 120
+  files repeating a shader: 0
   shaders written: 120
   shaders refused: 0
   rule fetch_offset_scale: 14 shaders, 22 rewrites
@@ -305,6 +307,8 @@ The command checks every rule so that a wrong name does not pass unnoticed:
 
 ```
 summary:
+  files read: 120
+  files repeating a shader: 0
   shaders written: 120
   shaders refused: 0
   rule fetch_offset_scale: 14 shaders, 22 rewrites
