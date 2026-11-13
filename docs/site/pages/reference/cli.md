@@ -16,6 +16,7 @@ rexglue [global options] <command> [options]
 | [`shadergen info`](#shadergen-info) | Prints what compiled shader files hold and what their microcode uses. |
 | [`shadergen disasm`](#shadergen-disasm) | Prints the microcode disassembly of compiled shader files. |
 | [`shadergen hlsl`](#shadergen-hlsl) | Translates compiled shader files to HLSL. |
+| [`shadergen build`](#shadergen-build) | Translates compiled shader files to HLSL and compiles them with DXC. |
 | [`shadergen layout`](#shadergen-layout) | Writes a commented shader layout file that holds every key at its reference value. |
 | [`vfs dump`](#vfs-dump) | Extracts a container file to a folder. |
 | [`recompile-tests`](../contributing.md#recompile-tests) | Writes recompiler tests from PowerPC test programs. Used only to develop the SDK. |
@@ -275,12 +276,13 @@ rexglue list shim [--group NAME] [--json]
 Reads compiled Xbox 360 shader files and prints what each one holds. A compiled shader file is a container that carries the microcode, a constant table, literal definitions and the vertex and interpolator lists.
 
 ```
-rexglue shadergen info <path>
+rexglue shadergen info <path> [--layout FILE]
 ```
 
 | Argument | Meaning |
 |---|---|
 | `path` | Points to a shader file, or to a folder that is searched recursively. |
+| `--layout FILE` | Reads the shader binding layout from this TOML file. Without it the command uses the reference layout. It decides the specialization mask of each shader. See [Shader Binding Layout](shader-layout.md). |
 
 For each shader the command prints the hash, the type (vertex or pixel) and the container tables. It then prints what the analysis of the microcode found:
 
@@ -292,6 +294,7 @@ For each shader the command prints the hash, the type (vertex or pixel) and the 
 - How many vertex fetches are not bound to a declaration. A compiled vertex shader carries no format, offset or stride in its fetch instructions, because the game fills them in when it binds the shader to a vertex declaration, so an unbound fetch prints "format not set" and its binding has stride 0.
 - Whether the shader uses mini fetch, memory export, kill, depth write, point size write, call or return, loops, predicated exec, predicated break or dynamic register indexing.
 - Two cross checks against the container. They count the float registers the microcode reads that have no constant table entry and no literal, and the vertex fetches whose address has no vertex element.
+- The specialization mask, which holds the bits the translated shader reads, as the layout defines them. A shader the translation refuses prints the reason in place of the mask. See [Specialization Mask](shader-layout.md#specialization-mask).
 
 Each float literal prints its value and its 32 bit pattern in hexadecimal, and each texture binding prints its sampler name. A [layout rule](shader-layout.md#look-rules) refers to both.
 
@@ -337,6 +340,31 @@ The command writes one `.hlsl` file per shader, named by its hash, and the heade
 A shader that uses a feature the back end does not translate is refused, and the command prints one line with the hash, the path and the feature. After the run the command prints a summary with the number of shaders written, the number refused and a count for each feature. The exit code is nonzero when a shader is refused or a file cannot be parsed or written.
 
 The summary has one line for each rule of the layout with the number of shaders it applied to and the number of rewrites it made. A rule that matched nothing is marked `unused` and makes the exit code nonzero unless it sets `allow_unused`. See [Rule Checks](shader-layout.md#rule-checks).
+
+## `shadergen build`
+
+Translates compiled shader files to HLSL as `shadergen hlsl` does, then compiles the HLSL with DXC.
+
+```
+rexglue shadergen build <path> --output FOLDER [--layout FILE] [--include-directory DIR]... [--target TARGET]... [--dxc-directory DIR]
+```
+
+| Argument | Meaning |
+|---|---|
+| `path` | Points to a shader file, or to a folder that is searched recursively. |
+| `--output FOLDER` | Receives one object for each shader and target, named by the hash of the shader. Required. |
+| `--layout FILE` | Reads the shader binding layout from this TOML file. Without it the command uses the reference layout. The `[compile]` tables of the layout set the profiles and the DXC arguments. See [Compile](shader-layout.md#compile). |
+| `--include-directory DIR` | A folder DXC searches for `#include` files. Repeat the option for more folders. |
+| `--target TARGET` | `dxil` or `spirv`. Repeat the option for both. Without it both are built. |
+| `--dxc-directory DIR` | The folder searched first for the `dxc` executable. |
+
+The objects are `<hash>.dxil` and `<hash>.spv`. The reference header is served by the command when no include directory holds a file of that name.
+
+The command runs the `dxc` executable as a separate process, as many at a time as the machine has hardware threads. The SDK includes no DXC. A project needs a `dxc`, from the Vulkan SDK or of its own. The command looks in the folder given with `--dxc-directory`, then in the `Bin` folder of the Vulkan SDK that `VULKAN_SDK` names (`bin` on Linux and macOS), then in the folders of the path. When none has it, the error lists the places searched.
+
+Each process gets the translated HLSL as a file in a temporary folder inside the output folder, and the command removes the folder at the end. The object comes back through `-Fo`. DXC writes only the list of included files when it is given `-MF`, so each shader and target runs `dxc` twice, one after the other, once for the object and once for the list. A process that crashes, runs longer than ten minutes or exits with an error fails that shader, and the message names the hash, the target and the exit status or the output of `dxc`.
+
+The command prints the text of `dxc --version`, the path of the `dxc` that ran, the targets, the number of shaders compiled and the specialization mask of each shader. A shader that DXC refuses is reported with its hash, the target and the diagnostics of DXC, and the command goes on with the others. The exit code is nonzero when a shader is refused by the translation or by DXC.
 
 ## `shadergen layout`
 

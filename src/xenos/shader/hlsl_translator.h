@@ -77,8 +77,13 @@ class HlslShaderTranslator final : public ShaderTranslator {
     bool operator==(const Usage& other) const = default;
   };
 
-  /** How often each layout rule rewrote the output of one shader. */
+  /** What a translation reports besides the text. */
   struct RuleReport {
+    /**
+     * The specialization mask bits the shader reads: the alpha test bit when the shader has the
+     * alpha test, and the bits of every vertex input it reads.
+     */
+    u32 spec_mask = 0;
     /** The fetches whose offset `fetch_offset_scale` scaled. */
     u32 fetch_offset_scale = 0;
     /** For each `compare_fetch` rule, the compares it rewrote, one for each component. */
@@ -112,7 +117,8 @@ class HlslShaderTranslator final : public ShaderTranslator {
    *
    * @param container The container to translate.
    * @param layout Where the emitted code finds its inputs.
-   * @param report Receives how often each rule of the layout rewrote this shader, or null.
+   * @param report Receives the specialization mask of the shader and how often each rule of the
+   * layout rewrote it, or null.
    * @return The HLSL text, or an error that names the feature the shader needs that the back end
    * refuses.
    */
@@ -253,6 +259,10 @@ class HlslShaderTranslator final : public ShaderTranslator {
   [[nodiscard]] std::string RenderSwitch() const;
   /** The statements that finish the shader, each with `indent` tabs. */
   [[nodiscard]] std::vector<std::string> GetEpilogue(u32 indent) const;
+  /** Whether the pixel shader ends with the alpha test. */
+  [[nodiscard]] bool HasAlphaTest() const;
+  /** The specialization mask bits the translated shader reads. */
+  [[nodiscard]] u32 GetSpecMask() const;
 
   // ALU, in hlsl_translator_alu.cpp.
   void EmitVectorOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);

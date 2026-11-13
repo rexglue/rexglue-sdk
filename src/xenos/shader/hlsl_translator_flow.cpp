@@ -300,12 +300,24 @@ bool HlslShaderTranslator::Structure(StructurePlan& plan) const {
   return structurer.Region(0, count, count);
 }
 
+bool HlslShaderTranslator::HasAlphaTest() const {
+  const bool writes_colour_0 = ((container_.GetPixelOutputs() & 0xFu) | colour_outputs_) & 1u;
+  return is_pixel_ && layout_.alpha_test && writes_colour_0;
+}
+
+u32 HlslShaderTranslator::GetSpecMask() const {
+  u32 mask = HasAlphaTest() ? layout_.alpha_test_spec_mask : 0;
+  for (const auto& [key, use] : inputs_used_) {
+    mask |= use.binding->spec_mask;
+  }
+  return mask;
+}
+
 std::vector<std::string> HlslShaderTranslator::GetEpilogue(u32 indent) const {
   const std::string tabs(indent, '\t');
   std::vector<std::string> lines;
   if (is_pixel_) {
-    const bool writes_colour_0 = ((container_.GetPixelOutputs() & 0xFu) | colour_outputs_) & 1u;
-    if (layout_.alpha_test && writes_colour_0) {
+    if (HasAlphaTest()) {
       lines.push_back(tabs + std::format("[branch] if ({}() & 0x{:X})",
                                          layout_.spec_constants_function,
                                          layout_.alpha_test_spec_mask));

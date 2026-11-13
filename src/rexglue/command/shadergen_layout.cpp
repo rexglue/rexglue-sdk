@@ -35,6 +35,7 @@ using rex::u32;
 using rex::u64;
 using rex::u8;
 using rex::xenos::CompareFetchRule;
+using rex::xenos::CompileArguments;
 using rex::xenos::InterpolatorSignature;
 using rex::xenos::LiteralRule;
 using rex::xenos::LiteralRuleStage;
@@ -86,6 +87,8 @@ const SubKeys& GetVertexInputKeys() {
       {"wrapper",
        "An expression that turns the input into a float4, or empty for a plain read.",
        {"value", "index"}},
+      {"spec_mask",
+       "The specialization mask bits a shader reads when it reads this input, or 0 for none."},
   };
   return kKeys;
 }
@@ -136,6 +139,25 @@ const SubKeys& GetLiteralRuleKeys() {
        "near.",
        {"value", "anchor"}},
       {"allow_unused", "Accepts a run in which the rule rewrites nothing."},
+  };
+  return kKeys;
+}
+
+const SubKeys& GetCompileKeys() {
+  static const SubKeys kKeys = {
+      {"dxil", "The arguments of the DXIL compile, as a [compile.dxil] table."},
+      {"spirv", "The arguments of the SPIR-V compile, as a [compile.spirv] table."},
+  };
+  return kKeys;
+}
+
+const SubKeys& GetCompileArgumentKeys() {
+  static const SubKeys kKeys = {
+      {"arguments",
+       "Arguments of every shader, one string for each word, for example [\"-HV\", \"2021\"]. The "
+       "tool adds the entry point, the profile and the include directories first."},
+      {"vertex_arguments", "Arguments of vertex shaders only, after the arguments."},
+      {"pixel_arguments", "Arguments of pixel shaders only, after the arguments."},
   };
   return kKeys;
 }
@@ -326,6 +348,60 @@ Result<void> ReadConstantBlock(const toml::table& root, std::string_view key,
   return {};
 }
 
+Result<void> ReadStringArray(const toml::table& table, std::string_view key,
+                             const std::string& context, std::vector<std::string>& out) {
+  const toml::node* node = table.get(key);
+  if (!node) {
+    return {};
+  }
+  const toml::array* array = node->as_array();
+  if (!array) {
+    return Fail(std::format("{}'{}' must be an array of strings", context, key));
+  }
+  out.clear();
+  for (const toml::node& element : *array) {
+    const auto value = element.value<std::string>();
+    if (!value) {
+      return Fail(std::format("{}'{}' must be an array of strings", context, key));
+    }
+    out.push_back(*value);
+  }
+  return {};
+}
+
+Result<void> ReadCompileArguments(const toml::table& compile, std::string_view key,
+                                  CompileArguments& out) {
+  const toml::node* node = compile.get(key);
+  if (!node) {
+    return {};
+  }
+  const std::string context = std::format("[compile.{}] ", key);
+  const toml::table* table = node->as_table();
+  if (!table) {
+    return Fail(std::format("'compile.{}' must be a table", key));
+  }
+  REX_TRY_VOID(CheckKeys(*table, context, GetCompileArgumentKeys()));
+  REX_TRY_VOID(ReadStringArray(*table, "arguments", context, out.arguments));
+  REX_TRY_VOID(ReadStringArray(*table, "vertex_arguments", context, out.vertex_arguments));
+  REX_TRY_VOID(ReadStringArray(*table, "pixel_arguments", context, out.pixel_arguments));
+  return {};
+}
+
+Result<void> ReadCompile(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::node* node = root.get("compile");
+  if (!node) {
+    return {};
+  }
+  const toml::table* table = node->as_table();
+  if (!table) {
+    return Fail("'compile' must be a table");
+  }
+  REX_TRY_VOID(CheckKeys(*table, "[compile] ", GetCompileKeys()));
+  REX_TRY_VOID(ReadCompileArguments(*table, "dxil", layout.dxil));
+  REX_TRY_VOID(ReadCompileArguments(*table, "spirv", layout.spirv));
+  return {};
+}
+
 Result<void> ReadVertexInput(const toml::table& table, const std::string& context,
                              VertexInputBinding& input) {
   REX_TRY_VOID(CheckKeys(table, context, GetVertexInputKeys()));
@@ -335,6 +411,7 @@ Result<void> ReadVertexInput(const toml::table& table, const std::string& contex
   REX_TRY_VOID(ReadString(table, "wrapper", context, input.wrapper));
   REX_TRY_VOID(CheckPlaceholders(input.wrapper, context, "wrapper",
                                  FindSubKey(GetVertexInputKeys(), "wrapper").placeholders));
+  REX_TRY_VOID(ReadU32(table, "spec_mask", context, input.spec_mask));
   return {};
 }
 
@@ -740,6 +817,27 @@ void AddExample(std::string& out, const SubKeys& keys, std::string_view header,
   }
 }
 
+std::string QuoteList(const std::vector<std::string>& values) {
+  std::string text = "[";
+  for (size_t i = 0; i < values.size(); ++i) {
+    text += (i ? ", " : "") + Quote(values[i]);
+  }
+  return text + "]";
+}
+
+void RenderCompileArguments(std::string& out, std::string_view name,
+                            const CompileArguments& arguments) {
+  const SubKeys& keys = GetCompileArgumentKeys();
+  out += std::format("[compile.{}]\n", name);
+  const std::vector<const std::vector<std::string>*> lists = {
+      &arguments.arguments, &arguments.vertex_arguments, &arguments.pixel_arguments};
+  for (size_t i = 0; i < keys.size(); ++i) {
+    AddComment(out, GetComment(keys[i].comment, keys[i].placeholders));
+    out += std::format("{} = {}\n", keys[i].name, QuoteList(*lists[i]));
+  }
+  out += '\n';
+}
+
 const std::vector<LayoutKey>& GetLayoutKeys() {
   static const std::vector<LayoutKey> kKeys = [] {
     std::vector<LayoutKey> list;
@@ -812,6 +910,17 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
                            "Accepts a run in which no fetch has an offset to scale.",
                            &ShaderBindingLayout::fetch_offset_scale_allow_unused));
 
+    list.push_back(StringKey("vertex_profile", "The DXC profile of a vertex shader.",
+                             &ShaderBindingLayout::vertex_profile));
+    list.push_back(StringKey("pixel_profile", "The DXC profile of a pixel shader.",
+                             &ShaderBindingLayout::pixel_profile));
+    list.push_back(StringKey("variant_profile",
+                             "The DXIL profile of a shader that reads specialization bits, a "
+                             "library profile such as lib_6_3 for a project that links the "
+                             "variants itself. Empty compiles every shader with its stage "
+                             "profile.",
+                             &ShaderBindingLayout::variant_profile));
+
     list.push_back(ConstantBlockKey("vertex_constants", "The float constants of the vertex stage.",
                                     &ShaderBindingLayout::vertex_constants));
     list.push_back(ConstantBlockKey("pixel_constants", "The float constants of the pixel stage.",
@@ -829,10 +938,11 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
       AddComment(out, comment);
       bool first = true;
       for (const VertexInputBinding& input : reference.vertex_inputs) {
-        AddEntry(out, "[[vertex_input]]", GetVertexInputKeys(),
-                 {Quote(UsageStem(input.usage)), std::to_string(input.usage_index),
-                  Quote(input.type), std::to_string(input.location), Quote(input.wrapper)},
-                 first);
+        AddEntry(
+            out, "[[vertex_input]]", GetVertexInputKeys(),
+            {Quote(UsageStem(input.usage)), std::to_string(input.usage_index), Quote(input.type),
+             std::to_string(input.location), Quote(input.wrapper), std::to_string(input.spec_mask)},
+            first);
         first = false;
         out += '\n';
       }
@@ -876,7 +986,8 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
                   {"index", "0"},
                   {"type", Quote("uint4")},
                   {"location", "4"},
-                  {"wrapper", Quote("")}});
+                  {"wrapper", Quote("")},
+                  {"spec_mask", "0"}});
       out += '\n';
     };
     list.push_back(std::move(override_key));
@@ -919,6 +1030,23 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
       out += '\n';
     };
     list.push_back(std::move(literal));
+
+    LayoutKey compile;
+    compile.name = "compile";
+    compile.comment =
+        "The arguments rexglue shadergen build gives DXC for each target. The tool fixes the entry "
+        "point main, the profile, an include directory argument for each include directory and, "
+        "for SPIR-V, -spirv.";
+    compile.is_table = true;
+    compile.read = ReadCompile;
+    compile.render = [comment = compile.comment](const ShaderBindingLayout& reference,
+                                                 std::string& out) {
+      AddComment(out, comment);
+      out += "[compile]\n\n";
+      RenderCompileArguments(out, "dxil", reference.dxil);
+      RenderCompileArguments(out, "spirv", reference.spirv);
+    };
+    list.push_back(std::move(compile));
     return list;
   }();
   return kKeys;

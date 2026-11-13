@@ -18,6 +18,7 @@
 
 #include <rex/string/text.h>
 
+#include "shadergen_build.h"
 #include "shadergen_layout.h"
 #include "xenos/shader/hlsl_translator.h"
 #include "xenos/shader/shader.h"
@@ -488,6 +489,9 @@ struct Options {
   std::string output;
   std::string layout;
   bool force = false;
+  std::vector<std::string> include_directories;
+  std::vector<std::string> targets;
+  std::string dxc_directory;
 };
 
 struct Summary {
@@ -555,6 +559,7 @@ enum class Mode : u8 {
   kInfo,
   kDisasm,
   kHlsl,
+  kBuild,
 };
 
 /** How many shaders one rule of the layout applied to and how many rewrites it made. */
@@ -676,6 +681,7 @@ void PrintHlslSummary(const HlslSummary& summary) {
     files.push_back(root);
   }
 
+  const bool translates = mode == Mode::kHlsl || mode == Mode::kBuild;
   const fs::path output(options.output);
   if (mode == Mode::kDisasm && !options.output.empty()) {
     std::error_code error;
@@ -684,14 +690,27 @@ void PrintHlslSummary(const HlslSummary& summary) {
 
   rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   HlslSummary hlsl_summary;
-  if (mode == Mode::kHlsl) {
-    if (!options.layout.empty()) {
-      auto loaded = LoadShaderBindingLayout(options.layout);
-      if (!loaded) {
-        return rex::Err<void>(loaded.error());
-      }
-      layout = std::move(*loaded);
+  BuildInput build_input;
+  if (mode == Mode::kBuild) {
+    auto targets = ParseShaderTargets(options.targets);
+    if (!targets) {
+      return rex::Err<void>(targets.error());
     }
+    build_input.targets = std::move(*targets);
+    for (const std::string& directory : options.include_directories) {
+      build_input.include_directories.emplace_back(directory);
+    }
+    build_input.dxc_directory = options.dxc_directory;
+    build_input.work_directory = output;
+  }
+  if ((translates || mode == Mode::kInfo) && !options.layout.empty()) {
+    auto loaded = LoadShaderBindingLayout(options.layout);
+    if (!loaded) {
+      return rex::Err<void>(loaded.error());
+    }
+    layout = std::move(*loaded);
+  }
+  if (translates) {
     hlsl_summary.has_fetch_offset_scale = !layout.fetch_offset_scale.empty();
     hlsl_summary.fetch_offset_scale.name = "fetch_offset_scale";
     hlsl_summary.fetch_offset_scale.allow_unused = layout.fetch_offset_scale_allow_unused;
@@ -730,11 +749,13 @@ void PrintHlslSummary(const HlslSummary& summary) {
                                                                  output.generic_string()));
     }
     const fs::path header_path = output / std::string(rex::xenos::kReferenceShaderHeaderName);
-    if (!WriteTextFile(header_path, std::string(rex::xenos::GetReferenceShaderHeader()))) {
+    if (mode == Mode::kHlsl &&
+        !WriteTextFile(header_path, std::string(rex::xenos::GetReferenceShaderHeader()))) {
       return rex::Err<void>(
           rex::ErrorCategory::kIO,
           std::format("the header cannot be written to {}", header_path.generic_string()));
     }
+    build_input.layout = layout;
   }
 
   Summary summary;
@@ -764,7 +785,7 @@ void PrintHlslSummary(const HlslSummary& summary) {
     }
     const ShaderContainer& container = *parsed;
     const std::string hash = FormatHash(container.GetHash());
-    if (mode == Mode::kHlsl) {
+    if (translates) {
       for (const auto& constant : container.GetConstants()) {
         if (constant.register_set == ConstantRegisterSet::kSampler) {
           hlsl_summary.samplers.insert(std::string(constant.name));
@@ -776,11 +797,15 @@ void PrintHlslSummary(const HlslSummary& summary) {
         Print(std::format("refused {} {}: {}\n", hash, display, text.error().message));
         ++hlsl_summary.refused;
         ++hlsl_summary.refusals[text.error().message];
-      } else if (!WriteTextFile(output / (hash + ".hlsl"), *text)) {
+      } else if (mode == Mode::kHlsl && !WriteTextFile(output / (hash + ".hlsl"), *text)) {
         Print(std::format("failed {}: the shader cannot be written to {}\n", display,
                           (output / (hash + ".hlsl")).generic_string()));
         ++summary.failed;
       } else {
+        if (mode == Mode::kBuild) {
+          build_input.shaders.push_back(
+              {container.GetHash(), hash, container.GetType(), report.spec_mask, std::move(*text)});
+        }
         ++hlsl_summary.written;
         hlsl_summary.fetch_offset_scale.Add(report.fetch_offset_scale);
         for (size_t i = 0; i < hlsl_summary.compare_fetch.size(); ++i) {
@@ -794,6 +819,13 @@ void PrintHlslSummary(const HlslSummary& summary) {
       continue;
     }
     const Analysis analysis = Analyze(container);
+    std::string mask_line;
+    if (mode == Mode::kInfo) {
+      rex::gpu::HlslShaderTranslator::RuleReport report;
+      auto text = rex::gpu::HlslShaderTranslator::Translate(container, layout, &report);
+      mask_line = text ? std::format("specialization mask: 0x{:X}\n", report.spec_mask)
+                       : std::format("specialization mask: unknown, {}\n", text.error().message);
+    }
 
     ++summary.shaders;
     ++(container.GetType() == ShaderContainerType::kVertex ? summary.vertex : summary.pixel);
@@ -810,7 +842,7 @@ void PrintHlslSummary(const HlslSummary& summary) {
     if (mode == Mode::kInfo) {
       Print(std::format("shader {} {} {}\n{}", hash,
                         container.GetType() == ShaderContainerType::kVertex ? "vertex" : "pixel",
-                        display, analysis.info));
+                        display, analysis.info + mask_line));
     } else if (options.output.empty()) {
       Print(std::format("// shader {} {}\n{}\n", hash, display, analysis.disassembly));
     } else {
@@ -826,15 +858,68 @@ void PrintHlslSummary(const HlslSummary& summary) {
   if (mode == Mode::kInfo && is_folder) {
     PrintSummary(summary);
   }
-  if (mode == Mode::kHlsl) {
+  if (translates) {
     PrintHlslSummary(hlsl_summary);
+  }
+  u32 compile_failures = 0;
+  if (mode == Mode::kBuild) {
+    BuildOutput build_output;
+    auto built = CompileShaders(build_input, build_output);
+    if (!built) {
+      return rex::Err<void>(built.error());
+    }
+    std::string text = "compile:\n";
+    text += std::format("  dxc: {}\n  dxc path: {}\n", build_output.dxc_version,
+                        build_output.dxc_path.generic_string());
+    std::string target_names;
+    for (ShaderTarget target : build_input.targets) {
+      target_names += (target_names.empty() ? "" : ", ");
+      target_names += GetShaderTargetName(target);
+    }
+    text += std::format("  targets: {}\n", target_names);
+    text += std::format("  shaders compiled: {} of {}\n", build_output.shaders.size(),
+                        build_input.shaders.size());
+    std::vector<const BuildShader*> by_hash;
+    by_hash.reserve(build_input.shaders.size());
+    for (const BuildShader& shader : build_input.shaders) {
+      by_hash.push_back(&shader);
+    }
+    std::sort(by_hash.begin(), by_hash.end(),
+              [](const BuildShader* a, const BuildShader* b) { return a->hash < b->hash; });
+    for (const BuildShader* shader : by_hash) {
+      text += std::format("  shader {} {}: specialization mask 0x{:X}\n", shader->name,
+                          shader->type == ShaderContainerType::kVertex ? "vertex" : "pixel",
+                          shader->spec_mask);
+    }
+    for (const std::string& failure : build_output.failures) {
+      text += std::format("error: {}\n", failure);
+    }
+    Print(text);
+    compile_failures = static_cast<u32>(build_output.failures.size());
+    std::error_code error;
+    fs::create_directories(output, error);
+    for (const CompiledShader& shader : build_output.shaders) {
+      const std::string name = FormatHash(shader.hash);
+      for (ShaderTarget target : build_input.targets) {
+        const auto& object = target == ShaderTarget::kDXIL ? shader.dxil : shader.spirv;
+        std::ofstream out(output / (name + "." + GetShaderTargetExtension(target)),
+                          std::ios::binary);
+        out.write(reinterpret_cast<const char*>(object.data()),
+                  static_cast<std::streamsize>(object.size()));
+        if (!out) {
+          return rex::Err<void>(
+              rex::ErrorCategory::kIO,
+              std::format("the shader {} cannot be written to {}", name, output.generic_string()));
+        }
+      }
+    }
   }
   if (summary.failed || hlsl_summary.refused) {
     return rex::Err<void>(rex::ErrorCategory::kFormat,
                           std::format("{} of {} files failed or were refused",
                                       summary.failed + hlsl_summary.refused, files.size()));
   }
-  if (mode == Mode::kHlsl) {
+  if (translates) {
     const std::vector<std::string> unknown = hlsl_summary.GetUnknownSamplers();
     if (!unknown.empty()) {
       std::string text;
@@ -853,6 +938,11 @@ void PrintHlslSummary(const HlslSummary& summary) {
         std::format("{} layout rules matched nothing in the run; check their names, or set "
                     "allow_unused on a rule that is meant to match nothing here",
                     unused));
+  }
+  if (compile_failures) {
+    return rex::Err<void>(
+        rex::ErrorCategory::kFormat,
+        std::format("{} shaders failed to compile for a target", compile_failures));
   }
   return {};
 }
@@ -875,6 +965,11 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
   info->add_option("path", info_options->path, "A shader file or a folder searched recursively")
       ->required()
       ->check(CLI::ExistingPath);
+  info->add_option("--layout", info_options->layout,
+                   "A TOML file that lists where the shader finds its inputs. It decides the "
+                   "specialization mask each shader reads. Without it the reference layout is used")
+      ->check(CLI::ExistingFile)
+      ->type_name("FILE");
   info->callback([info_options, &pending]() {
     pending = [info_options]() { return Run(Mode::kInfo, *info_options); };
   });
@@ -936,6 +1031,44 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->type_name("FILE");
   hlsl->callback([hlsl_options, &pending]() {
     pending = [hlsl_options]() { return Run(Mode::kHlsl, *hlsl_options); };
+  });
+
+  auto build_options = std::make_shared<Options>();
+  auto* build =
+      shadergen
+          ->add_subcommand("build",
+                           "Translate the compiled shaders in a file or folder to HLSL and compile "
+                           "them with DXC")
+          ->fallthrough();
+  build->add_option("path", build_options->path, "A shader file or a folder searched recursively")
+      ->required()
+      ->check(CLI::ExistingPath);
+  build
+      ->add_option("--output", build_options->output,
+                   "The folder that receives one object per shader and target, named by hash")
+      ->required()
+      ->type_name("FOLDER");
+  build
+      ->add_option("--layout", build_options->layout,
+                   "A TOML file that lists where the shader finds its inputs and how DXC is "
+                   "called. Without it the reference layout is used")
+      ->check(CLI::ExistingFile)
+      ->type_name("FILE");
+  build
+      ->add_option("--include-directory", build_options->include_directories,
+                   "A folder DXC searches for #include files. Repeat the option for more folders")
+      ->type_name("DIR");
+  build
+      ->add_option("--target", build_options->targets,
+                   "A target to compile for: dxil or spirv. Repeat the option for both. Without it "
+                   "both are built")
+      ->type_name("TARGET");
+  build
+      ->add_option("--dxc-directory", build_options->dxc_directory,
+                   "The folder searched first for the dxc executable")
+      ->type_name("DIR");
+  build->callback([build_options, &pending]() {
+    pending = [build_options]() { return Run(Mode::kBuild, *build_options); };
   });
 }
 

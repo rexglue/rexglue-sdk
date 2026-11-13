@@ -112,6 +112,7 @@ index = 2
 type = "uint4"
 location = 9
 wrapper = "unpack({value}, {index})"
+spec_mask = 0x24
 
 [[vertex_input]]
 usage = "Position"
@@ -124,8 +125,20 @@ location = 0
   CHECK(layout->vertex_inputs[0].type == "uint4");
   CHECK(layout->vertex_inputs[0].location == 9);
   CHECK(layout->vertex_inputs[0].wrapper == "unpack({value}, {index})");
+  CHECK(layout->vertex_inputs[0].spec_mask == 0x24);
   CHECK(layout->vertex_inputs[1].usage == ShaderUsage::kPosition);
   CHECK(layout->vertex_inputs[1].type == "float4");
+  CHECK(layout->vertex_inputs[1].spec_mask == 0);
+}
+
+REX_TEST_CASE("The variant profile is empty unless the file sets it", "[rexglue][shadergen]") {
+  auto none = rexglue::cli::ParseShaderBindingLayout("");
+  REQUIRE(none);
+  CHECK(none->variant_profile.empty());
+
+  auto set = rexglue::cli::ParseShaderBindingLayout("variant_profile = \"lib_6_3\"\n");
+  REQUIRE(set);
+  CHECK(set->variant_profile == "lib_6_3");
 }
 
 REX_TEST_CASE("A shader override in the file wins for its hash only", "[rexglue][shadergen]") {

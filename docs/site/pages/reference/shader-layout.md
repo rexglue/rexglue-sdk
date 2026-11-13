@@ -48,6 +48,57 @@ block_name = "PixelShaderConstants"
 cbuffer_register = "b1, space4"
 ```
 
+## Compile
+
+`shadergen build` compiles the HLSL with DXC. The profiles and the DXC arguments are keys of the layout.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `vertex_profile` | `vs_6_0` | The DXC profile of vertex shaders. |
+| `pixel_profile` | `ps_6_0` | The DXC profile of pixel shaders. |
+
+The arguments are in one table for each target. Each has three lists that default to empty:
+
+```toml
+[compile.dxil]
+arguments = ["-HV", "2021", "-all-resources-bound"]
+pixel_arguments = ["-Qstrip_reflect"]
+
+[compile.spirv]
+arguments = ["-fvk-use-dx-layout"]
+vertex_arguments = ["-fvk-invert-y"]
+```
+
+| Key | Meaning |
+|---|---|
+| `arguments` | Passed for every shader of the target. |
+| `vertex_arguments` | Passed after `arguments` for vertex shaders. |
+| `pixel_arguments` | Passed after `arguments` for pixel shaders. |
+
+The command fixes only these arguments. They are `-E main`, the profile with `-T`, one `-I` for each include directory, and `-spirv` for the SPIR-V target. Everything else comes from the lists, in the order of the file.
+
+## Specialization Mask
+
+A project specializes a shader at run time with a mask of bits, which the emitted code reads through `spec_constants_function`. The translator reports which bits one shader reads, as the union of two sources:
+
+- The alpha test bit, `alpha_test_spec_mask`, when a pixel shader ends with the alpha test.
+- The `spec_mask` of every vertex input the shader fetches. The key is part of a `[[vertex_input]]` entry and of the entries of a per shader override, and it defaults to 0.
+
+`shadergen info` prints the mask of each shader, and the summary of `shadergen build` prints it with the hash.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `variant_profile` | empty | The DXIL profile of a shader whose mask is not zero, for a project that builds those shaders as library variants and links them itself, for example `lib_6_3`. The shader is compiled without `-E`, because a library profile has no entry point. Empty compiles every shader with the profile of its stage. SPIR-V is not affected. |
+
+```toml
+variant_profile = "lib_6_3"
+
+[[vertex_input]]
+usage = "Position"
+location = 0
+spec_mask = 0x10
+```
+
 ## Vertex Inputs
 
 A compiled vertex shader names its vertex elements by usage and usage index. The layout maps each pair to a host type and an input location. The table is for the whole title.
@@ -74,6 +125,7 @@ wrapper = "unpackHalf({value})"
 | `type` | `float4` | The HLSL type of the input. An input of an integer type is read with `asfloat` when `wrapper` is empty. |
 | `location` | `0` | The input location. |
 | `wrapper` | empty | An expression that turns the input into a `float4`. `{value}` is the input and `{index}` the usage index. |
+| `spec_mask` | `0` | The specialization mask bits a shader reads when it fetches this input. See [Specialization Mask](#specialization-mask). |
 
 A table in the file replaces the whole reference table. A shader that fetches an element the table lacks is refused.
 

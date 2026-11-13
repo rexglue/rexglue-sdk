@@ -45,6 +45,8 @@ struct VertexInputBinding {
    * replaced by the input and "{index}" by the usage index. The wrapper returns a float4.
    */
   std::string wrapper;
+  /** The specialization mask bits a shader reads when it reads this input. */
+  u32 spec_mask = 0;
 
   bool operator==(const VertexInputBinding&) const = default;
 };
@@ -135,6 +137,18 @@ struct StageConstantBlock {
   std::string cbuffer_register;
 
   bool operator==(const StageConstantBlock&) const = default;
+};
+
+/** The arguments DXC gets for one target, after the ones the tool fixes. */
+struct CompileArguments {
+  /** Arguments for every shader. */
+  std::vector<std::string> arguments;
+  /** Arguments for vertex shaders only, after `arguments`. */
+  std::vector<std::string> vertex_arguments;
+  /** Arguments for pixel shaders only, after `arguments`. */
+  std::vector<std::string> pixel_arguments;
+
+  bool operator==(const CompileArguments&) const = default;
 };
 
 /**
@@ -236,6 +250,20 @@ struct ShaderBindingLayout {
 
   /** The interpolators every vertex shader writes and every pixel shader can read. */
   std::vector<InterpolatorSignature> interpolators;
+
+  /** The DXC profile of a vertex shader. */
+  std::string vertex_profile = "vs_6_0";
+  /** The DXC profile of a pixel shader. */
+  std::string pixel_profile = "ps_6_0";
+  /**
+   * The DXIL profile of a shader whose specialization mask is not zero, or empty for the profile of
+   * its stage. SPIR-V is not affected.
+   */
+  std::string variant_profile;
+  /** The arguments of the DXIL compile. */
+  CompileArguments dxil;
+  /** The arguments of the SPIR-V compile, which the tool starts with -spirv. */
+  CompileArguments spirv;
 
   /**
    * Finds the host attribute for a vertex shader input.
