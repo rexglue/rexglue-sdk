@@ -122,18 +122,21 @@ class REX_API TagScope {
 
 namespace detail {
 
-/** Failure a Debug check found in a block that is being freed. */
+/**
+ * Failure a check found in a block that is being freed. Only kForeignPointer is checked in every
+ * build.
+ */
 enum class BlockError : u8 {
   kForeignPointer, /**< The block was not made by HostAlloc, or it was freed twice. */
   kTypeMismatch, /**< The block was freed with the other form, new[] with delete or the reverse. */
   kSizeMismatch, /**< The size passed to a sized delete differs from the requested size. */
 };
 
-/** Receives a Debug check failure. The default handler logs the failure and breaks. */
+/** Receives a check failure. The default handler logs the failure and breaks. */
 using BlockErrorHandler = void (*)(BlockError error, const void* ptr);
 
 /**
- * Replaces the handler of Debug check failures.
+ * Replaces the handler of check failures.
  *
  * @param handler The new handler, null restores the default.
  * @return The previous handler.
@@ -166,7 +169,8 @@ enum class AllocType : u8 {
 REX_API void* NewBlock(size_t size, size_t align, AllocType type, bool can_throw);
 
 /**
- * Frees for an operator delete form. Checks the block in Debug.
+ * Frees for an operator delete form. Checks the pointer in every build, and the form and size in
+ * Debug.
  *
  * @param ptr The block, null does nothing.
  * @param size The size from a sized delete, 0 when unknown.

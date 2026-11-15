@@ -261,9 +261,7 @@ REX_TEST_CASE("Failed allocations return null, throw or retry through the new ha
   rex::memory::detail::DeleteBlock(retried, 64, AllocType::kScalar);
 }
 
-#ifndef NDEBUG
-
-REX_TEST_CASE("Debug checks catch a pointer the allocator did not make", "[base][memory]") {
+REX_TEST_CASE("A pointer the allocator did not make is reported", "[base][memory]") {
   ErrorCapture capture;
   void* foreign = std::malloc(64);
   REQUIRE(foreign != nullptr);
@@ -274,13 +272,26 @@ REX_TEST_CASE("Debug checks catch a pointer the allocator did not make", "[base]
   std::free(foreign);
 }
 
-REX_TEST_CASE("Debug checks catch a pointer that is not aligned", "[base][memory]") {
+REX_TEST_CASE("A pointer that is not aligned is reported", "[base][memory]") {
   ErrorCapture capture;
   rex::u8 bytes[64] = {};
   HostFree(bytes + 1);
   CHECK(g_error_count == 1);
   CHECK(g_last_error == rex::memory::detail::BlockError::kForeignPointer);
 }
+
+REX_TEST_CASE("A block freed twice is reported", "[base][memory]") {
+  ErrorCapture capture;
+  void* block = HostAlloc(64);
+  REQUIRE(block != nullptr);
+  HostFree(block);
+  HostFree(block);
+  CHECK(g_error_count == 1);
+  CHECK(g_last_error == rex::memory::detail::BlockError::kForeignPointer);
+  CHECK(g_last_error_ptr == block);
+}
+
+#ifndef NDEBUG
 
 REX_TEST_CASE("Debug checks catch new[] freed as new and the reverse", "[base][memory]") {
   using rex::memory::detail::AllocType;
