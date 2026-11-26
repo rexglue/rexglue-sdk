@@ -326,6 +326,7 @@ The emitted files rely on these names, and the reference header defines all of t
 - For Direct3D 12, the macro named by `shared_constants_macro`, and the function `g_SpecConstants()`.
 - The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`, `g_TextureCubeDescriptorHeap` and `g_SamplerDescriptorHeap`.
 - `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D` and `getWeights3D`, the struct `CubeMapData` and the function `cube`.
+- `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which take an explicit LOD as their last argument, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which take a bias of the computed LOD. See [Texture LOD](#texture-lod).
 
 ## Control Flow
 
@@ -333,8 +334,19 @@ The back end emits `if`, `else` and `for` when the jumps and loops of a shader n
 
 A loop runs the count held in the low byte of its loop constant. The second byte is the start address and the third the step, and a read of the loop address inside the loop gets the start plus the step times the iteration.
 
+## Texture LOD
+
+A texture fetch picks its LOD as Xenia does:
+
+- A pixel shader fetch that uses the computed LOD calls `tfetch2D`, `tfetch3D` or `tfetchCube`. When the fetch also uses the LOD register or has a LOD bias, it calls the `Bias` form with their sum.
+- Any other fetch, which is every vertex shader fetch and a fetch with `UseComputedLOD=false`, calls the `Lod` form. The LOD is the LOD register when the fetch uses it, plus the LOD bias of the instruction, or 0.
+- `setTexLOD` writes the LOD register, a float named `tfetchLOD` that starts at 0.
+- The LOD bias of the fetch constant is left to the host sampler.
+
+A 1D texture is a 2D texture of height 1, as Xenia binds it. Its fetch reads the 2D descriptor table at the coordinate `float2(x, 0.0)`, and its weights are along x only.
+
 ## What the Back End Does Not Translate
 
-The command refuses a shader that uses mini fetch, memory export, call or return, dynamic register indexing, a texture fetch with register LOD, register gradients or unnormalized coordinates, a fetch operation other than `tfetch` and `getWeights`, a 1D texture, or a loop constant with no literal and no `loop_constant_expression`. The refusal names the feature.
+The command refuses a shader that uses mini fetch, memory export, call or return, dynamic register indexing, a texture fetch with register gradients or unnormalized coordinates, a fetch operation other than `tfetch`, `getWeights` and `setTexLOD`, or a loop constant with no literal and no `loop_constant_expression`. The refusal names the feature.
 
-The edge flag and kill vertex exports are ignored. Texture filters, anisotropy and LOD bias are left to the host samplers.
+The edge flag and kill vertex exports are ignored. Texture filters and anisotropy are left to the host samplers.

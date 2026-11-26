@@ -1348,6 +1348,114 @@ REX_TEST_CASE("A predicated texture fetch is wrapped in the predicate", "[gpu][s
   CHECK_HAS(emitted.text, "if (p0)");
 }
 
+REX_TEST_CASE("setTexLOD writes the LOD register that a register LOD fetch samples at",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields set_lod;
+  set_lod.opcode = static_cast<u32>(rex::xenos::ucode::FetchOpcode::kSetTextureLOD);
+  set_lod.source = 2;
+  set_lod.source_swizzle = 0b11;
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.computed_lod = false;
+  fetch.register_lod = true;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, true}), true));
+  program.AddBody(set_lod);
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program, Pixel());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "float tfetchLOD = 0.0;");
+  CHECK_HAS(emitted.text, "tfetchLOD = r2.w;");
+  CHECK_HAS(emitted.text,
+            "r1.xyzw = tfetch2DLod(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xy, "
+            "float2(0.0, 0.0), tfetchLOD);");
+}
+
+REX_TEST_CASE("A register LOD fetch without setTexLOD declares and passes the LOD register",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.computed_lod = false;
+  fetch.register_lod = true;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  for (const bool pixel : {true, false}) {
+    const Emitted emitted = pixel ? Emit(program, Pixel()) : Emit(program);
+    REQUIRE(emitted.ok);
+    CHECK_HAS(emitted.text, "float tfetchLOD = 0.0;");
+    CHECK_HAS(emitted.text,
+              "r1.xyzw = tfetch2DLod(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
+              "r0.xy, float2(0.0, 0.0), tfetchLOD);");
+  }
+}
+
+REX_TEST_CASE("A computed LOD fetch adds the register LOD and the bias as a bias",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.register_lod = true;
+  fetch.lod_bias = -8;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program, Pixel());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text,
+            "r1.xyzw = tfetch2DBias(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xy, "
+            "float2(0.0, 0.0), tfetchLOD + -0.5);");
+}
+
+REX_TEST_CASE("A fetch without a register LOD or bias keeps the plain sample",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program, Pixel());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "r1.xyzw = tfetch2D(s0_Texture2DDescriptorIndex");
+  CHECK_LACKS(emitted.text, "tfetchLOD");
+}
+
+REX_TEST_CASE("A vertex shader fetch samples at an explicit LOD", "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.lod_bias = 16;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text,
+            "r1.xyzw = tfetch2DLod(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, r0.xy, "
+            "float2(0.0, 0.0), 1.0);");
+}
+
+REX_TEST_CASE("A 1D texture fetch reads the 2D table at y zero", "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.dimension = 0;
+  fetch.destination = 1;
+  fetch.source_swizzle = 0b11;
+  fetch.offset_x = 1;
+  TexFetchFields weights = fetch;
+  weights.opcode = static_cast<u32>(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
+  weights.destination = 2;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, true}), true));
+  program.AddBody(fetch);
+  program.AddBody(weights);
+  const Emitted emitted = Emit(program, Pixel());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text,
+            "r1.xyzw = tfetch2D(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
+            "float2(r0.w, 0.0), float2(0.5, 0.0));");
+  CHECK_HAS(emitted.text,
+            "r2.xyzw = float4(getWeights2D(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
+            "float2(r0.w, 0.0), float2(0.5, 0.0)).x, 0.0, 0.0, 0.0);");
+}
+
 REX_TEST_CASE("A vertex fetch reads the host input the layout names for its usage",
               "[gpu][shader][hlsl]") {
   Fixture fixture;
@@ -1763,17 +1871,13 @@ REX_TEST_CASE("Texture fetches the back end cannot express are refused", "[gpu][
     TexFetchFields fetch;
     const char* expected;
   };
-  Case cases[5];
-  cases[0].fetch.dimension = 0;
-  cases[0].expected = "1D texture fetch";
-  cases[1].fetch.register_lod = true;
-  cases[1].expected = "texture fetch with register LOD";
-  cases[2].fetch.register_gradients = true;
-  cases[2].expected = "texture fetch with register gradients";
-  cases[3].fetch.unnormalized = true;
-  cases[3].expected = "texture fetch with unnormalized coordinates";
-  cases[4].fetch.opcode = static_cast<u32>(rex::xenos::ucode::FetchOpcode::kGetTextureComputedLOD);
-  cases[4].expected = "texture fetch operation getCompTexLOD2D";
+  Case cases[3];
+  cases[0].fetch.register_gradients = true;
+  cases[0].expected = "texture fetch with register gradients";
+  cases[1].fetch.unnormalized = true;
+  cases[1].expected = "texture fetch with unnormalized coordinates";
+  cases[2].fetch.opcode = static_cast<u32>(rex::xenos::ucode::FetchOpcode::kGetTextureComputedLOD);
+  cases[2].expected = "texture fetch operation getCompTexLOD2D";
   for (const Case& test : cases) {
     INFO(test.expected);
     Program program;

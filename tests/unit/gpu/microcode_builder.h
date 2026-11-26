@@ -192,8 +192,11 @@ struct TexFetchFields {
   u32 source_swizzle = 0b100100;
   u32 dimension = 1;
   bool unnormalized = false;
+  bool computed_lod = true;
   bool register_lod = false;
   bool register_gradients = false;
+  /** In 1/16 steps, -64 to 63. */
+  int lod_bias = 0;
   int offset_x = 0;
   int offset_y = 0;
   int offset_z = 0;
@@ -207,10 +210,10 @@ inline std::array<u32, 3> Encode(const TexFetchFields& f) {
   w[0] = f.opcode | (f.source << 5) | ((f.source_relative ? 1u : 0u) << 11) |
          (f.destination << 12) | (1u << 19) | (f.constant << 20) |
          ((f.unnormalized ? 1u : 0u) << 25) | (f.source_swizzle << 26);
-  w[1] = f.destination_swizzle | (1u << 28) | ((f.register_lod ? 1u : 0u) << 29) |
-         ((f.predicated ? 1u : 0u) << 31);
-  w[2] = (f.register_gradients ? 1u : 0u) | (f.dimension << 14) |
-         ((static_cast<u32>(f.offset_x) & 0x1F) << 16) |
+  w[1] = f.destination_swizzle | ((f.computed_lod ? 1u : 0u) << 28) |
+         ((f.register_lod ? 1u : 0u) << 29) | ((f.predicated ? 1u : 0u) << 31);
+  w[2] = (f.register_gradients ? 1u : 0u) | ((static_cast<u32>(f.lod_bias) & 0x7F) << 2) |
+         (f.dimension << 14) | ((static_cast<u32>(f.offset_x) & 0x1F) << 16) |
          ((static_cast<u32>(f.offset_y) & 0x1F) << 21) |
          ((static_cast<u32>(f.offset_z) & 0x1F) << 26) | ((f.predicate_condition ? 1u : 0u) << 31);
   return w;

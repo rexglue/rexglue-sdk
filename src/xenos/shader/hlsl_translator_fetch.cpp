@@ -125,6 +125,14 @@ void HlslShaderTranslator::ForgetAllCompareTaps() {
 void HlslShaderTranslator::ProcessTextureFetchInstruction(
     const ParsedTextureFetchInstruction& instr) {
   ++instruction_address_;
+  // setTexLOD writes the LOD register, which a later fetch with UseRegisterLOD reads, as in Xenia.
+  if (instr.opcode == xenos::ucode::FetchOpcode::kSetTextureLOD) {
+    uses_register_lod_ = true;
+    BeginInstructionPredicate(instr.is_predicated, instr.predicate_condition);
+    Line(std::format("tfetchLOD = {};", GetOperandComponent(instr.operands[0], 0)));
+    EndInstructionPredicate(instr.is_predicated);
+    return;
+  }
   const bool is_fetch = instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch;
   const bool is_weights = instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights;
   if (!is_fetch && !is_weights) {
@@ -136,21 +144,20 @@ void HlslShaderTranslator::ProcessTextureFetchInstruction(
     Refuse("texture fetch with unnormalized coordinates");
     return;
   }
-  if (attributes.use_register_lod) {
-    Refuse("texture fetch with register LOD");
-    return;
-  }
   if (attributes.use_register_gradients) {
     Refuse("texture fetch with register gradients");
     return;
   }
 
+  // A 1D texture is a 2D texture of height 1, as Xenia binds it, so it reads the 2D table.
   u32 dimension_index = 0;
   u32 coordinate_count = 2;
+  bool is_1d = false;
   switch (instr.dimension) {
     case xenos::FetchOpDimension::k1D:
-      Refuse("1D texture fetch");
-      return;
+      is_1d = true;
+      coordinate_count = 1;
+      break;
     case xenos::FetchOpDimension::k2D:
       break;
     case xenos::FetchOpDimension::k3DOrStacked:
@@ -173,34 +180,66 @@ void HlslShaderTranslator::ProcessTextureFetchInstruction(
 
   const std::string name = GetSamplerName(instr.operands[1].storage_index);
   samplers_used_[instr.operands[1].storage_index].dimensions[dimension_index] = true;
-  const std::string coordinate = GetOperand(instr.operands[0], coordinate_count);
+  std::string coordinate = GetOperand(instr.operands[0], coordinate_count);
+  if (is_1d) {
+    coordinate = std::format("float2({}, 0.0)", coordinate);
+  }
   const std::string resource = std::format("{}_Texture{}DescriptorIndex", name,
                                            dimension_index == 0   ? "2D"
                                            : dimension_index == 1 ? "3D"
                                                                   : "Cube");
   const std::string sampler = std::format("{}_SamplerDescriptorIndex", name);
 
+  // The LOD, as Xenia chooses it. A pixel shader that asks for the computed LOD gets it, with the
+  // LOD register and the instruction's bias added as a bias. Any other fetch samples at an explicit
+  // LOD of the register and the bias. The bias of the fetch constant is the host sampler's.
+  const bool computed_lod = attributes.use_computed_lod && is_pixel_;
+  std::string lod;
+  if (attributes.use_register_lod) {
+    lod = "tfetchLOD";
+  }
+  if (attributes.lod_bias != 0.0f) {
+    lod += (lod.empty() ? "" : " + ") + FormatFloat(attributes.lod_bias);
+  }
+  std::string lod_suffix;
+  if (is_fetch && !computed_lod) {
+    lod_suffix = "Lod";
+    if (lod.empty()) {
+      lod = "0.0";
+    }
+  } else if (is_fetch && !lod.empty()) {
+    lod_suffix = "Bias";
+  }
+  const std::string lod_argument = lod_suffix.empty() ? "" : ", " + lod;
+  uses_register_lod_ |= attributes.use_register_lod && !lod_suffix.empty();
+
   std::string expression;
   if (dimension_index == 2) {
     uses_cube_ = true;
-    expression = std::format("tfetchCube({}, {}, {}, cubeMapData)", resource, sampler, coordinate);
+    expression = std::format("tfetchCube{}({}, {}, {}, cubeMapData{})", lod_suffix, resource,
+                             sampler, coordinate, lod_argument);
   } else {
     const char* function = is_fetch ? (dimension_index == 0 ? "tfetch2D" : "tfetch3D")
                                     : (dimension_index == 0 ? "getWeights2D" : "getWeights3D");
     std::string offset =
         dimension_index == 0
             ? std::format("float2({}, {})", FormatFloat(attributes.offset_x),
-                          FormatFloat(attributes.offset_y))
+                          FormatFloat(is_1d ? 0.0f : attributes.offset_y))
             : std::format("float3({}, {}, {})", FormatFloat(attributes.offset_x),
                           FormatFloat(attributes.offset_y), FormatFloat(attributes.offset_z));
-    if (is_fetch && dimension_index == 0 && !layout_.fetch_offset_scale.empty() &&
+    if (is_fetch && dimension_index == 0 && !is_1d && !layout_.fetch_offset_scale.empty() &&
         (attributes.offset_x != 0.0f || attributes.offset_y != 0.0f)) {
       const std::string scale = ReplaceAll(layout_.fetch_offset_scale, "{slot}",
                                            std::to_string(instr.operands[1].storage_index));
       offset += " * " + (NeedsGrouping(scale) ? "(" + scale + ")" : scale);
       ++report_.fetch_offset_scale;
     }
-    expression = std::format("{}({}, {}, {}, {})", function, resource, sampler, coordinate, offset);
+    expression = std::format("{}{}({}, {}, {}, {}{})", function, lod_suffix, resource, sampler,
+                             coordinate, offset, lod_argument);
+    // A 1D texture has weights along x only.
+    if (is_1d && is_weights) {
+      expression = std::format("float4({}.x, 0.0, 0.0, 0.0)", expression);
+    }
   }
 
   // A fetch from the sampler of a compare rule keeps its coordinate. The coordinate is saved before
@@ -209,7 +248,7 @@ void HlslShaderTranslator::ProcessTextureFetchInstruction(
   bool is_tap = false;
   const xenos::ShaderConstant* sampler_constant =
       FindSamplerConstant(instr.operands[1].storage_index);
-  if (is_fetch && dimension_index == 0 && !instr.is_predicated && !exec_is_predicated_ &&
+  if (is_fetch && dimension_index == 0 && !is_1d && !instr.is_predicated && !exec_is_predicated_ &&
       sampler_constant && attributes.offset_x == 0.0f && attributes.offset_y == 0.0f &&
       instr.result.storage_target == InstructionStorageTarget::kRegister) {
     for (; rule_index < layout_.compare_fetch.size(); ++rule_index) {

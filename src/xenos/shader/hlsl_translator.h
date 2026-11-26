@@ -49,6 +49,9 @@ namespace rex::gpu {
  *   `g_TextureCubeDescriptorHeap` and `g_SamplerDescriptorHeap`.
  * - The functions `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D` and `getWeights3D`, the
  *   struct `CubeMapData` and the function `cube`.
+ * - The functions `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which sample at an explicit
+ *   LOD, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which add a bias to the computed
+ *   LOD.
  * - With `exact_arithmetic`: `rexMul`, `rexMax`, `rexMin`, `rexLogc`, `rexRcpc`, `rexRcpf`,
  *   `rexRsqc`, `rexRsqf` and `rexAddress`.
  *
@@ -57,12 +60,18 @@ namespace rex::gpu {
  * loop runs the count of its loop constant from the start address and by the step of the
  * constant, and a loop address read inside it gets that address.
  *
+ * Texture fetches choose their LOD as Xenia does. A fetch uses the computed LOD when the
+ * instruction asks for it and the shader is a pixel shader, adding the instruction's LOD bias.
+ * Otherwise it samples at an explicit LOD, which is the LOD register that setTexLOD writes when the
+ * instruction uses it, plus the instruction's LOD bias. A 1D texture is a 2D texture of height 1,
+ * bound in the 2D table and sampled at y = 0.
+ *
  * The translation refuses a shader that uses mini fetch, memory export, call or return, dynamic
- * register indexing, a texture fetch with register LOD, register gradients or unnormalized
- * coordinates, a texture fetch operation other than tfetch and getWeights, a 1D texture, a vertex
- * element or interpolator the layout lacks, or a loop constant with no literal and no loop
- * constant expression. The error names the feature. Edge flag and kill vertex exports are ignored.
- * Texture filters, anisotropy and LOD bias are left to the host samplers.
+ * register indexing, a texture fetch with register gradients or unnormalized coordinates, a texture
+ * fetch operation other than tfetch, getWeights and setTexLOD, a vertex element or interpolator
+ * the layout lacks, or a loop constant with no literal and no loop constant expression. The error
+ * names the feature. Edge flag and kill vertex exports are ignored. Texture filters, anisotropy and
+ * the LOD bias of the fetch constant are left to the host samplers.
  */
 class HlslShaderTranslator final : public ShaderTranslator {
  public:
@@ -331,6 +340,7 @@ class HlslShaderTranslator final : public ShaderTranslator {
    */
   std::vector<std::set<u32>> literal_rewritten_;
   bool uses_cube_ = false;
+  bool uses_register_lod_ = false;
   bool reads_loop_address_ = false;
   const Usage* hints_ = nullptr;
   /** What this translation read and declared. */

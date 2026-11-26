@@ -1078,6 +1078,9 @@ std::string HlslShaderTranslator::BuildFile() {
   if (uses_cube_) {
     add("\tCubeMapData cubeMapData = (CubeMapData)0;");
   }
+  if (uses_register_lod_) {
+    add("\tfloat tfetchLOD = 0.0;");
+  }
   for (size_t rule = 0; rule < compare_tap_counts_.size(); ++rule) {
     if (compare_tap_counts_[rule]) {
       add(std::format("\tfloat2 compareUV{}[{}] = (float2[{}])0;", rule, kMaxCompareTaps,
