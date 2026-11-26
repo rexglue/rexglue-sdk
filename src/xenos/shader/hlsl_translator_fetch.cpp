@@ -241,6 +241,12 @@ void HlslShaderTranslator::ProcessTextureFetchInstruction(
       expression = std::format("float4({}.x, 0.0, 0.0, 0.0)", expression);
     }
   }
+  if (is_fetch && !layout_.fetch_result_expression.empty()) {
+    expression = ReplaceAll(ReplaceAll(layout_.fetch_result_expression, "{slot}",
+                                       std::to_string(instr.operands[1].storage_index)),
+                            "{value}", expression);
+    ++report_.fetch_result_expression;
+  }
 
   // A fetch from the sampler of a compare rule keeps its coordinate. The coordinate is saved before
   // the fetch, because the shader can write the fetched value over the register it came from.

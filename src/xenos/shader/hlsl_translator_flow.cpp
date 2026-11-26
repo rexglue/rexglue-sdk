@@ -313,6 +313,10 @@ u32 HlslShaderTranslator::GetSpecMask() const {
   return mask;
 }
 
+u32 HlslShaderTranslator::GetColorOutputMask() const {
+  return (container_.GetPixelOutputs() & 0xFu) | colour_outputs_;
+}
+
 std::vector<std::string> HlslShaderTranslator::GetEpilogue(u32 indent) const {
   const std::string tabs(indent, '\t');
   std::vector<std::string> lines;
@@ -325,8 +329,28 @@ std::vector<std::string> HlslShaderTranslator::GetEpilogue(u32 indent) const {
       lines.push_back(tabs + std::format("\tclip(oC0.w - {});", layout_.alpha_threshold));
       lines.push_back(tabs + "}");
     }
-  } else if (layout_.half_pixel_offset) {
-    lines.push_back(tabs + std::format("oPos.xy += {} * oPos.w;", layout_.half_pixel_offset_value));
+    if (!layout_.color_output_expression.empty()) {
+      const u32 colors = GetColorOutputMask();
+      for (u32 i = 0; i < 4; ++i) {
+        if (colors & (1u << i)) {
+          const std::string output = std::format("oC{}", i);
+          lines.push_back(tabs + std::format("{} = {};", output,
+                                             ReplaceAll(ReplaceAll(layout_.color_output_expression,
+                                                                   "{index}", std::to_string(i)),
+                                                        "{value}", output)));
+        }
+      }
+    }
+  } else {
+    if (layout_.half_pixel_offset) {
+      lines.push_back(tabs +
+                      std::format("oPos.xy += {} * oPos.w;", layout_.half_pixel_offset_value));
+    }
+    if (!layout_.position_output_expression.empty()) {
+      lines.push_back(
+          tabs + std::format("oPos = {};",
+                             ReplaceAll(layout_.position_output_expression, "{value}", "oPos")));
+    }
   }
   return lines;
 }

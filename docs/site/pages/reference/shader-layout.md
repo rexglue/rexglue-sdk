@@ -33,6 +33,9 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the shared block. |
 | `fetch_offset_scale` | empty | An expression that scales the offset of a 2D texture fetch. See [Fetch Offset Scale](#fetch-offset-scale). |
 | `fetch_offset_scale_allow_unused` | `false` | Accepts a run in which no fetch has an offset to scale. See [Rule Checks](#rule-checks). |
+| `fetch_result_expression` | empty | A `float4` expression that takes the place of every texture fetch result. See [Hooks](#hooks). |
+| `color_output_expression` | empty | A `float4` expression each color output of a pixel shader takes at the end. See [Hooks](#hooks). |
+| `position_output_expression` | empty | A `float4` expression the position of a vertex shader takes at the end. See [Hooks](#hooks). |
 
 The float constants of each stage use a table of three keys:
 
@@ -302,7 +305,7 @@ The command checks every rule so that a wrong name does not pass unnoticed:
 
 - A key the layout does not have, a placeholder an expression does not take and a brace that never closes are errors. The message names the key, the position of the rule in the file and the set that is allowed.
 - A rule that names a sampler no shader of the run has is an error. This holds for `sampler` and for `when_sampler`. The message lists the sampler names the run found, which catches a misspelt name.
-- A rule that matched nothing in the whole run is marked `unused` in the summary, and the command exits with an error. A rule that is meant to match nothing in some runs sets `allow_unused = true`. For `fetch_offset_scale` the key is `fetch_offset_scale_allow_unused`.
+- A rule that matched nothing in the whole run is marked `unused` in the summary, and the command exits with an error. A rule that is meant to match nothing in some runs sets `allow_unused = true`. For `fetch_offset_scale` the key is `fetch_offset_scale_allow_unused`. A hook that is not empty is a rule too and has no such key, so a hook that applied nowhere in the run fails it.
 - The summary prints one line for each rule with the number of shaders it applied to and the number of rewrites it made:
 
 ```
@@ -312,10 +315,39 @@ summary:
   shaders written: 120
   shaders refused: 0
   rule fetch_offset_scale: 14 shaders, 22 rewrites
+  rule color_output_expression: 70 shaders, 70 rewrites
   rule [[compare_fetch]] number 1 (ShadowMap): 9 shaders, 36 rewrites
 ```
 
 The names a rule needs come from `shadergen info`. For every shader it prints the sampler name of each texture binding, and each float literal with its value and its 32 bit pattern in hexadecimal.
+
+## Hooks
+
+A hook calls a function of the project's header at a fixed point of every shader, for what the host does differently from the console, such as how it stores a texture or a render target. Each hook is an expression, and an empty one leaves the shader as it is.
+
+| Key | Where it applies | Placeholders |
+|---|---|---|
+| `fetch_result_expression` | Every texture fetch result, before the result swizzle. A weights fetch is left alone. | `{value}` is the fetch, `{slot}` the index of the fetch constant. |
+| `color_output_expression` | Each color output a pixel shader writes, at the end, after the alpha test. | `{value}` is the output, `{index}` its render target index. |
+| `position_output_expression` | The position of a vertex shader, at the end, after the half pixel offset. | `{value}` is the position. |
+
+```toml
+fetch_result_expression = "applyFetchSign({value}, {slot})"
+color_output_expression = "encodeTarget({value}, {index})"
+position_output_expression = "remapPosition({value})"
+```
+
+A fetch with the first rule reads:
+
+```hlsl
+r1.x = applyFetchSign(tfetch2D(s3_Texture2DDescriptorIndex, s3_SamplerDescriptorIndex, r0.xy, float2(0.0, 0.0)), 3).w;
+```
+
+A hook that is not empty holds `{value}` exactly once. The layout fails to load with the key and the number found when it holds it more or less often.
+
+A fetch from the sampler of a [compare rule](#compare-fetch) gets `fetch_result_expression` on its stored value. The compare rewrite calls the function of the rule, which samples the texture itself, so that function applies any conversion the hook would.
+
+The fetch samples once for each `{value}` in its expression, so the expression names it once, as the argument of a function. The functions decide at run time from values the host sets, such as a mask of the slots that hold signed textures in the shared block, so one shader serves every texture and target the game binds to it.
 
 ## Names the Header Provides
 

@@ -1627,6 +1627,86 @@ REX_TEST_CASE("A pixel shader with the alpha test reports the alpha test bit",
   CHECK(report.spec_mask == 0);
 }
 
+REX_TEST_CASE("The fetch result expression takes the place of a texture fetch",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.destination = 1;
+  fetch.constant = 3;
+  fetch.destination_swizzle = FetchSwizzle(kW, kFetchKeep, kFetchKeep, kFetchKeep);
+  TexFetchFields weights;
+  weights.opcode = static_cast<u32>(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
+  weights.destination = 2;
+  Program program;
+  program.Add(Exec(0, 2, Sequence({true, true}), true));
+  program.AddBody(fetch);
+  program.AddBody(weights);
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.fetch_result_expression = "applySign({value}, {slot})";
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, Pixel(), layout, report);
+  REQUIRE(emitted.ok);
+  CHECK(report.fetch_result_expression == 1);
+  CHECK(report.color_output_expression == 0);
+  CHECK(report.position_output_expression == 0);
+  CHECK_HAS(emitted.text,
+            "r1.x = applySign(tfetch2D(s3_Texture2DDescriptorIndex, s3_SamplerDescriptorIndex, "
+            "r0.xy, float2(0.0, 0.0)), 3).w;");
+  CHECK_HAS(emitted.text, "r2.xyzw = getWeights2D(s0_Texture2DDescriptorIndex");
+
+  // An expression with an operator is grouped before the swizzle.
+  layout.fetch_result_expression = "{value} * 2.0";
+  const Emitted grouped = Emit(program, Pixel(), layout);
+  REQUIRE(grouped.ok);
+  CHECK_HAS(grouped.text, "r1.x = (tfetch2D(s3_Texture2DDescriptorIndex");
+  CHECK_HAS(grouped.text, "float2(0.0, 0.0)) * 2.0).w;");
+}
+
+REX_TEST_CASE("The color output expression runs on every color output after the alpha test",
+              "[gpu][shader][hlsl]") {
+  Alu color = VectorOp(AluVectorOpcode::kAdd, 0);
+  color.export_data = true;
+  Fixture fixture = Pixel();
+  fixture.pixel_outputs = kPixelOutputColor0 | kPixelOutputColor2;
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.color_output_expression = "encodeTarget({value}, {index})";
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(One(color), fixture, layout, report);
+  REQUIRE(emitted.ok);
+  CHECK(report.color_output_expression == 2);
+  CHECK(report.fetch_result_expression == 0);
+  CHECK(report.position_output_expression == 0);
+  const size_t clip = emitted.text.find("clip(oC0.w");
+  const size_t first = emitted.text.find("oC0 = encodeTarget(oC0, 0);");
+  REQUIRE(clip != std::string::npos);
+  REQUIRE(first != std::string::npos);
+  CHECK(clip < first);
+  CHECK_HAS(emitted.text, "oC2 = encodeTarget(oC2, 2);");
+  CHECK_LACKS(emitted.text, "oC1 = encodeTarget");
+}
+
+REX_TEST_CASE("The position output expression runs after the half pixel offset",
+              "[gpu][shader][hlsl]") {
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.position_output_expression = "remap({value})";
+  HlslShaderTranslator::RuleReport report;
+  const Emitted emitted =
+      EmitRules(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout, report);
+  REQUIRE(emitted.ok);
+  CHECK(report.position_output_expression == 1);
+  CHECK(report.color_output_expression == 0);
+  const size_t offset = emitted.text.find("oPos.xy += g_HalfPixelOffset * oPos.w;");
+  const size_t remap = emitted.text.find("oPos = remap(oPos);");
+  REQUIRE(offset != std::string::npos);
+  REQUIRE(remap != std::string::npos);
+  CHECK(offset < remap);
+
+  layout.half_pixel_offset = false;
+  const Emitted without_offset = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  REQUIRE(without_offset.ok);
+  CHECK_HAS(without_offset.text, "oPos = remap(oPos);");
+  CHECK_LACKS(without_offset.text, "g_HalfPixelOffset * oPos.w");
+}
+
 REX_TEST_CASE("A vertex fetch with no vertex element is refused", "[gpu][shader][hlsl]") {
   VtxFetchFields fetch;
   Program program;

@@ -11,6 +11,7 @@
 #include "rex_test.h"
 
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <regex>
@@ -263,6 +264,51 @@ REX_TEST_CASE("A placeholder the fetch offset scale does not have is an error th
   auto open = rexglue::cli::ParseShaderBindingLayout("fetch_offset_scale = \"SCALE({slot\"\n");
   REQUIRE_FALSE(open);
   CHECK(Mentions(open.error().message, "never closed"));
+}
+
+REX_TEST_CASE("The output and fetch result hooks are read as expressions", "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
+fetch_result_expression = "applySign({value}, {slot})"
+color_output_expression = "encodeTarget({value}, {index})"
+position_output_expression = "remap({value})"
+)toml");
+  REQUIRE(layout);
+  CHECK(layout->fetch_result_expression == "applySign({value}, {slot})");
+  CHECK(layout->color_output_expression == "encodeTarget({value}, {index})");
+  CHECK(layout->position_output_expression == "remap({value})");
+
+  auto reference = rexglue::cli::ParseShaderBindingLayout("");
+  REQUIRE(reference);
+  CHECK(reference->fetch_result_expression.empty());
+  CHECK(reference->color_output_expression.empty());
+  CHECK(reference->position_output_expression.empty());
+
+  // The position has no index, so the placeholder of the color hook is an error there.
+  auto wrong = rexglue::cli::ParseShaderBindingLayout(
+      "position_output_expression = \"remap({value}, {index})\"\n");
+  REQUIRE_FALSE(wrong);
+  CHECK(Mentions(wrong.error().message, "position_output_expression"));
+  CHECK(Mentions(wrong.error().message, "{index}"));
+}
+
+REX_TEST_CASE("A hook holds the value placeholder exactly once", "[rexglue][shadergen]") {
+  for (const char* key :
+       {"fetch_result_expression", "color_output_expression", "position_output_expression"}) {
+    auto none = rexglue::cli::ParseShaderBindingLayout(std::format("{} = \"identity()\"\n", key));
+    REQUIRE_FALSE(none);
+    CHECK(Mentions(none.error().message, key));
+    CHECK(Mentions(none.error().message, "'{value}' 0 times"));
+
+    auto twice = rexglue::cli::ParseShaderBindingLayout(
+        std::format("{} = \"mix({{value}}, {{value}})\"\n", key));
+    REQUIRE_FALSE(twice);
+    CHECK(Mentions(twice.error().message, key));
+    CHECK(Mentions(twice.error().message, "'{value}' 2 times"));
+
+    auto once =
+        rexglue::cli::ParseShaderBindingLayout(std::format("{} = \"remap({{value}})\"\n", key));
+    CHECK(once);
+  }
 }
 
 REX_TEST_CASE("An unknown key lists the keys the table is allowed to have",

@@ -249,6 +249,28 @@ Result<void> CheckPlaceholders(const std::string& expression, const std::string&
   return {};
 }
 
+/**
+ * Fails when a non-empty expression holds `{name}` any other number of times than once. A hook
+ * that drops the value it wraps, or wraps it twice, is a mistake the layout reports at load.
+ */
+Result<void> CheckPlaceholderOnce(const std::string& expression, std::string_view key,
+                                  std::string_view name) {
+  if (expression.empty()) {
+    return {};
+  }
+  const std::string placeholder = "{" + std::string(name) + "}";
+  size_t found = 0;
+  for (size_t at = expression.find(placeholder); at != std::string::npos;
+       at = expression.find(placeholder, at + placeholder.size())) {
+    ++found;
+  }
+  if (found != 1) {
+    return Fail(std::format("'{}' has the placeholder '{}' {} times. A hook needs it exactly once.",
+                            key, placeholder, found));
+  }
+  return {};
+}
+
 /** Reads a string that the table must have and that must not be empty. */
 Result<void> RequireString(const toml::table& table, std::string_view key,
                            const std::string& context, const SubKeys& keys, std::string& out) {
@@ -732,16 +754,19 @@ struct LayoutKey {
 
 LayoutKey StringKey(const std::string& name, const std::string& comment,
                     std::string ShaderBindingLayout::* member,
-                    const std::vector<std::string_view>& placeholders = {}) {
+                    const std::vector<std::string_view>& placeholders = {}, bool is_hook = false) {
   LayoutKey key;
   key.name = name;
   key.comment = comment;
   key.placeholders = placeholders;
-  key.read = [name, member, placeholders](const toml::table& root,
-                                          ShaderBindingLayout& layout) -> Result<void> {
+  key.read = [name, member, placeholders, is_hook](const toml::table& root,
+                                                   ShaderBindingLayout& layout) -> Result<void> {
     REX_TRY_VOID(ReadString(root, name, std::string(), layout.*member));
     if (!placeholders.empty()) {
       REX_TRY_VOID(CheckPlaceholders(layout.*member, std::string(), name, placeholders));
+    }
+    if (is_hook) {
+      REX_TRY_VOID(CheckPlaceholderOnce(layout.*member, name, "value"));
     }
     return {};
   };
@@ -909,6 +934,20 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     list.push_back(BoolKey("fetch_offset_scale_allow_unused",
                            "Accepts a run in which no fetch has an offset to scale.",
                            &ShaderBindingLayout::fetch_offset_scale_allow_unused));
+    list.push_back(StringKey("fetch_result_expression",
+                             "The float4 expression that takes the place of the result of every "
+                             "texture fetch. Empty keeps the result.",
+                             &ShaderBindingLayout::fetch_result_expression, {"value", "slot"},
+                             true));
+    list.push_back(StringKey("color_output_expression",
+                             "The float4 expression each color output of a pixel shader takes at "
+                             "the end, after the alpha test. Empty keeps the outputs.",
+                             &ShaderBindingLayout::color_output_expression, {"value", "index"},
+                             true));
+    list.push_back(StringKey("position_output_expression",
+                             "The float4 expression the position of a vertex shader takes at the "
+                             "end, after the half pixel offset. Empty keeps it.",
+                             &ShaderBindingLayout::position_output_expression, {"value"}, true));
 
     list.push_back(StringKey("vertex_profile", "The DXC profile of a vertex shader.",
                              &ShaderBindingLayout::vertex_profile));
