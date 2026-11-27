@@ -28,6 +28,9 @@ using xenos::ShaderContainerType;
 
 constexpr char kComponentLetters[] = "xyzw";
 
+constexpr u32 kVertexConstantFileSize = 256;
+constexpr u32 kPixelConstantFileSize = 224;
+
 char GetComponentLetter(SwizzleSource source) {
   return kComponentLetters[static_cast<u32>(source) & 3];
 }
@@ -747,21 +750,32 @@ std::string HlslShaderTranslator::BuildFile() {
   add(std::format("// {} shader hash=0x{:016X} arithmetic={}", is_pixel_ ? "pixel" : "vertex",
                   hash_, is_exact_ ? "exact" : "plain"));
   add(std::format("#include \"{}\"", layout_.header));
+  if (cube_count_) {
+    add(std::format("#if REX_MAX_CUBE_MAP_DIRECTIONS < {}", cube_count_));
+    add(
+        std::format("#error This shader stores {} cube map directions. Define "
+                    "REX_MAX_CUBE_MAP_DIRECTIONS as {} or more.",
+                    cube_count_, cube_count_));
+    add("#endif");
+  }
   add("");
 
   // Stage float constants.
   const xenos::StageConstantBlock& stage =
       is_pixel_ ? layout_.pixel_constants : layout_.vertex_constants;
+  const u32 constant_file_size = is_pixel_ ? kPixelConstantFileSize : kVertexConstantFileSize;
   if (!constants_used_.empty() || !raw_constants_used_.empty()) {
     add("#ifdef __spirv__");
     for (const auto& [first, use] : constants_used_) {
-      const u32 count = use.constant->register_count;
-      if (use.is_indexed) {
+      if (use.is_indexed && first >= constant_file_size) {
+        add(std::format("#define {}(INDEX) ((float4)0.0)", use.name));
+      } else if (use.is_indexed) {
+        const u32 bound = constant_file_size - first;
         add(std::format(
             "#define {0}(INDEX) select((uint)(INDEX) < {1}u, "
             "vk::RawBufferLoad<float4>(g_PushConstants.{2} + ({3} + min((uint)(INDEX), {4}u)) * "
             "16, 0x10), 0.0)",
-            use.name, count, stage.push_member, first, count - 1));
+            use.name, bound, stage.push_member, first, bound - 1));
       } else if (!layout_.trim_output) {
         add(std::format("#define {} vk::RawBufferLoad<float4>(g_PushConstants.{} + {}, 0x10)",
                         use.name, stage.push_member, first * 16));
@@ -789,11 +803,13 @@ std::string HlslShaderTranslator::BuildFile() {
     }
     add("};");
     for (const auto& [first, use] : constants_used_) {
-      if (use.is_indexed) {
-        const u32 count = use.constant->register_count;
+      if (use.is_indexed && first >= constant_file_size) {
+        add(std::format("#define {}(INDEX) ((float4)0.0)", use.name));
+      } else if (use.is_indexed) {
+        const u32 bound = constant_file_size - first;
         add(std::format(
             "#define {0}(INDEX) select((uint)(INDEX) < {1}u, {0}[min((uint)(INDEX), {2}u)], 0.0)",
-            use.name, count, count - 1));
+            use.name, bound, bound - 1));
       }
     }
     add("#endif");

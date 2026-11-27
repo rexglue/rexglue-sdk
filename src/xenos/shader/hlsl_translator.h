@@ -66,7 +66,7 @@ namespace rex::gpu {
  * instruction uses it, plus the instruction's LOD bias. A 1D texture is a 2D texture of height 1,
  * bound in the 2D table and sampled at y = 0.
  *
- * The translation refuses a shader that uses mini fetch, memory export, call or return, dynamic
+ * The translation refuses a shader that uses memory export, call or return, dynamic
  * register indexing, a texture fetch with register gradients or unnormalized coordinates, a texture
  * fetch operation other than tfetch, getWeights and setTexLOD, a vertex element or interpolator
  * the layout lacks, or a loop constant with no literal and no loop constant expression. The error
@@ -349,6 +349,8 @@ class HlslShaderTranslator final : public ShaderTranslator {
    */
   std::vector<std::set<u32>> literal_rewritten_;
   bool uses_cube_ = false;
+  /** The cube operations the shader holds, each of which stores one direction. */
+  u32 cube_count_ = 0;
   bool uses_register_lod_ = false;
   bool reads_loop_address_ = false;
   const Usage* hints_ = nullptr;

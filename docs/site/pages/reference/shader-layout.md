@@ -360,6 +360,8 @@ The emitted files rely on these names, and the reference header defines all of t
 - `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D` and `getWeights3D`, the struct `CubeMapData` and the function `cube`.
 - `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which take an explicit LOD as their last argument, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which take a bias of the computed LOD. See [Texture LOD](#texture-lod).
 
+A cube map operation stores one direction in `CubeMapData`, which holds `REX_MAX_CUBE_MAP_DIRECTIONS` of them, 8 by default. A shader with more cube operations fails to compile with a message that names the number it needs. A project raises the limit with a compile argument, such as `-DREX_MAX_CUBE_MAP_DIRECTIONS=9` in the [`[compile]`](#compile) lists. A cube operation inside a loop counts once, and its later directions overwrite the last slot at run time.
+
 ## Control Flow
 
 The back end emits `if`, `else` and `for` when the jumps and loops of a shader nest, as with forward jumps over a then block, a then block that ends in a jump over an else block, and loop starts paired with loop ends. A shader with any other shape, such as a jump backwards, runs in a `while` loop over a `switch` on a program counter, with the same results.
@@ -379,6 +381,6 @@ A 1D texture is a 2D texture of height 1, as Xenia binds it. Its fetch reads the
 
 ## What the Back End Does Not Translate
 
-The command refuses a shader that uses mini fetch, memory export, call or return, dynamic register indexing, a texture fetch with register gradients or unnormalized coordinates, a fetch operation other than `tfetch`, `getWeights` and `setTexLOD`, or a loop constant with no literal and no `loop_constant_expression`. The refusal names the feature.
+The command refuses a shader that uses memory export, call or return, dynamic register indexing, a texture fetch with register gradients or unnormalized coordinates, a fetch operation other than `tfetch`, `getWeights` and `setTexLOD`, a texture fetch from a fetch constant past the end of the descriptor tables (16 and above with the default `descriptor_table_bytes`), or a loop constant with no literal and no `loop_constant_expression`. The refusal names the feature.
 
 The edge flag and kill vertex exports are ignored. Texture filters and anisotropy are left to the host samplers.

@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <format>
 #include <initializer_list>
 #include <string>
 #include <string_view>
@@ -367,6 +368,24 @@ REX_TEST_CASE("A cube operation keeps the direction for the cube fetch", "[gpu][
   CHECK_HAS(emitted.text, "CubeMapData cubeMapData = (CubeMapData)0;");
 }
 
+REX_TEST_CASE("A shader with cube operations checks the direction limit of the header",
+              "[gpu][shader][hlsl]") {
+  Program program;
+  program.Add(Exec(0, 2, Sequence({false, false}), true));
+  program.AddBody(VectorOp(AluVectorOpcode::kCube));
+  program.AddBody(VectorOp(AluVectorOpcode::kCube, 3));
+  const Emitted emitted = Emit(program, Pixel());
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "#if REX_MAX_CUBE_MAP_DIRECTIONS < 2\n#error ");
+  CHECK_HAS(emitted.text,
+            "cube map directions. Define REX_MAX_CUBE_MAP_DIRECTIONS as 2 or more.\n#endif\n");
+  CHECK(emitted.text.find("#if REX_MAX_CUBE_MAP_DIRECTIONS") > emitted.text.find("#include"));
+
+  const Emitted none = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel());
+  REQUIRE(none.ok);
+  CHECK_LACKS(none.text, "REX_MAX_CUBE_MAP_DIRECTIONS");
+}
+
 REX_TEST_CASE("The kill operations discard when the comparison holds", "[gpu][shader][hlsl]") {
   const Emitted vector = Emit(One(VectorOp(AluVectorOpcode::kKillGt)), Pixel());
   REQUIRE(vector.ok);
@@ -581,11 +600,69 @@ REX_TEST_CASE("An element of a constant array reads by its offset from the first
   const Emitted emitted = Emit(One(alu), fixture);
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "v = g_Matrix(2) * r1;");
-  CHECK_HAS(emitted.text, "#define g_Matrix(INDEX) select((uint)(INDEX) < 4u, vk::RawBufferLoad");
+  CHECK_HAS(emitted.text, "#define g_Matrix(INDEX) select((uint)(INDEX) < 246u, vk::RawBufferLoad");
   CHECK_HAS(emitted.text, "float4 g_Matrix[4] : packoffset(c10);");
   CHECK_HAS(emitted.text,
-            "#define g_Matrix(INDEX) select((uint)(INDEX) < 4u, g_Matrix[min((uint)(INDEX), "
-            "3u)], 0.0)");
+            "#define g_Matrix(INDEX) select((uint)(INDEX) < 246u, g_Matrix[min((uint)(INDEX), "
+            "245u)], 0.0)");
+}
+
+REX_TEST_CASE("An indexed constant read is bounded by the end of the stage constant file",
+              "[gpu][shader][hlsl]") {
+  struct Case {
+    bool pixel;
+    u16 first;
+    const char* spirv;
+    const char* dxil;
+  };
+  const Case cases[] = {
+      {true, 10,
+       "#define g_Pair(INDEX) select((uint)(INDEX) < 214u, vk::RawBufferLoad<float4>"
+       "(g_PushConstants.PixelShaderConstants + (10 + min((uint)(INDEX), 213u)) * 16, 0x10), "
+       "0.0)",
+       "#define g_Pair(INDEX) select((uint)(INDEX) < 214u, g_Pair[min((uint)(INDEX), 213u)], "
+       "0.0)"},
+      {false, 20,
+       "#define g_Pair(INDEX) select((uint)(INDEX) < 236u, vk::RawBufferLoad<float4>"
+       "(g_PushConstants.VertexShaderConstants + (20 + min((uint)(INDEX), 235u)) * 16, 0x10), "
+       "0.0)",
+       "#define g_Pair(INDEX) select((uint)(INDEX) < 236u, g_Pair[min((uint)(INDEX), 235u)], "
+       "0.0)"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.pixel);
+    Fixture fixture = test.pixel ? Pixel() : Fixture{};
+    fixture.constants = {{"g_Pair", ConstantRegisterSet::kFloat, test.first, 2}};
+    Alu alu = VectorOp(AluVectorOpcode::kMul);
+    alu.src1_register = test.first;
+    alu.src1_temp = false;
+    alu.const_0_relative = true;
+    alu.const_address_register_relative = true;
+    const Emitted emitted = Emit(One(alu), fixture);
+    REQUIRE(emitted.ok);
+    CHECK_HAS(emitted.text, test.spirv);
+    CHECK_HAS(emitted.text, test.dxil);
+    CHECK_HAS(emitted.text, std::format("float4 g_Pair[2] : packoffset(c{});", test.first));
+  }
+}
+
+REX_TEST_CASE("An indexed constant that starts past the end of the constant file reads zero",
+              "[gpu][shader][hlsl]") {
+  Fixture fixture = Pixel();
+  fixture.constants = {{"g_Far", ConstantRegisterSet::kFloat, 230, 2}};
+  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  alu.src1_register = 230;
+  alu.src1_temp = false;
+  alu.const_0_relative = true;
+  alu.const_address_register_relative = true;
+  const Emitted emitted = Emit(One(alu), fixture);
+  REQUIRE(emitted.ok);
+  const std::string zero = "#define g_Far(INDEX) ((float4)0.0)";
+  const size_t spirv = emitted.text.find(zero);
+  REQUIRE(spirv != std::string::npos);
+  CHECK(emitted.text.find(zero, spirv + zero.size()) != std::string::npos);
+  CHECK_LACKS(emitted.text, "g_Far(INDEX) select");
+  CHECK_HAS(emitted.text, "float4 g_Far[2] : packoffset(c230);");
 }
 
 REX_TEST_CASE("Every relative operand indexes with the address register", "[gpu][shader][hlsl]") {
@@ -1897,9 +1974,11 @@ REX_TEST_CASE("Memory export is refused", "[gpu][shader][hlsl]") {
   CHECK(emitted.error == "memory export");
 }
 
-REX_TEST_CASE("Mini fetch is refused", "[gpu][shader][hlsl]") {
+REX_TEST_CASE("A mini fetch reads the host input of its own vertex element",
+              "[gpu][shader][hlsl]") {
   Fixture fixture;
-  fixture.elements = {{ShaderUsage::kPosition, 0, 1}};
+  // The full fetch and the mini fetch after it each have a vertex element.
+  fixture.elements = {{ShaderUsage::kPosition, 0, 1}, {ShaderUsage::kTexCoord, 1, 2}};
   VtxFetchFields full;
   full.destination = 1;
   VtxFetchFields mini;
@@ -1910,8 +1989,14 @@ REX_TEST_CASE("Mini fetch is refused", "[gpu][shader][hlsl]") {
   program.AddBody(full);
   program.AddBody(mini);
   const Emitted emitted = Emit(program, fixture);
-  CHECK_FALSE(emitted.ok);
-  CHECK(emitted.error == "mini fetch");
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "r2.xyzw = iTexCoord1;");
+
+  // Without an element of its own the mini fetch is refused like a full fetch.
+  fixture.elements = {{ShaderUsage::kPosition, 0, 1}};
+  const Emitted missing = Emit(program, fixture);
+  CHECK_FALSE(missing.ok);
+  CHECK(missing.error == "the vertex fetch at instruction 2 has no vertex element");
 }
 
 REX_TEST_CASE("Call and return are refused", "[gpu][shader][hlsl]") {
@@ -1967,6 +2052,26 @@ REX_TEST_CASE("Texture fetches the back end cannot express are refused", "[gpu][
     CHECK_FALSE(emitted.ok);
     CHECK(emitted.error == test.expected);
   }
+}
+
+REX_TEST_CASE("A texture fetch from a slot past the descriptor tables is refused",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields last;
+  last.constant = 15;
+  Program fits;
+  fits.Add(Exec(0, 1, Sequence({true}), true));
+  fits.AddBody(last);
+  CHECK(Emit(fits, Pixel()).ok);
+
+  TexFetchFields past;
+  past.constant = 16;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(past);
+  const Emitted emitted = Emit(program, Pixel());
+  CHECK_FALSE(emitted.ok);
+  CHECK_HAS(emitted.error, "fetch constant 16");
+  CHECK_HAS(emitted.error, "slots 0 to 15");
 }
 
 REX_TEST_CASE("A scalar result stores the one value in every component it writes",
@@ -2069,8 +2174,8 @@ REX_TEST_CASE("A single entry inside an array reads the array", "[gpu][shader][h
     CHECK_STATEMENT(emitted.text, "float4 g_mWorld[4] : packoffset(c20);");
     CHECK_LACKS(emitted.text, "edgeColor");
     CHECK_HAS(emitted.text,
-              "#define g_mWorld(INDEX) select((uint)(INDEX) < 4u, vk::RawBufferLoad<float4>"
-              "(g_PushConstants.VertexShaderConstants + (20 + min((uint)(INDEX), 3u)) * 16, "
+              "#define g_mWorld(INDEX) select((uint)(INDEX) < 236u, vk::RawBufferLoad<float4>"
+              "(g_PushConstants.VertexShaderConstants + (20 + min((uint)(INDEX), 235u)) * 16, "
               "0x10), 0.0)");
   }
 }
@@ -2234,7 +2339,7 @@ REX_TEST_CASE("A constant is loaded once at the top on Vulkan", "[gpu][shader][h
   CHECK_LACKS(emitted.text, "#define g_Color");
   CHECK_LACKS(emitted.text, "#define c30");
   // The array keeps its bounded macro, and the Direct3D 12 block is unchanged.
-  CHECK_HAS(emitted.text, "#define g_Matrix(INDEX) select((uint)(INDEX) < 4u, vk::RawBufferLoad");
+  CHECK_HAS(emitted.text, "#define g_Matrix(INDEX) select((uint)(INDEX) < 246u, vk::RawBufferLoad");
   CHECK_STATEMENT(emitted.text, "float4 g_Color : packoffset(c4);");
   CHECK_STATEMENT(emitted.text, "float4 c30 : packoffset(c30);");
 }
@@ -2367,7 +2472,7 @@ REX_TEST_CASE("An operand that is a literal is written as the number",
   CHECK_LACKS(scalar.text, "c20");
 }
 
-REX_TEST_CASE("A relative read indexes an array with the extent of its table entry",
+REX_TEST_CASE("A relative read declares the array with its table extent and bounds it by the file",
               "[gpu][shader][hlsl][trim]") {
   Fixture fixture;
   fixture.constants = {{"g_Matrix", ConstantRegisterSet::kFloat, 10, 8}};
@@ -2379,10 +2484,10 @@ REX_TEST_CASE("A relative read indexes an array with the extent of its table ent
   const Emitted emitted = EmitTrimmed(Two(alu, ReadToPosition(2)), fixture);
   REQUIRE(emitted.ok);
   CHECK_STATEMENT(emitted.text, "float4 g_Matrix[8] : packoffset(c10);");
-  // An index past the extent reads zero, as before.
-  CHECK_STATEMENT(
-      emitted.text,
-      "#define g_Matrix(INDEX) select((uint)(INDEX) < 8u, g_Matrix[min((uint)(INDEX), 7u)], 0.0)");
+  // Index 246 is register 256, past the end of the vertex constant file, and reads 0.
+  CHECK_STATEMENT(emitted.text,
+                  "#define g_Matrix(INDEX) select((uint)(INDEX) < 246u, "
+                  "g_Matrix[min((uint)(INDEX), 245u)], 0.0)");
   CHECK_STATEMENT(emitted.text, "r2.xyzw = g_Matrix(a0) + r1;");
   CHECK_STATEMENT(emitted.text, "int a0 = 0;");
 }

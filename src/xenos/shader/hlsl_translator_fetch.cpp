@@ -50,10 +50,8 @@ bool NeedsGrouping(std::string_view text) {
 void HlslShaderTranslator::ProcessVertexFetchInstruction(
     const ParsedVertexFetchInstruction& instr) {
   const u32 address = instruction_address_++;
-  if (instr.is_mini_fetch) {
-    Refuse("mini fetch");
-    return;
-  }
+  // A mini fetch reads another part of the vertex the full fetch before it addresses. The container
+  // gives it a vertex element of its own, so it binds to its usage's host input like a full fetch.
   const auto elements = container_.GetVertexElements();
   const auto element = std::find_if(
       elements.begin(), elements.end(),
@@ -146,6 +144,13 @@ void HlslShaderTranslator::ProcessTextureFetchInstruction(
   }
   if (attributes.use_register_gradients) {
     Refuse("texture fetch with register gradients");
+    return;
+  }
+  const u32 slot_count = layout_.descriptor_table_bytes / 4;
+  if (instr.operands[1].storage_index >= slot_count) {
+    Refuse(std::format(
+        "texture fetch from fetch constant {}, the descriptor tables hold slots 0 to {}",
+        instr.operands[1].storage_index, slot_count - 1));
     return;
   }
 
