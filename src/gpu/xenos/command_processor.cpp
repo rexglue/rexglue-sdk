@@ -1027,17 +1027,18 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
     }
     if (!matched) {
       PrepareForWait(is_memory, poll_reg_addr, attempts);
+      // The wait field is an upper bound, not a schedule: the packet must return as soon as the
+      // predicate matches and only give up at the timeout. Sleeping the whole requested timeout on
+      // every attempt (the vsync arm) made each attempt cost a full millisecond however early the
+      // value arrived, and attempts on that path were not even counted: Halo 3's eight memory waits
+      // per frame measured 36 to 45 ms of dead time in the command processor with vsync on, against
+      // 1 to 1.5 ms with it off. Back off in growing slices on both arms instead.
+      back_off();
       if (wait >= 0x100) {
-        if (!graphics_system_->IsVSyncEnabled()) {
-          back_off();
-        } else {
-          rex::platform::SleepFor(std::chrono::milliseconds(wait / 0x100));
-        }
         rex::platform::SyncMemory();
-      } else {
-        back_off();
       }
       ReturnFromWait(is_memory, poll_reg_addr, attempts);
+
       if (!worker_running_) {
         return false;
       }
