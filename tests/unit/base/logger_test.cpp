@@ -30,6 +30,7 @@
 #include <rex/logging/logger.h>
 
 #include "base/app_harness.h"
+#include "log_report.h"
 
 REXLOG_CATEGORY(logtest, "Logger test category")
 REXLOG_TABLE(kLogTestTable, logtest)
@@ -124,6 +125,34 @@ REX_TEST_CASE("dropping the guard removes the sink", "[base][logger]") {
   const auto texts = Texts(sink);
   CHECK(std::ranges::contains(texts, std::string("while subscribed")));
   CHECK_FALSE(std::ranges::contains(texts, std::string("after the guard")));
+}
+
+REX_TEST_CASE("a failed test case prints its log lines and a passed one prints none",
+              "[base][logger]") {
+  rex::test::LogReport report;
+  report.Attach();
+  report.Clear();
+  std::ostringstream out;
+  REXLOG_INFO("line of the passing case");
+  report.EndCase(false, out, "passing case");
+  CHECK(out.str().empty());
+  REXLOG_INFO("line of the failing case");
+  report.EndCase(true, out, "failing case");
+  CHECK(out.str().find("'failing case'") != std::string::npos);
+  CHECK(out.str().find("I core line of the failing case\n") != std::string::npos);
+  CHECK(out.str().find("line of the passing case") == std::string::npos);
+  for (size_t index = 0; index < rex::test::LogReport::kMaxLines + 5; ++index) {
+    REXLOG_INFO("bulk line {}", index);
+  }
+  std::ostringstream bulk;
+  report.EndCase(true, bulk, "bulk case");
+  CHECK(bulk.str().find("(2000)") != std::string::npos);
+  CHECK(bulk.str().find("bulk line 4\n") == std::string::npos);
+  CHECK(bulk.str().find("bulk line 2004\n") != std::string::npos);
+  REXLOG_INFO("line for the signal safe print");
+  std::ostringstream fatal;
+  report.TryPrint(fatal, "fatal case");
+  CHECK(fatal.str().find("line for the signal safe print") != std::string::npos);
 }
 
 REX_TEST_CASE("late sink gets the last 4096 lines", "[base][logger]") {
@@ -298,6 +327,7 @@ REX_TEST_CASE("the buffer before the file keeps 65536 lines and counts the rest"
 #if !defined(_WIN32)
 REX_TEST_CASE("one line per sink on Linux", "[base][logger]") {
   ResetLogger();
+  REQUIRE(REX_LOGGER().console.SetText(rex::SettingLayer::kRuntime, "true"));
   rex::test::TempFolder folder("rex_logger_");
   HarnessApp app;
   REQUIRE(app.Start());
