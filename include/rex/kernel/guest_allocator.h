@@ -31,7 +31,6 @@ class GuestHeap;
 namespace rex::kernel {
 
 class GuestAddressSpace;
-class BestFitRangeAllocator;
 class WorkspaceHeap;
 
 /** Profiler pool that the blocks of a guest allocator are reported to. */
@@ -223,10 +222,13 @@ class REX_KERNEL_API WorkspaceHeap : public ITitleWorkspace, public NonCopyable 
   void Free(u32 address) override;
 
  private:
+  /** The free ranges and live blocks of the workspace, kept in host memory. */
+  struct FreeList;
+
   GuestAddressSpace& memory_;
   u32 base_;
   u32 size_;
-  std::unique_ptr<BestFitRangeAllocator> ranges_;
+  std::unique_ptr<FreeList> free_list_;
   mutable std::mutex mutex_;
 };
 
