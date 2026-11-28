@@ -164,12 +164,14 @@ From step 4 until the game unloads, a write to a `kLockedInGame` setting such as
 
 A game can end on its own. The runtime then reports one of these `kernel::TitleExitReason` values.
 
-| Reason | Cause |
-|---|---|
-| `kNormalExit` | The main thread of the game returns. The other guest threads run until the game unloads. |
-| `kHardExit` | The game calls `HalReturnToFirmware`. |
-| `kTitleDataError` | XAM reports that data of the game could not be read from the disc. |
-| `kBugCheck` | The game calls `KeBugCheck` or `KeBugCheckEx`. |
+| Reason | Name | Cause |
+|---|---|---|
+| `kNormalExit` | `normal_exit` | The main thread of the game returns. The other guest threads run until the game unloads. |
+| `kHardExit` | `hard_exit` | The game calls `HalReturnToFirmware`. |
+| `kTitleDataError` | `title_data_error` | XAM reports that data of the game could not be read from the disc. |
+| `kBugCheck` | `bug_check` | The game calls `KeBugCheck` or `KeBugCheckEx`. |
+
+`kernel::GetTitleExitReasonName` returns the name for a log line, and `unknown` for a value outside the enum.
 
 The last three stop every guest thread at once. In every case `TitleApp::OnTitleExit` runs on the UI thread. It does not run when the program unloads the game with `UnloadTitle` or `Shutdown`.
 

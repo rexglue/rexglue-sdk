@@ -77,3 +77,14 @@ REX_TEST_CASE("Unload clears IsTitleLaunched", "[kernel][title_exit]") {
   runtime.Unload();
   CHECK_FALSE(StateOf(runtime).IsTitleLaunched());
 }
+
+REX_TEST_CASE("GetTitleExitReasonName names every reason and unknown outside the enum",
+              "[kernel][title_exit]") {
+  using rex::kernel::GetTitleExitReasonName;
+  using rex::kernel::TitleExitReason;
+  CHECK(GetTitleExitReasonName(TitleExitReason::kNormalExit) == "normal_exit");
+  CHECK(GetTitleExitReasonName(TitleExitReason::kHardExit) == "hard_exit");
+  CHECK(GetTitleExitReasonName(TitleExitReason::kTitleDataError) == "title_data_error");
+  CHECK(GetTitleExitReasonName(TitleExitReason::kBugCheck) == "bug_check");
+  CHECK(GetTitleExitReasonName(static_cast<TitleExitReason>(200)) == "unknown");
+}
