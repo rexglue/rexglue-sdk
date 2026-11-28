@@ -27,7 +27,7 @@ Global options go before or after the command name.
 | Option | Meaning |
 |---|---|
 | `--version` | Prints the SDK version and the license of the tool, and exits. |
-| `--log-level LEVEL` | Sets the log level to `trace`, `dev`, `debug`, `info`, `warn`, `error`, `critical` or `off`, ignoring case. Any other value fails before the command runs, unless `--verbose` is also passed. The default is `info`. See [Logging](../app/logging.md). |
+| `--log-level LEVEL` | Sets the log level to `trace`, `dev`, `debug`, `info`, `warn`, `error`, `critical` or `off`, ignoring case. Any other value fails before the command runs, unless `--verbose` is also passed. The default is `info`. Without this option or `--verbose`, lines from the SDK show only at `warn` and above, and lines from the tool itself show at `info`. See [Logging](../app/logging.md). |
 | `--log-file PATH` | Appends the log to this file in addition to the terminal. |
 | `-v`, `--verbose` | Sets the level to `trace`. Overrides `--log-level`. |
 | `-f`, `--force` | Overrides the checks of `init` and `codegen`, as listed below. |
