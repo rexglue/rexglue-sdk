@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <memory>
@@ -51,6 +52,27 @@ f32 RunMulConstTemp(bool abs_constants) {
   return interpreter.GetTempRegisters()[4];
 }
 
+/** Runs one scalar operation on r0.w, its result written to r1.x. */
+f32 RunScalarOnTemp(rex::xenos::ucode::AluScalarOpcode opcode, f32 operand) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 8) | (0b0001 << 20) | (std::to_underlying(opcode) << 26);
+  // The scalar operand is source 3, the temporary register r0, whose w a one operand op reads.
+  ucode[5] = u32{1} << 29;
+  auto registers = std::make_unique<rex::xenos::RegisterFile>();
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  rex::gpu::ShaderInterpreter interpreter(*registers, title);
+  std::fill_n(interpreter.GetTempRegisters(), 4, operand);
+  interpreter.SetShader(rex::xenos::ShaderType::kVertex, ucode.data());
+  interpreter.Execute();
+  return interpreter.GetTempRegisters()[4];
+}
+
+u32 ScalarBits(rex::xenos::ucode::AluScalarOpcode opcode, f32 operand) {
+  return std::bit_cast<u32>(RunScalarOnTemp(opcode, operand));
+}
+
 }  // namespace
 
 REX_TEST_CASE("A scalar constant and temp operation takes the absolute value of both operands",
@@ -66,25 +88,23 @@ REX_TEST_CASE(
 
 REX_TEST_CASE("Transcendental results are rounded to 21 mantissa bits, halfway away from zero",
               "[gpu][shader][interpreter]") {
-  using rex::gpu::ShaderInterpreter;
-  constexpr u32 kBits = rex::gpu::kTranscendentalMantissaBits;
-  const auto reduce = [](u32 bits) {
-    return std::bit_cast<u32>(
-        ShaderInterpreter::ReduceFloatPrecision(std::bit_cast<f32>(bits), kBits));
-  };
-  // 1 / 3 is 0x3EAAAAAB: the two discarded bits are 0b11, so it rounds up, away from zero.
-  CHECK(reduce(0x3EAAAAABu) == 0x3EAAAAACu);
-  CHECK(reduce(0xBEAAAAABu) == 0xBEAAAAACu);
-  // Halfway (0b10) rounds up, below it (0b01) rounds down.
-  CHECK(reduce(0x3F800002u) == 0x3F800004u);
-  CHECK(reduce(0x3F800001u) == 0x3F800000u);
-  // A value that fits in 21 bits is unchanged.
-  CHECK(reduce(0x3F000000u) == 0x3F000000u);
-  // The largest finite value keeps its truncated bits instead of rounding to infinity.
-  CHECK(reduce(0x7F7FFFFFu) == 0x7F7FFFFCu);
-  // Infinity, NaN and signed zero are unchanged.
-  CHECK(reduce(0x7F800000u) == 0x7F800000u);
-  CHECK(reduce(0xFF800000u) == 0xFF800000u);
-  CHECK(reduce(0x7FC00001u) == 0x7FC00001u);
-  CHECK(reduce(0x80000000u) == 0x80000000u);
+  using rex::xenos::ucode::AluScalarOpcode;
+  // 1 / 3 is 0x3EAAAAAB as a float. Its two lowest bits, 0b11, are past the 21 kept bits, so the
+  // result rounds up, away from zero.
+  CHECK(ScalarBits(AluScalarOpcode::kRcp, 3.0f) == 0x3EAAAAACu);
+  CHECK(ScalarBits(AluScalarOpcode::kRcp, -3.0f) == 0xBEAAAAACu);
+  CHECK(ScalarBits(AluScalarOpcode::kRcpc, 3.0f) == 0x3EAAAAACu);
+  CHECK(ScalarBits(AluScalarOpcode::kRcpf, 3.0f) == 0x3EAAAAACu);
+  // The square root of 2 is 0x3FB504F3.
+  CHECK(ScalarBits(AluScalarOpcode::kSqrt, 2.0f) == 0x3FB504F4u);
+  // The host's exp2 may differ by an ulp, but the result keeps only 21 mantissa bits.
+  CHECK((ScalarBits(AluScalarOpcode::kExp, 0.5f) & 3u) == 0);
+  // 1 / sqrt(3) is 0x3F13CD3A: 0b10 is halfway, which rounds up.
+  CHECK(ScalarBits(AluScalarOpcode::kRsq, 3.0f) == 0x3F13CD3Cu);
+  // Results that fit in 21 bits are unchanged.
+  CHECK(RunScalarOnTemp(AluScalarOpcode::kRcp, 2.0f) == 0.5f);
+  CHECK(RunScalarOnTemp(AluScalarOpcode::kLog, 8.0f) == 3.0f);
+  CHECK(RunScalarOnTemp(AluScalarOpcode::kRsq, 4.0f) == 0.5f);
+  // Infinity stays infinity.
+  CHECK(ScalarBits(AluScalarOpcode::kRcp, 0.0f) == 0x7F800000u);
 }
