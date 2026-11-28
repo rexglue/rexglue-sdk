@@ -218,11 +218,22 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
   std::vector<std::string> warnings;
   {
     const rex::ScopeGuard log_warnings([&warnings] { detail::LogWarnings(warnings); });
-    std::lock_guard lock(mutex_);
-    if (IsContentOpen(content_data)) {
-      return Err<kernel::XCONTENT_AGGREGATE_DATA>(filesystem::BuildError(
-          filesystem::FileSystemError::kExists, std::format("'{}' is open", package_name)));
+    {
+      std::unique_lock lock(mutex_);
+      install_done_.wait(lock, [&] { return !IsInstalling(install_path); });
+      if (IsContentOpen(content_data)) {
+        return Err<kernel::XCONTENT_AGGREGATE_DATA>(filesystem::BuildError(
+            filesystem::FileSystemError::kExists, std::format("'{}' is open", package_name)));
+      }
+      installing_.push_back(install_path);
     }
+    const rex::ScopeGuard finish_install([this, &install_path] {
+      {
+        std::lock_guard lock(mutex_);
+        std::erase(installing_, install_path);
+      }
+      install_done_.notify_all();
+    });
 
     std::error_code ec;
     if (options.extract) {
@@ -293,7 +304,8 @@ Result<void> ContentManager::SetContentEnabled(const kernel::XCONTENT_AGGREGATE_
   std::vector<std::string> warnings;
   {
     const rex::ScopeGuard log_warnings([&warnings] { detail::LogWarnings(warnings); });
-    std::lock_guard lock(mutex_);
+    std::unique_lock lock(mutex_);
+    install_done_.wait(lock, [&] { return !IsInstalling(ResolvePackagePath(0, resolved)); });
     if (!std::filesystem::exists(ResolvePackagePath(0, resolved))) {
       return Err(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
     }
@@ -326,6 +338,7 @@ std::vector<InstalledPackage> ContentManager::ListInstalledPackages(u32 title_id
     }
     title_id = *running;
   }
+  WaitForInstalls();
   std::vector<InstalledPackage> result;
   const std::filesystem::path headers_root =
       detail::ResolveChain(root_path_, kInstalledXuidDirName, std::format("{:08X}", title_id),

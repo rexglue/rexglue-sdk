@@ -177,6 +177,7 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
     title_id = this->GetTitleID();
   }
 
+  WaitForInstalls();
   auto package_root = ResolvePackageRoot(xuid, content_type, title_id);
   std::error_code ec;
   for (const auto& child : std::filesystem::directory_iterator(package_root, ec)) {
@@ -224,6 +225,7 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
 }
 
 bool ContentManager::HasContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
+  WaitForInstall(ResolvePackagePath(xuid, data));
   const u32 title_id =
       data.title_id == kernel::kRunningTitleID ? GetTitleID() : static_cast<u32>(data.title_id);
   if (!IsContentEnabled(title_id, data.content_type, data.GetFileName())) {
@@ -266,6 +268,7 @@ Result<void> ContentManager::WriteContentHeaderFile(u64 xuid, kernel::XCONTENT_A
 Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ReadContentHeaderFile(
     const std::string_view file_name, u64 xuid, u32 title_id,
     rex::kernel::XContentType content_type) const {
+  WaitForInstalls();
   auto header_file_path = ResolvePackageHeaderPath(file_name, xuid, title_id, content_type);
   constexpr u32 kHeaderSize = sizeof(kernel::XCONTENT_AGGREGATE_DATA);
 
@@ -293,6 +296,7 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ReadContentHeaderFile(
 
 Result<void> ContentManager::CreateContent(const std::string_view root_name, u64 xuid,
                                            const kernel::XCONTENT_AGGREGATE_DATA& data) {
+  WaitForInstall(ResolvePackagePath(xuid, data));
   {
     std::lock_guard lock(mutex_);
     if (open_packages_.count(string::StringKeyIgnoreCase(root_name))) {
@@ -322,6 +326,7 @@ Result<void> ContentManager::CreateContent(const std::string_view root_name, u64
 
 Result<u32> ContentManager::OpenContent(const std::string_view root_name, u64 xuid,
                                         const kernel::XCONTENT_AGGREGATE_DATA& data) {
+  WaitForInstall(ResolvePackagePath(xuid, data));
   {
     std::lock_guard lock(mutex_);
     if (open_packages_.count(string::StringKeyIgnoreCase(root_name))) {
@@ -372,7 +377,8 @@ Result<std::vector<u8>> ContentManager::GetContentThumbnail(
     u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
   auto package_path = ResolvePackagePath(xuid, data);
   auto thumb_path = package_path / detail::kThumbnailFileName;
-  std::lock_guard lock(mutex_);
+  std::unique_lock lock(mutex_);
+  install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
   if (std::filesystem::exists(thumb_path)) {
     return platform::ReadHostFile(thumb_path);
   } else {
@@ -384,7 +390,8 @@ Result<void> ContentManager::SetContentThumbnail(u64 xuid,
                                                  const kernel::XCONTENT_AGGREGATE_DATA& data,
                                                  std::vector<u8> buffer) {
   auto package_path = ResolvePackagePath(xuid, data);
-  std::lock_guard lock(mutex_);
+  std::unique_lock lock(mutex_);
+  install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
   std::filesystem::create_directories(package_path);
   if (std::filesystem::exists(package_path)) {
     auto thumb_path = package_path / detail::kThumbnailFileName;
@@ -410,7 +417,8 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
   std::vector<std::string> warnings;
   {
     const rex::ScopeGuard log_warnings([&warnings] { detail::LogWarnings(warnings); });
-    std::lock_guard lock(mutex_);
+    std::unique_lock lock(mutex_);
+    install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
 
     if (IsContentOpen(data)) {
       return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
@@ -460,6 +468,20 @@ std::unique_ptr<ContentPackage> ContentManager::DetachPackage(const std::string_
   std::unique_ptr<ContentPackage> package = std::move(it->second);
   open_packages_.erase(it);
   return package;
+}
+
+void ContentManager::WaitForInstall(const std::filesystem::path& install_path) const {
+  std::unique_lock lock(mutex_);
+  install_done_.wait(lock, [&] { return !IsInstalling(install_path); });
+}
+
+void ContentManager::WaitForInstalls() const {
+  std::unique_lock lock(mutex_);
+  install_done_.wait(lock, [&] { return installing_.empty(); });
+}
+
+bool ContentManager::IsInstalling(const std::filesystem::path& install_path) const {
+  return std::ranges::find(installing_, install_path) != installing_.end();
 }
 
 bool ContentManager::IsContentOpen(const kernel::XCONTENT_AGGREGATE_DATA& data) const {

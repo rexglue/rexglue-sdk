@@ -12,6 +12,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -170,6 +171,9 @@ class ContentManager final : public rex::xam::IContentManager {
   std::vector<EnableEntry>& LoadEnableEntriesLocked(std::vector<std::string>& warnings) const;
   void SaveEnableEntriesLocked(std::vector<std::string>& warnings) const;
   void NotifyContentChanged();
+  bool IsInstalling(const std::filesystem::path& install_path) const;
+  void WaitForInstall(const std::filesystem::path& install_path) const;
+  void WaitForInstalls() const;
 
   std::unique_ptr<ContentPackage> DetachPackage(const std::string_view root_name);
 
@@ -183,6 +187,8 @@ class ContentManager final : public rex::xam::IContentManager {
                      string::StringKeyIgnoreCase::Hash>
       open_packages_;
   mutable std::optional<std::vector<EnableEntry>> enable_entries_;
+  std::vector<std::filesystem::path> installing_;
+  mutable std::condition_variable_any install_done_;
   std::vector<std::pair<u64, std::shared_ptr<rex::MoveOnlyFunction<void()>>>> listeners_;
   u64 listener_serial_ = 0;
 };
