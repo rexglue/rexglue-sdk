@@ -110,6 +110,8 @@ std::unique_ptr<rex::IDriver> CreateFake() {
 
 class FakeProvider final : public rex::IModule, public rex::IDriverModule {
  public:
+  REX_MODULE_SERVES(rex::IDriverModule)
+
   std::string_view GetName() const override { return "fake"; }
   rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
   void Disconnect() override {}

@@ -186,9 +186,8 @@ REX_DECLARE_INTERFACE(IModule, 2)
 
   /**
    * Lists the interfaces this module serves besides IModule. REX_MODULE_SERVES defines it. A
-   * single lookup asks only the module that lists the name. A module that answers a name it does
-   * not list is found only when no module lists that name. FindAll asks every module. The host logs
-   * a warning once for each name a module answers without listing.
+   * module must list every interface it serves. A lookup and FindAll ask only the modules that
+   * list the name, so an unlisted interface is never found.
    *
    * @return The served interfaces. Empty by default.
    */

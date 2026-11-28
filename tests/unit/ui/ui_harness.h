@@ -195,6 +195,8 @@ inline std::unique_ptr<IDriver> CreateFakeUI() {
 
 class FakeUIProvider final : public IModule, public IDriverModule {
  public:
+  REX_MODULE_SERVES(IDriverModule)
+
   std::string_view GetName() const override { return "fake_ui"; }
   Result<void> Connect(IInterfaceFactory&) override { return {}; }
   void Disconnect() override {}

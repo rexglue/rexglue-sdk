@@ -44,6 +44,11 @@ class InitModule final : public rex::IModule, public IInitExample {
 
   std::string_view GetName() const override { return name_; }
   std::span<const rex::InterfaceType> GetRequiredInterfaces() const override { return required; }
+  std::span<const rex::InterfaceType> GetServedInterfaces() const override {
+    static constexpr rex::InterfaceType kServed[] = {IInitExample::kInterface};
+    return serves_ ? std::span<const rex::InterfaceType>(kServed)
+                   : std::span<const rex::InterfaceType>();
+  }
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     events_.push_back("connect " + name_);
     kept = &factory;

@@ -38,7 +38,7 @@ The name is the qualified type name, such as `rex::kernel::IObjectTable`, so the
 
 Any code can call `REX_INTERFACE(T)` from `rex/module.h` to get an interface that a module serves, such as `REX_INTERFACE(IAudioSystem)`. It returns null in these cases:
 
-- No module serves the interface.
+- No module lists the interface. A module must list every interface it serves, and a lookup asks only the modules that list the name, so an unlisted interface is never found.
 - The app has not connected the modules yet. This includes `App::OnConfigure`, where the `App` getters such as `GetAudio` work instead.
 - `rex::Stop` has run.
 

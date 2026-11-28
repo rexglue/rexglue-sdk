@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <format>
 #include <functional>
-#include <mutex>
 
 #include <rex/platform/dynlib.h>
 #include <rex/platform/file.h>
@@ -64,18 +63,6 @@ IInterface* Ask(Entry& entry, const InterfaceType& listed) {
   return entry.module->QueryInterface(listed.name, listed.version);
 }
 
-/** Asks the entry for a name it may not list. The name is copied so it ends in NUL. */
-IInterface* Query(Entry& entry, std::string_view name, u32 version) {
-  if (Matches(IModule::kInterface, name, version)) {
-    return entry.module;
-  }
-  if (entry.create) {
-    const std::string text(name);
-    return entry.create(text.c_str(), version);
-  }
-  return entry.module->QueryInterface(name, version);
-}
-
 }  // namespace
 
 struct ModuleGroup::State {
@@ -96,8 +83,6 @@ struct ModuleGroup::State {
 
   /** The private types of the host and of every module, rebuilt when either list changes. */
   std::vector<InterfaceType> private_types;
-  std::mutex warned_mutex;
-  std::vector<std::string> warned;
 
   void RebuildPrivate() {
     private_types.clear();
@@ -120,24 +105,9 @@ struct ModuleGroup::State {
         private_types, [&](const InterfaceType& type) { return Matches(type, name, version); });
   }
 
-  /** Logs once for each name that a module answered without listing it. */
-  void WarnUnlisted(const Entry& entry, std::string_view name, u32 version) {
-    const std::string key = std::format("{} {}", name, version);
-    {
-      std::lock_guard lock(warned_mutex);
-      if (std::ranges::find(warned, key) != warned.end()) {
-        return;
-      }
-      warned.push_back(key);
-    }
-    REXLOG_WARN("module '{}' answered {} version {} without listing it as served", entry.label,
-                name, version);
-  }
-
   /**
    * Finds the first answer among the candidates in list order. Only a module that lists the name
-   * is asked. When no candidate lists it, every candidate is asked, so a module that answers a
-   * name it does not list is found and reported once.
+   * is asked, so a name no candidate lists is not found.
    *
    * @param name The interface name.
    * @param version The interface version.
@@ -147,34 +117,16 @@ struct ModuleGroup::State {
   template <typename Each>
   IInterface* Lookup(std::string_view name, u32 version, Each&& each) {
     IInterface* found = nullptr;
-    bool listed_any = false;
     each([&](Entry& entry) {
       if (const InterfaceType* listed = Listed(entry, name, version)) {
-        listed_any = true;
         found = Ask(entry, *listed);
-        return found != nullptr;
-      }
-      return false;
-    });
-    if (found || listed_any) {
-      return found;
-    }
-    each([&](Entry& entry) {
-      found = Query(entry, name, version);
-      if (found) {
-        WarnUnlisted(entry, name, version);
       }
       return found != nullptr;
     });
     return found;
   }
 
-  /**
-   * Collects the answer of every candidate. A module that lists the name is asked with the listed
-   * name. A module that does not list it is asked with a copy of the name, and the host logs a
-   * warning once when it answers. A caller that wants every provider runs once at startup, so no
-   * module is skipped.
-   */
+  /** Collects the answer of every candidate that lists the name, in list order. */
   template <typename Each>
   std::vector<IInterface*> Collect(std::string_view name, u32 version, Each&& each) {
     std::vector<IInterface*> found;
@@ -183,9 +135,6 @@ struct ModuleGroup::State {
         if (IInterface* iface = Ask(entry, *listed)) {
           found.push_back(iface);
         }
-      } else if (IInterface* iface = Query(entry, name, version)) {
-        WarnUnlisted(entry, name, version);
-        found.push_back(iface);
       }
       return false;
     });

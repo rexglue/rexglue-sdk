@@ -156,6 +156,8 @@ std::unique_ptr<rex::IDriver> CreatePlain() {
 
 class FakeGraphicsProvider final : public rex::IModule, public rex::IDriverModule {
  public:
+  REX_MODULE_SERVES(rex::IDriverModule)
+
   std::string_view GetName() const override { return "fake_graphics"; }
   rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
   void Disconnect() override {}
