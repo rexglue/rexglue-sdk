@@ -206,7 +206,7 @@ A shutdown starts with a request, and the program then calls `App::Shutdown`, wh
 
 `App::Shutdown` runs these steps:
 
-1. `OnStop` runs. `TitleApp::OnStop` ends the frame loop, cancels open prompts and calls `TitleRuntime::Unload`.
+1. `OnStop` runs. `TitleApp::OnStop` ends the frame loop, cancels open prompts and calls `TitleRuntime::Unload`. A subclass can override `OnStop` to drop what it holds from the title, such as a cached guest memory pointer. The override calls `TitleApp::OnStop()` first.
 2. The unload waits for every guest thread to stop. See [Stopping a Thread](../runtime/kernel.md#stopping-a-thread).
 3. If `OnInit` finished, `OnShutdown` runs. Logging and settings work here.
 4. `OnRelease` runs. `TitleApp::OnRelease` shuts down COM on Windows.

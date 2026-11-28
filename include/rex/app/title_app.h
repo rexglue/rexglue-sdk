@@ -89,7 +89,12 @@ class REX_APP_API TitleApp : public App {
    */
   platform::CrashReporterOptions GetCrashOptions() override;
 
-  void OnStop() final;
+  /**
+   * Ends the frame loop, cancels open prompts and unloads the title. An override calls
+   * TitleApp::OnStop() first, so the guest threads are stopped and guest memory is freed when the
+   * rest of the override runs.
+   */
+  void OnStop() override;
 
   void OnRelease() override;
 
