@@ -26,6 +26,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/platform/file.h>
 #include <rex/string/text.h>
+#include <rex/utility.h>
 #include <rex/xam/device.h>
 #include <rex/xam/user_profile.h>
 #include <rex/filesystem/file_system_factory.h>
@@ -101,7 +102,8 @@ std::string WriteManifest(const PackageInfo& info,
   return text.str();
 }
 
-std::optional<toml::table> ParseHostToml(const std::filesystem::path& path) {
+std::optional<toml::table> ParseHostToml(const std::filesystem::path& path,
+                                         std::vector<std::string>& warnings) {
   auto bytes = platform::ReadHostFile(path);
   if (!bytes) {
     return std::nullopt;
@@ -110,13 +112,16 @@ std::optional<toml::table> ParseHostToml(const std::filesystem::path& path) {
     return toml::parse(
         std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()));
   } catch (const toml::parse_error& error) {
-    REXSYS_WARN("'{}' is not read, {}", rex::string::PathToUTF8(path), error.what());
+    warnings.push_back(
+        std::format("'{}' is not read, {}", rex::string::PathToUTF8(path), error.what()));
     return std::nullopt;
   }
 }
 
 std::optional<PackageManifest> ReadManifest(const std::filesystem::path& path) {
-  const std::optional<toml::table> table = ParseHostToml(path);
+  std::vector<std::string> warnings;
+  const std::optional<toml::table> table = ParseHostToml(path, warnings);
+  detail::LogWarnings(warnings);
   if (!table) {
     return std::nullopt;
   }
@@ -155,6 +160,12 @@ std::optional<PackageManifest> ReadManifest(const std::filesystem::path& path) {
 }
 
 }  // namespace
+
+void detail::LogWarnings(const std::vector<std::string>& warnings) {
+  for (const std::string& warning : warnings) {
+    REXSYS_WARN("{}", warning);
+  }
+}
 
 Result<PackageInfo> ContentManager::InspectPackage(
     const std::filesystem::path& package_path) const {
@@ -204,7 +215,9 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
 
   const std::filesystem::path install_path = ResolvePackagePath(0, content_data);
 
+  std::vector<std::string> warnings;
   {
+    const rex::ScopeGuard log_warnings([&warnings] { detail::LogWarnings(warnings); });
     std::lock_guard lock(mutex_);
     if (IsContentOpen(content_data)) {
       return Err<kernel::XCONTENT_AGGREGATE_DATA>(filesystem::BuildError(
@@ -241,7 +254,8 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
       if (auto written =
               platform::WriteHostFile(install_path / detail::kThumbnailFileName, info.thumbnail);
           !written) {
-        REXSYS_WARN("the thumbnail write failed, {}", written.error().GetDescription());
+        warnings.push_back(
+            std::format("the thumbnail write failed, {}", written.error().GetDescription()));
       }
     }
 
@@ -276,12 +290,14 @@ Result<void> ContentManager::SetContentEnabled(const kernel::XCONTENT_AGGREGATE_
     }
     resolved.title_id = *running;
   }
+  std::vector<std::string> warnings;
   {
+    const rex::ScopeGuard log_warnings([&warnings] { detail::LogWarnings(warnings); });
     std::lock_guard lock(mutex_);
     if (!std::filesystem::exists(ResolvePackagePath(0, resolved))) {
       return Err(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
     }
-    std::vector<EnableEntry>& entries = LoadEnableEntriesLocked();
+    std::vector<EnableEntry>& entries = LoadEnableEntriesLocked(warnings);
     const std::string file_name = resolved.GetFileName();
     auto entry = std::ranges::find_if(entries, [&](const EnableEntry& candidate) {
       return candidate.title_id == resolved.title_id &&
@@ -296,7 +312,7 @@ Result<void> ContentManager::SetContentEnabled(const kernel::XCONTENT_AGGREGATE_
     } else {
       entries.push_back({resolved.title_id, resolved.content_type, file_name, xuid, enabled});
     }
-    SaveEnableEntriesLocked();
+    SaveEnableEntriesLocked(warnings);
   }
   NotifyContentChanged();
   return Ok();
@@ -403,13 +419,20 @@ std::optional<u32> ContentManager::FindRunningTitleID() const {
 
 bool ContentManager::IsContentEnabled(u32 title_id, kernel::XContentType content_type,
                                       std::string_view file_name) const {
-  std::lock_guard lock(mutex_);
-  return IsContentEnabledLocked(title_id, content_type, file_name);
+  std::vector<std::string> warnings;
+  bool enabled;
+  {
+    std::lock_guard lock(mutex_);
+    enabled = IsContentEnabledLocked(title_id, content_type, file_name, warnings);
+  }
+  detail::LogWarnings(warnings);
+  return enabled;
 }
 
 bool ContentManager::IsContentEnabledLocked(u32 title_id, kernel::XContentType content_type,
-                                            std::string_view file_name) const {
-  const std::vector<EnableEntry>& entries = LoadEnableEntriesLocked();
+                                            std::string_view file_name,
+                                            std::vector<std::string>& warnings) const {
+  const std::vector<EnableEntry>& entries = LoadEnableEntriesLocked(warnings);
   const u64 profile = user_profile_.GetXUID();
   std::optional<bool> all_profiles;
   for (const EnableEntry& entry : entries) {
@@ -430,7 +453,8 @@ std::filesystem::path ContentManager::GetEnableStatePath() const {
   return root_path_.empty() ? std::filesystem::path{} : root_path_ / kEnableStateFileName;
 }
 
-std::vector<ContentManager::EnableEntry>& ContentManager::LoadEnableEntriesLocked() const {
+std::vector<ContentManager::EnableEntry>& ContentManager::LoadEnableEntriesLocked(
+    std::vector<std::string>& warnings) const {
   if (enable_entries_) {
     return *enable_entries_;
   }
@@ -439,7 +463,7 @@ std::vector<ContentManager::EnableEntry>& ContentManager::LoadEnableEntriesLocke
   if (path.empty()) {
     return entries;
   }
-  const std::optional<toml::table> table = ParseHostToml(path);
+  const std::optional<toml::table> table = ParseHostToml(path, warnings);
   if (!table) {
     return entries;
   }
@@ -473,7 +497,7 @@ std::vector<ContentManager::EnableEntry>& ContentManager::LoadEnableEntriesLocke
   return entries;
 }
 
-void ContentManager::SaveEnableEntriesLocked() const {
+void ContentManager::SaveEnableEntriesLocked(std::vector<std::string>& warnings) const {
   const std::filesystem::path path = GetEnableStatePath();
   if (path.empty() || !enable_entries_) {
     return;
@@ -495,7 +519,8 @@ void ContentManager::SaveEnableEntriesLocked() const {
   std::ostringstream text;
   text << table;
   if (auto written = platform::WriteHostFile(path, text.str()); !written) {
-    REXSYS_WARN("the content state is not saved, {}", written.error().GetDescription());
+    warnings.push_back(
+        std::format("the content state is not saved, {}", written.error().GetDescription()));
   }
 }
 

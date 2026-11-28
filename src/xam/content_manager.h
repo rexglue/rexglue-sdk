@@ -52,6 +52,9 @@ std::filesystem::path ResolveChain(std::filesystem::path path, const Names&... n
   return path;
 }
 
+/** Writes each text as a Warn line, called after the lock that guarded the work is released. */
+void LogWarnings(const std::vector<std::string>& warnings);
+
 }  // namespace detail
 
 class ContentPackage {
@@ -162,10 +165,10 @@ class ContentManager final : public rex::xam::IContentManager {
   bool IsContentEnabled(u32 title_id, kernel::XContentType content_type,
                         std::string_view file_name) const;
   bool IsContentEnabledLocked(u32 title_id, kernel::XContentType content_type,
-                              std::string_view file_name) const;
+                              std::string_view file_name, std::vector<std::string>& warnings) const;
   std::filesystem::path GetEnableStatePath() const;
-  std::vector<EnableEntry>& LoadEnableEntriesLocked() const;
-  void SaveEnableEntriesLocked() const;
+  std::vector<EnableEntry>& LoadEnableEntriesLocked(std::vector<std::string>& warnings) const;
+  void SaveEnableEntriesLocked(std::vector<std::string>& warnings) const;
   void NotifyContentChanged();
 
   std::unique_ptr<ContentPackage> DetachPackage(const std::string_view root_name);

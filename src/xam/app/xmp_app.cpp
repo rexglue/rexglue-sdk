@@ -137,11 +137,13 @@ kernel::X_HRESULT XMPApp::XMPDeleteTitlePlaylist(u32 playlist_handle) {
   {
     std::lock_guard lock(mutex_);
     auto it = playlists_.find(playlist_handle);
-    if (it == playlists_.end()) {
-      REXXAM_FAIL(kernel::X_E_NOTFOUND, "Playlist {:08X} not found", playlist_handle);
+    if (it != playlists_.end()) {
+      playlist = std::move(it->second);
+      playlists_.erase(it);
     }
-    playlist = std::move(it->second);
-    playlists_.erase(it);
+  }
+  if (!playlist) {
+    REXXAM_FAIL(kernel::X_E_NOTFOUND, "Playlist {:08X} not found", playlist_handle);
   }
   if (playlist.get() == active_playlist_) {
     XMPStop(0);
@@ -155,10 +157,12 @@ kernel::X_HRESULT XMPApp::XMPPlayTitlePlaylist(u32 playlist_handle, u32 song_han
   {
     std::lock_guard lock(mutex_);
     auto it = playlists_.find(playlist_handle);
-    if (it == playlists_.end()) {
-      REXXAM_FAIL(kernel::X_E_NOTFOUND, "Playlist {:08X} not found", playlist_handle);
+    if (it != playlists_.end()) {
+      playlist = it->second.get();
     }
-    playlist = it->second.get();
+  }
+  if (!playlist) {
+    REXXAM_FAIL(kernel::X_E_NOTFOUND, "Playlist {:08X} not found", playlist_handle);
   }
 
   if (playback_client_ == PlaybackClient::kSystem) {

@@ -407,7 +407,9 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
   const u32 title_id =
       data.title_id == kernel::kRunningTitleID ? GetTitleID() : static_cast<u32>(data.title_id);
 
+  std::vector<std::string> warnings;
   {
+    const rex::ScopeGuard log_warnings([&warnings] { detail::LogWarnings(warnings); });
     std::lock_guard lock(mutex_);
 
     if (IsContentOpen(data)) {
@@ -425,13 +427,13 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
     bool header_removed = std::filesystem::remove(header_path, ec2);
     std::filesystem::remove(manifest_path, ec2);
 
-    std::vector<EnableEntry>& entries = LoadEnableEntriesLocked();
+    std::vector<EnableEntry>& entries = LoadEnableEntriesLocked(warnings);
     const std::string file_name = data.GetFileName();
     if (std::erase_if(entries, [&](const EnableEntry& entry) {
           return entry.title_id == title_id && entry.content_type == data.content_type &&
                  entry.file_name == file_name;
         }) != 0) {
-      SaveEnableEntriesLocked();
+      SaveEnableEntriesLocked(warnings);
     }
 
     if (dir_removed == 0 && !header_removed) {

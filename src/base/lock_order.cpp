@@ -69,4 +69,16 @@ void PopLockRank(LockRank rank) {
 #endif
 }
 
+bool IsLeafLockHeld() {
+#if defined(REXGLUE_LOCK_RANK_CHECKS)
+  const HeldStack& held = t_held;
+  for (size_t i = 0; i < held.depth; ++i) {
+    if (held.ranks[i] == LockRank::kLeaf) {
+      return true;
+    }
+  }
+#endif
+  return false;
+}
+
 }  // namespace rex::platform
