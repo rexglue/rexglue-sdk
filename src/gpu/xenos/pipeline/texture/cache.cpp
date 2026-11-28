@@ -451,11 +451,16 @@ TextureCache::Texture::Texture(TextureCache& texture_cache, const TextureKey& ke
 }
 
 TextureCache::Texture::~Texture() {
-  if (mips_watch_handle_) {
-    GetTextureCache().GetSharedMemory().UnwatchMemoryRange(mips_watch_handle_);
-  }
-  if (base_watch_handle_) {
-    GetTextureCache().GetSharedMemory().UnwatchMemoryRange(base_watch_handle_);
+  {
+    // The handles are read and unlinked under the watch lock.
+    SharedMemory& shared_memory = GetTextureCache().GetSharedMemory();
+    auto lock = shared_memory.AcquireLock();
+    if (mips_watch_handle_) {
+      shared_memory.UnwatchMemoryRange(lock, mips_watch_handle_);
+    }
+    if (base_watch_handle_) {
+      shared_memory.UnwatchMemoryRange(lock, base_watch_handle_);
+    }
   }
 
   if (in_usage_list_) {
