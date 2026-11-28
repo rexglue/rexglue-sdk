@@ -1323,6 +1323,31 @@ REX_TEST_CASE(
   });
 }
 
+REX_TEST_CASE("files: the utility drive's cache:, cache0: and cache1: are writable folders",
+              "[kernel][files]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    for (const char* path : {"cache:\\a.bin", "cache0:\\b.bin", "cache1:\\c.bin"}) {
+      INFO(path);
+      // FILE_CREATE (2), synchronous (FILE_SYNCHRONOUS_IO_NONALERT, 0x20).
+      const u32 handle_ptr = c.Alloc(4);
+      const u32 status_block = c.Alloc(8);
+      const u32 created = c.Kernel(
+          "NtCreateFile",
+          {handle_ptr, kReadWriteAccess, c.AllocAttributes(path), status_block, 0, 0, 3, 2, 0x20});
+      CHECK(created == 0);
+      const u32 handle = created == 0 ? c.Load32(handle_ptr) : 0;
+      CHECKED_IF(handle != 0) {
+        const u32 block = PrefilledBlock(c);
+        const u32 buffer = c.Alloc(16);
+        CHECK(c.Kernel("NtWriteFile", {handle, 0, 0, 0, block, buffer, 16, c.AllocQuad(0)}) == 0);
+        CHECK(c.Load32(block + 4) == 16);
+        CHECK(c.Kernel("NtClose", {handle}) == 0);
+      }
+    }
+  });
+}
+
 REX_TEST_CASE("files: CompareFileTime orders two times that differ only in the high half",
               "[kernel][files][xam]") {
   KernelFixture fixture;
