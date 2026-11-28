@@ -178,6 +178,17 @@ Result<SettingBase*> SettingsRegistry::Find(std::string_view name) const {
   if (auto it = state_->settings.find(name); it != state_->settings.end()) {
     return it->second;
   }
+  if (auto alias = state_->aliases.find(name); alias != state_->aliases.end()) {
+    if (alias->second.empty()) {
+      return Err<SettingBase*>(ErrorCategory::kNotFound, std::format("{} was removed", name));
+    }
+    state_->notices.push_back(std::format("{} is now {}", name, alias->second));
+    if (auto it = state_->settings.find(alias->second); it != state_->settings.end()) {
+      return it->second;
+    }
+    return Err<SettingBase*>(ErrorCategory::kNotFound,
+                             std::format("no setting named {}", alias->second));
+  }
   return Err<SettingBase*>(ErrorCategory::kNotFound, std::format("no setting named {}", name));
 }
 

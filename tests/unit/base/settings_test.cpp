@@ -122,6 +122,20 @@ REX_TEST_CASE("settings: alias maps an old name", "[base][settings]") {
   REQUIRE(notices == 1);
 }
 
+REX_TEST_CASE("settings: find resolves an old name", "[base][settings]") {
+  RunInInit([] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REX_SETTINGS().AddAlias("apu.found", "audio.gain");
+    REX_SETTINGS().AddAlias("apu.gone", "");
+    auto found = REX_SETTINGS().Find("apu.found");
+    REQUIRE(found);
+    REQUIRE(*found == &audio.gain);
+    REQUIRE_FALSE(REX_SETTINGS().Find("apu.gone"));
+    REQUIRE(REX_SETTINGS().Reset("apu.found"));
+  });
+}
+
 REX_TEST_CASE("a setting cannot take a name that is an alias", "[base][settings]") {
   RunInInit([] {
     AliasNamed named;
