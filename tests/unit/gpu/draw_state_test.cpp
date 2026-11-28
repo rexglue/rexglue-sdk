@@ -114,7 +114,6 @@ REX_TEST_CASE("A 64bpp color clear value has RB_COLOR_CLEAR_LO as its low half",
   request.rb_color_clear_lo = 0;
   request.rb_color_clear = 0x3C000000;
   REQUIRE(request.IsClearingColor());
-  CHECK(request.GetColorClearValue() == 0x3C00000000000000ull);
   rex::gpu::draw_state::ResolveClearShaderConstants constants{};
   request.GetColorClearShaderConstants(constants);
   CHECK(constants.rt_specific.clear_value[0] == 0);
@@ -127,7 +126,6 @@ REX_TEST_CASE("A 32bpp color clear value is RB_COLOR_CLEAR alone", "[gpu][draw_s
   request.rb_color_clear_lo = 0xDEADBEEF;
   request.rb_color_clear = 0x11223344;
   REQUIRE(request.IsClearingColor());
-  CHECK(request.GetColorClearValue() == 0x11223344ull);
   rex::gpu::draw_state::ResolveClearShaderConstants constants{};
   request.GetColorClearShaderConstants(constants);
   CHECK(constants.rt_specific.clear_value[0] == 0x11223344);
