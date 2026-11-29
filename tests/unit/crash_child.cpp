@@ -31,6 +31,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/memory/virtual_memory.h>
 #include <rex/platform.h>
+#include <rex/platform/exception_handler.h>
 #include <rex/platform/process.h>
 #include <rex/ppc/seh.h>
 #include <rex/ppc/hook.h>
@@ -40,6 +41,8 @@
 
 #if REX_PLATFORM_WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 extern "C" int FaultInScope(volatile int* address);
@@ -237,6 +240,61 @@ int RunWatchRace() {
   return 0;
 }
 
+#if !REX_PLATFORM_WIN32
+struct NestedFaultPages {
+  rex::u8* outer = nullptr;
+  rex::u8* inner = nullptr;
+  size_t page_size = 0;
+};
+
+bool FaultIsOnPage(const rex::platform::Exception& ex, const rex::u8* page, size_t page_size) {
+  const auto fault = static_cast<uintptr_t>(ex.GetFaultAddress());
+  const auto base = reinterpret_cast<uintptr_t>(page);
+  return fault >= base && fault - base < page_size;
+}
+
+/** Stores to the inner page before resolving a fault on the outer one, as an MMIO callback that
+ * writes a watched page does. */
+bool ResolveNestedFault(rex::platform::Exception* ex, void* data) {
+  auto* pages = static_cast<NestedFaultPages*>(data);
+  if (ex->GetCode() != rex::platform::Exception::Code::kAccessViolation) {
+    return false;
+  }
+  if (FaultIsOnPage(*ex, pages->inner, pages->page_size)) {
+    return rex::memory::Protect(pages->inner, pages->page_size, rex::memory::PageAccess::kReadWrite,
+                                nullptr);
+  }
+  if (!FaultIsOnPage(*ex, pages->outer, pages->page_size)) {
+    return false;
+  }
+  *reinterpret_cast<volatile rex::u32*>(pages->inner) = 2;
+  return rex::memory::Protect(pages->outer, pages->page_size, rex::memory::PageAccess::kReadWrite,
+                              nullptr);
+}
+
+int RunNestedFault() {
+  const size_t page_size = rex::memory::GetPageSize();
+  auto* pages = static_cast<rex::u8*>(
+      rex::memory::AllocFixed(nullptr, page_size * 2, rex::memory::AllocationType::kReserveCommit,
+                              rex::memory::PageAccess::kNoAccess));
+  if (!pages) {
+    return 2;
+  }
+  NestedFaultPages nested{.outer = pages, .inner = pages + page_size, .page_size = page_size};
+  rex::platform::ExceptionHandler::Install(ResolveNestedFault, &nested);
+  // A fault the handler cannot take while it runs would otherwise hang the child.
+  alarm(10);
+  *reinterpret_cast<volatile rex::u32*>(nested.outer) = 1;
+  alarm(0);
+  rex::platform::ExceptionHandler::Uninstall(ResolveNestedFault, &nested);
+  const bool resumed = *reinterpret_cast<volatile rex::u32*>(nested.outer) == 1 &&
+                       *reinterpret_cast<volatile rex::u32*>(nested.inner) == 2;
+  rex::memory::DeallocFixed(pages, 0, rex::memory::DeallocationType::kRelease);
+  std::puts(resumed ? "nested fault resumed" : "nested fault lost");
+  return resumed ? 0 : 3;
+}
+#endif
+
 int RunStackFramesOutOfOrder() {
   alignas(64) static rex::u8 memory[0x1000] = {};
   PPCContext ctx{};
@@ -371,6 +429,10 @@ int Run(std::string_view mode) {
     memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
     std::puts("watch resumed");
     return 0;
+#if !REX_PLATFORM_WIN32
+  } else if (mode == "nested-fault") {
+    return RunNestedFault();
+#endif
   } else if (mode == "watch-burst") {
     return RunWatchBurst();
   } else if (mode == "watch-race") {

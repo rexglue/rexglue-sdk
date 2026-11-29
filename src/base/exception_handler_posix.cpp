@@ -431,7 +431,10 @@ void ExceptionHandler::Install(Handler fn, void* data) {
   if (!g_signal_handlers_installed) {
     struct sigaction signal_handler{};
     signal_handler.sa_sigaction = ExceptionHandlerCallback;
-    signal_handler.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    // Handlers nest as Windows vectored handlers do. A handler that stores to a watched page
+    // faults again inside the signal handler, and with the signal blocked that fault cannot be
+    // delivered: Darwin raises it again on the same instruction forever.
+    signal_handler.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
 
     if (sigaction(SIGILL, &signal_handler, &g_original_sigill_handler) != 0) {
       REX_ASSERT_ALWAYS("Failed to install new SIGILL handler");
