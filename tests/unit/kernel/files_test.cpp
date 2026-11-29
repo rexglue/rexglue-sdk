@@ -11,6 +11,7 @@
 #include "rex_test.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -36,6 +37,7 @@
 #include "kernel_fixture.h"
 #include "kernel/title_state.h"
 #include "xam/xam_state.h"
+#include "elapsed.h"
 
 using rex::kernel::X_STATUS;
 
@@ -434,6 +436,12 @@ REX_TEST_CASE("io completion: set remove and timeout", "[kernel][files]") {
     CHECK(c.Load32(key) == 11);
     CHECK(c.Load32(context) == 22);
     CHECK(c.Load32(status_block + 4) == 33);
+    // A relative timeout is negative and waits its whole length on an empty port.
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(c.Kernel("NtRemoveIoCompletion",
+                   {port, key, context, status_block, c.AllocQuad(-500000)}) ==
+          rex::kernel::X_STATUS_TIMEOUT);
+    CHECK(rex::test::MillisSince(start) >= 40);
     CHECK(c.Kernel("NtClose", {port}) == 0);
   });
 }

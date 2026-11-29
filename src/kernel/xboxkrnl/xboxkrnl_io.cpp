@@ -432,8 +432,9 @@ u32 NtRemoveIoCompletion_entry(u32 handle, MappedU32 key_context, MappedU32 apc_
 
   REX_KERNEL_LOOKUP(port, IOCompletionObject, handle);
 
+  // A relative timeout is negative, so it needs all 64 bits.
   u64 timeout_ticks =
-      timeout ? static_cast<u32>(*timeout) : static_cast<u64>(std::numeric_limits<i64>::min());
+      timeout ? static_cast<u64>(*timeout) : static_cast<u64>(std::numeric_limits<i64>::min());
   IONotification notification;
   if (port->Wait(timeout_ticks, &notification)) {
     if (key_context) {
