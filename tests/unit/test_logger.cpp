@@ -20,6 +20,7 @@ class TestLoggerListener : public Catch::EventListenerBase {
   using Catch::EventListenerBase::EventListenerBase;
 
   void testRunStarting(const Catch::TestRunInfo&) override {
+    rex::detail::SetMessageBoxForTest([](rex::MessageType, std::string_view) {});
     rex::Logger& logger = REX_LOGGER();
     if (!rex::platform::GetEnvironmentValue(kConsoleVariable)) {
       rex::platform::SetEnvironmentValue(kConsoleVariable, "0");

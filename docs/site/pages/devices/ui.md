@@ -34,7 +34,7 @@ The UI system runs headless when no display is available. That happens in three 
 - The UI driver reports no display, such as SDL3 with `ui.sdl.video_driver = dummy`, or when SDL cannot start its video subsystem.
 - The window fails to open. The UI system logs a warning.
 
-`IUISystem::IsHeadless` reports this state. While headless, `IUISystem::ShowMessage` only logs its message, `IUISystem::ShowChoice` and `IUISystem::ShowFileDialog` return an error, and the display list is empty. A prompt needs an open window, so without one every prompt is canceled immediately.
+`IUISystem::IsHeadless` reports this state. While headless, `IUISystem::ShowMessage` logs its message and shows it in the message box of the platform, which is a native box on Windows and a line on stderr elsewhere, unless `ui.driver` is `none`. `IUISystem::ShowChoice` and `IUISystem::ShowFileDialog` return an error, and the display list is empty. A prompt needs an open window, so without one every prompt is canceled immediately.
 
 `ui.driver = none` changes one more thing. When a `TitleApp` fails to start before a window opens, it shows the error in a native message box and the crash reporter shows a dialog. With `none` in the config or on the command line, it shows neither. The protected `App::IsHeadlessRequested` reports this choice.
 
@@ -123,7 +123,7 @@ A dialog whose `WantsExclusiveInput` returns true holds the input block while it
 
 | Call | Behavior |
 |---|---|
-| `IUISystem::ShowMessage` | Logs a message and shows it in a native message box unless headless. |
+| `IUISystem::ShowMessage` | Logs a message and shows it in a native message box. While headless it uses the message box of the platform, unless `ui.driver` is `none`. |
 | `IUISystem::ShowChoice` | Shows a native message box with buttons and returns the index of the button pressed. |
 | `IUISystem::ShowFileDialog` | Shows the native open or save dialog and returns the chosen paths. |
 | `IUISystem::ShowPrompt` | Shows an ImGui prompt in the window and calls back once, later, on the UI thread, with the answer. |

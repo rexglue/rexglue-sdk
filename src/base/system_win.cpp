@@ -6,9 +6,11 @@
 #include <rex/string/text.h>
 #include <rex/platform/process.h>
 
-namespace rex {
+#include "base/message_box.h"
 
-void ShowMessageBox(MessageType type, std::string_view message) {
+namespace rex::detail {
+
+void ShowNativeMessageBox(MessageType type, std::string_view message) {
   UINT flags = MB_OK | MB_TOPMOST | MB_SETFOREGROUND;
   const wchar_t* title = L"ReXGlue";
   switch (type) {
@@ -26,4 +28,4 @@ void ShowMessageBox(MessageType type, std::string_view message) {
   ::MessageBoxW(nullptr, reinterpret_cast<const wchar_t*>(wide.c_str()), title, flags);
 }
 
-}  // namespace rex
+}  // namespace rex::detail

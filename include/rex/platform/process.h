@@ -193,6 +193,22 @@ enum class MessageType : u8 {
  */
 REX_API void ShowMessageBox(MessageType type, std::string_view message);
 
+namespace detail {
+
+/** The type of the function that replaces the message box for tests. */
+using MessageBoxFunction = void (*)(MessageType type, std::string_view message);
+
+/**
+ * Replaces the message box that ShowMessageBox shows, for tests. The test runner installs a
+ * function that shows nothing, so no test opens a real box.
+ *
+ * @param box The function to call in place of the box, or null for the native box.
+ * @return The function that was installed before.
+ */
+REX_API MessageBoxFunction SetMessageBoxForTest(MessageBoxFunction box);
+
+}  // namespace detail
+
 }  // namespace rex
 
 namespace rex::platform {

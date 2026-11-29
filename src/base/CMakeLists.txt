@@ -23,6 +23,7 @@ target_sources(
           log_file.cpp
           log_sink.cpp
           logger.cpp
+          message_box.cpp
           module_group.cpp
           path.cpp
           path_settings.cpp

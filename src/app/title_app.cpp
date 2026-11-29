@@ -204,7 +204,7 @@ void TitleApp::ReportError(std::string_view message) {
     return;
   }
   if (!IsHeadlessRequested()) {
-    detail::ShowStartupBox(MessageType::kError, std::format("{}\n\n{}", GetName(), message));
+    ShowMessageBox(MessageType::kError, std::format("{}\n\n{}", GetName(), message));
   }
 }
 

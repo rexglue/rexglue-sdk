@@ -275,10 +275,13 @@ REX_DECLARE_INTERFACE(IUISystem, 4)
   virtual void DrawOverlays(IOverlayRenderer& renderer) = 0;
 
   /**
-   * Logs a message and, unless headless, shows it in a message box until the player closes it. Any
-   * thread.
+   * Logs a message and shows it in a message box until the player closes it. With a window the
+   * driver shows the box. While headless the box comes from rex::ShowMessageBox, with the heading
+   * and the body joined by a blank line, unless ui.driver is none, which shows no box. Any thread.
    *
    * @param type Information, warning or error.
+   * @param heading The title of the message.
+   * @param body The text of the message.
    */
   virtual void ShowMessage(MessageType type, std::string_view heading, std::string_view body) = 0;
 

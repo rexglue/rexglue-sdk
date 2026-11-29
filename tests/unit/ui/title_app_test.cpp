@@ -34,6 +34,7 @@
 #include <rex/platform/sync.h>
 #include <rex/ui/ui_system.h>
 #include <rex/app/title_app.h>
+#include <rex/platform/process.h>
 
 #include "app/lifecycle.h"
 #include "kernel/title_entries.h"
@@ -482,9 +483,11 @@ void CountStartupBox(rex::MessageType, std::string_view) {
 struct StartupBoxScope {
   StartupBoxScope() {
     g_startup_boxes = 0;
-    rex::app::detail::SetStartupBoxForTest(&CountStartupBox);
+    previous = rex::detail::SetMessageBoxForTest(&CountStartupBox);
   }
-  ~StartupBoxScope() { rex::app::detail::SetStartupBoxForTest(nullptr); }
+  ~StartupBoxScope() { rex::detail::SetMessageBoxForTest(previous); }
+
+  rex::detail::MessageBoxFunction previous;
 };
 
 class FailingStartApp : public rex::test::ObjectApp<rex::app::TitleApp> {

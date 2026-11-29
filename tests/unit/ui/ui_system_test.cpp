@@ -23,6 +23,7 @@
 #include <imgui.h>
 
 #include <rex/hid/input_system.h>
+#include <rex/platform/process.h>
 #include <rex/platform/lock_order.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
@@ -185,17 +186,56 @@ REX_TEST_CASE("headless loop runs", "[ui]") {
   app.Shutdown();
 }
 
-REX_TEST_CASE("message box logs when headless", "[ui]") {
+namespace {
+
+std::vector<std::string> g_platform_boxes;
+
+void RecordPlatformBox(rex::MessageType, std::string_view message) {
+  g_platform_boxes.emplace_back(message);
+}
+
+struct PlatformBoxScope {
+  PlatformBoxScope() {
+    g_platform_boxes.clear();
+    previous = rex::detail::SetMessageBoxForTest(&RecordPlatformBox);
+  }
+  ~PlatformBoxScope() { rex::detail::SetMessageBoxForTest(previous); }
+
+  rex::detail::MessageBoxFunction previous;
+};
+
+}  // namespace
+
+REX_TEST_CASE("message box falls back to the platform box when headless", "[ui]") {
+  PlatformBoxScope boxes;
   UIApp app(false);
   REQUIRE(app.Start());
   rex::ui::IUISystem& ui = app.GetUI();
+  REQUIRE(ui.IsHeadless());
   ui.ShowMessage(rex::MessageType::kError, "Title", "Body");
   CHECK(g_ui.boxes.empty());
+  REQUIRE(g_platform_boxes.size() == 1);
+  CHECK(g_platform_boxes[0] == "Title\n\nBody");
   rex::ui::ChoiceConfig choice;
   choice.title = "Title";
   choice.body = "Body";
   CHECK_FALSE(ui.ShowChoice(choice));
   CHECK(g_ui.boxes.empty());
+  app.Shutdown();
+}
+
+REX_TEST_CASE("message box shows nothing when ui.driver is none", "[ui]") {
+  PlatformBoxScope boxes;
+  UIApp app(false);
+  app.configure = [](rex::ui::IUISystem& ui) {
+    CHECK(ui.GetSettings().driver.SetText(rex::SettingLayer::kTitle, "none"));
+  };
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  REQUIRE(ui.IsHeadless());
+  ui.ShowMessage(rex::MessageType::kError, "Title", "Body");
+  CHECK(g_ui.boxes.empty());
+  CHECK(g_platform_boxes.empty());
   app.Shutdown();
 }
 

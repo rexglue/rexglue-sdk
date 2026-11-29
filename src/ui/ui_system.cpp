@@ -7,6 +7,7 @@
 
 #include <rex/apu/audio_system.h>
 #include <rex/path_settings.h>
+#include <rex/platform/process.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
 #include <rex/logging/log_category.h>
@@ -539,6 +540,9 @@ void UISystem::ShowMessage(MessageType type, std::string_view heading, std::stri
   LogMessage(type, heading, body);
   State& s = *state_;
   if (s.headless.load() || !s.driver) {
+    if (GetSettings().driver.Get() != "none") {
+      ShowMessageBox(type, std::format("{}\n\n{}", heading, body));
+    }
     return;
   }
   const std::string ok[] = {"OK"};
