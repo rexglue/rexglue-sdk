@@ -839,20 +839,16 @@ u32 NtSetTimerEx_entry(u32 timer_handle, MappedU64 due_time_ptr, MappedVoid rout
   return result;
 }
 
-u32 NtCancelTimer_entry(u32 timer_handle, MappedU32 current_state_ptr) {
-  X_STATUS result = X_STATUS_SUCCESS;
-
+u32 NtCancelTimer_entry(u32 timer_handle, GuestPtrT<u8> current_state_ptr) {
   auto timer = kernel::GetCurrent().GetObjectTable().Get<TimerObject>(timer_handle);
-  if (timer) {
-    result = timer->Cancel();
-  } else {
-    result = X_STATUS_INVALID_HANDLE;
+  if (!timer) {
+    return X_STATUS_INVALID_HANDLE;
   }
-  if (current_state_ptr) {
-    *current_state_ptr = 0;
+  // CurrentState is a BOOLEAN, and cancelling leaves the signal state as it is.
+  if (current_state_ptr.GetGuestAddress() != 0) {
+    *current_state_ptr = timer->IsSignaled() ? 1 : 0;
   }
-
-  return result;
+  return timer->Cancel();
 }
 
 namespace {

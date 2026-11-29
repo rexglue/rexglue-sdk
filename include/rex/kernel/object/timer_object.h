@@ -90,6 +90,15 @@ struct TimerObject {
    * @return X_STATUS_SUCCESS, or X_STATUS_UNSUCCESSFUL.
    */
   REX_KERNEL_API X_STATUS Cancel();
+
+  /**
+   * Reports whether a notification timer is signaled. A synchronization timer reports false, since
+   * looking at its signal would consume it.
+   */
+  REX_KERNEL_API bool IsSignaled();
+
+  /** True for a notification timer, which stays signaled until it is set again. */
+  bool manual_reset = false;
 };
 
 }  // namespace rex::kernel
