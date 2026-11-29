@@ -216,9 +216,7 @@ endif ()
 
 if (APPLE)
   get_target_property(_vulkan_loader_path Vulkan::Vulkan IMPORTED_LOCATION)
-  get_target_property(_moltenvk_path Vulkan::MoltenVK IMPORTED_LOCATION)
   get_filename_component(_vulkan_loader_path "${_vulkan_loader_path}" REALPATH)
-  get_filename_component(_moltenvk_path "${_moltenvk_path}" REALPATH)
   install(
     FILES "${_vulkan_loader_path}"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -226,7 +224,7 @@ if (APPLE)
     RENAME libvulkan.1.dylib
   )
   install(
-    FILES "${_moltenvk_path}"
+    FILES "$<TARGET_FILE:Vulkan::MoltenVK>"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}
     CONFIGURATIONS Release
     RENAME libMoltenVK.dylib
