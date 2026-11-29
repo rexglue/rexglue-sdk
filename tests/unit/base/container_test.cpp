@@ -42,10 +42,18 @@ enum class ContainerTestFlags : u8 {
 template <>
 inline constexpr bool is_flags_enum<ContainerTestFlags> = true;
 
+enum class SetTestOwner : u8 { kField, kMinigame, kShop, kCount };
+
+enum class SetTestWide : u8 { kFirst, kLast = 63, kCount };
+
+enum class SetTestMid : u8 { kFirst, kLast = 11, kCount };
+
 }  // namespace rex
 
 namespace {
 
+using rex::EnumSet;
+using rex::SetTestOwner;
 using rex::test::GetFixtureFolder;
 
 namespace fs = rex::filesystem;
@@ -144,6 +152,42 @@ REX_TEST_CASE("is_flags_enum operators combine and test flags", "[base][bit]") {
   flags ^= ContainerTestFlags::kC;
   CHECK(flags == ContainerTestFlags::kB);
   CHECK((ContainerTestFlags::kA & ContainerTestFlags::kB) == ContainerTestFlags::kNone);
+}
+
+constexpr EnumSet<SetTestOwner> kInMoving{SetTestOwner::kField, SetTestOwner::kMinigame};
+constexpr EnumSet<SetTestOwner> kEmptySet{};
+
+static_assert(sizeof(EnumSet<SetTestOwner>) == 1);
+static_assert(sizeof(EnumSet<rex::SetTestMid>) == 2);
+static_assert(sizeof(EnumSet<rex::SetTestWide>) == 8);
+static_assert(kEmptySet.IsEmpty());
+static_assert(!kInMoving.IsEmpty());
+static_assert(kInMoving.Has(SetTestOwner::kField));
+static_assert(!kInMoving.Has(SetTestOwner::kShop));
+static_assert((kInMoving | EnumSet<SetTestOwner>{SetTestOwner::kShop}).Has(SetTestOwner::kShop));
+static_assert((kInMoving & EnumSet<SetTestOwner>{SetTestOwner::kField}) ==
+              EnumSet<SetTestOwner>{SetTestOwner::kField});
+static_assert(~kInMoving == EnumSet<SetTestOwner>{SetTestOwner::kShop});
+static_assert((~kEmptySet).Has(SetTestOwner::kShop) && !(~kEmptySet).IsEmpty());
+static_assert((~EnumSet<rex::SetTestWide>{}).Has(rex::SetTestWide::kLast));
+static_assert(~~EnumSet<rex::SetTestWide>{} == EnumSet<rex::SetTestWide>{});
+
+REX_TEST_CASE("EnumSet combines and complements index enum values", "[base][bit]") {
+  EnumSet<SetTestOwner> set;
+  CHECK(set.IsEmpty());
+  set |= EnumSet<SetTestOwner>{SetTestOwner::kShop};
+  CHECK(set.Has(SetTestOwner::kShop));
+  CHECK_FALSE(set.Has(SetTestOwner::kField));
+  set |= kInMoving;
+  CHECK(~set == kEmptySet);
+  set &= kInMoving;
+  CHECK(set == kInMoving);
+  set &= EnumSet<SetTestOwner>{SetTestOwner::kShop};
+  CHECK(set.IsEmpty());
+
+  EnumSet<rex::SetTestWide> wide{rex::SetTestWide::kFirst, rex::SetTestWide::kLast};
+  CHECK(wide.Has(rex::SetTestWide::kLast));
+  CHECK_FALSE((~wide).Has(rex::SetTestWide::kLast));
 }
 
 REX_TEST_CASE("ReadSTFSHeader reads the fixture and refuses short bytes", "[base][container]") {
