@@ -727,6 +727,34 @@ REX_TEST_CASE("net: select with a timeout and no ready socket returns 0 at the t
   });
 }
 
+REX_TEST_CASE("net: ioctlsocket FIONREAD writes the waiting byte count as a big endian u_long",
+              "[kernel][net]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 listener = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    const u32 client = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    REQUIRE(listener != kSocketError);
+    REQUIRE(client != kSocketError);
+    const u32 port = BindAny(c, listener);
+    REQUIRE(c.XAM("NetDll_listen", {0, listener, 1}) == 0);
+    REQUIRE(c.XAM("NetDll_connect", {0, client, LoopbackAddress(c, port), 16}) == 0);
+    const u32 length = c.Alloc(4);
+    c.Store32(length, 16);
+    const u32 peer = c.XAM("NetDll_accept", {0, listener, c.Alloc(16), length});
+    REQUIRE(peer != kSocketError);
+    REQUIRE(c.XAM("NetDll_send", {0, client, c.Alloc(8), 5, 0}) == 5);
+    REQUIRE(c.XAM("NetDll_select", {0, 0, SocketSet(c, {peer}), 0, 0, Timeval(c, 5, 0)}) == 1);
+    const u32 available = c.Alloc(4);
+    REQUIRE(c.XAM("NetDll_ioctlsocket", {0, peer, 0x4004667F, available}) == 0);
+    CHECK(c.Load32(available) == 5);
+    CHECK(c.XAM("NetDll_closesocket", {0, peer}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, client}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, listener}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
 #if !REX_PLATFORM_WIN32
 REX_TEST_CASE("net: select takes a socket whose host descriptor is above 1023",
               "[kernel][net][select]") {
