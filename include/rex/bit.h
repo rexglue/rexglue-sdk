@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -591,9 +592,9 @@ class EnumSet {
   constexpr explicit EnumSet(Bits bits) : bits_(bits) {}
 
   static constexpr Bits kMask =
-      kSize == 0
-          ? Bits{0}
-          : static_cast<Bits>(static_cast<Bits>(~Bits{0}) >> (sizeof(Bits) * CHAR_BIT - kSize));
+      kSize == 0 ? Bits{0}
+                 : static_cast<Bits>(static_cast<Bits>(~Bits{0}) >>
+                                     (std::numeric_limits<Bits>::digits - kSize));
 
   static constexpr Bits GetBit(E value) {
     return static_cast<Bits>(Bits{1} << std::to_underlying(value));
