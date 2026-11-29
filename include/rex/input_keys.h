@@ -496,9 +496,8 @@ enum class PadInput : u8 {
   kRightStickDown,
   kRightStickRight,
   kRightStickLeft,
+  kCount,
 };
-
-inline constexpr u8 kPadButtonCount = 24;
 
 enum class PadAxes : u8 {
   kNone,

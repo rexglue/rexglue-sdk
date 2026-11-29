@@ -17,6 +17,7 @@
 
 using namespace std::chrono_literals;
 
+using rex::EnumSet;
 using rex::InputSource;
 using rex::InputSourceType;
 using rex::KeyModifiers;
@@ -63,10 +64,6 @@ void RunUI(const std::function<void(UIApp&)>& body) {
   REQUIRE(app.Start());
   body(app);
   app.Shutdown();
-}
-
-constexpr u32 PadBit(PadInput button) {
-  return 1u << static_cast<u32>(button);
 }
 
 constexpr std::chrono::steady_clock::time_point kStart{};
@@ -270,10 +267,10 @@ REX_TEST_CASE("KeyCapture reports a pad button on release", "[hid][key_capture]"
     auto capture_owner = input.CreateKeyCapture(KeyCaptureConfig{});
     rex::hid::IKeyCapture& capture = *capture_owner;
     capture.Begin();
-    capture.SetPadButtons(PadBit(PadInput::kA));
+    capture.SetPadButtons(EnumSet<PadInput>{PadInput::kA});
     CHECK_FALSE(capture.Poll(kStart));
     CHECK(capture.IsPending());
-    capture.SetPadButtons(0);
+    capture.SetPadButtons({});
     const auto source = capture.Poll(kStart + 5ms);
     REQUIRE(source);
     CHECK(source->type == InputSourceType::kPadButton);
@@ -290,17 +287,18 @@ REX_TEST_CASE("KeyCapture cancels when the pad cancel buttons are held", "[hid][
     capture.Begin();
     KeyDown(app, VirtualKey::kW);
     CHECK_FALSE(capture.Poll(kStart));
-    capture.SetPadButtons(PadBit(PadInput::kLeftTrigger));
+    capture.SetPadButtons(EnumSet<PadInput>{PadInput::kLeftTrigger});
     CHECK_FALSE(capture.Poll(kStart + 5ms));
     CHECK(capture.IsPending());
-    capture.SetPadButtons(PadBit(PadInput::kLeftTrigger) | PadBit(PadInput::kRightTrigger));
+    capture.SetPadButtons(EnumSet<PadInput>{PadInput::kLeftTrigger, PadInput::kRightTrigger});
     CHECK_FALSE(capture.Poll(kStart + 10ms));
     CHECK(capture.WasCanceled());
     CHECK_FALSE(capture.IsPending());
 
-    auto without_cancel_owner = input.CreateKeyCapture(KeyCaptureConfig{.pad_cancel_mask = 0});
+    auto without_cancel_owner = input.CreateKeyCapture(KeyCaptureConfig{.pad_cancel_mask = {}});
     rex::hid::IKeyCapture& without_cancel = *without_cancel_owner;
-    without_cancel.SetPadButtons(PadBit(PadInput::kLeftTrigger) | PadBit(PadInput::kRightTrigger));
+    without_cancel.SetPadButtons(
+        EnumSet<PadInput>{PadInput::kLeftTrigger, PadInput::kRightTrigger});
     without_cancel.Begin();
     KeyUp(app, VirtualKey::kW);
     KeyDown(app, VirtualKey::kQ);

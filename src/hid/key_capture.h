@@ -29,7 +29,7 @@ class KeyCapture final : public IKeyCapture {
    */
   explicit KeyCapture(const IInputSystem& input, KeyCaptureConfig config = {});
 
-  void SetPadButtons(u32 buttons) override;
+  void SetPadButtons(EnumSet<PadInput> buttons) override;
   void Begin() override;
   [[nodiscard]] std::optional<InputSource> Poll(
       std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) override;
@@ -42,7 +42,7 @@ class KeyCapture final : public IKeyCapture {
   const IInputSystem& input_;
   KeyCaptureConfig config_;
   std::vector<bool> previous_down_;
-  u32 pad_buttons_ = 0;
+  EnumSet<PadInput> pad_buttons_;
   i32 wheel_seen_ = 0;
   i32 pending_ = -1;
   KeyModifiers pending_modifiers_ = KeyModifiers::kNone;

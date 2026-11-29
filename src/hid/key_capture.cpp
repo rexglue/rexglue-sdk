@@ -28,7 +28,7 @@ constexpr auto kBindableKeys = std::to_array<VK>({
 });
 
 constexpr size_t kKeySlotCount = kBindableKeys.size();
-constexpr size_t kSlotCount = kKeySlotCount + kPadButtonCount;
+constexpr size_t kSlotCount = kKeySlotCount + static_cast<size_t>(PadInput::kCount);
 
 bool IsMouseButton(VK key, MouseButton& button) {
   switch (key) {
@@ -72,13 +72,13 @@ std::span<const VirtualKey> GetBindableKeys() {
 KeyCapture::KeyCapture(const IInputSystem& input, KeyCaptureConfig config)
     : input_(input), config_(config), previous_down_(kSlotCount, false) {}
 
-void KeyCapture::SetPadButtons(u32 buttons) {
+void KeyCapture::SetPadButtons(EnumSet<PadInput> buttons) {
   pad_buttons_ = buttons;
 }
 
 bool KeyCapture::IsSlotDown(size_t slot) const {
   if (slot >= kKeySlotCount) {
-    return (pad_buttons_ >> (slot - kKeySlotCount) & 1u) != 0;
+    return pad_buttons_.Has(static_cast<PadInput>(slot - kKeySlotCount));
   }
   const VK key = kBindableKeys[slot];
   MouseButton button{};
@@ -104,8 +104,8 @@ std::optional<InputSource> KeyCapture::Poll(std::chrono::steady_clock::time_poin
   }
 
   if (pending_ >= 0) {
-    const u32 cancel = config_.pad_cancel_mask;
-    if (cancel != 0 && (pad_buttons_ & cancel) == cancel) {
+    const EnumSet<PadInput> cancel = config_.pad_cancel_mask;
+    if (!cancel.IsEmpty() && (pad_buttons_ & cancel) == cancel) {
       capturing_ = false;
       pending_ = -1;
       canceled_ = true;

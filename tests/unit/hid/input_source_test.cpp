@@ -42,7 +42,7 @@ InputSource PadSource(PadInput button) {
 REX_TEST_CASE("InputSource Every pad button has a distinct name that parses back",
               "[hid][input_source]") {
   std::set<std::string> names;
-  for (u8 i = 0; i < rex::kPadButtonCount; ++i) {
+  for (u8 i = 0; i < static_cast<u8>(PadInput::kCount); ++i) {
     const InputSource source = PadSource(static_cast<PadInput>(i));
     const std::string text = InputSourceToString(source);
     REQUIRE_FALSE(text.empty());
@@ -52,7 +52,7 @@ REX_TEST_CASE("InputSource Every pad button has a distinct name that parses back
     REQUIRE(parsed);
     CHECK(*parsed == source);
   }
-  CHECK(rex::GetPadButtonName(static_cast<PadInput>(rex::kPadButtonCount)).empty());
+  CHECK(rex::GetPadButtonName(PadInput::kCount).empty());
 }
 
 REX_TEST_CASE("InputSource Pad names match the text saved configs use", "[hid][input_source]") {

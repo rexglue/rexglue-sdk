@@ -19,6 +19,7 @@
 #include <string_view>
 #include <vector>
 
+#include <rex/bit.h>
 #include <rex/input_keys.h>
 #include <rex/platform.h>
 #include <rex/result.h>
@@ -191,9 +192,8 @@ REX_HID_API std::span<const VirtualKey> GetBindableKeys();
 struct KeyCaptureConfig {
   /** How long Escape must be held before its release cancels instead of binding Escape. */
   std::chrono::milliseconds cancel_hold{800};
-  /** The pad buttons that cancel when all are held, 1 bit per PadInput, 0 for none. */
-  u32 pad_cancel_mask = (1u << static_cast<u32>(PadInput::kLeftTrigger)) |
-                        (1u << static_cast<u32>(PadInput::kRightTrigger));
+  /** The pad buttons that cancel when all are held, empty for none. */
+  EnumSet<PadInput> pad_cancel_mask{PadInput::kLeftTrigger, PadInput::kRightTrigger};
 };
 
 /**
@@ -208,9 +208,9 @@ class IKeyCapture {
   /**
    * Sets the pad buttons that are held now, polled by the application from its pad driver.
    *
-   * @param buttons 1 bit per PadInput.
+   * @param buttons The pad buttons that are held.
    */
-  virtual void SetPadButtons(u32 buttons) = 0;
+  virtual void SetPadButtons(EnumSet<PadInput> buttons) = 0;
 
   /** Starts a capture. Keys and buttons held at the start are ignored until released. */
   virtual void Begin() = 0;
