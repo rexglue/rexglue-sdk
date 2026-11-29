@@ -59,6 +59,7 @@ namespace rex {
 namespace xam {
 
 constexpr u32 kWSAEINTR = 0x2714;
+constexpr u32 kWSAEACCES = 0x271D;
 constexpr u32 kWSAEFAULT = 0x271E;
 constexpr u32 kWSAEINVAL = 0x2726;
 constexpr u32 kWSAENOTSOCK = 0x2736;
@@ -878,14 +879,17 @@ u32 NetDll_bind_entry([[maybe_unused]] u32 caller, u32 socket_handle, GuestPtrT<
 
   N_XSOCKADDR_IN native_name(name);
 
-  const u32 port = native_name.sin_port;
-  if (port > 0 && port < 1024) {
-    native_name.sin_port = static_cast<u16>(port + 10000);
-    REXXAM_WARN("NetDll_bind: port {} requires privileges, remapping to port {}", port,
-                port + 10000);
-  }
-
   kernel::X_STATUS status = socket->Bind(&native_name, namelen);
+  // A host can refuse a port below 1024 to a process without privileges: Linux does for every
+  // address, macOS for a specific address but not for any address. Only then the port moves up.
+  const u32 port = native_name.sin_port;
+  if (kernel::XFAILED(status) && port > 0 && port < 1024 && IsValidNameLength(namelen) &&
+      CallError(*socket) == kWSAEACCES) {
+    native_name.sin_port = static_cast<u16>(port + 10000);
+    REXXAM_WARN("NetDll_bind: the host refused privileged port {}, remapping to port {}", port,
+                port + 10000);
+    status = socket->Bind(&native_name, namelen);
+  }
   if (kernel::XFAILED(status)) {
     CurrentThread().SetLastError(IsValidNameLength(namelen) ? CallError(*socket) : kWSAEFAULT);
     return -1;
