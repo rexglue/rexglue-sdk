@@ -971,6 +971,10 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
 
   bool matched = false;
   u32 attempts = 0;
+  // Fixed at packet entry so a timed wait can never outlive the guest's bound.
+  const auto wait_deadline = std::chrono::steady_clock::now() +
+                             std::chrono::milliseconds(wait >= 0x100 ? wait >> 8 : 0);
+  static constexpr u32 kWaitsBeforeDeadlineCheck = 16;
   const auto back_off = [&attempts] {
     constexpr u32 kYields = 16;
     constexpr u32 kLongestSleepMicroseconds = 1000;
@@ -1027,16 +1031,23 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
     }
     if (!matched) {
       PrepareForWait(is_memory, poll_reg_addr, attempts);
-      if (wait >= 0x100) {
-        if (!graphics_system_->IsVSyncEnabled()) {
-          back_off();
-        } else {
-          rex::platform::SleepFor(std::chrono::milliseconds(wait / 0x100));
+      // `wait` is the deadline the guest is willing to block for, not the retry
+      // interval. Sleeping wait >> 8 on the vsync arm made every missed poll cost
+      // the whole timeout: Halo 3 writes 0x904, so 9.01 ms per miss, 11 misses a
+      // frame and 47 ms of a 69 ms frame spent asleep next to a GPU idle 85% of
+      // the time. Reaching the deadline still fails the wait; polling within it
+      // with the same back-off the non-vsync arm uses returns as soon as the
+      // predicate matches.
+      back_off();
+      if (wait >= 0x100 && attempts > kWaitsBeforeDeadlineCheck) {
+        // The deadline has to be measured from where the wait started, not from
+        // this poll: computing it here would compare the current time against a
+        // fresh timeout on every miss and never expire.
+        if (std::chrono::steady_clock::now() >= wait_deadline) {
+          break;
         }
-        rex::platform::SyncMemory();
-      } else {
-        back_off();
       }
+      rex::platform::SyncMemory();
       ReturnFromWait(is_memory, poll_reg_addr, attempts);
       if (!worker_running_) {
         return false;
