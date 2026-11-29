@@ -10,15 +10,19 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include <rex/filesystem/mount.h>
+#include <rex/logging/logger.h>
 #include <rex/filesystem/file_system.h>
 #include <rex/kernel/types/content.h>
 #include <rex/kernel/title_runtime.h>
@@ -348,6 +352,37 @@ REX_TEST_CASE("files: a missing folder or device is path not found", "[kernel][f
     CHECK(c.Kernel("NtQueryFullAttributesFile", {c.AllocAttributes("game:\\missing.bin"), info}) ==
           rex::kernel::X_STATUS_OBJECT_NAME_NOT_FOUND);
   });
+}
+
+REX_TEST_CASE("files: IoDismountVolumeByFileHandle takes an open file and logs no stub",
+              "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) {
+    std::ofstream out(root / "data.bin", std::ios::binary);
+    out.put(0);
+  });
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 status_block = c.Alloc(8);
+    CHECKED_ELSE(
+        c.Kernel("NtCreateFile", {handle_ptr, 0x80100000, c.AllocAttributes("game:\\data.bin"),
+                                  status_block, 0, 0, 3, 1, 0x20}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 handle = c.Load32(handle_ptr);
+    CHECK(c.Kernel("IoDismountVolumeByFileHandle", {handle}) == 0);
+    CHECK(c.Kernel("IoDismountVolumeByFileHandle", {0xF8001230}) ==
+          rex::kernel::X_STATUS_INVALID_HANDLE);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+  std::vector<rex::log::CapturedMessage> messages;
+  sink.CopySince(0, messages);
+  sink_guard.Reset();
+  CHECK(std::ranges::none_of(messages, [](const rex::log::CapturedMessage& message) {
+    return message.text.find("IoDismountVolumeByFileHandle") != std::string::npos;
+  }));
 }
 
 REX_TEST_CASE("files: symbolic link and directory calls report the console statuses",

@@ -762,8 +762,12 @@ u32 IoCreateDevice_entry([[maybe_unused]] u32 device_struct, [[maybe_unused]] u3
   return X_STATUS_SUCCESS;
 }
 
+/**
+ * Mounted volumes keep no state per file handle, so a valid handle is all a dismount checks. Video
+ * players call it around the files of their intro videos.
+ */
 u32 IoDismountVolumeByFileHandle_entry(u32 handle) {
-  REX_KERNEL_STUB("IoDismountVolumeByFileHandle({:#x})", static_cast<u32>(handle));
+  REX_KERNEL_LOOKUP(file, FileObject, handle);
   return X_STATUS_SUCCESS;
 }
 
