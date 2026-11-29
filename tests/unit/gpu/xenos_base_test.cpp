@@ -323,7 +323,9 @@ REX_TEST_CASE_METHOD(Fixture, "RequestRange of valid and invalid ranges, with th
   CHECK(valid_uploads == 0);
   CHECK(invalid_succeeded == invalid_calls);
   CHECK(invalid_pages == invalid_calls * (kRange >> shared.PageSizeLog2()));
-  CHECK(small_pages == small_calls * (0x1000 >> shared.PageSizeLog2()));
+  // A request covers whole pages, so with 16 KiB host pages a 4 KiB range uploads one page.
+  const rex::u32 page_size = rex::u32{1} << shared.PageSizeLog2();
+  CHECK(small_pages == small_calls * ((0x1000 + page_size - 1) / page_size));
 }
 
 namespace {
