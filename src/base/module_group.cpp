@@ -368,6 +368,7 @@ struct ModuleGroup::State {
         }
       }
       entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(first), entries.end());
+      ::rex::detail::ForgetAppInterfaces();
       return failure;
     };
     for (size_t i = first; i < last; ++i) {
@@ -398,6 +399,7 @@ struct ModuleGroup::State {
         entries[index]->module->Disconnect();
       }
       entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(index));
+      ::rex::detail::ForgetAppInterfaces();
     }
     return result;
   }

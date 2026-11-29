@@ -147,11 +147,13 @@ IInterface* TitleState::FindServedInterface(std::string_view name, u32 version) 
 
 void TitleState::BeginServing() {
   g_serving.store(this, std::memory_order_release);
+  ::rex::detail::ForgetAppInterfaces();
 }
 
 void TitleState::EndServing() {
   TitleState* self = this;
   g_serving.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
+  ::rex::detail::ForgetAppInterfaces();
 }
 
 TitleRuntime* TitleState::GetActive() {

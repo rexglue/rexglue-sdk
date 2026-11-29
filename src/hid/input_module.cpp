@@ -49,6 +49,7 @@ void InputModule::Disconnect() {
   settings_->Unregister(system_->GetSettings());
   logger_->RemoveCategories(log::kInputLog);
   retired_ = true;
+  ::rex::detail::ForgetAppInterfaces();
   settings_ = nullptr;
   logger_ = nullptr;
   needs_ = nullptr;

@@ -13,6 +13,7 @@ namespace rex {
 namespace {
 
 std::atomic<IInterfaceFactory*> g_api_factory{nullptr};
+std::atomic<u64> g_interface_generation{0};
 
 }  // namespace
 
@@ -36,8 +37,17 @@ IInterfaceFactory* GetAppInterfaceFactory() {
   return g_api_factory.load();
 }
 
+u64 GetAppInterfaceGeneration() {
+  return g_interface_generation.load();
+}
+
+void ForgetAppInterfaces() {
+  g_interface_generation.fetch_add(1);
+}
+
 void SetAPIFactory(IInterfaceFactory* factory) {
   g_api_factory.store(factory);
+  ForgetAppInterfaces();
 }
 
 }  // namespace detail

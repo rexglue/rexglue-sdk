@@ -46,6 +46,8 @@ The filesystem, the content manager and the achievement manager belong to the lo
 
 The kernel module serves five interfaces of the loaded game: `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster` and `IOverlappedDispatcher`. Each resolves to the instance of the game that is being set up, running or being torn down, and returns null at any other time. One game is loaded at a time, so a second game that loads after the first unloads gets its own instances.
 
+`REX_INTERFACE` keeps each interface it finds, so a call after the first returns the kept pointer without asking the module again, and the caller does not need to keep the pointer itself. A lookup that finds nothing is not kept, so a module that starts later is found. The kept pointers are dropped when the app starts or stops its modules, when the game loads or unloads, and when a system module retires. A module whose `QueryInterface` can return a different interface while the app runs calls `rex::detail::ForgetAppInterfaces` after the change.
+
 ### Interfaces a Module Serves
 
 A module lists the interfaces it serves, other than `IModule`, with `REX_MODULE_SERVES`, and returns them from `QueryInterface`. The three exported functions read these two members:

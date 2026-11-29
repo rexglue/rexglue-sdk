@@ -111,6 +111,23 @@ REX_TEST_CASE("a second title is served after the first unloads", "[kernel][inte
   }
 }
 
+REX_TEST_CASE("the app lookup follows a title through unload and the next load",
+              "[kernel][interfaces]") {
+  {
+    rex::test::KernelFixture first;
+    const Found kept = FindThroughApp();
+    CHECK(kept == Expected(first.GetRuntime()));
+    CHECK(FindThroughApp() == kept);
+  }
+  const Found unloaded = FindThroughApp();
+  for (size_t i = 0; i < unloaded.size(); ++i) {
+    INFO(kTypes[i].name);
+    CHECK(unloaded[i] == nullptr);
+  }
+  rex::test::KernelFixture second;
+  CHECK(FindThroughApp() == Expected(second.GetRuntime()));
+}
+
 REX_TEST_CASE("XAM takes the interfaces of its title at attach", "[kernel][interfaces][xam]") {
   rex::test::KernelFixture fixture;
   TitleRuntime& runtime = fixture.GetRuntime();
