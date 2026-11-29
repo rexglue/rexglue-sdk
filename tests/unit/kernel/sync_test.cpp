@@ -118,9 +118,17 @@ REX_TEST_CASE("mutants: recursive ownership and release", "[kernel][mutants]") {
     }
     const u32 handle = c.Load32(handle_ptr);
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, Poll(c)}) == 0);
-    CHECK(c.Kernel("NtReleaseMutant", {handle, 0}) == 0);
-    CHECK(c.Kernel("NtReleaseMutant", {handle, 0}) == 0);
-    CHECK(c.Kernel("NtReleaseMutant", {handle, 0}) == rex::kernel::X_STATUS_MUTANT_NOT_OWNED);
+    // PreviousCount receives the signal state before the release, 1 minus the holds.
+    const u32 previous_ptr = c.Alloc(4);
+    c.Store32(previous_ptr, 0xDEADBEEFu);
+    CHECK(c.Kernel("NtReleaseMutant", {handle, previous_ptr}) == 0);
+    CHECK(c.Load32(previous_ptr) == static_cast<u32>(-1));
+    CHECK(c.Kernel("NtReleaseMutant", {handle, previous_ptr}) == 0);
+    CHECK(c.Load32(previous_ptr) == 0u);
+    c.Store32(previous_ptr, 0xDEADBEEFu);
+    CHECK(c.Kernel("NtReleaseMutant", {handle, previous_ptr}) ==
+          rex::kernel::X_STATUS_MUTANT_NOT_OWNED);
+    CHECK(c.Load32(previous_ptr) == 0xDEADBEEFu);
     CHECK(c.Kernel("NtReleaseMutant", {0xF8001230, 0}) == kInvalidHandle);
     CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
