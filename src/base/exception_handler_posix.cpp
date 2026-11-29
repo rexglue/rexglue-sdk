@@ -21,9 +21,11 @@
 #include <signal.h>
 
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
@@ -52,6 +54,13 @@ struct HandlerSlot {
 };
 
 constinit std::array<HandlerSlot, kMaxHandlerCount> g_handlers{};
+
+#if REX_PLATFORM_MAC
+/** Unclaimed faults of the process that are retried before they reach the replaced action. */
+constexpr u32 kUnclaimedFaultRetries = 4;
+constexpr timespec kUnclaimedFaultRetryDelay{.tv_sec = 0, .tv_nsec = 100'000'000};
+constinit std::atomic<u32> g_unclaimed_fault_retries{0};
+#endif
 
 struct sigaction* OriginalAction(int signal_number) {
   switch (signal_number) {
@@ -443,6 +452,17 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
       return;
     }
   }
+#if REX_PLATFORM_MAC
+  // A fault can be transient: a page-in of a mapped disc image on a network volume can fail once
+  // and succeed when retried. The first few unclaimed faults of the process run the instruction
+  // again after a pause, and a real bug faults again each time and still reaches the replaced
+  // action.
+  if ((signal_number == SIGBUS || signal_number == SIGSEGV) &&
+      g_unclaimed_fault_retries.fetch_add(1, std::memory_order_relaxed) < kUnclaimedFaultRetries) {
+    nanosleep(&kUnclaimedFaultRetryDelay, nullptr);
+    return;
+  }
+#endif
   ForwardUnclaimed(signal_number, signal_info, signal_context);
 }
 

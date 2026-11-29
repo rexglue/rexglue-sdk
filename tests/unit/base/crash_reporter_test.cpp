@@ -144,6 +144,16 @@ REX_TEST_CASE("A fault raised while a handler resolves another fault is handled 
 }
 #endif
 
+#if REX_PLATFORM_MAC
+REX_TEST_CASE("An unclaimed fault that clears on retry resumes and keeps the handler installed",
+              "[base][crash][crash_report]") {
+  const auto result = RunChild("transient-fault");
+  CHECK(result.status == 0);
+  CHECK(result.Has("transient fault resumed"));
+  CHECK_FALSE(result.WasReported());
+}
+#endif
+
 REX_TEST_CASE("A burst of write watch faults reads no process files",
               "[base][crash][crash_report]") {
   const auto result = RunChild("watch-burst");

@@ -295,6 +295,51 @@ int RunNestedFault() {
 }
 #endif
 
+#if REX_PLATFORM_MAC
+struct ClaimedPage {
+  rex::u8* page = nullptr;
+  size_t page_size = 0;
+};
+
+bool ResolveClaimedPage(rex::platform::Exception* ex, void* data) {
+  auto* claimed = static_cast<ClaimedPage*>(data);
+  if (ex->GetCode() != rex::platform::Exception::Code::kAccessViolation ||
+      !FaultIsOnPage(*ex, claimed->page, claimed->page_size)) {
+    return false;
+  }
+  return rex::memory::Protect(claimed->page, claimed->page_size,
+                              rex::memory::PageAccess::kReadWrite, nullptr);
+}
+
+int RunTransientFault() {
+  const size_t page_size = rex::memory::GetPageSize();
+  auto* pages = static_cast<rex::u8*>(
+      rex::memory::AllocFixed(nullptr, page_size * 2, rex::memory::AllocationType::kReserveCommit,
+                              rex::memory::PageAccess::kNoAccess));
+  if (!pages) {
+    return 2;
+  }
+  ClaimedPage claimed{.page = pages + page_size, .page_size = page_size};
+  rex::platform::ExceptionHandler::Install(ResolveClaimedPage, &claimed);
+  // No handler claims the first page. It becomes writable while the write is retried, as a
+  // page-in that fails once does.
+  std::thread unprotect([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    rex::memory::Protect(pages, page_size, rex::memory::PageAccess::kReadWrite, nullptr);
+  });
+  *reinterpret_cast<volatile rex::u32*>(pages) = 1;
+  unprotect.join();
+  // The handler is still installed, so a claimed fault after the transient one resumes.
+  *reinterpret_cast<volatile rex::u32*>(claimed.page) = 2;
+  rex::platform::ExceptionHandler::Uninstall(ResolveClaimedPage, &claimed);
+  const bool resumed = *reinterpret_cast<volatile rex::u32*>(pages) == 1 &&
+                       *reinterpret_cast<volatile rex::u32*>(claimed.page) == 2;
+  rex::memory::DeallocFixed(pages, 0, rex::memory::DeallocationType::kRelease);
+  std::puts(resumed ? "transient fault resumed" : "transient fault lost");
+  return resumed ? 0 : 3;
+}
+#endif
+
 int RunStackFramesOutOfOrder() {
   alignas(64) static rex::u8 memory[0x1000] = {};
   PPCContext ctx{};
@@ -432,6 +477,10 @@ int Run(std::string_view mode) {
 #if !REX_PLATFORM_WIN32
   } else if (mode == "nested-fault") {
     return RunNestedFault();
+#endif
+#if REX_PLATFORM_MAC
+  } else if (mode == "transient-fault") {
+    return RunTransientFault();
 #endif
   } else if (mode == "watch-burst") {
     return RunWatchBurst();
