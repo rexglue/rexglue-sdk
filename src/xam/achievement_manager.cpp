@@ -5,6 +5,7 @@
 #include <format>
 #include <span>
 #include <string>
+#include <system_error>
 #include <utility>
 
 #include <rex/chrono.h>
@@ -193,7 +194,14 @@ void AchievementManager::LoadUnlockState() {
     std::lock_guard lock(mutex_);
     save_path = unlock_save_path_;
   }
-  if (save_path.empty() || !std::filesystem::exists(save_path)) {
+  if (save_path.empty()) {
+    return;
+  }
+  std::error_code ec;
+  if (!std::filesystem::exists(save_path, ec)) {
+    if (ec) {
+      REXSYS_WARN("achievement unlocks are not loaded, {}", ec.message());
+    }
     return;
   }
 

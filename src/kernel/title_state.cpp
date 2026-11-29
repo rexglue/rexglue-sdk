@@ -1,6 +1,7 @@
 #include <atomic>
 #include <bit>
 #include <format>
+#include <system_error>
 
 #include <rex/chrono.h>
 #include <rex/filesystem/mount.h>
@@ -797,7 +798,12 @@ void TitleState::LoadAchievements() {
 Result<void> TitleState::CreateXAM() {
   std::filesystem::path user_data_root = user_data_root_;
   if (!user_data_root.empty()) {
-    user_data_root = std::filesystem::absolute(user_data_root);
+    std::error_code ec;
+    user_data_root = std::filesystem::absolute(user_data_root, ec);
+    if (ec) {
+      return Err(SetupError(X_STATUS_UNSUCCESSFUL,
+                            std::format("user data root cannot be resolved, {}", ec.message())));
+    }
   }
   xam_ = GetKernelServices()->xam;
   xam_managers_ = GetKernelServices()->managers;

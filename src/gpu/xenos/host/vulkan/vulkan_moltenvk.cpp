@@ -142,7 +142,11 @@ std::vector<fs::path> CollectSDKRoots() {
     if (IsDirectory(user_sdk_dir)) {
       std::vector<fs::path> version_dirs;
       std::error_code ec;
-      for (const fs::directory_entry& entry : fs::directory_iterator(user_sdk_dir, ec)) {
+      std::error_code list_ec;
+      const fs::directory_iterator end;
+      for (fs::directory_iterator it(user_sdk_dir, list_ec); !list_ec && it != end;
+           it.increment(list_ec)) {
+        const fs::directory_entry& entry = *it;
         if (entry.is_directory(ec)) {
           version_dirs.push_back(entry.path());
         }

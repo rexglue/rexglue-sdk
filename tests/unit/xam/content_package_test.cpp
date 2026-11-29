@@ -25,6 +25,7 @@
 #include <rex/filesystem/file_system_error.h>
 #include <rex/filesystem/file_system_factory.h>
 #include <rex/filesystem/stfs.h>
+#include <rex/kernel/types/status.h>
 #include <rex/module.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/logger.h>
@@ -289,6 +290,43 @@ REX_TEST_CASE("Deleting an in place package leaves the original file", "[xam][co
     auto again = manager.InstallContent(source, kAnyTitleInPlace);
     REQUIRE(again);
     CHECK(manager.ListInstalledPackages(kPackageTitleId)[0].enabled);
+  });
+}
+
+REX_TEST_CASE("Content writes under a folder that is a file return an error", "[xam][content]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    auto installed = manager.InstallContent(CopyPackage(fixture, "package.bin"), kAnyTitle);
+    REQUIRE(installed);
+    std::filesystem::path content_root;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(fixture.GetRoot())) {
+      if (entry.path().filename() == "0000000000000000") {
+        content_root = entry.path().parent_path();
+        break;
+      }
+    }
+    REQUIRE_FALSE(content_root.empty());
+
+    constexpr rex::u64 kBlockedXuid = 0xABCD;
+    {
+      std::ofstream blocker(content_root / "000000000000ABCD", std::ios::binary);
+      REQUIRE(blocker.is_open());
+    }
+    rex::kernel::XCONTENT_AGGREGATE_DATA data{};
+    data.title_id = kPackageTitleId;
+    data.content_type = rex::kernel::XContentType::kSavedGame;
+    data.SetFileName("blocked");
+
+    const auto created = manager.CreateContent("blocked", kBlockedXuid, data);
+    REQUIRE_FALSE(created);
+    CHECK(rex::kernel::ToXResult(created.error()) == rex::kernel::X_ERROR_ACCESS_DENIED);
+    const auto header = manager.WriteContentHeaderFile(kBlockedXuid, data);
+    REQUIRE_FALSE(header);
+    CHECK(rex::kernel::ToXResult(header.error()) == rex::kernel::X_ERROR_ACCESS_DENIED);
+    const auto thumbnail = manager.SetContentThumbnail(kBlockedXuid, data, {1, 2, 3});
+    REQUIRE_FALSE(thumbnail);
+    CHECK(rex::kernel::ToXResult(thumbnail.error()) == rex::kernel::X_ERROR_ACCESS_DENIED);
   });
 }
 

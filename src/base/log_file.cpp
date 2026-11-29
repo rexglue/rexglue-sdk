@@ -16,6 +16,7 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include <rex/platform/file.h>
@@ -49,7 +50,11 @@ void PruneFolder(const std::filesystem::path& folder, std::string_view prefix, u
   std::map<i32, std::vector<std::filesystem::path>> runs;
   u64 total = 0;
   std::error_code ec;
-  for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+  std::error_code list_ec;
+  const std::filesystem::directory_iterator end;
+  for (std::filesystem::directory_iterator it(folder, list_ec); !list_ec && it != end;
+       it.increment(list_ec)) {
+    const std::filesystem::directory_entry& entry = *it;
     if (!entry.is_regular_file(ec)) {
       continue;
     }
@@ -81,7 +86,11 @@ std::filesystem::path NextRun(const std::filesystem::path& folder, std::string_v
   const std::string prefix = std::format("{}_", name);
   i32 highest = 0;
   std::error_code ec;
-  for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+  std::error_code list_ec;
+  const std::filesystem::directory_iterator end;
+  for (std::filesystem::directory_iterator it(folder, list_ec); !list_ec && it != end;
+       it.increment(list_ec)) {
+    const std::filesystem::directory_entry& entry = *it;
     if (!entry.is_regular_file(ec)) {
       continue;
     }

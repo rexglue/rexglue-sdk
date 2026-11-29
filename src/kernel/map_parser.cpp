@@ -1,5 +1,6 @@
 #include <charconv>
 #include <format>
+#include <system_error>
 
 #include <rex/filesystem/file_system_error.h>
 #include <rex/platform/file.h>
@@ -114,7 +115,13 @@ Result<std::vector<BinarySymbol>> ParseNmMapString(std::string_view map_text,
 
 Result<std::vector<BinarySymbol>> ParseNmMap(const std::filesystem::path& map_path,
                                              const MapParseOptions& options) {
-  if (!std::filesystem::exists(map_path)) {
+  std::error_code ec;
+  if (!std::filesystem::exists(map_path, ec)) {
+    if (ec) {
+      return Err<std::vector<BinarySymbol>>(filesystem::BuildError(
+          filesystem::FileSystemError::kIO,
+          std::format("map file {} is not readable, {}", map_path.string(), ec.message())));
+    }
     return Err<std::vector<BinarySymbol>>(
         filesystem::BuildError(filesystem::FileSystemError::kNotFound,
                                std::format("map file {} not found", map_path.string())));

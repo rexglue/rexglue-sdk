@@ -148,7 +148,12 @@ std::filesystem::path ResolveEntryCase(const std::filesystem::path& parent, std:
 }
 
 bool OpenStorageFile(std::fstream& file, const std::filesystem::path& path) {
-  if (!std::filesystem::exists(path)) {
+  std::error_code ec;
+  const bool exists = std::filesystem::exists(path, ec);
+  if (ec) {
+    return false;
+  }
+  if (!exists) {
     std::ofstream create(path, std::ios::binary);
   }
   file.open(path, std::ios::in | std::ios::out | std::ios::binary);

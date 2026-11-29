@@ -17,6 +17,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <utility>
 
 #include <rex/assert.h>
@@ -333,7 +334,8 @@ void ImGuiHost::Initialize() {
 
 #if REX_PLATFORM_WIN32
   const char* jp_font_path = "C:\\Windows\\Fonts\\msgothic.ttc";
-  if (std::filesystem::exists(jp_font_path)) {
+  std::error_code font_ec;
+  if (std::filesystem::exists(jp_font_path, font_ec)) {
     ImFontConfig jp_font_config;
     jp_font_config.MergeMode = true;
     jp_font_config.OversampleH = jp_font_config.OversampleV = 1;

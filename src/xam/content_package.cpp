@@ -306,7 +306,8 @@ Result<void> ContentManager::SetContentEnabled(const kernel::XCONTENT_AGGREGATE_
     const rex::ScopeGuard log_warnings([&warnings] { detail::LogWarnings(warnings); });
     std::unique_lock lock(mutex_);
     install_done_.wait(lock, [&] { return !IsInstalling(ResolvePackagePath(0, resolved)); });
-    if (!std::filesystem::exists(ResolvePackagePath(0, resolved))) {
+    std::error_code exists_ec;
+    if (!std::filesystem::exists(ResolvePackagePath(0, resolved), exists_ec)) {
       return Err(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
     }
     std::vector<EnableEntry>& entries = LoadEnableEntriesLocked(warnings);
@@ -343,13 +344,19 @@ std::vector<InstalledPackage> ContentManager::ListInstalledPackages(u32 title_id
   const std::filesystem::path headers_root =
       detail::ResolveChain(root_path_, kInstalledXuidDirName, std::format("{:08X}", title_id),
                            detail::kGameContentHeaderDirName);
-  std::error_code ec;
-  for (const auto& type_dir : std::filesystem::directory_iterator(headers_root, ec)) {
+  std::error_code list_ec;
+  const std::filesystem::directory_iterator end;
+  for (std::filesystem::directory_iterator type_it(headers_root, list_ec);
+       !list_ec && type_it != end; type_it.increment(list_ec)) {
+    const std::filesystem::directory_entry& type_dir = *type_it;
     std::error_code type_ec;
     if (!type_dir.is_directory(type_ec)) {
       continue;
     }
-    for (const auto& entry : std::filesystem::directory_iterator(type_dir.path(), type_ec)) {
+    std::error_code entry_ec;
+    for (std::filesystem::directory_iterator it(type_dir.path(), entry_ec); !entry_ec && it != end;
+         it.increment(entry_ec)) {
+      const std::filesystem::directory_entry& entry = *it;
       const std::string name = rex::string::PathToUTF8(entry.path().filename());
       if (!name.ends_with(kManifestSuffix)) {
         continue;
@@ -374,6 +381,16 @@ std::vector<InstalledPackage> ContentManager::ListInstalledPackages(u32 title_id
       }
       result.push_back(std::move(package));
     }
+    if (entry_ec && entry_ec != std::errc::no_such_file_or_directory &&
+        entry_ec != std::errc::not_a_directory) {
+      REXSYS_WARN("installed package listing of '{}' stopped, {}",
+                  rex::string::PathToUTF8(type_dir.path()), entry_ec.message());
+    }
+  }
+  if (list_ec && list_ec != std::errc::no_such_file_or_directory &&
+      list_ec != std::errc::not_a_directory) {
+    REXSYS_WARN("installed package listing of '{}' stopped, {}",
+                rex::string::PathToUTF8(headers_root), list_ec.message());
   }
   std::ranges::sort(result, [](const InstalledPackage& a, const InstalledPackage& b) {
     return a.data.GetFileName() < b.data.GetFileName();

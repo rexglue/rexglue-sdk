@@ -24,6 +24,7 @@
 #include <deque>
 #include <mutex>
 #include <set>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -223,14 +224,19 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   auto shader_storage_root = cache_root / "shaders";
   // Shareable files can move between hosts, host PSO blobs belong in shaders/local/.
   auto shader_storage_shareable_root = shader_storage_root / "shareable";
-  if (!std::filesystem::exists(shader_storage_shareable_root)) {
-    if (!std::filesystem::create_directories(shader_storage_shareable_root)) {
-      REXGPU_ERROR(
-          "Failed to create the shareable shader storage directory, persistent "
-          "shader storage will be disabled, path {}",
-          rex::string::PathToUTF8(shader_storage_shareable_root));
-      return;
+  std::error_code storage_ec;
+  if (!std::filesystem::exists(shader_storage_shareable_root, storage_ec) && !storage_ec) {
+    if (!std::filesystem::create_directories(shader_storage_shareable_root, storage_ec) &&
+        !storage_ec) {
+      storage_ec = std::make_error_code(std::errc::io_error);
     }
+  }
+  if (storage_ec) {
+    REXGPU_ERROR(
+        "Failed to create the shareable shader storage directory, persistent "
+        "shader storage will be disabled, path {}, {}",
+        rex::string::PathToUTF8(shader_storage_shareable_root), storage_ec.message());
+    return;
   }
 
   bool edram_rov_used =

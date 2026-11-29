@@ -11,12 +11,14 @@
 
 #include <cinttypes>
 #include <cstring>
+#include <system_error>
 #include <utility>
 
 #include <format>
 
 #include <rex/logging/log_category.h>
 #include <rex/platform/file.h>
+#include <rex/string/text.h>
 #include <rex/xenos/ucode.h>
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include <rex/math.h>
@@ -46,8 +48,16 @@ std::pair<std::filesystem::path, std::filesystem::path> Shader::Translation::Dum
 
   std::filesystem::path target_path = base_path;
   if (!target_path.empty()) {
-    target_path = std::filesystem::absolute(target_path);
-    std::filesystem::create_directories(target_path);
+    std::error_code ec;
+    target_path = std::filesystem::absolute(target_path, ec);
+    if (!ec) {
+      std::filesystem::create_directories(target_path, ec);
+    }
+    if (ec) {
+      REXGPU_WARN("shader dump folder '{}' is not usable, {}", rex::string::PathToUTF8(base_path),
+                  ec.message());
+      return std::make_pair(std::filesystem::path(), std::filesystem::path());
+    }
   }
 
   const char* type_extension =
@@ -104,8 +114,16 @@ std::pair<std::filesystem::path, std::filesystem::path> Shader::DumpUcode(
     const std::filesystem::path& base_path) const {
   std::filesystem::path target_path = base_path;
   if (!target_path.empty()) {
-    target_path = std::filesystem::absolute(target_path);
-    std::filesystem::create_directories(target_path);
+    std::error_code ec;
+    target_path = std::filesystem::absolute(target_path, ec);
+    if (!ec) {
+      std::filesystem::create_directories(target_path, ec);
+    }
+    if (ec) {
+      REXGPU_WARN("shader dump folder '{}' is not usable, {}", rex::string::PathToUTF8(base_path),
+                  ec.message());
+      return std::make_pair(std::filesystem::path(), std::filesystem::path());
+    }
   }
 
   const char* type_extension = GetType() == xenos::ShaderType::kVertex ? "vert" : "frag";
