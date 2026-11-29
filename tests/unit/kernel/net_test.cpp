@@ -123,6 +123,59 @@ REX_TEST_CASE("net: accept copies no more address than a sockaddr holds", "[kern
   });
 }
 
+REX_TEST_CASE("net: accept with no address buffer accepts the connection", "[kernel][net]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 listener = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    const u32 client = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    REQUIRE(listener != kSocketError);
+    REQUIRE(client != kSocketError);
+    const u32 port = BindAny(c, listener);
+    REQUIRE(c.XAM("NetDll_listen", {0, listener, 1}) == 0);
+    REQUIRE(c.XAM("NetDll_connect", {0, client, LoopbackAddress(c, port), 16}) == 0);
+    const u32 peer = c.XAM("NetDll_accept", {0, listener, 0, 0});
+    CHECK(peer != kSocketError);
+    if (peer != kSocketError) {
+      CHECK(c.XAM("NetDll_closesocket", {0, peer}) == 0);
+    }
+    CHECK(c.XAM("NetDll_closesocket", {0, client}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, listener}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
+REX_TEST_CASE("net: accept with an address length below a sockaddr fails with WSAEFAULT",
+              "[kernel][net]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 listener = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    const u32 client = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    REQUIRE(listener != kSocketError);
+    REQUIRE(client != kSocketError);
+    const u32 port = BindAny(c, listener);
+    REQUIRE(c.XAM("NetDll_listen", {0, listener, 1}) == 0);
+    REQUIRE(c.XAM("NetDll_connect", {0, client, LoopbackAddress(c, port), 16}) == 0);
+    const u32 address = c.Alloc(16);
+    for (u32 offset = 0; offset < 16; offset += 4) {
+      c.Store32(address + offset, 0xA5A5A5A5);
+    }
+    const u32 length = c.Alloc(4);
+    c.Store32(length, 8);
+    CHECK(c.XAM("NetDll_accept", {0, listener, address, length}) == kSocketError);
+    CHECK(c.XAM("NetDll_WSAGetLastError") == 0x271E);
+    for (u32 offset = 0; offset < 16; offset += 4) {
+      INFO("offset " << offset);
+      CHECK(c.Load32(address + offset) == 0xA5A5A5A5);
+    }
+    CHECK(c.Load32(length) == 8);
+    CHECK(c.XAM("NetDll_closesocket", {0, client}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, listener}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
 REX_TEST_CASE("net: a length above the int range fails every socket call", "[kernel][net]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {

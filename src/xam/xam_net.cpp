@@ -952,9 +952,9 @@ u32 NetDll_listen_entry([[maybe_unused]] u32 caller, u32 socket_handle, i32 back
 
 u32 NetDll_accept_entry([[maybe_unused]] u32 caller, u32 socket_handle,
                         GuestPtrT<XSOCKADDR> addr_ptr, MappedU32 addrlen_ptr) {
-  if (!addr_ptr) {
-    // WSAEFAULT
-    CurrentThread().SetLastError(0x271E);
+  // The address is optional, and one asked for needs room for a whole sockaddr.
+  if (addr_ptr && (!addrlen_ptr || *addrlen_ptr < sizeof(XSOCKADDR))) {
+    CurrentThread().SetLastError(kWSAEFAULT);
     return -1;
   }
 
@@ -963,21 +963,21 @@ u32 NetDll_accept_entry([[maybe_unused]] u32 caller, u32 socket_handle,
     return -1;
   }
 
-  N_XSOCKADDR native_addr(addr_ptr);
-  int native_len = static_cast<int>(std::min<u32>(*addrlen_ptr, sizeof(N_XSOCKADDR)));
+  N_XSOCKADDR native_addr{};
+  int native_len = sizeof(N_XSOCKADDR);
   kernel::X_HANDLE new_socket = socket->Accept(&native_addr, &native_len);
-  if (new_socket != kernel::kXInvalidHandleValue) {
+  if (new_socket == kernel::kXInvalidHandleValue) {
+    SetCallError(*socket);
+    return -1;
+  }
+  if (addr_ptr) {
     addr_ptr->address_family = native_addr.address_family;
     std::memcpy(addr_ptr->sa_data, native_addr.sa_data,
                 static_cast<size_t>(
                     std::clamp(native_len - 2, 0, static_cast<int>(sizeof(native_addr.sa_data)))));
     *addrlen_ptr = native_len;
-
-    return new_socket;
-  } else {
-    SetCallError(*socket);
-    return -1;
   }
+  return new_socket;
 }
 
 struct x_fd_set {
