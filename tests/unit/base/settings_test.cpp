@@ -38,8 +38,10 @@
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
 #include <rex/console_command.h>
+#include <rex/string/text.h>
 
 #include "base/app_harness.h"
+#include "temp_folder.h"
 
 namespace {
 
@@ -89,6 +91,12 @@ class PathOwner final : public rex::SettingOwner {
 std::filesystem::path TempFile(const char* name) {
   return std::filesystem::temp_directory_path() / name;
 }
+
+// UTF-8 for "日本 é", spelled as bytes so the test does not depend on the source character set.
+// On Windows, path::string() of 日本 throws under a Western ANSI code page, and path(std::string)
+// reads the UTF-8 bytes as ANSI characters (é becomes "Ã©"). Under a UTF-8 ANSI code page (65001)
+// both conversions are exact, so these cases only show the defect under other code pages.
+constexpr std::string_view kUtf8Name = "\xE6\x97\xA5\xE6\x9C\xAC \xC3\xA9";
 
 }  // namespace
 
@@ -243,6 +251,72 @@ REX_TEST_CASE("settings: path template resolves at read", "[base][settings]") {
     REQUIRE(paths.log_root.Get() == std::filesystem::path("/a/logs"));
     REQUIRE(paths.root.Set("/b"));
     REQUIRE(paths.log_root.Get() == std::filesystem::path("/b/logs"));
+  });
+}
+
+REX_TEST_CASE("settings: a path setting keeps UTF-8 text", "[base][settings]") {
+  RunInInit([] {
+    PathOwner paths;
+    REQUIRE(REX_SETTINGS().Register(paths));
+    const std::string text = "/a/" + std::string(kUtf8Name);
+    REQUIRE(paths.root.SetText(SettingLayer::kFile, text));
+    CHECK(paths.root.Get() == rex::string::to_path(text));
+    CHECK(paths.root.GetText() == text);
+    CHECK(paths.log_root.Get() == rex::string::to_path(text + "/logs"));
+    // operator/ joins with the native separator, which the text form writes as '/'.
+    REQUIRE(paths.root.Set(SettingLayer::kFile, rex::string::to_path(text) / "b"));
+    CHECK(paths.root.GetText() == text + "/b");
+  });
+}
+
+REX_TEST_CASE("settings: a config file in a folder named in UTF-8 saves and loads",
+              "[base][settings]") {
+  const auto check = [](std::string_view name) {
+    INFO("folder " << name);
+    rex::test::TempFolder temp("rex_settings_utf8_");
+    REQUIRE(temp.path.is_absolute());
+    const std::filesystem::path file = temp.path / rex::string::to_path(name) / "config.toml";
+    RunInInit([&] {
+      AudioOwner audio;
+      REQUIRE(REX_SETTINGS().Register(audio));
+      REQUIRE(audio.count.Set(12));
+      REQUIRE(REX_SETTINGS().Save(file));
+    });
+    REQUIRE(std::filesystem::exists(file));
+    AudioOwner audio;
+    HarnessApp app;
+    app.configure = [&](rex::SettingsRegistry& settings) -> rex::Result<void> {
+      REX_TRY_VOID(settings.Register(audio));
+      REQUIRE(audio.count.Get() == 3);
+      REX_TRY_VOID(settings.Load(file));
+      REQUIRE(audio.count.Get() == 12);
+      return rex::Ok();
+    };
+    const bool started = static_cast<bool>(app.Start());
+    app.Finish();
+    REQUIRE(started);
+  };
+  SECTION("a name outside the ANSI code page") {
+    check(kUtf8Name);
+  }
+  SECTION("a name inside code page 1252, whose narrow form is not UTF-8") {
+    check("\xC3\xA9");
+  }
+}
+
+REX_TEST_CASE("settings: a config error names a folder named in UTF-8", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_utf8_error_");
+  const std::filesystem::path folder = temp.path / rex::string::to_path(kUtf8Name);
+  std::filesystem::create_directories(folder);
+  const std::filesystem::path file = folder / "config.toml";
+  {
+    std::ofstream out(file);
+    out << "not = = toml\n";
+  }
+  RunInInit([&] {
+    const auto loaded = REX_SETTINGS().Load(file);
+    REQUIRE_FALSE(loaded);
+    CHECK(loaded.error().GetDescription().find(kUtf8Name) != std::string::npos);
   });
 }
 

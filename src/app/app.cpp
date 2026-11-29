@@ -369,7 +369,9 @@ Result<void> App::Init(const CLIArgList& args) {
     if (auto set = name.SetText(SettingLayer::kTitle, state.name); !set) {
       return failed("name", set.error());
     }
-    if (auto set = root.SetText(SettingLayer::kTitle, DefaultRoot(state.name).string()); !set) {
+    if (auto set =
+            root.SetText(SettingLayer::kTitle, rex::string::PathToUTF8(DefaultRoot(state.name)));
+        !set) {
       return failed("root", set.error());
     }
     LogOpenFileLimit();

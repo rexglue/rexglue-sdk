@@ -23,6 +23,7 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/ppc/image.h>
+#include <rex/string/text.h>
 #include "xam/achievement_manager.h"
 #include "kernel/title_fixture.h"
 #include "temp_folder.h"
@@ -149,6 +150,26 @@ REX_TEST_CASE("achievement unlock state persists across manager instances", "[xa
   second.LoadUnlockState();
   CHECK(second.IsUnlocked(1));
   CHECK(second.GetUnlockTime(1) == unlock_time);
+}
+
+REX_TEST_CASE("achievement unlock state loads from a folder named in UTF-8",
+              "[xam][achievements]") {
+  rex::test::TempFolder temp("rex_achievement_save_");
+  // UTF-8 for "日本 é", spelled as bytes so the test does not depend on the source character set.
+  const auto save_path =
+      temp.path / rex::string::to_path("\xE6\x97\xA5\xE6\x9C\xAC \xC3\xA9") / "12345678.toml";
+
+  rex::xam::AchievementManager first;
+  REQUIRE(first.RegisterAchievement(BuildAchievement(1, "One")).has_value());
+  first.SetUnlockSavePath(save_path);
+  REQUIRE(first.UnlockAchievement(1) == rex::xam::AchievementUnlockResult::kUnlocked);
+  REQUIRE(std::filesystem::exists(save_path));
+
+  rex::xam::AchievementManager second;
+  REQUIRE(second.RegisterAchievement(BuildAchievement(1, "One")).has_value());
+  second.SetUnlockSavePath(save_path);
+  second.LoadUnlockState();
+  CHECK(second.IsUnlocked(1));
 }
 
 REX_TEST_CASE("achievement unlock saves serialize concurrent writers", "[xam][achievements]") {

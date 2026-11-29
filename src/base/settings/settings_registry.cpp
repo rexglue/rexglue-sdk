@@ -22,6 +22,7 @@
 #include <rex/console_command.h>
 #include <rex/logging/log_category.h>
 #include <rex/platform/process.h>
+#include <rex/string/text.h>
 
 #include "base/settings/settings_internal.h"
 
@@ -226,13 +227,13 @@ bool SettingsRegistry::ApplyOldLogFile(SettingLayer layer, std::string_view name
   }
   state_->AddNotice(
       std::format("log.file {} is now log.file, app.log_root and log.file_name", text));
-  const std::filesystem::path path{std::string(text)};
+  const std::filesystem::path path = string::to_path(text);
   result = SetText(layer, "log.file", "true");
   if (result && path.has_parent_path()) {
-    result = SetText(layer, "app.log_root", path.parent_path().string());
+    result = SetText(layer, "app.log_root", string::PathToUTF8(path.parent_path()));
   }
   if (result) {
-    result = SetText(layer, "log.file_name", path.filename().string());
+    result = SetText(layer, "log.file_name", string::PathToUTF8(path.filename()));
   }
   return true;
 }

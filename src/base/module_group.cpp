@@ -9,6 +9,7 @@
 
 #include <rex/logging/logger.h>
 #include <rex/settings_registry.h>
+#include <rex/string/text.h>
 
 #include "base/library_name.h"
 #include "base/process_control.h"
@@ -509,7 +510,7 @@ Result<void> ModuleGroup::Load(std::string_view module_name) {
   if (file.empty()) {
     std::string tried;
     for (const std::filesystem::path& folder : folders) {
-      tried += std::format("{}'{}'", tried.empty() ? "" : ", ", folder.string());
+      tried += std::format("{}'{}'", tried.empty() ? "" : ", ", rex::string::PathToUTF8(folder));
     }
     return Err(ErrorCategory::kModule,
                std::format("module '{}' not found in {}", module_name, tried));
@@ -517,9 +518,10 @@ Result<void> ModuleGroup::Load(std::string_view module_name) {
   auto entry = std::make_unique<Entry>();
   entry->label = std::string(module_name);
   if (!entry->library.Load(file, platform::SymbolResolution::kImmediate)) {
-    return Err(ErrorCategory::kModule, state_->WithBuilds(std::format(
-                                           "module '{}' failed to load from '{}', {}", module_name,
-                                           file.string(), entry->library.GetLastError())));
+    return Err(ErrorCategory::kModule,
+               state_->WithBuilds(std::format("module '{}' failed to load from '{}', {}",
+                                              module_name, rex::string::PathToUTF8(file),
+                                              entry->library.GetLastError())));
   }
   using IdentityFn = const char* (*)();
   if (auto identity = entry->library.GetSymbol<IdentityFn>(kBuildIdentitySymbol)) {
@@ -564,7 +566,7 @@ Result<void> ModuleGroup::Load(std::string_view module_name) {
                    entry.get()));
   }
   REXLOG_INFO(
-      "module '{}' loaded from '{}', SDK build {}", module_name, file.string(),
+      "module '{}' loaded from '{}', SDK build {}", module_name, rex::string::PathToUTF8(file),
       entry->build.empty() ? std::string_view("unknown build") : std::string_view(entry->build));
   state_->entries.push_back(std::move(entry));
   state_->RebuildPrivate();

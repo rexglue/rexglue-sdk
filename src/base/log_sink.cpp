@@ -14,6 +14,8 @@
 #include <iterator>
 #include <utility>
 
+#include <rex/string/text.h>
+
 #include "base/logger.h"
 
 namespace rex::log {
@@ -108,7 +110,8 @@ Result<std::unique_ptr<LogFileSink>> LogFileSink::Open(const std::filesystem::pa
   std::ofstream file(path, std::ios::out | std::ios::app | std::ios::binary);
   if (!file) {
     return Err<std::unique_ptr<LogFileSink>>(
-        ErrorCategory::kIO, std::format("log file {} could not be opened", path.string()));
+        ErrorCategory::kIO,
+        std::format("log file {} could not be opened", rex::string::PathToUTF8(path)));
   }
   return std::make_unique<LogFileSink>(path, std::move(file), format);
 }

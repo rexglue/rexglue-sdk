@@ -11,6 +11,7 @@
 #include <rex/chrono.h>
 #include <rex/logging/log_category.h>
 #include <rex/platform/file.h>
+#include <rex/string/text.h>
 #include <toml++/toml.hpp>
 
 namespace rex::xam {
@@ -82,11 +83,11 @@ void AchievementManager::ReplaceAchievements(std::vector<Achievement> achievemen
 
 Result<void> AchievementManager::LoadMetadataFile(const std::filesystem::path& path) {
   try {
-    auto table = toml::parse_file(path.string());
+    auto table = toml::parse_file(rex::string::PathToUTF8(path));
     const auto* entries = table["achievements"].as_array();
     if (!entries) {
       return Err(ErrorCategory::kFormat,
-                 std::format("{} has no [[achievements]] entries", path.string()));
+                 std::format("{} has no [[achievements]] entries", rex::string::PathToUTF8(path)));
     }
 
     size_t loaded = 0;
@@ -109,7 +110,8 @@ Result<void> AchievementManager::LoadMetadataFile(const std::filesystem::path& p
         ++loaded;
       }
     }
-    REXSYS_DEBUG("Loaded achievements.toml: {} entries from {}", loaded, path.string());
+    REXSYS_DEBUG("Loaded achievements.toml: {} entries from {}", loaded,
+                 rex::string::PathToUTF8(path));
     return Ok();
   } catch (const toml::parse_error& error) {
     return Err(ErrorCategory::kFormat, error.what());
@@ -207,7 +209,7 @@ void AchievementManager::LoadUnlockState() {
 
   bool migrated = false;
   try {
-    auto table = toml::parse_file(save_path.string());
+    auto table = toml::parse_file(rex::string::PathToUTF8(save_path));
     std::lock_guard lock(mutex_);
     if (const auto* unlocked = table["unlocked"].as_table()) {
       for (const auto& [key, value] : *unlocked) {
@@ -232,15 +234,17 @@ void AchievementManager::LoadUnlockState() {
     }
     if (!unlocked_achievements_.empty()) {
       REXSYS_DEBUG("Loaded {} persisted unlocks from {}", unlocked_achievements_.size(),
-                   save_path.string());
+                   rex::string::PathToUTF8(save_path));
     }
   } catch (const std::exception& error) {
-    REXSYS_WARN("Failed to parse unlock save {}: {}", save_path.string(), error.what());
+    REXSYS_WARN("Failed to parse unlock save {}: {}", rex::string::PathToUTF8(save_path),
+                error.what());
     return;
   }
 
   if (migrated) {
-    REXSYS_DEBUG("Migrating legacy achievement save format: {}", save_path.string());
+    REXSYS_DEBUG("Migrating legacy achievement save format: {}",
+                 rex::string::PathToUTF8(save_path));
     SaveUnlockState();
   }
 }

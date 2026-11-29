@@ -762,7 +762,7 @@ Result<void> Logger::State::OpenFile(const std::filesystem::path& log_root,
         SetCrashFile(path);
         Replay(*file, true);
       } catch (const std::exception&) {
-        file_error = std::format("log file {} could not be opened", path.string());
+        file_error = std::format("log file {} could not be opened", rex::string::PathToUTF8(path));
       }
     }
     file_resolved = true;

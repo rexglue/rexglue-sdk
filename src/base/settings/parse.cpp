@@ -8,15 +8,27 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <algorithm>
 #include <charconv>
 #include <cstdlib>
 #include <format>
 
 #include <rex/settings_registry.h>
+#include <rex/string/text.h>
 
 namespace rex {
 
 namespace {
+
+// Setting text is UTF-8. On Windows, path::generic_string() and path(std::string) convert with
+// the ANSI code page instead, which mangles or throws on characters outside it.
+std::string GenericPathText(const std::filesystem::path& value) {
+  std::string text = string::PathToUTF8(value);
+  if constexpr (std::filesystem::path::preferred_separator != '/') {
+    std::ranges::replace(text, static_cast<char>(std::filesystem::path::preferred_separator), '/');
+  }
+  return text;
+}
 
 template <typename T>
 bool ParseInteger(std::string_view text, T& out) {
@@ -78,7 +90,7 @@ bool ParseSetting(std::string_view text, std::string& out) {
 }
 
 bool ParseSetting(std::string_view text, std::filesystem::path& out) {
-  out = std::filesystem::path(std::string(text));
+  out = string::to_path(text);
   return true;
 }
 
@@ -111,11 +123,11 @@ std::string RenderSetting(const std::string& value) {
 }
 
 std::string RenderSetting(const std::filesystem::path& value) {
-  return value.generic_string();
+  return GenericPathText(value);
 }
 
 std::filesystem::path ResolveSettingPath(const std::filesystem::path& value) {
-  std::string text = value.generic_string();
+  std::string text = GenericPathText(value);
   SettingsRegistry& settings = REX_SETTINGS();
   for (int pass = 0; pass < 8; ++pass) {
     const size_t open = text.find('{');
@@ -130,7 +142,7 @@ std::filesystem::path ResolveSettingPath(const std::filesystem::path& value) {
       break;
     text.replace(open, close - open + 1, (*found)->GetText());
   }
-  return std::filesystem::path(text);
+  return string::to_path(text);
 }
 
 }  // namespace detail
