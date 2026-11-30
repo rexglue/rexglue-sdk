@@ -154,6 +154,7 @@ add_executable(
   base/fixed_mapping_test.cpp
   base/endian_atomic_test.cpp
   base/crash_reporter_test.cpp
+  base/fault_benchmark_test.cpp
   base/fiber_test.cpp
   base/bit_test.cpp
   base/hash_test.cpp
