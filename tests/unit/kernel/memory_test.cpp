@@ -261,3 +261,30 @@ REX_TEST_CASE("memory: allocation and protection accept only the kernel protecti
     }
   });
 }
+
+REX_TEST_CASE("memory: NtProtectVirtualMemory reports the old protection as page flags",
+              "[kernel][memory]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 base_ptr = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    const u32 old_ptr = c.Alloc(4);
+    c.Store32(base_ptr, 0);
+    c.Store32(size_ptr, kPageSize);
+    CHECKED_ELSE(c.Kernel("NtAllocateVirtualMemory",
+                          {base_ptr, size_ptr, kMemCommit | kMemReserve, kPageReadWrite, 0}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 base = c.Load32(base_ptr);
+    CHECK(c.Kernel("NtProtectVirtualMemory", {base_ptr, size_ptr, kPageReadOnly, old_ptr, 0}) == 0);
+    CHECK(c.Load32(old_ptr) == kPageReadWrite);
+    c.Store32(base_ptr, base);
+    CHECK(c.Kernel("NtProtectVirtualMemory", {base_ptr, size_ptr, kPageReadWrite, old_ptr, 0}) ==
+          0);
+    CHECK(c.Load32(old_ptr) == kPageReadOnly);
+    c.Store32(base_ptr, base);
+    c.Store32(size_ptr, 0);
+    CHECK(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0}) == 0);
+  });
+}
