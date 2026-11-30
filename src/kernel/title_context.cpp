@@ -240,6 +240,15 @@ Result<std::vector<std::byte>> TitleContext::GetAchievementIcon(u32 image_id) {
     }
     return bytes;
   }
+  const std::unique_ptr<rex::filesystem::IXDBFTitleData> db = StateOf(runtime_).GetTitleXDBF();
+  if (db && db->IsValid()) {
+    const rex::filesystem::XDBFBlock block =
+        db->GetEntry(rex::filesystem::XDBFSection::kImage, static_cast<u64>(image_id));
+    if (block && block.size != 0) {
+      auto bytes = std::as_bytes(std::span(block.buffer, block.size));
+      return std::vector<std::byte>(bytes.begin(), bytes.end());
+    }
+  }
   return Err<std::vector<std::byte>>(ErrorCategory::kNotFound, "no icon has the image id");
 }
 
