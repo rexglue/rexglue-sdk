@@ -196,9 +196,11 @@ u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
 
 u32 NtOpenFile_entry(MappedU32 handle_out, u32 desired_access,
                      GuestPtrT<X_OBJECT_ATTRIBUTES> object_attrs,
-                     GuestPtrT<X_IO_STATUS_BLOCK> io_status_block, u32 open_options) {
+                     GuestPtrT<X_IO_STATUS_BLOCK> io_status_block, u32 share_access,
+                     u32 open_options) {
   return NtCreateFile_entry(handle_out, desired_access, object_attrs, io_status_block, nullptr, 0,
-                            0, std::to_underlying(filesystem::Disposition::kOpen), open_options);
+                            share_access, std::to_underlying(filesystem::Disposition::kOpen),
+                            open_options);
 }
 
 /**

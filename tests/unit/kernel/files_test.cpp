@@ -331,6 +331,33 @@ REX_TEST_CASE("files: creating an existing file leaves the handle and the inform
   });
 }
 
+REX_TEST_CASE("files: NtOpenFile takes the share access and then the open options",
+              "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) {
+    std::filesystem::create_directory(root / "folder");
+    std::ofstream out(root / "data.bin", std::ios::binary);
+    out.put(0);
+  });
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kShareRead = 1;
+    constexpr u32 kSynchronousIoNonAlert = 0x20;
+    constexpr u32 kNonDirectoryFile = 0x40;
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 status_block = c.Alloc(8);
+    CHECK(c.Kernel("NtOpenFile", {handle_ptr, 0x80100000, c.AllocAttributes("game:\\folder"),
+                                  status_block, kShareRead, kNonDirectoryFile}) ==
+          rex::kernel::X_STATUS_FILE_IS_A_DIRECTORY);
+    CHECKED_ELSE(c.Kernel("NtOpenFile",
+                          {handle_ptr, 0x80100000, c.AllocAttributes("game:\\data.bin"),
+                           status_block, kShareRead, kSynchronousIoNonAlert | kNonDirectoryFile}) ==
+                 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    CHECK(c.Kernel("NtClose", {c.Load32(handle_ptr)}) == 0);
+  });
+}
+
 REX_TEST_CASE("files: a missing folder or device is path not found", "[kernel][files]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
