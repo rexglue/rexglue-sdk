@@ -318,6 +318,26 @@ REX_TEST_CASE("threads: KeDelayExecutionThread hands the converted interval to t
   });
 }
 
+REX_TEST_CASE("threads: a zero delay at the normal priority yields without sleeping",
+              "[kernel][threads][delay]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    // A sleep never ends early, so one zero delay under 100 us shows that the delays do not sleep.
+    constexpr int kRuns = 50;
+    const u32 zero = c.AllocQuad(0);
+    const auto delay = Caller::Resolve("KeDelayExecutionThread");
+    auto fastest = std::chrono::steady_clock::duration::max();
+    int succeeded = 0;
+    for (int run = 0; run < kRuns; ++run) {
+      const auto start = std::chrono::steady_clock::now();
+      succeeded += delay(c, {1, 0, zero}) == 0 ? 1 : 0;
+      fastest = std::min(fastest, std::chrono::steady_clock::now() - start);
+    }
+    CHECK(succeeded == kRuns);
+    CHECK(fastest < std::chrono::microseconds(100));
+  });
+}
+
 REX_TEST_CASE("threads: an APC queued before a non-alertable wait runs at the next alertable wait",
               "[kernel][threads][apc]") {
   static std::atomic<u32> g_apc_calls;

@@ -1102,7 +1102,9 @@ X_STATUS KernelThread::Delay([[maybe_unused]] u32 processor_mode, u32 alertable,
     }
   } else {
     if (duration == std::chrono::microseconds::zero()) {
-      if (priority_ <= rex::platform::ThreadPriority::kBelowNormal) {
+      // A thread below the normal guest priority sleeps instead of yielding. The guest scale puts
+      // normal at 0, unlike the host values of rex::platform::ThreadPriority.
+      if (priority_ < 0) {
         rex::platform::SleepFor(std::chrono::microseconds(100));
       } else {
         rex::platform::MaybeYield();
