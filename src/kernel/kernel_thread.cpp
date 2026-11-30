@@ -468,6 +468,10 @@ X_STATUS KernelThread::Create() {
     if (abandoned_.load(std::memory_order_acquire)) {
       return;
     }
+    rex::platform::JoinYieldPeers();
+    struct LeavePeers {
+      ~LeavePeers() { rex::platform::LeaveYieldPeers(); }
+    } leave_peers;
     rex::InitializeSEHThread();
     kernel::ThreadState::Bind(thread_state_.get());
 

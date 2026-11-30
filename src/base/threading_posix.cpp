@@ -252,8 +252,71 @@ u32 GetCallerSystemThreadID() {
 #endif
 }
 
+#if REX_PLATFORM_MAC
+namespace {
+
+constexpr u32 kMaxYieldPeers = 512;
+/** Mach ports of the threads that joined the yield peers, MACH_PORT_NULL in a free slot. */
+std::array<std::atomic<mach_port_t>, kMaxYieldPeers> g_yield_peers{};
+/** One past the highest slot ever filled, so a yield looks only at slots that can hold a peer. */
+std::atomic<u32> g_yield_peers_end{0};
+thread_local u32 t_yield_peer_slot = kMaxYieldPeers;
+thread_local u32 t_yield_cursor = 0;
+
+/** The next peer after the caller's cursor, or MACH_PORT_NULL when two slots in a row are free. */
+mach_port_t NextYieldPeer() {
+  const u32 end = g_yield_peers_end.load(std::memory_order_relaxed);
+  for (u32 tries = 0; tries < 2 && end != 0; ++tries) {
+    const u32 slot = t_yield_cursor++ % end;
+    if (slot != t_yield_peer_slot) {
+      const mach_port_t port = g_yield_peers[slot].load(std::memory_order_relaxed);
+      if (port != MACH_PORT_NULL) {
+        return port;
+      }
+    }
+  }
+  return MACH_PORT_NULL;
+}
+
+}  // namespace
+#endif
+
+void JoinYieldPeers() {
+#if REX_PLATFORM_MAC
+  if (t_yield_peer_slot != kMaxYieldPeers) {
+    return;
+  }
+  const mach_port_t self = pthread_mach_thread_np(pthread_self());
+  for (u32 slot = 0; slot < kMaxYieldPeers; ++slot) {
+    mach_port_t expected = MACH_PORT_NULL;
+    if (g_yield_peers[slot].compare_exchange_strong(expected, self, std::memory_order_relaxed)) {
+      t_yield_peer_slot = slot;
+      t_yield_cursor = slot + 1;
+      u32 end = g_yield_peers_end.load(std::memory_order_relaxed);
+      while (end <= slot &&
+             !g_yield_peers_end.compare_exchange_weak(end, slot + 1, std::memory_order_relaxed)) {}
+      return;
+    }
+  }
+#endif
+}
+
+void LeaveYieldPeers() {
+#if REX_PLATFORM_MAC
+  if (t_yield_peer_slot == kMaxYieldPeers) {
+    return;
+  }
+  g_yield_peers[t_yield_peer_slot].store(MACH_PORT_NULL, std::memory_order_relaxed);
+  t_yield_peer_slot = kMaxYieldPeers;
+#endif
+}
+
 void MaybeYield() {
+#if REX_PLATFORM_MAC
+  thread_switch(NextYieldPeer(), SWITCH_OPTION_NONE, 0);
+#else
   sched_yield();
+#endif
   __sync_synchronize();
 }
 

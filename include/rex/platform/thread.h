@@ -74,8 +74,21 @@ REX_API void SetCurrentThreadName(const std::string_view name);
  */
 REX_API void SetCurrentThreadPriority(i32 priority);
 
-/** Yields the calling thread to the scheduler and issues a full memory barrier. */
+/**
+ * Yields the calling thread to the scheduler and issues a full memory barrier. On macOS the caller
+ * keeps its priority: it hands its core to a yield peer that waits for one, and otherwise yields
+ * only to threads of its own class or above.
+ */
 REX_API void MaybeYield();
+
+/**
+ * Makes the calling thread a yield peer until LeaveYieldPeers, so MaybeYield callers hand it their
+ * core while it waits for one. Only macOS has peers, and a second call does nothing.
+ */
+REX_API void JoinYieldPeers();
+
+/** Ends JoinYieldPeers for the calling thread. */
+REX_API void LeaveYieldPeers();
 
 /** Issues a full memory barrier. */
 REX_API void SyncMemory();

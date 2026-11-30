@@ -11,7 +11,9 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -23,6 +25,7 @@
 #if REX_PLATFORM_MAC
 #include <pthread.h>
 #include <pthread/qos.h>
+#include <sched.h>
 #endif
 
 namespace {
@@ -132,3 +135,65 @@ REX_TEST_CASE("A user interactive yield while default QoS threads keep every cor
     }
   };
 }
+
+REX_TEST_CASE("Yield peers can join and leave in any order", "[base][thread]") {
+  std::atomic<int> yields{0};
+  auto peer = [&] {
+    rex::platform::LeaveYieldPeers();
+    rex::platform::JoinYieldPeers();
+    rex::platform::JoinYieldPeers();
+    for (int i = 0; i < 1000; ++i) {
+      rex::platform::MaybeYield();
+      yields.fetch_add(1, std::memory_order_relaxed);
+    }
+    rex::platform::LeaveYieldPeers();
+    rex::platform::LeaveYieldPeers();
+  };
+  std::vector<std::thread> threads;
+  threads.reserve(4);
+  for (int i = 0; i < 4; ++i) {
+    threads.emplace_back(peer);
+  }
+  for (int i = 0; i < 1000; ++i) {
+    rex::platform::MaybeYield();
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  CHECK(yields.load() == 4000);
+}
+
+#if REX_PLATFORM_MAC
+REX_TEST_CASE("MaybeYield keeps the core of a user interactive caller from lower QoS threads",
+              "[base][thread]") {
+  using Clock = std::chrono::steady_clock;
+  InteractiveClass interactive;
+  BusyCores busy;
+  // Windows that spin, call MaybeYield or call sched_yield take turns, so each sees the same load
+  // from other programs. sched_yield drops the caller to priority 0, which lets the busy threads
+  // take its core for up to a 10 ms quantum per call.
+  enum Kind : rex::u8 { kSpin, kMaybeYield, kSchedYield, kKinds };
+  std::array<Clock::duration, kKinds> lost{};
+  for (int round = 0; round < 60; ++round) {
+    for (size_t kind = 0; kind < kKinds; ++kind) {
+      const auto window = Clock::now();
+      auto last = window;
+      while (last - window < std::chrono::milliseconds(10)) {
+        if (kind == kMaybeYield) {
+          rex::platform::MaybeYield();
+        } else if (kind == kSchedYield) {
+          sched_yield();
+        }
+        const auto now = Clock::now();
+        if (now - last > std::chrono::milliseconds(1)) {
+          lost[kind] += now - last;
+        }
+        last = now;
+      }
+    }
+  }
+  // Under 60% of the extra loss of sched_yield, which measures near 100% when MaybeYield is
+  // sched_yield and under 30% with the switch that keeps the priority.
+  CHECK((lost[kMaybeYield] - lost[kSpin]) * 5 < (lost[kSchedYield] - lost[kSpin]) * 3);
+}
+#endif
