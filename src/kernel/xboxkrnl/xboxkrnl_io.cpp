@@ -155,7 +155,8 @@ u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
       file_action = filesystem::OpenAction::kExists;
     }
   }
-  X_HANDLE handle = kXInvalidHandleValue;
+  // A failed open leaves the handle and the information 0.
+  X_HANDLE handle = 0;
   if (XSUCCEEDED(result)) {
     // desired_access must carry the SYNCHRONIZE flag when synchronous.
     bool synchronous = (create_options & CreateOptions::kFileSynchronousIOAlert) ||
@@ -175,7 +176,7 @@ u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
 
   if (io_status_block) {
     io_status_block->status = result;
-    io_status_block->information = static_cast<u32>(file_action);
+    io_status_block->information = XSUCCEEDED(result) ? static_cast<u32>(file_action) : 0;
   }
 
   *handle_out = handle;

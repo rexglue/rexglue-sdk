@@ -295,9 +295,35 @@ REX_TEST_CASE("files: missing file", "[kernel][files]") {
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 handle_ptr = c.Alloc(4);
     const u32 status_block = c.Alloc(8);
+    c.Store32(handle_ptr, 0xCDCDCDCD);
+    c.Store32(status_block + 4, 0xCDCDCDCD);
     CHECK(c.Kernel("NtCreateFile", {handle_ptr, 0x80100000, c.AllocAttributes("game:\\missing.bin"),
                                     status_block, 0, 0, 3, 1, 0x20}) ==
           rex::kernel::X_STATUS_OBJECT_NAME_NOT_FOUND);
+    // A failed open leaves the handle and the information 0.
+    CHECK(c.Load32(handle_ptr) == 0);
+    CHECK(c.Load32(status_block) == rex::kernel::X_STATUS_OBJECT_NAME_NOT_FOUND);
+    CHECK(c.Load32(status_block + 4) == 0);
+  });
+}
+
+REX_TEST_CASE("files: creating an existing file leaves the handle and the information 0",
+              "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) {
+    std::ofstream out(root / "data.bin", std::ios::binary);
+    out.put(0);
+  });
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 status_block = c.Alloc(8);
+    c.Store32(handle_ptr, 0xCDCDCDCD);
+    c.Store32(status_block + 4, 0xCDCDCDCD);
+    CHECK(c.Kernel("NtCreateFile", {handle_ptr, 0x80100000, c.AllocAttributes("game:\\data.bin"),
+                                    status_block, 0, 0, 3, 2, 0x20}) ==
+          rex::kernel::X_STATUS_OBJECT_NAME_COLLISION);
+    CHECK(c.Load32(handle_ptr) == 0);
+    CHECK(c.Load32(status_block) == rex::kernel::X_STATUS_OBJECT_NAME_COLLISION);
+    CHECK(c.Load32(status_block + 4) == 0);
   });
 }
 
