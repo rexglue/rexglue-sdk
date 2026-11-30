@@ -390,6 +390,33 @@ u32 XamUserGetMembershipTier_entry(u32 user_index) {
   return 6;
 }
 
+/** The XUSER_AGE_GROUP values, which titles read as a DWORD. */
+enum class XUserAgeGroup : u8 {
+  kChild = 0,
+  kTeen = 1,
+  kAdult = 2,
+};
+
+/**
+ * Reports the signed in profile as an adult. A title that passes an overlapped waits on it, so the
+ * overlapped is completed.
+ */
+u32 XamUserGetAgeGroup_entry(u32 user_index, MappedU32 age_group_ptr, u32 overlapped_ptr) {
+  if (!age_group_ptr) {
+    return kernel::X_ERROR_INVALID_PARAMETER;
+  }
+  if (user_index || !CurrentXAM().GetUserProfile().GetSigninState()) {
+    return kernel::X_ERROR_NO_SUCH_USER;
+  }
+  *age_group_ptr = static_cast<u32>(XUserAgeGroup::kAdult);
+  if (overlapped_ptr) {
+    CurrentTitle().overlapped_dispatcher.Complete(overlapped_ptr,
+                                                  {.result = kernel::X_ERROR_SUCCESS});
+    return kernel::X_ERROR_IO_PENDING;
+  }
+  return kernel::X_ERROR_SUCCESS;
+}
+
 u32 XamUserAreUsersFriends_entry(u32 user_index, [[maybe_unused]] u32 unk1,
                                  [[maybe_unused]] u32 unk2, MappedU32 out_value,
                                  u32 overlapped_ptr) {
@@ -798,6 +825,7 @@ REX_XAM_BODY(__imp__XamUserContentRestrictionCheckAccess,
 REX_XAM_BODY(__imp__XamUserIsOnlineEnabled, rex::xam::XamUserIsOnlineEnabled_entry)
 REX_XAM_BODY(__imp__XamUserGetMembershipTier, rex::xam::XamUserGetMembershipTier_entry)
 REX_XAM_BODY(__imp__XamUserAreUsersFriends, rex::xam::XamUserAreUsersFriends_entry)
+REX_XAM_BODY(__imp__XamUserGetAgeGroup, rex::xam::XamUserGetAgeGroup_entry)
 REX_XAM_BODY(__imp__XamShowSigninUI, rex::xam::XamShowSigninUI_entry)
 REX_XAM_BODY(__imp__XamUserCreateAchievementEnumerator,
              rex::xam::XamUserCreateAchievementEnumerator_entry)

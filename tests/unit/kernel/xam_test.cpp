@@ -10,9 +10,11 @@
 
 #include "rex_test.h"
 
+#include <cstddef>
 #include <cstring>
 
 #include <rex/kernel/types/content.h>
+#include <rex/kernel/types/io.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/xam/content_manager.h>
 #include <rex/xam/user_profile.h>
@@ -421,5 +423,25 @@ REX_TEST_CASE("XAM: a resource locator is built from host order names", "[kernel
     CHECK(ReadWide(c, buffer) == u"file://media:/foo.xzp#bar");
     CHECK(c.XAM("XamBuildResourceLocator", {0x2A, container, resource, buffer, 64}) == 0);
     CHECK(ReadWide(c, buffer) == u"section://2A,foo#bar");
+  });
+}
+
+REX_TEST_CASE("XAM: the age group of the signed in user is adult", "[kernel][xam]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 age_group = c.Alloc(4);
+    c.Store32(age_group, 0xFFFFFFFFu);
+    CHECK(c.XAM("XamUserGetAgeGroup", {0, age_group, 0}) == rex::kernel::X_ERROR_SUCCESS);
+    CHECK(c.Load32(age_group) == 2);
+    CHECK(c.XAM("XamUserGetAgeGroup", {1, age_group, 0}) == rex::kernel::X_ERROR_NO_SUCH_USER);
+    CHECK(c.XAM("XamUserGetAgeGroup", {0, 0, 0}) == rex::kernel::X_ERROR_INVALID_PARAMETER);
+
+    const u32 overlapped = c.Alloc(sizeof(rex::kernel::XOVERLAPPED));
+    c.Store32(age_group, 0xFFFFFFFFu);
+    CHECK(c.XAM("XamUserGetAgeGroup", {0, age_group, overlapped}) ==
+          rex::kernel::X_ERROR_IO_PENDING);
+    CHECK(c.Load32(overlapped + offsetof(rex::kernel::XOVERLAPPED, result)) ==
+          rex::kernel::X_ERROR_SUCCESS);
+    CHECK(c.Load32(age_group) == 2);
   });
 }
