@@ -188,7 +188,8 @@ u32 NtSuspendThread_entry(u32 handle, MappedU32 suspend_count_ptr) {
     result = X_STATUS_INVALID_HANDLE;
   }
 
-  if (suspend_count_ptr) {
+  // A count past the limit fails with STATUS_SUSPEND_COUNT_EXCEEDED and leaves the caller's alone.
+  if (suspend_count_ptr && XSUCCEEDED(result)) {
     *suspend_count_ptr = suspend_count;
   }
 

@@ -139,6 +139,33 @@ REX_TEST_CASE("threads: suspend and resume counts", "[kernel][threads]") {
   });
 }
 
+REX_TEST_CASE("threads: a suspend count stops at 127", "[kernel][threads]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle = c.Spawn([](Caller&) {}, 1);
+    const u32 count = c.Alloc(4);
+    for (u32 i = 1; i < 127; ++i) {
+      CHECKED_ELSE(c.Kernel("NtSuspendThread", {handle, count}) == 0) {
+        FAIL_CHECK("the check above failed");
+        return;
+      }
+    }
+    CHECK(c.Load32(count) == 126);
+    c.Store32(count, 0xCDCDCDCD);
+    CHECK(c.Kernel("NtSuspendThread", {handle, count}) ==
+          rex::kernel::X_STATUS_SUSPEND_COUNT_EXCEEDED);
+    CHECK(c.Load32(count) == 0xCDCDCDCD);
+    for (u32 i = 127; i > 0; --i) {
+      CHECKED_ELSE((c.Kernel("NtResumeThread", {handle, count}) == 0 && c.Load32(count) == i)) {
+        FAIL_CHECK("resume " << i << " reported " << c.Load32(count));
+        return;
+      }
+    }
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-50000000)}) == 0);
+    c.Kernel("NtClose", {handle});
+  });
+}
+
 REX_TEST_CASE("threads: a handle outlives the thread", "[kernel][threads]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
