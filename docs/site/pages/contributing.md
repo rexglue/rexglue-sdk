@@ -65,7 +65,12 @@ cmake --build out/build/<preset> --config Release --target rextest_benchmark_all
 
 Use a Release build, since Debug figures do not describe the speed of the SDK. Catch2 prints its table to the terminal during the run. The CSV file is `rextest/rextest-benchmark-<commit>-<config>-<time>.csv` in the build folder, and every run writes a new file. [Running the Benchmarks](running-benchmarks.md) lists the columns and the steps for a person who only wants to produce the figures.
 
-Two cache variables change the run. `REXTEST_BENCHMARK_FILTER` is the Catch2 test spec and defaults to `[benchmark]`. `REXTEST_BENCHMARK_SAMPLES` is the number of samples and defaults to 100. Set them at configure time, for example `-DREXTEST_BENCHMARK_FILTER="[benchmark]" -DREXTEST_BENCHMARK_SAMPLES=50`. A filter that matches no case fails the target.
+Four cache variables change the run. Set them at configure time, for example `-DREXTEST_BENCHMARK_FILTER="[benchmark]" -DREXTEST_BENCHMARK_SAMPLES=50`.
+
+- `REXTEST_BENCHMARK_FILTER` is the Catch2 test spec and defaults to `[benchmark]`. A filter that matches no case fails the target.
+- `REXTEST_BENCHMARK_SAMPLES` is the number of samples and defaults to 100.
+- `REXTEST_BENCHMARK_WARMUP_MS` is the warm up time of each benchmark in ms and defaults to 100, so the CPU clock settles before the first sample. Catch2 fails a benchmark that needs more than 2^29 calls to fill the warm up. An Apple M2 runs the empty baselines in 0.294 ns, which fill only 158 ms, so a longer warm up fails them there.
+- `REXTEST_BENCHMARK_HIGH_PRIORITY` runs `unit_tests` in the high priority class on Windows and defaults to `ON`, so background programs take less time from the run. Other systems ignore it.
 
 A benchmark times one operation. Lookups, allocation and thread start stay outside the timed region, and each group has a baseline, an empty call through the same path, whose cost is read beside the result. A case that needs threads to overlap starts them once and releases them together through `ThreadPool` in `tests/unit/benchmark_pool.h`, which also reports how long they ran together. A report names the host, whether the run was pinned, the number of runs, and the median with the spread.
 

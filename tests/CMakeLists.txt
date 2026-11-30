@@ -114,6 +114,16 @@ set(REXTEST_BENCHMARK_SAMPLES
     100
     CACHE STRING "Samples that the rextest_benchmark_all target takes for each benchmark"
 )
+# Catch2 times the first run of a benchmark over the warm up and gives up after a run of 2^29
+# calls, so the warm up stays below 2^29 calls of the fastest case, about 158 ms for an empty body
+# that takes 0.294 ns on an Apple M2
+set(REXTEST_BENCHMARK_WARMUP_MS
+    100
+    CACHE STRING "Warm up time in ms that the rextest_benchmark_all target gives each benchmark"
+)
+option(REXTEST_BENCHMARK_HIGH_PRIORITY
+       "Run the rextest_benchmark_all target in the high priority class on Windows" ON
+)
 
 # Runs every benchmark with full sampling and writes the CSV file the contributing page describes
 add_custom_target(
@@ -122,6 +132,7 @@ add_custom_target(
     ${CMAKE_COMMAND} -DUNIT_TESTS=$<TARGET_FILE:unit_tests> -DCONFIG=$<CONFIG>
     -DOUTPUT_DIR=${CMAKE_BINARY_DIR}/rextest -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
     "-DFILTER=${REXTEST_BENCHMARK_FILTER}" -DSAMPLES=${REXTEST_BENCHMARK_SAMPLES}
+    -DWARMUP_MS=${REXTEST_BENCHMARK_WARMUP_MS} -DHIGH_PRIORITY=${REXTEST_BENCHMARK_HIGH_PRIORITY}
     -DSDK_VERSION=${REXGLUE_FULL_VERSION}
     "-DCOMPILER=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}" -P
     ${PROJECT_SOURCE_DIR}/cmake/rextest_benchmark.cmake

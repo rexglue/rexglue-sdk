@@ -2,7 +2,9 @@
 # rextest_benchmark_all target runs it as
 #   cmake -DUNIT_TESTS=<unit_tests> -DCONFIG=<config> -DOUTPUT_DIR=<folder> -DSOURCE_DIR=<folder>
 #         -DFILTER=<Catch2 filter> -DSAMPLES=<count> -DSDK_VERSION=<version> -DCOMPILER=<text>
-#         -P rextest_benchmark.cmake
+#         [-DWARMUP_MS=<ms>] [-DHIGH_PRIORITY=ON] -P rextest_benchmark.cmake
+# WARMUP_MS is the warm up time of each benchmark and defaults to the 100 ms of Catch2.
+# HIGH_PRIORITY runs unit_tests in the high priority class on Windows and does nothing elsewhere.
 # Catch2 prints its table to the terminal and writes the same results as XML. The CSV has one row
 # per benchmark, in the order of the XML file, and its times are nanoseconds. Every row repeats the
 # columns of the host, so files of many machines can be appended as they are. A run writes new files
@@ -104,11 +106,33 @@ cmake_host_system_information(RESULT HOST_OS QUERY OS_NAME)
 cmake_host_system_information(RESULT HOST_OS_VERSION QUERY OS_RELEASE)
 cmake_host_system_information(RESULT HOST_ARCH QUERY OS_PLATFORM)
 
+if (NOT DEFINED WARMUP_MS)
+  set(WARMUP_MS 100)
+endif ()
+set(RUN_COMMAND
+    "${UNIT_TESTS}" "${FILTER}" --benchmark-samples "${SAMPLES}" --benchmark-warmup-time
+    "${WARMUP_MS}" --reporter console --reporter "xml::out=${XML_FILE}"
+)
+if (HIGH_PRIORITY AND CMAKE_HOST_WIN32)
+  # start waits for unit_tests in the console and passes on its exit code. Its first quoted argument
+  # is the window title.
+  list(
+    PREPEND
+    RUN_COMMAND
+    cmd
+    /c
+    start
+    "rextest benchmark"
+    /b
+    /wait
+    /high
+  )
+endif ()
+
 get_filename_component(UNIT_TESTS_DIR "${UNIT_TESTS}" DIRECTORY)
 set(ENV{SDL_ASSERT} always_ignore)
 execute_process(
-  COMMAND "${UNIT_TESTS}" "${FILTER}" --benchmark-samples "${SAMPLES}" --reporter console --reporter
-          "xml::out=${XML_FILE}"
+  COMMAND ${RUN_COMMAND}
   WORKING_DIRECTORY "${UNIT_TESTS_DIR}"
   RESULT_VARIABLE RUN_RESULT
 )
