@@ -449,6 +449,140 @@ REX_TEST_CASE("settings: a command runs through the registry", "[base][settings]
   });
 }
 
+REX_TEST_CASE("settings: an unregistered owner keeps its values until the session ends",
+              "[base][settings]") {
+  AudioOwner audio;
+  std::vector<rex::i32> counts;
+  auto watch = audio.count.OnChange([&](const rex::i32& value) { counts.push_back(value); });
+  {
+    HarnessApp app;
+    app.configure = [&](rex::SettingsRegistry& settings) -> rex::Result<void> {
+      REX_TRY_VOID(settings.Register(audio));
+      REX_TRY_VOID(audio.count.Set(7));
+      REX_TRY_VOID(settings.SetText(SettingLayer::kFile, "audio.mode", "slow"));
+      return audio.flag.Lock(true);
+    };
+    REQUIRE(app.Start({"--audio.gain=2.5"}));
+    REX_SETTINGS().Unregister(audio);
+    app.Finish();
+    CHECK(audio.count.Get() == 7);
+    CHECK(audio.count.GetLayer() == SettingLayer::kTitle);
+    CHECK(audio.mode.Get() == "slow");
+    CHECK(audio.mode.GetLayer() == SettingLayer::kFile);
+    CHECK(audio.gain.Get() == 2.5);
+    CHECK(audio.gain.GetLayer() == SettingLayer::kCommandLine);
+    CHECK(audio.flag.GetLayer() == SettingLayer::kLock);
+    CHECK(counts == std::vector<rex::i32>{7});
+  }
+  for (const rex::SettingBase* setting : audio.GetOwnedSettings()) {
+    INFO(setting->GetName());
+    CHECK(setting->GetLayer() == SettingLayer::kDefault);
+    CHECK(setting->GetText() == setting->GetDefaultText());
+  }
+  CHECK(counts == std::vector<rex::i32>{7, 3});
+
+  HarnessApp next;
+  next.configure = [&](rex::SettingsRegistry& settings) -> rex::Result<void> {
+    REX_TRY_VOID(settings.Register(audio));
+    CHECK(audio.count.Get() == 3);
+    CHECK(audio.gain.GetLayer() == SettingLayer::kDefault);
+    return rex::Ok();
+  };
+  REQUIRE(next.Start());
+  next.Finish();
+}
+
+REX_TEST_CASE("settings: a module setting an app set is at its default in the next app",
+              "[base][settings]") {
+  {
+    HarnessApp first;
+    first.configure = [](rex::SettingsRegistry& settings) -> rex::Result<void> {
+      return settings.SetText(SettingLayer::kTitle, "title.game_root", "/leaked/game");
+    };
+    REQUIRE(first.Start({"--title.entry=leaked.xex"}));
+    first.Finish();
+  }
+  HarnessApp next;
+  next.configure = [](rex::SettingsRegistry& settings) -> rex::Result<void> {
+    for (const char* name : {"title.game_root", "title.entry"}) {
+      INFO(name);
+      auto found = settings.Find(name);
+      REQUIRE(found);
+      CHECK((*found)->GetLayer() == SettingLayer::kDefault);
+      CHECK((*found)->GetText() == (*found)->GetDefaultText());
+    }
+    return rex::Ok();
+  };
+  REQUIRE(next.Start());
+  next.Finish();
+}
+
+REX_TEST_CASE("settings: an owner that registers again in the same session gets its values back",
+              "[base][settings]") {
+  RunInInit([] {
+    auto first = std::make_unique<AudioOwner>();
+    REQUIRE(REX_SETTINGS().Register(*first));
+    REQUIRE(REX_SETTINGS().SetText(SettingLayer::kFile, "audio.count", "9"));
+    REQUIRE(first->gain.Set(SettingLayer::kRuntime, 2.0));
+    REX_SETTINGS().Unregister(*first);
+    REQUIRE(REX_SETTINGS().Register(*first));
+    CHECK(first->count.Get() == 9);
+    CHECK(first->count.GetLayer() == SettingLayer::kFile);
+    CHECK(first->gain.Get() == 2.0);
+    REX_SETTINGS().Unregister(*first);
+    first.reset();
+    AudioOwner next;
+    REQUIRE(REX_SETTINGS().Register(next));
+    CHECK(next.count.Get() == 9);
+    CHECK(next.count.GetLayer() == SettingLayer::kFile);
+    CHECK(next.gain.Get() == 2.0);
+    CHECK(next.gain.GetLayer() == SettingLayer::kRuntime);
+  });
+}
+
+REX_TEST_CASE("settings: destroying an unregistered owner keeps the owner that took its names",
+              "[base][settings]") {
+  RunInInit([] {
+    auto first = std::make_unique<AudioOwner>();
+    REQUIRE(REX_SETTINGS().Register(*first));
+    REX_SETTINGS().Unregister(*first);
+    AudioOwner second;
+    REQUIRE(REX_SETTINGS().Register(second));
+    first.reset();
+    auto found = REX_SETTINGS().Find("audio.count");
+    REQUIRE(found);
+    CHECK(*found == &second.count);
+  });
+}
+
+REX_TEST_CASE("settings: a change call at the session end can destroy an owner it has not reset",
+              "[base][settings]") {
+  AudioOwner audio;
+  auto modes = std::make_unique<ModeOwner>();
+  bool ending = false;
+  auto watch = audio.count.OnChange([&](const rex::i32&) {
+    if (ending) {
+      modes.reset();
+    }
+  });
+  {
+    HarnessApp app;
+    app.configure = [&](rex::SettingsRegistry& settings) -> rex::Result<void> {
+      REX_TRY_VOID(settings.Register(audio));
+      REX_TRY_VOID(settings.Register(*modes));
+      REX_TRY_VOID(audio.count.Set(7));
+      return modes->live.Set(4);
+    };
+    REQUIRE(app.Start());
+    REX_SETTINGS().Unregister(audio);
+    REX_SETTINGS().Unregister(*modes);
+    ending = true;
+    app.Finish();
+  }
+  CHECK_FALSE(modes);
+  CHECK(audio.count.Get() == 3);
+}
+
 namespace {
 
 class PairOwner final : public rex::SettingOwner {

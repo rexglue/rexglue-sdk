@@ -401,7 +401,7 @@ SettingBase::~SettingBase() {
     }
   }
   SettingOwner::State& owner = *state_->owner->state_;
-  if (owner.registered) {
+  if (owner.registered || owner.unregistered) {
     REX_SETTINGS().Detach(*this);
   }
   std::erase(owner.settings, this);

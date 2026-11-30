@@ -44,7 +44,8 @@ REX_DECLARE_INTERFACE(ISettingsRegistry, 2)
   [[nodiscard]] virtual Result<void> Register(SettingOwner& owner) = 0;
 
   /**
-   * Removes an owner. Its current values wait here for the next owner of the same names.
+   * Removes an owner. Its current values wait here for the next owner of the same names. Its
+   * settings keep their values until the session ends, which returns them to their defaults.
    */
   virtual void Unregister(SettingOwner& owner) = 0;
 
@@ -173,7 +174,10 @@ class REX_API SettingsRegistry final : public ISettingsRegistry {
   friend REX_API SettingsRegistry& GetSettingsRegistry();
   friend class ProcessSettingsControl;
 
-  /** Returns every setting to its default, unlocks it and forgets waiting values. */
+  /**
+   * Returns every setting to its default, those of unregistered owners that still live included,
+   * unlocks it and forgets waiting values.
+   */
   void EndSession();
 
   /** Applies the REX_<SCOPE>_<NAME> environment variables at the environment layer. */
