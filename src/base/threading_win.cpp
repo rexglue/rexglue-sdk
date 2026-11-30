@@ -353,9 +353,26 @@ class Win32Event : public Win32Handle<Event> {
  public:
   explicit Win32Event(HANDLE handle) : Win32Handle(handle) {}
   ~Win32Event() override = default;
-  void Set() override { SetEvent(handle_); }
-  void Reset() override { ResetEvent(handle_); }
-  void Pulse() override { PulseEvent(handle_); }
+  bool Set() override {
+    const bool was_signaled = IsSignaled();
+    SetEvent(handle_);
+    return was_signaled;
+  }
+  bool Reset() override {
+    const bool was_signaled = IsSignaled();
+    ResetEvent(handle_);
+    return was_signaled;
+  }
+  bool Pulse() override {
+    const bool was_signaled = IsSignaled();
+    PulseEvent(handle_);
+    return was_signaled;
+  }
+
+ private:
+  // Win32 events report no previous state. The zero wait takes the signal of an auto reset event,
+  // which each caller then sets, resets or pulses anyway.
+  bool IsSignaled() const { return WaitForSingleObject(handle_, 0) == WAIT_OBJECT_0; }
 };
 
 std::unique_ptr<Event> Event::CreateManualResetEvent(bool initial_state) {

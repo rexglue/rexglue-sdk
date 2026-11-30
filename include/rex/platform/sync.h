@@ -155,13 +155,26 @@ class REX_API Event : public WaitHandle {
    */
   static std::unique_ptr<Event> CreateAutoResetEvent(bool initial_state);
 
-  /** Signals the event. An auto reset event stays signaled until one wait is satisfied. */
-  virtual void Set() = 0;
+  /**
+   * Signals the event. An auto reset event stays signaled until one wait is satisfied.
+   *
+   * @return True when the event was signaled before the call.
+   */
+  virtual bool Set() = 0;
 
-  virtual void Reset() = 0;
+  /**
+   * Clears the signal.
+   *
+   * @return True when the event was signaled before the call.
+   */
+  virtual bool Reset() = 0;
 
-  /** Signals the event, releases the waiters it can, then clears the signal. */
-  virtual void Pulse() = 0;
+  /**
+   * Signals the event, releases the waiters it can, then clears the signal.
+   *
+   * @return True when the event was signaled before the call.
+   */
+  virtual bool Pulse() = 0;
 };
 
 /** Semaphore object modeled on the Win32 semaphore. */

@@ -695,18 +695,28 @@ class PosixCondition<Event> : public PosixConditionBase {
   }
 
   bool Signal() override {
+    Set();
+    return true;
+  }
+
+  /** Signals the event and returns whether it was signaled before. */
+  bool Set() {
     auto lock = std::unique_lock<std::mutex>(mutex_);
+    const bool was_signaled = signal_;
     Raise();
     if (manual_reset_) {
       ++set_count_;
     }
     NotifyWaiters();
-    return true;
+    return was_signaled;
   }
 
-  void Reset() {
+  /** Clears the event and returns whether it was signaled before. */
+  bool Reset() {
     auto lock = std::unique_lock<std::mutex>(mutex_);
+    const bool was_signaled = signal_;
     Lower();
+    return was_signaled;
   }
 
   /**
@@ -1902,14 +1912,15 @@ class PosixEvent : public PosixConditionHandle<Event> {
   PosixEvent(bool manual_reset, bool initial_state)
       : PosixConditionHandle(manual_reset, initial_state) {}
   ~PosixEvent() override = default;
-  void Set() override { handle_.Signal(); }
-  void Reset() override { handle_.Reset(); }
-  void Pulse() override {
+  bool Set() override { return handle_.Set(); }
+  bool Reset() override { return handle_.Reset(); }
+  bool Pulse() override {
     using namespace std::chrono_literals;
-    handle_.Signal();
+    const bool was_signaled = handle_.Set();
     MaybeYield();
     SleepFor(10us);
     handle_.Reset();
+    return was_signaled;
   }
 };
 

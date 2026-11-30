@@ -765,7 +765,7 @@ REX_TEST_CASE("events: manual reset create set wait clear", "[kernel][events]") 
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, Poll(c)}) == kTimeout);
     const u32 previous = c.Alloc(4);
     CHECK(c.Kernel("NtSetEvent", {handle, previous}) == 0);
-    CHECK(c.Load32(previous) == 1);
+    CHECK(c.Load32(previous) == 0);
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, Poll(c)}) == 0);
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, Poll(c)}) == 0);
     CHECK(c.Kernel("NtClearEvent", {handle}) == 0);
@@ -817,6 +817,39 @@ REX_TEST_CASE("events: query reports type and state", "[kernel][events]") {
   });
 }
 
+// The results a console records for the same calls.
+REX_TEST_CASE("events: set, reset and pulse report the state before the call", "[kernel][events]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 previous = c.Alloc(4);
+    CHECKED_ELSE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 0}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 handle = c.Load32(handle_ptr);
+    CHECK(c.Kernel("NtSetEvent", {handle, previous}) == 0);
+    CHECK(c.Load32(previous) == 0);
+    CHECK(c.Kernel("NtSetEvent", {handle, previous}) == 0);
+    CHECK(c.Load32(previous) == 1);
+    CHECK(c.Kernel("NtPulseEvent", {handle, previous}) == 0);
+    CHECK(c.Load32(previous) == 1);
+    CHECK(c.Kernel("NtPulseEvent", {handle, previous}) == 0);
+    CHECK(c.Load32(previous) == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+
+    const u32 kevent = c.Alloc(0x10);
+    c.Kernel("KeInitializeEvent", {kevent, 0, 0});
+    CHECK(c.Kernel("KeSetEvent", {kevent, 0, 0}) == 0);
+    CHECK(c.Kernel("KeSetEvent", {kevent, 0, 0}) == 1);
+    CHECK(c.Kernel("KeResetEvent", {kevent}) == 1);
+    CHECK(c.Kernel("KeResetEvent", {kevent}) == 0);
+    CHECK(c.Kernel("KeSetEvent", {kevent, 0, 0}) == 0);
+    CHECK(c.Kernel("KePulseEvent", {kevent, 0, 0}) == 1);
+    CHECK(c.Kernel("KePulseEvent", {kevent, 0, 0}) == 0);
+  });
+}
+
 REX_TEST_CASE("events: pulse and invalid handles", "[kernel][events]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
@@ -828,7 +861,7 @@ REX_TEST_CASE("events: pulse and invalid handles", "[kernel][events]") {
     }
     const u32 handle = c.Load32(handle_ptr);
     CHECK(c.Kernel("NtPulseEvent", {handle, previous}) == 0);
-    CHECK(c.Load32(previous) == 1);
+    CHECK(c.Load32(previous) == 0);
     CHECK(c.Kernel("NtSetEvent", {0, 0}) == kInvalidHandle);
     CHECK(c.Kernel("NtSetEvent", {0xF8001230, 0}) == kInvalidHandle);
     CHECK(c.Kernel("NtClearEvent", {0xF8001230}) == kInvalidHandle);
@@ -846,9 +879,9 @@ REX_TEST_CASE("events: guest KEVENT initialized and lazily created", "[kernel][e
     CHECK(c.Load32(initialized + 12) == initialized + 8);
     CHECK(c.Kernel("KeWaitForSingleObject", {initialized, 0, 0, 0, Poll(c)}) == 0);
     CHECK(c.Kernel("KeWaitForSingleObject", {initialized, 0, 0, 0, Poll(c)}) == kTimeout);
-    CHECK(c.Kernel("KeSetEvent", {initialized, 0, 0}) == 1);
+    CHECK(c.Kernel("KeSetEvent", {initialized, 0, 0}) == 0);
     CHECK(c.Kernel("KeWaitForSingleObject", {initialized, 0, 0, 0, Poll(c)}) == 0);
-    CHECK(c.Kernel("KeResetEvent", {initialized}) == 1);
+    CHECK(c.Kernel("KeResetEvent", {initialized}) == 0);
 
     const u32 inlined = c.Alloc(0x10);
     c.Store32(inlined, 0x01000000);

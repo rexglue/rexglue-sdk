@@ -42,7 +42,8 @@ REX_TEST_CASE("identity: a guest initialised event keeps its object and takes no
     const auto registered = table.GetByAddress(event);
     REQUIRE(registered);
     CHECK(registered.GetKernelObject().handles.empty());
-    CHECK(c.Kernel("KeSetEvent", {event, 0, 0}) == 1);
+    // KeSetEvent returns the state from before, clear for a new event.
+    CHECK(c.Kernel("KeSetEvent", {event, 0, 0}) == 0);
     const auto again = table.GetByAddress(event);
     REQUIRE(again);
     CHECK(&again.GetKernelObject() == &registered.GetKernelObject());
@@ -109,7 +110,7 @@ REX_TEST_CASE("identity: a block initialized again while another thread uses it 
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {user, 1, 0, c.AllocQuad(-100000000)}) == 0);
     c.Kernel("NtClose", {user});
     c.Kernel("KeInitializeEvent", {event, 0, 0});
-    CHECK(c.Kernel("KeSetEvent", {event, 0, 0}) == 1);
+    CHECK(c.Kernel("KeSetEvent", {event, 0, 0}) == 0);
     CHECK(c.Kernel("KeWaitForSingleObject", {event, 0, 0, 0, Poll(c)}) == 0);
     int count = 0;
     for (const auto& object : c.GetRuntime().GetObjectTable().GetAll()) {
