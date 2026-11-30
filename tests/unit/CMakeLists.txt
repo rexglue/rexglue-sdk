@@ -89,6 +89,7 @@ add_executable(
   kernel/xmp_test.cpp
   kernel/identity_test.cpp
   kernel/object_resolve_benchmark_test.cpp
+  kernel/mutant_benchmark_test.cpp
   kernel/heap_benchmark_test.cpp
   kernel/memory_query_benchmark_test.cpp
   kernel/wait_poll_benchmark_test.cpp
