@@ -166,9 +166,9 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   u32 adjusted_size = static_cast<i32>(*region_size_ptr) < 0
                           ? -static_cast<i32>(region_size_ptr.GetValue())
                           : region_size_ptr.GetValue();
-  // Without a base address the allocation granularity is 64 KB, otherwise the heap page size.
-  adjusted_size =
-      rex::RoundUpNonZero(adjusted_size, adjusted_base ? page_size : kernel::kPageSize64KiB);
+  // The size is in pages, while a region placed without a base starts on a 64 KB boundary whatever
+  // its page size.
+  adjusted_size = rex::RoundUpNonZero(adjusted_size, page_size);
 
   if (alloc_type & kXMemReset) {
     *base_addr_ptr = adjusted_base;
@@ -204,7 +204,8 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   } else {
     bool top_down = !!(alloc_type & kXMemTopDown);
     heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeapByType(false, page_size);
-    heap->Alloc(adjusted_size, page_size, allocation_type, protect, top_down, &address);
+    heap->Alloc(adjusted_size, kernel::kPageSize64KiB, allocation_type, protect, top_down,
+                &address);
   }
   if (!address) {
     return X_STATUS_NO_MEMORY;

@@ -192,6 +192,32 @@ REX_TEST_CASE("memory: top down and no zero allocations are accepted", "[kernel]
   });
 }
 
+REX_TEST_CASE("memory: an allocation without a base is sized in pages on a 64 KB boundary",
+              "[kernel][memory]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kSmallPageSize = 0x1000;
+    constexpr u32 kRegionSizeOffset = 12;
+    const u32 base_ptr = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    c.Store32(base_ptr, 0);
+    c.Store32(size_ptr, 3 * kSmallPageSize);
+    CHECKED_ELSE(c.Kernel("NtAllocateVirtualMemory",
+                          {base_ptr, size_ptr, kMemReserve, kPageReadWrite, 0}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 base = c.Load32(base_ptr);
+    CHECK(base % kPageSize == 0);
+    CHECK(c.Load32(size_ptr) == 3 * kSmallPageSize);
+    const u32 info = c.Alloc(28);
+    REQUIRE(c.Kernel("NtQueryVirtualMemory", {base, info, 0}) == 0);
+    CHECK(c.Load32(info + kRegionSizeOffset) == 3 * kSmallPageSize);
+    c.Store32(size_ptr, 0);
+    CHECK(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0}) == 0);
+  });
+}
+
 REX_TEST_CASE("memory: a free type other than decommit or release is rejected",
               "[kernel][memory]") {
   KernelFixture fixture;
