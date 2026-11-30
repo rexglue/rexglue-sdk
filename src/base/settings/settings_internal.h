@@ -49,6 +49,8 @@ struct SettingOwner::State {
   std::vector<SettingBase*> settings;
   std::vector<ConsoleCommand*> commands;
   bool registered = false;
+  /** Unregistered, and the registry lists its settings until it registers again. */
+  bool unregistered = false;
 };
 
 struct SettingBase::State {
@@ -84,12 +86,31 @@ struct SettingsRegistry::State {
   /** Adds a notice under the map lock, which the caller does not hold. */
   void AddNotice(std::string text);
 
+  /**
+   * Removes the entry of a setting from the map, never the entry of another setting with the same
+   * name. The caller holds the map lock.
+   *
+   * @return True when the map held the setting.
+   */
+  bool EraseSetting(const SettingBase& setting);
+
+  /**
+   * Reports whether the map or the unregistered list holds a setting. The caller holds the lock.
+   */
+  bool Lists(const SettingBase* setting) const;
+
   mutable platform::RankedMutex mutex{platform::lock_rank::kSettingsRegistry};
   std::map<std::string, SettingBase*, std::less<>> settings;
   std::map<std::string, ConsoleCommand*, std::less<>> commands;
   std::map<std::string, std::string, std::less<>> aliases;
   std::map<std::string, std::array<std::optional<std::string>, kSettingLayerCount>, std::less<>>
       waiting;
+  /**
+   * The settings of unregistered owners, in the order they were unregistered, so the session end
+   * returns them to their defaults too. A setting leaves when its owner registers again or when it
+   * is destroyed.
+   */
+  std::vector<SettingBase*> unregistered;
   std::vector<std::string> notices;
   std::set<std::string, std::less<>> awaiting;
   bool env_active = false;

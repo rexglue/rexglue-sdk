@@ -79,11 +79,13 @@ Result<void> SettingsRegistry::Register(SettingOwner& owner) {
     }
     for (SettingBase* setting : owner.state_->settings) {
       state_->settings.emplace(setting->GetName(), setting);
+      std::erase(state_->unregistered, setting);
     }
     for (ConsoleCommand* command : owner.state_->commands) {
       state_->commands.emplace(command->GetName(), command);
     }
     owner.state_->registered = true;
+    owner.state_->unregistered = false;
     for (SettingBase* setting : owner.state_->settings) {
       Layers layers;
       if (auto waiting = state_->waiting.find(setting->GetName());
@@ -125,9 +127,25 @@ void SettingsRegistry::State::AddNotice(std::string text) {
   notices.push_back(std::move(text));
 }
 
+bool SettingsRegistry::State::EraseSetting(const SettingBase& setting) {
+  const auto it = settings.find(setting.GetName());
+  if (it == settings.end() || it->second != &setting) {
+    return false;
+  }
+  settings.erase(it);
+  return true;
+}
+
+bool SettingsRegistry::State::Lists(const SettingBase* setting) const {
+  return std::ranges::find(unregistered, setting) != unregistered.end() ||
+         std::ranges::any_of(settings,
+                             [setting](const auto& entry) { return entry.second == setting; });
+}
+
 void SettingsRegistry::Detach(SettingBase& setting) {
   std::lock_guard lock(state_->mutex);
-  state_->settings.erase(setting.GetName());
+  state_->EraseSetting(setting);
+  std::erase(state_->unregistered, &setting);
 }
 
 void SettingsRegistry::Detach(ConsoleCommand& command) {
@@ -165,10 +183,15 @@ void SettingsRegistry::Unregister(SettingOwner& owner) {
       state_->waiting[setting->GetName()][static_cast<size_t>(setting->GetLayer())] =
           setting->GetText();
     }
-    state_->settings.erase(setting->GetName());
+    if (state_->EraseSetting(*setting)) {
+      state_->unregistered.push_back(setting);
+    }
   }
   for (ConsoleCommand* command : owner.state_->commands) {
     state_->commands.erase(command->GetName());
+  }
+  if (owner.state_->registered) {
+    owner.state_->unregistered = true;
   }
   owner.state_->registered = false;
 }
@@ -303,7 +326,19 @@ bool SettingsRegistry::IsAlias(std::string_view name) const {
 }
 
 void SettingsRegistry::EndSession() {
-  for (SettingBase* setting : Enumerate()) {
+  std::vector<SettingBase*> ending = Enumerate();
+  {
+    std::lock_guard lock(state_->mutex);
+    ending.insert(ending.end(), state_->unregistered.begin(), state_->unregistered.end());
+  }
+  for (SettingBase* setting : ending) {
+    {
+      // A change call of an earlier reset can destroy a later setting.
+      std::lock_guard lock(state_->mutex);
+      if (!state_->Lists(setting)) {
+        continue;
+      }
+    }
     if (auto reset = setting->Commit(SettingLayer::kDefault, setting->RenderDefault(),
                                      SettingBase::CommitKind::kEnd);
         !reset) {
