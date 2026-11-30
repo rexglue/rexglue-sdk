@@ -292,6 +292,7 @@ These settings exist while the `rexkernel` module is connected. Declared by `Run
 | `runtime.scribble_heap` | `bool` | `false` | locked in game | Fill new heap memory with a pattern. |
 | `runtime.ignore_thread_priorities` | `bool` | `true` |  | Ignore the priorities that guest threads set. |
 | `runtime.ignore_thread_affinities` | `bool` | `true` |  | Ignore the affinities that guest threads set. |
+| `runtime.guest_thread_qos` | `bool` | `true` on Apple silicon, `false` elsewhere | locked in game | Start guest threads in the user interactive QoS class on macOS. Apple silicon then keeps them on the performance cores instead of the efficiency cores. A thread with the class keeps it when `runtime.ignore_thread_priorities` is off, since a guest priority would take it out of QoS management. Other hosts ignore the setting. |
 | `runtime.ffmpeg_verbose` | `bool` | `false` |  | Log FFmpeg messages during XMA decoding. |
 | `runtime.terminate_timeout_ms` | `u32` | `2000` |  | How long `Unload` waits for guest threads, in ms. 0 to 60000. |
 

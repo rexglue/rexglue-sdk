@@ -456,6 +456,10 @@ X_STATUS KernelThread::Create() {
   rex::platform::Thread::CreationParameters params;
   params.stack_size = 16_MiB;
   params.create_suspended = true;
+  // Without a class the macOS scheduler parks the busiest guest threads on the efficiency cores.
+  if (GetRuntimeSettings().guest_thread_qos.Get()) {
+    params.qos = rex::platform::ThreadQoS::kUserInteractive;
+  }
   host_slot_ = std::make_shared<HostSlot>(registry_->GetHostFence());
   auto thread = rex::platform::Thread::Create(params, [this, slot = host_slot_]() {
     slot->MarkEntered();

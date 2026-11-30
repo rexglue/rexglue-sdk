@@ -151,6 +151,12 @@ struct ThreadPriority {
 };
 #endif
 
+/** Apple quality of service class a thread starts with. Only macOS reads it. */
+enum class ThreadQoS : u8 {
+  kNone,            /**< No class, so priorities map to SCHED_FIFO as on other POSIX hosts. */
+  kUserInteractive, /**< QOS_CLASS_USER_INTERACTIVE, which Apple silicon keeps on P cores. */
+};
+
 /** Thread object modeled on the Win32 thread. */
 class REX_API Thread : public WaitHandle {
  public:
@@ -158,6 +164,11 @@ class REX_API Thread : public WaitHandle {
     size_t stack_size = 4_MiB;
     bool create_suspended = false; /**< Starts suspended until Resume. */
     i32 initial_priority = 0;      /**< Nonzero uses SCHED_FIFO on POSIX, unused on Windows. */
+    /**
+     * Class the thread starts with on macOS. A thread with a class ignores initial_priority and
+     * SetPriority, since an explicit scheduling policy takes it out of QoS management.
+     */
+    ThreadQoS qos = ThreadQoS::kNone;
   };
 
   /**

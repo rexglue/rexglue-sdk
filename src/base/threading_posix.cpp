@@ -48,6 +48,7 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
 #include <cstdio>
 
 #include <mach/mach.h>
+#include <pthread/qos.h>
 #else
 #include <sys/eventfd.h>
 #endif
@@ -1055,7 +1056,17 @@ class PosixCondition<Thread> : public PosixConditionBase {
       pthread_attr_destroy(&attr);
       return false;
     }
-    if (params.initial_priority != 0) {
+#if REX_PLATFORM_MAC
+    // The class must be set at creation. A thread that SCHED_FIFO already took out of QoS
+    // management fails pthread_set_qos_class_self_np with EPERM.
+    if (params.qos == ThreadQoS::kUserInteractive) {
+      qos_managed_ = pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0) == 0;
+      if (!qos_managed_) {
+        REXSYS_WARN("Thread: pthread_attr_set_qos_class_np failed");
+      }
+    }
+#endif
+    if (params.initial_priority != 0 && !qos_managed_) {
       sched_param sched{};
       sched.sched_priority = params.initial_priority + 1;
       if (pthread_attr_setschedpolicy(&attr, SCHED_FIFO) != 0) {
@@ -1240,6 +1251,10 @@ class PosixCondition<Thread> : public PosixConditionBase {
 
   void SetPriority(int new_priority) const {
     WaitStarted();
+    // SCHED_FIFO would take a thread with a QoS class out of QoS management and off the P cores.
+    if (qos_managed_) {
+      return;
+    }
     ApplyThreadPriority(thread_, new_priority);
   }
 
@@ -1571,6 +1586,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
   bool signaled_;
   bool joined_ = false;
   bool owns_thread_ = false;
+  bool qos_managed_ = false; /**< Started with a QoS class, so SetPriority leaves it alone. */
   int exit_code_;
   State state_;       /**< Protected by state_mutex_. */
   u32 suspend_count_; /**< Protected by state_mutex_. */
