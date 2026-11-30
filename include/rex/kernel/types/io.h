@@ -239,7 +239,8 @@ struct X_FILE_BASIC_INFORMATION {
   be_u64 last_access_time;
   be_u64 last_write_time;
   be_u64 change_time;
-  be_u64 attributes;
+  be_u32 attributes; /**< A ULONG, followed by padding. */
+  be_u32 padding;
 };
 REX_STATIC_ASSERT_SIZE(X_FILE_BASIC_INFORMATION, 0x28);
 
