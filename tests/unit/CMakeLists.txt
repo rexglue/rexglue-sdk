@@ -87,6 +87,7 @@ add_executable(
   kernel/identity_test.cpp
   kernel/object_resolve_benchmark_test.cpp
   kernel/heap_benchmark_test.cpp
+  kernel/memory_query_benchmark_test.cpp
   kernel/wait_poll_benchmark_test.cpp
   kernel/irql_benchmark_test.cpp
   kernel/dbgprint_test.cpp
