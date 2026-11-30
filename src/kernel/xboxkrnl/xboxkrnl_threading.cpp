@@ -666,7 +666,8 @@ u32 NtReleaseSemaphore_entry(u32 sem_handle, u32 release_count, MappedU32 previo
   } else {
     result = X_STATUS_INVALID_HANDLE;
   }
-  if (previous_count_ptr) {
+  // A release past the limit leaves the count and the caller's previous count alone.
+  if (previous_count_ptr && XSUCCEEDED(result)) {
     *previous_count_ptr = static_cast<u32>(previous_count);
   }
 
