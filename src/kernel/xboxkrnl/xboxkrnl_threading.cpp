@@ -153,20 +153,20 @@ u32 NtResumeThread_entry(u32 handle, MappedU32 suspend_count_ptr) {
   return result;
 }
 
+// Returns the previous suspend count, not a status.
 u32 KeResumeThread_entry(MappedVoid thread_ptr) {
-  X_STATUS result = X_STATUS_SUCCESS;
+  u32 previous_suspend_count = 0;
   auto thread = FindThread(thread_ptr.GetGuestAddress());
   if (thread) {
     REXKRNL_TRACE("KeResumeThread ptr={:08X} thread={}", thread_ptr.GetGuestAddress(),
                   thread->GetName());
-    result = thread->Resume();
+    thread->Resume(&previous_suspend_count);
   } else {
     REXKRNL_WARN("KeResumeThread ptr={:08X} NOT FOUND", thread_ptr.GetGuestAddress());
-    result = X_STATUS_INVALID_HANDLE;
   }
 
-  REXKRNL_TRACE("KeResumeThread -> {:#x}", result);
-  return result;
+  REXKRNL_TRACE("KeResumeThread -> {}", previous_suspend_count);
+  return previous_suspend_count;
 }
 
 u32 NtSuspendThread_entry(u32 handle, MappedU32 suspend_count_ptr) {
