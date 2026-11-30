@@ -55,6 +55,43 @@ REX_TEST_CASE("memory: a reset leaves committed pages committed", "[kernel][memo
   });
 }
 
+REX_TEST_CASE("memory: a query rounds the address down and gives reserved pages no protection",
+              "[kernel][memory]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kSmallPageSize = 0x1000;
+    constexpr u32 kProtectOffset = 20;
+    const u32 base_ptr = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    c.Store32(base_ptr, 0);
+    c.Store32(size_ptr, 2 * kSmallPageSize);
+    CHECKED_ELSE(c.Kernel("NtAllocateVirtualMemory",
+                          {base_ptr, size_ptr, kMemReserve, kPageReadWrite, 0}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 base = c.Load32(base_ptr);
+    const u32 info = c.Alloc(28);
+    REQUIRE(c.Kernel("NtQueryVirtualMemory", {base + 0x123, info, 0}) == 0);
+    CHECK(c.Load32(info) == base);
+    CHECK(c.Load32(info + kStateOffset) == kMemReserve);
+    CHECK(c.Load32(info + kProtectOffset) == 0);
+    CHECK(c.Kernel("MmQueryAddressProtect", {base}) == 0);
+
+    c.Store32(size_ptr, kSmallPageSize);
+    REQUIRE(c.Kernel("NtAllocateVirtualMemory",
+                     {base_ptr, size_ptr, kMemCommit, kPageReadWrite, 0}) == 0);
+    REQUIRE(c.Kernel("NtQueryVirtualMemory", {base + 0x123, info, 0}) == 0);
+    CHECK(c.Load32(info) == base);
+    CHECK(c.Load32(info + kStateOffset) == kMemCommit);
+    CHECK(c.Load32(info + kProtectOffset) == kPageReadWrite);
+    CHECK(c.Kernel("MmQueryAddressProtect", {base}) == kPageReadWrite);
+    c.Store32(base_ptr, base);
+    c.Store32(size_ptr, 0);
+    CHECK(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0}) == 0);
+  });
+}
+
 REX_TEST_CASE("memory: an address outside every heap fails instead of reaching a null heap",
               "[kernel][memory]") {
   KernelFixture fixture;

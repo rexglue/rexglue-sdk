@@ -307,6 +307,14 @@ class REX_KERNEL_API BaseHeap {
    */
   bool QueryProtect(u32 address, u32* out_protect);
 
+  /**
+   * Returns the current protection mode and the state of the page containing the given address.
+   *
+   * @param out_protect Receives the MemoryProtectFlag bits.
+   * @param out_state Receives the MemoryAllocationFlag bits of the page state.
+   */
+  bool QueryProtect(u32 address, u32* out_protect, u32* out_state);
+
   /** Returns the strictest readability and writability for the range. */
   rex::memory::PageAccess QueryRangeAccess(u32 low_address, u32 high_address);
 
