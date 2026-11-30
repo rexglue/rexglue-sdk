@@ -67,6 +67,7 @@ add_executable(
   kernel/strings_test.cpp
   kernel/varargs_test.cpp
   kernel/shutdown_test.cpp
+  kernel/zero_delay_priority_benchmark_test.cpp
   kernel/threads_test.cpp
   kernel/wait_spin_test.cpp
   kernel/critical_section_benchmark_test.cpp
