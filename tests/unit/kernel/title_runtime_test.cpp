@@ -610,6 +610,36 @@ REX_TEST_CASE("The tool runtime opens under the log categories the rexglue tool 
   logger.RemoveCategories(rexglue::kLogCategories);
 }
 
+REX_TEST_CASE("a tool runtime puts the title paths back when it ends or fails to open",
+              "[codegen][tool]") {
+  const rex::test::TempFolder folder("rex_tool_runtime_paths_");
+  const rex::test::TempFolder app_root("rex_tool_runtime_paths_app_");
+  rex::test::ReleaseTestMemory();
+  rex::kernel::TitlePaths& paths = rex::kernel::GetTitlePaths();
+  // From the defaults, whatever an earlier test left set.
+  REQUIRE(paths.game_root.Reset());
+  REQUIRE(paths.entry.Reset());
+  REQUIRE(paths.imports.Reset());
+  {
+    rex::test::ObjectApp<rex::codegen::ToolApp> app("tool_runtime_test", app_root.path);
+    {
+      auto tool = app.Open(folder.path);
+      INFO((tool ? std::string() : tool.error().message));
+      REQUIRE(tool.has_value());
+      CHECK(paths.game_root.Get() == folder.path);
+      CHECK(paths.entry.Get().empty());
+    }
+    CHECK(paths.game_root.GetLayer() == rex::SettingLayer::kDefault);
+    CHECK(paths.entry.GetLayer() == rex::SettingLayer::kDefault);
+    CHECK(paths.entry.Get() == "default.xex");
+    CHECK(paths.imports.GetLayer() == rex::SettingLayer::kDefault);
+
+    CHECK_FALSE(app.Open(folder.path / "missing").has_value());
+    CHECK(paths.game_root.GetLayer() == rex::SettingLayer::kDefault);
+    CHECK(paths.entry.GetLayer() == rex::SettingLayer::kDefault);
+  }
+}
+
 namespace {
 
 class CrashProbe final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
