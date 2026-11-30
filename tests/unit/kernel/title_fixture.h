@@ -48,6 +48,28 @@ struct KernelHost {
   KernelHostApp app;
 };
 
+/** Returns every setting of an owner to its default. */
+inline void ResetOwnedSettings(SettingOwner& owner) {
+  for (SettingBase* setting : owner.GetOwnedSettings()) {
+    INFO(setting->GetName());
+    CHECK(setting->Reset());
+  }
+}
+
+/**
+ * Returns every title path to its default. The kernel module owns the paths and keeps their values
+ * when an app ends, so a path an app set in OnConfigure is still set for the next test.
+ */
+inline void ResetTitlePaths() {
+  ResetOwnedSettings(kernel::GetTitlePaths());
+}
+
+/** Returns the title paths and runtime settings to their defaults, where a title test starts. */
+inline void ResetTitleSettings() {
+  ResetTitlePaths();
+  ResetOwnedSettings(kernel::GetRuntimeSettings());
+}
+
 /** Runs the kernel module and restores the runtime settings when it ends. */
 struct TitleBoot {
   /**
@@ -57,6 +79,7 @@ struct TitleBoot {
   explicit TitleBoot(bool title_on_disk = false, const std::function<void()>& adjust = nullptr)
       : folder("rex_title_boot_") {
     ReleaseTestMemory();
+    ResetTitleSettings();
     if (title_on_disk) {
       WriteTitle(folder.path / "game");
       REQUIRE(kernel::GetTitlePaths().game_root.Set(folder.path / "game"));
@@ -68,12 +91,7 @@ struct TitleBoot {
     }
   }
 
-  ~TitleBoot() {
-    CHECK(kernel::GetTitlePaths().game_root.Reset());
-    CHECK(kernel::GetTitlePaths().game_writable.Reset());
-    CHECK(kernel::GetTitlePaths().metadata_root.Reset());
-    CHECK(kernel::GetTitlePaths().entry.Reset());
-  }
+  ~TitleBoot() { ResetTitleSettings(); }
 
   TempFolder folder;
   KernelHost host{folder.path};
@@ -84,7 +102,9 @@ struct LoadedTitle : TitleBoot {
   explicit LoadedTitle(const ppc::PPCImage& image = {}, bool title_on_disk = false,
                        const std::function<void()>& adjust = nullptr)
       : TitleBoot(title_on_disk, adjust), runtime(image) {
-    REQUIRE(runtime.Load());
+    const auto loaded = runtime.Load();
+    INFO((loaded ? std::string() : loaded.error().message));
+    REQUIRE(loaded);
   }
 
   ~LoadedTitle() { runtime.Unload(); }

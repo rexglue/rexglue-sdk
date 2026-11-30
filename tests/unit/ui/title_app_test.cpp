@@ -39,6 +39,7 @@
 #include "app/lifecycle.h"
 #include "kernel/title_entries.h"
 #include "kernel/title_fakes.h"
+#include "kernel/title_fixture.h"
 #include "kernel/title_image.h"
 #include "kernel/settings_access.h"
 #include "temp_folder.h"
@@ -79,6 +80,7 @@ class FooApp : public rex::test::ObjectApp<rex::app::TitleApp> {
  public:
   explicit FooApp(bool display = true, const rex::ppc::PPCImage& image = {})
       : ObjectApp("foo", image), display_(display) {
+    rex::test::ResetTitleSettings();
     static_cast<rex::test_ui::FakeUIData&>(g_ui) = rex::test_ui::FakeUIData{};
     g_ui.has_display = display;
   }
@@ -424,6 +426,7 @@ struct StepFixture {
     g_steps.clear();
     rex::test::g_counts.Reset();
     rex::test::g_entry.Reset();
+    rex::test::ResetTitleSettings();
     static_cast<rex::test_ui::FakeUIData&>(g_ui) = rex::test_ui::FakeUIData{};
   }
 };

@@ -32,6 +32,7 @@
 #include "../test_memory.h"
 #include "temp_folder.h"
 #include "codegen/tool_runtime.h"
+#include "kernel/title_fixture.h"
 #include "ui/ui_control.h"
 #include "kernel/test_access.h"
 
@@ -75,7 +76,9 @@ codegen::ToolRuntime BuildTool(codegen::ToolApp& app, const std::filesystem::pat
   if (populate) {
     populate(root);
   }
+  ResetTitlePaths();
   auto tool = app.Open(root);
+  INFO((tool ? std::string() : tool.error().message));
   REQUIRE(tool.has_value());
   return std::move(*tool);
 }

@@ -189,6 +189,7 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
     static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
     g_fake.Reset();
     rex::test::ReleaseTestMemory();
+    rex::test::ResetTitlePaths();
   }
 
   rex::Result<void> StartApp() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }

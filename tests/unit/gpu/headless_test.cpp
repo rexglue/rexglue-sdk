@@ -34,6 +34,7 @@
 
 #include "kernel/title_entries.h"
 #include "kernel/title_fakes.h"
+#include "kernel/title_fixture.h"
 #include "kernel/title_image.h"
 #include "temp_folder.h"
 #include "test_memory.h"
@@ -103,6 +104,7 @@ struct Fixture {
   Fixture() {
     rex::test::ReleaseTestMemory();
     rex::test::g_entry.Reset();
+    rex::test::ResetTitleSettings();
   }
 };
 
@@ -227,6 +229,7 @@ struct Fixture {
   Fixture() {
     rex::test::ReleaseTestMemory();
     rex::test::g_entry.Reset();
+    rex::test::ResetTitleSettings();
   }
 };
 
