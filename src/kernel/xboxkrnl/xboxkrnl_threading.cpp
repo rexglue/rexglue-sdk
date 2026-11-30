@@ -978,6 +978,17 @@ u32 NtWaitForMultipleObjectsEx(u32 count, be_u32* handles, u32 wait_type, u32 wa
     return X_STATUS_INVALID_PARAMETER;
   }
 
+  // A wait for all can't name an object twice, by any handle.
+  if (wait_type == 0) {
+    for (size_t i = 0; i < objects->size(); ++i) {
+      for (size_t j = i + 1; j < objects->size(); ++j) {
+        if (&(*objects)[i].GetKernelObject() == &(*objects)[j].GetKernelObject()) {
+          return X_STATUS_INVALID_PARAMETER_MIX;
+        }
+      }
+    }
+  }
+
   auto result =
       WaitMultiple(kernel::GetCurrent(), *objects, wait_type, 6, wait_mode, alertable, timeout_ptr);
   if (alertable && result == X_STATUS_USER_APC) {
