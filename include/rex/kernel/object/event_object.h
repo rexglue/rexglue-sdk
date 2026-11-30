@@ -46,12 +46,12 @@ class IGuestEvent {
   virtual ~IGuestEvent() = default;
 
   /**
-   * @return The previous state as the kernel reports it, always 1.
+   * @return The state before the call, 1 when the event was signaled and 0 otherwise.
    */
   virtual i32 Set() = 0;
 
   /**
-   * @return The previous state as the kernel reports it, always 1.
+   * @return The state before the call, 1 when the event was signaled and 0 otherwise.
    */
   virtual i32 Reset() = 0;
 };
@@ -87,7 +87,7 @@ struct EventObject : IGuestEvent {
   /**
    * Signals an event and releases the current waiters.
    *
-   * @return The previous state as the kernel reports it, always 1.
+   * @return The state before the call, 1 when the event was signaled and 0 otherwise.
    */
   REX_KERNEL_API i32 Pulse();
 

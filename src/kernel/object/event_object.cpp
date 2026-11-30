@@ -57,19 +57,17 @@ void EventObject::Query(u32* out_type, u32* out_state) {
   }
 }
 
+// The console reports the state from before the call, as NT does.
 i32 EventObject::Set() {
-  event->Set();
-  return 1;
+  return event->Set() ? 1 : 0;
 }
 
 i32 EventObject::Pulse() {
-  event->Pulse();
-  return 1;
+  return event->Pulse() ? 1 : 0;
 }
 
 i32 EventObject::Reset() {
-  event->Reset();
-  return 1;
+  return event->Reset() ? 1 : 0;
 }
 
 }  // namespace rex::kernel
