@@ -122,6 +122,8 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
 
 struct Fixture {
   Fixture() {
+    // The window opens through the fake UI, whose state another test may have left behind.
+    static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
     rex::test::ReleaseTestMemory();
     g_counts.Reset();
     g_pads.clear();
