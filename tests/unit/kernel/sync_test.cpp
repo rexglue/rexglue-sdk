@@ -80,6 +80,34 @@ REX_TEST_CASE("semaphores: guest KSEMAPHORE", "[kernel][semaphores][identity]") 
   });
 }
 
+REX_TEST_CASE("read/write locks: an exclusive release wakes a waiting writer",
+              "[kernel][read_write_locks]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    // X_ERWLOCK: lock_count at 0, writers_waiting_count at 4.
+    const u32 lock = c.Alloc(0x38);
+    c.Kernel("ExInitializeReadWriteLock", {lock});
+    c.Kernel("ExAcquireReadWriteLockExclusive", {lock});
+    auto acquired = std::make_shared<std::atomic<bool>>(false);
+    const u32 writer = c.Spawn([lock, acquired](Caller& o) {
+      o.Kernel("ExAcquireReadWriteLockExclusive", {lock});
+      acquired->store(true);
+      o.Kernel("ExReleaseReadWriteLock", {lock});
+    });
+    const u32 one_ms = c.AllocQuad(-10000);
+    for (int i = 0; i < 5000 && c.Load32(lock + 4) == 0; ++i) {
+      c.Kernel("KeDelayExecutionThread", {1, 0, one_ms});
+    }
+    REQUIRE(c.Load32(lock + 4) == 1);
+    CHECK_FALSE(acquired->load());
+    c.Kernel("ExReleaseReadWriteLock", {lock});
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {writer, 1, 0, c.AllocQuad(-50000000)}) == 0);
+    CHECK(acquired->load());
+    CHECK(c.Load32(lock) == 0xFFFFFFFF);
+    c.Kernel("NtClose", {writer});
+  });
+}
+
 REX_TEST_CASE("mutants: recursive ownership and release", "[kernel][mutants]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
