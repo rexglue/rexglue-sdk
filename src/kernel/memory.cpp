@@ -1788,14 +1788,21 @@ bool BaseHeap::QuerySize(u32 address, u32* out_size) {
 }
 
 bool BaseHeap::QueryProtect(u32 address, u32* out_protect) {
+  u32 state;
+  return QueryProtect(address, out_protect, &state);
+}
+
+bool BaseHeap::QueryProtect(u32 address, u32* out_protect, u32* out_state) {
   u32 page_number = (address - heap_base_) >> page_size_shift_;
   if (page_number >= page_table_.size()) {
     DeferLog(rex::log::Level::kError, "BaseHeap::QueryProtect base page out of range");
     *out_protect = 0;
+    *out_state = 0;
     return false;
   }
   const PageEntry page_entry = LoadPageEntry(page_table_[page_number]);
   *out_protect = page_entry.current_protect;
+  *out_state = page_entry.state;
   return true;
 }
 
