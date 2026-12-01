@@ -446,6 +446,36 @@ REX_TEST_CASE_METHOD(Fixture, "FindFunction fails for an address with no functio
   runtime.Unload();
 }
 
+REX_TEST_CASE_METHOD(Fixture, "AllocateThunk gives a host function its own address after the code",
+                     "[kernel][title]") {
+  rex::test::TitleBoot boot(true);
+  rex::ppc::PPCImage image = rex::test::MakeTitleImage(kMappings);
+  image.code_base = 0x82000000;
+  rex::kernel::TitleRuntime runtime(image);
+  REQUIRE(runtime.Load());
+
+  const auto first = runtime.AllocateThunk(Registered);
+  const auto second = runtime.AllocateThunk(Registered);
+  REQUIRE(first);
+  REQUIRE(second);
+  CHECK(*first >= image.code_base + image.code_size);
+  CHECK(*second != *first);
+
+  const auto found = runtime.FindFunction(*first);
+  REQUIRE(found);
+  CHECK(*found == Registered);
+  runtime.Unload();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "AllocateThunk fails before Load", "[kernel][title]") {
+  rex::test::TitleBoot boot(true);
+  rex::kernel::TitleRuntime runtime(rex::test::MakeTitleImage(kMappings));
+
+  const auto thunk = runtime.AllocateThunk(Registered);
+  REQUIRE_FALSE(thunk);
+  CHECK(thunk.error().category == rex::ErrorCategory::kRuntime);
+}
+
 REX_TEST_CASE_METHOD(Fixture, "GetFileSystem mounts a writable host folder and links a path",
                      "[kernel][title]") {
   rex::test::TitleBoot boot(true);
