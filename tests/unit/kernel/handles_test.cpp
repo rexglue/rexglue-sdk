@@ -188,7 +188,8 @@ REX_TEST_CASE("handles: a thread held only by a pointer reference is found witho
       REQUIRE(held);
       CHECK(held.GetKernelObject().handles.empty());
     }
-    CHECK(c.Kernel("KeResumeThread", {object}) == 0);
+    // KeResumeThread returns the previous suspend count of the thread, created suspended.
+    CHECK(c.Kernel("KeResumeThread", {object}) == 1);
     CHECK(c.Kernel("KeWaitForSingleObject", {object, 0, 0, 0, c.AllocQuad(-50000000)}) == 0);
     CHECK(ran->load());
     CHECK(c.Kernel("ObDereferenceObject", {object}) == 0);
