@@ -172,7 +172,7 @@ struct be_ptr {
  * @tparam T The element type, laid out as the title stores it.
  */
 template <typename T>
-struct GuestVector {
+struct GuestStdVector {
   be_ptr<T> first; /**< Guest address of the first element. */
   be_ptr<T> last;  /**< Guest address one past the last element. */
   be_ptr<T> limit; /**< Guest address one past the allocated storage. */
@@ -284,6 +284,6 @@ struct GuestVector {
     return TryAt(index, rex::kernel::MemoryView(*thread_state->GetAddressSpace()));
   }
 };
-REX_STATIC_ASSERT_SIZE(GuestVector<u8>, 12);
+REX_STATIC_ASSERT_SIZE(GuestStdVector<u8>, 12);
 
 }  // namespace rex::kernel

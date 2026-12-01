@@ -133,11 +133,11 @@ u32 MakeVector(Caller& c, u32 element_size, u32 count, u32 capacity) {
 
 }  // namespace
 
-static_assert(sizeof(rex::kernel::GuestVector<Pair>) == 12);
-static_assert(offsetof(rex::kernel::GuestVector<Pair>, last) == 4);
-static_assert(offsetof(rex::kernel::GuestVector<Pair>, limit) == 8);
+static_assert(sizeof(rex::kernel::GuestStdVector<Pair>) == 12);
+static_assert(offsetof(rex::kernel::GuestStdVector<Pair>, last) == 4);
+static_assert(offsetof(rex::kernel::GuestStdVector<Pair>, limit) == 8);
 
-REX_TEST_CASE("GuestVector: a zeroed vector is empty", "[kernel][be_ptr]") {
+REX_TEST_CASE("GuestStdVector: a zeroed vector is empty", "[kernel][be_ptr]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 header = c.Alloc(12);
@@ -146,7 +146,7 @@ REX_TEST_CASE("GuestVector: a zeroed vector is empty", "[kernel][be_ptr]") {
     c.Store32(header + 8, 0);
     const auto* vector = rex::kernel::ThreadState::Get()
                              ->GetAddressSpace()
-                             ->TranslateVirtual<const rex::kernel::GuestVector<be_u32>*>(header);
+                             ->TranslateVirtual<const rex::kernel::GuestStdVector<be_u32>*>(header);
     const size_t count = vector->size();
     CHECK(count == 0);
     CHECK(vector->empty());
@@ -155,12 +155,12 @@ REX_TEST_CASE("GuestVector: a zeroed vector is empty", "[kernel][be_ptr]") {
   });
 }
 
-REX_TEST_CASE("GuestVector: elements resolve by the element size", "[kernel][be_ptr]") {
+REX_TEST_CASE("GuestStdVector: elements resolve by the element size", "[kernel][be_ptr]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 header = MakeVector(c, sizeof(Pair), 3, 8);
     auto* memory = rex::kernel::ThreadState::Get()->GetAddressSpace();
-    const auto* vector = memory->TranslateVirtual<const rex::kernel::GuestVector<Pair>*>(header);
+    const auto* vector = memory->TranslateVirtual<const rex::kernel::GuestStdVector<Pair>*>(header);
     const u32 storage = vector->first.GetAddress();
     for (u32 i = 0; i < 3; ++i) {
       c.Store32(storage + i * 8, 10 + i);
@@ -180,13 +180,13 @@ REX_TEST_CASE("GuestVector: elements resolve by the element size", "[kernel][be_
   });
 }
 
-REX_TEST_CASE("GuestVector: pointers out of order give an empty vector", "[kernel][be_ptr]") {
+REX_TEST_CASE("GuestStdVector: pointers out of order give an empty vector", "[kernel][be_ptr]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 header = MakeVector(c, 4, 2, 4);
     const auto* vector = rex::kernel::ThreadState::Get()
                              ->GetAddressSpace()
-                             ->TranslateVirtual<rex::kernel::GuestVector<be_u32>*>(header);
+                             ->TranslateVirtual<rex::kernel::GuestStdVector<be_u32>*>(header);
     c.Store32(header + 4, vector->first.GetAddress() - 4);
     const size_t count = vector->size();
     CHECK(count == 0);
@@ -194,13 +194,13 @@ REX_TEST_CASE("GuestVector: pointers out of order give an empty vector", "[kerne
   });
 }
 
-REX_TEST_CASE("GuestVector: a memory view resolves the elements without a bound thread",
+REX_TEST_CASE("GuestStdVector: a memory view resolves the elements without a bound thread",
               "[kernel][be_ptr]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 header = MakeVector(c, 4, 2, 2);
     const rex::kernel::MemoryView view(*rex::kernel::ThreadState::Get()->GetAddressSpace());
-    const auto* vector = view.TranslateVirtual<const rex::kernel::GuestVector<be_u32>*>(header);
+    const auto* vector = view.TranslateVirtual<const rex::kernel::GuestStdVector<be_u32>*>(header);
     c.Store32(vector->first.GetAddress(), 7);
     c.Store32(vector->first.GetAddress() + 4, 9);
     CHECK(vector->begin(view) == vector->first.GetHost(view));
@@ -236,14 +236,14 @@ REX_TEST_CASE("be_ptr: TryGetHost through a memory view needs no bound thread",
   });
 }
 
-REX_TEST_CASE("GuestVector: GetAddress gives element addresses and 0 out of range",
+REX_TEST_CASE("GuestStdVector: GetAddress gives element addresses and 0 out of range",
               "[kernel][be_ptr]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 header = MakeVector(c, sizeof(Pair), 3, 8);
     const auto* vector = rex::kernel::ThreadState::Get()
                              ->GetAddressSpace()
-                             ->TranslateVirtual<const rex::kernel::GuestVector<Pair>*>(header);
+                             ->TranslateVirtual<const rex::kernel::GuestStdVector<Pair>*>(header);
     const u32 storage = vector->first.GetAddress();
     CHECK(vector->GetAddress(0) == storage);
     CHECK(vector->GetAddress(2) == storage + 2 * sizeof(Pair));
@@ -253,12 +253,12 @@ REX_TEST_CASE("GuestVector: GetAddress gives element addresses and 0 out of rang
   });
 }
 
-REX_TEST_CASE("GuestVector: TryAt resolves elements the title can read", "[kernel][be_ptr]") {
+REX_TEST_CASE("GuestStdVector: TryAt resolves elements the title can read", "[kernel][be_ptr]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 header = MakeVector(c, sizeof(Pair), 3, 8);
     const rex::kernel::MemoryView view(*rex::kernel::ThreadState::Get()->GetAddressSpace());
-    const auto* vector = view.TranslateVirtual<const rex::kernel::GuestVector<Pair>*>(header);
+    const auto* vector = view.TranslateVirtual<const rex::kernel::GuestStdVector<Pair>*>(header);
     c.Store32(vector->GetAddress(1), 5);
     REQUIRE(vector->TryAt(1) != nullptr);
     CHECK(vector->TryAt(1)->first == 5);
@@ -278,7 +278,7 @@ REX_TEST_CASE("GuestVector: TryAt resolves elements the title can read", "[kerne
   });
 }
 
-REX_TEST_CASE("GuestVector: TryAt rejects an element that reaches unreadable memory",
+REX_TEST_CASE("GuestStdVector: TryAt rejects an element that reaches unreadable memory",
               "[kernel][be_ptr]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
@@ -298,7 +298,7 @@ REX_TEST_CASE("GuestVector: TryAt rejects an element that reaches unreadable mem
     c.Store32(header + 4, edge + 4);
     c.Store32(header + 8, edge + 4);
     const rex::kernel::MemoryView view(*rex::kernel::ThreadState::Get()->GetAddressSpace());
-    const auto* vector = view.TranslateVirtual<const rex::kernel::GuestVector<Pair>*>(header);
+    const auto* vector = view.TranslateVirtual<const rex::kernel::GuestStdVector<Pair>*>(header);
     REQUIRE(vector->size() == 1);
     CHECK(vector->TryAt(0) != nullptr);
     c.Store32(header, edge - 4);
@@ -309,12 +309,12 @@ REX_TEST_CASE("GuestVector: TryAt rejects an element that reaches unreadable mem
   });
 }
 
-REX_TEST_CASE("GuestVector: TryGet reads a numeric element through a view", "[kernel][be_ptr]") {
+REX_TEST_CASE("GuestStdVector: TryGet reads a numeric element through a view", "[kernel][be_ptr]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 header = MakeVector(c, sizeof(u32), 3, 8);
     const rex::kernel::MemoryView view(*rex::kernel::ThreadState::Get()->GetAddressSpace());
-    const auto* vector = view.TranslateVirtual<const rex::kernel::GuestVector<u32>*>(header);
+    const auto* vector = view.TranslateVirtual<const rex::kernel::GuestStdVector<u32>*>(header);
     c.Store32(vector->GetAddress(0), 0x11223344);
     c.Store32(vector->GetAddress(2), 7);
     CHECK(vector->TryGet(0, view) == 0x11223344u);
@@ -324,7 +324,8 @@ REX_TEST_CASE("GuestVector: TryGet reads a numeric element through a view", "[ke
   });
 }
 
-REX_TEST_CASE("GuestVector: TryGet rejects an element on an unreadable page", "[kernel][be_ptr]") {
+REX_TEST_CASE("GuestStdVector: TryGet rejects an element on an unreadable page",
+              "[kernel][be_ptr]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 base_ptr = c.Alloc(4);
@@ -343,7 +344,7 @@ REX_TEST_CASE("GuestVector: TryGet rejects an element on an unreadable page", "[
     c.Store32(header + 8, edge + 4);
     c.Store32(edge - 8, 9);
     const rex::kernel::MemoryView view(*rex::kernel::ThreadState::Get()->GetAddressSpace());
-    const auto* vector = view.TranslateVirtual<const rex::kernel::GuestVector<u32>*>(header);
+    const auto* vector = view.TranslateVirtual<const rex::kernel::GuestStdVector<u32>*>(header);
     REQUIRE(vector->size() == 3);
     CHECK(vector->TryGet(0, view) == 9u);
     CHECK_FALSE(vector->TryGet(2, view).has_value());
