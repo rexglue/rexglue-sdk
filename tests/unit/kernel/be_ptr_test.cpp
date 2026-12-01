@@ -131,9 +131,28 @@ u32 MakeVector(Caller& c, u32 element_size, u32 count, u32 capacity) {
   return header;
 }
 
+u32 MakeVectorWithAllocator(Caller& c, u32 element_size, u32 count, u32 capacity) {
+  const u32 header = c.Alloc(16);
+  const u32 storage = c.Alloc(element_size * capacity);
+  c.Store32(header, 0xA110C000);
+  c.Store32(header + 4, storage);
+  c.Store32(header + 8, storage + element_size * count);
+  c.Store32(header + 12, storage + element_size * capacity);
+  return header;
+}
+
 }  // namespace
 
+using AllocatorVector =
+    rex::kernel::GuestStdVector<Pair, rex::kernel::GuestStdVectorLayout::kWithAllocator>;
+
 static_assert(sizeof(rex::kernel::GuestStdVector<Pair>) == 12);
+static_assert(offsetof(rex::kernel::GuestStdVector<Pair>, first) == 0);
+static_assert(sizeof(AllocatorVector) == 16);
+static_assert(offsetof(AllocatorVector, allocator) == 0);
+static_assert(offsetof(AllocatorVector, first) == 4);
+static_assert(offsetof(AllocatorVector, last) == 8);
+static_assert(offsetof(AllocatorVector, limit) == 12);
 static_assert(offsetof(rex::kernel::GuestStdVector<Pair>, last) == 4);
 static_assert(offsetof(rex::kernel::GuestStdVector<Pair>, limit) == 8);
 
@@ -348,5 +367,35 @@ REX_TEST_CASE("GuestStdVector: TryGet rejects an element on an unreadable page",
     REQUIRE(vector->size() == 3);
     CHECK(vector->TryGet(0, view) == 9u);
     CHECK_FALSE(vector->TryGet(2, view).has_value());
+  });
+}
+
+REX_TEST_CASE("GuestStdVector: a vector with an allocator reads like one without",
+              "[kernel][be_ptr]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 header = MakeVectorWithAllocator(c, sizeof(Pair), 3, 8);
+    const rex::kernel::MemoryView view(*rex::kernel::ThreadState::Get()->GetAddressSpace());
+    const auto* vector = view.TranslateVirtual<const AllocatorVector*>(header);
+    const u32 storage = vector->first.GetAddress();
+    for (u32 i = 0; i < 3; ++i) {
+      c.Store32(storage + i * 8, 10 + i);
+      c.Store32(storage + i * 8 + 4, 20 + i);
+    }
+    CHECK(vector->allocator == 0xA110C000);
+    CHECK(vector->size() == 3);
+    CHECK_FALSE(vector->empty());
+    CHECK(vector->end() - vector->begin() == 3);
+    CHECK((*vector)[2].second == 22);
+    CHECK(vector->limit.GetAddress() == storage + 8 * 8);
+    CHECK(vector->GetAddress(2) == storage + 2 * sizeof(Pair));
+    CHECK(vector->GetAddress(3) == 0);
+    REQUIRE(vector->TryAt(1) != nullptr);
+    CHECK(vector->TryAt(1) == &(*vector)[1]);
+    CHECK(vector->TryAt(2, view) == &(*vector)[2]);
+    CHECK(vector->TryAt(3, view) == nullptr);
+
+    c.Store32(header + 8, storage - 8);
+    CHECK(vector->empty());
   });
 }
