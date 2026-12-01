@@ -221,6 +221,7 @@ add_executable(
   kernel/recompiled_module_test.cpp
   ui/bind_test.cpp
   ui/console_model_test.cpp
+  ui/imgui_context_test.cpp
   ui/imgui_dialog_test.cpp
   ui/imgui_frame_benchmark_test.cpp
   ui/prompt_dialog_test.cpp

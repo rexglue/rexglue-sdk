@@ -17,6 +17,7 @@ target_sources(
           init.cpp
           input_source.cpp
           host_alloc.cpp
+          imgui_context.cpp
           key_chord.cpp
           library_name.cpp
           lock_order.cpp
