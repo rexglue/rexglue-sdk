@@ -67,9 +67,10 @@ struct Title {
 
   Title() {
     rex::test::ReleaseTestMemory();
+    rex::test::ResetTitleSettings();
     std::filesystem::create_directories(folder.path / "game");
   }
-  ~Title() { CHECK(rex::kernel::GetTitlePaths().game_root.Reset()); }
+  ~Title() { rex::test::ResetTitleSettings(); }
 
   void WriteImage() const { rex::test::WriteTitle(folder.path / "game"); }
 
@@ -598,6 +599,7 @@ REX_TEST_CASE("The tool runtime opens under the log categories the rexglue tool 
   const rex::test::TempFolder app_root("rex_tool_runtime_log_app_");
   const std::filesystem::path& root = folder.path;
   rex::test::ReleaseTestMemory();
+  rex::test::ResetTitlePaths();
   rex::Logger& logger = REX_LOGGER();
   REQUIRE(logger.debugger.Set(false));
   REQUIRE(logger.AddCategories(rexglue::kLogCategories));
@@ -665,8 +667,10 @@ REX_TEST_CASE("codegen loads without launching", "[codegen][tool]") {
   const rex::test::TempFolder folder("rex_tool_runtime_load_test_");
   const rex::test::TempFolder app_root("rex_tool_runtime_load_app_");
   rex::test::ReleaseTestMemory();
+  rex::test::ResetTitlePaths();
   rex::test::ObjectApp<rex::codegen::ToolApp> app("tool_runtime_test", app_root.path);
   auto tool = app.Open(folder.path);
+  INFO((tool ? std::string() : tool.error().message));
   REQUIRE(tool.has_value());
   rex::kernel::TitleRuntime& runtime = tool->GetRuntime();
   CHECK(runtime.IsLoaded());
