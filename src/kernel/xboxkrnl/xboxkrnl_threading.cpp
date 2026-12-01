@@ -350,10 +350,7 @@ u32 KeDelayExecutionThread_entry(u32 processor_mode, u32 alertable, MappedU64 in
     return X_STATUS_USER_APC;
   }
 
-  // A null interval is a zero interval, which yields.
-  const u64 interval =
-      interval_ptr.GetGuestAddress() != 0 ? static_cast<u64>(*interval_ptr) : u64{0};
-  X_STATUS result = thread->Delay(processor_mode, alertable, interval);
+  X_STATUS result = thread->Delay(processor_mode, alertable, *interval_ptr);
 
   if (alertable && result == X_STATUS_USER_APC) {
     thread->DeliverAPCs();

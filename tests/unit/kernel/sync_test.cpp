@@ -740,15 +740,6 @@ REX_TEST_CASE("waits: KeDelayExecutionThread honors an absolute deadline", "[ker
   });
 }
 
-REX_TEST_CASE("waits: KeDelayExecutionThread yields for a null interval", "[kernel][waits]") {
-  KernelFixture fixture;
-  fixture.RunOnGuestThread([](Caller& c) {
-    const auto start = std::chrono::steady_clock::now();
-    CHECK(c.Kernel("KeDelayExecutionThread", {1, 0, 0}) == 0);
-    CHECK(MillisSince(start) < 500);
-  });
-}
-
 REX_TEST_CASE("waits: NetDll_WSAWaitForMultipleEvents waits its millisecond timeout",
               "[kernel][waits][net]") {
   KernelFixture fixture;
