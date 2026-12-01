@@ -76,6 +76,7 @@ struct InputSystem::State {
   std::vector<detail::Device> devices;
   std::array<std::vector<detail::DeviceKey>, detail::kMaxUsers> users;
   detail::ActiveDeviceTracker active;
+  u32 pad_user_offset = 0;
   std::array<detail::KeystrokeSynth, detail::kMaxUsers> synth;
   std::array<bool, detail::kMaxUsers> connected{};
   std::array<u16, detail::kMaxUsers> consumed{};
@@ -186,7 +187,7 @@ void InputSystem::State::RefreshDevicesLocked(std::vector<ConnectionEvent>& even
     }
   }
   devices = std::move(seen);
-  users = detail::AssignUsers(devices, owner.GetSettings().shared_pads.Get());
+  users = detail::AssignUsers(devices, owner.GetSettings().shared_pads.Get(), pad_user_offset);
   UpdateConnectionsLocked(events);
 }
 
@@ -550,6 +551,24 @@ Result<void> InputSystem::SetLight(u32 user, u8 red, u8 green, u8 blue) {
   }
   state.Fire(events);
   return result;
+}
+
+void InputSystem::SetPadUserOffset(u32 offset) {
+  State& state = *state_;
+  std::vector<ConnectionEvent> events;
+  {
+    std::lock_guard lock(state.mutex);
+    const u32 clamped = std::min(offset, detail::kMaxUsers - 1);
+    if (clamped == state.pad_user_offset) {
+      return;
+    }
+    state.pad_user_offset = clamped;
+    state.stale = true;
+    if (state.started) {
+      state.RefreshDevicesLocked(events);
+    }
+  }
+  state.Fire(events);
 }
 
 Result<rex::hid::PadKeystroke> InputSystem::GetKeystroke(u32 user, KeystrokeSource sources) {

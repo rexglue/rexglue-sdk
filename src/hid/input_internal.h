@@ -118,10 +118,12 @@ void AssignOrdinals(const std::vector<Device>& previous, std::vector<Device>& se
  * Assigns devices to users.
  *
  * @param shared True when every device feeds user 0.
+ * @param pad_offset The users every pad moves up by, ignored when shared. A pad moved past the last
+ *        user is left out.
  * @return The devices of each user in list order. Devices without an ordinal go to user 0.
  */
 std::array<std::vector<DeviceKey>, kMaxUsers> AssignUsers(const std::vector<Device>& devices,
-                                                          bool shared);
+                                                          bool shared, u32 pad_offset = 0);
 
 /** Makes the keystrokes of one user from the sequence of pad states it reads. */
 class KeystrokeSynth {

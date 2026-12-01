@@ -594,6 +594,30 @@ REX_TEST_CASE("a pad light reaches the pads of its user", "[hid]") {
   });
 }
 
+REX_TEST_CASE("a pad user offset moves the pads up and back", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    g_fake[0].states[2] = Buttons(rex::hid::kPadB);
+
+    input.SetPadUserOffset(1);
+    auto user0 = input.GetState(0);
+    REQUIRE(user0.has_value());
+    CHECK(user0->state.buttons == 0);
+    CHECK(input.GetState(1)->state.buttons == rex::hid::kPadA);
+    CHECK(input.GetState(2)->state.buttons == rex::hid::kPadB);
+
+    input.SetPadUserOffset(3);
+    CHECK(input.GetState(3)->state.buttons == rex::hid::kPadA);
+    CHECK_FALSE(input.GetState(2).has_value());
+
+    input.SetPadUserOffset(0);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    CHECK(input.GetState(1)->state.buttons == rex::hid::kPadB);
+    CHECK_FALSE(input.GetState(2).has_value());
+  });
+}
+
 REX_TEST_CASE("the last input device follows the pad, the keys and the mouse", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};

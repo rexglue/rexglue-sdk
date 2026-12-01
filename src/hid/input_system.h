@@ -41,6 +41,7 @@ class InputSystem final : public rex::hid::IInputSystem {
   [[nodiscard]] Result<rex::hid::PadInfo> GetPadInfo(u32 user) override;
   rex::hid::InputDeviceKind GetLastInputDevice(u32 user) const override;
   [[nodiscard]] Result<void> SetLight(u32 user, u8 red, u8 green, u8 blue) override;
+  void SetPadUserOffset(u32 offset) override;
   [[nodiscard]] ScopeGuard OnConnectionChange(
       MoveOnlyFunction<void(u32 user, bool connected)> fn) override;
   void AcquireUIBlock() override;

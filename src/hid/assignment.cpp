@@ -67,13 +67,13 @@ void AssignOrdinals(const std::vector<Device>& previous, std::vector<Device>& se
 }
 
 std::array<std::vector<DeviceKey>, kMaxUsers> AssignUsers(const std::vector<Device>& devices,
-                                                          bool shared) {
+                                                          bool shared, u32 pad_offset) {
   std::array<std::vector<DeviceKey>, kMaxUsers> users;
   for (const Device& device : devices) {
     if (shared || device.synthetic) {
       users[0].push_back(device.key);
-    } else if (device.ordinal < kMaxUsers) {
-      users[device.ordinal].push_back(device.key);
+    } else if (device.ordinal < kMaxUsers && pad_offset < kMaxUsers - device.ordinal) {
+      users[device.ordinal + pad_offset].push_back(device.key);
     }
   }
   return users;

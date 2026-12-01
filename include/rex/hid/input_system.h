@@ -134,6 +134,15 @@ REX_DECLARE_INTERFACE(IInputSystem, 8)
   [[nodiscard]] virtual Result<void> SetLight(u32 user, u8 red, u8 green, u8 blue) = 0;
 
   /**
+   * Moves every pad up by a number of users while the keyboard and mouse stay on user 0, so a
+   * keyboard player holds user 0 alone. A pad moved past the last user is left out. It has no
+   * effect while shared_pads is on.
+   *
+   * @param offset 0 to kMaxUsers - 1, clamped. 0 puts every pad back.
+   */
+  virtual void SetPadUserOffset(u32 offset) = 0;
+
+  /**
    * Calls a function when a user's pad connects or disconnects, on the detecting thread with no
    * lock held.
    *
