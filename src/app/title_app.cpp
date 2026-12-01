@@ -12,6 +12,7 @@
 #include <rex/platform.h>
 #include <rex/platform/file.h>
 #include <rex/platform/process.h>
+#include <rex/string/text.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_exit.h>
@@ -124,10 +125,11 @@ Result<void> TitleApp::LaunchTitle() {
   std::error_code exists_ec;
   if (!std::filesystem::exists(game_root, exists_ec)) {
     if (exists_ec) {
-      return failure(std::format("--game_data_root {} cannot be checked, {}", game_root.string(),
-                                 exists_ec.message()));
+      return failure(std::format("--game_data_root {} cannot be checked, {}",
+                                 rex::string::PathToUTF8(game_root), exists_ec.message()));
     }
-    return failure(std::format("--game_data_root {} does not exist", game_root.string()));
+    return failure(
+        std::format("--game_data_root {} does not exist", rex::string::PathToUTF8(game_root)));
   }
 
   SetPhase(AppPhase::kTitleLaunch);

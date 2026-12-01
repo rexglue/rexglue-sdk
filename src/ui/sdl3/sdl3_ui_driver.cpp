@@ -20,6 +20,7 @@
 #include <rex/ui/ui_event.h>
 #include <rex/platform.h>
 #include <rex/settings_registry.h>
+#include <rex/string/text.h>
 
 #include "ui/sdl3/message_box.h"
 #include "ui/sdl3/sdl_helper.h"
@@ -396,7 +397,8 @@ struct SDL3UIDriver::State {
         break;
       case SDL_EVENT_DROP_FILE:
         if (event.drop.windowID == window_id) {
-          FileDropEvent e(std::filesystem::path(event.drop.data));
+          // SDL gives the dropped file's name as UTF-8.
+          FileDropEvent e(rex::string::to_path(event.drop.data));
           Deliver(e);
         }
         break;

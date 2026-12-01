@@ -286,7 +286,7 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
       }
     }
   };
-  std::string root_label = config_path_.stem().string();
+  std::string root_label = rex::string::PathToUTF8(config_path_.stem());
   ImGuiTreeNodeFlags root_flags = ImGuiTreeNodeFlags_DefaultOpen;
   if (selected_category_.empty())
     root_flags |= ImGuiTreeNodeFlags_Selected;
@@ -555,7 +555,7 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
     }
   }
   ImGui::SameLine();
-  ImGui::TextDisabled("(%s)", config_path_.filename().string().c_str());
+  ImGui::TextDisabled("(%s)", rex::string::PathToUTF8(config_path_.filename()).c_str());
 
   ImGui::End();
   return true;

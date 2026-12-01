@@ -24,6 +24,7 @@
 #include <rex/cli.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
+#include <rex/string/text.h>
 
 #include "temp_folder.h"
 
@@ -67,7 +68,7 @@ class HarnessApp final : public rex::test::ObjectApp<rex::app::App> {
 
  protected:
   Result<void> OnConfigure(SettingsRegistry& settings) override {
-    REX_TRY_VOID(root.SetText(SettingLayer::kTitle, folder.string()));
+    REX_TRY_VOID(root.SetText(SettingLayer::kTitle, rex::string::PathToUTF8(folder)));
     return Guard([&] { return configure ? configure(settings) : Ok(); });
   }
 

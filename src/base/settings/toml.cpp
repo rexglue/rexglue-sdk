@@ -3,6 +3,8 @@
 
 #include <toml++/toml.hpp>
 
+#include <rex/string/text.h>
+
 #include "base/settings/settings_internal.h"
 
 namespace rex {
@@ -38,8 +40,8 @@ void CollectLeaves(const toml::table& table, const std::string& prefix,
     if (auto* child = node.as_table()) {
       CollectLeaves(*child, name, file, out, notices);
     } else if (node.is_array()) {
-      notices.push_back(
-          std::format("{}: key '{}' is an array, so it is ignored", file.string(), name));
+      notices.push_back(std::format("{}: key '{}' is an array, so it is ignored",
+                                    string::PathToUTF8(file), name));
     } else if (auto* b = node.as_boolean()) {
       out.emplace_back(name, b->get() ? "true" : "false");
     } else if (auto* i = node.as_integer()) {
@@ -92,12 +94,12 @@ Result<void> SettingsRegistry::Save(const std::filesystem::path& file) const {
     std::filesystem::create_directories(file.parent_path(), ec);
   std::ofstream out(file, std::ios::binary | std::ios::trunc);
   if (!out) {
-    return Err(ErrorCategory::kIO, std::format("cannot write {}", file.string()));
+    return Err(ErrorCategory::kIO, std::format("cannot write {}", string::PathToUTF8(file)));
   }
   out << root << "\n";
   out.flush();
   if (!out) {
-    return Err(ErrorCategory::kIO, std::format("cannot write {}", file.string()));
+    return Err(ErrorCategory::kIO, std::format("cannot write {}", string::PathToUTF8(file)));
   }
   return Ok();
 }
@@ -105,10 +107,11 @@ Result<void> SettingsRegistry::Save(const std::filesystem::path& file) const {
 Result<void> SettingsRegistry::Load(const std::filesystem::path& file, SettingLayer layer) {
   toml::table parsed;
   try {
-    parsed = toml::parse_file(file.string());
+    // toml++ reads a narrow file name as UTF-8 (it widens it on Windows).
+    parsed = toml::parse_file(string::PathToUTF8(file));
   } catch (const toml::parse_error& error) {
     return Err(ErrorCategory::kConfig,
-               std::format("{}: {}", file.string(), std::string(error.description())));
+               std::format("{}: {}", string::PathToUTF8(file), std::string(error.description())));
   }
   std::vector<std::pair<std::string, std::string>> leaves;
   std::vector<std::string> notices;
@@ -118,8 +121,8 @@ Result<void> SettingsRegistry::Load(const std::filesystem::path& file, SettingLa
   }
   for (auto& [name, text] : leaves) {
     if (auto r = SetText(layer, name, text); !r) {
-      state_->AddNotice(
-          std::format("{}: {}, so it is ignored", file.string(), r.error().GetDescription()));
+      state_->AddNotice(std::format("{}: {}, so it is ignored", string::PathToUTF8(file),
+                                    r.error().GetDescription()));
     }
   }
   return Ok();
