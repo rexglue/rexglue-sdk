@@ -73,15 +73,6 @@ void StoreXMAContextIndexedRegister(TitleRuntime& runtime, u32 base_reg, u32 con
   }
 }
 
-struct XMA_LOOP_DATA {
-  be_u32 loop_start;
-  be_u32 loop_end;
-  u8 loop_count;
-  u8 loop_subframe_end;
-  u8 loop_subframe_skip;
-};
-REX_STATIC_ASSERT_SIZE(XMA_LOOP_DATA, 12);
-
 struct XMA_CONTEXT_INIT {
   be_u32 input_buffer_0_ptr;
   be_u32 input_buffer_0_packet_count;
@@ -148,11 +139,7 @@ u32 XMAInitializeContext_entry(MappedVoid context_ptr, GuestPtrT<XMA_CONTEXT_INI
   context.is_stereo = context_init->channel_count >= 1;
   context.sample_rate = context_init->sample_rate;
 
-  context.loop_start = context_init->loop_data.loop_start;
-  context.loop_end = context_init->loop_data.loop_end;
-  context.loop_count = context_init->loop_data.loop_count;
-  context.loop_subframe_end = context_init->loop_data.loop_subframe_end;
-  context.loop_subframe_skip = context_init->loop_data.loop_subframe_skip;
+  context.SetLoopData(context_init->loop_data);
 
   context.Store(context_ptr);
 
@@ -161,15 +148,9 @@ u32 XMAInitializeContext_entry(MappedVoid context_ptr, GuestPtrT<XMA_CONTEXT_INI
   return 0;
 }
 
-u32 XMASetLoopData_entry(MappedVoid context_ptr, GuestPtrT<XMA_CONTEXT_DATA> loop_data) {
+u32 XMASetLoopData_entry(MappedVoid context_ptr, GuestPtrT<XMA_LOOP_DATA> loop_data) {
   XMA_CONTEXT_DATA context(context_ptr);
-
-  context.loop_start = loop_data->loop_start;
-  context.loop_end = loop_data->loop_end;
-  context.loop_count = loop_data->loop_count;
-  context.loop_subframe_end = loop_data->loop_subframe_end;
-  context.loop_subframe_skip = loop_data->loop_subframe_skip;
-
+  context.SetLoopData(*loop_data);
   context.Store(context_ptr);
 
   return 0;
