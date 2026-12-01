@@ -136,8 +136,7 @@ u32 NtQueryInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> i
     }
   }
 
-  // A failed request leaves the status block as the caller left it.
-  if (io_status_block && XSUCCEEDED(status)) {
+  if (io_status_block) {
     io_status_block->status = status;
     io_status_block->information = out_length;
   }
@@ -189,6 +188,7 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
   REX_KERNEL_LOOKUP(file, FileObject, file_handle);
 
   X_STATUS result = X_STATUS_SUCCESS;
+  u32 out_length = 0;
 
   switch (info_class) {
     case XFileBasicInformation: {
@@ -219,12 +219,14 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
         result = X_STATUS_UNSUCCESSFUL;
       }
 
+      out_length = sizeof(*info);
       break;
     }
     case XFileDispositionInformation: {
       auto info = info_ptr.As<X_FILE_DISPOSITION_INFORMATION*>();
       bool delete_on_close = info->delete_file ? true : false;
       file->file->SetDeleteOnClose(delete_on_close);
+      out_length = 0;
       REXKRNL_WARN("NtSetInformationFile set the delete on close flag of {} to {}",
                    file->file->GetInfo().name, delete_on_close);
       break;
@@ -232,6 +234,7 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
     case XFilePositionInformation: {
       auto info = info_ptr.As<X_FILE_POSITION_INFORMATION*>();
       file->SetPosition(info->current_byte_offset);
+      out_length = sizeof(*info);
       break;
     }
     case XFileRenameInformation: {
@@ -256,11 +259,13 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
       }
       result = file->Rename(*kernel::GetCurrentState().GetFileSystem(), target_path,
                             info->replace_existing != 0, root ? &*root : nullptr);
+      out_length = sizeof(*info);
       break;
     }
     case XFileAllocationInformation: {
       auto info = info_ptr.As<X_FILE_ALLOCATION_INFORMATION*>();
       result = file->SetAllocation(info->allocation_size);
+      out_length = sizeof(*info);
 
       file->file->Refresh();
       break;
@@ -268,6 +273,7 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
     case XFileEndOfFileInformation: {
       auto info = info_ptr.As<X_FILE_END_OF_FILE_INFORMATION*>();
       result = file->SetLength(info->end_of_file);
+      out_length = sizeof(*info);
 
       file->file->Refresh();
       break;
@@ -276,6 +282,7 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
       auto info = info_ptr.As<X_FILE_COMPLETION_INFORMATION*>();
       auto handle = static_cast<u32>(info->handle);
       auto key = static_cast<u32>(info->key);
+      out_length = sizeof(*info);
       auto port = kernel::GetCurrent().GetObjectTable().Get<IOCompletionObject>(handle);
       if (!port) {
         result = X_STATUS_INVALID_HANDLE;
@@ -286,14 +293,13 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
     }
     default:
       REXKRNL_WARN("NtSetInformationFile class {} is unsupported", info_class);
+      out_length = 0;
       break;
   }
 
-  // A failed request leaves the status block as the caller left it, and a set reports no
-  // information.
-  if (io_status_block && XSUCCEEDED(result)) {
+  if (io_status_block) {
     io_status_block->status = result;
-    io_status_block->information = 0;
+    io_status_block->information = out_length;
   }
 
   return result;

@@ -155,8 +155,7 @@ u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
       file_action = filesystem::OpenAction::kExists;
     }
   }
-  // A failed open leaves the handle and the information 0.
-  X_HANDLE handle = 0;
+  X_HANDLE handle = kXInvalidHandleValue;
   if (XSUCCEEDED(result)) {
     // desired_access must carry the SYNCHRONIZE flag when synchronous.
     bool synchronous = (create_options & CreateOptions::kFileSynchronousIOAlert) ||
@@ -176,7 +175,7 @@ u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
 
   if (io_status_block) {
     io_status_block->status = result;
-    io_status_block->information = XSUCCEEDED(result) ? static_cast<u32>(file_action) : 0;
+    io_status_block->information = static_cast<u32>(file_action);
   }
 
   *handle_out = handle;
@@ -764,12 +763,8 @@ u32 IoCreateDevice_entry([[maybe_unused]] u32 device_struct, [[maybe_unused]] u3
   return X_STATUS_SUCCESS;
 }
 
-/**
- * Mounted volumes keep no state per file handle, so a valid handle is all a dismount checks. Video
- * players call it around the files of their intro videos.
- */
 u32 IoDismountVolumeByFileHandle_entry(u32 handle) {
-  REX_KERNEL_LOOKUP(file, FileObject, handle);
+  REX_KERNEL_STUB("IoDismountVolumeByFileHandle({:#x})", static_cast<u32>(handle));
   return X_STATUS_SUCCESS;
 }
 
