@@ -381,6 +381,9 @@ void kernel::TitleState::TerminateTitle() {
     KernelThread::GetCallingThread()->Exit(0);
   }
 
+  if (apu_) {
+    apu_->Silence();
+  }
   const auto timeout = std::chrono::milliseconds(GetRuntimeSettings().terminate_timeout_ms.Get());
   const bool notification_overran = RunTitleTerminateNotifications(timeout);
   StopGuestThreads(timeout, notification_overran);
@@ -426,6 +429,9 @@ void kernel::TitleState::StopGuestThreads(std::chrono::milliseconds timeout,
 }
 
 void kernel::TitleState::StopThreads() {
+  if (apu_) {
+    apu_->Silence();
+  }
   const auto timeout = std::chrono::milliseconds(GetRuntimeSettings().terminate_timeout_ms.Get());
   StopGuestThreads(timeout);
   if (dispatcher_) {
