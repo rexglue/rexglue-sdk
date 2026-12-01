@@ -583,6 +583,17 @@ REX_TEST_CASE("a keyboard tap between two reads is a pad press", "[hid]") {
   app.Shutdown();
 }
 
+REX_TEST_CASE("a pad light reaches the pads of its user", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    REQUIRE(input.SetLight(0, 1, 2, 3).has_value());
+    REQUIRE(g_fake[0].lights.size() == 1);
+    CHECK(g_fake[0].lights[0] == std::array<rex::u8, 3>{1, 2, 3});
+    CHECK_FALSE(input.SetLight(1, 1, 2, 3).has_value());
+  });
+}
+
 REX_TEST_CASE("the last input device follows the pad, the keys and the mouse", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};

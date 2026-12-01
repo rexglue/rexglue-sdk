@@ -522,6 +522,36 @@ rex::hid::InputDeviceKind InputSystem::GetLastInputDevice(u32 user) const {
   return state_->last_device[user].load(std::memory_order_relaxed);
 }
 
+Result<void> InputSystem::SetLight(u32 user, u8 red, u8 green, u8 blue) {
+  State& state = *state_;
+  std::vector<ConnectionEvent> events;
+  Result<void> result = std::unexpected(NotFound("no pad is assigned to the user"));
+  {
+    std::lock_guard lock(state.mutex);
+    if (state.started && user < detail::kMaxUsers) {
+      state.RefreshDevicesLocked(events);
+      bool lit = false;
+      for (const detail::DeviceKey& key : state.users[user]) {
+        const detail::Device* device = state.FindDeviceLocked(key);
+        if (device == nullptr || device->synthetic) {
+          continue;
+        }
+        auto set = state.sources[key.source]->SetDeviceLight(key.id, red, green, blue);
+        if (set) {
+          lit = true;
+        } else if (!lit) {
+          result = std::unexpected(set.error());
+        }
+      }
+      if (lit) {
+        result = {};
+      }
+    }
+  }
+  state.Fire(events);
+  return result;
+}
+
 Result<rex::hid::PadKeystroke> InputSystem::GetKeystroke(u32 user, KeystrokeSource sources) {
   State& state = *state_;
   std::vector<ConnectionEvent> events;

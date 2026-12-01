@@ -125,6 +125,15 @@ REX_DECLARE_INTERFACE(IInputSystem, 8)
   virtual InputDeviceKind GetLastInputDevice(u32 user) const = 0;
 
   /**
+   * Sets the light of a user's pads, such as the light bar of a DualSense. Pads without a light
+   * ignore it.
+   *
+   * @param user Slot 0 to 3.
+   * @return Ok, or kNotFound when no pad is assigned to the user.
+   */
+  [[nodiscard]] virtual Result<void> SetLight(u32 user, u8 red, u8 green, u8 blue) = 0;
+
+  /**
    * Calls a function when a user's pad connects or disconnects, on the detecting thread with no
    * lock held.
    *

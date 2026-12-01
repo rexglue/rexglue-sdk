@@ -47,6 +47,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   [[nodiscard]] u16 TakeDevicePresses(PadDeviceID id) override;
   [[nodiscard]] Result<void> SetDeviceVibration(PadDeviceID id,
                                                 const PadVibration& vibration) override;
+  [[nodiscard]] Result<void> SetDeviceLight(PadDeviceID id, u8 red, u8 green, u8 blue) override;
 
  private:
   struct State;

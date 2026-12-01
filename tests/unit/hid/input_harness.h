@@ -47,6 +47,7 @@ struct FakeState {
   std::map<u64, u16> presses;
   u64 revision = 1;
   std::vector<rex::hid::PadVibration> vibrations;
+  std::vector<std::array<u8, 3>> lights;
 };
 
 inline std::array<FakeState, 2> g_fake;
@@ -85,6 +86,10 @@ class FakeDriver final : public rex::hid::IInputDriver {
   rex::Result<void> SetDeviceVibration(rex::hid::PadDeviceID,
                                        const rex::hid::PadVibration& vibration) override {
     g_fake[N].vibrations.push_back(vibration);
+    return {};
+  }
+  rex::Result<void> SetDeviceLight(rex::hid::PadDeviceID, u8 red, u8 green, u8 blue) override {
+    g_fake[N].lights.push_back({red, green, blue});
     return {};
   }
 };
