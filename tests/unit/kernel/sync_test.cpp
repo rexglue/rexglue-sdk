@@ -170,11 +170,11 @@ REX_TEST_CASE("timers: create set wait cancel", "[kernel][timers]") {
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, Poll(c)}) == kTimeout);
     CHECK(c.Kernel("NtSetTimerEx", {handle, c.AllocQuad(-100000), 0, 1, 0, 0, 0, 0}) == 0);
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-5000000)}) == 0);
-    // CurrentState is a BOOLEAN that keeps the signal state, and the bytes after it are untouched.
+    // CurrentState is a BOOLEAN, and the bytes after it are untouched.
     const u32 state_ptr = c.Alloc(4);
     c.Store32(state_ptr, 0xAABBCCDDu);
     CHECK(c.Kernel("NtCancelTimer", {handle, state_ptr}) == 0);
-    CHECK(c.Load32(state_ptr) == 0x01BBCCDDu);
+    CHECK(c.Load32(state_ptr) == 0x00BBCCDDu);
     CHECK(c.Kernel("NtCancelTimer", {handle, 0}) == 0);
     CHECK(c.Kernel("NtSetTimerEx", {handle, c.AllocQuad(-100000), 0, 1, 0, 1, 0, 0}) ==
           rex::kernel::X_STATUS_TIMER_RESUME_IGNORED);

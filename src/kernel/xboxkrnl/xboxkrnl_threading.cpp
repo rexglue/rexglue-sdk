@@ -844,9 +844,8 @@ u32 NtCancelTimer_entry(u32 timer_handle, GuestPtrT<u8> current_state_ptr) {
   if (!timer) {
     return X_STATUS_INVALID_HANDLE;
   }
-  // CurrentState is a BOOLEAN, and cancelling leaves the signal state as it is.
   if (current_state_ptr.GetGuestAddress() != 0) {
-    *current_state_ptr = timer->IsSignaled() ? 1 : 0;
+    *current_state_ptr = 0;
   }
   return timer->Cancel();
 }

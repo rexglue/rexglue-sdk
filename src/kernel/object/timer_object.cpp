@@ -59,7 +59,6 @@ TimerObject::TimerObject(u32 timer_type) {
   switch (timer_type) {
     case 0:
       timer = rex::platform::Timer::CreateManualResetTimer();
-      manual_reset = true;
       break;
     case 1:
       timer = rex::platform::Timer::CreateSynchronizationTimer();
@@ -149,11 +148,6 @@ X_STATUS TimerObject::SetDPC(TitleRuntime& runtime, u32 ktimer, i64 due_time, u3
 X_STATUS TimerObject::Cancel() {
   Disarm(*this);
   return timer->Cancel() ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
-}
-
-bool TimerObject::IsSignaled() {
-  return manual_reset && rex::platform::Wait(timer.get(), false, std::chrono::milliseconds(0)) ==
-                             rex::platform::WaitResult::kSuccess;
 }
 
 }  // namespace rex::kernel
