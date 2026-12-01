@@ -222,6 +222,7 @@ add_executable(
   ui/bind_test.cpp
   ui/console_model_test.cpp
   ui/imgui_dialog_test.cpp
+  ui/imgui_frame_benchmark_test.cpp
   ui/prompt_dialog_test.cpp
   ui/input_capture_test.cpp
   ui/xam_prompt_test.cpp
