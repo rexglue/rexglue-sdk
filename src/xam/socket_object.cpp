@@ -43,6 +43,7 @@
 #include <netinet/in.h>
 #include <netinet/ip.h>
 #include <netinet/tcp.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #endif
 
@@ -63,6 +64,7 @@ namespace {
 using rex::platform::SocketReady;
 
 constexpr u32 kFIONBIO = 0x8004667E;
+constexpr u32 kFIONREAD = 0x4004667F;
 
 int GetHostError() {
 #if REX_PLATFORM_WIN32
@@ -502,6 +504,19 @@ kernel::X_STATUS SocketObject::IOControl(u32 cmd, u8* arg_ptr) {
     u32 value = 0;
     std::memcpy(&value, arg_ptr, sizeof(value));
     nonblocking = value != 0;
+    return kernel::X_STATUS_SUCCESS;
+  }
+  if (cmd == kFIONREAD && arg_ptr) {
+    // The title reads a big endian u_long, and Linux numbers the request differently.
+#if REX_PLATFORM_WIN32
+    u_long available = 0;
+#else
+    int available = 0;
+#endif
+    if (socket.IOCTL(static_cast<u32>(FIONREAD), reinterpret_cast<u8*>(&available)) < 0) {
+      return kernel::X_STATUS_UNSUCCESSFUL;
+    }
+    memory::store<be_u32>(arg_ptr, static_cast<u32>(available));
     return kernel::X_STATUS_SUCCESS;
   }
 
