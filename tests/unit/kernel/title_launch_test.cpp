@@ -35,9 +35,11 @@
 #include <rex/driver.h>
 #include <rex/app_info.h>
 #include <rex/kernel/export.h>
+#include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/setting.h>
 
+#include "kernel/apu.h"
 #include "kernel/title_entries.h"
 #include "kernel/title_fakes.h"
 #include "kernel/title_fixture.h"
@@ -293,6 +295,50 @@ REX_TEST_CASE_METHOD(Fixture, "the speaker config is analog surround with no aud
   LaunchApp app;
   app.audio_driver = "";
   app.body = [](LaunchApp& launched) { CHECK(ReadSpeakerConfig(launched, 2) == 0x00000001); };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+}
+
+namespace {
+std::atomic<rex::kernel::TitleRuntime*> g_terminating_title{nullptr};
+std::atomic<int> g_silenced_in_notification{-1};
+
+void RecordSilenceRoutine(PPCContext& ctx, rex::u8*) {
+  rex::kernel::TitleRuntime* title = g_terminating_title.load();
+  const rex::kernel::APU* apu = title ? StateOf(*title).GetAPU() : nullptr;
+  g_silenced_in_notification = apu ? static_cast<int>(apu->IsSilenced()) : -1;
+  ctx.r3.u64 = 0;
+}
+}  // namespace
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "a terminating title is silenced before its terminate notifications run",
+                     "[kernel][title]") {
+  LaunchApp app;
+  app.body = [](LaunchApp&) {
+    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kSpeakerEntry));
+    REQUIRE(title.Load());
+    REQUIRE(title.Launch());
+    REQUIRE(WaitFor([] { return rex::test::g_entry.finished == 1; }));
+    rex::kernel::TitleState& state = StateOf(title);
+    REQUIRE(state.GetAPU() != nullptr);
+    CHECK_FALSE(state.GetAPU()->IsSilenced());
+    const rex::u32 routine = state.GetFunctionDispatcher()->AllocateThunk(&RecordSilenceRoutine, 0);
+    REQUIRE(routine != 0);
+    const rex::u32 registration = state.GetAddressSpace()->SystemHeapAlloc(0x10);
+    REQUIRE(registration != 0);
+    auto* fields =
+        state.GetAddressSpace()->TranslateVirtual<rex::kernel::X_EX_TITLE_TERMINATE_REGISTRATION*>(
+            registration);
+    fields->notification_routine = routine;
+    fields->priority = 1;
+    state.RegisterTitleTerminateNotification(registration);
+    g_silenced_in_notification = -1;
+    g_terminating_title = &title;
+    title.Unload();
+    g_terminating_title = nullptr;
+    CHECK(g_silenced_in_notification == 1);
+  };
   REQUIRE(app.Start());
   CHECK(app.Finish() == 0);
 }

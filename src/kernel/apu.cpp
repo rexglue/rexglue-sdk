@@ -29,6 +29,16 @@ namespace {
 constexpr std::chrono::milliseconds kWorkerShutdownTimeout{500};
 constexpr u32 kDefaultQueuedFrames = 8;
 
+void FadeOut(std::array<f32, rex::apu::kAudioFrameSamples>& frame) {
+  constexpr u32 kSamples = rex::apu::kAudioChannelSamples;
+  for (u32 channel = 0; channel < rex::apu::kAudioFrameChannels; ++channel) {
+    for (u32 n = 0; n < kSamples; ++n) {
+      frame[(channel * kSamples) + n] *=
+          static_cast<f32>(kSamples - 1 - n) / static_cast<f32>(kSamples);
+    }
+  }
+}
+
 }  // namespace
 
 APU::APU(TitleRuntime& runtime, rex::apu::IAudioSystem* audio)
@@ -205,18 +215,29 @@ void APU::SubmitFrame(u32 index, u32 samples_ptr) {
   if (index >= kMaxClients || !clients_[index].in_use) {
     return;
   }
-  const auto* samples =
-      StateOf(runtime_).GetAddressSpace()->TranslateVirtual<const be_f32*>(samples_ptr);
-  std::array<f32, rex::apu::kAudioFrameSamples> frame;
-  for (size_t i = 0; i < frame.size(); ++i) {
-    frame[i] = samples[i];
+  Client& client = clients_[index];
+  const bool silenced = silenced_.load(std::memory_order_acquire);
+  std::array<f32, rex::apu::kAudioFrameSamples> frame{};
+  if (!silenced || !client.faded) {
+    const auto* samples =
+        StateOf(runtime_).GetAddressSpace()->TranslateVirtual<const be_f32*>(samples_ptr);
+    for (size_t i = 0; i < frame.size(); ++i) {
+      frame[i] = samples[i];
+    }
+    if (silenced) {
+      FadeOut(frame);
+      client.faded = true;
+    }
   }
-  if (auto submitted = audio_->Submit(clients_[index].stream, frame);
-      !submitted && !clients_[index].refused_logged) {
-    clients_[index].refused_logged = true;
+  if (auto submitted = audio_->Submit(client.stream, frame); !submitted && !client.refused_logged) {
+    client.refused_logged = true;
     REXAPU_WARN("the audio system refused a frame for client {}, {}", index,
                 submitted.error().message);
   }
+}
+
+void APU::Silence() {
+  silenced_.store(true, std::memory_order_release);
 }
 
 u32 APU::GetOutputChannels() const {
