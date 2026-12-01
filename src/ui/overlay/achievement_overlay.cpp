@@ -93,7 +93,7 @@ bool AchievementsOverlayDialog::Draw(ImGuiIO& io) {
       ImTextureData* icon = GetIcon(a);
       if (icon) {
         const Color tint = is_unlocked ? style.unlocked_icon_tint : style.locked_icon_tint;
-        ImGui::ImageWithBg(ImTextureRef(icon), ImVec2(metrics.icon_size, metrics.icon_size),
+        ImGui::ImageWithBg(icon->GetTexRef(), ImVec2(metrics.icon_size, metrics.icon_size),
                            ImVec2(0, 0), ImVec2(1, 1), ToImVec4(colors::kTransparent),
                            ToImVec4(tint));
       } else {
