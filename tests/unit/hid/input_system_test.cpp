@@ -582,3 +582,32 @@ REX_TEST_CASE("a keyboard tap between two reads is a pad press", "[hid]") {
   CHECK(*input.TakePadPresses(0) == 0);
   app.Shutdown();
 }
+
+REX_TEST_CASE("the last input device follows the pad, the keys and the mouse", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    REQUIRE(input.GetState(0).has_value());
+    CHECK(input.GetLastInputDevice(0) == rex::hid::InputDeviceKind::kNone);
+
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    REQUIRE(input.GetState(0).has_value());
+    CHECK(input.GetLastInputDevice(0) == rex::hid::InputDeviceKind::kPad);
+
+    rex::InputEvent key;
+    key.type = rex::InputEvent::Type::kKeyDown;
+    key.key = rex::VirtualKey::kW;
+    input.OnInputEvent(key);
+    CHECK(input.GetLastInputDevice(0) == rex::hid::InputDeviceKind::kKeyboard);
+
+    rex::InputEvent click;
+    click.type = rex::InputEvent::Type::kButtonDown;
+    click.button = rex::MouseButton::kLeft;
+    input.OnInputEvent(click);
+    CHECK(input.GetLastInputDevice(0) == rex::hid::InputDeviceKind::kMouse);
+
+    CHECK(input.GetLastInputDevice(1) == rex::hid::InputDeviceKind::kNone);
+    CHECK(input.GetLastInputDevice(rex::hid::IInputSystem::kMaxUsers) ==
+          rex::hid::InputDeviceKind::kNone);
+  });
+}

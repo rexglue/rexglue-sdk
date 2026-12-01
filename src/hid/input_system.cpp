@@ -30,6 +30,9 @@ u32 ButtonBit(MouseButton button) {
   return 1u << static_cast<u32>(button);
 }
 
+/** The user that holds the keyboard and mouse. */
+constexpr u32 kKeyboardMouseUser = 0;
+
 struct Listener {
   MoveOnlyFunction<void(u32, bool)> fn;
   std::recursive_mutex call;
@@ -84,6 +87,7 @@ struct InputSystem::State {
 
   std::atomic<bool> focused{true};
   std::atomic<bool> captured{true};
+  std::array<std::atomic<rex::hid::InputDeviceKind>, detail::kMaxUsers> last_device{};
   std::array<std::atomic<u64>, 4> keys{};
   std::atomic<u32> buttons{0};
   std::atomic<f32> x{0.0f};
@@ -237,6 +241,10 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
       *state = rex::hid::PadState{};
     }
     active.Observe(user, key, *state);
+    if (key.source != keyboard_mouse_source && key.source != idle_source &&
+        !detail::IsNeutral(*state)) {
+      last_device[user].store(rex::hid::InputDeviceKind::kPad, std::memory_order_relaxed);
+    }
     u16 pressed = sources[key.source]->TakeDevicePresses(key.id);
     for (detail::Device& device : devices) {
       if (device.key == key) {
@@ -507,6 +515,13 @@ Result<void> InputSystem::SetVibration(u32 user, const rex::hid::PadVibration& m
   return result;
 }
 
+rex::hid::InputDeviceKind InputSystem::GetLastInputDevice(u32 user) const {
+  if (user >= detail::kMaxUsers) {
+    return rex::hid::InputDeviceKind::kNone;
+  }
+  return state_->last_device[user].load(std::memory_order_relaxed);
+}
+
 Result<rex::hid::PadKeystroke> InputSystem::GetKeystroke(u32 user, KeystrokeSource sources) {
   State& state = *state_;
   std::vector<ConnectionEvent> events;
@@ -629,6 +644,8 @@ void InputSystem::OnInputEvent(InputEvent& event) {
         const u64 bit = u64{1} << (index & 63);
         if (event.type == Type::kKeyDown) {
           state.keys[index >> 6].fetch_or(bit, std::memory_order_relaxed);
+          state.last_device[kKeyboardMouseUser].store(rex::hid::InputDeviceKind::kKeyboard,
+                                                      std::memory_order_relaxed);
         } else {
           state.keys[index >> 6].fetch_and(~bit, std::memory_order_relaxed);
         }
@@ -637,6 +654,8 @@ void InputSystem::OnInputEvent(InputEvent& event) {
     }
     case Type::kButtonDown:
       state.buttons.fetch_or(ButtonBit(event.button), std::memory_order_relaxed);
+      state.last_device[kKeyboardMouseUser].store(rex::hid::InputDeviceKind::kMouse,
+                                                  std::memory_order_relaxed);
       break;
     case Type::kButtonUp:
       state.buttons.fetch_and(~ButtonBit(event.button), std::memory_order_relaxed);
@@ -650,6 +669,10 @@ void InputSystem::OnInputEvent(InputEvent& event) {
       if (locked) {
         state.motion_dx.fetch_add(event.dx, std::memory_order_relaxed);
         state.motion_dy.fetch_add(event.dy, std::memory_order_relaxed);
+        if (event.dx != 0.0f || event.dy != 0.0f) {
+          state.last_device[kKeyboardMouseUser].store(rex::hid::InputDeviceKind::kMouse,
+                                                      std::memory_order_relaxed);
+        }
       } else {
         const f32 previous_x = state.x.exchange(event.x, std::memory_order_relaxed);
         const f32 previous_y = state.y.exchange(event.y, std::memory_order_relaxed);
@@ -658,6 +681,10 @@ void InputSystem::OnInputEvent(InputEvent& event) {
         forwarded.dy = had_position ? event.y - previous_y : 0.0f;
         if (!had_position || forwarded.dx != 0.0f || forwarded.dy != 0.0f) {
           state.moved.store(true, std::memory_order_relaxed);
+        }
+        if (had_position && (forwarded.dx != 0.0f || forwarded.dy != 0.0f)) {
+          state.last_device[kKeyboardMouseUser].store(rex::hid::InputDeviceKind::kMouse,
+                                                      std::memory_order_relaxed);
         }
       }
       break;
@@ -673,6 +700,8 @@ void InputSystem::OnInputEvent(InputEvent& event) {
       } while (
           !state.wheel_remainder.compare_exchange_weak(remainder, next, std::memory_order_relaxed));
       state.wheel_accum.fetch_add(static_cast<i32>(whole), std::memory_order_relaxed);
+      state.last_device[kKeyboardMouseUser].store(rex::hid::InputDeviceKind::kMouse,
+                                                  std::memory_order_relaxed);
       break;
     }
     case Type::kFocusGained:

@@ -51,7 +51,7 @@ class REX_HID_API InputSettings final : public SettingOwner {
  * one when nothing else is present. Without input capture only the keyboard and mouse source reads
  * neutral, and AcquireUIBlock makes every user neutral. Any thread.
  */
-REX_DECLARE_INTERFACE(IInputSystem, 7)
+REX_DECLARE_INTERFACE(IInputSystem, 8)
   static constexpr u32 kMaxUsers = 4;
 
   /** The user value for GetKeystroke that takes a keystroke from any user. */
@@ -114,6 +114,15 @@ REX_DECLARE_INTERFACE(IInputSystem, 7)
    * @param user Slot 0 to 3.
    */
   [[nodiscard]] virtual Result<PadInfo> GetPadInfo(u32 user) = 0;
+
+  /**
+   * Returns the kind of device that gave a user's latest input: a pad that left rest, a key press,
+   * or a mouse button, wheel or move. Keys and the mouse count for user 0, which holds them.
+   *
+   * @param user Slot 0 to 3.
+   * @return The kind, kNone before any input or for a user out of range.
+   */
+  virtual InputDeviceKind GetLastInputDevice(u32 user) const = 0;
 
   /**
    * Calls a function when a user's pad connects or disconnects, on the detecting thread with no
