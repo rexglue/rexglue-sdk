@@ -18,6 +18,20 @@ Error IOError(std::string_view what, const std::filesystem::path& path) {
   return Error(ErrorCategory::kIO, std::format("{} '{}'", what, string::PathToUTF8(path)));
 }
 
+}  // namespace
+
+std::filesystem::path GetExecutableFolder() {
+  return GetExecutablePath().parent_path();
+}
+
+std::filesystem::path GetAppRoot(std::string_view app_name) {
+  std::filesystem::path folder = GetExecutableFolder();
+  if (!IsPackagedApp() && IsDirectoryWritable(folder)) {
+    return folder;
+  }
+  return GetUserConfigFolder(app_name);
+}
+
 bool IsDeviceName(std::string_view stem) {
   while (!stem.empty() && stem.back() == ' ') {
     stem.remove_suffix(1);
@@ -32,20 +46,6 @@ bool IsDeviceName(std::string_view stem) {
            string::utf8_equal_case(stem.substr(0, 3), "LPT");
   }
   return false;
-}
-
-}  // namespace
-
-std::filesystem::path GetExecutableFolder() {
-  return GetExecutablePath().parent_path();
-}
-
-std::filesystem::path GetAppRoot(std::string_view app_name) {
-  std::filesystem::path folder = GetExecutableFolder();
-  if (!IsPackagedApp() && IsDirectoryWritable(folder)) {
-    return folder;
-  }
-  return GetUserConfigFolder(app_name);
 }
 
 std::string SanitizeFolderName(std::string_view name, std::string_view fallback) {
