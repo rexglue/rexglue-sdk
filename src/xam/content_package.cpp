@@ -440,6 +440,50 @@ std::optional<std::filesystem::path> ContentManager::FindInPlaceSource(
   return manifest->source;
 }
 
+Result<void> ContentManager::AddFolderContent(kernel::XCONTENT_AGGREGATE_DATA data,
+                                              const std::filesystem::path& folder) {
+  std::error_code ec;
+  if (!std::filesystem::is_directory(folder, ec)) {
+    return Err(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
+  }
+  if (data.title_id == kernel::kRunningTitleID) {
+    data.title_id = GetTitleID();
+  }
+  std::filesystem::path absolute = std::filesystem::absolute(folder, ec);
+  if (ec) {
+    absolute = folder;
+  }
+  std::lock_guard lock(mutex_);
+  if (FindFolderContentLocked(data.title_id, data.content_type, data.GetFileName())) {
+    return Err(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
+  }
+  folder_contents_.push_back({data, std::move(absolute)});
+  return Ok();
+}
+
+std::optional<std::filesystem::path> ContentManager::FindFolderContent(
+    const kernel::XCONTENT_AGGREGATE_DATA& data) const {
+  const u32 title_id =
+      data.title_id == kernel::kRunningTitleID ? GetTitleID() : static_cast<u32>(data.title_id);
+  std::lock_guard lock(mutex_);
+  if (const FolderContent* content =
+          FindFolderContentLocked(title_id, data.content_type, data.GetFileName())) {
+    return content->folder;
+  }
+  return std::nullopt;
+}
+
+const ContentManager::FolderContent* ContentManager::FindFolderContentLocked(
+    u32 title_id, kernel::XContentType content_type, std::string_view file_name) const {
+  for (const FolderContent& content : folder_contents_) {
+    if (content.data.content_type == content_type && content.data.title_id == title_id &&
+        rex::string::utf8_equal_case(content.data.GetFileName(), file_name)) {
+      return &content;
+    }
+  }
+  return nullptr;
+}
+
 std::optional<u32> ContentManager::FindRunningTitleID() const {
   if (!title_.modules.GetExecutable()) {
     return std::nullopt;

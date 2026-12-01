@@ -428,3 +428,69 @@ REX_TEST_CASE("A call that reads the content folders waits for an install in pro
     CHECK(listed == 1);
   });
 }
+
+REX_TEST_CASE("A folder added as content lists, opens and reads like a package", "[xam][content]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path folder = fixture.GetRoot() / "Extra Pack";
+    std::filesystem::create_directories(folder);
+    std::ofstream(folder / "a.txt") << "folder";
+
+    rex::kernel::XCONTENT_AGGREGATE_DATA data{};
+    data.content_type = rex::kernel::XContentType::kMarketplaceContent;
+    data.title_id = kPackageTitleId;
+    data.SetFileName("Extra Pack");
+    REQUIRE(manager.AddFolderContent(data, folder));
+
+    CHECK(IsListed(manager, data));
+    CHECK(manager.HasContent(0, data));
+    REQUIRE(manager.OpenContent("dlc", 0, data));
+    auto stat = c.GetRuntime().GetFileSystem().Stat("dlc:\\a.txt");
+    REQUIRE(stat);
+    CHECK(stat->size == 6);
+    REQUIRE(manager.CloseContent("dlc"));
+    CHECK(std::filesystem::exists(folder / "a.txt"));
+  });
+}
+
+REX_TEST_CASE("AddFolderContent refuses a missing folder and a second folder of one name",
+              "[xam][content]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    rex::kernel::XCONTENT_AGGREGATE_DATA data{};
+    data.content_type = rex::kernel::XContentType::kMarketplaceContent;
+    data.title_id = kPackageTitleId;
+    data.SetFileName("pack");
+
+    CHECK_FALSE(manager.AddFolderContent(data, fixture.GetRoot() / "missing"));
+    CHECK_FALSE(manager.HasContent(0, data));
+
+    const std::filesystem::path folder = fixture.GetRoot() / "pack";
+    std::filesystem::create_directories(folder);
+    REQUIRE(manager.AddFolderContent(data, folder));
+    CHECK_FALSE(manager.AddFolderContent(data, folder));
+    CHECK(manager.ListContent(1, 0, data.content_type, data.title_id).size() == 1);
+  });
+}
+
+REX_TEST_CASE("An installed package wins over a folder of the same name", "[xam][content]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    auto installed = manager.InstallContent(CopyPackage(fixture, "package.bin"), kAnyTitle);
+    REQUIRE(installed);
+    const std::filesystem::path folder = fixture.GetRoot() / "empty";
+    std::filesystem::create_directories(folder);
+    REQUIRE(manager.AddFolderContent(*installed, folder));
+
+    const auto listed = manager.ListContent(1, 0, installed->content_type, kPackageTitleId);
+    CHECK(std::ranges::count_if(listed, [&](const auto& entry) {
+            return entry.GetFileName() == installed->GetFileName();
+          }) == 1);
+    REQUIRE(manager.OpenContent("dlc", 0, *installed));
+    CHECK(c.GetRuntime().GetFileSystem().Stat("dlc:\\a.txt"));
+    REQUIRE(manager.CloseContent("dlc"));
+  });
+}

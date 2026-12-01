@@ -187,6 +187,20 @@ class IContentManager : public NonCopyable {
       const std::filesystem::path& package_path, const InstallOptions& options = {}) = 0;
 
   /**
+   * Serves a host folder as a package until the title unloads. ListContent, HasContent and
+   * OpenContent find it like an installed package, for every profile, and an installed package of
+   * the same name wins. Nothing is written to the content tree.
+   *
+   * @param data The content data, title 0xFFFFFFFF for the running title. Its file name names the
+   *        package.
+   * @param folder The folder holding the package files.
+   * @return Ok, X_ERROR_FILE_NOT_FOUND when the folder does not exist, or X_ERROR_ALREADY_EXISTS
+   *         when a folder already serves a package of that name.
+   */
+  [[nodiscard]] virtual Result<void> AddFolderContent(kernel::XCONTENT_AGGREGATE_DATA data,
+                                                      const std::filesystem::path& folder) = 0;
+
+  /**
    * Enables or disables an installed package. A disabled package is absent from ListContent,
    * HasContent and OpenContent. The change applies when the title next lists or opens content. A
    * profile flag wins over the all profiles flag, and an installed package with neither is enabled.
