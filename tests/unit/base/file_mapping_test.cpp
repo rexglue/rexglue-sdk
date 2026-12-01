@@ -19,7 +19,7 @@
 #include <rex/memory/virtual_memory.h>
 #include <rex/platform.h>
 
-#if REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID
+#if (REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID) || REX_PLATFORM_MAC
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -30,6 +30,30 @@ using rex::memory::CloseFileMappingHandle;
 using rex::memory::CreateFileMappingHandle;
 using rex::memory::kFileMappingHandleInvalid;
 using rex::memory::PageAccess;
+
+#if REX_PLATFORM_MAC
+
+REX_TEST_CASE("A file mapping on macOS gives up its name at once and keeps its memory",
+              "[base][file_mapping]") {
+  // Short enough that macOS does not hash it, so shm_open below looks up the same name.
+  const std::filesystem::path name =
+      std::format("rex_fm_{:08x}", static_cast<rex::u32>(std::random_device{}()));
+  const auto handle = CreateFileMappingHandle(name, 0x10000, PageAccess::kReadWrite, false);
+  REQUIRE(handle != kFileMappingHandleInvalid);
+  const int named = shm_open(("/" + name.string()).c_str(), O_RDONLY, 0);
+  CHECK(named < 0);
+  if (named >= 0) {
+    close(named);
+  }
+  void* view = rex::memory::MapFileView(handle, nullptr, 0x10000, PageAccess::kReadWrite, 0);
+  REQUIRE(view != nullptr);
+  static_cast<volatile rex::u8*>(view)[0x1234] = 0x5A;
+  CHECK(static_cast<volatile rex::u8*>(view)[0x1234] == 0x5A);
+  CHECK(rex::memory::UnmapFileView(handle, view, 0x10000));
+  CloseFileMappingHandle(handle, name);
+}
+
+#else
 
 REX_TEST_CASE("Creating a file mapping under a name that exists fails", "[base][file_mapping]") {
   const std::filesystem::path name =
@@ -44,6 +68,8 @@ REX_TEST_CASE("Creating a file mapping under a name that exists fails", "[base][
   }
   CloseFileMappingHandle(first, name);
 }
+
+#endif
 
 #if REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID
 
