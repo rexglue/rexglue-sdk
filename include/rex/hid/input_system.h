@@ -250,8 +250,7 @@ REX_DECLARE_INTERFACE(IInputSystem, 7)
    * Parses one input such as "Shift+W", "LMB", "WheelUp", "PadA" or "LStick". Key text follows
    * ParseKeyChord and pad names take no modifiers. Names are case sensitive.
    *
-   * @return The source, or ErrorCategory::kConfig naming text when it is empty, a bare modifier or
-   *         names nothing.
+   * @return The source, or ErrorCategory::kConfig naming text when it is empty or names nothing.
    */
   [[nodiscard]] virtual Result<InputSource> ParseInputSource(std::string_view text) const = 0;
 

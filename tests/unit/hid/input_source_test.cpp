@@ -125,7 +125,7 @@ REX_TEST_CASE("InputSource The wheel parses to a direction and writes back",
 REX_TEST_CASE("InputSource Text that names no input is rejected as a config error",
               "[hid][input_source]") {
   for (const std::string_view text :
-       {"", "Shift", "Ctrl+", "NoSuchKey", "Shift+PadA", "PadA+W", "padA", "lstick"}) {
+       {"", "Shift+Shift", "Ctrl+", "NoSuchKey", "Shift+PadA", "PadA+W", "padA", "lstick"}) {
     auto parsed = ParseInputSource(text);
     CHECK_FALSE(parsed);
     if (!parsed) {

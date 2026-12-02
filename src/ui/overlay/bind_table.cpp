@@ -118,7 +118,7 @@ bool BindTable::Process(const InputEvent& e) {
     std::lock_guard lock(mutex_);
     for (const Entry& entry : entries_) {
       if (entry.callback && entry.chord.key != VirtualKey::kNone && entry.chord.key == e.key &&
-          entry.chord.modifiers == e.modifiers) {
+          ChordModifiersMatch(entry.chord, e.modifiers)) {
         callback = entry.callback;
         break;
       }
