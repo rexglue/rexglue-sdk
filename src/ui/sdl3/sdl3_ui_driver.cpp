@@ -561,7 +561,12 @@ void SDL3UIDriver::SetLimits(u32 min_width, u32 min_height, AspectRatio ratio) {
   }
   SDL_SetWindowMinimumSize(s.window, static_cast<int>(min_width), static_cast<int>(min_height));
   const f32 value = RatioOf(ratio);
-  SDL_SetWindowAspectRatio(s.window, value, value);
+  f32 min_aspect = 0.0f;
+  f32 max_aspect = 0.0f;
+  SDL_GetWindowAspectRatio(s.window, &min_aspect, &max_aspect);
+  if (min_aspect != value || max_aspect != value) {
+    SDL_SetWindowAspectRatio(s.window, value, value);
+  }
 }
 
 void SDL3UIDriver::SetFullscreen(bool fullscreen, bool exclusive, i32 monitor, u32 mode_width,
