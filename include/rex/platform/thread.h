@@ -353,7 +353,7 @@ struct REX_API Fiber {
 namespace rex {
 
 /** Unwinds a thread that runs recompiled code to its entry when it stops or exits. */
-struct ThreadStop {
+struct REX_API ThreadStop {
   i32 exit_code = 0;
 };
 
