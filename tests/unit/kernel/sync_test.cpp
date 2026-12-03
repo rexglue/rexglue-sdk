@@ -61,8 +61,10 @@ REX_TEST_CASE("semaphores: create release wait and limit", "[kernel][semaphores]
     CHECK(c.Load32(previous) == 0);
     CHECK(c.Kernel("NtReleaseSemaphore", {handle, 1, previous}) == 0);
     CHECK(c.Load32(previous) == 1);
+    c.Store32(previous, 0xCDCDCDCD);
     CHECK(c.Kernel("NtReleaseSemaphore", {handle, 1, previous}) ==
           rex::kernel::X_STATUS_SEMAPHORE_LIMIT_EXCEEDED);
+    CHECK(c.Load32(previous) == 0xCDCDCDCD);
     CHECK(c.Kernel("NtReleaseSemaphore", {0xF8001230, 1, previous}) == kInvalidHandle);
     CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
@@ -118,9 +120,17 @@ REX_TEST_CASE("mutants: recursive ownership and release", "[kernel][mutants]") {
     }
     const u32 handle = c.Load32(handle_ptr);
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, Poll(c)}) == 0);
-    CHECK(c.Kernel("NtReleaseMutant", {handle, 0}) == 0);
-    CHECK(c.Kernel("NtReleaseMutant", {handle, 0}) == 0);
-    CHECK(c.Kernel("NtReleaseMutant", {handle, 0}) == rex::kernel::X_STATUS_MUTANT_NOT_OWNED);
+    // PreviousCount receives the signal state before the release, 1 minus the holds.
+    const u32 previous_ptr = c.Alloc(4);
+    c.Store32(previous_ptr, 0xDEADBEEFu);
+    CHECK(c.Kernel("NtReleaseMutant", {handle, previous_ptr}) == 0);
+    CHECK(c.Load32(previous_ptr) == static_cast<u32>(-1));
+    CHECK(c.Kernel("NtReleaseMutant", {handle, previous_ptr}) == 0);
+    CHECK(c.Load32(previous_ptr) == 0u);
+    c.Store32(previous_ptr, 0xDEADBEEFu);
+    CHECK(c.Kernel("NtReleaseMutant", {handle, previous_ptr}) ==
+          rex::kernel::X_STATUS_MUTANT_NOT_OWNED);
+    CHECK(c.Load32(previous_ptr) == 0xDEADBEEFu);
     CHECK(c.Kernel("NtReleaseMutant", {0xF8001230, 0}) == kInvalidHandle);
     CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
@@ -160,6 +170,11 @@ REX_TEST_CASE("timers: create set wait cancel", "[kernel][timers]") {
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, Poll(c)}) == kTimeout);
     CHECK(c.Kernel("NtSetTimerEx", {handle, c.AllocQuad(-100000), 0, 1, 0, 0, 0, 0}) == 0);
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-5000000)}) == 0);
+    // CurrentState is a BOOLEAN, and the bytes after it are untouched.
+    const u32 state_ptr = c.Alloc(4);
+    c.Store32(state_ptr, 0xAABBCCDDu);
+    CHECK(c.Kernel("NtCancelTimer", {handle, state_ptr}) == 0);
+    CHECK(c.Load32(state_ptr) == 0x00BBCCDDu);
     CHECK(c.Kernel("NtCancelTimer", {handle, 0}) == 0);
     CHECK(c.Kernel("NtSetTimerEx", {handle, c.AllocQuad(-100000), 0, 1, 0, 1, 0, 0}) ==
           rex::kernel::X_STATUS_TIMER_RESUME_IGNORED);

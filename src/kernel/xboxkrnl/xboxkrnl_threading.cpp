@@ -667,7 +667,8 @@ u32 NtReleaseSemaphore_entry(u32 sem_handle, u32 release_count, MappedU32 previo
   } else {
     result = X_STATUS_INVALID_HANDLE;
   }
-  if (previous_count_ptr) {
+  // A release past the limit leaves the count and the caller's previous count alone.
+  if (previous_count_ptr && XSUCCEEDED(result)) {
     *previous_count_ptr = static_cast<u32>(previous_count);
   }
 
@@ -705,19 +706,17 @@ u32 NtCreateMutant_entry(MappedU32 handle_out, GuestPtrT<X_OBJECT_ATTRIBUTES> ob
   return X_STATUS_SUCCESS;
 }
 
-u32 NtReleaseMutant_entry(u32 mutant_handle, u32 unknown) {
-  REX_ASSERT(unknown == 0);
-  bool abandon = false;
-
-  X_STATUS result = X_STATUS_SUCCESS;
-
+u32 NtReleaseMutant_entry(u32 mutant_handle, MappedU32 previous_count_ptr) {
   auto mutant = kernel::GetCurrent().GetObjectTable().Get<MutantObject>(mutant_handle);
-  if (mutant) {
-    result = mutant->Release(abandon);
-  } else {
-    result = X_STATUS_INVALID_HANDLE;
+  if (!mutant) {
+    return X_STATUS_INVALID_HANDLE;
   }
-
+  // A release by a thread that does not own the mutant fails, and titles test ownership that way.
+  i32 previous_count = 0;
+  const X_STATUS result = mutant->Release(false, &previous_count);
+  if (XSUCCEEDED(result) && previous_count_ptr.GetGuestAddress() != 0) {
+    *previous_count_ptr = static_cast<u32>(previous_count);
+  }
   return result;
 }
 
@@ -841,20 +840,15 @@ u32 NtSetTimerEx_entry(u32 timer_handle, MappedU64 due_time_ptr, MappedVoid rout
   return result;
 }
 
-u32 NtCancelTimer_entry(u32 timer_handle, MappedU32 current_state_ptr) {
-  X_STATUS result = X_STATUS_SUCCESS;
-
+u32 NtCancelTimer_entry(u32 timer_handle, GuestPtrT<u8> current_state_ptr) {
   auto timer = kernel::GetCurrent().GetObjectTable().Get<TimerObject>(timer_handle);
-  if (timer) {
-    result = timer->Cancel();
-  } else {
-    result = X_STATUS_INVALID_HANDLE;
+  if (!timer) {
+    return X_STATUS_INVALID_HANDLE;
   }
-  if (current_state_ptr) {
+  if (current_state_ptr.GetGuestAddress() != 0) {
     *current_state_ptr = 0;
   }
-
-  return result;
+  return timer->Cancel();
 }
 
 namespace {
