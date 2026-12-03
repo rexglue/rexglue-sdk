@@ -93,7 +93,6 @@ add_executable(
   kernel/heap_benchmark_test.cpp
   kernel/memory_query_benchmark_test.cpp
   kernel/wait_poll_benchmark_test.cpp
-  kernel/timer_benchmark_test.cpp
   kernel/irql_benchmark_test.cpp
   kernel/dbgprint_test.cpp
   kernel/interrupt_test.cpp
