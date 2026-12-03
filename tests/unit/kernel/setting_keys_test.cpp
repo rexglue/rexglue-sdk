@@ -31,7 +31,7 @@ constexpr Expected kSettings[] = {
     {"app.config_file", "{app.root}/{app.name}.toml"},
     {"app.log_root", "{app.root}/logs"},
     {"app.user_root", "{app.root}/user"},
-    {"app.cache_root", ""},
+    {"app.cache_root", "{app.user_root}/cache"},
     {"app.single_instance", ""},
     {"apu.driver", "sdl3"},
     {"apu.mute", "false"},
