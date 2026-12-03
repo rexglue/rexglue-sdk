@@ -736,6 +736,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                     u8 memexport_em_potentially_written_before,
                                     bool& predicate_written);
   /**
+   * Rounds a finite result of a host approximation to fewer mantissa bits. The exact precision
+   * and midpoint rounding of Xenos are not known.
+   *
+   * @param value The float result.
+   * @param mantissa_bits The mantissa bits to keep, 1 to 22.
+   * @return The rounded result. Infinity, NaN and signed zero are unchanged.
+   */
+  spv::Id ReduceFloatPrecision(spv::Id value, u32 mantissa_bits);
+  /**
    * Returns the float to write to the previous scalar register and the destination, or
    * spv::NoResult when it is ps itself in the retain_prev case. The result is a SPIR-V ID.
    *
