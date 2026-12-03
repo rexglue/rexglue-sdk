@@ -57,6 +57,7 @@ add_executable(
   kernel/xbdm_forward_test.cpp
   kernel/exports_visibility_test.cpp
   kernel/kernel_fixture.cpp
+  kernel/kernel_fixture_test.cpp
   kernel/lock_order_test.cpp
   kernel/pinned_wait_test.cpp
   kernel/sync_test.cpp
