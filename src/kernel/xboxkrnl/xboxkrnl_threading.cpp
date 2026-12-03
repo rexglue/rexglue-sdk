@@ -972,6 +972,10 @@ u32 NtWaitForMultipleObjectsEx(u32 count, be_u32* handles, u32 wait_type, u32 wa
                                u32 alertable, u64* timeout_ptr) {
   REX_ASSERT(wait_type <= 1);
 
+  if (count > 64) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+
   std::vector<X_HANDLE> object_handles(handles, handles + count);
   auto objects = kernel::GetCurrent().GetObjectTable().GetEach(object_handles);
   if (!objects) {

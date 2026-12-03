@@ -466,6 +466,8 @@ REX_TEST_CASE("waits: a wait for all can't name an object twice", "[kernel][wait
           rex::kernel::X_STATUS_INVALID_PARAMETER_MIX);
     // A wait for any may name it twice.
     CHECK(c.Kernel("NtWaitForMultipleObjectsEx", {2, handles, 1, 1, 0, Poll(c)}) == 0);
+    CHECK(c.Kernel("NtWaitForMultipleObjectsEx", {65, handles, 0, 1, 0, Poll(c)}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER);
     c.Kernel("NtClose", {copy});
     c.Kernel("NtClose", {event});
   });
