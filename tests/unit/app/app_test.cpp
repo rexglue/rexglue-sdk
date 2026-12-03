@@ -457,6 +457,29 @@ REX_TEST_CASE_METHOD(Fixture,
   REQUIRE(g_events == std::vector<std::string>{"app:configure"});
 }
 
+REX_TEST_CASE_METHOD(Fixture, "single_instance from the config file holds the lock", "[app][app]") {
+  auto held = rex::platform::InstanceLock::Acquire("rex-app-test-file");
+  REQUIRE(held);
+  TestApp app;
+  {
+    std::ofstream out(app.folder.path / "app_test.toml");
+    out << "[app]\nsingle_instance = \"rex-app-test-file\"\n";
+  }
+  REQUIRE_FALSE(app.Init(Args()));
+  REQUIRE(app.Shutdown() == 1);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "single_instance from the environment holds the lock", "[app][app]") {
+  REQUIRE(rex::platform::SetEnvironmentValue("REX_APP_SINGLE_INSTANCE", "rex-app-test-env"));
+  const rex::ScopeGuard clear(
+      [] { (void)rex::platform::UnsetEnvironmentValue("REX_APP_SINGLE_INSTANCE"); });
+  auto held = rex::platform::InstanceLock::Acquire("rex-app-test-env");
+  REQUIRE(held);
+  TestApp app;
+  REQUIRE_FALSE(app.Init(Args()));
+  REQUIRE(app.Shutdown() == 1);
+}
+
 REX_TEST_CASE_METHOD(Fixture, "Shutdown is idempotent after any failure", "[app][app]") {
   TestApp app;
   app.fail_configure = true;

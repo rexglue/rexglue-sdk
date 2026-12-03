@@ -393,13 +393,6 @@ Result<void> App::Init(const CLIArgList& args) {
         return failed("command line action", handled.error());
       }
     }
-    if (!single_instance.Get().empty()) {
-      auto lock = platform::InstanceLock::Acquire(single_instance.Get());
-      if (!lock) {
-        return failed("instance lock", lock.error());
-      }
-      state.lock.emplace(std::move(*lock));
-    }
     if (const std::filesystem::path file = REX_PATHS().config_file.Get(); !file.empty()) {
       if (auto pinned = REX_PATHS().config_file.Set(SettingLayer::kRuntime, file); !pinned) {
         REXLOG_WARN("{}", pinned.error().GetDescription());
@@ -412,6 +405,13 @@ Result<void> App::Init(const CLIArgList& args) {
       }
     }
     settings_control.ApplyEnvironment();
+    if (!single_instance.Get().empty()) {
+      auto lock = platform::InstanceLock::Acquire(single_instance.Get());
+      if (!lock) {
+        return failed("instance lock", lock.error());
+      }
+      state.lock.emplace(std::move(*lock));
+    }
 
     logger_control.ApplySettled();
     if (auto opened = logger_control.OpenFile(log_root.Get(), state.name); !opened) {

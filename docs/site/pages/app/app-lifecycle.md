@@ -114,9 +114,9 @@ See [Exit Code](#exit-code) for the value that `main` returns.
 4. The app sets `app.name` and `app.root` at the [title layer](settings.md#layers), then calls `OnConfigure`.
 5. The app calls `GetActions` and reads the command line.
 6. `OnAction` runs once for each action given on the command line.
-7. If `app.single_instance` is not empty, the app takes the instance lock of that name.
-8. If the config file exists, the app loads it.
-9. The app applies the `REX_` environment variables.
+7. If the config file exists, the app loads it.
+8. The app applies the `REX_` environment variables.
+9. If `app.single_instance` is not empty, the app takes the instance lock of that name.
 10. The app opens the log file.
 11. The app installs the crash reporter with the options from `GetCrashOptions`.
 12. The app calls `GetRequirements` and collects the driver modules that the driver settings select.

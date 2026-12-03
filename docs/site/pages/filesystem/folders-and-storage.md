@@ -32,7 +32,7 @@ When there is no user config folder, such as with no home folder, the app folder
 
 ### Single Instance
 
-`app.single_instance` holds the name of a lock that only one running copy of the program can hold. A second copy with the same lock name fails to start. Empty means no lock.
+`app.single_instance` holds the name of a lock that only one running copy of the program can hold. A second copy with the same lock name fails to start. Empty means no lock. The config file and the environment can set the name.
 
 ## Game Folders
 
