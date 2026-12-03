@@ -29,6 +29,19 @@ struct AVPacket;
 namespace rex::kernel {
 
 /**
+ * Loop points as the title passes them, 12 big endian bytes. XMASetLoopData takes a pointer to
+ * one and XMAInitializeContext reads the one embedded in XMA_CONTEXT_INIT.
+ */
+struct XMA_LOOP_DATA {
+  be_u32 loop_start;
+  be_u32 loop_end;
+  u8 loop_count;
+  u8 loop_subframe_end;
+  u8 loop_subframe_skip;
+};
+REX_STATIC_ASSERT_SIZE(XMA_LOOP_DATA, 12);
+
+/**
  * XMA context as laid out in physical memory, 64 bytes of big endian bitfields.
  * Loaded byte swapped so the bitfields apply.
  */
@@ -101,6 +114,15 @@ struct XMA_CONTEXT_DATA {
   void Store(void* ptr) {
     memory::copy_and_swap(reinterpret_cast<u32*>(ptr), reinterpret_cast<const u32*>(this),
                           sizeof(XMA_CONTEXT_DATA) / 4);
+  }
+
+  /** Takes the five loop fields from the title's loop data, every other field keeps its value. */
+  void SetLoopData(const XMA_LOOP_DATA& loop_data) {
+    loop_start = loop_data.loop_start;
+    loop_end = loop_data.loop_end;
+    loop_count = loop_data.loop_count;
+    loop_subframe_end = loop_data.loop_subframe_end;
+    loop_subframe_skip = loop_data.loop_subframe_skip;
   }
 
   bool IsInputBufferValid(u8 buffer_index) const {
