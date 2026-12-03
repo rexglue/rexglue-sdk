@@ -401,7 +401,7 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("Reset##v")) {
-          WarnIfFailed(name, settings_.SetText(name, var->GetDefaultText()));
+          WarnIfFailed(name, settings_.Reset(name));
         }
       }
 
@@ -550,12 +550,25 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
 
   ImGui::Separator();
   if (ImGui::Button("Save to config")) {
-    if (auto status = settings_.Save(config_path_); !status) {
-      REXUI_ERROR("{}", status.error().GetDescription());
+    if (auto status = settings_.Save(config_path_); status) {
+      save_result_ = "Saved";
+      save_failed_ = false;
+    } else {
+      save_result_ = status.error().GetDescription();
+      save_failed_ = true;
+      REXUI_ERROR("{}", save_result_);
     }
   }
   ImGui::SameLine();
   ImGui::TextDisabled("(%s)", rex::string::PathToUTF8(config_path_.filename()).c_str());
+  if (!save_result_.empty()) {
+    ImGui::SameLine();
+    if (save_failed_) {
+      ImGui::TextColored(ToImVec4(ui_.GetStyle().settings.warning), "%s", save_result_.c_str());
+    } else {
+      ImGui::TextUnformatted(save_result_.c_str());
+    }
+  }
 
   ImGui::End();
   return true;
