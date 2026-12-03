@@ -131,6 +131,12 @@ Result<void> InsertValue(toml::table& table, const SettingBase& setting, const s
   return Ok();
 }
 
+std::string DescribeParseError(const std::filesystem::path& file, const toml::parse_error& error) {
+  return std::format("{}: {} (line {}, column {})", string::PathToUTF8(file),
+                     std::string(error.description()), error.source().begin.line,
+                     error.source().begin.column);
+}
+
 Result<toml::table> ParseExisting(const std::filesystem::path& file) {
   std::error_code ec;
   if (!std::filesystem::exists(file, ec)) {
@@ -144,10 +150,7 @@ Result<toml::table> ParseExisting(const std::filesystem::path& file) {
   try {
     return toml::parse(text, string::PathToUTF8(file));
   } catch (const toml::parse_error& error) {
-    return Err<toml::table>(ErrorCategory::kConfig,
-                            std::format("{}: {} (line {}, column {})", string::PathToUTF8(file),
-                                        std::string(error.description()), error.source().begin.line,
-                                        error.source().begin.column));
+    return Err<toml::table>(ErrorCategory::kConfig, DescribeParseError(file, error));
   }
 }
 
@@ -180,6 +183,9 @@ void CollectLeaves(const toml::table& table, const std::string& prefix,
       CollectLeaves(*child, name, file, out, notices);
     } else if (node.is_array()) {
       notices.push_back(std::format("{}: key '{}' is an array, so it is ignored",
+                                    string::PathToUTF8(file), name));
+    } else if (node.is_date() || node.is_time() || node.is_date_time()) {
+      notices.push_back(std::format("{}: key '{}' is a date or time, so it is ignored",
                                     string::PathToUTF8(file), name));
     } else if (auto* b = node.as_boolean()) {
       out.emplace_back(name, b->get() ? "true" : "false");
@@ -243,8 +249,7 @@ Result<void> SettingsRegistry::Load(const std::filesystem::path& file, SettingLa
     // toml++ reads a narrow file name as UTF-8 (it widens it on Windows).
     parsed = toml::parse_file(string::PathToUTF8(file));
   } catch (const toml::parse_error& error) {
-    return Err(ErrorCategory::kConfig,
-               std::format("{}: {}", string::PathToUTF8(file), std::string(error.description())));
+    return Err(ErrorCategory::kConfig, DescribeParseError(file, error));
   }
   std::vector<std::pair<std::string, std::string>> leaves;
   std::vector<std::string> notices;
@@ -252,10 +257,17 @@ Result<void> SettingsRegistry::Load(const std::filesystem::path& file, SettingLa
   for (std::string& notice : notices) {
     state_->AddNotice(std::move(notice));
   }
+  const SettingsBatch batch;
+  const auto resolve_alias = [this](const std::string& name) {
+    std::lock_guard lock(state_->mutex);
+    const auto alias = state_->aliases.find(name);
+    return alias != state_->aliases.end() && !state_->settings.contains(name) ? alias->second
+                                                                              : name;
+  };
   for (auto& [name, text] : leaves) {
-    if (name == kConfigFileSetting) {
+    if (resolve_alias(name) == kConfigFileSetting) {
       state_->AddNotice(std::format("{}: {} cannot be set from the config file, so it is ignored",
-                                    string::PathToUTF8(file), name));
+                                    string::PathToUTF8(file), kConfigFileSetting));
       continue;
     }
     if (auto r = SetText(layer, name, text); !r) {

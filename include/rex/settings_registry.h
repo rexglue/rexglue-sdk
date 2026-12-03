@@ -88,7 +88,8 @@ REX_DECLARE_INTERFACE(ISettingsRegistry, 3)
                                              std::string_view text) = 0;
 
   /**
-   * Maps an old name to the setting that replaced it. Each use of an old name adds one notice.
+   * Maps an old name to the setting that replaced it. Each use of an old name adds one notice. A
+   * name that is a registered setting is not mapped, and the call adds a notice instead.
    *
    * @param new_name The new full name, empty when the old name was removed and its values are
    * ignored.

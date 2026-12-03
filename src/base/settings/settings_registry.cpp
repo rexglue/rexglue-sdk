@@ -269,7 +269,8 @@ Result<void> SettingsRegistry::SetText(SettingLayer layer, std::string_view name
   {
     std::lock_guard lock(state_->mutex);
     std::string resolved(name);
-    if (auto alias = state_->aliases.find(name); alias != state_->aliases.end()) {
+    if (auto alias = state_->aliases.find(name);
+        alias != state_->aliases.end() && !state_->settings.contains(name)) {
       if (alias->second.empty()) {
         state_->notices.push_back(std::format("{} was removed and is ignored", name));
         return Ok();
@@ -299,7 +300,8 @@ Result<void> SettingsRegistry::SetText(std::string_view name, std::string_view t
   std::string resolved(name);
   {
     std::lock_guard lock(state_->mutex);
-    if (auto alias = state_->aliases.find(name); alias != state_->aliases.end()) {
+    if (auto alias = state_->aliases.find(name);
+        alias != state_->aliases.end() && !state_->settings.contains(name)) {
       if (alias->second.empty()) {
         state_->notices.push_back(std::format("{} was removed and is ignored", name));
         return Ok();
@@ -317,6 +319,11 @@ Result<void> SettingsRegistry::SetText(std::string_view name, std::string_view t
 
 void SettingsRegistry::AddAlias(std::string_view old_name, std::string_view new_name) {
   std::lock_guard lock(state_->mutex);
+  if (state_->settings.contains(old_name)) {
+    state_->notices.push_back(
+        std::format("{} is a registered setting, so it is not an alias of {}", old_name, new_name));
+    return;
+  }
   state_->aliases[std::string(old_name)] = std::string(new_name);
 }
 

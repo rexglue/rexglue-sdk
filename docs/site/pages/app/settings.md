@@ -171,7 +171,7 @@ Every app reads the TOML file at `app.config_file`, `{app.root}/{app.name}.toml`
 - `--config_file` or `--app.config_file` replaces the path.
 - An empty path reads no file.
 - A missing file is not an error.
-- A file that fails to parse logs a warning and the app starts without it.
+- A file that fails to parse logs a warning with the line and column, and the app starts without it.
 
 ```toml
 [gpu]
@@ -182,6 +182,7 @@ resolution_scale_x = 2
 - The flat form `"gpu.vsync" = false` is the same.
 - The table `[gpu.xenos]` holds the `gpu.xenos` settings.
 - An array is an error.
+- A date, time or date time value is ignored with a notice.
 - `app.config_file` in the file is ignored with a notice, because the file is already chosen.
 
 ### Environment
@@ -232,7 +233,7 @@ A write to a frozen setting returns an error with "can no longer change". A writ
 
 ## Values and Errors
 
-- A bool is `true`, `1`, `false` or `0`.
+- A bool is `true` or `false` in any letter case, `1` or `0`.
 - A number is a finite decimal such as `1.5` or `2e-3`. `nan`, `inf`, hex forms, a plus sign and spaces are refused.
 - An integer must parse in full as a decimal number, with no plus sign, no minus sign on an unsigned type and no spaces.
 - A value outside the range or the allowed list is refused, never clamped. Only the settings overlay clamps a number typed into it.
@@ -267,7 +268,7 @@ A source can refer to a setting before its class is registered. Driver modules l
 
 ## Old Names
 
-`SettingsRegistry::AddAlias(old_name, new_name)` makes an old name apply to the new setting from the config file, the command line, the console overlay and `SetText`. The environment is read only under the new name. Use it when you rename a setting, so config files and command lines that use the old name keep working. For example, after a rename of `mixer.volume` to `mixer.gain`, call `AddAlias("mixer.volume", "mixer.gain")`.
+`SettingsRegistry::AddAlias(old_name, new_name)` makes an old name apply to the new setting from the config file, the command line, the console overlay and `SetText`. The environment is read only under the new name. A name that is a registered setting is never an alias, and the call gives a notice and changes nothing. Use it when you rename a setting, so config files and command lines that use the old name keep working. For example, after a rename of `mixer.volume` to `mixer.gain`, call `AddAlias("mixer.volume", "mixer.gain")`.
 
 - The app logs a warning for each use of an old name once the log is open.
 - An alias to an empty name marks a removed setting. Its values are ignored with a warning.

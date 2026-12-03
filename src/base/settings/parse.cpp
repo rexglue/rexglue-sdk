@@ -48,11 +48,11 @@ bool ParseNumber(std::string_view text, T& out) {
 namespace detail {
 
 bool ParseSetting(std::string_view text, bool& out) {
-  if (text == "true" || text == "1") {
+  if (text == "1" || string::utf8_equal_case(text, "true")) {
     out = true;
     return true;
   }
-  if (text == "false" || text == "0") {
+  if (text == "0" || string::utf8_equal_case(text, "false")) {
     out = false;
     return true;
   }
