@@ -14,6 +14,8 @@
 #include "rex_test.h"
 #include "object_app.h"
 
+#include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <span>
@@ -91,7 +93,13 @@ struct TitleBoot {
     }
   }
 
-  ~TitleBoot() { ResetTitleSettings(); }
+  ~TitleBoot() {
+    try {
+      ResetTitleSettings();
+    } catch (const std::exception& error) {
+      std::fprintf(stderr, "title settings reset failed, %s\n", error.what());
+    }
+  }
 
   TempFolder folder;
   KernelHost host{folder.path};
