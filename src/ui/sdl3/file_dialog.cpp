@@ -51,6 +51,7 @@ SDL_FileDialogType DialogType(FileDialogConfig::Mode mode) {
     case FileDialogConfig::Mode::kOpenFiles:
       return SDL_FILEDIALOG_OPENFILE;
     case FileDialogConfig::Mode::kOpenFolder:
+    case FileDialogConfig::Mode::kOpenFolders:
       return SDL_FILEDIALOG_OPENFOLDER;
     case FileDialogConfig::Mode::kSaveFile:
       return SDL_FILEDIALOG_SAVEFILE;
@@ -82,7 +83,8 @@ Result<std::vector<std::filesystem::path>> ShowSDLFileDialog(const FileDialogCon
     }
     SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, config.title.c_str());
     SDL_SetBooleanProperty(props, SDL_PROP_FILE_DIALOG_MANY_BOOLEAN,
-                           config.mode == FileDialogConfig::Mode::kOpenFiles);
+                           config.mode == FileDialogConfig::Mode::kOpenFiles ||
+                               config.mode == FileDialogConfig::Mode::kOpenFolders);
     if (!location.empty()) {
       SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, location.c_str());
     }
