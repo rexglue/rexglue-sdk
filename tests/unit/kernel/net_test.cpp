@@ -519,11 +519,13 @@ bool HostAllowsBind(u32 address, u16 port) {
 REX_TEST_CASE("net: a bind to a privileged port the host refuses binds the port 10000 above it",
               "[kernel][net]") {
   KernelFixture fixture;
-  fixture.RunOnGuestThread([](Caller& c) {
+  bool host_allows = false;
+  fixture.RunOnGuestThread([&host_allows](Caller& c) {
     REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
-    if (HostAllowsBind(kLoopback, 987)) {
+    host_allows = HostAllowsBind(kLoopback, 987);
+    if (host_allows) {
       CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
-      SKIP("the host lets this process bind a privileged loopback port");
+      return;
     }
     const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
     REQUIRE(c.XAM("NetDll_bind", {0, datagram, LoopbackAddress(c, 987), 16}) == 0);
@@ -531,15 +533,20 @@ REX_TEST_CASE("net: a bind to a privileged port the host refuses binds the port 
     CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
     CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
   });
+  if (host_allows) {
+    SKIP("the host lets this process bind a privileged loopback port");
+  }
 }
 
 REX_TEST_CASE("net: a bind to a privileged port the host allows keeps the port", "[kernel][net]") {
   KernelFixture fixture;
-  fixture.RunOnGuestThread([](Caller& c) {
+  bool host_allows = true;
+  fixture.RunOnGuestThread([&host_allows](Caller& c) {
     REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
-    if (!HostAllowsBind(0, 987)) {
+    host_allows = HostAllowsBind(0, 987);
+    if (!host_allows) {
       CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
-      SKIP("the host refuses this process a privileged port on any address");
+      return;
     }
     const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
     const u32 any = c.Alloc(16);
@@ -550,6 +557,9 @@ REX_TEST_CASE("net: a bind to a privileged port the host allows keeps the port",
     CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
     CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
   });
+  if (!host_allows) {
+    SKIP("the host refuses this process a privileged port on any address");
+  }
 }
 
 REX_TEST_CASE("net: listen on a datagram socket fails with WSAEOPNOTSUPP", "[kernel][net][error]") {
