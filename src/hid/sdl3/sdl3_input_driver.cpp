@@ -413,6 +413,9 @@ std::string_view SDL3InputDriver::GetName() const {
 
 Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
   REX_TRY_VOID(context.GetSettingsRegistry().Register(*this));
+  background_watch_ = background_events.Bind([](const bool& enabled) {
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, enabled ? "1" : "0");
+  });
 
   state_ = std::make_shared<State>();
   state_->context = &context;
@@ -475,6 +478,7 @@ void SDL3InputDriver::Shutdown() {
     return;
   }
   state_->running = false;
+  background_watch_.Reset();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
   const Result<void> ran = state->context->RunOnUIThread([state]() {

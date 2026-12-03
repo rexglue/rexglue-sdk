@@ -147,11 +147,12 @@ Every program has these settings. Declared by [`InputSettings`](../devices/input
 
 ### hid.sdl
 
-This setting exists while the SDL3 input driver is selected. Declared by `SDL3InputDriver` in `rexhid-sdl3`.
+These settings exist while the SDL3 input driver is selected. Declared by `SDL3InputDriver` in `rexhid-sdl3`.
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `hid.sdl.mappings_file` | `path` | `"{app.root}/gamecontrollerdb.txt"` | init only | SDL gamepad mappings file. |
+| `hid.sdl.background_events` | `bool` | `false` | | Pads keep working while the window does not have focus. |
 
 ### gpu
 
