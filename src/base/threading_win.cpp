@@ -723,8 +723,13 @@ DWORD WINAPI ThreadStartRoutine(LPVOID parameter) {
   g_current_thread = std::make_unique<Win32Thread>(::GetCurrentThread());
 
   std::unique_ptr<ThreadStartData> start_data(static_cast<ThreadStartData*>(parameter));
-  start_data->start_routine();
-  return 0;
+  i32 exit_code = 0;
+  try {
+    start_data->start_routine();
+  } catch (const ThreadStop& stop) {
+    exit_code = stop.exit_code;
+  }
+  return static_cast<DWORD>(exit_code);
 }
 
 std::unique_ptr<Thread> Thread::Create(CreationParameters params,
