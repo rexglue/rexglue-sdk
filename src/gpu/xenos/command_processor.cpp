@@ -1027,15 +1027,9 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
     }
     if (!matched) {
       PrepareForWait(is_memory, poll_reg_addr, attempts);
+      back_off();
       if (wait >= 0x100) {
-        if (!graphics_system_->IsVSyncEnabled()) {
-          back_off();
-        } else {
-          rex::platform::SleepFor(std::chrono::milliseconds(wait / 0x100));
-        }
         rex::platform::SyncMemory();
-      } else {
-        back_off();
       }
       ReturnFromWait(is_memory, poll_reg_addr, attempts);
       if (!worker_running_) {
