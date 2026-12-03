@@ -36,7 +36,8 @@ ScopeGuard KeepSettings(std::initializer_list<SettingBase*> settings) {
   std::vector<Kept> kept;
   kept.reserve(settings.size());
   for (SettingBase* setting : settings) {
-    kept.push_back({setting, setting->GetLayer(), setting->GetText()});
+    const SettingEntry entry = setting->GetEntry();
+    kept.push_back({setting, entry.layer, entry.text});
   }
   return ScopeGuard([kept = std::move(kept)] {
     for (const Kept& entry : kept) {

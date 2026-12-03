@@ -352,10 +352,13 @@ class REX_API SettingBase : public NonCopyable {
   /**
    * Sets the layer and the restart flag of a stored value. Called under the value lock.
    *
+   * @param layer The layer of the commit.
+   * @param kind What the commit stores.
    * @param changed True when the stored text differs from the one before.
+   * @param differs True when the stored text differs from the published value.
    * @return True when the value is published and its watches are called.
    */
-  bool FinishCommit(SettingLayer layer, CommitKind kind, bool changed);
+  bool FinishCommit(SettingLayer layer, CommitKind kind, bool changed, bool differs);
 
   /** Raises the generation of a published value. Called under the value lock. */
   void AdvanceGeneration();
@@ -493,6 +496,9 @@ class Setting final : public SettingBase {
   void WaitForCommit() const override;
 
   T GetActive() const;
+
+  /** Returns the published value. The caller holds the value lock. */
+  T GetPublished() const;
 
   /** Returns the published value and its generation, read together. */
   T Snapshot(u64& generation) const;
@@ -756,6 +762,15 @@ T Setting<T>::GetActive() const {
 }
 
 template <typename T>
+T Setting<T>::GetPublished() const {
+  if constexpr (kScalar) {
+    return active_.load(std::memory_order_relaxed);
+  } else {
+    return active_;
+  }
+}
+
+template <typename T>
 T Setting<T>::Snapshot(u64& generation) const {
   std::lock_guard lock(mutex_);
   generation = GetGeneration();
@@ -827,9 +842,11 @@ Result<void> Setting<T>::Commit(SettingLayer layer, std::string_view text, Commi
     if (auto admitted = Admit(layer, kind); !admitted) {
       return admitted;
     }
-    const bool changed = detail::RenderSetting(staged_) != detail::RenderSetting(parsed);
+    const std::string text_stored = detail::RenderSetting(parsed);
+    const bool changed = detail::RenderSetting(staged_) != text_stored;
+    const bool differs = detail::RenderSetting(GetPublished()) != text_stored;
     staged_ = std::move(parsed);
-    published = FinishCommit(layer, kind, changed);
+    published = FinishCommit(layer, kind, changed, differs);
     if (published) {
       if constexpr (kScalar) {
         active_.store(staged_, std::memory_order_relaxed);

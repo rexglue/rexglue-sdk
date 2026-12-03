@@ -29,6 +29,7 @@
 #include <optional>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -36,6 +37,7 @@
 
 #include <rex/logging/logger.h>
 #include <rex/path_settings.h>
+#include <rex/platform/process.h>
 #include <rex/platform/lock_order.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
@@ -78,6 +80,22 @@ class ClashInner final : public rex::SettingOwner {
  public:
   ClashInner() : SettingOwner("clash.inner") {}
   REX_SETTING(rex::i32, leaf, 0, "Leaf");
+};
+
+class ChainOwner final : public rex::SettingOwner {
+ public:
+  ChainOwner() : SettingOwner("chain") {}
+  REX_SETTING(rex::i32, a, 0, "A");
+  REX_SETTING(rex::i32, b, 0, "B");
+  REX_SETTING(rex::i32, c, 0, "C");
+};
+
+class WideOwner final : public rex::SettingOwner {
+ public:
+  WideOwner() : SettingOwner("wide") {}
+  REX_SETTING(rex::i64, signed_value, 0, "Signed",
+              rex::Range{-9007199254740992.0, 9007199254740992.0});
+  REX_SETTING(rex::u64, unsigned_value, 0, "Unsigned", rex::Range{0.0, 9007199254740992.0});
 };
 
 class AliasNamed final : public rex::SettingOwner {
@@ -145,6 +163,7 @@ std::vector<std::string> StartAndCaptureLog(HarnessApp& app) {
   std::vector<rex::log::CapturedMessage> captured;
   sink.CopySince(0, captured);
   std::vector<std::string> lines;
+  lines.reserve(captured.size());
   for (const auto& line : captured) {
     lines.push_back(line.text);
   }
@@ -1908,4 +1927,125 @@ REX_TEST_CASE("settings: load refuses app.config_file and the setting is never s
   CHECK(REX_PATHS().config_file.Get() == app.folder / "harness.toml");
   CHECK(REX_PATHS().config_file.GetConstraints().no_save);
   app.Finish();
+}
+
+REX_TEST_CASE("settings: a looping watch stops and the other queued watches still run",
+              "[base][settings]") {
+  RunInInit([] {
+    ChainOwner chain;
+    REQUIRE(REX_SETTINGS().Register(chain));
+    rex::i32 seen = -1;
+    auto loop = chain.a.OnChange([&](const rex::i32&) {
+      CHECK(chain.a.Set(SettingLayer::kRuntime, chain.a.Get() + 1));
+      CHECK(chain.b.Set(SettingLayer::kRuntime, chain.b.Get() + 1));
+    });
+    auto watcher = chain.b.OnChange([&](const rex::i32& value) { seen = value; });
+    REQUIRE(chain.a.Set(SettingLayer::kRuntime, 1));
+    CHECK(seen == chain.b.Get());
+  });
+}
+
+REX_TEST_CASE("settings: a throwing watch does not drop the other queued watches",
+              "[base][settings]") {
+  RunInInit([] {
+    ChainOwner chain;
+    REQUIRE(REX_SETTINGS().Register(chain));
+    rex::i32 seen = 0;
+    auto writer = chain.a.OnChange([&](const rex::i32&) {
+      CHECK(chain.b.Set(SettingLayer::kRuntime, 1));
+      CHECK(chain.c.Set(SettingLayer::kRuntime, 1));
+    });
+    auto thrower = chain.b.OnChange([](const rex::i32&) { throw std::runtime_error("watch"); });
+    auto watcher = chain.c.OnChange([&](const rex::i32& value) { seen = value; });
+    CHECK_THROWS_AS(
+        [&] {
+          const auto stored = chain.a.Set(SettingLayer::kRuntime, 1);
+          CHECK(stored);
+        }(),
+        std::runtime_error);
+    CHECK(seen == 1);
+  });
+}
+
+REX_TEST_CASE("settings: a restart value written back to the active value is not pending",
+              "[base][settings]") {
+  RunInInit([] {
+    ModeOwner modes;
+    REQUIRE(REX_SETTINGS().Register(modes));
+    REQUIRE(modes.restart.Set(3));
+    REQUIRE(modes.restart.Set(4));
+    REQUIRE(modes.restart.IsRestartPending());
+    REQUIRE(modes.restart.Set(5));
+    CHECK_FALSE(modes.restart.IsRestartPending());
+    CHECK(REX_SETTINGS().GetRestartPending().empty());
+  });
+}
+
+REX_TEST_CASE("settings: reset of a restart setting after the freeze stages the default",
+              "[base][settings]") {
+  ModeOwner modes;
+  HarnessApp app;
+  app.configure = [&](rex::SettingsRegistry& settings) -> rex::Result<void> {
+    REX_TRY_VOID(settings.Register(modes));
+    return modes.restart.Set(7);
+  };
+  app.init = [&]() -> rex::Result<void> {
+    REQUIRE(modes.restart.Get() == 7);
+    REQUIRE(modes.restart.Reset());
+    CHECK(modes.restart.Get() == 7);
+    CHECK(modes.restart.GetText() == "5");
+    CHECK(modes.restart.IsRestartPending());
+    return rex::Ok();
+  };
+  REQUIRE(app.Start());
+  app.Finish();
+}
+
+REX_TEST_CASE("settings: a number setting accepts only finite decimal text", "[base][settings]") {
+  RunInInit([] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    for (const char* text : {"nan", "NaN", "-nan", "inf", "-inf", "infinity", "0x1p1", "0x2",
+                             " 1.0", "1.0 ", "+1.0", "1e999", ""}) {
+      INFO("text '" << text << "'");
+      CHECK_FALSE(audio.gain.Check(text));
+    }
+    for (const char* text : {"0", "1.5", "1e0", "2.5e-1", "4"}) {
+      INFO("text '" << text << "'");
+      CHECK(audio.gain.Check(text));
+    }
+  });
+}
+
+REX_TEST_CASE("settings: an integer range compares in the integer type", "[base][settings]") {
+  RunInInit([] {
+    WideOwner wide;
+    REQUIRE(REX_SETTINGS().Register(wide));
+    CHECK(wide.signed_value.Check("9007199254740992"));
+    CHECK_FALSE(wide.signed_value.Check("9007199254740993"));
+    CHECK(wide.signed_value.Check("-9007199254740992"));
+    CHECK_FALSE(wide.signed_value.Check("-9007199254740993"));
+    CHECK(wide.unsigned_value.Check("9007199254740992"));
+    CHECK_FALSE(wide.unsigned_value.Check("9007199254740993"));
+    CHECK_FALSE(wide.unsigned_value.Check("18446744073709551615"));
+  });
+}
+
+REX_TEST_CASE("settings: the end of a session does not publish an unchanged setting",
+              "[base][settings]") {
+  AudioOwner audio;
+  rex::u64 generation = 0;
+  rex::u32 calls = 0;
+  rex::ScopeGuard guard;
+  HarnessApp app;
+  app.configure = [&](rex::SettingsRegistry& settings) -> rex::Result<void> {
+    REX_TRY_VOID(settings.Register(audio));
+    guard = audio.count.OnChange([&](const rex::i32&) { ++calls; });
+    return rex::Ok();
+  };
+  REQUIRE(app.Start());
+  generation = audio.count.GetGeneration();
+  app.Finish();
+  CHECK(audio.count.GetGeneration() == generation);
+  CHECK(calls == 0);
 }

@@ -118,7 +118,7 @@ Result<void> InsertValue(toml::table& table, const SettingBase& setting, const s
     }
     case SettingType::kF64: {
       f64 value = 0;
-      if (!ParseNumber(text, value)) {
+      if (!detail::ParseSetting(text, value)) {
         return invalid();
       }
       table.insert_or_assign(key, value);

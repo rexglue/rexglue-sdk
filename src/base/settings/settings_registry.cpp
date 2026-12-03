@@ -179,10 +179,9 @@ void SettingsRegistry::WaitForCommits() const {
 void SettingsRegistry::Unregister(SettingOwner& owner) {
   std::lock_guard lock(state_->mutex);
   for (SettingBase* setting : owner.state_->settings) {
-    if (setting->GetLayer() != SettingLayer::kDefault &&
-        setting->GetLayer() != SettingLayer::kLock) {
-      state_->waiting[setting->GetName()][static_cast<size_t>(setting->GetLayer())] =
-          setting->GetText();
+    if (const SettingEntry entry = setting->GetEntry();
+        entry.layer != SettingLayer::kDefault && entry.layer != SettingLayer::kLock) {
+      state_->waiting[setting->GetName()][static_cast<size_t>(entry.layer)] = entry.text;
     }
     if (state_->EraseSetting(*setting)) {
       state_->unregistered.push_back(setting);

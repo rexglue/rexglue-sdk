@@ -206,7 +206,7 @@ A setting with none of the traits below accepts writes at any time. The Settings
 
 - A `kInitOnly` setting (init only) is frozen once the systems have started, right before `OnInit`. Set it in the config file, the environment, the command line or `OnConfigure`. The `app` path settings, `hid.drivers`, `apu.driver`, `ui.driver` and `gpu.driver` are `kInitOnly`.
 - A `kLockedInGame` setting (locked in game) is frozen when `TitleRuntime::Launch` starts the game, and writable again once the game unloads.
-- A `kRequiresRestart` setting (requires restart) accepts writes at any time. Once the startup settings are frozen, a new value is pending. `Get()` keeps returning the old value until the next start of the program.
+- A `kRequiresRestart` setting (requires restart) accepts writes at any time. Once the startup settings are frozen, a new value is pending. `Get()` keeps returning the old value until the next start of the program. Writing the value that `Get()` returns again clears the pending state. `Reset()` of such a setting makes the default pending in the same way.
 - A locked setting refuses every later write.
 
 ```mermaid
@@ -233,6 +233,7 @@ A write to a frozen setting returns an error with "can no longer change". A writ
 ## Values and Errors
 
 - A bool is `true`, `1`, `false` or `0`.
+- A number is a finite decimal such as `1.5` or `2e-3`. `nan`, `inf`, hex forms, a plus sign and spaces are refused.
 - An integer must parse in full as a decimal number, with no plus sign, no minus sign on an unsigned type and no spaces.
 - A value outside the range or the allowed list is refused, never clamped. Only the settings overlay clamps a number typed into it.
 - The settings overlay shows a setting that has an allowed list, other than a bool, as a list of those values.
