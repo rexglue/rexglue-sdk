@@ -36,6 +36,7 @@
 #include "xam/stub_log.h"
 #include <rex/kernel/types/content.h>
 #include "xam/xam_bodies.h"
+#include "xam/xam_module.h"
 
 namespace rex {
 namespace xam {
@@ -390,31 +391,29 @@ u32 XamUserGetMembershipTier_entry(u32 user_index) {
   return 6;
 }
 
-/** The XUSER_AGE_GROUP values, which titles read as a DWORD. */
-enum class XUserAgeGroup : u8 {
-  kChild = 0,
-  kTeen = 1,
-  kAdult = 2,
-};
-
 /**
- * Reports the signed in profile as an adult. A title that passes an overlapped waits on it, so the
- * overlapped is completed.
+ * The console reads the age group from Xbox Live and fails without it. kernel.user_age_group stands
+ * in for Live, and -1 fails the way an offline console does.
  */
 u32 XamUserGetAgeGroup_entry(u32 user_index, MappedU32 age_group_ptr, u32 overlapped_ptr) {
   if (!age_group_ptr) {
     return kernel::X_ERROR_INVALID_PARAMETER;
   }
-  if (user_index || !CurrentXAM().GetUserProfile().GetSigninState()) {
-    return kernel::X_ERROR_NO_SUCH_USER;
+  const i32 age_group = GetXAMSettings().user_age_group->Get();
+  const bool found =
+      age_group >= 0 && !user_index && CurrentXAM().GetUserProfile().GetSigninState();
+  if (found) {
+    *age_group_ptr = static_cast<u32>(age_group);
   }
-  *age_group_ptr = static_cast<u32>(XUserAgeGroup::kAdult);
+  const kernel::X_RESULT result = found ? kernel::X_ERROR_SUCCESS : kernel::X_ERROR_FUNCTION_FAILED;
+  const u32 extended_error = found ? 0 : static_cast<u32>(kernel::X_E_NO_SUCH_USER);
   if (overlapped_ptr) {
-    CurrentTitle().overlapped_dispatcher.Complete(overlapped_ptr,
-                                                  {.result = kernel::X_ERROR_SUCCESS});
+    CurrentTitle().overlapped_dispatcher.Complete(
+        overlapped_ptr, {.result = result, .extended_error = extended_error});
     return kernel::X_ERROR_IO_PENDING;
   }
-  return kernel::X_ERROR_SUCCESS;
+  CurrentTitle().threads.GetCallingThread()->SetLastError(extended_error);
+  return result;
 }
 
 u32 XamUserAreUsersFriends_entry(u32 user_index, [[maybe_unused]] u32 unk1,
