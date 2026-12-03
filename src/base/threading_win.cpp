@@ -98,10 +98,6 @@ void SetCurrentThreadPriority(i32 priority) {
   SetThreadPriority(GetCurrentThread(), priority);
 }
 
-void JoinYieldPeers() {}
-
-void LeaveYieldPeers() {}
-
 void MaybeYield() {
   SwitchToThread();
   MemoryBarrier();

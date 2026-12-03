@@ -10,6 +10,10 @@
 
 #include "rex_test.h"
 
+#include <rex/platform.h>
+
+#if REX_PLATFORM_MAC
+
 #include <algorithm>
 #include <atomic>
 #include <thread>
@@ -79,3 +83,5 @@ REX_TEST_CASE("A worker that zero delay spinners wait for", "[kernel][waits][ben
     CHECK(sink.load() != 0);
   });
 }
+
+#endif

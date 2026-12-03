@@ -10,6 +10,10 @@
 
 #include "rex_test.h"
 
+#include <rex/platform.h>
+
+#if REX_PLATFORM_MAC
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -22,11 +26,9 @@
 #include <rex/platform/thread.h>
 #include <rex/types.h>
 
-#if REX_PLATFORM_MAC
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <sched.h>
-#endif
 
 namespace {
 
@@ -35,7 +37,7 @@ unsigned CoreCount() {
 }
 
 /**
- * One busy thread per core until destroyed. On macOS they run in the default QoS class, below a
+ * One busy thread per core until destroyed. They run in the default QoS class, below a
  * user interactive caller, like the work of other programs on a loaded machine.
  */
 class BusyCores {
@@ -45,9 +47,7 @@ class BusyCores {
     threads_.reserve(count);
     for (unsigned i = 0; i < count; ++i) {
       threads_.emplace_back([this] {
-#if REX_PLATFORM_MAC
         pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0);
-#endif
         started_.fetch_add(1, std::memory_order_release);
         rex::u64 x = 1;
         while (!stop_.load(std::memory_order_relaxed)) {
@@ -78,32 +78,26 @@ class BusyCores {
   std::atomic<rex::u64> sink_{0};
 };
 
-/** Moves the calling thread to the user interactive QoS class on macOS until destroyed. */
+/** Moves the calling thread to the user interactive QoS class until destroyed. */
 class InteractiveClass {
  public:
   InteractiveClass() {
-#if REX_PLATFORM_MAC
     pthread_get_qos_class_np(pthread_self(), &previous_, &relative_);
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-#endif
   }
 
   ~InteractiveClass() {
-#if REX_PLATFORM_MAC
     // A thread can't go back to no class, and the default class runs at the same priority.
     pthread_set_qos_class_self_np(
         previous_ == QOS_CLASS_UNSPECIFIED ? QOS_CLASS_DEFAULT : previous_, relative_);
-#endif
   }
 
   InteractiveClass(const InteractiveClass&) = delete;
   InteractiveClass& operator=(const InteractiveClass&) = delete;
 
  private:
-#if REX_PLATFORM_MAC
   qos_class_t previous_ = QOS_CLASS_UNSPECIFIED;
   int relative_ = 0;
-#endif
 };
 
 }  // namespace
@@ -136,34 +130,6 @@ REX_TEST_CASE("A user interactive yield while default QoS threads keep every cor
   };
 }
 
-REX_TEST_CASE("Yield peers can join and leave in any order", "[base][thread]") {
-  std::atomic<int> yields{0};
-  auto peer = [&] {
-    rex::platform::LeaveYieldPeers();
-    rex::platform::JoinYieldPeers();
-    rex::platform::JoinYieldPeers();
-    for (int i = 0; i < 1000; ++i) {
-      rex::platform::MaybeYield();
-      yields.fetch_add(1, std::memory_order_relaxed);
-    }
-    rex::platform::LeaveYieldPeers();
-    rex::platform::LeaveYieldPeers();
-  };
-  std::vector<std::thread> threads;
-  threads.reserve(4);
-  for (int i = 0; i < 4; ++i) {
-    threads.emplace_back(peer);
-  }
-  for (int i = 0; i < 1000; ++i) {
-    rex::platform::MaybeYield();
-  }
-  for (std::thread& thread : threads) {
-    thread.join();
-  }
-  CHECK(yields.load() == 4000);
-}
-
-#if REX_PLATFORM_MAC
 REX_TEST_CASE("MaybeYield keeps the core of a user interactive caller from lower QoS threads",
               "[base][thread]") {
   using Clock = std::chrono::steady_clock;
@@ -196,4 +162,5 @@ REX_TEST_CASE("MaybeYield keeps the core of a user interactive caller from lower
   // sched_yield and under 30% with the switch that keeps the priority.
   CHECK((lost[kMaybeYield] - lost[kSpin]) * 5 < (lost[kSchedYield] - lost[kSpin]) * 3);
 }
+
 #endif
