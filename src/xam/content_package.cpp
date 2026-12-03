@@ -10,10 +10,12 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <format>
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #include <toml++/toml.hpp>
@@ -40,6 +42,32 @@ namespace {
 constexpr std::string_view kManifestSuffix = ".package.toml";
 constexpr std::string_view kEnableStateFileName = "content_state.toml";
 constexpr std::string_view kInstalledXuidDirName = "0000000000000000";
+
+bool IsFolderHeld(const std::error_code& ec) {
+#if REX_PLATFORM_WIN32
+  constexpr int kErrorAccessDenied = 5;
+  constexpr int kErrorSharingViolation = 32;
+  return ec.category() == std::system_category() &&
+         (ec.value() == kErrorAccessDenied || ec.value() == kErrorSharingViolation);
+#else
+  (void)ec;
+  return false;
+#endif
+}
+
+template <typename Attempt>
+std::error_code RetryWhileHeld(Attempt&& attempt) {
+  constexpr std::chrono::seconds kLimit(2);
+  constexpr std::chrono::milliseconds kStep(10);
+  const auto deadline = std::chrono::steady_clock::now() + kLimit;
+  for (;;) {
+    const std::error_code ec = attempt();
+    if (!ec || !IsFolderHeld(ec) || std::chrono::steady_clock::now() >= deadline) {
+      return ec;
+    }
+    std::this_thread::sleep_for(kStep);
+  }
+}
 
 struct PackageManifest {
   PackageInfo info;
@@ -244,12 +272,26 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
       std::filesystem::remove_all(staging, ec);
       REX_TRY_VOID(container->Extract(staging));
       std::filesystem::remove_all(install_path, ec);
-      std::filesystem::rename(staging, install_path, ec);
       if (ec) {
+        const std::error_code removed = ec;
         std::filesystem::remove_all(staging, ec);
         return Err<kernel::XCONTENT_AGGREGATE_DATA>(filesystem::BuildError(
-            filesystem::FileSystemError::kIO, std::format("cannot move the package into '{}'",
-                                                          rex::string::PathToUTF8(install_path))));
+            filesystem::FileSystemError::kIO,
+            std::format("cannot remove '{}', {} ({})", rex::string::PathToUTF8(install_path),
+                        removed.message(), removed.value())));
+      }
+      ec = RetryWhileHeld([&] {
+        std::error_code moved;
+        std::filesystem::rename(staging, install_path, moved);
+        return moved;
+      });
+      if (ec) {
+        const std::error_code moved = ec;
+        std::filesystem::remove_all(staging, ec);
+        return Err<kernel::XCONTENT_AGGREGATE_DATA>(filesystem::BuildError(
+            filesystem::FileSystemError::kIO,
+            std::format("cannot move the package into '{}', {} ({})",
+                        rex::string::PathToUTF8(install_path), moved.message(), moved.value())));
       }
     } else {
       std::filesystem::remove_all(install_path, ec);

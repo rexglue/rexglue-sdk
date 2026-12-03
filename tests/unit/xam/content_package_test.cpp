@@ -229,6 +229,7 @@ REX_TEST_CASE("A profile flag wins over the all profiles flag", "[xam][content]"
     auto& manager = c.GetRuntime().GetContentManager();
     const u64 profile = rex::xam::CurrentXAM().GetUserProfile().GetXUID();
     auto installed = manager.InstallContent(CopyPackage(fixture, "package.bin"), kAnyTitle);
+    INFO("install error " << (installed ? std::string() : installed.error().GetDescription()));
     REQUIRE(installed);
     const rex::kernel::XCONTENT_AGGREGATE_DATA data = *installed;
 
