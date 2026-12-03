@@ -465,6 +465,10 @@ std::string SettingBase::GetDefaultText() const {
   return RenderDefault();
 }
 
+SettingEntry SettingBase::GetEntry() const {
+  return ReadEntry();
+}
+
 Result<void> SettingBase::Check(std::string_view text) const {
   const auto fail = [&](std::string_view why) {
     return Err(ErrorCategory::kConfig, std::format("{}: '{}' {}", state_->name, text, why));

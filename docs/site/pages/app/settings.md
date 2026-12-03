@@ -74,7 +74,7 @@ A `Setting` member has these calls:
 - `Set(value)` writes at the runtime layer while a game runs, and at the title layer at any other time, including in an app that never launches a game. It returns an error when the setting is [frozen](#when-a-setting-can-change) or locked, when a higher layer holds the value, or when the value is refused.
 - `Set(layer, value)` writes at the layer you name, with the same refusals as `Set(value)`. For example, `count.Set(rex::SettingLayer::kRuntime, 7)` replaces a value that the config file gave.
 - `Lock(value)` writes at the lock layer. It returns an error when the setting is frozen or locked, or when the value is refused.
-- `Reset()` returns the setting and its layer to the default.
+- `Reset()` returns the setting and its layer to the default, whichever layer below the lock layer held the value. It returns an error when the setting is frozen or locked.
 
 `SettingsRegistry::SetText(name, text)` writes a setting by name from text at the runtime layer. An overload takes the layer to write at. See `SettingsRegistry` and `Setting` in the API reference for the calls that find, list, load and save settings.
 
@@ -182,6 +182,7 @@ resolution_scale_x = 2
 - The flat form `"gpu.vsync" = false` is the same.
 - The table `[gpu.xenos]` holds the `gpu.xenos` settings.
 - An array is an error.
+- `app.config_file` in the file is ignored with a notice, because the file is already chosen.
 
 ### Environment
 
@@ -277,11 +278,19 @@ A `log.file` value that is a path is an old form. It sets `log.file` to true, `l
 
 ## Saving
 
-`SettingsRegistry::Save` writes every setting whose value differs from its default to a TOML file, under its current name, with one table per scope.
+`SettingsRegistry::Save` merges the choices of the player into a TOML file, under the current name of each setting, with one table per scope. The player chooses through the console overlay, the settings overlay and code that writes after the game launches. These writes are at the runtime layer.
 
-- It skips commands and `kNoSave` settings.
-- It replaces the whole file, so comments and unknown keys are lost.
-- The **Save to config** button of the settings overlay writes to `app.config_file`.
+- A setting at the file or runtime layer writes its entry, including a value equal to its default.
+- A setting at the default or title layer removes its entry. A value that your code set before launch is never saved.
+- A setting at the environment, command line or lock layer leaves the entry of the file as it is. A player who starts with `--gpu.vsync=false` keeps the `gpu.vsync` entry of the file.
+- A `kNoSave` setting removes its entry.
+- A key that no registered setting holds stays as it is, including an old name.
+- A file that fails to parse is left untouched, and `Save` returns the error with the line and column.
+- It rewrites the file without its comments.
+- Two saves to one file, in one process or two, run one after the other.
+- The **Save to config** button of the settings overlay writes to the config file that the app loaded.
+
+`Reset()` returns a setting to its default at any layer below the lock layer, so it also clears a value from the command line or the environment. The next `Save` removes the entry. A locked setting cannot be reset.
 
 A saved pending `kRequiresRestart` value applies at the next start unless the environment or the command line sets another.
 

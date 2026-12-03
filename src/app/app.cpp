@@ -401,6 +401,9 @@ Result<void> App::Init(const CLIArgList& args) {
       state.lock.emplace(std::move(*lock));
     }
     if (const std::filesystem::path file = REX_PATHS().config_file.Get(); !file.empty()) {
+      if (auto pinned = REX_PATHS().config_file.Set(SettingLayer::kRuntime, file); !pinned) {
+        REXLOG_WARN("{}", pinned.error().GetDescription());
+      }
       std::error_code exists;
       if (std::filesystem::exists(file, exists)) {
         if (auto loaded = settings.Load(file, SettingLayer::kFile); !loaded) {

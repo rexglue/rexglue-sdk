@@ -209,6 +209,12 @@ enum class SettingMode : u8 {
   kLockedInGame,    /**< Locked while a title runs, from its launch until it unloads. */
 };
 
+/** The layer and the text of a setting, read together. */
+struct SettingEntry {
+  SettingLayer layer = SettingLayer::kDefault; /**< The layer the value came from. */
+  std::string text;                            /**< The value as text, as GetText returns it. */
+};
+
 struct SettingConstraints {
   std::optional<f64> min;
   std::optional<f64> max;
@@ -284,6 +290,14 @@ class REX_API SettingBase : public NonCopyable {
   std::string GetText() const;
 
   std::string GetDefaultText() const;
+
+  /**
+   * Returns the layer and the text of one value. A write that stores between two calls to GetLayer
+   * and GetText can give a layer and a text of different values, and this cannot.
+   *
+   * @return The layer and the text, read under the value lock.
+   */
+  SettingEntry GetEntry() const;
 
   /**
    * Checks a text against the type and the constraints without storing it.
@@ -373,6 +387,7 @@ class REX_API SettingBase : public NonCopyable {
                                             CommitKind kind) = 0;
   virtual std::string Render() const = 0;
   virtual std::string RenderDefault() const = 0;
+  virtual SettingEntry ReadEntry() const = 0;
 
   /** Returns once a commit in progress on another thread has stored. */
   virtual void WaitForCommit() const = 0;
@@ -474,6 +489,7 @@ class Setting final : public SettingBase {
                                     CommitKind kind) override;
   std::string Render() const override;
   std::string RenderDefault() const override;
+  SettingEntry ReadEntry() const override;
   void WaitForCommit() const override;
 
   T GetActive() const;
@@ -833,6 +849,12 @@ template <typename T>
 std::string Setting<T>::Render() const {
   std::lock_guard lock(mutex_);
   return detail::RenderSetting(staged_);
+}
+
+template <typename T>
+SettingEntry Setting<T>::ReadEntry() const {
+  std::lock_guard lock(mutex_);
+  return {GetLayer(), detail::RenderSetting(staged_)};
 }
 
 template <typename T>

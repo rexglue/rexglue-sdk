@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <fstream>
 #include <latch>
 #include <memory>
@@ -34,6 +35,7 @@
 #include <vector>
 
 #include <rex/logging/logger.h>
+#include <rex/path_settings.h>
 #include <rex/platform/lock_order.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
@@ -58,6 +60,24 @@ class AudioOwner final : public rex::SettingOwner {
   REX_SETTING(bool, flag, false, "Flag");
   REX_SETTING(rex::i32, samples, 0, "Samples", rex::Allowed("0", "2", "4"));
   REX_SETTING(bool, locked_on, true, "Locked on", rex::Allowed("true"));
+};
+
+class BigOwner final : public rex::SettingOwner {
+ public:
+  BigOwner() : SettingOwner("big") {}
+  REX_SETTING(rex::u64, value, 0, "Value");
+};
+
+class ClashOuter final : public rex::SettingOwner {
+ public:
+  ClashOuter() : SettingOwner("clash") {}
+  REX_SETTING(rex::i32, inner, 0, "Inner");
+};
+
+class ClashInner final : public rex::SettingOwner {
+ public:
+  ClashInner() : SettingOwner("clash.inner") {}
+  REX_SETTING(rex::i32, leaf, 0, "Leaf");
 };
 
 class AliasNamed final : public rex::SettingOwner {
@@ -90,6 +110,46 @@ class PathOwner final : public rex::SettingOwner {
 
 std::filesystem::path TempFile(const char* name) {
   return std::filesystem::temp_directory_path() / name;
+}
+
+std::string ReadText(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  std::stringstream text;
+  text << in.rdbuf();
+  return text.str();
+}
+
+void WriteText(const std::filesystem::path& file, std::string_view text) {
+  std::ofstream out(file, std::ios::binary | std::ios::trunc);
+  out << text;
+}
+
+size_t CountEntries(const std::filesystem::path& folder) {
+  return static_cast<size_t>(std::distance(std::filesystem::directory_iterator(folder),
+                                           std::filesystem::directory_iterator()));
+}
+
+bool Contains(const std::string& text, std::string_view part) {
+  return text.find(part) != std::string::npos;
+}
+
+bool AnyContains(const std::vector<std::string>& lines, std::string_view part) {
+  return std::ranges::any_of(lines, [&](const std::string& line) { return Contains(line, part); });
+}
+
+std::vector<std::string> StartAndCaptureLog(HarnessApp& app) {
+  rex::log::LogCaptureSink sink;
+  auto guard = REX_LOGGER().AddSink(sink);
+  const bool started = static_cast<bool>(app.Start());
+  guard.Reset();
+  std::vector<rex::log::CapturedMessage> captured;
+  sink.CopySince(0, captured);
+  std::vector<std::string> lines;
+  for (const auto& line : captured) {
+    lines.push_back(line.text);
+  }
+  REQUIRE(started);
+  return lines;
 }
 
 // UTF-8 for "日本 é", spelled as bytes so the test does not depend on the source character set.
@@ -279,7 +339,7 @@ REX_TEST_CASE("settings: a config file in a folder named in UTF-8 saves and load
     RunInInit([&] {
       AudioOwner audio;
       REQUIRE(REX_SETTINGS().Register(audio));
-      REQUIRE(audio.count.Set(12));
+      REQUIRE(audio.count.Set(SettingLayer::kRuntime, 12));
       REQUIRE(REX_SETTINGS().Save(file));
     });
     REQUIRE(std::filesystem::exists(file));
@@ -416,9 +476,9 @@ REX_TEST_CASE("settings: save writes changed settings and load reads them back",
   RunInInit([&] {
     AudioOwner audio;
     REQUIRE(REX_SETTINGS().Register(audio));
-    REQUIRE(audio.count.Set(12));
-    REQUIRE(audio.mode.Set("slow"));
-    REQUIRE(audio.gain.Set(0.75));
+    REQUIRE(audio.count.Set(SettingLayer::kRuntime, 12));
+    REQUIRE(audio.mode.Set(SettingLayer::kRuntime, "slow"));
+    REQUIRE(audio.gain.Set(SettingLayer::kRuntime, 0.75));
     REQUIRE(REX_SETTINGS().Save(file));
     std::ifstream in(file);
     std::stringstream text;
@@ -1660,4 +1720,192 @@ REX_TEST_CASE("settings: a change call that removes a watch running on another t
     REQUIRE(refused == 0);
     REQUIRE(done_before_return.load());
   });
+}
+
+REX_TEST_CASE("settings: save leaves out a title value and removes its entry", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_title_");
+  const auto file = temp.path / "config.toml";
+  WriteText(file, "[audio]\ncount = 9\n");
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REQUIRE(audio.count.Set(5));
+    REQUIRE(audio.count.GetLayer() == SettingLayer::kTitle);
+    REQUIRE(REX_SETTINGS().Save(file));
+  });
+  const std::string text = ReadText(file);
+  CHECK_FALSE(Contains(text, "count"));
+  CHECK_FALSE(Contains(text, "audio"));
+}
+
+REX_TEST_CASE("settings: save keeps a file value that equals the default", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_file_");
+  const auto file = temp.path / "config.toml";
+  WriteText(file, "[audio]\ncount = 3\ngain = 0.5\n");
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+    REQUIRE(REX_SETTINGS().Save(file));
+  });
+  const std::string text = ReadText(file);
+  CHECK(Contains(text, "count = 3"));
+  CHECK(Contains(text, "gain = 0.5"));
+}
+
+REX_TEST_CASE("settings: save writes a runtime change that equals the default",
+              "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_runtime_");
+  const auto file = temp.path / "config.toml";
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REQUIRE(audio.count.Set(SettingLayer::kRuntime, 3));
+    REQUIRE(REX_SETTINGS().Save(file));
+  });
+  CHECK(Contains(ReadText(file), "count = 3"));
+}
+
+REX_TEST_CASE("settings: save keeps the file entry of a setting held by a higher layer",
+              "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_held_");
+  const auto file = temp.path / "config.toml";
+  WriteText(file, "[audio]\ncount = 9\ngain = 0.5\n");
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+    REQUIRE(audio.count.SetText(SettingLayer::kCommandLine, "5"));
+    REQUIRE(audio.gain.SetText(SettingLayer::kEnvironment, "2.0"));
+    REQUIRE(REX_SETTINGS().Save(file));
+  });
+  const std::string text = ReadText(file);
+  CHECK(Contains(text, "count = 9"));
+  CHECK(Contains(text, "gain = 0.5"));
+}
+
+REX_TEST_CASE("settings: save does not write a locked value", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_lock_");
+  const auto file = temp.path / "config.toml";
+  WriteText(file, "[audio]\ncount = 9\n");
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REQUIRE(audio.gain.Lock(2.0));
+    REQUIRE(audio.count.Lock(7));
+    REQUIRE(REX_SETTINGS().Save(file));
+  });
+  const std::string text = ReadText(file);
+  CHECK(Contains(text, "count = 9"));
+  CHECK_FALSE(Contains(text, "gain"));
+}
+
+REX_TEST_CASE("settings: reset removes the saved entry", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_reset_");
+  const auto file = temp.path / "config.toml";
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REQUIRE(audio.count.Set(SettingLayer::kRuntime, 12));
+    REQUIRE(REX_SETTINGS().Save(file));
+    REQUIRE(Contains(ReadText(file), "count = 12"));
+    REQUIRE(audio.count.Reset());
+    REQUIRE(REX_SETTINGS().Save(file));
+  });
+  CHECK_FALSE(Contains(ReadText(file), "count"));
+}
+
+REX_TEST_CASE("settings: save keeps unknown and unregistered keys", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_unknown_");
+  const auto file = temp.path / "config.toml";
+  WriteText(file, "[other]\nkey = 1\n[audio]\nunknown = \"x\"\n[old]\nname = true\n");
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REQUIRE(audio.count.Set(SettingLayer::kRuntime, 12));
+    REQUIRE(REX_SETTINGS().Save(file));
+  });
+  const std::string text = ReadText(file);
+  CHECK(Contains(text, "key = 1"));
+  CHECK(Contains(text, "unknown = "));
+  CHECK(Contains(text, "name = true"));
+  CHECK(Contains(text, "count = 12"));
+}
+
+REX_TEST_CASE("settings: a u64 above the i64 maximum saves and loads back", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_u64_");
+  const auto file = temp.path / "config.toml";
+  constexpr rex::u64 kLargest = 18446744073709551615ull;
+  RunInInit([&] {
+    BigOwner big;
+    REQUIRE(REX_SETTINGS().Register(big));
+    REQUIRE(big.value.Set(SettingLayer::kRuntime, kLargest));
+    REQUIRE(REX_SETTINGS().Save(file));
+    REQUIRE(big.value.Reset());
+    REQUIRE(big.value.Get() == 0);
+    REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+    CHECK(big.value.Get() == kLargest);
+  });
+}
+
+REX_TEST_CASE("settings: save does not overwrite a file that does not parse", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_broken_");
+  const auto file = temp.path / "config.toml";
+  const std::string broken = "[audio\ncount = = 9\n";
+  WriteText(file, broken);
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REQUIRE(audio.count.Set(SettingLayer::kRuntime, 12));
+    const auto saved = REX_SETTINGS().Save(file);
+    REQUIRE_FALSE(saved);
+    CHECK(Contains(saved.error().GetDescription(), "line 1"));
+  });
+  CHECK(ReadText(file) == broken);
+}
+
+REX_TEST_CASE("settings: save leaves no temporary file", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_temp_");
+  const auto file = temp.path / "config.toml";
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REQUIRE(audio.count.Set(SettingLayer::kRuntime, 12));
+    REQUIRE(REX_SETTINGS().Save(file));
+    REQUIRE(REX_SETTINGS().Save(file));
+  });
+  CHECK(CountEntries(temp.path) == 1);
+}
+
+REX_TEST_CASE("settings: save reports a setting name that is also a scope", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_clash_");
+  const auto file = temp.path / "config.toml";
+  RunInInit([&] {
+    ClashOuter outer;
+    ClashInner inner;
+    REQUIRE(REX_SETTINGS().Register(outer));
+    REQUIRE(REX_SETTINGS().Register(inner));
+    REQUIRE(outer.inner.Set(SettingLayer::kRuntime, 1));
+    REQUIRE(inner.leaf.Set(SettingLayer::kRuntime, 2));
+    const auto saved = REX_SETTINGS().Save(file);
+    REQUIRE_FALSE(saved);
+    CHECK(Contains(saved.error().GetDescription(), "clash.inner"));
+    CHECK(Contains(saved.error().GetDescription(), "clash.inner.leaf"));
+  });
+}
+
+REX_TEST_CASE("settings: load refuses app.config_file and the setting is never saved",
+              "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_config_file_");
+  const auto file = temp.path / "config.toml";
+  WriteText(file, "[app]\nconfig_file = \"elsewhere.toml\"\n");
+  HarnessApp app;
+  app.configure = [&](rex::SettingsRegistry& settings) -> rex::Result<void> {
+    return settings.Load(file, SettingLayer::kFile);
+  };
+  const auto lines = StartAndCaptureLog(app);
+  CHECK(AnyContains(lines, "app.config_file cannot be set from the config file"));
+  CHECK(REX_PATHS().config_file.Get() == app.folder / "harness.toml");
+  CHECK(REX_PATHS().config_file.GetConstraints().no_save);
+  app.Finish();
 }
