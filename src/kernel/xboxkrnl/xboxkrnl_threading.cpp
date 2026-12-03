@@ -973,10 +973,25 @@ u32 NtWaitForMultipleObjectsEx(u32 count, be_u32* handles, u32 wait_type, u32 wa
                                u32 alertable, u64* timeout_ptr) {
   REX_ASSERT(wait_type <= 1);
 
+  if (count > 64) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+
   std::vector<X_HANDLE> object_handles(handles, handles + count);
   auto objects = kernel::GetCurrent().GetObjectTable().GetEach(object_handles);
   if (!objects) {
     return X_STATUS_INVALID_PARAMETER;
+  }
+
+  // A wait for all can't name an object twice, by any handle.
+  if (wait_type == 0) {
+    for (size_t i = 0; i < objects->size(); ++i) {
+      for (size_t j = i + 1; j < objects->size(); ++j) {
+        if (&(*objects)[i].GetKernelObject() == &(*objects)[j].GetKernelObject()) {
+          return X_STATUS_INVALID_PARAMETER_MIX;
+        }
+      }
+    }
   }
 
   auto result =
