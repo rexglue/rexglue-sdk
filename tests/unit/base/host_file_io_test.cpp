@@ -11,9 +11,13 @@
 #include "rex_test.h"
 #include "temp_folder.h"
 
+#include <atomic>
 #include <filesystem>
+#include <mutex>
 #include <span>
+#include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include <rex/platform/file.h>
@@ -34,6 +38,15 @@ struct HostFileFixture {
     REQUIRE(rex::platform::WriteHostFile(path, std::span<const u8>(GetBytes())));
   }
 };
+
+size_t CountEntries(const std::filesystem::path& folder) {
+  size_t count = 0;
+  for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+    (void)entry;
+    ++count;
+  }
+  return count;
+}
 
 }  // namespace
 
@@ -84,11 +97,61 @@ REX_TEST_CASE_METHOD(HostFileFixture, "WriteHostFile writes text and leaves no t
   auto read = rex::platform::ReadHostFile(target);
   REQUIRE(read);
   CHECK(*read == std::vector<u8>({'h', 'e', 'l', 'l', 'o'}));
-  CHECK_FALSE(std::filesystem::exists(target.string() + ".tmp"));
+  CHECK(CountEntries(target.parent_path()) == 1);
   REQUIRE(rex::platform::WriteHostFile(target, std::span<const u8>()));
   read = rex::platform::ReadHostFile(target);
   REQUIRE(read);
   CHECK(read->empty());
+}
+
+REX_TEST_CASE_METHOD(HostFileFixture,
+                     "WriteHostFile ignores an existing entry named like a fixed temp file",
+                     "[base][file]") {
+  const auto target = folder.path / "text.txt";
+  std::filesystem::create_directories(target.string() + ".tmp");
+  REQUIRE(rex::platform::WriteHostFile(target, std::string_view("hello")));
+  auto read = rex::platform::ReadHostFile(target);
+  REQUIRE(read);
+  CHECK(*read == std::vector<u8>({'h', 'e', 'l', 'l', 'o'}));
+}
+
+REX_TEST_CASE_METHOD(HostFileFixture, "WriteHostFile from two threads replaces the file each time",
+                     "[base][file]") {
+  const auto target = folder.path / "shared.txt";
+  std::atomic<u32> failures{0};
+  std::mutex error_mutex;
+  std::string first_error;
+  const auto write = [&](std::string_view text) {
+    for (u32 i = 0; i < 50; ++i) {
+      if (const auto written = rex::platform::WriteHostFile(target, text); !written) {
+        ++failures;
+        const std::lock_guard lock(error_mutex);
+        if (first_error.empty()) {
+          first_error = written.error().GetDescription();
+        }
+      }
+    }
+  };
+  {
+    std::jthread first(write, std::string_view("first"));
+    std::jthread second(write, std::string_view("second"));
+  }
+  INFO("first error " << first_error);
+  CHECK(failures == 0);
+  auto read = rex::platform::ReadHostFile(target);
+  REQUIRE(read);
+  const std::string text(read->begin(), read->end());
+  CHECK((text == "first" || text == "second"));
+  CHECK(CountEntries(folder.path) == 2);
+}
+
+REX_TEST_CASE_METHOD(HostFileFixture,
+                     "WriteHostFile removes its temporary file when the rename fails",
+                     "[base][file]") {
+  const auto target = folder.path / "occupied";
+  std::filesystem::create_directories(target / "inner");
+  CHECK_FALSE(rex::platform::WriteHostFile(target, std::string_view("hello")));
+  CHECK(CountEntries(folder.path) == 2);
 }
 
 REX_TEST_CASE_METHOD(HostFileFixture, "ResolveEntryCase names the entry the folder holds",

@@ -1,6 +1,7 @@
 #include <rex/platform/file.h>
 
 #include <algorithm>
+#include <atomic>
 #include <format>
 #include <fstream>
 #include <ios>
@@ -9,6 +10,8 @@
 #include <system_error>
 
 #include <rex/string/text.h>
+
+#include "base/platform/host_file_sync.h"
 
 namespace rex::platform {
 
@@ -103,8 +106,13 @@ Result<void> WriteHostFile(const std::filesystem::path& path, std::span<const u8
       return Err(IOError("cannot create the folder of", path));
     }
   }
+  static std::atomic<u32> counter{0};
   std::filesystem::path temp = path;
-  temp += ".tmp";
+  temp += std::format(".{}.{}.tmp", detail::GetHostProcessId(), counter.fetch_add(1));
+  const auto remove_temp = [&temp] {
+    std::error_code ignored;
+    std::filesystem::remove(temp, ignored);
+  };
   {
     std::ofstream stream(temp, std::ios::binary | std::ios::trunc);
     if (!stream) {
@@ -112,17 +120,25 @@ Result<void> WriteHostFile(const std::filesystem::path& path, std::span<const u8
     }
     if (!data.empty() && !stream.write(reinterpret_cast<const char*>(data.data()),
                                        static_cast<std::streamsize>(data.size()))) {
+      stream.close();
+      remove_temp();
       return Err(IOError("cannot write", temp));
     }
     stream.close();
     if (!stream) {
+      remove_temp();
       return Err(IOError("cannot flush", temp));
     }
   }
-  std::filesystem::rename(temp, path, ec);
+  if (!detail::FlushHostFile(temp)) {
+    remove_temp();
+    return Err(IOError("cannot flush", temp));
+  }
+  ec = detail::ReplaceHostFile(temp, path);
   if (ec) {
-    std::filesystem::remove(temp, ec);
-    return Err(IOError("cannot replace", path));
+    remove_temp();
+    return Err(ErrorCategory::kIO, std::format("cannot replace '{}', {} ({})",
+                                               string::PathToUTF8(path), ec.message(), ec.value()));
   }
   return Ok();
 }
