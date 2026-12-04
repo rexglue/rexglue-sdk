@@ -152,7 +152,7 @@ class REX_UI_API UISettings final : public SettingOwner {
  * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
  * safe everywhere.
  */
-REX_DECLARE_INTERFACE(IUISystem, 4)
+REX_DECLARE_INTERFACE(IUISystem, 5)
 /** Returns the player's UI settings. */
   virtual UISettings& GetSettings() = 0;
 
