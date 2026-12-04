@@ -374,7 +374,9 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   void UpdateFixedFunctionState(const draw_state::HostViewport& host_viewport,
                                 const draw_state::Scissor& scissor, bool primitive_polygonal,
-                                xenos::reg::RB_DEPTHCONTROL normalized_depth_control);
+                                xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                u32 normalized_color_mask,
+                                u32 bound_depth_and_color_render_target_bits);
   void UpdateSystemConstantValues(bool shared_memory_is_uav, bool primitive_polygonal,
                                   u32 line_loop_closing_index, xenos::Endian index_endian,
                                   const draw_state::HostViewport& host_viewport,
