@@ -41,6 +41,7 @@ add_executable(
   gpu/vblank_pacing_test.cpp
   gpu/shader_interpreter_test.cpp
   gpu/shader_translation_test.cpp
+  gpu/spirv_translator_test.cpp
   gpu/draw_path_benchmark_test.cpp
   gpu/tessellation_glsl_test.cpp
   kernel/be_ptr_test.cpp
@@ -280,6 +281,13 @@ target_sources(
           ${PROJECT_SOURCE_DIR}/tests/object_app.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/null/null_xenos_graphics_driver.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/vulkan/tessellation_glsl.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_builder.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator_memexport.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
           $<TARGET_OBJECTS:rexglue-objects>
           $<TARGET_OBJECTS:rexcodegen-objects>
           $<TARGET_OBJECTS:rexkernel-objects>
@@ -314,6 +322,7 @@ target_include_directories(unit_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third
 target_link_libraries(
   unit_tests
   PRIVATE rexgpu-xenos-base
+          glslang::SPIRV
           rexppc
           excrypt
           mspack
