@@ -98,7 +98,10 @@ Result<std::vector<u8>> ReadHostFile(const std::filesystem::path& path, u64 offs
   return bytes;
 }
 
-Result<void> WriteHostFile(const std::filesystem::path& path, std::span<const u8> data) {
+namespace {
+
+Result<void> ReplaceWithData(const std::filesystem::path& path, std::span<const u8> data,
+                             bool to_disk) {
   std::error_code ec;
   if (path.has_parent_path()) {
     std::filesystem::create_directories(path.parent_path(), ec);
@@ -130,11 +133,11 @@ Result<void> WriteHostFile(const std::filesystem::path& path, std::span<const u8
       return Err(IOError("cannot flush", temp));
     }
   }
-  if (!detail::FlushHostFile(temp)) {
+  if (to_disk && !detail::FlushHostFile(temp)) {
     remove_temp();
     return Err(IOError("cannot flush", temp));
   }
-  ec = detail::ReplaceHostFile(temp, path);
+  ec = detail::ReplaceHostFile(temp, path, to_disk);
   if (ec) {
     remove_temp();
     return Err(ErrorCategory::kIO, std::format("cannot replace '{}', {} ({})",
@@ -142,6 +145,21 @@ Result<void> WriteHostFile(const std::filesystem::path& path, std::span<const u8
   }
   return Ok();
 }
+
+}  // namespace
+
+Result<void> WriteHostFile(const std::filesystem::path& path, std::span<const u8> data) {
+  return ReplaceWithData(path, data, false);
+}
+
+namespace detail {
+
+Result<void> WriteHostFileToDisk(const std::filesystem::path& path, std::string_view text) {
+  return ReplaceWithData(
+      path, std::span<const u8>(reinterpret_cast<const u8*>(text.data()), text.size()), true);
+}
+
+}  // namespace detail
 
 Result<void> WriteHostFile(const std::filesystem::path& path, std::string_view text) {
   return WriteHostFile(path,

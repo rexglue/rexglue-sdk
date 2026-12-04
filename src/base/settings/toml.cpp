@@ -12,6 +12,7 @@
 #include <rex/platform/process.h>
 #include <rex/string/text.h>
 
+#include "base/platform/host_file_sync.h"
 #include "base/settings/settings_internal.h"
 
 namespace rex {
@@ -240,7 +241,7 @@ Result<void> SettingsRegistry::Save(const std::filesystem::path& file) const {
   }
   std::ostringstream text;
   text << root << "\n";
-  return platform::WriteHostFile(file, text.str());
+  return platform::detail::WriteHostFileToDisk(file, text.str());
 }
 
 Result<void> SettingsRegistry::Load(const std::filesystem::path& file, SettingLayer layer) {

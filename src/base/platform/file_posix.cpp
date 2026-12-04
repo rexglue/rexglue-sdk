@@ -152,8 +152,8 @@ bool FlushHostFile(const std::filesystem::path& path) {
   return flushed;
 }
 
-std::error_code ReplaceHostFile(const std::filesystem::path& from,
-                                const std::filesystem::path& to) {
+std::error_code ReplaceHostFile(const std::filesystem::path& from, const std::filesystem::path& to,
+                                [[maybe_unused]] bool write_through) {
   std::error_code ec;
   std::filesystem::rename(from, to, ec);
   return ec;

@@ -112,12 +112,14 @@ bool FlushHostFile(const std::filesystem::path& path) {
   return flushed;
 }
 
-std::error_code ReplaceHostFile(const std::filesystem::path& from,
-                                const std::filesystem::path& to) {
+std::error_code ReplaceHostFile(const std::filesystem::path& from, const std::filesystem::path& to,
+                                bool write_through) {
   constexpr u32 kAttempts = 200;
+  const DWORD flags =
+      MOVEFILE_REPLACE_EXISTING | (write_through ? MOVEFILE_WRITE_THROUGH : DWORD{0});
   DWORD error = ERROR_SUCCESS;
   for (u32 attempt = 0; attempt < kAttempts; ++attempt) {
-    if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (MoveFileExW(from.c_str(), to.c_str(), flags)) {
       return {};
     }
     error = GetLastError();
