@@ -12,7 +12,9 @@
 #include "temp_folder.h"
 
 #include <chrono>
+#include <cstdio>
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <memory>
@@ -79,8 +81,12 @@ struct Harness {
   // The owners register outside an app session, so no session end returns their settings to the
   // defaults, and a value a test set would wait for the owners of the next test.
   ~Harness() {
-    ResetSettings(zeta);
-    ResetSettings(alpha);
+    try {
+      ResetSettings(zeta);
+      ResetSettings(alpha);
+    } catch (const std::exception& error) {
+      std::fprintf(stderr, "console settings reset failed, %s\n", error.what());
+    }
     REX_SETTINGS().Unregister(zeta);
     REX_SETTINGS().Unregister(alpha);
   }

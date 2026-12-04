@@ -11,7 +11,9 @@
 
 #include "rex_test.h"
 
+#include <cstdio>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -70,7 +72,13 @@ struct Title {
     rex::test::ResetTitleSettings();
     std::filesystem::create_directories(folder.path / "game");
   }
-  ~Title() { rex::test::ResetTitleSettings(); }
+  ~Title() {
+    try {
+      rex::test::ResetTitleSettings();
+    } catch (const std::exception& error) {
+      std::fprintf(stderr, "title settings reset failed, %s\n", error.what());
+    }
+  }
 
   void WriteImage() const { rex::test::WriteTitle(folder.path / "game"); }
 
