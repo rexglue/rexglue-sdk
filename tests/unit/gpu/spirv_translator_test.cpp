@@ -37,9 +37,12 @@ constexpr u32 kExecEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode
 
 /** Translates ucode with all features on, as a pixel shader unless told otherwise. */
 std::vector<u32> Translate(std::span<const u32> ucode,
-                           rex::xenos::ShaderType type = rex::xenos::ShaderType::kPixel) {
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
-                                             true, false);
+                           rex::xenos::ShaderType type = rex::xenos::ShaderType::kPixel,
+                           bool edram_fragment_shader_interlock = false) {
+  // With the fragment shader interlock, 2x MSAA is emulated as 4x.
+  const bool native_2x = !edram_fragment_shader_interlock;
+  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true),
+                                             native_2x, native_2x, edram_fragment_shader_interlock);
   rex::gpu::SPIRVShader shader(type, 1, ucode.data(), ucode.size(), std::endian::native);
   rex::string::StringBuffer disassembly;
   shader.AnalyzeUcode(disassembly, "");
@@ -131,6 +134,49 @@ u32 CountWordsBoundedTo0(const std::vector<u32>& words) {
     i += count;
   }
   return bounded;
+}
+
+/**
+ * Returns the host sample mask bits that a 2x as 4x guest sample mask takes its sample 1 from: the
+ * offsets of the single bit extracts inserted at bit 1 of the mask.
+ */
+std::set<u32> SampleMask2xSample1Sources(const std::vector<u32>& words) {
+  constexpr u32 kOpTypeInt = 21;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpBitFieldInsert = 201;
+  constexpr u32 kOpBitFieldUExtract = 203;
+
+  std::set<u32> uint_types;
+  std::unordered_map<u32, u32> uint_constants;
+  std::unordered_map<u32, std::array<u32, 3>> extracts;
+  std::set<u32> sources;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpTypeInt && words[i + 3] == 0) {
+      uint_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && count == 4 && uint_types.contains(words[i + 1])) {
+      uint_constants[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpBitFieldUExtract) {
+      extracts[words[i + 2]] = {words[i + 3], words[i + 4], words[i + 5]};
+    } else if (opcode == kOpBitFieldInsert) {
+      const u32 base = words[i + 3];
+      const auto extract = extracts.find(words[i + 4]);
+      const auto offset = uint_constants.find(words[i + 5]);
+      const auto bits = uint_constants.find(words[i + 6]);
+      if (extract != extracts.end() && extract->second[0] == base &&
+          offset != uint_constants.end() && offset->second == 1 && bits != uint_constants.end() &&
+          bits->second == 31 && uint_constants.contains(extract->second[1]) &&
+          uint_constants.contains(extract->second[2]) && uint_constants[extract->second[2]] == 1) {
+        sources.insert(uint_constants[extract->second[1]]);
+      }
+    }
+    i += count;
+  }
+  return sources;
 }
 
 /** Returns the text of an OpName's string operand, which starts at word `first`. */
@@ -293,4 +339,14 @@ REX_TEST_CASE("A loop start skips a loop with a count of 0 before it pushes the 
 REX_TEST_CASE("Vertex fetch words outside the fetch constant's buffer read 0",
               "[gpu][shader][spirv]") {
   CHECK(CountWordsBoundedTo0(TranslateVertexFetch()) == 4);
+}
+
+REX_TEST_CASE("2x MSAA emulated as 4x takes guest sample 1 from host sample 3",
+              "[gpu][shader][spirv]") {
+  // An empty pixel shader, exec_end 1, 0, translated for the fragment shader interlock.
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1;
+  ucode[1] = kExecEnd << 12;
+  CHECK(SampleMask2xSample1Sources(Translate(ucode, rex::xenos::ShaderType::kPixel, true)) ==
+        std::set<u32>{3});
 }
