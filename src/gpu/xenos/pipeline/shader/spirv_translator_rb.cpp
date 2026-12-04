@@ -694,6 +694,15 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
   spv::Block* block_fsi_if_after_depth_stencil_merge = nullptr;
 
   if (edram_fragment_shader_interlock_) {
+    if (!FSIIsDepthStencilEarly()) {
+      if (msaa_samples == spv::NoResult) {
+        msaa_samples = LoadMSAASamplesFromFlags();
+      }
+      FSILoadEDRAMOffsets(msaa_samples);
+      // Before the kill check, so a killed pixel also enters the interlock it leaves at the end.
+      builder_->createNoResultOp(spv::OpBeginInvocationInterlockEXT);
+    }
+
     if (fsi_pixel_potentially_killed) {
       if (features_.demote_to_helper_invocation) {
         id_vector_temp_.clear();
@@ -744,11 +753,6 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
             const_uint_0_);
       }
     } else {
-      if (msaa_samples == spv::NoResult) {
-        msaa_samples = LoadMSAASamplesFromFlags();
-      }
-      FSILoadEDRAMOffsets(msaa_samples);
-      builder_->createNoResultOp(spv::OpBeginInvocationInterlockEXT);
       FSIDepthStencilTest(msaa_samples,
                           fsi_pixel_potentially_killed || (color_targets_written & 0b1));
       if (color_targets_written) {

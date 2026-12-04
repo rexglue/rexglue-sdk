@@ -179,6 +179,93 @@ std::set<u32> SampleMask2xSample1Sources(const std::vector<u32>& words) {
   return sources;
 }
 
+/**
+ * Reports whether every path from the start of the function that ends the fragment shader interlock
+ * passes through its begin first.
+ */
+bool InterlockBeginDominatesEnd(const std::vector<u32>& words) {
+  constexpr u32 kOpFunction = 54;
+  constexpr u32 kOpLabel = 248;
+  constexpr u32 kOpBranch = 249;
+  constexpr u32 kOpBranchConditional = 250;
+  constexpr u32 kOpSwitch = 251;
+  constexpr u32 kOpBeginInvocationInterlock = 5364;
+  constexpr u32 kOpEndInvocationInterlock = 5365;
+
+  struct Function {
+    u32 entry = 0;
+    std::unordered_map<u32, std::vector<u32>> successors;
+    u32 begin_block = 0;
+    u32 end_block = 0;
+    bool begin_before_end_in_block = false;
+  };
+  std::vector<Function> functions;
+  u32 label = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpFunction) {
+      functions.emplace_back();
+    } else if (opcode == kOpLabel && !functions.empty()) {
+      label = words[i + 1];
+      if (!functions.back().entry) {
+        functions.back().entry = label;
+      }
+    } else if (opcode == kOpBranch) {
+      functions.back().successors[label].push_back(words[i + 1]);
+    } else if (opcode == kOpBranchConditional) {
+      functions.back().successors[label].push_back(words[i + 2]);
+      functions.back().successors[label].push_back(words[i + 3]);
+    } else if (opcode == kOpSwitch) {
+      functions.back().successors[label].push_back(words[i + 2]);
+      for (u32 j = 4; j < count; j += 2) {
+        functions.back().successors[label].push_back(words[i + j]);
+      }
+    } else if (opcode == kOpBeginInvocationInterlock) {
+      functions.back().begin_block = label;
+    } else if (opcode == kOpEndInvocationInterlock) {
+      functions.back().end_block = label;
+      functions.back().begin_before_end_in_block = functions.back().begin_block == label;
+    }
+    i += count;
+  }
+  for (const Function& function : functions) {
+    if (!function.end_block) {
+      continue;
+    }
+    REQUIRE(function.begin_block);
+    if (function.begin_block == function.end_block) {
+      return function.begin_before_end_in_block;
+    }
+    // Look for the end's block without going through the begin's.
+    std::set<u32> visited{function.entry};
+    std::vector<u32> pending{function.entry};
+    while (!pending.empty()) {
+      const u32 block = pending.back();
+      pending.pop_back();
+      if (block == function.end_block) {
+        return false;
+      }
+      if (block == function.begin_block) {
+        continue;
+      }
+      if (const auto it = function.successors.find(block); it != function.successors.end()) {
+        for (u32 successor : it->second) {
+          if (visited.insert(successor).second) {
+            pending.push_back(successor);
+          }
+        }
+      }
+    }
+    return true;
+  }
+  FAIL("no interlock end");
+  return false;
+}
+
 /** Returns the text of an OpName's string operand, which starts at word `first`. */
 std::string NameString(const std::vector<u32>& words, size_t first, size_t end) {
   std::string name;
@@ -349,4 +436,18 @@ REX_TEST_CASE("2x MSAA emulated as 4x takes guest sample 1 from host sample 3",
   ucode[1] = kExecEnd << 12;
   CHECK(SampleMask2xSample1Sources(Translate(ucode, rex::xenos::ShaderType::kPixel, true)) ==
         std::set<u32>{3});
+}
+
+REX_TEST_CASE("A pixel that may be killed begins the interlock before its depth test",
+              "[gpu][shader][spirv]") {
+  // Exporting depth moves the depth test after the shader, and kills_eq can kill the pixel:
+  // max oDepth.x, r0, r0 + kills_eq r0.w.
+  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
+  constexpr u32 kDepth = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSDepth);
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = kDepth | (1 << 15) | (0b0001 << 16) | (kKillsEq << 26);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  CHECK(InterlockBeginDominatesEnd(Translate(ucode, rex::xenos::ShaderType::kPixel, true)));
 }
