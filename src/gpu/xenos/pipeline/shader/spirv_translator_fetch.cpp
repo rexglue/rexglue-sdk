@@ -39,23 +39,30 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
   StartNewBlockIfTerminated();
 
   u32 fetch_constant_word_0_index = instr.operands[1].storage_index << 1;
+  spv::Id fetch_constant_words[2];
+  for (u32 i = 0; i < 2; ++i) {
+    u32 fetch_constant_word_index = fetch_constant_word_0_index + i;
+    id_vector_temp_.clear();
+    id_vector_temp_.push_back(const_int_0_);
+    id_vector_temp_.push_back(builder_->makeIntConstant(int(fetch_constant_word_index >> 2)));
+    id_vector_temp_.push_back(builder_->makeIntConstant(int(fetch_constant_word_index & 3)));
+    fetch_constant_words[i] =
+        builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
+                                                         uniform_fetch_constants_, id_vector_temp_),
+                             spv::NoPrecision);
+  }
+  // The buffer's base address in dwords is in bits 2:31 of word 0, its size in dwords in bits 2:25
+  // of word 1.
+  spv::Id buffer_base = builder_->createUnaryOp(
+      spv::OpBitcast, type_int,
+      builder_->createBinOp(spv::OpShiftRightLogical, type_uint, fetch_constant_words[0],
+                            builder_->makeUintConstant(2)));
 
   spv::Id address;
   if (instr.is_mini_fetch) {
     address = builder_->createLoad(var_main_vfetch_address_, spv::NoPrecision);
   } else {
-    id_vector_temp_.clear();
-    id_vector_temp_.push_back(const_int_0_);
-    id_vector_temp_.push_back(builder_->makeIntConstant(int(fetch_constant_word_0_index >> 2)));
-    id_vector_temp_.push_back(builder_->makeIntConstant(int(fetch_constant_word_0_index & 3)));
-    spv::Id fetch_constant_word_0 =
-        builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
-                                                         uniform_fetch_constants_, id_vector_temp_),
-                             spv::NoPrecision);
-    address = builder_->createUnaryOp(
-        spv::OpBitcast, type_int,
-        builder_->createBinOp(spv::OpShiftRightLogical, type_uint, fetch_constant_word_0,
-                              builder_->makeUintConstant(2)));
+    address = buffer_base;
     if (instr.attributes.stride) {
       spv::Id index =
           GetOperandComponents(LoadOperandStorage(instr.operands[0]), instr.operands[0], 0b0001);
@@ -81,6 +88,11 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     return;
   }
 
+  spv::Id buffer_size = builder_->createBinOp(
+      spv::OpBitwiseAnd, type_uint,
+      builder_->createBinOp(spv::OpShiftRightLogical, type_uint, fetch_constant_words[1],
+                            builder_->makeUintConstant(2)),
+      builder_->makeUintConstant((UINT32_C(1) << 24) - 1));
   unsigned int word_composite_indices[4] = {};
   spv::Id word_composite_constituents[4];
   u32 word_count = 0;
@@ -95,7 +107,15 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
                                            builder_->makeIntConstant(int(word_offset)));
     }
     word_composite_indices[word_index] = word_count;
-    word_composite_constituents[word_count++] = LoadUint32FromSharedMemory(word_address);
+    spv::Id word = LoadUint32FromSharedMemory(word_address);
+    spv::Id word_in_buffer = builder_->createBinOp(
+        spv::OpULessThan, type_bool,
+        builder_->createUnaryOp(
+            spv::OpBitcast, type_uint,
+            builder_->createBinOp(spv::OpISub, type_int, word_address, buffer_base)),
+        buffer_size);
+    word_composite_constituents[word_count++] =
+        builder_->createTriOp(spv::OpSelect, type_uint, word_in_buffer, word, const_uint_0_);
   }
   spv::Id words;
   if (word_count > 1) {
@@ -108,17 +128,8 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     words = word_composite_constituents[0];
   }
 
-  u32 fetch_constant_word_1_index = fetch_constant_word_0_index + 1;
-  id_vector_temp_.clear();
-  id_vector_temp_.push_back(const_int_0_);
-  id_vector_temp_.push_back(builder_->makeIntConstant(int(fetch_constant_word_1_index >> 2)));
-  id_vector_temp_.push_back(builder_->makeIntConstant(int(fetch_constant_word_1_index & 3)));
-  spv::Id fetch_constant_word_1 =
-      builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
-                                                       uniform_fetch_constants_, id_vector_temp_),
-                           spv::NoPrecision);
   words = EndianSwap32Uint(
-      words, builder_->createBinOp(spv::OpBitwiseAnd, type_uint, fetch_constant_word_1,
+      words, builder_->createBinOp(spv::OpBitwiseAnd, type_uint, fetch_constant_words[1],
                                    builder_->makeUintConstant(0b11)));
 
   spv::Id result = spv::NoResult;

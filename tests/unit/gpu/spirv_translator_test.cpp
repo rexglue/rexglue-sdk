@@ -23,6 +23,7 @@
 
 #include <rex/string/text.h>
 #include <rex/types.h>
+#include <rex/xenos/format.h>
 #include <rex/xenos/ucode.h>
 
 #include "gpu/xenos/pipeline/shader/spirv.h"
@@ -34,16 +35,19 @@ using rex::u32;
 
 constexpr u32 kExecEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExecEnd);
 
-/** Translates pixel shader ucode with all features on. */
-std::vector<u32> Translate(std::span<const u32> ucode) {
+/** Translates ucode with all features on, as a pixel shader unless told otherwise. */
+std::vector<u32> Translate(std::span<const u32> ucode,
+                           rex::xenos::ShaderType type = rex::xenos::ShaderType::kPixel) {
   rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
                                              true, false);
-  rex::gpu::SPIRVShader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
-                               std::endian::native);
+  rex::gpu::SPIRVShader shader(type, 1, ucode.data(), ucode.size(), std::endian::native);
   rex::string::StringBuffer disassembly;
   shader.AnalyzeUcode(disassembly, "");
+  const u32 register_count = shader.GetDynamicAddressableRegisterCount(2);
   rex::gpu::Shader::Translation* translation = shader.GetOrCreateTranslation(
-      translator.GetDefaultPixelShaderModification(shader.GetDynamicAddressableRegisterCount(2)));
+      type == rex::xenos::ShaderType::kVertex
+          ? translator.GetDefaultVertexShaderModification(register_count)
+          : translator.GetDefaultPixelShaderModification(register_count));
   REQUIRE(translator.TranslateAnalyzedShader(*translation));
   const std::vector<rex::u8>& binary = translation->GetTranslatedBinary();
   std::vector<u32> words(binary.size() / sizeof(u32));
@@ -82,6 +86,51 @@ std::vector<u32> TranslatePixelLoop() {
   ucode[6] = 0b1111 << 16;
   ucode[8] = (kMax << 24) | (u32{0b111} << 29);
   return Translate(ucode);
+}
+
+/** Translates a vertex shader of one exec_end with vfetch_full r1.xyzw, r0.x, vf0 of 4 floats. */
+std::vector<u32> TranslateVertexFetch() {
+  constexpr u32 k32x4Float = std::to_underlying(rex::xenos::VertexFormat::k_32_32_32_32_FLOAT);
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12) | (0b01 << 16);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 12) | (1 << 19);
+  ucode[4] = 0b011'010'001'000 | (k32x4Float << 16);
+  ucode[5] = 4;
+  return Translate(ucode, rex::xenos::ShaderType::kVertex);
+}
+
+/** Counts the uint selects that keep a value or give 0 on an unsigned less than comparison. */
+u32 CountWordsBoundedTo0(const std::vector<u32>& words) {
+  constexpr u32 kOpTypeInt = 21;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpSelect = 169;
+  constexpr u32 kOpULessThan = 176;
+
+  std::set<u32> uint_types;
+  std::set<u32> uint_zeros;
+  std::set<u32> unsigned_less;
+  u32 bounded = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpTypeInt && words[i + 3] == 0) {
+      uint_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && count == 4 && uint_types.contains(words[i + 1]) &&
+               words[i + 3] == 0) {
+      uint_zeros.insert(words[i + 2]);
+    } else if (opcode == kOpULessThan) {
+      unsigned_less.insert(words[i + 2]);
+    } else if (opcode == kOpSelect && uint_types.contains(words[i + 1]) &&
+               unsigned_less.contains(words[i + 3]) && uint_zeros.contains(words[i + 5])) {
+      ++bounded;
+    }
+    i += count;
+  }
+  return bounded;
 }
 
 /** Returns the text of an OpName's string operand, which starts at word `first`. */
@@ -239,4 +288,9 @@ REX_TEST_CASE("A loop start skips a loop with a count of 0 before it pushes the 
   REQUIRE(branch.found);
   CHECK(branch.pushes_anywhere);
   CHECK_FALSE(branch.pushes_before_branch);
+}
+
+REX_TEST_CASE("Vertex fetch words outside the fetch constant's buffer read 0",
+              "[gpu][shader][spirv]") {
+  CHECK(CountWordsBoundedTo0(TranslateVertexFetch()) == 4);
 }
