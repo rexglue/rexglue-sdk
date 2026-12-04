@@ -557,4 +557,64 @@ REX_GPU_XENOS_API bool GetResolveInfo(const XenosSettings& settings,
                                       bool fixed_rgba16_truncated_to_minus_1_to_1,
                                       ResolveRequest& info_out);
 
+/**
+ * Computes an 8-bit mask of render targets whose MIN/MAX blend operation uses a SRC_ALPHA
+ * source factor (bits 0..3: RGB of RT 0..3, bits 4..7: alpha of RT 0..3).
+ *
+ * Host D3D12/Vulkan MIN/MAX output-merger blending and EDRAM ROV/FSI MIN/MAX emulation ignore
+ * blend factors, whereas Xenos titles use SRC_ALPHA / ONE with MIN/MAX. When the color blend
+ * operation is non-min/max and reads the source alpha, alpha pre-multiplication is skipped so
+ * the color blend does not see alpha squared. Optionally reports active targets whose MIN/MAX
+ * blend factors are not covered by SRC_ALPHA/ONE + ONE via out_unemulated_rt_mask.
+ */
+inline u32 GetMinMaxSrcAlphaMask(const xenos::RegisterFile& regs, u32 normalized_color_mask,
+                                 u32* out_unemulated_rt_mask = nullptr) {
+  auto reads_src_alpha = [](xenos::BlendFactor factor) {
+    return factor == xenos::BlendFactor::kSrcAlpha ||
+           factor == xenos::BlendFactor::kOneMinusSrcAlpha ||
+           factor == xenos::BlendFactor::kSrcAlphaSaturate;
+  };
+  u32 mask = 0;
+  u32 unemulated_mask = 0;
+  for (u32 i = 0; i < 4; ++i) {
+    if (!((normalized_color_mask >> (4 * i)) & 0b1111)) {
+      continue;
+    }
+    const auto blend_control =
+        regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]);
+    const bool color_min_max = blend_control.color_comb_fcn == xenos::BlendOp::kMin ||
+                               blend_control.color_comb_fcn == xenos::BlendOp::kMax;
+    const bool alpha_min_max = blend_control.alpha_comb_fcn == xenos::BlendOp::kMin ||
+                               blend_control.alpha_comb_fcn == xenos::BlendOp::kMax;
+    const bool color_blend_reads_src_alpha =
+        !color_min_max && (reads_src_alpha(blend_control.color_srcblend) ||
+                           reads_src_alpha(blend_control.color_destblend));
+    // For the alpha channel, SRC_COLOR refers to the source alpha.
+    const bool alpha_src_is_src_alpha = blend_control.alpha_srcblend == xenos::BlendFactor::kSrcAlpha ||
+                                        blend_control.alpha_srcblend == xenos::BlendFactor::kSrcColor;
+    const bool color_emulated =
+        !color_min_max || ((blend_control.color_srcblend == xenos::BlendFactor::kSrcAlpha ||
+                            blend_control.color_srcblend == xenos::BlendFactor::kOne) &&
+                           blend_control.color_destblend == xenos::BlendFactor::kOne);
+    const bool alpha_emulated =
+        !alpha_min_max ||
+        (((alpha_src_is_src_alpha && !color_blend_reads_src_alpha) ||
+          blend_control.alpha_srcblend == xenos::BlendFactor::kOne) &&
+         blend_control.alpha_destblend == xenos::BlendFactor::kOne);
+    if (color_min_max && blend_control.color_srcblend == xenos::BlendFactor::kSrcAlpha) {
+      mask |= u32{1} << i;
+    }
+    if (alpha_min_max && alpha_src_is_src_alpha && !color_blend_reads_src_alpha) {
+      mask |= u32{1} << (4 + i);
+    }
+    if (!color_emulated || !alpha_emulated) {
+      unemulated_mask |= u32{1} << i;
+    }
+  }
+  if (out_unemulated_rt_mask) {
+    *out_unemulated_rt_mask = unemulated_mask;
+  }
+  return mask;
+}
+
 }  // namespace rex::gpu::draw_state

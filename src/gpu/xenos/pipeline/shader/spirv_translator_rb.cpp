@@ -807,6 +807,39 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
                                           id_vector_temp_),
               spv::NoPrecision));
 
+      // Apply SRC_ALPHA source factor for MIN/MAX blending (host MIN/MAX and FSI ignore factors).
+      {
+        id_vector_temp_.clear();
+        id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantMinMaxSrcAlpha));
+        spv::Id min_max_src_alpha = builder_->createLoad(
+            builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                        id_vector_temp_),
+            spv::NoPrecision);
+        auto flag_set = [&](u32 bit) {
+          return builder_->createBinOp(
+              spv::OpINotEqual, type_bool,
+              builder_->createBinOp(spv::OpBitwiseAnd, type_uint, min_max_src_alpha,
+                                    builder_->makeUintConstant(u32{1} << bit)),
+              const_uint_0_);
+        };
+        spv::Id src_alpha = builder_->createCompositeExtract(color, type_float, 3);
+        spv::Id const_float_1 = builder_->makeFloatConstant(1.0f);
+        spv::Id rgb_factor = builder_->createTriOp(spv::OpSelect, type_float,
+                                                   flag_set(color_target_index), src_alpha,
+                                                   const_float_1);
+        spv::Id alpha_factor = builder_->createTriOp(spv::OpSelect, type_float,
+                                                     flag_set(4 + color_target_index), src_alpha,
+                                                     const_float_1);
+        id_vector_temp_.clear();
+        id_vector_temp_.push_back(rgb_factor);
+        id_vector_temp_.push_back(rgb_factor);
+        id_vector_temp_.push_back(rgb_factor);
+        id_vector_temp_.push_back(alpha_factor);
+        color = builder_->CreateNoContractionBinOp(
+            spv::OpFMul, type_float4, color,
+            builder_->createCompositeConstruct(type_float4, id_vector_temp_));
+      }
+
       if (edram_fragment_shader_interlock_) {
         spv::Id fsi_color_written = builder_->createBinOp(
             spv::OpINotEqual, type_bool,

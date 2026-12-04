@@ -3506,6 +3506,27 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
       }
     }
   }
+  {
+    u32 unemulated_min_max_rts = 0;
+    const u32 min_max_src_alpha =
+        draw_state::GetMinMaxSrcAlphaMask(regs, normalized_color_mask, &unemulated_min_max_rts);
+    flags |= (min_max_src_alpha & 0xFu) << DXBCShaderTranslator::kSysFlagMinMaxSrcAlphaColor0Shift;
+    flags |= ((min_max_src_alpha >> 4) & 0xFu)
+             << DXBCShaderTranslator::kSysFlagMinMaxSrcAlphaAlpha0Shift;
+    if (unemulated_min_max_rts) {
+      static std::atomic<bool> logged_unemulated_min_max{false};
+      if (!logged_unemulated_min_max.load(std::memory_order_relaxed) &&
+          !logged_unemulated_min_max.exchange(true, std::memory_order_relaxed)) {
+        u32 rt_index = std::countr_zero(unemulated_min_max_rts);
+        auto blend_control = regs.Get<xenos::reg::RB_BLENDCONTROL>(
+            xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[rt_index]);
+        REXGPU_WARN(
+            "D3D12: MIN/MAX blending with unemulated blend factors (RB_BLENDCONTROL{} = {:08X}); "
+            "only SRC_ALPHA or ONE source with ONE destination is emulated (logged once)",
+            rt_index, blend_control.value);
+      }
+    }
+  }
   if (edram_rov_used && depth_stencil_enabled) {
     flags |= DXBCShaderTranslator::kSysFlagROVDepthStencil;
     if (normalized_depth_control.z_enable) {

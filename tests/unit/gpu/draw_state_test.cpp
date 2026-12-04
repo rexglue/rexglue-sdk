@@ -104,3 +104,39 @@ REX_TEST_CASE("The normalized depth control of a never passing test is unchanged
   CHECK(normalized.z_enable == 1);
   CHECK(normalized.zfunc == CompareFunction::kNever);
 }
+
+REX_TEST_CASE("GetMinMaxSrcAlphaMask flags SRC_ALPHA min/max targets and guards additive color",
+              "[gpu][draw_state]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+
+  auto regs = std::make_unique<RegisterFile>();
+  reg::RB_BLENDCONTROL bc0{};
+  bc0.color_comb_fcn = BlendOp::kMax;
+  bc0.color_srcblend = BlendFactor::kSrcAlpha;
+  bc0.color_destblend = BlendFactor::kOne;
+  bc0.alpha_comb_fcn = BlendOp::kMin;
+  bc0.alpha_srcblend = BlendFactor::kSrcColor;  // SRC_COLOR means source alpha for alpha channel.
+  bc0.alpha_destblend = BlendFactor::kOne;
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] = bc0.value;
+
+  // RT1: additive color reading SRC_ALPHA + alpha MAX with SRC_ALPHA must NOT pre-multiply alpha.
+  reg::RB_BLENDCONTROL bc1{};
+  bc1.color_comb_fcn = BlendOp::kAdd;
+  bc1.color_srcblend = BlendFactor::kSrcAlpha;
+  bc1.color_destblend = BlendFactor::kOneMinusSrcAlpha;
+  bc1.alpha_comb_fcn = BlendOp::kMax;
+  bc1.alpha_srcblend = BlendFactor::kSrcAlpha;
+  bc1.alpha_destblend = BlendFactor::kOne;
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[1]] = bc1.value;
+
+  rex::u32 unemulated = 0;
+  const rex::u32 mask = rex::gpu::draw_state::GetMinMaxSrcAlphaMask(*regs, 0x00FFu, &unemulated);
+  CHECK(mask == ((1u << 0) | (1u << 4)));
+  CHECK(unemulated == (1u << 1));
+
+  // Masked-out RT0 is ignored.
+  unemulated = 0;
+  CHECK(rex::gpu::draw_state::GetMinMaxSrcAlphaMask(*regs, 0x00F0u, &unemulated) == 0u);
+  CHECK(unemulated == (1u << 1));
+}
