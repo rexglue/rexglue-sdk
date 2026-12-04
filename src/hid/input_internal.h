@@ -270,6 +270,8 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
   const std::atomic<bool>& focused_;
   mutable std::mutex mutex_;
   std::array<std::vector<KeyChord>, kBindCount> binds_;
+  /** Modifiers bound as keys on their own, which no chord counts as held. */
+  KeyModifiers plain_modifiers_ = KeyModifiers::kNone;
   u32 bind_generation_ = 0;
   bool key_down_[256] = {};
   u16 pressed_ = 0;
