@@ -1377,12 +1377,15 @@ class PosixCondition<Thread> : public PosixConditionBase {
       *out_previous_suspend_count = suspend_count_;
     }
     --suspend_count_;
-    if (suspend_count_ == 0 && (state_ == State::kSuspended || state_ == State::kFinished)) {
+    if (suspend_count_ == 0) {
       if (state_ == State::kSuspended) {
         state_ = State::kRunning;
       }
-      // Async signal safe wakeup for WaitSuspended().
-      sem_post(GetSuspendSemPtr());
+      if (token_owed_) {
+        token_owed_ = false;
+        // Async signal safe wakeup for WaitSuspended().
+        sem_post(GetSuspendSemPtr());
+      }
     }
     state_signal_.notify_all();
     return true;
@@ -1401,18 +1404,29 @@ class PosixCondition<Thread> : public PosixConditionBase {
     if (out_previous_suspend_count) {
       *out_previous_suspend_count = suspend_count_;
     }
+    const State prev_state = state_;
     state_ = State::kSuspended;
     const bool already_suspended = suspend_count_++ > 0;
     if (is_current_thread) {
-      lock.unlock();
-      WaitSuspended();
+      if (!already_suspended) {
+        token_owed_ = true;
+        lock.unlock();
+        WaitSuspended();
+      }
       return true;
     }
     if (already_suspended) {
       return true;
     }
     park_requests_.fetch_add(1, std::memory_order_acq_rel);
-    return pthread_kill(thread_, GetSystemSignal(SignalType::kThreadSuspend)) == 0;
+    if (pthread_kill(thread_, GetSystemSignal(SignalType::kThreadSuspend)) != 0) {
+      park_requests_.fetch_sub(1, std::memory_order_acq_rel);
+      --suspend_count_;
+      state_ = prev_state;
+      return false;
+    }
+    token_owed_ = true;
+    return true;
   }
 
   bool SuspendIf(Thread::RedirectFilter filter, void* context) {
@@ -1432,6 +1446,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
       }
       suspend_count_ = 1;
       state_ = State::kSuspended;
+      token_owed_ = true;
       suspend_filter_ = filter;
       suspend_filter_context_ = context;
       suspend_result_.store(kRedirectWaiting, std::memory_order_relaxed);
@@ -1439,6 +1454,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
       if (pthread_kill(thread_, GetSystemSignal(SignalType::kThreadSuspend)) != 0) {
         suspend_pending_.store(false, std::memory_order_relaxed);
         suspend_count_ = 0;
+        token_owed_ = false;
         state_ = State::kRunning;
         return false;
       }
@@ -1456,6 +1472,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
     }
     std::unique_lock lock(state_mutex_);
     suspend_count_ = 0;
+    token_owed_ = false;
     state_ = State::kRunning;
     return false;
   }
@@ -1588,6 +1605,8 @@ class PosixCondition<Thread> : public PosixConditionBase {
   int exit_code_;
   State state_;       /**< Protected by state_mutex_. */
   u32 suspend_count_; /**< Protected by state_mutex_. */
+  /** True when a WaitSuspended() consumer will drain one suspend_sem_ token on 1 -> 0 Resume. */
+  bool token_owed_ = false;
 #if defined(__APPLE__)
   sem_t* suspend_sem_ = SEM_FAILED;
   sem_t* GetSuspendSemPtr() { return suspend_sem_; }

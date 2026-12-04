@@ -11,8 +11,10 @@
 #include "rex_test.h"
 
 #include <atomic>
+#include <chrono>
 #include <latch>
 #include <memory>
+#include <thread>
 
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
@@ -45,4 +47,46 @@ REX_TEST_CASE("Thread start data runs once and is freed once", "[base][thread]")
   }
   CHECK(ran.load() == 1);
   CHECK(freed.load() == 1);
+}
+
+REX_TEST_CASE("A thread created suspended and resumed still pauses on its next Suspend",
+              "[base][thread]") {
+  std::atomic<bool> started{false};
+  std::atomic<bool> stop{false};
+  std::atomic<rex::u64> ticks{0};
+
+  rex::platform::Thread::CreationParameters params{};
+  params.create_suspended = true;
+  auto thread = rex::platform::Thread::Create(params, [&] {
+    started.store(true, std::memory_order_release);
+    while (!stop.load(std::memory_order_relaxed)) {
+      ticks.fetch_add(1, std::memory_order_relaxed);
+      std::this_thread::yield();
+    }
+  });
+  REQUIRE(thread != nullptr);
+
+  rex::u32 prev_count = 0;
+  REQUIRE(thread->Resume(&prev_count));
+  CHECK(prev_count == 1);
+
+  const auto start_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!started.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < start_deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE(started.load(std::memory_order_acquire));
+
+  REQUIRE(thread->Suspend(&prev_count));
+  CHECK(prev_count == 0);
+  // Allow any in-flight suspend signal to take effect, then verify the counter stops advancing.
+  std::this_thread::sleep_for(std::chrono::milliseconds(15));
+  const rex::u64 paused_at = ticks.load(std::memory_order_relaxed);
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  CHECK(ticks.load(std::memory_order_relaxed) == paused_at);
+
+  stop.store(true, std::memory_order_relaxed);
+  REQUIRE(thread->Resume(&prev_count));
+  CHECK(prev_count == 1);
+  REQUIRE(rex::platform::Wait(thread.get(), false) == rex::platform::WaitResult::kSuccess);
 }
