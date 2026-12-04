@@ -38,6 +38,21 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: Read the release notes from the release pull request
+        if: inputs.publish_mode == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          gh api "repos/${{ github.repository }}/commits/${sha}/pulls" \
+            --jq '[.[] | select(.head.ref == "release/${{ github.ref_name }}")] | first | .body // empty' \
+            > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "error: no pull request from release/${{ github.ref_name }} contains ${sha}" >&2
+            exit 1
+          fi
+
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
         with:
@@ -96,7 +111,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: out/install/rexglue-sdk-*-${{ inputs.platform }}.zip
-          generate_release_notes: true
+          body_path: release-notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
