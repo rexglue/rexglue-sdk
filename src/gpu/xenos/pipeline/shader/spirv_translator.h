@@ -201,7 +201,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     i32 vertex_base_index;
     u32 vertex_index_reset;
     u32 compute_memexport_vertex_count;
-    f32 user_clip_planes[6][4];
+    alignas(16) f32 user_clip_planes[6][4];
 
     f32 ndc_scale[3];
     f32 point_vertex_diameter_min;
@@ -219,7 +219,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Post swizzle TextureSign per byte for each needed component of the 32 used texture
      * fetch constants.
      */
-    u32 texture_swizzled_signs[8];
+    alignas(16) u32 texture_swizzled_signs[8];
 
     /**
      * Component swizzle applied in the shader when imageViewFormatSwizzle is unsupported,
