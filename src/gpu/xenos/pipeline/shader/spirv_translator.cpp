@@ -1275,8 +1275,7 @@ void SPIRVShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartIns
   for (unsigned int i = 0; i < 3; ++i) {
     id_vector_temp_.push_back(builder_->createCompositeExtract(loop_count_stack_old, type_uint, i));
   }
-  builder_->createStore(builder_->createCompositeConstruct(type_uint4, id_vector_temp_),
-                        var_main_loop_count_);
+  spv::Id loop_count_stack_new = builder_->createCompositeConstruct(type_uint4, id_vector_temp_);
 
   spv::Id address_relative_stack_old =
       builder_->createLoad(var_main_loop_address_, spv::NoPrecision);
@@ -1296,8 +1295,8 @@ void SPIRVShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartIns
   if (instr.is_repeat) {
     id_vector_temp_[0] = id_vector_temp_[1];
   }
-  builder_->createStore(builder_->createCompositeConstruct(type_int4, id_vector_temp_),
-                        var_main_loop_address_);
+  spv::Id address_relative_stack_new =
+      builder_->createCompositeConstruct(type_int4, id_vector_temp_);
 
   spv::Block& head_block = *builder_->getBuildPoint();
   spv::Id loop_count_zero =
@@ -1323,6 +1322,8 @@ void SPIRVShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartIns
   main_switch_next_pc_phi_operands_.push_back(builder_->getBuildPoint()->getId());
   builder_->createBranch(main_loop_continue_);
   builder_->setBuildPoint(&body_block);
+  builder_->createStore(loop_count_stack_new, var_main_loop_count_);
+  builder_->createStore(address_relative_stack_new, var_main_loop_address_);
 }
 
 void SPIRVShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruction& instr) {

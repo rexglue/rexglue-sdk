@@ -15,6 +15,8 @@
 #include <bit>
 #include <cstring>
 #include <set>
+#include <span>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -32,13 +34,8 @@ using rex::u32;
 
 constexpr u32 kExecEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExecEnd);
 
-/** Translates a pixel shader of one exec_end with one ALU instruction, all features on. */
-std::vector<u32> TranslatePixelAlu(const std::array<u32, 3>& alu) {
-  std::array<u32, 6> ucode{};
-  ucode[0] = 1 | (1 << 12);
-  ucode[1] = kExecEnd << 12;
-  std::copy(alu.begin(), alu.end(), ucode.begin() + 3);
-
+/** Translates pixel shader ucode with all features on. */
+std::vector<u32> Translate(std::span<const u32> ucode) {
   rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
                                              true, false);
   rex::gpu::SPIRVShader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
@@ -52,6 +49,116 @@ std::vector<u32> TranslatePixelAlu(const std::array<u32, 3>& alu) {
   std::vector<u32> words(binary.size() / sizeof(u32));
   std::memcpy(words.data(), binary.data(), words.size() * sizeof(u32));
   return words;
+}
+
+/** Translates a pixel shader of one exec_end with one ALU instruction. */
+std::vector<u32> TranslatePixelAlu(const std::array<u32, 3>& alu) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  std::copy(alu.begin(), alu.end(), ucode.begin() + 3);
+  return Translate(ucode);
+}
+
+constexpr u32 kLoopStart = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kLoopStart);
+constexpr u32 kLoopEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kLoopEnd);
+constexpr u32 kExec = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExec);
+constexpr u32 kMax = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMax);
+
+/**
+ * Translates a pixel shader of one loop over one ALU instruction, max r0, r0, r0: loop_start,
+ * exec, loop_end, then exec_end.
+ */
+std::vector<u32> TranslatePixelLoop() {
+  std::array<u32, 9> ucode{};
+  // loop_start i0, L3 and exec 2, 1.
+  ucode[0] = 3;
+  ucode[1] = (kLoopStart << 12) | ((2 | (1 << 12)) << 16);
+  ucode[2] = kExec << 28;
+  // loop_end i0, L1 and exec_end 2, 0. An exec address is never below the end of control flow.
+  ucode[3] = 1;
+  ucode[4] = (kLoopEnd << 12) | (2 << 16);
+  ucode[5] = kExecEnd << 28;
+  ucode[6] = 0b1111 << 16;
+  ucode[8] = (kMax << 24) | (u32{0b111} << 29);
+  return Translate(ucode);
+}
+
+/** Returns the text of an OpName's string operand, which starts at word `first`. */
+std::string NameString(const std::vector<u32>& words, size_t first, size_t end) {
+  std::string name;
+  for (size_t i = first; i < end; ++i) {
+    for (u32 byte = 0; byte < 4; ++byte) {
+      const char c = static_cast<char>((words[i] >> (byte * 8)) & 0xFF);
+      if (!c) {
+        return name;
+      }
+      name.push_back(c);
+    }
+  }
+  return name;
+}
+
+struct LoopStartBranch {
+  bool found = false;
+  bool pushes_before_branch = false;
+  bool pushes_anywhere = false;
+};
+
+/**
+ * Finds the block that branches on whether a loop's count, extracted from its loop constant, is
+ * 0, and whether that block stores to the loop count or aL stack before branching.
+ */
+LoopStartBranch FindLoopStartBranch(const std::vector<u32>& words) {
+  constexpr u32 kOpName = 5;
+  constexpr u32 kOpTypeInt = 21;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpStore = 62;
+  constexpr u32 kOpIEqual = 170;
+  constexpr u32 kOpBitFieldUExtract = 203;
+  constexpr u32 kOpLabel = 248;
+  constexpr u32 kOpBranchConditional = 250;
+
+  std::set<u32> loop_stacks;
+  std::set<u32> uint_types;
+  std::set<u32> uint_zeros;
+  std::set<u32> extracts;
+  std::set<u32> count_is_zero;
+  LoopStartBranch result;
+  bool block_pushes = false;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpName) {
+      const std::string name = NameString(words, i + 2, i + count);
+      if (name == "xe_var_loop_count" || name == "xe_var_loop_address") {
+        loop_stacks.insert(words[i + 1]);
+      }
+    } else if (opcode == kOpTypeInt && words[i + 3] == 0) {
+      uint_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && count == 4 && uint_types.contains(words[i + 1]) &&
+               words[i + 3] == 0) {
+      uint_zeros.insert(words[i + 2]);
+    } else if (opcode == kOpBitFieldUExtract) {
+      extracts.insert(words[i + 2]);
+    } else if (opcode == kOpIEqual && extracts.contains(words[i + 3]) &&
+               uint_zeros.contains(words[i + 4])) {
+      count_is_zero.insert(words[i + 2]);
+    } else if (opcode == kOpLabel) {
+      block_pushes = false;
+    } else if (opcode == kOpStore && loop_stacks.contains(words[i + 1])) {
+      block_pushes = true;
+      result.pushes_anywhere = true;
+    } else if (opcode == kOpBranchConditional && count_is_zero.contains(words[i + 1])) {
+      result.found = true;
+      result.pushes_before_branch |= block_pushes;
+    }
+    i += count;
+  }
+  return result;
 }
 
 /**
@@ -124,4 +231,12 @@ REX_TEST_CASE("A vector kill writes 1 when it kills and 0 when it doesn't",
   constexpr u32 kKillEq = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kKillEq);
   CHECK(SelectsKillCondition(TranslatePixelAlu(
       {1 | (0b0001 << 16), 0, (1 << 8) | (kKillEq << 24) | (u32{1} << 30) | (u32{1} << 31)})));
+}
+
+REX_TEST_CASE("A loop start skips a loop with a count of 0 before it pushes the loop stacks",
+              "[gpu][shader][spirv]") {
+  const LoopStartBranch branch = FindLoopStartBranch(TranslatePixelLoop());
+  REQUIRE(branch.found);
+  CHECK(branch.pushes_anywhere);
+  CHECK_FALSE(branch.pushes_before_branch);
 }
