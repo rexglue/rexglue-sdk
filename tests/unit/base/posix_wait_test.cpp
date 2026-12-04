@@ -394,3 +394,21 @@ REX_TEST_CASE("A set and an immediate reset wake a thread blocked on a manual re
   }
 }
 #endif
+
+REX_TEST_CASE("An event reports the state it had before a set, a reset or a pulse",
+              "[base][posix_wait]") {
+  for (const bool manual_reset : {true, false}) {
+    INFO((manual_reset ? "manual reset" : "auto reset"));
+    auto event =
+        manual_reset ? Event::CreateManualResetEvent(false) : Event::CreateAutoResetEvent(false);
+    CHECK_FALSE(event->Set());
+    CHECK(event->Set());
+    CHECK(event->Reset());
+    CHECK_FALSE(event->Reset());
+    CHECK_FALSE(event->Pulse());
+    event->Set();
+    CHECK(event->Pulse());
+    // The pulse left the event clear.
+    CHECK(rex::platform::Wait(event.get(), false, 0ms) == WaitResult::kTimeout);
+  }
+}

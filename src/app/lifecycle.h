@@ -58,19 +58,6 @@ void SetRelaunchForTest(RelaunchFunction relaunch, bool can_relaunch);
 /** Reports whether a relaunch may run. */
 bool CanRelaunchProcess();
 
-using StartupBoxFunction = void (*)(MessageType type, std::string_view message);
-
-/**
- * Replaces the message box of a failed startup for tests.
- *
- * @param box Function to call, or nullptr for rex::ShowMessageBox.
- */
-void SetStartupBoxForTest(StartupBoxFunction box);
-
-/** Shows the message box of a failed startup through rex::ShowMessageBox or the test replacement.
- */
-void ShowStartupBox(MessageType type, std::string_view message);
-
 /**
  * Sets the app that ran rex::Init last.
  *

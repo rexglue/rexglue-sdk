@@ -48,6 +48,7 @@ void UIModule::Disconnect() {
   settings_->Unregister(system_->GetSettings());
   logger_->RemoveCategories(log::kUILog);
   retired_ = true;
+  ::rex::detail::ForgetAppInterfaces();
   info_ = nullptr;
   settings_ = nullptr;
   logger_ = nullptr;

@@ -166,6 +166,18 @@ Result<::PPCFunc*> TitleRuntime::FindFunction(u32 address) const {
   return func;
 }
 
+Result<u32> TitleRuntime::AllocateThunk(::PPCFunc* func) {
+  kernel::FunctionDispatcher* dispatcher = state_->GetFunctionDispatcher();
+  if (!dispatcher) {
+    return Err<u32>(ErrorCategory::kRuntime, "no title is loaded");
+  }
+  const u32 address = dispatcher->AllocateThunk(func, 0);
+  if (address == 0) {
+    return Err<u32>(ErrorCategory::kRuntime, "the thunk could not be allocated");
+  }
+  return address;
+}
+
 TitlePaths& TitleRuntime::GetTitlePaths() {
   return rex::kernel::GetTitlePaths();
 }

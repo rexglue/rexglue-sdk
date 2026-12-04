@@ -81,6 +81,15 @@ REX_API std::filesystem::path GetUserFolder();
 [[nodiscard]] REX_API bool IsDirectoryWritable(const std::filesystem::path& dir);
 
 /**
+ * Reports whether a name is a Windows device name. Takes the name without its extension, ignores
+ * trailing spaces and compares ignoring ASCII case. The result does not depend on the host.
+ *
+ * @param stem The name without its extension.
+ * @return True for CON, PRN, AUX and NUL, and for COM1 to COM9 and LPT1 to LPT9.
+ */
+[[nodiscard]] REX_API bool IsDeviceName(std::string_view stem);
+
+/**
  * Turns a name into a folder name that is safe on every host. Removes control characters and
  * reserved punctuation, trims spaces and dots, and appends an underscore to Windows device names
  * such as CON or COM1.

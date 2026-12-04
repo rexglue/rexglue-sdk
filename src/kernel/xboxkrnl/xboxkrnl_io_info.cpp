@@ -188,11 +188,20 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
   REX_KERNEL_LOOKUP(file, FileObject, file_handle);
 
   X_STATUS result = X_STATUS_SUCCESS;
-  u32 out_length;
+  u32 out_length = 0;
 
   switch (info_class) {
     case XFileBasicInformation: {
       auto info = info_ptr.As<X_FILE_BASIC_INFORMATION*>();
+      // As on the console, a file keeps none of the attributes it is given, and refuses the
+      // directory bit.
+      constexpr u32 kDirectoryAttribute =
+          std::to_underlying(filesystem::FileAttributes::kDirectory);
+      if ((info->attributes & kDirectoryAttribute) &&
+          !(std::to_underlying(file->file->GetInfo().attributes) & kDirectoryAttribute)) {
+        result = X_STATUS_INVALID_PARAMETER;
+        break;
+      }
 
       filesystem::FileTimes times;
       if (info->creation_time) {
@@ -205,15 +214,8 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
         times.write = info->last_write_time;
       }
 
-      bool basic_result = true;
-      if (times.create || times.access || times.write) {
-        basic_result &= file->file->SetTimes(times).has_value();
-      }
-      basic_result &= file->file
-                          ->SetAttributes(static_cast<filesystem::FileAttributes>(
-                              static_cast<u32>(info->attributes)))
-                          .has_value();
-      if (!basic_result) {
+      if ((times.create || times.access || times.write) &&
+          !file->file->SetTimes(times).has_value()) {
         result = X_STATUS_UNSUCCESSFUL;
       }
 

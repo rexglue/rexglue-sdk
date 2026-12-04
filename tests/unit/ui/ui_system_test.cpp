@@ -23,6 +23,7 @@
 #include <imgui.h>
 
 #include <rex/hid/input_system.h>
+#include <rex/platform/process.h>
 #include <rex/platform/lock_order.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
@@ -67,6 +68,15 @@ class TextBoxDialog final : public rex::ui::DialogBase {
 
  private:
   char text_[32] = {};
+};
+
+class ExclusiveDialog final : public rex::ui::DialogBase {
+ public:
+  bool wants = true;
+
+  bool Draw(ImGuiIO&) override { return true; }
+
+  bool WantsExclusiveInput() const override { return wants; }
 };
 
 class ClosingDialog final : public rex::ui::DialogBase {
@@ -176,17 +186,56 @@ REX_TEST_CASE("headless loop runs", "[ui]") {
   app.Shutdown();
 }
 
-REX_TEST_CASE("message box logs when headless", "[ui]") {
+namespace {
+
+std::vector<std::string> g_platform_boxes;
+
+void RecordPlatformBox(rex::MessageType, std::string_view message) {
+  g_platform_boxes.emplace_back(message);
+}
+
+struct PlatformBoxScope {
+  PlatformBoxScope() {
+    g_platform_boxes.clear();
+    previous = rex::detail::SetMessageBoxForTest(&RecordPlatformBox);
+  }
+  ~PlatformBoxScope() { rex::detail::SetMessageBoxForTest(previous); }
+
+  rex::detail::MessageBoxFunction previous;
+};
+
+}  // namespace
+
+REX_TEST_CASE("message box falls back to the platform box when headless", "[ui]") {
+  PlatformBoxScope boxes;
   UIApp app(false);
   REQUIRE(app.Start());
   rex::ui::IUISystem& ui = app.GetUI();
+  REQUIRE(ui.IsHeadless());
   ui.ShowMessage(rex::MessageType::kError, "Title", "Body");
   CHECK(g_ui.boxes.empty());
+  REQUIRE(g_platform_boxes.size() == 1);
+  CHECK(g_platform_boxes[0] == "Title\n\nBody");
   rex::ui::ChoiceConfig choice;
   choice.title = "Title";
   choice.body = "Body";
   CHECK_FALSE(ui.ShowChoice(choice));
   CHECK(g_ui.boxes.empty());
+  app.Shutdown();
+}
+
+REX_TEST_CASE("message box shows nothing when ui.driver is none", "[ui]") {
+  PlatformBoxScope boxes;
+  UIApp app(false);
+  app.configure = [](rex::ui::IUISystem& ui) {
+    CHECK(ui.GetSettings().driver.SetText(rex::SettingLayer::kTitle, "none"));
+  };
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  REQUIRE(ui.IsHeadless());
+  ui.ShowMessage(rex::MessageType::kError, "Title", "Body");
+  CHECK(g_ui.boxes.empty());
+  CHECK(g_platform_boxes.empty());
   app.Shutdown();
 }
 
@@ -395,6 +444,35 @@ REX_TEST_CASE("an overlay with keyboard focus hides keys from the title", "[ui]"
   CHECK(listener.key_downs == 1);
   CHECK(app.GetInput().IsKeyDown(rex::VirtualKey::kB));
   listener_guard.Reset();
+  app.Shutdown();
+}
+
+REX_TEST_CASE("an added dialog that wants exclusive input holds the input block", "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  CHECK_FALSE(ui.IsExclusiveInputActive());
+  ExclusiveDialog dialog;
+  auto guard = ui.AddDialog(dialog);
+  CHECK(ui.IsExclusiveInputActive());
+  guard.Reset();
+  CHECK_FALSE(ui.IsExclusiveInputActive());
+  app.Shutdown();
+}
+
+REX_TEST_CASE("an added dialog releases the input block when it stops wanting exclusive input",
+              "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  ExclusiveDialog dialog;
+  auto guard = ui.AddDialog(dialog);
+  REQUIRE(ui.IsExclusiveInputActive());
+  dialog.wants = false;
+  NullRenderer renderer;
+  ui.DrawOverlays(renderer);
+  CHECK_FALSE(ui.IsExclusiveInputActive());
+  guard.Reset();
   app.Shutdown();
 }
 

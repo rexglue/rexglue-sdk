@@ -20,6 +20,7 @@
 #include <rex/ui/ui_event.h>
 #include <rex/platform.h>
 #include <rex/settings_registry.h>
+#include <rex/string/text.h>
 
 #include "ui/sdl3/message_box.h"
 #include "ui/sdl3/sdl_helper.h"
@@ -396,7 +397,8 @@ struct SDL3UIDriver::State {
         break;
       case SDL_EVENT_DROP_FILE:
         if (event.drop.windowID == window_id) {
-          FileDropEvent e(std::filesystem::path(event.drop.data));
+          // SDL gives the dropped file's name as UTF-8.
+          FileDropEvent e(rex::string::to_path(event.drop.data));
           Deliver(e);
         }
         break;
@@ -561,7 +563,12 @@ void SDL3UIDriver::SetLimits(u32 min_width, u32 min_height, AspectRatio ratio) {
   }
   SDL_SetWindowMinimumSize(s.window, static_cast<int>(min_width), static_cast<int>(min_height));
   const f32 value = RatioOf(ratio);
-  SDL_SetWindowAspectRatio(s.window, value, value);
+  f32 min_aspect = 0.0f;
+  f32 max_aspect = 0.0f;
+  SDL_GetWindowAspectRatio(s.window, &min_aspect, &max_aspect);
+  if (min_aspect != value || max_aspect != value) {
+    SDL_SetWindowAspectRatio(s.window, value, value);
+  }
 }
 
 void SDL3UIDriver::SetFullscreen(bool fullscreen, bool exclusive, i32 monitor, u32 mode_width,
@@ -784,7 +791,7 @@ std::vector<Monitor> SDL3UIDriver::GetDisplays() {
   return GetSDLDisplays();
 }
 
-std::vector<HostLocale> SDL3UIDriver::GetPreferredLocales() {
+std::vector<platform::HostLocale> SDL3UIDriver::GetPreferredLocales() {
   return GetSDLPreferredLocales();
 }
 

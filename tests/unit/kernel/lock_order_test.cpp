@@ -17,6 +17,7 @@
 #include <shared_mutex>
 #include <thread>
 
+#include <rex/logging/log_category.h>
 #include <rex/platform/lock_order.h>
 
 using rex::platform::LockRank;
@@ -84,6 +85,34 @@ REX_TEST_CASE("a leaf lock may follow any lock and nothing may follow a leaf",
     std::lock_guard object_lock(object);
     CHECK(g_violations == 1);
   }
+  rex::platform::SetLockOrderHandler(previous);
+}
+
+REX_TEST_CASE("logging while a leaf lock is held is reported", "[kernel][lock_order]") {
+#ifndef REXGLUE_LOCK_RANK_CHECKS
+  SKIP("lock order is checked in debug builds only");
+#endif
+  g_violations = 0;
+  auto previous = rex::platform::SetLockOrderHandler(&CountViolation);
+  RankedMutex registry(lock_rank::kThreadRegistry);
+  RankedMutex leaf(LockRank::kLeaf);
+  {
+    std::lock_guard registry_lock(registry);
+    REXSYS_ERROR("logged under a lock below the leaf rank");
+    CHECK(g_violations == 0);
+    CHECK_FALSE(rex::platform::IsLeafLockHeld());
+  }
+  {
+    std::lock_guard leaf_lock(leaf);
+    CHECK(rex::platform::IsLeafLockHeld());
+    REXSYS_ERROR("logged under a leaf lock");
+    CHECK(g_violations == 1);
+    REXSYS_CRITICAL("a critical line before the process stops is not reported");
+    CHECK(g_violations == 1);
+  }
+  CHECK_FALSE(rex::platform::IsLeafLockHeld());
+  REXSYS_ERROR("logged after the leaf lock is released");
+  CHECK(g_violations == 1);
   rex::platform::SetLockOrderHandler(previous);
 }
 

@@ -29,7 +29,7 @@ On an ARM machine use the `linux-arm64` preset and its folder. The first run bui
 Before you run, get clean figures with these steps.
 
 - Close other programs, and stop downloads and updates.
-- Plug in a laptop and use the high performance power mode.
+- Plug in a laptop and use the high performance power mode. A balanced power plan parks idle cores, and a benchmark that wakes a waiting thread then measures the wake of the core.
 - Use a Release build only. A Debug build prints a warning and gives figures that say nothing about the speed of the SDK.
 - Run without a debugger attached.
 - Leave the machine alone until the run ends.

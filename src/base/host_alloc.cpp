@@ -241,7 +241,7 @@ Header* HeaderOf(void* ptr) noexcept {
   return reinterpret_cast<Header*>(static_cast<u8*>(ptr) - kHeaderSize);
 }
 
-[[maybe_unused]] void ReportError(detail::BlockError error, const void* ptr) noexcept {
+void ReportError(detail::BlockError error, const void* ptr) noexcept {
   if (auto handler = g_error_handler.load(std::memory_order_relaxed)) {
     handler(error, ptr);
     return;
@@ -409,11 +409,11 @@ void DeleteBlock(void* ptr, size_t size, AllocType type) noexcept {
     return;
   }
   Header* header = HeaderOf(ptr);
+  if (reinterpret_cast<uintptr_t>(ptr) % kHeaderSize != 0 || header->magic != kLiveMagic) {
+    ReportError(BlockError::kForeignPointer, ptr);
+    return;
+  }
   if constexpr (kChecks) {
-    if (reinterpret_cast<uintptr_t>(ptr) % kHeaderSize != 0 || header->magic != kLiveMagic) {
-      ReportError(BlockError::kForeignPointer, ptr);
-      return;
-    }
     const AllocType made = static_cast<AllocType>((header->packed >> 56) & 0x7F);
     if (made != type && made != AllocType::kRaw && type != AllocType::kRaw) {
       ReportError(BlockError::kTypeMismatch, ptr);
@@ -432,8 +432,8 @@ void DeleteBlock(void* ptr, size_t size, AllocType type) noexcept {
     ReportFree(ptr, tag);
   }
 #endif
+  header->magic = kFreedMagic;
   if constexpr (kChecks) {
-    header->magic = kFreedMagic;
     std::memset(ptr, kFreedFill, block_size);
   }
   CountFree(tag, block_size);

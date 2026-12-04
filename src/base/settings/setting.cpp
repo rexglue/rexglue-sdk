@@ -9,7 +9,10 @@
  */
 
 #include <algorithm>
+#include <cmath>
+#include <exception>
 #include <format>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -113,8 +116,18 @@ void RunPending(std::span<const std::shared_ptr<detail::SettingWatch>> first = {
     queue.next = 0;
     queue.deliveries.clear();
   });
+  std::exception_ptr failure;
+  const auto deliver = [&failure](detail::SettingWatch& watch) {
+    try {
+      watch.Deliver();
+    } catch (...) {
+      if (!failure) {
+        failure = std::current_exception();
+      }
+    }
+  };
   for (const auto& watch : first) {
-    watch->Deliver();
+    deliver(*watch);
   }
   while (queue.next < queue.pending.size()) {
     // A copy, since the call may queue a watch and move the list.
@@ -126,9 +139,12 @@ void RunPending(std::span<const std::shared_ptr<detail::SettingWatch>> first = {
     if (CountDelivery(watch.get()) > kMaxChangeRounds) {
       REXSYS_ERROR("setting change calls stopped after {} calls of the watch of {}",
                    kMaxChangeRounds, NameWatch(watch.get()));
-      return;
+      continue;
     }
-    watch->Deliver();
+    deliver(*watch);
+  }
+  if (failure) {
+    std::rethrow_exception(failure);
   }
 }
 
@@ -153,6 +169,46 @@ struct ChangeCall {
   ChangeCall(const ChangeCall&) = delete;
   ChangeCall& operator=(const ChangeCall&) = delete;
 };
+
+template <typename T>
+bool IsBelow(T value, f64 limit) {
+  if constexpr (std::numeric_limits<T>::digits <= std::numeric_limits<f64>::digits) {
+    return static_cast<f64>(value) < limit;
+  } else {
+    if (limit <= static_cast<f64>(std::numeric_limits<T>::lowest())) {
+      return false;
+    }
+    if (limit >= static_cast<f64>(std::numeric_limits<T>::max())) {
+      return true;
+    }
+    return value < static_cast<T>(std::ceil(limit));
+  }
+}
+
+template <typename T>
+bool IsAbove(T value, f64 limit) {
+  if constexpr (std::numeric_limits<T>::digits <= std::numeric_limits<f64>::digits) {
+    return static_cast<f64>(value) > limit;
+  } else {
+    if (limit >= static_cast<f64>(std::numeric_limits<T>::max())) {
+      return false;
+    }
+    if (limit < static_cast<f64>(std::numeric_limits<T>::lowest())) {
+      return true;
+    }
+    return value > static_cast<T>(std::floor(limit));
+  }
+}
+
+template <typename T>
+bool IsListed(const std::vector<std::string>& allowed, const T& value) {
+  if (allowed.empty())
+    return true;
+  return std::ranges::any_of(allowed, [&](const std::string& entry) {
+    T parsed{};
+    return detail::ParseSetting(entry, parsed) && parsed == value;
+  });
+}
 
 }  // namespace
 
@@ -391,7 +447,7 @@ SettingBase::~SettingBase() {
     }
   }
   SettingOwner::State& owner = *state_->owner->state_;
-  if (owner.registered) {
+  if (owner.registered || owner.unregistered) {
     REX_SETTINGS().Detach(*this);
   }
   std::erase(owner.settings, this);
@@ -455,68 +511,82 @@ std::string SettingBase::GetDefaultText() const {
   return RenderDefault();
 }
 
+SettingEntry SettingBase::GetEntry() const {
+  return ReadEntry();
+}
+
 Result<void> SettingBase::Check(std::string_view text) const {
   const auto fail = [&](std::string_view why) {
     return Err(ErrorCategory::kConfig, std::format("{}: '{}' {}", state_->name, text, why));
   };
-  f64 numeric = 0;
-  bool is_numeric = true;
+  const auto& c = state_->constraints;
+  bool below = false;
+  bool above = false;
+  bool listed = true;
+  const auto bound = [&](auto value) {
+    below = c.min && IsBelow(value, *c.min);
+    above = c.max && IsAbove(value, *c.max);
+  };
   switch (state_->type) {
     case SettingType::kBool: {
       bool v;
-      is_numeric = false;
       if (!detail::ParseSetting(text, v))
         return fail("is not a boolean");
+      listed = IsListed(c.allowed, v);
       break;
     }
     case SettingType::kI32: {
       i32 v;
       if (!detail::ParseSetting(text, v))
         return fail("is not a 32 bit integer");
-      numeric = v;
+      listed = IsListed(c.allowed, v);
+      bound(v);
       break;
     }
     case SettingType::kI64: {
       i64 v;
       if (!detail::ParseSetting(text, v))
         return fail("is not a 64 bit integer");
-      numeric = static_cast<f64>(v);
+      listed = IsListed(c.allowed, v);
+      bound(v);
       break;
     }
     case SettingType::kU32: {
       u32 v;
       if (!detail::ParseSetting(text, v))
         return fail("is not an unsigned 32 bit integer");
-      numeric = v;
+      listed = IsListed(c.allowed, v);
+      bound(v);
       break;
     }
     case SettingType::kU64: {
       u64 v;
       if (!detail::ParseSetting(text, v))
         return fail("is not an unsigned 64 bit integer");
-      numeric = static_cast<f64>(v);
+      listed = IsListed(c.allowed, v);
+      bound(v);
       break;
     }
     case SettingType::kF64: {
       f64 v;
       if (!detail::ParseSetting(text, v))
         return fail("is not a number");
-      numeric = v;
+      listed = IsListed(c.allowed, v);
+      bound(v);
       break;
     }
     default:
-      is_numeric = false;
+      listed =
+          c.allowed.empty() || std::ranges::find(c.allowed, std::string(text)) != c.allowed.end();
       break;
   }
-  const auto& c = state_->constraints;
-  if (is_numeric) {
-    if (c.min && numeric < *c.min)
-      return fail(std::format("is below {}", *c.min));
-    if (c.max && numeric > *c.max)
-      return fail(std::format("is above {}", *c.max));
+  if (below) {
+    return fail(std::format("is below {}", c.min.value_or(0.0)));
   }
-  if (!c.allowed.empty() && state_->type == SettingType::kString &&
-      std::ranges::find(c.allowed, std::string(text)) == c.allowed.end()) {
+  if (above) {
+    return fail(std::format("is above {}", c.max.value_or(0.0)));
+  }
+  if (!listed) {
     return fail("is not an accepted value");
   }
   return Ok();
@@ -538,19 +608,18 @@ Result<void> SettingBase::Admit(SettingLayer layer, CommitKind kind) const {
   return Ok();
 }
 
-bool SettingBase::FinishCommit(SettingLayer layer, CommitKind kind, bool changed) {
+bool SettingBase::FinishCommit(SettingLayer layer, CommitKind kind, bool changed, bool differs) {
   state_->layer.store(kind == CommitKind::kWrite ? layer : SettingLayer::kDefault,
                       std::memory_order_release);
   if (kind == CommitKind::kEnd) {
     state_->restart_pending.store(false, std::memory_order_release);
-    return true;
+    return differs;
   }
   if (!changed) {
     return false;
   }
-  if (kind == CommitKind::kWrite && state_->constraints.mode == SettingMode::kRequiresRestart &&
-      g_startup_frozen.load()) {
-    state_->restart_pending.store(true, std::memory_order_release);
+  if (state_->constraints.mode == SettingMode::kRequiresRestart && g_startup_frozen.load()) {
+    state_->restart_pending.store(differs, std::memory_order_release);
     return false;
   }
   state_->restart_pending.store(false, std::memory_order_release);

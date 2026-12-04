@@ -9,8 +9,11 @@
  */
 
 #include "rex_test.h"
+#include <catch2/benchmark/catch_benchmark.hpp>
 
 #include <algorithm>
+#include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -20,6 +23,7 @@
 #include <rex/module.h>
 
 #include "base/settings/settings_control.h"
+#include "benchmark_pool.h"
 #include "modules/test_service.h"
 
 namespace rex::test::init_test {
@@ -44,6 +48,11 @@ class InitModule final : public rex::IModule, public IInitExample {
 
   std::string_view GetName() const override { return name_; }
   std::span<const rex::InterfaceType> GetRequiredInterfaces() const override { return required; }
+  std::span<const rex::InterfaceType> GetServedInterfaces() const override {
+    static constexpr rex::InterfaceType kServed[] = {IInitExample::kInterface};
+    return serves_ ? std::span<const rex::InterfaceType>(kServed)
+                   : std::span<const rex::InterfaceType>();
+  }
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     events_.push_back("connect " + name_);
     kept = &factory;
@@ -57,14 +66,17 @@ class InitModule final : public rex::IModule, public IInitExample {
   }
   void Shutdown() override { events_.push_back("shutdown " + name_); }
   rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    if (serves_ && name == IInitExample::kInterface.name &&
+    if (serves_ && answers && name == IInitExample::kInterface.name &&
         version == IInitExample::kInterface.version) {
+      ++asked;
       return static_cast<IInitExample*>(this);
     }
     return nullptr;
   }
   int GetValue() const override { return 1; }
 
+  int asked = 0;
+  bool answers = true;
   std::vector<rex::InterfaceType> required;
   rex::IInterfaceFactory* kept = nullptr;
   ITestService* service_at_init = nullptr;
@@ -238,4 +250,82 @@ REX_TEST_CASE("rex::Stop leaves AppInterfaces::Get null and the modules disconne
   rex::Stop();
   rex::Shutdown();
   CHECK(events == stopped);
+}
+
+REX_TEST_CASE("REX_INTERFACE keeps a found interface until the app changes", "[base][init]") {
+  Events events;
+  InitModule a("a", events, true);
+  rex::Config config;
+  config.code_modules = {&a};
+  REQUIRE(rex::Init(config));
+  IInitExample* first = REX_INTERFACE(IInitExample);
+  const int asked = a.asked;
+  CHECK(first != nullptr);
+  CHECK(REX_INTERFACE(IInitExample) == first);
+  CHECK(a.asked == asked);
+
+  rex::detail::ForgetAppInterfaces();
+  CHECK(REX_INTERFACE(IInitExample) == first);
+  CHECK(a.asked == asked + 1);
+  rex::Shutdown();
+  CHECK(REX_INTERFACE(IInitExample) == nullptr);
+
+  InitModule b("b", events, true);
+  config.code_modules = {&b};
+  REQUIRE(rex::Init(config));
+  CHECK(REX_INTERFACE(IInitExample) == static_cast<IInitExample*>(&b));
+  CHECK(b.asked == 1);
+  rex::Shutdown();
+}
+
+REX_TEST_CASE("REX_INTERFACE does not keep a missing interface", "[base][init]") {
+  Events events;
+  InitModule a("a", events, true);
+  a.answers = false;
+  rex::Config config;
+  config.code_modules = {&a};
+  REQUIRE(rex::Init(config));
+  CHECK(REX_INTERFACE(IInitExample) == nullptr);
+  a.answers = true;
+  CHECK(REX_INTERFACE(IInitExample) != nullptr);
+  rex::Shutdown();
+}
+
+REX_TEST_CASE("REX_INTERFACE lookup cost", "[base][init][benchmark]") {
+  using rex::test::Caller;
+  using rex::test::ThreadPool;
+  constexpr size_t kCalls = 20000;
+  Events events;
+  InitModule a("a", events, true);
+  rex::Config config;
+  config.code_modules = {&a};
+  REQUIRE(rex::Init(config));
+  REQUIRE(REX_INTERFACE(IInitExample) == static_cast<IInitExample*>(&a));
+
+  const auto pool = [](int count, bool lookup) {
+    return std::make_unique<ThreadPool>(count, [lookup](int, Caller*) {
+      std::uintptr_t sum = 0;
+      for (size_t i = 0; i < kCalls; ++i) {
+        sum += lookup ? reinterpret_cast<std::uintptr_t>(REX_INTERFACE(IInitExample)) : i;
+      }
+      Catch::Benchmark::keep_memory(&sum);
+    });
+  };
+  auto none_one = pool(1, false);
+  auto none_four = pool(4, false);
+  auto lookup_one = pool(1, true);
+  auto lookup_four = pool(4, true);
+  BENCHMARK("baseline: no lookup, 1 thread, 20000 calls") {
+    none_one->Run();
+  };
+  BENCHMARK("baseline: no lookup, 4 threads, 20000 calls each") {
+    none_four->Run();
+  };
+  BENCHMARK("REX_INTERFACE, 1 thread, 20000 calls") {
+    lookup_one->Run();
+  };
+  BENCHMARK("REX_INTERFACE, 4 threads, 20000 calls each") {
+    lookup_four->Run();
+  };
+  rex::Shutdown();
 }

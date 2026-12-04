@@ -63,7 +63,8 @@ struct FileDialogConfig {
     kOpenFile,
     kOpenFiles,
     kOpenFolder,
-    kSaveFile, /**< One file that may not exist. */
+    kSaveFile,    /**< One file that may not exist. */
+    kOpenFolders, /**< One or more folders. */
   };
   Mode mode = Mode::kOpenFile;
   std::string title;

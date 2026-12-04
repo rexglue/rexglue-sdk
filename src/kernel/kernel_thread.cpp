@@ -53,6 +53,9 @@ namespace {
 
 thread_local std::unique_ptr<rex::platform::Thread> t_exiting_thread;
 
+// The console stops counting suspensions at 127 and leaves the count there.
+constexpr u8 kMaxSuspendCount = 0x7F;
+
 /** Frees a KAPC from the kernel pool, or from the system heap for an APC that EnqueueAPC made. */
 void FreeAPC(GuestAddressSpace* memory, u32 address) {
   if (!memory->GetPool().Free(address)) {
@@ -1015,20 +1018,19 @@ X_STATUS KernelThread::Resume(u32* out_suspend_count) {
 
 X_STATUS KernelThread::Suspend(u32* out_suspend_count) {
   if (IsInThread(this)) {
-    const u32 previous = SelfSuspend();
-    if (out_suspend_count) {
-      *out_suspend_count = previous;
-    }
-    return X_STATUS_SUCCESS;
+    return SelfSuspend(out_suspend_count);
   }
   auto guest_thread = GetGuestObject<X_KTHREAD>();
   std::lock_guard lock(suspend_wait_->mutex);
   const u8 previous = guest_thread->suspend_count;
+  if (previous >= kMaxSuspendCount) {
+    return X_STATUS_SUSPEND_COUNT_EXCEEDED;
+  }
   if (out_suspend_count) {
     *out_suspend_count = previous;
   }
   guest_thread->suspend_count = static_cast<u8>(previous + 1);
-  if (previous > 0 || guest_thread->suspend_count == 0) {
+  if (previous > 0) {
     return X_STATUS_SUCCESS;
   }
   const auto in_recompiled_code = [](u64 pc, void*) { return rex::ppc::IsRecompiledCode(pc); };
@@ -1040,21 +1042,26 @@ X_STATUS KernelThread::Suspend(u32* out_suspend_count) {
   return X_STATUS_SUCCESS;
 }
 
-u32 KernelThread::SelfSuspend() {
+X_STATUS KernelThread::SelfSuspend(u32* out_suspend_count) {
   CheckStop();
   auto guest_thread = GetGuestObject<X_KTHREAD>();
-  u32 previous = 0;
   {
     std::unique_lock lock(suspend_wait_->mutex);
-    previous = guest_thread->suspend_count;
+    const u8 previous = guest_thread->suspend_count;
+    if (previous >= kMaxSuspendCount) {
+      return X_STATUS_SUSPEND_COUNT_EXCEEDED;
+    }
+    if (out_suspend_count) {
+      *out_suspend_count = previous;
+    }
     guest_thread->suspend_count = static_cast<u8>(previous + 1);
-    if (previous == 0 && guest_thread->suspend_count != 0) {
+    if (previous == 0) {
       suspend_deferred_.store(true, std::memory_order_release);
     }
     WaitForResume(lock);
   }
   CheckStop();
-  return previous;
+  return X_STATUS_SUCCESS;
 }
 
 void KernelThread::TakeDeferredSuspend() {
@@ -1102,7 +1109,9 @@ X_STATUS KernelThread::Delay([[maybe_unused]] u32 processor_mode, u32 alertable,
     }
   } else {
     if (duration == std::chrono::microseconds::zero()) {
-      if (priority_ <= rex::platform::ThreadPriority::kBelowNormal) {
+      // A thread below the normal guest priority sleeps instead of yielding. The guest scale puts
+      // normal at 0, unlike the host values of rex::platform::ThreadPriority.
+      if (priority_ < 0) {
         rex::platform::SleepFor(std::chrono::microseconds(100));
       } else {
         rex::platform::MaybeYield();

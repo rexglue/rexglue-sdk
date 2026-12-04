@@ -62,6 +62,8 @@ std::unique_ptr<rex::IDriver> CreateFailing() {
 
 class TestModule final : public rex::IModule, public rex::IDriverModule {
  public:
+  REX_MODULE_SERVES(rex::IDriverModule)
+
   std::string_view GetName() const override { return "test"; }
   rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
   void Disconnect() override {}

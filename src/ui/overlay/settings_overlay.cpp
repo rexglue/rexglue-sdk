@@ -286,7 +286,7 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
       }
     }
   };
-  std::string root_label = config_path_.stem().string();
+  std::string root_label = rex::string::PathToUTF8(config_path_.stem());
   ImGuiTreeNodeFlags root_flags = ImGuiTreeNodeFlags_DefaultOpen;
   if (selected_category_.empty())
     root_flags |= ImGuiTreeNodeFlags_Selected;
@@ -401,7 +401,7 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("Reset##v")) {
-          WarnIfFailed(name, settings_.SetText(name, var->GetDefaultText()));
+          WarnIfFailed(name, settings_.Reset(name));
         }
       }
 
@@ -410,8 +410,9 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
         if (const auto binding =
                 key_bindings_ ? key_bindings_->FindBySetting(name) : std::nullopt) {
           for (const rex::InputSource& source : key_bindings_->GetSources(*binding)) {
-            if (const auto other = key_bindings_->FindConflict(*binding, source)) {
-              conflicts.insert(*other);
+            const std::vector<size_t> others = key_bindings_->FindConflicts(*binding, source);
+            if (!others.empty()) {
+              conflicts.insert(others.front());
             }
           }
         }
@@ -465,7 +466,7 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
         if (ImGui::Checkbox("##v", &v)) {
           WarnIfFailed(name, settings_.SetText(name, v ? "true" : "false"));
         }
-      } else if (var->GetType() == rex::SettingType::kString && !constraints.allowed.empty()) {
+      } else if (!constraints.allowed.empty()) {
         const auto& opts = constraints.allowed;
         int cur_idx = 0;
         for (int i = 0; i < static_cast<int>(opts.size()); ++i) {
@@ -549,12 +550,25 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
 
   ImGui::Separator();
   if (ImGui::Button("Save to config")) {
-    if (auto status = settings_.Save(config_path_); !status) {
-      REXUI_ERROR("{}", status.error().GetDescription());
+    if (auto status = settings_.Save(config_path_); status) {
+      save_result_ = "Saved";
+      save_failed_ = false;
+    } else {
+      save_result_ = status.error().GetDescription();
+      save_failed_ = true;
+      REXUI_ERROR("{}", save_result_);
     }
   }
   ImGui::SameLine();
-  ImGui::TextDisabled("(%s)", config_path_.filename().string().c_str());
+  ImGui::TextDisabled("(%s)", rex::string::PathToUTF8(config_path_.filename()).c_str());
+  if (!save_result_.empty()) {
+    ImGui::SameLine();
+    if (save_failed_) {
+      ImGui::TextColored(ToImVec4(ui_.GetStyle().settings.warning), "%s", save_result_.c_str());
+    } else {
+      ImGui::TextUnformatted(save_result_.c_str());
+    }
+  }
 
   ImGui::End();
   return true;

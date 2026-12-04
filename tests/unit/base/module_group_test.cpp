@@ -10,7 +10,10 @@
 
 #include "rex_test.h"
 
+#include <catch2/benchmark/catch_benchmark.hpp>
+
 #include <format>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -59,6 +62,11 @@ class FakeModule final : public rex::IModule, public IExample {
 
   std::string_view GetName() const override { return name_; }
   std::span<const rex::InterfaceType> GetRequiredInterfaces() const override { return required; }
+  std::span<const rex::InterfaceType> GetServedInterfaces() const override {
+    static constexpr rex::InterfaceType kServed[] = {IExample::kInterface};
+    return serves ? std::span<const rex::InterfaceType>(kServed)
+                  : std::span<const rex::InterfaceType>();
+  }
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     events_.push_back("connect " + name_);
     seen = factory.Get<IExample>();
@@ -520,4 +528,62 @@ REX_TEST_CASE("the private factory finds a private interface a module serves", "
   IHidden* found = group.GetPrivateFactory().Get<IHidden>();
   REQUIRE(found != nullptr);
   CHECK(found->GetValue() == 9);
+}
+
+class UnlistedModule final : public rex::IModule, public IExample {
+ public:
+  std::string_view GetName() const override { return "unlisted"; }
+  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
+  void Disconnect() override {}
+  rex::Result<void> Init() override { return {}; }
+  void Shutdown() override {}
+  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
+    return rex::FindModuleInterface<IExample>(*this, name, version);
+  }
+  int GetValue() const override { return 4; }
+};
+
+REX_TEST_CASE("an interface a module answers without listing is never found", "[base][module]") {
+  UnlistedModule module;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(module));
+  REQUIRE(group.Connect());
+  CHECK(group.Find(IExample::kInterface.name, IExample::kInterface.version) == nullptr);
+  CHECK(group.FindAll(IExample::kInterface.name, IExample::kInterface.version).empty());
+  group.Disconnect();
+}
+
+REX_TEST_CASE("module group lookup cost", "[base][module][benchmark]") {
+  constexpr size_t kModules = 10;
+  constexpr size_t kLookups = 10000;
+  Events events;
+  std::vector<std::unique_ptr<FakeModule>> modules;
+  rex::ModuleGroup group;
+  for (size_t i = 0; i < kModules; ++i) {
+    modules.push_back(std::make_unique<FakeModule>(std::format("module{}", i), events, 1));
+    modules.back()->serves = i == kModules - 1;
+    REQUIRE(group.Add(*modules.back()));
+  }
+  REQUIRE(group.Connect());
+  const char* const listed = IExample::kInterface.name;
+  const char* const missing = "rex::test::module_group_test::IMissing";
+  const rex::u32 version = IExample::kInterface.version;
+  REQUIRE(group.Find(listed, version) != nullptr);
+  REQUIRE(group.Find(missing, version) == nullptr);
+  BENCHMARK("baseline: 10000 iterations with no lookup") {
+    for (size_t i = 0; i < kLookups; ++i) {
+      Catch::Benchmark::keep_memory(&i);
+    }
+  };
+  BENCHMARK("Find of a name the last of 10 modules lists, 10000 lookups") {
+    for (size_t i = 0; i < kLookups; ++i) {
+      Catch::Benchmark::keep_memory(group.Find(listed, version));
+    }
+  };
+  BENCHMARK("Find of a name nobody serves, 10 modules, 10000 lookups") {
+    for (size_t i = 0; i < kLookups; ++i) {
+      Catch::Benchmark::keep_memory(group.Find(missing, version));
+    }
+  };
+  group.Disconnect();
 }

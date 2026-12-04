@@ -65,9 +65,29 @@ cmake --build out/build/<preset> --config Release --target rextest_benchmark_all
 
 Use a Release build, since Debug figures do not describe the speed of the SDK. Catch2 prints its table to the terminal during the run. The CSV file is `rextest/rextest-benchmark-<commit>-<config>-<time>.csv` in the build folder, and every run writes a new file. [Running the Benchmarks](running-benchmarks.md) lists the columns and the steps for a person who only wants to produce the figures.
 
-Two cache variables change the run. `REXTEST_BENCHMARK_FILTER` is the Catch2 test spec and defaults to `[benchmark]`. `REXTEST_BENCHMARK_SAMPLES` is the number of samples and defaults to 100. Set them at configure time, for example `-DREXTEST_BENCHMARK_FILTER="[benchmark]" -DREXTEST_BENCHMARK_SAMPLES=50`. A filter that matches no case fails the target.
+Four cache variables change the run. Set them at configure time, for example `-DREXTEST_BENCHMARK_FILTER="[benchmark]" -DREXTEST_BENCHMARK_SAMPLES=50`.
+
+- `REXTEST_BENCHMARK_FILTER` is the Catch2 test spec and defaults to `[benchmark]`. A filter that matches no case fails the target.
+- `REXTEST_BENCHMARK_SAMPLES` is the number of samples and defaults to 100.
+- `REXTEST_BENCHMARK_WARMUP_MS` is the warm up time of each benchmark in ms and defaults to 100, so the CPU clock settles before the first sample. Catch2 fails a benchmark that needs more than 2^29 calls to fill the warm up. An Apple M2 runs the empty baselines in 0.294 ns, which fill only 158 ms, so a longer warm up fails them there.
+- `REXTEST_BENCHMARK_HIGH_PRIORITY` runs `unit_tests` in the high priority class on Windows and defaults to `ON`, so background programs take less time from the run. Other systems ignore it.
 
 A benchmark times one operation. Lookups, allocation and thread start stay outside the timed region, and each group has a baseline, an empty call through the same path, whose cost is read beside the result. A case that needs threads to overlap starts them once and releases them together through `ThreadPool` in `tests/unit/benchmark_pool.h`, which also reports how long they ran together. A report names the host, whether the run was pinned, the number of runs, and the median with the spread.
+
+A change to a hot path reports before and after figures from a Release build, taken in the same run setup. Maintainers run a figure with `rex-remote-build.ps1 -Config Release -NoTest -Benchmark "<filter>"`, and anyone else runs `unit_tests "[benchmark]" --benchmark-samples 100` from a Release build.
+
+A hot path is code that runs per call of a kernel export, per guest call, per wait, per draw, per register write, per frame or per page. In a hot path:
+
+- Allocate nothing on the heap, including a `std::string`, `std::vector` or `std::function` built per call. An error value that holds a `std::string` built on every successful input poll is an example.
+- Read no string or path setting. Cache the value and refresh it with `OnChange`. A readback mode copied and parsed on every resolve is an example.
+- Format no text before the log level check. A debug print export that formats its whole string before the level drops the line is an example.
+- Make no system call the work does not need, such as a time, yield or thread times query. A thread times query at the start of every wait, also a wait with a zero timeout, is an example.
+- Take no global mutex on the path that succeeds. Use a shared lock or an atomic first, and the exclusive lock only on the rare path. An object lookup that locks one mutex for every dispatcher call is an example.
+- Walk no list that grows with the title, such as modules, objects or extents. A container read that scans its extents from the start is an example.
+
+A review checks every hot path change against this list.
+
+A new type or file takes the known name of its structure, such as free list, arena, slab, pool, ring buffer, interval map, bitmap, lookaside list or handle table. A name built from the search strategy or from a generic noun does not. When no known name fits, keep the type private inside its one user.
 
 To compare a change with its base, run `rextest_benchmark_all` in two worktrees, one for each, and compare the two CSV files. Runs of the same code taken at different times on a shared host have differed by up to 2x. Alternate the two builds several times, and read each figure beside the baseline case of its own run.
 

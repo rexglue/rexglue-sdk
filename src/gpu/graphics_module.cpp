@@ -42,6 +42,7 @@ void GraphicsModule::Disconnect() {
   settings_->Unregister(system_->GetSettings());
   logger_->RemoveCategories(log::kGraphicsLog);
   retired_ = true;
+  ::rex::detail::ForgetAppInterfaces();
   settings_ = nullptr;
   logger_ = nullptr;
   needs_ = nullptr;

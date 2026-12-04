@@ -12,6 +12,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -51,6 +52,9 @@ std::filesystem::path ResolveChain(std::filesystem::path path, const Names&... n
   ((path = rex::platform::ResolveEntryCase(path, names)), ...);
   return path;
 }
+
+/** Writes each text as a Warn line, called after the lock that guarded the work is released. */
+void LogWarnings(const std::vector<std::string>& warnings);
 
 }  // namespace detail
 
@@ -162,11 +166,14 @@ class ContentManager final : public rex::xam::IContentManager {
   bool IsContentEnabled(u32 title_id, kernel::XContentType content_type,
                         std::string_view file_name) const;
   bool IsContentEnabledLocked(u32 title_id, kernel::XContentType content_type,
-                              std::string_view file_name) const;
+                              std::string_view file_name, std::vector<std::string>& warnings) const;
   std::filesystem::path GetEnableStatePath() const;
-  std::vector<EnableEntry>& LoadEnableEntriesLocked() const;
-  void SaveEnableEntriesLocked() const;
+  std::vector<EnableEntry>& LoadEnableEntriesLocked(std::vector<std::string>& warnings) const;
+  void SaveEnableEntriesLocked(std::vector<std::string>& warnings) const;
   void NotifyContentChanged();
+  bool IsInstalling(const std::filesystem::path& install_path) const;
+  void WaitForInstall(const std::filesystem::path& install_path) const;
+  void WaitForInstalls() const;
 
   std::unique_ptr<ContentPackage> DetachPackage(const std::string_view root_name);
 
@@ -180,6 +187,8 @@ class ContentManager final : public rex::xam::IContentManager {
                      string::StringKeyIgnoreCase::Hash>
       open_packages_;
   mutable std::optional<std::vector<EnableEntry>> enable_entries_;
+  std::vector<std::filesystem::path> installing_;
+  mutable std::condition_variable_any install_done_;
   std::vector<std::pair<u64, std::shared_ptr<rex::MoveOnlyFunction<void()>>>> listeners_;
   u64 listener_serial_ = 0;
 };

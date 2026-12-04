@@ -215,6 +215,18 @@ REX_TEST_CASE("Windows device names get an underscore after the base name", "[ba
   CHECK(rex::platform::SanitizeFolderName("com1 ") == "com1_");
 }
 
+REX_TEST_CASE("IsDeviceName matches the Windows device names on every host", "[base][paths]") {
+  for (const char* name : {"CON", "PRN", "AUX", "NUL", "COM1", "COM9", "LPT1", "LPT9", "con", "Prn",
+                           "aUx", "nUl", "com5", "Lpt3", "CON  ", "com1 ", "NUL "}) {
+    INFO(name);
+    CHECK(rex::platform::IsDeviceName(name));
+  }
+  for (const char* name : {"COM0", "COM10", "CONX", "", " ", "LPT", "project", "my.CON"}) {
+    INFO(name);
+    CHECK_FALSE(rex::platform::IsDeviceName(name));
+  }
+}
+
 REX_TEST_CASE("Names that only look like device names are kept", "[base][paths]") {
   CHECK(rex::platform::SanitizeFolderName("COM0") == "COM0");
   CHECK(rex::platform::SanitizeFolderName("COM10") == "COM10");

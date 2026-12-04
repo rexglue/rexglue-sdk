@@ -11,7 +11,9 @@
 
 #include "rex_test.h"
 
+#include <cstdio>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -25,6 +27,7 @@
 #include "kernel/settings_access.h"
 #include "kernel/title_fixture.h"
 #include "kernel/title_image.h"
+#include "fixture_dir.h"
 #include "temp_folder.h"
 #include "test_memory.h"
 #include "kernel/title_state.h"
@@ -66,9 +69,16 @@ struct Title {
 
   Title() {
     rex::test::ReleaseTestMemory();
+    rex::test::ResetTitleSettings();
     std::filesystem::create_directories(folder.path / "game");
   }
-  ~Title() { CHECK(rex::kernel::GetTitlePaths().game_root.Reset()); }
+  ~Title() {
+    try {
+      rex::test::ResetTitleSettings();
+    } catch (const std::exception& error) {
+      std::fprintf(stderr, "title settings reset failed, %s\n", error.what());
+    }
+  }
 
   void WriteImage() const { rex::test::WriteTitle(folder.path / "game"); }
 
@@ -191,6 +201,21 @@ REX_TEST_CASE("game: is read only by default", "[kernel][filesystem]") {
   rex::test::LoadedTitle loaded(
       {}, false, [&] { REQUIRE(rex::kernel::GetTitlePaths().game_root.Set(game_root)); });
   CHECK_FALSE(CanCreateOnGame(loaded.runtime, game_root, "a.txt"));
+}
+
+REX_TEST_CASE("a disc image as the game root loads and serves game: read only",
+              "[kernel][filesystem]") {
+  rex::test::LoadedTitle loaded({}, false, [&] {
+    REQUIRE(rex::kernel::GetTitlePaths().game_root.Set(rex::test::GetFixtureFolder() / "gdfx.iso"));
+    REQUIRE(rex::kernel::GetTitlePaths().game_writable.Set(true));
+  });
+  using namespace rex::filesystem;
+  auto& file_system = *StateOf(loaded.runtime).GetFileSystem();
+  CHECK(file_system.Open("game:\\a.txt", {}).has_value());
+  CHECK_FALSE(file_system
+                  .Open("game:\\new.txt",
+                        {.disposition = Disposition::kCreate, .access = Access::kWriteAccess})
+                  .has_value());
 }
 
 REX_TEST_CASE("title.game_writable mounts game: read write", "[kernel][filesystem]") {
@@ -429,6 +454,36 @@ REX_TEST_CASE_METHOD(Fixture, "FindFunction fails for an address with no functio
   runtime.Unload();
 }
 
+REX_TEST_CASE_METHOD(Fixture, "AllocateThunk gives a host function its own address after the code",
+                     "[kernel][title]") {
+  rex::test::TitleBoot boot(true);
+  rex::ppc::PPCImage image = rex::test::MakeTitleImage(kMappings);
+  image.code_base = 0x82000000;
+  rex::kernel::TitleRuntime runtime(image);
+  REQUIRE(runtime.Load());
+
+  const auto first = runtime.AllocateThunk(Registered);
+  const auto second = runtime.AllocateThunk(Registered);
+  REQUIRE(first);
+  REQUIRE(second);
+  CHECK(*first >= image.code_base + image.code_size);
+  CHECK(*second != *first);
+
+  const auto found = runtime.FindFunction(*first);
+  REQUIRE(found);
+  CHECK(*found == Registered);
+  runtime.Unload();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "AllocateThunk fails before Load", "[kernel][title]") {
+  rex::test::TitleBoot boot(true);
+  rex::kernel::TitleRuntime runtime(rex::test::MakeTitleImage(kMappings));
+
+  const auto thunk = runtime.AllocateThunk(Registered);
+  REQUIRE_FALSE(thunk);
+  CHECK(thunk.error().category == rex::ErrorCategory::kRuntime);
+}
+
 REX_TEST_CASE_METHOD(Fixture, "GetFileSystem mounts a writable host folder and links a path",
                      "[kernel][title]") {
   rex::test::TitleBoot boot(true);
@@ -582,6 +637,7 @@ REX_TEST_CASE("The tool runtime opens under the log categories the rexglue tool 
   const rex::test::TempFolder app_root("rex_tool_runtime_log_app_");
   const std::filesystem::path& root = folder.path;
   rex::test::ReleaseTestMemory();
+  rex::test::ResetTitlePaths();
   rex::Logger& logger = REX_LOGGER();
   REQUIRE(logger.debugger.Set(false));
   REQUIRE(logger.AddCategories(rexglue::kLogCategories));
@@ -592,6 +648,36 @@ REX_TEST_CASE("The tool runtime opens under the log categories the rexglue tool 
     CHECK(tool.has_value());
   }
   logger.RemoveCategories(rexglue::kLogCategories);
+}
+
+REX_TEST_CASE("a tool runtime puts the title paths back when it ends or fails to open",
+              "[codegen][tool]") {
+  const rex::test::TempFolder folder("rex_tool_runtime_paths_");
+  const rex::test::TempFolder app_root("rex_tool_runtime_paths_app_");
+  rex::test::ReleaseTestMemory();
+  rex::kernel::TitlePaths& paths = rex::kernel::GetTitlePaths();
+  // From the defaults, whatever an earlier test left set.
+  REQUIRE(paths.game_root.Reset());
+  REQUIRE(paths.entry.Reset());
+  REQUIRE(paths.imports.Reset());
+  {
+    rex::test::ObjectApp<rex::codegen::ToolApp> app("tool_runtime_test", app_root.path);
+    {
+      auto tool = app.Open(folder.path);
+      INFO((tool ? std::string() : tool.error().message));
+      REQUIRE(tool.has_value());
+      CHECK(paths.game_root.Get() == folder.path);
+      CHECK(paths.entry.Get().empty());
+    }
+    CHECK(paths.game_root.GetLayer() == rex::SettingLayer::kDefault);
+    CHECK(paths.entry.GetLayer() == rex::SettingLayer::kDefault);
+    CHECK(paths.entry.Get() == "default.xex");
+    CHECK(paths.imports.GetLayer() == rex::SettingLayer::kDefault);
+
+    CHECK_FALSE(app.Open(folder.path / "missing").has_value());
+    CHECK(paths.game_root.GetLayer() == rex::SettingLayer::kDefault);
+    CHECK(paths.entry.GetLayer() == rex::SettingLayer::kDefault);
+  }
 }
 
 namespace {
@@ -619,8 +705,10 @@ REX_TEST_CASE("codegen loads without launching", "[codegen][tool]") {
   const rex::test::TempFolder folder("rex_tool_runtime_load_test_");
   const rex::test::TempFolder app_root("rex_tool_runtime_load_app_");
   rex::test::ReleaseTestMemory();
+  rex::test::ResetTitlePaths();
   rex::test::ObjectApp<rex::codegen::ToolApp> app("tool_runtime_test", app_root.path);
   auto tool = app.Open(folder.path);
+  INFO((tool ? std::string() : tool.error().message));
   REQUIRE(tool.has_value());
   rex::kernel::TitleRuntime& runtime = tool->GetRuntime();
   CHECK(runtime.IsLoaded());

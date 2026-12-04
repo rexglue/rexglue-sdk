@@ -197,6 +197,14 @@ REX_TEST_CASE("A thread leaving through Thread::Exit leaves the registry",
   REQUIRE(rex::platform::detail::GetThreadCount() == before);
 }
 
+REX_TEST_CASE("A ThreadStop thrown outside rexbase ends the thread", "[base][thread_registry]") {
+  const rex::u64 before = rex::platform::detail::GetThreadCount();
+  auto thread = rex::platform::Thread::Create({}, [] { throw rex::ThreadStop{3}; });
+  REQUIRE(thread != nullptr);
+  REQUIRE(rex::platform::Wait(thread.get(), false) == rex::platform::WaitResult::kSuccess);
+  REQUIRE(rex::platform::detail::GetThreadCount() == before);
+}
+
 REX_TEST_CASE("A thread asked to stop leaves the registry", "[base][thread_registry]") {
   const rex::u64 before = rex::platform::detail::GetThreadCount();
   std::latch started(1);

@@ -267,8 +267,9 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
   X_STATUS Resume(u32* out_suspend_count = nullptr);
 
   /**
-   * @param out_suspend_count Receives the previous count, may be null.
-   * @return X_STATUS_SUCCESS, or X_STATUS_UNSUCCESSFUL.
+   * @param out_suspend_count Receives the previous count when the suspend succeeds, may be null.
+   * @return X_STATUS_SUCCESS, X_STATUS_SUSPEND_COUNT_EXCEEDED when the count is already 127, or
+   * X_STATUS_UNSUCCESSFUL.
    */
   X_STATUS Suspend(u32* out_suspend_count = nullptr);
 
@@ -375,9 +376,10 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
   /**
    * Increments the suspend count and blocks until another thread resumes the caller.
    *
-   * @return The previous count.
+   * @param out_suspend_count Receives the previous count when the suspend succeeds, may be null.
+   * @return X_STATUS_SUCCESS, or X_STATUS_SUSPEND_COUNT_EXCEEDED when the count is already 127.
    */
-  u32 SelfSuspend();
+  X_STATUS SelfSuspend(u32* out_suspend_count);
 
   /** Blocks the calling thread until a resume clears its deferred suspend. */
   void TakeDeferredSuspend();

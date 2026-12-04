@@ -12,7 +12,9 @@
 #include "temp_folder.h"
 
 #include <chrono>
+#include <cstdio>
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <memory>
@@ -59,13 +61,32 @@ class ManyOwner final : public rex::SettingOwner {
 using rex::log::Level;
 using rex::ui::ConsoleModel;
 
+/** Returns the settings of an owner to their defaults, so Unregister keeps none of their values. */
+void ResetSettings(rex::SettingOwner& owner) {
+  for (rex::SettingBase* setting : owner.GetOwnedSettings()) {
+    // Unregister keeps no locked value, and Reset fails on one.
+    if (setting->GetLayer() != rex::SettingLayer::kLock) {
+      INFO(setting->GetName());
+      CHECK(setting->Reset());
+    }
+  }
+}
+
 struct Harness {
   Harness() {
     REQUIRE(REX_SETTINGS().Register(alpha));
     REQUIRE(REX_SETTINGS().Register(zeta));
   }
 
+  // The owners register outside an app session, so no session end returns their settings to the
+  // defaults, and a value a test set would wait for the owners of the next test.
   ~Harness() {
+    try {
+      ResetSettings(zeta);
+      ResetSettings(alpha);
+    } catch (const std::exception& error) {
+      std::fprintf(stderr, "console settings reset failed, %s\n", error.what());
+    }
     REX_SETTINGS().Unregister(zeta);
     REX_SETTINGS().Unregister(alpha);
   }

@@ -18,6 +18,8 @@
 #include <rex/platform/process.h>
 #include <rex/types.h>
 
+#include "base/platform/host_file_sync.h"
+
 namespace rex::platform {
 
 std::filesystem::path GetExecutablePath() {
@@ -137,5 +139,30 @@ bool IsDirectoryWritable(const std::filesystem::path& dir) {
   ::unlink(temp_file.c_str());
   return true;
 }
+
+namespace detail {
+
+bool FlushHostFile(const std::filesystem::path& path) {
+  const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+  if (fd < 0) {
+    return false;
+  }
+  const bool flushed = ::fsync(fd) == 0;
+  ::close(fd);
+  return flushed;
+}
+
+std::error_code ReplaceHostFile(const std::filesystem::path& from, const std::filesystem::path& to,
+                                [[maybe_unused]] bool write_through) {
+  std::error_code ec;
+  std::filesystem::rename(from, to, ec);
+  return ec;
+}
+
+u32 GetHostProcessId() {
+  return static_cast<u32>(getpid());
+}
+
+}  // namespace detail
 
 }  // namespace rex::platform

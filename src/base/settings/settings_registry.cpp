@@ -22,6 +22,7 @@
 #include <rex/console_command.h>
 #include <rex/logging/log_category.h>
 #include <rex/platform/process.h>
+#include <rex/string/text.h>
 
 #include "base/settings/settings_internal.h"
 
@@ -79,11 +80,13 @@ Result<void> SettingsRegistry::Register(SettingOwner& owner) {
     }
     for (SettingBase* setting : owner.state_->settings) {
       state_->settings.emplace(setting->GetName(), setting);
+      std::erase(state_->unregistered, setting);
     }
     for (ConsoleCommand* command : owner.state_->commands) {
       state_->commands.emplace(command->GetName(), command);
     }
     owner.state_->registered = true;
+    owner.state_->unregistered = false;
     for (SettingBase* setting : owner.state_->settings) {
       Layers layers;
       if (auto waiting = state_->waiting.find(setting->GetName());
@@ -125,9 +128,25 @@ void SettingsRegistry::State::AddNotice(std::string text) {
   notices.push_back(std::move(text));
 }
 
+bool SettingsRegistry::State::EraseSetting(const SettingBase& setting) {
+  const auto it = settings.find(setting.GetName());
+  if (it == settings.end() || it->second != &setting) {
+    return false;
+  }
+  settings.erase(it);
+  return true;
+}
+
+bool SettingsRegistry::State::Lists(const SettingBase* setting) const {
+  return std::ranges::find(unregistered, setting) != unregistered.end() ||
+         std::ranges::any_of(settings,
+                             [setting](const auto& entry) { return entry.second == setting; });
+}
+
 void SettingsRegistry::Detach(SettingBase& setting) {
   std::lock_guard lock(state_->mutex);
-  state_->settings.erase(setting.GetName());
+  state_->EraseSetting(setting);
+  std::erase(state_->unregistered, &setting);
 }
 
 void SettingsRegistry::Detach(ConsoleCommand& command) {
@@ -160,15 +179,19 @@ void SettingsRegistry::WaitForCommits() const {
 void SettingsRegistry::Unregister(SettingOwner& owner) {
   std::lock_guard lock(state_->mutex);
   for (SettingBase* setting : owner.state_->settings) {
-    if (setting->GetLayer() != SettingLayer::kDefault &&
-        setting->GetLayer() != SettingLayer::kLock) {
-      state_->waiting[setting->GetName()][static_cast<size_t>(setting->GetLayer())] =
-          setting->GetText();
+    if (const SettingEntry entry = setting->GetEntry();
+        entry.layer != SettingLayer::kDefault && entry.layer != SettingLayer::kLock) {
+      state_->waiting[setting->GetName()][static_cast<size_t>(entry.layer)] = entry.text;
     }
-    state_->settings.erase(setting->GetName());
+    if (state_->EraseSetting(*setting)) {
+      state_->unregistered.push_back(setting);
+    }
   }
   for (ConsoleCommand* command : owner.state_->commands) {
     state_->commands.erase(command->GetName());
+  }
+  if (owner.state_->registered) {
+    owner.state_->unregistered = true;
   }
   owner.state_->registered = false;
 }
@@ -177,6 +200,17 @@ Result<SettingBase*> SettingsRegistry::Find(std::string_view name) const {
   std::lock_guard lock(state_->mutex);
   if (auto it = state_->settings.find(name); it != state_->settings.end()) {
     return it->second;
+  }
+  if (auto alias = state_->aliases.find(name); alias != state_->aliases.end()) {
+    if (alias->second.empty()) {
+      return Err<SettingBase*>(ErrorCategory::kNotFound, std::format("{} was removed", name));
+    }
+    state_->notices.push_back(std::format("{} is now {}", name, alias->second));
+    if (auto it = state_->settings.find(alias->second); it != state_->settings.end()) {
+      return it->second;
+    }
+    return Err<SettingBase*>(ErrorCategory::kNotFound,
+                             std::format("no setting named {}", alias->second));
   }
   return Err<SettingBase*>(ErrorCategory::kNotFound, std::format("no setting named {}", name));
 }
@@ -215,13 +249,13 @@ bool SettingsRegistry::ApplyOldLogFile(SettingLayer layer, std::string_view name
   }
   state_->AddNotice(
       std::format("log.file {} is now log.file, app.log_root and log.file_name", text));
-  const std::filesystem::path path{std::string(text)};
+  const std::filesystem::path path = string::to_path(text);
   result = SetText(layer, "log.file", "true");
   if (result && path.has_parent_path()) {
-    result = SetText(layer, "app.log_root", path.parent_path().string());
+    result = SetText(layer, "app.log_root", string::PathToUTF8(path.parent_path()));
   }
   if (result) {
-    result = SetText(layer, "log.file_name", path.filename().string());
+    result = SetText(layer, "log.file_name", string::PathToUTF8(path.filename()));
   }
   return true;
 }
@@ -235,7 +269,8 @@ Result<void> SettingsRegistry::SetText(SettingLayer layer, std::string_view name
   {
     std::lock_guard lock(state_->mutex);
     std::string resolved(name);
-    if (auto alias = state_->aliases.find(name); alias != state_->aliases.end()) {
+    if (auto alias = state_->aliases.find(name);
+        alias != state_->aliases.end() && !state_->settings.contains(name)) {
       if (alias->second.empty()) {
         state_->notices.push_back(std::format("{} was removed and is ignored", name));
         return Ok();
@@ -265,7 +300,8 @@ Result<void> SettingsRegistry::SetText(std::string_view name, std::string_view t
   std::string resolved(name);
   {
     std::lock_guard lock(state_->mutex);
-    if (auto alias = state_->aliases.find(name); alias != state_->aliases.end()) {
+    if (auto alias = state_->aliases.find(name);
+        alias != state_->aliases.end() && !state_->settings.contains(name)) {
       if (alias->second.empty()) {
         state_->notices.push_back(std::format("{} was removed and is ignored", name));
         return Ok();
@@ -283,6 +319,11 @@ Result<void> SettingsRegistry::SetText(std::string_view name, std::string_view t
 
 void SettingsRegistry::AddAlias(std::string_view old_name, std::string_view new_name) {
   std::lock_guard lock(state_->mutex);
+  if (state_->settings.contains(old_name)) {
+    state_->notices.push_back(
+        std::format("{} is a registered setting, so it is not an alias of {}", old_name, new_name));
+    return;
+  }
   state_->aliases[std::string(old_name)] = std::string(new_name);
 }
 
@@ -292,7 +333,19 @@ bool SettingsRegistry::IsAlias(std::string_view name) const {
 }
 
 void SettingsRegistry::EndSession() {
-  for (SettingBase* setting : Enumerate()) {
+  std::vector<SettingBase*> ending = Enumerate();
+  {
+    std::lock_guard lock(state_->mutex);
+    ending.insert(ending.end(), state_->unregistered.begin(), state_->unregistered.end());
+  }
+  for (SettingBase* setting : ending) {
+    {
+      // A change call of an earlier reset can destroy a later setting.
+      std::lock_guard lock(state_->mutex);
+      if (!state_->Lists(setting)) {
+        continue;
+      }
+    }
     if (auto reset = setting->Commit(SettingLayer::kDefault, setting->RenderDefault(),
                                      SettingBase::CommitKind::kEnd);
         !reset) {

@@ -33,7 +33,11 @@ namespace rex::codegen {
 
 class ToolApp;
 
-/** Owns a loaded TitleRuntime that is never launched. */
+/**
+ * Owns a loaded TitleRuntime that is never launched. The title paths Open sets are process wide,
+ * and go back to what they were when the runtime ends. Open only one tool runtime at a time, since
+ * each one restores the paths it found.
+ */
 class ToolRuntime : public MoveOnly {
  public:
   ToolRuntime(ToolRuntime&& other) noexcept;
@@ -45,9 +49,11 @@ class ToolRuntime : public MoveOnly {
  private:
   friend class ToolApp;
 
-  explicit ToolRuntime(std::unique_ptr<rex::kernel::TitleRuntime> runtime);
+  ToolRuntime(std::unique_ptr<rex::kernel::TitleRuntime> runtime, ScopeGuard restore_paths);
 
   std::unique_ptr<rex::kernel::TitleRuntime> runtime_;
+  /** Puts back the title paths Open changed, after the destructor unloads the runtime. */
+  ScopeGuard restore_paths_;
 };
 
 /** An app that selects no driver and opens tool runtimes. It starts on the first Open. */

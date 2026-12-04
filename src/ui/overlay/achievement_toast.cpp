@@ -75,7 +75,7 @@ bool AchievementToastDialog::Draw(ImGuiIO& io) {
   if (ImGui::Begin("##ach_toast", nullptr, flags)) {
     ImTextureData* icon = icon_cache_.GetIcon(toast.achievement);
     if (icon) {
-      ImGui::Image(ImTextureRef(icon), ImVec2(metrics.icon_size, metrics.icon_size));
+      ImGui::Image(icon->GetTexRef(), ImVec2(metrics.icon_size, metrics.icon_size));
       ImGui::SameLine();
     }
 

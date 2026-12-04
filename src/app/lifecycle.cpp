@@ -31,7 +31,6 @@ std::mutex g_state_mutex;
 rex::MoveOnlyFunction<void()> g_wake;
 std::optional<std::vector<std::string>> g_restart;
 detail::RelaunchFunction g_test_relaunch = nullptr;
-detail::StartupBoxFunction g_test_startup_box = nullptr;
 bool g_test_can_relaunch = true;
 const void* g_init_owner = nullptr;
 
@@ -215,18 +214,6 @@ void SetRelaunchForTest(RelaunchFunction relaunch, bool can_relaunch) {
 
 [[nodiscard]] Result<void> RelaunchProcess(std::span<const std::string> args) {
   return g_test_relaunch ? g_test_relaunch(args) : platform::Relaunch(args);
-}
-
-void SetStartupBoxForTest(StartupBoxFunction box) {
-  g_test_startup_box = box;
-}
-
-void ShowStartupBox(MessageType type, std::string_view message) {
-  if (g_test_startup_box) {
-    g_test_startup_box(type, message);
-    return;
-  }
-  rex::ShowMessageBox(type, message);
 }
 
 bool CanRelaunchProcess() {

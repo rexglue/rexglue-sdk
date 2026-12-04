@@ -61,8 +61,10 @@ REX_TEST_CASE("semaphores: create release wait and limit", "[kernel][semaphores]
     CHECK(c.Load32(previous) == 0);
     CHECK(c.Kernel("NtReleaseSemaphore", {handle, 1, previous}) == 0);
     CHECK(c.Load32(previous) == 1);
+    c.Store32(previous, 0xCDCDCDCD);
     CHECK(c.Kernel("NtReleaseSemaphore", {handle, 1, previous}) ==
           rex::kernel::X_STATUS_SEMAPHORE_LIMIT_EXCEEDED);
+    CHECK(c.Load32(previous) == 0xCDCDCDCD);
     CHECK(c.Kernel("NtReleaseSemaphore", {0xF8001230, 1, previous}) == kInvalidHandle);
     CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
@@ -80,6 +82,34 @@ REX_TEST_CASE("semaphores: guest KSEMAPHORE", "[kernel][semaphores][identity]") 
   });
 }
 
+REX_TEST_CASE("read/write locks: an exclusive release wakes a waiting writer",
+              "[kernel][read_write_locks]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    // X_ERWLOCK: lock_count at 0, writers_waiting_count at 4.
+    const u32 lock = c.Alloc(0x38);
+    c.Kernel("ExInitializeReadWriteLock", {lock});
+    c.Kernel("ExAcquireReadWriteLockExclusive", {lock});
+    auto acquired = std::make_shared<std::atomic<bool>>(false);
+    const u32 writer = c.Spawn([lock, acquired](Caller& o) {
+      o.Kernel("ExAcquireReadWriteLockExclusive", {lock});
+      acquired->store(true);
+      o.Kernel("ExReleaseReadWriteLock", {lock});
+    });
+    const u32 one_ms = c.AllocQuad(-10000);
+    for (int i = 0; i < 5000 && c.Load32(lock + 4) == 0; ++i) {
+      c.Kernel("KeDelayExecutionThread", {1, 0, one_ms});
+    }
+    REQUIRE(c.Load32(lock + 4) == 1);
+    CHECK_FALSE(acquired->load());
+    c.Kernel("ExReleaseReadWriteLock", {lock});
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {writer, 1, 0, c.AllocQuad(-50000000)}) == 0);
+    CHECK(acquired->load());
+    CHECK(c.Load32(lock) == 0xFFFFFFFF);
+    c.Kernel("NtClose", {writer});
+  });
+}
+
 REX_TEST_CASE("mutants: recursive ownership and release", "[kernel][mutants]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
@@ -90,9 +120,17 @@ REX_TEST_CASE("mutants: recursive ownership and release", "[kernel][mutants]") {
     }
     const u32 handle = c.Load32(handle_ptr);
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, Poll(c)}) == 0);
-    CHECK(c.Kernel("NtReleaseMutant", {handle, 0}) == 0);
-    CHECK(c.Kernel("NtReleaseMutant", {handle, 0}) == 0);
-    CHECK(c.Kernel("NtReleaseMutant", {handle, 0}) == rex::kernel::X_STATUS_MUTANT_NOT_OWNED);
+    // PreviousCount receives the signal state before the release, 1 minus the holds.
+    const u32 previous_ptr = c.Alloc(4);
+    c.Store32(previous_ptr, 0xDEADBEEFu);
+    CHECK(c.Kernel("NtReleaseMutant", {handle, previous_ptr}) == 0);
+    CHECK(c.Load32(previous_ptr) == static_cast<u32>(-1));
+    CHECK(c.Kernel("NtReleaseMutant", {handle, previous_ptr}) == 0);
+    CHECK(c.Load32(previous_ptr) == 0u);
+    c.Store32(previous_ptr, 0xDEADBEEFu);
+    CHECK(c.Kernel("NtReleaseMutant", {handle, previous_ptr}) ==
+          rex::kernel::X_STATUS_MUTANT_NOT_OWNED);
+    CHECK(c.Load32(previous_ptr) == 0xDEADBEEFu);
     CHECK(c.Kernel("NtReleaseMutant", {0xF8001230, 0}) == kInvalidHandle);
     CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
@@ -132,6 +170,11 @@ REX_TEST_CASE("timers: create set wait cancel", "[kernel][timers]") {
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, Poll(c)}) == kTimeout);
     CHECK(c.Kernel("NtSetTimerEx", {handle, c.AllocQuad(-100000), 0, 1, 0, 0, 0, 0}) == 0);
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-5000000)}) == 0);
+    // CurrentState is a BOOLEAN, and the bytes after it are untouched.
+    const u32 state_ptr = c.Alloc(4);
+    c.Store32(state_ptr, 0xAABBCCDDu);
+    CHECK(c.Kernel("NtCancelTimer", {handle, state_ptr}) == 0);
+    CHECK(c.Load32(state_ptr) == 0x00BBCCDDu);
     CHECK(c.Kernel("NtCancelTimer", {handle, 0}) == 0);
     CHECK(c.Kernel("NtSetTimerEx", {handle, c.AllocQuad(-100000), 0, 1, 0, 1, 0, 0}) ==
           rex::kernel::X_STATUS_TIMER_RESUME_IGNORED);
@@ -765,7 +808,7 @@ REX_TEST_CASE("events: manual reset create set wait clear", "[kernel][events]") 
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, Poll(c)}) == kTimeout);
     const u32 previous = c.Alloc(4);
     CHECK(c.Kernel("NtSetEvent", {handle, previous}) == 0);
-    CHECK(c.Load32(previous) == 1);
+    CHECK(c.Load32(previous) == 0);
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, Poll(c)}) == 0);
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, Poll(c)}) == 0);
     CHECK(c.Kernel("NtClearEvent", {handle}) == 0);
@@ -817,6 +860,39 @@ REX_TEST_CASE("events: query reports type and state", "[kernel][events]") {
   });
 }
 
+// The results a console records for the same calls.
+REX_TEST_CASE("events: set, reset and pulse report the state before the call", "[kernel][events]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 previous = c.Alloc(4);
+    CHECKED_ELSE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 0}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 handle = c.Load32(handle_ptr);
+    CHECK(c.Kernel("NtSetEvent", {handle, previous}) == 0);
+    CHECK(c.Load32(previous) == 0);
+    CHECK(c.Kernel("NtSetEvent", {handle, previous}) == 0);
+    CHECK(c.Load32(previous) == 1);
+    CHECK(c.Kernel("NtPulseEvent", {handle, previous}) == 0);
+    CHECK(c.Load32(previous) == 1);
+    CHECK(c.Kernel("NtPulseEvent", {handle, previous}) == 0);
+    CHECK(c.Load32(previous) == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+
+    const u32 kevent = c.Alloc(0x10);
+    c.Kernel("KeInitializeEvent", {kevent, 0, 0});
+    CHECK(c.Kernel("KeSetEvent", {kevent, 0, 0}) == 0);
+    CHECK(c.Kernel("KeSetEvent", {kevent, 0, 0}) == 1);
+    CHECK(c.Kernel("KeResetEvent", {kevent}) == 1);
+    CHECK(c.Kernel("KeResetEvent", {kevent}) == 0);
+    CHECK(c.Kernel("KeSetEvent", {kevent, 0, 0}) == 0);
+    CHECK(c.Kernel("KePulseEvent", {kevent, 0, 0}) == 1);
+    CHECK(c.Kernel("KePulseEvent", {kevent, 0, 0}) == 0);
+  });
+}
+
 REX_TEST_CASE("events: pulse and invalid handles", "[kernel][events]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
@@ -828,7 +904,7 @@ REX_TEST_CASE("events: pulse and invalid handles", "[kernel][events]") {
     }
     const u32 handle = c.Load32(handle_ptr);
     CHECK(c.Kernel("NtPulseEvent", {handle, previous}) == 0);
-    CHECK(c.Load32(previous) == 1);
+    CHECK(c.Load32(previous) == 0);
     CHECK(c.Kernel("NtSetEvent", {0, 0}) == kInvalidHandle);
     CHECK(c.Kernel("NtSetEvent", {0xF8001230, 0}) == kInvalidHandle);
     CHECK(c.Kernel("NtClearEvent", {0xF8001230}) == kInvalidHandle);
@@ -846,9 +922,9 @@ REX_TEST_CASE("events: guest KEVENT initialized and lazily created", "[kernel][e
     CHECK(c.Load32(initialized + 12) == initialized + 8);
     CHECK(c.Kernel("KeWaitForSingleObject", {initialized, 0, 0, 0, Poll(c)}) == 0);
     CHECK(c.Kernel("KeWaitForSingleObject", {initialized, 0, 0, 0, Poll(c)}) == kTimeout);
-    CHECK(c.Kernel("KeSetEvent", {initialized, 0, 0}) == 1);
+    CHECK(c.Kernel("KeSetEvent", {initialized, 0, 0}) == 0);
     CHECK(c.Kernel("KeWaitForSingleObject", {initialized, 0, 0, 0, Poll(c)}) == 0);
-    CHECK(c.Kernel("KeResetEvent", {initialized}) == 1);
+    CHECK(c.Kernel("KeResetEvent", {initialized}) == 0);
 
     const u32 inlined = c.Alloc(0x10);
     c.Store32(inlined, 0x01000000);

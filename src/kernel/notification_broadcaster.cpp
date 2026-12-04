@@ -47,10 +47,10 @@ void NotificationBroadcaster::BroadcastNotification(XNotificationID id, u32 data
   std::vector<u32> snapshot;
   {
     std::lock_guard lock(mutex_);
-    REXSYS_DEBUG("BroadcastNotification(id={:#x}, data={}) to {} listeners", static_cast<u32>(id),
-                 data, listeners_.size());
     snapshot = listeners_;
   }
+  REXSYS_DEBUG("BroadcastNotification(id={:#x}, data={}) to {} listeners", static_cast<u32>(id),
+               data, snapshot.size());
   std::ranges::sort(snapshot);
   snapshot.erase(std::ranges::unique(snapshot).begin(), snapshot.end());
   std::vector<u32> gone;

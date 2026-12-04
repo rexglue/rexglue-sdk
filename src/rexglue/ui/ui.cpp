@@ -12,6 +12,8 @@
 #include <rex/logging/log_category.h>
 #include <rex/platform/process.h>
 
+#include "rexglue/log_categories.h"
+
 namespace rexglue::ui {
 
 namespace {
@@ -27,10 +29,18 @@ void RequireGlobalSink() {
 
 }  // namespace
 
-PresentationSink::PresentationSink(std::ostream& out, bool tty, bool color)
-    : out_(out), tty_(tty), color_(color) {}
+PresentationSink::PresentationSink(std::ostream& out, bool tty, bool color, bool sdk_warnings_only)
+    : out_(out), tty_(tty), color_(color), sdk_warnings_only_(sdk_warnings_only) {}
 
 void PresentationSink::Write(const rex::log::Message& message) {
+  if (sdk_warnings_only_ && message.level < rex::log::Level::kWarn &&
+      std::ranges::none_of(
+          rexglue::kLogCategories,
+          [&message](const rex::log::LogCategory* owned) {
+            return owned->GetName() == message.category;
+          })) {
+    return;
+  }
   std::lock_guard lock(mutex_);
   if (active_progress_ && tty_) {
     out_.write("\r\033[K", 4);
@@ -116,7 +126,8 @@ void SetSinkActiveProgress(bool active) {
 void Init(const InitOptions& opts) {
   if (g_sink)
     return;
-  g_sink_ptr = std::make_shared<PresentationSink>(std::cerr, opts.tty, opts.color);
+  g_sink_ptr =
+      std::make_shared<PresentationSink>(std::cerr, opts.tty, opts.color, opts.sdk_warnings_only);
   g_sink = g_sink_ptr.get();
 
   if (opts.tty) {

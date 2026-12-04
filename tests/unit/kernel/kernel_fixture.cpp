@@ -32,6 +32,7 @@
 #include "../test_memory.h"
 #include "temp_folder.h"
 #include "codegen/tool_runtime.h"
+#include "kernel/title_fixture.h"
 #include "ui/ui_control.h"
 #include "kernel/test_access.h"
 
@@ -75,7 +76,9 @@ codegen::ToolRuntime BuildTool(codegen::ToolApp& app, const std::filesystem::pat
   if (populate) {
     populate(root);
   }
+  ResetTitlePaths();
   auto tool = app.Open(root);
+  INFO((tool ? std::string() : tool.error().message));
   REQUIRE(tool.has_value());
   return std::move(*tool);
 }
@@ -353,6 +356,7 @@ void KernelFixture::RunOnGuestThread(const std::function<void(Caller&)>& body,
                                      std::chrono::seconds timeout) {
   auto done = std::make_shared<std::promise<void>>();
   auto finished = done->get_future();
+  auto thrown = std::make_shared<std::exception_ptr>();
 
   kernel::ThreadState host_state(0, 0, 0, &kernel::GetAddressSpace(GetRuntime()), &GetRuntime());
   kernel::ThreadState* previous = kernel::ThreadState::Get();
@@ -360,8 +364,12 @@ void KernelFixture::RunOnGuestThread(const std::function<void(Caller&)>& body,
 
   u8* base = kernel::GetAddressSpace(GetRuntime()).GetVirtualMembase();
   Caller main_caller(*host_state.GetContext(), base, GetRuntime());
-  const u32 handle = main_caller.Spawn([body, done](Caller& caller) {
-    body(caller);
+  const u32 handle = main_caller.Spawn([body, done, thrown](Caller& caller) {
+    try {
+      body(caller);
+    } catch (...) {
+      *thrown = std::current_exception();
+    }
     done->set_value();
   });
 
@@ -372,6 +380,9 @@ void KernelFixture::RunOnGuestThread(const std::function<void(Caller&)>& body,
     main_caller.Kernel("NtClose", {handle});
   }
   kernel::ThreadState::Bind(previous);
+  if (finished_in_time && *thrown) {
+    std::rethrow_exception(*thrown);
+  }
 }
 
 void KernelFixture::RunBenchmarkOnGuestThread(const std::function<void(Caller&)>& body) {

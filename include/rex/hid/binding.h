@@ -19,6 +19,7 @@
 #include <string_view>
 #include <vector>
 
+#include <rex/bit.h>
 #include <rex/input_keys.h>
 #include <rex/platform.h>
 #include <rex/result.h>
@@ -63,6 +64,11 @@ struct BindingConfig {
   u32 group = 0;
   /** The stick a row binds, kNone for a plain list of inputs. */
   PadAxes axes = PadAxes::kNone;
+  /** The bits of the contexts the binding is active in. */
+  u32 conflict_mask = 0;
+  /** Names of other bindings in this set that may use the same input. Other names are ignored. */
+  // NOLINTNEXTLINE(readability-redundant-member-init): brace initializers omit this field
+  std::span<const std::string_view> shares_with = {};
 };
 
 /**
@@ -144,14 +150,18 @@ class IBindingSet {
   virtual bool ResetGroup(u32 group) = 0;
 
   /**
-   * Finds another binding of the same group that already uses an input.
+   * Finds the other bindings that already use an input and conflict with the binding being edited.
+   * Two bindings are related when both conflict_mask values are nonzero and share a bit, or, when
+   * either mask is zero, when they are in the same group. They are never related when either one
+   * lists the name of the other in shares_with.
    *
    * @param binding The index into the descriptions of the binding being edited.
    * @param source The input to look for, compared with IsSameInput.
-   * @return Index of the first other binding using the input, or empty.
+   * @return The indexes of the related bindings using the input in index order, empty when there is
+   * none or the index is out of range.
    */
-  [[nodiscard]] virtual std::optional<size_t> FindConflict(size_t binding,
-                                                           const InputSource& source) const = 0;
+  [[nodiscard]] virtual std::vector<size_t> FindConflicts(size_t binding,
+                                                          const InputSource& source) const = 0;
 
   /**
    * Finds the binding behind a setting.
@@ -182,9 +192,8 @@ REX_HID_API std::span<const VirtualKey> GetBindableKeys();
 struct KeyCaptureConfig {
   /** How long Escape must be held before its release cancels instead of binding Escape. */
   std::chrono::milliseconds cancel_hold{800};
-  /** The pad buttons that cancel when all are held, 1 bit per PadInput, 0 for none. */
-  u32 pad_cancel_mask = (1u << static_cast<u32>(PadInput::kLeftTrigger)) |
-                        (1u << static_cast<u32>(PadInput::kRightTrigger));
+  /** The pad buttons that cancel when all are held, empty for none. */
+  EnumSet<PadInput> pad_cancel_mask{PadInput::kLeftTrigger, PadInput::kRightTrigger};
 };
 
 /**
@@ -199,9 +208,9 @@ class IKeyCapture {
   /**
    * Sets the pad buttons that are held now, polled by the application from its pad driver.
    *
-   * @param buttons 1 bit per PadInput.
+   * @param buttons The pad buttons that are held.
    */
-  virtual void SetPadButtons(u32 buttons) = 0;
+  virtual void SetPadButtons(EnumSet<PadInput> buttons) = 0;
 
   /** Starts a capture. Keys and buttons held at the start are ignored until released. */
   virtual void Begin() = 0;

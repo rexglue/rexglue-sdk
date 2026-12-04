@@ -12,6 +12,14 @@ The UI system draws nothing on its own and reaches the host through a UI driver,
 
 A program states whether it needs a window in `AppSysRequirements::ui`. `TitleApp` needs one, because the game draws into it. When a program needs a window and none opens, startup fails with a `kConfig` error. So `ui.driver = none` works only in a program that needs no window.
 
+## Host Locales
+
+`IUISystem::GetPreferredLocales` lists the host locales, most preferred first, as `rex::platform::HostLocale` values with a lowercase language and an uppercase country. It is empty when the program runs headless. `rex::platform::GetPreferredLocales` reads the same list from the operating system and needs no UI driver. It uses the preferred UI languages on Windows, `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG` on Linux, and the preferred languages of the system on macOS.
+
+The game language follows `kernel.user_language` unless it is 0. At 0 the XAM language detection picks the first locale that maps to a game language. It takes the locales from the UI driver, and from the operating system when the driver gives none. English applies when no locale maps.
+
+`rex::xam::GetLanguageForLocales` also takes the languages a game accepts. It returns the language of the first locale that maps into that set, else the first accepted language, else English when the set is empty.
+
 ## Window
 
 The `ui.*` settings set the window size, the fullscreen mode, the display and the aspect ratio. See [ui](../reference/cvars.md#ui) in the settings reference for the list.
@@ -26,7 +34,7 @@ The UI system runs headless when no display is available. That happens in three 
 - The UI driver reports no display, such as SDL3 with `ui.sdl.video_driver = dummy`, or when SDL cannot start its video subsystem.
 - The window fails to open. The UI system logs a warning.
 
-`IUISystem::IsHeadless` reports this state. While headless, `IUISystem::ShowMessage` only logs its message, `IUISystem::ShowChoice` and `IUISystem::ShowFileDialog` return an error, and the display list is empty. A prompt needs an open window, so without one every prompt is canceled immediately.
+`IUISystem::IsHeadless` reports this state. While headless, `IUISystem::ShowMessage` logs its message and shows it in the message box of the platform, which is a native box on Windows and a line on stderr elsewhere, unless `ui.driver` is `none`. `IUISystem::ShowChoice` and `IUISystem::ShowFileDialog` return an error, and the display list is empty. A prompt needs an open window, so without one every prompt is canceled immediately.
 
 `ui.driver = none` changes one more thing. When a `TitleApp` fails to start before a window opens, it shows the error in a native message box and the crash reporter shows a dialog. With `none` in the config or on the command line, it shows neither. The protected `App::IsHeadlessRequested` reports this choice.
 
@@ -109,11 +117,13 @@ A dialog is an ImGui window without a hotkey. `IUISystem::AddDialog` has two for
 - The form that takes a reference returns a `ScopeGuard` that removes the dialog. The dialog must outlive the guard.
 - The form that takes a `std::unique_ptr` owns the dialog and destroys it when `Draw` returns false.
 
+A dialog whose `WantsExclusiveInput` returns true holds the input block while it is added, the same way an overlay does. The UI system checks it when a dialog is added or removed and after each drawn frame, so a dialog that stops wanting exclusive input releases the block on the next frame. `IUISystem::IsExclusiveInputActive` is true while the block is held for an overlay, a dialog or a prompt.
+
 ## Prompts and Messages
 
 | Call | Behavior |
 |---|---|
-| `IUISystem::ShowMessage` | Logs a message and shows it in a native message box unless headless. |
+| `IUISystem::ShowMessage` | Logs a message and shows it in a native message box. While headless it uses the message box of the platform, unless `ui.driver` is `none`. |
 | `IUISystem::ShowChoice` | Shows a native message box with buttons and returns the index of the button pressed. |
 | `IUISystem::ShowFileDialog` | Shows the native open or save dialog and returns the chosen paths. |
 | `IUISystem::ShowPrompt` | Shows an ImGui prompt in the window and calls back once, later, on the UI thread, with the answer. |

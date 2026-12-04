@@ -3,6 +3,7 @@ set(CMAKE_FOLDER "tests/unit")
 add_executable(
   unit_tests
   test_memory.cpp
+  test_logger.cpp
   benchmark_pool.cpp
   crash_child_runner.cpp
   hid/xam_input_error_test.cpp
@@ -56,9 +57,11 @@ add_executable(
   kernel/xbdm_forward_test.cpp
   kernel/exports_visibility_test.cpp
   kernel/kernel_fixture.cpp
+  kernel/kernel_fixture_test.cpp
   kernel/lock_order_test.cpp
   kernel/pinned_wait_test.cpp
   kernel/sync_test.cpp
+  kernel/event_benchmark_test.cpp
   kernel/enumerate_test.cpp
   kernel/handles_test.cpp
   kernel/format_test.cpp
@@ -66,9 +69,11 @@ add_executable(
   kernel/strings_test.cpp
   kernel/varargs_test.cpp
   kernel/shutdown_test.cpp
+  kernel/zero_delay_priority_benchmark_test.cpp
   kernel/threads_test.cpp
   kernel/wait_spin_test.cpp
   kernel/critical_section_benchmark_test.cpp
+  kernel/read_write_lock_benchmark_test.cpp
   kernel/files_test.cpp
   kernel/memory_test.cpp
   kernel/net_test.cpp
@@ -85,6 +90,9 @@ add_executable(
   kernel/xmp_test.cpp
   kernel/identity_test.cpp
   kernel/object_resolve_benchmark_test.cpp
+  kernel/mutant_benchmark_test.cpp
+  kernel/heap_benchmark_test.cpp
+  kernel/memory_query_benchmark_test.cpp
   kernel/wait_poll_benchmark_test.cpp
   kernel/irql_benchmark_test.cpp
   kernel/dbgprint_test.cpp
@@ -108,6 +116,7 @@ add_executable(
   base/module_test.cpp
   base/module_group_test.cpp
   base/module_served_test.cpp
+  base/locale_parse_test.cpp
   base/logger_test.cpp
   base/stub_log_test.cpp
   base/math_test.cpp
@@ -118,6 +127,7 @@ add_executable(
   base/thread_start_data_test.cpp
   base/thread_priority_test.cpp
   base/thread_time_test.cpp
+  base/thread_yield_test.cpp
   base/timer_queue_test.cpp
   base/utf8_test.cpp
   base/trim_test.cpp
@@ -148,6 +158,7 @@ add_executable(
   base/fixed_mapping_test.cpp
   base/endian_atomic_test.cpp
   base/crash_reporter_test.cpp
+  base/fault_benchmark_test.cpp
   base/fiber_test.cpp
   base/bit_test.cpp
   base/hash_test.cpp
@@ -184,7 +195,6 @@ add_executable(
   kernel/timeout_test.cpp
   kernel/guest_path_test.cpp
   kernel/map_parser_test.cpp
-  kernel/best_fit_range_allocator_test.cpp
   kernel/guest_allocator_test.cpp
   kernel/guest_memory_test.cpp
   kernel/guest_stack_range_test.cpp
@@ -257,6 +267,7 @@ add_executable(
   codegen/shim_config_test.cpp
   codegen/mmio_analysis_test.cpp
   rexglue/init_command_test.cpp
+  rexglue/presentation_sink_test.cpp
   rexglue/project_scan_test.cpp
   rexglue/test_recompiler_test.cpp
   rexglue/test_spec_test.cpp

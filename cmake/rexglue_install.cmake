@@ -215,8 +215,10 @@ if (APPLE)
 endif ()
 
 if (APPLE)
+  get_target_property(_vulkan_loader_path Vulkan::Vulkan IMPORTED_LOCATION)
+  get_filename_component(_vulkan_loader_path "${_vulkan_loader_path}" REALPATH)
   install(
-    FILES "$<TARGET_FILE:Vulkan::Vulkan>"
+    FILES "${_vulkan_loader_path}"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}
     CONFIGURATIONS Release
     RENAME libvulkan.1.dylib

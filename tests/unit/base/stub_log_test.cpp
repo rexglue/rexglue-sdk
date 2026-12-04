@@ -27,6 +27,10 @@
 
 REX_STUB_RETURN(StubLogTestReturn, 5);
 REX_STUB(StubLogTestPlain);
+// Each stub site warns once per process, so the benchmark calls its own stubs and leaves the first
+// calls of the stubs above to the warning test.
+REX_STUB_RETURN(StubLogBenchReturn, 5);
+REX_STUB(StubLogBenchPlain);
 
 namespace {
 
@@ -37,6 +41,10 @@ using rex::test::RunInInit;
 
 void KernelSite() {
   REX_KERNEL_STUB("stub log kernel site {}", 7);
+}
+
+void BenchKernelSite() {
+  REX_KERNEL_STUB("stub log bench kernel site {}", 7);
 }
 
 void XamSite() {
@@ -82,24 +90,24 @@ REX_TEST_CASE("stub call cost", "[base][logging][benchmark]") {
     REQUIRE(REX_SETTINGS().SetText("log.categories.kernel", "info"));
     PPCContext ctx{};
     // The first call of each stub warns and flushes the log, so it runs before the timed calls.
-    StubLogTestReturn(ctx, nullptr);
-    StubLogTestPlain(ctx, nullptr);
-    KernelSite();
+    StubLogBenchReturn(ctx, nullptr);
+    StubLogBenchPlain(ctx, nullptr);
+    BenchKernelSite();
     void (*volatile no_op)(PPCContext&, u8*) = StubLogTestNoOp;
     BENCHMARK("baseline: an empty function called through a pointer") {
       no_op(ctx, nullptr);
       return ctx.r3.u32;
     };
     BENCHMARK("REX_STUB_RETURN after the first call, logging at Info") {
-      StubLogTestReturn(ctx, nullptr);
+      StubLogBenchReturn(ctx, nullptr);
       return ctx.r3.u32;
     };
     BENCHMARK("REX_STUB after the first call, logging at Info") {
-      StubLogTestPlain(ctx, nullptr);
+      StubLogBenchPlain(ctx, nullptr);
       return ctx.r3.u32;
     };
     BENCHMARK("REX_KERNEL_STUB after the first call, logging at Info") {
-      KernelSite();
+      BenchKernelSite();
     };
   });
 }

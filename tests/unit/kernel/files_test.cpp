@@ -11,6 +11,7 @@
 #include "rex_test.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -36,6 +37,7 @@
 #include "kernel_fixture.h"
 #include "kernel/title_state.h"
 #include "xam/xam_state.h"
+#include "elapsed.h"
 
 using rex::kernel::X_STATUS;
 
@@ -299,6 +301,33 @@ REX_TEST_CASE("files: missing file", "[kernel][files]") {
   });
 }
 
+REX_TEST_CASE("files: NtOpenFile takes the share access and then the open options",
+              "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) {
+    std::filesystem::create_directory(root / "folder");
+    std::ofstream out(root / "data.bin", std::ios::binary);
+    out.put(0);
+  });
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kShareRead = 1;
+    constexpr u32 kSynchronousIoNonAlert = 0x20;
+    constexpr u32 kNonDirectoryFile = 0x40;
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 status_block = c.Alloc(8);
+    CHECK(c.Kernel("NtOpenFile", {handle_ptr, 0x80100000, c.AllocAttributes("game:\\folder"),
+                                  status_block, kShareRead, kNonDirectoryFile}) ==
+          rex::kernel::X_STATUS_FILE_IS_A_DIRECTORY);
+    CHECKED_ELSE(c.Kernel("NtOpenFile",
+                          {handle_ptr, 0x80100000, c.AllocAttributes("game:\\data.bin"),
+                           status_block, kShareRead, kSynchronousIoNonAlert | kNonDirectoryFile}) ==
+                 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    CHECK(c.Kernel("NtClose", {c.Load32(handle_ptr)}) == 0);
+  });
+}
+
 REX_TEST_CASE("files: a missing folder or device is path not found", "[kernel][files]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
@@ -434,6 +463,12 @@ REX_TEST_CASE("io completion: set remove and timeout", "[kernel][files]") {
     CHECK(c.Load32(key) == 11);
     CHECK(c.Load32(context) == 22);
     CHECK(c.Load32(status_block + 4) == 33);
+    // A relative timeout is negative and waits its whole length on an empty port.
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(c.Kernel("NtRemoveIoCompletion",
+                   {port, key, context, status_block, c.AllocQuad(-500000)}) ==
+          rex::kernel::X_STATUS_TIMEOUT);
+    CHECK(rex::test::MillisSince(start) >= 40);
     CHECK(c.Kernel("NtClose", {port}) == 0);
   });
 }
@@ -1392,5 +1427,74 @@ REX_TEST_CASE("files: GetFileAttributesExA on a missing file sets the last error
     CallingThread(c).SetLastError(kSentinelError);
     CHECK(c.XAM("GetFileAttributesExA", {0, c.AllocString("scratch:\\absent.bin"), info}) == 0);
     CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_OBJECT_NAME_NOT_FOUND));
+  });
+}
+
+REX_TEST_CASE(
+    "files: basic information is set but not queried, and a file refuses the directory bit",
+    "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) {
+    std::ofstream out(root / "data.bin", std::ios::binary);
+    out.put(0);
+  });
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kBasicInformation = 4;
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 status_block = c.Alloc(8);
+    CHECKED_ELSE(c.Kernel("NtCreateFile",
+                          {handle_ptr, kReadWriteAccess, c.AllocAttributes("game:\\data.bin"),
+                           status_block, 0, 0, 3, 1, 0x20}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 handle = c.Load32(handle_ptr);
+    const u32 info = c.Alloc(40);
+    // As on the console, basic information can be set but not queried.
+    CHECK(c.Kernel("NtQueryInformationFile", {handle, status_block, info, 40, kBasicInformation}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(c.Kernel("NtQueryInformationFile", {handle, status_block, info, 36, kBasicInformation}) ==
+          rex::kernel::X_STATUS_INFO_LENGTH_MISMATCH);
+    // The directory bit can't be set on a file.
+    c.Store32(info + 0x20, 0x10);
+    CHECK(c.Kernel("NtSetInformationFile", {handle, status_block, info, 40, kBasicInformation}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(c.Load32(status_block) == rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
+REX_TEST_CASE("files: setting basic information keeps the attributes", "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "b.bin", 4); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kBasicInformation = 4;
+    constexpr u32 kNetworkOpenInformation = 34;
+    constexpr u32 kAttributesOffset = 0x30;
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 status_block = c.Alloc(8);
+    CHECKED_ELSE(c.Kernel("NtCreateFile",
+                          {handle_ptr, kReadWriteAccess, c.AllocAttributes("scratch:\\b.bin"),
+                           status_block, 0, 0, 3, 1, 0x20}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 handle = c.Load32(handle_ptr);
+    const u32 open_info = c.Alloc(56);
+    REQUIRE(c.Kernel("NtQueryInformationFile",
+                     {handle, status_block, open_info, 56, kNetworkOpenInformation}) == 0);
+    const u32 attributes = c.Load32(open_info + kAttributesOffset);
+    // Read only, hidden and system: as on the console, the file keeps none of them.
+    const u32 info = c.Alloc(40);
+    c.Store32(info + 0x20, 0x07);
+    c.Store32(status_block + 4, 0xCDCDCDCD);
+    CHECK(c.Kernel("NtSetInformationFile", {handle, status_block, info, 40, kBasicInformation}) ==
+          0);
+    CHECK(c.Load32(status_block) == 0);
+    CHECK(c.Load32(status_block + 4) == 40);
+    CHECK(c.Kernel("NtQueryInformationFile",
+                   {handle, status_block, open_info, 56, kNetworkOpenInformation}) == 0);
+    CHECK(c.Load32(status_block + 4) == 56);
+    CHECK(c.Load32(open_info + kAttributesOffset) == attributes);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
 }

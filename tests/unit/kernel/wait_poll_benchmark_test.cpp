@@ -80,3 +80,38 @@ REX_TEST_CASE("A wait on a signaled manual reset event", "[kernel][waits][benchm
     CHECK(succeeded == kProofCalls);
   });
 }
+
+REX_TEST_CASE("A wait for all of signaled manual reset events", "[kernel][waits][benchmark]") {
+  KernelFixture fixture;
+  fixture.RunBenchmarkOnGuestThread([](Caller& c) {
+    constexpr u32 kMaxObjects = 64;
+    const u32 handles = c.Alloc(4 * kMaxObjects);
+    const u32 handle_ptr = c.Alloc(4);
+    for (u32 n = 0; n < kMaxObjects; ++n) {
+      REQUIRE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 1}) == 0);
+      c.Store32(handles + 4 * n, c.Load32(handle_ptr));
+    }
+    const u32 poll = c.AllocQuad(0);
+    const auto wait = Caller::Resolve("NtWaitForMultipleObjectsEx");
+    const auto nothing = Caller::Resolve(&NoOp);
+    BENCHMARK("baseline: 1 empty call through the same path") {
+      return nothing(c, {2, handles, 0, 1, 0, poll});
+    };
+    BENCHMARK("wait for all of 2 signaled manual reset events, 1 thread") {
+      return wait(c, {2, handles, 0, 1, 0, poll});
+    };
+    BENCHMARK("wait for all of 8 signaled manual reset events, 1 thread") {
+      return wait(c, {8, handles, 0, 1, 0, poll});
+    };
+    BENCHMARK("wait for all of 64 signaled manual reset events, 1 thread") {
+      return wait(c, {kMaxObjects, handles, 0, 1, 0, poll});
+    };
+    const u32 succeeded =
+        CountResults([&] { return wait(c, {kMaxObjects, handles, 0, 1, 0, poll}); }, 0);
+    WARN("waits for all that returned success: " << succeeded << " of " << kProofCalls);
+    CHECK(succeeded == kProofCalls);
+    for (u32 n = 0; n < kMaxObjects; ++n) {
+      c.Kernel("NtClose", {c.Load32(handles + 4 * n)});
+    }
+  });
+}

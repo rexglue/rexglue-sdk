@@ -381,6 +381,11 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
     shm_unlink(full_path.c_str());
     return kFileMappingHandleInvalid;
   }
+#if REX_PLATFORM_MAC
+  // macOS cannot list shared memory names, so a name that a killed process leaves behind keeps
+  // its memory until a reboot. Views map through the descriptor, so the name can go at once.
+  shm_unlink(full_path.c_str());
+#endif
   return ret;
 #endif
 }

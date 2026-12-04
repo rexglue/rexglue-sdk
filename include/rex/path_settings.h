@@ -23,10 +23,10 @@ class REX_API PathSettings final : public SettingOwner {
   PathSettings();
 
   REX_SETTING(std::filesystem::path, config_file, "{app.root}/{app.name}.toml", "Config file",
-              kInitOnly);
+              kInitOnly, kNoSave);
   REX_SETTING(std::filesystem::path, user_root, "{app.root}/user", "Saves and per player data",
               kInitOnly);
-  REX_SETTING(std::filesystem::path, cache_root, "",
+  REX_SETTING(std::filesystem::path, cache_root, "{app.user_root}/cache",
               "Shader and pipeline caches, no shader storage when empty", kInitOnly);
 };
 

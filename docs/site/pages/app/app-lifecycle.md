@@ -114,9 +114,9 @@ See [Exit Code](#exit-code) for the value that `main` returns.
 4. The app sets `app.name` and `app.root` at the [title layer](settings.md#layers), then calls `OnConfigure`.
 5. The app calls `GetActions` and reads the command line.
 6. `OnAction` runs once for each action given on the command line.
-7. If `app.single_instance` is not empty, the app takes the instance lock of that name.
-8. If the config file exists, the app loads it.
-9. The app applies the `REX_` environment variables.
+7. If the config file exists, the app loads it.
+8. The app applies the `REX_` environment variables.
+9. If `app.single_instance` is not empty, the app takes the instance lock of that name.
 10. The app opens the log file.
 11. The app installs the crash reporter with the options from `GetCrashOptions`.
 12. The app calls `GetRequirements` and collects the driver modules that the driver settings select.
@@ -125,9 +125,11 @@ See [Exit Code](#exit-code) for the value that `main` returns.
 15. `OnInit` runs. The systems run and the window is open.
 16. The app reports each setting name that a source set and that no settings class declares.
 
-A shutdown or restart requested in `OnConfigure` or in `OnAction` ends `Init` after step 10, once the log file is open and holds what `OnConfigure` and `OnAction` logged. The instance lock and the config file apply before that point, and a failure in them is an error as usual. No driver module loads, `OnInit` does not run, `Init` returns Ok and logs no error, and the program goes on to `Shutdown`, which starts the new process when a restart was requested. If your code calls `Init` itself, check `rex::app::IsShutdownRequested` after it returns. True means that the start was cut short. A request made in `OnInit` or later does not change the start.
+A shutdown or restart requested in `OnConfigure` or in `OnAction` ends `Init` after step 10, once the log file is open and holds what `OnConfigure` and `OnAction` logged. The instance lock and the config file apply before that point, and a failure in the instance lock is an error as usual. No driver module loads, `OnInit` does not run, `Init` returns Ok and logs no error, and the program goes on to `Shutdown`, which starts the new process when a restart was requested. If your code calls `Init` itself, check `rex::app::IsShutdownRequested` after it returns. True means that the start was cut short. A request made in `OnInit` or later does not change the start.
 
 Steps 4 to 12 run inside the `select_plugins` callback of `rex::Init`, after the modules connect and before they init. See [Modules and Interfaces](modules.md#lifecycle) for that callback.
+
+`App::GetCommandLine` returns the `CLIArgList` that `Init` received, with its options and positional arguments. It works from the start of `Init`, so `OnConfigure` can read a named option with `GetCommandLine().Get("name")`, and it stays valid until the app is destroyed. Before `Init` it fails a check. `GetArgs` returns only the positional arguments that the framework did not consume.
 
 The system getters such as `GetUI` work from `OnConfigure` on. A value that `OnConfigure` sets goes to the [title layer](settings.md#layers), so the config file, the environment and the command line override it. See [Sources and Precedence](settings.md#sources-and-precedence).
 
@@ -139,17 +141,17 @@ A failed step calls `ReportError`, which logs the error, and `App::Init` returns
 |---|---|
 | 3, 13 | A module fails to load, connect or init. A driver module that fails to load only logs a warning, but a system that needs it then fails to init. |
 | 4, 6, 15 | `OnConfigure`, `OnAction` or `OnInit` returns an error. |
-| 5 | An option is not a setting name, an action or one of the [older options](settings.md#command-line), or a setting rejects its value. `GetActions` returns an action with an invalid name, a duplicate name or the name of an older option. |
+| 5 | `GetActions` returns an action with an invalid name, a duplicate name or the name of an older option. An option that is not a setting name, an action or one of the [older options](settings.md#command-line), and a refused value, log a warning and are skipped. |
 | 7 | Another running copy holds the instance lock. |
-| 8 | The config file does not parse. A missing file is not an error. Clearing `app.config_file` in `OnConfigure` skips the step. |
 | 13 | A system that the app requires has no driver. A `TitleApp` fails when `gpu.driver`, `apu.driver`, `ui.driver` or `hid.drivers` is `none`. |
-| 16 | No settings class declares a setting name from the command line. A name from the config file only logs a warning. An environment variable for an unknown name is never read. |
+
+A mistake in a setting from the player never fails a step. A config file that does not parse, a refused value and an unknown name or option each log a warning, and the app starts with the earlier value. See [Values and Errors](settings.md#values-and-errors). An environment variable for an unknown name is never read.
 
 See [Selecting Drivers](modules.md#selecting-drivers) for the driver settings.
 
 ### LaunchTitle
 
-`TitleApp::LaunchTitle` returns success without loading anything when a shutdown was requested. It fails when `title.game_root` is empty or is not a folder. Otherwise it runs these steps:
+`TitleApp::LaunchTitle` returns success without loading anything when a shutdown was requested. It fails when `title.game_root` is empty or does not exist. Otherwise it runs these steps:
 
 1. The app calls `TitleRuntime::Load`.
 2. The app registers the exit callback, which posts `TitleApp::OnTitleExit` to the UI thread.
@@ -162,12 +164,14 @@ From step 4 until the game unloads, a write to a `kLockedInGame` setting such as
 
 A game can end on its own. The runtime then reports one of these `kernel::TitleExitReason` values.
 
-| Reason | Cause |
-|---|---|
-| `kNormalExit` | The main thread of the game returns. The other guest threads run until the game unloads. |
-| `kHardExit` | The game calls `HalReturnToFirmware`. |
-| `kTitleDataError` | XAM reports that data of the game could not be read from the disc. |
-| `kBugCheck` | The game calls `KeBugCheck` or `KeBugCheckEx`. |
+| Reason | Name | Cause |
+|---|---|---|
+| `kNormalExit` | `normal_exit` | The main thread of the game returns. The other guest threads run until the game unloads. |
+| `kHardExit` | `hard_exit` | The game calls `HalReturnToFirmware`. |
+| `kTitleDataError` | `title_data_error` | XAM reports that data of the game could not be read from the disc. |
+| `kBugCheck` | `bug_check` | The game calls `KeBugCheck` or `KeBugCheckEx`. |
+
+`kernel::GetTitleExitReasonName` returns the name for a log line, and `unknown` for a value outside the enum.
 
 The last three stop every guest thread at once. In every case `TitleApp::OnTitleExit` runs on the UI thread. It does not run when the program unloads the game with `UnloadTitle` or `Shutdown`.
 
@@ -202,7 +206,7 @@ A shutdown starts with a request, and the program then calls `App::Shutdown`, wh
 
 `App::Shutdown` runs these steps:
 
-1. `OnStop` runs. `TitleApp::OnStop` ends the frame loop, cancels open prompts and calls `TitleRuntime::Unload`.
+1. `OnStop` runs. `TitleApp::OnStop` ends the frame loop, cancels open prompts and calls `TitleRuntime::Unload`. A subclass can override `OnStop` to drop what it holds from the title, such as a cached guest memory pointer. The override calls `TitleApp::OnStop()` first.
 2. The unload waits for every guest thread to stop. See [Stopping a Thread](../runtime/kernel.md#stopping-a-thread).
 3. If `OnInit` finished, `OnShutdown` runs. Logging and settings work here.
 4. `OnRelease` runs. `TitleApp::OnRelease` shuts down COM on Windows.

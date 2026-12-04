@@ -48,6 +48,13 @@ REX_API void PushLockRank(LockRank rank);
 
 REX_API void PopLockRank(LockRank rank);
 
+/**
+ * Reports whether the calling thread holds a lock of the leaf rank.
+ *
+ * @return True in a debug build while the thread holds a leaf lock, false in every other build.
+ */
+[[nodiscard]] REX_API bool IsLeafLockHeld();
+
 namespace detail {
 
 /** Calls PushLockRank in a debug build and does nothing otherwise. */

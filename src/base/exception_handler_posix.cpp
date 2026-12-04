@@ -21,6 +21,7 @@
 #include <signal.h>
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 
@@ -197,14 +198,23 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
       [[fallthrough]];
     case SIGSEGV: {
       Exception::AccessViolationOperation access_violation_operation;
+      u64 fault_address = reinterpret_cast<u64>(signal_info->si_addr);
 #if REX_ARCH_AMD64
       // X86_PF_WRITE bit of the page fault error code.
       constexpr u64 kX86PageFaultErrorCodeWrite = UINT64_C(1) << 1;
 #if REX_PLATFORM_MAC
-      access_violation_operation =
-          (static_cast<u64>(mcontext->__es.__err) & kX86PageFaultErrorCodeWrite)
-              ? Exception::AccessViolationOperation::kWrite
-              : Exception::AccessViolationOperation::kRead;
+      // Only a page fault records the address in CR2 and a page fault error code. A general
+      // protection fault from a noncanonical address records neither, and si_addr is 0 for it.
+      constexpr u16 kX86TrapPageFault = 14;
+      if (mcontext->__es.__trapno == kX86TrapPageFault) {
+        fault_address = static_cast<u64>(mcontext->__es.__faultvaddr);
+        access_violation_operation =
+            (static_cast<u64>(mcontext->__es.__err) & kX86PageFaultErrorCodeWrite)
+                ? Exception::AccessViolationOperation::kWrite
+                : Exception::AccessViolationOperation::kRead;
+      } else {
+        access_violation_operation = Exception::AccessViolationOperation::kUnknown;
+      }
 #else
       access_violation_operation =
           (static_cast<u64>(mcontext.gregs[REG_ERR]) & kX86PageFaultErrorCodeWrite)
@@ -215,14 +225,24 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
       // Bit 6 of a Data Abort syndrome is set for a write.
 #if REX_PLATFORM_MAC
       {
-        u32 mac_esr = mcontext->__es.__esr;
-        if (((mac_esr >> 26) & 0b111110) == 0b100100) {
+        // Darwin keeps the syndrome and the fault address of the last exception in __es.
+        const u32 mac_esr = mcontext->__es.__esr;
+        const u32 mac_exception_class = mac_esr >> 26;
+        if ((mac_exception_class & 0b111110) == 0b100100) {
+          fault_address = mcontext->__es.__far;
           access_violation_operation = (mac_esr & (1U << 6))
                                            ? Exception::AccessViolationOperation::kWrite
                                            : Exception::AccessViolationOperation::kRead;
+        } else if ((mac_exception_class & 0b111110) == 0b100000 ||
+                   mac_exception_class == 0b010101 || !thread_context.pc) {
+          // An Instruction Abort faulted fetching pc itself, so reading it here would fault again.
+          // After a system call the instruction at pc raised nothing: another thread sent the
+          // signal, or it was left pending while it was blocked.
+          access_violation_operation = Exception::AccessViolationOperation::kUnknown;
         } else {
           bool instruction_is_store;
-          if (IsARM64LoadPrefetchStore(*reinterpret_cast<const u32*>(thread_context.pc),
+          if (detail::IsReadable(thread_context.pc, sizeof(u32)) &&
+              IsARM64LoadPrefetchStore(*std::bit_cast<const u32*>(thread_context.pc),
                                        instruction_is_store)) {
             access_violation_operation = instruction_is_store
                                              ? Exception::AccessViolationOperation::kWrite
@@ -261,8 +281,7 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
 #else
       access_violation_operation = Exception::AccessViolationOperation::kUnknown;
 #endif  // REX_ARCH
-      ex.InitializeAccessViolation(&thread_context, reinterpret_cast<u64>(signal_info->si_addr),
-                                   access_violation_operation);
+      ex.InitializeAccessViolation(&thread_context, fault_address, access_violation_operation);
     } break;
     default:
       REX_UNHANDLED_CASE(signal_number);

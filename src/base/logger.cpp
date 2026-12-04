@@ -25,6 +25,7 @@
 
 #include <rex/string/text.h>
 #include <rex/logging/log_category.h>
+#include <rex/platform/lock_order.h>
 #include <rex/platform/thread.h>
 #include <rex/settings_registry.h>
 
@@ -282,6 +283,12 @@ Level ResolveCategoryLevel(const LogCategory& category) {
 }
 
 void Write(const LogCategory& category, Level level, std::string_view text) {
+#if defined(REXGLUE_LOCK_RANK_CHECKS)
+  if (level != Level::kCritical && platform::IsLeafLockHeld()) {
+    platform::PushLockRank(platform::LockRank::kLeaf);
+    platform::PopLockRank(platform::LockRank::kLeaf);
+  }
+#endif
   Logger::State& logger = GetLoggerInstance();
   logger.Write(Message{level, category.GetName(), text, std::chrono::system_clock::now(),
                        platform::GetCallerSystemThreadID(),
@@ -755,7 +762,7 @@ Result<void> Logger::State::OpenFile(const std::filesystem::path& log_root,
         SetCrashFile(path);
         Replay(*file, true);
       } catch (const std::exception&) {
-        file_error = std::format("log file {} could not be opened", path.string());
+        file_error = std::format("log file {} could not be opened", rex::string::PathToUTF8(path));
       }
     }
     file_resolved = true;

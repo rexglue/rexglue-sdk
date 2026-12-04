@@ -69,7 +69,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, increased on incompatible changes to invalidate pipeline
      * storage.
      */
-    static constexpr u32 kVersion = 0x20260226;
+    static constexpr u32 kVersion = 0x20261127;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -333,6 +333,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
     f32 edram_blend_constant[4];
 
+    /**
+     * Integer num_format on fixed-point textures. Each dword packs the scale that turns
+     * normalized host samples back into guest integer values, 5 bits per component:
+     * bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
+     */
+    alignas(16) u32 texture_integer_scale_bits[32];
+
    private:
     friend class DXBCShaderTranslator;
 
@@ -384,6 +391,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
       kEDRAMRTBlendFactorsOps,
 
       kEDRAMBlendConstant,
+
+      kTextureIntegerScaleBits,
 
       kCount,
     };
@@ -925,6 +934,15 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ProcessVectorAluOperation(const ParsedALUInstruction& instr,
                                  u8 memexport_em_potentially_written_before, u32& result_swizzle,
                                  bool& predicate_written);
+  /**
+   * Rounds a finite result of a host approximation to fewer mantissa bits. The exact precision
+   * and midpoint rounding of Xenos are not known.
+   *
+   * @param dest Receives the rounded result. Infinity, NaN and signed zero are unchanged.
+   * @param value The float result.
+   * @param mantissa_bits The mantissa bits to keep, 1 to 22.
+   */
+  void ReduceFloatPrecision(const dxbc::Dest& dest, const dxbc::Src& value, u32 mantissa_bits);
   void ProcessScalarAluOperation(const ParsedALUInstruction& instr,
                                  u8 memexport_em_potentially_written_before,
                                  bool& predicate_written);

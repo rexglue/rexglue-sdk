@@ -556,6 +556,8 @@ void BuilderContext::EmitMidAsmHook() {
     else if (mid_asm_hook->second.jump_address != 0)
       Println("\tgoto loc_{:X};", mid_asm_hook->second.jump_address);
   }
+
+  csr_state = CSRState::kUnknown;
 }
 
 void BuilderContext::EmitVecFPBinary(const char* simd_op) {

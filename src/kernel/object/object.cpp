@@ -461,16 +461,16 @@ std::chrono::nanoseconds MeasureBlockAndWake() {
 void MeasureWaitSpinBound() {
   std::call_once(g_spin_bound_once, [] {
     if (rex::platform::GetLogicalProcessorCount() < 2) {
-      REXKRNL_INFO("Contended critical sections do not spin on a host with 1 logical processor");
+      REXKRNL_TRACE("Contended critical sections do not spin on a host with 1 logical processor");
       return;
     }
     const std::chrono::nanoseconds bound = MeasureBlockAndWake();
     g_spin_bound_ns.store(bound.count(), std::memory_order_relaxed);
     if (bound.count() == 0) {
-      REXKRNL_INFO("Contended critical sections do not spin, no 2 processors to measure across");
+      REXKRNL_TRACE("Contended critical sections do not spin, no 2 processors to measure across");
       return;
     }
-    REXKRNL_INFO(
+    REXKRNL_TRACE(
         "Contended critical sections spin for up to {} ns before they block, the measured host "
         "block and wake cost across processors",
         bound.count());

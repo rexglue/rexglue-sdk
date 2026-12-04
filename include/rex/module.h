@@ -12,7 +12,9 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
+#include <mutex>
 #include <span>
 #include <string_view>
 #include <type_traits>
@@ -186,9 +188,8 @@ REX_DECLARE_INTERFACE(IModule, 2)
 
   /**
    * Lists the interfaces this module serves besides IModule. REX_MODULE_SERVES defines it. A
-   * single lookup asks only the module that lists the name. A module that answers a name it does
-   * not list is found only when no module lists that name. FindAll asks every module. The host logs
-   * a warning once for each name a module answers without listing.
+   * module must list every interface it serves. A lookup and FindAll ask only the modules that
+   * list the name, so an unlisted interface is never found.
    *
    * @return The served interfaces. Empty by default.
    */
@@ -254,12 +255,66 @@ namespace detail {
  */
 REX_API IInterfaceFactory* GetAppInterfaceFactory();
 
+/**
+ * Returns the count of times the interfaces of the running app may have changed. Each call to
+ * ForgetAppInterfaces and each change of the app factory raises it.
+ */
+REX_API u64 GetAppInterfaceGeneration();
+
+/**
+ * Makes every later AppInterfaces::Get ask the factory again. Call it after any change that makes
+ * a module answer a lookup with a different interface, such as a module that retires its system
+ * or a title that starts or stops serving its interfaces. Any thread.
+ */
+REX_API void ForgetAppInterfaces();
+
+/**
+ * The interface of type T that AppInterfaces::Get found, kept until the generation changes. A
+ * reader that races a change takes the slow path, so no call returns a pointer found before
+ * ForgetAppInterfaces or SetAPIFactory returned.
+ *
+ * @tparam T An interface declared with REX_DECLARE_INTERFACE.
+ */
+template <typename T>
+class AppInterfaceSlot {
+ public:
+  /** Returns the kept interface, or the one the app factory serves now. */
+  T* Get() {
+    const u64 generation = GetAppInterfaceGeneration();
+    const u32 before = sequence_.load();
+    if ((before & 1) == 0 && generation_.load() == generation) {
+      T* kept = interface_.load();
+      if (kept && sequence_.load() == before) {
+        return kept;
+      }
+    }
+    IInterfaceFactory* factory = GetAppInterfaceFactory();
+    T* found = factory ? factory->Get<T>() : nullptr;
+    if (found) {
+      std::lock_guard lock(mutex_);
+      sequence_.fetch_add(1);
+      generation_.store(generation);
+      interface_.store(found);
+      sequence_.fetch_add(1);
+    }
+    return found;
+  }
+
+ private:
+  std::mutex mutex_;
+  std::atomic<u32> sequence_{0};
+  std::atomic<u64> generation_{0};
+  std::atomic<T*> interface_{nullptr};
+};
+
 }  // namespace detail
 
 /**
- * Reaches the interfaces of the running app from anywhere in the program. Each call asks the host
- * list, then the one module that lists the name, and that module's QueryInterface or create
- * function runs on every call. A caller that uses an interface often keeps the pointer it gets.
+ * Reaches the interfaces of the running app from anywhere in the program. The first call that
+ * finds an interface asks the host list, then the one module that lists the name, and keeps the
+ * result. Later calls return it without asking, until the app factory changes or a module reports
+ * a change through detail::ForgetAppInterfaces. A call that finds nothing is not kept, so a module
+ * that starts later is found.
  */
 class AppInterfaces {
  public:
@@ -271,13 +326,15 @@ class AppInterfaces {
    */
   template <typename T>
   static T* Get() {
-    IInterfaceFactory* factory = detail::GetAppInterfaceFactory();
-    return factory ? factory->Get<T>() : nullptr;
+    static detail::AppInterfaceSlot<T> slot;
+    return slot.Get();
   }
 };
 
 /**
- * Finds an interface of the running app, as AppInterfaces::Get does.
+ * Finds an interface of the running app, as AppInterfaces::Get does. The pointer stays valid until
+ * the app shuts down or the module that serves it retires, and the next call returns the current
+ * one.
  *
  * @param T An interface declared with REX_DECLARE_INTERFACE.
  */

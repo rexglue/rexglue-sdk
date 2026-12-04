@@ -206,8 +206,7 @@ SharedMemory::WatchHandle SharedMemory::WatchMemoryRange(const ScopeGuard&, u32 
   return reinterpret_cast<WatchHandle>(range);
 }
 
-void SharedMemory::UnwatchMemoryRange(WatchHandle handle) {
-  auto lock = AcquireLock();
+void SharedMemory::UnwatchMemoryRange(const ScopeGuard&, WatchHandle handle) {
   UnlinkWatchRange(reinterpret_cast<WatchRange*>(handle));
 }
 

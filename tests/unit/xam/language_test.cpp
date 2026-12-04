@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -21,6 +23,8 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/kernel_settings.h>
 #include <rex/kernel/export.h>
+#include <rex/platform.h>
+#include <rex/platform/process.h>
 #include <rex/xam/language.h>
 #include <rex/kernel/thread_state.h>
 #include <rex/ui/ui_system.h>
@@ -32,7 +36,7 @@
 #include <rex/kernel/types/content.h>
 
 using rex::kernel::XLanguage;
-using rex::ui::HostLocale;
+using rex::platform::HostLocale;
 
 namespace {
 
@@ -64,10 +68,13 @@ class BootedRuntime {
 
   rex::kernel::TitleRuntime& GetRuntime() { return *runtime_; }
 
-  u32 CallXGetLanguage() {
+  u32 CallXGetLanguage() { return CallExport("XGetLanguage"); }
+
+  u32 CallXamGetLanguage() { return CallExport("XamGetLanguage"); }
+
+  u32 CallExport(std::string_view name) {
     const auto table = rex::kernel::GetExports(rex::kernel::ExportModule::kXAM);
-    const auto it =
-        std::ranges::find(table, std::string_view("XGetLanguage"), &rex::kernel::ExportEntry::name);
+    const auto it = std::ranges::find(table, name, &rex::kernel::ExportEntry::name);
     REQUIRE(it != table.end());
     REQUIRE(it->fn);
     PPCContext& ctx = *state_->GetContext();
@@ -132,19 +139,67 @@ REX_TEST_CASE("Language: a list picks the first locale that maps and falls back 
   CHECK(rex::xam::GetLanguageForLocales({}) == rex::kernel::XLanguage::kEnglish);
 }
 
+REX_TEST_CASE("Language: accepted languages limit the pick", "[xam][language]") {
+  using rex::kernel::XLanguage;
+  const std::vector<HostLocale> japanese_english = {{"ja", "JP"}, {"en", "US"}};
+  const std::vector<XLanguage> english = {XLanguage::kEnglish};
+  CHECK(rex::xam::GetLanguageForLocales(japanese_english, english) == XLanguage::kEnglish);
+
+  const std::vector<HostLocale> japanese = {{"ja", "JP"}};
+  const std::vector<XLanguage> english_french = {XLanguage::kEnglish, XLanguage::kFrench};
+  CHECK(rex::xam::GetLanguageForLocales(japanese, english_french) == XLanguage::kEnglish);
+
+  const std::vector<HostLocale> taiwan = {{"zh", "TW"}};
+  const std::vector<XLanguage> simplified = {XLanguage::kSChinese};
+  CHECK(rex::xam::GetLanguageForLocale(taiwan[0]) == XLanguage::kTChinese);
+  CHECK(rex::xam::GetLanguageForLocales(taiwan, simplified) == XLanguage::kSChinese);
+  const std::vector<XLanguage> both = {XLanguage::kSChinese, XLanguage::kTChinese};
+  CHECK(rex::xam::GetLanguageForLocales(taiwan, both) == XLanguage::kTChinese);
+
+  CHECK(rex::xam::GetLanguageForLocales(japanese, {}) == XLanguage::kEnglish);
+}
+
 REX_TEST_CASE("Language: DetectHostLanguage reads the preferred locales of the interface",
               "[xam][language]") {
   rex::test_ui::UIApp app;
   REQUIRE(app.Start());
   rex::ui::IUISystem& ui = app.GetUI();
   rex::xam::XAMLanguage language;
-  CHECK(language.DetectHostLanguage(ui) == rex::kernel::XLanguage::kEnglish);
   rex::test_ui::g_ui.locales = {{"zh", "HK"}, {"en", "US"}};
   CHECK(language.DetectHostLanguage(ui) == rex::kernel::XLanguage::kTChinese);
   rex::test_ui::g_ui.locales = {{"da", "DK"}, {"de", "DE"}};
   CHECK(language.DetectHostLanguage(ui) == rex::kernel::XLanguage::kGerman);
   app.Shutdown();
 }
+
+#if REX_PLATFORM_LINUX
+REX_TEST_CASE("Language: DetectHostLanguage reads the operating system when the driver gives none",
+              "[xam][language]") {
+  rex::test_ui::UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::test_ui::g_ui.locales = {};
+  const char* names[] = {"LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"};
+  std::vector<std::pair<std::string, std::optional<std::string>>> saved;
+  for (const char* name : names) {
+    saved.emplace_back(name, rex::platform::GetEnvironmentValue(name));
+    REQUIRE(rex::platform::UnsetEnvironmentValue(name));
+  }
+  REQUIRE(rex::platform::SetEnvironmentValue("LANG", "ja_JP.UTF-8"));
+  rex::xam::XAMLanguage language;
+  CHECK(language.DetectHostLanguage(ui) == rex::kernel::XLanguage::kJapanese);
+  rex::test_ui::g_ui.locales = {{"de", "DE"}};
+  CHECK(language.DetectHostLanguage(ui) == rex::kernel::XLanguage::kGerman);
+  for (const auto& [name, value] : saved) {
+    if (value) {
+      REQUIRE(rex::platform::SetEnvironmentValue(name, *value));
+    } else {
+      REQUIRE(rex::platform::UnsetEnvironmentValue(name));
+    }
+  }
+  app.Shutdown();
+}
+#endif
 
 REX_TEST_CASE("Language: ParseLanguageCode accepts standard tags", "[xam][language]") {
   CHECK(rex::xam::ParseLanguageCode("en") == rex::kernel::XLanguage::kEnglish);
@@ -197,6 +252,17 @@ REX_TEST_CASE_METHOD(Fixture,
     BootedRuntime booted(id);
     CHECK(booted.GetRuntime().GetUserLanguage() == static_cast<XLanguage>(id));
     CHECK(booted.CallXGetLanguage() == id);
+  }
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Language: XamGetLanguage returns the language XGetLanguage returns",
+                     "[xam][language]") {
+  for (u32 id = 1; id < static_cast<u32>(rex::kernel::XLanguage::kMaxLanguages); ++id) {
+    INFO(id);
+    { rex::test::ReleaseTestMemory(); }
+    BootedRuntime booted(id);
+    CHECK(booted.CallXamGetLanguage() == id);
+    CHECK(booted.CallXamGetLanguage() == booted.CallXGetLanguage());
   }
 }
 

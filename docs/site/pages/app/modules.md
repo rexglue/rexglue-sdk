@@ -38,13 +38,15 @@ The name is the qualified type name, such as `rex::kernel::IObjectTable`, so the
 
 Any code can call `REX_INTERFACE(T)` from `rex/module.h` to get an interface that a module serves, such as `REX_INTERFACE(IAudioSystem)`. It returns null in these cases:
 
-- No module serves the interface.
+- No module lists the interface. A module must list every interface it serves, and a lookup asks only the modules that list the name, so an unlisted interface is never found.
 - The app has not connected the modules yet. This includes `App::OnConfigure`, where the `App` getters such as `GetAudio` work instead.
 - `rex::Stop` has run.
 
 The filesystem, the content manager and the achievement manager belong to the loaded game, not to a module, so `REX_INTERFACE` does not return them. Get them from the `TitleRuntime`, through `REX_RUNTIME()` or the runtime your code receives, such as `REX_RUNTIME()->GetFileSystem()`. See [Runtime Lifecycle](../runtime/lifecycle.md) for when the runtime exists.
 
 The kernel module serves five interfaces of the loaded game: `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster` and `IOverlappedDispatcher`. Each resolves to the instance of the game that is being set up, running or being torn down, and returns null at any other time. One game is loaded at a time, so a second game that loads after the first unloads gets its own instances.
+
+`REX_INTERFACE` keeps each interface it finds, so a call after the first returns the kept pointer without asking the module again, and the caller does not need to keep the pointer itself. A lookup that finds nothing is not kept, so a module that starts later is found. The kept pointers are dropped when the app starts or stops its modules, when the game loads or unloads, and when a system module retires. A module whose `QueryInterface` can return a different interface while the app runs calls `rex::detail::ForgetAppInterfaces` after the change.
 
 ### Interfaces a Module Serves
 
@@ -243,7 +245,7 @@ The file name has a postfix for the build configuration: `d` for Debug, `rd` for
 
 The app does not check which SDK build a module comes from. A module loads when it serves `IModule` at the version the app knows, and every interface it requires is served at the same name and version. A module that requires a version nobody serves fails with "requires X version N". A module that serves another version of `IModule` fails with a message that names both versions.
 
-The build a library reports is logged at info level, one line for each module with its name, its file and the SDK build, or "unknown build" when the library reports none. When loading or starting the modules fails, and the program and the loaded libraries do not all report the same build, the error ends with a line such as `builds: host 0.12.0-dev.g0b78fa33, rexhid 0.12.0-dev.g0b78fa33, rexhid-sdl3 0.12.0-dev.g351bc94d`, where `host` is the program. The error then shows that the install is only partly updated.
+The build a library reports is logged at info level, one line for each module with its name, its file and the SDK build, or "unknown build" when the library reports none. When loading or starting the modules fails, and the program and the loaded libraries do not all report the same build, the error ends with a line such as `builds: host 0.13.0-dev.g0b78fa33, rexhid 0.13.0-dev.g0b78fa33, rexhid-sdl3 0.13.0-dev.g351bc94d`, where `host` is the program. The error then shows that the install is only partly updated.
 
 A change to an interface needs a new version number when it changes a function, the order of the functions, or a type that crosses the boundary. The loader cannot see these changes, and a module built against the old layout calls the wrong function or reads the wrong bytes. Types of the standard library cross the boundary in most interfaces, such as `std::string`, `std::vector` and `Result`. Modules and the program need the same compiler, the same standard library and the same build configuration, such as `/MD` against `/MDd` on Windows, or their layouts differ without any version number changing. The rule for raising a version is in [Changing an interface](../contributing.md#changing-an-interface).
 

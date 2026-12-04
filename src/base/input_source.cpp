@@ -14,7 +14,7 @@ constexpr auto kPadNames = std::to_array<std::string_view>({
     "LStickRight", "LStickLeft", "RStickUp", "RStickDown", "RStickRight", "RStickLeft",
 });
 
-static_assert(kPadNames.size() == kPadButtonCount);
+static_assert(kPadNames.size() == static_cast<size_t>(PadInput::kCount));
 
 constexpr std::string_view kLeftAxesName = "LStick";
 constexpr std::string_view kRightAxesName = "RStick";

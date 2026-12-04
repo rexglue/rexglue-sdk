@@ -78,7 +78,7 @@ Each `hid.keybind_*` setting is a binding, a comma separated list of key chords,
 - `kHidden` hides the pointer, for a game or overlay that draws its own.
 - `kLocked` hides the pointer, keeps it in the window and reports motion as deltas.
 
-The pointer is free while the window has no focus or while an overlay or dialog wants the mouse. The UI system reports this to the input system with `SetInputCaptured`. The SDK applies the requested mode again when the window regains focus. With `hid.mnk_mode` and `hid.mnk_mouse` on, the pointer is locked while the window has focus.
+The pointer is free while the window has no focus, while an overlay or dialog wants the mouse, or while the UI holds an input block (see [Blocking Game Input While UI Is Open](#blocking-game-input-while-ui-is-open)). `GetPointerModeToApply` returns `kFree` during a block, and the pointer mode listener runs when a block starts or ends, so the requested mode applies again after the block. The UI system reports this to the input system with `SetInputCaptured`. The SDK applies the requested mode again when the window regains focus. With `hid.mnk_mode` and `hid.mnk_mouse` on, the pointer is locked while the window has focus.
 
 ## Window Events
 
@@ -100,7 +100,7 @@ Other code can watch the same changes. `IInputSystem::OnConnectionChange` regist
 
 ### Blocking Game Input While UI Is Open
 
-While a XAM dialog, the console overlay or a prompt is open, the game must not react to the controller that the player uses for it. Each of them calls `IInputSystem::AcquireUIBlock` while it is open. Blocks nest, so the game gets input again only after every block is released. During a block:
+While a XAM dialog, the console overlay, an added dialog that wants exclusive input or a prompt is open, the game must not react to the controller that the player uses for it. Each of them calls `IInputSystem::AcquireUIBlock` while it is open. Blocks nest, so the game gets input again only after every block is released. During a block:
 
 - A user with a device reads a neutral state, and a user without one reads as not connected.
 - Vibration works.
@@ -119,7 +119,7 @@ App code that is not a game, such as an overlay or a tool, reads the keyboard an
 
 ## Adding App Key Bindings
 
-An app declares its own bindings with `IInputSystem::CreateBindingSet`, which returns a `rex::hid::IBindingSet` from `rex/hid/binding.h`. Each `BindingConfig` holds a name, the default inputs, a description, a group number and, optionally, the stick it binds. Bindings conflict only within one group. The example below sets group 1 and omits the stick, so its binding is a plain list of inputs.
+An app declares its own bindings with `IInputSystem::CreateBindingSet`, which returns a `rex::hid::IBindingSet` from `rex/hid/binding.h`. Each `BindingConfig` holds a name, the default inputs, a description, a group number and, optionally, the stick it binds, a `conflict_mask` and a `shares_with` list. Two bindings are related when both masks are nonzero and share a bit, or, when either mask is 0, when they share a group. The mask holds the bits of the contexts a binding is active in, so bindings of different groups that are active in one context are related, and bindings of one group with disjoint masks are not. `shares_with` lists the names of other bindings in the set that may use the same input, and a binding listed by either side is never related. Names that are not in the set are ignored. The example below sets group 1 and omits the mask and the stick, so its binding is a plain list of inputs.
 
 ```cpp
 static constexpr rex::hid::BindingConfig kBindings[] = {
@@ -132,6 +132,6 @@ auto bindings = GetInput().CreateBindingSet(kBindings, "bind");
 - Each binding becomes a string setting named after the scope and the binding, here `bind.jump`. The settings overlay captures a key press for it.
 - A stick binding is a list of up to eight keys. The positions are the first key of each of the four directions, then the second key of each direction. Each item fills the next position, an empty item skips a position, and a whole stick input such as `LStick` takes no position.
 - Call `SetSource`, `SetSources`, `Clear`, `Reset` and `ResetGroup` on the UI thread.
-- `FindConflict` finds another binding in the same group that uses an input.
+- `FindConflicts` returns the index of every related binding that uses an input, in index order, and an empty list when there is none. `ResetGroup` resets one group only.
 - If any item of the text of a binding does not parse, the set rejects the whole text. `TakeParseErrors` returns a message for each bad item.
 - `FindBySetting` returns the binding index for a setting name, such as `bind.jump`.

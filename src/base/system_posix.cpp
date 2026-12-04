@@ -2,9 +2,11 @@
 
 #include <rex/platform/process.h>
 
-namespace rex {
+#include "base/message_box.h"
 
-void ShowMessageBox(MessageType type, std::string_view message) {
+namespace rex::detail {
+
+void ShowNativeMessageBox(MessageType type, std::string_view message) {
   const char* level = "INFO";
   switch (type) {
     case MessageType::kInfo:
@@ -21,4 +23,4 @@ void ShowMessageBox(MessageType type, std::string_view message) {
   std::fflush(stderr);
 }
 
-}  // namespace rex
+}  // namespace rex::detail

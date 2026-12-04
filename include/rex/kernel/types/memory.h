@@ -166,16 +166,46 @@ struct be_ptr {
 };
 
 /**
- * Read only view of a guest std::vector, three guest pointers in the release build layout. The
- * title owns the storage. A vector with an allocator or a debug member is not supported.
- *
- * @tparam T The element type, laid out as the title stores it.
+ * Layout of a guest std::vector.
  */
-template <typename T>
-struct GuestVector {
+enum class GuestStdVectorLayout : u8 {
+  /** 12 bytes. The three pointers first, last and limit follow each other. */
+  kStandard,
+  /** 16 bytes. An allocator word comes first, then the three pointers of kStandard. */
+  kWithAllocator,
+};
+
+namespace detail {
+
+template <typename T, GuestStdVectorLayout L>
+struct GuestStdVectorFields {
   be_ptr<T> first; /**< Guest address of the first element. */
   be_ptr<T> last;  /**< Guest address one past the last element. */
   be_ptr<T> limit; /**< Guest address one past the allocated storage. */
+};
+
+template <typename T>
+struct GuestStdVectorFields<T, GuestStdVectorLayout::kWithAllocator> {
+  be_u32 allocator; /**< The allocator word of the title. The view never reads it. */
+  be_ptr<T> first;  /**< Guest address of the first element. */
+  be_ptr<T> last;   /**< Guest address one past the last element. */
+  be_ptr<T> limit;  /**< Guest address one past the allocated storage. */
+};
+
+}  // namespace detail
+
+/**
+ * Read only view of a guest std::vector in the release build layout. The title owns the storage. A
+ * vector with a debug member is not supported.
+ *
+ * @tparam T The element type, laid out as the title stores it.
+ * @tparam L The layout of the vector header.
+ */
+template <typename T, GuestStdVectorLayout L = GuestStdVectorLayout::kStandard>
+struct GuestStdVector : detail::GuestStdVectorFields<T, L> {
+  using detail::GuestStdVectorFields<T, L>::first;
+  using detail::GuestStdVectorFields<T, L>::last;
+  using detail::GuestStdVectorFields<T, L>::limit;
 
   /**
    * @return The number of elements, 0 when the pointers are null or out of order.
@@ -284,6 +314,11 @@ struct GuestVector {
     return TryAt(index, rex::kernel::MemoryView(*thread_state->GetAddressSpace()));
   }
 };
-REX_STATIC_ASSERT_SIZE(GuestVector<u8>, 12);
+REX_STATIC_ASSERT_SIZE(GuestStdVector<u8>, 12);
+namespace detail {
+using GuestStdVectorWithAllocator = GuestStdVector<u8, GuestStdVectorLayout::kWithAllocator>;
+}  // namespace detail
+REX_STATIC_ASSERT_SIZE(detail::GuestStdVectorWithAllocator, 16);
+static_assert(offsetof(GuestStdVector<u8>, first) == 0);
 
 }  // namespace rex::kernel

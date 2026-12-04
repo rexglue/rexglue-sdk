@@ -43,8 +43,11 @@ std::optional<std::filesystem::path> FindPackageIn(const std::filesystem::path& 
   while (!queue.empty()) {
     const std::filesystem::path current = queue.front();
     queue.pop_front();
-    for (const auto& entry : std::filesystem::directory_iterator(current, ec)) {
-      if (entry.is_directory(ec)) {
+    const std::filesystem::directory_iterator end;
+    std::error_code entry_ec;
+    for (std::filesystem::directory_iterator it(current, ec); !ec && it != end; it.increment(ec)) {
+      const std::filesystem::directory_entry& entry = *it;
+      if (entry.is_directory(entry_ec)) {
         queue.push_back(entry.path());
         continue;
       }
@@ -112,10 +115,19 @@ Result<Container> Container::Open(const std::filesystem::path& path) {
         const std::filesystem::path fragments = platform::ResolveEntryCase(
             file.parent_path(), string::PathToUTF8(file.filename()) + ".data");
         std::vector<std::filesystem::path> names;
-        for (const auto& entry : std::filesystem::directory_iterator(fragments, ec)) {
-          if (!entry.is_directory(ec)) {
-            names.push_back(entry.path());
+        std::error_code list_ec;
+        const std::filesystem::directory_iterator end;
+        for (std::filesystem::directory_iterator it(fragments, list_ec); !list_ec && it != end;
+             it.increment(list_ec)) {
+          if (!it->is_directory(ec)) {
+            names.push_back(it->path());
           }
+        }
+        if (list_ec && list_ec != std::errc::no_such_file_or_directory &&
+            list_ec != std::errc::not_a_directory) {
+          return Err<Container>(BuildError(
+              FileSystemError::kIO, std::format("cannot list '{}', {}",
+                                                string::PathToUTF8(fragments), list_ec.message())));
         }
         std::ranges::sort(names, {}, [](const std::filesystem::path& p) { return p.filename(); });
         container.total_size_ = 0;

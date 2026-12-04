@@ -209,6 +209,12 @@ enum class SettingMode : u8 {
   kLockedInGame,    /**< Locked while a title runs, from its launch until it unloads. */
 };
 
+/** The layer and the text of a setting, read together. */
+struct SettingEntry {
+  SettingLayer layer = SettingLayer::kDefault; /**< The layer the value came from. */
+  std::string text;                            /**< The value as text, as GetText returns it. */
+};
+
 struct SettingConstraints {
   std::optional<f64> min;
   std::optional<f64> max;
@@ -225,7 +231,7 @@ struct Range {
   f64 max;
 };
 
-/** Trait for REX_SETTING that sets the only accepted texts. */
+/** Trait for REX_SETTING that sets the only accepted values, compared as the setting's type. */
 struct Allowed {
   std::vector<std::string> values;
 
@@ -286,6 +292,14 @@ class REX_API SettingBase : public NonCopyable {
   std::string GetDefaultText() const;
 
   /**
+   * Returns the layer and the text of one value. A write that stores between two calls to GetLayer
+   * and GetText can give a layer and a text of different values, and this cannot.
+   *
+   * @return The layer and the text, read under the value lock.
+   */
+  SettingEntry GetEntry() const;
+
+  /**
    * Checks a text against the type and the constraints without storing it.
    *
    * @return Ok, or an error naming the setting and the reason.
@@ -338,10 +352,13 @@ class REX_API SettingBase : public NonCopyable {
   /**
    * Sets the layer and the restart flag of a stored value. Called under the value lock.
    *
+   * @param layer The layer of the commit.
+   * @param kind What the commit stores.
    * @param changed True when the stored text differs from the one before.
+   * @param differs True when the stored text differs from the published value.
    * @return True when the value is published and its watches are called.
    */
-  bool FinishCommit(SettingLayer layer, CommitKind kind, bool changed);
+  bool FinishCommit(SettingLayer layer, CommitKind kind, bool changed, bool differs);
 
   /** Raises the generation of a published value. Called under the value lock. */
   void AdvanceGeneration();
@@ -373,6 +390,7 @@ class REX_API SettingBase : public NonCopyable {
                                             CommitKind kind) = 0;
   virtual std::string Render() const = 0;
   virtual std::string RenderDefault() const = 0;
+  virtual SettingEntry ReadEntry() const = 0;
 
   /** Returns once a commit in progress on another thread has stored. */
   virtual void WaitForCommit() const = 0;
@@ -409,6 +427,19 @@ class Setting final : public SettingBase {
    * @return Ok, or the same errors as SetText.
    */
   [[nodiscard]] Result<void> Set(const T& value);
+
+  /**
+   * Stores a value at a layer, the typed form of SetText.
+   *
+   * @code
+   * REX_TRY_VOID(audio.gain.Set(rex::SettingLayer::kRuntime, 2.0));
+   * @endcode
+   *
+   * @param layer The layer to write at.
+   * @param value The value to store.
+   * @return Ok, or the same errors as SetText.
+   */
+  [[nodiscard]] Result<void> Set(SettingLayer layer, const T& value);
 
   /**
    * Stores a value at the lock layer, so no later layer changes it.
@@ -461,9 +492,13 @@ class Setting final : public SettingBase {
                                     CommitKind kind) override;
   std::string Render() const override;
   std::string RenderDefault() const override;
+  SettingEntry ReadEntry() const override;
   void WaitForCommit() const override;
 
   T GetActive() const;
+
+  /** Returns the published value. The caller holds the value lock. */
+  T GetPublished() const;
 
   /** Returns the published value and its generation, read together. */
   T Snapshot(u64& generation) const;
@@ -727,6 +762,15 @@ T Setting<T>::GetActive() const {
 }
 
 template <typename T>
+T Setting<T>::GetPublished() const {
+  if constexpr (kScalar) {
+    return active_.load(std::memory_order_relaxed);
+  } else {
+    return active_;
+  }
+}
+
+template <typename T>
 T Setting<T>::Snapshot(u64& generation) const {
   std::lock_guard lock(mutex_);
   generation = GetGeneration();
@@ -764,6 +808,11 @@ Result<void> Setting<T>::Set(const T& value) {
 }
 
 template <typename T>
+Result<void> Setting<T>::Set(SettingLayer layer, const T& value) {
+  return SetText(layer, detail::RenderSetting(value));
+}
+
+template <typename T>
 Result<void> Setting<T>::Lock(const T& value) {
   return SetText(SettingLayer::kLock, detail::RenderSetting(value));
 }
@@ -793,9 +842,11 @@ Result<void> Setting<T>::Commit(SettingLayer layer, std::string_view text, Commi
     if (auto admitted = Admit(layer, kind); !admitted) {
       return admitted;
     }
-    const bool changed = detail::RenderSetting(staged_) != detail::RenderSetting(parsed);
+    const std::string text_stored = detail::RenderSetting(parsed);
+    const bool changed = detail::RenderSetting(staged_) != text_stored;
+    const bool differs = detail::RenderSetting(GetPublished()) != text_stored;
     staged_ = std::move(parsed);
-    published = FinishCommit(layer, kind, changed);
+    published = FinishCommit(layer, kind, changed, differs);
     if (published) {
       if constexpr (kScalar) {
         active_.store(staged_, std::memory_order_relaxed);
@@ -815,6 +866,12 @@ template <typename T>
 std::string Setting<T>::Render() const {
   std::lock_guard lock(mutex_);
   return detail::RenderSetting(staged_);
+}
+
+template <typename T>
+SettingEntry Setting<T>::ReadEntry() const {
+  std::lock_guard lock(mutex_);
+  return {GetLayer(), detail::RenderSetting(staged_)};
 }
 
 template <typename T>

@@ -45,6 +45,8 @@ class SettingsOverlayDialog : public DialogBase {
   const rex::hid::IInputSystem* input_;
   const rex::hid::InputSettings* input_settings_;
   std::filesystem::path config_path_;
+  std::string save_result_;
+  bool save_failed_ = false;
   char search_buf_[128] = {};
   std::string selected_category_;
   std::string capturing_bind_name_;

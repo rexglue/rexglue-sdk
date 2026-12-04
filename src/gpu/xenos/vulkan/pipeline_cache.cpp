@@ -23,6 +23,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -200,14 +201,19 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
 
   auto shader_storage_root = cache_root / "shaders";
   auto shader_storage_shareable_root = shader_storage_root / "shareable";
-  if (!std::filesystem::exists(shader_storage_shareable_root)) {
-    if (!std::filesystem::create_directories(shader_storage_shareable_root)) {
-      REXGPU_ERROR(
-          "Failed to create the shareable shader storage directory, persistent "
-          "shader storage will be disabled: {}",
-          rex::string::PathToUTF8(shader_storage_shareable_root));
-      return;
+  std::error_code storage_ec;
+  if (!std::filesystem::exists(shader_storage_shareable_root, storage_ec) && !storage_ec) {
+    if (!std::filesystem::create_directories(shader_storage_shareable_root, storage_ec) &&
+        !storage_ec) {
+      storage_ec = std::make_error_code(std::errc::io_error);
     }
+  }
+  if (storage_ec) {
+    REXGPU_ERROR(
+        "Failed to create the shareable shader storage directory, persistent "
+        "shader storage will be disabled: {}, {}",
+        rex::string::PathToUTF8(shader_storage_shareable_root), storage_ec.message());
+    return;
   }
 
   bool edram_fragment_shader_interlock =

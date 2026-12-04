@@ -123,6 +123,59 @@ REX_TEST_CASE("net: accept copies no more address than a sockaddr holds", "[kern
   });
 }
 
+REX_TEST_CASE("net: accept with no address buffer accepts the connection", "[kernel][net]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 listener = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    const u32 client = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    REQUIRE(listener != kSocketError);
+    REQUIRE(client != kSocketError);
+    const u32 port = BindAny(c, listener);
+    REQUIRE(c.XAM("NetDll_listen", {0, listener, 1}) == 0);
+    REQUIRE(c.XAM("NetDll_connect", {0, client, LoopbackAddress(c, port), 16}) == 0);
+    const u32 peer = c.XAM("NetDll_accept", {0, listener, 0, 0});
+    CHECK(peer != kSocketError);
+    if (peer != kSocketError) {
+      CHECK(c.XAM("NetDll_closesocket", {0, peer}) == 0);
+    }
+    CHECK(c.XAM("NetDll_closesocket", {0, client}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, listener}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
+REX_TEST_CASE("net: accept with an address length below a sockaddr fails with WSAEFAULT",
+              "[kernel][net]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 listener = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    const u32 client = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    REQUIRE(listener != kSocketError);
+    REQUIRE(client != kSocketError);
+    const u32 port = BindAny(c, listener);
+    REQUIRE(c.XAM("NetDll_listen", {0, listener, 1}) == 0);
+    REQUIRE(c.XAM("NetDll_connect", {0, client, LoopbackAddress(c, port), 16}) == 0);
+    const u32 address = c.Alloc(16);
+    for (u32 offset = 0; offset < 16; offset += 4) {
+      c.Store32(address + offset, 0xA5A5A5A5);
+    }
+    const u32 length = c.Alloc(4);
+    c.Store32(length, 8);
+    CHECK(c.XAM("NetDll_accept", {0, listener, address, length}) == kSocketError);
+    CHECK(c.XAM("NetDll_WSAGetLastError") == 0x271E);
+    for (u32 offset = 0; offset < 16; offset += 4) {
+      INFO("offset " << offset);
+      CHECK(c.Load32(address + offset) == 0xA5A5A5A5);
+    }
+    CHECK(c.Load32(length) == 8);
+    CHECK(c.XAM("NetDll_closesocket", {0, client}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, listener}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
 REX_TEST_CASE("net: a length above the int range fails every socket call", "[kernel][net]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
@@ -441,16 +494,72 @@ REX_TEST_CASE("net: a bind to a port in use fails with WSAEADDRINUSE", "[kernel]
   });
 }
 
-REX_TEST_CASE("net: a bind to a privileged port binds the port 10000 above it", "[kernel][net]") {
+namespace {
+
+/** Reports whether the host lets this process bind a datagram socket to an address and port. */
+bool HostAllowsBind(u32 address, u16 port) {
+  sockaddr_in name{};
+  name.sin_family = AF_INET;
+  name.sin_port = htons(port);
+  name.sin_addr.s_addr = htonl(address);
+#if REX_PLATFORM_WIN32
+  const SOCKET probe = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  const bool bound = ::bind(probe, reinterpret_cast<const sockaddr*>(&name), sizeof(name)) == 0;
+  closesocket(probe);
+#else
+  const int probe = ::socket(AF_INET, SOCK_DGRAM, 0);
+  const bool bound = ::bind(probe, reinterpret_cast<const sockaddr*>(&name), sizeof(name)) == 0;
+  close(probe);
+#endif
+  return bound;
+}
+
+}  // namespace
+
+REX_TEST_CASE("net: a bind to a privileged port the host refuses binds the port 10000 above it",
+              "[kernel][net]") {
   KernelFixture fixture;
-  fixture.RunOnGuestThread([](Caller& c) {
+  bool host_allows = false;
+  fixture.RunOnGuestThread([&host_allows](Caller& c) {
     REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    host_allows = HostAllowsBind(kLoopback, 987);
+    if (host_allows) {
+      CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+      return;
+    }
     const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
     REQUIRE(c.XAM("NetDll_bind", {0, datagram, LoopbackAddress(c, 987), 16}) == 0);
     CHECK(PortOf(c, datagram) == 10987);
     CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
     CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
   });
+  if (host_allows) {
+    SKIP("the host lets this process bind a privileged loopback port");
+  }
+}
+
+REX_TEST_CASE("net: a bind to a privileged port the host allows keeps the port", "[kernel][net]") {
+  KernelFixture fixture;
+  bool host_allows = true;
+  fixture.RunOnGuestThread([&host_allows](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    host_allows = HostAllowsBind(0, 987);
+    if (!host_allows) {
+      CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+      return;
+    }
+    const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    const u32 any = c.Alloc(16);
+    c.Store32(any, 0x00020000 | 987);
+    c.Store32(any + 4, 0);
+    REQUIRE(c.XAM("NetDll_bind", {0, datagram, any, 16}) == 0);
+    CHECK(PortOf(c, datagram) == 987);
+    CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+  if (!host_allows) {
+    SKIP("the host refuses this process a privileged port on any address");
+  }
 }
 
 REX_TEST_CASE("net: listen on a datagram socket fails with WSAEOPNOTSUPP", "[kernel][net][error]") {
@@ -670,6 +779,34 @@ REX_TEST_CASE("net: select with a timeout and no ready socket returns 0 at the t
     CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(90));
     CHECK(c.Load32(set) == 0);
     CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
+REX_TEST_CASE("net: ioctlsocket FIONREAD writes the waiting byte count as a big endian u_long",
+              "[kernel][net]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 listener = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    const u32 client = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    REQUIRE(listener != kSocketError);
+    REQUIRE(client != kSocketError);
+    const u32 port = BindAny(c, listener);
+    REQUIRE(c.XAM("NetDll_listen", {0, listener, 1}) == 0);
+    REQUIRE(c.XAM("NetDll_connect", {0, client, LoopbackAddress(c, port), 16}) == 0);
+    const u32 length = c.Alloc(4);
+    c.Store32(length, 16);
+    const u32 peer = c.XAM("NetDll_accept", {0, listener, c.Alloc(16), length});
+    REQUIRE(peer != kSocketError);
+    REQUIRE(c.XAM("NetDll_send", {0, client, c.Alloc(8), 5, 0}) == 5);
+    REQUIRE(c.XAM("NetDll_select", {0, 0, SocketSet(c, {peer}), 0, 0, Timeval(c, 5, 0)}) == 1);
+    const u32 available = c.Alloc(4);
+    REQUIRE(c.XAM("NetDll_ioctlsocket", {0, peer, 0x4004667F, available}) == 0);
+    CHECK(c.Load32(available) == 5);
+    CHECK(c.XAM("NetDll_closesocket", {0, peer}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, client}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, listener}) == 0);
     CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
   });
 }

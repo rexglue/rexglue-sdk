@@ -28,7 +28,7 @@ See [When a Setting Can Change](../app/settings.md#when-a-setting-can-change) fo
 
 - A setting exists while its [settings class](../app/settings.md#declaring-settings) exists. Each table gives its settings class.
 - A value can be given for a setting before its settings class is registered, for example for a driver setting. The SDK keeps the value and applies it when the class registers.
-- A name that no class has declared by the end of startup logs a warning when it came from the config file, and stops startup when it came from the command line.
+- A name that no class has declared by the end of startup logs a warning when it came from the config file or the command line.
 - The SDK reads an environment variable only for a registered setting.
 
 See [Unknown Names](../app/settings.md#unknown-names).
@@ -46,7 +46,7 @@ Every program has these settings. `App` declares `app.name`, `app.root`, `app.lo
 | `app.config_file` | `path` | `"{app.root}/{app.name}.toml"` | init only | Config file loaded at startup. |
 | `app.log_root` | `path` | `"{app.root}/logs"` | init only | Log folder. |
 | `app.user_root` | `path` | `"{app.root}/user"` | init only | Saves and per player data. |
-| `app.cache_root` | `path` | `""` | init only | Shader and pipeline caches. Empty keeps none. |
+| `app.cache_root` | `path` | `"{app.user_root}/cache"` | init only | Shader and pipeline caches. |
 | `app.single_instance` | `string` | `""` | init only | A lock name. A second copy with the same name fails to start. Empty turns the check off. |
 
 ### clock
@@ -147,11 +147,12 @@ Every program has these settings. Declared by [`InputSettings`](../devices/input
 
 ### hid.sdl
 
-This setting exists while the SDL3 input driver is selected. Declared by `SDL3InputDriver` in `rexhid-sdl3`.
+These settings exist while the SDL3 input driver is selected. Declared by `SDL3InputDriver` in `rexhid-sdl3`.
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `hid.sdl.mappings_file` | `path` | `"{app.root}/gamecontrollerdb.txt"` | init only | SDL gamepad mappings file. |
+| `hid.sdl.background_events` | `bool` | `false` | | Pads keep working while the window does not have focus. |
 
 ### gpu
 
@@ -314,7 +315,7 @@ These settings exist while the `rexkernel` module is connected. Declared by `Tit
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `title.game_root` | `path` | `""` | locked in game | Game files, mounted read only as `game:`. |
+| `title.game_root` | `path` | `""` | locked in game | Game files, or a disc image of them, mounted read only as `game:`. |
 | `title.game_writable` | `bool` | `false` | locked in game | Mount `game:` read write. |
 | `title.update_root` | `path` | `""` | locked in game | Title update files. Empty means none. |
 | `title.metadata_root` | `path` | `""` | locked in game | Achievement icons and other metadata. Empty searches near `title.game_root`. |
@@ -564,6 +565,44 @@ These names have no setting. The registry ignores a value set under one of them,
 | Old name | Effect |
 |---|---|
 | `xenos.present_from_non_ui_thread` | Ignored. Presentation no longer depends on a setting. |
+| `max_file_size_bytes` | Removed. |
+| `progress_log_frequency` | Removed. |
+| `max_discovery_iterations` | Removed. |
+| `max_vtable_iterations` | Removed. |
+| `max_resolve_iterations` | Removed. |
+| `max_eh_states` | Removed. |
+| `max_eh_try_blocks` | Removed. |
+| `max_eh_ip_map_entries` | Removed. |
+| `max_seh_scope_entries` | Removed. |
+| `backward_scan_limit` | Removed. |
+| `max_jump_table_entries` | Removed. |
+| `max_blocks_per_function` | Removed. |
+| `clock_source_raw` | Removed. |
+| `log_verbose` | Removed. |
+| `log_noisy` | Removed. |
+| `perf_log_csv` | Removed. |
+| `dump_source` | Removed. |
+| `dump_path` | Removed. |
+| `allow_game_relative_writes` | Removed. |
+| `input_backend` | Removed. |
+| `hid_mappings_file` | Removed. |
+| `rexcrt_heap_enable` | Removed. |
+| `rexcrt_heap_size_mb` | Removed. |
+| `license_mask` | Removed. |
+| `user_country` | Removed. |
+| `headless` | Removed. |
+| `user_language` | Removed. |
+| `kernel_pix` | Removed. |
+| `log_high_frequency_kernel_calls` | Removed. |
+| `cl` | Removed. |
+| `kernel_debug_monitor` | Removed. |
+| `kernel_cert_monitor` | Removed. |
+| `game_data_root` | Removed. |
+| `user_data_root` | Removed. |
+| `update_data_root` | Removed. |
+| `cache_root` | Removed. |
+| `metadata_root` | Removed. |
+| `video_driver` | Removed. |
 | `log.timestamps` | Set `log.pattern` to change the line layout. |
 | `log.show_category` | Set `log.pattern` to change the line layout. |
 | `log.show_thread` | Set `log.pattern` to change the line layout. |

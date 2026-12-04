@@ -7,10 +7,12 @@
 #include <filesystem>
 #include <format>
 #include <string>
+#include <system_error>
 
 #include <rex/platform.h>
 #include <rex/platform/file.h>
 #include <rex/platform/process.h>
+#include <rex/string/text.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_exit.h>
@@ -119,8 +121,15 @@ Result<void> TitleApp::LaunchTitle() {
   if (game_root.empty()) {
     return failure("--game_data_root was not provided");
   }
-  if (!std::filesystem::is_directory(game_root)) {
-    return failure(std::format("--game_data_root {} does not exist", game_root.string()));
+  // A folder with the game files, or a disc image file.
+  std::error_code exists_ec;
+  if (!std::filesystem::exists(game_root, exists_ec)) {
+    if (exists_ec) {
+      return failure(std::format("--game_data_root {} cannot be checked, {}",
+                                 rex::string::PathToUTF8(game_root), exists_ec.message()));
+    }
+    return failure(
+        std::format("--game_data_root {} does not exist", rex::string::PathToUTF8(game_root)));
   }
 
   SetPhase(AppPhase::kTitleLaunch);
@@ -197,7 +206,7 @@ void TitleApp::ReportError(std::string_view message) {
     return;
   }
   if (!IsHeadlessRequested()) {
-    detail::ShowStartupBox(MessageType::kError, std::format("{}\n\n{}", GetName(), message));
+    ShowMessageBox(MessageType::kError, std::format("{}\n\n{}", GetName(), message));
   }
 }
 

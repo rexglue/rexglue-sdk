@@ -166,9 +166,9 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   u32 adjusted_size = static_cast<i32>(*region_size_ptr) < 0
                           ? -static_cast<i32>(region_size_ptr.GetValue())
                           : region_size_ptr.GetValue();
-  // Without a base address the allocation granularity is 64 KB, otherwise the heap page size.
-  adjusted_size =
-      rex::RoundUpNonZero(adjusted_size, adjusted_base ? page_size : kernel::kPageSize64KiB);
+  // The size is in pages, while a region placed without a base starts on a 64 KB boundary whatever
+  // its page size.
+  adjusted_size = rex::RoundUpNonZero(adjusted_size, page_size);
 
   if (alloc_type & kXMemReset) {
     *base_addr_ptr = adjusted_base;
@@ -204,7 +204,8 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   } else {
     bool top_down = !!(alloc_type & kXMemTopDown);
     heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeapByType(false, page_size);
-    heap->Alloc(adjusted_size, page_size, allocation_type, protect, top_down, &address);
+    heap->Alloc(adjusted_size, kernel::kPageSize64KiB, allocation_type, protect, top_down,
+                &address);
   }
   if (!address) {
     return X_STATUS_NO_MEMORY;
@@ -265,7 +266,7 @@ u32 NtProtectVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size_
   *region_size_ptr = adjusted_size;
 
   if (old_protect) {
-    *old_protect = tmp_old_protect;
+    *old_protect = ToXdkProtectFlags(tmp_old_protect);
   }
 
   return X_STATUS_SUCCESS;
@@ -356,7 +357,8 @@ u32 NtQueryVirtualMemory_entry(u32 base_address,
     return X_STATUS_INVALID_PARAMETER;
   }
 
-  memory_basic_information_ptr->base_address = alloc_info.base_address;
+  // The queried address is rounded down to its page.
+  memory_basic_information_ptr->base_address = alloc_info.base_address & ~(heap->GetPageSize() - 1);
   memory_basic_information_ptr->allocation_base = alloc_info.allocation_base;
   memory_basic_information_ptr->allocation_protect =
       ToXdkProtectFlags(alloc_info.allocation_protect);
@@ -371,7 +373,9 @@ u32 NtQueryVirtualMemory_entry(u32 base_address,
     x_state = kXMemFree;
   }
   memory_basic_information_ptr->state = x_state;
-  memory_basic_information_ptr->protect = ToXdkProtectFlags(alloc_info.protect);
+  // Only committed pages have a protection.
+  memory_basic_information_ptr->protect =
+      x_state == kXMemCommit ? ToXdkProtectFlags(alloc_info.protect) : 0;
   memory_basic_information_ptr->type = kXMemPrivate;
 
   return X_STATUS_SUCCESS;
@@ -443,13 +447,14 @@ void MmFreePhysicalMemory_entry(u32 type, u32 base_address) {
 
 u32 MmQueryAddressProtect_entry(u32 base_address) {
   auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(base_address);
-  u32 access;
-  if (!heap || !heap->QueryProtect(base_address, &access)) {
-    access = 0;
+  u32 protect = 0;
+  u32 state = 0;
+  // Only committed pages have a protection.
+  if (!heap || !heap->QueryProtect(base_address, &protect, &state) ||
+      !(state & kernel::kMemoryAllocationCommit) || !protect) {
+    return 0;
   }
-  access = !access ? 0 : ToXdkProtectFlags(access);
-
-  return access;
+  return ToXdkProtectFlags(protect);
 }
 
 void MmSetAddressProtect_entry(MappedVoid base_address, u32 region_size, u32 protect_bits) {

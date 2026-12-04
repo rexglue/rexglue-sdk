@@ -7,6 +7,7 @@
 
 #include <rex/apu/audio_system.h>
 #include <rex/path_settings.h>
+#include <rex/platform/process.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
 #include <rex/logging/log_category.h>
@@ -252,6 +253,13 @@ void UISystem::State::CreateImGui() {
   hooks.set_mouse_capture = [this](bool captured) { driver->CaptureMouse(captured); };
   hooks.get_clipboard = [this] { return driver->GetClipboardText(); };
   hooks.set_clipboard = [this](std::string_view text) { driver->SetClipboardText(text); };
+  hooks.dialogs_changed = [this] {
+    if (IsUIThread()) {
+      SyncOverlayBlock();
+    } else {
+      owner.PostTask([this] { SyncOverlayBlock(); });
+    }
+  };
   imgui = std::make_unique<ui::ImGuiHost>(std::move(hooks));
   imgui->SetDialogCounter(&dialog_count);
   imgui->SetDisplay(window_width, window_height, content_scale);
@@ -357,6 +365,7 @@ void UISystem::State::CloseWindow() {
     if (block_acquired) {
       input->ReleaseUIBlock();
       block_acquired = false;
+      block_held.store(false);
     }
   }
   watches.clear();
@@ -471,6 +480,10 @@ Result<ui::IDialog*> UISystem::GetOverlay(std::string_view name) {
   return overlay;
 }
 
+bool UISystem::IsExclusiveInputActive() const {
+  return state_->block_held.load();
+}
+
 bool UISystem::IsAnyOverlayVisible() const {
   return state_->overlay_visible_count.load() != 0;
 }
@@ -516,6 +529,7 @@ void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
     }
     s.imgui->SetDisplay(s.window_width, s.window_height, s.content_scale);
     data = s.imgui->BuildFrame();
+    s.SyncOverlayBlock();
   });
   if (data) {
     renderer.RenderOverlays(*data);
@@ -526,6 +540,9 @@ void UISystem::ShowMessage(MessageType type, std::string_view heading, std::stri
   LogMessage(type, heading, body);
   State& s = *state_;
   if (s.headless.load() || !s.driver) {
+    if (GetSettings().driver.Get() != "none") {
+      ShowMessageBox(type, std::format("{}\n\n{}", heading, body));
+    }
     return;
   }
   const std::string ok[] = {"OK"};
@@ -608,7 +625,7 @@ std::vector<ui::Monitor> UISystem::GetDisplays() {
   return s.driver->GetDisplays();
 }
 
-std::vector<ui::HostLocale> UISystem::GetPreferredLocales() {
+std::vector<platform::HostLocale> UISystem::GetPreferredLocales() {
   State& s = *state_;
   if (s.headless.load() || !s.driver) {
     return {};
@@ -620,16 +637,18 @@ void UISystem::State::SyncOverlayBlock() {
   const bool visible = overlays && overlays->IsAnyVisible();
   overlay_visible_count = visible ? 1 : 0;
   const bool exclusive = overlays && overlays->IsExclusiveVisible();
-  const bool want = exclusive || prompt_count > 0;
+  const bool want = exclusive || prompt_count > 0 || (imgui && imgui->HasExclusiveDialog());
   if (!input) {
     return;
   }
   if (want && !block_acquired) {
     input->AcquireUIBlock();
     block_acquired = true;
+    block_held.store(true);
   } else if (!want && block_acquired) {
     input->ReleaseUIBlock();
     block_acquired = false;
+    block_held.store(false);
   }
   RefreshCapture();
 }

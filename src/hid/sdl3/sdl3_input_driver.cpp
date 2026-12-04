@@ -17,6 +17,7 @@
 #include <cctype>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -32,6 +33,7 @@
 #include <rex/platform.h>
 #include <rex/platform/file.h>
 #include <rex/settings_registry.h>
+#include <rex/string/text.h>
 
 namespace rex::hid::sdl3 {
 
@@ -411,6 +413,9 @@ std::string_view SDL3InputDriver::GetName() const {
 
 Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
   REX_TRY_VOID(context.GetSettingsRegistry().Register(*this));
+  background_watch_ = background_events.Bind([](const bool& enabled) {
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, enabled ? "1" : "0");
+  });
 
   state_ = std::make_shared<State>();
   state_->context = &context;
@@ -441,12 +446,16 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
         if (!mappings.empty()) {
           const std::filesystem::path path =
               mappings.is_relative() ? rex::platform::GetExecutableFolder() / mappings : mappings;
-          if (!std::filesystem::exists(path)) {
-            REXHID_WARN("SDL GameControllerDB: file '{}' does not exist.", path.string());
+          // SDL reads file names as UTF-8.
+          const std::string file_name = rex::string::PathToUTF8(path);
+          std::error_code exists_ec;
+          if (!std::filesystem::exists(path, exists_ec)) {
+            REXHID_WARN("SDL GameControllerDB: file '{}' does not exist{}.", file_name,
+                        exists_ec ? ", " + exists_ec.message() : std::string());
           } else {
-            const int count = SDL_AddGamepadMappingsFromFile(path.string().c_str());
+            const int count = SDL_AddGamepadMappingsFromFile(file_name.c_str());
             if (count < 0) {
-              REXHID_ERROR("SDL GameControllerDB: error loading file '{}': {}.", path.string(),
+              REXHID_ERROR("SDL GameControllerDB: error loading file '{}': {}.", file_name,
                            SDL_GetError());
             } else {
               REXHID_INFO("SDL GameControllerDB: loaded {} mappings.", count);
@@ -469,6 +478,7 @@ void SDL3InputDriver::Shutdown() {
     return;
   }
   state_->running = false;
+  background_watch_.Reset();
   state_->context->GetSettingsRegistry().Unregister(*this);
   std::shared_ptr<State> state = std::move(state_);
   const Result<void> ran = state->context->RunOnUIThread([state]() {

@@ -110,6 +110,8 @@ std::unique_ptr<rex::IDriver> CreateFake() {
 
 class FakeProvider final : public rex::IModule, public rex::IDriverModule {
  public:
+  REX_MODULE_SERVES(rex::IDriverModule)
+
   std::string_view GetName() const override { return "fake"; }
   rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
   void Disconnect() override {}
@@ -125,6 +127,23 @@ class FakeProvider final : public rex::IModule, public rex::IDriverModule {
       rex::DriverRegistration{rex::DriverType::kAudio, "fake", {}, &CreateFake}};
 };
 
+/** Looks the audio system up when the modules after it have disconnected, with the factory still
+ * set. */
+class RetireProbe final : public rex::IModule {
+ public:
+  std::string_view GetName() const override { return "retire_probe"; }
+  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
+  void Disconnect() override {
+    generation_at_disconnect = rex::detail::GetAppInterfaceGeneration();
+    after_retire = REX_INTERFACE(rex::apu::IAudioSystem);
+  }
+  rex::Result<void> Init() override { return {}; }
+  void Shutdown() override {}
+
+  rex::apu::IAudioSystem* after_retire = nullptr;
+  rex::u64 generation_at_disconnect = 0;
+};
+
 class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
  public:
   explicit AudioApp(std::vector<std::pair<std::string, std::string>> settings)
@@ -133,6 +152,7 @@ class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
   std::function<void(rex::apu::IAudioSystem&)> body;
   std::exception_ptr failure;
   bool windowed = false;
+  RetireProbe probe;
 
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
 
@@ -149,6 +169,7 @@ class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
  protected:
   void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
     ObjectApp::OnRegisterModules(providers);
+    providers.insert(providers.begin(), &probe);
     providers.push_back(&provider_);
     providers.push_back(&ui_provider_);
   }
@@ -624,6 +645,19 @@ REX_TEST_CASE("API serves the audio system only while the app runs", "[apu]") {
   CHECK(REX_INTERFACE(rex::apu::IAudioSystem) == &app.GetAudio());
   app.Finish();
   CHECK(REX_INTERFACE(rex::apu::IAudioSystem) == nullptr);
+}
+
+REX_TEST_CASE("API serves the new audio system after the module retires", "[apu]") {
+  g_device.Reset();
+  AudioApp app({{"apu.driver", "none"}});
+  REQUIRE(app.Start());
+  const rex::u64 generation = rex::detail::GetAppInterfaceGeneration();
+  rex::apu::IAudioSystem* first = REX_INTERFACE(rex::apu::IAudioSystem);
+  CHECK(first == &app.GetAudio());
+  CHECK(REX_INTERFACE(rex::apu::IAudioSystem) == first);
+  app.Finish();
+  CHECK(app.probe.after_retire != nullptr);
+  CHECK(app.probe.generation_at_disconnect > generation);
 }
 
 REX_TEST_CASE("the device gets exactly the samples it asks for", "[apu]") {

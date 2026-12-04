@@ -136,7 +136,9 @@ int RunCLI(rex::codegen::ToolApp& tools, const rex::CLIArgList& args) {
   ctx.generate_despite_errors = force;
 
   bool tty = IsStderrTty();
-  rexglue::ui::Init({.tty = tty, .color = ColorEnabled(tty)});
+  const bool sdk_warnings_only = !verbose && app.get_option("--log-level")->count() == 0;
+  rexglue::ui::Init(
+      {.tty = tty, .color = ColorEnabled(tty), .sdk_warnings_only = sdk_warnings_only});
   if (auto started = StartLogging(log_level, log_file, verbose); !started) {
     rexglue::ui::FailureSummary(started.error().GetDescription(), std::chrono::milliseconds(0));
     rexglue::ui::Shutdown();

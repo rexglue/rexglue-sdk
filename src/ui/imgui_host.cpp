@@ -17,6 +17,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <utility>
 
 #include <rex/assert.h>
@@ -193,6 +194,7 @@ u64 ImGuiHost::AddDialog(IDialog& dialog) {
   dialogs_.push_back({&dialog, id});
   changed_ = true;
   PublishDialogCount();
+  NotifyDialogsChanged();
   return id;
 }
 
@@ -277,6 +279,18 @@ void ImGuiHost::RemoveDialog(IDialog& dialog, u64 id) {
   DetachIfLastDialogRemoved();
   PublishDialogCount();
   changed_ = true;
+  NotifyDialogsChanged();
+}
+
+bool ImGuiHost::HasExclusiveDialog() const {
+  return std::ranges::any_of(
+      dialogs_, [](const DialogEntry& entry) { return entry.dialog->WantsExclusiveInput(); });
+}
+
+void ImGuiHost::NotifyDialogsChanged() {
+  if (hooks_.dialogs_changed) {
+    hooks_.dialogs_changed();
+  }
 }
 
 void ImGuiHost::Initialize() {
@@ -320,7 +334,8 @@ void ImGuiHost::Initialize() {
 
 #if REX_PLATFORM_WIN32
   const char* jp_font_path = "C:\\Windows\\Fonts\\msgothic.ttc";
-  if (std::filesystem::exists(jp_font_path)) {
+  std::error_code font_ec;
+  if (std::filesystem::exists(jp_font_path, font_ec)) {
     ImFontConfig jp_font_config;
     jp_font_config.MergeMode = true;
     jp_font_config.OversampleH = jp_font_config.OversampleV = 1;

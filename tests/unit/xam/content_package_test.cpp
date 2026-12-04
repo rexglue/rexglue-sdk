@@ -10,9 +10,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "rex_test.h"
@@ -20,8 +25,11 @@
 #include <rex/filesystem/file_system_error.h>
 #include <rex/filesystem/file_system_factory.h>
 #include <rex/filesystem/stfs.h>
+#include <rex/kernel/types/status.h>
 #include <rex/module.h>
 #include <rex/kernel/title_runtime.h>
+#include <rex/logging/logger.h>
+#include <rex/platform/lock_order.h>
 #include <rex/xam/content_manager.h>
 #include <rex/xam/user_profile.h>
 
@@ -66,6 +74,58 @@ bool HasFileNamed(const std::filesystem::path& root, std::string_view name) {
 constexpr rex::xam::InstallOptions kAnyTitle{.require_running_title = false};
 constexpr rex::xam::InstallOptions kAnyTitleInPlace{.require_running_title = false,
                                                     .extract = false};
+
+std::atomic<int> g_violations{0};
+
+void CountViolation(rex::platform::LockRank, rex::platform::LockRank) {
+  ++g_violations;
+}
+
+void ShortenFileTable(const std::filesystem::path& package) {
+  std::fstream stream(package, std::ios::in | std::ios::out | std::ios::binary);
+  REQUIRE(stream.is_open());
+  rex::filesystem::XContentPackageHeader header;
+  stream.read(reinterpret_cast<char*>(&header), sizeof(header));
+  REQUIRE(stream);
+  ++header.metadata.volume_descriptor.stfs.file_table_block_count;
+  stream.seekp(0);
+  stream.write(reinterpret_cast<const char*>(&header), sizeof(header));
+  REQUIRE(stream);
+}
+
+class HoldingSink final : public rex::log::ILogSink {
+ public:
+  void Write(const rex::log::Message& message) override {
+    if (!message.text.contains("directory blocks")) {
+      return;
+    }
+    std::unique_lock lock(mutex_);
+    held_ = true;
+    changed_.notify_all();
+    changed_.wait_for(lock, std::chrono::seconds(10), [this] { return released_; });
+  }
+
+  void Flush() override {}
+
+  bool WaitHeld() {
+    std::unique_lock lock(mutex_);
+    return changed_.wait_for(lock, std::chrono::seconds(10), [this] { return held_; });
+  }
+
+  void Release() {
+    {
+      std::lock_guard lock(mutex_);
+      released_ = true;
+    }
+    changed_.notify_all();
+  }
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  bool held_ = false;
+  bool released_ = false;
+};
 
 bool IsListed(rex::xam::IContentManager& manager,
               const rex::kernel::XCONTENT_AGGREGATE_DATA& data) {
@@ -169,6 +229,7 @@ REX_TEST_CASE("A profile flag wins over the all profiles flag", "[xam][content]"
     auto& manager = c.GetRuntime().GetContentManager();
     const u64 profile = rex::xam::CurrentXAM().GetUserProfile().GetXUID();
     auto installed = manager.InstallContent(CopyPackage(fixture, "package.bin"), kAnyTitle);
+    INFO("install error " << (installed ? std::string() : installed.error().GetDescription()));
     REQUIRE(installed);
     const rex::kernel::XCONTENT_AGGREGATE_DATA data = *installed;
 
@@ -233,6 +294,43 @@ REX_TEST_CASE("Deleting an in place package leaves the original file", "[xam][co
   });
 }
 
+REX_TEST_CASE("Content writes under a folder that is a file return an error", "[xam][content]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    auto installed = manager.InstallContent(CopyPackage(fixture, "package.bin"), kAnyTitle);
+    REQUIRE(installed);
+    std::filesystem::path content_root;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(fixture.GetRoot())) {
+      if (entry.path().filename() == "0000000000000000") {
+        content_root = entry.path().parent_path();
+        break;
+      }
+    }
+    REQUIRE_FALSE(content_root.empty());
+
+    constexpr rex::u64 kBlockedXuid = 0xABCD;
+    {
+      std::ofstream blocker(content_root / "000000000000ABCD", std::ios::binary);
+      REQUIRE(blocker.is_open());
+    }
+    rex::kernel::XCONTENT_AGGREGATE_DATA data{};
+    data.title_id = kPackageTitleId;
+    data.content_type = rex::kernel::XContentType::kSavedGame;
+    data.SetFileName("blocked");
+
+    const auto created = manager.CreateContent("blocked", kBlockedXuid, data);
+    REQUIRE_FALSE(created);
+    CHECK(rex::kernel::ToXResult(created.error()) == rex::kernel::X_ERROR_ACCESS_DENIED);
+    const auto header = manager.WriteContentHeaderFile(kBlockedXuid, data);
+    REQUIRE_FALSE(header);
+    CHECK(rex::kernel::ToXResult(header.error()) == rex::kernel::X_ERROR_ACCESS_DENIED);
+    const auto thumbnail = manager.SetContentThumbnail(kBlockedXuid, data, {1, 2, 3});
+    REQUIRE_FALSE(thumbnail);
+    CHECK(rex::kernel::ToXResult(thumbnail.error()) == rex::kernel::X_ERROR_ACCESS_DENIED);
+  });
+}
+
 REX_TEST_CASE("OnContentChanged runs once per change", "[xam][content]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([&](Caller& c) {
@@ -252,5 +350,82 @@ REX_TEST_CASE("OnContentChanged runs once per change", "[xam][content]") {
     }
     REQUIRE(manager.InstallContent(CopyPackage(fixture, "package.bin"), kAnyTitle));
     CHECK(changes == 3);
+  });
+}
+
+REX_TEST_CASE("InstallContent logs no line while it holds a leaf lock", "[xam][content]") {
+#ifndef REXGLUE_LOCK_RANK_CHECKS
+  SKIP("lock order is checked in debug builds only");
+#endif
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path package = CopyPackage(fixture, "package.bin");
+    ShortenFileTable(package);
+    rex::log::LogCaptureSink sink;
+    auto sink_guard = REX_LOGGER().AddSink(sink);
+    g_violations = 0;
+    auto previous = rex::platform::SetLockOrderHandler(&CountViolation);
+    auto installed = manager.InstallContent(package, kAnyTitle);
+    rex::platform::SetLockOrderHandler(previous);
+    sink_guard.Reset();
+    std::vector<rex::log::CapturedMessage> entries;
+    sink.CopySince(0, entries);
+    CHECK(std::ranges::any_of(entries, [](const rex::log::CapturedMessage& entry) {
+      return entry.text.contains("directory blocks");
+    }));
+    REQUIRE(installed);
+    CHECK(g_violations == 0);
+    CHECK(manager.ListInstalledPackages(kPackageTitleId).size() == 1);
+  });
+}
+
+REX_TEST_CASE("Two installs of the same package both finish and leave one copy", "[xam][content]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path package = CopyPackage(fixture, "package.bin");
+    std::array<bool, 2> succeeded{};
+    {
+      std::array<std::jthread, 2> workers;
+      for (size_t i = 0; i < workers.size(); ++i) {
+        workers[i] = std::jthread([&, i] {
+          succeeded[i] = static_cast<bool>(manager.InstallContent(package, kAnyTitle));
+        });
+      }
+    }
+    CHECK(succeeded[0]);
+    CHECK(succeeded[1]);
+    CHECK(manager.ListInstalledPackages(kPackageTitleId).size() == 1);
+  });
+}
+
+REX_TEST_CASE("A call that reads the content folders waits for an install in progress",
+              "[xam][content]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    const std::filesystem::path package = CopyPackage(fixture, "package.bin");
+    ShortenFileTable(package);
+    HoldingSink sink;
+    auto sink_guard = REX_LOGGER().AddSink(sink);
+    bool installed = false;
+    size_t listed = 0;
+    std::atomic<bool> reader_done{false};
+    {
+      std::jthread installer(
+          [&] { installed = static_cast<bool>(manager.InstallContent(package, kAnyTitle)); });
+      REQUIRE(sink.WaitHeld());
+      std::jthread reader([&] {
+        listed = manager.ListInstalledPackages(kPackageTitleId).size();
+        reader_done = true;
+      });
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      CHECK_FALSE(reader_done);
+      sink.Release();
+    }
+    sink_guard.Reset();
+    CHECK(installed);
+    CHECK(listed == 1);
   });
 }

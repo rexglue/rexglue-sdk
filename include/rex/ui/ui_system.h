@@ -25,6 +25,7 @@
 #include <rex/input_keys.h>
 #include <rex/module.h>
 #include <rex/ui/dialog.h>
+#include <rex/platform/locale.h>
 #include <rex/platform/native_window.h>
 #include <rex/ui/window.h>
 #include <rex/ui/ui_event.h>
@@ -151,7 +152,7 @@ class REX_UI_API UISettings final : public SettingOwner {
  * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
  * safe everywhere.
  */
-REX_DECLARE_INTERFACE(IUISystem, 3)
+REX_DECLARE_INTERFACE(IUISystem, 5)
 /** Returns the player's UI settings. */
   virtual UISettings& GetSettings() = 0;
 
@@ -243,6 +244,14 @@ REX_DECLARE_INTERFACE(IUISystem, 3)
   virtual bool IsAnyOverlayVisible() const = 0;
 
   /**
+   * True when the UI holds the input block for an overlay, a dialog or a prompt that wants
+   * exclusive input. Any thread.
+   *
+   * @return True while the block is held.
+   */
+  [[nodiscard]] virtual bool IsExclusiveInputActive() const = 0;
+
+  /**
    * Adds a dialog drawn with the overlays.
    *
    * @param dialog The dialog, which must outlive the guard.
@@ -266,10 +275,13 @@ REX_DECLARE_INTERFACE(IUISystem, 3)
   virtual void DrawOverlays(IOverlayRenderer& renderer) = 0;
 
   /**
-   * Logs a message and, unless headless, shows it in a message box until the player closes it. Any
-   * thread.
+   * Logs a message and shows it in a message box until the player closes it. With a window the
+   * driver shows the box. While headless the box comes from rex::ShowMessageBox, with the heading
+   * and the body joined by a blank line, unless ui.driver is none, which shows no box. Any thread.
    *
    * @param type Information, warning or error.
+   * @param heading The title of the message.
+   * @param body The text of the message.
    */
   virtual void ShowMessage(MessageType type, std::string_view heading, std::string_view body) = 0;
 
@@ -313,7 +325,7 @@ REX_DECLARE_INTERFACE(IUISystem, 3)
    *
    * @return The locales, empty when headless.
    */
-  virtual std::vector<ui::HostLocale> GetPreferredLocales() = 0;
+  virtual std::vector<platform::HostLocale> GetPreferredLocales() = 0;
 };
 
 }  // namespace rex::ui

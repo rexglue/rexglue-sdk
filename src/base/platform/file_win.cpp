@@ -11,6 +11,8 @@
 
 #include <rex/string/text.h>
 
+#include "base/platform/host_file_sync.h"
+
 namespace rex::platform {
 
 namespace {
@@ -95,5 +97,44 @@ bool IsDirectoryWritable(const std::filesystem::path& dir) {
   CloseHandle(file);
   return true;
 }
+
+namespace detail {
+
+bool FlushHostFile(const std::filesystem::path& path) {
+  const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  const bool flushed = FlushFileBuffers(file) != 0;
+  CloseHandle(file);
+  return flushed;
+}
+
+std::error_code ReplaceHostFile(const std::filesystem::path& from, const std::filesystem::path& to,
+                                bool write_through) {
+  constexpr u32 kAttempts = 200;
+  const DWORD flags =
+      MOVEFILE_REPLACE_EXISTING | (write_through ? MOVEFILE_WRITE_THROUGH : DWORD{0});
+  DWORD error = ERROR_SUCCESS;
+  for (u32 attempt = 0; attempt < kAttempts; ++attempt) {
+    if (MoveFileExW(from.c_str(), to.c_str(), flags)) {
+      return {};
+    }
+    error = GetLastError();
+    if (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION) {
+      break;
+    }
+    Sleep(1);
+  }
+  return std::error_code(static_cast<int>(error), std::system_category());
+}
+
+u32 GetHostProcessId() {
+  return GetCurrentProcessId();
+}
+
+}  // namespace detail
 
 }  // namespace rex::platform

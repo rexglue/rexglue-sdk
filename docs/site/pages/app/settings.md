@@ -37,8 +37,8 @@ A trait after the help text in `REX_SETTING` limits the values or changes when a
 
 | Trait | Effect | Example |
 |---|---|---|
-| `Range{min, max}` | Refuses a number outside the range. | `apu.gain` has `Range{0.0, 4.0}`, so `gain = 40` under `[apu]` in the config file stops startup with the file name and the reason. |
-| `Allowed(...)` | Accepts only the listed texts in a string setting. | `log.level` accepts the level names from `trace` to `off`, so `warning` is refused. |
+| `Range{min, max}` | Refuses a number outside the range. | `apu.gain` has `Range{0.0, 4.0}`, so `gain = 40` under `[apu]` in the config file logs a warning with the file name and the reason, and the gain keeps its default. |
+| `Allowed(...)` | Accepts only the listed values. Each entry is compared as the type of the setting, so `"2"` and `"02"` are the same integer. | `log.level` accepts the level names from `trace` to `off`, so `warning` is refused. |
 | `kRequiresRestart` | Applies a change at the next start of the program. | `gpu.resolution_scale_x` can be changed in the settings overlay, and the new scale applies after a restart. |
 | `kInitOnly` | Refuses writes once the systems have started. | `apu.driver` selects the audio driver module, which loads during startup. |
 | `kLockedInGame` | Refuses writes while a game runs. | `kernel.user_language` and `runtime.title_memory_mb` are read when the game loads. |
@@ -72,8 +72,9 @@ A `Setting` member has these calls:
 
 - `Get()` returns the value.
 - `Set(value)` writes at the runtime layer while a game runs, and at the title layer at any other time, including in an app that never launches a game. It returns an error when the setting is [frozen](#when-a-setting-can-change) or locked, when a higher layer holds the value, or when the value is refused.
+- `Set(layer, value)` writes at the layer you name, with the same refusals as `Set(value)`. For example, `count.Set(rex::SettingLayer::kRuntime, 7)` replaces a value that the config file gave.
 - `Lock(value)` writes at the lock layer. It returns an error when the setting is frozen or locked, or when the value is refused.
-- `Reset()` returns the setting and its layer to the default.
+- `Reset()` returns the setting and its layer to the default, whichever layer below the lock layer held the value. It returns an error when the setting is frozen or locked.
 
 `SettingsRegistry::SetText(name, text)` writes a setting by name from text at the runtime layer. An overload takes the layer to write at. See `SettingsRegistry` and `Setting` in the API reference for the calls that find, list, load and save settings.
 
@@ -159,7 +160,7 @@ A program with no `App` registers its settings classes with `REX_SETTINGS()` and
 
 Put positional arguments before the options, or write each option as `--name=value`, because a positional argument after `--scope.name` is read as its value.
 
-Seven older options without a scope are accepted. Six of them, such as `--game_data_root` and `--config_file`, each set one setting. `--modules` sets no setting and logs a warning. Each fails with "unknown option" when it has no value. See [Command Line Options](../reference/cvars.md#command-line-options) for the list.
+Seven older options without a scope are accepted. Six of them, such as `--game_data_root` and `--config_file`, each set one setting. `--modules` sets no setting and logs a warning. Each logs an "unknown option" warning and is skipped when it has no value. See [Command Line Options](../reference/cvars.md#command-line-options) for the list.
 
 An action that your program declares in `GetActions`, such as `--version`, is not a setting. The app passes it to `OnAction`.
 
@@ -170,7 +171,7 @@ Every app reads the TOML file at `app.config_file`, `{app.root}/{app.name}.toml`
 - `--config_file` or `--app.config_file` replaces the path.
 - An empty path reads no file.
 - A missing file is not an error.
-- A file that fails to parse stops startup.
+- A file that fails to parse logs a warning with the line and column, and the app starts without it.
 
 ```toml
 [gpu]
@@ -181,6 +182,8 @@ resolution_scale_x = 2
 - The flat form `"gpu.vsync" = false` is the same.
 - The table `[gpu.xenos]` holds the `gpu.xenos` settings.
 - An array is an error.
+- A date, time or date time value is ignored with a notice.
+- `app.config_file` in the file is ignored with a notice, because the file is already chosen.
 
 ### Environment
 
@@ -204,7 +207,7 @@ A setting with none of the traits below accepts writes at any time. The Settings
 
 - A `kInitOnly` setting (init only) is frozen once the systems have started, right before `OnInit`. Set it in the config file, the environment, the command line or `OnConfigure`. The `app` path settings, `hid.drivers`, `apu.driver`, `ui.driver` and `gpu.driver` are `kInitOnly`.
 - A `kLockedInGame` setting (locked in game) is frozen when `TitleRuntime::Launch` starts the game, and writable again once the game unloads.
-- A `kRequiresRestart` setting (requires restart) accepts writes at any time. Once the startup settings are frozen, a new value is pending. `Get()` keeps returning the old value until the next start of the program.
+- A `kRequiresRestart` setting (requires restart) accepts writes at any time. Once the startup settings are frozen, a new value is pending. `Get()` keeps returning the old value until the next start of the program. Writing the value that `Get()` returns again clears the pending state. `Reset()` of such a setting makes the default pending in the same way.
 - A locked setting refuses every later write.
 
 ```mermaid
@@ -230,29 +233,31 @@ A write to a frozen setting returns an error with "can no longer change". A writ
 
 ## Values and Errors
 
-- A bool is `true`, `1`, `false` or `0`.
+- A bool is `true` or `false` in any letter case, `1` or `0`.
+- A number is a finite decimal such as `1.5` or `2e-3`. `nan`, `inf`, hex forms, a plus sign and spaces are refused.
 - An integer must parse in full as a decimal number, with no plus sign, no minus sign on an unsigned type and no spaces.
 - A value outside the range or the allowed list is refused, never clamped. Only the settings overlay clamps a number typed into it.
+- The settings overlay shows a setting that has an allowed list, other than a bool, as a list of those values.
 
-What happens to a refused value depends on its source:
+A mistake in a setting from the player logs one warning, and the setting keeps the value it had from the lower layers. Startup continues.
 
-- On the command line, it stops startup with the setting, the text and the reason.
-- In the config file, it stops startup with the file name and the reason. The values from the file that were applied before it stay applied.
-- In the environment, it logs a warning and is ignored.
-- For a setting whose class registers later, it logs a warning when the class registers and is ignored.
-- From `SettingsRegistry::SetText` or `Set()`, it returns an error and keeps the old value.
-- `--no-scope.name` on a setting that is not a bool stops startup.
+- A refused value on the command line, `--no-scope.name` on a setting that is not a bool and an unknown option each log a warning and are skipped.
+- A refused value in the config file logs a warning with the file name, the setting, the text and the reason. The rest of the file still applies.
+- A config file that does not parse logs a warning and the app starts without it. `SettingsRegistry::Load` still returns the error.
+- A refused value in the environment logs a warning and is ignored.
+- For a setting whose class registers later, a refused value logs a warning when the class registers and is ignored.
+- `SettingsRegistry::SetText` and `Set()` from code return an error and keep the old value.
+
+The app still checks the command line actions that the program declares at startup. An action declared twice, an invalid action name or a name shared with a command line flag stops startup, because the mistake is in the program.
 
 ### Unknown Names
 
 After `OnInit`, the app reports every name that a source set and that no registered settings class declares:
 
-- A name from the command line stops startup with "unknown setting 'name' from CommandLine".
+- A name from the command line logs the warning "unknown setting 'name' from CommandLine".
 - A name from the config file logs the warning "unknown setting 'name' from Config".
 - An environment variable for an unknown name is never read.
-- An option that is not shaped like a setting name stops startup with "unknown option".
-
-An unknown name given both on the command line and in the config file stops startup, because the command line is the higher source.
+- An option that is not shaped like a setting name logs the warning "unknown option".
 
 ## Values Before Registration
 
@@ -263,7 +268,7 @@ A source can refer to a setting before its class is registered. Driver modules l
 
 ## Old Names
 
-`SettingsRegistry::AddAlias(old_name, new_name)` makes an old name apply to the new setting from the config file, the command line, the console overlay and `SetText`. The environment is read only under the new name. Use it when you rename a setting, so config files and command lines that use the old name keep working. For example, after a rename of `mixer.volume` to `mixer.gain`, call `AddAlias("mixer.volume", "mixer.gain")`.
+`SettingsRegistry::AddAlias(old_name, new_name)` makes an old name apply to the new setting from the config file, the command line, the console overlay and `SetText`. The environment is read only under the new name. A name that is a registered setting is never an alias, and the call gives a notice and changes nothing. Use it when you rename a setting, so config files and command lines that use the old name keep working. For example, after a rename of `mixer.volume` to `mixer.gain`, call `AddAlias("mixer.volume", "mixer.gain")`.
 
 - The app logs a warning for each use of an old name once the log is open.
 - An alias to an empty name marks a removed setting. Its values are ignored with a warning.
@@ -275,11 +280,19 @@ A `log.file` value that is a path is an old form. It sets `log.file` to true, `l
 
 ## Saving
 
-`SettingsRegistry::Save` writes every setting whose value differs from its default to a TOML file, under its current name, with one table per scope.
+`SettingsRegistry::Save` merges the choices of the player into a TOML file, under the current name of each setting, with one table per scope. The player chooses through the console overlay, the settings overlay and code that writes after the game launches. These writes are at the runtime layer.
 
-- It skips commands and `kNoSave` settings.
-- It replaces the whole file, so comments and unknown keys are lost.
-- The **Save to config** button of the settings overlay writes to `app.config_file`.
+- A setting at the file or runtime layer writes its entry, including a value equal to its default.
+- A setting at the default or title layer removes its entry. A value that your code set before launch is never saved.
+- A setting at the environment, command line or lock layer leaves the entry of the file as it is. A player who starts with `--gpu.vsync=false` keeps the `gpu.vsync` entry of the file.
+- A `kNoSave` setting removes its entry.
+- A key that no registered setting holds stays as it is, including an old name.
+- A file that fails to parse is left untouched, and `Save` returns the error with the line and column.
+- It rewrites the file without its comments.
+- Two saves to one file, in one process or two, run one after the other.
+- The **Save to config** button of the settings overlay writes to the config file that the app loaded.
+
+`Reset()` returns a setting to its default at any layer below the lock layer, so it also clears a value from the command line or the environment. The next `Save` removes the entry. A locked setting cannot be reset.
 
 A saved pending `kRequiresRestart` value applies at the next start unless the environment or the command line sets another.
 

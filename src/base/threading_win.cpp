@@ -349,13 +349,48 @@ std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[], size_t wa
   }
 }
 
+/** An ntdll event call that writes the state the event had before it. */
+using NtEventCallFn = LONG(NTAPI*)(HANDLE event, PLONG previous_state);
+
+/**
+ * The ntdll calls behind SetEvent, ResetEvent and PulseEvent. Unlike those, they report the
+ * previous state, read atomically in the same system call.
+ */
+struct NtEventCalls {
+  NtEventCallFn set;
+  NtEventCallFn reset;
+  NtEventCallFn pulse;
+};
+
+static const NtEventCalls& GetNtEventCalls() {
+  static const NtEventCalls kCalls = [] {
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    REX_ASSERT(ntdll);
+    const NtEventCalls resolved{
+        .set = reinterpret_cast<NtEventCallFn>(GetProcAddress(ntdll, "NtSetEvent")),
+        .reset = reinterpret_cast<NtEventCallFn>(GetProcAddress(ntdll, "NtResetEvent")),
+        .pulse = reinterpret_cast<NtEventCallFn>(GetProcAddress(ntdll, "NtPulseEvent")),
+    };
+    REX_ASSERT(resolved.set && resolved.reset && resolved.pulse);
+    return resolved;
+  }();
+  return kCalls;
+}
+
 class Win32Event : public Win32Handle<Event> {
  public:
   explicit Win32Event(HANDLE handle) : Win32Handle(handle) {}
   ~Win32Event() override = default;
-  void Set() override { SetEvent(handle_); }
-  void Reset() override { ResetEvent(handle_); }
-  void Pulse() override { PulseEvent(handle_); }
+  bool Set() override { return Call(GetNtEventCalls().set); }
+  bool Reset() override { return Call(GetNtEventCalls().reset); }
+  bool Pulse() override { return Call(GetNtEventCalls().pulse); }
+
+ private:
+  bool Call(NtEventCallFn call) const {
+    LONG previous_state = 0;
+    call(handle_, &previous_state);
+    return previous_state != 0;
+  }
 };
 
 std::unique_ptr<Event> Event::CreateManualResetEvent(bool initial_state) {
@@ -688,8 +723,13 @@ DWORD WINAPI ThreadStartRoutine(LPVOID parameter) {
   g_current_thread = std::make_unique<Win32Thread>(::GetCurrentThread());
 
   std::unique_ptr<ThreadStartData> start_data(static_cast<ThreadStartData*>(parameter));
-  start_data->start_routine();
-  return 0;
+  i32 exit_code = 0;
+  try {
+    start_data->start_routine();
+  } catch (const ThreadStop& stop) {
+    exit_code = stop.exit_code;
+  }
+  return static_cast<DWORD>(exit_code);
 }
 
 std::unique_ptr<Thread> Thread::Create(CreationParameters params,

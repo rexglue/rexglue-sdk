@@ -16,8 +16,10 @@
 #include <cstring>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <format>
 
@@ -98,6 +100,47 @@ class PendingScribble : public NonCopyable {
   bool enabled_;
   std::array<std::pair<u8*, u32>, 2> ranges_{};
 };
+struct DeferredLine {
+  rex::log::Level level;
+  std::string text;
+};
+
+thread_local u32 t_deferred_depth = 0;
+thread_local std::vector<DeferredLine> t_deferred_lines;
+
+/** Writes the lines of DeferLog when the outermost scope on the thread ends. */
+class DeferredLogScope : public NonCopyable {
+ public:
+  DeferredLogScope() { ++t_deferred_depth; }
+  ~DeferredLogScope() {
+    if (--t_deferred_depth != 0 || t_deferred_lines.empty()) {
+      return;
+    }
+    const std::vector<DeferredLine> lines = std::move(t_deferred_lines);
+    t_deferred_lines.clear();
+    for (const DeferredLine& line : lines) {
+      rex::log::detail::WriteFormatted(rex::log::system, line.level, "{}", line.text);
+    }
+  }
+};
+
+/** Keeps a line for the end of the enclosing DeferredLogScope, or writes it immediately outside
+ * one. */
+void DeferText(rex::log::Level level, std::string text) {
+  if (t_deferred_depth == 0) {
+    rex::log::detail::WriteFormatted(rex::log::system, level, "{}", text);
+    return;
+  }
+  t_deferred_lines.push_back({level, std::move(text)});
+}
+
+template <typename... Args>
+void DeferLog(rex::log::Level level, std::format_string<Args...> fmt, Args&&... args) {
+  if (rex::log::system.IsEnabled(level)) {
+    DeferText(level, std::format(fmt, std::forward<Args>(args)...));
+  }
+}
+
 std::atomic<u32> g_recovered_protect_count{0};
 std::atomic<u32> g_recovered_protect_address{0};
 
@@ -1005,8 +1048,10 @@ bool BaseHeap::SyncHostPageAccess(u32 start_page_number, u32 end_page_number) {
         (static_cast<size_t>(run_last_page - run_first_page) + 1) * host_page_size;
     u8* const run_pointer = heap_host_base + static_cast<size_t>(run_first_page) * host_page_size;
     if (!rex::memory::Protect(run_pointer, run_length, run_access, nullptr)) {
-      REXSYS_FAIL(false, "BaseHeap::SyncHostPageAccess failed for heap {:08X} host pages {}-{}",
-                  heap_base_, run_first_page, run_last_page);
+      DeferLog(rex::log::Level::kError,
+               "BaseHeap::SyncHostPageAccess failed for heap {:08X} host pages {}-{}", heap_base_,
+               run_first_page, run_last_page);
+      return false;
     }
     return true;
   };
@@ -1131,6 +1176,7 @@ bool BaseHeap::AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32
 bool BaseHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
                           u32 protect) {
   PendingScribble scribble(allocation_type, protect);
+  const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
   if (!AllocFixedLocked(base_address, size, alignment, allocation_type, protect)) {
     return false;
@@ -1146,16 +1192,17 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
   alignment = rex::RoundUpNonZero(alignment, page_size_);
   if (base_address % alignment != 0) {
     if (base_address % page_size_ != 0) {
-      REXSYS_FAIL(false,
-                  "BaseHeap::AllocFixed invalid base alignment: base={:08X} page_size={:08X} "
-                  "requested_alignment={:08X} heap={:08X}-{:08X}",
-                  base_address, page_size_, alignment, heap_base_, heap_base_ + (heap_size_ - 1));
+      DeferLog(rex::log::Level::kError,
+               "BaseHeap::AllocFixed invalid base alignment: base={:08X} page_size={:08X} "
+               "requested_alignment={:08X} heap={:08X}-{:08X}",
+               base_address, page_size_, alignment, heap_base_, heap_base_ + (heap_size_ - 1));
+      return false;
     }
     // A fixed address guarantees page alignment only, so a stricter alignment falls back.
-    REXSYS_WARN(
-        "BaseHeap::AllocFixed clamping alignment from {:08X} to page size {:08X} for "
-        "base={:08X}",
-        alignment, page_size_, base_address);
+    DeferLog(rex::log::Level::kWarn,
+             "BaseHeap::AllocFixed clamping alignment from {:08X} to page size {:08X} for "
+             "base={:08X}",
+             alignment, page_size_, base_address);
     alignment = page_size_;
   }
   size = rex::RoundUpPow2(size, alignment);
@@ -1163,7 +1210,8 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
   u32 start_page_number = (base_address - heap_base_) >> page_size_shift_;
   u32 end_page_number = start_page_number + page_count - 1;
   if (start_page_number >= page_table_.size() || end_page_number >= page_table_.size()) {
-    REXSYS_FAIL(false, "BaseHeap::AllocFixed passed out of range address range");
+    DeferLog(rex::log::Level::kError, "BaseHeap::AllocFixed passed out of range address range");
+    return false;
   }
 
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
@@ -1172,13 +1220,14 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
   for (u32 page_number = start_page_number; page_number <= end_page_number; ++page_number) {
     u32 state = page_table_[page_number].state;
     if ((allocation_type == kernel::kMemoryAllocationReserve) && state) {
-      REXSYS_FAIL(false,
-                  "BaseHeap::AllocFixed attempting to reserve an already reserved "
-                  "range");
+      DeferLog(rex::log::Level::kError,
+               "BaseHeap::AllocFixed attempting to reserve an already reserved "
+               "range");
+      return false;
     }
     if ((allocation_type == kernel::kMemoryAllocationCommit) &&
         !(state & kernel::kMemoryAllocationReserve)) {
-      REXSYS_WARN("BaseHeap::AllocFixed attempting commit on unreserved page");
+      DeferLog(rex::log::Level::kWarn, "BaseHeap::AllocFixed attempting commit on unreserved page");
       allocation_type |= kernel::kMemoryAllocationReserve;
       break;
     }
@@ -1192,7 +1241,7 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
     });
     title_pages = static_cast<u32>(uncommitted) * (page_size_ >> 12);
     if (title_pages && !memory_->ReserveBudgetPages(title_pages)) {
-      REXSYS_WARN("BaseHeap::AllocFixed over the title memory budget");
+      DeferLog(rex::log::Level::kWarn, "BaseHeap::AllocFixed over the title memory budget");
       return false;
     }
   }
@@ -1207,7 +1256,8 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
                                            HostAccessFor(*this, protect));
     if (!result) {
       memory_->ReleaseBudgetPages(title_pages);
-      REXSYS_FAIL(false, "BaseHeap::AllocFixed failed to alloc range from host");
+      DeferLog(rex::log::Level::kError, "BaseHeap::AllocFixed failed to alloc range from host");
+      return false;
     }
   }
 
@@ -1243,6 +1293,7 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
 bool BaseHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 alignment,
                           u32 allocation_type, u32 protect, bool top_down, u32* out_address) {
   PendingScribble scribble(allocation_type, protect);
+  const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
   if (!AllocRangeLocked(low_address, high_address, size, alignment, allocation_type, protect,
                         top_down, out_address)) {
@@ -1263,19 +1314,22 @@ bool BaseHeap::AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32
   low_address = std::max(heap_base_, rex::RoundUpPow2(low_address, alignment));
   high_address = std::min(heap_base_ + (heap_size_ - 1), rex::RoundUpPow2(high_address, alignment));
   if (high_address < low_address) {
-    REXSYS_FAIL(false, "BaseHeap::Alloc invalid requested range");
+    DeferLog(rex::log::Level::kError, "BaseHeap::Alloc invalid requested range");
+    return false;
   }
   u32 low_page_number = (low_address - heap_base_) >> page_size_shift_;
   u32 high_page_number = (high_address - heap_base_) >> page_size_shift_;
   low_page_number = std::min(static_cast<u32>(page_table_.size()) - 1, low_page_number);
   high_page_number = std::min(static_cast<u32>(page_table_.size()) - 1, high_page_number);
   if (high_page_number < low_page_number) {
-    REXSYS_FAIL(false, "BaseHeap::Alloc invalid requested page range");
+    DeferLog(rex::log::Level::kError, "BaseHeap::Alloc invalid requested page range");
+    return false;
   }
 
   u32 available_page_count = high_page_number - low_page_number + 1;
   if (!page_count || page_count > available_page_count) {
-    REXSYS_FAIL(false, "BaseHeap::Alloc page count too big for requested range");
+    DeferLog(rex::log::Level::kError, "BaseHeap::Alloc page count too big for requested range");
+    return false;
   }
 
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
@@ -1341,14 +1395,14 @@ bool BaseHeap::AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32
     }
   }
   if (start_page_number == UINT_MAX || end_page_number == UINT_MAX) {
-    REXSYS_WARN("BaseHeap::Alloc failed to find contiguous range");
+    DeferLog(rex::log::Level::kWarn, "BaseHeap::Alloc failed to find contiguous range");
     return false;
   }
   const u32 title_pages = title_memory && (allocation_type & kernel::kMemoryAllocationCommit)
                               ? page_count * (page_size_ >> 12)
                               : 0;
   if (title_pages && !memory_->ReserveBudgetPages(title_pages)) {
-    REXSYS_WARN("BaseHeap::Alloc over the title memory budget");
+    DeferLog(rex::log::Level::kWarn, "BaseHeap::Alloc over the title memory budget");
     return false;
   }
 
@@ -1362,7 +1416,8 @@ bool BaseHeap::AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32
                                            HostAccessFor(*this, protect));
     if (!result) {
       memory_->ReleaseBudgetPages(title_pages);
-      REXSYS_FAIL(false, "BaseHeap::Alloc failed to alloc range from host");
+      DeferLog(rex::log::Level::kError, "BaseHeap::Alloc failed to alloc range from host");
+      return false;
     }
   }
 
@@ -1393,6 +1448,7 @@ bool BaseHeap::AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32
 }
 
 bool BaseHeap::Decommit(u32 address, u32 size) {
+  const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
   return DecommitLocked(address, size);
 }
@@ -1429,6 +1485,7 @@ bool BaseHeap::DecommitLocked(u32 address, u32 size) {
 }
 
 bool BaseHeap::Release(u32 base_address, u32* out_region_size) {
+  const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
   return ReleaseLocked(base_address, out_region_size);
 }
@@ -1439,11 +1496,14 @@ bool BaseHeap::ReleaseLocked(u32 base_address, u32* out_region_size) {
   u32 base_page_number = (base_address - heap_base_) >> page_size_shift_;
   auto base_page_entry = page_table_[base_page_number];
   if (!base_page_entry.state || base_page_entry.base_address != base_page_number) {
-    REXSYS_FAIL(false, "BaseHeap::Release failed because address is not a region start");
+    DeferLog(rex::log::Level::kError,
+             "BaseHeap::Release failed because address is not a region start");
+    return false;
   }
 
   if (heap_base_ == 0x00000000 && base_page_number == 0) {
-    REXSYS_FAIL(false, "BaseHeap::Release: Attempt to free 0!");
+    DeferLog(rex::log::Level::kError, "BaseHeap::Release: Attempt to free 0!");
+    return false;
   }
 
   if (out_region_size) {
@@ -1458,7 +1518,8 @@ bool BaseHeap::ReleaseLocked(u32 base_address, u32* out_region_size) {
       if (!rex::memory::Protect(TranslateRelative(base_page_number << page_size_shift_),
                                 base_page_entry.region_page_count << page_size_shift_,
                                 rex::memory::PageAccess::kNoAccess, nullptr)) {
-        REXSYS_WARN("BaseHeap::Release failed due to host VirtualProtect failure");
+        DeferLog(rex::log::Level::kWarn,
+                 "BaseHeap::Release failed due to host VirtualProtect failure");
       }
     }
   }
@@ -1484,6 +1545,7 @@ bool BaseHeap::ReleaseLocked(u32 base_address, u32* out_region_size) {
 }
 
 bool BaseHeap::ReleaseRange(u32 address, u32 size, u32* out_address, u32* out_size) {
+  const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
   return ReleaseRangeLocked(address, size, out_address, out_size);
 }
@@ -1516,7 +1578,8 @@ bool BaseHeap::ReleaseRangeLocked(u32 address, u32 size, u32* out_address, u32* 
     }
   }
   if (heap_base_ == 0x00000000 && region_first == 0 && first_page == 0) {
-    REXSYS_FAIL(false, "BaseHeap::ReleaseRange: Attempt to free 0!");
+    DeferLog(rex::log::Level::kError, "BaseHeap::ReleaseRange: Attempt to free 0!");
+    return false;
   }
 
   const u32 range_bytes = (last_page - first_page + 1) << page_size_shift_;
@@ -1526,7 +1589,8 @@ bool BaseHeap::ReleaseRangeLocked(u32 address, u32 size, u32* out_address, u32* 
     if (GetRuntimeSettings().protect_on_release.Get() && !IsRawPhysicalView(*this)) {
       if (!rex::memory::Protect(TranslateRelative(first_page << page_size_shift_), range_bytes,
                                 rex::memory::PageAccess::kNoAccess, nullptr)) {
-        REXSYS_WARN("BaseHeap::ReleaseRange failed due to host VirtualProtect failure");
+        DeferLog(rex::log::Level::kWarn,
+                 "BaseHeap::ReleaseRange failed due to host VirtualProtect failure");
       }
     }
   }
@@ -1570,6 +1634,7 @@ bool BaseHeap::ReleaseRangeLocked(u32 address, u32 size, u32* out_address, u32* 
 }
 
 bool BaseHeap::Protect(u32 address, u32 size, u32 protect, u32* old_protect) {
+  const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
   return ProtectLocked(address, size, protect, old_protect);
 }
@@ -1577,7 +1642,8 @@ bool BaseHeap::Protect(u32 address, u32 size, u32 protect, u32* old_protect) {
 bool BaseHeap::CheckProtectRangeLocked(u32 address, u32 size, u32* out_start_page,
                                        u32* out_end_page) {
   if (!size) {
-    REXSYS_FAIL(false, "BaseHeap::Protect failed due to zero size");
+    DeferLog(rex::log::Level::kError, "BaseHeap::Protect failed due to zero size");
+    return false;
   }
 
   // Protect covers every page from the one holding the first byte to the one holding the last, and
@@ -1585,16 +1651,18 @@ bool BaseHeap::CheckProtectRangeLocked(u32 address, u32 size, u32* out_start_pag
 
   u32 start_page_number = (address - heap_base_) >> page_size_shift_;
   if (start_page_number >= page_table_.size()) {
-    REXSYS_FAIL(false, "BaseHeap::Protect failed due to out-of-bounds base address {:08X}",
-                address);
+    DeferLog(rex::log::Level::kError,
+             "BaseHeap::Protect failed due to out-of-bounds base address {:08X}", address);
+    return false;
   }
   u32 end_page_number =
       static_cast<u32>((static_cast<u64>(address) + size - 1 - heap_base_) >> page_size_shift_);
   if (end_page_number >= page_table_.size()) {
-    REXSYS_FAIL(false,
-                "BaseHeap::Protect failed due to out-of-bounds range ({:08X} bytes "
-                "from {:08x})",
-                size, address);
+    DeferLog(rex::log::Level::kError,
+             "BaseHeap::Protect failed due to out-of-bounds range ({:08X} bytes "
+             "from {:08x})",
+             size, address);
+    return false;
   }
 
   u32 first_base_address = UINT_MAX;
@@ -1603,10 +1671,12 @@ bool BaseHeap::CheckProtectRangeLocked(u32 address, u32 size, u32* out_start_pag
     if (first_base_address == UINT_MAX) {
       first_base_address = page_entry.base_address;
     } else if (first_base_address != page_entry.base_address) {
-      REXSYS_FAIL(false, "BaseHeap::Protect failed due to request spanning regions");
+      DeferLog(rex::log::Level::kError, "BaseHeap::Protect failed due to request spanning regions");
+      return false;
     }
     if (!(page_entry.state & kernel::kMemoryAllocationCommit)) {
-      REXSYS_FAIL(false, "BaseHeap::Protect failed due to uncommitted page");
+      DeferLog(rex::log::Level::kError, "BaseHeap::Protect failed due to uncommitted page");
+      return false;
     }
   }
 
@@ -1631,7 +1701,9 @@ bool BaseHeap::ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protec
     if (!rex::memory::Protect(TranslateRelative(start_page_number << page_size_shift_),
                               page_count << page_size_shift_, ToPageAccess(protect),
                               old_protect ? &old_protect_access : nullptr)) {
-      REXSYS_FAIL(false, "BaseHeap::Protect failed due to host VirtualProtect failure");
+      DeferLog(rex::log::Level::kError,
+               "BaseHeap::Protect failed due to host VirtualProtect failure");
+      return false;
     }
 
     if (old_protect) {
@@ -1659,7 +1731,8 @@ bool BaseHeap::ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protec
 bool BaseHeap::QueryRegionInfo(u32 base_address, HeapAllocation* out_info) {
   u32 start_page_number = (base_address - heap_base_) >> page_size_shift_;
   if (start_page_number >= page_table_.size()) {
-    REXSYS_FAIL(false, "BaseHeap::QueryRegionInfo base page out of range");
+    DeferLog(rex::log::Level::kError, "BaseHeap::QueryRegionInfo base page out of range");
+    return false;
   }
 
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
@@ -1704,7 +1777,7 @@ bool BaseHeap::QueryRegionInfo(u32 base_address, HeapAllocation* out_info) {
 bool BaseHeap::QuerySize(u32 address, u32* out_size) {
   u32 page_number = (address - heap_base_) >> page_size_shift_;
   if (page_number >= page_table_.size()) {
-    REXSYS_ERROR("BaseHeap::QuerySize base page out of range");
+    DeferLog(rex::log::Level::kError, "BaseHeap::QuerySize base page out of range");
     *out_size = 0;
     return false;
   }
@@ -1715,14 +1788,21 @@ bool BaseHeap::QuerySize(u32 address, u32* out_size) {
 }
 
 bool BaseHeap::QueryProtect(u32 address, u32* out_protect) {
+  u32 state;
+  return QueryProtect(address, out_protect, &state);
+}
+
+bool BaseHeap::QueryProtect(u32 address, u32* out_protect, u32* out_state) {
   u32 page_number = (address - heap_base_) >> page_size_shift_;
   if (page_number >= page_table_.size()) {
-    REXSYS_ERROR("BaseHeap::QueryProtect base page out of range");
+    DeferLog(rex::log::Level::kError, "BaseHeap::QueryProtect base page out of range");
     *out_protect = 0;
+    *out_state = 0;
     return false;
   }
   const PageEntry page_entry = LoadPageEntry(page_table_[page_number]);
   *out_protect = page_entry.current_protect;
+  *out_state = page_entry.state;
   return true;
 }
 
@@ -1799,6 +1879,7 @@ bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 prote
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
   PendingScribble scribble(allocation_type, protect);
+  const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
 
@@ -1808,14 +1889,17 @@ bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 prote
   u32 parent_address;
   if (!parent_heap_->AllocRangeLocked(parent_heap_start, parent_heap_end, size, alignment,
                                       allocation_type, protect, top_down, &parent_address)) {
-    REXSYS_FAIL(false, "PhysicalHeap::Alloc unable to alloc physical memory in parent heap");
+    DeferLog(rex::log::Level::kError,
+             "PhysicalHeap::Alloc unable to alloc physical memory in parent heap");
+    return false;
   }
 
   u32 address = heap_base_ + parent_address - parent_heap_start;
   if (!BaseHeap::AllocFixedLocked(
           address, size, alignment,
           allocation_type & ~static_cast<u32>(kernel::kMemoryAllocationTitle), protect)) {
-    REXSYS_ERROR("PhysicalHeap::Alloc unable to pin physical memory in physical heap");
+    DeferLog(rex::log::Level::kError,
+             "PhysicalHeap::Alloc unable to pin physical memory in physical heap");
     parent_heap_->ReleaseLocked(parent_address, nullptr);
     return false;
   }
@@ -1831,6 +1915,7 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
   PendingScribble scribble(allocation_type, protect);
+  const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
 
@@ -1853,18 +1938,23 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
   if (parent_in_range && !parent_was_free &&
       std::ranges::any_of(parent_pages,
                           [](const PageEntry& page_entry) { return page_entry.state == 0; })) {
-    REXSYS_FAIL(false, "PhysicalHeap::AllocFixed range at {:08X} is partly in use", base_address);
+    DeferLog(rex::log::Level::kError, "PhysicalHeap::AllocFixed range at {:08X} is partly in use",
+             base_address);
+    return false;
   }
   if (!parent_heap_->AllocFixedLocked(parent_base_address, size, alignment, allocation_type,
                                       protect)) {
-    REXSYS_FAIL(false, "PhysicalHeap::AllocFixed unable to alloc physical memory in parent heap");
+    DeferLog(rex::log::Level::kError,
+             "PhysicalHeap::AllocFixed unable to alloc physical memory in parent heap");
+    return false;
   }
 
   u32 address = heap_base_ + parent_base_address - GetPhysicalAddress(heap_base_);
   if (!BaseHeap::AllocFixedLocked(
           address, size, page_size_,
           allocation_type & ~static_cast<u32>(kernel::kMemoryAllocationTitle), protect)) {
-    REXSYS_ERROR("PhysicalHeap::AllocFixed unable to pin physical memory in physical heap");
+    DeferLog(rex::log::Level::kError,
+             "PhysicalHeap::AllocFixed unable to pin physical memory in physical heap");
     if (parent_was_free) {
       parent_heap_->ReleaseLocked(parent_base_address, nullptr);
     }
@@ -1884,6 +1974,7 @@ bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 a
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
   PendingScribble scribble(allocation_type, protect);
+  const DeferredLogScope deferred_logs;
   auto reconcile_lock = AcquireHostPageReconcileLock();
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
 
@@ -1895,14 +1986,17 @@ bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 a
   u32 parent_address;
   if (!parent_heap_->AllocRangeLocked(parent_low_address, parent_high_address, size, alignment,
                                       allocation_type, protect, top_down, &parent_address)) {
-    REXSYS_FAIL(false, "PhysicalHeap::AllocRange unable to alloc physical memory in parent heap");
+    DeferLog(rex::log::Level::kError,
+             "PhysicalHeap::AllocRange unable to alloc physical memory in parent heap");
+    return false;
   }
 
   u32 address = heap_base_ + parent_address - GetPhysicalAddress(heap_base_);
   if (!BaseHeap::AllocFixedLocked(
           address, size, page_size_,
           allocation_type & ~static_cast<u32>(kernel::kMemoryAllocationTitle), protect)) {
-    REXSYS_ERROR("PhysicalHeap::AllocRange unable to pin physical memory in physical heap");
+    DeferLog(rex::log::Level::kError,
+             "PhysicalHeap::AllocRange unable to pin physical memory in physical heap");
     parent_heap_->ReleaseLocked(parent_address, nullptr);
     return false;
   }
@@ -1918,11 +2012,13 @@ bool PhysicalHeap::AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type,
 }
 
 bool PhysicalHeap::Decommit(u32 address, u32 size) {
+  const DeferredLogScope deferred_logs;
   std::lock_guard lock(memory_->watch_mutex_);
 
   u32 parent_address = GetPhysicalAddress(address);
   if (!parent_heap_->DecommitLocked(parent_address, size)) {
-    REXSYS_FAIL(false, "PhysicalHeap::Decommit failed due to parent heap failure");
+    DeferLog(rex::log::Level::kError, "PhysicalHeap::Decommit failed due to parent heap failure");
+    return false;
   }
 
   TriggerCallbacksLocked(address, size, true, true);
@@ -1931,11 +2027,13 @@ bool PhysicalHeap::Decommit(u32 address, u32 size) {
 }
 
 bool PhysicalHeap::Release(u32 base_address, u32* out_region_size) {
+  const DeferredLogScope deferred_logs;
   std::lock_guard lock(memory_->watch_mutex_);
 
   u32 parent_base_address = GetPhysicalAddress(base_address);
   if (!parent_heap_->ReleaseLocked(parent_base_address, out_region_size)) {
-    REXSYS_FAIL(false, "PhysicalHeap::Release failed due to parent heap failure");
+    DeferLog(rex::log::Level::kError, "PhysicalHeap::Release failed due to parent heap failure");
+    return false;
   }
 
   // Invalidate here because Alloc cannot see callbacks enabled in other heaps mapping the memory.
@@ -1948,6 +2046,7 @@ bool PhysicalHeap::Release(u32 base_address, u32* out_region_size) {
 }
 
 bool PhysicalHeap::Protect(u32 address, u32 size, u32 protect, u32* old_protect) {
+  const DeferredLogScope deferred_logs;
   std::lock_guard lock(memory_->watch_mutex_);
 
   u32 start_page_number;
@@ -1972,7 +2071,8 @@ bool PhysicalHeap::Protect(u32 address, u32 size, u32 protect, u32* old_protect)
   }
 
   if (!parent_heap_->ProtectLocked(GetPhysicalAddress(address), size, protect, old_protect)) {
-    REXSYS_FAIL(false, "PhysicalHeap::Protect failed due to parent heap failure");
+    DeferLog(rex::log::Level::kError, "PhysicalHeap::Protect failed due to parent heap failure");
+    return false;
   }
 
   return BaseHeap::ProtectLocked(address, size, protect, nullptr);
@@ -2023,6 +2123,7 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
                                                : rex::memory::PageAccess::kReadOnly;
   u8* protect_base = membase_ + heap_base_;
   u32 protect_system_page_first = UINT32_MAX;
+  const DeferredLogScope deferred_logs;
   std::lock_guard lock(memory_->watch_mutex_);
   for (u32 i = system_page_first; i <= system_page_last; ++i) {
     SystemPageFlagsBlock& page_flags_block = system_page_flags_[i >> 6];
@@ -2030,9 +2131,11 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
     u32 guest_page_number =
         rex::SatSub(i * system_page_size_, GetHostAddressOffset()) >> page_size_shift_;
     if (guest_page_number >= page_table_.size()) {
-      REXSYS_ERROR("Access callback page OOB: system_page={} guest_page={} offset=0x{:X}", i,
-                   guest_page_number, GetHostAddressOffset());
-      REX_ASSERT_ALWAYS();
+      std::string text =
+          std::format("Access callback page OOB: system_page={} guest_page={} offset=0x{:X}", i,
+                      guest_page_number, GetHostAddressOffset());
+      REX_ASSERT_ALWAYS(text.c_str());
+      DeferText(rex::log::Level::kError, std::move(text));
       continue;
     }
     // A host page larger than a guest page takes the access of every guest page in it.

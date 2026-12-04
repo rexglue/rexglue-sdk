@@ -35,7 +35,7 @@ struct UnknownSetting {
 };
 
 /** The registry of every registered owner's settings. Values for a later owner wait here. */
-REX_DECLARE_INTERFACE(ISettingsRegistry, 2)
+REX_DECLARE_INTERFACE(ISettingsRegistry, 3)
 /**
  * Registers an owner and applies values waiting for its settings.
  *
@@ -44,7 +44,8 @@ REX_DECLARE_INTERFACE(ISettingsRegistry, 2)
   [[nodiscard]] virtual Result<void> Register(SettingOwner& owner) = 0;
 
   /**
-   * Removes an owner. Its current values wait here for the next owner of the same names.
+   * Removes an owner. Its current values wait here for the next owner of the same names. Its
+   * settings keep their values until the session ends, which returns them to their defaults.
    */
   virtual void Unregister(SettingOwner& owner) = 0;
 
@@ -87,7 +88,8 @@ REX_DECLARE_INTERFACE(ISettingsRegistry, 2)
                                              std::string_view text) = 0;
 
   /**
-   * Maps an old name to the setting that replaced it. Each use of an old name adds one notice.
+   * Maps an old name to the setting that replaced it. Each use of an old name adds one notice. A
+   * name that is a registered setting is not mapped, and the call adds a notice instead.
    *
    * @param new_name The new full name, empty when the old name was removed and its values are
    * ignored.
@@ -118,17 +120,26 @@ REX_DECLARE_INTERFACE(ISettingsRegistry, 2)
   virtual std::vector<std::string> GetRestartPending() const = 0;
 
   /**
-   * Writes every saved setting that differs from its default to a TOML file.
+   * Merges the settings the player or the console set into a TOML file. A setting at the file or
+   * runtime layer writes its entry, including a value equal to its default. A setting at the
+   * default or title layer, and a setting marked kNoSave, removes its entry. A setting at the
+   * environment, command line or lock layer leaves the entry as the file holds it, and so does a
+   * key with no registered setting. A file that does not parse is left untouched. A save waits
+   * briefly for another save to the same file, and writes the file without its comments.
    *
-   * @return Ok, or an error when the file cannot be written.
+   * @param file The config file. A missing file starts empty.
+   * @return Ok, or an error when the file does not parse, a setting cannot be written or the file
+   * cannot be written.
    */
   [[nodiscard]] virtual Result<void> Save(const std::filesystem::path& file) const = 0;
 
   /**
-   * Reads a TOML file into the runtime layer. Old names apply through the alias table.
+   * Reads a TOML file into a layer. Old names apply through the alias table. A refused value, an
+   * array key and app.config_file are skipped with a notice and the rest applies.
    *
+   * @param file The config file.
    * @param layer The layer the values apply at.
-   * @return Ok, or an error naming the file and the first refused value.
+   * @return Ok, or an error when the file cannot be read or parsed.
    */
   [[nodiscard]] virtual Result<void> Load(const std::filesystem::path& file,
                                           SettingLayer layer = SettingLayer::kRuntime) = 0;
@@ -172,7 +183,10 @@ class REX_API SettingsRegistry final : public ISettingsRegistry {
   friend REX_API SettingsRegistry& GetSettingsRegistry();
   friend class ProcessSettingsControl;
 
-  /** Returns every setting to its default, unlocks it and forgets waiting values. */
+  /**
+   * Returns every setting to its default, those of unregistered owners that still live included,
+   * unlocks it and forgets waiting values.
+   */
   void EndSession();
 
   /** Applies the REX_<SCOPE>_<NAME> environment variables at the environment layer. */

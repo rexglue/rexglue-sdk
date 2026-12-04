@@ -205,6 +205,14 @@ REX_MIDASM_AT(BumpCount, 0x82000100, before, r3, r4);
 
 Registers map to parameters by position. Here `count` receives the low 32 bits of `r3`, and `result` is a reference to `r4`.
 
+### Calling Title Code
+
+A body may call title code through a typed `REX_IMPORT`. `rex::ppc::Call` saves the register file before the call and restores it after, and keeps the FP mode the callee left.
+
+- Codegen moves `r1` down by `rex::ppc::kRedZone` (1344 bytes) around every mid function hook call, so the callee's frame does not overwrite the red zone of the hooked function.
+- Inside the body, `ctx.r1` is the `r1` of the hooked function minus `rex::ppc::kRedZone`. A stack slot at offset N in the frame of the hooked function is at `ctx.r1 + rex::ppc::kRedZone + N`.
+- After the hook returns, generated code does not assume the FP mode, so a callee that changed it is handled.
+
 ### Parameters
 
 A body takes at most 32 parameters. Each is one of:

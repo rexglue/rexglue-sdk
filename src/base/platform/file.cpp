@@ -1,6 +1,7 @@
 #include <rex/platform/file.h>
 
 #include <algorithm>
+#include <atomic>
 #include <format>
 #include <fstream>
 #include <ios>
@@ -10,12 +11,28 @@
 
 #include <rex/string/text.h>
 
+#include "base/platform/host_file_sync.h"
+
 namespace rex::platform {
 
 namespace {
 
 Error IOError(std::string_view what, const std::filesystem::path& path) {
   return Error(ErrorCategory::kIO, std::format("{} '{}'", what, string::PathToUTF8(path)));
+}
+
+}  // namespace
+
+std::filesystem::path GetExecutableFolder() {
+  return GetExecutablePath().parent_path();
+}
+
+std::filesystem::path GetAppRoot(std::string_view app_name) {
+  std::filesystem::path folder = GetExecutableFolder();
+  if (!IsPackagedApp() && IsDirectoryWritable(folder)) {
+    return folder;
+  }
+  return GetUserConfigFolder(app_name);
 }
 
 bool IsDeviceName(std::string_view stem) {
@@ -32,20 +49,6 @@ bool IsDeviceName(std::string_view stem) {
            string::utf8_equal_case(stem.substr(0, 3), "LPT");
   }
   return false;
-}
-
-}  // namespace
-
-std::filesystem::path GetExecutableFolder() {
-  return GetExecutablePath().parent_path();
-}
-
-std::filesystem::path GetAppRoot(std::string_view app_name) {
-  std::filesystem::path folder = GetExecutableFolder();
-  if (!IsPackagedApp() && IsDirectoryWritable(folder)) {
-    return folder;
-  }
-  return GetUserConfigFolder(app_name);
 }
 
 std::string SanitizeFolderName(std::string_view name, std::string_view fallback) {
@@ -95,7 +98,10 @@ Result<std::vector<u8>> ReadHostFile(const std::filesystem::path& path, u64 offs
   return bytes;
 }
 
-Result<void> WriteHostFile(const std::filesystem::path& path, std::span<const u8> data) {
+namespace {
+
+Result<void> ReplaceWithData(const std::filesystem::path& path, std::span<const u8> data,
+                             bool to_disk) {
   std::error_code ec;
   if (path.has_parent_path()) {
     std::filesystem::create_directories(path.parent_path(), ec);
@@ -103,8 +109,13 @@ Result<void> WriteHostFile(const std::filesystem::path& path, std::span<const u8
       return Err(IOError("cannot create the folder of", path));
     }
   }
+  static std::atomic<u32> counter{0};
   std::filesystem::path temp = path;
-  temp += ".tmp";
+  temp += std::format(".{}.{}.tmp", detail::GetHostProcessId(), counter.fetch_add(1));
+  const auto remove_temp = [&temp] {
+    std::error_code ignored;
+    std::filesystem::remove(temp, ignored);
+  };
   {
     std::ofstream stream(temp, std::ios::binary | std::ios::trunc);
     if (!stream) {
@@ -112,20 +123,43 @@ Result<void> WriteHostFile(const std::filesystem::path& path, std::span<const u8
     }
     if (!data.empty() && !stream.write(reinterpret_cast<const char*>(data.data()),
                                        static_cast<std::streamsize>(data.size()))) {
+      stream.close();
+      remove_temp();
       return Err(IOError("cannot write", temp));
     }
     stream.close();
     if (!stream) {
+      remove_temp();
       return Err(IOError("cannot flush", temp));
     }
   }
-  std::filesystem::rename(temp, path, ec);
+  if (to_disk && !detail::FlushHostFile(temp)) {
+    remove_temp();
+    return Err(IOError("cannot flush", temp));
+  }
+  ec = detail::ReplaceHostFile(temp, path, to_disk);
   if (ec) {
-    std::filesystem::remove(temp, ec);
-    return Err(IOError("cannot replace", path));
+    remove_temp();
+    return Err(ErrorCategory::kIO, std::format("cannot replace '{}', {} ({})",
+                                               string::PathToUTF8(path), ec.message(), ec.value()));
   }
   return Ok();
 }
+
+}  // namespace
+
+Result<void> WriteHostFile(const std::filesystem::path& path, std::span<const u8> data) {
+  return ReplaceWithData(path, data, false);
+}
+
+namespace detail {
+
+Result<void> WriteHostFileToDisk(const std::filesystem::path& path, std::string_view text) {
+  return ReplaceWithData(
+      path, std::span<const u8>(reinterpret_cast<const u8*>(text.data()), text.size()), true);
+}
+
+}  // namespace detail
 
 Result<void> WriteHostFile(const std::filesystem::path& path, std::string_view text) {
   return WriteHostFile(path,
@@ -148,7 +182,12 @@ std::filesystem::path ResolveEntryCase(const std::filesystem::path& parent, std:
 }
 
 bool OpenStorageFile(std::fstream& file, const std::filesystem::path& path) {
-  if (!std::filesystem::exists(path)) {
+  std::error_code ec;
+  const bool exists = std::filesystem::exists(path, ec);
+  if (ec) {
+    return false;
+  }
+  if (!exists) {
     std::ofstream create(path, std::ios::binary);
   }
   file.open(path, std::ios::in | std::ios::out | std::ios::binary);

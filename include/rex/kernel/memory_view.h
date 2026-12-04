@@ -248,15 +248,56 @@ struct GuestGlobal {
 }  // namespace rex::kernel
 
 /**
- * Declares a global the title keeps at a fixed guest address, at namespace scope. A type with a
- * comma needs an alias first.
+ * Marks the type argument of REX_GUEST_GLOBAL so a pair of parentheses around it can be removed.
  *
+ * @code
+ * REX_DETAIL_GUEST_GLOBAL_MARK (Pair<u32, u32>)
+ * @endcode
+ */
+#define REX_DETAIL_GUEST_GLOBAL_MARK(...) REX_DETAIL_GUEST_GLOBAL_MARK __VA_ARGS__
+
+/**
+ * Expands the marked type argument, then removes the marker and the parentheses.
+ *
+ * @code
+ * REX_DETAIL_GUEST_GLOBAL_EXPAND(REX_DETAIL_GUEST_GLOBAL_MARK (Pair<u32, u32>))
+ * @endcode
+ */
+#define REX_DETAIL_GUEST_GLOBAL_EXPAND(...) REX_DETAIL_GUEST_GLOBAL_PASTE(__VA_ARGS__)
+
+/**
+ * Pastes the removal token onto the expanded type argument.
+ *
+ * @code
+ * REX_DETAIL_GUEST_GLOBAL_PASTE(REX_DETAIL_GUEST_GLOBAL_MARK Pair<u32, u32>)
+ * @endcode
+ */
+#define REX_DETAIL_GUEST_GLOBAL_PASTE(...) REX_DETAIL_GUEST_GLOBAL_DROP_##__VA_ARGS__
+
+/**
+ * Removes the marker left in front of a bare type argument.
+ *
+ * @code
+ * REX_DETAIL_GUEST_GLOBAL_DROP_REX_DETAIL_GUEST_GLOBAL_MARK
+ * @endcode
+ */
+#define REX_DETAIL_GUEST_GLOBAL_DROP_REX_DETAIL_GUEST_GLOBAL_MARK
+
+/**
+ * Declares a global the title keeps at a fixed guest address, at namespace scope. A type with a
+ * comma goes in parentheses.
+ *
+ * @param type The type of the value, bare or in parentheses.
+ * @param name The name of the global.
  * @param address The guest address, a nonzero literal aligned for the type.
  *
  * @code
  * REX_GUEST_GLOBAL(be_u32, kFrameCount, 0x82001234);
  * u32 frames = *kFrameCount.GetHost();
+ * REX_GUEST_GLOBAL((Pair<be_u32, be_u32>), kPairGlobal, 0x82001240);
  * @endcode
  */
-#define REX_GUEST_GLOBAL(type, name, address) \
-  inline constexpr rex::kernel::GuestGlobal<type, address> name {}
+#define REX_GUEST_GLOBAL(type, name, address)                                                     \
+  inline constexpr auto name =                                                                    \
+      rex::kernel::GuestGlobal<REX_DETAIL_GUEST_GLOBAL_EXPAND(REX_DETAIL_GUEST_GLOBAL_MARK type), \
+                               address> {}

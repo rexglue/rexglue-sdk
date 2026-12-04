@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <memory>
@@ -51,6 +52,27 @@ f32 RunMulConstTemp(bool abs_constants) {
   return interpreter.GetTempRegisters()[4];
 }
 
+/** Runs one scalar operation on r0.w, its result written to r1.x. */
+f32 RunScalarOnTemp(rex::xenos::ucode::AluScalarOpcode opcode, f32 operand) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 8) | (0b0001 << 20) | (std::to_underlying(opcode) << 26);
+  // The scalar operand is source 3, the temporary register r0, whose w a one operand op reads.
+  ucode[5] = u32{1} << 29;
+  auto registers = std::make_unique<rex::xenos::RegisterFile>();
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  rex::gpu::ShaderInterpreter interpreter(*registers, title);
+  std::fill_n(interpreter.GetTempRegisters(), 4, operand);
+  interpreter.SetShader(rex::xenos::ShaderType::kVertex, ucode.data());
+  interpreter.Execute();
+  return interpreter.GetTempRegisters()[4];
+}
+
+u32 ScalarBits(rex::xenos::ucode::AluScalarOpcode opcode, f32 operand) {
+  return std::bit_cast<u32>(RunScalarOnTemp(opcode, operand));
+}
+
 }  // namespace
 
 REX_TEST_CASE("A scalar constant and temp operation takes the absolute value of both operands",
@@ -62,4 +84,27 @@ REX_TEST_CASE(
     "A scalar constant and temp operation keeps the operand signs without the absolute flag",
     "[gpu][shader][interpreter]") {
   CHECK(RunMulConstTemp(false) == -6.0f);
+}
+
+REX_TEST_CASE("Transcendental results are rounded to 21 mantissa bits, halfway away from zero",
+              "[gpu][shader][interpreter]") {
+  using rex::xenos::ucode::AluScalarOpcode;
+  // 1 / 3 is 0x3EAAAAAB as a float. Its two lowest bits, 0b11, are past the 21 kept bits, so the
+  // result rounds up, away from zero.
+  CHECK(ScalarBits(AluScalarOpcode::kRcp, 3.0f) == 0x3EAAAAACu);
+  CHECK(ScalarBits(AluScalarOpcode::kRcp, -3.0f) == 0xBEAAAAACu);
+  CHECK(ScalarBits(AluScalarOpcode::kRcpc, 3.0f) == 0x3EAAAAACu);
+  CHECK(ScalarBits(AluScalarOpcode::kRcpf, 3.0f) == 0x3EAAAAACu);
+  // The square root of 2 is 0x3FB504F3.
+  CHECK(ScalarBits(AluScalarOpcode::kSqrt, 2.0f) == 0x3FB504F4u);
+  // The host's exp2 may differ by an ulp, but the result keeps only 21 mantissa bits.
+  CHECK((ScalarBits(AluScalarOpcode::kExp, 0.5f) & 3u) == 0);
+  // 1 / sqrt(3) is 0x3F13CD3A: 0b10 is halfway, which rounds up.
+  CHECK(ScalarBits(AluScalarOpcode::kRsq, 3.0f) == 0x3F13CD3Cu);
+  // Results that fit in 21 bits are unchanged.
+  CHECK(RunScalarOnTemp(AluScalarOpcode::kRcp, 2.0f) == 0.5f);
+  CHECK(RunScalarOnTemp(AluScalarOpcode::kLog, 8.0f) == 3.0f);
+  CHECK(RunScalarOnTemp(AluScalarOpcode::kRsq, 4.0f) == 0.5f);
+  // Infinity stays infinity.
+  CHECK(ScalarBits(AluScalarOpcode::kRcp, 0.0f) == 0x7F800000u);
 }

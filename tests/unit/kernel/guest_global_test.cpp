@@ -31,9 +31,23 @@ constexpr u32 kRegion = 0x50000000;
 
 REX_GUEST_GLOBAL(rex::be_u32, kCounter, kRegion + 0x10);
 REX_GUEST_GLOBAL(Pair, kPair, kRegion + 0x20);
+REX_GUEST_GLOBAL(
+    (rex::kernel::GuestStdVector<rex::be_u32, rex::kernel::GuestStdVectorLayout::kWithAllocator>),
+    kList, kRegion + 0x40);
+REX_GUEST_GLOBAL((Pair), kParenPair, kRegion + 0x60);
 
 static_assert(kCounter.GetAddress() == kRegion + 0x10);
 static_assert(kPair.GetAddress() == kRegion + 0x20);
+static_assert(kList.GetAddress() == kRegion + 0x40);
+static_assert(
+    std::is_same_v<decltype(kList),
+                   const rex::kernel::GuestGlobal<
+                       rex::kernel::GuestStdVector<
+                           rex::be_u32, rex::kernel::GuestStdVectorLayout::kWithAllocator>,
+                       kRegion + 0x40>>);
+static_assert(kParenPair.GetAddress() == kRegion + 0x60);
+static_assert(
+    std::is_same_v<decltype(kParenPair), const rex::kernel::GuestGlobal<Pair, kRegion + 0x60>>);
 static_assert(std::is_empty_v<decltype(kCounter)>);
 
 namespace {

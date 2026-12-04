@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -82,6 +83,8 @@ std::unique_ptr<rex::IDriver> CreateCapture() {
 
 class CaptureProvider final : public rex::IModule, public rex::IDriverModule {
  public:
+  REX_MODULE_SERVES(rex::IDriverModule)
+
   std::string_view GetName() const override { return "capture"; }
   rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
   void Disconnect() override {}
@@ -168,6 +171,61 @@ REX_TEST_CASE("guest frame reaches the mix in host order", "[kernel]") {
     return found;
   }));
   apu.Shutdown();
+}
+
+REX_TEST_CASE("a silenced client fades its next frame out and then plays silence", "[kernel]") {
+  CaptureProvider provider;
+  g_capture.Take();
+  rex::test::KernelFixture fixture({}, {&provider}, "capture");
+  rex::apu::IAudioSystem* audio = &fixture.GetAudio();
+  const rex::u32 channels = audio->GetOutputChannels();
+  rex::kernel::APU apu(fixture.GetRuntime(), audio);
+  auto client = apu.RegisterClient(0, 0);
+  REQUIRE(client);
+  const rex::u32 full = audio->GetSettings().max_queued_frames.Get();
+  const rex::u32 frame = AllocateFrame(fixture.GetRuntime());
+  auto* samples =
+      StateOf(fixture.GetRuntime()).GetAddressSpace()->TranslateVirtual<rex::be_f32*>(frame);
+  for (rex::u32 i = 0; i < rex::apu::kAudioFrameSamples; ++i) {
+    samples[i] = i < rex::apu::kAudioChannelSamples ? 0.5f : 0.0f;
+  }
+
+  apu.Silence();
+  CHECK(apu.IsSilenced());
+  constexpr rex::u32 kFrames = 4;
+  for (rex::u32 i = 0; i < kFrames; ++i) {
+    REQUIRE(apu.TakeCredit(*client));
+    apu.SubmitFrame(*client, frame);
+  }
+  CHECK(WaitFor([&] { return apu.CountCredits(*client) == full; }));
+
+  std::vector<rex::f32> front_left;
+  const auto played_after_fade = [&front_left] {
+    const auto first =
+        std::ranges::find_if(front_left, [](rex::f32 sample) { return sample != 0.0f; });
+    return first != front_left.end() && static_cast<size_t>(front_left.end() - first) >=
+                                            size_t{kFrames} * rex::apu::kAudioChannelSamples;
+  };
+  CHECK(WaitFor([&] {
+    for (const auto& block : g_capture.Take()) {
+      for (size_t i = 0; i < block.size(); i += channels) {
+        front_left.push_back(block[i]);
+      }
+    }
+    return played_after_fade();
+  }));
+  apu.Shutdown();
+
+  const auto first =
+      std::ranges::find_if(front_left, [](rex::f32 sample) { return sample != 0.0f; });
+  REQUIRE(first != front_left.end());
+  const auto last =
+      std::ranges::find_if(front_left.rbegin(), front_left.rend(), [](rex::f32 sample) {
+        return sample != 0.0f;
+      }).base();
+  CHECK(*first > 0.49f);
+  CHECK(static_cast<size_t>(last - first) <= rex::apu::kAudioChannelSamples);
+  CHECK(std::is_sorted(first, last, std::greater<>{}));
 }
 
 REX_TEST_CASE("a frame for an unknown client is ignored", "[kernel]") {

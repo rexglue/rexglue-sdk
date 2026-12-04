@@ -188,7 +188,8 @@ REX_TEST_CASE("handles: a thread held only by a pointer reference is found witho
       REQUIRE(held);
       CHECK(held.GetKernelObject().handles.empty());
     }
-    CHECK(c.Kernel("KeResumeThread", {object}) == 0);
+    // KeResumeThread returns the previous suspend count of the thread, created suspended.
+    CHECK(c.Kernel("KeResumeThread", {object}) == 1);
     CHECK(c.Kernel("KeWaitForSingleObject", {object, 0, 0, 0, c.AllocQuad(-50000000)}) == 0);
     CHECK(ran->load());
     CHECK(c.Kernel("ObDereferenceObject", {object}) == 0);
@@ -442,6 +443,37 @@ REX_TEST_CASE("waits: wait any and wait all", "[kernel][waits]") {
   });
 }
 
+REX_TEST_CASE("waits: a wait for all can't name an object twice", "[kernel][waits]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 handles = c.Alloc(8);
+    CHECKED_ELSE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 1}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 event = c.Load32(handle_ptr);
+    CHECKED_ELSE(c.Kernel("NtDuplicateObject", {event, handle_ptr, 0}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 copy = c.Load32(handle_ptr);
+    c.Store32(handles, event);
+    c.Store32(handles + 4, event);
+    CHECK(c.Kernel("NtWaitForMultipleObjectsEx", {2, handles, 0, 1, 0, Poll(c)}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER_MIX);
+    c.Store32(handles + 4, copy);
+    CHECK(c.Kernel("NtWaitForMultipleObjectsEx", {2, handles, 0, 1, 0, Poll(c)}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER_MIX);
+    // A wait for any may name it twice.
+    CHECK(c.Kernel("NtWaitForMultipleObjectsEx", {2, handles, 1, 1, 0, Poll(c)}) == 0);
+    CHECK(c.Kernel("NtWaitForMultipleObjectsEx", {65, handles, 0, 1, 0, Poll(c)}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER);
+    c.Kernel("NtClose", {copy});
+    c.Kernel("NtClose", {event});
+  });
+}
+
 REX_TEST_CASE("waits: signal and wait", "[kernel][waits]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
@@ -503,7 +535,8 @@ REX_TEST_CASE("waits: a handle with nothing to wait on counts as signaled", "[ke
       CHECK(WaitHandles(c, {event, idle}, 1) == 1);
       CHECK(WaitHandles(c, {idle, event}, 1) == 0);
       CHECK(WaitHandles(c, {event, idle}, 0) == kTimeout);
-      CHECK(WaitHandles(c, {idle, idle}, 0) == 0);
+      // A wait for all naming one object twice fails, whatever the object.
+      CHECK(WaitHandles(c, {idle, idle}, 0) == rex::kernel::X_STATUS_INVALID_PARAMETER_MIX);
       c.Kernel("NtSetEvent", {event, 0});
       CHECK(WaitHandles(c, {event, idle}, 0) == 0);
     }

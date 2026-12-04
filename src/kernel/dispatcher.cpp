@@ -330,8 +330,9 @@ void Dispatcher::Start() {
       }
       auto fn = std::move(dispatch_queue_.front());
       dispatch_queue_.pop_front();
-      REXSYS_DEV("Dispatch thread processing queued item ({} remaining)", dispatch_queue_.size());
+      const size_t remaining = dispatch_queue_.size();
       lock.unlock();
+      REXSYS_DEV("Dispatch thread processing queued item ({} remaining)", remaining);
       try {
         fn();
       } catch (const rex::ThreadStop&) {

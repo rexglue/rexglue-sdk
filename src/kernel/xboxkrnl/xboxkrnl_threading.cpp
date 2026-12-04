@@ -153,20 +153,20 @@ u32 NtResumeThread_entry(u32 handle, MappedU32 suspend_count_ptr) {
   return result;
 }
 
+// Returns the previous suspend count, not a status.
 u32 KeResumeThread_entry(MappedVoid thread_ptr) {
-  X_STATUS result = X_STATUS_SUCCESS;
+  u32 previous_suspend_count = 0;
   auto thread = FindThread(thread_ptr.GetGuestAddress());
   if (thread) {
     REXKRNL_TRACE("KeResumeThread ptr={:08X} thread={}", thread_ptr.GetGuestAddress(),
                   thread->GetName());
-    result = thread->Resume();
+    thread->Resume(&previous_suspend_count);
   } else {
     REXKRNL_WARN("KeResumeThread ptr={:08X} NOT FOUND", thread_ptr.GetGuestAddress());
-    result = X_STATUS_INVALID_HANDLE;
   }
 
-  REXKRNL_TRACE("KeResumeThread -> {:#x}", result);
-  return result;
+  REXKRNL_TRACE("KeResumeThread -> {}", previous_suspend_count);
+  return previous_suspend_count;
 }
 
 u32 NtSuspendThread_entry(u32 handle, MappedU32 suspend_count_ptr) {
@@ -188,7 +188,8 @@ u32 NtSuspendThread_entry(u32 handle, MappedU32 suspend_count_ptr) {
     result = X_STATUS_INVALID_HANDLE;
   }
 
-  if (suspend_count_ptr) {
+  // A count past the limit fails with STATUS_SUSPEND_COUNT_EXCEEDED and leaves the caller's alone.
+  if (suspend_count_ptr && XSUCCEEDED(result)) {
     *suspend_count_ptr = suspend_count;
   }
 
@@ -666,7 +667,8 @@ u32 NtReleaseSemaphore_entry(u32 sem_handle, u32 release_count, MappedU32 previo
   } else {
     result = X_STATUS_INVALID_HANDLE;
   }
-  if (previous_count_ptr) {
+  // A release past the limit leaves the count and the caller's previous count alone.
+  if (previous_count_ptr && XSUCCEEDED(result)) {
     *previous_count_ptr = static_cast<u32>(previous_count);
   }
 
@@ -704,19 +706,17 @@ u32 NtCreateMutant_entry(MappedU32 handle_out, GuestPtrT<X_OBJECT_ATTRIBUTES> ob
   return X_STATUS_SUCCESS;
 }
 
-u32 NtReleaseMutant_entry(u32 mutant_handle, u32 unknown) {
-  REX_ASSERT(unknown == 0);
-  bool abandon = false;
-
-  X_STATUS result = X_STATUS_SUCCESS;
-
+u32 NtReleaseMutant_entry(u32 mutant_handle, MappedU32 previous_count_ptr) {
   auto mutant = kernel::GetCurrent().GetObjectTable().Get<MutantObject>(mutant_handle);
-  if (mutant) {
-    result = mutant->Release(abandon);
-  } else {
-    result = X_STATUS_INVALID_HANDLE;
+  if (!mutant) {
+    return X_STATUS_INVALID_HANDLE;
   }
-
+  // A release by a thread that does not own the mutant fails, and titles test ownership that way.
+  i32 previous_count = 0;
+  const X_STATUS result = mutant->Release(false, &previous_count);
+  if (XSUCCEEDED(result) && previous_count_ptr.GetGuestAddress() != 0) {
+    *previous_count_ptr = static_cast<u32>(previous_count);
+  }
   return result;
 }
 
@@ -840,20 +840,15 @@ u32 NtSetTimerEx_entry(u32 timer_handle, MappedU64 due_time_ptr, MappedVoid rout
   return result;
 }
 
-u32 NtCancelTimer_entry(u32 timer_handle, MappedU32 current_state_ptr) {
-  X_STATUS result = X_STATUS_SUCCESS;
-
+u32 NtCancelTimer_entry(u32 timer_handle, GuestPtrT<u8> current_state_ptr) {
   auto timer = kernel::GetCurrent().GetObjectTable().Get<TimerObject>(timer_handle);
-  if (timer) {
-    result = timer->Cancel();
-  } else {
-    result = X_STATUS_INVALID_HANDLE;
+  if (!timer) {
+    return X_STATUS_INVALID_HANDLE;
   }
-  if (current_state_ptr) {
+  if (current_state_ptr.GetGuestAddress() != 0) {
     *current_state_ptr = 0;
   }
-
-  return result;
+  return timer->Cancel();
 }
 
 namespace {
@@ -972,10 +967,25 @@ u32 NtWaitForMultipleObjectsEx(u32 count, be_u32* handles, u32 wait_type, u32 wa
                                u32 alertable, u64* timeout_ptr) {
   REX_ASSERT(wait_type <= 1);
 
+  if (count > 64) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+
   std::vector<X_HANDLE> object_handles(handles, handles + count);
   auto objects = kernel::GetCurrent().GetObjectTable().GetEach(object_handles);
   if (!objects) {
     return X_STATUS_INVALID_PARAMETER;
+  }
+
+  // A wait for all can't name an object twice, by any handle.
+  if (wait_type == 0) {
+    for (size_t i = 0; i < objects->size(); ++i) {
+      for (size_t j = i + 1; j < objects->size(); ++j) {
+        if (&(*objects)[i].GetKernelObject() == &(*objects)[j].GetKernelObject()) {
+          return X_STATUS_INVALID_PARAMETER_MIX;
+        }
+      }
+    }
   }
 
   auto result =
@@ -1487,6 +1497,8 @@ void ExReleaseReadWriteLock_entry(GuestPtrT<X_ERWLOCK> lock_ptr) {
   }
 
   if (!lock_ptr->readers_entry_count) {
+    // The exclusive owner is releasing, so the lock goes to the waiting readers, or else to a
+    // waiting writer.
     auto readers_waiting_count = lock_ptr->readers_waiting_count;
     if (readers_waiting_count) {
       lock_ptr->readers_waiting_count = 0;
@@ -1497,10 +1509,8 @@ void ExReleaseReadWriteLock_entry(GuestPtrT<X_ERWLOCK> lock_ptr) {
                          readers_waiting_count, 0);
       return;
     }
-  }
-
-  auto readers_entry_count = --lock_ptr->readers_entry_count;
-  if (readers_entry_count) {
+  } else if (--lock_ptr->readers_entry_count) {
+    // Other readers still hold the lock.
     KeKfReleaseSpinLock(*kernel::GetCurrentState().GetAddressSpace(), ctx, &lock_ptr->spin_lock,
                         old_irql);
     return;

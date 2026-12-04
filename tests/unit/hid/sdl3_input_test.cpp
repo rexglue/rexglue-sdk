@@ -197,3 +197,25 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
   driver->Shutdown();
   context.RunPosted();
 }
+
+REX_TEST_CASE_METHOD(Fixture, "hid.sdl.background_events sets SDL's background joystick hint",
+                     "[hid][sdl3]") {
+  auto driver = Create();
+  REQUIRE(driver);
+  TrackingContext context;
+  REQUIRE(driver->Initialize(context).has_value());
+  CHECK_FALSE(SDL_GetHintBoolean(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, true));
+
+  REQUIRE(REX_SETTINGS()
+              .SetText(rex::SettingLayer::kTitle, "hid.sdl.background_events", "true")
+              .has_value());
+  CHECK(SDL_GetHintBoolean(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, false));
+
+  REQUIRE(REX_SETTINGS()
+              .SetText(rex::SettingLayer::kTitle, "hid.sdl.background_events", "false")
+              .has_value());
+  CHECK_FALSE(SDL_GetHintBoolean(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, true));
+
+  driver->Shutdown();
+  context.RunPosted();
+}

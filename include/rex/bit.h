@@ -19,6 +19,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
+#include <limits>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -483,6 +485,123 @@ template <FlagsEnum E>
 [[nodiscard]] constexpr bool HasFlags(E value, E flags) {
   return (value & flags) == flags;
 }
+
+/**
+ * A set of the values of an index enum, held as one bit per value (bit = 1 << value). The integer
+ * is the smallest unsigned type that holds kCount bits.
+ *
+ * @code
+ * enum class Owner : u8 { kField, kMinigame, kShop, kCount };
+ * constexpr EnumSet<Owner> kInMoving{Owner::kField, Owner::kMinigame};
+ * static_assert(kInMoving.Has(Owner::kField) && !kInMoving.Has(Owner::kShop));
+ * @endcode
+ *
+ * @tparam E An enum with enumerators from 0 and a kCount enumerator of at most 64.
+ */
+template <typename E>
+  requires std::is_enum_v<E> && requires { E::kCount; }
+class EnumSet {
+  static constexpr u64 kSize = static_cast<u64>(E::kCount);
+  static_assert(kSize <= 64, "EnumSet holds at most 64 values");
+
+  using Bits = std::conditional_t<
+      (kSize <= 8), u8,
+      std::conditional_t<(kSize <= 16), u16, std::conditional_t<(kSize <= 32), u32, u64>>>;
+
+ public:
+  /** Builds an empty set. */
+  constexpr EnumSet() = default;
+
+  /**
+   * Builds a set of the listed values.
+   *
+   * @param values The values to hold, each below kCount.
+   */
+  constexpr EnumSet(std::initializer_list<E> values) {
+    for (E value : values) {
+      bits_ = static_cast<Bits>(bits_ | GetBit(value));
+    }
+  }
+
+  /**
+   * Reports whether the set holds a value.
+   *
+   * @param value A value below kCount.
+   * @return True when the set holds the value.
+   */
+  [[nodiscard]] constexpr bool Has(E value) const { return (bits_ & GetBit(value)) != 0; }
+
+  /** Reports whether the set holds no value. */
+  [[nodiscard]] constexpr bool IsEmpty() const { return bits_ == 0; }
+
+  /**
+   * Returns the union of 2 sets.
+   *
+   * @param other The set to add.
+   * @return The values held by either set.
+   */
+  [[nodiscard]] constexpr EnumSet operator|(EnumSet other) const {
+    return EnumSet(static_cast<Bits>(bits_ | other.bits_));
+  }
+
+  /**
+   * Returns the intersection of 2 sets.
+   *
+   * @param other The set to intersect with.
+   * @return The values held by both sets.
+   */
+  [[nodiscard]] constexpr EnumSet operator&(EnumSet other) const {
+    return EnumSet(static_cast<Bits>(bits_ & other.bits_));
+  }
+
+  /**
+   * Returns the values below kCount that the set does not hold.
+   *
+   * @return The complement within kCount.
+   */
+  [[nodiscard]] constexpr EnumSet operator~() const {
+    return EnumSet(static_cast<Bits>(~bits_ & kMask));
+  }
+
+  /**
+   * Adds the values of another set in place.
+   *
+   * @param other The set to add.
+   * @return This set.
+   */
+  constexpr EnumSet& operator|=(EnumSet other) {
+    bits_ = static_cast<Bits>(bits_ | other.bits_);
+    return *this;
+  }
+
+  /**
+   * Keeps only the values that another set holds, in place.
+   *
+   * @param other The set to intersect with.
+   * @return This set.
+   */
+  constexpr EnumSet& operator&=(EnumSet other) {
+    bits_ = static_cast<Bits>(bits_ & other.bits_);
+    return *this;
+  }
+
+  /** Compares the values of 2 sets. */
+  [[nodiscard]] friend constexpr bool operator==(EnumSet lhs, EnumSet rhs) = default;
+
+ private:
+  constexpr explicit EnumSet(Bits bits) : bits_(bits) {}
+
+  static constexpr Bits kMask =
+      kSize == 0 ? Bits{0}
+                 : static_cast<Bits>(static_cast<Bits>(~Bits{0}) >>
+                                     (std::numeric_limits<Bits>::digits - kSize));
+
+  static constexpr Bits GetBit(E value) {
+    return static_cast<Bits>(Bits{1} << std::to_underlying(value));
+  }
+
+  Bits bits_ = 0;
+};
 
 /**
  * Restrict qualifier for variable declarations. Not for return values or the this pointer.

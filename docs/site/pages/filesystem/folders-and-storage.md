@@ -12,7 +12,7 @@ The `app.*` settings are [`kInitOnly`](../app/settings.md#traits), so they are f
 | `app.config_file` | `{app.root}/{app.name}.toml` | The config file. |
 | `app.log_root` | `{app.root}/logs` | The log files. |
 | `app.user_root` | `{app.root}/user` | Saves, content packages and profile data. |
-| `app.cache_root` | Empty | The shader and pipeline caches. Empty keeps no cache. |
+| `app.cache_root` | `{app.user_root}/cache` | The shader and pipeline caches. |
 
 A default in braces refers to another setting and takes its value. Because the config file, the logs and the user folder default to paths under `{app.root}`, changing `app.root` moves all three. `app.name` holds the name that the program passes to the `App` constructor, and it is never saved to the config file.
 
@@ -32,7 +32,7 @@ When there is no user config folder, such as with no home folder, the app folder
 
 ### Single Instance
 
-`app.single_instance` holds the name of a lock that only one running copy of the program can hold. A second copy with the same lock name fails to start. Empty means no lock.
+`app.single_instance` holds the name of a lock that only one running copy of the program can hold. A second copy with the same lock name fails to start. Empty means no lock. The config file and the environment can set the name.
 
 ## Game Folders
 
@@ -40,14 +40,14 @@ When there is no user config folder, such as with no home folder, the app folder
 
 | Setting | Command line option | Default | Holds |
 |---|---|---|---|
-| `title.game_root` | `--game_data_root` | Empty | The game files, mounted as `game:`. |
-| `title.game_writable` | None | `false` | Whether `game:` is writable. |
+| `title.game_root` | `--game_data_root` | Empty | The game files, mounted as `game:`: a folder, or a disc image (ISO) file. |
+| `title.game_writable` | None | `false` | Whether `game:` is writable. A disc image is always read only. |
 | `title.update_root` | `--update_data_root` | Empty | The title update files, mounted as `update:`. |
 | `title.metadata_root` | `--metadata_root` | Empty, so the runtime searches near `title.game_root` (see [Metadata](#metadata)) | The achievement metadata. |
 | `title.entry` | None | `default.xex` | The executable under `game:` that `TitleRuntime::Load` loads. |
 | `title.imports` | None | Empty | Other files under `game:` that the executable can import from, separated by `\|`. |
 
-`TitleApp::LaunchTitle` fails when `title.game_root` is empty or is not a folder. A relative `title.game_root` or `title.update_root` is relative to the working directory.
+`TitleApp::LaunchTitle` fails when `title.game_root` is empty or does not exist, and the title fails to load when it is neither a folder nor a disc image. A relative `title.game_root` or `title.update_root` is relative to the working directory.
 
 ### Metadata
 
@@ -56,6 +56,8 @@ The runtime reads the achievement metadata from a file named `achievements.toml`
 1. The `metadata` folder in `title.game_root`.
 2. A `metadata` folder next to `title.game_root`.
 3. `title.game_root` itself.
+
+With a disc image as `title.game_root`, only the second place can match: the runtime does not read the metadata from inside the image.
 
 ## Saves and Content
 

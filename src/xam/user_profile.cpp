@@ -12,6 +12,7 @@
 #include <sstream>
 
 #include <format>
+#include <system_error>
 
 #include <rex/logging/log_category.h>
 #include <rex/platform/file.h>
@@ -139,7 +140,12 @@ void UserProfile::SaveSetting(UserProfile::Setting* setting) {
   if (setting->IsTitleSpecific()) {
     auto serialized_setting = setting->Serialize();
     auto content_dir = content_->ResolveGameUserContentPath();
-    std::filesystem::create_directories(content_dir);
+    std::error_code ec;
+    std::filesystem::create_directories(content_dir, ec);
+    if (ec) {
+      REXSYS_WARN("profile setting is not saved, {}", ec.message());
+      return;
+    }
     auto setting_id = std::format("{:08X}", setting->setting_id);
     auto file_path = content_dir / setting_id;
     if (auto written = rex::platform::WriteHostFile(file_path, serialized_setting); !written) {

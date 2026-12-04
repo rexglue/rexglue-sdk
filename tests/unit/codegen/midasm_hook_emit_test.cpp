@@ -36,6 +36,7 @@ constexpr u32 kBlr = 0x4E800020;
 constexpr u32 kLiR3 = 0x38600001;
 constexpr u32 kLiR4 = 0x38800002;
 constexpr u32 kLiR5 = 0x38A00003;
+constexpr u32 kFAdd = 0xFC21082A;
 constexpr u32 kHookIndex = 1;
 constexpr u32 kBranchIndex = 2;
 constexpr u32 kTargetIndex = 4;
@@ -49,9 +50,11 @@ constexpr u32 Branch(u32 from_index, u32 to_index) {
          ((static_cast<i32>(to_index) - static_cast<i32>(from_index)) * 4 & 0x03FFFFFC);
 }
 
-std::string GenerateWithHook(std::string_view hook_fields) {
-  const std::vector<u32> words = {kLiR3, kLiR4, Branch(kBranchIndex, kTargetIndex), kLiR5, kBlr};
-  const rex::test::PDataEntry pdata[] = {{Address(0), 5}};
+std::string GenerateWithHook(std::string_view hook_fields, std::vector<u32> words = {}) {
+  if (words.empty()) {
+    words = {kLiR3, kLiR4, Branch(kBranchIndex, kTargetIndex), kLiR5, kBlr};
+  }
+  const rex::test::PDataEntry pdata[] = {{Address(0), static_cast<u32>(words.size())}};
   rex::test::TempFolder folder;
   const std::string manifest = std::format("[[entrypoint.midasm_hook]]\naddress = 0x{:X}\n{}\n",
                                            Address(kHookIndex), hook_fields);
@@ -130,6 +133,23 @@ REX_TEST_CASE("A mid function hook with a condition restores r1 on both exits",
   CHECK(body.find("return;", taken) < not_taken);
   CHECK(body.find(std::format("goto loc_{:X};", Address(kTargetIndex)), not_taken) !=
         std::string::npos);
+}
+
+REX_TEST_CASE("The FP mode is set again after a hook that runs before the instruction",
+              "[codegen][midasm][csr]") {
+  const auto body = GenerateWithHook("name = \"ModeHook\"", {kFAdd, kFAdd, kBlr});
+  const auto call = body.find("ModeHook(");
+  REQUIRE(call != std::string::npos);
+  CHECK(body.find("DisableFlushMode", call) != std::string::npos);
+}
+
+REX_TEST_CASE("The FP mode is set again after a hook that runs after the instruction",
+              "[codegen][midasm][csr]") {
+  const auto body = GenerateWithHook("name = \"ModeHook\"\nafter_instruction = true",
+                                     {kLiR3, kFAdd, kFAdd, kBlr});
+  const auto call = body.find("ModeHook(");
+  REQUIRE(call != std::string::npos);
+  CHECK(body.find("DisableFlushMode", call) != std::string::npos);
 }
 
 namespace {
