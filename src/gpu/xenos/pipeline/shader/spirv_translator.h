@@ -294,6 +294,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * 5 bits per component: bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
      */
     alignas(16) u32 texture_integer_scale_bits[32];
+
+    /**
+     * MIN/MAX blending with a SRC_ALPHA source factor: bits 0..3 multiply RT 0..3 RGB by source
+     * alpha, bits 4..7 multiply RT 0..3 alpha by source alpha, applied after exponent bias.
+     */
+    u32 min_max_src_alpha;
   };
 
   enum ConstantBuffer : u8 {
@@ -1098,6 +1104,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureIntegerScaleBits,
+    kSystemConstantMinMaxSrcAlpha,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;
