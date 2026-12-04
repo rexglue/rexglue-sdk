@@ -124,7 +124,7 @@ void ShaderInterpreter::Execute() {
         xenos::ucode::ControlFlowLoopStartInstruction cf_loop_start =
             std::bit_cast<xenos::ucode::ControlFlowLoopStartInstruction>(cf_instr);
         REX_ASSERT(state_.loop_stack_depth < 4);
-        if (++state_.loop_stack_depth > 4) {
+        if (state_.loop_stack_depth >= 4) {
           cf_index_next = cf_loop_start.GetAddress();
           continue;
         }
@@ -146,11 +146,6 @@ void ShaderInterpreter::Execute() {
       case xenos::ucode::ControlFlowOpcode::kLoopEnd: {
         REX_ASSERT(state_.loop_stack_depth != 0);
         if (!state_.loop_stack_depth) {
-          continue;
-        }
-        REX_ASSERT(state_.loop_stack_depth <= 4);
-        if (state_.loop_stack_depth > 4) {
-          --state_.loop_stack_depth;
           continue;
         }
         xenos::ucode::ControlFlowLoopEndInstruction cf_loop_end =
