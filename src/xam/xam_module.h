@@ -31,10 +31,9 @@ namespace rex::xam {
 
 /** The kernel settings the XAM exports read. Each points into the kernel module. */
 struct XAMSettings {
-  Setting<bool>* headless = nullptr;      /**< System dialogs answer at once without showing. */
-  Setting<u32>* user_country = nullptr;   /**< Console country code. */
-  Setting<u32>* license_mask = nullptr;   /**< Content license mask. */
-  Setting<i32>* user_age_group = nullptr; /**< Age group of the signed in user, -1 for none. */
+  Setting<bool>* headless = nullptr;    /**< System dialogs answer at once without showing. */
+  Setting<u32>* user_country = nullptr; /**< Console country code. */
+  Setting<u32>* license_mask = nullptr; /**< Content license mask. */
 };
 
 /** Returns the settings the XAM exports read. */

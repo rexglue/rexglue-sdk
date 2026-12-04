@@ -24,8 +24,6 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
   REX_SETTING(u32, user_language, 1, "XLanguage ID, 0 follows the host language", kLockedInGame);
   REX_SETTING(u32, user_country, 103, "Console country code", kLockedInGame);
   REX_SETTING(u32, license_mask, 0, "Content license mask", kLockedInGame);
-  REX_SETTING(i32, user_age_group, -1, "Age group of the signed in user, -1 for none",
-              Range{-1, 0x7FFFFFFF}, kLockedInGame);
   REX_SETTING(std::string, command_line, "", "Arguments the title sees after default.xex",
               kLockedInGame);
   REX_SETTING(std::string, debug_text_encoding, "utf8",

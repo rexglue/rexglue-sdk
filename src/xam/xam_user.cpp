@@ -36,7 +36,6 @@
 #include "xam/stub_log.h"
 #include <rex/kernel/types/content.h>
 #include "xam/xam_bodies.h"
-#include "xam/xam_module.h"
 
 namespace rex {
 namespace xam {
@@ -389,31 +388,6 @@ u32 XamUserGetMembershipTier_entry(u32 user_index) {
     return kernel::X_ERROR_NO_SUCH_USER;
   }
   return 6;
-}
-
-/**
- * The console reads the age group from Xbox Live and fails without it. kernel.user_age_group stands
- * in for Live, and -1 fails the way an offline console does.
- */
-u32 XamUserGetAgeGroup_entry(u32 user_index, MappedU32 age_group_ptr, u32 overlapped_ptr) {
-  if (!age_group_ptr) {
-    return kernel::X_ERROR_INVALID_PARAMETER;
-  }
-  const i32 age_group = GetXAMSettings().user_age_group->Get();
-  const bool found =
-      age_group >= 0 && !user_index && CurrentXAM().GetUserProfile().GetSigninState();
-  if (found) {
-    *age_group_ptr = static_cast<u32>(age_group);
-  }
-  const kernel::X_RESULT result = found ? kernel::X_ERROR_SUCCESS : kernel::X_ERROR_FUNCTION_FAILED;
-  const u32 extended_error = found ? 0 : static_cast<u32>(kernel::X_E_NO_SUCH_USER);
-  if (overlapped_ptr) {
-    CurrentTitle().overlapped_dispatcher.Complete(
-        overlapped_ptr, {.result = result, .extended_error = extended_error});
-    return kernel::X_ERROR_IO_PENDING;
-  }
-  CurrentTitle().threads.GetCallingThread()->SetLastError(extended_error);
-  return result;
 }
 
 u32 XamUserAreUsersFriends_entry(u32 user_index, [[maybe_unused]] u32 unk1,
@@ -824,7 +798,6 @@ REX_XAM_BODY(__imp__XamUserContentRestrictionCheckAccess,
 REX_XAM_BODY(__imp__XamUserIsOnlineEnabled, rex::xam::XamUserIsOnlineEnabled_entry)
 REX_XAM_BODY(__imp__XamUserGetMembershipTier, rex::xam::XamUserGetMembershipTier_entry)
 REX_XAM_BODY(__imp__XamUserAreUsersFriends, rex::xam::XamUserAreUsersFriends_entry)
-REX_XAM_BODY(__imp__XamUserGetAgeGroup, rex::xam::XamUserGetAgeGroup_entry)
 REX_XAM_BODY(__imp__XamShowSigninUI, rex::xam::XamShowSigninUI_entry)
 REX_XAM_BODY(__imp__XamUserCreateAchievementEnumerator,
              rex::xam::XamUserCreateAchievementEnumerator_entry)

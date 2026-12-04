@@ -227,11 +227,6 @@ u32 XamGetCurrentTitleId_entry() {
   return 0;
 }
 
-/** Titles read their own title ID from the logon while they start their online code. */
-u32 XNetLogonGetTitleID_entry([[maybe_unused]] u32 caller, [[maybe_unused]] u32 params) {
-  return XamGetCurrentTitleId_entry();
-}
-
 u32 XamGetExecutionId_entry(MappedU32 info_ptr) {
   *info_ptr = 0;
   auto module = CurrentTitle().objects.Get<kernel::ILoadedModule>(
@@ -454,7 +449,6 @@ REX_XAM_BODY(__imp__XGetGameRegion, rex::xam::XGetGameRegion_entry)
 REX_XAM_BODY(__imp__XGetLanguage, rex::xam::XGetLanguage_entry)
 REX_XAM_BODY(__imp__XamGetLanguage, rex::xam::XamGetLanguage_entry)
 REX_XAM_BODY(__imp__XamGetCurrentTitleId, rex::xam::XamGetCurrentTitleId_entry)
-REX_XAM_BODY(__imp__XNetLogonGetTitleID, rex::xam::XNetLogonGetTitleID_entry)
 REX_XAM_BODY(__imp__XamGetExecutionId, rex::xam::XamGetExecutionId_entry)
 REX_XAM_BODY(__imp__XamLoaderSetLaunchData, rex::xam::XamLoaderSetLaunchData_entry)
 REX_XAM_BODY(__imp__XamLoaderGetLaunchDataSize, rex::xam::XamLoaderGetLaunchDataSize_entry)

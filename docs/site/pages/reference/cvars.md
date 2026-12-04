@@ -305,7 +305,6 @@ These settings exist while the `rexkernel` module is connected. Declared by `Ker
 | `kernel.user_language` | `u32` | `1` | locked in game | Language that the game reads, as an XLanguage ID. 0 follows the host language. |
 | `kernel.user_country` | `u32` | `103` | locked in game | Country code that the game reads from the console configuration. |
 | `kernel.license_mask` | `u32` | `0` | locked in game | The license bits that `XamContentGetLicenseMask` returns to the game, combined with OR. |
-| `kernel.user_age_group` | `i32` | `-1` | locked in game | The age group that `XamUserGetAgeGroup` reports for the signed in user. -1 fails the call, as on a console without Xbox Live. |
 | `kernel.command_line` | `string` | `""` | locked in game | Command line arguments that the game sees after `default.xex`. |
 | `kernel.debug_text_encoding` | `string` | `"utf8"` |  | Encoding of the narrow [debug text of the title](../runtime/kernel.md#debug-text-of-the-title), `utf8` or `shift_jis`. |
 

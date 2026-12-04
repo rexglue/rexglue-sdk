@@ -25,7 +25,6 @@
 
 #include "kernel_fixture.h"
 #include "kernel/title_state.h"
-#include "xam/xam_module.h"
 #include "xam/xam_state.h"
 #include <atomic>
 #include <string>
@@ -427,38 +426,14 @@ REX_TEST_CASE("XAM: a resource locator is built from host order names", "[kernel
   });
 }
 
-REX_TEST_CASE("XAM: the age group fails as offline unless kernel.user_age_group is set",
+REX_TEST_CASE("XAM: the logon title and age group return what an offline console does",
               "[kernel][xam]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
-    auto& setting = *rex::xam::GetXAMSettings().user_age_group;
+    CHECK(c.XAM("XNetLogonGetTitleID", {5}) == 0);
     const u32 age_group = c.Alloc(4);
-    const u32 overlapped = c.Alloc(sizeof(rex::kernel::XOVERLAPPED));
-    const auto overlapped_result = [&] {
-      return c.Load32(overlapped + offsetof(rex::kernel::XOVERLAPPED, result));
-    };
-    const auto overlapped_extended = [&] {
-      return c.Load32(overlapped + offsetof(rex::kernel::XOVERLAPPED, extended_error));
-    };
-    CHECK(c.XAM("XamUserGetAgeGroup", {0, 0, 0}) == rex::kernel::X_ERROR_INVALID_PARAMETER);
-
     c.Store32(age_group, 0xFFFFFFFFu);
     CHECK(c.XAM("XamUserGetAgeGroup", {0, age_group, 0}) == rex::kernel::X_ERROR_FUNCTION_FAILED);
-    CHECK(c.XAM("XamUserGetAgeGroup", {0, age_group, overlapped}) ==
-          rex::kernel::X_ERROR_IO_PENDING);
-    CHECK(overlapped_result() == rex::kernel::X_ERROR_FUNCTION_FAILED);
-    CHECK(overlapped_extended() == static_cast<u32>(rex::kernel::X_E_NO_SUCH_USER));
     CHECK(c.Load32(age_group) == 0xFFFFFFFFu);
-
-    REQUIRE(setting.Set(2));
-    CHECK(c.XAM("XamUserGetAgeGroup", {0, age_group, 0}) == rex::kernel::X_ERROR_SUCCESS);
-    CHECK(c.Load32(age_group) == 2);
-    c.Store32(age_group, 0xFFFFFFFFu);
-    CHECK(c.XAM("XamUserGetAgeGroup", {0, age_group, overlapped}) ==
-          rex::kernel::X_ERROR_IO_PENDING);
-    CHECK(overlapped_result() == rex::kernel::X_ERROR_SUCCESS);
-    CHECK(c.Load32(age_group) == 2);
-    CHECK(c.XAM("XamUserGetAgeGroup", {1, age_group, 0}) == rex::kernel::X_ERROR_FUNCTION_FAILED);
-    REQUIRE(setting.Set(-1));
   });
 }

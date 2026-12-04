@@ -427,16 +427,6 @@ REX_TEST_CASE("XamGetExecutionId writes 0 and fails without an executable module
   });
 }
 
-REX_TEST_CASE("XNetLogonGetTitleID returns the title ID of the executable", "[kernel][xex][xam]") {
-  auto spec = ExecutableSpec();
-  spec.title_id = 0x52455831;
-  rex::test::KernelFixture fixture(
-      [&](const std::filesystem::path& root) { WriteExecutable(root, spec); });
-  LoadExecutable(fixture);
-  fixture.RunOnGuestThread(
-      [&](rex::test::Caller& c) { CHECK(c.XAM("XNetLogonGetTitleID", {0, 0}) == spec.title_id); });
-}
-
 REX_TEST_CASE("A title workspace size header gives the title workspace that size",
               "[kernel][xex][workspace]") {
   auto spec = ExecutableSpec();

@@ -87,11 +87,6 @@ Result<void> XAMModule::Init() {
     return Err(license_mask.error());
   }
   found.license_mask = *license_mask;
-  auto user_age_group = FindSetting<i32>(*settings_, "kernel.user_age_group");
-  if (!user_age_group) {
-    return Err(user_age_group.error());
-  }
-  found.user_age_group = *user_age_group;
   g_settings = found;
   return {};
 }
