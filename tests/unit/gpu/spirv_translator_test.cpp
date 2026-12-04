@@ -486,6 +486,70 @@ u32 CountUnboundedRelativeAccesses(const std::vector<u32>& words) {
   return unbounded;
 }
 
+/**
+ * Returns the members of the system constants block whose offset breaks the standard uniform
+ * buffer layout: scalars aligned to 4, two-component vectors to 8, three- and four-component
+ * vectors and arrays to 16, and array strides of 16.
+ */
+std::vector<std::string> MisalignedSystemConstants(const std::vector<u32>& words) {
+  constexpr u32 kOpMemberName = 6;
+  constexpr u32 kOpDecorate = 71;
+  constexpr u32 kOpMemberDecorate = 72;
+  constexpr u32 kOpTypeInt = 21;
+  constexpr u32 kOpTypeFloat = 22;
+  constexpr u32 kOpTypeVector = 23;
+  constexpr u32 kOpTypeArray = 28;
+  constexpr u32 kOpTypeStruct = 30;
+  constexpr u32 kDecorationArrayStride = 6;
+  constexpr u32 kDecorationOffset = 35;
+
+  // Base alignment and array stride of each type.
+  std::unordered_map<u32, u32> alignment;
+  std::unordered_map<u32, u32> array_stride;
+  std::unordered_map<u32, std::unordered_map<u32, u32>> member_offsets;
+  std::unordered_map<u32, std::unordered_map<u32, std::string>> member_names;
+  std::unordered_map<u32, std::vector<u32>> struct_members;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpMemberName) {
+      member_names[words[i + 1]][words[i + 2]] = NameString(words, i + 3, i + count);
+    } else if (opcode == kOpDecorate && words[i + 2] == kDecorationArrayStride) {
+      array_stride[words[i + 1]] = words[i + 3];
+    } else if (opcode == kOpMemberDecorate && words[i + 3] == kDecorationOffset) {
+      member_offsets[words[i + 1]][words[i + 2]] = words[i + 4];
+    } else if (opcode == kOpTypeInt || opcode == kOpTypeFloat) {
+      alignment[words[i + 1]] = 4;
+    } else if (opcode == kOpTypeVector) {
+      alignment[words[i + 1]] = words[i + 3] == 2 ? 8 : 16;
+    } else if (opcode == kOpTypeArray) {
+      alignment[words[i + 1]] = 16;
+    } else if (opcode == kOpTypeStruct) {
+      struct_members[words[i + 1]].assign(words.begin() + i + 2, words.begin() + i + count);
+    }
+    i += count;
+  }
+  std::vector<std::string> misaligned;
+  for (const auto& [struct_id, members] : struct_members) {
+    if (!member_names[struct_id].contains(0) || member_names[struct_id][0] != "flags" ||
+        !member_offsets.contains(struct_id)) {
+      continue;
+    }
+    for (u32 member = 0; member < members.size(); ++member) {
+      const u32 type = members[member];
+      const u32 offset = member_offsets[struct_id][member];
+      const bool bad_stride = array_stride.contains(type) && array_stride[type] % 16 != 0;
+      if (offset % alignment[type] != 0 || bad_stride) {
+        misaligned.push_back(member_names[struct_id][member]);
+      }
+    }
+  }
+  return misaligned;
+}
+
 struct LoopStartBranch {
   bool found = false;
   bool pushes_before_branch = false;
@@ -680,4 +744,16 @@ REX_TEST_CASE("Relative register and constant indices are bounded before they in
     ucode[5] = ((2 | 0x40) << 8) | (5 << 16) | (kMax << 24) | (u32{1} << 29) | (u32{1} << 30);
     CHECK(CountUnboundedRelativeAccesses(Translate(ucode, type)) == 0);
   }
+}
+
+REX_TEST_CASE("The system constants follow the standard uniform buffer layout",
+              "[gpu][shader][spirv]") {
+  // exec_end with no instructions, as a vertex and as a pixel shader.
+  std::array<u32, 3> ucode{};
+  ucode[0] = 1;
+  ucode[1] = kExecEnd << 12;
+  CHECK(MisalignedSystemConstants(Translate(ucode, rex::xenos::ShaderType::kVertex)) ==
+        std::vector<std::string>{});
+  CHECK(MisalignedSystemConstants(Translate(ucode, rex::xenos::ShaderType::kPixel)) ==
+        std::vector<std::string>{});
 }
