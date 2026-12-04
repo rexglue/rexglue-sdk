@@ -358,6 +358,12 @@ if (REXGLUE_ENABLE_TRACY)
            TRACY_FIBERS
   )
 
+  # Tracy's POSIX crash handler installs a SIGSEGV handler that replaces the
+  # runtime's memory write-watch handler. Disable it on non-Windows platforms.
+  if (NOT WIN32)
+    target_compile_definitions(TracyClient PUBLIC TRACY_NO_CRASH_HANDLER)
+  endif ()
+
   target_compile_options(TracyClient PRIVATE -w)
 
   if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
