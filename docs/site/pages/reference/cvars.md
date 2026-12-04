@@ -46,7 +46,7 @@ Every program has these settings. `App` declares `app.name`, `app.root`, `app.lo
 | `app.config_file` | `path` | `"{app.root}/{app.name}.toml"` | init only | Config file loaded at startup. |
 | `app.log_root` | `path` | `"{app.root}/logs"` | init only | Log folder. |
 | `app.user_root` | `path` | `"{app.root}/user"` | init only | Saves and per player data. |
-| `app.cache_root` | `path` | `"{app.user_root}/cache"` | init only | Shader and pipeline caches. Empty keeps none. |
+| `app.cache_root` | `path` | `"{app.user_root}/cache"` | init only | Shader and pipeline caches. |
 | `app.single_instance` | `string` | `""` | init only | A lock name. A second copy with the same name fails to start. Empty turns the check off. |
 
 ### clock

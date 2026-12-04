@@ -12,7 +12,7 @@ The `app.*` settings are [`kInitOnly`](../app/settings.md#traits), so they are f
 | `app.config_file` | `{app.root}/{app.name}.toml` | The config file. |
 | `app.log_root` | `{app.root}/logs` | The log files. |
 | `app.user_root` | `{app.root}/user` | Saves, content packages and profile data. |
-| `app.cache_root` | `{app.user_root}/cache` | The shader and pipeline caches. Empty keeps no cache. |
+| `app.cache_root` | `{app.user_root}/cache` | The shader and pipeline caches. |
 
 A default in braces refers to another setting and takes its value. Because the config file, the logs and the user folder default to paths under `{app.root}`, changing `app.root` moves all three. `app.name` holds the name that the program passes to the `App` constructor, and it is never saved to the config file.
 
