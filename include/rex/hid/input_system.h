@@ -116,6 +116,33 @@ REX_DECLARE_INTERFACE(IInputSystem, 8)
   [[nodiscard]] virtual Result<PadInfo> GetPadInfo(u32 user) = 0;
 
   /**
+   * Returns the kind of device that gave a user's latest input: a pad that left rest, a key press,
+   * or a mouse button, wheel or move. Keys and the mouse count for user 0, which holds them.
+   *
+   * @param user Slot 0 to 3.
+   * @return The kind, kNone before any input or for a user out of range.
+   */
+  virtual InputDeviceKind GetLastInputDevice(u32 user) const = 0;
+
+  /**
+   * Sets the light of a user's pads, such as the light bar of a DualSense. Pads without a light
+   * ignore it.
+   *
+   * @param user Slot 0 to 3.
+   * @return Ok, or kNotFound when no pad is assigned to the user.
+   */
+  [[nodiscard]] virtual Result<void> SetLight(u32 user, u8 red, u8 green, u8 blue) = 0;
+
+  /**
+   * Moves every pad up by a number of users while the keyboard and mouse stay on user 0, so a
+   * keyboard player holds user 0 alone. A pad moved past the last user is left out. It has no
+   * effect while shared_pads is on.
+   *
+   * @param offset 0 to kMaxUsers - 1, clamped. 0 puts every pad back.
+   */
+  virtual void SetPadUserOffset(u32 offset) = 0;
+
+  /**
    * Calls a function when a user's pad connects or disconnects, on the detecting thread with no
    * lock held.
    *

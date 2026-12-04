@@ -70,6 +70,20 @@ class IInputDriver : public IDriver {
     static_cast<void>(id);
     return 0;
   }
+
+  /**
+   * Sets the light of a pad. The default suits a driver whose pads have no light and does nothing.
+   *
+   * @param id The pad.
+   * @return Ok, or kNotFound when the pad is gone.
+   */
+  [[nodiscard]] virtual Result<void> SetDeviceLight(PadDeviceID id, u8 red, u8 green, u8 blue) {
+    static_cast<void>(id);
+    static_cast<void>(red);
+    static_cast<void>(green);
+    static_cast<void>(blue);
+    return {};
+  }
 };
 
 }  // namespace rex::hid

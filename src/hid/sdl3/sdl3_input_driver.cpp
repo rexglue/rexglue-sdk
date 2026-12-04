@@ -628,6 +628,20 @@ Result<void> SDL3InputDriver::SetDeviceVibration(PadDeviceID id, const PadVibrat
   return {};
 }
 
+Result<void> SDL3InputDriver::SetDeviceLight(PadDeviceID id, u8 red, u8 green, u8 blue) {
+  if (!state_ || !state_->gamepad_up) {
+    return std::unexpected(NotConnected());
+  }
+  state_->Pump();
+  auto guard = state_->DrainAndLock();
+  const State::Controller* controller = state_->FindByID(id);
+  if (!controller) {
+    return std::unexpected(NotConnected());
+  }
+  static_cast<void>(SDL_SetGamepadLED(controller->sdl, red, green, blue));
+  return {};
+}
+
 std::string_view SDL3InputProvider::GetName() const {
   return "rexhid-sdl3";
 }

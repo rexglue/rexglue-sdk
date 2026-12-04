@@ -106,6 +106,14 @@ struct PadInfo {
   u16 product = 0; /**< USB product, 0 when unknown. */
 };
 
+/** The kind of device that gave a user's latest input, for button glyphs. */
+enum class InputDeviceKind : u8 {
+  kNone, /**< No input yet. */
+  kPad,
+  kKeyboard,
+  kMouse,
+};
+
 /** Identifies a pad inside one driver. The number is the driver's own, and 0 is no pad. */
 struct PadDeviceID {
   u64 value = 0;

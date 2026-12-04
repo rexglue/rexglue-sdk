@@ -582,3 +582,67 @@ REX_TEST_CASE("a keyboard tap between two reads is a pad press", "[hid]") {
   CHECK(*input.TakePadPresses(0) == 0);
   app.Shutdown();
 }
+
+REX_TEST_CASE("a pad light reaches the pads of its user", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    REQUIRE(input.SetLight(0, 1, 2, 3).has_value());
+    REQUIRE(g_fake[0].lights.size() == 1);
+    CHECK(g_fake[0].lights[0] == std::array<rex::u8, 3>{1, 2, 3});
+    CHECK_FALSE(input.SetLight(1, 1, 2, 3).has_value());
+  });
+}
+
+REX_TEST_CASE("a pad user offset moves the pads up and back", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    g_fake[0].states[2] = Buttons(rex::hid::kPadB);
+
+    input.SetPadUserOffset(1);
+    auto user0 = input.GetState(0);
+    REQUIRE(user0.has_value());
+    CHECK(user0->state.buttons == 0);
+    CHECK(input.GetState(1)->state.buttons == rex::hid::kPadA);
+    CHECK(input.GetState(2)->state.buttons == rex::hid::kPadB);
+
+    input.SetPadUserOffset(3);
+    CHECK(input.GetState(3)->state.buttons == rex::hid::kPadA);
+    CHECK_FALSE(input.GetState(2).has_value());
+
+    input.SetPadUserOffset(0);
+    CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+    CHECK(input.GetState(1)->state.buttons == rex::hid::kPadB);
+    CHECK_FALSE(input.GetState(2).has_value());
+  });
+}
+
+REX_TEST_CASE("the last input device follows the pad, the keys and the mouse", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    REQUIRE(input.GetState(0).has_value());
+    CHECK(input.GetLastInputDevice(0) == rex::hid::InputDeviceKind::kNone);
+
+    g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+    REQUIRE(input.GetState(0).has_value());
+    CHECK(input.GetLastInputDevice(0) == rex::hid::InputDeviceKind::kPad);
+
+    rex::InputEvent key;
+    key.type = rex::InputEvent::Type::kKeyDown;
+    key.key = rex::VirtualKey::kW;
+    input.OnInputEvent(key);
+    CHECK(input.GetLastInputDevice(0) == rex::hid::InputDeviceKind::kKeyboard);
+
+    rex::InputEvent click;
+    click.type = rex::InputEvent::Type::kButtonDown;
+    click.button = rex::MouseButton::kLeft;
+    input.OnInputEvent(click);
+    CHECK(input.GetLastInputDevice(0) == rex::hid::InputDeviceKind::kMouse);
+
+    CHECK(input.GetLastInputDevice(1) == rex::hid::InputDeviceKind::kNone);
+    CHECK(input.GetLastInputDevice(rex::hid::IInputSystem::kMaxUsers) ==
+          rex::hid::InputDeviceKind::kNone);
+  });
+}
