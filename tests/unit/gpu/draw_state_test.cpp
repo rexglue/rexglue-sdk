@@ -10,12 +10,15 @@
 
 #include "rex_test.h"
 
+#include <bit>
 #include <memory>
 
+#include <rex/settings_registry.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
 
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/xenos_settings.h"
 
 namespace {
 
@@ -43,6 +46,40 @@ std::unique_ptr<RegisterFile> MakeDraw(CompareFunction zfunc, bool z_enable, boo
   depth.stencil_enable = stencil_enable;
   Write(*regs, depth);
   return regs;
+}
+
+struct XenosOwner : rex::gpu::XenosSettings {
+  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
+};
+
+/**
+ * Returns the host viewport of a 1280x720 guest viewport drawn with a window offset, as a tile of
+ * predicated tiling is.
+ */
+rex::gpu::draw_state::HostViewport ViewportWithWindowOffset(rex::i32 window_x_offset) {
+  XenosOwner settings;
+  auto regs = std::make_unique<RegisterFile>();
+  reg::PA_CL_VTE_CNTL vte{};
+  vte.vport_x_scale_ena = 1;
+  vte.vport_x_offset_ena = 1;
+  vte.vport_y_scale_ena = 1;
+  vte.vport_y_offset_ena = 1;
+  Write(*regs, vte);
+  (*regs)[rex::xenos::Register::PA_CL_VPORT_XSCALE] = std::bit_cast<rex::u32>(640.0f);
+  (*regs)[rex::xenos::Register::PA_CL_VPORT_XOFFSET] = std::bit_cast<rex::u32>(640.0f);
+  (*regs)[rex::xenos::Register::PA_CL_VPORT_YSCALE] = std::bit_cast<rex::u32>(-360.0f);
+  (*regs)[rex::xenos::Register::PA_CL_VPORT_YOFFSET] = std::bit_cast<rex::u32>(360.0f);
+  reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.vtx_window_offset_enable = 1;
+  Write(*regs, mode);
+  reg::PA_SC_WINDOW_OFFSET window_offset{};
+  window_offset.window_x_offset = window_x_offset;
+  Write(*regs, window_offset);
+  rex::gpu::draw_state::HostViewport viewport{};
+  rex::gpu::draw_state::GetHostViewport(settings, *regs, 1, 1, false, 8192, 8192, true,
+                                        reg::RB_DEPTHCONTROL{}, false, false, false, viewport);
+  return viewport;
 }
 
 }  // namespace
@@ -103,4 +140,16 @@ REX_TEST_CASE("The normalized depth control of a never passing test is unchanged
   const reg::RB_DEPTHCONTROL normalized = rex::gpu::draw_state::GetNormalizedDepthControl(*regs);
   CHECK(normalized.z_enable == 1);
   CHECK(normalized.zfunc == CompareFunction::kNever);
+}
+
+REX_TEST_CASE("A tile at a negative window offset keeps the viewport's size and scale",
+              "[gpu][draw_state]") {
+  const auto tile_0 = ViewportWithWindowOffset(0);
+  const auto tile_1 = ViewportWithWindowOffset(-608);
+  CHECK(static_cast<rex::i32>(tile_0.xy_offset[0]) == 0);
+  CHECK(tile_0.xy_extent[0] == 1280);
+  CHECK(static_cast<rex::i32>(tile_1.xy_offset[0]) == -608);
+  CHECK(tile_1.xy_extent[0] == 1280);
+  CHECK(tile_1.ndc_scale[0] == tile_0.ndc_scale[0]);
+  CHECK(tile_1.ndc_offset[0] == tile_0.ndc_offset[0]);
 }

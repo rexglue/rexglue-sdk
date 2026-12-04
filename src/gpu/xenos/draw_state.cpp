@@ -212,12 +212,14 @@ void GetHostViewport(const XenosSettings& settings, const xenos::RegisterFile& r
       f32 scale_axis = scale_xy[i];
       f32 scale_axis_abs = std::abs(scale_xy[i]);
       f32 axis_max_unscaled_float = static_cast<f32>(xy_max_unscaled[i]);
-      u32 axis_0_int = static_cast<u32>(
-          rex::clamp_float(offset_axis - scale_axis_abs, 0.0f, axis_max_unscaled_float));
-      u32 axis_1_int = static_cast<u32>(
-          rex::clamp_float(offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float));
-      u32 axis_extent_int = axis_1_int - axis_0_int;
-      viewport_info_out.xy_offset[i] = axis_0_int * axis_resolution_scale;
+      // The start may be negative, as a predicated tile's is; the extent stays within the maximum.
+      i32 axis_1_int = static_cast<i32>(std::floor(
+          rex::clamp_float(offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float)));
+      i32 axis_0_int = static_cast<i32>(std::floor(rex::clamp_float(
+          offset_axis - scale_axis_abs, static_cast<f32>(axis_1_int) - axis_max_unscaled_float,
+          axis_max_unscaled_float)));
+      u32 axis_extent_int = axis_1_int > 0 ? static_cast<u32>(axis_1_int - axis_0_int) : 0;
+      viewport_info_out.xy_offset[i] = axis_0_int * static_cast<i32>(axis_resolution_scale);
       viewport_info_out.xy_extent[i] = axis_extent_int * axis_resolution_scale;
       f32 ndc_scale_axis;
       f32 ndc_offset_axis;
