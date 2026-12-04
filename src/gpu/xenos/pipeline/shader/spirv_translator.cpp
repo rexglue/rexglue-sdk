@@ -490,8 +490,11 @@ void SPIRVShaderTranslator::StartTranslation() {
         builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_float3,
                                  "xe_var_tfetch_gradients_v", const_float3_0);
     if (GetRegisterCount()) {
+      // A relative store past the registers goes to one more register that nothing reads.
+      u32 register_array_size =
+          GetRegisterCount() + (GetCurrentShader().HasRegisterDynamicAddressing() ? 1 : 0);
       spv::Id type_register_array =
-          builder_->makeArrayType(type_float4, builder_->makeUintConstant(GetRegisterCount()), 1);
+          builder_->makeArrayType(type_float4, builder_->makeUintConstant(register_array_size), 1);
       var_main_registers_ = builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction,
                                                      type_register_array, "xe_var_registers");
     }
@@ -3173,6 +3176,22 @@ spv::Id SPIRVShaderTranslator::LoadOperandStorage(const InstructionOperand& oper
       GetStorageAddressingIndex(operand.storage_addressing_mode, operand.storage_index,
                                 operand.storage_source == InstructionStorageSource::kConstantFloat);
   StartNewBlockIfTerminated();
+  // A relative index outside the register or constant file reads 0.
+  spv::Id index_in_range = spv::NoResult;
+  if (operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+    u32 index_count;
+    if (operand.storage_source == InstructionStorageSource::kRegister) {
+      index = builder_->createBinOp(spv::OpBitwiseAnd, type_int, index,
+                                    builder_->makeIntConstant(xenos::kMaxShaderTempRegisters - 1));
+      index_count = GetRegisterCount();
+    } else {
+      index_count = GetCurrentShader().GetConstantRegisterMap().float_count;
+    }
+    index_in_range = builder_->createBinOp(
+        spv::OpULessThan, type_bool, builder_->createUnaryOp(spv::OpBitcast, type_uint, index),
+        builder_->makeUintConstant(index_count));
+    index = builder_->createTriOp(spv::OpSelect, type_int, index_in_range, index, const_int_0_);
+  }
   spv::Id vec4_pointer = spv::NoResult;
   switch (operand.storage_source) {
     case InstructionStorageSource::kRegister:
@@ -3194,7 +3213,12 @@ spv::Id SPIRVShaderTranslator::LoadOperandStorage(const InstructionOperand& oper
       REX_UNHANDLED_CASE(operand.storage_source);
   }
   REX_ASSERT(vec4_pointer != spv::NoResult);
-  return builder_->createLoad(vec4_pointer, spv::NoPrecision);
+  spv::Id value = builder_->createLoad(vec4_pointer, spv::NoPrecision);
+  if (index_in_range != spv::NoResult) {
+    value =
+        builder_->createTriOp(spv::OpSelect, type_float4, index_in_range, value, const_float4_0);
+  }
+  return value;
 }
 
 spv::Id SPIRVShaderTranslator::ApplyOperandModifiers(spv::Id operand_value,
@@ -3292,6 +3316,19 @@ void SPIRVShaderTranslator::StoreResult(const InstructionResult& result, spv::Id
       // Call GetStorageAddressingIndex first, as it uses id_vector_inner_temp_.
       spv::Id register_index =
           GetStorageAddressingIndex(result.storage_addressing_mode, result.storage_index);
+      if (result.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+        // Past the registers, write the extra register that nothing reads.
+        register_index =
+            builder_->createBinOp(spv::OpBitwiseAnd, type_int, register_index,
+                                  builder_->makeIntConstant(xenos::kMaxShaderTempRegisters - 1));
+        register_index = builder_->createTriOp(
+            spv::OpSelect, type_int,
+            builder_->createBinOp(
+                spv::OpULessThan, type_bool,
+                builder_->createUnaryOp(spv::OpBitcast, type_uint, register_index),
+                builder_->makeUintConstant(GetRegisterCount())),
+            register_index, builder_->makeIntConstant(static_cast<int>(GetRegisterCount())));
+      }
       id_vector_inner_temp_.clear();
       id_vector_inner_temp_.push_back(register_index);
       target_pointer = builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,

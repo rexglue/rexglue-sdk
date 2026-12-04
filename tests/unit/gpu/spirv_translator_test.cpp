@@ -437,6 +437,60 @@ std::string NameString(const std::vector<u32>& words, size_t first, size_t end) 
   return name;
 }
 
+/**
+ * Counts the accesses to the temporary registers or the float constants whose index is neither a
+ * constant nor bounded: a select on an unsigned less than comparison.
+ */
+u32 CountUnboundedRelativeAccesses(const std::vector<u32>& words) {
+  constexpr u32 kOpName = 5;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpAccessChain = 65;
+  constexpr u32 kOpSelect = 169;
+  constexpr u32 kOpULessThan = 176;
+
+  u32 registers = 0;
+  u32 float_constants = 0;
+  std::set<u32> constants;
+  std::set<u32> unsigned_less;
+  std::set<u32> bounded;
+  u32 unbounded = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpName) {
+      const std::string name = NameString(words, i + 2, i + count);
+      if (name == "xe_var_registers") {
+        registers = words[i + 1];
+      } else if (name == "xe_uniform_float_constants") {
+        float_constants = words[i + 1];
+      }
+    } else if (opcode == kOpConstant) {
+      constants.insert(words[i + 2]);
+    } else if (opcode == kOpULessThan) {
+      unsigned_less.insert(words[i + 2]);
+    } else if (opcode == kOpSelect && unsigned_less.contains(words[i + 3])) {
+      bounded.insert(words[i + 2]);
+    } else if (opcode == kOpAccessChain && count >= 5) {
+      // Registers index the array directly; float constants go through the block member first.
+      size_t index_word = 0;
+      if (registers && words[i + 3] == registers) {
+        index_word = i + 4;
+      } else if (float_constants && words[i + 3] == float_constants && count >= 6) {
+        index_word = i + 5;
+      }
+      if (index_word && !constants.contains(words[index_word]) &&
+          !bounded.contains(words[index_word])) {
+        ++unbounded;
+      }
+    }
+    i += count;
+  }
+  return unbounded;
+}
+
 struct LoopStartBranch {
   bool found = false;
   bool pushes_before_branch = false;
@@ -617,4 +671,19 @@ REX_TEST_CASE("The interlock sample mask after alpha to coverage is defined on e
 REX_TEST_CASE("Alpha to coverage changes the interlock sample mask with demote to helper",
               "[gpu][shader][spirv]") {
   CHECK(CheckPhis(TranslateInterlockColor0(true)).unused == 0);
+}
+
+REX_TEST_CASE("Relative register and constant indices are bounded before they index",
+              "[gpu][shader][spirv]") {
+  // max r[1 + aL], c[5 + a0], r[2 + aL]
+  for (rex::xenos::ShaderType type :
+       {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
+    std::array<u32, 6> ucode{};
+    ucode[0] = 1 | (1 << 12);
+    ucode[1] = kExecEnd << 12;
+    ucode[3] = 1 | (1 << 6) | (0b1111 << 16);
+    ucode[4] = (u32{1} << 29) | (u32{1} << 31);
+    ucode[5] = ((2 | 0x40) << 8) | (5 << 16) | (kMax << 24) | (u32{1} << 29) | (u32{1} << 30);
+    CHECK(CountUnboundedRelativeAccesses(Translate(ucode, type)) == 0);
+  }
 }
