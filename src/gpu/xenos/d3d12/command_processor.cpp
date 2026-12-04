@@ -20,6 +20,7 @@
 #include <rex/math.h>
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
+#include "gpu/xenos/d3d12/blend_factor_select.h"
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h"
@@ -2330,7 +2331,8 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   scissor.extent[0] *= draw_resolution_scale_x;
   scissor.extent[1] *= draw_resolution_scale_y;
 
-  UpdateFixedFunctionState(viewport_info, scissor, primitive_polygonal, normalized_depth_control);
+  UpdateFixedFunctionState(viewport_info, scissor, primitive_polygonal, normalized_depth_control,
+                           normalized_color_mask, bound_depth_and_color_render_target_bits);
 
   UpdateSystemConstantValues(memexport_used, primitive_polygonal,
                              primitive_processing_result.line_loop_closing_index,
@@ -3337,7 +3339,8 @@ void D3D12CommandProcessor::ClearCommandAllocatorCache() {
 
 void D3D12CommandProcessor::UpdateFixedFunctionState(
     const draw_state::HostViewport& viewport_info, const draw_state::Scissor& scissor,
-    bool primitive_polygonal, xenos::reg::RB_DEPTHCONTROL normalized_depth_control) {
+    bool primitive_polygonal, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits) {
 #if REXGPU_FINE_GRAINED_DRAW_SCOPES
   REX_PROFILE_SCOPE("gpu");
 #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
@@ -3361,12 +3364,34 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     const xenos::RegisterFile& regs = *register_file_;
 
-    f32 blend_factor[] = {
+    const f32 blend_constant_rgba[] = {
         regs.Get<f32>(xenos::Register::RB_BLEND_RED),
         regs.Get<f32>(xenos::Register::RB_BLEND_GREEN),
         regs.Get<f32>(xenos::Register::RB_BLEND_BLUE),
         regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA),
     };
+    const xenos::reg::RB_BLENDCONTROL blend_controls[] = {
+        regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::Register::RB_BLENDCONTROL0),
+        regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::Register::RB_BLENDCONTROL1),
+        regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::Register::RB_BLENDCONTROL2),
+        regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::Register::RB_BLENDCONTROL3),
+    };
+    f32 blend_factor[4];
+    const u32 color_rt_mask =
+        HostBlendColorRtMask(normalized_color_mask, bound_depth_and_color_render_target_bits);
+    const HostBlendFactorChoice blend_choice =
+        SelectHostBlendFactor(blend_controls, color_rt_mask, blend_constant_rgba, blend_factor);
+    if (blend_choice == HostBlendFactorChoice::kMixed) {
+      static std::atomic<bool> logged_mixed_blend_factor{false};
+      if (!logged_mixed_blend_factor.load(std::memory_order_relaxed) &&
+          !logged_mixed_blend_factor.exchange(true, std::memory_order_relaxed)) {
+        REXGPU_WARN(
+            "D3D12: draw mixes constant-color and constant-alpha blend factors "
+            "(RB_BLENDCONTROL0-3 = {:08X} {:08X} {:08X} {:08X}); using RGBA blend factor",
+            blend_controls[0].value, blend_controls[1].value, blend_controls[2].value,
+            blend_controls[3].value);
+      }
+    }
     // Bit pattern comparison instead of != so NaN does not invalidate it on every draw.
     ff_blend_factor_update_needed_ |= !AreBitsEqual(ff_blend_factor_, blend_factor);
     if (ff_blend_factor_update_needed_) {

@@ -35,6 +35,7 @@ add_executable(
   gpu/imgui_overlay_test.cpp
   gpu/xenos_base_test.cpp
   gpu/headless_test.cpp
+  gpu/d3d12_blend_factor_test.cpp
   gpu/draw_state_test.cpp
   gpu/dxbc_operand_test.cpp
   gpu/present_policy_test.cpp
