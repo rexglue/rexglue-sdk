@@ -35,14 +35,20 @@ using rex::u32;
 
 constexpr u32 kExecEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExecEnd);
 
-/** Translates ucode with all features on, as a pixel shader unless told otherwise. */
+/**
+ * Translates ucode with all features on, as a pixel shader unless told otherwise, optionally
+ * without demote to helper invocation.
+ */
 std::vector<u32> Translate(std::span<const u32> ucode,
                            rex::xenos::ShaderType type = rex::xenos::ShaderType::kPixel,
-                           bool edram_fragment_shader_interlock = false) {
+                           bool edram_fragment_shader_interlock = false,
+                           bool demote_to_helper_invocation = true) {
+  rex::gpu::SPIRVShaderTranslator::Features features(true);
+  features.demote_to_helper_invocation = demote_to_helper_invocation;
   // With the fragment shader interlock, 2x MSAA is emulated as 4x.
   const bool native_2x = !edram_fragment_shader_interlock;
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true),
-                                             native_2x, native_2x, edram_fragment_shader_interlock);
+  rex::gpu::SPIRVShaderTranslator translator(features, native_2x, native_2x,
+                                             edram_fragment_shader_interlock);
   rex::gpu::SPIRVShader shader(type, 1, ucode.data(), ucode.size(), std::endian::native);
   rex::string::StringBuffer disassembly;
   shader.AnalyzeUcode(disassembly, "");
@@ -266,6 +272,156 @@ bool InterlockBeginDominatesEnd(const std::vector<u32>& words) {
   return false;
 }
 
+struct PhiCheck {
+  /** Phi incoming values not defined in a block that dominates their incoming block. */
+  u32 undominated_incoming = 0;
+  /** Phi results nothing uses. */
+  u32 unused = 0;
+};
+
+/** Checks the phis of the module's functions, as spirv-val would for dominance. */
+PhiCheck CheckPhis(const std::vector<u32>& words) {
+  constexpr u32 kOpFunction = 54;
+  constexpr u32 kOpFunctionEnd = 56;
+  constexpr u32 kOpPhi = 245;
+  constexpr u32 kOpLabel = 248;
+  constexpr u32 kOpBranch = 249;
+  constexpr u32 kOpBranchConditional = 250;
+  constexpr u32 kOpSwitch = 251;
+  // Instructions in blocks with no result id.
+  static const std::set<u32> kNoResult = {8,   62,  63,  99,   218,  219,  224, 225,
+                                          228, 246, 247, 249,  250,  251,  252, 253,
+                                          254, 255, 317, 4416, 5364, 5365, 5380};
+
+  PhiCheck check;
+  std::unordered_map<u32, u32> uses;
+  struct Phi {
+    u32 result;
+    std::vector<std::pair<u32, u32>> incoming;
+  };
+  size_t i = 5;
+  while (i < words.size()) {
+    // One function: its blocks, their successors, where each id is defined, and its phis.
+    u32 entry = 0;
+    u32 label = 0;
+    std::vector<u32> blocks;
+    std::unordered_map<u32, std::vector<u32>> successors;
+    std::unordered_map<u32, u32> definition_block;
+    std::vector<Phi> phis;
+    bool in_function = false;
+    for (; i < words.size();) {
+      const u32 opcode = words[i] & 0xFFFF;
+      const u32 count = words[i] >> 16;
+      if (!count) {
+        i = words.size();
+        break;
+      }
+      for (u32 j = 1; j < count; ++j) {
+        ++uses[words[i + j]];
+      }
+      if (opcode == kOpFunction) {
+        in_function = true;
+      } else if (opcode == kOpFunctionEnd) {
+        i += count;
+        break;
+      } else if (in_function && opcode == kOpLabel) {
+        label = words[i + 1];
+        blocks.push_back(label);
+        if (!entry) {
+          entry = label;
+        }
+      } else if (in_function && label) {
+        if (opcode == kOpBranch) {
+          successors[label].push_back(words[i + 1]);
+        } else if (opcode == kOpBranchConditional) {
+          successors[label].push_back(words[i + 2]);
+          successors[label].push_back(words[i + 3]);
+        } else if (opcode == kOpSwitch) {
+          successors[label].push_back(words[i + 2]);
+          for (u32 j = 4; j < count; j += 2) {
+            successors[label].push_back(words[i + j]);
+          }
+        }
+        if (!kNoResult.contains(opcode) && count >= 3) {
+          definition_block.try_emplace(words[i + 2], label);
+        }
+        if (opcode == kOpPhi) {
+          Phi phi{words[i + 2], {}};
+          for (u32 j = 3; j + 1 < count; j += 2) {
+            phi.incoming.emplace_back(words[i + j], words[i + j + 1]);
+          }
+          phis.push_back(std::move(phi));
+        }
+      }
+      i += count;
+    }
+    if (!entry) {
+      continue;
+    }
+    // Iterative dominators: a block is dominated by itself and what dominates all predecessors.
+    std::unordered_map<u32, std::vector<u32>> predecessors;
+    for (const auto& [block, targets] : successors) {
+      for (u32 target : targets) {
+        predecessors[target].push_back(block);
+      }
+    }
+    const std::set<u32> all(blocks.begin(), blocks.end());
+    std::unordered_map<u32, std::set<u32>> dominators;
+    for (u32 block : blocks) {
+      dominators[block] = block == entry ? std::set<u32>{entry} : all;
+    }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (u32 block : blocks) {
+        if (block == entry || !predecessors.contains(block)) {
+          continue;
+        }
+        std::set<u32> common = all;
+        for (u32 predecessor : predecessors[block]) {
+          std::set<u32> kept;
+          for (u32 dominator : dominators[predecessor]) {
+            if (common.contains(dominator)) {
+              kept.insert(dominator);
+            }
+          }
+          common = std::move(kept);
+        }
+        common.insert(block);
+        if (common != dominators[block]) {
+          dominators[block] = std::move(common);
+          changed = true;
+        }
+      }
+    }
+    for (const Phi& phi : phis) {
+      for (const auto& [value, parent] : phi.incoming) {
+        const auto definition = definition_block.find(value);
+        if (definition != definition_block.end() &&
+            !dominators[parent].contains(definition->second)) {
+          ++check.undominated_incoming;
+        }
+      }
+    }
+    for (const Phi& phi : phis) {
+      // Its own result id counted once.
+      if (uses[phi.result] <= 1) {
+        ++check.unused;
+      }
+    }
+  }
+  return check;
+}
+
+/** Translates a pixel shader writing color 0, max oC0, r0, r0, for the interlock. */
+std::vector<u32> TranslateInterlockColor0(bool demote_to_helper_invocation) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 15) | (0b1111 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  return Translate(ucode, rex::xenos::ShaderType::kPixel, true, demote_to_helper_invocation);
+}
+
 /** Returns the text of an OpName's string operand, which starts at word `first`. */
 std::string NameString(const std::vector<u32>& words, size_t first, size_t end) {
   std::string name;
@@ -450,4 +606,15 @@ REX_TEST_CASE("A pixel that may be killed begins the interlock before its depth 
   ucode[3] = kDepth | (1 << 15) | (0b0001 << 16) | (kKillsEq << 26);
   ucode[5] = (kMax << 24) | (u32{0b111} << 29);
   CHECK(InterlockBeginDominatesEnd(Translate(ucode, rex::xenos::ShaderType::kPixel, true)));
+}
+
+REX_TEST_CASE("The interlock sample mask after alpha to coverage is defined on every path",
+              "[gpu][shader][spirv]") {
+  CHECK(CheckPhis(TranslateInterlockColor0(false)).undominated_incoming == 0);
+  CHECK(CheckPhis(TranslateInterlockColor0(true)).undominated_incoming == 0);
+}
+
+REX_TEST_CASE("Alpha to coverage changes the interlock sample mask with demote to helper",
+              "[gpu][shader][spirv]") {
+  CHECK(CheckPhis(TranslateInterlockColor0(true)).unused == 0);
 }

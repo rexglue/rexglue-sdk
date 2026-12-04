@@ -413,6 +413,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
     spv::Id alpha_test_function = builder_->createTriOp(
         spv::OpBitFieldUExtract, type_uint, main_system_constant_flags_,
         builder_->makeUintConstant(kSysFlagAlphaPassIfLessShift), builder_->makeUintConstant(3));
+    spv::Id fsi_sample_mask_before_alpha_test = fsi_sample_mask_in_rt_0_alpha_tests;
     SPIRVBuilder::IfBuilder if_alpha_test_function_is_non_always(
         builder_->createBinOp(
             spv::OpINotEqual, type_bool, alpha_test_function,
@@ -493,6 +494,10 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
       }
     }
     if_alpha_test_function_is_non_always.MakeEndIf();
+    if (edram_fragment_shader_interlock_ && !features_.demote_to_helper_invocation) {
+      fsi_sample_mask_in_rt_0_alpha_tests = if_alpha_test_function_is_non_always.CreateMergePhi(
+          fsi_sample_mask_in_rt_0_alpha_tests, fsi_sample_mask_before_alpha_test);
+    }
 
     if (edram_fragment_shader_interlock_ || output_fragment_sample_mask_ != spv::NoResult) {
       id_vector_temp_.clear();
@@ -501,6 +506,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
           builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
                                       id_vector_temp_),
           spv::NoPrecision);
+      spv::Id fsi_sample_mask_before_alpha_to_coverage = fsi_sample_mask_in_rt_0_alpha_tests;
       SPIRVBuilder::IfBuilder if_alpha_to_coverage_enabled(
           builder_->createBinOp(spv::OpINotEqual, type_bool, alpha_to_mask, const_uint_0_),
           spv::SelectionControlDontFlattenMask, *builder_);
@@ -670,20 +676,22 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
         }
       }
       if_alpha_to_coverage_enabled.MakeEndIf();
+      if (edram_fragment_shader_interlock_) {
+        fsi_sample_mask_in_rt_0_alpha_tests = if_alpha_to_coverage_enabled.CreateMergePhi(
+            fsi_sample_mask_in_rt_0_alpha_tests, fsi_sample_mask_before_alpha_to_coverage);
+      }
     }
 
     if (edram_fragment_shader_interlock_) {
       builder_->createBranch(block_fsi_rt_0_alpha_tests_rt_written_merge);
       spv::Block& block_fsi_rt_0_alpha_tests_rt_written_end = *builder_->getBuildPoint();
       builder_->setBuildPoint(block_fsi_rt_0_alpha_tests_rt_written_merge);
-      if (!features_.demote_to_helper_invocation) {
-        id_vector_temp_.clear();
-        id_vector_temp_.push_back(fsi_sample_mask_in_rt_0_alpha_tests);
-        id_vector_temp_.push_back(block_fsi_rt_0_alpha_tests_rt_written_end.getId());
-        id_vector_temp_.push_back(main_fsi_sample_mask_);
-        id_vector_temp_.push_back(block_fsi_rt_0_alpha_tests_rt_written_head->getId());
-        main_fsi_sample_mask_ = builder_->createOp(spv::OpPhi, type_uint, id_vector_temp_);
-      }
+      id_vector_temp_.clear();
+      id_vector_temp_.push_back(fsi_sample_mask_in_rt_0_alpha_tests);
+      id_vector_temp_.push_back(block_fsi_rt_0_alpha_tests_rt_written_end.getId());
+      id_vector_temp_.push_back(main_fsi_sample_mask_);
+      id_vector_temp_.push_back(block_fsi_rt_0_alpha_tests_rt_written_head->getId());
+      main_fsi_sample_mask_ = builder_->createOp(spv::OpPhi, type_uint, id_vector_temp_);
     }
   }
 
