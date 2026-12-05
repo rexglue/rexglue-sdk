@@ -202,6 +202,12 @@ target_include_directories(
 # first SDK with MoltenVK 1.4.0, the first MoltenVK that reports 1.4. The SDKs from 1.4.304 to
 # 1.4.313 include MoltenVK 1.2.11, and 1.4.321 includes 1.3.0.
 if (APPLE)
+  find_file(
+    _moltenvk_dylib libMoltenVK.dylib
+    HINTS ENV VULKAN_SDK
+    PATH_SUFFIXES lib REQUIRED
+  )
+  file(REAL_PATH "${_moltenvk_dylib}" Vulkan_MoltenVK_LIBRARY)
   find_package(Vulkan 1.4.328 REQUIRED COMPONENTS MoltenVK GLOBAL)
 endif ()
 
