@@ -5691,6 +5691,27 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   dirty |= system_constants_.flags != flags;
   system_constants_.flags = flags;
 
+  {
+    u32 unemulated_min_max_rts = 0;
+    const u32 min_max_src_alpha =
+        draw_state::GetMinMaxSrcAlphaMask(regs, normalized_color_mask, &unemulated_min_max_rts);
+    dirty |= system_constants_.min_max_src_alpha != min_max_src_alpha;
+    system_constants_.min_max_src_alpha = min_max_src_alpha;
+    if (unemulated_min_max_rts) {
+      static std::atomic<bool> logged_unemulated_min_max{false};
+      if (!logged_unemulated_min_max.load(std::memory_order_relaxed) &&
+          !logged_unemulated_min_max.exchange(true, std::memory_order_relaxed)) {
+        u32 rt_index = std::countr_zero(unemulated_min_max_rts);
+        auto blend_control = regs.Get<xenos::reg::RB_BLENDCONTROL>(
+            xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[rt_index]);
+        REXGPU_WARN(
+            "Vulkan: MIN/MAX blending with unemulated blend factors (RB_BLENDCONTROL{} = {:08X}); "
+            "only SRC_ALPHA or ONE source with ONE destination is emulated (logged once)",
+            rt_index, blend_control.value);
+      }
+    }
+  }
+
   if (flags & (SPIRVShaderTranslator::kSysFlagVertexIndexLoad |
                SPIRVShaderTranslator::kSysFlagComputeOrPrimitiveVertexIndexLoad)) {
     dirty |=

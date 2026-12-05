@@ -871,6 +871,28 @@ void DXBCShaderTranslator::ROVHandleAlphaBlendFactorCases(u32 src_temp, u32 dst_
   a_.OpBreak();
 }
 
+void DXBCShaderTranslator::CompletePixelShaderApplyMinMaxSrcAlpha(u32 rt_index) {
+  u32 system_temp_color = system_temps_color_[rt_index];
+  u32 flag_temp = PushSystemTemp();
+  dxbc::Dest flag_temp_x_dest(dxbc::Dest::R(flag_temp, 0b0001));
+  dxbc::Src flag_temp_x_src(dxbc::Src::R(flag_temp, dxbc::Src::kXXXX));
+  // Multiply RGB first while alpha still holds the unmultiplied source alpha.
+  a_.OpAnd(flag_temp_x_dest, LoadFlagsSystemConstant(),
+           dxbc::Src::LU(kSysFlagMinMaxSrcAlphaColor0 << rt_index));
+  a_.OpIf(true, flag_temp_x_src);
+  a_.OpMul(dxbc::Dest::R(system_temp_color, 0b0111), dxbc::Src::R(system_temp_color),
+           dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW));
+  a_.OpEndIf();
+  a_.OpAnd(flag_temp_x_dest, LoadFlagsSystemConstant(),
+           dxbc::Src::LU(kSysFlagMinMaxSrcAlphaAlpha0 << rt_index));
+  a_.OpIf(true, flag_temp_x_src);
+  a_.OpMul(dxbc::Dest::R(system_temp_color, 0b1000),
+           dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW),
+           dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW));
+  a_.OpEndIf();
+  PopSystemTemp();
+}
+
 void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
   u32 shader_writes_color_targets = GetCurrentShader().GetWritesColorTargets();
   if (!shader_writes_color_targets) {
@@ -887,6 +909,7 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
              LoadSystemConstant(SystemConstants::Index::kColorExpBias,
                                 offsetof(SystemConstants, color_exp_bias) + sizeof(f32) * i,
                                 dxbc::Src::kXXXX));
+    CompletePixelShaderApplyMinMaxSrcAlpha(i);
     if (gamma_render_target_as_unorm8_) {
       a_.OpAnd(dxbc::Dest::R(gamma_temp, 0b0001), LoadFlagsSystemConstant(),
                dxbc::Src::LU(kSysFlagConvertColor0ToGamma << i));
@@ -1135,6 +1158,7 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
              LoadSystemConstant(SystemConstants::Index::kColorExpBias,
                                 offsetof(SystemConstants, color_exp_bias) + sizeof(f32) * i,
                                 dxbc::Src::kXXXX));
+    CompletePixelShaderApplyMinMaxSrcAlpha(i);
 
     dxbc::Src rt_format_flags_src(LoadSystemConstant(
         SystemConstants::Index::kEDRAMRTFormatFlags,
