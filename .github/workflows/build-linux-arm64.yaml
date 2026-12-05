@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Tag or commit to build, empty for the selected branch"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -14,6 +20,7 @@ jobs:
     uses: ./.github/workflows/_build-platform.yaml
     with:
       platform: linux-arm64
-      ref: ${{ github.ref }}
-      publish_mode: release
+      ref: ${{ inputs.ref || github.ref }}
+      publish_mode: ${{ github.ref_type == 'tag' && 'release' || 'artifact' }}
+      artifact_name: linux-arm64
     secrets: inherit
