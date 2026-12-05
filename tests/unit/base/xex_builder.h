@@ -55,6 +55,9 @@ struct XEXSpec {
   u32 export_table = 0;
   u32 title_id = 0x4D5307E6;
   bool execution_info = true;
+  u8 disc_number = 0;
+  u8 disc_count = 0;
+  u32 system_flags = 0;
   u32 workspace_size = 0;
   std::vector<u32> alternate_title_ids;
   std::vector<u8> image;
@@ -186,6 +189,8 @@ inline std::vector<u8> BuildXEX(const XEXSpec& spec) {
   }
   std::vector<u8> exec(0x18, 0);
   PutBE32(exec, 0xC, spec.title_id);
+  exec[0x12] = spec.disc_number;
+  exec[0x13] = spec.disc_count;
 
   std::vector<u8> import_libraries;
   if (!spec.imports.empty()) {
@@ -227,6 +232,9 @@ inline std::vector<u8> BuildXEX(const XEXSpec& spec) {
   };
   if (spec.execution_info) {
     entries.push_back({kernel::kXEXHeaderExecutionInfo, exec, 0});
+  }
+  if (spec.system_flags) {
+    entries.push_back({kernel::kXEXHeaderSystemFlags, {}, spec.system_flags});
   }
   if (spec.workspace_size) {
     entries.push_back({kernel::kXEXHeaderTitleWorkspaceSize, {}, spec.workspace_size});

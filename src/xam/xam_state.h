@@ -16,8 +16,10 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <rex/hid/input_system.h>
@@ -157,6 +159,42 @@ class XAMState : public rex::NonCopyable {
    */
   int CountInputStateCall() { return ++input_state_calls_; }
 
+  /** Returns true while a disc swap that XamSwapDisc started has not ended. */
+  bool IsDiscSwapInProgress() const {
+    std::lock_guard lock(disc_swap_mutex_);
+    return disc_swap_in_progress_;
+  }
+
+  /**
+   * Marks a disc swap as in progress.
+   *
+   * @param completion_event Guest address of the event the swap sets when it ends.
+   * @return False when a swap was already in progress.
+   */
+  bool BeginDiscSwap(u32 completion_event) {
+    std::lock_guard lock(disc_swap_mutex_);
+    if (disc_swap_in_progress_) {
+      return false;
+    }
+    disc_swap_in_progress_ = true;
+    disc_swap_event_ = completion_event;
+    return true;
+  }
+
+  /**
+   * Ends the disc swap in progress.
+   *
+   * @return The completion event of the swap, empty when no swap was in progress.
+   */
+  std::optional<u32> EndDiscSwap() {
+    std::lock_guard lock(disc_swap_mutex_);
+    if (!disc_swap_in_progress_) {
+      return std::nullopt;
+    }
+    disc_swap_in_progress_ = false;
+    return std::exchange(disc_swap_event_, 0);
+  }
+
  private:
   XAMTitle title_;
   std::unique_ptr<rex::xam::AppManager> app_manager_;
@@ -174,6 +212,9 @@ class XAMState : public rex::NonCopyable {
   std::array<u8, 13> net_startup_params_{};
   std::atomic<int> shown_prompts_{0};
   std::atomic<int> input_state_calls_{0};
+  mutable std::mutex disc_swap_mutex_;
+  bool disc_swap_in_progress_ = false;
+  u32 disc_swap_event_ = 0;
   ScopeGuard pad_watch_;
 };
 
