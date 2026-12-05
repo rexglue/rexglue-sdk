@@ -497,7 +497,11 @@ void ParseControlFlowAlloc(const xenos::ucode::ControlFlowAllocInstruction& cf, 
 bool ParseVertexFetchInstruction(const xenos::ucode::VertexFetchInstruction& op,
                                  const xenos::ucode::VertexFetchInstruction& previous_full_op,
                                  ParsedVertexFetchInstruction& instr);
-void ParseTextureFetchInstruction(const xenos::ucode::TextureFetchInstruction& op,
+/**
+ * @param instr Receives the parsed instruction.
+ * @return False for an undefined fetch opcode, which leaves instr unfilled.
+ */
+bool ParseTextureFetchInstruction(const xenos::ucode::TextureFetchInstruction& op,
                                   ParsedTextureFetchInstruction& instr);
 void ParseAluInstruction(const xenos::ucode::AluInstruction& op, xenos::ShaderType shader_type,
                          ParsedALUInstruction& instr);
