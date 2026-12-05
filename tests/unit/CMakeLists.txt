@@ -114,6 +114,7 @@ add_executable(
   base/host_alloc_test.cpp
   base/counter_test.cpp
   base/host_alloc_module_test.cpp
+  base/unwind_module_test.cpp
   base/host_alloc_forms_test.cpp
   base/interface_test.cpp
   base/module_test.cpp
@@ -471,6 +472,7 @@ add_dependencies(
   unit_tests
   rexmod-test-nomodule
   rexmod-test-alloc
+  rexmod-test-unwind
   rexapu-sdl3
   rexhid-sdl3
   rexui-sdl3

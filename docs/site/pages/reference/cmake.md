@@ -147,7 +147,7 @@ rexglue_apply_target_settings(<target>)
 Applies the CPU flags that the SDK and the generated code need:
 
 - `-msse4.1` on x86_64
-- `-mcmodel=large` and the `--no-relax` link option on Linux x86_64
+- `-mcmodel=medium` and the `--no-relax` link option on Linux x86_64
 - `-march=armv8-a` on Linux aarch64
 
 `rexglue_cpu_flags(<out_var>)` returns the compile flags as a list.
