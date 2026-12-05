@@ -10,15 +10,23 @@
 
 #include "rex_test.h"
 
+#include <array>
 #include <bit>
+#include <cstddef>
 #include <memory>
+#include <span>
+#include <utility>
 
 #include <rex/settings_registry.h>
+#include <rex/xenos/fetch.h>
+#include <rex/xenos/format.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
 
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/xenos_settings.h"
+#include "fake_title_context.h"
+#include "test_memory.h"
 
 namespace {
 
@@ -82,7 +90,74 @@ rex::gpu::draw_state::HostViewport ViewportWithWindowOffset(rex::i32 window_x_of
   return viewport;
 }
 
+constexpr rex::u32 kResolveVerticesAddress = 0x1000;
+constexpr rex::u32 kCopyDestBase = 0x200000;
+
+/** Base, x and y offsets, extent start and length of a 32x32 resolve from source x0 to a 1024x64
+ * tiled 2D texture. */
+auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_base) {
+  XenosOwner settings;
+  rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
+  const std::array<float, 6> vertices{float(x0), 0.0f, float(x0 + 32), 0.0f, float(x0 + 32), 32.0f};
+  REQUIRE(memory.CopyToPhysical(kResolveVerticesAddress, std::as_bytes(std::span(vertices)))
+              .has_value());
+
+  auto regs = std::make_unique<RegisterFile>();
+  rex::xenos::VertexFetch fetch{};
+  fetch.type = rex::xenos::FetchConstantType::kVertex;
+  fetch.address = kResolveVerticesAddress >> 2;
+  fetch.size = 6;
+  (*regs)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0)] = fetch.dword_0;
+  (*regs)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0) + 1] = fetch.dword_1;
+  reg::RB_SURFACE_INFO surface{};
+  surface.surface_pitch = 1280;
+  Write(*regs, surface);
+  reg::PA_SC_WINDOW_SCISSOR_TL window_tl{};
+  window_tl.window_offset_disable = 1;
+  Write(*regs, window_tl);
+  reg::PA_SC_WINDOW_SCISSOR_BR window_br{};
+  window_br.br_x = 1280;
+  window_br.br_y = 720;
+  Write(*regs, window_br);
+  reg::PA_SC_SCREEN_SCISSOR_BR screen_br{};
+  screen_br.br_x = 1280;
+  screen_br.br_y = 720;
+  Write(*regs, screen_br);
+  reg::RB_COPY_DEST_INFO dest_info{};
+  dest_info.copy_dest_format = static_cast<rex::xenos::ColorFormat>(format);
+  Write(*regs, dest_info);
+  reg::RB_COPY_DEST_PITCH dest_pitch{};
+  dest_pitch.copy_dest_pitch = 1024;
+  dest_pitch.copy_dest_height = 64;
+  Write(*regs, dest_pitch);
+  (*regs)[std::to_underlying(rex::xenos::Register::RB_COPY_DEST_BASE)] = dest_base;
+
+  rex::gpu::draw_state::ResolveRequest info;
+  REQUIRE(rex::gpu::draw_state::GetResolveInfo(settings, *regs, memory, 1, 1, false, false, info));
+  return std::array<rex::u32, 5>{info.copy_dest_base, info.copy_dest_coordinate_info.offset_x_div_8,
+                                 info.copy_dest_coordinate_info.offset_y_div_8,
+                                 info.copy_dest_extent_start, info.copy_dest_extent_length};
+}
+
 }  // namespace
+
+REX_TEST_CASE("A resolve below 32 bpp takes the x offset left in the base's low bits",
+              "[gpu][resolve]") {
+  // Below 32 bpp a 32x32 macro tile is smaller than the 4 KB base alignment, so D3D leaves part of
+  // the destination point in the base's low bits. That must resolve as the point itself.
+  using rex::xenos::TextureFormat;
+  for (auto [format, bpp_log2] :
+       {std::pair(TextureFormat::k_8, 0u), std::pair(TextureFormat::k_5_6_5, 1u)}) {
+    const rex::u32 macro_tile_bytes = 1u << (10 + bpp_log2);
+    for (rex::u32 phase = 1; phase < (4096 >> (10 + bpp_log2)); ++phase) {
+      for (rex::u32 x0 : {0u, 96u, 448u}) {
+        CAPTURE(format, phase, x0);
+        CHECK(ResolveDest(format, x0, kCopyDestBase + phase * macro_tile_bytes) ==
+              ResolveDest(format, x0 + phase * 32, kCopyDestBase));
+      }
+    }
+  }
+}
 
 REX_TEST_CASE("A depth test that never passes ends rasterization without a pixel shader memexport",
               "[gpu][draw_state]") {
