@@ -702,6 +702,15 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   /** Indexed by [32 or 32_32][MSAA samples]. */
   ID3D12PipelineState*
       uint32_rtv_clear_pipelines_[2][static_cast<size_t>(xenos::MSAASamples::k4X) + 1] = {};
+  /**
+   * Draw depth/stencil resolve clears via a full-screen triangle instead of ClearDepthStencilView.
+   * Enabled on Intel GPUs where ClearDepthStencilView with a sub-rectangle leaves subsequent EDRAM
+   * tiles stale.
+   */
+  bool depth_clears_drawn_ = false;
+  /** Indexed by [D24S8, D24FS8][MSAA samples]; null entries fall back to ClearDepthStencilView. */
+  ID3D12PipelineState*
+      depth_clear_draw_pipelines_[2][static_cast<size_t>(xenos::MSAASamples::k4X) + 1] = {};
 
   std::vector<Transfer> clear_transfers_[2];
 
