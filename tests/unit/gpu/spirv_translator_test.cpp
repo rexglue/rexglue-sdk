@@ -13,6 +13,7 @@
 
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstring>
 #include <set>
 #include <span>
@@ -528,7 +529,8 @@ std::vector<std::string> MisalignedSystemConstants(const std::vector<u32>& words
     } else if (opcode == kOpTypeArray) {
       alignment[words[i + 1]] = 16;
     } else if (opcode == kOpTypeStruct) {
-      struct_members[words[i + 1]].assign(words.begin() + i + 2, words.begin() + i + count);
+      struct_members[words[i + 1]].assign(words.begin() + static_cast<std::ptrdiff_t>(i + 2),
+                                          words.begin() + static_cast<std::ptrdiff_t>(i + count));
     }
     i += count;
   }
@@ -752,8 +754,10 @@ REX_TEST_CASE("The system constants follow the standard uniform buffer layout",
   std::array<u32, 3> ucode{};
   ucode[0] = 1;
   ucode[1] = kExecEnd << 12;
-  CHECK(MisalignedSystemConstants(Translate(ucode, rex::xenos::ShaderType::kVertex)) ==
-        std::vector<std::string>{});
-  CHECK(MisalignedSystemConstants(Translate(ucode, rex::xenos::ShaderType::kPixel)) ==
-        std::vector<std::string>{});
+  for (rex::xenos::ShaderType type :
+       {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
+    const std::vector<std::string> misaligned = MisalignedSystemConstants(Translate(ucode, type));
+    CAPTURE(misaligned);
+    CHECK(misaligned.empty());
+  }
 }
