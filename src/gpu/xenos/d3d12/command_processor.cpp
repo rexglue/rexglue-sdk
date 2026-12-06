@@ -1519,6 +1519,9 @@ bool D3D12CommandProcessor::SetupContext() {
   }
 
   occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  InitializeGPUTiming();
+#endif
 
   std::memset(&system_constants_, 0, sizeof(system_constants_));
 
@@ -1530,6 +1533,9 @@ void D3D12CommandProcessor::ShutdownContext() {
   AwaitAllQueueOperationsCompletion();
   InvalidateAllVertexBufferResidency();
   ShutdownOcclusionQueryResources();
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  ShutdownGPUTiming();
+#endif
 
   gpu::d3d12::objects::ReleaseAndNull(readback_buffer_);
   readback_buffer_size_ = 0;
@@ -3007,6 +3013,11 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
   if (submission_completed_ <= submission_completed_before) {
     return;
   }
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  if (gpu_timing_) {
+    CollectGPUTimestamps(submission_completed_before, submission_completed_);
+  }
+#endif
 
   while (command_allocator_submitted_first_) {
     if (command_allocator_submitted_first_->last_usage_submission > submission_completed_) {
@@ -3260,7 +3271,25 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
         command_allocator_writable_first_->command_allocator;
     command_allocator->Reset();
     command_list_->Reset(command_allocator, nullptr);
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+    const u32 timestamp_slot = gpu_timing_
+                                   ? gpu_timestamp_ring_.BeginSubmission(submission_current_)
+                                   : GPUTimestampRing::kNoSlot;
+    if (timestamp_slot != GPUTimestampRing::kNoSlot) {
+      command_list_->EndQuery(gpu_timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                              2 * timestamp_slot);
+    }
+#endif
     deferred_command_list_.Execute(command_list_, command_list_1_);
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+    if (timestamp_slot != GPUTimestampRing::kNoSlot) {
+      command_list_->EndQuery(gpu_timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                              2 * timestamp_slot + 1);
+      command_list_->ResolveQueryData(gpu_timestamp_heap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                                      2 * timestamp_slot, 2, gpu_timestamp_readback_.Get(),
+                                      2 * sizeof(u64) * timestamp_slot);
+    }
+#endif
     command_list_->Close();
     ID3D12CommandList* execute_command_lists[] = {command_list_};
     direct_queue->ExecuteCommandLists(1, execute_command_lists);
@@ -4622,6 +4651,82 @@ void D3D12CommandProcessor::ShutdownOcclusionQueryResources() {
   occlusion_query_readback_.Reset();
   occlusion_query_heap_.Reset();
 }
+
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+void D3D12CommandProcessor::InitializeGPUTiming() {
+  gpu_timing_ = false;
+  gpu_time_counters_ = {};
+  if (!rex::platform::IsGPUTimingRequested()) {
+    rex::platform::SetRunInfo("gpu_timing", "off");
+    return;
+  }
+  const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
+  ID3D12Device* device = provider.GetDevice();
+  UINT64 frequency = 0;
+  if (!device || FAILED(provider.GetDirectQueue()->GetTimestampFrequency(&frequency)) ||
+      !frequency) {
+    REXGPU_WARN("perf.gpu_timing: the Direct3D 12 queue has no timestamp frequency");
+    rex::platform::SetRunInfo("gpu_timing", "unavailable");
+    return;
+  }
+  D3D12_QUERY_HEAP_DESC heap_desc;
+  heap_desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+  heap_desc.Count = 2 * GPUTimestampRing::kSlotCount;
+  heap_desc.NodeMask = 0;
+  D3D12_RESOURCE_DESC buffer_desc;
+  gpu::d3d12::objects::FillBufferResourceDesc(
+      buffer_desc, 2 * GPUTimestampRing::kSlotCount * sizeof(u64), D3D12_RESOURCE_FLAG_NONE);
+  if (FAILED(device->CreateQueryHeap(&heap_desc, IID_PPV_ARGS(&gpu_timestamp_heap_))) ||
+      FAILED(device->CreateCommittedResource(&gpu::d3d12::objects::kHeapPropertiesReadback,
+                                             provider.GetHeapFlagCreateNotZeroed(), &buffer_desc,
+                                             D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                             IID_PPV_ARGS(&gpu_timestamp_readback_)))) {
+    REXGPU_WARN("perf.gpu_timing: failed to create the Direct3D 12 timestamp queries");
+    ShutdownGPUTiming();
+    rex::platform::SetRunInfo("gpu_timing", "unavailable");
+    return;
+  }
+  gpu_timestamp_ring_.Configure(64, 1.0e9 / static_cast<f64>(frequency));
+  gpu_timing_ = true;
+  rex::platform::SetRunInfo("gpu_timing", "on");
+}
+
+void D3D12CommandProcessor::ShutdownGPUTiming() {
+  gpu_timing_ = false;
+  gpu_timestamp_readback_.Reset();
+  gpu_timestamp_heap_.Reset();
+}
+
+void D3D12CommandProcessor::CollectGPUTimestamps(u64 first_submission, u64 last_submission) {
+  // A removed device reports UINT64_MAX as completed.
+  last_submission = std::min(last_submission, submission_current_ - 1);
+  const D3D12_RANGE read_range = {0, 2 * GPUTimestampRing::kSlotCount * sizeof(u64)};
+  void* mapping = nullptr;
+  const bool mapped = SUCCEEDED(gpu_timestamp_readback_->Map(0, &read_range, &mapping));
+  const u64* ticks = static_cast<const u64*>(mapping);
+  for (u64 submission = first_submission + 1; submission <= last_submission; ++submission) {
+    const u32 slot = gpu_timestamp_ring_.SlotOf(submission);
+    if (slot == GPUTimestampRing::kNoSlot) {
+      continue;
+    }
+    if (mapped) {
+      gpu_timestamp_ring_.Complete(submission, ticks[2 * slot], ticks[2 * slot + 1]);
+    } else {
+      gpu_timestamp_ring_.Drop(submission);
+    }
+  }
+  if (mapped) {
+    const D3D12_RANGE written_range = {};
+    gpu_timestamp_readback_->Unmap(0, &written_range);
+  }
+  if (!gpu_time_counters_.Add(gpu_timestamp_ring_.TakeTotals())) {
+    REXGPU_WARN(
+        "perf.gpu_timing: most Direct3D 12 timestamp results are implausible, timing stopped");
+    rex::platform::SetRunInfo("gpu_timing", "unavailable");
+    gpu_timing_ = false;
+  }
+}
+#endif
 
 void D3D12CommandProcessor::DisableHostOcclusionQueries() {
   if (active_occlusion_query_.valid && occlusion_query_heap_) {
