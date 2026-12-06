@@ -93,13 +93,22 @@ REX_API void SetCSVLogPath(const std::filesystem::path& path);
 
 /**
  * Appends a row of snapshot values to the CSV log, after its frame_index. The first row after an
- * open writes the header, which fixes the columns to the counters registered by then. The file is
- * flushed every 60 rows.
+ * open writes the header, which fixes the columns to the counters registered by then, and the run
+ * info file. The file is flushed every 60 rows.
  */
 REX_API void WriteCSVFrame();
 
-/** Flushes and closes the CSV log. */
+/** Flushes and closes the CSV log, and rewrites its run info file when the info changed. */
 REX_API void CloseCSV();
+
+/**
+ * Records a key of the run info file written beside the CSV log, `<csv>.info`. That file is
+ * written at the first CSV frame and again at close. Any thread.
+ *
+ * @param key The key. A repeated key replaces its value and keeps its place.
+ * @param value The value. It must hold no folder path, host name or user name.
+ */
+REX_API void SetRunInfo(std::string_view key, std::string_view value);
 
 /** How the profiler formats the values of a plot, for REX_PROFILE_PLOT_CONFIG. */
 enum class PlotFormat : u8 {

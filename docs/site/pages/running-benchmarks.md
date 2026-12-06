@@ -133,3 +133,14 @@ The first column is `frame_index`, which starts at 0. The other columns are the 
 
 - `frame_time_us` is the time between two frame ends of the command processor, the interval between its swap packets. It is not the time from one present to the next. The first row has 0.
 - `fps` is a whole number.
+
+### Run info
+
+Beside the CSV the program writes `<file>.info`, for example `counters.csv.info`. It is a CSV with the columns `key` and `value` that says how the run was set up, so two runs can be checked before they are compared. It is written at the first frame, once the graphics settings exist, and again when the program closes if anything changed. It holds these rows, in this order:
+
+- `schema`, 1 for this layout.
+- `build`, the build stamp of the SDK, with its version, platform, configuration and configure time.
+- `start_utc`, the time the CSV was opened, in UTC.
+- `gauges`, the counters of the CSV that keep their value from frame to frame, separated by `;`. The other counters count what happened in one frame.
+- Keys the graphics and window drivers add, such as the device and the present mode.
+- `setting.<name>` for every setting that differs from its default. A path, and a text setting that accepts any text, is written as `<set>`, so the file holds no folder path, host name or user name.

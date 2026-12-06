@@ -3,11 +3,14 @@
 #include <rex/logging/log_category.h>
 #include <rex/string/text.h>
 #include <rex/settings_registry.h>
+#include <rex/version.h>
 
 #include "base/core_settings.h"
+#include "base/perf/run_info.h"
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,9 +18,12 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 namespace rex {
 
@@ -67,12 +73,19 @@ bool IsGauge(size_t index) {
   return g_types[index] == CounterType::kGauge;
 }
 
+using InfoRows = std::vector<std::pair<std::string, std::string>>;
+
 struct CSVLog {
   std::ofstream file;
   u64 frames = 0;
   size_t columns = 0;
   bool header_written = false;
   bool overflow_warned = false;
+  std::filesystem::path info_path;
+  std::string start_utc;
+  std::map<std::string, std::string> setting_rows;
+  std::string info_text;
+  bool info_written = false;
 };
 
 CSVLog& CSV() {
@@ -83,11 +96,75 @@ CSVLog& CSV() {
 constinit std::mutex g_csv_mutex;
 constinit std::atomic<bool> g_csv_open{false};
 
+constinit std::mutex g_run_info_mutex;
+
+InfoRows& RunInfoRows() {
+  static InfoRows rows;
+  return rows;
+}
+
+// Settings that went back to their default lose their row; unregistered ones keep theirs.
+void ListSettings(CSVLog& csv) {
+  for (SettingBase* setting : REX_SETTINGS().Enumerate()) {
+    const std::string text = setting->GetText();
+    if (text == setting->GetDefaultText()) {
+      csv.setting_rows.erase(setting->GetName());
+      continue;
+    }
+    csv.setting_rows.insert_or_assign(
+        setting->GetName(),
+        detail::RedactSettingText(setting->GetType(), !setting->GetConstraints().allowed.empty(),
+                                  text));
+  }
+}
+
+std::string BuildRunInfo(CSVLog& csv) {
+  ListSettings(csv);
+  InfoRows rows;
+  rows.emplace_back("schema", "1");
+  rows.emplace_back("build", GetBuildStamp());
+  rows.emplace_back("start_utc", csv.start_utc);
+  std::string gauges;
+  for (size_t i = 0; i < csv.columns; ++i) {
+    if (IsGauge(i)) {
+      if (!gauges.empty())
+        gauges += ';';
+      gauges += g_names[i].data();
+    }
+  }
+  rows.emplace_back("gauges", std::move(gauges));
+  {
+    std::lock_guard lock(g_run_info_mutex);
+    rows.insert(rows.end(), RunInfoRows().begin(), RunInfoRows().end());
+  }
+  for (const auto& [name, text] : csv.setting_rows) {
+    rows.emplace_back("setting." + name, text);
+  }
+  return detail::FormatRunInfo(rows);
+}
+
+void WriteRunInfo(CSVLog& csv) {
+  std::string text = BuildRunInfo(csv);
+  if (csv.info_written && text == csv.info_text)
+    return;
+  std::ofstream file(csv.info_path, std::ios::out | std::ios::trunc | std::ios::binary);
+  file.write(text.data(), static_cast<std::streamsize>(text.size()));
+  if (!file) {
+    REXLOG_WARN("perf: failed to write the run info at {}", rex::string::PathToUTF8(csv.info_path));
+    return;
+  }
+  csv.info_text = std::move(text);
+  csv.info_written = true;
+}
+
 void CloseCSVLocked(CSVLog& csv) {
   g_csv_open.store(false, std::memory_order_release);
   if (csv.file.is_open()) {
     csv.file.flush();
     csv.file.close();
+    if (csv.info_written) {
+      WriteRunInfo(csv);
+    }
   }
   csv.file.clear();
 }
@@ -183,9 +260,19 @@ void SetCSVLogPath(const std::filesystem::path& path) {
   csv.columns = 0;
   csv.header_written = false;
   csv.overflow_warned = false;
+  csv.info_path.clear();
+  csv.setting_rows.clear();
+  csv.info_text.clear();
+  csv.info_written = false;
 
   if (path.empty())
     return;
+
+  csv.start_utc =
+      std::format("{:%Y-%m-%dT%H:%M:%SZ}",
+                  std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
+  csv.info_path = path;
+  csv.info_path += ".info";
 
   if (path.has_parent_path()) {
     std::error_code ec;
@@ -209,8 +296,9 @@ void WriteCSVFrame() {
     return;
 
   const size_t count = CounterCount();
+  const bool first_frame = !csv.header_written;
   std::string row;
-  if (!csv.header_written) {
+  if (first_frame) {
     csv.columns = count;
     csv.header_written = true;
     row = "frame_index";
@@ -240,11 +328,26 @@ void WriteCSVFrame() {
   if (++csv.frames % 60 == 0) {
     csv.file.flush();
   }
+  if (first_frame) {
+    WriteRunInfo(csv);
+  }
 }
 
 void CloseCSV() {
   std::lock_guard lock(g_csv_mutex);
   CloseCSVLocked(CSV());
+}
+
+void SetRunInfo(std::string_view key, std::string_view value) {
+  std::lock_guard lock(g_run_info_mutex);
+  InfoRows& rows = RunInfoRows();
+  for (auto& [row_key, row_value] : rows) {
+    if (row_key == key) {
+      row_value = value;
+      return;
+    }
+  }
+  rows.emplace_back(std::string(key), std::string(value));
 }
 
 }  // namespace rex::platform
