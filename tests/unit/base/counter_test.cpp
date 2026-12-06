@@ -188,7 +188,7 @@ REX_TEST_CASE("The counters CSV ends at the frame that meets the run limit", "[b
   struct LimitReset {
     ~LimitReset() {
       try {
-        (void)rex::GetPerfSettings().exit_after_frames.Reset();
+        CHECK(rex::GetPerfSettings().exit_after_frames.Reset());
       } catch (const std::exception& error) {
         std::fprintf(stderr, "run limit setting reset failed, %s\n", error.what());
       }

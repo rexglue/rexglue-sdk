@@ -51,7 +51,7 @@ struct RegisteredOwner {
   ~RegisteredOwner() {
     try {
       for (rex::SettingBase* setting : owner.GetOwnedSettings()) {
-        (void)setting->Reset();
+        CHECK(setting->Reset());
       }
     } catch (const std::exception& error) {
       std::fprintf(stderr, "run info settings reset failed, %s\n", error.what());
