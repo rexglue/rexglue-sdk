@@ -168,7 +168,25 @@ For each run the script takes the frames and the frames a second of the window, 
 | `slower` | Anything else |
 | `rerun (n_A vs n_B)` | A build kept fewer than five runs. Take more runs |
 
-The median of `draw_calls`, `vertices_processed` and each `--workload <counter>` must be equal for A and B, since both builds should draw the same scene. When it is not, the script prints a warning that names the counters. `--target <counter>` names a counter that the change alters by design and leaves it out of that check.
+Some figures are taken over the whole run instead of the window, from the row with `frame_index` 0:
+
+- `total:<counter>` is the sum of the counter over every row. A counter that counts what happens in a frame, such as a cache miss, has its total.
+- `last:<counter>` is the value in the last row, and `max:<counter>` the largest value of the run, for a gauge, a counter that keeps its value from frame to frame. The `gauges` row of the `.info` file names the gauges. A run without that row counts each of its counters as one that counts what happens in a frame, and the script prints a warning. For other counters `max:` is the largest value in the window.
+
+The table always shows `total:pipeline_cache_misses`, `total:pipelines_created_on_gpu_thread`, `total:render_targets_created` and `last:render_targets_live` when the files have these counters. Pipelines and render targets are mostly created in the first seconds, before the window, so their median in the window is 0.
+
+`--metric <kind>:<counter>` adds a verdict for one figure of each run, for example `--metric total:pipeline_cache_misses`. The kind is `median`, `p95`, `p99` or `max` in the window, or `total` or `last` of the whole run. The option can be repeated, and `frame_time_us` is a counter too. Lower is better for every figure. The verdict is in the last columns of its table row, with the Mann-Whitney U of B against A and its exact p value.
+
+| Verdict | Meaning |
+| --- | --- |
+| `faster` | Every B run is below every A run, and the B median is at least 2% below the A median |
+| `no regression` | The B median is at most 2% above the A median |
+| `slower` | Anything else |
+| `rerun (n_A vs n_B)` | A build kept fewer than five runs |
+
+When the A median is 0 the ratio is `n/a`, and U alone decides: `faster` when every B run is below every A run, `slower` when every B run is above every A run, and `no regression` otherwise.
+
+The median of `draw_calls`, `vertices_processed` and each `--workload <counter>` must be equal for A and B, since both builds should draw the same scene. When it is not, the script prints a warning that names the counters. `--target <counter>` names a counter that the change alters by design, such as the descriptor writes a change saves. It leaves the counter out of that check, and gives it a verdict on its median in the window, unless a `--metric` names a figure of that counter.
 
 The script refuses runs taken on different setups and ends with exit code 2. These keys of the `.info` file must be equal in every run, and a key that a run lacks counts as a value of its own: `backend`, `render_path`, `gpu`, `vendor_id`, `device_id`, `driver_id`, `driver_name`, `driver_info`, `driver_version`, `api_version`, `present_mode`, `sync_interval`, `tearing`, `surface_px` and `sdl_video_driver`. So must the platform and the configuration in `build`, and every other key the file holds. Every `setting.` row must be equal as well, and a setting a run does not list has its default, so `--gpu.vsync=false` on one build only is refused. These are never compared:
 

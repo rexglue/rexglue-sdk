@@ -510,3 +510,99 @@ def test_frame_time_verdicts_follow_plan_2_4(tmp_path):
     assert comparison.metrics["median:frame_time_us"].ratio == 1.0
     assert abs(comparison.metrics["p99:frame_time_us"].ratio - 1.1) < 1e-9
     assert comparison.verdict == "slower"
+
+
+def table_row(output, metric):
+    """Returns the cells after the name of one metric row of the table."""
+    for line in output.splitlines():
+        if line.split(" ", 1)[0] == metric:
+            return line.split()[1:]
+    raise AssertionError(f"no row {metric} in:\n{output}")
+
+
+def test_total_sums_every_row_from_frame_zero(tmp_path, capsys):
+    # 500 rows; the misses all fall before the 1 s window starts
+    misses = [3, 2] + [0] * 48 + [1] + [0] * 449
+    counters = {"pipeline_cache_misses": misses}
+    paths_a = write_counters_side(tmp_path, "a", [10000] * 5, counters=counters)
+    counters = {"pipeline_cache_misses": [2, 1] + [0] * 498}
+    paths_b = write_counters_side(tmp_path, "b", [10000] * 5, counters=counters)
+    comparison = compare_counter_paths(paths_a, paths_b)
+    assert comparison.metrics["total:pipeline_cache_misses"].values_a == [6] * 5
+    assert comparison.metrics["total:pipeline_cache_misses"].values_b == [3] * 5
+    assert comparison.metrics["median:pipeline_cache_misses"].values_a == [0] * 5
+    assert comparison.metrics["total:pipeline_cache_misses"].verdict == ""
+    assert counters_main(paths_a, paths_b, "--metric", "total:pipeline_cache_misses") == 0
+    fields = table_row(capsys.readouterr().out, "total:pipeline_cache_misses")
+    assert fields == ["6", "0", "3", "0", "0.500", "0", "0.0079", "faster"]
+    assert counters_main(paths_a, paths_b, "--metric", "sum:pipeline_cache_misses") == 1
+    assert "--metric takes KIND:COUNTER" in capsys.readouterr().err
+    assert counters_main(paths_a, paths_b, "--metric", "total:descriptor_writes") == 1
+    assert "descriptor_writes is not in every run" in capsys.readouterr().err
+
+
+def test_last_and_max_for_gauges_from_info(tmp_path):
+    # Live render targets peak at 9 before the window and end at 4
+    counters = {"render_targets_live": [9 if index == 50 else 4 for index in range(500)]}
+    metrics = [("max", "render_targets_live")]
+    for folder, gauges in (("1", "active_threads;render_targets_live"), ("2", None)):
+        paths_a = write_counters_side(
+            tmp_path / folder, "a", [10000] * 5, counters=counters, gauges=gauges
+        )
+        paths_b = write_counters_side(
+            tmp_path / folder, "b", [10000] * 5, counters=counters, gauges=gauges
+        )
+        comparison = compare_counter_paths(paths_a, paths_b, metrics=metrics)
+        assert comparison.metrics["last:render_targets_live"].values_a == [4] * 5
+        assert comparison.metrics["max:render_targets_live"].verdict == "no regression"
+        if gauges:
+            assert comparison.metrics["max:render_targets_live"].values_a == [9] * 5
+            assert not any("gauge" in warning for warning in comparison.warnings)
+        else:
+            # Without the gauges key the counter is an accumulator, and its max is in the window
+            assert comparison.metrics["max:render_targets_live"].values_a == [4] * 5
+            assert "10 run(s) name no gauges in their run info" in comparison.warnings[0]
+
+
+def test_metric_verdict_with_zero_baseline_uses_u_only(tmp_path, capsys):
+    name = "pipelines_created_on_gpu_thread"
+    paths_a = write_counters_side(tmp_path / "1", "a", [10000] * 5, counters={name: 0})
+    # One B run creates a pipeline
+    paths_b = [
+        write_counters(
+            tmp_path / "1" / f"b-{index}",
+            [10000] * 500,
+            counters={name: [1 if index == 0 else 0] + [0] * 499},
+        )
+        for index in range(5)
+    ]
+    comparison = compare_counter_paths(paths_a, paths_b)
+    assert comparison.metrics[f"total:{name}"].ratio is None
+    assert comparison.metrics[f"total:{name}"].verdict == ""
+    assert counters_main(paths_a, paths_b, "--metric", f"total:{name}") == 0
+    fields = table_row(capsys.readouterr().out, f"total:{name}")
+    assert fields == ["0", "0", "0", "0", "n/a", "15", "1.0000", "no", "regression"]
+    # Every B run creates one, which U alone calls slower
+    paths_b = write_counters_side(tmp_path / "2", "b", [10000] * 5, counters={name: 1})
+    comparison = compare_counter_paths(paths_a, paths_b, metrics=[("total", name)])
+    assert comparison.metrics[f"total:{name}"].verdict == "slower"
+
+
+def test_target_counter_is_left_out_of_the_workload_check(tmp_path, capsys):
+    paths_a = write_counters_side(tmp_path, "a", [10000] * 5, counters={"descriptor_writes": 50})
+    paths_b = write_counters_side(tmp_path, "b", [10000] * 5, counters={"descriptor_writes": 40})
+    workload = ["--workload", "descriptor_writes"]
+    assert counters_main(paths_a, paths_b, *workload) == 0
+    assert "descriptor_writes A 50 / B 40" in capsys.readouterr().out
+    # The target gets a verdict on its median
+    target = ["--target", "descriptor_writes"]
+    assert counters_main(paths_a, paths_b, *workload, *target) == 0
+    output = capsys.readouterr().out
+    assert "workload differs" not in output
+    assert table_row(output, "median:descriptor_writes")[-3:] == ["0", "0.0079", "faster"]
+    # A --metric on the target is judged instead of its median
+    metric = ["--metric", "total:descriptor_writes"]
+    assert counters_main(paths_a, paths_b, *workload, *target, *metric) == 0
+    output = capsys.readouterr().out
+    assert table_row(output, "median:descriptor_writes")[-1] == "0.800"
+    assert table_row(output, "total:descriptor_writes")[-1] == "faster"

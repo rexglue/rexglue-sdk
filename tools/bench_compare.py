@@ -104,6 +104,17 @@ WORKLOAD_COUNTERS = ("draw_calls", "vertices_processed")
 FRAME_TIME_FASTER_RATIO = 0.98
 FRAME_TIME_SLOWER_RATIO = 1.02
 FRAME_TIME_P99_RATIO = 1.05
+# median, p95, p99 and max are taken in the window, except max of a gauge. total and last take
+# every row from frame 0.
+METRIC_KINDS = ("median", "p95", "p99", "max", "total", "last")
+# Whole-run figures printed when the counter exists. Misses and creations cluster in the first
+# seconds, so their windowed median is 0.
+DEFAULT_RUN_METRICS = (
+    ("total", "pipeline_cache_misses"),
+    ("total", "pipelines_created_on_gpu_thread"),
+    ("total", "render_targets_created"),
+    ("last", "render_targets_live"),
+)
 
 EXIT_USAGE = 1
 EXIT_REFUSED = 2
@@ -560,6 +571,7 @@ class CountersOptions:
     workload: list[str] = field(default_factory=list)
     targets: list[str] = field(default_factory=list)
     check_info: bool = True
+    metrics: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -576,6 +588,9 @@ class Metric:
     name: str
     values_a: list[float]
     values_b: list[float]
+    verdict: str = ""
+    u: float | None = None
+    p: float | None = None
 
     @property
     def ratio(self) -> float | None:
@@ -753,21 +768,51 @@ def check_counters_identity(
     return identity, varied, warnings
 
 
-def run_metrics(run: CountersRun, window: Window, counters: list[str]) -> dict[str, float]:
-    frame_times = run.values[FRAME_TIME][window.first : window.end]
+def metric_value(
+    run: CountersRun, window: Window, kind: str, counter: str, gauges: set[str]
+) -> float:
+    values = run.values[counter]
+    if kind == "total":
+        return sum(values)
+    if kind == "last":
+        return values[-1]
+    if kind == "max" and counter in gauges:
+        return max(values)
+    windowed = values[window.first : window.end]
+    if kind == "median":
+        return statistics.median(windowed)
+    if kind == "max":
+        return max(windowed)
+    return percentile(windowed, 95 if kind == "p95" else 99)
+
+
+def run_metrics(
+    run: CountersRun, window: Window, names: list[tuple[str, str]], gauges: set[str]
+) -> dict[str, float]:
     metrics = {
         "window_frames": float(window.frames),
         "window_fps": window.frames / window.seconds if window.seconds > 0 else 0.0,
-        f"median:{FRAME_TIME}": statistics.median(frame_times),
-        f"p95:{FRAME_TIME}": percentile(frame_times, 95),
-        f"p99:{FRAME_TIME}": percentile(frame_times, 99),
-        f"max:{FRAME_TIME}": max(frame_times),
     }
-    for counter in counters:
-        metrics[f"median:{counter}"] = statistics.median(
-            run.values[counter][window.first : window.end]
-        )
+    for kind, counter in names:
+        metrics[f"{kind}:{counter}"] = metric_value(run, window, kind, counter, gauges)
     return metrics
+
+
+def metric_verdict(metric: Metric) -> str:
+    """The 5 vs 5 rule for one metric. Without a ratio, U alone decides."""
+    n_a, n_b = len(metric.values_a), len(metric.values_b)
+    if n_a < MIN_RUNS or n_b < MIN_RUNS or metric.u is None:
+        return f"rerun ({n_a} vs {n_b})"
+    ratio = metric.ratio
+    if ratio is None:
+        if metric.u == 0:
+            return "faster"
+        return "slower" if metric.u == n_a * n_b else "no regression"
+    if metric.u == 0 and ratio <= FRAME_TIME_FASTER_RATIO:
+        return "faster"
+    if ratio <= FRAME_TIME_SLOWER_RATIO:
+        return "no regression"
+    return "slower"
 
 
 def frame_time_verdict(median: Metric, p99: Metric, u: float | None) -> str:
@@ -799,6 +844,36 @@ def compare_counters(
         warnings.append(f"counters not in every run are left out: {', '.join(left_out)}")
     counters = [column for column in columns if column != FRAME_TIME]
 
+    gauges: set[str] = set()
+    without_gauges = 0
+    for run in runs:
+        if run.info is None or "gauges" not in run.info:
+            without_gauges += 1
+        else:
+            gauges.update(name for name in run.info["gauges"].split(";") if name)
+    if without_gauges:
+        warnings.append(
+            f"{without_gauges} run(s) name no gauges in their run info, so a counter no run names"
+            " as a gauge counts as an accumulator"
+        )
+
+    names = [(kind, FRAME_TIME) for kind in ("median", "p95", "p99", "max")]
+    names += [("median", counter) for counter in counters]
+    names += [name for name in DEFAULT_RUN_METRICS if name[1] in counters]
+    judged = list(options.metrics)
+    for counter in options.targets:
+        if counter not in counters:
+            warnings.append(f"the target counter {counter} is not in every run")
+        elif not any(name[1] == counter for name in judged):
+            judged.append(("median", counter))
+    for kind, counter in judged:
+        if counter not in columns:
+            raise UsageError(f"--metric {kind}:{counter}: {counter} is not in every run")
+        if kind == "total" and counter in gauges:
+            warnings.append(f"total:{counter} sums a gauge")
+        if (kind, counter) not in names:
+            names.append((kind, counter))
+
     comparison = CountersComparison(options, [], identity, varied, warnings)
     start, end = options.window
     for side, side_runs in (("A", runs_a), ("B", runs_b)):
@@ -809,16 +884,22 @@ def compare_counters(
             if isinstance(window, str):
                 comparison.runs.append(RunResult(side, run, None, window))
             else:
-                metrics = run_metrics(run, window, counters)
+                metrics = run_metrics(run, window, names, gauges)
                 comparison.runs.append(RunResult(side, run, window, "", metrics))
 
-    names = list(next((result.metrics for result in comparison.runs if result.window), {}))
-    for name in names:
+    metric_names = list(next((result.metrics for result in comparison.runs if result.window), {}))
+    for name in metric_names:
         values: dict[str, list[float]] = {"A": [], "B": []}
         for result in comparison.runs:
             if result.window:
                 values[result.side].append(result.metrics[name])
         comparison.metrics[name] = Metric(name, values["A"], values["B"])
+    for kind, counter in judged:
+        name = f"{kind}:{counter}"
+        metric = comparison.metrics.setdefault(name, Metric(name, [], []))
+        if metric.values_a and metric.values_b:
+            metric.u, metric.p = mann_whitney_u(metric.values_a, metric.values_b)
+        metric.verdict = metric_verdict(metric)
 
     workload = []
     for counter in WORKLOAD_COUNTERS + tuple(options.workload):
@@ -888,7 +969,7 @@ def format_counters_comparison(comparison: CountersComparison) -> str:
         lines.append(f"  {result.side} {result.run.path}: {text}")
     lines.append("")
 
-    header = ("metric", "median_A", "mad_A", "median_B", "mad_B", "ratio")
+    header = ("metric", "median_A", "mad_A", "median_B", "mad_B", "ratio", "U", "p", "verdict")
     table = [header]
     for name, metric in comparison.metrics.items():
         cells = [name]
@@ -901,13 +982,19 @@ def format_counters_comparison(comparison: CountersComparison) -> str:
                 cells += ["-", "-"]
         ratio = metric.ratio
         cells.append("n/a" if ratio is None else f"{ratio:.3f}")
+        if metric.verdict:
+            cells.append("-" if metric.u is None else f"{metric.u:g}")
+            cells.append("-" if metric.p is None else f"{metric.p:.4f}")
+        else:
+            cells += ["", ""]
+        cells.append(metric.verdict)
         table.append(tuple(cells))
-    widths = [max(len(row[index]) for row in table) for index in range(len(header))]
+    widths = [max(len(row[index]) for row in table) for index in range(len(header) - 1)]
     for row in table:
         parts = [row[0].ljust(widths[0])] + [
-            cell.rjust(width) for cell, width in zip(row[1:], widths[1:])
+            cell.rjust(width) for cell, width in zip(row[1:-1], widths[1:])
         ]
-        lines.append("  ".join(parts).rstrip())
+        lines.append("  ".join(parts + [row[-1]]).rstrip())
     lines.append("")
 
     median = comparison.metrics.get(f"median:{FRAME_TIME}")
@@ -937,6 +1024,13 @@ def parse_window(text: str) -> tuple[float, float]:
     return start, end
 
 
+def parse_metric(text: str) -> tuple[str, str]:
+    kind, _, counter = text.partition(":")
+    if kind not in METRIC_KINDS or not counter:
+        raise UsageError(f"--metric takes KIND:COUNTER with KIND one of {', '.join(METRIC_KINDS)}")
+    return kind, counter
+
+
 def run_counters(args: argparse.Namespace) -> int:
     options = CountersOptions(
         parse_window(args.window),
@@ -946,6 +1040,7 @@ def run_counters(args: argparse.Namespace) -> int:
         args.workload,
         args.target,
         not args.no_info,
+        [parse_metric(text) for text in args.metric],
     )
     if options.min_frames < 1:
         raise UsageError("--min-frames takes 1 or more")
@@ -1024,7 +1119,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="COUNTER",
-        help="a counter the change alters by design, left out of the workload check",
+        help="a counter the change alters by design: it gets a verdict on its median unless"
+        " --metric names it, and is left out of the workload check",
+    )
+    counters.add_argument(
+        "--metric",
+        action="append",
+        default=[],
+        metavar="KIND:COUNTER",
+        help="a verdict for one figure of each run, KIND one of " + ", ".join(METRIC_KINDS),
     )
     counters.add_argument(
         "--no-info", action="store_true", help="compare runs without their run info files"
