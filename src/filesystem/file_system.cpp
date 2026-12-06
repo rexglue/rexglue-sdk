@@ -18,6 +18,7 @@
 #include <rex/string/path.h>
 
 #include "filesystem/container.h"
+#include "filesystem/memory_layer.h"
 #include "filesystem/node_file.h"
 
 namespace rex::filesystem {
@@ -27,6 +28,14 @@ namespace {
 constexpr std::string_view kGamePartition = "\\Device\\Harddisk0\\Partition1";
 constexpr std::string_view kUpdatePartition = "\\Device\\Harddisk0\\PartitionUpdate";
 constexpr std::string_view kHarddisk = "\\Device\\Harddisk0";
+constexpr std::string_view kCachePartition0 = "\\Device\\Harddisk0\\Cache0";
+constexpr std::string_view kCachePartition1 = "\\Device\\Harddisk0\\Cache1";
+/** Bytes of Partition0 before the first partition of the disk. */
+constexpr u64 kPartitionTableSize = 0x80000;
+/** Capacity of the \Device\Harddisk0 mount, Partition0 and any file a title creates beside it. */
+constexpr u64 kHarddiskCapacity = 0x100000;
+/** Size of each cache partition. */
+constexpr u64 kCachePartitionSize = 0x80000000;
 constexpr size_t kMaxLinkDepth = 64;
 
 Access ExpandAccess(Access access) {
@@ -116,7 +125,7 @@ Result<Node*> FileSystem::ResolveNode(std::string_view path) const {
   return node;
 }
 
-std::unique_lock<std::recursive_mutex> FileSystem::LockMount(std::string_view path) const {
+std::unique_lock<std::recursive_mutex> FileSystem::LockTree(std::string_view path) const {
   auto resolved = ResolveMount(path, false);
   if (!resolved) {
     return {};
@@ -157,7 +166,7 @@ Result<Opened> FileSystem::OpenFrom(Node* root, std::string_view requested,
   std::lock_guard lock(mutex_);
   const std::string canonical = string::utf8_canonicalize_guest_path(requested);
   const std::string_view path = canonical;
-  const auto mount_lock = root ? std::unique_lock(root->GetProvider().GetMutex()) : LockMount(path);
+  const auto mount_lock = root ? std::unique_lock(root->GetProvider().GetMutex()) : LockTree(path);
   Access access = ExpandAccess(options.access);
   auto not_found = [&] {
     return Err<Opened>(
@@ -301,6 +310,20 @@ Result<void> FileSystem::MountWithScratch(const MountEntry& entry,
   return Ok();
 }
 
+Result<void> FileSystem::MountLayer(const MountEntry& entry, std::unique_ptr<Layer> layer) {
+  std::lock_guard lock(mutex_);
+  if (std::ranges::any_of(providers_, [&](const auto& p) {
+        return string::utf8_equal_case(p->GetMountPath(), entry.path);
+      })) {
+    return Err(
+        BuildError(FileSystemError::kMountExists, std::format("'{}' is mounted", entry.path)));
+  }
+  REX_TRY(std::unique_ptr<Provider> provider, Provider::CreateWithLayer(entry, std::move(layer)));
+  providers_.push_back(std::move(provider));
+  REXFS_DEBUG("mounted a layer at '{}'", entry.path);
+  return Ok();
+}
+
 Result<void> FileSystem::Unmount(std::string_view path) {
   std::lock_guard lock(mutex_);
   const auto it = std::ranges::find_if(
@@ -309,6 +332,7 @@ Result<void> FileSystem::Unmount(std::string_view path) {
     return Err(BuildError(FileSystemError::kNoMount, std::format("'{}' is not mounted", path)));
   }
   REXFS_DEBUG("unmounted '{}'", path);
+  (*it)->ReleaseLocks();
   providers_.erase(it);
   return Ok();
 }
@@ -414,14 +438,18 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
     }
   }
 
-  return Mount({std::string(kHarddisk),
-                ProviderType::kNull,
-                {},
-                MountFlags::kWritable,
-                {"\\Partition0", "\\Cache0", "\\Cache1"},
-                {},
-                {},
-                {}});
+  auto harddisk = std::make_unique<MemoryLayer>(MemoryLayerOptions{.capacity = kHarddiskCapacity});
+  harddisk->AddFile("Partition0", kPartitionTableSize);
+  REX_TRY_VOID(MountLayer(
+      {std::string(kHarddisk), ProviderType::kMemory, {}, MountFlags::kWritable, {}, {}, {}, {}},
+      std::move(harddisk)));
+  for (const std::string_view path : {kCachePartition0, kCachePartition1}) {
+    REX_TRY_VOID(MountLayer(
+        {std::string(path), ProviderType::kMemory, {}, MountFlags::kWritable, {}, {}, {}, {}},
+        std::make_unique<MemoryLayer>(
+            MemoryLayerOptions{.capacity = kCachePartitionSize, .raw_root = true})));
+  }
+  return Ok();
 }
 
 Result<Provider*> FileSystem::FindMount(std::string_view mount_path) const {
@@ -445,13 +473,66 @@ Result<void> FileSystem::RemoveVFSOverlay(std::string_view mount_path, const Mou
   return provider->RemoveVFSOverlay(source);
 }
 
+Result<void> FileSystem::LockMount(std::string_view mount_path) {
+  std::shared_ptr<Provider> provider;
+  {
+    std::lock_guard lock(mutex_);
+    REX_TRY(Provider * found, FindMount(mount_path));
+    provider = found->shared_from_this();
+  }
+  if (!provider->LockExclusive()) {
+    return Err(BuildError(FileSystemError::kNoMount,
+                          std::format("'{}' was unmounted during the wait", mount_path)));
+  }
+  return Ok();
+}
+
+Result<void> FileSystem::UnlockMount(std::string_view mount_path) {
+  std::shared_ptr<Provider> provider;
+  {
+    std::lock_guard lock(mutex_);
+    REX_TRY(Provider * found, FindMount(mount_path));
+    provider = found->shared_from_this();
+  }
+  provider->UnlockExclusive();
+  return Ok();
+}
+
+FileSystem::Operation FileSystem::StartOperation(std::string_view path) const {
+  Operation operation;
+  {
+    std::lock_guard lock(mutex_);
+    if (auto resolved = ResolveMount(path, false)) {
+      operation.provider = resolved->provider->shared_from_this();
+    }
+  }
+  if (operation.provider) {
+    operation.lock = std::shared_lock(*operation.provider);
+  }
+  return operation;
+}
+
+Result<void> FileSystem::CheckMounted(const Operation& operation, std::string_view path) const {
+  if (operation.provider && std::ranges::find(providers_, operation.provider) == providers_.end()) {
+    return Err(
+        BuildError(FileSystemError::kNoMount, std::format("the mount of '{}' was removed", path)));
+  }
+  return Ok();
+}
+
 void FileSystem::Clear() {
   std::lock_guard lock(mutex_);
+  for (const std::shared_ptr<Provider>& provider : providers_) {
+    provider->ReleaseLocks();
+  }
   providers_.clear();
   links_.clear();
 }
 
 Result<Opened> FileSystem::Open(std::string_view path, const OpenOptions& options) {
+  const Operation operation = StartOperation(path);
+  std::lock_guard lock(mutex_);
+  REX_TRY_VOID(CheckMounted(operation, path));
   return OpenFrom(nullptr, path, options);
 }
 
@@ -462,20 +543,25 @@ Result<Opened> FileSystem::OpenRelative(IFile& root, std::string_view path,
     return Err<Opened>(BuildError(FileSystemError::kInvalidPath,
                                   "the root file was not opened by this mount table"));
   }
+  const std::shared_lock operation(file->GetNode().GetProvider());
   return OpenFrom(&file->GetNode(), path, options);
 }
 
 Result<FileStat> FileSystem::Stat(std::string_view path) {
+  const Operation operation = StartOperation(path);
   std::lock_guard lock(mutex_);
-  const auto mount_lock = LockMount(path);
+  REX_TRY_VOID(CheckMounted(operation, path));
+  const auto mount_lock = LockTree(path);
   REX_TRY(Node * node, ResolveNode(path));
   return node->GetInfo();
 }
 
 Result<std::unique_ptr<IDirectory>> FileSystem::List(std::string_view path,
                                                      std::string_view pattern) {
+  const Operation operation = StartOperation(path);
   std::lock_guard lock(mutex_);
-  const auto mount_lock = LockMount(path);
+  REX_TRY_VOID(CheckMounted(operation, path));
+  const auto mount_lock = LockTree(path);
   REX_TRY(Node * node, ResolveNode(path));
   if (!node->IsDirectory()) {
     return Err<std::unique_ptr<IDirectory>>(
@@ -485,8 +571,10 @@ Result<std::unique_ptr<IDirectory>> FileSystem::List(std::string_view path,
 }
 
 Result<void> FileSystem::CreateDirectories(std::string_view path) {
+  const Operation operation = StartOperation(path);
   std::lock_guard lock(mutex_);
-  const auto mount_lock = LockMount(path);
+  REX_TRY_VOID(CheckMounted(operation, path));
+  const auto mount_lock = LockTree(path);
   if (auto node = ResolveNode(path)) {
     if (!(*node)->IsDirectory()) {
       return Err(BuildError(FileSystemError::kNotDirectory, std::format("'{}' is a file", path)));
@@ -498,23 +586,28 @@ Result<void> FileSystem::CreateDirectories(std::string_view path) {
 }
 
 Result<void> FileSystem::Remove(std::string_view path) {
+  const Operation operation = StartOperation(path);
   std::lock_guard lock(mutex_);
-  const auto mount_lock = LockMount(path);
+  REX_TRY_VOID(CheckMounted(operation, path));
+  const auto mount_lock = LockTree(path);
   REX_TRY(Node * node, ResolveNode(path));
   return node->Delete();
 }
 
 Result<void> FileSystem::Rename(std::string_view from, std::string_view to, bool replace_existing) {
+  const Operation operation = StartOperation(from);
   std::lock_guard lock(mutex_);
-  const auto mount_lock = LockMount(from);
+  REX_TRY_VOID(CheckMounted(operation, from));
+  const auto mount_lock = LockTree(from);
   REX_TRY(Node * node, ResolveNode(from));
   return Move(*node, to, replace_existing, nullptr);
 }
 
 Result<void> FileSystem::Rename(IFile& file, std::string_view to, bool replace_existing,
                                 IFile* root) {
-  std::lock_guard lock(mutex_);
   Node& node = static_cast<NodeFile&>(file).GetNode();
+  const std::shared_lock operation(node.GetProvider());
+  std::lock_guard lock(mutex_);
   const std::unique_lock mount_lock(node.GetProvider().GetMutex());
   return Move(node, to, replace_existing,
               root ? &static_cast<NodeFile*>(root)->GetNode() : nullptr);
@@ -557,7 +650,9 @@ Result<void> FileSystem::Move(Node& node, std::string_view to, bool replace_exis
 }
 
 Result<VolumeStat> FileSystem::GetVolume(std::string_view path) {
+  const Operation operation = StartOperation(path);
   std::lock_guard lock(mutex_);
+  REX_TRY_VOID(CheckMounted(operation, path));
   REX_TRY(Resolved resolved, ResolveMount(path));
   return resolved.provider->GetVolume();
 }

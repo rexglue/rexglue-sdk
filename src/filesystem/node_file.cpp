@@ -1,6 +1,7 @@
 #include "filesystem/node_file.h"
 
 #include <format>
+#include <shared_mutex>
 
 #include <rex/filesystem/file_system_error.h>
 #include <rex/filesystem/file_stat.h>
@@ -25,46 +26,57 @@ NodeFile::~NodeFile() {
 }
 
 FileStat NodeFile::GetInfo() const {
+  const std::shared_lock operation(*provider_);
   return node_->GetInfo();
 }
 
 void NodeFile::Refresh() {
+  const std::shared_lock operation(*provider_);
   node_->Refresh();
 }
 
 VolumeStat NodeFile::GetVolume() const {
+  const std::shared_lock operation(*provider_);
   return node_->GetProvider().GetVolume();
 }
 
 Result<size_t> NodeFile::Read(std::span<u8> buffer, u64 offset) {
+  const std::shared_lock operation(*provider_);
   return stream_->Read(buffer, offset);
 }
 
 Result<size_t> NodeFile::Write(std::span<const u8> buffer, u64 offset) {
+  const std::shared_lock operation(*provider_);
   return stream_->Write(buffer, offset);
 }
 
 Result<void> NodeFile::SetLength(u64 length) {
+  const std::shared_lock operation(*provider_);
   return stream_->SetLength(length);
 }
 
 Result<void> NodeFile::Flush() {
+  const std::shared_lock operation(*provider_);
   return stream_->Flush();
 }
 
 Result<void> NodeFile::SetAttributes(FileAttributes attributes) {
+  const std::shared_lock operation(*provider_);
   return node_->SetAttributes(attributes);
 }
 
 Result<void> NodeFile::SetTimes(const FileTimes& times) {
+  const std::shared_lock operation(*provider_);
   return node_->SetTimes(times);
 }
 
 void NodeFile::SetDeleteOnClose(bool delete_on_close) {
+  const std::shared_lock operation(*provider_);
   node_->SetDeleteOnClose(delete_on_close);
 }
 
 Result<std::unique_ptr<IDirectory>> NodeFile::List(std::string_view pattern) {
+  const std::shared_lock operation(*provider_);
   if (!node_->IsDirectory()) {
     return Err<std::unique_ptr<IDirectory>>(
         BuildError(FileSystemError::kNotDirectory,
@@ -74,6 +86,7 @@ Result<std::unique_ptr<IDirectory>> NodeFile::List(std::string_view pattern) {
 }
 
 Result<std::span<const u8>> NodeFile::View() {
+  const std::shared_lock operation(*provider_);
   return stream_->View();
 }
 
@@ -87,6 +100,7 @@ NodeDirectory::~NodeDirectory() {
 }
 
 std::optional<FileStat> NodeDirectory::Next() {
+  const std::shared_lock operation(*provider_);
   Node* child = node_->IterateChildren(matcher_, &index_);
   if (!child) {
     return std::nullopt;

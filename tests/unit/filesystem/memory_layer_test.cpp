@@ -10,11 +10,18 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "rex_test.h"
+
+#include <rex/filesystem/file_system_provider.h>
 
 #include "filesystem/fixture.h"
 #include "filesystem/memory_layer.h"
@@ -193,4 +200,230 @@ REX_TEST_CASE("A memory layer reports its volume in units of its cluster size",
   CHECK(volume.total_allocation_units == 0x40);
   CHECK(volume.sectors_per_allocation_unit == 0x20);
   CHECK(volume.bytes_per_sector == 0x200);
+}
+
+namespace {
+
+using namespace std::chrono_literals;
+
+constexpr std::string_view kLocked = "\\Device\\Mem\\locked.bin";
+
+/** A tree of one file whose reads wait until the test releases them. */
+class HeldReadProvider final : public rex::filesystem::IFileSystemProvider {
+ public:
+  std::atomic<bool> entered{false};
+  std::atomic<bool> released{false};
+
+  [[nodiscard]] rex::Result<rex::filesystem::FileStat> Stat(std::string_view path) override {
+    rex::filesystem::FileStat info;
+    if (path.empty()) {
+      info.attributes = FileAttributes::kDirectory;
+      return info;
+    }
+    info.name = "held.bin";
+    info.attributes = FileAttributes::kNormal;
+    info.size = 1;
+    return info;
+  }
+
+  [[nodiscard]] rex::Result<std::vector<rex::filesystem::FileStat>> List(
+      std::string_view path) override {
+    (void)path;
+    REX_TRY(rex::filesystem::FileStat info, Stat("held.bin"));
+    return std::vector<rex::filesystem::FileStat>{info};
+  }
+
+  [[nodiscard]] rex::Result<std::unique_ptr<rex::filesystem::IFileReader>> Open(
+      std::string_view path) override {
+    (void)path;
+    return std::unique_ptr<rex::filesystem::IFileReader>(std::make_unique<Reader>(*this));
+  }
+
+ private:
+  class Reader final : public rex::filesystem::IFileReader {
+   public:
+    explicit Reader(HeldReadProvider& owner) : owner_(owner) {}
+
+    [[nodiscard]] rex::u64 GetSize() const override { return 1; }
+
+    [[nodiscard]] rex::Result<size_t> Read(std::span<u8> buffer, rex::u64 offset) override {
+      (void)offset;
+      owner_.entered = true;
+      owner_.entered.notify_all();
+      owner_.released.wait(false);
+      buffer[0] = 1;
+      return size_t{1};
+    }
+
+   private:
+    HeldReadProvider& owner_;
+  };
+};
+
+void CreateLockedFile(Fixture& fixture) {
+  MountMemory(fixture);
+  Opened created = CreateMemoryFile(fixture, kLocked);
+  const std::array<u8, 4> bytes{1, 2, 3, 4};
+  REQUIRE(created.file->Write(bytes, 0));
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "A mount lock taken twice by one thread needs two releases before another "
+                     "thread takes it",
+                     "[filesystem][memory]") {
+  MountMemory(*this);
+  REQUIRE(GetFileSystem().LockMount(kRoot));
+  REQUIRE(GetFileSystem().LockMount(kRoot));
+  std::atomic<bool> taken{false};
+  bool locked = false;
+  bool unlocked = false;
+  std::jthread other([&] {
+    locked = GetFileSystem().LockMount(kRoot).has_value();
+    taken = true;
+    unlocked = GetFileSystem().UnlockMount(kRoot).has_value();
+  });
+  REQUIRE(GetFileSystem().UnlockMount(kRoot));
+  std::this_thread::sleep_for(50ms);
+  CHECK_FALSE(taken);
+  REQUIRE(GetFileSystem().UnlockMount(kRoot));
+  other.join();
+  CHECK(taken);
+  CHECK(locked);
+  CHECK(unlocked);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Clear wakes a thread that waits for a mount lock",
+                     "[filesystem][memory]") {
+  MountMemory(*this);
+  REQUIRE(GetFileSystem().LockMount(kRoot));
+  std::atomic<bool> returned{false};
+  FileSystemError code = FileSystemError::kNone;
+  std::jthread other([&] {
+    auto locked = GetFileSystem().LockMount(kRoot);
+    code = locked ? FileSystemError::kNone : CodeOf(locked.error());
+    returned = true;
+  });
+  std::this_thread::sleep_for(50ms);
+  CHECK_FALSE(returned);
+  GetFileSystem().Clear();
+  other.join();
+  CHECK(returned);
+  CHECK(code == FileSystemError::kNoMount);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Another thread's open waits while a mount lock is held",
+                     "[filesystem][memory]") {
+  CreateLockedFile(*this);
+  REQUIRE(GetFileSystem().LockMount(kRoot));
+  std::atomic<bool> opened{false};
+  bool succeeded = false;
+  std::jthread other([&] {
+    succeeded = GetFileSystem().Open(kLocked, {}).has_value();
+    opened = true;
+  });
+  std::this_thread::sleep_for(50ms);
+  CHECK_FALSE(opened);
+  REQUIRE(GetFileSystem().UnlockMount(kRoot));
+  other.join();
+  CHECK(opened);
+  CHECK(succeeded);
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "Another thread's read of an open file waits while a mount lock is held",
+                     "[filesystem][memory]") {
+  CreateLockedFile(*this);
+  Opened reader = Open(kLocked);
+  REQUIRE(GetFileSystem().LockMount(kRoot));
+  std::atomic<bool> read{false};
+  size_t count = 0;
+  std::jthread other([&] {
+    std::array<u8, 4> bytes{};
+    auto result = reader.file->Read(bytes, 0);
+    count = result ? *result : 0;
+    read = true;
+  });
+  std::this_thread::sleep_for(50ms);
+  CHECK_FALSE(read);
+  REQUIRE(GetFileSystem().UnlockMount(kRoot));
+  other.join();
+  CHECK(read);
+  CHECK(count == 4);
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "The thread that holds a mount lock opens, writes and lists the mount",
+                     "[filesystem][memory]") {
+  CreateLockedFile(*this);
+  REQUIRE(GetFileSystem().LockMount(kRoot));
+  REQUIRE(GetFileSystem().LockMount("\\Device\\Mem"));
+  {
+    Opened opened = Open(kLocked, {.disposition = Disposition::kOpen,
+                                   .access = Access::kReadAccess | Access::kWriteAccess,
+                                   .create_directory = false,
+                                   .require_file = true});
+    const std::array<u8, 2> bytes{5, 6};
+    CHECK(opened.file->Write(bytes, 4));
+    CHECK(opened.file->GetInfo().size == 6);
+  }
+  CHECK(GetFileSystem().Stat(kLocked));
+  CHECK(GetFileSystem().List(kRoot, ""));
+  CHECK(GetFileSystem().UnlockMount(kRoot));
+  CHECK(GetFileSystem().UnlockMount(kRoot));
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "An operation that waits for a mount lock returns kNoMount after an unmount",
+                     "[filesystem][memory]") {
+  CreateLockedFile(*this);
+  REQUIRE(GetFileSystem().LockMount(kRoot));
+  std::atomic<bool> returned{false};
+  FileSystemError code = FileSystemError::kNone;
+  std::jthread other([&] {
+    auto info = GetFileSystem().Stat(kLocked);
+    code = info ? FileSystemError::kNone : CodeOf(info.error());
+    returned = true;
+  });
+  std::this_thread::sleep_for(50ms);
+  CHECK_FALSE(returned);
+  REQUIRE(GetFileSystem().Unmount(kRoot));
+  other.join();
+  CHECK(returned);
+  CHECK(code == FileSystemError::kNoMount);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A mount lock waits for a read in flight on another thread",
+                     "[filesystem][memory]") {
+  auto tree = std::make_shared<HeldReadProvider>();
+  REQUIRE(GetFileSystem().Mount(
+      {"\\Device\\Held", ProviderType::kProvider, {}, MountFlags::kNone, {}, tree, {}, {}}));
+  Opened reader = Open("\\Device\\Held\\held.bin");
+  size_t count = 0;
+  std::jthread read_thread([&] {
+    std::array<u8, 1> bytes{};
+    auto result = reader.file->Read(bytes, 0);
+    count = result ? *result : 0;
+  });
+  tree->entered.wait(false);
+  std::atomic<bool> locked{false};
+  bool lock_result = false;
+  bool unlock_result = false;
+  std::jthread lock_thread([&] {
+    lock_result = GetFileSystem().LockMount("\\Device\\Held").has_value();
+    locked = true;
+    locked.notify_all();
+    unlock_result = GetFileSystem().UnlockMount("\\Device\\Held").has_value();
+  });
+  std::this_thread::sleep_for(50ms);
+  CHECK_FALSE(locked);
+  tree->released = true;
+  tree->released.notify_all();
+  read_thread.join();
+  lock_thread.join();
+  CHECK(count == 1);
+  CHECK(locked);
+  CHECK(lock_result);
+  CHECK(unlock_result);
 }

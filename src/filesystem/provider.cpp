@@ -685,4 +685,56 @@ void Provider::ReleaseDetached() {
                 [](const std::unique_ptr<Node>& node) { return node->GetOpenCount() == 0; });
 }
 
+void Provider::lock_shared() {
+  std::unique_lock lock(lock_mutex_);
+  const std::thread::id self = std::this_thread::get_id();
+  lock_changed_.wait(lock,
+                     [&] { return locks_released_ || lock_depth_ == 0 || lock_owner_ == self; });
+  ++operations_;
+}
+
+void Provider::unlock_shared() {
+  std::lock_guard lock(lock_mutex_);
+  if (--operations_ == 0) {
+    lock_changed_.notify_all();
+  }
+}
+
+bool Provider::LockExclusive() {
+  std::unique_lock lock(lock_mutex_);
+  const std::thread::id self = std::this_thread::get_id();
+  if (!locks_released_ && lock_depth_ > 0 && lock_owner_ == self) {
+    ++lock_depth_;
+    return true;
+  }
+  lock_changed_.wait(lock, [&] { return locks_released_ || lock_depth_ == 0; });
+  if (locks_released_) {
+    return false;
+  }
+  lock_owner_ = self;
+  lock_depth_ = 1;
+  lock_changed_.wait(lock, [&] { return locks_released_ || operations_ == 0; });
+  return !locks_released_;
+}
+
+bool Provider::UnlockExclusive() {
+  std::lock_guard lock(lock_mutex_);
+  if (lock_depth_ == 0 || lock_owner_ != std::this_thread::get_id()) {
+    return false;
+  }
+  if (--lock_depth_ == 0) {
+    lock_owner_ = {};
+    lock_changed_.notify_all();
+  }
+  return true;
+}
+
+void Provider::ReleaseLocks() {
+  std::lock_guard lock(lock_mutex_);
+  locks_released_ = true;
+  lock_depth_ = 0;
+  lock_owner_ = {};
+  lock_changed_.notify_all();
+}
+
 }  // namespace rex::filesystem

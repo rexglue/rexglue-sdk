@@ -13,11 +13,13 @@
 
 #pragma once
 
+#include <condition_variable>
 #include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -168,6 +170,33 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   /** Frees the detached nodes with no open file left. */
   void ReleaseDetached();
 
+  /**
+   * Starts a file operation. Waits while another thread holds the mount lock. After ReleaseLocks it
+   * never waits.
+   */
+  void lock_shared();
+
+  /** Ends a file operation that lock_shared started. */
+  void unlock_shared();
+
+  /**
+   * Takes the mount lock for the calling thread. The lock counts per thread. Waits while another
+   * thread holds it, then waits until the operations of other threads in flight end.
+   *
+   * @return False when ReleaseLocks ran before or during the wait.
+   */
+  [[nodiscard]] bool LockExclusive();
+
+  /**
+   * Releases one LockExclusive of the calling thread.
+   *
+   * @return False when the calling thread holds no lock.
+   */
+  bool UnlockExclusive();
+
+  /** Releases the mount lock of every thread and wakes every waiting thread. */
+  void ReleaseLocks();
+
  private:
   using HostIDs = std::vector<std::pair<u64, u64>>;
 
@@ -192,6 +221,12 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   bool persist_whiteouts_ = false;   /**< True when whiteouts_ live in write_root_. */
   std::unique_ptr<Node> root_;
   std::vector<std::unique_ptr<Node>> detached_;
+  std::mutex lock_mutex_; /**< Guards lock_owner_, lock_depth_, operations_ and locks_released_. */
+  std::condition_variable lock_changed_;
+  std::thread::id lock_owner_;
+  u32 lock_depth_ = 0; /**< LockExclusive calls of lock_owner_ not yet released. */
+  u32 operations_ = 0; /**< File operations in flight. */
+  bool locks_released_ = false;
 };
 
 }  // namespace rex::filesystem

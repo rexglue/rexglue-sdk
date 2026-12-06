@@ -77,7 +77,7 @@ class IFileSystem : public NonCopyable {
   [[nodiscard]] virtual std::optional<std::string> FindLink(std::string_view path) const = 0;
 
   /**
-   * Replaces the table with the standard game, update and Harddisk0 mounts.
+   * Replaces the table with the standard game, update, Harddisk0 and cache partition mounts.
    *
    * A folder source is a host directory mount. A file source is read by its first bytes. An STFS
    * or SVOD package (CON, LIVE or PIRS) mounts as a package and a GDFX file mounts as a disc image.
@@ -122,6 +122,26 @@ class IFileSystem : public NonCopyable {
    */
   [[nodiscard]] virtual Result<void> RemoveVFSOverlay(std::string_view mount_path,
                                                       const MountSource& source) = 0;
+
+  /**
+   * Takes the lock of a mount for the calling thread. The lock counts per thread like a critical
+   * section. The file operations of the owning thread do not wait. The file operations of other
+   * threads on the mount wait until the count returns to 0. The call waits while another thread
+   * holds the lock, then until the file operations of other threads in flight on the mount end.
+   *
+   * @param mount_path The path of a mount, or a link that names a mount.
+   * @return kNoMount for an unknown mount, or when the mount is removed during the wait.
+   */
+  [[nodiscard]] virtual Result<void> LockMount(std::string_view mount_path) = 0;
+
+  /**
+   * Releases one LockMount of the calling thread. A thread that holds no lock on the mount changes
+   * nothing. Removing the mount releases the lock of every thread.
+   *
+   * @param mount_path The path of a mount, or a link that names a mount.
+   * @return kNoMount for an unknown mount.
+   */
+  [[nodiscard]] virtual Result<void> UnlockMount(std::string_view mount_path) = 0;
 
   /** Removes every mount and every link. */
   virtual void Clear() = 0;

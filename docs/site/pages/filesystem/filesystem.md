@@ -53,21 +53,25 @@ The `source` of a container mount can be the container file or a folder that hol
 
 ## Standard Mounts
 
-When `title.game_root` is set, `TitleRuntime::Load` calls `IFileSystem::ConfigureStandardMounts` with a `StandardMounts` that holds the game root, the update root and the game flags. The call clears every mount and link and adds these three mounts in order:
+When `title.game_root` is set, `TitleRuntime::Load` calls `IFileSystem::ConfigureStandardMounts` with a `StandardMounts` that holds the game root, the update root and the game flags. The call clears every mount and link and adds these mounts in order:
 
 | Mount | Links | Contents |
 |---|---|---|
 | `\Device\Harddisk0\Partition1` | `game:` and `d:` | The folder in `title.game_root`, or the package or disc image file it names. A folder is writable only when `title.game_writable` is true. A package or a disc image never changes and takes writes in a [write folder](#writes-to-a-package-or-disc-image). |
 | `\Device\Harddisk0\PartitionUpdate` | `update:` | The folder, package or disc image in `title.update_root`, read only. It is added only when that path exists. |
-| `\Device\Harddisk0` | None | A writable null mount with the empty files `\Partition0`, `\Cache0` and `\Cache1`. |
+| `\Device\Harddisk0` | None | A writable memory mount with the file `\Partition0`, 0x80000 zero bytes. |
+| `\Device\Harddisk0\Cache0` | None | A writable memory mount of 2 GiB. Its root opens as the raw bytes of the partition. |
+| `\Device\Harddisk0\Cache1` | None | The same as `Cache0`. |
 
 With an empty `title.game_root`, `Load` logs a warning and adds no mounts. A `title.game_root` that is neither a folder nor a readable package or GDFX disc image fails `Load`.
 
 A file source is read by its first bytes. A CON, LIVE or PIRS header mounts as `kSTFS`, which also serves SVOD packages, and a GDFX volume mounts as `kDiscImage`. Any other file fails with `kCorrupt` and a message that names the STFS, SVOD and GDFX formats. A failed update mount logs a warning, and `Load` continues without it.
 
-`Load` reads `title.game_writable` once. Set it before `Load` runs, such as from your program in `OnConfigure`. A value from the config file or the command line works too. No link points at `cache:`, so a path under `cache:` fails with `kNoMount`.
+`Load` reads `title.game_writable` once. Set it before `Load` runs, such as from your program in `OnConfigure`. A value from the config file or the command line works too. No link points at `cache:` until the title mounts its cache partition with `XMountUtilityDrive`. The files of the three memory mounts are gone when the title exits.
 
 A read only mount refuses to create files. An open for writing on a read only mount gets read access instead, and the filesystem logs a warning.
+
+`IFileSystem::LockMount` takes the lock of a mount for the calling thread, and `IFileSystem::UnlockMount` releases it. The lock counts per thread. While a thread holds it, the file operations of other threads on that mount wait, and the file operations of the holding thread run. `LockMount` waits until the file operations in flight on other threads end. Removing the mount releases the lock and wakes every waiting thread. An operation on a path then fails with `kNoMount`, and an open file keeps working.
 
 ## VFS Overlays
 
