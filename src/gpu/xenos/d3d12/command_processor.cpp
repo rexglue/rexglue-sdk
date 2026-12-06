@@ -4675,7 +4675,7 @@ void D3D12CommandProcessor::InitializeGPUTiming() {
   heap_desc.NodeMask = 0;
   D3D12_RESOURCE_DESC buffer_desc;
   gpu::d3d12::objects::FillBufferResourceDesc(
-      buffer_desc, 2 * GPUTimestampRing::kSlotCount * sizeof(u64), D3D12_RESOURCE_FLAG_NONE);
+      buffer_desc, sizeof(u64) * 2 * GPUTimestampRing::kSlotCount, D3D12_RESOURCE_FLAG_NONE);
   if (FAILED(device->CreateQueryHeap(&heap_desc, IID_PPV_ARGS(&gpu_timestamp_heap_))) ||
       FAILED(device->CreateCommittedResource(&gpu::d3d12::objects::kHeapPropertiesReadback,
                                              provider.GetHeapFlagCreateNotZeroed(), &buffer_desc,
@@ -4700,7 +4700,7 @@ void D3D12CommandProcessor::ShutdownGPUTiming() {
 void D3D12CommandProcessor::CollectGPUTimestamps(u64 first_submission, u64 last_submission) {
   // A removed device reports UINT64_MAX as completed.
   last_submission = std::min(last_submission, submission_current_ - 1);
-  const D3D12_RANGE read_range = {0, 2 * GPUTimestampRing::kSlotCount * sizeof(u64)};
+  const D3D12_RANGE read_range = {0, sizeof(u64) * 2 * GPUTimestampRing::kSlotCount};
   void* mapping = nullptr;
   const bool mapped = SUCCEEDED(gpu_timestamp_readback_->Map(0, &read_range, &mapping));
   const u64* ticks = static_cast<const u64*>(mapping);
@@ -4710,7 +4710,8 @@ void D3D12CommandProcessor::CollectGPUTimestamps(u64 first_submission, u64 last_
       continue;
     }
     if (mapped) {
-      gpu_timestamp_ring_.Complete(submission, ticks[2 * slot], ticks[2 * slot + 1]);
+      gpu_timestamp_ring_.Complete(submission, ticks[size_t{2} * slot],
+                                   ticks[size_t{2} * slot + 1]);
     } else {
       gpu_timestamp_ring_.Drop(submission);
     }
