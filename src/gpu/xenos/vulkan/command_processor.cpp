@@ -38,6 +38,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/physical_memory.h"
+#include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/host/present_policy.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
@@ -4715,6 +4716,8 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     if (fences_pending) {
       REX_PERF_INC("command_buffer_stalls");
     }
+    const bool time_wait = fences_pending && wait_timing_;
+    const u64 wait_start = time_wait ? rex::Clock::GetHostTickCount() : 0;
 #endif
     while (fences_awaited < fences_to_await) {
       const u32 chunk_size =
@@ -4731,6 +4734,11 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
       }
       fences_awaited += chunk_size;
     }
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+    if (time_wait) {
+      REX_PERF_ADD("gpu_wait_us", HostMicrosecondsSince(wait_start));
+    }
+#endif
   }
   // Checked in order because submissions may execute out of order but are serialized here.
   while (fences_awaited < fences_total) {

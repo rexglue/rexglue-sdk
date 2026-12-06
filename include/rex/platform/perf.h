@@ -124,6 +124,9 @@ using RunLimitHandler = void (*)();
  */
 REX_API void SetRunLimitHandler(RunLimitHandler handler);
 
+/** Reports whether perf.wait_timing asks the command processors to time their waits. */
+REX_API bool IsWaitTimingRequested();
+
 namespace detail {
 
 /** Counts a frame end against the run limit, which Profiler::EndFrame calls. */

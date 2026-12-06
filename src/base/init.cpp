@@ -214,10 +214,11 @@ Result<void> StartRun(const Config& config, bool first_run) {
 #else
   if (!GetPerfSettings().counters_csv.Get().empty() ||
       GetPerfSettings().exit_after_seconds.Get() > 0 ||
-      GetPerfSettings().exit_after_frames.Get() > 0) {
+      GetPerfSettings().exit_after_frames.Get() > 0 || GetPerfSettings().wait_timing.Get()) {
     REXLOG_WARN(
-        "perf: perf.counters_csv, perf.exit_after_seconds and perf.exit_after_frames need a build "
-        "with perf counters; Release writes no CSV and does not stop the run");
+        "perf: perf.counters_csv, perf.exit_after_seconds, perf.exit_after_frames and "
+        "perf.wait_timing need a build with perf counters; Release writes no CSV, does not stop "
+        "the run and times no waits");
   }
 #endif
   if (auto started = group.Init(); !started) {

@@ -399,6 +399,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   rex::log::OncePerKey<xenos::RegisterFile::kRegisterCount> unknown_write_once_;
 
   std::atomic<bool> worker_running_;
+  // perf.wait_timing, read before SetupContext. Only builds with perf counters read it.
+  bool wait_timing_ = false;
   ScopeGuard worker_thread_;
   std::atomic<std::thread::id> worker_thread_id_;
 

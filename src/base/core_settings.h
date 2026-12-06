@@ -46,6 +46,10 @@ class PerfSettings final : public SettingOwner {
               "Stop the run after this many frames, 0 for no limit. Needs a build with perf "
               "counters",
               Range{0, 100000000}, kInitOnly);
+  REX_SETTING(bool, wait_timing, false,
+              "Count the time the command processor waits for the title and for the GPU. Needs a "
+              "build with perf counters",
+              kInitOnly);
 };
 
 REX_API ClockSettings& GetClockSettings();

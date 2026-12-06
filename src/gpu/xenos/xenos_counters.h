@@ -12,8 +12,10 @@
 
 #include <array>
 
+#include <rex/chrono.h>
 #include <rex/logging/log_category.h>
 #include <rex/platform/perf.h>
+#include <rex/types.h>
 
 namespace rex::gpu {
 
@@ -51,6 +53,8 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
     {"extent_estimator_vs_executions"},
     {"async_placeholder_draws_skipped"},
     {"frames_skipped_incomplete"},
+    {"cp_idle_us"},
+    {"gpu_wait_us"},
 });
 
 /**
@@ -64,6 +68,16 @@ inline void RegisterXenosCounters() {
       REXGPU_WARN("{}", counter.error().message);
     }
   }
+}
+
+/**
+ * Returns the microseconds elapsed since a host tick count, for the wait time counters.
+ *
+ * @param start_ticks A value of Clock::GetHostTickCount.
+ */
+inline i64 HostMicrosecondsSince(u64 start_ticks) {
+  const u64 ticks = Clock::GetHostTickCount() - start_ticks;
+  return static_cast<i64>(ticks * 1000000 / Clock::GetHostTickFrequency());
 }
 
 }  // namespace rex::gpu

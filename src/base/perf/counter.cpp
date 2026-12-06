@@ -388,6 +388,10 @@ void SetRunLimitHandler(RunLimitHandler handler) {
   g_run_limit_handler.store(handler, std::memory_order_release);
 }
 
+bool IsWaitTimingRequested() {
+  return GetPerfSettings().wait_timing.Get();
+}
+
 namespace detail {
 
 void OnRunFrameEnd() {
