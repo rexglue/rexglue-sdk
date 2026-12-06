@@ -7,6 +7,7 @@
 
 #include "base/core_settings.h"
 #include "base/perf/run_info.h"
+#include "base/perf/run_limit.h"
 
 #include <array>
 #include <atomic>
@@ -349,5 +350,63 @@ void SetRunInfo(std::string_view key, std::string_view value) {
   }
   rows.emplace_back(std::string(key), std::string(value));
 }
+
+namespace {
+
+constinit std::atomic<RunLimitHandler> g_run_limit_handler{nullptr};
+constinit detail::RunLimit g_run_limit{};
+constinit bool g_run_limit_configured = false;
+
+bool PrepareRunLimit() {
+  if (!g_run_limit_configured) {
+    PerfSettings& perf = GetPerfSettings();
+    g_run_limit.Configure(perf.exit_after_seconds.Get(), perf.exit_after_frames.Get());
+    g_run_limit_configured = true;
+  }
+  return g_run_limit.IsEnabled();
+}
+
+void CountRunFrame(u64 now_ns) {
+  if (!g_run_limit.OnFrameEnd(now_ns))
+    return;
+  REXLOG_INFO("perf: run limit reached after {} frames and {:.1f} s", g_run_limit.GetFrames(),
+              g_run_limit.GetElapsedSeconds());
+  if (const RunLimitHandler handler = g_run_limit_handler.load(std::memory_order_acquire)) {
+    handler();
+  }
+}
+
+}  // namespace
+
+void SetRunLimitHandler(RunLimitHandler handler) {
+  g_run_limit_handler.store(handler, std::memory_order_release);
+}
+
+namespace detail {
+
+void OnRunFrameEnd() {
+  if (!PrepareRunLimit())
+    return;
+  const auto now = std::chrono::steady_clock::now().time_since_epoch();
+  CountRunFrame(
+      static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count()));
+}
+
+void OnRunFrameEndAt(u64 now_ns) {
+  if (PrepareRunLimit()) {
+    CountRunFrame(now_ns);
+  }
+}
+
+void ResetRunLimit() {
+  g_run_limit = {};
+  g_run_limit_configured = false;
+}
+
+bool HasRunLimitHandler() {
+  return g_run_limit_handler.load(std::memory_order_acquire) != nullptr;
+}
+
+}  // namespace detail
 
 }  // namespace rex::platform

@@ -207,12 +207,17 @@ Result<void> StartRun(const Config& config, bool first_run) {
     platform::Profiler::Startup();
   }
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  platform::detail::ResetRunLimit();
   if (const auto csv = GetPerfSettings().counters_csv.Get(); !csv.empty()) {
     platform::SetCSVLogPath(csv);
   }
 #else
-  if (!GetPerfSettings().counters_csv.Get().empty()) {
-    REXLOG_WARN("perf: perf.counters_csv needs a build with perf counters; Release writes no CSV");
+  if (!GetPerfSettings().counters_csv.Get().empty() ||
+      GetPerfSettings().exit_after_seconds.Get() > 0 ||
+      GetPerfSettings().exit_after_frames.Get() > 0) {
+    REXLOG_WARN(
+        "perf: perf.counters_csv, perf.exit_after_seconds and perf.exit_after_frames need a build "
+        "with perf counters; Release writes no CSV and does not stop the run");
   }
 #endif
   if (auto started = group.Init(); !started) {

@@ -32,6 +32,7 @@
 #include <rex/platform/file.h>
 #include <rex/logging/log_category.h>
 #include <rex/platform.h>
+#include <rex/platform/perf.h>
 #include <rex/platform/process.h>
 #include <rex/platform/timer.h>
 #include <rex/driver_registration.h>
@@ -308,6 +309,31 @@ REX_TEST_CASE_METHOD(Fixture, "App Shutdown stops the timer queue", "[app][app]"
   app.Run();
   app.Shutdown();
   CHECK_FALSE(rex::platform::detail::IsTimerQueueRunning());
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A run limit stops the app with exit code 0", "[app][app]") {
+  TestApp app;
+  app.poll = true;
+  REQUIRE(app.Init(Args({"--perf.exit_after_frames=3"})));
+  if (!rex::platform::detail::HasRunLimitHandler()) {
+    app.Shutdown();
+    SKIP("the run limit handler is compiled out of Release");
+  }
+  rex::platform::detail::ResetRunLimit();
+  std::jthread frames([] {
+    for (rex::u64 i = 0; i < 3; ++i) {
+      rex::platform::detail::OnRunFrameEndAt(i * 16'000'000);
+    }
+    // Ends the poll with a failing code if the limit did not fire.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!rex::app::IsShutdownRequested() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    rex::app::RequestShutdown(1);
+  });
+  app.Run();
+  frames.join();
+  REQUIRE(app.Shutdown() == 0);
 }
 
 REX_TEST_CASE_METHOD(Fixture,

@@ -38,6 +38,14 @@ class PerfSettings final : public SettingOwner {
               "Per frame counters CSV written while the title runs, empty for none. Needs a build "
               "with perf counters",
               kInitOnly);
+  REX_SETTING(f64, exit_after_seconds, 0.0,
+              "Stop the run after this many seconds from the first frame, 0 for no limit. Needs a "
+              "build with perf counters",
+              Range{0, 86400}, kInitOnly);
+  REX_SETTING(u32, exit_after_frames, 0,
+              "Stop the run after this many frames, 0 for no limit. Needs a build with perf "
+              "counters",
+              Range{0, 100000000}, kInitOnly);
 };
 
 REX_API ClockSettings& GetClockSettings();

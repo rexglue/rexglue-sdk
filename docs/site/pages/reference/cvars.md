@@ -92,6 +92,8 @@ Every program has these settings. Declared by `PerfSettings` in `rexbase`.
 | `perf.profiler` | `bool` | `false` | init only | Start Tracy at startup. Needs a build with Tracy. |
 | `perf.alloc_stack_depth` | `i32` | `0` |  | Stack frames Tracy captures per allocation. 0 to 32. |
 | `perf.counters_csv` | `path` | `""` | init only | Per frame counters CSV written while the title runs. Empty writes none. Needs a build with perf counters, so not Release. See [Running the Benchmarks](../running-benchmarks.md#counters-csv). |
+| `perf.exit_after_seconds` | `f64` | `0.0` | init only | Stop the program with exit code 0 this many seconds after the first frame. 0 for no limit. 0 to 86400. Needs a build with perf counters, so not Release. |
+| `perf.exit_after_frames` | `u32` | `0` | init only | Stop the program with exit code 0 after this many frames. 0 for no limit. 0 to 100000000. With both limits set, the program stops at the first frame where both are met. Needs a build with perf counters, so not Release. |
 
 ### apu
 

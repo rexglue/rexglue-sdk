@@ -110,6 +110,36 @@ REX_API void CloseCSV();
  */
 REX_API void SetRunInfo(std::string_view key, std::string_view value);
 
+/** A function the run limit calls once when perf.exit_after_seconds and _frames are met. */
+using RunLimitHandler = void (*)();
+
+/**
+ * Sets the function called when the run limit is reached. Any thread.
+ *
+ * @param handler The function, called on the thread that ends the frame. Null removes it.
+ */
+REX_API void SetRunLimitHandler(RunLimitHandler handler);
+
+namespace detail {
+
+/** Counts a frame end against the run limit, which Profiler::EndFrame calls. */
+REX_API void OnRunFrameEnd();
+
+/**
+ * Counts a frame end at a given time, for tests.
+ *
+ * @param now_ns A monotonic time in nanoseconds.
+ */
+REX_API void OnRunFrameEndAt(u64 now_ns);
+
+/** Clears the run limit, which reads its settings again at the next frame end. */
+REX_API void ResetRunLimit();
+
+/** Reports whether a run limit handler is set. */
+REX_API bool HasRunLimitHandler();
+
+}  // namespace detail
+
 /** How the profiler formats the values of a plot, for REX_PROFILE_PLOT_CONFIG. */
 enum class PlotFormat : u8 {
   kNumber,  /**< Plain numbers. */
@@ -592,7 +622,10 @@ class Profiler {
 
   static void OnThreadExit() {}
 
-  /** Ends a frame with a Tracy frame mark, a counter snapshot and a CSV row when compiled in. */
+  /**
+   * Ends a frame with a Tracy frame mark, a counter snapshot, a CSV row and the run limit check
+   * when compiled in.
+   */
   static void EndFrame() {
 #ifdef REXGLUE_ENABLE_PROFILING
     if (tracy::IsProfilerStarted()) {
@@ -602,6 +635,7 @@ class Profiler {
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
     ResetFrameCounters();
     WriteCSVFrame();
+    detail::OnRunFrameEnd();
 #endif
   }
 
