@@ -101,8 +101,8 @@ class REX_APP_API App : public SettingOwner {
   /**
    * Returns the command line that Init received, with every option and positional argument.
    *
-   * @return The list, valid from the start of Init, so in OnConfigure, until the app is destroyed.
-   *         Before Init it fails a check.
+   * @return The list, valid from the start of Init, including OnConfigure, until the app is
+   *         destroyed. Before Init it fails a check.
    */
   [[nodiscard]] const CLIArgList& GetCommandLine() const;
 
@@ -110,7 +110,7 @@ class REX_APP_API App : public SettingOwner {
    * Returns the tool action given on the command line, or null in a game run.
    *
    * @return The action and the text given with it, valid from the start of OnConfigure until the
-   *         app is destroyed, so in OnShutdown too.
+   *         app is destroyed, including OnShutdown.
    */
   const CLIActionHit* FindToolAction() const;
 
@@ -144,13 +144,13 @@ class REX_APP_API App : public SettingOwner {
    * A shutdown or restart requested in OnConfigure or in OnAction ends startup once the
    * log file is open, before the crash reporter and before any driver module loads. OnInit does not
    * run, Init returns Ok and logs no error, and the caller goes on to Shutdown. A caller that runs
-   * Init itself tells the two outcomes apart with rex::app::IsShutdownRequested.
+   * Init itself checks rex::app::IsShutdownRequested to know which of the two happened.
    *
    * A command line with a tool action starts a tool run. Lines at warn and above go to stderr, no
    * driver loads and no dialog shows. log.console is locked off, and log.file too unless the action
-   * declares kLogFile, so a title layer write to either in OnConfigure returns an error. The
+   * declares kLogFile. A title layer write to either in OnConfigure returns an error. The
    * instance lock is taken only when the action declares kInstanceLock. OnToolAction runs in place
-   * of OnInit, and its exit code is requested as the shutdown, so Run returns immediately.
+   * of OnInit. Its exit code is requested as the shutdown, and Run returns immediately.
    *
    * @return Ok after OnInit or OnToolAction, or Ok with startup ended early because a shutdown or
    *         restart was requested, or an error, which the app logged and showed.

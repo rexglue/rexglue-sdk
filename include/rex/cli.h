@@ -133,7 +133,7 @@ constexpr bool IsActionName(std::string_view name) {
 /**
  * Builds an action and stops the compile on an invalid name.
  *
- * @param description One line that says what the action does.
+ * @param description One line on what the action does.
  */
 consteval CLIAction MakeAction(std::string_view name, std::string_view description) {
   if (!IsActionName(name)) {
@@ -144,7 +144,7 @@ consteval CLIAction MakeAction(std::string_view name, std::string_view descripti
 
 /**
  * The text of a stringized action name with the spaces next to a hyphen removed, usable as a
- * template argument. Any other space stays, so the name is refused.
+ * template argument. Any other space stays and the name is refused.
  *
  * @tparam N The size of the stringized name, with its terminator.
  */
@@ -209,10 +209,10 @@ consteval CLIAction MakeAction(std::string_view description, EnumSet<CLIToolOpti
 }  // namespace rex
 
 /**
- * Declares a command line action. The name is a bare token, so no dotted name can be declared.
+ * Declares a command line action. The name is a bare token and never a dotted name.
  *
  * @param name The action name without quotes, such as repair.
- * @param description One line that says what the action does.
+ * @param description One line on what the action does.
  * @code
  * static constexpr std::array<rex::CLIAction, 1> kActions = {
  *     REX_CLI_ACTION(repair, "Opens the installer wizard in repair mode.")};
