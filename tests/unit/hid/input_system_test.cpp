@@ -417,6 +417,52 @@ REX_TEST_CASE("a passive overlay leaves the pad to the title", "[hid]") {
   app.Shutdown();
 }
 
+REX_TEST_CASE("a pointer move without focus keeps the position and the moved flag", "[hid]") {
+  Run("none", [](rex::hid::IInputSystem& input) {
+    using Type = rex::InputEvent::Type;
+    rex::InputEvent first{.type = Type::kMotion, .x = 10.0f, .y = 20.0f};
+    input.OnInputEvent(first);
+    CHECK(input.TakePointerMoved());
+    rex::InputEvent lost{.type = Type::kFocusLost};
+    input.OnInputEvent(lost);
+
+    rex::InputEvent away{.type = Type::kMotion, .x = 50.0f, .y = 60.0f, .dx = 40.0f, .dy = 40.0f};
+    input.OnInputEvent(away);
+    rex::PointerState pointer = input.GetPointer();
+    CHECK(pointer.x == 10.0f);
+    CHECK(pointer.y == 20.0f);
+    CHECK_FALSE(pointer.has_position);
+    CHECK_FALSE(input.TakePointerMoved());
+
+    rex::InputEvent gained{.type = Type::kFocusGained};
+    input.OnInputEvent(gained);
+    rex::InputEvent back{.type = Type::kMotion, .x = 70.0f, .y = 80.0f, .dx = 20.0f, .dy = 20.0f};
+    input.OnInputEvent(back);
+    pointer = input.GetPointer();
+    CHECK(pointer.x == 70.0f);
+    CHECK(pointer.y == 80.0f);
+    CHECK(pointer.has_position);
+    CHECK(input.TakePointerMoved());
+  });
+}
+
+REX_TEST_CASE("a wheel turn without focus is not counted", "[hid]") {
+  Run("none", [](rex::hid::IInputSystem& input) {
+    using Type = rex::InputEvent::Type;
+    rex::InputEvent lost{.type = Type::kFocusLost};
+    input.OnInputEvent(lost);
+    rex::InputEvent turn{.type = Type::kWheel, .scroll_y = 2.0f};
+    input.OnInputEvent(turn);
+    CHECK(input.TakeWheel() == 0);
+
+    rex::InputEvent gained{.type = Type::kFocusGained};
+    input.OnInputEvent(gained);
+    turn.scroll_y = 1.0f;
+    input.OnInputEvent(turn);
+    CHECK(input.TakeWheel() == 1);
+  });
+}
+
 REX_TEST_CASE("dropping the guard removes the pointer mode listener", "[hid]") {
   rex::test_ui::UIApp app;
   app.input_drivers = "none";

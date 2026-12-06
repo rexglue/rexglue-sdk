@@ -654,6 +654,9 @@ void InputSystem::OnInputEvent(InputEvent& event) {
       if (locked) {
         state.motion_dx.fetch_add(event.dx, std::memory_order_relaxed);
         state.motion_dy.fetch_add(event.dy, std::memory_order_relaxed);
+      } else if (!state.focused.load(std::memory_order_relaxed)) {
+        forwarded.dx = 0.0f;
+        forwarded.dy = 0.0f;
       } else {
         const f32 previous_x = state.x.exchange(event.x, std::memory_order_relaxed);
         const f32 previous_y = state.y.exchange(event.y, std::memory_order_relaxed);
@@ -667,6 +670,9 @@ void InputSystem::OnInputEvent(InputEvent& event) {
       break;
     }
     case Type::kWheel: {
+      if (!state.focused.load(std::memory_order_relaxed)) {
+        break;
+      }
       f32 remainder = state.wheel_remainder.load(std::memory_order_relaxed);
       f32 whole = 0.0f;
       f32 next = 0.0f;

@@ -112,7 +112,7 @@ App code that is not a game, such as an overlay or a tool, reads the keyboard an
 
 - `IsKeyDown` polls a key.
 - `TakePadPresses` returns the pad buttons that went down since the last call, so a press and release between two reads is not lost. It follows the guide masking, the shared pads setting and the UI block of `GetState`, and presses made during a UI block are dropped.
-- `GetPointer` returns the pointer position, and `TakeMotion` and `TakeWheel` return the motion and wheel turns since the last call. The wheel counts whole steps (notches) and carries the remaining fraction to the next turn.
+- `GetPointer` returns the pointer position, and `TakeMotion` and `TakeWheel` return the motion and wheel turns since the last call. The wheel counts whole steps (notches) and carries the remaining fraction to the next turn. While the window has no focus, a pointer move leaves the position and the moved flag unchanged and a wheel turn is not counted.
 - `ParseVirtualKey`, `VirtualKeyToString`, `ParseInputSource`, `InputSourceToString`, `ParseKeyChord` and `FormatKeyChord` convert keys, inputs and chords to and from text.
 
 `IInputSystem` cannot inject gamepad state. To add an input source, provide an input driver from your own module.
