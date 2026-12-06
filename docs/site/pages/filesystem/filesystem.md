@@ -87,8 +87,8 @@ flowchart TD
 ```
 
 1. Canonicalizing removes `.` and `..` components. Either slash separates components. A `..` never removes a component that ends in a colon, so `game:\..` stays on `game:`.
-2. The first link that is a prefix of the path is replaced with its target, and the search starts again on the new path. After 64 replacements the path fails with `kInvalidPath`, which ends a loop of links.
-3. The first mount that is a prefix of the path receives the rest of the path. When two mount paths match, the mount added first wins.
+2. The link with the longest name that is a prefix of the path is replaced with its target, and the search starts again on the new path. After 64 replacements the path fails with `kInvalidPath`, which ends a loop of links.
+3. The mount with the longest path that is a prefix of the path receives the rest of the path.
 4. The provider looks up the rest of the path. A missing last component fails with `kNotFound`. A missing folder before it, or a file where a folder belongs, fails with `kPathNotFound`.
 
 Links and mounts match whole components and ignore ASCII case. So `game:` matches `game:\x` and `GAME:\x`, but not `game:x`.

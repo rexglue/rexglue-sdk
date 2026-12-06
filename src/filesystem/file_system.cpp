@@ -48,14 +48,27 @@ bool StartsWithComponents(std::string_view path, std::string_view prefix) {
   return path.size() == prefix.size() || prefix.ends_with('\\') || path[prefix.size()] == '\\';
 }
 
+template <typename Range, typename Name>
+auto FindLongest(Range& range, std::string_view path, Name name) {
+  auto best = range.end();
+  for (auto it = range.begin(); it != range.end(); ++it) {
+    const std::string_view candidate = name(*it);
+    if (StartsWithComponents(path, candidate) &&
+        (best == range.end() || candidate.size() > std::string_view(name(*best)).size())) {
+      best = it;
+    }
+  }
+  return best;
+}
+
 }  // namespace
 
 Result<FileSystem::Resolved> FileSystem::ResolveMount(std::string_view path,
                                                       bool log_missing) const {
   std::string resolved = string::utf8_canonicalize_guest_path(path);
   for (size_t depth = 0;; ++depth) {
-    const auto link = std::ranges::find_if(
-        links_, [&](const auto& entry) { return StartsWithComponents(resolved, entry.first); });
+    const auto link = FindLongest(
+        links_, resolved, [](const auto& entry) -> const std::string& { return entry.first; });
     if (link == links_.end()) {
       break;
     }
@@ -65,9 +78,9 @@ Result<FileSystem::Resolved> FileSystem::ResolveMount(std::string_view path,
     }
     resolved = link->second + resolved.substr(link->first.size());
   }
-  const auto provider = std::ranges::find_if(providers_, [&](const auto& entry) {
-    return StartsWithComponents(resolved, entry->GetMountPath());
-  });
+  const auto provider =
+      FindLongest(providers_, resolved,
+                  [](const auto& entry) -> std::string_view { return entry->GetMountPath(); });
   if (provider == providers_.end()) {
     if (log_missing) {
       REXFS_ERROR("no mount covers '{}'", path);
@@ -321,8 +334,8 @@ Result<void> FileSystem::Unlink(std::string_view link) {
 
 std::optional<std::string> FileSystem::FindLink(std::string_view path) const {
   std::lock_guard lock(mutex_);
-  const auto it = std::ranges::find_if(
-      links_, [&](const auto& entry) { return StartsWithComponents(path, entry.first); });
+  const auto it = FindLongest(links_, path,
+                              [](const auto& entry) -> const std::string& { return entry.first; });
   if (it == links_.end()) {
     return std::nullopt;
   }

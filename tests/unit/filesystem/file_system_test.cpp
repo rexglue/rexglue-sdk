@@ -98,13 +98,29 @@ REX_TEST_CASE_METHOD(Fixture, "Links and mounts match whole path components",
   CHECK(CodeOf(again.error()) == FileSystemError::kExists);
 }
 
+REX_TEST_CASE_METHOD(Fixture, "The link with the longest name wins", "[filesystem][links]") {
+  WriteHost(GetTemp() / "outer" / "x.txt", "from outer");
+  WriteHost(GetTemp() / "inner" / "x.txt", "from inner");
+  REQUIRE(GetFileSystem().Mount(
+      {"\\Device\\One", ProviderType::kHostDirectory, GetTemp() / "outer", MountFlags::kNone, {}}));
+  REQUIRE(GetFileSystem().Mount(
+      {"\\Device\\Two", ProviderType::kHostDirectory, GetTemp() / "inner", MountFlags::kNone, {}}));
+  REQUIRE(GetFileSystem().Link("a:", "\\Device\\One"));
+  REQUIRE(GetFileSystem().Link("a:\\b", "\\Device\\Two"));
+
+  CHECK(ReadText(*Open("a:\\x.txt").file) == "from outer");
+  CHECK(ReadText(*Open("a:\\b\\x.txt").file) == "from inner");
+  CHECK(GetFileSystem().FindLink("a:\\b\\x.txt") == "\\Device\\Two");
+  CHECK(GetFileSystem().FindLink("a:\\c\\x.txt") == "\\Device\\One");
+}
+
 REX_TEST_CASE_METHOD(Fixture, "A link that never ends is kInvalidPath", "[filesystem][links]") {
   MountTemp(kRoot);
   REQUIRE(GetFileSystem().Link("loop:", "loop:\\again"));
   CHECK(OpenError(*this, "loop:\\a.txt", {}) == FileSystemError::kInvalidPath);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "The first registered mount wins", "[filesystem][mounts]") {
+REX_TEST_CASE_METHOD(Fixture, "The mount with the longest path wins", "[filesystem][mounts]") {
   WriteHost(GetTemp() / "outer" / "B" / "x.txt", "from outer");
   WriteHost(GetTemp() / "inner" / "x.txt", "from inner");
   REQUIRE(GetFileSystem().Mount(
@@ -114,7 +130,7 @@ REX_TEST_CASE_METHOD(Fixture, "The first registered mount wins", "[filesystem][m
                                  GetTemp() / "inner",
                                  MountFlags::kNone,
                                  {}}));
-  CHECK(ReadText(*Open("\\Device\\A\\B\\x.txt").file) == "from outer");
+  CHECK(ReadText(*Open("\\Device\\A\\B\\x.txt").file) == "from inner");
 
   auto duplicate = GetFileSystem().Mount(
       {"\\Device\\A", ProviderType::kHostDirectory, GetTemp() / "inner", MountFlags::kNone, {}});

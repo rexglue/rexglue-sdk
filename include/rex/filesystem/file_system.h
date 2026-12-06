@@ -33,7 +33,8 @@ namespace rex::filesystem {
 
 inline constexpr memory::Tag kFilesystem{7};
 
-/** The mount table guest paths resolve through. The first matching mount owns a path. */
+/** The mount table guest paths resolve through. The mount with the longest matching path owns a
+ * path. */
 class IFileSystem : public NonCopyable {
  public:
   virtual ~IFileSystem() = default;
@@ -70,8 +71,8 @@ class IFileSystem : public NonCopyable {
   [[nodiscard]] virtual Result<void> Unlink(std::string_view link) = 0;
 
   /**
-   * Returns the target of the first link that is a prefix of path, case insensitive, empty when no
-   * link matches.
+   * Returns the target of the link with the longest name that is a prefix of path, case
+   * insensitive, empty when no link matches.
    */
   [[nodiscard]] virtual std::optional<std::string> FindLink(std::string_view path) const = 0;
 
