@@ -44,6 +44,11 @@ These filesystem errors reach the game from exports other than `NtCreateFile`:
 | `NtReadFile`, `NtReadFileScatter` | The filesystem returns `kEndOfFile` for a read that starts at or past the end of the file | `X_STATUS_END_OF_FILE` |
 | `NtWriteFile` | The filesystem returns `kDiskFull` for a write that needs more space than the volume has left | `X_STATUS_DISK_FULL` |
 | `NtSetInformationFile` with a rename | The filesystem returns `kNotSameDevice` for a new name on another mount | `X_STATUS_NOT_SAME_DEVICE` |
+| `NtSetInformationFile` with a rename | The filesystem returns `kUnsupported` because the layer cannot rename | `X_STATUS_NOT_SUPPORTED` |
+| `NtSetInformationFile` with an allocation size or an end of file position | The filesystem returns `kUnsupported` because the layer cannot change the size, such as a memory partition with a fixed size | `X_STATUS_NOT_IMPLEMENTED` |
+| `NtWriteFile` | The filesystem returns `kAccessDenied` for a write to a layer that takes no writes | `X_STATUS_ACCESS_DENIED` |
+
+No layer returns `kUnsupported` for a read or a write.
 
 ## Dispositions
 
