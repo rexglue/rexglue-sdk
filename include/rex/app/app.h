@@ -129,6 +129,10 @@ class REX_APP_API App : public SettingOwner {
   /**
    * The start and modules phases. Ends with OnInit.
    *
+   * Before the modules load, Init applies the environment and the command line to the settings
+   * registered then, such as log.console, and reads both again after OnConfigure. Until that later
+   * read, a setting the user gave reports the default layer.
+   *
    * A shutdown or restart requested in OnConfigure or in OnAction ends startup once the
    * log file is open, before the crash reporter and before any driver module loads. OnInit does not
    * run, Init returns Ok and logs no error, and the caller goes on to Shutdown. A caller that runs

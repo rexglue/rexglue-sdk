@@ -108,7 +108,7 @@ See [Exit Code](#exit-code) for the value that `main` returns.
 
 `App::Init` runs these steps on the UI thread:
 
-1. The app installs the signal handlers and registers its own settings `app.name`, `app.root`, `app.log_root` and `app.single_instance`.
+1. The app installs the signal handlers and registers its own settings `app.name`, `app.root`, `app.log_root` and `app.single_instance`. It applies the `REX_` environment variables and the command line options for the settings registered so far, such as `log.console` and `log.level`, so they apply while the modules load. Until steps 5 and 8 read them again, such a setting reports the default layer.
 2. `OnModules` runs, so the program can change the list of module libraries, and `OnRegisterModules` runs, so it can add code modules.
 3. `rex::Init` loads and connects the modules. Each module registers its settings and log categories.
 4. The app sets `app.name` and `app.root` at the [title layer](settings.md#layers), then calls `OnConfigure`.

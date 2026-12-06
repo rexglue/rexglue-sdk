@@ -38,6 +38,16 @@ void ParseCommandLine(const CLIArgList& args, std::span<const CLIAction> actions
                       std::vector<CLIActionHit>* hits = nullptr);
 
 /**
+ * Writes the REX_ environment variables and the command line options that name a setting
+ * registered now at the default layer, the command line last. Aliases, the older options and
+ * refused values are skipped with no warning. ParseCommandLine and the environment read report
+ * them later.
+ *
+ * @param args The parsed command line.
+ */
+void ApplyEarlySettings(const CLIArgList& args);
+
+/**
  * Checks the actions an app declares.
  *
  * @param actions The declared actions.

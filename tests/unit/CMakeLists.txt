@@ -158,6 +158,7 @@ add_executable(
   base/process_resources_test.cpp
   base/host_file_io_test.cpp
   app/cli_action_test.cpp
+  app/early_settings_test.cpp
   base/cli_arg_list_test.cpp
   base/settings_test.cpp
   base/aliases_test.cpp

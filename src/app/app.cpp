@@ -320,6 +320,8 @@ Result<void> App::Init(const CLIArgList& args) {
     return Fail("settings", registered.error());
   }
   state.registered = true;
+  (void)REX_LOGGER();
+  rex::app::detail::ApplyEarlySettings(state.args);
 
   rex::Config config;
   config.modules = {"rexfilesystem", "rexhid", "rexapu",  "rexui",
