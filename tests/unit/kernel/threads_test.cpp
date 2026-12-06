@@ -29,6 +29,7 @@
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/heap.h>
 #include <rex/kernel/object/kernel_thread.h>
+#include <rex/kernel/object/object.h>
 #include <rex/kernel/types/status.h>
 
 #include "kernel_fixture.h"
@@ -848,3 +849,36 @@ REX_TEST_CASE("RtlRaiseException logs the record of an exception it does not han
   }));
 }
 #endif
+
+REX_TEST_CASE("XamTaskSchedule returns a task handle that XamTaskCloseHandle closes", "[kernel]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto release = std::make_shared<std::promise<void>>();
+    auto finished = std::make_shared<std::promise<void>>();
+    std::shared_future<void> released = release->get_future().share();
+    std::future<void> done = finished->get_future();
+    const u32 handle_ptr = c.Alloc(4);
+    c.Store32(handle_ptr, 0xFFFFFFFF);
+    REQUIRE(c.XAM("XamTaskSchedule",
+                  {Caller::start_thunk, Caller::RegisterBody([released, finished](Caller&) {
+                     released.wait();
+                     finished->set_value();
+                   }),
+                   0, handle_ptr}) == rex::kernel::X_STATUS_SUCCESS);
+    const u32 handle = c.Load32(handle_ptr);
+    const u32 object_ptr = c.Alloc(4);
+    CHECK(c.Kernel("ObReferenceObjectByHandle", {handle, 0, object_ptr}) ==
+          rex::kernel::X_STATUS_SUCCESS);
+    c.Kernel("ObDereferenceObject", {c.Load32(object_ptr)});
+
+    CHECK(c.XAM("XamTaskCloseHandle", {handle}) == rex::kernel::X_STATUS_SUCCESS);
+    CHECK(c.Kernel("ObReferenceObjectByHandle", {handle, 0, object_ptr}) ==
+          rex::kernel::X_STATUS_INVALID_HANDLE);
+    CHECK(c.XAM("XamTaskCloseHandle", {handle}) == rex::kernel::X_STATUS_INVALID_HANDLE);
+    CHECK(c.XAM("XamTaskCloseHandle", {rex::kernel::kHandleBase + 0x00FFFFFC}) ==
+          rex::kernel::X_STATUS_INVALID_HANDLE);
+
+    release->set_value();
+    CHECK(done.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+  });
+}
