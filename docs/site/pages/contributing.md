@@ -92,7 +92,7 @@ Four cache variables change the run. Set them at configure time, for example `-D
 - `REXTEST_BENCHMARK_FILTER` is the Catch2 test spec and defaults to `[benchmark]`. A filter that matches no case fails the target.
 - `REXTEST_BENCHMARK_SAMPLES` is the number of samples and defaults to 100.
 - `REXTEST_BENCHMARK_WARMUP_MS` is the warm up time of each benchmark in ms and defaults to 100. The warm up lets the CPU clock speed settle before the first sample. Keep it at or below 150. Catch2 fails a benchmark that needs more than 2^29 calls to fill the warm up, and the empty baseline cases, at 0.294 ns per call on an Apple M2, reach that count after 158 ms.
-- `REXTEST_BENCHMARK_HIGH_PRIORITY` runs `unit_tests` in the high priority class on Windows and defaults to `ON`, so background programs take less time from the run. Other systems ignore it.
+- `REXTEST_BENCHMARK_HIGH_PRIORITY` runs `unit_tests` in the high priority class on Windows, and at nice -10 on Linux when the user may lower the niceness, and defaults to `ON`, so background programs take less time from the run. macOS ignores it.
 
 When you write a benchmark:
 
@@ -115,7 +115,7 @@ A hot path is code that runs per call of a kernel export, per guest call, per wa
 
 A review checks every hot path change against this list.
 
-To compare a change with its base, run `rextest_benchmark_all` in two worktrees, one for each, and compare the CSV files with `tools/bench_compare.py`, as [Compare Two Builds](running-benchmarks.md#compare-two-builds) shows. Runs of the same code taken at different times on a shared host have differed by up to 2x. Alternate the two builds five times each, and the script reads each figure beside the baseline case of its own run.
+To compare a change with its base, run `rextest_benchmark_all` in two worktrees, one for each, and compare the CSV files with `tools/bench_compare.py`, as [Compare Two Builds](running-benchmarks.md#compare-two-builds) shows. Runs of the same code taken at different times on a shared host have differed by up to 2x. Alternate the two builds five times each, and the script reads each figure beside the baseline case of its own run. A change to the graphics drivers is also measured while a title runs, with the per frame counters. [Measure a Title End to End](running-benchmarks.md#measure-a-title-end-to-end) gives the settings and the steps on each test machine.
 
 ## Xenos GPU
 

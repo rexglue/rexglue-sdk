@@ -14,9 +14,11 @@ You do not need to build the SDK first. The commands below build a Release confi
 Other load on the machine changes the figures. Before the run:
 
 - Close other programs, and stop downloads and updates.
-- Plug in a laptop and select the high performance power mode. A balanced power plan parks idle cores, and a benchmark that wakes a waiting thread then measures the wake of the core.
+- Plug in a laptop and select the high performance power mode. A balanced power plan parks idle cores, and a benchmark that wakes a waiting thread then measures the wake of the core. On a Mac, turn Low Power Mode off.
 - Run without a debugger attached.
 - Leave the machine alone until the run ends.
+
+The run raises its own priority: the high priority class on Windows, and nice -10 on Linux when the user may lower the niceness. On macOS it runs at normal priority. The `priority` column of the CSV records it. [Notes for Each Machine](#notes-for-each-machine) has more steps for a laptop with two GPUs, the Steam Deck and a Mac.
 
 ## Run
 
@@ -45,11 +47,28 @@ Open the same shell you use to build the SDK, which is the x64 Developer PowerSh
     cmake --build out/build/mac-arm64 --config Release --target rextest_benchmark_all
     ```
 
-    On an Intel Mac, use `mac-amd64`.
+    A Mac with Apple silicon, such as an M2, uses `mac-arm64`. On an Intel Mac, use `mac-amd64`. It builds x86-64 code for x86-64-v3, so an Apple silicon Mac must not use it.
 
-Keep `--config Release` in the command. A Debug build prints a warning, and its figures do not reflect the speed of the SDK.
+Keep `--config Release` in the command. A Debug build prints a warning, and its figures do not reflect the speed of the SDK. Debug and RelWithDebInfo builds also update the performance counters of the GPU code, atomic adds that the GPU cases then time.
 
-The first run builds the SDK and the test programs, then runs every benchmark case. It takes about 15 to 25 minutes on a 6 core machine, most of it the build. A later run on the same build folder skips the build.
+The first run builds the SDK and the test programs, then runs every benchmark case of the system. It takes about 15 to 25 minutes on a 6 core machine, most of it the build. A later run on the same build folder skips the build.
+
+## The Benchmark Cases
+
+A test case tagged `[benchmark]` holds one or more benchmarks, and each benchmark is one row of the CSV. To list the cases of a build, run `unit_tests "[benchmark]" --list-tests` from the `out/<preset>/Release` folder of the checkout, for example `out/win-amd64/Release`. The cases tagged `[dxbc]` time the Direct3D 12 shader translator, which only Windows builds have. The `[base][thread]` yield cases run on macOS only. Every other case runs on Windows, Linux and macOS.
+
+### GPU Cases
+
+The GPU cases time code of the graphics drivers on the CPU alone, with no GPU and no title. Each serves the changes the table names: a change reports the figures of its cases before and after it. To run only the GPU cases, configure with `-DREXTEST_BENCHMARK_FILTER="[gpu][benchmark]"`.
+
+| Cases | What they time | Changes they serve |
+| --- | --- | --- |
+| The four `[shared_memory]` cases | `RequestRange` of valid ranges and of invalid ranges that upload, 4 and 16 valid ranges, alone and with one invalid page, in one batch and one by one, CPU writes that invalidate pages with and without watches, and requests on one thread while three other threads take write faults | A lock-free check for ranges that are all valid, exact invalidation of the written pages, one range request for each draw, and shared memory uploads before the main command buffer |
+| `SPIR-V translation of the synthetic corpus` | Translation of a vertex shader, of a pixel shader for host render targets and for fragment shader interlock (FSI), of a loop pixel shader for FSI, and of a corpus of 64 shaders on one thread | A late interlock and no depth code for FSI draws without depth, the MSAA sample count, render target formats and blending built into FSI shaders, and translation of the stored shaders on several threads at startup |
+| `DXBC translation of the synthetic corpus` | Translation of a vertex shader, of a pixel shader for render target views (RTV) and rasterizer ordered views (ROV), and of a loop pixel shader for ROV | A late interlock and no depth code for ROV draws without depth, and the MSAA sample count, render target formats and blending built into ROV shaders |
+| `Choosing whether to analyze a shader that is already analyzed` | The old and the new check on the draw path | None planned. It keeps the check that skips the analysis of an analyzed shader fast |
+
+Each case starts with a baseline, `baseline: an empty call` or a similar empty body, that no change alters, so a moved baseline shows that the machine was busy.
 
 ## The Result
 
@@ -94,7 +113,7 @@ A text field that holds a comma or a quote is in double quotes, as spreadsheets 
 
 ## Compare Two Builds
 
-To compare a change B with its base A, check out each in its own worktree and configure both build folders as above. Then run the benchmarks five times on each build, alternating them: A, B, A, B, until each build has five CSV files. Alternating spreads a slow minute of the machine over both builds. Each run is the build command of the [Run](#run) section, given in the worktree of that build. Leave the machine alone until the last run ends.
+To compare a change B with its base A, check out each in its own worktree and configure both build folders as above. Configure a worktree again with `cmake --fresh --preset <preset>` after you check out another commit in it, since the version of the build, which names its commit, is fixed when the folder is configured. Then run the benchmarks five times on each build, alternating them: A, B, A, B, until each build has five CSV files. Alternating spreads a slow minute of the machine over both builds. Each run is the build command of the [Run](#run) section, given in the worktree of that build. Leave the machine alone until the last run ends.
 
 Compare the two sets of files with Python 3.9 or later. The script needs no package. Quote the patterns, since the script expands them itself and PowerShell does not.
 
@@ -127,7 +146,7 @@ Send the CSV file to the person who requested the figures. The file holds no hos
 
 ## Counters CSV
 
-A program built on the SDK can also write one row of performance counters for each frame while a title runs. Set `--perf.counters_csv=<file>` on its command line. The folders of the file are created. The counters exist in Debug and RelWithDebInfo builds only, so a Release build writes no CSV and logs a warning when the setting is given. Counters cost a little time in those builds, so take speed figures of the SDK itself from the Release benchmarks above.
+A program built on the SDK can also write one row of performance counters for each frame while a title runs. Set `--perf.counters_csv=<file>` on its command line. The folders of the file are created. The counters, the run info file and the run limits below exist in Debug and RelWithDebInfo builds only. A Release build writes no CSV, ignores `perf.exit_after_seconds`, `perf.exit_after_frames`, `perf.wait_timing` and `perf.gpu_timing`, and logs a warning when one of these settings is given. Counters cost a little time in those builds, so take speed figures of the SDK itself from the Release benchmarks above.
 
 The first column is `frame_index`, which starts at 0. The other columns are the counters in the order they were registered. The header is written at the first frame and fixes the columns, so a counter registered later is not in the file, and the log names it.
 
@@ -136,7 +155,58 @@ The first column is `frame_index`, which starts at 0. The other columns are the 
 
 With `--perf.exit_after_seconds` or `--perf.exit_after_frames` the CSV is closed at the frame that meets the limit, so that frame is the last row, and the program then stops with exit code 0. Frames drawn while it shuts down are not written. With `--perf.exit_after_frames=<n>` alone the file has `n` rows.
 
-### Run info
+### Counters
+
+A counter counts what happened in one frame, unless the table marks it as a gauge, which keeps its value from frame to frame. A module adds its counters when it loads, so the columns of a file depend on the modules of the program. Both graphics drivers have every GPU column. A GPU counter marked Vulkan or Direct3D 12 is counted by that driver only and is 0 with the other.
+
+| Counter | Counted by | Meaning |
+| --- | --- | --- |
+| `frame_time_us` | GPU, both drivers | Microseconds between the last two frame ends of the command processor |
+| `fps` | GPU, both drivers | Frames a second from that interval, a whole number |
+| `draw_calls` | GPU, both drivers | Draws issued to the GPU |
+| `vertices_processed` | GPU, both drivers | Vertices of those draws, after the primitive processor |
+| `command_buffer_stalls` | GPU, both drivers | Waits of the command processor for the GPU to finish a submission. Vulkan does not count a submission that has already finished |
+| `texture_cache_hits` | GPU, Direct3D 12 | Texture bindings that reused the shader resource view (SRV) of a texture |
+| `texture_cache_misses` | GPU, Direct3D 12 | Texture bindings that created an SRV |
+| `pipeline_cache_hits` | GPU, both drivers | Draws that found a pipeline for their state |
+| `pipeline_cache_misses` | GPU, both drivers | Draws that found no pipeline and set one up |
+| `texture_descriptor_sets_written` | GPU, Vulkan | Texture and sampler descriptor sets written for draws |
+| `constants_descriptor_sets_written` | GPU, Vulkan | Constant buffer descriptor sets written for draws |
+| `descriptor_writes` | GPU, Vulkan | Descriptor writes in those constant buffer sets |
+| `transient_descriptor_sets` | GPU, Vulkan | Single transient descriptor sets allocated |
+| `shared_memory_upload_bytes` | GPU, both drivers | Bytes of guest memory uploaded to the GPU copy of guest memory |
+| `shared_memory_upload_ranges` | GPU, both drivers | Ranges of those uploads |
+| `shared_memory_write_invalidations` | GPU, both drivers | CPU writes that invalidated pages of the GPU copy of guest memory |
+| `vertex_fetch_range_requests` | GPU, both drivers | Requests of vertex buffer ranges for draws |
+| `pipelines_created_on_gpu_thread` | GPU, both drivers | Pipelines created on the command processor thread, which waits for them. Pipelines loaded from the pipeline storage at startup are not counted |
+| `gpu_submissions` | GPU, both drivers | Submissions to the GPU queue |
+| `render_passes_begun` | GPU, Vulkan | Render passes begun |
+| `render_targets_created` | GPU, both drivers | Host render targets created |
+| `render_targets_live` | GPU, both drivers | Gauge. Host render targets that exist |
+| `textures_loaded` | GPU, both drivers | Textures loaded from guest memory |
+| `texture_load_bytes` | GPU, both drivers | Bytes of those loads |
+| `texture_binding_resets` | GPU, both drivers | Resets of every texture binding after a texture became outdated |
+| `extent_estimator_vs_executions` | GPU, both drivers | Vertices whose vertex shader ran on the CPU to estimate the extent of a draw |
+| `async_placeholder_draws_skipped` | GPU, Vulkan | Draws skipped because their pipeline was still being compiled, with `gpu.xenos.async_shader_compilation` |
+| `frames_skipped_incomplete` | GPU, Vulkan | Frames not presented because they skipped such a draw, with `gpu.vulkan.async_skip_incomplete_frames` |
+| `cp_idle_us` | GPU, both drivers | With `perf.wait_timing`, microseconds the command processor waited for the title in its ring buffer idle loop |
+| `gpu_wait_us` | GPU, both drivers | With `perf.wait_timing`, microseconds the command processor waited for the GPU on submission fences |
+| `gpu_busy_us` | GPU, both drivers | With `perf.gpu_timing`, microseconds the GPU was busy with timed submissions |
+| `gpu_timed_submissions` | GPU, both drivers | With `perf.gpu_timing`, submissions whose GPU time is in `gpu_busy_us` |
+| `gpu_untimed_submissions` | GPU, both drivers | With `perf.gpu_timing`, submissions left out of `gpu_busy_us` |
+| `xma_frames_decoded` | kernel | XMA audio decode passes that did work |
+| `functions_dispatched` | kernel | Guest functions the host called |
+| `interrupt_dispatches` | kernel | Guest interrupt callbacks run |
+| `active_threads` | kernel | Gauge. Guest threads that have started and not exited |
+| `apc_queue_depth` | kernel | User APCs delivered to guest threads |
+| `critical_region_contentions` | kernel | Gauge. Not written yet, always 0 |
+| `critical_section_blocks` | kernel | Guest critical section waits that blocked after the spin |
+| `audio_frame_latency_us` | audio | Not written yet, always 0 |
+| `buffer_queue_depth` | audio | Not written yet, always 0 |
+
+The GPU time counters lag. The timestamps of a submission arrive up to about 3 frames after it, and `gpu_busy_us`, `gpu_timed_submissions` and `gpu_untimed_submissions` count in the frame that collects them, not in the frame that issued the work. So compare them as medians over many frames, never frame by frame. `gpu_busy_us` counts the time of overlapping submissions once, and leaves out the untimed submissions. [`perf.gpu_timing`](reference/cvars.md#perf) has the details.
+
+### Run Info
 
 Beside the CSV the program writes `<file>.info`, for example `counters.csv.info`. It is a CSV with the columns `key` and `value` that says how the run was set up, so two runs can be checked before they are compared. It is written at the first frame, once the graphics settings exist, and again when the CSV closes, at the run limit or when the program closes, if anything changed. It holds these rows, in this order:
 
@@ -147,12 +217,12 @@ Beside the CSV the program writes `<file>.info`, for example `counters.csv.info`
 - Keys the graphics and window drivers add, such as the device and the present mode.
 - `setting.<name>` for every setting that differs from its default. A path, and a text setting that accepts any text, is written as `<set>`, so the file holds no folder path, host name or user name.
 
-### Compare two builds with the counters
+### Compare Two Builds with the Counters
 
-Run each build five times, alternating them as in [Compare two builds](#compare-two-builds), each run with its own `--perf.counters_csv` file and the same settings, and stop each run with `--perf.exit_after_seconds` and `--perf.exit_after_frames`. Then compare the two sets of files:
+Run each build five times, alternating them as in [Compare Two Builds](#compare-two-builds), each run with its own `--perf.counters_csv` file and the same settings, and stop each run with `--perf.exit_after_seconds` and `--perf.exit_after_frames`. Then compare the two sets of files:
 
 ```
-python scripts/bench_compare.py counters --a "<A runs>/*/counters.csv" --b "<B runs>/*/counters.csv"
+python tools/bench_compare.py counters --a "<A runs>/*/counters.csv" --b "<B runs>/*/counters.csv"
 ```
 
 Each CSV needs its `.info` file beside it. Without it the script refuses the run, unless `--no-info` is given, which skips the setup check below. With `--no-info` the script still reads each `.info` file for its `gauges` row, and prints a warning for a file it cannot read.
@@ -196,3 +266,78 @@ The script refuses runs taken on different setups and ends with exit code 2. The
 - `gpu_timing`, which prints a warning when it differs.
 
 To compare two setups on purpose, name the key with `--vary <key>`, for example `--vary present_mode`, or a setting by its name, for example `--vary gpu.xenos.clear_memory_page_state`. The option can be repeated, and the header shows the values of each build. Every other difference is still refused. The script takes at most 12 runs for each build, and ends with exit code 1 on a usage or file error.
+
+## Measure a Title End to End
+
+The benchmarks above time parts of the SDK on the CPU. A change to the graphics drivers is also measured end to end: a title or a test program built on the SDK runs a fixed scene, writes the counters CSV, and stops itself, and `bench_compare.py counters` compares the runs. This section is the procedure for the four test machines, a Windows laptop with an NVIDIA RTX 3050, a Windows machine with an AMD Radeon RX 5700 XT, a Steam Deck and a MacBook Air M2. Any program that draws the same scene in every run will do.
+
+### Rules
+
+- Never compare the figures of two machines. A and B always run on the same machine, with the same graphics driver and the same render path. Across machines only the verdicts and the B/A ratios are compared.
+- The benchmarks of [Run](#run) run in Release on all four machines, with the cases of [The Benchmark Cases](#the-benchmark-cases) for each system: the DXBC case on the two Windows machines only, the yield cases on the M2 only. Keep the default warm up of 100 ms on the M2, since a longer one fails its empty baselines. Run on AC power everywhere.
+- Each file says where it was taken, in the machine columns of the rextest CSV and in the `.info` file of the counters CSV, and `bench_compare.py` refuses runs taken on different setups.
+
+### Launch Settings
+
+Give every run of A and B these settings, with its own folder for the CSV:
+
+```
+--gpu.vsync=false --gpu.frame_limit=0 --gpu.resolution_scale_x=1 --gpu.resolution_scale_y=1 --ui.fullscreen=false --ui.window_width=1280 --ui.window_height=720 --gpu.xenos.clear_memory_page_state=true --perf.counters_csv=<run folder>/counters.csv --perf.exit_after_seconds=41 --perf.exit_after_frames=400
+```
+
+- With both limits the run stops at the first frame where both are met. A fast run stops at 41 s. A run at 4 frames a second, as an FSI or ROV path can be, stops after 400 frames, about 100 s, which covers the 10 s the window skips and 300 frames.
+- The window of the comparison stays at its default, `--window 10:40 --min-frames 300 --min-fps 15`.
+- A hitch test, which measures shader and pipeline creation, also gives `--app.cache_root=<empty folder>`, with a new empty folder for every run, so no run finds the shaders and pipelines of an earlier run.
+- `--gpu.driver=d3d12` or `--gpu.driver=vulkan` picks the driver. `--gpu.d3d12.render_target_path=rtv` or `rov` and `--gpu.vulkan.render_target_path=fbo` or `fsi` pick the render path, which the `render_path` row of `.info` records as `rtv`, `rov`, `host_rt` or `fsi`.
+- `gpu_busy_us` and `gpu_wait_us` are the GPU figures on every vendor. They need `--perf.gpu_timing=true` and `--perf.wait_timing=true`, which are off by default. Give the same values to A and B.
+
+### Take and Compare the Runs
+
+1. Build A and B in RelWithDebInfo, each in its own worktree.
+2. Run A and B five times each, alternating them, with 15 s of idle time between two launches. Leave Tracy off: do not set `perf.profiler` and do not connect the Tracy profiler.
+3. Take a run again when its log has an error or a critical line, the GPU device was lost, the `gpu` row of its `.info` file names the wrong GPU, or its exit code is not 0.
+4. Compare the runs with `python tools/bench_compare.py counters --a ... --b ...`, as [Compare Two Builds with the Counters](#compare-two-builds-with-the-counters) shows.
+    - The counters of the workload, `draw_calls`, `vertices_processed` and each `--workload` counter, must be equal for A and B. Name a counter that the change alters by design with `--target`.
+    - `--metric` adds a verdict for one figure, for example `--metric total:pipelines_created_on_gpu_thread` for a change that creates fewer pipelines.
+    - `--vary <setting>` compares two values of one setting on one build, for example `--vary perf.gpu_timing`.
+
+A change to a GPU case of [The Benchmark Cases](#the-benchmark-cases) also reports the Release figures of its cases, taken as [Compare Two Builds](#compare-two-builds) shows, with the filter of its cases.
+
+### Render Paths on Each Machine
+
+| Machine | Paths |
+| --- | --- |
+| Windows laptop with an NVIDIA RTX 3050 | Direct3D 12 RTV and ROV, Vulkan host render targets and FSI |
+| Windows with an AMD Radeon RX 5700 XT | Direct3D 12 RTV and ROV, Vulkan host render targets, and Vulkan FSI if the AMD driver offers fragment shader interlock, which is not checked yet |
+| Steam Deck, Linux with RADV | Vulkan host render targets, and FSI if RADV offers it, which is not checked yet |
+| MacBook Air M2, macOS with MoltenVK | Vulkan host render targets only. MoltenVK has no geometry shaders, and the FSI path does not work there |
+
+### Notes for Each Machine
+
+- **Laptop with two GPUs (NVIDIA Optimus).** The automatic choice can take the integrated GPU. Pin the NVIDIA GPU with `--gpu.d3d12.adapter=<index>` and `--gpu.vulkan.device=<index>`, since the index differs between machines, and check that the `gpu` row of `.info` names it in every run.
+- **Steam Deck.** Use a native Linux build. Wine and Proton are not accepted, see [Benchmarks](contributing.md#benchmarks) in the contributing page. Fix the TDP limit and the GPU clock in the performance overlay, and turn the frame limit of gamescope off. Give `--ui.sdl.video_driver` the same value, such as `wayland` or `x11`, in every run, since the `sdl_video_driver` row of `.info` must match. The `driver_info` row holds the Mesa version, which must match as well.
+- **MacBook Air M2.** Turn Low Power Mode off and plug it in. It has no fan and slows down when it is hot, so let it cool down between runs, and check before each run that `pmset -g therm` reports no thermal or performance warning. Trust `gpu_busy_us` on the M2 only after it agreed once with an Xcode GPU trace of the same scene. When MoltenVK gives no usable timestamps, the `gpu_timing` row of `.info` is `unavailable`.
+
+### Check the Measurement on a New Machine
+
+Do this once on each machine, for each graphics driver, before you measure a change.
+
+1. Build with the preset of the machine and run ctest. Run `rextest_benchmark_all` with `-DREXTEST_BENCHMARK_FILTER="[gpu][benchmark]"`. The CSV files of all machines must join with the same header.
+2. Check that the measurement itself costs no measurable time. Compare these pairs, five runs of each, in RelWithDebInfo with Tracy off, on Direct3D 12 RTV and on Vulkan. Each must give `no regression`. A commit before the one that adds `perf.counters_csv` cannot be A, since it writes no CSV.
+    - Counters: A is the commit `feat(gpu): log the time taken to load the Vulkan pipeline storage`, B the commit `feat(gpu): add command processor idle and GPU wait time counters`, with `perf.wait_timing` off.
+    - Profiling scopes: A is the commit `feat(gpu): add command processor idle and GPU wait time counters`, B the commit `feat(gpu): add profiling scopes to the cache and draw paths`.
+    - GPU timing: one build, `--perf.gpu_timing=false` for A and `true` for B, compared with `--vary perf.gpu_timing`.
+    - Wait timing: one build, `--perf.wait_timing=false` for A and `true` for B, compared with `--vary perf.wait_timing`.
+3. Check the figures of a run:
+    - 1000000 divided by the median `frame_time_us` agrees with the frame rate the program shows.
+    - The median `gpu_busy_us` is at most the median `frame_time_us`.
+    - `gpu_untimed_submissions` is 0 after the first seconds.
+    - `draw_calls` in a frame is the same on Direct3D 12 and Vulkan, with `--gpu.xenos.async_shader_compilation=false`.
+    - With an empty `app.cache_root`, `async_placeholder_draws_skipped` and `frames_skipped_incomplete` are above 0 in the first frames and 0 later.
+    - With `perf.wait_timing` on, `cp_idle_us` plus `gpu_wait_us` is at most `frame_time_us`.
+4. With a Tracy build, take one capture and check that the profiling scopes of the cache and draw paths are in it.
+5. Record a baseline before the first change: five runs of each render path, and a comparison of `--gpu.xenos.clear_memory_page_state=true` for A against `false` for B with `--vary gpu.xenos.clear_memory_page_state`.
+
+### Tracy and Frame Times
+
+The fine-grained profiling scopes of the draw path are compiled into both graphics drivers in Debug and RelWithDebInfo builds. On Direct3D 12 this also compiles the scopes of the texture, pipeline and command list code, with one scope for each shader resource view, so Direct3D 12 captures taken now have other timings than captures taken before. While Tracy is off, each scope costs one check. A running Tracy changes the frame times, so never mix runs with Tracy into a frame time comparison.
