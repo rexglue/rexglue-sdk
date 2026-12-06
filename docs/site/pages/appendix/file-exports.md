@@ -35,6 +35,16 @@ This page lists how the kernel file exports, such as `NtCreateFile` and `NtQuery
 | The filesystem returns `kUnsupported` | `X_STATUS_NOT_IMPLEMENTED` |
 | The filesystem returns any other code | `X_STATUS_UNSUCCESSFUL` |
 
+## Read, Write and Move Status Codes
+
+These filesystem errors reach the game from exports other than `NtCreateFile`:
+
+| Export | Condition | Status |
+|---|---|---|
+| `NtReadFile`, `NtReadFileScatter` | The filesystem returns `kEndOfFile` for a read that starts at or past the end of the file | `X_STATUS_END_OF_FILE` |
+| `NtWriteFile` | The filesystem returns `kDiskFull` for a write that needs more space than the volume has left | `X_STATUS_DISK_FULL` |
+| `NtSetInformationFile` with a rename | The filesystem returns `kNotSameDevice` for a new name on another mount | `X_STATUS_NOT_SAME_DEVICE` |
+
 ## Dispositions
 
 The disposition of an open says what happens when the path exists and when it is absent. See [Disposition](../filesystem/filesystem.md#disposition) for the open options.
