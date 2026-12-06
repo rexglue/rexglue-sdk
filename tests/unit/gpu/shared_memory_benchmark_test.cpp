@@ -183,6 +183,7 @@ REX_TEST_CASE_METHOD(Fixture, "Shared memory requests of valid ranges and one in
   constexpr rex::u32 kInvalidPage = 0x02000000;
   const rex::u32 page_size = rex::u32{1} << shared.PageSizeLog2();
   std::vector<std::pair<rex::u32, rex::u32>> ranges;
+  ranges.reserve(kRangeCount);
   for (rex::u32 i = 0; i < kRangeCount; ++i) {
     ranges.emplace_back(0x01000000 + i * 0x100000, kRangeLength);
   }
