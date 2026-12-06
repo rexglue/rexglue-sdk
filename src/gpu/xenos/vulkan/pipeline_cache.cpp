@@ -900,6 +900,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
 
   auto it = pipelines_.find(description);
   if (it != pipelines_.end()) {
+    REX_PERF_INC("pipeline_cache_hits");
     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
     if (found_pipeline == VK_NULL_HANDLE) {
       PipelineCreationArguments creation_arguments;
@@ -920,6 +921,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
     return pipeline_out != VK_NULL_HANDLE && pipeline_layout_out != nullptr;
   }
 
+  REX_PERF_INC("pipeline_cache_misses");
   auto& pipeline = *pipelines_.emplace(description, Pipeline()).first;
   PipelineCreationArguments creation_arguments_real;
   if (!TryGetPipelineCreationArgumentsForDescription(description, &pipeline,

@@ -3852,6 +3852,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   if (primitive_processing_result.index_buffer_type ==
           PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
       shader_32bit_index_dma) {
+    REX_PERF_INC("draw_calls");
+    REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
     deferred_command_buffer_.CmdVkDraw(primitive_processing_result.host_draw_vertex_count, 1, 0, 0);
   } else {
     std::pair<VkBuffer, VkDeviceSize> index_buffer;
@@ -3883,6 +3885,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16
             ? VK_INDEX_TYPE_UINT16
             : VK_INDEX_TYPE_UINT32);
+    REX_PERF_INC("draw_calls");
+    REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
     deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
                                               0, 0, 0);
   }
@@ -4688,6 +4692,24 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     // Waiting on many fences in one call fails on some drivers, so wait in chunks.
     constexpr size_t kFenceWaitChunkSize = 32;
     const size_t fences_to_await = static_cast<size_t>(await_submission - submission_completed_);
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+    // submission_completed_ updates lazily, so poll to count only waits that block.
+    bool fences_pending = false;
+    for (size_t fences_polled = 0; fences_polled < fences_to_await;) {
+      const u32 poll_size =
+          static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_polled));
+      if (dfn.vkWaitForFences(device, poll_size,
+                              submissions_in_flight_fences_.data() + fences_polled, VK_TRUE,
+                              0) == VK_TIMEOUT) {
+        fences_pending = true;
+        break;
+      }
+      fences_polled += poll_size;
+    }
+    if (fences_pending) {
+      REX_PERF_INC("command_buffer_stalls");
+    }
+#endif
     while (fences_awaited < fences_to_await) {
       const u32 chunk_size =
           static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
