@@ -99,9 +99,14 @@ REX_TEST_CASE("A contended critical section reaches every waiter under a nonstop
     auto overlaps = std::make_shared<std::atomic<u32>>(0);
     auto foreign_owner = std::make_shared<std::atomic<u32>>(0);
     auto owner_rounds = std::make_shared<std::atomic<u32>>(0);
+    auto owner_entered = std::make_shared<std::atomic<bool>>(false);
     auto counts = std::make_shared<std::array<std::atomic<u32>, kWaiters>>();
-    const auto hold = [section, inside, overlaps, foreign_owner](Caller& t) {
+    const auto hold = [section, inside, overlaps, foreign_owner](
+                          Caller& t, std::atomic<bool>* entered = nullptr) {
       t.Kernel("RtlEnterCriticalSection", {section});
+      if (entered) {
+        entered->store(true);
+      }
       if (inside->fetch_add(1) != 0) {
         overlaps->fetch_add(1);
       }
@@ -111,12 +116,13 @@ REX_TEST_CASE("A contended critical section reaches every waiter under a nonstop
       inside->fetch_sub(1);
       t.Kernel("RtlLeaveCriticalSection", {section});
     };
-    const u32 owner = c.Spawn([stop, owner_rounds, hold](Caller& t) {
+    const u32 owner = c.Spawn([stop, owner_rounds, owner_entered, hold](Caller& t) {
       while (!stop->load()) {
-        hold(t);
+        hold(t, owner_entered.get());
         owner_rounds->fetch_add(1);
       }
     });
+    REQUIRE(WaitUntil([&] { return owner_entered->load(); }));
     std::vector<u32> waiters;
     waiters.reserve(kWaiters);
     for (int i = 0; i < kWaiters; ++i) {
