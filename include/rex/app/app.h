@@ -211,6 +211,11 @@ class REX_APP_API App : public SettingOwner {
    * window is open. Interfaces such as the file system factory answer through REX_INTERFACE. The
    * default returns an error that states the app declares a tool action and does not handle it.
    *
+   * Init logs a warning for each unknown setting name before this runs, and again after it for the
+   * names that became unknown during it, only when it returns exit code 0. A name logs once. An
+   * owner registered here can get the early warning for its names. A tool registers its owners in
+   * OnConfigure.
+   *
    * @param hit The tool action and the text given with it.
    * @return The exit code, which Shutdown returns, or an error, which fails Init and makes
    *         Shutdown return 1.

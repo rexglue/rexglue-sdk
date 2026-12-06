@@ -112,6 +112,7 @@ class ToolApp : public rex::test::ObjectApp<rex::app::App> {
   bool fail_tool = false;
   bool shutdown_in_configure = false;
   std::string warn_text;
+  std::vector<std::string> late_names;
   std::filesystem::path save_to;
 
   std::string tool_in_configure = "unset";
@@ -165,6 +166,9 @@ class ToolApp : public rex::test::ObjectApp<rex::app::App> {
     }
     if (!warn_text.empty()) {
       REXLOG_WARN("{}", warn_text);
+    }
+    for (const std::string& name : late_names) {
+      CHECK(REX_SETTINGS().SetText(rex::SettingLayer::kFile, name, "1").has_value());
     }
     if (!save_to.empty()) {
       saved = REX_SETTINGS().Save(save_to).has_value();
@@ -221,6 +225,19 @@ class TitleToolApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
     return 4;
   }
 };
+
+std::vector<std::string> WarningTexts(rex::log::LogCaptureSink& sink) {
+  std::vector<rex::log::CapturedMessage> entries;
+  sink.CopySince(0, entries);
+  std::vector<std::string> texts;
+  for (const auto& entry : entries) {
+    if (entry.level == rex::log::Level::kWarn &&
+        (entry.text.contains("unknown setting") || entry.text == "handler ran")) {
+      texts.push_back(entry.text);
+    }
+  }
+  return texts;
+}
 
 }  // namespace
 
@@ -448,5 +465,62 @@ REX_TEST_CASE("A tool run writes a reported error to stderr once", "[app]") {
   CHECK(rex::test::CountOf(capture.Err(), "write-docs could not be written") == 1);
   CHECK(capture.Out().empty());
   CHECK(g_boxes == 0);
+}
+#endif
+
+REX_TEST_CASE("A failed tool run reports an unknown setting before the handler and not after",
+              "[app]") {
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  ToolApp app;
+  app.code = 3;
+  app.warn_text = "handler ran";
+  app.late_names = {"late.thing"};
+  REQUIRE(app.Init(Args({"--write-docs", "--nope.thing=1"})));
+  CHECK(app.Shutdown() == 3);
+  sink_guard.Reset();
+  const std::vector<std::string> warnings = WarningTexts(sink);
+  REQUIRE(warnings.size() == 2);
+  CHECK(warnings[0].contains("unknown setting 'nope.thing' from CommandLine"));
+  CHECK(warnings[1] == "handler ran");
+}
+
+REX_TEST_CASE("A successful tool run reports a name that became unknown in the handler once",
+              "[app]") {
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  ToolApp app;
+  app.warn_text = "handler ran";
+  app.late_names = {"late.thing", "nope.thing"};
+  REQUIRE(app.Init(Args({"--write-docs", "--nope.thing=1"})));
+  CHECK(app.Shutdown() == 0);
+  sink_guard.Reset();
+  const std::vector<std::string> warnings = WarningTexts(sink);
+  REQUIRE(warnings.size() == 3);
+  CHECK(warnings[0].contains("unknown setting 'nope.thing' from CommandLine"));
+  CHECK(warnings[1] == "handler ran");
+  CHECK(warnings[2].contains("unknown setting 'late.thing' from Config"));
+}
+
+#if !defined(_WIN32)
+REX_TEST_CASE("A failed tool run ends on the error of the handler", "[app]") {
+  BoxScope boxes;
+  rex::test::TempFolder streams("rex_tool_streams_");
+  ToolApp app;
+  app.fail_tool = true;
+  rex::test::StreamCapture capture(streams.path);
+  REQUIRE(capture.IsStarted());
+  const bool started = static_cast<bool>(app.Init(Args({"--write-docs", "--nope.thing=1"})));
+  const int code = app.Shutdown();
+  capture.Stop();
+  CHECK_FALSE(started);
+  CHECK(code == 1);
+  const std::string err = capture.Err();
+  const size_t warning = err.find("unknown setting 'nope.thing'");
+  const size_t failure = err.rfind("write-docs could not be written");
+  REQUIRE(warning != std::string::npos);
+  REQUIRE(failure != std::string::npos);
+  CHECK(warning < failure);
+  CHECK(rex::test::CountOf(err, "unknown setting 'nope.thing'") == 1);
 }
 #endif

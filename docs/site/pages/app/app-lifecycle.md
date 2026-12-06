@@ -174,6 +174,8 @@ A command line with a tool action starts a tool run. `Init` runs the steps above
 
 A shutdown requested in `OnConfigure` or `OnAction` ends `Init` early as in a game run, and `OnToolAction` does not run.
 
+A tool run warns about each unknown setting name before `OnToolAction` runs. A name that becomes unknown while `OnToolAction` runs is reported after it, and only when it returns 0. Register the settings of a tool in `OnConfigure`.
+
 When `OnToolAction` returns an exit code, the app requests a shutdown with it and `Init` returns Ok. `Run` and `LaunchTitle` then return immediately, and `Shutdown` returns the code. When it returns an error, the app reports it once to standard error, `Init` returns the error and `Shutdown` returns 1. The default `OnToolAction` returns an error that states the app declares the tool action and does not handle it.
 
 `OnShutdown` runs after a successful `OnToolAction`, so it can read `FindToolAction`.

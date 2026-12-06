@@ -10,7 +10,9 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
+#include <string>
 #include <thread>
 
 #include "gpu/graphics_control.h"
@@ -164,6 +166,7 @@ struct App::State final : IAppInfo {
   bool init_done = false;
   bool headless = false;
   bool on_init_done = false;
+  std::set<std::string> reported_unknown;
   bool ended_early = false;
   i32 final_code = 0;
   AppSysRequirements needs;
@@ -558,12 +561,15 @@ Result<void> App::Init(const CLIArgList& args) {
   settings_control.Freeze(SettingMode::kInitOnly);
   state.phase = AppPhase::kRunning;
   if (state.tool) {
+    ReportUnknownSettings();
     auto code = OnToolAction(*state.tool);
     if (!code) {
       return Fail("OnToolAction", code.error());
     }
     state.on_init_done = true;
-    ReportUnknownSettings();
+    if (*code == 0) {
+      ReportUnknownSettings();
+    }
     rex::app::RequestShutdown(*code);
     return Ok();
   }
@@ -581,6 +587,9 @@ void App::ReportUnknownSettings() {
        state_->private_host->Get<ISettingsRegistryControl>()->TakeUnknown()) {
     if (unknown.layer == SettingLayer::kCommandLine || unknown.layer == SettingLayer::kFile ||
         unknown.layer == SettingLayer::kEnvironment) {
+      if (!state_->reported_unknown.insert(unknown.name).second) {
+        continue;
+      }
       REXLOG_WARN("unknown setting '{}' from {}", unknown.name,
                   unknown.layer == SettingLayer::kCommandLine ? "CommandLine"
                   : unknown.layer == SettingLayer::kFile      ? "Config"
