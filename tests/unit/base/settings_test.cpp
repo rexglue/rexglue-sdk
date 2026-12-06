@@ -113,6 +113,13 @@ class ModeOwner final : public rex::SettingOwner {
   REX_SETTING(rex::i32, live, 1, "Live");
 };
 
+class PendingPathOwner final : public rex::SettingOwner {
+ public:
+  PendingPathOwner() : SettingOwner("pend") {}
+  REX_SETTING(std::filesystem::path, root, "/a", "Root");
+  REX_SETTING(std::filesystem::path, folder, "{pend.root}/data", "Folder", rex::kRequiresRestart);
+};
+
 class PathOwner final : public rex::SettingOwner {
  public:
   PathOwner() : SettingOwner("tpath") {}
@@ -2167,4 +2174,29 @@ REX_TEST_CASE("settings: a date or time value in a config file gives a notice",
     }));
   }
   app.Finish();
+}
+
+REX_TEST_CASE("settings: GetPending returns the staged value", "[base][settings]") {
+  RunInInit([] {
+    ModeOwner modes;
+    REQUIRE(REX_SETTINGS().Register(modes));
+    CHECK(modes.restart.GetPending() == 5);
+    REQUIRE(modes.restart.Set(3));
+    CHECK(modes.restart.Get() == 5);
+    CHECK(modes.restart.GetPending() == 3);
+    REQUIRE(modes.live.Set(4));
+    CHECK(modes.live.Get() == 4);
+    CHECK(modes.live.GetPending() == 4);
+  });
+}
+
+REX_TEST_CASE("settings: GetPending resolves a path as Get does", "[base][settings]") {
+  RunInInit([] {
+    PendingPathOwner paths;
+    REQUIRE(REX_SETTINGS().Register(paths));
+    CHECK(paths.folder.GetPending() == paths.folder.Get());
+    REQUIRE(paths.folder.Set("{pend.root}/other"));
+    CHECK(paths.folder.Get() == std::filesystem::path("/a/data"));
+    CHECK(paths.folder.GetPending() == std::filesystem::path("/a/other"));
+  });
 }

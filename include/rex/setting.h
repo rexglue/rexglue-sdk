@@ -422,6 +422,13 @@ class Setting final : public SettingBase {
   T Get() const;
 
   /**
+   * Returns the value a kRequiresRestart setting takes on the next start, read under the value
+   * lock. Equal to Get() when no restart is pending. A path comes back with its {scope.name}
+   * references resolved, as Get returns it.
+   */
+  T GetPending() const;
+
+  /**
    * Stores a value at the title layer before launch, the runtime layer after.
    *
    * @return Ok, or the same errors as SetText.
@@ -799,6 +806,20 @@ T Setting<T>::Get() const {
     return detail::ResolveSettingPath(GetActive());
   } else {
     return GetActive();
+  }
+}
+
+template <typename T>
+T Setting<T>::GetPending() const {
+  T pending;
+  {
+    std::lock_guard lock(mutex_);
+    pending = staged_;
+  }
+  if constexpr (std::is_same_v<T, std::filesystem::path>) {
+    return detail::ResolveSettingPath(pending);
+  } else {
+    return pending;
   }
 }
 

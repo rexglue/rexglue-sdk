@@ -207,7 +207,7 @@ A setting with none of the traits below accepts writes at any time. The Settings
 
 - A `kInitOnly` setting (init only) is frozen once the systems have started, right before `OnInit`. Set it in the config file, the environment, the command line or `OnConfigure`. The `app` path settings, `hid.drivers`, `apu.driver`, `ui.driver` and `gpu.driver` are `kInitOnly`.
 - A `kLockedInGame` setting (locked in game) is frozen when `TitleRuntime::Launch` starts the game, and writable again once the game unloads.
-- A `kRequiresRestart` setting (requires restart) accepts writes at any time. Once the startup settings are frozen, a new value is pending. `Get()` keeps returning the old value until the next start of the program. Writing the value that `Get()` returns again clears the pending state. `Reset()` of such a setting makes the default pending in the same way.
+- A `kRequiresRestart` setting (requires restart) accepts writes at any time. Once the startup settings are frozen, a new value is pending. `Get()` keeps returning the old value until the next start of the program. `GetPending()` returns the value the next start uses. With nothing pending it returns the same value as `Get()`. Writing the value that `Get()` returns again clears the pending state. `Reset()` of such a setting makes the default pending in the same way.
 - A locked setting refuses every later write.
 
 ```mermaid
