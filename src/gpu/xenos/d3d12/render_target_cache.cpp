@@ -37,6 +37,9 @@
 #include <rex/string/text.h>
 #include "gpu/xenos/host/d3d12/d3d12_provider.h"
 #include "gpu/xenos/host/d3d12/d3d12_objects.h"
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+#include <rex/platform/perf.h>
+#endif
 
 namespace rex::gpu::d3d12 {
 
@@ -867,6 +870,9 @@ bool D3D12RenderTargetCache::Initialize() {
   }
 
   InitializeCommon();
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  rex::platform::SetRunInfo("render_path", path_ == Path::kPixelShaderInterlock ? "rov" : "rtv");
+#endif
 
   return true;
 }

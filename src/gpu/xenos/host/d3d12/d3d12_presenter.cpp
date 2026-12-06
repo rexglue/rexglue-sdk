@@ -25,6 +25,11 @@
 #include <rex/settings_registry.h>
 
 #include "gpu/xenos/host/present_policy.h"
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+#include <string>
+
+#include <rex/platform/perf.h>
+#endif
 
 namespace rex::gpu::d3d12 {
 
@@ -33,6 +38,19 @@ namespace shaders {
 #include "gpu/xenos/host/shaders/bytecode/d3d12_5_1/guest_output_bilinear_ps.h"
 #include "gpu/xenos/host/shaders/bytecode/d3d12_5_1/guest_output_triangle_strip_rect_vs.h"
 }  // namespace shaders
+
+namespace {
+
+PresentSync ChooseConnectionPresentSync(bool vsync, bool tearing_supported) {
+  const PresentSync sync = ChoosePresentSync(vsync, tearing_supported);
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  rex::platform::SetRunInfo("sync_interval", std::to_string(sync.sync_interval));
+  rex::platform::SetRunInfo("tearing", sync.allow_tearing ? "1" : "0");
+#endif
+  return sync;
+}
+
+}  // namespace
 
 D3D12Presenter::~D3D12Presenter() {
   paint_context_.AwaitSwapChainUsageCompletion();
@@ -62,8 +80,8 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& ne
   if (paint_context_.swap_chain) {
     if (was_paintable && paint_context_.swap_chain_width == new_swap_chain_width &&
         paint_context_.swap_chain_height == new_swap_chain_height) {
-      is_vsync_implicit_out = IsVsyncImplicit(
-          ChoosePresentSync(GetPaintConnectionVsync(), paint_context_.swap_chain_allows_tearing));
+      is_vsync_implicit_out = IsVsyncImplicit(ChooseConnectionPresentSync(
+          GetPaintConnectionVsync(), paint_context_.swap_chain_allows_tearing));
       return SurfacePaintConnectResult::kSuccessUnchanged;
     }
     paint_context_.AwaitSwapChainUsageCompletion();
@@ -177,8 +195,8 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(gpu::Surface& ne
         provider_.OffsetRTVDescriptor(rtv_heap_start, PaintContext::kRTVIndexSwapChainBuffer0 + i));
   }
 
-  is_vsync_implicit_out = IsVsyncImplicit(
-      ChoosePresentSync(GetPaintConnectionVsync(), paint_context_.swap_chain_allows_tearing));
+  is_vsync_implicit_out = IsVsyncImplicit(ChooseConnectionPresentSync(
+      GetPaintConnectionVsync(), paint_context_.swap_chain_allows_tearing));
   return SurfacePaintConnectResult::kSuccess;
 }
 
