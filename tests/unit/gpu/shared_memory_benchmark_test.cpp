@@ -13,12 +13,14 @@
 
 #include <catch2/benchmark/catch_benchmark.hpp>
 
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include <rex/types.h>
+#include <rex/utility.h>
 
 #include "fake_title_context.h"
 #include "gpu_test_doubles.h"
@@ -72,6 +74,84 @@ Row TimeRow(std::string_view name, const TestSharedMemory& shared, const FakeTit
   WARN(name << ": " << row.calls << " calls, " << row.work.uploads << " uploads, " << row.work.pages
             << " pages, " << locks_per_call << " write-watch locks per call");
   return row;
+}
+
+/** One-page watches on the first pages of a 64-page block, each with its own fired flag. */
+class BlockWatches {
+ public:
+  static constexpr rex::u32 kPages = 64;
+
+  BlockWatches(TestSharedMemory& shared, rex::u32 block_start)
+      : shared_(shared), block_start_(block_start), page_size_log2_(shared.PageSizeLog2()) {}
+
+  /** Watches pages 0 to count - 1 of the block. */
+  void Watch(const rex::ScopeGuard& lock, rex::u32 count) {
+    for (rex::u32 i = 0; i < count; ++i) {
+      fired_[i] = false;
+      handles_[i] = shared_.WatchMemoryRange(lock, block_start_ + (i << page_size_log2_),
+                                             rex::u32{1} << page_size_log2_, &SetFired, &fired_[i],
+                                             nullptr, 0);
+    }
+    count_ = count;
+  }
+
+  /** Removes the watches that did not fire and returns how many fired. */
+  rex::u32 UnwatchUnfired(const rex::ScopeGuard& lock) {
+    rex::u32 fired = 0;
+    for (rex::u32 i = 0; i < count_; ++i) {
+      if (fired_[i]) {
+        ++fired;
+      } else {
+        shared_.UnwatchMemoryRange(lock, handles_[i]);
+      }
+    }
+    count_ = 0;
+    return fired;
+  }
+
+  rex::u32 FiredCount() const {
+    rex::u32 fired = 0;
+    for (const bool flag : fired_) {
+      fired += flag ? 1 : 0;
+    }
+    return fired;
+  }
+
+  void ClearFired() {
+    for (bool& flag : fired_) {
+      flag = false;
+    }
+  }
+
+ private:
+  static void SetFired(void* context, void*, rex::u64, bool) {
+    *static_cast<bool*>(context) = true;
+  }
+
+  TestSharedMemory& shared_;
+  rex::u32 block_start_;
+  rex::u32 page_size_log2_;
+  bool fired_[kPages] = {};
+  rex::gpu::SharedMemory::WatchHandle handles_[kPages] = {};
+  rex::u32 count_ = 0;
+};
+
+/** Writes a whole watch bucket and returns how many watches of the sets were still registered. */
+rex::u32 CountLeftoverWatches(TestSharedMemory& shared, rex::u32 bucket_start,
+                              std::initializer_list<BlockWatches*> sets) {
+  constexpr rex::u32 kBucketSize = 0x400000;
+  for (BlockWatches* set : sets) {
+    set->ClearFired();
+  }
+  {
+    auto lock = shared.AcquireLock();
+    shared.OnPhysicalWrite({bucket_start, kBucketSize}, true);
+  }
+  rex::u32 leftover = 0;
+  for (const BlockWatches* set : sets) {
+    leftover += set->FiredCount();
+  }
+  return leftover;
 }
 
 }  // namespace
@@ -160,4 +240,81 @@ REX_TEST_CASE_METHOD(Fixture, "Shared memory requests of valid ranges and one in
         invalid_4_singles.work.pages * invalid_4.calls);
   CHECK(invalid_16.work.pages * invalid_16_singles.calls ==
         invalid_16_singles.work.pages * invalid_16.calls);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Shared memory write invalidations with watched pages",
+                     "[gpu][xenos][shared_memory][benchmark]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  title.SetLockingWriteWatches(true);
+  TestSharedMemory shared(title);
+
+  // Blocks K and K + 1 share one 4 MiB watch bucket with 4 KiB and 16 KiB pages.
+  constexpr rex::u32 kBucket = 0x04000000;
+  const rex::u32 page_size_log2 = shared.PageSizeLog2();
+  const rex::u32 page_size = rex::u32{1} << page_size_log2;
+  const rex::u32 block_k = kBucket;
+  const rex::u32 block_k1 = block_k + (BlockWatches::kPages << page_size_log2);
+  BlockWatches watches(shared, block_k);
+  BlockWatches elsewhere(shared, block_k1);
+
+  const auto write_page_0 = [&] {
+    auto lock = shared.AcquireLock();
+    return shared.OnPhysicalWrite({block_k, page_size}, false).length;
+  };
+  const auto watch_then_unwatch = [&] {
+    auto lock = shared.AcquireLock();
+    watches.Watch(lock, BlockWatches::kPages);
+    return watches.UnwatchUnfired(lock);
+  };
+  const auto watch_then_write = [&](rex::u32 count) {
+    auto lock = shared.AcquireLock();
+    watches.Watch(lock, count);
+    shared.OnPhysicalWrite({block_k, page_size}, false);
+    return watches.UnwatchUnfired(lock);
+  };
+
+  rex::u64 baseline_calls = 0;
+  BENCHMARK("baseline: an empty call") {
+    return ++baseline_calls;
+  };
+  BENCHMARK("OnPhysicalWrite of one page, no watches") {
+    return write_page_0();
+  };
+
+  {
+    auto lock = shared.AcquireLock();
+    elsewhere.Watch(lock, BlockWatches::kPages);
+  }
+  write_page_0();
+  CHECK(elsewhere.FiredCount() == 0);
+  BENCHMARK("OnPhysicalWrite of one page, 64 watches elsewhere in the bucket") {
+    return write_page_0();
+  };
+  {
+    auto lock = shared.AcquireLock();
+    CHECK(elsewhere.UnwatchUnfired(lock) == 0);
+  }
+  CHECK(CountLeftoverWatches(shared, kBucket, {&watches, &elsewhere}) == 0);
+
+  CHECK(watch_then_unwatch() == 0);
+  BENCHMARK("64 one-page watches in one block, then unwatch all") {
+    return watch_then_unwatch();
+  };
+  CHECK(CountLeftoverWatches(shared, kBucket, {&watches, &elsewhere}) == 0);
+
+  // With no GPU-written page in block K, the write widens to the whole block.
+  CHECK(watch_then_write(BlockWatches::kPages) == 64);
+  BENCHMARK("64 one-page watches in one block, no GPU-written page, then a write to page 0") {
+    return watch_then_write(BlockWatches::kPages);
+  };
+  CHECK(CountLeftoverWatches(shared, kBucket, {&watches, &elsewhere}) == 0);
+
+  // Page 32 is never invalidated below, so it stays GPU-written and stops the widening at page 31.
+  shared.RangeWrittenByGPU(block_k + (32 << page_size_log2), page_size);
+  CHECK(watch_then_write(32) == 32);
+  BENCHMARK("32 one-page watches on pages 0-31, a GPU-written page at 32, then a write to page 0") {
+    return watch_then_write(32);
+  };
+  CHECK(CountLeftoverWatches(shared, kBucket, {&watches, &elsewhere}) == 0);
 }
