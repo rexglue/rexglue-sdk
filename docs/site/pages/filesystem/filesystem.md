@@ -31,6 +31,7 @@ The provider type of a mount sets the layer its files come from:
 | `kSTFS` | `ContainerLayer` | An STFS or SVOD package. It never writes. |
 | `kDiscImage` | `ContainerLayer` | A GDFX disc image. It never writes. |
 | `kNull` | `NullLayer` | Empty files at the paths that the entry lists in `null_paths`. |
+| `kMemory` | `MemoryLayer` | Holds its files in host memory. They are gone when the mount is removed. |
 
 `IFile::View` returns the contents of a file as a span of memory, without a copy. It works on host files and on container files that are stored in one contiguous extent. The null layer has no `View`.
 

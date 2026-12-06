@@ -67,6 +67,16 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   [[nodiscard]] static Result<std::unique_ptr<Provider>> Create(
       const MountEntry& entry, const std::filesystem::path& scratch_root);
 
+  /**
+   * Builds a mount over one layer that the caller made.
+   *
+   * @param entry The mount entry. Its type and source are not read.
+   * @param base The layer. It takes the writes when it is writable and flags holds kWritable.
+   * @return The provider, or the error of the build.
+   */
+  [[nodiscard]] static Result<std::unique_ptr<Provider>> CreateWithLayer(
+      const MountEntry& entry, std::unique_ptr<Layer> base);
+
   [[nodiscard]] const MountEntry& GetEntry() const { return entry_; }
 
   [[nodiscard]] const std::string& GetMountPath() const { return entry_.path; }

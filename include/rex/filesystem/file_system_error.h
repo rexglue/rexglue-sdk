@@ -36,6 +36,7 @@ enum class FileSystemError : u8 {
   kIO,
   kSharingViolation, /**< Another open handle holds the file with sharing that refuses the open. */
   kNotSameDevice,    /**< A move names a path on another mount. */
+  kDiskFull,         /**< A write needs more space than the volume has left. */
 };
 
 /**

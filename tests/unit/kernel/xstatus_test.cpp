@@ -45,4 +45,6 @@ TEST_CASE("a file error maps to a failure status", "[xstatus]") {
         rex::kernel::X_STATUS_NO_MEMORY);
   CHECK(rex::kernel::ToXStatus(BuildError(FileSystemError::kIO, "x")) ==
         rex::kernel::X_STATUS_UNSUCCESSFUL);
+  CHECK(rex::kernel::ToXStatus(BuildError(FileSystemError::kDiskFull, "x")) ==
+        rex::kernel::X_STATUS_DISK_FULL);
 }

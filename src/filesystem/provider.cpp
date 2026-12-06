@@ -20,6 +20,7 @@
 #include "filesystem/container.h"
 #include "filesystem/container_layer.h"
 #include "filesystem/host_layer.h"
+#include "filesystem/memory_layer.h"
 #include "filesystem/null_layer.h"
 #include "filesystem/provider_layer.h"
 
@@ -148,6 +149,12 @@ Result<std::unique_ptr<Provider>> Provider::Create(const MountEntry& entry,
       provider->write_layer_ = writable ? 0 : kNoLayer;
       break;
     }
+    case ProviderType::kMemory: {
+      const bool writable = HasFlags(entry.flags, MountFlags::kWritable);
+      provider->layers_.push_back(std::make_unique<MemoryLayer>(MemoryLayerOptions{}));
+      provider->write_layer_ = writable ? 0 : kNoLayer;
+      break;
+    }
   }
   if (provider->layers_.empty()) {
     return Err<std::unique_ptr<Provider>>(BuildError(
@@ -174,8 +181,19 @@ Result<std::unique_ptr<Provider>> Provider::Create(const MountEntry& entry,
   } else if (read_only_base && !scratch_root.empty()) {
     REX_TRY_VOID(provider->AddWriteFolder(scratch_root, true));
   } else if (!entry.vfs_write_overlay.empty()) {
-    REXFS_WARN("the VFS write overlay of '{}' is ignored for a folder or null source", entry.path);
+    REXFS_WARN("the VFS write overlay of '{}' is ignored for a folder, null or memory source",
+               entry.path);
   }
+  REX_TRY_VOID(provider->Build());
+  return provider;
+}
+
+Result<std::unique_ptr<Provider>> Provider::CreateWithLayer(const MountEntry& entry,
+                                                            std::unique_ptr<Layer> base) {
+  auto provider = std::make_unique<Provider>(Key{}, entry);
+  const bool writable = base->IsWritable() && HasFlags(entry.flags, MountFlags::kWritable);
+  provider->layers_.push_back(std::move(base));
+  provider->write_layer_ = writable ? 0 : kNoLayer;
   REX_TRY_VOID(provider->Build());
   return provider;
 }

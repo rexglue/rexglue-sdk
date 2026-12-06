@@ -8,6 +8,7 @@ add_library(
   lzx.cpp
   node.cpp
   node_file.cpp
+  memory_layer.cpp
   null_layer.cpp
   provider.cpp
   provider_layer.cpp

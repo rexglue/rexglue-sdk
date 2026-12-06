@@ -36,11 +36,12 @@ enum class ProviderType : u8 {
   kDiscImage, /**< A GDFX disc image. */
   kNull,      /**< Answers a fixed list of paths with empty files. */
   kProvider,  /**< Serves the tree of an IFileSystemProvider that a project supplies. */
+  kMemory,    /**< Holds its files in host memory. They are gone when the mount is removed. */
 };
 
 enum class MountFlags : u8 {
   kNone = 0,     /**< Read only. */
-  kWritable = 1, /**< A host folder or null source accepts writes, creation and deletion. */
+  kWritable = 1, /**< A host folder, null or memory source accepts writes, creation and deletion. */
 };
 
 /**
@@ -82,7 +83,7 @@ struct MountEntry {
   std::string path; /**< Guest mount path, such as \\Device\\Cdrom0. */
   ProviderType type = ProviderType::kHostDirectory;
   std::filesystem::path
-      source; /**< Host folder or container file, empty for kNull and kProvider. */
+      source; /**< Host folder or container file, empty for kNull, kProvider and kMemory. */
   MountFlags flags = MountFlags::kNone;
   std::vector<std::string> null_paths;           /**< Paths the null provider answers. */
   std::shared_ptr<IFileSystemProvider> provider; /**< The tree served by kProvider. */

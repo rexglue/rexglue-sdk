@@ -66,7 +66,7 @@ LayerEntry MakeEntry(const FileStat& stat) {
 
 rex::Error ToFileSystemError(const rex::Error& error) {
   const auto code = static_cast<FileSystemError>(error.code);
-  if (code >= FileSystemError::kNotFound && code <= FileSystemError::kNotSameDevice &&
+  if (code >= FileSystemError::kNotFound && code <= FileSystemError::kDiskFull &&
       error.category == BuildError(code, std::string()).category) {
     return error;
   }
