@@ -2160,3 +2160,29 @@ REX_TEST_CASE("files: setting basic information keeps the attributes", "[kernel]
     CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
 }
+
+REX_TEST_CASE("files: IoDismountVolumeByFileHandle checks the handle and leaves the file readable",
+              "[kernel]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    CHECK(c.Kernel("ObCreateSymbolicLink", {AllocAnsi(c, "\\??\\cache:"),
+                                            AllocAnsi(c, "\\Device\\Harddisk0\\Cache0")}) == 0);
+    const u32 bytes = FillBytes(c, 16, 0x30);
+    WriteCacheFile(c, "cache:\\d.bin", bytes);
+    const u32 handle = CreateFileHandle(c, "cache:\\d.bin", kReadWriteAccess, 0, 1, 0x20);
+    CHECK(c.Kernel("IoDismountVolumeByFileHandle", {handle}) == rex::kernel::X_STATUS_SUCCESS);
+    const u32 read = c.Alloc(16);
+    CHECK(ReadAt(c, handle, read, 16, 0) == 0);
+    CHECK(ReadBytes(c, read, 16) == ReadBytes(c, bytes, 16));
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+    CHECK(c.Kernel("IoDismountVolumeByFileHandle", {handle}) == kInvalidHandle);
+
+    const u32 event_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateEvent", {event_ptr, 0, 0, 0}) == 0);
+    const u32 event = c.Load32(event_ptr);
+    CHECK(c.Kernel("IoDismountVolumeByFileHandle", {event}) ==
+          rex::kernel::X_STATUS_OBJECT_TYPE_MISMATCH);
+    CHECK(c.Kernel("NtClose", {event}) == 0);
+    CHECK(c.Kernel("ObDeleteSymbolicLink", {AllocAnsi(c, "\\??\\cache:")}) == 0);
+  });
+}

@@ -882,8 +882,15 @@ u32 IoCreateDevice_entry([[maybe_unused]] u32 device_struct, [[maybe_unused]] u3
   return X_STATUS_SUCCESS;
 }
 
+/** Checks the file handle. The mounts hold no cached copy of a volume to write back. */
 u32 IoDismountVolumeByFileHandle_entry(u32 handle) {
-  REX_KERNEL_STUB("IoDismountVolumeByFileHandle({:#x})", static_cast<u32>(handle));
+  auto& table = kernel::GetCurrent().GetObjectTable();
+  if (!table.Get(handle)) {
+    return X_STATUS_INVALID_HANDLE;
+  }
+  if (!table.Get<FileObject>(handle)) {
+    return X_STATUS_OBJECT_TYPE_MISMATCH;
+  }
   return X_STATUS_SUCCESS;
 }
 
