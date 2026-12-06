@@ -461,6 +461,43 @@ def test_a_setting_default_on_one_side_only_is_a_mismatch(tmp_path, capsys):
     assert "setting.gpu.vsync differs: A ['false'], B ['(default)']" in capsys.readouterr().err
 
 
+def test_a_counters_side_with_runs_of_two_builds_is_refused(tmp_path, capsys):
+    other_build = "build: rexglue-v0.13.0.48-dev.g4567def-win-amd64-RelWithDebInfo@20261207_1200"
+    paths_a = write_counters_side(tmp_path / "1", "a", [10000] * 4)
+    paths_a += write_counters_side(tmp_path / "2", "a", [10000], build=other_build)
+    paths_b = write_counters_side(tmp_path / "1", "b", [10000] * 5, build=other_build)
+    assert counters_main(paths_a, paths_b) == 2
+    error = capsys.readouterr().err
+    assert "a side holds runs of more than one build" in error
+    assert "build of A: ['0.13.0.47-dev.g0123abc', '0.13.0.48-dev.g4567def']" in error
+
+
+def test_an_unlisted_info_key_is_refused_unless_varied(tmp_path, capsys):
+    paths_a = write_counters_side(tmp_path, "a", [10000] * 5, extra_key="1")
+    paths_b = write_counters_side(tmp_path, "b", [10000] * 5, extra_key="2")
+    assert counters_main(paths_a, paths_b) == 2
+    assert "extra_key differs: A ['1'], B ['2']" in capsys.readouterr().err
+    assert counters_main(paths_a, paths_b, "--vary", "extra_key") == 0
+    output = capsys.readouterr().out
+    assert "varies extra_key: A 1 / B 2" in output
+    assert "matches no key" not in output
+    # A --vary name that matches no key only warns
+    assert counters_main(paths_a, paths_b, "--vary", "extra_key", "--vary", "no_such_key") == 0
+    assert "warning: --vary no_such_key matches no key of the run info" in (
+        capsys.readouterr().out
+    )
+
+
+def test_a_counters_file_in_both_sides_or_too_many_runs_is_a_usage_error(tmp_path, capsys):
+    paths_a = write_counters_side(tmp_path, "a", [10000] * 5)
+    paths_b = write_counters_side(tmp_path, "b", [10000] * 4) + paths_a[:1]
+    assert counters_main(paths_a, paths_b) == 1
+    assert "a file is in both A and B" in capsys.readouterr().err
+    paths_b = write_counters_side(tmp_path, "many", [10000] * 13, seconds=0.1)
+    assert counters_main(paths_a, paths_b) == 1
+    assert "B has 13 runs, the exact test takes at most 12" in capsys.readouterr().err
+
+
 def test_a_workload_mismatch_warns_and_target_excludes_it(tmp_path, capsys):
     counters = {"texture_cache_misses": 4}
     paths_a = write_counters_side(tmp_path / "1", "a", [10000] * 5, counters=counters)
