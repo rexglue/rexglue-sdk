@@ -1,0 +1,148 @@
+/**
+ * @file        tests/unit/gpu/dxbc_translator_test.cpp
+ * @brief       The DXBC translator builds in unit_tests and its shader code walks whole.
+ *
+ * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <cstring>
+#include <utility>
+#include <vector>
+
+#include <rex/settings_registry.h>
+#include <rex/types.h>
+#include <rex/xenos/state.h>
+#include <rex/xenos/ucode.h>
+
+#include "dxbc_translate_helpers.h"
+#include "gpu/xenos/format/dxbc.h"
+#include "gpu/xenos/xenos_settings.h"
+#include "ucode_corpus.h"
+
+namespace {
+
+using rex::u32;
+using rex::u8;
+
+struct XenosOwner : rex::gpu::XenosSettings {
+  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
+};
+
+/** A pixel shader of one exec_end that exports r0 to oC0. */
+std::vector<u32> TrivialPixelUcode() {
+  namespace detail = rex::test::ucode_corpus_detail;
+  return detail::AssembleExecs(
+      {detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 0)});
+}
+
+bool StartsWithDXBC(const std::vector<u8>& bytes) {
+  return bytes.size() >= 4 && std::memcmp(bytes.data(), "DXBC", 4) == 0;
+}
+
+/** A container of one SHEX chunk: custom data of one dword, then ret. */
+std::vector<u8> HandBuiltContainer() {
+  namespace dxbc = rex::gpu::dxbc;
+  const u32 code[] = {
+      dxbc::VersionToken(dxbc::ProgramType::kPixelShader, 5, 1),
+      6,
+      u32{std::to_underlying(dxbc::Opcode::kCustomData)} |
+          (u32{std::to_underlying(dxbc::CustomDataClass::kComment)} << 11),
+      3,
+      0x12345678,
+      dxbc::OpcodeToken(dxbc::Opcode::kRet, 0),
+  };
+  std::vector<u32> words(sizeof(dxbc::ContainerHeader) / sizeof(u32) + 1);
+  auto& header = *reinterpret_cast<dxbc::ContainerHeader*>(words.data());
+  header.InitializeIdentification();
+  header.blob_count = 1;
+  words.back() = static_cast<u32>(words.size() * sizeof(u32));
+  words.push_back(std::to_underlying(dxbc::BlobHeader::FourCC::kShaderEx));
+  words.push_back(sizeof(code));
+  words.insert(words.end(), std::begin(code), std::end(code));
+  reinterpret_cast<dxbc::ContainerHeader*>(words.data())->size_bytes =
+      static_cast<u32>(words.size() * sizeof(u32));
+  std::vector<u8> bytes(words.size() * sizeof(u32));
+  std::memcpy(bytes.data(), words.data(), bytes.size());
+  return bytes;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A trivial pixel shader translates to DXBC in RTV and ROV modes",
+              "[gpu][shader][dxbc]") {
+  XenosOwner settings;
+  const std::vector<u32> ucode = TrivialPixelUcode();
+  const std::vector<u8> rtv =
+      rex::test::TranslateDXBC(ucode, rex::xenos::ShaderType::kPixel, false, settings);
+  const std::vector<u8> rov =
+      rex::test::TranslateDXBC(ucode, rex::xenos::ShaderType::kPixel, true, settings);
+  CHECK(StartsWithDXBC(rtv));
+  CHECK(StartsWithDXBC(rov));
+
+  const rex::test::DXBCShaderStats rtv_stats = rex::test::WalkDXBCShader(rtv);
+  const rex::test::DXBCShaderStats rov_stats = rex::test::WalkDXBCShader(rov);
+  REQUIRE(rtv_stats.found);
+  REQUIRE(rov_stats.found);
+  CHECK(rtv_stats.instruction_count >= 1);
+  CHECK(rov_stats.instruction_count > rtv_stats.instruction_count);
+}
+
+REX_TEST_CASE("The DXBC walker counts every instruction of the chunk", "[gpu][shader][dxbc]") {
+  SECTION("a hand-built chunk with custom data") {
+    const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(HandBuiltContainer());
+    REQUIRE(stats.found);
+    CHECK(stats.instruction_count == 2);
+    CHECK(stats.length_dwords == 6);
+    CHECK(stats.walked_dwords == 6);
+    CHECK(stats.opcodes.at(u32{std::to_underlying(rex::gpu::dxbc::Opcode::kCustomData)}) == 1);
+    CHECK(stats.opcodes.at(u32{std::to_underlying(rex::gpu::dxbc::Opcode::kRet)}) == 1);
+  }
+
+  SECTION("translated shaders") {
+    XenosOwner settings;
+    const std::vector<u32> vertex = rex::test::BuildVertexUcode(16, 4);
+    const std::vector<u32> pixel = rex::test::BuildPixelUcode(4, 32);
+    const std::vector<u32> loop = rex::test::BuildLoopPixelUcode();
+    const struct {
+      const std::vector<u32>& ucode;
+      rex::xenos::ShaderType type;
+      bool rov;
+    } shaders[] = {
+        {vertex, rex::xenos::ShaderType::kVertex, false},
+        {pixel, rex::xenos::ShaderType::kPixel, false},
+        {pixel, rex::xenos::ShaderType::kPixel, true},
+        {loop, rex::xenos::ShaderType::kPixel, true},
+    };
+    for (const auto& shader : shaders) {
+      const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(
+          rex::test::TranslateDXBC(shader.ucode, shader.type, shader.rov, settings));
+      REQUIRE(stats.found);
+      CHECK(stats.length_dwords > 2);
+      CHECK(stats.walked_dwords == stats.length_dwords);
+      u32 counted = 0;
+      for (const auto& [opcode, count] : stats.opcodes) {
+        counted += count;
+      }
+      CHECK(counted == stats.instruction_count);
+    }
+  }
+
+  SECTION("a cut chunk stops short") {
+    std::vector<u8> bytes = HandBuiltContainer();
+    // The custom data claims 9 dwords, past the end of the chunk.
+    const size_t custom_length = bytes.size() - 3 * sizeof(u32);
+    const u32 length = 9;
+    std::memcpy(bytes.data() + custom_length, &length, sizeof(length));
+    const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(bytes);
+    REQUIRE(stats.found);
+    CHECK(stats.instruction_count == 0);
+    CHECK(stats.walked_dwords < stats.length_dwords);
+  }
+}

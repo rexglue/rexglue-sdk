@@ -324,6 +324,26 @@ target_sources(
           $<TARGET_OBJECTS:rexfilesystem-objects>
 )
 
+# The DXBC translator, which the D3D12 driver builds into its own module.
+if (REXGLUE_GPU_D3D12)
+  set(_dxbc_checksum ${PROJECT_SOURCE_DIR}/thirdparty/dxbc/DXBCChecksum.cpp)
+  target_sources(
+    unit_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_alu.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_fetch.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_memexport.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_om.cpp
+            ${_dxbc_checksum}
+            gpu/dxbc_translator_test.cpp
+  )
+  target_include_directories(unit_tests PRIVATE ${PROJECT_SOURCE_DIR})
+  set_source_files_properties(
+    ${_dxbc_checksum} PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS -w
+  )
+endif ()
+
 # The module object files are shared with the DLLs, so they mark the symbols of the other modules as
 # imported, and this link finds them local.
 if (MSVC)
