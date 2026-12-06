@@ -41,7 +41,7 @@ class PerfSettings final : public SettingOwner {
   REX_SETTING(f64, exit_after_seconds, 0.0,
               "Stop the run after this many seconds from the first frame, 0 for no limit. Needs a "
               "build with perf counters",
-              Range{0, 86400}, kInitOnly);
+              Range{0.0, 86400.0}, kInitOnly);
   REX_SETTING(u32, exit_after_frames, 0,
               "Stop the run after this many frames, 0 for no limit. Needs a build with perf "
               "counters",
