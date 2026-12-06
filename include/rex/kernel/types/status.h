@@ -168,7 +168,8 @@ namespace rex::kernel {
  *
  * @param error An error built by StatusError or by filesystem::BuildError.
  * @param unsupported The status for the filesystem code kUnsupported.
- * @return The code of a TitleRuntime error, otherwise the status of the filesystem code.
+ * @return The code of a TitleRuntime error, otherwise the status of the filesystem code. A runtime
+ *         error whose code is a success or information status returns X_STATUS_UNSUCCESSFUL.
  */
 [[nodiscard]] REX_API X_STATUS ToXStatus(const rex::Error& error,
                                          X_STATUS unsupported = X_STATUS_NOT_IMPLEMENTED);
