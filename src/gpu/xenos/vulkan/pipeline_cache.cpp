@@ -527,6 +527,7 @@ void VulkanPipelineCache::ShutdownShaderStorage() {
 }
 
 void VulkanPipelineCache::EndSubmission() {
+  REX_PROFILE_SCOPE("gpu");
   if (storage_.shader_file_flush_needed || storage_.pipeline_file_flush_needed) {
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
@@ -1011,6 +1012,7 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
 
 bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& translator,
                                                   VulkanShader::VulkanTranslation& translation) {
+  REX_PROFILE_SCOPE("gpu");
   VulkanShader& shader = static_cast<VulkanShader&>(translation.GetShader());
 
   if (!translator.TranslateAnalyzedShader(translation)) {

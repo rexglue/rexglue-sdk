@@ -2879,6 +2879,7 @@ bool VulkanCommandProcessor::PushImageMemoryBarrier(
 }
 
 bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
+  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(submission_open_);
   SplitPendingBarrier();
   if (pending_barriers_.empty()) {
@@ -3082,6 +3083,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
 }
 
 void VulkanCommandProcessor::EndRenderPass() {
+  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(submission_open_);
   if (!in_render_pass_) {
     return;
@@ -4719,20 +4721,23 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     const bool time_wait = fences_pending && wait_timing_;
     const u64 wait_start = time_wait ? rex::Clock::GetHostTickCount() : 0;
 #endif
-    while (fences_awaited < fences_to_await) {
-      const u32 chunk_size =
-          static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
-      VkResult wait_result = dfn.vkWaitForFences(
-          device, chunk_size, submissions_in_flight_fences_.data() + fences_awaited, VK_TRUE,
-          UINT64_MAX);
-      if (wait_result != VK_SUCCESS) {
-        REXGPU_ERROR("Failed to await submission completion Vulkan fences");
-        if (wait_result == VK_ERROR_DEVICE_LOST) {
-          device_lost_ = true;
+    {
+      REX_PROFILE_SCOPE("gpu");
+      while (fences_awaited < fences_to_await) {
+        const u32 chunk_size =
+            static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
+        VkResult wait_result = dfn.vkWaitForFences(
+            device, chunk_size, submissions_in_flight_fences_.data() + fences_awaited, VK_TRUE,
+            UINT64_MAX);
+        if (wait_result != VK_SUCCESS) {
+          REXGPU_ERROR("Failed to await submission completion Vulkan fences");
+          if (wait_result == VK_ERROR_DEVICE_LOST) {
+            device_lost_ = true;
+          }
+          break;
         }
-        break;
+        fences_awaited += chunk_size;
       }
-      fences_awaited += chunk_size;
     }
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
     if (time_wait) {
@@ -4971,6 +4976,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 }
 
 bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+  REX_PROFILE_SCOPE("gpu");
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();

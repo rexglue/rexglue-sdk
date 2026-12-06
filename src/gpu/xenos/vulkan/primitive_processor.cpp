@@ -18,6 +18,7 @@
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/primitive_processor.h"
 #include <rex/logging/log_category.h>
+#include <rex/platform/perf.h>
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 
 namespace rex::gpu::vulkan {
@@ -90,6 +91,7 @@ void VulkanPrimitiveProcessor::CompletedSubmissionUpdated() {
 }
 
 void VulkanPrimitiveProcessor::BeginSubmission() {
+  REX_PROFILE_SCOPE("gpu");
   if (builtin_index_buffer_upload_ != VK_NULL_HANDLE &&
       builtin_index_buffer_upload_submission_ == UINT64_MAX) {
     // No deferred barriers needed, the index buffer is unused and the upload is written first.
@@ -113,6 +115,7 @@ void VulkanPrimitiveProcessor::BeginSubmission() {
 }
 
 void VulkanPrimitiveProcessor::BeginFrame() {
+  REX_PROFILE_SCOPE("gpu");
   frame_index_buffer_pool_->Reclaim(command_processor_.GetCompletedFrame());
 }
 
@@ -121,6 +124,7 @@ void VulkanPrimitiveProcessor::EndSubmission() {
 }
 
 void VulkanPrimitiveProcessor::EndFrame() {
+  REX_PROFILE_SCOPE("gpu");
   ClearPerFrameCache();
   frame_index_buffers_.clear();
 }
@@ -191,6 +195,7 @@ bool VulkanPrimitiveProcessor::InitializeBuiltinIndexBuffer(
 void* VulkanPrimitiveProcessor::RequestHostConvertedIndexBufferForCurrentFrame(
     xenos::IndexFormat format, u32 index_count, bool coalign_for_simd,
     u32 coalignment_original_address, size_t& driver_handle_out) {
+  REX_PROFILE_SCOPE("gpu");
   size_t index_size = format == xenos::IndexFormat::kInt16 ? sizeof(u16) : sizeof(u32);
   VkBuffer buffer;
   VkDeviceSize offset;

@@ -2956,6 +2956,7 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
 
 void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
   auto wait_for_fence_event = [this]() {
+    REX_PROFILE_SCOPE("gpu");
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
     const u64 wait_start = wait_timing_ ? rex::Clock::GetHostTickCount() : 0;
 #endif
@@ -3212,6 +3213,7 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
 }
 
 bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
+  REX_PROFILE_SCOPE("gpu");
   const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
 
   if (submission_open_ && !command_allocator_writable_first_) {
