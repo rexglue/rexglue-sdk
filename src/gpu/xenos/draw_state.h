@@ -178,9 +178,10 @@ REX_GPU_XENOS_API bool IsPixelShaderNeededWithRasterization(const Shader& shader
 
 struct REX_GPU_XENOS_API HostViewport {
   /**
-   * Offset of the viewport from the render target origin in pixels.
+   * Offset of the viewport from the render target origin in pixels, which can be negative, down to
+   * the negative of the maximum viewport size.
    */
-  u32 xy_offset[2];
+  i32 xy_offset[2];
   /** Extent can be 0 for an empty viewport, which hosts without empty viewports scissor out. */
   u32 xy_extent[2];
   f32 z_min;

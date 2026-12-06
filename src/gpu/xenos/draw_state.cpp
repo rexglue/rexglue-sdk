@@ -212,12 +212,13 @@ void GetHostViewport(const XenosSettings& settings, const xenos::RegisterFile& r
       f32 scale_axis = scale_xy[i];
       f32 scale_axis_abs = std::abs(scale_xy[i]);
       f32 axis_max_unscaled_float = static_cast<f32>(xy_max_unscaled[i]);
-      u32 axis_0_int = static_cast<u32>(
-          rex::clamp_float(offset_axis - scale_axis_abs, 0.0f, axis_max_unscaled_float));
-      u32 axis_1_int = static_cast<u32>(
-          rex::clamp_float(offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float));
-      u32 axis_extent_int = axis_1_int - axis_0_int;
-      viewport_info_out.xy_offset[i] = axis_0_int * axis_resolution_scale;
+      i32 axis_1_int = static_cast<i32>(std::floor(
+          rex::clamp_float(offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float)));
+      i32 axis_0_int = static_cast<i32>(std::floor(rex::clamp_float(
+          offset_axis - scale_axis_abs, static_cast<f32>(axis_1_int) - axis_max_unscaled_float,
+          axis_max_unscaled_float)));
+      u32 axis_extent_int = axis_1_int > 0 ? static_cast<u32>(axis_1_int - axis_0_int) : 0;
+      viewport_info_out.xy_offset[i] = axis_0_int * static_cast<i32>(axis_resolution_scale);
       viewport_info_out.xy_extent[i] = axis_extent_int * axis_resolution_scale;
       f32 ndc_scale_axis;
       f32 ndc_offset_axis;
@@ -646,37 +647,49 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
         (UINT32_C(1) << xenos::GetTextureTiledYBaseGranularityLog2(
              static_cast<bool>(rb_copy_dest_info.copy_dest_array), bpp_log2)) -
         1;
+    u32 dest_addr_base = rb_copy_dest_base;
+    u32 dest_addr_x0 = static_cast<u32>(x0);
+    u32 dest_addr_y0 = static_cast<u32>(y0);
+    if (!rb_copy_dest_info.copy_dest_array) {
+      u32 dest_macro_tile_bytes_log2 = 2 * xenos::kTextureTileWidthHeightLog2 + bpp_log2;
+      u32 dest_macro_phase = (rb_copy_dest_base & (xenos::kTextureSubresourceAlignmentBytes - 1)) >>
+                             dest_macro_tile_bytes_log2;
+      dest_addr_base -= dest_macro_phase << dest_macro_tile_bytes_log2;
+      dest_addr_x0 += dest_macro_phase << xenos::kTextureTileWidthHeightLog2;
+    }
+    u32 dest_addr_x1 = dest_addr_x0 + static_cast<u32>(x1 - x0);
+    u32 dest_addr_y1 = dest_addr_y0 + static_cast<u32>(y1 - y0);
+    copy_dest_base_adjusted = dest_addr_base;
     info_out.copy_dest_coordinate_info.offset_x_div_8 =
-        (static_cast<u32>(x0) & dest_base_relative_x_mask) >> xenos::kResolveAlignmentPixelsLog2;
+        (dest_addr_x0 & dest_base_relative_x_mask) >> xenos::kResolveAlignmentPixelsLog2;
     info_out.copy_dest_coordinate_info.offset_y_div_8 =
-        (static_cast<u32>(y0) & dest_base_relative_y_mask) >> xenos::kResolveAlignmentPixelsLog2;
-    u32 dest_base_x = static_cast<u32>(x0) & ~dest_base_relative_x_mask;
-    u32 dest_base_y = static_cast<u32>(y0) & ~dest_base_relative_y_mask;
+        (dest_addr_y0 & dest_base_relative_y_mask) >> xenos::kResolveAlignmentPixelsLog2;
+    u32 dest_base_x = dest_addr_x0 & ~dest_base_relative_x_mask;
+    u32 dest_base_y = dest_addr_y0 & ~dest_base_relative_y_mask;
     if (rb_copy_dest_info.copy_dest_array) {
       copy_dest_base_adjusted += xenos::GetTiledOffset3D(
           static_cast<i32>(dest_base_x), static_cast<i32>(dest_base_y), 0,
           rb_copy_dest_pitch.copy_dest_pitch, rb_copy_dest_pitch.copy_dest_height, bpp_log2);
       copy_dest_extent_start =
-          rb_copy_dest_base +
-          xenos::GetTiledAddressLowerBound3D(
-              static_cast<u32>(x0), static_cast<u32>(y0), rb_copy_dest_info.copy_dest_layer,
-              rb_copy_dest_pitch.copy_dest_pitch, rb_copy_dest_pitch.copy_dest_height, bpp_log2);
-      copy_dest_extent_end = rb_copy_dest_base + xenos::GetTiledAddressUpperBound3D(
-                                                     static_cast<u32>(x1), static_cast<u32>(y1),
-                                                     rb_copy_dest_info.copy_dest_layer + 1,
-                                                     rb_copy_dest_pitch.copy_dest_pitch,
-                                                     rb_copy_dest_pitch.copy_dest_height, bpp_log2);
+          dest_addr_base + xenos::GetTiledAddressLowerBound3D(
+                               dest_addr_x0, dest_addr_y0, rb_copy_dest_info.copy_dest_layer,
+                               rb_copy_dest_pitch.copy_dest_pitch,
+                               rb_copy_dest_pitch.copy_dest_height, bpp_log2);
+      copy_dest_extent_end =
+          dest_addr_base + xenos::GetTiledAddressUpperBound3D(
+                               dest_addr_x1, dest_addr_y1, rb_copy_dest_info.copy_dest_layer + 1,
+                               rb_copy_dest_pitch.copy_dest_pitch,
+                               rb_copy_dest_pitch.copy_dest_height, bpp_log2);
     } else {
       copy_dest_base_adjusted +=
           xenos::GetTiledOffset2D(static_cast<i32>(dest_base_x), static_cast<i32>(dest_base_y),
                                   rb_copy_dest_pitch.copy_dest_pitch, bpp_log2);
-      copy_dest_extent_start =
-          rb_copy_dest_base +
-          xenos::GetTiledAddressLowerBound2D(static_cast<u32>(x0), static_cast<u32>(y0),
-                                             rb_copy_dest_pitch.copy_dest_pitch, bpp_log2);
-      copy_dest_extent_end = rb_copy_dest_base + xenos::GetTiledAddressUpperBound2D(
-                                                     static_cast<u32>(x1), static_cast<u32>(y1),
-                                                     rb_copy_dest_pitch.copy_dest_pitch, bpp_log2);
+      copy_dest_extent_start = dest_addr_base + xenos::GetTiledAddressLowerBound2D(
+                                                    dest_addr_x0, dest_addr_y0,
+                                                    rb_copy_dest_pitch.copy_dest_pitch, bpp_log2);
+      copy_dest_extent_end = dest_addr_base + xenos::GetTiledAddressUpperBound2D(
+                                                  dest_addr_x1, dest_addr_y1,
+                                                  rb_copy_dest_pitch.copy_dest_pitch, bpp_log2);
     }
   } else {
     REXGPU_ERROR("Tried to resolve to format {}, which is not a ColorFormat",
