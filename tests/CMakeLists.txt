@@ -168,7 +168,7 @@ set(REXTEST_BENCHMARK_WARMUP_MS
     CACHE STRING "Warm up time in ms that the rextest_benchmark_all target gives each benchmark"
 )
 option(REXTEST_BENCHMARK_HIGH_PRIORITY
-       "Run the rextest_benchmark_all target in the high priority class on Windows" ON
+       "Run the rextest_benchmark_all target at high priority on Windows and nice -10 on Linux" ON
 )
 
 # Runs every benchmark with full sampling and writes the CSV file the benchmarks page lists

@@ -59,7 +59,7 @@ The CSV file has one header row and one row for each benchmark.
 
 | Column | Meaning |
 | --- | --- |
-| `schema` | Version of the column layout, 1 for this layout |
+| `schema` | Version of the column layout, 2 for this layout |
 | `test_case` | Name of the Catch2 test case |
 | `benchmark` | Name of the benchmark inside the test case |
 | `samples` | Number of samples taken |
@@ -68,16 +68,26 @@ The CSV file has one header row and one row for each benchmark.
 | `mean_low_ns` | Lower bound of the confidence interval of the mean, in nanoseconds |
 | `mean_high_ns` | Upper bound of the confidence interval of the mean, in nanoseconds |
 | `std_dev_ns` | Standard deviation in nanoseconds |
+| `outlier_variance` | Share of the variance that comes from outliers, from 0 to 1, as Catch2 reports it |
+| `outliers_low_severe` | Samples far below the others |
+| `outliers_high_severe` | Samples far above the others |
 | `config` | Build configuration, which is `Release` for useful figures |
 | `commit` | Short commit hash of the checkout, empty when the folder is not a git checkout |
+| `commit_dirty` | 1 when tracked files differ from the commit, 0 when they do not, empty without git |
 | `sdk_version` | Version string of the SDK build |
 | `compiler` | Compiler name and version |
 | `os` | Operating system name |
 | `os_version` | Operating system release |
+| `os_build` | Build of the system: the build number on Windows, the distribution, its version or build and the kernel on Linux, and the build version on macOS |
 | `arch` | CPU architecture of the operating system |
+| `arch_norm` | The architecture as `x86_64` or `arm64` on every system |
 | `cpu` | Name of the processor, or `unknown` when the system gives none |
 | `logical_cores` | Number of logical cores |
 | `memory_mb` | Installed memory in megabytes |
+| `priority` | `high` for the high priority class on Windows, `nice-10` when Linux allowed nice -10, otherwise `normal` |
+| `power_source` | `ac` or `battery`. A run on battery prints a warning |
+| `power_profile` | The power plan and its overlay on Windows, the platform profile and the GPU power level on Linux, `low_power` or `normal` on macOS |
+| `cpu_governor` | CPU frequency governor of the first core on Linux, `n/a` elsewhere |
 | `run_utc` | Start time of the run in UTC |
 
 A text field that holds a comma or a quote is in double quotes, as spreadsheets expect.
