@@ -145,16 +145,17 @@ if (NOT EXISTS "${XML_FILE}")
   message(FATAL_ERROR "unit_tests wrote no XML file at ${XML_FILE}")
 endif ()
 
-# Returns the text of an XML attribute value with its entities decoded
+# Returns the text of an XML attribute value with its entities decoded. The list markers go first,
+# since the semicolon of an entity is a marker until then.
 function (decode_xml text out_var)
+  string(REPLACE "<LB>" "[" text "${text}")
+  string(REPLACE "<RB>" "]" text "${text}")
+  string(REPLACE "<SEMI>" ";" text "${text}")
   string(REPLACE "&lt;" "<" text "${text}")
   string(REPLACE "&gt;" ">" text "${text}")
   string(REPLACE "&quot;" "\"" text "${text}")
   string(REPLACE "&apos;" "'" text "${text}")
   string(REPLACE "&amp;" "&" text "${text}")
-  string(REPLACE "<LB>" "[" text "${text}")
-  string(REPLACE "<RB>" "]" text "${text}")
-  string(REPLACE "<SEMI>" ";" text "${text}")
   set(${out_var}
       "${text}"
       PARENT_SCOPE
