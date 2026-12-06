@@ -12,137 +12,184 @@
 # cpu column is the registry value of the processor name on Windows, the first model name line of
 # /proc/cpuinfo on Linux and the sysctl brand string on macOS. The schema column is 1. Raise it
 # whenever a column is added, removed or renamed.
+#
+# The parse only mode turns an existing Catch2 XML file into the CSV and runs and probes nothing:
+#   cmake -DINPUT_XML=<xml> -DCSV_OUT=<csv> -DCONFIG=<config> -DSDK_VERSION=<version>
+#         -DCOMPILER=<text> [-DHOST_OVERRIDE_<NAME>=<text>]... -P rextest_benchmark.cmake
+# NAME is COMMIT, RUN_UTC, CPU, LOGICAL_CORES, MEMORY_MB, OS, OS_VERSION or ARCH. A host column
+# without its override is unknown, and the commit column is empty.
 
 if (NOT DEFINED CMAKE_SCRIPT_MODE_FILE)
   message(FATAL_ERROR "rextest_benchmark.cmake runs only as a script, with -P")
 endif ()
 
-foreach (
-  _required IN
-  ITEMS UNIT_TESTS
-        CONFIG
-        OUTPUT_DIR
-        SOURCE_DIR
-        FILTER
-        SAMPLES
-        SDK_VERSION
-        COMPILER
-)
+if (DEFINED INPUT_XML)
+  set(PARSE_ONLY TRUE)
+  set(REQUIRED_ARGS CONFIG SDK_VERSION COMPILER INPUT_XML CSV_OUT)
+else ()
+  set(PARSE_ONLY FALSE)
+  set(REQUIRED_ARGS
+      UNIT_TESTS
+      CONFIG
+      OUTPUT_DIR
+      SOURCE_DIR
+      FILTER
+      SAMPLES
+      SDK_VERSION
+      COMPILER
+  )
+endif ()
+foreach (_required IN LISTS REQUIRED_ARGS)
   if (NOT DEFINED ${_required})
     message(
       FATAL_ERROR
         "usage: -DUNIT_TESTS=<exe> -DCONFIG=<config> -DOUTPUT_DIR=<folder> -DSOURCE_DIR=<folder> "
         "-DFILTER=<filter> -DSAMPLES=<count> -DSDK_VERSION=<version> -DCOMPILER=<text> "
-        "-P rextest_benchmark.cmake"
+        "-P rextest_benchmark.cmake\n"
+        "or: -DINPUT_XML=<xml> -DCSV_OUT=<csv> -DCONFIG=<config> -DSDK_VERSION=<version> "
+        "-DCOMPILER=<text> [-DHOST_OVERRIDE_<NAME>=<text>]... -P rextest_benchmark.cmake"
     )
   endif ()
 endforeach ()
-
-if (NOT EXISTS "${UNIT_TESTS}")
-  message(FATAL_ERROR "unit_tests is not built: ${UNIT_TESTS}")
-endif ()
 
 if (CONFIG STREQUAL "Debug")
   message(STATUS "Warning: Debug figures do not describe the speed of the SDK, use Release")
 endif ()
 
-set(COMMIT "")
-find_program(GIT_TOOL git)
-if (GIT_TOOL)
-  execute_process(
-    COMMAND "${GIT_TOOL}" rev-parse --short HEAD
-    WORKING_DIRECTORY "${SOURCE_DIR}"
-    OUTPUT_VARIABLE COMMIT
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    RESULT_VARIABLE GIT_RESULT
-    ERROR_QUIET
-  )
-  if (NOT GIT_RESULT EQUAL 0)
-    set(COMMIT "")
+if (PARSE_ONLY)
+  set(XML_FILE "${INPUT_XML}")
+  set(CSV_FILE "${CSV_OUT}")
+  if (NOT EXISTS "${XML_FILE}")
+    message(FATAL_ERROR "no XML file at ${XML_FILE}")
   endif ()
-endif ()
-
-string(TIMESTAMP RUN_UTC "%Y-%m-%dT%H:%M:%SZ" UTC)
-string(REGEX REPLACE "[-:]" "" RUN_STAMP "${RUN_UTC}")
-if (COMMIT STREQUAL "")
-  set(NAME_COMMIT nogit)
+  set(COMMIT "")
+  if (DEFINED HOST_OVERRIDE_COMMIT)
+    set(COMMIT "${HOST_OVERRIDE_COMMIT}")
+  endif ()
+  # Each override sets the variable of its column
+  foreach (
+    _override IN
+    ITEMS RUN_UTC:RUN_UTC
+          CPU:HOST_CPU
+          LOGICAL_CORES:HOST_LOGICAL_CORES
+          MEMORY_MB:HOST_MEMORY_MB
+          OS:HOST_OS
+          OS_VERSION:HOST_OS_VERSION
+          ARCH:HOST_ARCH
+  )
+    string(REPLACE ":" ";" _pair "${_override}")
+    list(GET _pair 0 _name)
+    list(GET _pair 1 _variable)
+    if (DEFINED HOST_OVERRIDE_${_name})
+      set(${_variable} "${HOST_OVERRIDE_${_name}}")
+    else ()
+      set(${_variable} unknown)
+    endif ()
+  endforeach ()
 else ()
-  set(NAME_COMMIT "${COMMIT}")
-endif ()
-set(FILE_STEM "${OUTPUT_DIR}/rextest-benchmark-${NAME_COMMIT}-${CONFIG}-${RUN_STAMP}")
-set(XML_FILE "${FILE_STEM}.xml")
-set(CSV_FILE "${FILE_STEM}.csv")
-file(MAKE_DIRECTORY "${OUTPUT_DIR}")
+  if (NOT EXISTS "${UNIT_TESTS}")
+    message(FATAL_ERROR "unit_tests is not built: ${UNIT_TESTS}")
+  endif ()
 
-# The CPU name comes from the system, since the query of CMake gives a core count and a family text
-set(HOST_CPU "")
-if (CMAKE_HOST_WIN32)
-  cmake_host_system_information(
-    RESULT HOST_CPU QUERY WINDOWS_REGISTRY "HKLM/HARDWARE/DESCRIPTION/System/CentralProcessor/0"
-                          VALUE "ProcessorNameString" ERROR_VARIABLE CPU_ERROR
+  set(COMMIT "")
+  find_program(GIT_TOOL git)
+  if (GIT_TOOL)
+    execute_process(
+      COMMAND "${GIT_TOOL}" rev-parse --short HEAD
+      WORKING_DIRECTORY "${SOURCE_DIR}"
+      OUTPUT_VARIABLE COMMIT
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      RESULT_VARIABLE GIT_RESULT
+      ERROR_QUIET
+    )
+    if (NOT GIT_RESULT EQUAL 0)
+      set(COMMIT "")
+    endif ()
+  endif ()
+
+  string(TIMESTAMP RUN_UTC "%Y-%m-%dT%H:%M:%SZ" UTC)
+  string(REGEX REPLACE "[-:]" "" RUN_STAMP "${RUN_UTC}")
+  if (COMMIT STREQUAL "")
+    set(NAME_COMMIT nogit)
+  else ()
+    set(NAME_COMMIT "${COMMIT}")
+  endif ()
+  set(FILE_STEM "${OUTPUT_DIR}/rextest-benchmark-${NAME_COMMIT}-${CONFIG}-${RUN_STAMP}")
+  set(XML_FILE "${FILE_STEM}.xml")
+  set(CSV_FILE "${FILE_STEM}.csv")
+  file(MAKE_DIRECTORY "${OUTPUT_DIR}")
+
+  # The CPU name comes from the system, since the query of CMake gives a core count and a family
+  # text
+  set(HOST_CPU "")
+  if (CMAKE_HOST_WIN32)
+    cmake_host_system_information(
+      RESULT HOST_CPU QUERY WINDOWS_REGISTRY "HKLM/HARDWARE/DESCRIPTION/System/CentralProcessor/0"
+                            VALUE "ProcessorNameString" ERROR_VARIABLE CPU_ERROR
+    )
+  elseif (CMAKE_HOST_APPLE)
+    execute_process(
+      COMMAND sysctl -n machdep.cpu.brand_string
+      OUTPUT_VARIABLE HOST_CPU
+      ERROR_QUIET
+    )
+  elseif (EXISTS /proc/cpuinfo)
+    file(
+      STRINGS /proc/cpuinfo CPU_LINES
+      REGEX "^model name"
+      LIMIT_COUNT 1
+    )
+    string(REGEX REPLACE "^[^:]*:" "" HOST_CPU "${CPU_LINES}")
+  endif ()
+  string(REGEX REPLACE " +" " " HOST_CPU "${HOST_CPU}")
+  string(STRIP "${HOST_CPU}" HOST_CPU)
+  if (HOST_CPU STREQUAL "")
+    set(HOST_CPU unknown)
+  endif ()
+  cmake_host_system_information(RESULT HOST_LOGICAL_CORES QUERY NUMBER_OF_LOGICAL_CORES)
+  cmake_host_system_information(RESULT HOST_MEMORY_MB QUERY TOTAL_PHYSICAL_MEMORY)
+  cmake_host_system_information(RESULT HOST_OS QUERY OS_NAME)
+  cmake_host_system_information(RESULT HOST_OS_VERSION QUERY OS_RELEASE)
+  cmake_host_system_information(RESULT HOST_ARCH QUERY OS_PLATFORM)
+
+  if (NOT DEFINED WARMUP_MS)
+    set(WARMUP_MS 100)
+  endif ()
+  set(RUN_COMMAND
+      "${UNIT_TESTS}" "${FILTER}" --benchmark-samples "${SAMPLES}" --benchmark-warmup-time
+      "${WARMUP_MS}" --reporter console --reporter "xml::out=${XML_FILE}"
   )
-elseif (CMAKE_HOST_APPLE)
+  if (HIGH_PRIORITY AND CMAKE_HOST_WIN32)
+    # start waits for unit_tests in the console and passes on its exit code. Its first quoted
+    # argument is the window title.
+    list(
+      PREPEND
+      RUN_COMMAND
+      cmd
+      /c
+      start
+      "rextest benchmark"
+      /b
+      /wait
+      /high
+    )
+  endif ()
+
+  get_filename_component(UNIT_TESTS_DIR "${UNIT_TESTS}" DIRECTORY)
+  set(ENV{SDL_ASSERT} always_ignore)
   execute_process(
-    COMMAND sysctl -n machdep.cpu.brand_string
-    OUTPUT_VARIABLE HOST_CPU
-    ERROR_QUIET
+    COMMAND ${RUN_COMMAND}
+    WORKING_DIRECTORY "${UNIT_TESTS_DIR}"
+    RESULT_VARIABLE RUN_RESULT
   )
-elseif (EXISTS /proc/cpuinfo)
-  file(
-    STRINGS /proc/cpuinfo CPU_LINES
-    REGEX "^model name"
-    LIMIT_COUNT 1
-  )
-  string(REGEX REPLACE "^[^:]*:" "" HOST_CPU "${CPU_LINES}")
-endif ()
-string(REGEX REPLACE " +" " " HOST_CPU "${HOST_CPU}")
-string(STRIP "${HOST_CPU}" HOST_CPU)
-if (HOST_CPU STREQUAL "")
-  set(HOST_CPU unknown)
-endif ()
-cmake_host_system_information(RESULT HOST_LOGICAL_CORES QUERY NUMBER_OF_LOGICAL_CORES)
-cmake_host_system_information(RESULT HOST_MEMORY_MB QUERY TOTAL_PHYSICAL_MEMORY)
-cmake_host_system_information(RESULT HOST_OS QUERY OS_NAME)
-cmake_host_system_information(RESULT HOST_OS_VERSION QUERY OS_RELEASE)
-cmake_host_system_information(RESULT HOST_ARCH QUERY OS_PLATFORM)
-
-if (NOT DEFINED WARMUP_MS)
-  set(WARMUP_MS 100)
-endif ()
-set(RUN_COMMAND
-    "${UNIT_TESTS}" "${FILTER}" --benchmark-samples "${SAMPLES}" --benchmark-warmup-time
-    "${WARMUP_MS}" --reporter console --reporter "xml::out=${XML_FILE}"
-)
-if (HIGH_PRIORITY AND CMAKE_HOST_WIN32)
-  # start waits for unit_tests in the console and passes on its exit code. Its first quoted argument
-  # is the window title.
-  list(
-    PREPEND
-    RUN_COMMAND
-    cmd
-    /c
-    start
-    "rextest benchmark"
-    /b
-    /wait
-    /high
-  )
-endif ()
-
-get_filename_component(UNIT_TESTS_DIR "${UNIT_TESTS}" DIRECTORY)
-set(ENV{SDL_ASSERT} always_ignore)
-execute_process(
-  COMMAND ${RUN_COMMAND}
-  WORKING_DIRECTORY "${UNIT_TESTS_DIR}"
-  RESULT_VARIABLE RUN_RESULT
-)
-if (NOT RUN_RESULT EQUAL 0)
-  message(
-    FATAL_ERROR "unit_tests failed with ${RUN_RESULT} for the filter '${FILTER}' with no CSV file"
-  )
-endif ()
-if (NOT EXISTS "${XML_FILE}")
-  message(FATAL_ERROR "unit_tests wrote no XML file at ${XML_FILE}")
+  if (NOT RUN_RESULT EQUAL 0)
+    message(
+      FATAL_ERROR "unit_tests failed with ${RUN_RESULT} for the filter '${FILTER}' with no CSV file"
+    )
+  endif ()
+  if (NOT EXISTS "${XML_FILE}")
+    message(FATAL_ERROR "unit_tests wrote no XML file at ${XML_FILE}")
+  endif ()
 endif ()
 
 # Returns the text of an XML attribute value with its entities decoded. The list markers go first,

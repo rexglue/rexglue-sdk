@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Catch2TestRun name="unit_tests.exe" rng-seed="2287133832" xml-format-version="3" catch2-version="3.12.0" filters="&quot;RequestRange of valid and invalid ranges\, with the work counted&quot;,&quot;Choosing whether to analyze a shader that is already analyzed&quot;">
+  <TestCase name="RequestRange of valid and invalid ranges, with the work counted" tags="[benchmark][gpu][shared_memory][xenos]" filename="tests/unit/gpu/xenos_base_test.cpp" line="282">
+    <BenchmarkResults name="baseline: an empty call" samples="20" resamples="100000" iterations="42402" clockResolution="14.3275" estimatedDuration="0">
+      <!-- All values in nano seconds -->
+      <mean value="0.268572" lowerBound="0.258077" upperBound="0.286142" ci="0.95"/>
+      <standardDeviation value="0.030413" lowerBound="0.0192016" upperBound="0.0481668" ci="0.95"/>
+      <outliers variance="0.484769" lowMild="0" lowSevere="0" highMild="1" highSevere="1"/>
+    </BenchmarkResults>
+    <BenchmarkResults name="RequestRange, invalid 64 KiB range that uploads" samples="20" resamples="100000" iterations="669" clockResolution="14.3275" estimatedDuration="280980">
+      <!-- All values in nano seconds -->
+      <mean value="19.2496" lowerBound="19.0703" upperBound="19.7877" ci="0.95"/>
+      <standardDeviation value="0.727539" lowerBound="0.0651554" upperBound="1.44235" ci="0.95"/>
+      <outliers variance="0.0945308" lowMild="0" lowSevere="5" highMild="0" highSevere="2"/>
+    </BenchmarkResults>
+    <Warning filename="tests/unit/gpu/xenos_base_test.cpp" line="322">
+      valid range: 16797635 calls, 0 uploads; invalid 64 KiB: 16790595 calls, 16790595 succeeded, 268649520 pages uploaded; invalid 4 KiB: 16792135 calls, 16792135 pages uploaded
+    </Warning>
+    <OverallResult success="true" skips="0"/>
+  </TestCase>
+  <TestCase name="Choosing [whether; to analyze, a &quot;shader&quot;] that is already analyzed" tags="[benchmark][gpu][shader]" filename="tests/unit/gpu/draw_path_benchmark_test.cpp" line="47">
+    <BenchmarkResults name="new: IsUcodeAnalyzed() and return" samples="20" resamples="100000" iterations="9039" clockResolution="14.3275" estimatedDuration="180780">
+      <!-- All values in nano seconds -->
+      <mean value="1.59122" lowerBound="1.58679" upperBound="1.59619" ci="0.95"/>
+      <standardDeviation value="0.0107688" lowerBound="0.00864061" upperBound="0.0146247" ci="0.95"/>
+      <outliers variance="0.0475" lowMild="0" lowSevere="0" highMild="0" highSevere="0"/>
+    </BenchmarkResults>
+    <Warning filename="tests/unit/gpu/draw_path_benchmark_test.cpp" line="73">
+      shader analyzed: 1, dump_shaders length: 0, old calls: 16793715, new calls: 134398507. This times the two operations the function chooses between, not the pipeline cache call.
+    </Warning>
+    <OverallResult success="true" skips="0"/>
+  </TestCase>
+  <OverallResults successes="5" failures="0" expectedFailures="0" skips="0"/>
+  <OverallResultsCases successes="2" failures="0" expectedFailures="0" skips="0"/>
+</Catch2TestRun>
