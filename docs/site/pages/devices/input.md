@@ -57,7 +57,7 @@ The keyboard and mouse can stand in for a gamepad, or reach the game as a keyboa
 - With `hid.mnk_mode` on, the keyboard and mouse gamepad, a virtual gamepad on user 0, maps keys to buttons and sticks through the `hid.keybind_*` settings. `hid.mnk_mouse` moves the right stick with the mouse.
 - With `hid.mnk_passthrough` on, the game gets a keyboard device that sends the raw keystrokes, even when `hid.mnk_mode` is on. User 0 then stays free for a gamepad.
 
-The keyboard and mouse gamepad reads neutral while the window has no focus or an overlay holds the mouse. Gamepads keep reporting.
+The keyboard and mouse gamepad reads neutral while the window has no focus or an overlay holds the mouse. Gamepads read neutral while the window has no focus, and their presses are discarded, unless `hid.background_input` is on. A button held when focus returns reads held immediately.
 
 ### Key Bindings
 

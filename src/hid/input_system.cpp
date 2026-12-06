@@ -233,7 +233,11 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
     if (!state) {
       continue;
     }
-    if (key.source == keyboard_mouse_source && !IsActive()) {
+    const bool neutral = key.source == keyboard_mouse_source
+                             ? !IsActive()
+                             : !focused.load(std::memory_order_relaxed) &&
+                                   !owner.GetSettings().background_input.Get();
+    if (neutral) {
       *state = rex::hid::PadState{};
     }
     active.Observe(user, key, *state);
@@ -245,7 +249,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
         break;
       }
     }
-    if (ui_blocks.load() == 0 && !(key.source == keyboard_mouse_source && !IsActive())) {
+    if (ui_blocks.load() == 0 && !neutral) {
       presses[user] |= pressed;
     }
     if (!any) {

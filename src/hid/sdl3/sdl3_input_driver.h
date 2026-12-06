@@ -22,7 +22,6 @@
 #include <rex/driver_registration.h>
 #include <rex/driver_module.h>
 #include <rex/setting.h>
-#include <rex/utility.h>
 
 namespace rex::hid::sdl3 {
 
@@ -34,8 +33,6 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
  public:
   REX_SETTING(std::filesystem::path, mappings_file, "{app.root}/gamecontrollerdb.txt",
               "SDL gamepad mappings file", kInitOnly);
-  REX_SETTING(bool, background_events, false,
-              "Pads keep working while the window does not have focus");
 
   SDL3InputDriver();
 
@@ -54,7 +51,6 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
  private:
   struct State;
   std::shared_ptr<State> state_;
-  ScopeGuard background_watch_;
 };
 
 class SDL3InputProvider final : public IModule, public IDriverModule {

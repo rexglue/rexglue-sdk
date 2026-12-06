@@ -113,6 +113,7 @@ Every program has these settings. Declared by [`InputSettings`](../devices/input
 | `hid.shared_pads` | `bool` | `false` | init only | Every input device goes to user 0. |
 | `hid.vibration` | `bool` | `true` |  | Allow vibration. |
 | `hid.guide_button` | `bool` | `false` |  | Pass the guide button to the game. |
+| `hid.background_input` | `bool` | `false` |  | Gamepads deliver input while the window does not have focus. Off, every gamepad reads neutral without focus and its presses are discarded. The keyboard and mouse gamepad reads neutral without focus at either value. |
 | `hid.left_stick_deadzone` | `f64` | `0.0` |  | Stick movement inside this fraction of full travel is ignored. 0.0 to 0.99. |
 | `hid.right_stick_deadzone` | `f64` | `0.0` |  | Stick movement inside this fraction of full travel is ignored. 0.0 to 0.99. |
 | `hid.mnk_mode` | `bool` | `false` |  | Keyboard and mouse act as a gamepad. |
@@ -152,7 +153,6 @@ These settings exist while the SDL3 input driver is selected. Declared by `SDL3I
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `hid.sdl.mappings_file` | `path` | `"{app.root}/gamecontrollerdb.txt"` | init only | SDL gamepad mappings file. |
-| `hid.sdl.background_events` | `bool` | `false` | | Pads keep working while the window does not have focus. |
 
 ### gpu
 
@@ -489,6 +489,7 @@ Console commands run from the console overlay. They have dotted names like setti
 | `xenos.vulkan_sparse_shared_memory` | `gpu.vulkan.sparse_shared_memory` |
 | `xenos.vulkan_cube_map_edge_filtering_off` | `gpu.vulkan.cube_map_edge_filtering_off` |
 | `hid.mappings_file` | `hid.sdl.mappings_file` |
+| `hid.sdl.background_events` | `hid.background_input` |
 | `ui.video_driver` | `ui.sdl.video_driver` |
 | `paths.game_data_root` | `title.game_root` |
 | `paths.user_data_root` | `app.user_root` |

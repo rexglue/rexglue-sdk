@@ -13,7 +13,6 @@
 #include <vector>
 
 #include <SDL3/SDL_gamepad.h>
-#include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_joystick.h>
 
 #include <rex/driver.h>
@@ -110,7 +109,6 @@ REX_TEST_CASE_METHOD(Fixture,
 
 REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it makes",
                      "[hid][sdl3]") {
-  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
   auto driver = Create();
   REQUIRE(driver);
   TrackingContext context;
@@ -154,7 +152,6 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a pad read returns the state of the poll it 
 
 REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a press",
                      "[hid][sdl3]") {
-  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
   auto driver = Create();
   REQUIRE(driver);
   TrackingContext context;
@@ -194,28 +191,6 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 a press and release between two reads is a p
 
   SDL_CloseJoystick(joystick);
   SDL_DetachVirtualJoystick(instance);
-  driver->Shutdown();
-  context.RunPosted();
-}
-
-REX_TEST_CASE_METHOD(Fixture, "hid.sdl.background_events sets SDL's background joystick hint",
-                     "[hid][sdl3]") {
-  auto driver = Create();
-  REQUIRE(driver);
-  TrackingContext context;
-  REQUIRE(driver->Initialize(context).has_value());
-  CHECK_FALSE(SDL_GetHintBoolean(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, true));
-
-  REQUIRE(REX_SETTINGS()
-              .SetText(rex::SettingLayer::kTitle, "hid.sdl.background_events", "true")
-              .has_value());
-  CHECK(SDL_GetHintBoolean(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, false));
-
-  REQUIRE(REX_SETTINGS()
-              .SetText(rex::SettingLayer::kTitle, "hid.sdl.background_events", "false")
-              .has_value());
-  CHECK_FALSE(SDL_GetHintBoolean(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, true));
-
   driver->Shutdown();
   context.RunPosted();
 }

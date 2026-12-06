@@ -62,6 +62,7 @@ constexpr OldName kOldCvars[] = {
     {"gpu.resolution_scale_y", "gpu.resolution_scale_y"},
     {"gpu.vsync", "gpu.vsync"},
     {"hid.guide_button", "hid.guide_button"},
+    {"hid.sdl.background_events", "hid.background_input"},
     {"hid.keybind_a", "hid.keybind_a"},
     {"hid.keybind_b", "hid.keybind_b"},
     {"hid.keybind_back", "hid.keybind_back"},
