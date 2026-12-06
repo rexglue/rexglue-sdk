@@ -135,6 +135,7 @@ REX_TEST_CASE("The run info file lists a setting registered after the CSV opened
   rex::test::TempFolder folder("rex_run_info_");
   const std::filesystem::path csv = folder.path / "counters.csv";
   CSVCloser closer;
+  rex::platform::SetRunInfo("test_run_info_stale", "1");
   rex::platform::SetCSVLogPath(csv);
   RegisteredOwner registered;
   RunInfoOwner& owner = registered.owner;
@@ -163,6 +164,7 @@ REX_TEST_CASE("The run info file lists a setting registered after the CSV opened
   CHECK(rows.at("setting.test_run_info.folder") == "<set>");
   CHECK(rows.at("test_run_info_key") == "a,b\"c\nd");
   CHECK(rows.at("test_run_info_late") == "1");
+  CHECK_FALSE(rows.contains("test_run_info_stale"));
   CHECK(text.find("someone") == std::string::npos);
   CHECK(text.find(":/") == std::string::npos);
 }

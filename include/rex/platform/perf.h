@@ -85,7 +85,7 @@ REX_API void InitCounters();
 
 /**
  * Closes any open CSV log and opens a new one, empty until the first frame. The frame index starts
- * again at 0.
+ * again at 0, and the keys set with SetRunInfo are cleared.
  *
  * @param path The CSV file path. Its folders are created. Empty closes logging.
  */
@@ -103,7 +103,8 @@ REX_API void CloseCSV();
 
 /**
  * Records a key of the run info file written beside the CSV log, `<csv>.info`. That file is
- * written at the first CSV frame and again at close. Any thread.
+ * written at the first CSV frame and again at close. Opening a CSV log clears the keys; rex::Init
+ * opens it before the modules init. Any thread.
  *
  * @param key The key. A repeated key replaces its value and keeps its place.
  * @param value The value. It must hold no folder path, host name or user name.

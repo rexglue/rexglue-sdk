@@ -269,6 +269,10 @@ void SetCSVLogPath(const std::filesystem::path& path) {
   if (path.empty())
     return;
 
+  {
+    std::lock_guard info_lock(g_run_info_mutex);
+    RunInfoRows().clear();
+  }
   csv.start_utc =
       std::format("{:%Y-%m-%dT%H:%M:%SZ}",
                   std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
