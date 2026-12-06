@@ -281,7 +281,7 @@ Result<void> FileSystem::Mount(const MountEntry& entry) {
     return Err(
         BuildError(FileSystemError::kMountExists, std::format("'{}' is mounted", entry.path)));
   }
-  REX_TRY(std::unique_ptr<Provider> provider, CreateProvider(entry));
+  REX_TRY(std::unique_ptr<Provider> provider, Provider::Create(entry, {}));
   providers_.push_back(std::move(provider));
   REXFS_DEBUG("mounted '{}' at '{}'", string::PathToUTF8(entry.source), entry.path);
   return Ok();

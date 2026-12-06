@@ -16,6 +16,7 @@
 #include <rex/string/text.h>
 
 #include "container_parse.h"
+#include "filesystem/node.h"
 
 namespace rex::filesystem {
 
@@ -58,11 +59,6 @@ std::optional<std::filesystem::path> FindPackageIn(const std::filesystem::path& 
     }
   }
   return std::nullopt;
-}
-
-bool IsSafeName(std::string_view name) {
-  return !name.empty() && name != "." && name != ".." &&
-         name.find_first_of("\\/:") == std::string_view::npos;
 }
 
 }  // namespace

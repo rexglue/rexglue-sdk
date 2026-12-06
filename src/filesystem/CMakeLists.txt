@@ -1,14 +1,14 @@
 add_library(
   rexfilesystem-objects OBJECT
   container.cpp
-  container_provider.cpp
+  container_layer.cpp
   file_system.cpp
   gdfx.cpp
-  host_provider.cpp
+  host_layer.cpp
   lzx.cpp
   node.cpp
   node_file.cpp
-  null_provider.cpp
+  null_layer.cpp
   provider.cpp
   stfs.cpp
   svod.cpp

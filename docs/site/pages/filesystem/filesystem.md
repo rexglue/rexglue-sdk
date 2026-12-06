@@ -23,26 +23,26 @@ So the link turns `game:\data\a.bin` into `\Device\Harddisk0\Partition1\data\a.b
 
 ## Providers
 
-The provider type of a mount sets where its files come from:
+The provider type of a mount sets the layer its files come from:
 
-| Type | Provider | Serves |
+| Type | Layer | Serves |
 |---|---|---|
-| `kHostDirectory` | `HostProvider` | A host folder. It writes to the folder when the mount is writable. |
-| `kSTFS` | `ContainerProvider` | An STFS or SVOD package. It never writes. |
-| `kDiscImage` | `ContainerProvider` | A GDFX disc image. It never writes. |
-| `kNull` | `NullProvider` | Empty files at the paths that the entry lists in `null_paths`. |
+| `kHostDirectory` | `HostLayer` | A host folder. It writes to the folder when the mount is writable. |
+| `kSTFS` | `ContainerLayer` | An STFS or SVOD package. It never writes. |
+| `kDiscImage` | `ContainerLayer` | A GDFX disc image. It never writes. |
+| `kNull` | `NullLayer` | Empty files at the paths that the entry lists in `null_paths`. |
 
-`IFile::View` returns the contents of a file as a span of memory, without a copy. It works on host files and on container files that are stored in one contiguous extent. The null provider has no `View`.
+`IFile::View` returns the contents of a file as a span of memory, without a copy. It works on host files and on container files that are stored in one contiguous extent. The null layer has no `View`.
 
 ### Host Directories
 
 A host directory mount lists the folder when it is mounted, and checks the host folder again when a lookup finds no entry, so it finds files that were added after the mount. Names match ignoring case. A writable mount creates a missing folder, and a read only mount on a missing folder fails with `kNotFound`.
 
-The provider refuses a name that contains a control character or any of `: < > " | ? * \ /`, because Windows cannot store those characters in a file name.
+The host layer refuses a name that contains a control character or any of `: < > " | ? * \ /`, because Windows cannot store those characters in a file name.
 
 ### Containers
 
-The container provider reads three formats:
+The container layer reads three formats:
 
 - STFS, the package format of downloaded content and saves.
 - SVOD, the format of a disc installed to the hard disk.

@@ -1,6 +1,6 @@
 /**
  * @file        filesystem/provider.h
- * @brief       Mount backing and its factory
+ * @brief       The backing of a mount
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -13,10 +13,12 @@
 
 #pragma once
 
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <rex/filesystem/file_stat.h>
@@ -25,36 +27,70 @@
 #include <rex/types.h>
 #include <rex/utility.h>
 
+#include "filesystem/layer.h"
 #include "filesystem/node.h"
 
 namespace rex::filesystem {
 
 /**
- * The backing of a mount. Owns the node tree and the mutex its changes take. Open files and walks
- * share ownership, so an unmount frees the tree at the last close.
+ * The backing of a mount. Holds the layers, the node tree over them and the mutex its changes take.
+ * Open files and walks share ownership, so an unmount frees the tree at the last close.
  */
-class Provider : public NonCopyable, public std::enable_shared_from_this<Provider> {
+class Provider final : public NonCopyable, public std::enable_shared_from_this<Provider> {
+  struct Key {};
+
  public:
-  virtual ~Provider();
+  /** The index that names no layer. */
+  static constexpr u32 kNoLayer = ~u32{0};
+
+  /**
+   * Holds the mount of an entry. Only Create can make the key.
+   *
+   * @param key The private construction key.
+   * @param entry The mount description.
+   */
+  Provider(Key key, MountEntry entry);
+
+  ~Provider();
+
+  /**
+   * Builds the layers of a mount entry and reads the node tree over them. A missing host folder is
+   * created on a writable mount.
+   *
+   * @param entry The mount description.
+   * @param scratch_root The host folder that takes the writes of a read only source, empty for
+   *        none.
+   * @return The provider, kNotFound for a missing source, kCorrupt for a container that fails
+   *         validation.
+   */
+  [[nodiscard]] static Result<std::unique_ptr<Provider>> Create(
+      const MountEntry& entry, const std::filesystem::path& scratch_root);
 
   [[nodiscard]] const MountEntry& GetEntry() const { return entry_; }
 
   [[nodiscard]] const std::string& GetMountPath() const { return entry_.path; }
 
-  /** Reports whether kWritable is clear. */
-  [[nodiscard]] bool IsReadOnly() const { return !HasFlags(entry_.flags, MountFlags::kWritable); }
+  /** Reports whether the mount has no layer that takes writes. */
+  [[nodiscard]] bool IsReadOnly() const { return write_layer_ == kNoLayer; }
 
   /** Returns the volume information titles see. */
-  [[nodiscard]] virtual VolumeStat GetVolume() const = 0;
+  [[nodiscard]] VolumeStat GetVolume() const;
 
   /**
-   * Returns the node at a path relative to the mount, or null.
+   * Returns the node at a path relative to the mount, or null. A path the tree lacks is looked up
+   * in the layers that can change, case insensitive.
    *
    * @param path The relative path, empty for the root.
    */
-  [[nodiscard]] virtual Node* Resolve(std::string_view path);
+  [[nodiscard]] Node* Resolve(std::string_view path);
 
   [[nodiscard]] Node& GetRoot() const { return *root_; }
+
+  /** Returns the layer at an index. */
+  [[nodiscard]] Layer& GetLayer(u32 index) const { return *layers_[index]; }
+
+  /** Returns the index of the layer that takes writes, or kNoLayer. */
+  [[nodiscard]] u32 GetWriteLayer() const { return write_layer_; }
 
   /** Returns the mutex tree changes take. */
   [[nodiscard]] std::recursive_mutex& GetMutex() const { return mutex_; }
@@ -69,23 +105,19 @@ class Provider : public NonCopyable, public std::enable_shared_from_this<Provide
   /** Frees the detached nodes with no open file left. */
   void ReleaseDetached();
 
- protected:
-  explicit Provider(MountEntry entry);
-
-  std::unique_ptr<Node> root_; /**< Root directory, built by the provider. */
-
  private:
+  using HostIDs = std::vector<std::pair<u64, u64>>;
+
+  [[nodiscard]] Result<void> Build();
+  [[nodiscard]] Result<void> BuildChildren(Node& folder, HostIDs& ancestors, u32 depth);
+  [[nodiscard]] Node* LookupMissing(Node& folder, std::string_view name);
+
   MountEntry entry_;
   mutable std::recursive_mutex mutex_;
+  std::vector<std::unique_ptr<Layer>> layers_; /**< Top first. */
+  u32 write_layer_ = kNoLayer;
+  std::unique_ptr<Node> root_;
   std::vector<std::unique_ptr<Node>> detached_;
 };
-
-/**
- * Builds the provider a mount entry names.
- *
- * @return The provider, kNotFound for a missing source, kCorrupt for a container that fails
- *         validation.
- */
-[[nodiscard]] Result<std::unique_ptr<Provider>> CreateProvider(const MountEntry& entry);
 
 }  // namespace rex::filesystem

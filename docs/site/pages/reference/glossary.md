@@ -240,7 +240,7 @@ The thread that shows finished frames in the window. See [Graphics](../devices/g
 
 ### Provider
 
-The class that serves the files of a mount: `HostProvider` for a host folder and `ContainerProvider` for an STFS, SVOD or disc image. See [Providers](../filesystem/filesystem.md#providers).
+The class that serves the files of a mount over its layers: `HostLayer` for a host folder, `ContainerLayer` for an STFS, SVOD or disc image and `NullLayer` for fixed empty files. See [Providers](../filesystem/filesystem.md#providers).
 
 ### Recipient
 
