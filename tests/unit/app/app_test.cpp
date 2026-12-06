@@ -315,10 +315,12 @@ REX_TEST_CASE_METHOD(Fixture, "A run limit stops the app with exit code 0", "[ap
   TestApp app;
   app.poll = true;
   REQUIRE(app.Init(Args({"--perf.exit_after_frames=3"})));
-  if (!rex::platform::detail::HasRunLimitHandler()) {
-    app.Shutdown();
-    SKIP("the run limit handler is compiled out of Release");
-  }
+#ifndef REX_TEST_PERF_COUNTERS_BUILD
+  CHECK_FALSE(rex::platform::detail::HasRunLimitHandler());
+  app.Shutdown();
+  SKIP("the run limit handler is compiled out of Release");
+#else
+  REQUIRE(rex::platform::detail::HasRunLimitHandler());
   rex::platform::detail::ResetRunLimit();
   std::jthread frames([] {
     for (rex::u64 i = 0; i < 3; ++i) {
@@ -334,6 +336,7 @@ REX_TEST_CASE_METHOD(Fixture, "A run limit stops the app with exit code 0", "[ap
   app.Run();
   frames.join();
   REQUIRE(app.Shutdown() == 0);
+#endif
 }
 
 REX_TEST_CASE_METHOD(Fixture,

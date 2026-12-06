@@ -534,6 +534,12 @@ endif ()
 target_compile_options(
   unit_tests PRIVATE -UTRACY_ENABLE -UREXGLUE_ENABLE_PROFILING -UREXGLUE_ENABLE_PERF_COUNTERS
 )
+# Tells the tests that the SDK objects they link have perf counters.
+if (REXGLUE_ENABLE_PERF_COUNTERS)
+  target_compile_definitions(
+    unit_tests PRIVATE $<$<NOT:$<CONFIG:Release>>:REX_TEST_PERF_COUNTERS_BUILD>
+  )
+endif ()
 
 set_target_properties(unit_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexkernel>)
 rexglue_link_host_allocator(unit_tests)
