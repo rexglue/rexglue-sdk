@@ -92,6 +92,35 @@ The CSV file has one header row and one row for each benchmark.
 
 A text field that holds a comma or a quote is in double quotes, as spreadsheets expect.
 
+## Compare Two Builds
+
+To compare a change B with its base A, check out each in its own worktree and configure both build folders as above. Then run the benchmarks five times on each build, alternating them: A, B, A, B, until each build has five CSV files. Alternating spreads a slow minute of the machine over both builds. Each run is the build command of the [Run](#run) section, given in the worktree of that build. Leave the machine alone until the last run ends.
+
+Compare the two sets of files with Python 3.9 or later. The script needs no package. Quote the patterns, since the script expands them itself and PowerShell does not.
+
+```
+python tools/bench_compare.py rextest --a "<A worktree>/out/build/win-amd64/rextest/rextest-benchmark-<A commit>-Release-*.csv" --b "<B worktree>/out/build/win-amd64/rextest/rextest-benchmark-<B commit>-Release-*.csv"
+```
+
+`<A commit>` and `<B commit>` are the short commit hashes in the file names. The folder keeps the files of every earlier run, so the pattern names the commit to leave out the runs of other commits. Runs of uncommitted changes carry the commit they start from, so move the older files of that commit out of the folder before you measure a new change. On Linux the folder is `out/build/linux-amd64/rextest`. Each file is one run. The script prints the setup the runs share, then one line for each benchmark: the number of runs kept for each build, the median and the median absolute deviation of the mean of each run, the ratio of the B median to the A median, the Mann-Whitney U of B against A with its exact p value, and the verdict.
+
+| Verdict | Meaning |
+| --- | --- |
+| `faster` | Every B run is faster than every A run, and B is at least 5% faster |
+| `no regression` | B is at most 5% slower, and not every B run is slower than every A run |
+| `slower` | Anything else |
+| `rerun (n_A vs n_B)` | A build kept fewer than five runs. Take more runs |
+| `baseline` | The baseline case of the test case, which gets no verdict |
+
+Some runs are left out and listed under `rerun` at the end:
+
+- Each test case has a baseline case whose name starts with `baseline`. When it moved more than 10% from its median over every run of both builds, the machine was busy, and the whole test case of that run is left out.
+- A benchmark whose `outlier_variance` is above 0.5 is left out for that run. Files of schema 1 have no such column. A baseline case is never left out for its outlier variance, only the rule above judges it.
+
+The script refuses runs taken on different setups and ends with exit code 2. Every run must have the same `config`, `compiler`, `os`, `os_version`, `os_build`, `arch`, `arch_norm`, `cpu`, `logical_cores`, `memory_mb`, `power_source` and `priority`. A column is compared only when every file has it, so files of schema 1 and 2 can be compared. A difference in `power_profile` or `cpu_governor` prints a warning. `sdk_version` and `run_utc` differ between two builds by design and are never compared. `commit` and `commit_dirty` may differ between A and B, but the runs of one side must all have the same `commit` and the same `commit_dirty`, or the script refuses them with exit code 2.
+
+To compare two setups on purpose, for example two compilers on one commit, name the column with `--vary compiler`. The option can be repeated, and the header shows the values of each side. `--filter <text>` keeps the benchmarks whose test case or name holds the text. The script takes at most 12 runs for each build. It ends with exit code 1 on a usage or file error.
+
 ## Send the Result
 
 Send the CSV file to the person who requested the figures. The file holds no host name, user name or folder path. Every row repeats the machine columns, so files from several machines can be appended into one table.

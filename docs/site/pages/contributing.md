@@ -115,7 +115,7 @@ A hot path is code that runs per call of a kernel export, per guest call, per wa
 
 A review checks every hot path change against this list.
 
-To compare a change with its base, check out each in its own worktree, run `rextest_benchmark_all` in both, and compare the two CSV files. On a shared host, two runs of the same code can differ by up to 2x. Run the two builds in turn several times, and read each figure next to the baseline case of the same run.
+To compare a change with its base, run `rextest_benchmark_all` in two worktrees, one for each, and compare the CSV files with `tools/bench_compare.py`, as [Compare Two Builds](running-benchmarks.md#compare-two-builds) shows. Runs of the same code taken at different times on a shared host have differed by up to 2x. Alternate the two builds five times each, and the script reads each figure beside the baseline case of its own run.
 
 ## Xenos GPU
 
