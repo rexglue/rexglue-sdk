@@ -21,17 +21,18 @@ class TestLoggerListener : public Catch::EventListenerBase {
 
   void testRunStarting(const Catch::TestRunInfo&) override {
     rex::detail::SetMessageBoxForTest([](rex::MessageType, std::string_view) {});
-    rex::Logger& logger = REX_LOGGER();
     if (!rex::platform::GetEnvironmentValue(kConsoleVariable)) {
       rex::platform::SetEnvironmentValue(kConsoleVariable, "0");
-      if (auto set = logger.console.SetText(rex::SettingLayer::kEnvironment, "false"); !set) {
-        std::fprintf(stderr, "log.console stays on, %s\n", set.error().message.c_str());
-      }
+      variable_set_ = true;
     }
+    TurnConsoleOff();
     report_.Attach();
   }
 
-  void testCaseStarting(const Catch::TestCaseInfo&) override { report_.Clear(); }
+  void testCaseStarting(const Catch::TestCaseInfo&) override {
+    TurnConsoleOff();
+    report_.Clear();
+  }
 
   void testCaseEnded(const Catch::TestCaseStats& stats) override {
     report_.EndCase(!stats.totals.assertions.allOk(), std::cout, stats.testInfo->name);
@@ -42,6 +43,16 @@ class TestLoggerListener : public Catch::EventListenerBase {
   }
 
  private:
+  void TurnConsoleOff() const {
+    if (!variable_set_) {
+      return;
+    }
+    if (auto set = REX_LOGGER().console.SetText(rex::SettingLayer::kEnvironment, "false"); !set) {
+      std::fprintf(stderr, "log.console stays on, %s\n", set.error().message.c_str());
+    }
+  }
+
+  bool variable_set_ = false;
   rex::test::LogReport report_;
 };
 
