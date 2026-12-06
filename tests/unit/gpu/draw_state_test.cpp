@@ -61,10 +61,6 @@ struct XenosOwner : rex::gpu::XenosSettings {
   ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
 };
 
-/**
- * Returns the host viewport of a 1280x720 guest viewport drawn with a window offset, as a tile of
- * predicated tiling is.
- */
 rex::gpu::draw_state::HostViewport ViewportWithWindowOffset(rex::i32 window_x_offset) {
   XenosOwner settings;
   auto regs = std::make_unique<RegisterFile>();
@@ -93,8 +89,6 @@ rex::gpu::draw_state::HostViewport ViewportWithWindowOffset(rex::i32 window_x_of
 constexpr rex::u32 kResolveVerticesAddress = 0x1000;
 constexpr rex::u32 kCopyDestBase = 0x200000;
 
-/** Base, x and y offsets, extent start and length of a 32x32 resolve from source x0 to a 1024x64
- * tiled 2D texture. */
 auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_base) {
   XenosOwner settings;
   rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
@@ -143,8 +137,6 @@ auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_ba
 
 REX_TEST_CASE("A resolve below 32 bpp takes the x offset left in the base's low bits",
               "[gpu][resolve]") {
-  // Below 32 bpp a 32x32 macro tile is smaller than the 4 KB base alignment, so D3D leaves part of
-  // the destination point in the base's low bits. That must resolve as the point itself.
   using rex::xenos::TextureFormat;
   for (auto [format, bpp_log2] :
        {std::pair(TextureFormat::k_8, 0u), std::pair(TextureFormat::k_5_6_5, 1u)}) {

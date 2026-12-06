@@ -212,7 +212,6 @@ void GetHostViewport(const XenosSettings& settings, const xenos::RegisterFile& r
       f32 scale_axis = scale_xy[i];
       f32 scale_axis_abs = std::abs(scale_xy[i]);
       f32 axis_max_unscaled_float = static_cast<f32>(xy_max_unscaled[i]);
-      // The start may be negative, as a predicated tile's is; the extent stays within the maximum.
       i32 axis_1_int = static_cast<i32>(std::floor(
           rex::clamp_float(offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float)));
       i32 axis_0_int = static_cast<i32>(std::floor(rex::clamp_float(
@@ -648,8 +647,6 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
         (UINT32_C(1) << xenos::GetTextureTiledYBaseGranularityLog2(
              static_cast<bool>(rb_copy_dest_info.copy_dest_array), bpp_log2)) -
         1;
-    // Below 32 bpp a 32x32 macro tile is under the 4 KB base alignment, so D3D may leave part of
-    // the destination x in the base's low bits. Move it back to x.
     u32 dest_addr_base = rb_copy_dest_base;
     u32 dest_addr_x0 = static_cast<u32>(x0);
     u32 dest_addr_y0 = static_cast<u32>(y0);
