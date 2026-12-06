@@ -5,6 +5,7 @@ add_executable(
   test_memory.cpp
   test_logger.cpp
   benchmark_pool.cpp
+  thread_wait_state.cpp
   crash_child_runner.cpp
   hid/xam_input_error_test.cpp
   apu/audio_system_test.cpp
