@@ -55,6 +55,14 @@ Result<std::unique_ptr<Layer>> MakeSourceLayer(const MountSource& source) {
   return std::unique_ptr<Layer>(std::make_unique<ContainerLayer>(*std::move(opened)));
 }
 
+template <typename Visit>
+void ForEachNode(Node& node, const Visit& visit) {
+  visit(node);
+  for (const std::unique_ptr<Node>& child : node.GetChildren()) {
+    ForEachNode(*child, visit);
+  }
+}
+
 }  // namespace
 
 Provider::Provider(Key, MountEntry entry) : entry_(std::move(entry)) {}
@@ -142,7 +150,7 @@ Result<void> Provider::Build() {
   return BuildChildren(*root_, ancestors, 0);
 }
 
-Result<void> Provider::BuildChildren(Node& folder, HostIDs& ancestors, u32 depth) {
+Result<void> Provider::BuildChildren(Node& folder, HostIDs& ancestors, u32 depth, u32 only_layer) {
   if (depth > kMaxDepth) {
     return Err(BuildError(
         FileSystemError::kInvalidPath,
@@ -151,6 +159,9 @@ Result<void> Provider::BuildChildren(Node& folder, HostIDs& ancestors, u32 depth
   std::unordered_map<Node*, HostIDs> folders;
   const std::vector<Backing> backings = folder.backings_;
   for (const Backing& backing : backings) {
+    if (only_layer != kNoLayer && backing.layer != only_layer) {
+      continue;
+    }
     auto listed = layers_[backing.layer]->List(backing.path);
     if (!listed) {
       REXFS_WARN("cannot list '{}', {}", folder.GetAbsolutePath(), listed.error().message);
@@ -174,7 +185,22 @@ Result<void> Provider::BuildChildren(Node& folder, HostIDs& ancestors, u32 depth
         child = folder.AddChild(std::make_unique<Node>(*this, &folder, child_path, entry.info,
                                                        std::vector<Backing>{found}));
       } else if (child->IsDirectory() == is_directory) {
-        child->backings_.push_back(found);
+        if (only_layer == kNoLayer) {
+          child->backings_.push_back(found);
+        } else {
+          const auto position = std::ranges::find_if(
+              child->backings_, [&](const Backing& held) { return held.layer > found.layer; });
+          const bool top = position == child->backings_.begin();
+          child->backings_.insert(position, found);
+          if (top && !is_directory) {
+            child->info_.attributes = entry.info.attributes;
+            child->info_.size = entry.info.size;
+            child->info_.allocation_size = entry.info.allocation_size;
+            child->info_.create_time = entry.info.create_time;
+            child->info_.access_time = entry.info.access_time;
+            child->info_.write_time = entry.info.write_time;
+          }
+        }
       } else {
         REXFS_WARN("'{}' is a file in one layer and a folder in another, the first one wins",
                    child_path);
@@ -200,13 +226,91 @@ Result<void> Provider::BuildChildren(Node& folder, HostIDs& ancestors, u32 depth
     }
     const size_t mark = ancestors.size();
     ancestors.insert(ancestors.end(), it->second.begin(), it->second.end());
-    const auto built = BuildChildren(*child, ancestors, depth + 1);
+    const auto built = BuildChildren(*child, ancestors, depth + 1, only_layer);
     ancestors.resize(mark);
     if (!built) {
       return built;
     }
   }
   return Ok();
+}
+
+Result<void> Provider::AddVFSOverlay(MountSource source) {
+  std::lock_guard lock(mutex_);
+  REX_TRY(std::unique_ptr<Layer> layer, MakeSourceLayer(source));
+  const u32 index = first_overlay_;
+  ForEachNode(*root_, [&](Node& node) {
+    for (Backing& backing : node.backings_) {
+      if (backing.layer >= index) {
+        ++backing.layer;
+      }
+    }
+  });
+  if (write_layer_ != kNoLayer && write_layer_ >= index) {
+    ++write_layer_;
+  }
+  layers_.insert(layers_.begin() + index, std::move(layer));
+  entry_.vfs_overlays.insert(entry_.vfs_overlays.begin(), std::move(source));
+  root_->backings_.insert(root_->backings_.begin() + index, Backing{index, std::string()});
+  HostIDs ancestors;
+  return BuildChildren(*root_, ancestors, 0, index);
+}
+
+Result<void> Provider::RemoveVFSOverlay(const MountSource& source) {
+  std::lock_guard lock(mutex_);
+  const auto found = std::ranges::find_if(
+      entry_.vfs_overlays, [&](const MountSource& overlay) { return overlay.path == source.path; });
+  if (found == entry_.vfs_overlays.end()) {
+    return Err(BuildError(
+        FileSystemError::kNotFound,
+        std::format("no VFS overlay '{}' on '{}'", string::PathToUTF8(source.path), entry_.path)));
+  }
+  const u32 index = first_overlay_ + static_cast<u32>(found - entry_.vfs_overlays.begin());
+  Retire(*root_, index);
+  if (write_layer_ != kNoLayer && write_layer_ > index) {
+    --write_layer_;
+  }
+  entry_.vfs_overlays.erase(found);
+  layers_.erase(layers_.begin() + index);
+  return Ok();
+}
+
+void Provider::Retire(Node& node, u32 removed) {
+  std::vector<Node*> gone;
+  for (const std::unique_ptr<Node>& child : node.children_) {
+    Retire(*child, removed);
+    if (child->backings_.empty()) {
+      gone.push_back(child.get());
+    }
+  }
+  for (Node* child : gone) {
+    node.RemoveChild(*child);
+  }
+  bool top_changed = false;
+  for (size_t index = 0; index < node.backings_.size();) {
+    Backing& backing = node.backings_[index];
+    if (backing.layer == removed) {
+      top_changed = top_changed || index == 0;
+      node.backings_.erase(node.backings_.begin() + static_cast<std::ptrdiff_t>(index));
+      continue;
+    }
+    if (backing.layer > removed) {
+      --backing.layer;
+    }
+    ++index;
+  }
+  if (top_changed && !node.backings_.empty() && !node.IsDirectory()) {
+    const Backing& top = node.backings_.front();
+    if (const auto entry =
+            layers_[top.layer < removed ? top.layer : top.layer + 1]->Stat(top.path)) {
+      node.info_.attributes = entry->info.attributes;
+      node.info_.size = entry->info.size;
+      node.info_.allocation_size = entry->info.allocation_size;
+      node.info_.create_time = entry->info.create_time;
+      node.info_.access_time = entry->info.access_time;
+      node.info_.write_time = entry->info.write_time;
+    }
+  }
 }
 
 VolumeStat Provider::GetVolume() const {

@@ -90,6 +90,21 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   /** Returns the layer at an index. */
   [[nodiscard]] Layer& GetLayer(u32 index) const { return *layers_[index]; }
 
+  /**
+   * Lays a VFS overlay over the layers below it. It becomes the first overlay. Open files keep
+   * their streams.
+   *
+   * @return Ok, kNotFound for a missing source or kCorrupt for a bad container.
+   */
+  [[nodiscard]] Result<void> AddVFSOverlay(MountSource source);
+
+  /**
+   * Removes the first VFS overlay whose path equals the one of source.
+   *
+   * @return Ok, or kNotFound when no overlay matches.
+   */
+  [[nodiscard]] Result<void> RemoveVFSOverlay(const MountSource& source);
+
   /** Returns the index of the layer that takes writes, or kNoLayer. */
   [[nodiscard]] u32 GetWriteLayer() const { return write_layer_; }
 
@@ -124,13 +139,16 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   using HostIDs = std::vector<std::pair<u64, u64>>;
 
   [[nodiscard]] Result<void> Build();
-  [[nodiscard]] Result<void> BuildChildren(Node& folder, HostIDs& ancestors, u32 depth);
+  [[nodiscard]] Result<void> BuildChildren(Node& folder, HostIDs& ancestors, u32 depth,
+                                           u32 only_layer = kNoLayer);
+  void Retire(Node& node, u32 removed);
   [[nodiscard]] Node* LookupMissing(Node& folder, std::string_view name);
 
   MountEntry entry_;
   mutable std::recursive_mutex mutex_;
   std::vector<std::unique_ptr<Layer>> layers_; /**< Top first. */
   u32 write_layer_ = kNoLayer;
+  u32 first_overlay_ = 0;                     /**< Index of the first VFS overlay in layers_. */
   std::unordered_set<std::string> whiteouts_; /**< Lowercase relative paths. */
   std::unique_ptr<Node> root_;
   std::vector<std::unique_ptr<Node>> detached_;

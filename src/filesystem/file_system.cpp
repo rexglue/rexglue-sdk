@@ -404,6 +404,27 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
                 {}});
 }
 
+Result<Provider*> FileSystem::FindMount(std::string_view mount_path) const {
+  REX_TRY(Resolved resolved, ResolveMount(mount_path));
+  if (!string::utf8_split_path(resolved.relative).empty()) {
+    return Err<Provider*>(
+        BuildError(FileSystemError::kNoMount, std::format("'{}' is not a mount", mount_path)));
+  }
+  return resolved.provider;
+}
+
+Result<void> FileSystem::AddVFSOverlay(std::string_view mount_path, MountSource source) {
+  std::lock_guard lock(mutex_);
+  REX_TRY(Provider * provider, FindMount(mount_path));
+  return provider->AddVFSOverlay(std::move(source));
+}
+
+Result<void> FileSystem::RemoveVFSOverlay(std::string_view mount_path, const MountSource& source) {
+  std::lock_guard lock(mutex_);
+  REX_TRY(Provider * provider, FindMount(mount_path));
+  return provider->RemoveVFSOverlay(source);
+}
+
 void FileSystem::Clear() {
   std::lock_guard lock(mutex_);
   providers_.clear();

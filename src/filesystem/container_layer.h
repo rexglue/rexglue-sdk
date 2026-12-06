@@ -35,10 +35,10 @@ class ContainerLayer final : public Layer {
   [[nodiscard]] Result<std::unique_ptr<NodeStream>> Open(std::string_view path,
                                                          Access access) override;
 
-  [[nodiscard]] const Container& GetContainer() const { return container_; }
+  [[nodiscard]] const Container& GetContainer() const { return *container_; }
 
  private:
-  Container container_;
+  std::shared_ptr<const Container> container_;
 };
 
 }  // namespace rex::filesystem

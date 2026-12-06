@@ -38,6 +38,10 @@ class FileSystem final : public IFileSystem {
   [[nodiscard]] Result<void> Unlink(std::string_view link) override;
   [[nodiscard]] std::optional<std::string> FindLink(std::string_view path) const override;
   [[nodiscard]] Result<void> ConfigureStandardMounts(const StandardMounts& mounts) override;
+  [[nodiscard]] Result<void> AddVFSOverlay(std::string_view mount_path,
+                                           MountSource source) override;
+  [[nodiscard]] Result<void> RemoveVFSOverlay(std::string_view mount_path,
+                                              const MountSource& source) override;
   void Clear() override;
   [[nodiscard]] Result<Opened> Open(std::string_view path, const OpenOptions& options) override;
   [[nodiscard]] Result<Opened> OpenRelative(IFile& root, std::string_view path,
@@ -62,6 +66,7 @@ class FileSystem final : public IFileSystem {
   };
 
   [[nodiscard]] Result<Resolved> ResolveMount(std::string_view path, bool log_missing = true) const;
+  [[nodiscard]] Result<Provider*> FindMount(std::string_view mount_path) const;
   [[nodiscard]] Result<Node*> ResolveNode(std::string_view path) const;
   [[nodiscard]] std::unique_lock<std::recursive_mutex> LockMount(std::string_view path) const;
   [[nodiscard]] Result<Node*> CreatePath(Node* root, std::string_view path,

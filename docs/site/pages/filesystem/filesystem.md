@@ -79,6 +79,8 @@ A VFS overlay is a read only source laid over a mount. It is a host folder, an S
 - Writes go to the game source. A writable game folder creates new files in the game folder, and the overlay folders never change.
 - A delete of a file that an overlay holds hides the file from the mount until the mount is made again.
 
+`IFileSystem::AddVFSOverlay` lays a source over a mount while the title runs, and `IFileSystem::RemoveVFSOverlay` takes one off. The mount path can be a link such as `game:`. An added overlay becomes the first overlay, and it is read when it is added. A removed overlay serves its files from the layer below again, and a file that only the overlay held leaves the mount. A file that is open keeps reading the layer it opened from. To find a file that appeared in an overlay folder, remove the overlay and add it again.
+
 `TitleRuntime::SetVFSOverlays` hands a list of overlays to `Load`, and the setting `title.game_vfs_overlay` names one more folder, package or disc image. That one sits above the list. Both apply only to the game mount.
 
 ## Path Resolution

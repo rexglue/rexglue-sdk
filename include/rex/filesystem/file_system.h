@@ -91,6 +91,34 @@ class IFileSystem : public NonCopyable {
    */
   [[nodiscard]] virtual Result<void> ConfigureStandardMounts(const StandardMounts& mounts) = 0;
 
+  /**
+   * Adds a VFS overlay to a mount while the title runs. The overlay becomes the first of the
+   * overlays of the mount, so its files win over the other overlays and over the source. Open files
+   * keep reading the layer they opened from.
+   *
+   * The folder or container is read when the overlay is added. A file that appears in it later is
+   * not found until the overlay is removed and added again.
+   *
+   * @param mount_path The path of a mount, or a link that names a mount.
+   * @param source The folder, package or disc image to lay over the mount.
+   * @return kNoMount when no mount has the path, kNotFound for a missing source, kCorrupt for a bad
+   *         container.
+   */
+  [[nodiscard]] virtual Result<void> AddVFSOverlay(std::string_view mount_path,
+                                                   MountSource source) = 0;
+
+  /**
+   * Removes a VFS overlay from a mount while the title runs. Files that only the overlay held leave
+   * the mount, and open files keep reading the layer they opened from. A file that a lower layer
+   * also holds is served from that layer again.
+   *
+   * @param mount_path The path of a mount, or a link that names a mount.
+   * @param source The overlay to remove, matched by its path. The first match from the top goes.
+   * @return kNoMount when no mount has the path, kNotFound when no overlay of the mount matches.
+   */
+  [[nodiscard]] virtual Result<void> RemoveVFSOverlay(std::string_view mount_path,
+                                                      const MountSource& source) = 0;
+
   /** Removes every mount and every link. */
   virtual void Clear() = 0;
 

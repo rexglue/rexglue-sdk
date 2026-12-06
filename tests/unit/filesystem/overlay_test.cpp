@@ -181,3 +181,97 @@ REX_TEST_CASE_METHOD(Fixture, "A VFS overlay applies to a mount made with Mount"
   CHECK(ReadText(*Open("\\Device\\Custom\\a.txt").file) == "overlay alpha");
   CHECK(GetFileSystem().GetMounts()[0].vfs_overlays.size() == 1);
 }
+
+REX_TEST_CASE_METHOD(Fixture, "A lookup after AddVFSOverlay finds the files of the new overlay",
+                     "[filesystem][overlay]") {
+  WriteHost(GetTemp() / "game" / "a.txt", "game alpha");
+  WriteHost(GetTemp() / "first" / "a.txt", "first alpha");
+  WriteHost(GetTemp() / "second" / "a.txt", "second alpha");
+  WriteHost(GetTemp() / "second" / "extra.txt", "extra");
+  REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
+                                                   .vfs_overlays = {{GetTemp() / "first"}},
+                                                   .update_root = {},
+                                                   .game_flags = MountFlags::kNone}));
+  auto missing = GetFileSystem().Open("game:\\extra.txt", {});
+  REQUIRE_FALSE(missing);
+  CHECK(CodeOf(missing.error()) == FileSystemError::kNotFound);
+
+  REQUIRE(GetFileSystem().AddVFSOverlay("game:", {GetTemp() / "second"}));
+  CHECK(ReadText(*Open("game:\\extra.txt").file) == "extra");
+  CHECK(ReadText(*Open("game:\\a.txt").file) == "second alpha");
+  CHECK(Names(*this, "game:\\") == std::vector<std::string>{"a.txt", "extra.txt"});
+
+  auto no_mount = GetFileSystem().AddVFSOverlay("\\Device\\None", {GetTemp() / "second"});
+  REQUIRE_FALSE(no_mount);
+  CHECK(CodeOf(no_mount.error()) == FileSystemError::kNoMount);
+  auto not_found = GetFileSystem().AddVFSOverlay("game:", {GetTemp() / "none"});
+  REQUIRE_FALSE(not_found);
+  CHECK(CodeOf(not_found.error()) == FileSystemError::kNotFound);
+  CHECK(Names(*this, "game:\\") == std::vector<std::string>{"a.txt", "extra.txt"});
+}
+
+REX_TEST_CASE_METHOD(Fixture, "RemoveVFSOverlay serves a file from the layer below again",
+                     "[filesystem][overlay]") {
+  WriteHost(GetTemp() / "game" / "a.txt", "game alpha");
+  WriteHost(GetTemp() / "overlay" / "a.txt", "overlay alpha");
+  WriteHost(GetTemp() / "overlay" / "only.txt", "only overlay");
+  REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
+                                                   .vfs_overlays = {{GetTemp() / "overlay"}},
+                                                   .update_root = {},
+                                                   .game_flags = MountFlags::kNone}));
+  CHECK(ReadText(*Open("game:\\a.txt").file) == "overlay alpha");
+
+  REQUIRE(GetFileSystem().RemoveVFSOverlay("game:", {GetTemp() / "overlay"}));
+  CHECK(ReadText(*Open("game:\\a.txt").file) == "game alpha");
+  CHECK(Names(*this, "game:\\") == std::vector<std::string>{"a.txt"});
+  CHECK(GetFileSystem().GetMounts()[0].vfs_overlays.empty());
+
+  auto again = GetFileSystem().RemoveVFSOverlay("game:", {GetTemp() / "overlay"});
+  REQUIRE_FALSE(again);
+  CHECK(CodeOf(again.error()) == FileSystemError::kNotFound);
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "An open file keeps reading its layer after the VFS overlay is removed",
+                     "[filesystem][overlay]") {
+  WriteHost(GetTemp() / "game" / "a.txt", "game alpha");
+  const auto image = GetFixtureFolder() / "gdfx.iso";
+  REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
+                                                   .vfs_overlays = {{image}},
+                                                   .update_root = {},
+                                                   .game_flags = MountFlags::kNone}));
+  auto shared = Open("game:\\a.txt");
+  auto only = Open("game:\\folder\\c.txt");
+
+  REQUIRE(GetFileSystem().RemoveVFSOverlay("game:", {image}));
+  std::vector<rex::u8> bytes(6);
+  auto read = shared.file->Read(bytes, 0);
+  REQUIRE(read);
+  CHECK(std::string(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(*read)) ==
+        "alpha\n");
+  std::vector<rex::u8> only_bytes(32);
+  auto only_read = only.file->Read(only_bytes, 0);
+  REQUIRE(only_read);
+  CHECK(*only_read == 18);
+  CHECK(ReadText(*Open("game:\\a.txt").file) == "game alpha");
+  auto gone = GetFileSystem().Open("game:\\folder\\c.txt", {});
+  REQUIRE_FALSE(gone);
+}
+
+REX_TEST_CASE_METHOD(
+    Fixture, "A file added to a VFS overlay folder is found after the overlay is added again",
+    "[filesystem][overlay]") {
+  WriteHost(GetTemp() / "game" / "a.txt", "game alpha");
+  std::filesystem::create_directories(GetTemp() / "overlay");
+  REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
+                                                   .vfs_overlays = {{GetTemp() / "overlay"}},
+                                                   .update_root = {},
+                                                   .game_flags = MountFlags::kNone}));
+  WriteHost(GetTemp() / "overlay" / "late.txt", "late");
+  REQUIRE_FALSE(GetFileSystem().Open("game:\\late.txt", {}));
+
+  REQUIRE(GetFileSystem().RemoveVFSOverlay("game:", {GetTemp() / "overlay"}));
+  REQUIRE_FALSE(GetFileSystem().Open("game:\\late.txt", {}));
+  REQUIRE(GetFileSystem().AddVFSOverlay("game:", {GetTemp() / "overlay"}));
+  CHECK(ReadText(*Open("game:\\late.txt").file) == "late");
+}
