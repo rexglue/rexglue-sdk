@@ -133,6 +133,7 @@ u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader) {
 
   PositionYExportSink position_y_export_sink;
   shader_interpreter_.SetExportSink(&position_y_export_sink);
+  [[maybe_unused]] i64 executed_vertex_count = 0;
   for (u32 i = 0; i < vgt_draw_initiator.num_indices; ++i) {
     u32 vertex_index;
     if (vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA) {
@@ -161,6 +162,7 @@ u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader) {
 
     shader_interpreter_.GetTempRegisters()[0] = static_cast<f32>(vertex_index);
     shader_interpreter_.Execute();
+    ++executed_vertex_count;
 
     if (position_y_export_sink.GetVertexKill().has_value() &&
         (position_y_export_sink.GetVertexKill().value() & ~(UINT32_C(1) << 31))) {
@@ -197,6 +199,7 @@ u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader) {
     max_y = std::max(max_y, vertex_y);
   }
   shader_interpreter_.SetExportSink(nullptr);
+  REX_PERF_ADD("extent_estimator_vs_executions", executed_vertex_count);
 
   i32 max_y_24p8 = gpu::FloatToD3D11Fixed16p8(max_y);
   if (regs.Get<xenos::reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero) {

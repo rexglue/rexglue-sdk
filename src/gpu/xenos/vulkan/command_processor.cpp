@@ -2164,6 +2164,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
           "Skipping Vulkan frame presentation due to async placeholder draw "
           "usage in this frame");
     }
+    REX_PERF_INC("frames_skipped_incomplete");
     EndSubmission(true);
     return;
   }
@@ -2980,6 +2981,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     deferred_command_buffer_.CmdVkBeginRenderPass(&render_pass_begin_info,
                                                   VK_SUBPASS_CONTENTS_INLINE);
   }
+  REX_PERF_INC("render_passes_begun");
   in_render_pass_ = true;
 }
 
@@ -3074,6 +3076,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     deferred_command_buffer_.CmdVkBeginRenderPass(&render_pass_begin_info,
                                                   VK_SUBPASS_CONTENTS_INLINE);
   }
+  REX_PERF_INC("render_passes_begun");
   in_render_pass_ = true;
 }
 
@@ -3646,6 +3649,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
                                                 &pipeline_is_placeholder);
   if (GetXenosSettings().async_shader_compilation.Get() && pipeline_is_placeholder) {
+    REX_PERF_INC("async_placeholder_draws_skipped");
     frame_used_async_placeholder_pipeline_ = true;
     return true;
   }

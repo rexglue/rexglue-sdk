@@ -42,6 +42,15 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
     {"vertex_fetch_range_requests"},
     {"pipelines_created_on_gpu_thread"},
     {"gpu_submissions"},
+    {"render_passes_begun"},
+    {"render_targets_created"},
+    {"render_targets_live", platform::CounterType::kGauge},
+    {"textures_loaded"},
+    {"texture_load_bytes"},
+    {"texture_binding_resets"},
+    {"extent_estimator_vs_executions"},
+    {"async_placeholder_draws_skipped"},
+    {"frames_skipped_incomplete"},
 });
 
 /**

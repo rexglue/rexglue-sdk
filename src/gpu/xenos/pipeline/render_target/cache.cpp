@@ -26,6 +26,7 @@
 #include <rex/xenos/state.h>
 #include <rex/logging/log_category.h>
 #include <rex/bit.h>
+#include <rex/platform/perf.h>
 
 namespace rex::gpu {
 
@@ -298,6 +299,7 @@ void RenderTargetCache::InitializeCommon() {
 void RenderTargetCache::DestroyAllRenderTargets() noexcept {
   ownership_ranges_.clear();
   render_targets_.clear();
+  REX_PERF_SET("render_targets_live", 0);
 }
 
 void RenderTargetCache::ShutdownCommon() noexcept {
@@ -331,6 +333,7 @@ void RenderTargetCache::ClearCache() {
           render_targets_.erase(it);
         }
       }
+      REX_PERF_SET("render_targets_live", static_cast<i64>(render_targets_.size()));
     }
   }
 }
@@ -983,6 +986,7 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(Rend
           width, height, static_cast<u32>(1) << static_cast<u32>(key.msaa_samples),
           key.is_depth ? "depth" : "color", static_cast<u32>(key.resource_format),
           static_cast<u32>(key.base_tiles));
+      REX_PERF_INC("render_targets_created");
     } else {
       REXGPU_ERROR(
           "Failed to create a {}x{} {}xMSAA {} render target with guest format "
@@ -992,6 +996,7 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(Rend
           static_cast<u32>(key.base_tiles));
     }
     render_targets_.emplace(key, std::move(created));
+    REX_PERF_SET("render_targets_live", static_cast<i64>(render_targets_.size()));
   }
   return render_target;
 }

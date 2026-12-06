@@ -250,6 +250,10 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
                                              pending_load.load_mips)) {
     return false;
   }
+  REX_PERF_INC("textures_loaded");
+  REX_PERF_ADD("texture_load_bytes",
+               i64{pending_load.load_base ? texture.GetGuestBaseSize() : 0u} +
+                   i64{pending_load.load_mips ? texture.GetGuestMipsSize() : 0u});
 
   // Scaled resolves are watched too, to detect CPU reuse of the memory.
   texture.UpdateAndWatch(GetSharedMemory().AcquireLock());
@@ -262,6 +266,7 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
   const auto& regs = GetRegisterFile();
 
   if (texture_became_outdated_.exchange(false, std::memory_order_acquire)) {
+    REX_PERF_INC("texture_binding_resets");
     ResetTextureBindings();
   }
 

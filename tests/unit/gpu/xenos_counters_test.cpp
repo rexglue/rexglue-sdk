@@ -33,3 +33,19 @@ REX_TEST_CASE("RegisterXenosCounters registers every Xenos counter", "[gpu][perf
     FAIL("the counter is not registered");
   }
 }
+
+REX_TEST_CASE("The live render target count keeps its value across frames", "[gpu][perf]") {
+  rex::gpu::RegisterXenosCounters();
+  const auto live = FindCounter("render_targets_live");
+  if (!live) {
+    if (!RegisterCounter("test_counter_xenos_probe")) {
+      SKIP("counter table full");
+    }
+    FAIL("render_targets_live is not registered");
+  }
+  rex::platform::SetCounter(*live, 5);
+  rex::platform::ResetFrameCounters();
+  CHECK(rex::platform::GetCounter(*live) == 5);
+  CHECK(rex::platform::GetSnapshotCounter(*live) == 5);
+  rex::platform::SetCounter(*live, 0);
+}
