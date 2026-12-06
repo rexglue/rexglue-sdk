@@ -171,7 +171,7 @@ For each run the script takes the frames and the frames a second of the window, 
 Some figures are taken over the whole run instead of the window, from the row with `frame_index` 0:
 
 - `total:<counter>` is the sum of the counter over every row. A counter that counts what happens in a frame, such as a cache miss, has its total.
-- `last:<counter>` is the value in the last row, and `max:<counter>` the largest value of the run, for a gauge, a counter that keeps its value from frame to frame. The `gauges` row of the `.info` file names the gauges. A run without that row counts each of its counters as one that counts what happens in a frame, and the script prints a warning. For other counters `max:` is the largest value in the window.
+- `last:<counter>` is the value in the last row, and `max:<counter>` the largest value of the run, for a gauge, a counter that keeps its value from frame to frame. The gauges are the counters that the `gauges` row of any run's `.info` file names. When a run has no `gauges` row the script prints a warning, and a counter that no run names counts as one that counts what happens in a frame. For other counters `max:` is the largest value in the window.
 
 The table always shows `total:pipeline_cache_misses`, `total:pipelines_created_on_gpu_thread`, `total:render_targets_created` and `last:render_targets_live` when the files have these counters. Pipelines and render targets are mostly created in the first seconds, before the window, so their median in the window is 0.
 
