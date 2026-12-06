@@ -371,7 +371,11 @@ void Shader::GatherTextureFetchInformation(const TextureFetchInstruction& op,
                                            u32& unique_texture_bindings,
                                            string::StringBuffer& ucode_disasm_buffer) {
   TextureBinding binding;
-  ParseTextureFetchInstruction(op, binding.fetch_instr);
+  if (!ParseTextureFetchInstruction(op, binding.fetch_instr)) {
+    ucode_disasm_buffer.AppendFormat("         invalid fetch opcode {}\n",
+                                     std::to_underlying(op.GetOpcode()));
+    return;
+  }
   binding.fetch_instr.Disassemble(&ucode_disasm_buffer);
 
   GatherFetchResultInformation(binding.fetch_instr.result);
@@ -821,8 +825,11 @@ void ShaderTranslator::TranslateExecInstructions(const ParsedExecInstruction& in
         ProcessVertexFetchInstruction(vfetch_instr);
       } else {
         ParsedTextureFetchInstruction tfetch_instr;
-        ParseTextureFetchInstruction(op.GetTextureFetch(), tfetch_instr);
-        ProcessTextureFetchInstruction(tfetch_instr);
+        if (ParseTextureFetchInstruction(op.GetTextureFetch(), tfetch_instr)) {
+          ProcessTextureFetchInstruction(tfetch_instr);
+        } else {
+          EmitTranslationError("Undefined fetch opcode");
+        }
       }
     } else {
       auto& op = *reinterpret_cast<const AluInstruction*>(op_ptr);
@@ -930,7 +937,7 @@ bool ParseVertexFetchInstruction(const VertexFetchInstruction& op,
   return !op.IsMiniFetch();
 }
 
-void ParseTextureFetchInstruction(const TextureFetchInstruction& op,
+bool ParseTextureFetchInstruction(const TextureFetchInstruction& op,
                                   ParsedTextureFetchInstruction& instr) {
   struct TextureFetchOpcodeInfo {
     const char* name;
@@ -971,8 +978,7 @@ void ParseTextureFetchInstruction(const TextureFetchInstruction& op,
       opcode_info = {"setGradientV", false, false, false, 3};
       break;
     default:
-      REX_UNHANDLED_CASE(fetch_opcode);
-      return;
+      return false;
   }
 
   instr.opcode = op.GetOpcode();
@@ -1027,6 +1033,7 @@ void ParseTextureFetchInstruction(const TextureFetchInstruction& op,
     instr.attributes.offset_y = op.GetOffsetY();
     instr.attributes.offset_z = op.GetOffsetZ();
   }
+  return true;
 }
 
 u32 ParsedTextureFetchInstruction::GetNonZeroResultComponents() const {
