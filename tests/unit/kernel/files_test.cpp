@@ -1120,6 +1120,34 @@ REX_TEST_CASE(
   });
 }
 
+REX_TEST_CASE("files: the disk ioctls of a cache partition handle hold its size",
+              "[kernel][files]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 status_block = c.Alloc(8);
+    CHECKED_ELSE(c.Kernel("NtCreateFile",
+                          {handle_ptr, 0xC0000000, c.AllocAttributes("\\Device\\Harddisk0\\Cache0"),
+                           status_block, 0, 0, 0, 1, 0x28}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 partition = c.Load32(handle_ptr);
+    const u32 geometry = c.Alloc(8);
+    CHECK(c.Kernel("NtDeviceIoControlFile",
+                   {partition, 0, 0, 0, status_block, 0x70000, 0, 0, geometry, 8}) == 0);
+    CHECK(c.Load32(geometry) == 0x400000);
+    CHECK(c.Load32(geometry + 4) == 0x200);
+    const u32 info = c.Alloc(16);
+    CHECK(c.Kernel("NtDeviceIoControlFile",
+                   {partition, 0, 0, 0, status_block, 0x74004, 0, 0, info, 16}) == 0);
+    CHECK(c.Load32(info + 8) == 0);
+    CHECK(c.Load32(info + 12) == 0x80000000);
+    CHECK(c.Load32(status_block + 4) == 16);
+    CHECK(c.Kernel("NtClose", {partition}) == 0);
+  });
+}
+
 namespace {
 constexpr u32 kPrefill = 0xA5A5A5A5;
 

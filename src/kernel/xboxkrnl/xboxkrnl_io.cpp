@@ -9,6 +9,9 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
+#include <limits>
+
 #include <rex/filesystem/file_system_error.h>
 #include <rex/filesystem/file_stat.h>
 #include <rex/filesystem/file_open.h>
@@ -666,8 +669,8 @@ struct X_DISK_CACHE_PARTITION {
 REX_STATIC_ASSERT_SIZE(X_DISK_CACHE_PARTITION, 0x10);
 
 /**
- * Answers only the disk geometry and partition requests of XMountUtilityDrive cache mounting, which
- * validates the returned values.
+ * Returns the disk geometry and the partition size of the volume a file handle is on. Every other
+ * control code is unsupported.
  *
  * @param handle The file handle.
  * @param event_handle The event to signal on completion, or 0.
@@ -684,15 +687,19 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
                                 [[maybe_unused]] MappedVoid input_buffer,
                                 [[maybe_unused]] u32 input_buffer_len, MappedVoid output_buffer,
                                 u32 output_buffer_len) {
-  const auto file = kernel::GetCurrent().GetObjectTable().Get(handle);
-  if (!file) {
+  auto& table = kernel::GetCurrent().GetObjectTable();
+  if (!table.Get(handle)) {
     return X_STATUS_INVALID_HANDLE;
   }
-  if (file.GetType() != ObjectType::kFile) {
+  const auto file = table.Get<FileObject>(handle);
+  if (!file) {
     return X_STATUS_OBJECT_TYPE_MISMATCH;
   }
 
-  const u32 cache_size = 0xFF000;
+  const filesystem::VolumeStat volume = file->file->GetVolume();
+  const u32 bytes_per_sector = volume.bytes_per_sector;
+  const u64 volume_bytes =
+      u64{volume.total_allocation_units} * volume.sectors_per_allocation_unit * bytes_per_sector;
 
   constexpr u32 kXIOCTLDiskGetDriveGeometry = 0x70000;
   constexpr u32 kXIOCTLDiskGetPartitionInfo = 0x74004;
@@ -704,8 +711,11 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
       return X_STATUS_BUFFER_TOO_SMALL;
     }
     auto* geometry = output_buffer.As<X_DISK_CACHE_GEOMETRY*>();
-    geometry->sector_count = cache_size / 512;
-    geometry->sector_size = 512;
+    geometry->sector_count = bytes_per_sector
+                                 ? static_cast<u32>(std::min<u64>(volume_bytes / bytes_per_sector,
+                                                                  std::numeric_limits<u32>::max()))
+                                 : 0;
+    geometry->sector_size = bytes_per_sector;
     information = sizeof(X_DISK_CACHE_GEOMETRY);
   } else if (io_control_code == kXIOCTLDiskGetPartitionInfo) {
     if (output_buffer_len < 0x10) {
@@ -714,7 +724,7 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
     }
     auto* partition = output_buffer.As<X_DISK_CACHE_PARTITION*>();
     partition->start_offset = 0;
-    partition->length = cache_size;
+    partition->length = volume_bytes;
     information = sizeof(X_DISK_CACHE_PARTITION);
   } else {
     REX_KERNEL_STUB("NtDeviceIoControlFile(0x{:X})", static_cast<u32>(io_control_code));
