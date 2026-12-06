@@ -470,6 +470,15 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
     return true;
   }
 
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  u64 upload_pages = 0;
+  for (const std::pair<u32, u32>& upload_range : upload_ranges_) {
+    upload_pages += upload_range.second;
+  }
+  REX_PERF_ADD("shared_memory_upload_bytes", static_cast<i64>(upload_pages << page_size_log2_));
+  REX_PERF_ADD("shared_memory_upload_ranges", static_cast<i64>(upload_ranges_.size()));
+#endif
+
   return UploadRanges(upload_ranges_);
 }
 
@@ -518,6 +527,7 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
     }
   }
 
+  REX_PERF_INC("shared_memory_write_invalidations");
   for (u32 i = block_first; i <= block_last; ++i) {
     u64 invalidate_bits = UINT64_MAX;
     if (i == block_first) {

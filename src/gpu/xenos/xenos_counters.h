@@ -17,22 +17,41 @@
 
 namespace rex::gpu {
 
+/** A Xenos driver counter and how each frame treats it. */
+struct XenosCounter {
+  const char* name;
+  platform::CounterType type = platform::CounterType::kAccumulator;
+};
+
+/** The Xenos driver counters, in registration order. */
+inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
+    {"draw_calls"},
+    {"command_buffer_stalls"},
+    {"vertices_processed"},
+    {"texture_cache_hits"},
+    {"texture_cache_misses"},
+    {"pipeline_cache_hits"},
+    {"pipeline_cache_misses"},
+    {"texture_descriptor_sets_written"},
+    {"constants_descriptor_sets_written"},
+    {"descriptor_writes"},
+    {"transient_descriptor_sets"},
+    {"shared_memory_upload_bytes"},
+    {"shared_memory_upload_ranges"},
+    {"shared_memory_write_invalidations"},
+    {"vertex_fetch_range_requests"},
+    {"pipelines_created_on_gpu_thread"},
+    {"gpu_submissions"},
+});
+
 /**
  * Registers the Xenos driver counters. Repeated calls change nothing. A counter that does not fit
  * the table logs a warning and is left out.
  */
 inline void RegisterXenosCounters() {
-  constexpr std::array<const char*, 7> kNames = {
-      "draw_calls",
-      "command_buffer_stalls",
-      "vertices_processed",
-      "texture_cache_hits",
-      "texture_cache_misses",
-      "pipeline_cache_hits",
-      "pipeline_cache_misses",
-  };
-  for (const char* name : kNames) {
-    if (auto counter = platform::RegisterCounter(name); !counter) {
+  for (const XenosCounter& xenos_counter : kXenosCounters) {
+    if (auto counter = platform::RegisterCounter(xenos_counter.name, xenos_counter.type);
+        !counter) {
       REXGPU_WARN("{}", counter.error().message);
     }
   }

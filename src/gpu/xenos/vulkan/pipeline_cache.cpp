@@ -908,6 +908,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
           !CreatePipeline(creation_arguments)) {
         return false;
       }
+      REX_PERF_INC("pipelines_created_on_gpu_thread");
       found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
     }
     const IPipelineLayoutProvider* found_pipeline_layout =
@@ -938,6 +939,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
                                                       creation_arguments_placeholder, true)) {
       pipeline.second.is_placeholder.store(true, std::memory_order_release);
       if (CreatePipeline(creation_arguments_placeholder, placeholder_pixel_shader_)) {
+        REX_PERF_INC("pipelines_created_on_gpu_thread");
         {
           std::lock_guard<std::mutex> lock(creation_request_lock_);
           creation_queue_.push(creation_arguments_real);
@@ -955,6 +957,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
     return false;
   }
   if (!queued_async_creation) {
+    REX_PERF_INC("pipelines_created_on_gpu_thread");
     pipeline.second.is_placeholder.store(false, std::memory_order_release);
   }
 
@@ -3204,7 +3207,9 @@ void VulkanPipelineCache::CreateQueuedPipelinesOnProcessorThread() {
       creation_queue_.pop();
     }
     bool created = CreatePipeline(creation_arguments);
-    if (!created) {
+    if (created) {
+      REX_PERF_INC("pipelines_created_on_gpu_thread");
+    } else {
       bool has_placeholder =
           creation_arguments.pipeline->second.is_placeholder.load(std::memory_order_acquire);
       VkPipeline pipeline =

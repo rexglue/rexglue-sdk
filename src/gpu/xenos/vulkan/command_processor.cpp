@@ -3126,6 +3126,7 @@ VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
       return VK_NULL_HANDLE;
     }
   }
+  REX_PERF_INC("transient_descriptor_sets");
   UsedSingleTransientDescriptor used_descriptor;
   used_descriptor.frame = frame_current_;
   used_descriptor.layout = transient_descriptor_layout;
@@ -3766,6 +3767,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                       vfetch_index, vfetch_constant.dword_0, vfetch_constant.dword_1);
           return false;
       }
+      REX_PERF_INC("vertex_fetch_range_requests");
       if (!shared_memory_->RequestRange(vfetch_constant.address << 2, vfetch_constant.size << 2)) {
         REXGPU_FAIL(false,
                     "Failed to request vertex buffer at 0x{:08X} (size {}) in the shared "
@@ -5145,6 +5147,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       }
       return false;
     }
+    REX_PERF_INC("gpu_submissions");
     u64 submission_current = GetCurrentSubmission();
     current_submission_wait_stage_masks_.clear();
     for (VkSemaphore semaphore : current_submission_wait_semaphores_) {
@@ -6276,6 +6279,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
       }
     }
     constants_transient_descriptors_used_.emplace_back(frame_current_, constants_descriptor_set);
+    REX_PERF_INC("constants_descriptor_sets_written");
     // Bindings in one VkWriteDescriptorSet need identical stage flags, constants vary by stage.
     for (u32 i = 0; i < SPIRVShaderTranslator::kConstantBufferCount; ++i) {
       VkWriteDescriptorSet& write_constants = write_descriptor_sets[write_descriptor_set_count++];
@@ -6327,6 +6331,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
         write_textures[0].dstSet;
   }
   if (write_descriptor_set_count) {
+    REX_PERF_ADD("descriptor_writes", write_descriptor_set_count);
     dfn.vkUpdateDescriptorSets(device, write_descriptor_set_count, write_descriptor_sets.data(), 0,
                                nullptr);
   }
@@ -6408,6 +6413,7 @@ u32 VulkanCommandProcessor::WriteTransientTextureBindings(
   used_texture_descriptor_set.frame = frame_current_;
   used_texture_descriptor_set.layout = texture_descriptor_set_layout_key;
   used_texture_descriptor_set.set = texture_descriptor_set;
+  REX_PERF_INC("texture_descriptor_sets_written");
   u32 descriptor_set_write_count = 0;
   if (texture_count) {
     VkWriteDescriptorSet& descriptor_set_write =

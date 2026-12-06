@@ -49,6 +49,7 @@ add_executable(
   gpu/spirv_translation_benchmark_test.cpp
   gpu/draw_path_benchmark_test.cpp
   gpu/tessellation_glsl_test.cpp
+  gpu/xenos_counters_test.cpp
   kernel/be_ptr_test.cpp
   kernel/exit_title_test.cpp
   kernel/xam_input_test.cpp
