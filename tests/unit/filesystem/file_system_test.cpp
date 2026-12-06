@@ -474,7 +474,7 @@ REX_TEST_CASE("the game partition is read only", "[filesystem][mounts]") {
                                                            .update_root = {},
                                                            .game_flags = MountFlags::kNone}));
   auto created = fixture.GetFileSystem().Open(
-      "game:\new.txt", {.disposition = Disposition::kCreate, .access = Access::kWriteAccess});
+      "game:\\new.txt", {.disposition = Disposition::kCreate, .access = Access::kWriteAccess});
   CHECK_FALSE(created);
   CHECK_FALSE(std::filesystem::exists(fixture.GetTemp() / "game" / "new.txt"));
 }
