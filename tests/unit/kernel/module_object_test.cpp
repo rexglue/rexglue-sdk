@@ -366,6 +366,7 @@ void LoadExecutable(rex::test::KernelFixture& fixture) {
                               fixture.GetRoot() / "scratch",
                               fs::MountFlags::kNone,
                               {},
+                              {},
                               {}}));
   REQUIRE(file_system->Link("scratch:", "\\Device\\Scratch"));
   REQUIRE(StateOf(runtime).LoadXEXImage("scratch:\\default.xex"));

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <format>
+#include <limits>
 #include <mutex>
 #include <system_error>
 #include <unordered_map>
@@ -12,6 +13,7 @@
 #include <rex/filesystem/file_system_error.h>
 #include <rex/filesystem/mount.h>
 #include <rex/logging/log_category.h>
+#include <rex/platform/file.h>
 #include <rex/string/path.h>
 #include <rex/string/text.h>
 
@@ -25,6 +27,8 @@ namespace rex::filesystem {
 namespace {
 
 constexpr u32 kMaxDepth = 128;
+constexpr std::string_view kWhiteoutFile = ".rexwhiteouts";
+constexpr std::string_view kPartialSuffix = ".rexpart";
 
 bool TypeMatches(ProviderType type, ContainerType found) {
   if (type == ProviderType::kDiscImage) {
@@ -67,10 +71,18 @@ void ForEachNode(Node& node, const Visit& visit) {
 
 Provider::Provider(Key, MountEntry entry) : entry_(std::move(entry)) {}
 
-Provider::~Provider() = default;
+Provider::~Provider() {
+  detached_.clear();
+  root_.reset();
+  layers_.clear();
+  if (discard_writes_) {
+    std::error_code ec;
+    std::filesystem::remove_all(write_root_, ec);
+  }
+}
 
 Result<std::unique_ptr<Provider>> Provider::Create(const MountEntry& entry,
-                                                   const std::filesystem::path&) {
+                                                   const std::filesystem::path& scratch_root) {
   auto provider = std::make_unique<Provider>(Key{}, entry);
   MountEntry& mount = provider->entry_;
   switch (entry.type) {
@@ -109,7 +121,12 @@ Result<std::unique_ptr<Provider>> Provider::Create(const MountEntry& entry,
       break;
     }
   }
-  if (!provider->layers_.empty() && !entry.vfs_overlays.empty()) {
+  if (provider->layers_.empty()) {
+    return Err<std::unique_ptr<Provider>>(BuildError(
+        FileSystemError::kUnsupported, std::format("mount '{}' names provider type {}", entry.path,
+                                                   std::to_underlying(entry.type))));
+  }
+  if (!entry.vfs_overlays.empty()) {
     std::vector<std::unique_ptr<Layer>> overlays;
     for (const MountSource& source : entry.vfs_overlays) {
       REX_TRY(std::unique_ptr<Layer> layer, MakeSourceLayer(source));
@@ -121,10 +138,14 @@ Result<std::unique_ptr<Provider>> Provider::Create(const MountEntry& entry,
       provider->write_layer_ = static_cast<u32>(provider->layers_.size() - 1);
     }
   }
-  if (provider->layers_.empty()) {
-    return Err<std::unique_ptr<Provider>>(BuildError(
-        FileSystemError::kUnsupported, std::format("mount '{}' names provider type {}", entry.path,
-                                                   std::to_underlying(entry.type))));
+  const bool read_only_base =
+      entry.type == ProviderType::kSTFS || entry.type == ProviderType::kDiscImage;
+  if (read_only_base && !entry.vfs_write_overlay.empty()) {
+    REX_TRY_VOID(provider->AddWriteFolder(entry.vfs_write_overlay, false));
+  } else if (read_only_base && !scratch_root.empty()) {
+    REX_TRY_VOID(provider->AddWriteFolder(scratch_root, true));
+  } else if (!entry.vfs_write_overlay.empty()) {
+    REXFS_WARN("the VFS write overlay of '{}' is ignored for a folder or null source", entry.path);
   }
   REX_TRY_VOID(provider->Build());
   return provider;
@@ -314,7 +335,18 @@ void Provider::Retire(Node& node, u32 removed) {
 }
 
 VolumeStat Provider::GetVolume() const {
-  return layers_.back()->GetVolume();
+  VolumeStat volume = layers_.back()->GetVolume();
+  if (write_root_.empty()) {
+    return volume;
+  }
+  std::error_code ec;
+  const u64 unit = u64{volume.sectors_per_allocation_unit} * volume.bytes_per_sector;
+  const u64 free = unit ? std::filesystem::space(write_root_, ec).available / unit : 0;
+  constexpr u64 kMax = std::numeric_limits<u32>::max();
+  volume.available_allocation_units = static_cast<u32>(std::min(free, kMax));
+  volume.total_allocation_units =
+      static_cast<u32>(std::min(u64{volume.total_allocation_units} + free, kMax));
+  return volume;
 }
 
 Node* Provider::Resolve(std::string_view path) {
@@ -383,7 +415,192 @@ Node* Provider::LookupMissing(Node& folder, std::string_view name) {
 
 void Provider::AddWhiteout(std::string_view path) {
   std::lock_guard lock(mutex_);
-  whiteouts_.insert(string::utf8_lower_ascii(path));
+  if (whiteouts_.insert(string::utf8_lower_ascii(path)).second && persist_whiteouts_) {
+    SaveWhiteouts();
+  }
+}
+
+void Provider::SaveWhiteouts() {
+  std::vector<std::string> lines(whiteouts_.begin(), whiteouts_.end());
+  std::ranges::sort(lines);
+  std::string text;
+  for (const std::string& line : lines) {
+    text += line;
+    text += '\n';
+  }
+  if (auto written = platform::WriteHostFile(write_root_ / kWhiteoutFile, text); !written) {
+    REXFS_WARN("cannot save the deleted paths of '{}', {}", entry_.path, written.error().message);
+  }
+}
+
+Result<void> Provider::AddWriteFolder(const std::filesystem::path& folder, bool scratch) {
+  std::error_code ec;
+  std::filesystem::path root = std::filesystem::absolute(folder, ec);
+  if (scratch) {
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root, ec);
+    if (!std::filesystem::is_directory(root, ec)) {
+      REXFS_WARN("the scratch folder '{}' cannot be made, writes to '{}' are refused",
+                 string::PathToUTF8(root), entry_.path);
+      return Ok();
+    }
+    discard_writes_ = true;
+  } else {
+    if (!std::filesystem::is_directory(root, ec)) {
+      if (!std::filesystem::is_directory(root.parent_path(), ec)) {
+        return Err(BuildError(FileSystemError::kNotFound,
+                              std::format("the parent of VFS write overlay '{}' does not exist",
+                                          string::PathToUTF8(folder))));
+      }
+      if (!std::filesystem::create_directory(root, ec)) {
+        return Err(BuildError(
+            FileSystemError::kAccessDenied,
+            std::format("VFS write overlay '{}' cannot be made", string::PathToUTF8(folder))));
+      }
+    }
+    for (std::filesystem::recursive_directory_iterator it(root, ec), end; !ec && it != end;
+         it.increment(ec)) {
+      if (it->is_regular_file(ec) &&
+          string::utf8_lower_ascii(string::PathToUTF8(it->path().filename()))
+              .ends_with(kPartialSuffix)) {
+        std::filesystem::remove(it->path(), ec);
+      }
+    }
+    persist_whiteouts_ = true;
+    if (auto saved = platform::ReadHostFile(root / kWhiteoutFile)) {
+      const std::string text(saved->begin(), saved->end());
+      for (std::string_view line : string::utf8_split(text, "\n", true)) {
+        while (line.ends_with('\r')) {
+          line.remove_suffix(1);
+        }
+        if (!line.empty()) {
+          whiteouts_.insert(string::utf8_lower_ascii(line));
+        }
+      }
+    }
+  }
+  write_root_ = root;
+  layers_.insert(layers_.begin(), std::make_unique<HostLayer>(root, true, true));
+  write_layer_ = 0;
+  first_overlay_ = 1;
+  return Ok();
+}
+
+Result<void> Provider::CopyUp(Node& node) {
+  return CopyUpNode(node, true);
+}
+
+Result<void> Provider::CopyUpNode(Node& node, bool may_wait) {
+  constexpr size_t kChunk = 1 << 20;
+  Backing source;
+  std::string guest_path;
+  u64 size = 0;
+  auto holds_copy = [&] {
+    std::lock_guard lock(mutex_);
+    source = node.backings_.front();
+    size = node.info_.size;
+    guest_path = node.info_.absolute_path;
+    return write_layer_ == kNoLayer ? false : source.layer == write_layer_;
+  };
+  if (write_layer_ == kNoLayer) {
+    return Err(BuildError(FileSystemError::kAccessDenied,
+                          std::format("'{}' is on a read only mount", node.info_.absolute_path)));
+  }
+  if (holds_copy()) {
+    return Ok();
+  }
+  std::unique_lock copy_lock(copy_mutex_, std::defer_lock);
+  if (may_wait) {
+    copy_lock.lock();
+  } else if (!copy_lock.try_lock()) {
+    return Err(BuildError(FileSystemError::kSharingViolation,
+                          std::format("another copy runs on '{}'", entry_.path)));
+  }
+  if (holds_copy()) {
+    return Ok();
+  }
+  std::string final_path;
+  {
+    std::lock_guard lock(mutex_);
+    REX_TRY(Backing parent_backing, node.parent_->EnsureWriteBacking());
+    final_path = string::utf8_join_guest_paths(parent_backing.path, node.info_.name);
+  }
+  Layer& write = *layers_[write_layer_];
+  Layer& from = *layers_[source.layer];
+  const std::string partial = final_path + std::string(kPartialSuffix);
+  auto remove_partial = [&] {
+    if (auto removed = write.Remove(partial);
+        !removed && CodeOf(removed.error()) != FileSystemError::kNotFound) {
+      REXFS_WARN("cannot remove '{}', {}", partial, removed.error().message);
+    }
+  };
+  remove_partial();
+  auto fail = [&](const std::string& cause) {
+    remove_partial();
+    return Err(
+        BuildError(FileSystemError::kIO,
+                   std::format("cannot copy '{}' into the write overlay, {}", guest_path, cause)));
+  };
+  if (auto created = write.Create(partial, FileAttributes::kNormal); !created) {
+    return fail(created.error().message);
+  }
+  {
+    auto reader = from.Open(source.path, Access::kReadAccess | Access::kReadData);
+    if (!reader) {
+      return fail(reader.error().message);
+    }
+    auto writer = write.Open(partial, Access::kWriteAccess | Access::kWriteData);
+    if (!writer) {
+      return fail(writer.error().message);
+    }
+    std::vector<u8> buffer(static_cast<size_t>(std::min<u64>(size, kChunk)));
+    for (u64 offset = 0; offset < size;) {
+      const size_t want = static_cast<size_t>(std::min<u64>(buffer.size(), size - offset));
+      auto count = (*reader)->Read(std::span<u8>(buffer.data(), want), offset);
+      if (!count) {
+        return fail(count.error().message);
+      }
+      if (*count == 0) {
+        return fail(std::format("the source ended at {} of {} bytes", offset, size));
+      }
+      auto written = (*writer)->Write(std::span<const u8>(buffer.data(), *count), offset);
+      if (!written) {
+        return fail(written.error().message);
+      }
+      if (*written != *count) {
+        return fail(std::format("a write stopped at {} of {} bytes", offset + *written, size));
+      }
+      offset += *count;
+    }
+    if (auto flushed = (*writer)->Flush(); !flushed) {
+      return fail(flushed.error().message);
+    }
+  }
+  if (auto moved = write.Move(partial, final_path, false); !moved) {
+    return fail(moved.error().message);
+  }
+  std::lock_guard lock(mutex_);
+  node.backings_.insert(node.backings_.begin(), Backing{write_layer_, final_path});
+  node.info_.attributes &= ~FileAttributes::kReadOnly;
+  ++node.generation_;
+  return Ok();
+}
+
+Result<u64> Provider::CopyUpTree(Node& node) {
+  u64 total = 0;
+  if (node.IsDirectory()) {
+    for (const std::unique_ptr<Node>& child : node.GetChildren()) {
+      REX_TRY(const u64 copied, CopyUpTree(*child));
+      total += copied;
+    }
+    return total;
+  }
+  if (!node.FindBacking(write_layer_)) {
+    const u64 size = node.info_.size;
+    REX_TRY_VOID(CopyUpNode(node, false));
+    total += size;
+  }
+  return total;
 }
 
 bool Provider::IsWhiteout(std::string_view path) const {

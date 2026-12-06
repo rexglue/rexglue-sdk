@@ -42,6 +42,7 @@ class OpenRoot : public Fixture {
                                    GetTemp(),
                                    MountFlags::kWritable,
                                    {},
+                                   {},
                                    {}}));
   }
 

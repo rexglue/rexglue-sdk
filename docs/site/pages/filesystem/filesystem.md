@@ -56,7 +56,7 @@ When `title.game_root` is set, `TitleRuntime::Load` calls `IFileSystem::Configur
 
 | Mount | Links | Contents |
 |---|---|---|
-| `\Device\Harddisk0\Partition1` | `game:` and `d:` | The folder in `title.game_root`, or the package or disc image file it names. A folder is writable only when `title.game_writable` is true; a package or a disc image is always read only. |
+| `\Device\Harddisk0\Partition1` | `game:` and `d:` | The folder in `title.game_root`, or the package or disc image file it names. A folder is writable only when `title.game_writable` is true. A package or a disc image never changes and takes writes in a [write folder](#writes-to-a-package-or-disc-image). |
 | `\Device\Harddisk0\PartitionUpdate` | `update:` | The folder, package or disc image in `title.update_root`, read only. It is added only when that path exists. |
 | `\Device\Harddisk0` | None | A writable null mount with the empty files `\Partition0`, `\Cache0` and `\Cache1`. |
 
@@ -82,6 +82,21 @@ A VFS overlay is a read only source laid over a mount. It is a host folder, an S
 `IFileSystem::AddVFSOverlay` lays a source over a mount while the title runs, and `IFileSystem::RemoveVFSOverlay` takes one off. The mount path can be a link such as `game:`. An added overlay becomes the first overlay, and it is read when it is added. A removed overlay serves its files from the layer below again, and a file that only the overlay held leaves the mount. A file that is open keeps reading the layer it opened from. To find a file that appeared in an overlay folder, remove the overlay and add it again.
 
 `TitleRuntime::SetVFSOverlays` hands a list of overlays to `Load`, and the setting `title.game_vfs_overlay` names one more folder, package or disc image. That one sits above the list. Both apply only to the game mount.
+
+## Writes to a Package or Disc Image
+
+A package, a disc image and a VFS overlay never change. A game source of that kind can still take writes through a write folder. `StandardMounts::vfs_write_overlay` and `MountEntry::vfs_write_overlay` name the folder, and the setting `title.game_vfs_write_overlay` sets it for the game.
+
+- With no folder named, `StandardMounts::scratch_root` is used. `TitleRuntime::Load` sets it to the folder `game_writes` under `app.cache_root`. The mount empties the scratch folder when it is made and again when it is destroyed, so every write is lost at exit.
+- With no write folder and no scratch folder, such a source is read only and an open for writing gets read access.
+- An open for writing copies nothing. The first write or length change copies the whole file into the write folder, and a handle that was open before the write reads the copy from then on. The copy is made under the name `<name>.rexpart` and takes its final name when it is complete. A copy that fails leaves no file, and the write fails with `kIO`.
+- A new file, a set of attributes or times and a truncate copy no bytes. A truncate makes an empty file in the write folder.
+- A deleted or renamed path of the source is hidden for as long as the write folder lives. A write folder that is not the scratch folder keeps the hidden paths in `.rexwhiteouts` at its root, one lowercase path on each line, so a deleted file stays gone at the next start.
+- A rename of a folder copies every file of the source below it into the write folder first and logs one line with the byte count.
+- The free space of the volume is the free space of the host volume of the write folder.
+- A folder game source ignores `vfs_write_overlay` and takes its writes in place when its flags hold `kWritable`.
+
+At the start of a mount the files named `*.rexpart` in a write folder are removed, and `List` never returns them or `.rexwhiteouts`.
 
 ## Path Resolution
 

@@ -59,7 +59,7 @@ std::vector<std::string> Names(Fixture& fixture, std::string_view path, std::str
 void CheckContainer(Fixture& fixture, ProviderType type, const char* image,
                     std::string_view volume) {
   REQUIRE(fixture.GetFileSystem().Mount(
-      {std::string(kRoot), type, GetFixtureFolder() / image, MountFlags::kWritable, {}, {}}));
+      {std::string(kRoot), type, GetFixtureFolder() / image, MountFlags::kWritable, {}, {}, {}}));
   CHECK(Names(fixture, kRoot, "") == std::vector<std::string>{"a.txt", "big.bin", "folder"});
   CHECK(Names(fixture, "\\Device\\Test\\folder", "*.txt") == std::vector<std::string>{"c.txt"});
   CHECK(ReadText(*fixture.Open("\\Device\\Test\\a.txt").file) == "alpha\n");
@@ -187,6 +187,7 @@ REX_TEST_CASE_METHOD(Fixture, "Host provider refuses names that leave the mounte
                                  GetTemp() / "mount",
                                  MountFlags::kWritable,
                                  {},
+                                 {},
                                  {}}));
 
   std::string escape(kRoot);
@@ -212,6 +213,7 @@ REX_TEST_CASE_METHOD(Fixture, "Null provider answers only its paths", "[filesyst
                                  {},
                                  MountFlags::kWritable,
                                  {"\\Cache0", "\\Cache1"},
+                                 {},
                                  {}}));
   auto opened = Open("\\Device\\Null\\cache0", {.access = Access::kAllAccess});
   std::array<u8, 8> buffer{};
@@ -245,11 +247,17 @@ REX_TEST_CASE_METHOD(Fixture, "A container of the wrong type is kCorrupt",
                                         GetFixtureFolder() / "stfs_con.bin",
                                         MountFlags::kNone,
                                         {},
+                                        {},
                                         {}});
   REQUIRE_FALSE(mounted);
   CHECK(CodeOf(mounted.error()) == FileSystemError::kCorrupt);
-  auto missing = GetFileSystem().Mount(
-      {std::string(kRoot), ProviderType::kSTFS, GetTemp() / "none.bin", MountFlags::kNone, {}, {}});
+  auto missing = GetFileSystem().Mount({std::string(kRoot),
+                                        ProviderType::kSTFS,
+                                        GetTemp() / "none.bin",
+                                        MountFlags::kNone,
+                                        {},
+                                        {},
+                                        {}});
   REQUIRE_FALSE(missing);
   CHECK(CodeOf(missing.error()) == FileSystemError::kNotFound);
 }
@@ -281,6 +289,7 @@ REX_TEST_CASE_METHOD(Fixture, "A trailing separator resolves a folder", "[filesy
                                  ProviderType::kDiscImage,
                                  GetFixtureFolder() / "gdfx.iso",
                                  MountFlags::kNone,
+                                 {},
                                  {},
                                  {}}));
   auto disc = GetFileSystem().Stat("\\Device\\Disc\\folder\\");

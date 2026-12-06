@@ -254,11 +254,22 @@ class Node final : public NonCopyable {
   [[nodiscard]] bool HasChildVanished(Node& child);
 
   /**
-   * Opens the top backing. Write access is cleared when its layer is not writable.
+   * Opens the top backing. Write access is cleared when its layer is not writable. When writes go
+   * to a layer that is not the base, the stream follows the node to the write layer once a write
+   * copies the file there.
    *
    * @return The stream, or the layer error.
    */
   [[nodiscard]] Result<std::unique_ptr<NodeStream>> Open(Access access);
+
+  /**
+   * Opens the top backing without the wrapper that follows a copy into the write layer. Write
+   * access is cleared when its layer is not writable.
+   *
+   * @param generation Receives the generation of the backing that was opened, may be null.
+   * @return The stream, or the layer error.
+   */
+  [[nodiscard]] Result<std::unique_ptr<NodeStream>> OpenBacking(Access access, u32* generation);
 
   /**
    * Replaces the attribute bits. The layers keep no attributes.

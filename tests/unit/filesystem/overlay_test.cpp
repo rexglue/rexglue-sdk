@@ -53,6 +53,8 @@ REX_TEST_CASE_METHOD(Fixture, "The first VFS overlay wins over the second and ov
   REQUIRE(GetFileSystem().ConfigureStandardMounts(
       {.game_root = GetFixtureFolder() / "gdfx.iso",
        .vfs_overlays = {{GetTemp() / "first"}, {GetTemp() / "second"}},
+       .vfs_write_overlay = {},
+       .scratch_root = {},
        .update_root = {},
        .game_flags = MountFlags::kNone}));
 
@@ -70,6 +72,8 @@ REX_TEST_CASE_METHOD(Fixture, "A folder listing holds every source once", "[file
   REQUIRE(GetFileSystem().ConfigureStandardMounts(
       {.game_root = GetFixtureFolder() / "gdfx.iso",
        .vfs_overlays = {{GetTemp() / "first"}, {GetTemp() / "second"}},
+       .vfs_write_overlay = {},
+       .scratch_root = {},
        .update_root = {},
        .game_flags = MountFlags::kNone}));
 
@@ -85,6 +89,8 @@ REX_TEST_CASE_METHOD(Fixture, "A disc image is a VFS overlay over a game folder"
   REQUIRE(
       GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
                                                .vfs_overlays = {{GetFixtureFolder() / "gdfx.iso"}},
+                                               .vfs_write_overlay = {},
+                                               .scratch_root = {},
                                                .update_root = {},
                                                .game_flags = MountFlags::kNone}));
 
@@ -102,6 +108,8 @@ REX_TEST_CASE_METHOD(Fixture,
   WriteHost(GetTemp() / "overlay" / "b.txt", "overlay bravo");
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
                                                    .vfs_overlays = {{GetTemp() / "overlay"}},
+                                                   .vfs_write_overlay = {},
+                                                   .scratch_root = {},
                                                    .update_root = {},
                                                    .game_flags = MountFlags::kWritable}));
   {
@@ -123,6 +131,8 @@ REX_TEST_CASE_METHOD(
   WriteHost(GetTemp() / "overlay" / "b.txt", "overlay bravo");
   const rex::filesystem::StandardMounts mounts{.game_root = GetTemp() / "game",
                                                .vfs_overlays = {{GetTemp() / "overlay"}},
+                                               .vfs_write_overlay = {},
+                                               .scratch_root = {},
                                                .update_root = {},
                                                .game_flags = MountFlags::kWritable};
   REQUIRE(GetFileSystem().ConfigureStandardMounts(mounts));
@@ -144,6 +154,8 @@ REX_TEST_CASE_METHOD(Fixture, "A file added to a VFS overlay folder after the mo
   std::filesystem::create_directories(GetTemp() / "overlay");
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
                                                    .vfs_overlays = {{GetTemp() / "overlay"}},
+                                                   .vfs_write_overlay = {},
+                                                   .scratch_root = {},
                                                    .update_root = {},
                                                    .game_flags = MountFlags::kNone}));
 
@@ -161,6 +173,8 @@ REX_TEST_CASE_METHOD(Fixture, "A missing VFS overlay folder fails the mount with
   auto configured =
       GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
                                                .vfs_overlays = {{GetTemp() / "missing"}},
+                                               .vfs_write_overlay = {},
+                                               .scratch_root = {},
                                                .update_root = {},
                                                .game_flags = MountFlags::kNone});
   REQUIRE_FALSE(configured);
@@ -177,7 +191,8 @@ REX_TEST_CASE_METHOD(Fixture, "A VFS overlay applies to a mount made with Mount"
                                  GetTemp() / "base",
                                  MountFlags::kNone,
                                  {},
-                                 {{GetTemp() / "overlay"}}}));
+                                 {{GetTemp() / "overlay"}},
+                                 {}}));
   CHECK(ReadText(*Open("\\Device\\Custom\\a.txt").file) == "overlay alpha");
   CHECK(GetFileSystem().GetMounts()[0].vfs_overlays.size() == 1);
 }
@@ -190,6 +205,8 @@ REX_TEST_CASE_METHOD(Fixture, "A lookup after AddVFSOverlay finds the files of t
   WriteHost(GetTemp() / "second" / "extra.txt", "extra");
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
                                                    .vfs_overlays = {{GetTemp() / "first"}},
+                                                   .vfs_write_overlay = {},
+                                                   .scratch_root = {},
                                                    .update_root = {},
                                                    .game_flags = MountFlags::kNone}));
   auto missing = GetFileSystem().Open("game:\\extra.txt", {});
@@ -217,6 +234,8 @@ REX_TEST_CASE_METHOD(Fixture, "RemoveVFSOverlay serves a file from the layer bel
   WriteHost(GetTemp() / "overlay" / "only.txt", "only overlay");
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
                                                    .vfs_overlays = {{GetTemp() / "overlay"}},
+                                                   .vfs_write_overlay = {},
+                                                   .scratch_root = {},
                                                    .update_root = {},
                                                    .game_flags = MountFlags::kNone}));
   CHECK(ReadText(*Open("game:\\a.txt").file) == "overlay alpha");
@@ -238,6 +257,8 @@ REX_TEST_CASE_METHOD(Fixture,
   const auto image = GetFixtureFolder() / "gdfx.iso";
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
                                                    .vfs_overlays = {{image}},
+                                                   .vfs_write_overlay = {},
+                                                   .scratch_root = {},
                                                    .update_root = {},
                                                    .game_flags = MountFlags::kNone}));
   auto shared = Open("game:\\a.txt");
@@ -265,6 +286,8 @@ REX_TEST_CASE_METHOD(
   std::filesystem::create_directories(GetTemp() / "overlay");
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
                                                    .vfs_overlays = {{GetTemp() / "overlay"}},
+                                                   .vfs_write_overlay = {},
+                                                   .scratch_root = {},
                                                    .update_root = {},
                                                    .game_flags = MountFlags::kNone}));
   WriteHost(GetTemp() / "overlay" / "late.txt", "late");

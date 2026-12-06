@@ -105,6 +105,29 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
    */
   [[nodiscard]] Result<void> RemoveVFSOverlay(const MountSource& source);
 
+  /** Reports whether writes go to a layer that is not the base, so a file copies up at its first
+   * write. */
+  [[nodiscard]] bool HasWriteOverlay() const {
+    return write_layer_ != kNoLayer && write_layer_ + 1 != layers_.size();
+  }
+
+  /**
+   * Copies a file into the write layer. Does nothing when the write layer holds it. The copy runs
+   * under its own lock, so a handle that is not a writer keeps reading while it runs.
+   *
+   * @param node A file of this provider.
+   * @return Ok, kAccessDenied on a read only mount, or kIO when the copy fails. A failed copy
+   *         leaves no file in the write layer.
+   */
+  [[nodiscard]] Result<void> CopyUp(Node& node);
+
+  /**
+   * Copies every file of a node and its descendants that the write layer does not hold.
+   *
+   * @return The count of bytes copied, or the error of the first copy that failed.
+   */
+  [[nodiscard]] Result<u64> CopyUpTree(Node& node);
+
   /** Returns the index of the layer that takes writes, or kNoLayer. */
   [[nodiscard]] u32 GetWriteLayer() const { return write_layer_; }
 
@@ -142,6 +165,9 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   [[nodiscard]] Result<void> BuildChildren(Node& folder, HostIDs& ancestors, u32 depth,
                                            u32 only_layer = kNoLayer);
   void Retire(Node& node, u32 removed);
+  void SaveWhiteouts();
+  [[nodiscard]] Result<void> CopyUpNode(Node& node, bool may_wait);
+  [[nodiscard]] Result<void> AddWriteFolder(const std::filesystem::path& folder, bool scratch);
   [[nodiscard]] Node* LookupMissing(Node& folder, std::string_view name);
 
   MountEntry entry_;
@@ -150,6 +176,10 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   u32 write_layer_ = kNoLayer;
   u32 first_overlay_ = 0;                     /**< Index of the first VFS overlay in layers_. */
   std::unordered_set<std::string> whiteouts_; /**< Lowercase relative paths. */
+  std::mutex copy_mutex_;
+  std::filesystem::path write_root_; /**< Host folder of a separate write layer, else empty. */
+  bool discard_writes_ = false;      /**< True when write_root_ is a scratch folder. */
+  bool persist_whiteouts_ = false;   /**< True when whiteouts_ live in write_root_. */
   std::unique_ptr<Node> root_;
   std::vector<std::unique_ptr<Node>> detached_;
 };

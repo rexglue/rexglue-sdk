@@ -80,6 +80,7 @@ void MountScratch(KernelFixture& fixture) {
                               fixture.GetRoot() / "scratch",
                               fs::MountFlags::kWritable,
                               {},
+                              {},
                               {}}));
   REQUIRE(file_system->Link("scratch:", "\\Device\\Scratch"));
 }
@@ -799,11 +800,13 @@ REX_TEST_CASE("files: closing content leaves a sibling root that shares its pref
                               fixture.GetRoot() / "conta",
                               fs::MountFlags::kWritable,
                               {},
+                              {},
                               {}}));
   REQUIRE(file_system->Mount({"\\Device\\ContAB",
                               fs::ProviderType::kHostDirectory,
                               fixture.GetRoot() / "contab",
                               fs::MountFlags::kWritable,
+                              {},
                               {},
                               {}}));
   REQUIRE(file_system->Link("conta:", "\\Device\\ContA"));
@@ -838,6 +841,7 @@ REX_TEST_CASE(
                               fs::ProviderType::kHostDirectory,
                               fixture.GetRoot() / "conta",
                               fs::MountFlags::kWritable,
+                              {},
                               {},
                               {}}));
   REQUIRE(file_system->Link("conta:", "\\DEVICE\\CONTA"));

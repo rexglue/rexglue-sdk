@@ -283,6 +283,11 @@ Result<Opened> FileSystem::OpenFrom(Node* root, std::string_view requested,
 }
 
 Result<void> FileSystem::Mount(const MountEntry& entry) {
+  return MountWithScratch(entry, {});
+}
+
+Result<void> FileSystem::MountWithScratch(const MountEntry& entry,
+                                          const std::filesystem::path& scratch_root) {
   std::lock_guard lock(mutex_);
   if (std::ranges::any_of(providers_, [&](const auto& p) {
         return string::utf8_equal_case(p->GetMountPath(), entry.path);
@@ -290,7 +295,7 @@ Result<void> FileSystem::Mount(const MountEntry& entry) {
     return Err(
         BuildError(FileSystemError::kMountExists, std::format("'{}' is mounted", entry.path)));
   }
-  REX_TRY(std::unique_ptr<Provider> provider, Provider::Create(entry, {}));
+  REX_TRY(std::unique_ptr<Provider> provider, Provider::Create(entry, scratch_root));
   providers_.push_back(std::move(provider));
   REXFS_DEBUG("mounted '{}' at '{}'", string::PathToUTF8(entry.source), entry.path);
   return Ok();
@@ -372,8 +377,9 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
                    std::format("game_data_root cannot be mounted, {}", game_type.error().message)));
   }
   MountEntry game_entry{std::string(kGamePartition), *game_type, game_path,
-                        mounts.game_flags,           {},         mounts.vfs_overlays};
-  if (auto mounted = Mount(game_entry); !mounted) {
+                        mounts.game_flags,           {},         mounts.vfs_overlays,
+                        mounts.vfs_write_overlay};
+  if (auto mounted = MountWithScratch(game_entry, mounts.scratch_root); !mounted) {
     return Err(BuildError(CodeOf(mounted.error()), std::format("game source cannot be mounted, {}",
                                                                mounted.error().message)));
   }
@@ -386,7 +392,8 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
     if (std::filesystem::exists(update_status)) {
       auto mounted = [&]() -> Result<void> {
         REX_TRY(ProviderType type, DescribeSource(update_path, update_status));
-        return Mount({std::string(kUpdatePartition), type, update_path, MountFlags::kNone, {}, {}});
+        return Mount(
+            {std::string(kUpdatePartition), type, update_path, MountFlags::kNone, {}, {}, {}});
       }();
       if (mounted) {
         REX_TRY_VOID(Link("update:", kUpdatePartition));
@@ -401,6 +408,7 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
                 {},
                 MountFlags::kWritable,
                 {"\\Partition0", "\\Cache0", "\\Cache1"},
+                {},
                 {}});
 }
 

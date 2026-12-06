@@ -518,7 +518,8 @@ REX_TEST_CASE_METHOD(Fixture, "GetFileSystem mounts a writable host folder and l
                                  .source = save,
                                  .flags = MountFlags::kWritable,
                                  .null_paths = {},
-                                 .vfs_overlays = {}}));
+                                 .vfs_overlays = {},
+                                 .vfs_write_overlay = {}}));
   REQUIRE(files.Link("save:", "\\Device\\Save"));
   CHECK(files.FindLink("save:\\slot0.bin").value_or("") == "\\Device\\Save");
 

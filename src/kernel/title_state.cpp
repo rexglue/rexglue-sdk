@@ -106,6 +106,7 @@ void TitleState::ResolveRoots() {
   game_flags_ =
       paths.game_writable.Get() ? filesystem::MountFlags::kWritable : filesystem::MountFlags::kNone;
   game_vfs_overlay_root_ = paths.game_vfs_overlay.Get();
+  game_vfs_write_overlay_root_ = paths.game_vfs_write_overlay.Get();
   user_data_root_ = REX_PATHS().user_root.Get();
   update_data_root_ = paths.update_root.Get();
   metadata_root_ = paths.metadata_root.Get();
@@ -239,15 +240,21 @@ Result<void> TitleState::LoadKernel() {
   if (game_data_root_.empty()) {
     REXSYS_WARN("TitleRuntime::Load: no game_data_root, the standard mounts are skipped");
   } else {
+    const std::filesystem::path cache_root = REX_PATHS().cache_root.Get();
+    const std::filesystem::path scratch_root =
+        cache_root.empty() ? std::filesystem::path() : cache_root / "game_writes";
     std::vector<filesystem::MountSource> vfs_overlays;
     if (!game_vfs_overlay_root_.empty()) {
       vfs_overlays.push_back({game_vfs_overlay_root_});
     }
     vfs_overlays.insert(vfs_overlays.end(), vfs_overlays_.begin(), vfs_overlays_.end());
-    if (auto mounted = file_system_->ConfigureStandardMounts({.game_root = game_data_root_,
-                                                              .vfs_overlays = vfs_overlays,
-                                                              .update_root = update_data_root_,
-                                                              .game_flags = game_flags_});
+    if (auto mounted = file_system_->ConfigureStandardMounts(
+            {.game_root = game_data_root_,
+             .vfs_overlays = vfs_overlays,
+             .vfs_write_overlay = game_vfs_write_overlay_root_,
+             .scratch_root = scratch_root,
+             .update_root = update_data_root_,
+             .game_flags = game_flags_});
         !mounted) {
       return fail(X_STATUS_UNSUCCESSFUL, mounted.error().message);
     }

@@ -67,6 +67,8 @@ class FileSystem final : public IFileSystem {
 
   [[nodiscard]] Result<Resolved> ResolveMount(std::string_view path, bool log_missing = true) const;
   [[nodiscard]] Result<Provider*> FindMount(std::string_view mount_path) const;
+  [[nodiscard]] Result<void> MountWithScratch(const MountEntry& entry,
+                                              const std::filesystem::path& scratch_root);
   [[nodiscard]] Result<Node*> ResolveNode(std::string_view path) const;
   [[nodiscard]] std::unique_lock<std::recursive_mutex> LockMount(std::string_view path) const;
   [[nodiscard]] Result<Node*> CreatePath(Node* root, std::string_view path,

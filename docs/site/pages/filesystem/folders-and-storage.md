@@ -12,7 +12,7 @@ The `app.*` settings are [`kInitOnly`](../app/settings.md#traits), so they are f
 | `app.config_file` | `{app.root}/{app.name}.toml` | The config file. |
 | `app.log_root` | `{app.root}/logs` | The log files. |
 | `app.user_root` | `{app.root}/user` | Saves, content packages and profile data. |
-| `app.cache_root` | `{app.user_root}/cache` | The shader and pipeline caches. |
+| `app.cache_root` | `{app.user_root}/cache` | The shader and pipeline caches, and the folder `game_writes` that takes the writes to a package or disc image game until exit. |
 
 A default in braces refers to another setting and takes its value. Because the config file, the logs and the user folder default to paths under `{app.root}`, changing `app.root` moves all three. `app.name` holds the name that the program passes to the `App` constructor, and it is never saved to the config file.
 
@@ -42,7 +42,8 @@ When there is no user config folder, such as with no home folder, the app folder
 |---|---|---|---|
 | `title.game_root` | `--game_data_root` | Empty | The game files, mounted as `game:`: a folder, an STFS or SVOD package file, or a GDFX disc image (ISO) file. |
 | `title.game_vfs_overlay` | `--game_vfs_overlay` | Empty | A folder, package or disc image laid over `game:` as a VFS overlay. Its files win over the game source. |
-| `title.game_writable` | None | `false` | Whether `game:` is writable. A package or a disc image is always read only. |
+| `title.game_vfs_write_overlay` | `--game_vfs_write_overlay` | Empty | A folder that keeps the writes to a package or disc image `game:`. Empty sends them to `game_writes` under `app.cache_root`, which is emptied at start and at exit. |
+| `title.game_writable` | None | `false` | Whether `game:` is writable. A package or a disc image never changes, see [Writes to a Package or Disc Image](filesystem.md#writes-to-a-package-or-disc-image). |
 | `title.update_root` | `--update_data_root` | Empty | The title update files, mounted as `update:`: a folder, a package file or a disc image file. |
 | `title.metadata_root` | `--metadata_root` | Empty, so the runtime searches near `title.game_root` (see [Metadata](#metadata)) | The achievement metadata. |
 | `title.entry` | None | `default.xex` | The executable under `game:` that `TitleRuntime::Load` loads. |

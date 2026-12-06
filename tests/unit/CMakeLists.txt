@@ -144,6 +144,7 @@ add_executable(
   filesystem/providers_test.cpp
   filesystem/rename_test.cpp
   filesystem/wildcard_test.cpp
+  filesystem/write_overlay_test.cpp
   app/app_test.cpp
   base/fat_timestamp_test.cpp
   base/storage_file_test.cpp

@@ -40,6 +40,66 @@ bool HoldsOutside(const Node& node, u32 layer) {
   });
 }
 
+/** Follows a node from the layer it was opened on to the write layer after a copy. */
+class LayeredStream final : public NodeStream {
+ public:
+  LayeredStream(Node& target, Access access, std::unique_ptr<NodeStream> inner, u32 generation)
+      : target_(target), access_(access), inner_(std::move(inner)), generation_(generation) {}
+
+  [[nodiscard]] Result<size_t> Read(std::span<u8> buffer, u64 offset) override {
+    REX_TRY(NodeStream * inner, Follow());
+    return inner->Read(buffer, offset);
+  }
+
+  [[nodiscard]] Result<size_t> Write(std::span<const u8> buffer, u64 offset) override {
+    REX_TRY_VOID(target_.GetProvider().CopyUp(target_));
+    REX_TRY(NodeStream * inner, Follow());
+    REX_TRY(const size_t count, inner->Write(buffer, offset));
+    if (count != 0) {
+      target_.GrowSize(offset + count);
+    }
+    return count;
+  }
+
+  [[nodiscard]] Result<void> SetLength(u64 length) override {
+    REX_TRY_VOID(target_.GetProvider().CopyUp(target_));
+    REX_TRY(NodeStream * inner, Follow());
+    REX_TRY_VOID(inner->SetLength(length));
+    target_.SetSize(length);
+    return Ok();
+  }
+
+  [[nodiscard]] Result<void> Flush() override {
+    REX_TRY(NodeStream * inner, Follow());
+    return inner->Flush();
+  }
+
+  [[nodiscard]] Result<std::span<const u8>> View() override {
+    REX_TRY(NodeStream * inner, Follow());
+    return inner->View();
+  }
+
+ private:
+  [[nodiscard]] Result<NodeStream*> Follow() {
+    std::lock_guard lock(mutex_);
+    if (target_.GetGeneration() != generation_) {
+      u32 generation = 0;
+      REX_TRY(std::unique_ptr<NodeStream> reopened, target_.OpenBacking(access_, &generation));
+      retired_.push_back(std::move(inner_));
+      inner_ = std::move(reopened);
+      generation_ = generation;
+    }
+    return inner_.get();
+  }
+
+  Node& target_;
+  Access access_;
+  std::mutex mutex_;
+  std::unique_ptr<NodeStream> inner_;
+  u32 generation_;
+  std::vector<std::unique_ptr<NodeStream>> retired_;
+};
+
 }  // namespace
 
 bool CanRead(Access access) {
@@ -304,14 +364,24 @@ Result<void> Node::MoveTo(Node& new_parent, std::string_view name, bool replace_
     }
   }
   const u32 write = provider_->GetWriteLayer();
-  const Backing* from = FindBacking(write);
-  if (!from) {
-    return Err(BuildError(FileSystemError::kAccessDenied,
-                          std::format("'{}' is not in the write layer", info_.absolute_path)));
+  const bool held_outside = HoldsOutside(*this, write);
+  const bool existing_outside = existing && HoldsOutside(*existing, write);
+  const std::string old_path = info_.path;
+  const std::string existing_path = existing ? existing->info_.path : std::string();
+  REX_TRY(const u64 copied, provider_->CopyUpTree(*this));
+  if (copied != 0) {
+    REXFS_INFO("renaming '{}' copied {} bytes into the write layer", info_.absolute_path, copied);
   }
+  REX_TRY(Backing from, EnsureWriteBacking());
   REX_TRY(Backing target_parent, new_parent.EnsureWriteBacking());
   REX_TRY_VOID(provider_->GetLayer(write).Move(
-      from->path, string::utf8_join_guest_paths(target_parent.path, name), existing != nullptr));
+      from.path, string::utf8_join_guest_paths(target_parent.path, name), existing != nullptr));
+  if (held_outside) {
+    provider_->AddWhiteout(old_path);
+  }
+  if (existing_outside) {
+    provider_->AddWhiteout(existing_path);
+  }
   if (existing) {
     new_parent.RemoveChild(*existing);
   }
@@ -355,8 +425,24 @@ Result<void> Node::Truncate() {
     return Err(BuildError(FileSystemError::kAccessDenied,
                           std::format("cannot truncate '{}'", info_.absolute_path)));
   }
-  const Backing& top = backings_.front();
-  REX_TRY_VOID(provider_->GetLayer(top.layer).Truncate(top.path));
+  const u32 write = provider_->GetWriteLayer();
+  const Backing top = backings_.front();
+  if (top.layer == write) {
+    REX_TRY_VOID(provider_->GetLayer(write).Truncate(top.path));
+  } else {
+    if (FindBacking(write)) {
+      return Err(BuildError(
+          FileSystemError::kAccessDenied,
+          std::format("'{}' is held by a layer above the write layer", info_.absolute_path)));
+    }
+    REX_TRY(Backing parent_backing, parent_->EnsureWriteBacking());
+    const std::string path = string::utf8_join_guest_paths(parent_backing.path, info_.name);
+    REX_TRY(LayerEntry created, provider_->GetLayer(write).Create(path, FileAttributes::kNormal));
+    (void)created;
+    backings_.insert(backings_.begin(), Backing{write, path});
+    info_.attributes &= ~FileAttributes::kReadOnly;
+    ++generation_;
+  }
   info_.size = 0;
   info_.allocation_size = 0;
   return Ok();
@@ -407,18 +493,30 @@ bool Node::HasChildVanished(Node& child) {
   return false;
 }
 
-Result<std::unique_ptr<NodeStream>> Node::Open(Access access) {
+Result<std::unique_ptr<NodeStream>> Node::OpenBacking(Access access, u32* generation) {
   Backing top;
   {
     std::lock_guard lock(provider_->GetMutex());
     top = backings_.front();
+    if (generation) {
+      *generation = generation_;
+    }
   }
   Layer& layer = provider_->GetLayer(top.layer);
   if (!layer.IsWritable()) {
     access &=
         ~(Access::kWriteAccess | Access::kWriteData | Access::kAppendData | Access::kAllAccess);
   }
-  REX_TRY(std::unique_ptr<NodeStream> stream, layer.Open(top.path, access));
+  return layer.Open(top.path, access);
+}
+
+Result<std::unique_ptr<NodeStream>> Node::Open(Access access) {
+  u32 generation = 0;
+  REX_TRY(std::unique_ptr<NodeStream> stream, OpenBacking(access, &generation));
+  if (provider_->HasWriteOverlay()) {
+    return std::unique_ptr<NodeStream>(
+        std::make_unique<LayeredStream>(*this, access, std::move(stream), generation));
+  }
   stream->SetNode(this);
   return stream;
 }

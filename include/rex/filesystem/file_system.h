@@ -42,8 +42,8 @@ class IFileSystem : public NonCopyable {
   /**
    * Appends a mount.
    *
-   * @return kMountExists for a taken path, kNotFound for a missing source or VFS overlay, kCorrupt
-   *         for a bad container.
+   * @return kMountExists for a taken path, kNotFound for a missing source, VFS overlay or VFS write
+   *         overlay parent, kCorrupt for a bad container.
    */
   [[nodiscard]] virtual Result<void> Mount(const MountEntry& entry) = 0;
 
@@ -81,9 +81,13 @@ class IFileSystem : public NonCopyable {
    *
    * A folder source is a host directory mount. A file source is read by its first bytes. An STFS
    * or SVOD package (CON, LIVE or PIRS) mounts as a package and a GDFX file mounts as a disc image.
-   * Both are read only whatever game_flags holds.
    *
-   * @param mounts The game and update sources and the game mount flags.
+   * A folder game source takes writes in place when game_flags holds kWritable. A package or disc
+   * image game source never changes. Its writes go to the VFS write overlay folder, or to the
+   * scratch folder when no VFS write overlay is set. A file is copied there at its first write. A
+   * deleted or renamed path of the game source is hidden for as long as the write folder lives.
+   *
+   * @param mounts The game and update sources, the VFS overlays and the game mount flags.
    * @return kNotFound when the game root is empty, missing or neither a folder nor a file, and the
    *         error of the mount when the file cannot be mounted (kCorrupt when it is not an STFS,
    *         SVOD or GDFX image). An update root that cannot be mounted logs a warning and adds no
@@ -128,7 +132,7 @@ class IFileSystem : public NonCopyable {
    * @param options Disposition, access and type.
    * @return The file and the action, kPathNotFound when a folder of the path is missing or is a
    *         file, kNotFound when a disposition that needs the file finds none. A write request on a
-   *         read only mount gets read access.
+   *         mount with no writable source gets read access.
    */
   [[nodiscard]] virtual Result<Opened> Open(std::string_view path, const OpenOptions& options) = 0;
 
