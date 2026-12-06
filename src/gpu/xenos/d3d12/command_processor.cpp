@@ -38,8 +38,6 @@
 #include "gpu/xenos/host/d3d12/d3d12_objects.h"
 #include "gpu/xenos/host/renderdoc_api.h"
 
-#define REXGPU_FINE_GRAINED_DRAW_SCOPES 1
-
 namespace rex::gpu::d3d12 {
 
 namespace shaders {

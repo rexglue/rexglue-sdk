@@ -180,7 +180,9 @@ rexgpu_xenos_library(
   rexgpu-xenos-vulkan gpu-xenos-vulkan "ReXGlue Xenos GPU emulation on Vulkan"
   ${REXGPU_XENOS_VULKAN_ALL}
 )
-target_compile_definitions(rexgpu-xenos-vulkan PRIVATE REX_GPU_XENOS_STATIC)
+target_compile_definitions(
+  rexgpu-xenos-vulkan PRIVATE REX_GPU_XENOS_STATIC REXGPU_FINE_GRAINED_DRAW_SCOPES=1
+)
 target_link_libraries(
   rexgpu-xenos-vulkan
   PRIVATE rexgpu-xenos-base
@@ -202,7 +204,9 @@ if (REXGLUE_GPU_D3D12)
     rexgpu-xenos-d3d12 gpu-xenos-d3d12 "ReXGlue Xenos GPU emulation on Direct3D 12"
     ${REXGPU_XENOS_D3D12_ALL}
   )
-  target_compile_definitions(rexgpu-xenos-d3d12 PRIVATE REX_GPU_XENOS_STATIC)
+  target_compile_definitions(
+    rexgpu-xenos-d3d12 PRIVATE REX_GPU_XENOS_STATIC REXGPU_FINE_GRAINED_DRAW_SCOPES=1
+  )
   target_link_libraries(
     rexgpu-xenos-d3d12
     PRIVATE rexgpu-xenos-base
