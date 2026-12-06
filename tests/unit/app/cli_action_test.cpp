@@ -167,6 +167,27 @@ REX_TEST_CASE("An undeclared action name is unknown", "[app][cli][action]") {
   });
 }
 
+static_assert(rex::detail::kActionName<"lua - docs">.View() == "lua-docs");
+static_assert(rex::detail::kActionName<"lua -docs">.View() == "lua-docs");
+static_assert(rex::detail::kActionName<"lua- docs">.View() == "lua-docs");
+static_assert(rex::detail::kActionName<"lua docs">.View() == "lua docs");
+static_assert(!rex::detail::IsActionName(rex::detail::kActionName<"lua docs">.View()));
+static_assert(!rex::detail::IsActionName(rex::detail::kActionName<"lua . docs">.View()));
+static_assert(!rex::detail::IsActionName(rex::detail::kActionName<"Lua - docs">.View()));
+
+REX_TEST_CASE("An action name spaced out around a hyphen matches the hyphenated option", "[app]") {
+  static constexpr std::array<rex::CLIAction, 1> kSpaced = {
+      REX_CLI_ACTION(lua - docs, "Writes the Lua API reference to a folder.")};
+  STATIC_REQUIRE(kSpaced[0].name == "lua-docs");
+  rex::test::RunInInit([] {
+    std::vector<rex::CLIActionHit> hits;
+    rex::app::detail::ParseCommandLine(Args({"--lua-docs=out"}), kSpaced, &hits);
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].action.name == "lua-docs");
+    CHECK(hits[0].option.value == "out");
+  });
+}
+
 REX_TEST_CASE("Declared actions validate when names are unique and not structural flags",
               "[app][cli][action]") {
   REQUIRE(rex::app::detail::ValidateCLIActions(kActions));

@@ -11,6 +11,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <optional>
 #include <span>
 #include <string>
@@ -127,6 +129,53 @@ consteval CLIAction MakeAction(std::string_view name, std::string_view descripti
   return CLIAction{name, description};
 }
 
+/**
+ * The text of a stringized action name with the spaces next to a hyphen removed, usable as a
+ * template argument. Any other space stays, so the name is refused.
+ *
+ * @tparam N The size of the stringized name, with its terminator.
+ */
+template <size_t N>
+struct ActionNameText {
+  /**
+   * @param source The stringized name, which can hold a space next to a hyphen, as in lua - docs.
+   */
+  consteval ActionNameText(const char (&source)[N]) {
+    for (size_t i = 0; i + 1 < N; ++i) {
+      const bool next_to_hyphen =
+          (i > 0 && source[i - 1] == '-') || (i + 2 < N && source[i + 1] == '-');
+      if (source[i] != ' ' || !next_to_hyphen) {
+        chars[size++] = source[i];
+      }
+    }
+  }
+
+  /** Returns the name. */
+  constexpr std::string_view View() const { return {chars.data(), size}; }
+
+  std::array<char, N> chars{};
+  size_t size = 0;
+};
+
+/**
+ * Holds an action name for the life of the program.
+ *
+ * @tparam Name The stringized name.
+ */
+template <ActionNameText Name>
+inline constexpr ActionNameText kActionName = Name;
+
+/**
+ * Builds an action from a stringized name and stops the compile on an invalid name.
+ *
+ * @tparam Name The stringized name. Spaces next to a hyphen in it are removed.
+ * @param description One line on what the action does.
+ */
+template <ActionNameText Name>
+consteval CLIAction MakeAction(std::string_view description) {
+  return MakeAction(kActionName<Name>.View(), description);
+}
+
 }  // namespace detail
 
 }  // namespace rex
@@ -141,4 +190,4 @@ consteval CLIAction MakeAction(std::string_view name, std::string_view descripti
  *     REX_CLI_ACTION(repair, "Opens the installer wizard in repair mode.")};
  * @endcode
  */
-#define REX_CLI_ACTION(name, description) ::rex::detail::MakeAction(#name, description)
+#define REX_CLI_ACTION(name, description) ::rex::detail::MakeAction<#name>(description)
