@@ -81,17 +81,11 @@ struct VertexFetchFormat {
   bool normalized = false;
 };
 
-/**
- * Runs one vfetch_full of vertex 0 from fetch constant 0 into r1.xyzw, with the vertex's dwords
- * at a physical address of 0x1000.
- */
 std::array<f32, 4> RunVertexFetch(VertexFetchFormat fetch, std::array<u32, 2> vertex_dwords) {
   constexpr u32 kVertexAddress = 0x1000;
   std::array<u32, 6> ucode{};
-  // One exec at address 1 with one instruction, a fetch.
   ucode[0] = 1 | (1 << 12) | (0b01 << 16);
   ucode[1] = kExecEnd << 12;
-  // vfetch_full r1.xyzw, r0.x, vf0. Bit 19 must be one.
   ucode[3] = (1 << 12) | (1 << 19);
   ucode[4] = 0b011'010'001'000 | (static_cast<u32>(fetch.is_signed) << 12) |
              (static_cast<u32>(!fetch.normalized) << 13) | (std::to_underlying(fetch.format) << 16);
@@ -124,7 +118,6 @@ constexpr u32 kLoopEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode
 constexpr u32 kExec = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExec);
 constexpr u32 kMax = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMax);
 
-/** A 48 bit control flow instruction, its low dword and its high 16 bits. */
 struct ControlFlow {
   u32 low;
   u32 high;
@@ -138,12 +131,10 @@ ControlFlow LoopEnd(u32 body_address, u32 loop_id) {
   return {body_address | (loop_id << 16), kLoopEnd << 12};
 }
 
-/** An exec of ALU instructions only. */
 ControlFlow Exec(u32 address, u32 count, bool end = false) {
   return {address | (count << 12), (end ? kExecEnd : kExec) << 12};
 }
 
-/** max r[dest + aL], c0, c0: copies c0 to the temporary dest relative to aL. */
 std::array<u32, 3> CopyC0ToLoopRelative(u32 dest) {
   return {dest | (1 << 6) | (0b1111 << 16), 0, kMax << 24};
 }
@@ -154,10 +145,6 @@ struct LoopConstantValue {
   rex::i32 step = 1;
 };
 
-/**
- * Runs control flow whose execs address the ALU instructions from 0, with c0 = 1 and the given
- * loop constants, and returns the 64 temporaries' x.
- */
 std::array<f32, 64> RunLoops(std::span<const ControlFlow> control_flow,
                              std::span<const std::array<u32, 3>> alu,
                              std::span<const LoopConstantValue> loop_constants) {
@@ -165,7 +152,6 @@ std::array<f32, 64> RunLoops(std::span<const ControlFlow> control_flow,
   std::vector<u32> ucode(size_t{3} * (cf_pairs + alu.size()));
   for (size_t i = 0; i < control_flow.size(); ++i) {
     ControlFlow cf = control_flow[i];
-    // Exec addresses count instructions from the start of the shader, after the control flow.
     if ((cf.high >> 12) == kExec || (cf.high >> 12) == kExecEnd) {
       cf.low += cf_pairs;
     }
@@ -207,7 +193,6 @@ std::array<f32, 64> RunLoops(std::span<const ControlFlow> control_flow,
   return x;
 }
 
-/** The temporaries the loops wrote, those whose x is 1. */
 std::vector<u32> WrittenTemps(const std::array<f32, 64>& x) {
   std::vector<u32> written;
   for (u32 i = 0; i < 64; ++i) {
@@ -305,7 +290,6 @@ REX_TEST_CASE("aL is the counter of the loop that is running", "[gpu][shader][in
 
 REX_TEST_CASE("Each loop frees its level of the loop stack when it ends",
               "[gpu][shader][interpreter]") {
-  // Four loops one after another fill the four levels unless each frees its own.
   const std::array control_flow{LoopStart(3, 0), Exec(0, 1),       LoopEnd(1, 0),   LoopStart(6, 1),
                                 Exec(0, 1),      LoopEnd(4, 1),    LoopStart(9, 2), Exec(0, 1),
                                 LoopEnd(7, 2),   LoopStart(12, 3), Exec(0, 1),      LoopEnd(10, 3),
@@ -327,7 +311,6 @@ REX_TEST_CASE("A loop with a count of 0 takes no level of the loop stack",
 
 REX_TEST_CASE("aL returns to the outer loop's counter when an inner loop ends",
               "[gpu][shader][interpreter]") {
-  // The outer loop writes r[aL] and r[aL + 40] around an inner loop that writes r[aL + 20].
   const std::array control_flow{LoopStart(7, 0), Exec(0, 1), LoopStart(5, 1), Exec(1, 1),
                                 LoopEnd(3, 1),   Exec(2, 1), LoopEnd(1, 0),   Exec(0, 0, true)};
   const std::vector<std::array<u32, 3>> alu{CopyC0ToLoopRelative(0), CopyC0ToLoopRelative(20),
