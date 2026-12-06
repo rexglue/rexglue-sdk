@@ -542,9 +542,10 @@ def test_total_sums_every_row_from_frame_zero(tmp_path, capsys):
 
 
 def test_last_and_max_for_gauges_from_info(tmp_path):
-    # Live render targets peak at 9 before the window and end at 4
-    counters = {"render_targets_live": [9 if index == 50 else 4 for index in range(500)]}
-    metrics = [("max", "render_targets_live")]
+    # Live render targets peak at 9 before the 1-4 s window, stay 4 in it and end at 6 after it
+    live = [9 if index == 50 else 6 if index >= 399 else 4 for index in range(500)]
+    counters = {"render_targets_live": live}
+    metrics = [("max", "render_targets_live"), ("total", "render_targets_live")]
     for folder, gauges in (("1", "active_threads;render_targets_live"), ("2", None)):
         paths_a = write_counters_side(
             tmp_path / folder, "a", [10000] * 5, counters=counters, gauges=gauges
@@ -553,12 +554,13 @@ def test_last_and_max_for_gauges_from_info(tmp_path):
             tmp_path / folder, "b", [10000] * 5, counters=counters, gauges=gauges
         )
         comparison = compare_counter_paths(paths_a, paths_b, metrics=metrics)
-        assert comparison.metrics["last:render_targets_live"].values_a == [4] * 5
+        assert comparison.metrics["last:render_targets_live"].values_a == [6] * 5
         assert comparison.metrics["max:render_targets_live"].verdict == "no regression"
         if gauges:
             assert comparison.metrics["max:render_targets_live"].values_a == [9] * 5
-            assert not any("gauge" in warning for warning in comparison.warnings)
+            assert comparison.warnings == ["total:render_targets_live sums a gauge"]
         else:
+            assert "total:render_targets_live sums a gauge" not in comparison.warnings
             # Without the gauges key the counter is an accumulator, and its max is in the window
             assert comparison.metrics["max:render_targets_live"].values_a == [4] * 5
             assert "10 run(s) name no gauges in their run info" in comparison.warnings[0]
