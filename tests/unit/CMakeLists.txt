@@ -46,6 +46,7 @@ add_executable(
   gpu/shader_translation_test.cpp
   gpu/spirv_translator_test.cpp
   gpu/ucode_corpus_test.cpp
+  gpu/spirv_translation_benchmark_test.cpp
   gpu/draw_path_benchmark_test.cpp
   gpu/tessellation_glsl_test.cpp
   kernel/be_ptr_test.cpp
