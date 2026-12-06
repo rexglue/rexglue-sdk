@@ -30,6 +30,16 @@ void CopySizeAndTimes(const FileStat& from, FileStat& to) {
   to.write_time = from.write_time;
 }
 
+bool HoldsOutside(const Node& node, u32 layer) {
+  if (std::ranges::any_of(node.GetBackings(),
+                          [&](const Backing& backing) { return backing.layer != layer; })) {
+    return true;
+  }
+  return std::ranges::any_of(node.GetChildren(), [&](const std::unique_ptr<Node>& child) {
+    return HoldsOutside(*child, layer);
+  });
+}
+
 }  // namespace
 
 bool CanRead(Access access) {
@@ -239,8 +249,12 @@ Result<void> Node::DeleteChild(Node& child) {
     return Err(BuildError(FileSystemError::kAccessDenied,
                           std::format("'{}' is open", child.info_.absolute_path)));
   }
-  if (const Backing* backing = child.FindBacking(provider_->GetWriteLayer())) {
+  const u32 write = provider_->GetWriteLayer();
+  if (const Backing* backing = child.FindBacking(write)) {
     REX_TRY_VOID(provider_->GetLayer(backing->layer).Remove(backing->path));
+  }
+  if (HoldsOutside(child, write)) {
+    provider_->AddWhiteout(child.info_.path);
   }
   RemoveChild(child);
   return Ok();

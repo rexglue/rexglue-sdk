@@ -41,6 +41,7 @@ When there is no user config folder, such as with no home folder, the app folder
 | Setting | Command line option | Default | Holds |
 |---|---|---|---|
 | `title.game_root` | `--game_data_root` | Empty | The game files, mounted as `game:`: a folder, an STFS or SVOD package file, or a GDFX disc image (ISO) file. |
+| `title.game_vfs_overlay` | `--game_vfs_overlay` | Empty | A folder, package or disc image laid over `game:` as a VFS overlay. Its files win over the game source. |
 | `title.game_writable` | None | `false` | Whether `game:` is writable. A package or a disc image is always read only. |
 | `title.update_root` | `--update_data_root` | Empty | The title update files, mounted as `update:`: a folder, a package file or a disc image file. |
 | `title.metadata_root` | `--metadata_root` | Empty, so the runtime searches near `title.game_root` (see [Metadata](#metadata)) | The achievement metadata. |

@@ -68,6 +68,19 @@ A file source is read by its first bytes. A CON, LIVE or PIRS header mounts as `
 
 A read only mount refuses to create files. An open for writing on a read only mount gets read access instead, and the filesystem logs a warning.
 
+## VFS Overlays
+
+A VFS overlay is a read only source laid over a mount. It is a host folder, an STFS or SVOD package or a GDFX disc image. A file source is read by its first bytes, as for the game root. `MountEntry::vfs_overlays` lists the overlays of one mount and `StandardMounts::vfs_overlays` lists those of the game mount. The first overlay wins.
+
+- A path that a VFS overlay holds wins over the same path below it. The game source is last.
+- A folder listing holds the files of every source once. A file and a folder with one name in two sources keep the first, and the filesystem logs a warning.
+- A missing VFS overlay folder fails the mount with `kNotFound`, and a file that is no container fails with `kCorrupt`.
+- The mount reads the overlay folders when it is made. A lookup that finds no node asks only the game source for files that appeared on the host. A file added to an overlay folder after the mount is not found.
+- Writes go to the game source. A writable game folder creates new files in the game folder, and the overlay folders never change.
+- A delete of a file that an overlay holds hides the file from the mount until the mount is made again.
+
+`TitleRuntime::SetVFSOverlays` hands a list of overlays to `Load`, and the setting `title.game_vfs_overlay` names one more folder, package or disc image. That one sits above the list. Both apply only to the game mount.
+
 ## Path Resolution
 
 The filesystem resolves a guest path in these steps:

@@ -139,6 +139,7 @@ add_executable(
   filesystem/filesystem_module_test.cpp
   filesystem/host_file_test.cpp
   filesystem/open_node_test.cpp
+  filesystem/overlay_test.cpp
   filesystem/overwrite_test.cpp
   filesystem/providers_test.cpp
   filesystem/rename_test.cpp

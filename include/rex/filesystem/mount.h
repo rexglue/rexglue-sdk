@@ -40,10 +40,20 @@ enum class MountFlags : u8 {
   kWritable = 1, /**< Writes, creation and deletion are allowed. */
 };
 
+/**
+ * One source of files laid over a mount as a VFS overlay. A folder path is a host folder. A file
+ * path is read by its first bytes and is an STFS or SVOD package or a GDFX disc image.
+ */
+struct MountSource {
+  std::filesystem::path path;
+};
+
 /** The sources ConfigureStandardMounts mounts as the game and the title update. */
 struct StandardMounts {
   /** A folder, an STFS or SVOD package file or a GDFX disc image file, mounted as game:. */
   std::filesystem::path game_root;
+  /** Read only sources laid over the game source as VFS overlays, first wins. */
+  std::vector<MountSource> vfs_overlays;
   /** The same kinds of source as game_root, mounted as update:. Empty for none. */
   std::filesystem::path update_root;
   /** kWritable lets a folder game root accept writes. A package or a disc image is read only. */
@@ -56,6 +66,11 @@ struct MountEntry {
   std::filesystem::path source; /**< Host folder or container file, empty for kNull. */
   MountFlags flags = MountFlags::kNone;
   std::vector<std::string> null_paths; /**< Paths the null provider answers. */
+  /**
+   * Read only sources laid over the source as VFS overlays, first wins. A path a VFS overlay holds
+   * wins over the same path below it, and a folder listing holds every side.
+   */
+  std::vector<MountSource> vfs_overlays;
 };
 
 }  // namespace rex::filesystem

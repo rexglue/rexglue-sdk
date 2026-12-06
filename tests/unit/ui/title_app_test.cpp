@@ -35,6 +35,7 @@
 #include <rex/ui/ui_system.h>
 #include <rex/app/title_app.h>
 #include <rex/platform/process.h>
+#include <rex/string/path.h>
 
 #include "app/lifecycle.h"
 #include "kernel/title_entries.h"
@@ -101,8 +102,8 @@ class FooApp : public rex::test::ObjectApp<rex::app::TitleApp> {
 
   [[nodiscard]] rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     REX_TRY_VOID(REX_PATHS().config_file.SetText(rex::SettingLayer::kTitle, ""));
-    REX_TRY_VOID(
-        settings.SetText(rex::SettingLayer::kTitle, "title.game_root", game_root.string()));
+    REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "title.game_root",
+                                  rex::string::PathToUTF8(game_root)));
     REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle,
                                                       display_ ? "fake" : "none"));
     return rex::Ok();

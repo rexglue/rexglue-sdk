@@ -18,6 +18,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -92,6 +93,20 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   /** Returns the index of the layer that takes writes, or kNoLayer. */
   [[nodiscard]] u32 GetWriteLayer() const { return write_layer_; }
 
+  /**
+   * Hides a path of every layer but the write layer for as long as the mount lives.
+   *
+   * @param path The path relative to the mount.
+   */
+  void AddWhiteout(std::string_view path);
+
+  /**
+   * Reports whether a whiteout hides a path or a folder above it.
+   *
+   * @param path The path relative to the mount.
+   */
+  [[nodiscard]] bool IsWhiteout(std::string_view path) const;
+
   /** Returns the mutex tree changes take. */
   [[nodiscard]] std::recursive_mutex& GetMutex() const { return mutex_; }
 
@@ -116,6 +131,7 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   mutable std::recursive_mutex mutex_;
   std::vector<std::unique_ptr<Layer>> layers_; /**< Top first. */
   u32 write_layer_ = kNoLayer;
+  std::unordered_set<std::string> whiteouts_; /**< Lowercase relative paths. */
   std::unique_ptr<Node> root_;
   std::vector<std::unique_ptr<Node>> detached_;
 };

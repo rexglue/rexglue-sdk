@@ -149,6 +149,13 @@ class TitleState : public ITitleExit,
   /** Returns whether the title is loaded. It is true between Load and Unload. */
   bool IsLoaded() const;
 
+  /**
+   * Sets the VFS overlays that Load lays over the game.
+   *
+   * @return Ok, or kRuntime while a title is loaded.
+   */
+  [[nodiscard]] Result<void> SetVFSOverlays(std::vector<filesystem::MountSource> overlays);
+
   /** Returns whether the title is running. It is true between Launch and Unload. */
   bool IsRunning() const;
 
@@ -434,6 +441,8 @@ class TitleState : public ITitleExit,
   rex::ui::IUISystem* attached_ui_ = nullptr;
   std::filesystem::path game_data_root_;
   filesystem::MountFlags game_flags_ = filesystem::MountFlags::kNone;
+  std::filesystem::path game_vfs_overlay_root_;
+  std::vector<filesystem::MountSource> vfs_overlays_;
   std::filesystem::path user_data_root_;
   std::filesystem::path update_data_root_;
   std::filesystem::path metadata_root_;

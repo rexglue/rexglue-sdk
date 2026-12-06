@@ -42,8 +42,8 @@ class IFileSystem : public NonCopyable {
   /**
    * Appends a mount.
    *
-   * @return kMountExists for a taken path, kNotFound for a missing source, kCorrupt for a bad
-   *         container.
+   * @return kMountExists for a taken path, kNotFound for a missing source or VFS overlay, kCorrupt
+   *         for a bad container.
    */
   [[nodiscard]] virtual Result<void> Mount(const MountEntry& entry) = 0;
 

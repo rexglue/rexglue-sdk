@@ -105,6 +105,7 @@ void TitleState::ResolveRoots() {
   game_data_root_ = paths.game_root.Get();
   game_flags_ =
       paths.game_writable.Get() ? filesystem::MountFlags::kWritable : filesystem::MountFlags::kNone;
+  game_vfs_overlay_root_ = paths.game_vfs_overlay.Get();
   user_data_root_ = REX_PATHS().user_root.Get();
   update_data_root_ = paths.update_root.Get();
   metadata_root_ = paths.metadata_root.Get();
@@ -238,7 +239,13 @@ Result<void> TitleState::LoadKernel() {
   if (game_data_root_.empty()) {
     REXSYS_WARN("TitleRuntime::Load: no game_data_root, the standard mounts are skipped");
   } else {
+    std::vector<filesystem::MountSource> vfs_overlays;
+    if (!game_vfs_overlay_root_.empty()) {
+      vfs_overlays.push_back({game_vfs_overlay_root_});
+    }
+    vfs_overlays.insert(vfs_overlays.end(), vfs_overlays_.begin(), vfs_overlays_.end());
     if (auto mounted = file_system_->ConfigureStandardMounts({.game_root = game_data_root_,
+                                                              .vfs_overlays = vfs_overlays,
                                                               .update_root = update_data_root_,
                                                               .game_flags = game_flags_});
         !mounted) {
@@ -736,6 +743,14 @@ void TitleState::Unload() {
   monitor_ = {};
   running_ = false;
   Shutdown();
+}
+
+Result<void> TitleState::SetVFSOverlays(std::vector<filesystem::MountSource> overlays) {
+  if (IsLoaded()) {
+    return Err(ErrorCategory::kRuntime, "VFS overlays cannot change while a title is loaded");
+  }
+  vfs_overlays_ = std::move(overlays);
+  return Ok();
 }
 
 bool TitleState::IsLoaded() const {

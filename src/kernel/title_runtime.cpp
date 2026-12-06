@@ -57,6 +57,10 @@ TitleRuntime::~TitleRuntime() {
   state_.reset();
 }
 
+Result<void> TitleRuntime::SetVFSOverlays(std::vector<filesystem::MountSource> overlays) {
+  return state_->SetVFSOverlays(std::move(overlays));
+}
+
 Result<void> TitleRuntime::Load() {
   return state_->Load();
 }

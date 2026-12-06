@@ -316,6 +316,7 @@ These settings exist while the `rexkernel` module is connected. Declared by `Tit
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `title.game_root` | `path` | `""` | locked in game | Game files as a folder, an STFS or SVOD package or a GDFX disc image, mounted as `game:`. A folder is read only unless `title.game_writable` is set. |
+| `title.game_vfs_overlay` | `path` | `""` | locked in game | Host folder, package or disc image laid over `game:` as a VFS overlay. Its files win over the game source. Empty means none. |
 | `title.game_writable` | `bool` | `false` | locked in game | Mount `game:` read write. |
 | `title.update_root` | `path` | `""` | locked in game | Title update files as a folder, a package or a disc image. Empty means none. |
 | `title.metadata_root` | `path` | `""` | locked in game | Achievement icons and other metadata. Empty searches near `title.game_root`. |
@@ -626,6 +627,7 @@ These older options have no scope. Each takes a value, as in `--game_data_root=p
 |---|---|
 | `--game_data_root` | `title.game_root` |
 | `--user_data_root` | `app.user_root` |
+| `--game_vfs_overlay` | `title.game_vfs_overlay` |
 | `--update_data_root` | `title.update_root` |
 | `--cache_root` | `app.cache_root` |
 | `--metadata_root` | `title.metadata_root` |

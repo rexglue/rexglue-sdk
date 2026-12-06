@@ -151,7 +151,7 @@ See [Selecting Drivers](modules.md#selecting-drivers) for the driver settings.
 
 ### LaunchTitle
 
-`TitleApp::LaunchTitle` returns success without loading anything when a shutdown was requested. It fails when `title.game_root` is empty or does not exist. The path can be a folder, a package file or a disc image file. Otherwise it runs these steps:
+`TitleApp::LaunchTitle` returns success without loading anything when a shutdown was requested. It fails when `title.game_root` is empty or does not exist. The path can be a folder, a package file or a disc image file. `Load` lays the sources of `TitleRuntime::SetVFSOverlays` and the path of `title.game_vfs_overlay` over `game:` as VFS overlays. Otherwise it runs these steps:
 
 1. The app calls `TitleRuntime::Load`.
 2. The app registers the exit callback, which posts `TitleApp::OnTitleExit` to the UI thread.

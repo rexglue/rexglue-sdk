@@ -371,7 +371,12 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
         BuildError(CodeOf(game_type.error()),
                    std::format("game_data_root cannot be mounted, {}", game_type.error().message)));
   }
-  REX_TRY_VOID(Mount({std::string(kGamePartition), *game_type, game_path, mounts.game_flags, {}}));
+  MountEntry game_entry{std::string(kGamePartition), *game_type, game_path,
+                        mounts.game_flags,           {},         mounts.vfs_overlays};
+  if (auto mounted = Mount(game_entry); !mounted) {
+    return Err(BuildError(CodeOf(mounted.error()), std::format("game source cannot be mounted, {}",
+                                                               mounted.error().message)));
+  }
   REX_TRY_VOID(Link("game:", kGamePartition));
   REX_TRY_VOID(Link("d:", kGamePartition));
 
@@ -381,7 +386,7 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
     if (std::filesystem::exists(update_status)) {
       auto mounted = [&]() -> Result<void> {
         REX_TRY(ProviderType type, DescribeSource(update_path, update_status));
-        return Mount({std::string(kUpdatePartition), type, update_path, MountFlags::kNone, {}});
+        return Mount({std::string(kUpdatePartition), type, update_path, MountFlags::kNone, {}, {}});
       }();
       if (mounted) {
         REX_TRY_VOID(Link("update:", kUpdatePartition));
@@ -395,7 +400,8 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
                 ProviderType::kNull,
                 {},
                 MountFlags::kWritable,
-                {"\\Partition0", "\\Cache0", "\\Cache1"}});
+                {"\\Partition0", "\\Cache0", "\\Cache1"},
+                {}});
 }
 
 void FileSystem::Clear() {

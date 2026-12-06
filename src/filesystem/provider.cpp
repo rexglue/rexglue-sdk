@@ -33,6 +33,28 @@ bool TypeMatches(ProviderType type, ContainerType found) {
   return found == ContainerType::kSTFS || found == ContainerType::kSVOD;
 }
 
+Result<std::unique_ptr<Layer>> MakeSourceLayer(const MountSource& source) {
+  std::error_code ec;
+  const std::filesystem::path path = std::filesystem::absolute(source.path, ec);
+  const std::filesystem::file_status status = std::filesystem::status(path, ec);
+  if (!std::filesystem::exists(status)) {
+    return Err<std::unique_ptr<Layer>>(BuildError(
+        FileSystemError::kNotFound,
+        std::format("VFS overlay '{}' does not exist", string::PathToUTF8(source.path))));
+  }
+  if (std::filesystem::is_directory(status)) {
+    return std::unique_ptr<Layer>(std::make_unique<HostLayer>(path, false, false));
+  }
+  auto opened = Container::Open(path);
+  if (!opened) {
+    return Err<std::unique_ptr<Layer>>(
+        BuildError(CodeOf(opened.error()),
+                   std::format("VFS overlay '{}' cannot be mounted, {}",
+                               string::PathToUTF8(source.path), opened.error().message)));
+  }
+  return std::unique_ptr<Layer>(std::make_unique<ContainerLayer>(*std::move(opened)));
+}
+
 }  // namespace
 
 Provider::Provider(Key, MountEntry entry) : entry_(std::move(entry)) {}
@@ -77,6 +99,18 @@ Result<std::unique_ptr<Provider>> Provider::Create(const MountEntry& entry,
       provider->layers_.push_back(std::make_unique<NullLayer>(entry.null_paths, writable));
       provider->write_layer_ = writable ? 0 : kNoLayer;
       break;
+    }
+  }
+  if (!provider->layers_.empty() && !entry.vfs_overlays.empty()) {
+    std::vector<std::unique_ptr<Layer>> overlays;
+    for (const MountSource& source : entry.vfs_overlays) {
+      REX_TRY(std::unique_ptr<Layer> layer, MakeSourceLayer(source));
+      overlays.push_back(std::move(layer));
+    }
+    provider->layers_.insert(provider->layers_.begin(), std::make_move_iterator(overlays.begin()),
+                             std::make_move_iterator(overlays.end()));
+    if (provider->write_layer_ != kNoLayer) {
+      provider->write_layer_ = static_cast<u32>(provider->layers_.size() - 1);
     }
   }
   if (provider->layers_.empty()) {
@@ -132,6 +166,9 @@ Result<void> Provider::BuildChildren(Node& folder, HostIDs& ancestors, u32 depth
       }
       const bool is_directory = HasFlags(entry.info.attributes, FileAttributes::kDirectory);
       Node* child = folder.GetChild(name);
+      if (backing.layer != write_layer_ && IsWhiteout(child_path)) {
+        continue;
+      }
       const Backing found{backing.layer, string::utf8_join_guest_paths(backing.path, name)};
       if (!child) {
         child = folder.AddChild(std::make_unique<Node>(*this, &folder, child_path, entry.info,
@@ -213,6 +250,10 @@ Node* Provider::LookupMissing(Node& folder, std::string_view name) {
     if (!layer.CanChange() || !backing) {
       continue;
     }
+    if (index != write_layer_ &&
+        IsWhiteout(string::utf8_join_guest_paths(folder.GetPath(), name))) {
+      continue;
+    }
     const auto entry = layer.Stat(string::utf8_join_guest_paths(backing->path, name));
     if (!entry) {
       continue;
@@ -234,6 +275,31 @@ Node* Provider::LookupMissing(Node& folder, std::string_view name) {
     return child;
   }
   return nullptr;
+}
+
+void Provider::AddWhiteout(std::string_view path) {
+  std::lock_guard lock(mutex_);
+  whiteouts_.insert(string::utf8_lower_ascii(path));
+}
+
+bool Provider::IsWhiteout(std::string_view path) const {
+  std::lock_guard lock(mutex_);
+  if (whiteouts_.empty()) {
+    return false;
+  }
+  const std::string lower = string::utf8_lower_ascii(path);
+  std::string_view prefix = lower;
+  while (!prefix.empty()) {
+    if (whiteouts_.contains(std::string(prefix))) {
+      return true;
+    }
+    const size_t separator = prefix.find_last_of('\\');
+    if (separator == std::string_view::npos) {
+      break;
+    }
+    prefix = prefix.substr(0, separator);
+  }
+  return false;
 }
 
 void Provider::Detach(std::unique_ptr<Node> node) {

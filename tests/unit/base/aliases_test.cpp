@@ -382,6 +382,7 @@ REX_TEST_CASE("the structural flags map to their settings", "[base][aliases]") {
     auto sink_guard = REX_LOGGER().AddSink(sink);
     const std::vector<std::string> args = {"--modules=rexfilesystem",
                                            "--game_data_root=" + base + "/game",
+                                           "--game_vfs_overlay=" + base + "/vfs",
                                            "--user_data_root=" + base + "/user",
                                            "--update_data_root=" + base + "/update",
                                            "--cache_root=" + base + "/cache",
@@ -390,13 +391,11 @@ REX_TEST_CASE("the structural flags map to their settings", "[base][aliases]") {
                                            "--gpu.driver=any"};
     rex::app::detail::ParseCommandLine(rex::CLIArgList::Parse(args));
     CHECK(Count(sink, "--modules sets no setting, drivers are chosen by driver settings") == 1);
-    const std::pair<const char*, std::string> expected[] = {{"title.game_root", base + "/game"},
-                                                            {"app.user_root", base + "/user"},
-                                                            {"title.update_root", base + "/update"},
-                                                            {"app.cache_root", base + "/cache"},
-                                                            {"title.metadata_root", base + "/meta"},
-                                                            {"app.config_file", base + "/x.toml"},
-                                                            {"gpu.driver", "any"}};
+    const std::pair<const char*, std::string> expected[] = {
+        {"title.game_root", base + "/game"},   {"title.game_vfs_overlay", base + "/vfs"},
+        {"app.user_root", base + "/user"},     {"title.update_root", base + "/update"},
+        {"app.cache_root", base + "/cache"},   {"title.metadata_root", base + "/meta"},
+        {"app.config_file", base + "/x.toml"}, {"gpu.driver", "any"}};
     for (const auto& [name, text] : expected) {
       INFO(name);
       auto found = REX_SETTINGS().Find(name);

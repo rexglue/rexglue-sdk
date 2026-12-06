@@ -24,6 +24,10 @@ class REX_KERNEL_API TitlePaths final : public SettingOwner {
               "Game folder, package or disc image, mounted as game:. A folder is read only unless "
               "game_writable is set",
               kLockedInGame);
+  REX_SETTING(std::filesystem::path, game_vfs_overlay, "",
+              "Host folder, package or disc image laid over game: as a VFS overlay. Its files win "
+              "over the game source, empty for none",
+              kLockedInGame);
   REX_SETTING(bool, game_writable, false, "Mount game: read write instead of read only",
               kLockedInGame);
   REX_SETTING(std::filesystem::path, update_root, "",

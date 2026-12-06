@@ -19,10 +19,11 @@ struct Flag {
   std::string_view setting;
 };
 
-constexpr std::array<Flag, 7> kFlags = {{
+constexpr std::array<Flag, 8> kFlags = {{
     {"modules", ""},
     {"game_data_root", "title.game_root"},
     {"user_data_root", "app.user_root"},
+    {"game_vfs_overlay", "title.game_vfs_overlay"},
     {"update_data_root", "title.update_root"},
     {"cache_root", "app.cache_root"},
     {"metadata_root", "title.metadata_root"},
