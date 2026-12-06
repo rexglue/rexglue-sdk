@@ -40,7 +40,7 @@ struct Instruction {
 
 /** Writes a 48-bit control flow instruction, low 32 bits then high 16, into its pair slot. */
 inline void WriteControlFlow(std::vector<u32>& ucode, u32 index, u32 low, u32 high) {
-  u32* pair = ucode.data() + (index >> 1) * 3;
+  u32* pair = ucode.data() + size_t{index >> 1} * 3;
   if (!(index & 1)) {
     pair[0] = low;
     pair[1] |= high & 0xFFFF;
@@ -76,7 +76,7 @@ inline std::vector<u32> AssembleExecs(const std::vector<Instruction>& instructio
   }
   for (u32 i = 0; i < count; ++i) {
     std::copy(instructions[i].words.begin(), instructions[i].words.end(),
-              ucode.begin() + (pair_count + i) * 3);
+              ucode.begin() + static_cast<std::ptrdiff_t>(pair_count + i) * 3);
   }
   return ucode;
 }
@@ -210,6 +210,7 @@ inline std::vector<rex::u32> BuildPixelUcode(rex::u32 tfetch_count, rex::u32 alu
   namespace detail = ucode_corpus_detail;
   constexpr rex::u32 kFirstTemp = 5;
   std::vector<detail::Instruction> instructions;
+  instructions.reserve(tfetch_count + alu_count + 1);
   for (rex::u32 i = 0; i < tfetch_count; ++i) {
     instructions.push_back(detail::TextureFetch2D(1 + i, 0, i));
   }
@@ -244,7 +245,7 @@ inline std::vector<rex::u32> BuildLoopPixelUcode() {
   };
   for (size_t i = 0; i < std::size(instructions); ++i) {
     std::copy(instructions[i].words.begin(), instructions[i].words.end(),
-              ucode.begin() + (2 + i) * 3);
+              ucode.begin() + static_cast<std::ptrdiff_t>(2 + i) * 3);
   }
   return ucode;
 }
