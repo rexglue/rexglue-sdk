@@ -3,13 +3,18 @@
 
 rextest mode reads the CSV files of rextest_benchmark_all, one file per run, and gives a verdict for
 each benchmark from the per-run means of build A and build B.
+
+counters mode reads the per-frame counters CSV files that perf.counters_csv writes, one file per
+run, checks the run info file beside each, and gives a frame time verdict from a window of each run.
 """
 
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import glob
+import itertools
 import math
 import os
 import statistics
@@ -63,6 +68,43 @@ MAX_OUTLIER_VARIANCE = 0.5
 FASTER_RATIO = 0.95
 SLOWER_RATIO = 1.05
 
+# Run info keys that must be equal in every counters run. A key a run lacks is compared as absent.
+COUNTERS_IDENTITY_KEYS = (
+    "backend",
+    "render_path",
+    "gpu",
+    "vendor_id",
+    "device_id",
+    "driver_id",
+    "driver_name",
+    "driver_info",
+    "driver_version",
+    "api_version",
+    "present_mode",
+    "sync_interval",
+    "tearing",
+    "surface_px",
+    "sdl_video_driver",
+)
+# Run info keys that differ by design. build is compared on its platform and configuration only.
+COUNTERS_NEVER_COMPARED_KEYS = ("schema", "start_utc", "gauges")
+# Run info keys whose difference prints a warning only
+COUNTERS_WARN_KEYS = ("gpu_timing",)
+BUILD_KEY = "build"
+BUILD_PREFIX = "build: rexglue-v"
+SETTING_PREFIX = "setting."
+# A path or free text setting, written without its value
+REDACTED = "<set>"
+DEFAULT_VALUE = "(default)"
+ABSENT_VALUE = "(absent)"
+FRAME_INDEX = "frame_index"
+FRAME_TIME = "frame_time_us"
+# Counters whose per-frame median must be equal for A and B, so both ran the same scene
+WORKLOAD_COUNTERS = ("draw_calls", "vertices_processed")
+FRAME_TIME_FASTER_RATIO = 0.98
+FRAME_TIME_SLOWER_RATIO = 1.02
+FRAME_TIME_P99_RATIO = 1.05
+
 EXIT_USAGE = 1
 EXIT_REFUSED = 2
 
@@ -114,12 +156,7 @@ class Result:
 
     @property
     def ratio(self) -> float | None:
-        if not self.values_a or not self.values_b:
-            return None
-        median_a = statistics.median(self.values_a)
-        if median_a == 0:
-            return None
-        return statistics.median(self.values_b) / median_a
+        return median_ratio(self.values_a, self.values_b)
 
 
 @dataclass
@@ -132,6 +169,16 @@ class Comparison:
     results: dict[tuple[str, str], Result] = field(default_factory=dict)
     discards: list[Discard] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
+
+
+def median_ratio(values_a: list[float], values_b: list[float]) -> float | None:
+    """Returns median(B) / median(A), or None without values or when median(A) is 0."""
+    if not values_a or not values_b:
+        return None
+    median_a = statistics.median(values_a)
+    if median_a == 0:
+        return None
+    return statistics.median(values_b) / median_a
 
 
 def expand_paths(patterns: list[str]) -> list[str]:
@@ -484,6 +531,443 @@ def run_rextest(args: argparse.Namespace) -> int:
     return 0
 
 
+@dataclass
+class CountersRun:
+    path: str
+    columns: list[str]
+    values: dict[str, list[float]]
+    info: dict[str, str] | None
+
+
+@dataclass
+class Window:
+    first: int
+    end: int
+    seconds: float
+    extended: bool = False
+
+    @property
+    def frames(self) -> int:
+        return self.end - self.first
+
+
+@dataclass
+class CountersOptions:
+    window: tuple[float, float] = (10.0, 40.0)
+    min_frames: int = 300
+    min_fps: float = 15.0
+    vary: list[str] = field(default_factory=list)
+    workload: list[str] = field(default_factory=list)
+    targets: list[str] = field(default_factory=list)
+    check_info: bool = True
+
+
+@dataclass
+class RunResult:
+    side: str
+    run: CountersRun
+    window: Window | None
+    reason: str = ""
+    metrics: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class Metric:
+    name: str
+    values_a: list[float]
+    values_b: list[float]
+
+    @property
+    def ratio(self) -> float | None:
+        return median_ratio(self.values_a, self.values_b)
+
+
+@dataclass
+class CountersComparison:
+    options: CountersOptions
+    runs: list[RunResult]
+    identity: dict[str, str]
+    varied: dict[str, tuple[list[str], list[str]]]
+    warnings: list[str] = field(default_factory=list)
+    metrics: dict[str, Metric] = field(default_factory=dict)
+    verdict: str = ""
+    u: float | None = None
+    p: float | None = None
+
+    def kept(self, side: str) -> int:
+        return sum(1 for result in self.runs if result.side == side and result.window)
+
+
+def load_run_info(path: str) -> dict[str, str]:
+    try:
+        with open(path, newline="", encoding="utf-8") as file:
+            records = [record for record in csv.reader(file) if record]
+    except (OSError, UnicodeDecodeError, csv.Error) as error:
+        raise UsageError(f"{path}: {error}") from None
+    if not records or records[0] != ["key", "value"]:
+        raise UsageError(f"{path}: no key,value header, not a run info file")
+    info: dict[str, str] = {}
+    for line, record in enumerate(records[1:], start=2):
+        if len(record) != 2:
+            raise UsageError(f"{path}: line {line} has {len(record)} fields, not 2")
+        info[record[0]] = record[1]
+    return info
+
+
+def load_counters_run(path: str, need_info: bool) -> CountersRun:
+    try:
+        with open(path, newline="", encoding="utf-8") as file:
+            records = [record for record in csv.reader(file) if record]
+    except (OSError, UnicodeDecodeError, csv.Error) as error:
+        raise UsageError(f"{path}: {error}") from None
+    header = records[0] if records else []
+    if not header or header[0] != FRAME_INDEX or FRAME_TIME not in header:
+        raise UsageError(f"{path}: no {FRAME_INDEX} and {FRAME_TIME} columns, not a counters CSV")
+    if len(set(header)) != len(header):
+        raise UsageError(f"{path}: a column appears twice")
+    if len(records) < 2:
+        raise UsageError(f"{path}: no frame rows")
+    columns = header[1:]
+    values: dict[str, list[float]] = {column: [] for column in columns}
+    for line, record in enumerate(records[1:], start=2):
+        if len(record) != len(header):
+            raise UsageError(
+                f"{path}: line {line} has {len(record)} fields, the header has {len(header)}"
+            )
+        for column, text in zip(columns, record[1:]):
+            values[column].append(parse_float(text, path, f"{column} on line {line}"))
+    if min(values[FRAME_TIME]) < 0:
+        raise UsageError(f"{path}: a negative {FRAME_TIME}")
+    info_path = path + ".info"
+    info = None
+    if os.path.isfile(info_path):
+        info = load_run_info(info_path)
+    elif need_info:
+        raise Refusal(
+            f"{path} has no run info file {os.path.basename(info_path)}; give --no-info to compare"
+            " without checking the setup"
+        )
+    return CountersRun(path, columns, values, info)
+
+
+def select_window(
+    frame_times: list[float], start: float, end: float, min_frames: int, min_fps: float
+) -> Window | str:
+    """Returns the rows whose cumulative frame time is in [start, end) seconds, or why none are.
+
+    A slow run gets min_frames rows from start instead, past end.
+    """
+    cumulative = list(itertools.accumulate(frame_times))
+    first = bisect.bisect_left(cumulative, start * 1e6)
+    last = bisect.bisect_left(cumulative, end * 1e6)
+    extended = False
+    if last - first < min_frames and (last - first) / (end - start) < min_fps:
+        available = len(cumulative) - first
+        if available < min_frames:
+            return f"too short ({available} frames from {start:g} s, {min_frames} needed)"
+        last = first + min_frames
+        extended = True
+    elif last == len(cumulative):
+        return f"too short (ends at {cumulative[-1] / 1e6:.1f} s, before {end:g} s)"
+    if last == first:
+        return "too short (no frame in the window)"
+    before = cumulative[first - 1] if first else 0.0
+    return Window(first, last, (cumulative[last - 1] - before) / 1e6, extended)
+
+
+def percentile(values: list[float], percent: float) -> float:
+    """Nearest rank percentile."""
+    ordered = sorted(values)
+    rank = max(1, math.ceil(percent / 100 * len(ordered)))
+    return ordered[rank - 1]
+
+
+def split_build(path: str, stamp: str) -> tuple[str, str]:
+    """Splits a build stamp into its version and its <platform>-<config> part."""
+    parts = stamp[len(BUILD_PREFIX) :].split("@", 1)[0].rsplit("-", 3)
+    if not stamp.startswith(BUILD_PREFIX) or len(parts) != 4:
+        raise UsageError(f"{path}.info: build '{stamp}' is not a build stamp")
+    return parts[0], "-".join(parts[1:])
+
+
+def is_varied(key: str, vary: list[str]) -> bool:
+    return key in vary or (key.startswith(SETTING_PREFIX) and key[len(SETTING_PREFIX) :] in vary)
+
+
+def check_counters_identity(
+    runs_a: list[CountersRun], runs_b: list[CountersRun], vary: list[str]
+) -> tuple[dict[str, str], dict[str, tuple[list[str], list[str]]], list[str]]:
+    mixed = []
+    for side, runs in (("A", runs_a), ("B", runs_b)):
+        versions = sorted({split_build(run.path, run.info.get(BUILD_KEY, ""))[0] for run in runs})
+        if len(versions) > 1:
+            mixed.append(f"build of {side}: {versions}")
+    if mixed:
+        raise Refusal(
+            "a side holds runs of more than one build, give each side the runs of one build:\n  "
+            + "\n  ".join(mixed)
+        )
+
+    def values_of(run: CountersRun) -> dict[str, str]:
+        values = {
+            key: value
+            for key, value in run.info.items()
+            if key not in COUNTERS_NEVER_COMPARED_KEYS and key != BUILD_KEY
+        }
+        values[BUILD_KEY] = split_build(run.path, run.info[BUILD_KEY])[1]
+        return values
+
+    values_a = [values_of(run) for run in runs_a]
+    values_b = [values_of(run) for run in runs_b]
+    keys = sorted({key for values in values_a + values_b for key in values})
+    keys.sort(key=lambda key: (key.startswith(SETTING_PREFIX), key not in COUNTERS_IDENTITY_KEYS))
+    keys.remove(BUILD_KEY)
+    keys.insert(0, BUILD_KEY)
+    identity: dict[str, str] = {}
+    varied: dict[str, tuple[list[str], list[str]]] = {}
+    warnings: list[str] = []
+    problems: list[str] = []
+    for key in keys:
+        missing = DEFAULT_VALUE if key.startswith(SETTING_PREFIX) else ABSENT_VALUE
+        side_a = sorted({values.get(key, missing) for values in values_a})
+        side_b = sorted({values.get(key, missing) for values in values_b})
+        values = sorted(set(side_a) | set(side_b))
+        if key.startswith(SETTING_PREFIX) and REDACTED in values:
+            continue
+        if is_varied(key, vary):
+            varied[key] = (side_a, side_b)
+        elif len(values) == 1:
+            identity[key] = values[0]
+        elif key in COUNTERS_WARN_KEYS:
+            warnings.append(f"{key} differs: A {side_a}, B {side_b}")
+        else:
+            problems.append(f"{key} differs: A {side_a}, B {side_b}")
+    if problems:
+        raise Refusal(
+            "the runs were not taken on the same setup, use --vary KEY to allow one:\n  "
+            + "\n  ".join(problems)
+        )
+    for name in vary:
+        if not any(is_varied(key, [name]) for key in keys):
+            warnings.append(f"--vary {name} matches no key of the run info")
+    return identity, varied, warnings
+
+
+def run_metrics(run: CountersRun, window: Window, counters: list[str]) -> dict[str, float]:
+    frame_times = run.values[FRAME_TIME][window.first : window.end]
+    metrics = {
+        "window_frames": float(window.frames),
+        "window_fps": window.frames / window.seconds if window.seconds > 0 else 0.0,
+        f"median:{FRAME_TIME}": statistics.median(frame_times),
+        f"p95:{FRAME_TIME}": percentile(frame_times, 95),
+        f"p99:{FRAME_TIME}": percentile(frame_times, 99),
+        f"max:{FRAME_TIME}": max(frame_times),
+    }
+    for counter in counters:
+        metrics[f"median:{counter}"] = statistics.median(
+            run.values[counter][window.first : window.end]
+        )
+    return metrics
+
+
+def frame_time_verdict(median: Metric, p99: Metric, u: float | None) -> str:
+    """The end-to-end rule of the phase 2 plan, on the per-run median and p99 frame times."""
+    n_a, n_b = len(median.values_a), len(median.values_b)
+    if n_a < MIN_RUNS or n_b < MIN_RUNS or u is None:
+        return f"rerun ({n_a} vs {n_b})"
+    ratio, p99_ratio = median.ratio, p99.ratio
+    if ratio is None or p99_ratio is None:
+        return "no verdict (a frame time of A is 0)"
+    if u == 0 and ratio <= FRAME_TIME_FASTER_RATIO:
+        return "faster"
+    if ratio <= FRAME_TIME_SLOWER_RATIO and p99_ratio <= FRAME_TIME_P99_RATIO:
+        return "no regression"
+    return "slower"
+
+
+def compare_counters(
+    runs_a: list[CountersRun], runs_b: list[CountersRun], options: CountersOptions
+) -> CountersComparison:
+    if options.check_info:
+        identity, varied, warnings = check_counters_identity(runs_a, runs_b, options.vary)
+    else:
+        identity, varied, warnings = {}, {}, ["the run info is not checked (--no-info)"]
+    runs = runs_a + runs_b
+    columns = [column for column in runs[0].columns if all(column in run.values for run in runs)]
+    left_out = sorted({column for run in runs for column in run.columns} - set(columns))
+    if left_out:
+        warnings.append(f"counters not in every run are left out: {', '.join(left_out)}")
+    counters = [column for column in columns if column != FRAME_TIME]
+
+    comparison = CountersComparison(options, [], identity, varied, warnings)
+    start, end = options.window
+    for side, side_runs in (("A", runs_a), ("B", runs_b)):
+        for run in side_runs:
+            window = select_window(
+                run.values[FRAME_TIME], start, end, options.min_frames, options.min_fps
+            )
+            if isinstance(window, str):
+                comparison.runs.append(RunResult(side, run, None, window))
+            else:
+                metrics = run_metrics(run, window, counters)
+                comparison.runs.append(RunResult(side, run, window, "", metrics))
+
+    names = list(next((result.metrics for result in comparison.runs if result.window), {}))
+    for name in names:
+        values: dict[str, list[float]] = {"A": [], "B": []}
+        for result in comparison.runs:
+            if result.window:
+                values[result.side].append(result.metrics[name])
+        comparison.metrics[name] = Metric(name, values["A"], values["B"])
+
+    workload = []
+    for counter in WORKLOAD_COUNTERS + tuple(options.workload):
+        if counter in options.targets or counter in workload:
+            continue
+        if counter not in counters:
+            if counter in options.workload:
+                warnings.append(f"the workload counter {counter} is not in every run")
+            continue
+        workload.append(counter)
+    differing = []
+    for counter in workload:
+        metric = comparison.metrics.get(f"median:{counter}")
+        if metric and metric.values_a and metric.values_b:
+            median_a = statistics.median(metric.values_a)
+            median_b = statistics.median(metric.values_b)
+            if median_a != median_b:
+                differing.append(
+                    f"{counter} A {format_value(median_a)} / B {format_value(median_b)}"
+                )
+    if differing:
+        warnings.append(
+            "the workload differs, check that A and B ran the same scene: " + ", ".join(differing)
+        )
+
+    median = comparison.metrics.get(f"median:{FRAME_TIME}", Metric("", [], []))
+    p99 = comparison.metrics.get(f"p99:{FRAME_TIME}", Metric("", [], []))
+    if median.values_a and median.values_b:
+        comparison.u, comparison.p = mann_whitney_u(median.values_a, median.values_b)
+    comparison.verdict = frame_time_verdict(median, p99, comparison.u)
+    return comparison
+
+
+def format_value(value: float) -> str:
+    if value == int(value) and abs(value) < 1e15:
+        return str(int(value))
+    if abs(value) >= 100:
+        return f"{value:.1f}"
+    return f"{value:.3f}"
+
+
+def format_counters_comparison(comparison: CountersComparison) -> str:
+    options = comparison.options
+    start, end = options.window
+    lines = [
+        f"counters comparison: A {comparison.kept('A')} runs, B {comparison.kept('B')} runs kept,"
+        f" window {start:g}-{end:g} s, or {options.min_frames} frames from {start:g} s below"
+        f" {options.min_fps:g} fps"
+    ]
+    for key, value in comparison.identity.items():
+        lines.append(f"  {key}: {value}")
+    for key, (side_a, side_b) in comparison.varied.items():
+        lines.append(f"  varies {key}: A {', '.join(side_a)} / B {', '.join(side_b)}")
+    for warning in comparison.warnings:
+        lines.append(f"warning: {warning}")
+    lines.append("")
+    lines.append("runs:")
+    for result in comparison.runs:
+        if result.window:
+            window = result.window
+            fps = result.metrics["window_fps"]
+            text = f"{window.frames} frames in {window.seconds:.1f} s, {fps:.1f} fps"
+            if window.extended:
+                text += f", extended to {options.min_frames} frames"
+        else:
+            text = f"left out, {result.reason}"
+        lines.append(f"  {result.side} {result.run.path}: {text}")
+    lines.append("")
+
+    header = ("metric", "median_A", "mad_A", "median_B", "mad_B", "ratio")
+    table = [header]
+    for name, metric in comparison.metrics.items():
+        cells = [name]
+        for values in (metric.values_a, metric.values_b):
+            if values:
+                median = statistics.median(values)
+                mad = statistics.median(abs(value - median) for value in values)
+                cells += [format_value(median), format_value(mad)]
+            else:
+                cells += ["-", "-"]
+        ratio = metric.ratio
+        cells.append("n/a" if ratio is None else f"{ratio:.3f}")
+        table.append(tuple(cells))
+    widths = [max(len(row[index]) for row in table) for index in range(len(header))]
+    for row in table:
+        parts = [row[0].ljust(widths[0])] + [
+            cell.rjust(width) for cell, width in zip(row[1:], widths[1:])
+        ]
+        lines.append("  ".join(parts).rstrip())
+    lines.append("")
+
+    median = comparison.metrics.get(f"median:{FRAME_TIME}")
+    p99 = comparison.metrics.get(f"p99:{FRAME_TIME}")
+    details = []
+    if not comparison.verdict.startswith("rerun"):
+        details.append(f"{comparison.kept('A')} vs {comparison.kept('B')} runs")
+    if median and median.ratio is not None:
+        details.append(f"median frame time ratio {median.ratio:.3f}")
+    if p99 and p99.ratio is not None:
+        details.append(f"p99 ratio {p99.ratio:.3f}")
+    if comparison.u is not None:
+        details.append(f"U {comparison.u:g}, p {comparison.p:.4f}")
+    suffix = f" ({', '.join(details)})" if details else ""
+    lines.append(f"verdict: {comparison.verdict}{suffix}")
+    return "\n".join(lines)
+
+
+def parse_window(text: str) -> tuple[float, float]:
+    parts = text.split(":")
+    try:
+        start, end = (float(part) for part in parts) if len(parts) == 2 else (math.nan, math.nan)
+    except ValueError:
+        start = end = math.nan
+    if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
+        raise UsageError(f"--window takes START:END in seconds with START below END, not {text}")
+    return start, end
+
+
+def run_counters(args: argparse.Namespace) -> int:
+    options = CountersOptions(
+        parse_window(args.window),
+        args.min_frames,
+        args.min_fps,
+        args.vary,
+        args.workload,
+        args.target,
+        not args.no_info,
+    )
+    if options.min_frames < 1:
+        raise UsageError("--min-frames takes 1 or more")
+    if not (options.min_fps >= 0):
+        raise UsageError("--min-fps takes 0 or more")
+    paths_a = expand_paths(args.a)
+    paths_b = expand_paths(args.b)
+    for side, paths in (("A", paths_a), ("B", paths_b)):
+        if len(paths) > MAX_RUNS:
+            raise UsageError(
+                f"{side} has {len(paths)} runs, the exact test takes at most {MAX_RUNS}"
+            )
+    shared = set(paths_a) & set(paths_b)
+    if shared:
+        raise UsageError(f"a file is in both A and B: {sorted(shared)[0]}")
+    runs_a = [load_counters_run(path, options.check_info) for path in paths_a]
+    runs_b = [load_counters_run(path, options.check_info) for path in paths_b]
+    comparison = compare_counters(runs_a, runs_b, options)
+    print(format_counters_comparison(comparison))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -499,6 +983,53 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rextest.add_argument("--filter", help="only benchmarks whose test case or name holds this text")
     rextest.set_defaults(run=run_rextest)
+
+    counters = modes.add_parser("counters", help="compare counters CSV files")
+    counters.add_argument("--a", nargs="+", required=True, help="CSV files or globs of build A")
+    counters.add_argument("--b", nargs="+", required=True, help="CSV files or globs of build B")
+    counters.add_argument(
+        "--window",
+        default="10:40",
+        metavar="START:END",
+        help="seconds of cumulative frame time to compare, 10:40 by default",
+    )
+    counters.add_argument(
+        "--min-frames",
+        type=int,
+        default=300,
+        help="frames a slow run's window is extended to, 300 by default",
+    )
+    counters.add_argument(
+        "--min-fps",
+        type=float,
+        default=15.0,
+        help="fps below which a window is extended to --min-frames, 15 by default",
+    )
+    counters.add_argument(
+        "--vary",
+        action="append",
+        default=[],
+        metavar="KEY",
+        help="a run info key or setting name allowed to differ, for example perf.gpu_timing",
+    )
+    counters.add_argument(
+        "--workload",
+        action="append",
+        default=[],
+        metavar="COUNTER",
+        help="a counter that must be equal for A and B, beside draw_calls and vertices_processed",
+    )
+    counters.add_argument(
+        "--target",
+        action="append",
+        default=[],
+        metavar="COUNTER",
+        help="a counter the change alters by design, left out of the workload check",
+    )
+    counters.add_argument(
+        "--no-info", action="store_true", help="compare runs without their run info files"
+    )
+    counters.set_defaults(run=run_counters)
     return parser
 
 

@@ -146,3 +146,35 @@ Beside the CSV the program writes `<file>.info`, for example `counters.csv.info`
 - `gauges`, the counters of the CSV that keep their value from frame to frame, separated by `;`. The other counters count what happened in one frame.
 - Keys the graphics and window drivers add, such as the device and the present mode.
 - `setting.<name>` for every setting that differs from its default. A path, and a text setting that accepts any text, is written as `<set>`, so the file holds no folder path, host name or user name.
+
+### Compare two builds with the counters
+
+Run each build five times, alternating them as in [Compare two builds](#compare-two-builds), each run with its own `--perf.counters_csv` file and the same settings, and stop each run with `--perf.exit_after_seconds` and `--perf.exit_after_frames`. Then compare the two sets of files:
+
+```
+python scripts/bench_compare.py counters --a "<A runs>/*/counters.csv" --b "<B runs>/*/counters.csv"
+```
+
+Each CSV needs its `.info` file beside it. Without it the script refuses the run, unless `--no-info` is given, which skips the setup check below.
+
+The script compares a window of each run. The time of a row is the sum of `frame_time_us` from the first row, and the window holds the rows whose time is from 10 s up to 40 s. `--window 10:40` sets the window in seconds. When a run draws fewer than 15 frames a second in the window and the window holds fewer than 300 frames, the window takes the 300 frames from 10 s instead, past 40 s. `--min-frames` and `--min-fps` change these two figures. A run that ends before its window ends is too short. It is listed with the reason and left out.
+
+For each run the script takes the frames and the frames a second of the window, the median, p95, p99 and maximum of `frame_time_us` in the window, and the median of every other counter in the window. A counter that is not in every file is left out. It then prints the median of each figure over the runs of each build, the median absolute deviation, and the ratio of the B median to the A median, so the table shows how the counters moved. The last line is the verdict, from the median and the p99 frame time of each run.
+
+| Verdict | Meaning |
+| --- | --- |
+| `faster` | The median frame time of every B run is below that of every A run, and the median over the B runs is at least 2% below the median over the A runs |
+| `no regression` | The median frame time is at most 2% above A, and the p99 frame time at most 5% above A |
+| `slower` | Anything else |
+| `rerun (n_A vs n_B)` | A build kept fewer than five runs. Take more runs |
+
+The median of `draw_calls`, `vertices_processed` and each `--workload <counter>` must be equal for A and B, since both builds should draw the same scene. When it is not, the script prints a warning that names the counters. `--target <counter>` names a counter that the change alters by design and leaves it out of that check.
+
+The script refuses runs taken on different setups and ends with exit code 2. These keys of the `.info` file must be equal in every run, and a key that a run lacks counts as a value of its own: `backend`, `render_path`, `gpu`, `vendor_id`, `device_id`, `driver_id`, `driver_name`, `driver_info`, `driver_version`, `api_version`, `present_mode`, `sync_interval`, `tearing`, `surface_px` and `sdl_video_driver`. So must the platform and the configuration in `build`, and every other key the file holds. Every `setting.` row must be equal as well, and a setting a run does not list has its default, so `--gpu.vsync=false` on one build only is refused. These are never compared:
+
+- The version, commit and configure time in `build`. The runs of one build must all have the same version.
+- `schema`, `start_utc` and `gauges`.
+- A setting written as `<set>`, such as the folder settings and `perf.counters_csv`.
+- `gpu_timing`, which prints a warning when it differs.
+
+To compare two setups on purpose, name the key with `--vary <key>`, for example `--vary present_mode`, or a setting by its name, for example `--vary gpu.xenos.clear_memory_page_state`. The option can be repeated, and the header shows the values of each build. Every other difference is still refused. The script takes at most 12 runs for each build, and ends with exit code 1 on a usage or file error.
