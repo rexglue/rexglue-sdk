@@ -217,6 +217,37 @@ REX_TEST_CASE_METHOD(Fixture, "a watch removed under the lock does not fire", "[
   CHECK(fired == 1);
 }
 
+REX_TEST_CASE_METHOD(Fixture, "The locking title context counts and serializes write-watch locks",
+                     "[gpu][xenos]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  title.SetLockingWriteWatches(true);
+  TestSharedMemory shared(title);
+
+  const rex::u64 before = title.GetWriteWatchLockCount();
+  { auto lock = shared.AcquireLock(); }
+  { auto lock = shared.AcquireLock(); }
+  CHECK(title.GetWriteWatchLockCount() == before + 2);
+
+  std::atomic<bool> started = false;
+  std::atomic<bool> acquired = false;
+  std::thread other;
+  {
+    auto lock = shared.AcquireLock();
+    other = std::thread([&] {
+      started.store(true, std::memory_order_release);
+      auto other_lock = shared.AcquireLock();
+      acquired.store(true, std::memory_order_release);
+    });
+    CHECK(WaitFor([&] { return started.load(std::memory_order_acquire); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK_FALSE(acquired.load(std::memory_order_acquire));
+  }
+  other.join();
+  CHECK(acquired.load(std::memory_order_acquire));
+  CHECK(title.GetWriteWatchLockCount() == before + 4);
+}
+
 REX_TEST_CASE_METHOD(Fixture, "RequestRange uploads the pages RequestRanges uploads for one range",
                      "[gpu][xenos][shared_memory]") {
   auto& memory = rex::test::GetTestMemory();
