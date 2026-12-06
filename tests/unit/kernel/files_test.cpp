@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <rex/filesystem/mount.h>
+#include <rex/ppc/recompiled_code.h>
 #include <rex/filesystem/file_system.h>
 #include <rex/kernel/types/content.h>
 #include <rex/kernel/title_runtime.h>
@@ -2185,4 +2186,40 @@ REX_TEST_CASE("files: IoDismountVolumeByFileHandle checks the handle and leaves 
     CHECK(c.Kernel("NtClose", {event}) == 0);
     CHECK(c.Kernel("ObDeleteSymbolicLink", {AllocAnsi(c, "\\??\\cache:")}) == 0);
   });
+}
+
+extern "C" REX_FUNC(rexshim_MoveFileA);
+extern "C" REX_FUNC(rexshim_RemoveDirectoryA);
+
+REX_TEST_CASE("files: MoveFileA and RemoveDirectoryA set the last error when they fail",
+              "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) {
+    WriteScratch(root, "m.bin", 4);
+    std::filesystem::create_directories(root / "other");
+  });
+  MountScratch(fixture);
+  namespace fs = rex::filesystem;
+  auto* file_system = StateOf(fixture.GetRuntime()).GetFileSystem();
+  REQUIRE(file_system->Mount({"\\Device\\Other",
+                              fs::ProviderType::kHostDirectory,
+                              fixture.GetRoot() / "other",
+                              fs::MountFlags::kWritable,
+                              {},
+                              {},
+                              {},
+                              {}}));
+  REQUIRE(file_system->Link("other:", "\\Device\\Other"));
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kErrorNotSameDevice = 17;
+    const auto move_file = Caller::Resolve(rexshim_MoveFileA);
+    auto* thread = rex::kernel::KernelThread::GetCallingThread();
+    thread->SetLastError(0);
+    CHECK(move_file(c, {c.AllocString("scratch:\\m.bin"), c.AllocString("other:\\m.bin")}) == 0);
+    CHECK(thread->GetLastError() == kErrorNotSameDevice);
+    CHECK(move_file(c, {c.AllocString("scratch:\\m.bin"), c.AllocString("scratch:\\n.bin")}) == 1);
+    thread->SetLastError(0);
+    CHECK(Caller::Resolve(rexshim_RemoveDirectoryA)(c, {c.AllocString("scratch:\\absent")}) == 0);
+    CHECK(thread->GetLastError() != 0);
+  });
+  CHECK(std::filesystem::exists(fixture.GetRoot() / "scratch" / "n.bin"));
 }
