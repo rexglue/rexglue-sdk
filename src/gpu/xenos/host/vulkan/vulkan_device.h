@@ -101,6 +101,8 @@ class VulkanDevice : public rex::NonCopyable {
     VkDeviceSize optimalBufferCopyOffsetAlignment = 1;
     VkDeviceSize optimalBufferCopyRowPitchAlignment = 1;
     VkDeviceSize nonCoherentAtomSize = 256;
+    f32 timestampPeriod = 0.0f;
+    bool timestampComputeAndGraphics = false;
 
     bool robustBufferAccess = false;
     bool fullDrawIndexUint32 = false;
@@ -280,6 +282,8 @@ class VulkanDevice : public rex::NonCopyable {
   struct QueueFamily {
     VkQueueFlags queue_flags = 0;
     bool may_support_presentation = false;
+    /** Bits of timestamps written on the queues, 0 when they have no timestamps. */
+    u32 timestamp_valid_bits = 0;
     std::vector<std::unique_ptr<Queue>> queues;
   };
 

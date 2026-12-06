@@ -50,6 +50,10 @@ class PerfSettings final : public SettingOwner {
               "Count the time the command processor waits for the title and for the GPU. Needs a "
               "build with perf counters",
               kInitOnly);
+  REX_SETTING(bool, gpu_timing, false,
+              "Measure GPU busy time per frame with timestamp queries. Needs a build with perf "
+              "counters",
+              kInitOnly);
 };
 
 REX_API ClockSettings& GetClockSettings();

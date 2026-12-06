@@ -127,6 +127,9 @@ REX_API void SetRunLimitHandler(RunLimitHandler handler);
 /** Reports whether perf.wait_timing asks the command processors to time their waits. */
 REX_API bool IsWaitTimingRequested();
 
+/** Reports whether perf.gpu_timing asks the command processors for GPU timestamps. */
+REX_API bool IsGPUTimingRequested();
+
 namespace detail {
 
 /** Counts a frame end against the run limit, which Profiler::EndFrame calls. */

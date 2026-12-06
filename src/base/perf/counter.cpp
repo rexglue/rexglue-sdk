@@ -392,6 +392,10 @@ bool IsWaitTimingRequested() {
   return GetPerfSettings().wait_timing.Get();
 }
 
+bool IsGPUTimingRequested() {
+  return GetPerfSettings().gpu_timing.Get();
+}
+
 namespace detail {
 
 void OnRunFrameEnd() {

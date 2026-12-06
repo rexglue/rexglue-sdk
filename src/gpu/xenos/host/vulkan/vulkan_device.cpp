@@ -374,6 +374,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     const VkQueueFamilyProperties& queue_family_properties = queue_families[queue_family_index];
 
     const VkQueueFlags queue_unsupported_flags = ~queue_family_properties.queueFlags;
+    queue_family.timestamp_valid_bits = queue_family_properties.timestampValidBits;
 
     if (!(queue_unsupported_flags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))) {
       first_queue_family_graphics_compute =
@@ -592,6 +593,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   REX_VK_LIMIT(optimalBufferCopyOffsetAlignment)
   REX_VK_LIMIT(optimalBufferCopyRowPitchAlignment)
   REX_VK_LIMIT(nonCoherentAtomSize)
+  REX_VK_LIMIT(timestampPeriod)
+  REX_VK_LIMIT(timestampComputeAndGraphics)
 
   if (with_gpu_emulation) {
     REX_VK_FEATURE(robustBufferAccess)
