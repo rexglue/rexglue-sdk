@@ -43,7 +43,7 @@ Codegen parses the manifest and the TOML files it includes. Keys at the top leve
 
 Next, codegen reads the folders in `[project].hook_sources` for mid function hooks declared in C++ (see [Hook Sources](hooks.md#hook-sources)).
 
-Then codegen loads the binaries with the XEX loader of the SDK runtime, the same loader that a built program uses. The loader reads files from the game root, the folder that holds the game files. The game root is `[project].game_root`, or by default the folder of the entrypoint, and the entrypoint and every DLL module must be inside it.
+Then codegen loads the binaries with the XEX loader of the SDK runtime, the same loader that a built program uses. The loader reads files from the game root, the folder that holds the game files. The game root is `[project].game_root`, or by default the folder of the entrypoint, and the entrypoint and every DLL module must be inside it. The game root can be a package or a disc image file. Codegen then mounts it the way a built program does, and reads each `file_path` as a path inside the image.
 
 ### Incremental Output
 

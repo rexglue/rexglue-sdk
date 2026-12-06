@@ -40,6 +40,16 @@ enum class MountFlags : u8 {
   kWritable = 1, /**< Writes, creation and deletion are allowed. */
 };
 
+/** The sources ConfigureStandardMounts mounts as the game and the title update. */
+struct StandardMounts {
+  /** A folder, an STFS or SVOD package file or a GDFX disc image file, mounted as game:. */
+  std::filesystem::path game_root;
+  /** The same kinds of source as game_root, mounted as update:. Empty for none. */
+  std::filesystem::path update_root;
+  /** kWritable lets a folder game root accept writes. A package or a disc image is read only. */
+  MountFlags game_flags = MountFlags::kNone;
+};
+
 struct MountEntry {
   std::string path; /**< Guest mount path, such as \\Device\\Cdrom0. */
   ProviderType type = ProviderType::kHostDirectory;

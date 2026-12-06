@@ -63,6 +63,24 @@ std::optional<std::filesystem::path> FindPackageIn(const std::filesystem::path& 
 
 }  // namespace
 
+Result<ProviderType> DetectProviderType(const std::filesystem::path& path) {
+  auto map = memory::MappedMemory::Open(path, memory::MappedMemory::Mode::kRead);
+  if (!map) {
+    return Err<ProviderType>(BuildError(FileSystemError::kNotFound,
+                                        std::format("cannot map '{}'", string::PathToUTF8(path))));
+  }
+  const std::span<const u8> bytes = BytesOf(*map);
+  if (IsPackageMagic(bytes)) {
+    return ProviderType::kSTFS;
+  }
+  if (detail::IsGDFX(bytes)) {
+    return ProviderType::kDiscImage;
+  }
+  return Err<ProviderType>(
+      BuildError(FileSystemError::kCorrupt,
+                 std::format("'{}' is not an STFS, SVOD or GDFX image", string::PathToUTF8(path))));
+}
+
 Container::Container() = default;
 Container::Container(Container&& other) noexcept = default;
 Container& Container::operator=(Container&& other) noexcept = default;

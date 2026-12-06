@@ -79,16 +79,17 @@ class IFileSystem : public NonCopyable {
   /**
    * Replaces the table with the standard game, update and Harddisk0 mounts.
    *
-   * @param game_root The host folder of the game files, or a GDFX disc image file. A disc
-   *        image is mounted read only whatever game_flags holds.
-   * @param update_root The host folder of the title update files, empty for none.
-   * @return kNotFound when game_root is empty, missing or neither a folder nor a file, and the
-   *         error of the disc image mount when the file cannot be mounted (kCorrupt when it is
-   *         not a GDFX image).
+   * A folder source is a host directory mount. A file source is read by its first bytes. An STFS
+   * or SVOD package (CON, LIVE or PIRS) mounts as a package and a GDFX file mounts as a disc image.
+   * Both are read only whatever game_flags holds.
+   *
+   * @param mounts The game and update sources and the game mount flags.
+   * @return kNotFound when the game root is empty, missing or neither a folder nor a file, and the
+   *         error of the mount when the file cannot be mounted (kCorrupt when it is not an STFS,
+   *         SVOD or GDFX image). An update root that cannot be mounted logs a warning and adds no
+   *         update mount.
    */
-  [[nodiscard]] virtual Result<void> ConfigureStandardMounts(
-      const std::filesystem::path& game_root, const std::filesystem::path& update_root,
-      MountFlags game_flags) = 0;
+  [[nodiscard]] virtual Result<void> ConfigureStandardMounts(const StandardMounts& mounts) = 0;
 
   /** Removes every mount and every link. */
   virtual void Clear() = 0;

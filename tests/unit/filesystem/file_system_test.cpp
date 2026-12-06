@@ -364,8 +364,8 @@ REX_TEST_CASE("Standard mounts serve game, d, update and the null paths", "[file
   WriteHost(fixture.GetTemp() / "update" / "patch.bin", "patch");
   const std::filesystem::path game_root = fixture.GetTemp() / "game";
   const std::filesystem::path update_root = fixture.GetTemp() / "update";
-  REQUIRE(
-      fixture.GetFileSystem().ConfigureStandardMounts(game_root, update_root, MountFlags::kNone));
+  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(
+      {.game_root = game_root, .update_root = update_root, .game_flags = MountFlags::kNone}));
 
   CHECK(ReadText(*fixture.Open("game:\\default.xex").file) == "xex");
   CHECK(ReadText(*fixture.Open("d:\\default.xex").file) == "xex");
@@ -380,12 +380,15 @@ REX_TEST_CASE("Standard mounts serve game, d, update and the null paths", "[file
                   {.disposition = Disposition::kCreate, .access = Access::kWriteAccess}) ==
         FileSystemError::kAccessDenied);
 
-  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(game_root, {}, MountFlags::kNone));
+  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(
+      {.game_root = game_root, .update_root = {}, .game_flags = MountFlags::kNone}));
   CHECK(fixture.GetFileSystem().GetMounts().size() == 2);
   CHECK(fixture.GetFileSystem().FindLink("update:\\patch.bin") == std::nullopt);
 
-  auto missing = fixture.GetFileSystem().ConfigureStandardMounts(fixture.GetTemp() / "missing", {},
-                                                                 MountFlags::kNone);
+  auto missing =
+      fixture.GetFileSystem().ConfigureStandardMounts({.game_root = fixture.GetTemp() / "missing",
+                                                       .update_root = {},
+                                                       .game_flags = MountFlags::kNone});
   REQUIRE_FALSE(missing);
   CHECK(CodeOf(missing.error()) == FileSystemError::kNotFound);
 }
@@ -393,8 +396,9 @@ REX_TEST_CASE("Standard mounts serve game, d, update and the null paths", "[file
 REX_TEST_CASE("the game partition is read only", "[filesystem][mounts]") {
   Fixture fixture;
   std::filesystem::create_directories(fixture.GetTemp() / "game");
-  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(fixture.GetTemp() / "game", {},
-                                                          MountFlags::kNone));
+  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts({.game_root = fixture.GetTemp() / "game",
+                                                           .update_root = {},
+                                                           .game_flags = MountFlags::kNone}));
   auto created = fixture.GetFileSystem().Open(
       "game:\new.txt", {.disposition = Disposition::kCreate, .access = Access::kWriteAccess});
   CHECK_FALSE(created);
@@ -403,8 +407,10 @@ REX_TEST_CASE("the game partition is read only", "[filesystem][mounts]") {
 
 REX_TEST_CASE("Standard mounts serve a disc image as game and d", "[filesystem][mounts]") {
   Fixture fixture;
-  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(GetFixtureFolder() / "gdfx.iso", {},
-                                                          MountFlags::kWritable));
+  REQUIRE(
+      fixture.GetFileSystem().ConfigureStandardMounts({.game_root = GetFixtureFolder() / "gdfx.iso",
+                                                       .update_root = {},
+                                                       .game_flags = MountFlags::kWritable}));
 
   CHECK(ReadText(*fixture.Open("game:\\a.txt").file) == "alpha\n");
   CHECK(ReadText(*fixture.Open("d:\\folder\\c.txt").file) == "charlie in folder\n");
@@ -417,23 +423,62 @@ REX_TEST_CASE("Standard mounts serve a disc image as game and d", "[filesystem][
         FileSystemError::kAccessDenied);
 }
 
-REX_TEST_CASE("Standard mounts refuse a game file that is not a disc image",
+REX_TEST_CASE("Standard mounts serve a package as game and d", "[filesystem][mounts]") {
+  Fixture fixture;
+  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(
+      {.game_root = GetFixtureFolder() / "stfs_con.bin",
+       .update_root = {},
+       .game_flags = MountFlags::kWritable}));
+
+  CHECK(ReadText(*fixture.Open("game:\\a.txt").file) == "alpha\n");
+  CHECK(ReadText(*fixture.Open("d:\\folder\\c.txt").file) == "charlie in folder\n");
+  const auto mounts = fixture.GetFileSystem().GetMounts();
+  REQUIRE(mounts.size() == 2);
+  CHECK(mounts.front().type == ProviderType::kSTFS);
+  CHECK(mounts.front().flags == MountFlags::kNone);
+  CHECK(OpenError(fixture, "game:\\new.txt",
+                  {.disposition = Disposition::kCreate, .access = Access::kWriteAccess}) ==
+        FileSystemError::kAccessDenied);
+}
+
+REX_TEST_CASE("Standard mounts serve update from a package or a disc image",
               "[filesystem][mounts]") {
   Fixture fixture;
-  auto mounted = fixture.GetFileSystem().ConfigureStandardMounts(
-      GetFixtureFolder() / "stfs_con.bin", {}, MountFlags::kNone);
-  REQUIRE_FALSE(mounted);
-  CHECK(CodeOf(mounted.error()) == FileSystemError::kCorrupt);
+  WriteHost(fixture.GetTemp() / "game" / "default.xex", "xex");
+  const std::filesystem::path game_root = fixture.GetTemp() / "game";
+  for (const char* image : {"stfs_con.bin", "gdfx.iso"}) {
+    INFO(image);
+    REQUIRE(
+        fixture.GetFileSystem().ConfigureStandardMounts({.game_root = game_root,
+                                                         .update_root = GetFixtureFolder() / image,
+                                                         .game_flags = MountFlags::kNone}));
+    CHECK(ReadText(*fixture.Open("update:\\a.txt").file) == "alpha\n");
+    CHECK(ReadText(*fixture.Open("update:\\folder\\c.txt").file) == "charlie in folder\n");
+    CHECK(OpenError(fixture, "update:\\new.txt",
+                    {.disposition = Disposition::kCreate, .access = Access::kWriteAccess}) ==
+          FileSystemError::kAccessDenied);
+  }
+
+  WriteHost(fixture.GetTemp() / "other.bin", "not an image, but long enough to be mapped");
+  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(
+      {.game_root = game_root,
+       .update_root = fixture.GetTemp() / "other.bin",
+       .game_flags = MountFlags::kNone}));
+  CHECK(fixture.GetFileSystem().FindLink("update:\\a.txt") == std::nullopt);
+  CHECK(fixture.GetFileSystem().GetMounts().size() == 2);
 }
 
 REX_TEST_CASE("Standard mounts refuse a game file that is not a container",
               "[filesystem][mounts]") {
   Fixture fixture;
   WriteHost(fixture.GetTemp() / "default.xex", "not a disc image, but long enough to be mapped");
-  auto mounted = fixture.GetFileSystem().ConfigureStandardMounts(fixture.GetTemp() / "default.xex",
-                                                                 {}, MountFlags::kNone);
+  auto mounted = fixture.GetFileSystem().ConfigureStandardMounts(
+      {.game_root = fixture.GetTemp() / "default.xex",
+       .update_root = {},
+       .game_flags = MountFlags::kNone});
   REQUIRE_FALSE(mounted);
   CHECK(CodeOf(mounted.error()) == FileSystemError::kCorrupt);
   CHECK(mounted.error().message.find("game_data_root") != std::string::npos);
+  CHECK(mounted.error().message.find("STFS, SVOD or GDFX") != std::string::npos);
   CHECK(fixture.GetFileSystem().GetMounts().empty());
 }

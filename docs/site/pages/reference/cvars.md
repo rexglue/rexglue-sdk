@@ -315,9 +315,9 @@ These settings exist while the `rexkernel` module is connected. Declared by `Tit
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `title.game_root` | `path` | `""` | locked in game | Game files, or a disc image of them, mounted read only as `game:`. |
+| `title.game_root` | `path` | `""` | locked in game | Game files as a folder, an STFS or SVOD package or a GDFX disc image, mounted as `game:`. A folder is read only unless `title.game_writable` is set. |
 | `title.game_writable` | `bool` | `false` | locked in game | Mount `game:` read write. |
-| `title.update_root` | `path` | `""` | locked in game | Title update files. Empty means none. |
+| `title.update_root` | `path` | `""` | locked in game | Title update files as a folder, a package or a disc image. Empty means none. |
 | `title.metadata_root` | `path` | `""` | locked in game | Achievement icons and other metadata. Empty searches near `title.game_root`. |
 | `title.entry` | `string` | `"default.xex"` | locked in game | Executable under `game:` that `TitleRuntime::Load` loads. Empty loads none. |
 | `title.imports` | `string` | `""` | locked in game | Files under `game:` the executable may import from, separated by `\|`. |

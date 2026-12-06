@@ -18,6 +18,7 @@
 #include <string_view>
 #include <vector>
 
+#include <rex/filesystem/mount.h>
 #include <rex/filesystem/stfs.h>
 #include <rex/result.h>
 #include <rex/types.h>
@@ -44,6 +45,15 @@ namespace rex::filesystem {
  * @return The header, kNotFound when the file cannot be opened, or kCorrupt as the span form.
  */
 [[nodiscard]] Result<XContentPackageHeader> ReadSTFSHeader(const std::filesystem::path& path);
+
+/**
+ * Returns the provider type of a container file from its first bytes, without parsing the image.
+ *
+ * @param path The container file.
+ * @return kSTFS for a CON, LIVE or PIRS package, kDiscImage for a GDFX image, kNotFound when the
+ *         file cannot be mapped, or kCorrupt when it is neither.
+ */
+[[nodiscard]] Result<ProviderType> DetectProviderType(const std::filesystem::path& path);
 
 /** A mapped and parsed container image. Move only. */
 class Container final : public IContainerImage, public MoveOnly {

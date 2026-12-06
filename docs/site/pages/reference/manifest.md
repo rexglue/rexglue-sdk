@@ -21,7 +21,7 @@ Relative paths in `file_path`, `out_directory_path`, `template_dir`, `game_root`
 |---|---|---|
 | `name` | string | Required. Sets the prefix of every generated C++ file. It starts with a letter or `_` and contains only letters, digits and `_`. `rexglue init` accepts only a leading letter. |
 | `sdk_version` | string | The SDK version that last ran codegen on the project. Codegen writes it. See [SDK Version Stamp](#sdk-version-stamp). |
-| `game_root` | string | Sets the folder that holds the game files. The entrypoint and every DLL module that codegen processes must be inside it. The default is the folder of the entrypoint. |
+| `game_root` | string | Sets the folder that holds the game files. The entrypoint and every DLL module that codegen processes must be inside it. The default is the folder of the entrypoint. It can also be an STFS or SVOD package file or a GDFX disc image file. Then `file_path` of the entrypoint and of each module is a path inside the image, such as `default.xex`, and no host file is read. |
 | `hook_sources` | array of strings | Lists the folders that codegen scans for mid function hooks declared in C++. See [Hook Sources](../codegen/hooks.md#hook-sources). |
 
 ## Binary Tables

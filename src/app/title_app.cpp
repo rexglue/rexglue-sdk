@@ -121,7 +121,7 @@ Result<void> TitleApp::LaunchTitle() {
   if (game_root.empty()) {
     return failure("--game_data_root was not provided");
   }
-  // A folder with the game files, or a disc image file.
+  // A folder with the game files, or a package or disc image file.
   std::error_code exists_ec;
   if (!std::filesystem::exists(game_root, exists_ec)) {
     if (exists_ec) {

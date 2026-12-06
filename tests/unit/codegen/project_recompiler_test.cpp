@@ -24,10 +24,12 @@
 #include "codegen/manifest.h"
 #include "codegen/project_recompiler.h"
 #include <rex/filesystem/xex.h>
+#include <rex/platform/file.h>
 #include <rex/logging/logger.h>
 #include <rex/logging/log_category.h>
 
 #include "base/xex_builder.h"
+#include "gdfx_image.h"
 #include "pe/pe_image.h"
 #include "rexglue/log_categories.h"
 #include "test_memory.h"
@@ -83,13 +85,17 @@ std::vector<u8> BuildImage(u32 base, u32 immediate_instruction) {
   return image;
 }
 
-void WriteImage(const fs::path& path, u32 base, u32 immediate_instruction) {
+std::vector<u8> BuildImageFile(u32 base, u32 immediate_instruction) {
   rex::test::XEXSpec spec;
   spec.load_address = base;
   spec.entry_point = base + kCodeOffset;
   spec.page_size_4kb = false;
   spec.image = BuildImage(base, immediate_instruction);
-  const auto file = rex::test::BuildXEX(spec);
+  return rex::test::BuildXEX(spec);
+}
+
+void WriteImage(const fs::path& path, u32 base, u32 immediate_instruction) {
+  const auto file = BuildImageFile(base, immediate_instruction);
   std::ofstream out(path, std::ios::binary);
   out.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
 }
@@ -114,15 +120,26 @@ rex::Result<void> RunProject(const rex::test::TempFolder& folder, u32 entry_base
                              u32 second_base, std::string_view shared_text = {},
                              std::string_view extra_text = {},
                              std::vector<std::string> targets = {},
-                             std::string_view first_module_text = {}) {
-  WriteImage(folder.path / "entry.xex", entry_base, kLoadFirst);
-  WriteImage(folder.path / "a.xex", first_base, kLoadFirst);
-  WriteImage(folder.path / "b.xex", second_base, kLoadSecond);
+                             std::string_view first_module_text = {},
+                             bool from_disc_image = false) {
+  if (from_disc_image) {
+    const auto disc = rex::test::BuildGDFXImage({
+        {"entry.xex", BuildImageFile(entry_base, kLoadFirst)},
+        {"a.xex", BuildImageFile(first_base, kLoadFirst)},
+        {"b.xex", BuildImageFile(second_base, kLoadSecond)},
+    });
+    REQUIRE(rex::platform::WriteHostFile(folder.path / "game.iso", disc));
+  } else {
+    WriteImage(folder.path / "entry.xex", entry_base, kLoadFirst);
+    WriteImage(folder.path / "a.xex", first_base, kLoadFirst);
+    WriteImage(folder.path / "b.xex", second_base, kLoadSecond);
+  }
   const auto manifest_path = folder.path / "demo_manifest.toml";
   std::ofstream(manifest_path) << shared_text << R"(
 [project]
 name = "demo"
-[entrypoint]
+)" << (from_disc_image ? "game_root = \"game.iso\"\n" : "")
+                               << R"([entrypoint]
 file_path = "entry.xex"
 out_directory_path = "generated/entry"
 [[modules]]
@@ -171,6 +188,24 @@ REX_TEST_CASE("Code generation reads each DLL module from its own bytes at a sha
   CHECK(first.find("r3.s64 = 546;") == std::string::npos);
   CHECK(second.find("r3.s64 = 546;") != std::string::npos);
   CHECK(second.find("r3.s64 = 273;") == std::string::npos);
+}
+
+REX_TEST_CASE("Code generation reads every binary from a disc image game root",
+              "[codegen][project]") {
+  rex::test::TempFolder folder;
+  REQUIRE(RunProject(folder, kEntryBase, kDLLBase, kSecondDLLBase, {}, {}, {}, {}, true));
+  CHECK_FALSE(fs::exists(folder.path / "entry.xex"));
+  CHECK(fs::exists(folder.path / "generated" / "entry"));
+  CHECK(fs::exists(folder.path / "generated" / "a"));
+  CHECK(fs::exists(folder.path / "generated" / "b"));
+}
+
+REX_TEST_CASE("A targeted run reads an untargeted binary from a disc image game root",
+              "[codegen][project]") {
+  rex::test::TempFolder folder;
+  REQUIRE(RunProject(folder, kEntryBase, kDLLBase, kSecondDLLBase, {}, {}, {"a"}, {}, true));
+  CHECK(fs::exists(folder.path / "generated" / "a"));
+  CHECK_FALSE(fs::exists(folder.path / "generated" / "b"));
 }
 
 REX_TEST_CASE("Code generation refuses a DLL module whose image overlaps the entrypoint",

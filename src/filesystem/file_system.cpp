@@ -17,6 +17,7 @@
 #include <rex/string/text.h>
 #include <rex/string/path.h>
 
+#include "filesystem/container.h"
 #include "filesystem/node_file.h"
 
 namespace rex::filesystem {
@@ -59,6 +60,14 @@ auto FindLongest(Range& range, std::string_view path, Name name) {
     }
   }
   return best;
+}
+
+Result<ProviderType> DescribeSource(const std::filesystem::path& path,
+                                    const std::filesystem::file_status& status) {
+  if (std::filesystem::is_directory(status)) {
+    return ProviderType::kHostDirectory;
+  }
+  return DetectProviderType(path);
 }
 
 }  // namespace
@@ -342,44 +351,39 @@ std::optional<std::string> FileSystem::FindLink(std::string_view path) const {
   return it->second;
 }
 
-Result<void> FileSystem::ConfigureStandardMounts(const std::filesystem::path& game_root,
-                                                 const std::filesystem::path& update_root,
-                                                 MountFlags game_flags) {
+Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
   std::lock_guard lock(mutex_);
   Clear();
+  const std::filesystem::path& game_root = mounts.game_root;
   std::error_code ec;
   const std::filesystem::path game_path = std::filesystem::absolute(game_root, ec);
-  // A folder with the game files, or a disc image file. A disc image is always read only.
   const std::filesystem::file_status status = std::filesystem::status(game_path, ec);
-  const bool disc_image = std::filesystem::is_regular_file(status);
-  if (game_root.empty() || (!disc_image && !std::filesystem::is_directory(status))) {
-    return Err(BuildError(FileSystemError::kNotFound,
-                          std::format("game_data_root '{}' is not a folder or a disc image",
-                                      string::PathToUTF8(game_root))));
+  if (game_root.empty() ||
+      (!std::filesystem::is_regular_file(status) && !std::filesystem::is_directory(status))) {
+    return Err(BuildError(
+        FileSystemError::kNotFound,
+        std::format("game_data_root '{}' is not a folder, an STFS or SVOD package or a GDFX image",
+                    string::PathToUTF8(game_root))));
   }
-  if (disc_image) {
-    if (auto mounted = Mount(
-            {std::string(kGamePartition), ProviderType::kDiscImage, game_path, game_flags, {}});
-        !mounted) {
-      return Err(BuildError(CodeOf(mounted.error()),
-                            std::format("game_data_root '{}' is not a readable disc image, {}",
-                                        string::PathToUTF8(game_root), mounted.error().message)));
-    }
-  } else {
-    REX_TRY_VOID(Mount(
-        {std::string(kGamePartition), ProviderType::kHostDirectory, game_path, game_flags, {}}));
+  auto game_type = DescribeSource(game_path, status);
+  if (!game_type) {
+    return Err(
+        BuildError(CodeOf(game_type.error()),
+                   std::format("game_data_root cannot be mounted, {}", game_type.error().message)));
   }
+  REX_TRY_VOID(Mount({std::string(kGamePartition), *game_type, game_path, mounts.game_flags, {}}));
   REX_TRY_VOID(Link("game:", kGamePartition));
   REX_TRY_VOID(Link("d:", kGamePartition));
 
-  if (!update_root.empty()) {
-    const std::filesystem::path update_path = std::filesystem::absolute(update_root, ec);
-    if (std::filesystem::exists(update_path, ec)) {
-      if (auto mounted = Mount({std::string(kUpdatePartition),
-                                ProviderType::kHostDirectory,
-                                update_path,
-                                MountFlags::kNone,
-                                {}})) {
+  if (!mounts.update_root.empty()) {
+    const std::filesystem::path update_path = std::filesystem::absolute(mounts.update_root, ec);
+    const std::filesystem::file_status update_status = std::filesystem::status(update_path, ec);
+    if (std::filesystem::exists(update_status)) {
+      auto mounted = [&]() -> Result<void> {
+        REX_TRY(ProviderType type, DescribeSource(update_path, update_status));
+        return Mount({std::string(kUpdatePartition), type, update_path, MountFlags::kNone, {}});
+      }();
+      if (mounted) {
         REX_TRY_VOID(Link("update:", kUpdatePartition));
       } else {
         REXFS_WARN("update_data_root is not mounted, {}", mounted.error().message);
