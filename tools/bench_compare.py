@@ -548,6 +548,8 @@ class CountersRun:
     columns: list[str]
     values: dict[str, list[float]]
     info: dict[str, str] | None
+    # Why a run info file could not be read under --no-info
+    info_error: str = ""
 
 
 @dataclass
@@ -655,14 +657,20 @@ def load_counters_run(path: str, need_info: bool) -> CountersRun:
         raise UsageError(f"{path}: a negative {FRAME_TIME}")
     info_path = path + ".info"
     info = None
+    info_error = ""
     if os.path.isfile(info_path):
-        info = load_run_info(info_path)
+        try:
+            info = load_run_info(info_path)
+        except UsageError as error:
+            if need_info:
+                raise
+            info_error = str(error)
     elif need_info:
         raise Refusal(
             f"{path} has no run info file {os.path.basename(info_path)}; give --no-info to compare"
             " without checking the setup"
         )
-    return CountersRun(path, columns, values, info)
+    return CountersRun(path, columns, values, info, info_error)
 
 
 def select_window(
@@ -847,6 +855,8 @@ def compare_counters(
     gauges: set[str] = set()
     without_gauges = 0
     for run in runs:
+        if run.info_error:
+            warnings.append(f"the run info is not read, its gauges are unknown: {run.info_error}")
         if run.info is None or "gauges" not in run.info:
             without_gauges += 1
         else:

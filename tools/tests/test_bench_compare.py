@@ -414,6 +414,19 @@ def test_an_info_identity_mismatch_is_refused(tmp_path, capsys):
     assert "warning: the run info is not checked (--no-info)" in capsys.readouterr().out
 
 
+def test_no_info_warns_about_a_run_info_it_cannot_read(tmp_path, capsys):
+    paths_a = write_counters_side(tmp_path, "a", [10000] * 5)
+    paths_b = write_counters_side(tmp_path, "b", [10000] * 5)
+    with open(f"{paths_b[0]}.info", "w", newline="", encoding="utf-8") as file:
+        file.write("not,a,run,info\n")
+    assert counters_main(paths_a, paths_b) == 1
+    assert "no key,value header, not a run info file" in capsys.readouterr().err
+    assert counters_main(paths_a, paths_b, "--no-info") == 0
+    output = capsys.readouterr().out
+    assert "warning: the run info is not read, its gauges are unknown: " in output
+    assert "verdict: no regression" in output
+
+
 def test_vary_allows_one_setting_and_refuses_another(tmp_path, capsys):
     paths_a = write_counters_side(tmp_path / "1", "a", [10000] * 5)
     changes = {"setting.gpu.xenos.clear_memory_page_state": "true"}

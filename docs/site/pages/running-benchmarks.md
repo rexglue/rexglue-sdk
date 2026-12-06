@@ -155,7 +155,7 @@ Run each build five times, alternating them as in [Compare two builds](#compare-
 python scripts/bench_compare.py counters --a "<A runs>/*/counters.csv" --b "<B runs>/*/counters.csv"
 ```
 
-Each CSV needs its `.info` file beside it. Without it the script refuses the run, unless `--no-info` is given, which skips the setup check below.
+Each CSV needs its `.info` file beside it. Without it the script refuses the run, unless `--no-info` is given, which skips the setup check below. With `--no-info` the script still reads each `.info` file for its `gauges` row, and prints a warning for a file it cannot read.
 
 The script compares a window of each run. The time of a row is the sum of `frame_time_us` from the first row, and the window holds the rows whose time is from 10 s up to 40 s. `--window 10:40` sets the window in seconds. When a run draws fewer than 15 frames a second in the window and the window holds fewer than 300 frames, the window takes the 300 frames from 10 s instead, past 40 s. `--min-frames` and `--min-fps` change these two figures. A run that ends before its window ends is too short. It is listed with the reason and left out.
 
