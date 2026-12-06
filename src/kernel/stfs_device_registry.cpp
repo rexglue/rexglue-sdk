@@ -25,6 +25,17 @@ void STFSDeviceRegistry::SetDevice(std::string_view volume_path, u32 device_obje
   volumes_[string::utf8_lower_ascii(volume_path)].device_object = device_object;
 }
 
+void STFSDeviceRegistry::SetDevicePath(std::string_view volume_path, std::string_view device_path) {
+  std::lock_guard lock(mutex_);
+  volumes_[string::utf8_lower_ascii(volume_path)].device_path = std::string(device_path);
+}
+
+std::string STFSDeviceRegistry::GetDevicePath(std::string_view volume_path) const {
+  std::lock_guard lock(mutex_);
+  const auto it = volumes_.find(string::utf8_lower_ascii(volume_path));
+  return it == volumes_.end() ? std::string() : it->second.device_path;
+}
+
 std::optional<std::string> STFSDeviceRegistry::FindVolume(u32 device_object) const {
   if (!device_object) {
     return std::nullopt;
@@ -38,13 +49,13 @@ std::optional<std::string> STFSDeviceRegistry::FindVolume(u32 device_object) con
   return std::nullopt;
 }
 
-void STFSDeviceRegistry::AddLock(std::string_view volume_path) {
+void STFSDeviceRegistry::AddLock(std::string_view device_path) {
   std::lock_guard lock(mutex_);
-  locks_.emplace_back(std::this_thread::get_id(), string::utf8_lower_ascii(volume_path));
+  locks_.emplace_back(std::this_thread::get_id(), string::utf8_lower_ascii(device_path));
 }
 
-bool STFSDeviceRegistry::RemoveLock(std::string_view volume_path) {
-  const std::string key = string::utf8_lower_ascii(volume_path);
+bool STFSDeviceRegistry::RemoveLock(std::string_view device_path) {
+  const std::string key = string::utf8_lower_ascii(device_path);
   std::lock_guard lock(mutex_);
   const auto it = std::ranges::find(locks_, std::pair{std::this_thread::get_id(), key});
   if (it == locks_.end()) {

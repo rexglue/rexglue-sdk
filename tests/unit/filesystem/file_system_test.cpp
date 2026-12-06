@@ -575,6 +575,27 @@ REX_TEST_CASE("A raw write past the size of a cache partition returns kDiskFull"
   CHECK(CodeOf(wrote.error()) == FileSystemError::kDiskFull);
 }
 
+REX_TEST_CASE_METHOD(Fixture, "The root of a mount that no other mount covers opens",
+                     "[filesystem]") {
+  REQUIRE(GetFileSystem().Mount(
+      {"\\Device\\Top", ProviderType::kMemory, {}, MountFlags::kWritable, {}, {}, {}, {}}));
+  CHECK(GetFileSystem().Open("\\Device\\Top", {}));
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A memory mount keeps the STFS flag it is given", "[filesystem]") {
+  REQUIRE(GetFileSystem().Mount({"\\Device\\Memory",
+                                 ProviderType::kMemory,
+                                 {},
+                                 MountFlags::kWritable | MountFlags::kSTFS,
+                                 {},
+                                 {},
+                                 {},
+                                 {}}));
+  const auto mounts = GetFileSystem().GetMounts();
+  REQUIRE(mounts.size() == 1);
+  CHECK(mounts.front().flags == (MountFlags::kWritable | MountFlags::kSTFS));
+}
+
 REX_TEST_CASE("Standard mounts serve a disc image as game and d", "[filesystem][mounts]") {
   Fixture fixture;
   REQUIRE(
@@ -613,7 +634,7 @@ REX_TEST_CASE("Standard mounts serve a package as game and d", "[filesystem][mou
   const auto mounts = fixture.GetFileSystem().GetMounts();
   REQUIRE(mounts.size() == 4);
   CHECK(mounts.front().type == ProviderType::kSTFS);
-  CHECK(mounts.front().flags == MountFlags::kNone);
+  CHECK(mounts.front().flags == MountFlags::kSTFS);
   CHECK(OpenError(fixture, "game:\\new.txt",
                   {.disposition = Disposition::kCreate, .access = Access::kWriteAccess}) ==
         FileSystemError::kAccessDenied);

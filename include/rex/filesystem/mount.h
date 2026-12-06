@@ -42,6 +42,11 @@ enum class ProviderType : u8 {
 enum class MountFlags : u8 {
   kNone = 0,     /**< Read only. */
   kWritable = 1, /**< A host folder, null or memory source accepts writes, creation and deletion. */
+  /**
+   * The console serves the mount through its STFS driver, as for a content package. Mounting a
+   * package sets it for STFS and clears it for SVOD and GDFX.
+   */
+  kSTFS = 2,
 };
 
 /**

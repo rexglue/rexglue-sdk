@@ -183,6 +183,8 @@ struct FileObject : IOpenedFile {
   bool is_synchronous = false;
   /** True when the file was opened with no intermediate buffering. */
   bool is_unbuffered = false;
+  /** True when the file is on a mount that the console serves through its STFS driver. */
+  bool is_stfs = false;
   /** The runtime the interface Read and Write run in, set when the table creates the file. */
   TitleRuntime* owner = nullptr;
 

@@ -121,7 +121,12 @@ An overlapped operation is a file or XAM call that returns before its work is do
 - `Publish` runs the two writes that complete a block, the result first and then the event. `Observe` runs the reads of a block, and a result that it sees as complete has its event set, so a reader never sees one write without the other.
 - `CompletionOptions` holds the `result`, an `X_RESULT`, and the optional `extended_error` and `length`. The extended error defaults to the result. The length defaults to 0 on success and `0xFFFFFFFF` on failure.
 
-`NtReadFile`, `NtReadFileScatter` and `NtWriteFile` on a handle opened for asynchronous IO with no intermediate buffering return `X_STATUS_PENDING` when they succeed. The status block holds the status and the byte count, and the event and the APC complete as for any other read or write. On a buffered or a synchronous handle the same calls complete with their own status, and an error status is returned without a status block write or an event.
+`NtReadFile`, `NtReadFileScatter` and `NtWriteFile` on a handle opened for asynchronous IO return `X_STATUS_PENDING` in two cases. The status block then holds the final status and the byte count, and the event and the APC complete as for any other read or write.
+
+- On an STFS device every request is pending, buffered or not, with any status the file operation completes with. That includes success, `X_STATUS_END_OF_FILE` and errors. An STFS device is a mount that holds `MountFlags::kSTFS`, which is a content package, a game or update mounted from an STFS package, or the device that `StfsCreateDevice` creates over a cache partition. That device is a mount of its own at the device name, and the files of the partition stay apart from it. An SVOD package and a disc image are not STFS devices.
+- Elsewhere a request on a handle opened with no intermediate buffering is pending when it succeeds.
+
+A bad handle or a handle opened without the data access the request needs fails before the request reaches the file, and the call returns that status with no status block write and no event. Any other failure outside the two cases returns the same way. On a synchronous handle the same calls return the final status.
 
 A DPC, a deferred procedure call, is a routine that the kernel queues to run later at dispatch IRQL, the interrupt priority level at which the console does not switch threads. Timers and interrupt handlers queue DPCs. `IDPCQueue` manages the queue:
 

@@ -12,8 +12,8 @@ This page lists how the kernel file exports, such as `NtCreateFile` and `NtQuery
 
 ## STFS Devices
 
-- `StfsCreateDevice` links the device path to the memory volume of the cache partition behind the handle. A zero descriptor empties the volume.
-- `StfsControlDevice` codes 0 and 1 take and release a lock per volume. Code 3 writes a volume descriptor. Codes 2, 4 and 5 do nothing.
+- `StfsCreateDevice` mounts the device path as a memory mount with `MountFlags::kSTFS`, one per cache partition. Its files are apart from the files of the partition. A later call for the same partition under another path links that path to the device mount. A device path that is a mount returns `X_STATUS_OBJECT_NAME_COLLISION`. A zero descriptor empties the device mount.
+- `StfsControlDevice` codes 0 and 1 take and release a lock per device. Code 3 writes a volume descriptor. Codes 2, 4 and 5 do nothing.
 
 ## Open Status Codes
 

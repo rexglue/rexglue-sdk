@@ -189,7 +189,9 @@ Result<Opened> FileSystem::OpenFrom(Node* root, std::string_view requested,
     }
     node = provider.Resolve(string::utf8_join_guest_paths(root->GetPath(), path));
   } else {
-    if (!base.empty()) {
+    const auto target = ResolveMount(path, false);
+    const bool mount_root = target && string::utf8_split_path(target->relative).empty();
+    if (!base.empty() && !mount_root) {
       auto resolved_parent = ResolveNode(base);
       if (!resolved_parent) {
         const bool missing = CodeOf(resolved_parent.error()) == FileSystemError::kNotFound;

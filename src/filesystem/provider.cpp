@@ -134,6 +134,11 @@ Result<std::unique_ptr<Provider>> Provider::Create(const MountEntry& entry,
                                    string::PathToUTF8(entry.source), entry.path)));
       }
       mount.flags &= ~MountFlags::kWritable;
+      if (container.GetType() == ContainerType::kSTFS) {
+        mount.flags |= MountFlags::kSTFS;
+      } else {
+        mount.flags &= ~MountFlags::kSTFS;
+      }
       provider->layers_.push_back(std::make_unique<ContainerLayer>(std::move(container)));
       break;
     }
