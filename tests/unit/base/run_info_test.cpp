@@ -12,13 +12,15 @@
 #include "rex_test.h"
 #include "temp_folder.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -65,9 +67,11 @@ struct CSVCloser {
   ~CSVCloser() { rex::platform::SetCSVLogPath({}); }
 };
 
-/** Parses a two column CSV with RFC 4180 quoting. */
-std::map<std::string, std::string> ParseRunInfo(const std::string& text) {
-  std::map<std::string, std::string> rows;
+using InfoRows = std::vector<std::pair<std::string, std::string>>;
+
+/** Parses a two column CSV with RFC 4180 quoting, in file order. */
+InfoRows ParseRunInfo(const std::string& text) {
+  InfoRows rows;
   std::vector<std::string> fields(1);
   bool quoted = false;
   for (size_t i = 0; i < text.size(); ++i) {
@@ -87,7 +91,7 @@ std::map<std::string, std::string> ParseRunInfo(const std::string& text) {
       fields.emplace_back();
     } else if (c == '\n') {
       if (fields.size() == 2) {
-        rows[fields[0]] = fields[1];
+        rows.emplace_back(fields[0], fields[1]);
       }
       fields.assign(1, {});
     } else {
@@ -95,6 +99,28 @@ std::map<std::string, std::string> ParseRunInfo(const std::string& text) {
     }
   }
   return rows;
+}
+
+std::vector<std::string> Keys(const InfoRows& rows) {
+  std::vector<std::string> keys;
+  for (const auto& [key, value] : rows) {
+    keys.push_back(key);
+  }
+  return keys;
+}
+
+/** Returns the value of a key, or nothing when the key has no row or more than one. */
+std::optional<std::string> FindValue(const InfoRows& rows, std::string_view key) {
+  std::optional<std::string> found;
+  for (const auto& [row_key, value] : rows) {
+    if (row_key == key) {
+      if (found) {
+        return std::nullopt;
+      }
+      found = value;
+    }
+  }
+  return found;
 }
 
 std::string ReadFile(const std::filesystem::path& path) {
@@ -143,28 +169,38 @@ REX_TEST_CASE("The run info file lists a setting registered after the CSV opened
   REQUIRE(owner.text.SetText(rex::SettingLayer::kRuntime, "someone"));
   REQUIRE(owner.folder.SetText(rex::SettingLayer::kRuntime, "C:/Users/someone/run"));
   rex::platform::SetRunInfo("test_run_info_key", "first");
-  rex::platform::SetRunInfo("test_run_info_key", "a,b\"c\nd");
   rex::platform::ResetFrameCounters();
   rex::platform::WriteCSVFrame();
 
   const std::filesystem::path info = folder.path / "counters.csv.info";
   REQUIRE(std::filesystem::exists(info));
-  CHECK(ReadFile(info).starts_with("key,value\nschema,1\nbuild,"));
+  const std::string first_text = ReadFile(info);
+  CHECK(first_text.starts_with("key,value\nschema,1\nbuild,"));
+  CHECK(FindValue(ParseRunInfo(first_text), "setting.test_run_info.flag") == "true");
 
   REQUIRE(owner.text.SetText(rex::SettingLayer::kRuntime, "changed"));
+  REQUIRE(owner.flag.Reset());
   rex::platform::SetRunInfo("test_run_info_late", "1");
+  rex::platform::SetRunInfo("test_run_info_key", "a,b\"c\nd");
   rex::platform::SetCSVLogPath({});
 
   const std::string text = ReadFile(info);
-  const std::map<std::string, std::string> rows = ParseRunInfo(text);
-  CHECK(rows.contains("start_utc"));
-  CHECK(rows.contains("gauges"));
-  CHECK(rows.at("setting.test_run_info.flag") == "true");
-  CHECK(rows.at("setting.test_run_info.text") == "<set>");
-  CHECK(rows.at("setting.test_run_info.folder") == "<set>");
-  CHECK(rows.at("test_run_info_key") == "a,b\"c\nd");
-  CHECK(rows.at("test_run_info_late") == "1");
-  CHECK_FALSE(rows.contains("test_run_info_stale"));
+  const InfoRows rows = ParseRunInfo(text);
+  const std::vector<std::string> keys = Keys(rows);
+  REQUIRE(keys.size() >= 9);
+  CHECK(std::vector(keys.begin(), keys.begin() + 7) ==
+        std::vector<std::string>{"key", "schema", "build", "start_utc", "gauges",
+                                 "test_run_info_key", "test_run_info_late"});
+  const std::vector<std::string> settings(keys.begin() + 7, keys.end());
+  CHECK(std::ranges::all_of(settings,
+                            [](const std::string& key) { return key.starts_with("setting."); }));
+  CHECK(std::ranges::is_sorted(settings));
+  CHECK(FindValue(rows, "setting.test_run_info.text") == "<set>");
+  CHECK(FindValue(rows, "setting.test_run_info.folder") == "<set>");
+  CHECK_FALSE(std::ranges::contains(keys, "setting.test_run_info.flag"));
+  CHECK(FindValue(rows, "test_run_info_key") == "a,b\"c\nd");
+  CHECK(FindValue(rows, "test_run_info_late") == "1");
+  CHECK_FALSE(std::ranges::contains(keys, "test_run_info_stale"));
   CHECK(text.find("someone") == std::string::npos);
   CHECK(text.find(":/") == std::string::npos);
 }
