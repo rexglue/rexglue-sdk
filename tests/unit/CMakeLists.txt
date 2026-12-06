@@ -135,6 +135,7 @@ add_executable(
   base/utf8_test.cpp
   base/trim_test.cpp
   base/xex_test.cpp
+  filesystem/file_system_provider_test.cpp
   filesystem/file_system_test.cpp
   filesystem/filesystem_module_test.cpp
   filesystem/host_file_test.cpp

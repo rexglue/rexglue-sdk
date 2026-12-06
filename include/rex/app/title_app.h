@@ -15,6 +15,7 @@
 
 #include <rex/app/app.h>
 #include <rex/cli.h>
+#include <rex/filesystem/file_system_provider.h>
 #include <rex/ppc/image.h>
 #include <rex/platform.h>
 #include <rex/result.h>
@@ -43,7 +44,8 @@ class REX_APP_API TitleApp : public App {
   ~TitleApp() override;
 
   /**
-   * The launch phase. Runs TitleRuntime::Load, OnTitleLaunch, then TitleRuntime::Launch. Call on
+   * The launch phase. Runs CreateGameSource, TitleRuntime::Load, OnTitleLaunch, then
+   * TitleRuntime::Launch. Call on
    * the UI thread after Init. Returns Ok and does nothing once shutdown is requested.
    *
    * @return Ok, or an error, which the app shows to the player.
@@ -63,6 +65,17 @@ class REX_APP_API TitleApp : public App {
    * Requires the Xenos graphics family, audio, input and UI.
    */
   AppSysRequirements GetRequirements() const override;
+
+  /**
+   * Returns the file tree that LaunchTitle mounts as the game, before TitleRuntime::Load. A tree
+   * replaces title.game_root, which LaunchTitle then neither requires nor checks. A restart calls
+   * it again.
+   *
+   * @return The file tree, null to mount title.game_root, or the error that stops the launch. The
+   *         default returns null.
+   */
+  [[nodiscard]] virtual Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>>
+  CreateGameSource();
 
   /**
    * Runs after TitleRuntime::Load and before the guest starts.

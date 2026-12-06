@@ -43,6 +43,7 @@ class OpenRoot : public Fixture {
                                    MountFlags::kWritable,
                                    {},
                                    {},
+                                   {},
                                    {}}));
   }
 

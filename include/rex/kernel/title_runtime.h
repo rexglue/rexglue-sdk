@@ -30,6 +30,7 @@ struct PPCFuncMapping;
 namespace rex {
 namespace filesystem {
 class IFileSystem;
+class IFileSystemProvider;
 class IXDBFTitleData;
 struct MountSource;
 }  // namespace filesystem
@@ -117,6 +118,15 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    * After Launch it must run on the UI thread.
    */
   void Unload();
+
+  /**
+   * Sets the file tree that Load mounts as the game. It replaces title.game_root, which Load then
+   * does not read.
+   *
+   * @param source The file tree, or null to mount title.game_root.
+   * @return Ok, or kRuntime while a title is loaded.
+   */
+  [[nodiscard]] Result<void> SetGameSource(std::shared_ptr<filesystem::IFileSystemProvider> source);
 
   /**
    * Sets the VFS overlays that Load lays over the game, first wins. The folder of

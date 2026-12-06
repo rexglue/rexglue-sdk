@@ -83,9 +83,20 @@ A VFS overlay is a read only source laid over a mount. It is a host folder, an S
 
 `TitleRuntime::SetVFSOverlays` hands a list of overlays to `Load`, and the setting `title.game_vfs_overlay` names one more folder, package or disc image. That one sits above the list. Both apply only to the game mount.
 
+## File System Providers
+
+A project can supply a file tree from code by implementing `IFileSystemProvider` (`rex/filesystem/file_system_provider.h`). The tree can be the game, a VFS overlay or a mount at any path.
+
+- `TitleApp::CreateGameSource` returns the tree for the game. `LaunchTitle` calls it before `TitleRuntime::Load`, passes the tree to `TitleRuntime::SetGameSource`, and then neither requires nor checks `title.game_root`. A restart calls it again.
+- `StandardMounts::provider` and `MountEntry::provider` with `ProviderType::kProvider` mount a tree directly. `MountSource::provider` lays one over a mount as a VFS overlay, and `RemoveVFSOverlay` matches it by pointer.
+- The mount lists the whole tree when it is made. `List` and `Open` receive names as `List` returned them, and `Stat` matches ignoring case. A file that appears after the mount is found when a title opens it.
+- The size of a file is the size of its reader when the file is opened.
+- Errors are built with `BuildError`. Any other error reaches the title as `kIO` and the filesystem logs a warning. A read that returns more bytes than the buffer holds is `kIO`.
+- The tree is read only. Writes go to a write folder as for a package or disc image.
+
 ## Writes to a Package or Disc Image
 
-A package, a disc image and a VFS overlay never change. A game source of that kind can still take writes through a write folder. `StandardMounts::vfs_write_overlay` and `MountEntry::vfs_write_overlay` name the folder, and the setting `title.game_vfs_write_overlay` sets it for the game.
+A package, a disc image, a provider tree and a VFS overlay never change. A game source of that kind can still take writes through a write folder. `StandardMounts::vfs_write_overlay` and `MountEntry::vfs_write_overlay` name the folder, and the setting `title.game_vfs_write_overlay` sets it for the game.
 
 - With no folder named, `StandardMounts::scratch_root` is used. `TitleRuntime::Load` sets it to the folder `game_writes` under `app.cache_root`. The mount empties the scratch folder when it is made and again when it is destroyed, so every write is lost at exit.
 - With no write folder and no scratch folder, such a source is read only and an open for writing gets read access.

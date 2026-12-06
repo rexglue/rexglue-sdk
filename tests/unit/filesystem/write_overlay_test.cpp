@@ -84,6 +84,7 @@ REX_TEST_CASE_METHOD(Fixture, "Opening a disc image file for write copies nothin
                      "[filesystem][write_overlay]") {
   const auto folder = GetTemp() / "writes";
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = folder,
                                                    .scratch_root = {},
@@ -98,6 +99,7 @@ REX_TEST_CASE_METHOD(Fixture, "The first write copies the file and leaves the im
   const auto folder = GetTemp() / "writes";
   const std::string before = ReadHost(Image());
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = folder,
                                                    .scratch_root = {},
@@ -116,6 +118,7 @@ REX_TEST_CASE_METHOD(Fixture, "The first write copies the file and leaves the im
 
 REX_TEST_CASE_METHOD(Fixture, "A read handle follows the copy", "[filesystem][write_overlay]") {
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = GetTemp() / "writes",
                                                    .scratch_root = {},
@@ -136,6 +139,7 @@ REX_TEST_CASE_METHOD(
     "[filesystem][write_overlay]") {
   const auto scratch = GetTemp() / "scratch";
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = {},
                                                    .scratch_root = scratch,
@@ -150,6 +154,7 @@ REX_TEST_CASE_METHOD(
   CHECK_FALSE(std::filesystem::exists(scratch));
 
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = {},
                                                    .scratch_root = scratch,
@@ -161,6 +166,7 @@ REX_TEST_CASE_METHOD(
 REX_TEST_CASE_METHOD(Fixture, "A write overlay keeps its files across mounts",
                      "[filesystem][write_overlay]") {
   const StandardMounts mounts{.game_root = Image(),
+                              .provider = {},
                               .vfs_overlays = {},
                               .vfs_write_overlay = GetTemp() / "writes",
                               .scratch_root = {},
@@ -183,6 +189,7 @@ REX_TEST_CASE_METHOD(Fixture, "A stale .rexpart file is removed at mount and nev
   WriteHost(folder / "a.txt.rexpart", "half");
   WriteHost(folder / "folder" / "c.txt.rexpart", "half");
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = folder,
                                                    .scratch_root = {},
@@ -198,6 +205,7 @@ REX_TEST_CASE_METHOD(Fixture, "A deleted image file is not found and is absent f
                      "[filesystem][write_overlay]") {
   const std::string before = ReadHost(Image());
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = GetTemp() / "writes",
                                                    .scratch_root = {},
@@ -213,6 +221,7 @@ REX_TEST_CASE_METHOD(Fixture, "A deleted image file can be created again",
                      "[filesystem][write_overlay]") {
   const auto folder = GetTemp() / "writes";
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = folder,
                                                    .scratch_root = {},
@@ -235,6 +244,7 @@ REX_TEST_CASE_METHOD(
     "[filesystem][write_overlay]") {
   const auto folder = GetTemp() / "writes";
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = folder,
                                                    .scratch_root = {},
@@ -250,6 +260,7 @@ REX_TEST_CASE_METHOD(
 REX_TEST_CASE_METHOD(Fixture, "A renamed image folder moves its files",
                      "[filesystem][write_overlay]") {
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = GetTemp() / "writes",
                                                    .scratch_root = {},
@@ -266,6 +277,7 @@ REX_TEST_CASE_METHOD(Fixture, "A renamed image folder moves its files",
 REX_TEST_CASE_METHOD(Fixture, "Deletes persist in a write overlay folder",
                      "[filesystem][write_overlay]") {
   const StandardMounts mounts{.game_root = Image(),
+                              .provider = {},
                               .vfs_overlays = {},
                               .vfs_write_overlay = GetTemp() / "writes",
                               .scratch_root = {},
@@ -283,6 +295,7 @@ REX_TEST_CASE_METHOD(Fixture, "Deletes persist in a write overlay folder",
 REX_TEST_CASE_METHOD(Fixture, "Setting attributes copies nothing", "[filesystem][write_overlay]") {
   const auto folder = GetTemp() / "writes";
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = folder,
                                                    .scratch_root = {},
@@ -300,6 +313,7 @@ REX_TEST_CASE_METHOD(Fixture, "Truncating an image file copies nothing",
   const auto folder = GetTemp() / "writes";
   const std::string before = ReadHost(Image());
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = folder,
                                                    .scratch_root = {},
@@ -317,6 +331,7 @@ REX_TEST_CASE_METHOD(Fixture, "Truncating an image file copies nothing",
 REX_TEST_CASE_METHOD(Fixture, "A disc image with no write folder opens a write request for read",
                      "[filesystem][write_overlay]") {
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = {},
                                                    .scratch_root = {},
@@ -338,6 +353,7 @@ REX_TEST_CASE_METHOD(Fixture, "A package game takes writes the same way",
   const auto package = GetFixtureFolder() / "stfs_con.bin";
   const std::string before = ReadHost(package);
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = package,
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = folder,
                                                    .scratch_root = {},
@@ -354,6 +370,7 @@ REX_TEST_CASE_METHOD(Fixture, "A package game takes writes the same way",
 REX_TEST_CASE_METHOD(Fixture, "Free space is the volume of the write folder",
                      "[filesystem][write_overlay]") {
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = GetTemp() / "writes",
                                                    .scratch_root = {},
@@ -370,6 +387,7 @@ REX_TEST_CASE_METHOD(Fixture, "A game folder ignores the write overlay",
   WriteHost(GetTemp() / "game" / "a.txt", "game alpha");
   const auto folder = GetTemp() / "writes";
   REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
+                                                   .provider = {},
                                                    .vfs_overlays = {},
                                                    .vfs_write_overlay = folder,
                                                    .scratch_root = {},

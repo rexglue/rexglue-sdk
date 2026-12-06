@@ -69,6 +69,7 @@ std::unique_ptr<KernelFixture> NewDiscFixture(
                               fs::MountFlags::kNone,
                               {},
                               {},
+                              {},
                               {}}));
   REQUIRE(file_system->Link("scratch:", "\\Device\\Scratch"));
   REQUIRE(StateOf(fixture->GetRuntime()).LoadXEXImage("scratch:\\default.xex"));

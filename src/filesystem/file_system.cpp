@@ -361,23 +361,34 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
   Clear();
   const std::filesystem::path& game_root = mounts.game_root;
   std::error_code ec;
-  const std::filesystem::path game_path = std::filesystem::absolute(game_root, ec);
-  const std::filesystem::file_status status = std::filesystem::status(game_path, ec);
-  if (game_root.empty() ||
-      (!std::filesystem::is_regular_file(status) && !std::filesystem::is_directory(status))) {
-    return Err(BuildError(
-        FileSystemError::kNotFound,
-        std::format("game_data_root '{}' is not a folder, an STFS or SVOD package or a GDFX image",
-                    string::PathToUTF8(game_root))));
+  ProviderType game_type = ProviderType::kProvider;
+  std::filesystem::path game_path;
+  if (!mounts.provider) {
+    game_path = std::filesystem::absolute(game_root, ec);
+    const std::filesystem::file_status status = std::filesystem::status(game_path, ec);
+    if (game_root.empty() ||
+        (!std::filesystem::is_regular_file(status) && !std::filesystem::is_directory(status))) {
+      return Err(BuildError(
+          FileSystemError::kNotFound,
+          std::format(
+              "game_data_root '{}' is not a folder, an STFS or SVOD package or a GDFX image",
+              string::PathToUTF8(game_root))));
+    }
+    auto detected = DescribeSource(game_path, status);
+    if (!detected) {
+      return Err(BuildError(
+          CodeOf(detected.error()),
+          std::format("game_data_root cannot be mounted, {}", detected.error().message)));
+    }
+    game_type = *detected;
   }
-  auto game_type = DescribeSource(game_path, status);
-  if (!game_type) {
-    return Err(
-        BuildError(CodeOf(game_type.error()),
-                   std::format("game_data_root cannot be mounted, {}", game_type.error().message)));
-  }
-  MountEntry game_entry{std::string(kGamePartition), *game_type, game_path,
-                        mounts.game_flags,           {},         mounts.vfs_overlays,
+  MountEntry game_entry{std::string(kGamePartition),
+                        game_type,
+                        game_path,
+                        mounts.game_flags,
+                        {},
+                        mounts.provider,
+                        mounts.vfs_overlays,
                         mounts.vfs_write_overlay};
   if (auto mounted = MountWithScratch(game_entry, mounts.scratch_root); !mounted) {
     return Err(BuildError(CodeOf(mounted.error()), std::format("game source cannot be mounted, {}",
@@ -393,7 +404,7 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
       auto mounted = [&]() -> Result<void> {
         REX_TRY(ProviderType type, DescribeSource(update_path, update_status));
         return Mount(
-            {std::string(kUpdatePartition), type, update_path, MountFlags::kNone, {}, {}, {}});
+            {std::string(kUpdatePartition), type, update_path, MountFlags::kNone, {}, {}, {}, {}});
       }();
       if (mounted) {
         REX_TRY_VOID(Link("update:", kUpdatePartition));
@@ -408,6 +419,7 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
                 {},
                 MountFlags::kWritable,
                 {"\\Partition0", "\\Cache0", "\\Cache1"},
+                {},
                 {},
                 {}});
 }

@@ -21,6 +21,7 @@
 #include "filesystem/container_layer.h"
 #include "filesystem/host_layer.h"
 #include "filesystem/null_layer.h"
+#include "filesystem/provider_layer.h"
 
 namespace rex::filesystem {
 
@@ -37,7 +38,28 @@ bool TypeMatches(ProviderType type, ContainerType found) {
   return found == ContainerType::kSTFS || found == ContainerType::kSVOD;
 }
 
+Result<std::unique_ptr<Layer>> MakeProviderLayer(std::shared_ptr<IFileSystemProvider> provider,
+                                                 std::string_view name) {
+  if (!provider) {
+    return Err<std::unique_ptr<Layer>>(
+        BuildError(FileSystemError::kNotFound, std::format("'{}' names no file provider", name)));
+  }
+  auto root = provider->Stat({});
+  if (!root) {
+    return Err<std::unique_ptr<Layer>>(ToFileSystemError(root.error()));
+  }
+  if (!HasFlags(root->attributes, FileAttributes::kDirectory)) {
+    return Err<std::unique_ptr<Layer>>(BuildError(
+        FileSystemError::kNotDirectory,
+        std::format("the file provider of '{}' does not serve a folder as its root", name)));
+  }
+  return std::unique_ptr<Layer>(std::make_unique<ProviderLayer>(std::move(provider)));
+}
+
 Result<std::unique_ptr<Layer>> MakeSourceLayer(const MountSource& source) {
+  if (source.provider) {
+    return MakeProviderLayer(source.provider, "VFS overlay");
+  }
   std::error_code ec;
   const std::filesystem::path path = std::filesystem::absolute(source.path, ec);
   const std::filesystem::file_status status = std::filesystem::status(path, ec);
@@ -114,6 +136,12 @@ Result<std::unique_ptr<Provider>> Provider::Create(const MountEntry& entry,
       provider->layers_.push_back(std::make_unique<ContainerLayer>(std::move(container)));
       break;
     }
+    case ProviderType::kProvider: {
+      REX_TRY(std::unique_ptr<Layer> layer, MakeProviderLayer(entry.provider, entry.path));
+      mount.flags &= ~MountFlags::kWritable;
+      provider->layers_.push_back(std::move(layer));
+      break;
+    }
     case ProviderType::kNull: {
       const bool writable = HasFlags(entry.flags, MountFlags::kWritable);
       provider->layers_.push_back(std::make_unique<NullLayer>(entry.null_paths, writable));
@@ -138,8 +166,9 @@ Result<std::unique_ptr<Provider>> Provider::Create(const MountEntry& entry,
       provider->write_layer_ = static_cast<u32>(provider->layers_.size() - 1);
     }
   }
-  const bool read_only_base =
-      entry.type == ProviderType::kSTFS || entry.type == ProviderType::kDiscImage;
+  const bool read_only_base = entry.type == ProviderType::kSTFS ||
+                              entry.type == ProviderType::kDiscImage ||
+                              entry.type == ProviderType::kProvider;
   if (read_only_base && !entry.vfs_write_overlay.empty()) {
     REX_TRY_VOID(provider->AddWriteFolder(entry.vfs_write_overlay, false));
   } else if (read_only_base && !scratch_root.empty()) {
@@ -279,12 +308,16 @@ Result<void> Provider::AddVFSOverlay(MountSource source) {
 
 Result<void> Provider::RemoveVFSOverlay(const MountSource& source) {
   std::lock_guard lock(mutex_);
-  const auto found = std::ranges::find_if(
-      entry_.vfs_overlays, [&](const MountSource& overlay) { return overlay.path == source.path; });
+  const auto found = std::ranges::find_if(entry_.vfs_overlays, [&](const MountSource& overlay) {
+    return source.provider ? overlay.provider == source.provider
+                           : !overlay.provider && overlay.path == source.path;
+  });
   if (found == entry_.vfs_overlays.end()) {
     return Err(BuildError(
         FileSystemError::kNotFound,
-        std::format("no VFS overlay '{}' on '{}'", string::PathToUTF8(source.path), entry_.path)));
+        std::format("no VFS overlay '{}' on '{}'",
+                    source.provider ? std::string("provider") : string::PathToUTF8(source.path),
+                    entry_.path)));
   }
   const u32 index = first_overlay_ + static_cast<u32>(found - entry_.vfs_overlays.begin());
   Retire(*root_, index);

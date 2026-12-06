@@ -107,11 +107,13 @@ REX_TEST_CASE_METHOD(Fixture, "The link with the longest name wins", "[filesyste
                                  MountFlags::kNone,
                                  {},
                                  {},
+                                 {},
                                  {}}));
   REQUIRE(GetFileSystem().Mount({"\\Device\\Two",
                                  ProviderType::kHostDirectory,
                                  GetTemp() / "inner",
                                  MountFlags::kNone,
+                                 {},
                                  {},
                                  {},
                                  {}}));
@@ -139,11 +141,13 @@ REX_TEST_CASE_METHOD(Fixture, "The mount with the longest path wins", "[filesyst
                                  MountFlags::kNone,
                                  {},
                                  {},
+                                 {},
                                  {}}));
   REQUIRE(GetFileSystem().Mount({"\\Device\\A\\B",
                                  ProviderType::kHostDirectory,
                                  GetTemp() / "inner",
                                  MountFlags::kNone,
+                                 {},
                                  {},
                                  {},
                                  {}}));
@@ -153,6 +157,7 @@ REX_TEST_CASE_METHOD(Fixture, "The mount with the longest path wins", "[filesyst
                                           ProviderType::kHostDirectory,
                                           GetTemp() / "inner",
                                           MountFlags::kNone,
+                                          {},
                                           {},
                                           {},
                                           {}});
@@ -177,11 +182,13 @@ REX_TEST_CASE_METHOD(Fixture, "Mount and Unmount compare the mount path without 
                                  MountFlags::kNone,
                                  {},
                                  {},
+                                 {},
                                  {}}));
   auto duplicate = GetFileSystem().Mount({"\\DEVICE\\HARDDISK0\\PARTITION1",
                                           ProviderType::kHostDirectory,
                                           GetTemp(),
                                           MountFlags::kNone,
+                                          {},
                                           {},
                                           {},
                                           {}});
@@ -323,6 +330,7 @@ REX_TEST_CASE_METHOD(Fixture, "A write on a read only mount opens for read", "[f
                                  MountFlags::kNone,
                                  {},
                                  {},
+                                 {},
                                  {}}));
   auto opened = Open("\\Device\\Test\\a.txt", {.access = Access::kAllAccess});
   CHECK_FALSE(rex::HasFlags(opened.file->GetAccess(), Access::kWriteData));
@@ -396,6 +404,7 @@ REX_TEST_CASE("Standard mounts serve game, d, update and the null paths", "[file
   const std::filesystem::path game_root = fixture.GetTemp() / "game";
   const std::filesystem::path update_root = fixture.GetTemp() / "update";
   REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts({.game_root = game_root,
+                                                           .provider = {},
                                                            .vfs_overlays = {},
                                                            .vfs_write_overlay = {},
                                                            .scratch_root = {},
@@ -416,6 +425,7 @@ REX_TEST_CASE("Standard mounts serve game, d, update and the null paths", "[file
         FileSystemError::kAccessDenied);
 
   REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts({.game_root = game_root,
+                                                           .provider = {},
                                                            .vfs_overlays = {},
                                                            .vfs_write_overlay = {},
                                                            .scratch_root = {},
@@ -426,6 +436,7 @@ REX_TEST_CASE("Standard mounts serve game, d, update and the null paths", "[file
 
   auto missing =
       fixture.GetFileSystem().ConfigureStandardMounts({.game_root = fixture.GetTemp() / "missing",
+                                                       .provider = {},
                                                        .vfs_overlays = {},
                                                        .vfs_write_overlay = {},
                                                        .scratch_root = {},
@@ -439,6 +450,7 @@ REX_TEST_CASE("the game partition is read only", "[filesystem][mounts]") {
   Fixture fixture;
   std::filesystem::create_directories(fixture.GetTemp() / "game");
   REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts({.game_root = fixture.GetTemp() / "game",
+                                                           .provider = {},
                                                            .vfs_overlays = {},
                                                            .vfs_write_overlay = {},
                                                            .scratch_root = {},
@@ -454,6 +466,7 @@ REX_TEST_CASE("Standard mounts serve a disc image as game and d", "[filesystem][
   Fixture fixture;
   REQUIRE(
       fixture.GetFileSystem().ConfigureStandardMounts({.game_root = GetFixtureFolder() / "gdfx.iso",
+                                                       .provider = {},
                                                        .vfs_overlays = {},
                                                        .vfs_write_overlay = {},
                                                        .scratch_root = {},
@@ -475,6 +488,7 @@ REX_TEST_CASE("Standard mounts serve a package as game and d", "[filesystem][mou
   Fixture fixture;
   REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(
       {.game_root = GetFixtureFolder() / "stfs_con.bin",
+       .provider = {},
        .vfs_overlays = {},
        .vfs_write_overlay = {},
        .scratch_root = {},
@@ -501,6 +515,7 @@ REX_TEST_CASE("Standard mounts serve update from a package or a disc image",
     INFO(image);
     REQUIRE(
         fixture.GetFileSystem().ConfigureStandardMounts({.game_root = game_root,
+                                                         .provider = {},
                                                          .vfs_overlays = {},
                                                          .vfs_write_overlay = {},
                                                          .scratch_root = {},
@@ -516,6 +531,7 @@ REX_TEST_CASE("Standard mounts serve update from a package or a disc image",
   WriteHost(fixture.GetTemp() / "other.bin", "not an image, but long enough to be mapped");
   REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(
       {.game_root = game_root,
+       .provider = {},
        .vfs_overlays = {},
        .vfs_write_overlay = {},
        .scratch_root = {},
@@ -531,6 +547,7 @@ REX_TEST_CASE("Standard mounts refuse a game file that is not a container",
   WriteHost(fixture.GetTemp() / "default.xex", "not a disc image, but long enough to be mapped");
   auto mounted = fixture.GetFileSystem().ConfigureStandardMounts(
       {.game_root = fixture.GetTemp() / "default.xex",
+       .provider = {},
        .vfs_overlays = {},
        .vfs_write_overlay = {},
        .scratch_root = {},

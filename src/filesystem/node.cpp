@@ -507,7 +507,13 @@ Result<std::unique_ptr<NodeStream>> Node::OpenBacking(Access access, u32* genera
     access &=
         ~(Access::kWriteAccess | Access::kWriteData | Access::kAppendData | Access::kAllAccess);
   }
-  return layer.Open(top.path, access);
+  REX_TRY(std::unique_ptr<NodeStream> stream, layer.Open(top.path, access));
+  if (const std::optional<u64> size = stream->GetSize()) {
+    std::lock_guard lock(provider_->GetMutex());
+    info_.size = *size;
+    info_.allocation_size = RoundUpNonZero(*size, u64{kBytesPerSector});
+  }
+  return stream;
 }
 
 Result<std::unique_ptr<NodeStream>> Node::Open(Access access) {

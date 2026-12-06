@@ -257,7 +257,7 @@ REX_TEST_CASE_METHOD(Title, "VFS overlays reach the game mount and change only b
   { std::ofstream(second / "two.txt", std::ios::binary) << "two"; }
   REQUIRE(rex::kernel::GetTitlePaths().game_vfs_overlay.Set(first));
   rex::kernel::TitleRuntime title(MakeImage());
-  REQUIRE(title.SetVFSOverlays({{second}}));
+  REQUIRE(title.SetVFSOverlays({{second, nullptr}}));
   REQUIRE(title.Load());
   auto& files = *StateOf(title).GetFileSystem();
   CHECK(files.Open("game:\\one.txt", {}).has_value());
@@ -518,6 +518,7 @@ REX_TEST_CASE_METHOD(Fixture, "GetFileSystem mounts a writable host folder and l
                                  .source = save,
                                  .flags = MountFlags::kWritable,
                                  .null_paths = {},
+                                 .provider = {},
                                  .vfs_overlays = {},
                                  .vfs_write_overlay = {}}));
   REQUIRE(files.Link("save:", "\\Device\\Save"));

@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -91,6 +92,10 @@ class NodeStream {
 
   /** Returns the whole node as read only bytes, or kUnsupported. */
   [[nodiscard]] virtual Result<std::span<const u8>> View();
+
+  /** Returns the size the layer reports when the stream is opened, or empty when the node has it.
+   */
+  [[nodiscard]] virtual std::optional<u64> GetSize() const { return std::nullopt; }
 
   /** Sets the node whose size follows the writes of this stream. Null for none. */
   void SetNode(Node* node) { node_ = node; }

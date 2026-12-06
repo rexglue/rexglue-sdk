@@ -117,19 +117,28 @@ Result<void> TitleApp::LaunchTitle() {
     return Fail("title", Error(ErrorCategory::kRuntime, std::string(message)));
   };
   rex::kernel::TitleRuntime& title = state_->runtime;
-  const std::filesystem::path game_root = title.GetTitlePaths().game_root.Get();
-  if (game_root.empty()) {
-    return failure("--game_data_root was not provided");
+  auto source = CreateGameSource();
+  if (!source) {
+    return failure(source.error().message);
   }
-  // A folder with the game files, or a package or disc image file.
-  std::error_code exists_ec;
-  if (!std::filesystem::exists(game_root, exists_ec)) {
-    if (exists_ec) {
-      return failure(std::format("--game_data_root {} cannot be checked, {}",
-                                 rex::string::PathToUTF8(game_root), exists_ec.message()));
+  if (!*source) {
+    const std::filesystem::path game_root = title.GetTitlePaths().game_root.Get();
+    if (game_root.empty()) {
+      return failure("--game_data_root was not provided");
     }
-    return failure(
-        std::format("--game_data_root {} does not exist", rex::string::PathToUTF8(game_root)));
+    // A folder with the game files, or a package or disc image file.
+    std::error_code exists_ec;
+    if (!std::filesystem::exists(game_root, exists_ec)) {
+      if (exists_ec) {
+        return failure(std::format("--game_data_root {} cannot be checked, {}",
+                                   rex::string::PathToUTF8(game_root), exists_ec.message()));
+      }
+      return failure(
+          std::format("--game_data_root {} does not exist", rex::string::PathToUTF8(game_root)));
+    }
+  }
+  if (auto set = title.SetGameSource(*std::move(source)); !set) {
+    return failure(set.error().message);
   }
 
   SetPhase(AppPhase::kTitleLaunch);
@@ -171,6 +180,10 @@ void TitleApp::RestartTitle() {
   if (!LaunchTitle()) {
     ::rex::app::RequestShutdown(1);
   }
+}
+
+Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>> TitleApp::CreateGameSource() {
+  return std::shared_ptr<rex::filesystem::IFileSystemProvider>();
 }
 
 Result<void> TitleApp::OnTitleLaunch(rex::kernel::TitleRuntime&) {

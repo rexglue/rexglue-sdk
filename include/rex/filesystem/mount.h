@@ -11,10 +11,12 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include <rex/bit.h>
+#include <rex/filesystem/file_system_provider.h>
 #include <rex/types.h>
 
 namespace rex::filesystem {
@@ -33,6 +35,7 @@ enum class ProviderType : u8 {
   kSTFS,      /**< An STFS or SVOD package file, detected from the header. */
   kDiscImage, /**< A GDFX disc image. */
   kNull,      /**< Answers a fixed list of paths with empty files. */
+  kProvider,  /**< Serves the tree of an IFileSystemProvider that a project supplies. */
 };
 
 enum class MountFlags : u8 {
@@ -42,25 +45,29 @@ enum class MountFlags : u8 {
 
 /**
  * One source of files laid over a mount as a VFS overlay. A folder path is a host folder. A file
- * path is read by its first bytes and is an STFS or SVOD package or a GDFX disc image.
+ * path is read by its first bytes and is an STFS or SVOD package or a GDFX disc image. A provider,
+ * when set, is the source and path is not read.
  */
 struct MountSource {
   std::filesystem::path path;
+  std::shared_ptr<IFileSystemProvider> provider;
 };
 
 /** The sources ConfigureStandardMounts mounts as the game and the title update. */
 struct StandardMounts {
   /** A folder, an STFS or SVOD package file or a GDFX disc image file, mounted as game:. */
   std::filesystem::path game_root;
+  /** A file tree that a project supplies as the game. When set, game_root is not read. */
+  std::shared_ptr<IFileSystemProvider> provider;
   /** Read only sources laid over the game source as VFS overlays, first wins. */
   std::vector<MountSource> vfs_overlays;
   /**
-   * A host folder that keeps the writes to a package or disc image game source. Empty sends them
-   * to scratch_root.
+   * A host folder that keeps the writes to a package, disc image or provider game source. Empty
+   * sends them to scratch_root.
    */
   std::filesystem::path vfs_write_overlay;
   /**
-   * A host folder that takes the writes to a package or disc image game source when
+   * A host folder that takes the writes to a package, disc image or provider game source when
    * vfs_write_overlay is empty. It is emptied when the mount is made and when the mount is
    * destroyed. Empty with an empty vfs_write_overlay leaves such a game source read only.
    */
@@ -74,16 +81,19 @@ struct StandardMounts {
 struct MountEntry {
   std::string path; /**< Guest mount path, such as \\Device\\Cdrom0. */
   ProviderType type = ProviderType::kHostDirectory;
-  std::filesystem::path source; /**< Host folder or container file, empty for kNull. */
+  std::filesystem::path
+      source; /**< Host folder or container file, empty for kNull and kProvider. */
   MountFlags flags = MountFlags::kNone;
-  std::vector<std::string> null_paths; /**< Paths the null provider answers. */
+  std::vector<std::string> null_paths;           /**< Paths the null provider answers. */
+  std::shared_ptr<IFileSystemProvider> provider; /**< The tree served by kProvider. */
   /**
    * Read only sources laid over the source as VFS overlays, first wins. A path a VFS overlay holds
    * wins over the same path below it, and a folder listing holds every side.
    */
   std::vector<MountSource> vfs_overlays;
   /**
-   * A host folder that takes the writes of a package or disc image source, created when missing.
+   * A host folder that takes the writes of a package, disc image or provider source, created when
+   * missing.
    * Its files win over the VFS overlays. Empty leaves such a source read only. A host folder source
    * ignores it and takes its writes in place when flags holds kWritable.
    */

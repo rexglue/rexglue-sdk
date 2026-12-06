@@ -41,6 +41,7 @@ class ScopedRoot : public Fixture {
                                    MountFlags::kWritable,
                                    {},
                                    {},
+                                   {},
                                    {}}));
     REQUIRE(GetFileSystem().Link("test:", kMountPath));
   }

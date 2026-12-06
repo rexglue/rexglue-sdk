@@ -150,6 +150,13 @@ class TitleState : public ITitleExit,
   bool IsLoaded() const;
 
   /**
+   * Sets the file tree that Load mounts as the game.
+   *
+   * @return Ok, or kRuntime while a title is loaded.
+   */
+  [[nodiscard]] Result<void> SetGameSource(std::shared_ptr<filesystem::IFileSystemProvider> source);
+
+  /**
    * Sets the VFS overlays that Load lays over the game.
    *
    * @return Ok, or kRuntime while a title is loaded.
@@ -443,6 +450,7 @@ class TitleState : public ITitleExit,
   filesystem::MountFlags game_flags_ = filesystem::MountFlags::kNone;
   std::filesystem::path game_vfs_overlay_root_;
   std::filesystem::path game_vfs_write_overlay_root_;
+  std::shared_ptr<filesystem::IFileSystemProvider> game_source_;
   std::vector<filesystem::MountSource> vfs_overlays_;
   std::filesystem::path user_data_root_;
   std::filesystem::path update_data_root_;

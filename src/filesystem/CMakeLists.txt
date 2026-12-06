@@ -10,6 +10,7 @@ add_library(
   node_file.cpp
   null_layer.cpp
   provider.cpp
+  provider_layer.cpp
   stfs.cpp
   svod.cpp
   wildcard.cpp
