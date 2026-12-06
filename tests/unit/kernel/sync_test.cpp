@@ -18,6 +18,7 @@
 #include <memory>
 #include <thread>
 
+#include <rex/platform.h>
 #include <rex/kernel/types/thread.h>
 #include <rex/kernel/xboxkrnl.h>
 #include <rex/kernel/function_dispatcher.h>
@@ -1433,5 +1434,36 @@ REX_TEST_CASE("A reset after a set of an auto-reset event wakes the queued waite
     Join(c, waiter);
   });
 }
+
+#if !REX_PLATFORM_WIN32
+REX_TEST_CASE("A set of an auto-reset event whose waiter is stopping leaves the event signaled",
+              "[kernel][events][threads]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 event = c.Alloc(0x10);
+    c.Kernel("KeInitializeEvent", {event, kSynchronizationEvent, 0});
+    auto id = std::make_shared<std::atomic<u32>>(0);
+    auto returned = std::make_shared<std::atomic<bool>>(false);
+    const u32 waiter = c.Spawn([event, id, returned](Caller& t) {
+      id->store(rex::platform::GetCallerSystemThreadID());
+      t.Kernel("KeWaitForSingleObject", {event, 0, 0, 0, 0});
+      returned->store(true);
+    });
+    REQUIRE(WaitUntil([&] { return Asleep(*id); }));
+    {
+      auto pin = c.GetRuntime().GetThreadRegistry().FindByHandle(waiter);
+      REQUIRE(pin);
+      rex::platform::Thread* host = pin->GetThread();
+      REQUIRE(host->Suspend());
+      pin->RequestStop(9);
+      c.Kernel("KeSetEvent", {event, 0, 0});
+      REQUIRE(host->Resume());
+    }
+    Join(c, waiter);
+    CHECK_FALSE(returned->load());
+    CHECK(c.Kernel("KeWaitForSingleObject", {event, 0, 0, 0, c.AllocQuad(0)}) == 0);
+  });
+}
+#endif
 
 }  // namespace handoff_tests

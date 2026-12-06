@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <latch>
@@ -28,6 +29,8 @@
 
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
+
+#include "thread_wait_state.h"
 
 using namespace std::chrono_literals;
 using rex::platform::Event;
@@ -412,3 +415,94 @@ REX_TEST_CASE("An event reports the state it had before a set, a reset or a puls
     CHECK(rex::platform::Wait(event.get(), false, 0ms) == WaitResult::kTimeout);
   }
 }
+
+#if !defined(_WIN32)
+REX_TEST_CASE("A waiter that leaves for a callback passes an auto reset signal handed to it",
+              "[base][posix_wait]") {
+  for (const bool second_waiter : {false, true}) {
+    CAPTURE(second_waiter);
+    auto event = Event::CreateAutoResetEvent(false);
+    std::atomic<u32> first_id{0};
+    std::atomic<u32> second_id{0};
+    std::atomic<int> first_result{-1};
+    std::atomic<int> second_result{-1};
+    auto first = Thread::Create({}, [&] {
+      first_id = rex::platform::GetCallerSystemThreadID();
+      first_result = static_cast<int>(rex::platform::Wait(event.get(), true));
+    });
+    REQUIRE(first != nullptr);
+    REQUIRE(
+        WaitUntil([&] { return first_id != 0 && rex::test::IsThreadWaitingOnObject(first_id); }));
+    std::unique_ptr<Thread> second;
+    if (second_waiter) {
+      second = Thread::Create({}, [&] {
+        second_id = rex::platform::GetCallerSystemThreadID();
+        second_result = static_cast<int>(rex::platform::Wait(event.get(), false, 5s));
+      });
+      REQUIRE(second != nullptr);
+      REQUIRE(WaitUntil(
+          [&] { return second_id != 0 && rex::test::IsThreadWaitingOnObject(second_id); }));
+    }
+    REQUIRE(first->Suspend());
+    first->QueueUserCallback([] {});
+    event->Set();
+    REQUIRE(first->Resume());
+    REQUIRE(rex::platform::Wait(first.get(), false, 5s) == WaitResult::kSuccess);
+    CHECK(first_result == static_cast<int>(WaitResult::kUserCallback));
+    if (second_waiter) {
+      REQUIRE(rex::platform::Wait(second.get(), false, 5s) == WaitResult::kSuccess);
+      CHECK(second_result == static_cast<int>(WaitResult::kSuccess));
+      CHECK(rex::platform::Wait(event.get(), false, 0ms) == WaitResult::kTimeout);
+    } else {
+      CHECK(rex::platform::Wait(event.get(), false, 0ms) == WaitResult::kSuccess);
+    }
+  }
+}
+
+REX_TEST_CASE("A wait any handed 2 auto reset signals takes the first and passes the other",
+              "[base][posix_wait]") {
+  auto first = Event::CreateAutoResetEvent(false);
+  auto second = Event::CreateAutoResetEvent(false);
+  std::atomic<u32> id{0};
+  std::pair<WaitResult, size_t> result{WaitResult::kFailed, 0};
+  auto waiter = Thread::Create({}, [&] {
+    id = rex::platform::GetCallerSystemThreadID();
+    WaitHandle* handles[2] = {first.get(), second.get()};
+    result = rex::platform::WaitAny(handles, 2, false);
+  });
+  REQUIRE(waiter != nullptr);
+  REQUIRE(WaitUntil([&] { return id != 0 && rex::test::IsThreadWaitingOnObject(id); }));
+  REQUIRE(waiter->Suspend());
+  first->Set();
+  second->Set();
+  REQUIRE(waiter->Resume());
+  REQUIRE(rex::platform::Wait(waiter.get(), false, 5s) == WaitResult::kSuccess);
+  CHECK(result.first == WaitResult::kSuccess);
+  CHECK(result.second == 0);
+  CHECK(rex::platform::Wait(first.get(), false, 0ms) == WaitResult::kTimeout);
+  CHECK(rex::platform::Wait(second.get(), false, 0ms) == WaitResult::kSuccess);
+}
+
+REX_TEST_CASE("2 sets of an auto reset event wake 2 plain waiters", "[base][posix_wait]") {
+  auto event = Event::CreateAutoResetEvent(false);
+  std::array<std::atomic<u32>, 2> ids{};
+  std::array<std::atomic<int>, 2> results{};
+  std::array<std::thread, 2> waiters;
+  for (size_t i = 0; i < waiters.size(); ++i) {
+    results[i] = -1;
+    waiters[i] = std::thread([&, i] {
+      ids[i] = rex::platform::GetCallerSystemThreadID();
+      results[i] = static_cast<int>(rex::platform::Wait(event.get(), false, 5s));
+    });
+    REQUIRE(WaitUntil([&] { return ids[i] != 0 && rex::test::IsThreadWaitingOnObject(ids[i]); }));
+  }
+  event->Set();
+  event->Set();
+  for (std::thread& waiter : waiters) {
+    waiter.join();
+  }
+  CHECK(results[0] == static_cast<int>(WaitResult::kSuccess));
+  CHECK(results[1] == static_cast<int>(WaitResult::kSuccess));
+  CHECK(rex::platform::Wait(event.get(), false, 0ms) == WaitResult::kTimeout);
+}
+#endif
