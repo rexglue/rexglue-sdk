@@ -19,6 +19,7 @@
 #include <string_view>
 #include <vector>
 
+#include <rex/bit.h>
 #include <rex/platform.h>
 #include <rex/types.h>
 
@@ -86,10 +87,22 @@ class REX_API CLIArgList {
   std::vector<std::string> positionals_;
 };
 
+/** What a tool action uses beyond the system modules. */
+enum class CLIToolOption : u8 {
+  kInstanceLock, /**< Takes the app.single_instance lock, as a game run does. */
+  kLogFile,      /**< Opens the log file under app.log_root, as a game run does. */
+  kCount,
+};
+
 /** A one shot request an app takes from the command line, such as --repair. */
 struct CLIAction {
   std::string_view name; /**< Name without the leading dashes. */
   std::string_view description;
+  /** True for a tool action, which does one job in place of the game and exits. */
+  bool tool = false;
+  /** What a tool action uses beyond the system modules. Empty for any other action. */
+  // NOLINTNEXTLINE(readability-redundant-member-init): brace initializers omit this field
+  EnumSet<CLIToolOption> tool_options = {};
 };
 
 struct CLIActionHit {
@@ -176,6 +189,21 @@ consteval CLIAction MakeAction(std::string_view description) {
   return MakeAction(kActionName<Name>.View(), description);
 }
 
+/**
+ * Builds a tool action from a stringized name and stops the compile on an invalid name.
+ *
+ * @tparam Name The stringized name. Spaces next to a hyphen in it are removed.
+ * @param description One line on what the action does.
+ * @param tool_options What the action uses beyond the system modules.
+ */
+template <ActionNameText Name>
+consteval CLIAction MakeAction(std::string_view description, EnumSet<CLIToolOption> tool_options) {
+  CLIAction action = MakeAction(kActionName<Name>.View(), description);
+  action.tool = true;
+  action.tool_options = tool_options;
+  return action;
+}
+
 }  // namespace detail
 
 }  // namespace rex
@@ -191,3 +219,21 @@ consteval CLIAction MakeAction(std::string_view description) {
  * @endcode
  */
 #define REX_CLI_ACTION(name, description) ::rex::detail::MakeAction<#name>(description)
+
+/**
+ * Declares a command line tool action. A run with it does one job and exits, with no driver, no
+ * window and no title. The app handles it in OnToolAction, in place of OnInit.
+ *
+ * @param name The action name without quotes, such as lua-docs.
+ * @param description One line on what the action does.
+ * @param ... rex::CLIToolOption values for what the action uses beyond the system modules. None
+ *            takes no instance lock and opens no log file.
+ * @code
+ * static constexpr std::array<rex::CLIAction, 2> kActions = {
+ *     REX_CLI_TOOL_ACTION(lua-docs, "Writes the Lua API reference to a folder."),
+ *     REX_CLI_TOOL_ACTION(prepare-content, "Prepares the game content.",
+ *                         rex::CLIToolOption::kInstanceLock, rex::CLIToolOption::kLogFile)};
+ * @endcode
+ */
+#define REX_CLI_TOOL_ACTION(name, description, ...) \
+  ::rex::detail::MakeAction<#name>(description, ::rex::EnumSet<::rex::CLIToolOption>{__VA_ARGS__})

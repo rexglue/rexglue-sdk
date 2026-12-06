@@ -149,6 +149,35 @@ A mistake in a setting from the player never fails a step. A config file that do
 
 See [Selecting Drivers](modules.md#selecting-drivers) for the driver settings.
 
+### Tool Runs
+
+A tool action is a command line action that does one job and exits, with no window, no driver and no game. Declare it in `GetActions` with `REX_CLI_TOOL_ACTION` and handle it in `OnToolAction`.
+
+```cpp
+static constexpr std::array<rex::CLIAction, 2> kActions = {
+    REX_CLI_TOOL_ACTION(lua-docs, "Writes the Lua API reference to a folder."),
+    REX_CLI_TOOL_ACTION(prepare-content, "Prepares the game content.",
+                        rex::CLIToolOption::kInstanceLock, rex::CLIToolOption::kLogFile)};
+```
+
+A command line with a tool action starts a tool run. `Init` runs the steps above with these changes:
+
+- After step 1, the app finds the tool action. More than one tool action on the command line fails `Init` before `OnConfigure`.
+- From then on, `IsHeadlessRequested` returns true, so no message box and no crash dialog appear. Log lines at warn and above go to standard error.
+- `log.console` is locked off, and `log.file` too unless the action declares `CLIToolOption::kLogFile`. A title layer write to either in `OnConfigure` returns an error, and a settings save does not write them.
+- `FindToolAction` returns the action from then until the app is destroyed. In a game run it returns null.
+- Step 6 skips the tool action. `OnAction` runs for the other actions.
+- Step 9 takes the instance lock only when the action declares `CLIToolOption::kInstanceLock`.
+- Step 10 opens the log file only when the action declares `CLIToolOption::kLogFile`.
+- Step 12 loads no driver module, whatever `GetRequirements` returns. The modules see no requirements.
+- In place of step 15, `OnToolAction` runs with the action and the text given with it. The modules run, so `REX_INTERFACE` finds interfaces such as `IFileSystemFactory`.
+
+A shutdown requested in `OnConfigure` or `OnAction` ends `Init` early as in a game run, and `OnToolAction` does not run.
+
+When `OnToolAction` returns an exit code, the app requests a shutdown with it and `Init` returns Ok. `Run` and `LaunchTitle` then return immediately, and `Shutdown` returns the code. When it returns an error, the app reports it once to standard error, `Init` returns the error and `Shutdown` returns 1. The default `OnToolAction` returns an error that states the app declares the tool action and does not handle it.
+
+`OnShutdown` runs after a successful `OnToolAction`, so it can read `FindToolAction`.
+
 ### LaunchTitle
 
 `TitleApp::LaunchTitle` returns success without loading anything when a shutdown was requested. It fails when `title.game_root` is empty or does not exist. The path can be a folder, a package file or a disc image file. `Load` lays the sources of `TitleRuntime::SetVFSOverlays` and the path of `title.game_vfs_overlay` over `game:` as VFS overlays. Otherwise it runs these steps:
@@ -208,7 +237,7 @@ A shutdown starts with a request, and the program then calls `App::Shutdown`, wh
 
 1. `OnStop` runs. `TitleApp::OnStop` ends the frame loop, cancels open prompts and calls `TitleRuntime::Unload`. A subclass can override `OnStop` to drop what it holds from the title, such as a cached guest memory pointer. The override calls `TitleApp::OnStop()` first.
 2. The unload waits for every guest thread to stop. See [Stopping a Thread](../runtime/kernel.md#stopping-a-thread).
-3. If `OnInit` finished, `OnShutdown` runs. Logging and settings work here.
+3. If `OnInit` or `OnToolAction` finished, `OnShutdown` runs. Logging and settings work here.
 4. `OnRelease` runs. `TitleApp::OnRelease` shuts down COM on Windows.
 5. The app removes its settings, releases the instance lock and calls `rex::Stop`, which shuts down and disconnects the modules.
 6. If a restart was requested, the app starts the new process.

@@ -106,6 +106,14 @@ class REX_APP_API App : public SettingOwner {
    */
   [[nodiscard]] const CLIArgList& GetCommandLine() const;
 
+  /**
+   * Returns the tool action given on the command line, or null in a game run.
+   *
+   * @return The action and the text given with it, valid from the start of OnConfigure until the
+   *         app is destroyed, so in OnShutdown too.
+   */
+  const CLIActionHit* FindToolAction() const;
+
   /** Returns the input system. Its settings register in Init and it starts with the modules. */
   rex::hid::IInputSystem& GetInput();
 
@@ -138,8 +146,14 @@ class REX_APP_API App : public SettingOwner {
    * run, Init returns Ok and logs no error, and the caller goes on to Shutdown. A caller that runs
    * Init itself tells the two outcomes apart with rex::app::IsShutdownRequested.
    *
-   * @return Ok after OnInit, or Ok with startup ended early because a shutdown or restart was
-   *         requested, or an error, which the app logged and showed.
+   * A command line with a tool action starts a tool run. Lines at warn and above go to stderr, no
+   * driver loads and no dialog shows. log.console is locked off, and log.file too unless the action
+   * declares kLogFile, so a title layer write to either in OnConfigure returns an error. The
+   * instance lock is taken only when the action declares kInstanceLock. OnToolAction runs in place
+   * of OnInit, and its exit code is requested as the shutdown, so Run returns immediately.
+   *
+   * @return Ok after OnInit or OnToolAction, or Ok with startup ended early because a shutdown or
+   *         restart was requested, or an error, which the app logged and showed.
    */
   [[nodiscard]] Result<void> Init(const CLIArgList& args);
 
@@ -191,6 +205,17 @@ class REX_APP_API App : public SettingOwner {
    * @return Ok, or an error that fails Init.
    */
   [[nodiscard]] virtual Result<void> OnAction(const CLIActionHit& hit);
+
+  /**
+   * Init, in place of OnInit in a tool run, once the modules start. No driver is loaded and no
+   * window is open. Interfaces such as the file system factory answer through REX_INTERFACE. The
+   * default returns an error that states the app declares a tool action and does not handle it.
+   *
+   * @param hit The tool action and the text given with it.
+   * @return The exit code, which Shutdown returns, or an error, which fails Init and makes
+   *         Shutdown return 1.
+   */
+  [[nodiscard]] virtual Result<i32> OnToolAction(const CLIActionHit& hit);
 
   /**
    * Init, before any module loads. Edits the module libraries rex::Init loads, in order. The

@@ -162,7 +162,7 @@ Put positional arguments before the options, or write each option as `--name=val
 
 Seven older options without a scope are accepted. Six of them, such as `--game_data_root` and `--config_file`, each set one setting. `--modules` sets no setting and logs a warning. Each logs an "unknown option" warning and is skipped when it has no value. See [Command Line Options](../reference/cvars.md#command-line-options) for the list.
 
-An action that your program declares in `GetActions`, such as `--version`, is not a setting. The app passes it to `OnAction`.
+An action that your program declares in `GetActions`, such as `--version`, is not a setting. The app passes it to `OnAction`. A tool action declared with `REX_CLI_TOOL_ACTION` goes to `OnToolAction` instead. See [Tool Runs](app-lifecycle.md#tool-runs).
 
 ### Config File
 

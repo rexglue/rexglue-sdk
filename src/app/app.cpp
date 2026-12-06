@@ -1,6 +1,7 @@
 #include <rex/app/app.h>
 #include <rex/path_settings.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -72,6 +73,35 @@ void LogOpenFileLimit() {
   }
 }
 
+/** Writes the lines at warn and above to stderr, for a tool run with the console log off. */
+class StderrSink final : public log::ILogSink {
+ public:
+  void Write(const log::Message& message) override {
+    if (message.level < log::Level::kWarn) {
+      return;
+    }
+    const std::string line = log::FormatLine(message, {.color = false});
+    std::fwrite(line.data(), 1, line.size(), stderr);
+    std::fputc('\n', stderr);
+  }
+
+  void Flush() override { std::fflush(stderr); }
+};
+
+/**
+ * Returns the tool actions given on the command line, in command line order.
+ */
+std::vector<CLIActionHit> FindToolHits(const CLIArgList& args, std::span<const CLIAction> actions) {
+  std::vector<CLIActionHit> hits;
+  for (const CLIOption& option : args.GetOptions()) {
+    if (auto action = std::ranges::find(actions, option.name, &CLIAction::name);
+        action != actions.end() && action->tool) {
+      hits.push_back({*action, option});
+    }
+  }
+  return hits;
+}
+
 }  // namespace
 
 namespace detail {
@@ -137,6 +167,9 @@ struct App::State final : IAppInfo {
   bool ended_early = false;
   i32 final_code = 0;
   AppSysRequirements needs;
+  std::optional<CLIActionHit> tool;
+  StderrSink stderr_sink;
+  ScopeGuard stderr_guard;
   IInterfaceFactory* private_host = nullptr;
   ILogger* logger = nullptr;
   rex::apu::IAudioSystem* audio = nullptr;
@@ -232,6 +265,10 @@ const CLIArgList& App::GetCommandLine() const {
   return state_->args;
 }
 
+const CLIActionHit* App::FindToolAction() const {
+  return state_->tool ? &*state_->tool : nullptr;
+}
+
 void App::RequestShutdown() {
   rex::app::RequestShutdown(0);
 }
@@ -254,6 +291,12 @@ std::span<const CLIAction> App::GetActions() const {
 
 Result<void> App::OnAction(const CLIActionHit&) {
   return Ok();
+}
+
+Result<i32> App::OnToolAction(const CLIActionHit& hit) {
+  return Err<i32>(
+      ErrorCategory::kNotImplemented,
+      std::format("the app declares the tool action '{}' and does not handle it", hit.action.name));
 }
 
 void App::OnModules(std::vector<std::string>&) {}
@@ -323,6 +366,29 @@ Result<void> App::Init(const CLIArgList& args) {
   (void)REX_LOGGER();
   rex::app::detail::ApplyEarlySettings(state.args);
 
+  std::optional<Error> tool_error;
+  if (std::vector<CLIActionHit> tools = FindToolHits(state.args, GetActions()); !tools.empty()) {
+    state.headless = true;
+    Logger& logger = REX_LOGGER();
+    state.stderr_guard = logger.AddSink(state.stderr_sink);
+    if (auto off = logger.console.SetText(SettingLayer::kLock, "false"); !off) {
+      return Fail("tool run", off.error());
+    }
+    if (tools.size() > 1) {
+      tool_error =
+          Error(ErrorCategory::kConfig,
+                std::format("the command line gives more than one tool action, --{} and --{}",
+                            tools[0].action.name, tools[1].action.name));
+    } else {
+      if (!tools.front().action.tool_options.Has(CLIToolOption::kLogFile)) {
+        if (auto off = logger.file.SetText(SettingLayer::kLock, "false"); !off) {
+          return Fail("tool run", off.error());
+        }
+      }
+      state.tool = std::move(tools.front());
+    }
+  }
+
   rex::Config config;
   config.modules = {"rexfilesystem", "rexhid", "rexapu",  "rexui",
                     "rexgpu",        "rexxam", "rexxbdm", "rexkernel"};
@@ -332,7 +398,7 @@ Result<void> App::Init(const CLIArgList& args) {
   config.code_modules.insert(config.code_modules.end(), state.code_modules.begin(),
                              state.code_modules.end());
   config.select_plugins =
-      [this, &state, &settings](
+      [this, &state, &settings, &tool_error](
           IInterfaceFactory& factory,
           IInterfaceFactory& private_factory) -> Result<std::vector<std::string>> {
     state.private_host = &private_factory;
@@ -341,6 +407,9 @@ Result<void> App::Init(const CLIArgList& args) {
       Result<void> reported = Fail(step, std::move(error));
       return Result<std::vector<std::string>>(std::unexpected(reported.error()));
     };
+    if (tool_error) {
+      return failed("command line action", *tool_error);
+    }
     state.input = factory.Get<rex::hid::IInputSystem>();
     state.audio = factory.Get<rex::apu::IAudioSystem>();
     state.graphics = factory.Get<rex::gpu::IGraphicsSystem>();
@@ -351,7 +420,7 @@ Result<void> App::Init(const CLIArgList& args) {
         !state.ui_control) {
       return failed("systems", Error(ErrorCategory::kModule, "a system module serves no system"));
     }
-    if (!state.input && GetRequirements().input) {
+    if (!state.input && !state.tool && GetRequirements().input) {
       return failed("systems", Error(ErrorCategory::kModule,
                                      "the program needs input and no input module is listed"));
     }
@@ -391,6 +460,9 @@ Result<void> App::Init(const CLIArgList& args) {
       state.positionals.push_back(positional);
     }
     for (const CLIActionHit& hit : hits) {
+      if (hit.action.tool) {
+        continue;
+      }
       if (auto handled = OnAction(hit); !handled) {
         return failed("command line action", handled.error());
       }
@@ -407,7 +479,9 @@ Result<void> App::Init(const CLIArgList& args) {
       }
     }
     settings_control.ApplyEnvironment();
-    if (!single_instance.Get().empty()) {
+    const bool takes_lock =
+        !state.tool || state.tool->action.tool_options.Has(CLIToolOption::kInstanceLock);
+    if (takes_lock && !single_instance.Get().empty()) {
       auto lock = platform::InstanceLock::Acquire(single_instance.Get());
       if (!lock) {
         return failed("instance lock", lock.error());
@@ -427,10 +501,17 @@ Result<void> App::Init(const CLIArgList& args) {
       return Result<std::vector<std::string>>(
           std::unexpected(Error(ErrorCategory::kRuntime, "startup ended by a shutdown request")));
     }
-    if (auto crash = platform::InstallCrashReporter(GetCrashOptions()); !crash) {
+    platform::CrashReporterOptions crash_options = GetCrashOptions();
+    if (state.tool) {
+      crash_options.show_dialog = false;
+    }
+    if (auto crash = platform::InstallCrashReporter(crash_options); !crash) {
       return failed("crash reporter", crash.error());
     }
     state.phase = AppPhase::kProviders;
+    if (state.tool) {
+      return std::vector<std::string>{};
+    }
     state.needs = GetRequirements();
     std::vector<std::string> plugins;
     const auto add_plugins = [&plugins](std::vector<std::string> modules) {
@@ -476,6 +557,16 @@ Result<void> App::Init(const CLIArgList& args) {
 
   settings_control.Freeze(SettingMode::kInitOnly);
   state.phase = AppPhase::kRunning;
+  if (state.tool) {
+    auto code = OnToolAction(*state.tool);
+    if (!code) {
+      return Fail("OnToolAction", code.error());
+    }
+    state.on_init_done = true;
+    ReportUnknownSettings();
+    rex::app::RequestShutdown(*code);
+    return Ok();
+  }
   if (auto initialized = OnInit(); !initialized) {
     return Fail("OnInit", initialized.error());
   }
