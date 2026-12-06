@@ -24,14 +24,37 @@ REX_TEST_CASE("RegisterXenosCounters registers every Xenos counter", "[gpu][perf
   rex::gpu::RegisterXenosCounters();
   for (const XenosCounter& counter : kXenosCounters) {
     INFO(counter.name);
-    if (FindCounter(counter.name)) {
-      continue;
-    }
-    if (!RegisterCounter("test_counter_xenos_probe")) {
+    const bool registered = FindCounter(counter.name).has_value();
+    if (!registered && !RegisterCounter("test_counter_xenos_probe")) {
       SKIP("counter table full");
     }
-    FAIL("the counter is not registered");
+    CHECK(registered);
   }
+}
+
+REX_TEST_CASE("Each Xenos counter keeps or resets its value as its type says", "[gpu][perf]") {
+  rex::gpu::RegisterXenosCounters();
+  for (const XenosCounter& counter : kXenosCounters) {
+    INFO(counter.name);
+    const auto id = FindCounter(counter.name);
+    if (!id) {
+      if (!RegisterCounter("test_counter_xenos_probe")) {
+        SKIP("counter table full");
+      }
+      FAIL("the counter is not registered");
+    }
+    rex::platform::SetCounter(*id, 7);
+  }
+  rex::platform::ResetFrameCounters();
+  for (const XenosCounter& counter : kXenosCounters) {
+    INFO(counter.name);
+    const auto id = FindCounter(counter.name);
+    const bool gauge = counter.type == rex::platform::CounterType::kGauge;
+    CHECK(rex::platform::GetCounter(*id) == (gauge ? 7 : 0));
+    CHECK(rex::platform::GetSnapshotCounter(*id) == 7);
+    rex::platform::SetCounter(*id, 0);
+  }
+  rex::platform::ResetFrameCounters();
 }
 
 REX_TEST_CASE("The live render target count keeps its value across frames", "[gpu][perf]") {
