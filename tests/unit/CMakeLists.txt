@@ -337,6 +337,7 @@ if (REXGLUE_GPU_D3D12)
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_om.cpp
             ${_dxbc_checksum}
             gpu/dxbc_translator_test.cpp
+            gpu/dxbc_translation_benchmark_test.cpp
   )
   target_include_directories(unit_tests PRIVATE ${PROJECT_SOURCE_DIR})
   set_source_files_properties(
