@@ -17,6 +17,7 @@
 #include <mutex>
 
 #include <format>
+#include <string>
 #include <vector>
 
 #include <rex/chrono.h>
@@ -584,6 +585,14 @@ void KernelThread::Exit(int exit_code) {
 
 void KernelThread::Finish(int exit_code) {
   StateOf(*runtime_).Flush();
+  if (filesystem::IFileSystem* file_system = StateOf(*runtime_).GetFileSystem()) {
+    for (const std::string& volume : StateOf(*runtime_).GetSTFSDevices().TakeLocks()) {
+      if (auto unlocked = file_system->UnlockMount(volume); !unlocked) {
+        REXSYS_DEBUG("KernelThread{:08X}: the lock of '{}' was not released, {}", GetHandle(),
+                     volume, unlocked.error().message);
+      }
+    }
+  }
   thread_state_->ClearStop();
   if (!host_fn_ && !StateOf(*runtime_).IsTerminatingTitle()) {
     try {

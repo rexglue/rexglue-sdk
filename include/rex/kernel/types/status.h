@@ -55,6 +55,8 @@ inline constexpr X_STATUS X_STATUS_ACCESS_VIOLATION = 0xC0000005;
 inline constexpr X_STATUS X_STATUS_INVALID_HANDLE = 0xC0000008;
 inline constexpr X_STATUS X_STATUS_INVALID_PARAMETER = 0xC000000D;
 inline constexpr X_STATUS X_STATUS_NO_SUCH_FILE = 0xC000000F;
+/** The device does not support the control code of the request. */
+inline constexpr X_STATUS X_STATUS_INVALID_DEVICE_REQUEST = 0xC0000010;
 inline constexpr X_STATUS X_STATUS_END_OF_FILE = 0xC0000011;
 inline constexpr X_STATUS X_STATUS_NO_MEMORY = 0xC0000017;
 inline constexpr X_STATUS X_STATUS_ALREADY_COMMITTED = 0xC0000021;

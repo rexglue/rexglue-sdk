@@ -251,6 +251,7 @@ Result<void> TitleState::LoadKernel() {
       vfs_overlays.push_back({game_vfs_overlay_root_, {}});
     }
     vfs_overlays.insert(vfs_overlays.end(), vfs_overlays_.begin(), vfs_overlays_.end());
+    stfs_devices_.Reset();
     if (auto mounted = file_system_->ConfigureStandardMounts(
             {.game_root = game_data_root_,
              .provider = game_source_,

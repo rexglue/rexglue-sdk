@@ -69,6 +69,7 @@ add_executable(
   kernel/format_test.cpp
   kernel/rtl_string_test.cpp
   kernel/strings_test.cpp
+  kernel/stfs_device_registry_test.cpp
   kernel/varargs_test.cpp
   kernel/shutdown_test.cpp
   kernel/zero_delay_priority_benchmark_test.cpp

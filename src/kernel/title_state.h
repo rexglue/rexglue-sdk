@@ -51,6 +51,7 @@
 #include <rex/types.h>
 
 #include "kernel/shim/heap.h"
+#include "kernel/stfs_device_registry.h"
 
 struct PPCFuncMapping;
 
@@ -190,6 +191,9 @@ class TitleState : public ITitleExit,
    * @return The file system, null before Load.
    */
   filesystem::IFileSystem* GetFileSystem() const;
+
+  /** Returns the STFS devices the title created over cache partitions. */
+  STFSDeviceRegistry& GetSTFSDevices() { return stfs_devices_; }
 
   /** Returns the runtime that is loaded in the process, null when none is loaded. */
   [[nodiscard]] static TitleRuntime* GetActive();
@@ -471,6 +475,7 @@ class TitleState : public ITitleExit,
   GuestMemory* guest_memory_ = nullptr;
   std::unique_ptr<kernel::FunctionDispatcher> function_dispatcher_;
   std::unique_ptr<filesystem::IFileSystem> file_system_;
+  STFSDeviceRegistry stfs_devices_;
   ISettingsRegistryControl* settings_control_ = nullptr;
   std::unique_ptr<kernel::ObjectTable> object_table_;
   std::unique_ptr<kernel::ThreadRegistry> thread_registry_;

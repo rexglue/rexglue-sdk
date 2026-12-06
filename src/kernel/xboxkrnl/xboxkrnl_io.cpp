@@ -10,13 +10,21 @@
  */
 
 #include <algorithm>
+#include <cstddef>
+#include <cstring>
 #include <limits>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include <rex/filesystem/file_system_error.h>
 #include <rex/filesystem/file_stat.h>
 #include <rex/filesystem/file_open.h>
 #include <rex/filesystem/file.h>
 #include <rex/filesystem/file_system.h>
+#include <rex/filesystem/stfs.h>
+#include <rex/string/path.h>
+#include <rex/string/text.h>
 #include <rex/logging/log_category.h>
 #include "kernel/categories.h"
 #include <rex/memory.h>
@@ -668,6 +676,42 @@ struct X_DISK_CACHE_PARTITION {
 };
 REX_STATIC_ASSERT_SIZE(X_DISK_CACHE_PARTITION, 0x10);
 
+/** Parameter block of StfsCreateDevice. */
+struct X_STFS_CREATE_PARAMETERS {
+  X_ANSI_STRING device_name;                   /**< The device path to create. */
+  be_u64 block_size;                           /**< 0x1000. */
+  be_u64 volume_size;                          /**< Bytes of the backing partition. */
+  be_u32 backing_file;                         /**< Handle of the raw partition. */
+  filesystem::STFSVolumeDescriptor descriptor; /**< All zero for a new volume. */
+  be_u32 cache_buffer;                         /**< Guest address of the block cache. */
+  be_u32 unk_44;
+  be_u32 device_object; /**< Receives the device object. */
+  be_u32 unk_4c;
+  u8 cache_page_count;
+  u8 unk_51;
+  u8 unk_52;
+  u8 pad_53[5];
+};
+REX_STATIC_ASSERT_SIZE(X_STFS_CREATE_PARAMETERS, 0x58);
+static_assert(offsetof(X_STFS_CREATE_PARAMETERS, backing_file) == 0x18);
+static_assert(offsetof(X_STFS_CREATE_PARAMETERS, descriptor) == 0x1C);
+static_assert(offsetof(X_STFS_CREATE_PARAMETERS, cache_buffer) == 0x40);
+static_assert(offsetof(X_STFS_CREATE_PARAMETERS, device_object) == 0x48);
+static_assert(offsetof(X_STFS_CREATE_PARAMETERS, cache_page_count) == 0x50);
+
+// NOLINTNEXTLINE(performance-enum-size): cast from the raw guest code, a u8 base truncates it
+enum class STFSControlCode : u32 {
+  kLock = 0,
+  kUnlock = 1,
+  kFlush = 2,
+  kBuildDescriptor = 3,
+  kCommit = 4,
+  kReserved5 = 5,
+};
+
+constexpr u32 kSTFSDescriptorBlockSize = 0x1000;
+constexpr size_t kSTFSSerialSize = sizeof(be_u64);
+
 /**
  * Returns the disk geometry and the partition size of the volume a file handle is on. Every other
  * control code is unsupported.
@@ -794,19 +838,197 @@ u32 IoSynchronousDeviceIoControlRequest_entry(u32 ioctl, [[maybe_unused]] Mapped
   return X_STATUS_SUCCESS;
 }
 
-u32 StfsCreateDevice_entry([[maybe_unused]] MappedVoid device_object, [[maybe_unused]] u32 flags,
-                           [[maybe_unused]] MappedU32 out_device) {
-  REX_KERNEL_STUB("StfsCreateDevice");
+/**
+ * Creates an STFS device over a cache partition. The device path links to the memory volume of the
+ * partition, and no STFS structure is written to the raw bytes.
+ *
+ * @param parameters The parameter block, an X_STFS_CREATE_PARAMETERS.
+ * @param length The size of the parameter block in bytes.
+ * \return The status. A descriptor that this runtime did not issue fails, and the caller formats
+ *         by calling again with a zero descriptor.
+ */
+u32 StfsCreateDevice_entry(MappedVoid parameters, u32 length, [[maybe_unused]] MappedU32 unused) {
+  if (!parameters || !parameters.GetGuestAddress() || length != sizeof(X_STFS_CREATE_PARAMETERS)) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto* block = parameters.As<X_STFS_CREATE_PARAMETERS*>();
+  auto& table = kernel::GetCurrent().GetObjectTable();
+  filesystem::IFileSystem* file_system = kernel::GetCurrentState().GetFileSystem();
+  STFSDeviceRegistry& devices = kernel::GetCurrentState().GetSTFSDevices();
+
+  std::string volume_path;
+  {
+    const auto backing = table.Get<FileObject>(block->backing_file);
+    if (!backing) {
+      return X_STATUS_INVALID_HANDLE;
+    }
+    const filesystem::FileStat info = backing->file->GetInfo();
+    const std::vector<filesystem::MountEntry> mounts = file_system->GetMounts();
+    const bool memory_volume =
+        info.path.empty() && std::ranges::any_of(mounts, [&](const filesystem::MountEntry& mount) {
+          return mount.type == filesystem::ProviderType::kMemory &&
+                 rex::string::utf8_equal_case(mount.path, info.absolute_path);
+        });
+    if (!memory_volume) {
+      return X_STATUS_INVALID_PARAMETER;
+    }
+    volume_path = info.absolute_path;
+  }
+
+  if (auto locked = file_system->LockMount(volume_path); !locked) {
+    return ToXStatus(locked.error());
+  }
+  const ScopeGuard unlock([file_system, &volume_path] {
+    if (auto unlocked = file_system->UnlockMount(volume_path); !unlocked) {
+      REXKRNL_DEBUG("StfsCreateDevice: the lock of '{}' was not released, {}", volume_path,
+                    unlocked.error().message);
+    }
+  });
+
+  const filesystem::STFSVolumeDescriptor& descriptor = block->descriptor;
+  const auto* descriptor_bytes = reinterpret_cast<const u8*>(&descriptor);
+  const bool zero = std::all_of(descriptor_bytes, descriptor_bytes + sizeof(descriptor),
+                                [](u8 value) { return value == 0; });
+  if (zero) {
+    std::vector<std::string> children;
+    {
+      auto listed = file_system->List(volume_path, "");
+      if (!listed) {
+        return ToXStatus(listed.error());
+      }
+      while (auto child = (*listed)->Next()) {
+        children.push_back(rex::string::utf8_join_guest_paths(volume_path, child->name));
+      }
+    }
+    for (const std::string& child : children) {
+      if (auto removed = file_system->Remove(child); !removed) {
+        return ToXStatus(removed.error());
+      }
+    }
+    devices.RenewSerial(volume_path);
+  } else {
+    be_u64 serial;
+    std::memcpy(&serial, descriptor.top_hash_table_hash, kSTFSSerialSize);
+    const u64 issued = serial;
+    if (!descriptor.IsValid() || issued == 0 || issued != devices.GetSerial(volume_path)) {
+      return X_STATUS_UNSUCCESSFUL;
+    }
+  }
+
+  const std::string name = rex::string::utf8_canonicalize_guest_path(
+      kernel::TranslateAnsiPath(kernel::GetCurrentState().GetAddressSpace(), &block->device_name));
+  if (name.empty()) {
+    return X_STATUS_OBJECT_NAME_INVALID;
+  }
+  if (auto unlinked = file_system->Unlink(name);
+      !unlinked && filesystem::CodeOf(unlinked.error()) != filesystem::FileSystemError::kNotFound) {
+    REXKRNL_DEBUG("StfsCreateDevice: '{}' was not unlinked, {}", name, unlinked.error().message);
+  }
+  if (auto linked = file_system->Link(name, volume_path); !linked) {
+    return ToXStatus(linked.error());
+  }
+
+  auto opened = file_system->Open(volume_path, {});
+  if (!opened) {
+    return ToXStatus(opened.error());
+  }
+  auto added = table.AddFile(std::move(opened->file), true, false);
+  if (!added) {
+    return ToXStatus(added);
+  }
+  const X_HANDLE handle = *added;
+  u32 address = 0;
+  {
+    const ObjectPin pin = table.Get(handle);
+    if (!pin) {
+      CloseOwned(table, handle);
+      return X_STATUS_INVALID_HANDLE;
+    }
+    address = pin.GetGuestAddress();
+    InitializeFileObject(address, 0, 0);
+    if (auto referenced = table.Reference(pin); !referenced) {
+      CloseOwned(table, handle);
+      return ToXStatus(referenced);
+    }
+  }
+  CloseOwned(table, handle);
+
+  block->device_object = address;
+  devices.SetDevice(volume_path, address);
   return X_STATUS_SUCCESS;
 }
 
-u32 StfsControlDevice_entry([[maybe_unused]] MappedVoid device_object, u32 ioctl,
-                            [[maybe_unused]] MappedVoid input_buffer,
-                            [[maybe_unused]] u32 input_length,
-                            [[maybe_unused]] MappedVoid output_buffer,
-                            [[maybe_unused]] u32 output_length) {
-  REX_KERNEL_STUB("StfsControlDevice({:#x})", static_cast<u32>(ioctl));
-  return X_STATUS_SUCCESS;
+/**
+ * Controls an STFS device that StfsCreateDevice returned.
+ *
+ * @param device_object The guest address of the device object.
+ * @param code The control code.
+ * @param buffer Receives the volume descriptor for code 3.
+ * \return 0 for codes 0 to 5, X_STATUS_INVALID_DEVICE_REQUEST above 5, X_STATUS_INVALID_PARAMETER
+ *         for an address that is no such device.
+ */
+u32 StfsControlDevice_entry(MappedVoid device_object, u32 code, MappedVoid buffer,
+                            [[maybe_unused]] u32 unused_length,
+                            [[maybe_unused]] MappedVoid unused_output,
+                            [[maybe_unused]] u32 unused_output_length) {
+  auto& table = kernel::GetCurrent().GetObjectTable();
+  STFSDeviceRegistry& devices = kernel::GetCurrentState().GetSTFSDevices();
+  const u32 address = device_object.GetGuestAddress();
+  const Pinned<FileObject> device(table.GetByAddress(address));
+  if (!device) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  const std::optional<std::string> volume_path = devices.FindVolume(address);
+  if (!volume_path) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  filesystem::IFileSystem* file_system = kernel::GetCurrentState().GetFileSystem();
+
+  switch (static_cast<STFSControlCode>(code)) {
+    case STFSControlCode::kLock: {
+      if (auto locked = file_system->LockMount(*volume_path); !locked) {
+        return ToXStatus(locked.error());
+      }
+      devices.AddLock(*volume_path);
+      return X_STATUS_SUCCESS;
+    }
+    case STFSControlCode::kUnlock: {
+      if (devices.RemoveLock(*volume_path)) {
+        if (auto unlocked = file_system->UnlockMount(*volume_path); !unlocked) {
+          return ToXStatus(unlocked.error());
+        }
+      }
+      return X_STATUS_SUCCESS;
+    }
+    case STFSControlCode::kBuildDescriptor: {
+      if (!buffer || !buffer.GetGuestAddress()) {
+        return X_STATUS_INVALID_PARAMETER;
+      }
+      const filesystem::VolumeStat volume = device->file->GetVolume();
+      const u64 unit = u64{volume.sectors_per_allocation_unit} * volume.bytes_per_sector;
+      const u64 used_units =
+          volume.total_allocation_units -
+          std::min(volume.available_allocation_units, volume.total_allocation_units);
+      auto* descriptor = buffer.As<filesystem::STFSVolumeDescriptor*>();
+      std::memset(descriptor, 0, sizeof(*descriptor));
+      descriptor->descriptor_length = sizeof(filesystem::STFSVolumeDescriptor);
+      descriptor->version = 0;
+      descriptor->flags.as_byte = 0;
+      descriptor->file_table_block_count = 0;
+      descriptor->SetFileTableBlockNumber(0);
+      const be_u64 serial = devices.GetSerial(*volume_path);
+      std::memcpy(descriptor->top_hash_table_hash, &serial, kSTFSSerialSize);
+      descriptor->total_block_count = static_cast<u32>(std::min<u64>(
+          used_units * unit / kSTFSDescriptorBlockSize, std::numeric_limits<u32>::max()));
+      descriptor->free_block_count = 0;
+      return X_STATUS_SUCCESS;
+    }
+    case STFSControlCode::kFlush:
+    case STFSControlCode::kCommit:
+    case STFSControlCode::kReserved5:
+      return X_STATUS_SUCCESS;
+  }
+  return X_STATUS_INVALID_DEVICE_REQUEST;
 }
 
 }  // namespace rex::kernel::xboxkrnl

@@ -10,6 +10,11 @@ This page lists how the kernel file exports, such as `NtCreateFile` and `NtQuery
 - A new name for a rename with `NtSetInformationFile` must not contain `;` or `=`.
 - `ObCreateSymbolicLink` succeeds when the link exists.
 
+## STFS Devices
+
+- `StfsCreateDevice` links the device path to the memory volume of the cache partition behind the handle. A zero descriptor empties the volume.
+- `StfsControlDevice` codes 0 and 1 take and release a lock per volume. Code 3 writes a volume descriptor. Codes 2, 4 and 5 do nothing.
+
 ## Open Status Codes
 
 `NtCreateFile` returns these status codes on failure:
