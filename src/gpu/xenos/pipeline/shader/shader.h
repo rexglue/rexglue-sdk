@@ -488,6 +488,12 @@ void ParseControlFlowCondJmp(const xenos::ucode::ControlFlowCondJmpInstruction& 
                              ParsedJumpInstruction& instr);
 void ParseControlFlowAlloc(const xenos::ucode::ControlFlowAllocInstruction& cf, u32 cf_index,
                            bool is_vertex_shader, ParsedAllocInstruction& instr);
+
+/**
+ * @param previous_full_op Previous full fetch inherited by a mini fetch.
+ * @param instr Receives the parsed instruction.
+ * @return True when the fetch is a full one, so the next mini fetch inherits its parameters.
+ */
 bool ParseVertexFetchInstruction(const xenos::ucode::VertexFetchInstruction& op,
                                  const xenos::ucode::VertexFetchInstruction& previous_full_op,
                                  ParsedVertexFetchInstruction& instr);

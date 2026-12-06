@@ -1,6 +1,6 @@
 /**
  * @file        tests/unit/gpu/spirv_translator_test.cpp
- * @brief       SPIR-V translations of small hand written shaders.
+ * @brief       SPIR-V translations of small ucode shaders built in the test.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.
@@ -763,16 +763,14 @@ bool SelectsKillCondition(const std::vector<u32>& words) {
 
 }  // namespace
 
-REX_TEST_CASE("A scalar kill writes 1 when it kills and 0 when it doesn't",
-              "[gpu][shader][spirv]") {
+REX_TEST_CASE("A scalar kill writes 1 when it kills and 0 when it doesn't", "[gpu]") {
   // kills_eq r1.x, r0.w
   constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
   CHECK(SelectsKillCondition(
       TranslatePixelAlu({(1 << 8) | (0b0001 << 20) | (kKillsEq << 26), 0, u32{1} << 29})));
 }
 
-REX_TEST_CASE("A vector kill writes 1 when it kills and 0 when it doesn't",
-              "[gpu][shader][spirv]") {
+REX_TEST_CASE("A vector kill writes 1 when it kills and 0 when it doesn't", "[gpu]") {
   // kill_eq r1.x, r0, r1
   constexpr u32 kKillEq = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kKillEq);
   CHECK(SelectsKillCondition(TranslatePixelAlu(
@@ -780,20 +778,18 @@ REX_TEST_CASE("A vector kill writes 1 when it kills and 0 when it doesn't",
 }
 
 REX_TEST_CASE("A loop start skips a loop with a count of 0 before it pushes the loop stacks",
-              "[gpu][shader][spirv]") {
+              "[gpu]") {
   const LoopStartBranch branch = FindLoopStartBranch(TranslatePixelLoop());
   REQUIRE(branch.found);
   CHECK(branch.pushes_anywhere);
   CHECK_FALSE(branch.pushes_before_branch);
 }
 
-REX_TEST_CASE("Vertex fetch words outside the fetch constant's buffer read 0",
-              "[gpu][shader][spirv]") {
+REX_TEST_CASE("Vertex fetch words outside the fetch constant's buffer read 0", "[gpu]") {
   CHECK(CountWordsBoundedTo0(TranslateVertexFetch()) == 4);
 }
 
-REX_TEST_CASE("2x MSAA emulated as 4x takes guest sample 1 from host sample 3",
-              "[gpu][shader][spirv]") {
+REX_TEST_CASE("2x MSAA emulated as 4x takes guest sample 1 from host sample 3", "[gpu]") {
   // An empty pixel shader, exec_end 1, 0, translated for the fragment shader interlock.
   std::array<u32, 6> ucode{};
   ucode[0] = 1;
@@ -802,8 +798,7 @@ REX_TEST_CASE("2x MSAA emulated as 4x takes guest sample 1 from host sample 3",
         std::set<u32>{3});
 }
 
-REX_TEST_CASE("A pixel that may be killed begins the interlock before its depth test",
-              "[gpu][shader][spirv]") {
+REX_TEST_CASE("A pixel that may be killed begins the interlock before its depth test", "[gpu]") {
   // Exporting depth moves the depth test after the shader, and kills_eq can kill the pixel:
   // max oDepth.x, r0, r0 + kills_eq r0.w.
   constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
@@ -817,13 +812,13 @@ REX_TEST_CASE("A pixel that may be killed begins the interlock before its depth 
 }
 
 REX_TEST_CASE("The interlock sample mask after alpha to coverage is defined on every path",
-              "[gpu][shader][spirv]") {
+              "[gpu]") {
   CHECK(CheckPhis(TranslateInterlockColor0(false)).undominated_incoming == 0);
   CHECK(CheckPhis(TranslateInterlockColor0(true)).undominated_incoming == 0);
 }
 
 REX_TEST_CASE("Alpha to coverage changes the interlock sample mask with demote to helper",
-              "[gpu][shader][spirv]") {
+              "[gpu]") {
   CHECK(CheckPhis(TranslateInterlockColor0(true)).unused == 0);
 }
 

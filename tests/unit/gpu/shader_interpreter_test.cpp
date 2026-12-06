@@ -239,8 +239,7 @@ REX_TEST_CASE("Transcendental results are rounded to 21 mantissa bits, halfway a
   CHECK(ScalarBits(AluScalarOpcode::kRcp, 0.0f) == 0x7F800000u);
 }
 
-REX_TEST_CASE("Unsigned packed vertex fetches read each component from its own bits",
-              "[gpu][shader][interpreter]") {
+REX_TEST_CASE("Unsigned packed vertex fetches read each component from its own bits", "[gpu]") {
   using rex::xenos::VertexFormat;
   CHECK(RunVertexFetch({VertexFormat::k_8_8_8_8}, {0x44332211}) ==
         std::array<f32, 4>{0x11, 0x22, 0x33, 0x44});
@@ -265,7 +264,7 @@ REX_TEST_CASE("Unsigned packed vertex fetches read each component from its own b
 }
 
 REX_TEST_CASE("Normalized unsigned packed vertex fetches divide each component by its own maximum",
-              "[gpu][shader][interpreter]") {
+              "[gpu]") {
   using rex::xenos::VertexFormat;
   CHECK(RunVertexFetch({VertexFormat::k_8_8_8_8, false, true}, {0xFF330000}) ==
         std::array<f32, 4>{0.0f, 0.0f, 0x33 / 255.0f, 1.0f});
@@ -273,23 +272,21 @@ REX_TEST_CASE("Normalized unsigned packed vertex fetches divide each component b
         std::array<f32, 4>{0.0f, 0.0f, 1.0f, 1 / 3.0f});
 }
 
-REX_TEST_CASE("Signed packed vertex fetches read the first component from bit 0",
-              "[gpu][shader][interpreter]") {
+REX_TEST_CASE("Signed packed vertex fetches read the first component from bit 0", "[gpu]") {
   using rex::xenos::VertexFormat;
   CHECK(RunVertexFetch({VertexFormat::k_8_8_8_8, true}, {0x7F80FF01}) ==
         std::array<f32, 4>{1, -1, -128, 127});
   CHECK(RunVertexFetch({VertexFormat::k_16_16, true}, {0x8000FFFE})[0] == -2);
 }
 
-REX_TEST_CASE("aL is the counter of the loop that is running", "[gpu][shader][interpreter]") {
+REX_TEST_CASE("aL is the counter of the loop that is running", "[gpu]") {
   const std::array control_flow{LoopStart(3, 0), Exec(0, 1), LoopEnd(1, 0), Exec(0, 0, true)};
   const std::vector<std::array<u32, 3>> alu{CopyC0ToLoopRelative(0)};
   const std::array loops{LoopConstantValue{3, 5}};
   CHECK(WrittenTemps(RunLoops(control_flow, alu, loops)) == std::vector<u32>{5, 6, 7});
 }
 
-REX_TEST_CASE("Each loop frees its level of the loop stack when it ends",
-              "[gpu][shader][interpreter]") {
+REX_TEST_CASE("Each loop frees its level of the loop stack when it ends", "[gpu]") {
   const std::array control_flow{LoopStart(3, 0), Exec(0, 1),       LoopEnd(1, 0),   LoopStart(6, 1),
                                 Exec(0, 1),      LoopEnd(4, 1),    LoopStart(9, 2), Exec(0, 1),
                                 LoopEnd(7, 2),   LoopStart(12, 3), Exec(0, 1),      LoopEnd(10, 3),
@@ -300,8 +297,7 @@ REX_TEST_CASE("Each loop frees its level of the loop stack when it ends",
   CHECK(WrittenTemps(RunLoops(control_flow, alu, loops)) == std::vector<u32>{10, 20, 30, 40});
 }
 
-REX_TEST_CASE("A loop with a count of 0 takes no level of the loop stack",
-              "[gpu][shader][interpreter]") {
+REX_TEST_CASE("A loop with a count of 0 takes no level of the loop stack", "[gpu]") {
   const std::array control_flow{LoopStart(3, 0), Exec(0, 1),    LoopEnd(1, 0),   LoopStart(6, 1),
                                 Exec(0, 1),      LoopEnd(4, 1), Exec(0, 0, true)};
   const std::vector<std::array<u32, 3>> alu{CopyC0ToLoopRelative(0)};
@@ -309,8 +305,7 @@ REX_TEST_CASE("A loop with a count of 0 takes no level of the loop stack",
   CHECK(WrittenTemps(RunLoops(control_flow, alu, loops)) == std::vector<u32>{9});
 }
 
-REX_TEST_CASE("aL returns to the outer loop's counter when an inner loop ends",
-              "[gpu][shader][interpreter]") {
+REX_TEST_CASE("aL returns to the outer loop's counter when an inner loop ends", "[gpu]") {
   const std::array control_flow{LoopStart(7, 0), Exec(0, 1), LoopStart(5, 1), Exec(1, 1),
                                 LoopEnd(3, 1),   Exec(2, 1), LoopEnd(1, 0),   Exec(0, 0, true)};
   const std::vector<std::array<u32, 3>> alu{CopyC0ToLoopRelative(0), CopyC0ToLoopRelative(20),

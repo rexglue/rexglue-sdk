@@ -135,8 +135,7 @@ auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_ba
 
 }  // namespace
 
-REX_TEST_CASE("A resolve below 32 bpp takes the x offset left in the base's low bits",
-              "[gpu][resolve]") {
+REX_TEST_CASE("A resolve below 32 bpp takes the x offset left in the base's low bits", "[gpu]") {
   using rex::xenos::TextureFormat;
   for (auto [format, bpp_log2] :
        {std::pair(TextureFormat::k_8, 0u), std::pair(TextureFormat::k_5_6_5, 1u)}) {
@@ -209,8 +208,7 @@ REX_TEST_CASE("The normalized depth control of a never passing test is unchanged
   CHECK(normalized.zfunc == CompareFunction::kNever);
 }
 
-REX_TEST_CASE("A tile at a negative window offset keeps the viewport's size and scale",
-              "[gpu][draw_state]") {
+REX_TEST_CASE("A tile at a negative window offset keeps the viewport's size and scale", "[gpu]") {
   const auto tile_0 = ViewportWithWindowOffset(0);
   const auto tile_1 = ViewportWithWindowOffset(-608);
   CHECK(static_cast<rex::i32>(tile_0.xy_offset[0]) == 0);

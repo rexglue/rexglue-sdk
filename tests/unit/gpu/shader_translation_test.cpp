@@ -96,7 +96,7 @@ REX_TEST_CASE("A shader frees the translations it still holds", "[gpu][shader]")
   CHECK(g_destroyed == 3);
 }
 
-REX_TEST_CASE("An undefined fetch opcode makes the ucode invalid", "[gpu][shader]") {
+REX_TEST_CASE("An undefined fetch opcode makes the ucode invalid", "[gpu]") {
   // 0 is a vertex fetch; 1, 16 to 19 and 24 to 26 are the defined texture fetch opcodes.
   for (rex::u32 fetch_opcode : {2u, 15u, 20u, 31u}) {
     CAPTURE(fetch_opcode);
