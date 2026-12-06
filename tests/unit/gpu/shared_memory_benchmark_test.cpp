@@ -13,15 +13,21 @@
 
 #include <catch2/benchmark/catch_benchmark.hpp>
 
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <initializer_list>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
+#include <rex/guest.h>
 #include <rex/types.h>
 #include <rex/utility.h>
 
+#include "benchmark_pool.h"
 #include "fake_title_context.h"
 #include "gpu_test_doubles.h"
 #include "test_memory.h"
@@ -30,6 +36,7 @@ namespace {
 
 using rex::test::FakeTitleContext;
 using rex::test::TestSharedMemory;
+using rex::test::ThreadPool;
 
 struct Fixture {
   Fixture() { rex::test::ReleaseTestMemory(); }
@@ -54,10 +61,13 @@ struct Row {
   Work work;
 };
 
-/** Times body as one benchmark row and counts its calls, failures and work. */
+/**
+ * Times body as one benchmark row and counts its calls, failures and work. report_locks is false
+ * when other threads take the write-watch lock during the row.
+ */
 template <typename Body>
 Row TimeRow(std::string_view name, const TestSharedMemory& shared, const FakeTitleContext& title,
-            Body body) {
+            Body body, bool report_locks = true) {
   Row row;
   const Work before = CountWork(shared, title);
   BENCHMARK(std::string(name)) {
@@ -69,10 +79,15 @@ Row TimeRow(std::string_view name, const TestSharedMemory& shared, const FakeTit
   const Work after = CountWork(shared, title);
   row.work = {after.uploads - before.uploads, after.pages - before.pages,
               after.locks - before.locks};
-  const double locks_per_call =
-      row.calls ? static_cast<double>(row.work.locks) / static_cast<double>(row.calls) : 0.0;
-  WARN(name << ": " << row.calls << " calls, " << row.work.uploads << " uploads, " << row.work.pages
-            << " pages, " << locks_per_call << " write-watch locks per call");
+  if (report_locks) {
+    const double locks_per_call =
+        row.calls ? static_cast<double>(row.work.locks) / static_cast<double>(row.calls) : 0.0;
+    WARN(name << ": " << row.calls << " calls, " << row.work.uploads << " uploads, "
+              << row.work.pages << " pages, " << locks_per_call << " write-watch locks per call");
+  } else {
+    WARN(name << ": " << row.calls << " calls, " << row.work.uploads << " uploads, "
+              << row.work.pages << " pages");
+  }
   return row;
 }
 
@@ -317,4 +332,95 @@ REX_TEST_CASE_METHOD(Fixture, "Shared memory write invalidations with watched pa
     return watch_then_write(32);
   };
   CHECK(CountLeftoverWatches(shared, kBucket, {&watches, &elsewhere}) == 0);
+}
+REX_TEST_CASE_METHOD(Fixture, "Shared memory requests while other threads take write faults",
+                     "[gpu][xenos][shared_memory][benchmark]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  title.SetLockingWriteWatches(true);
+  TestSharedMemory shared(title);
+
+  constexpr int kFaultThreads = 3;
+  constexpr rex::u32 kRangeStart = 0x01000000;
+  constexpr rex::u32 kRangeLength = 0x10000;
+  constexpr rex::u32 kInvalidPage = 0x02000000;
+  const rex::u32 page_size = rex::u32{1} << shared.PageSizeLog2();
+  REQUIRE(shared.RequestRange(kRangeStart, kRangeLength));
+
+  // Each fault thread writes one page of its own block, a 4 MiB bucket apart from the others and
+  // far from the requested ranges, so no widening reaches them.
+  std::atomic<bool> stop{false};
+  std::array<std::atomic<rex::u64>, kFaultThreads> writes{};
+  ThreadPool pool(kFaultThreads, [&](int index, rex::test::Caller*) {
+    const rex::PhysicalRange page{0x10000000 + static_cast<rex::u32>(index) * 0x400000, page_size};
+    std::atomic<rex::u64>& count = writes[static_cast<size_t>(index)];
+    while (!stop.load(std::memory_order_acquire)) {
+      auto lock = shared.AcquireLock();
+      shared.OnPhysicalWrite(page, false);
+      count.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+  const rex::ScopeGuard stop_on_exit([&stop] { stop.store(true, std::memory_order_release); });
+
+  // A contended row starts once every fault thread has taken a fault.
+  const auto start_faults = [&] {
+    for (std::atomic<rex::u64>& count : writes) {
+      count.store(0, std::memory_order_relaxed);
+    }
+    stop.store(false, std::memory_order_release);
+    pool.Start();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (const std::atomic<rex::u64>& count : writes) {
+      while (count.load(std::memory_order_relaxed) == 0 &&
+             std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+      }
+    }
+  };
+  const auto stop_faults = [&](std::string_view row) {
+    stop.store(true, std::memory_order_release);
+    pool.Wait();
+    std::array<rex::u64, kFaultThreads> counts{};
+    for (size_t i = 0; i < counts.size(); ++i) {
+      counts[i] = writes[i].load(std::memory_order_relaxed);
+    }
+    WARN(row << ": the fault threads wrote " << counts[0] << ", " << counts[1] << " and "
+             << counts[2] << " times");
+    for (const rex::u64 count : counts) {
+      CHECK(count > 0);
+    }
+  };
+
+  rex::u64 baseline_calls = 0;
+  BENCHMARK("baseline: an empty call") {
+    return ++baseline_calls;
+  };
+  const auto request_valid = [&] { return shared.RequestRange(kRangeStart, kRangeLength); };
+  const Row valid = TimeRow("RequestRange, valid 64 KiB range, no faulting threads", shared, title,
+                            request_valid);
+  start_faults();
+  const Row valid_faults = TimeRow("RequestRange, valid 64 KiB range, 3 faulting threads", shared,
+                                   title, request_valid, false);
+  stop_faults("RequestRange, valid 64 KiB range, 3 faulting threads");
+
+  // The invalid page stays invalid after its upload, so every call uploads it again.
+  shared.mark_valid = false;
+  const auto request_invalid = [&] { return shared.RequestRange(kInvalidPage, page_size); };
+  const Row invalid = TimeRow("RequestRange, one invalid page, no faulting threads", shared, title,
+                              request_invalid);
+  start_faults();
+  const Row invalid_faults = TimeRow("RequestRange, one invalid page, 3 faulting threads", shared,
+                                     title, request_invalid, false);
+  stop_faults("RequestRange, one invalid page, 3 faulting threads");
+  WARN("the fault threads ran together for " << pool.GetOverlap() * 100.0 << " percent of a round");
+
+  for (const Row* row : {&valid, &valid_faults}) {
+    CHECK(row->failed == 0);
+    CHECK(row->work.uploads == 0);
+  }
+  for (const Row* row : {&invalid, &invalid_faults}) {
+    CHECK(row->failed == 0);
+    CHECK(row->work.uploads == row->calls);
+    CHECK(row->work.pages == row->calls);
+  }
 }
