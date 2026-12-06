@@ -98,16 +98,17 @@ class ShaderInterpreter {
      * specification.
      */
     i32 GetLoopAddress() const {
-      REX_ASSERT(loop_stack_depth && loop_stack_depth < 4);
-      if (!loop_stack_depth || loop_stack_depth >= 4) {
+      REX_ASSERT(loop_stack_depth != 0);
+      if (!loop_stack_depth) {
         return 0;
       }
-      xenos::LoopConstant loop_constant = loop_constants[loop_stack_depth];
-      return std::min(INT32_C(256),
-                      std::max(INT32_C(-256),
-                               static_cast<i32>(static_cast<i32>(loop_iterators[loop_stack_depth]) *
-                                                    loop_constant.step +
-                                                loop_constant.start)));
+      const u32 level = loop_stack_depth - 1;
+      xenos::LoopConstant loop_constant = loop_constants[level];
+      return std::min(
+          INT32_C(256),
+          std::max(INT32_C(-256),
+                   static_cast<i32>(static_cast<i32>(loop_iterators[level]) * loop_constant.step +
+                                    loop_constant.start)));
     }
   };
 
