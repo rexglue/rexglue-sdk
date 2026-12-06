@@ -11,9 +11,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <mutex>
+#include <string>
+#include <system_error>
 
 namespace rex {
 
@@ -63,12 +67,30 @@ bool IsGauge(size_t index) {
   return g_types[index] == CounterType::kGauge;
 }
 
-std::ofstream& CSVFile() {
-  static std::ofstream file;
-  return file;
+struct CSVLog {
+  std::ofstream file;
+  u64 frames = 0;
+  size_t columns = 0;
+  bool header_written = false;
+  bool overflow_warned = false;
+};
+
+CSVLog& CSV() {
+  static CSVLog log;
+  return log;
 }
 
-int g_csv_frame_count = 0;
+constinit std::mutex g_csv_mutex;
+constinit std::atomic<bool> g_csv_open{false};
+
+void CloseCSVLocked(CSVLog& csv) {
+  g_csv_open.store(false, std::memory_order_release);
+  if (csv.file.is_open()) {
+    csv.file.flush();
+    csv.file.close();
+  }
+  csv.file.clear();
+}
 
 }  // namespace
 
@@ -153,53 +175,76 @@ void InitCounters() {
     s.store(0, std::memory_order_relaxed);
 }
 
-void SetCSVLogPath(const std::string& path) {
-  auto& csv = CSVFile();
-  if (csv.is_open()) {
-    csv.close();
-  }
-  g_csv_frame_count = 0;
+void SetCSVLogPath(const std::filesystem::path& path) {
+  std::lock_guard lock(g_csv_mutex);
+  CSVLog& csv = CSV();
+  CloseCSVLocked(csv);
+  csv.frames = 0;
+  csv.columns = 0;
+  csv.header_written = false;
+  csv.overflow_warned = false;
 
   if (path.empty())
     return;
 
-  csv.open(rex::string::to_path(path), std::ios::out | std::ios::trunc);
-  if (!csv) {
-    REXLOG_WARN("perf: failed to open CSV log at {}", path);
+  if (path.has_parent_path()) {
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+  }
+  csv.file.open(path, std::ios::out | std::ios::trunc | std::ios::binary);
+  if (!csv.file) {
+    csv.file.clear();
+    REXLOG_WARN("perf: failed to open CSV log at {}", rex::string::PathToUTF8(path));
     return;
   }
-
-  const size_t count = CounterCount();
-  for (size_t i = 0; i < count; ++i) {
-    if (i > 0)
-      csv << ',';
-    csv << g_names[i].data();
-  }
-  csv << '\n';
+  g_csv_open.store(true, std::memory_order_release);
 }
 
 void WriteCSVFrame() {
-  auto& csv = CSVFile();
-  if (!csv.is_open())
+  if (!g_csv_open.load(std::memory_order_acquire))
+    return;
+  std::lock_guard lock(g_csv_mutex);
+  CSVLog& csv = CSV();
+  if (!csv.file.is_open())
     return;
 
   const size_t count = CounterCount();
-  for (size_t i = 0; i < count; ++i) {
-    if (i > 0)
-      csv << ',';
-    csv << std::format("{}", g_snapshot[i].load(std::memory_order_relaxed));
+  std::string row;
+  if (!csv.header_written) {
+    csv.columns = count;
+    csv.header_written = true;
+    row = "frame_index";
+    for (size_t i = 0; i < count; ++i) {
+      row += ',';
+      row += g_names[i].data();
+    }
+    row += '\n';
+  } else if (count > csv.columns && !csv.overflow_warned) {
+    csv.overflow_warned = true;
+    std::string names;
+    for (size_t i = csv.columns; i < count; ++i) {
+      if (!names.empty())
+        names += ", ";
+      names += g_names[i].data();
+    }
+    REXLOG_WARN("perf: counters registered after the first frame are not in the CSV: {}", names);
   }
-  csv << '\n';
 
-  if (++g_csv_frame_count % 60 == 0) {
-    csv.flush();
+  std::format_to(std::back_inserter(row), "{}", csv.frames);
+  for (size_t i = 0; i < csv.columns; ++i) {
+    std::format_to(std::back_inserter(row), ",{}", g_snapshot[i].load(std::memory_order_relaxed));
+  }
+  row += '\n';
+  csv.file.write(row.data(), static_cast<std::streamsize>(row.size()));
+
+  if (++csv.frames % 60 == 0) {
+    csv.file.flush();
   }
 }
 
 void CloseCSV() {
-  if (CSVFile().is_open()) {
-    CSVFile().close();
-  }
+  std::lock_guard lock(g_csv_mutex);
+  CloseCSVLocked(CSV());
 }
 
 }  // namespace rex::platform

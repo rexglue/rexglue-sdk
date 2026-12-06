@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstring>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -83,15 +84,21 @@ REX_API i64 GetSnapshotCounter(CounterID id);
 REX_API void InitCounters();
 
 /**
- * Closes any open CSV log and opens a new one with a header row of counter names.
+ * Closes any open CSV log and opens a new one, empty until the first frame. The frame index starts
+ * again at 0.
  *
- * @param path The CSV file path. Empty closes logging.
+ * @param path The CSV file path. Its folders are created. Empty closes logging.
  */
-REX_API void SetCSVLogPath(const std::string& path);
+REX_API void SetCSVLogPath(const std::filesystem::path& path);
 
-/** Appends a row of snapshot values to the CSV log. The file is flushed every 60 rows. */
+/**
+ * Appends a row of snapshot values to the CSV log, after its frame_index. The first row after an
+ * open writes the header, which fixes the columns to the counters registered by then. The file is
+ * flushed every 60 rows.
+ */
 REX_API void WriteCSVFrame();
 
+/** Flushes and closes the CSV log. */
 REX_API void CloseCSV();
 
 /** How the profiler formats the values of a plot, for REX_PROFILE_PLOT_CONFIG. */

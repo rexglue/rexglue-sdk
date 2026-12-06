@@ -124,3 +124,12 @@ To compare two setups on purpose, for example two compilers on one commit, name 
 ## Send the Result
 
 Send the CSV file to the person who requested the figures. The file holds no host name, user name or folder path. Every row repeats the machine columns, so files from several machines can be appended into one table.
+
+## Counters CSV
+
+A program built on the SDK can also write one row of performance counters for each frame while a title runs. Set `--perf.counters_csv=<file>` on its command line. The folders of the file are created. The counters exist in Debug and RelWithDebInfo builds only, so a Release build writes no CSV and logs a warning when the setting is given. Counters cost a little time in those builds, so take speed figures of the SDK itself from the Release benchmarks above.
+
+The first column is `frame_index`, which starts at 0. The other columns are the counters in the order they were registered. The header is written at the first frame and fixes the columns, so a counter registered later is not in the file, and the log names it.
+
+- `frame_time_us` is the time between two frame ends of the command processor, the interval between its swap packets. It is not the time from one present to the next. The first row has 0.
+- `fps` is a whole number.

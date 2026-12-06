@@ -9,10 +9,15 @@
  */
 
 #include "rex_test.h"
+#include "temp_folder.h"
 
+#include <algorithm>
 #include <cstring>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <vector>
 
 #include <rex/platform/perf.h>
 
@@ -20,6 +25,43 @@ using rex::platform::CounterID;
 using rex::platform::CounterType;
 using rex::platform::FindCounter;
 using rex::platform::RegisterCounter;
+
+namespace {
+
+/** Closes the counters CSV when a test ends, so its folder can be removed. */
+struct CSVCloser {
+  ~CSVCloser() { rex::platform::SetCSVLogPath({}); }
+};
+
+std::vector<std::string> ReadLines(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  std::vector<std::string> lines;
+  for (std::string line; std::getline(file, line);) {
+    lines.push_back(line);
+  }
+  return lines;
+}
+
+std::vector<std::string> SplitFields(const std::string& line) {
+  std::vector<std::string> fields(1);
+  for (const char c : line) {
+    if (c == ',') {
+      fields.emplace_back();
+    } else {
+      fields.back() += c;
+    }
+  }
+  return fields;
+}
+
+void WriteFrames(int count) {
+  for (int i = 0; i < count; ++i) {
+    rex::platform::ResetFrameCounters();
+    rex::platform::WriteCSVFrame();
+  }
+}
+
+}  // namespace
 
 REX_TEST_CASE("The frame counters are registered first", "[base][perf]") {
   CHECK(FindCounter("frame_time_us") == CounterID::kFrameTimeUs);
@@ -77,4 +119,62 @@ REX_TEST_CASE("A full counter table refuses a new name and still finds the other
   CHECK(FindCounter("frame_time_us") == CounterID::kFrameTimeUs);
   const auto again = RegisterCounter(names.front().c_str());
   CHECK(again);
+}
+
+REX_TEST_CASE(
+    "The counters CSV writes its header at the first frame with every counter registered by then",
+    "[base][perf]") {
+  rex::test::TempFolder folder("rex_counters_csv_");
+  const std::filesystem::path csv = folder.path / "run" / "counters.csv";
+  CSVCloser closer;
+  rex::platform::SetCSVLogPath(csv);
+  REQUIRE(std::filesystem::exists(csv));
+  const bool late = RegisterCounter("test_counter_csv_late").has_value();
+  if (!late) {
+    WARN("the counter table is full, so the late counter is not checked");
+  }
+  WriteFrames(2);
+  rex::platform::SetCSVLogPath({});
+
+  const std::vector<std::string> lines = ReadLines(csv);
+  REQUIRE(lines.size() == 3);
+  CHECK(lines[0].starts_with("frame_index,frame_time_us,fps"));
+  const std::vector<std::string> header = SplitFields(lines[0]);
+  CHECK(SplitFields(lines[1]).size() == header.size());
+  CHECK(SplitFields(lines[2]).size() == header.size());
+  CHECK(SplitFields(lines[1])[0] == "0");
+  CHECK(SplitFields(lines[2])[0] == "1");
+  if (late) {
+    CHECK(std::ranges::find(header, "test_counter_csv_late") != header.end());
+  }
+}
+
+REX_TEST_CASE("An empty counters CSV path writes nothing and a reopen starts at frame 0",
+              "[base][perf]") {
+  rex::test::TempFolder folder("rex_counters_csv_");
+  CSVCloser closer;
+  rex::platform::SetCSVLogPath({});
+  WriteFrames(1);
+
+  const std::filesystem::path unused = folder.path / "unused.csv";
+  rex::platform::SetCSVLogPath(unused);
+  rex::platform::SetCSVLogPath({});
+  CHECK(std::filesystem::file_size(unused) == 0);
+
+  const std::filesystem::path first = folder.path / "first.csv";
+  const std::filesystem::path second = folder.path / "second.csv";
+  rex::platform::SetCSVLogPath(first);
+  WriteFrames(3);
+  rex::platform::SetCSVLogPath(second);
+  WriteFrames(1);
+  rex::platform::SetCSVLogPath({});
+  WriteFrames(1);
+
+  const std::vector<std::string> first_lines = ReadLines(first);
+  REQUIRE(first_lines.size() == 4);
+  CHECK(SplitFields(first_lines[3])[0] == "2");
+  const std::vector<std::string> second_lines = ReadLines(second);
+  REQUIRE(second_lines.size() == 2);
+  CHECK(second_lines[0].starts_with("frame_index,"));
+  CHECK(SplitFields(second_lines[1])[0] == "0");
 }

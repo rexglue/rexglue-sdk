@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <filesystem>
+
 #include <rex/path_settings.h>
 #include <rex/setting.h>
 
@@ -32,6 +34,10 @@ class PerfSettings final : public SettingOwner {
   REX_SETTING(i32, alloc_stack_depth, 0,
               "Call stack frames Tracy records for each memory allocation, 0 for none",
               Range{0, 32});
+  REX_SETTING(std::filesystem::path, counters_csv, "",
+              "Per frame counters CSV written while the title runs, empty for none. Needs a build "
+              "with perf counters",
+              kInitOnly);
 };
 
 REX_API ClockSettings& GetClockSettings();
