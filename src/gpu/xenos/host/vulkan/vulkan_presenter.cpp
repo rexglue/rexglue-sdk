@@ -35,6 +35,9 @@
 #endif
 
 #include "gpu/xenos/host/present_policy.h"
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+#include <rex/platform/perf.h>
+#endif
 
 namespace rex {
 namespace gpu {
@@ -837,6 +840,22 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
       static_cast<u32>(swapchain_create_info.imageFormat),
       static_cast<u32>(swapchain_create_info.imageColorSpace),
       static_cast<u32>(swapchain_create_info.presentMode));
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  switch (swapchain_create_info.presentMode) {
+    case VK_PRESENT_MODE_IMMEDIATE_KHR:
+      rex::platform::SetRunInfo("present_mode", "immediate");
+      break;
+    case VK_PRESENT_MODE_MAILBOX_KHR:
+      rex::platform::SetRunInfo("present_mode", "mailbox");
+      break;
+    case VK_PRESENT_MODE_FIFO_RELAXED_KHR:
+      rex::platform::SetRunInfo("present_mode", "fifo_relaxed");
+      break;
+    default:
+      rex::platform::SetRunInfo("present_mode", "fifo");
+      break;
+  }
+#endif
 
   present_queue_family_out = queue_family_index_present;
   image_format_out = swapchain_create_info.imageFormat;

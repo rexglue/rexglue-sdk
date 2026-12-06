@@ -40,6 +40,9 @@
 #include <rex/math.h>
 #include <rex/bit.h>
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+#include <rex/platform/perf.h>
+#endif
 
 namespace rex::gpu::vulkan {
 
@@ -891,6 +894,10 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
   last_update_framebuffer_ = VK_NULL_HANDLE;
 
   InitializeCommon();
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  rex::platform::SetRunInfo("render_path",
+                            path_ == Path::kPixelShaderInterlock ? "fsi" : "host_rt");
+#endif
   return true;
 }
 

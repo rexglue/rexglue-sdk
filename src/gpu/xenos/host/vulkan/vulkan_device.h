@@ -143,6 +143,8 @@ class VulkanDevice : public rex::NonCopyable {
     // VK_KHR_driver_properties (#197, promoted to 1.2)
 
     VkDriverId driverID = static_cast<VkDriverId>(0);
+    char driverName[VK_MAX_DRIVER_NAME_SIZE] = {};
+    char driverInfo[VK_MAX_DRIVER_INFO_SIZE] = {};
 
     // VK_KHR_shader_float_controls (#198, promoted to 1.2)
 
