@@ -89,6 +89,48 @@ def test_mann_whitney_counts_ties_as_half():
     assert p == 1.0
 
 
+def test_mann_whitney_p_with_partial_ties():
+    # Midranks 1, 3, 3, 3, 5.5, 5.5. 6 of the 20 splits give U >= 8 or U <= 1.
+    u, p = mann_whitney_u([1, 2, 2], [2, 3, 3])
+    assert u == 8
+    assert abs(p - 6 / 20) < 1e-12
+
+
+def test_more_than_twelve_runs_is_a_usage_error(tmp_path, capsys):
+    paths_a = write_side(tmp_path, "a", [10] * 13)
+    paths_b = write_side(tmp_path, "b", [10] * 5)
+    assert main(["rextest", "--a", *paths_a, "--b", *paths_b]) == 1
+    assert "A has 13 runs" in capsys.readouterr().err
+
+
+def test_vary_with_a_column_outside_the_identity_set_is_a_usage_error(tmp_path, capsys):
+    paths_a = write_side(tmp_path, "a", [10] * 5)
+    paths_b = write_side(tmp_path, "b", [10] * 5)
+    assert main(["rextest", "--a", *paths_a, "--b", *paths_b, "--vary", "commit"]) == 1
+    assert "--vary takes one of" in capsys.readouterr().err
+
+
+def test_a_file_whose_rows_hold_two_runs_is_a_usage_error(tmp_path, capsys):
+    paths_a = write_side(tmp_path, "a", [10] * 5)
+    paths_b = write_side(tmp_path, "b", [10] * 5)
+    with open(paths_a[0], newline="", encoding="utf-8") as file:
+        rows = list(csv.DictReader(file))
+    rows[1]["run_utc"] = "2026-02-03T04:05:06Z"
+    with open(paths_a[0], "w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=SCHEMA2_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    assert main(["rextest", "--a", *paths_a, "--b", *paths_b]) == 1
+    assert "the run_utc column differs between rows" in capsys.readouterr().err
+
+
+def test_a_file_in_both_sides_is_a_usage_error(tmp_path, capsys):
+    paths_a = write_side(tmp_path, "a", [10] * 5)
+    paths_b = write_side(tmp_path, "b", [10] * 4) + paths_a[:1]
+    assert main(["rextest", "--a", *paths_a, "--b", *paths_b]) == 1
+    assert "a file is in both A and B" in capsys.readouterr().err
+
+
 def test_schema1_and_schema2_files_pair_on_common_columns(tmp_path, capsys):
     paths_a = write_side(tmp_path, "a", [10, 10, 10, 10, 10], schema=1)
     paths_b = write_side(tmp_path, "b", [10, 10, 10, 10, 10], schema=2, os_build="99999")
