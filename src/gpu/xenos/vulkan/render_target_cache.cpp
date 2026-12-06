@@ -3211,7 +3211,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                      (dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
                       dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA)) {
             if (source_color_format != dest_color_format) {
-              if (dest_color_format != xenos::ColorRenderTargetFormat::k_8_8_8_8) {
+              if (dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8) {
                 for (u32 i = 0; i < 3; ++i) {
                   source_color[0][i] = linear_to_pwl_gamma(source_color[0][i], true);
                 }
