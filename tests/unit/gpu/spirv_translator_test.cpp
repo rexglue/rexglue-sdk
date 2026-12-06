@@ -437,10 +437,6 @@ std::string NameString(const std::vector<u32>& words, size_t first, size_t end) 
   return name;
 }
 
-/**
- * Counts the accesses to the temporary registers or the float constants whose index is neither a
- * constant nor bounded: a select on an unsigned less than comparison.
- */
 u32 CountUnboundedRelativeAccesses(const std::vector<u32>& words) {
   constexpr u32 kOpName = 5;
   constexpr u32 kOpConstant = 43;
@@ -474,7 +470,6 @@ u32 CountUnboundedRelativeAccesses(const std::vector<u32>& words) {
     } else if (opcode == kOpSelect && unsigned_less.contains(words[i + 3])) {
       bounded.insert(words[i + 2]);
     } else if (opcode == kOpAccessChain && count >= 5) {
-      // Registers index the array directly; float constants go through the block member first.
       size_t index_word = 0;
       if (registers && words[i + 3] == registers) {
         index_word = i + 4;
@@ -675,7 +670,6 @@ REX_TEST_CASE("Alpha to coverage changes the interlock sample mask with demote t
 
 REX_TEST_CASE("Relative register and constant indices are bounded before they index",
               "[gpu][shader][spirv]") {
-  // max r[1 + aL], c[5 + a0], r[2 + aL]
   for (rex::xenos::ShaderType type :
        {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
     std::array<u32, 6> ucode{};

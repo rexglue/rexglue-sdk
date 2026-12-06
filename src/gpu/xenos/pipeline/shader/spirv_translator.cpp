@@ -490,7 +490,6 @@ void SPIRVShaderTranslator::StartTranslation() {
         builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_float3,
                                  "xe_var_tfetch_gradients_v", const_float3_0);
     if (GetRegisterCount()) {
-      // A relative store past the registers goes to one more register that nothing reads.
       u32 register_array_size =
           GetRegisterCount() + (GetCurrentShader().HasRegisterDynamicAddressing() ? 1 : 0);
       spv::Id type_register_array =
@@ -3176,7 +3175,6 @@ spv::Id SPIRVShaderTranslator::LoadOperandStorage(const InstructionOperand& oper
       GetStorageAddressingIndex(operand.storage_addressing_mode, operand.storage_index,
                                 operand.storage_source == InstructionStorageSource::kConstantFloat);
   StartNewBlockIfTerminated();
-  // A relative index outside the register or constant file reads 0.
   spv::Id index_in_range = spv::NoResult;
   if (operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
     u32 index_count;
@@ -3317,7 +3315,6 @@ void SPIRVShaderTranslator::StoreResult(const InstructionResult& result, spv::Id
       spv::Id register_index =
           GetStorageAddressingIndex(result.storage_addressing_mode, result.storage_index);
       if (result.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
-        // Past the registers, write the extra register that nothing reads.
         register_index =
             builder_->createBinOp(spv::OpBitwiseAnd, type_int, register_index,
                                   builder_->makeIntConstant(xenos::kMaxShaderTempRegisters - 1));
