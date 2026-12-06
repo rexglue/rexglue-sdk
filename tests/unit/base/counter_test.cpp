@@ -12,14 +12,19 @@
 #include "temp_folder.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
 
 #include <rex/platform/perf.h>
+#include <rex/types.h>
+
+#include "base/core_settings.h"
 
 using rex::platform::CounterID;
 using rex::platform::CounterType;
@@ -177,4 +182,34 @@ REX_TEST_CASE("An empty counters CSV path writes nothing and a reopen starts at 
   REQUIRE(second_lines.size() == 2);
   CHECK(second_lines[0].starts_with("frame_index,"));
   CHECK(SplitFields(second_lines[1])[0] == "0");
+}
+
+REX_TEST_CASE("The counters CSV ends at the frame that meets the run limit", "[base][perf]") {
+  struct LimitReset {
+    ~LimitReset() {
+      try {
+        (void)rex::GetPerfSettings().exit_after_frames.Reset();
+      } catch (const std::exception& error) {
+        std::fprintf(stderr, "run limit setting reset failed, %s\n", error.what());
+      }
+      rex::platform::detail::ResetRunLimit();
+    }
+  } limit_reset;
+  REQUIRE(rex::GetPerfSettings().exit_after_frames.SetText(rex::SettingLayer::kRuntime, "3"));
+  rex::platform::detail::ResetRunLimit();
+
+  rex::test::TempFolder folder("rex_counters_csv_");
+  const std::filesystem::path csv = folder.path / "limit.csv";
+  CSVCloser closer;
+  rex::platform::SetCSVLogPath(csv);
+  for (rex::u64 i = 0; i < 6; ++i) {
+    WriteFrames(1);
+    rex::platform::detail::OnRunFrameEndAt(i * 16'000'000);
+  }
+  rex::platform::CloseCSV();
+
+  const std::vector<std::string> lines = ReadLines(csv);
+  REQUIRE(lines.size() == 4);
+  CHECK(lines[0].starts_with("frame_index,"));
+  CHECK(SplitFields(lines[3])[0] == "2");
 }

@@ -134,9 +134,11 @@ The first column is `frame_index`, which starts at 0. The other columns are the 
 - `frame_time_us` is the time between two frame ends of the command processor, the interval between its swap packets. It is not the time from one present to the next. The first row has 0.
 - `fps` is a whole number.
 
+With `--perf.exit_after_seconds` or `--perf.exit_after_frames` the CSV is closed at the frame that meets the limit, so that frame is the last row, and the program then stops with exit code 0. Frames drawn while it shuts down are not written. With `--perf.exit_after_frames=<n>` alone the file has `n` rows.
+
 ### Run info
 
-Beside the CSV the program writes `<file>.info`, for example `counters.csv.info`. It is a CSV with the columns `key` and `value` that says how the run was set up, so two runs can be checked before they are compared. It is written at the first frame, once the graphics settings exist, and again when the program closes if anything changed. It holds these rows, in this order:
+Beside the CSV the program writes `<file>.info`, for example `counters.csv.info`. It is a CSV with the columns `key` and `value` that says how the run was set up, so two runs can be checked before they are compared. It is written at the first frame, once the graphics settings exist, and again when the CSV closes, at the run limit or when the program closes, if anything changed. It holds these rows, in this order:
 
 - `schema`, 1 for this layout.
 - `build`, the build stamp of the SDK, with its version, platform, configuration and configure time.

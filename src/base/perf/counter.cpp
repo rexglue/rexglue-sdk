@@ -371,6 +371,8 @@ void CountRunFrame(u64 now_ns) {
     return;
   REXLOG_INFO("perf: run limit reached after {} frames and {:.1f} s", g_run_limit.GetFrames(),
               g_run_limit.GetElapsedSeconds());
+  // The limit frame is the last CSV row; shutdown frames are not measured.
+  CloseCSV();
   if (const RunLimitHandler handler = g_run_limit_handler.load(std::memory_order_acquire)) {
     handler();
   }

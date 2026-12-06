@@ -110,7 +110,10 @@ REX_API void CloseCSV();
  */
 REX_API void SetRunInfo(std::string_view key, std::string_view value);
 
-/** A function the run limit calls once when perf.exit_after_seconds and _frames are met. */
+/**
+ * A function the run limit calls once when perf.exit_after_seconds and _frames are met. The CSV
+ * log is closed before the call, so its last row is the frame that met the limit.
+ */
 using RunLimitHandler = void (*)();
 
 /**
