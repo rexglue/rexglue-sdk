@@ -30,6 +30,7 @@
 #include <format>
 
 #include <rex/assert.h>
+#include <rex/chrono.h>
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
 #include <rex/platform/file.h>
@@ -363,6 +364,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
                                 sizeof(shader_storage_file_header));
   }
 
+  u64 shader_translation_start = rex::Clock::GetHostTickCount();
+  size_t shaders_translated = 0;
   for (const std::pair<u64, u64>& translation_needed : shader_translations_needed) {
     auto shader_it = shaders_.find(translation_needed.first);
     if (shader_it == shaders_.end()) {
@@ -376,14 +379,22 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
     bool translation_is_new = false;
     auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
         shader->GetOrCreateTranslation(translation_needed.second, &translation_is_new));
-    if (!translation->IsTranslated() &&
-        !TranslateAnalyzedShader(*shader_translator_, *translation)) {
-      if (translation_is_new) {
+    if (!translation->IsTranslated()) {
+      if (TranslateAnalyzedShader(*shader_translator_, *translation)) {
+        ++shaders_translated;
+      } else if (translation_is_new) {
         shader->DestroyTranslation(translation_needed.second);
       }
     }
   }
+  if (!shader_translations_needed.empty()) {
+    REXGPU_INFO("Translated {} shaders from the Vulkan storage in {} milliseconds",
+                shaders_translated,
+                (rex::Clock::GetHostTickCount() - shader_translation_start) * 1000 /
+                    rex::Clock::GetHostTickFrequency());
+  }
 
+  u64 pipeline_creation_start = rex::Clock::GetHostTickCount();
   std::vector<PipelineCreationArguments> pipeline_creations;
   pipeline_creations.reserve(pipeline_stored_descriptions.size());
   for (const PipelineStoredDescription& pipeline_stored_description :
@@ -476,8 +487,11 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
       }
     }
 
-    REXGPU_INFO("Created {} graphics pipelines from Vulkan storage ({} requested)",
-                created_pipeline_count.load(), pipeline_creations.size());
+    REXGPU_INFO(
+        "Created {} graphics pipelines from Vulkan storage ({} requested) in {} milliseconds",
+        created_pipeline_count.load(), pipeline_creations.size(),
+        (rex::Clock::GetHostTickCount() - pipeline_creation_start) * 1000 /
+            rex::Clock::GetHostTickFrequency());
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
       startup_loading_ = false;
