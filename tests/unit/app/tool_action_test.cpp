@@ -480,6 +480,20 @@ REX_TEST_CASE("A tool run writes no log line to stdout and warnings to stderr", 
   CHECK(rex::test::CountOf(capture.Err(), "tool info line") == 0);
 }
 
+REX_TEST_CASE("A successful tool run writes nothing to stderr", "[app]") {
+  rex::test::TempFolder streams("rex_tool_quiet_streams_");
+  ToolApp app;
+  rex::test::StreamCapture capture(streams.path);
+  REQUIRE(capture.IsStarted());
+  const bool started = static_cast<bool>(app.Init(Args({"--write-docs"})));
+  const int code = app.Shutdown();
+  capture.Stop();
+  REQUIRE(started);
+  CHECK(code == 0);
+  CHECK(capture.Err().empty());
+  CHECK(capture.Out().empty());
+}
+
 REX_TEST_CASE("A tool run writes a reported error to stderr once", "[app]") {
   BoxScope boxes;
   rex::test::TempFolder streams("rex_tool_streams_");

@@ -423,6 +423,11 @@ Result<void> App::Init(const CLIArgList& args) {
       return rejected(*tool_error);
     }
     state.input = factory.Get<rex::hid::IInputSystem>();
+    if (state.tool && state.input) {
+      if (auto none = state.input->GetSettings().drivers.SetText(SettingLayer::kLock, ""); !none) {
+        return failed("tool run", none.error());
+      }
+    }
     state.audio = factory.Get<rex::apu::IAudioSystem>();
     state.graphics = factory.Get<rex::gpu::IGraphicsSystem>();
     state.graphics_control = private_factory.Get<gpu::IGraphicsControl>();
