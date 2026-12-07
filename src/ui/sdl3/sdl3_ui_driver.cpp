@@ -4,8 +4,10 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include <SDL3/SDL.h>
 
@@ -142,6 +144,7 @@ struct SDL3UIDriver::State {
   i32 mode_width = 0;
   i32 mode_height = 0;
   i32 monitor = 0;
+  std::optional<std::pair<int, int>> kept_size;
   bool has_focus = false;
   bool text_input = false;
   bool quit_requested = false;
@@ -215,6 +218,27 @@ struct SDL3UIDriver::State {
                mode.refresh_rate, static_cast<u32>(display));
   }
 
+  void ApplySize(int width, int height) {
+    const SDL_WindowFlags flags = SDL_GetWindowFlags(window);
+    if ((flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED)) != 0) {
+      kept_size = std::pair{width, height};
+      return;
+    }
+    kept_size.reset();
+    if ((flags & SDL_WINDOW_MAXIMIZED) != 0) {
+      SDL_RestoreWindow(window);
+      SDL_SyncWindow(window);
+    }
+    SDL_SetWindowSize(window, width, height);
+  }
+
+  void ApplyKeptSize() {
+    if (window && kept_size) {
+      const auto [width, height] = *kept_size;
+      ApplySize(width, height);
+    }
+  }
+
   void Deliver(const UIEvent& event) const {
     if (listener) {
       listener->OnUIEvent(event);
@@ -257,10 +281,15 @@ struct SDL3UIDriver::State {
         break;
       }
       case SDL_EVENT_WINDOW_RESTORED: {
+        ApplyKeptSize();
         UIEvent e(UIEvent::Type::kRestored);
         Deliver(e);
         break;
       }
+      case SDL_EVENT_WINDOW_MAXIMIZED:
+      case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+        ApplyKeptSize();
+        break;
       case SDL_EVENT_WINDOW_CLOSE_REQUESTED: {
         UIEvent e(UIEvent::Type::kClose);
         Deliver(e);
@@ -533,6 +562,7 @@ void SDL3UIDriver::CloseUIWindow() {
   if (s.window) {
     SDL_DestroyWindow(s.window);
     s.window = nullptr;
+    s.kept_size.reset();
     s.window_id = 0;
     s.has_focus = false;
   }
@@ -549,11 +579,9 @@ void SDL3UIDriver::SetTitle(std::string_view title) {
 
 void SDL3UIDriver::SetSize(u32 width, u32 height) {
   State& s = *state_;
-  if (!s.window || (SDL_GetWindowFlags(s.window) &
-                    (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED))) {
-    return;
+  if (s.window) {
+    s.ApplySize(static_cast<int>(width), static_cast<int>(height));
   }
-  SDL_SetWindowSize(s.window, static_cast<int>(width), static_cast<int>(height));
 }
 
 void SDL3UIDriver::SetLimits(u32 min_width, u32 min_height, AspectRatio ratio) {
@@ -593,6 +621,10 @@ void SDL3UIDriver::SetFullscreen(bool fullscreen, bool exclusive, i32 monitor, u
   }
   s.ApplyFullscreenMode();
   SDL_SetWindowFullscreen(s.window, fullscreen);
+  if (!fullscreen && s.kept_size) {
+    SDL_SyncWindow(s.window);
+    s.ApplyKeptSize();
+  }
 }
 
 void SDL3UIDriver::RaiseWindow() {

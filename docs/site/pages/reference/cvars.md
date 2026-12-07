@@ -332,15 +332,15 @@ Every program has these settings. Declared by [`UISettings`](../devices/ui.md).
 |---|---|---|---|---|
 | `ui.driver` | `string` | `"sdl3"` | init only | UI driver, `sdl3` or `none`. The driver loads only for an app that requires a UI. `none` runs headless and fails in an app that requires a UI, such as a `TitleApp`. |
 | `ui.title` | `string` | `""` |  | Empty uses the program name and the build label. |
-| `ui.window_width` | `i32` | `0` |  | 0 uses the video mode width. 0 to 16384. |
-| `ui.window_height` | `i32` | `0` |  | 0 uses the video mode height. 0 to 16384. |
+| `ui.window_width` | `i32` | `0` |  | 0 uses the width of `ui.resolution`, or the video mode width when it is empty. 0 to 16384. |
+| `ui.window_height` | `i32` | `0` |  | 0 uses the height of `ui.resolution`, or the video mode height when it is empty. 0 to 16384. |
 | `ui.fullscreen` | `bool` | `true` |  | Fullscreen. |
 | `ui.fullscreen_exclusive` | `bool` | `false` |  | Exclusive instead of borderless fullscreen. |
 | `ui.monitor` | `i32` | `0` |  | Display index. 0 to 16. |
 | `ui.min_width` | `i32` | `0` |  | Smallest window width. 0 to 16384. |
 | `ui.min_height` | `i32` | `0` |  | Smallest window height. 0 to 16384. |
 | `ui.aspect_ratio` | `string` | `"stretch"` |  | Shape that the window keeps when resized. `stretch` keeps no fixed shape, and the other values are the ratios `4:3`, `5:4`, `3:2`, `16:10`, `16:9`, `21:9` or `32:9`. |
-| `ui.resolution` | `string` | `""` |  | One value for both the window size and the video mode, which is the display mode that the console reports to the game. A preset such as `720p`, `1080p` or `4k`, or `WxH` such as `1920x1080`. Empty uses the `ui.window_*` and `ui.video_mode_*` settings. |
+| `ui.resolution` | `string` | `""` |  | One value for both the window size and the video mode, which is the display mode that the console reports to the game. A preset such as `720p`, `1080p` or `4k`, or `WxH` such as `1920x1080`. The window uses it only while `ui.window_width` or `ui.window_height` is 0. Empty uses the `ui.window_*` and `ui.video_mode_*` settings. |
 | `ui.video_mode_width` | `i32` | `1280` | requires restart | Width of the video mode that the console reports to the game. 640 to 4095. |
 | `ui.video_mode_height` | `i32` | `720` | requires restart | Height of the video mode that the console reports to the game. 480 to 4095. |
 | `ui.video_mode_refresh_rate` | `f64` | `60.0` | requires restart | Refresh rate of the video mode that the console reports to the game. 24.0 to 240.0. |

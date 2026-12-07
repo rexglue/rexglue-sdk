@@ -54,7 +54,7 @@ void UISystem::State::WatchWindowSettings() {
   const auto apply_size = [this] {
     i32 width = 0;
     i32 height = 0;
-    if (!ui::detail::ResolveConfiguredSize(owner.GetSettings(), width, height) || width <= 0 ||
+    if (!ui::detail::ResolveWindowSize(owner.GetSettings(), width, height) || width <= 0 ||
         height <= 0) {
       return;
     }

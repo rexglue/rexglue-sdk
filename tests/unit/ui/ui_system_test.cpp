@@ -273,6 +273,52 @@ REX_TEST_CASE("window settings apply live", "[ui]") {
   app.Shutdown();
 }
 
+REX_TEST_CASE("the window opens at the window size when a resolution preset is set", "[ui]") {
+  UIApp app;
+  app.configure = [](rex::ui::IUISystem& ui) {
+    CHECK(ui.GetSettings().resolution.SetText(rex::SettingLayer::kTitle, "1080p"));
+    CHECK(ui.GetSettings().window_width.SetText(rex::SettingLayer::kTitle, "1600"));
+    CHECK(ui.GetSettings().window_height.SetText(rex::SettingLayer::kTitle, "900"));
+  };
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  REQUIRE(ui.HasWindow());
+  CHECK(g_ui.width == 1600);
+  CHECK(g_ui.height == 900);
+  CHECK(ui.GetVideoMode().width == 1920);
+  CHECK(ui.GetVideoMode().height == 1080);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a window size write resizes the window and a resolution preset write does not",
+              "[ui]") {
+  UIApp app;
+  app.configure = [](rex::ui::IUISystem& ui) {
+    CHECK(ui.GetSettings().resolution.SetText(rex::SettingLayer::kTitle, "1080p"));
+    CHECK(ui.GetSettings().window_width.SetText(rex::SettingLayer::kTitle, "1600"));
+    CHECK(ui.GetSettings().window_height.SetText(rex::SettingLayer::kTitle, "900"));
+  };
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  REQUIRE(ui.HasWindow());
+  REQUIRE(ui.GetSettings().window_width.SetText(rex::SettingLayer::kRuntime, "1280"));
+  REQUIRE(ui.GetSettings().window_height.SetText(rex::SettingLayer::kRuntime, "720"));
+  app.Pump();
+  CHECK(g_ui.width == 1280);
+  CHECK(g_ui.height == 720);
+  CHECK(ui.GetVideoMode().width == 1920);
+  CHECK(ui.GetVideoMode().height == 1080);
+  const int calls = g_ui.set_size_calls;
+  REQUIRE(ui.GetSettings().resolution.SetText(rex::SettingLayer::kRuntime, "4k"));
+  app.Pump();
+  CHECK(g_ui.set_size_calls == calls);
+  CHECK(g_ui.width == 1280);
+  CHECK(g_ui.height == 720);
+  CHECK(ui.GetVideoMode().width == 3840);
+  CHECK(ui.GetVideoMode().height == 2160);
+  app.Shutdown();
+}
+
 REX_TEST_CASE("events reach input and listeners", "[ui]") {
   UIApp app;
   REQUIRE(app.Start());

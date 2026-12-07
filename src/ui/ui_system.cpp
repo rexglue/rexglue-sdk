@@ -273,7 +273,7 @@ void UISystem::State::OpenWindow() {
   config.title = window_title.empty() ? std::string("ReXGlue") : window_title;
   i32 width = 1280;
   i32 height = 720;
-  const bool sized = ui::detail::ResolveConfiguredSize(owner.GetSettings(), width, height);
+  const bool sized = ui::detail::ResolveWindowSize(owner.GetSettings(), width, height);
   config.width = static_cast<u32>(std::max(width, 1));
   config.height = static_cast<u32>(std::max(height, 1));
   const AppliedLimits limits = ResolveLimits();

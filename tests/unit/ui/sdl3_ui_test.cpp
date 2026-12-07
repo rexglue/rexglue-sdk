@@ -52,6 +52,14 @@ struct Fixture {
   rex::ModuleGroup group;
 };
 
+rex::ui::WindowConfig NormalWindow() {
+  rex::ui::WindowConfig config;
+  config.width = 640;
+  config.height = 480;
+  config.fullscreen = false;
+  return config;
+}
+
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "the video driver setting is ui.sdl.video_driver with an alias",
@@ -102,5 +110,54 @@ REX_TEST_CASE_METHOD(Fixture, "a window is resizable and scaled", "[ui][sdl3]") 
   CHECK((flags & SDL_WINDOW_RESIZABLE) != 0);
   CHECK((flags & SDL_WINDOW_HIGH_PIXEL_DENSITY) != 0);
   CHECK((flags & SDL_WINDOW_VULKAN) == 0);
+  driver->Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a size set on a normal window resizes it", "[ui][sdl3]") {
+  auto driver = Create();
+  REQUIRE(driver);
+  REQUIRE(REX_SETTINGS()
+              .SetText(rex::SettingLayer::kTitle, "ui.sdl.video_driver", "offscreen")
+              .has_value());
+  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
+  REQUIRE(driver->Initialize(context).has_value());
+  if (!driver->HasDisplay()) {
+    driver->Shutdown();
+    SKIP("no display is available");
+  }
+  REQUIRE(driver->OpenWindow(NormalWindow()).has_value());
+  driver->SetSize(800, 600);
+  CHECK(driver->GetWindowSize().width_px == 800);
+  CHECK(driver->GetWindowSize().height_px == 600);
+  driver->Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a size set in fullscreen applies when fullscreen ends",
+                     "[ui][sdl3]") {
+  auto driver = Create();
+  REQUIRE(driver);
+  REQUIRE(REX_SETTINGS()
+              .SetText(rex::SettingLayer::kTitle, "ui.sdl.video_driver", "offscreen")
+              .has_value());
+  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
+  REQUIRE(driver->Initialize(context).has_value());
+  if (!driver->HasDisplay()) {
+    driver->Shutdown();
+    SKIP("no display is available");
+  }
+  REQUIRE(driver->OpenWindow(NormalWindow()).has_value());
+  driver->SetFullscreen(true, false, 0, 0, 0);
+  int count = 0;
+  SDL_Window** windows = SDL_GetWindows(&count);
+  REQUIRE(windows != nullptr);
+  REQUIRE(count > 0);
+  SDL_Window* window = windows[0];
+  SDL_free(static_cast<void*>(windows));
+  REQUIRE((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0);
+  driver->SetSize(800, 600);
+  driver->SetFullscreen(false, false, 0, 0, 0);
+  CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) == 0);
+  CHECK(driver->GetWindowSize().width_px == 800);
+  CHECK(driver->GetWindowSize().height_px == 600);
   driver->Shutdown();
 }

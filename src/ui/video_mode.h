@@ -18,7 +18,8 @@
 
 namespace rex::ui::detail {
 
-bool ResolveConfiguredSize(const UISettings& ui, i32& width_out, i32& height_out);
+bool ResolveWindowSize(const UISettings& ui, i32& width_out, i32& height_out);
+bool ResolveVideoModeSize(const UISettings& ui, i32& width_out, i32& height_out);
 void ResolveModeSize(const UISettings& ui, u32& width_out, u32& height_out);
 AspectRatio ParseAspectRatio(std::string_view text);
 
