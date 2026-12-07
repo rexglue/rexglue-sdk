@@ -61,7 +61,7 @@ bool ChordModifiersMatch(const KeyChord& chord, KeyModifiers held) {
     chord.modifiers |= prefix->mod;
     rest.remove_prefix(plus + 1);
   }
-  chord.key = ParseVirtualKey(rest);
+  chord.key = rest == "Ctrl" ? VirtualKey::kControl : ParseVirtualKey(rest);
   if (chord.key == VirtualKey::kNone) {
     return Err<KeyChord>(ErrorCategory::kConfig,
                          std::format("no key named '{}' in '{}'", rest, text));

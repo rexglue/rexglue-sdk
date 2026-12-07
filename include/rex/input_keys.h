@@ -560,8 +560,9 @@ struct KeyChord {
 
 /**
  * Parses a chord such as "F3", "Shift+Up" or "Ctrl+Alt+K". The prefixes Shift, Ctrl, Control and
- * Alt come in any order, then exactly one key name that ParseVirtualKey accepts. A modifier key
- * alone, such as "Shift", is a key. Names are case sensitive. An empty string is the unbound chord.
+ * Alt come in any order, then exactly one key name that ParseVirtualKey accepts, or Ctrl for
+ * Control. A modifier key alone, such as "Shift" or "Ctrl", is a key. Names are case sensitive. An
+ * empty string is the unbound chord.
  *
  * @return The chord, or ErrorCategory::kConfig naming text when the key is unknown, missing or
  *         also named as a prefix.

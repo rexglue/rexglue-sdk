@@ -109,12 +109,13 @@ REX_TEST_CASE("A modifier key alone is a key", "[hid][key_chord]") {
   CHECK(*ParseKeyChord("Control") == KeyChord{VirtualKey::kControl, KeyModifiers::kNone});
   CHECK(*ParseKeyChord("Alt") == KeyChord{VirtualKey::kMenu, KeyModifiers::kNone});
   CHECK(*ParseKeyChord("Ctrl+Alt") == KeyChord{VirtualKey::kMenu, KeyModifiers::kCtrl});
+  CHECK(*ParseKeyChord("Ctrl") == KeyChord{VirtualKey::kControl, KeyModifiers::kNone});
   CHECK(KeyChordToString({VirtualKey::kShift, KeyModifiers::kNone}) == "Shift");
-  CHECK_FALSE(ParseKeyChord("Ctrl"));
 }
 
 REX_TEST_CASE("A modifier named as a prefix and as the key is an error", "[hid][key_chord]") {
-  constexpr std::array<std::string_view, 3> kTwice = {"Shift+Shift", "Ctrl+Control", "Alt+Alt"};
+  constexpr std::array<std::string_view, 4> kTwice = {"Shift+Shift", "Ctrl+Control", "Ctrl+Ctrl",
+                                                      "Alt+Alt"};
   for (const auto text : kTwice) {
     INFO(text);
     auto chord = ParseKeyChord(text);
