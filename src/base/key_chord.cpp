@@ -23,11 +23,24 @@ constexpr auto kModifierPrefixes = std::to_array<ModifierPrefix>({
     {"Alt", KeyModifiers::kAlt},
 });
 
-bool IsModifierKey(VirtualKey key) {
-  return key == VirtualKey::kShift || key == VirtualKey::kControl || key == VirtualKey::kMenu;
+}  // namespace
+
+KeyModifiers GetKeyModifier(VirtualKey key) {
+  switch (key) {
+    case VirtualKey::kShift:
+      return KeyModifiers::kShift;
+    case VirtualKey::kControl:
+      return KeyModifiers::kCtrl;
+    case VirtualKey::kMenu:
+      return KeyModifiers::kAlt;
+    default:
+      return KeyModifiers::kNone;
+  }
 }
 
-}  // namespace
+bool ChordModifiersMatch(const KeyChord& chord, KeyModifiers held) {
+  return chord.modifiers == (held & ~GetKeyModifier(chord.key));
+}
 
 [[nodiscard]] Result<KeyChord> ParseKeyChord(std::string_view text) {
   if (text.empty()) {
@@ -48,14 +61,15 @@ bool IsModifierKey(VirtualKey key) {
     chord.modifiers |= prefix->mod;
     rest.remove_prefix(plus + 1);
   }
-  chord.key = ParseVirtualKey(rest);
+  chord.key = rest == "Ctrl" ? VirtualKey::kControl : ParseVirtualKey(rest);
   if (chord.key == VirtualKey::kNone) {
     return Err<KeyChord>(ErrorCategory::kConfig,
                          std::format("no key named '{}' in '{}'", rest, text));
   }
-  if (IsModifierKey(chord.key)) {
+  if (const KeyModifiers own = GetKeyModifier(chord.key);
+      own != KeyModifiers::kNone && HasFlags(chord.modifiers, own)) {
     return Err<KeyChord>(ErrorCategory::kConfig,
-                         std::format("'{}' is only a modifier and needs a key", text));
+                         std::format("'{}' names its modifier twice", text));
   }
   return chord;
 }

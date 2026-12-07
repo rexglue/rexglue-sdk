@@ -562,6 +562,45 @@ REX_TEST_CASE("a key binding written at run time moves the pad stick", "[hid][ke
   app.Shutdown();
 }
 
+REX_TEST_CASE("a modifier bound alone presses its button and leaves other keys plain",
+              "[hid][keybind]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "none";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_x", "Shift"));
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kShift);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kW);
+  app.Pump();
+  auto reading = input.GetState(0);
+  REQUIRE(reading.has_value());
+  CHECK((reading->state.buttons & rex::hid::kPadX) != 0);
+  CHECK(reading->state.thumb_ly == INT16_MAX);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a modifier bound alone leaves the chords that name it to their own buttons",
+              "[hid][keybind]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "none";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_x", "Shift"));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_dpad_up", "Shift+Up"));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_rstick_up", "Up"));
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kShift);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kUp);
+  app.Pump();
+  auto reading = input.GetState(0);
+  REQUIRE(reading.has_value());
+  CHECK((reading->state.buttons & rex::hid::kPadDPadUp) != 0);
+  CHECK((reading->state.buttons & rex::hid::kPadX) != 0);
+  CHECK(reading->state.thumb_ry == 0);
+  app.Shutdown();
+}
+
 REX_TEST_CASE("a pad keystroke stays queued while only the keyboard is asked for", "[hid]") {
   Run("fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1), MakePad(3, 2)};

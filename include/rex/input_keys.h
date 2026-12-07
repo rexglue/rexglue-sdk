@@ -537,8 +537,7 @@ REX_API std::string_view GetPadButtonName(PadInput button);
  * Parses one input such as "Shift+W", "LMB", "WheelUp", "PadA" or "LStick". Key text follows
  * ParseKeyChord and pad names take no modifiers. Names are case sensitive.
  *
- * @return The source, or ErrorCategory::kConfig naming text when it is empty, a bare modifier or
- *         names nothing.
+ * @return The source, or ErrorCategory::kConfig naming text when it is empty or names nothing.
  */
 [[nodiscard]] REX_API Result<InputSource> ParseInputSource(std::string_view text);
 
@@ -561,13 +560,29 @@ struct KeyChord {
 
 /**
  * Parses a chord such as "F3", "Shift+Up" or "Ctrl+Alt+K". The prefixes Shift, Ctrl, Control and
- * Alt come in any order, then exactly one key name that ParseVirtualKey accepts. Names are case
- * sensitive. An empty string is the unbound chord.
+ * Alt come in any order, then exactly one key name that ParseVirtualKey accepts, or Ctrl for
+ * Control. A modifier key alone, such as "Shift" or "Ctrl", is a key. Names are case sensitive. An
+ * empty string is the unbound chord.
  *
- * @return The chord, or ErrorCategory::kConfig naming text when the key is unknown, missing or a
- *         bare modifier.
+ * @return The chord, or ErrorCategory::kConfig naming text when the key is unknown, missing or
+ *         also named as a prefix.
  */
 [[nodiscard]] REX_API Result<KeyChord> ParseKeyChord(std::string_view text);
+
+/**
+ * @return The modifier a key holds down, KeyModifiers::kNone for a key other than Shift, Ctrl and
+ *         Alt.
+ */
+[[nodiscard]] REX_API KeyModifiers GetKeyModifier(VirtualKey key);
+
+/**
+ * Reports whether held modifiers fit a chord. The chord's own key does not count as a held
+ * modifier, so "Shift" fires while only Shift is held.
+ *
+ * @param chord The chord.
+ * @param held The modifiers held, as the keyboard reports them.
+ */
+[[nodiscard]] REX_API bool ChordModifiersMatch(const KeyChord& chord, KeyModifiers held);
 
 /**
  * Parses a comma separated list of chords such as "Q,I" or "Shift+W, A". Spaces and tabs around

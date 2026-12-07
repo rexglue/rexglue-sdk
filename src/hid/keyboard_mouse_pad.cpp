@@ -13,7 +13,9 @@
 #include <cstring>
 #include <ranges>
 #include <utility>
+#include <vector>
 
+#include <rex/bit.h>
 #include <rex/logging/log_category.h>
 #include <rex/hid/pad.h>
 
@@ -41,11 +43,34 @@ KeyModifiers HeldModifiers(const bool (&key_down)[256]) {
   return mods;
 }
 
-bool IsBindPressed(const bool (&key_down)[256], const std::vector<KeyChord>& chords) {
-  const KeyModifiers live = HeldModifiers(key_down);
-  return std::ranges::any_of(chords, [&](const KeyChord& chord) {
+using BindChords = std::array<std::vector<KeyChord>, kBindCount>;
+
+bool ChordHeld(const KeyChord& chord, KeyModifiers held, KeyModifiers plain) {
+  const KeyModifiers spare = plain | GetKeyModifier(chord.key);
+  return HasFlags(held, chord.modifiers) &&
+         (held & ~chord.modifiers & ~spare) == KeyModifiers::kNone;
+}
+
+/** A held chord yields to a held chord on the same key that names more modifiers. */
+bool ChordFires(const KeyChord& chord, KeyModifiers held, KeyModifiers plain,
+                const BindChords& binds) {
+  if (!ChordHeld(chord, held, plain)) {
+    return false;
+  }
+  return std::ranges::none_of(binds, [&](const std::vector<KeyChord>& chords) {
+    return std::ranges::any_of(chords, [&](const KeyChord& other) {
+      return other.key == chord.key && other.modifiers != chord.modifiers &&
+             HasFlags(other.modifiers, chord.modifiers) && ChordHeld(other, held, plain);
+    });
+  });
+}
+
+bool IsBindPressed(const bool (&key_down)[256], const BindChords& binds, size_t bind,
+                   KeyModifiers plain) {
+  const KeyModifiers held = HeldModifiers(key_down);
+  return std::ranges::any_of(binds[bind], [&](const KeyChord& chord) {
     const u16 index = static_cast<u16>(chord.key);
-    return chord.modifiers == live && index < 256 && key_down[index];
+    return index < 256 && key_down[index] && ChordFires(chord, held, plain, binds);
   });
 }
 
@@ -203,8 +228,17 @@ void KeyboardMousePad::RefreshBinds() {
       }
     }
   }
+  KeyModifiers plain = KeyModifiers::kNone;
+  for (const std::vector<KeyChord>& chords : fresh) {
+    for (const KeyChord& chord : chords) {
+      if (chord.modifiers == KeyModifiers::kNone) {
+        plain |= GetKeyModifier(chord.key);
+      }
+    }
+  }
   std::lock_guard lock(mutex_);
   binds_ = std::move(fresh);
+  plain_modifiers_ = plain;
 }
 
 bool KeyboardMousePad::IsEnabled() const {
@@ -247,7 +281,7 @@ Result<rex::hid::PadCapabilities> KeyboardMousePad::GetDeviceCapabilities(
 }
 
 bool KeyboardMousePad::IsPressed(size_t index) const {
-  return IsBindPressed(key_down_, binds_[index]);
+  return IsBindPressed(key_down_, binds_, index, plain_modifiers_);
 }
 
 Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceID id) {
@@ -398,10 +432,11 @@ void KeyboardMousePad::SetKeyState(u16 key, bool down) {
 }
 
 void KeyboardMousePad::LatchPresses(u16 key) {
-  const KeyModifiers live = HeldModifiers(key_down_);
+  const KeyModifiers held = HeldModifiers(key_down_);
   for (const auto& [index, bit] : kButtonBinds) {
     if (std::ranges::any_of(binds_[index], [&](const KeyChord& chord) {
-          return static_cast<u16>(chord.key) == key && chord.modifiers == live;
+          return static_cast<u16>(chord.key) == key &&
+                 ChordFires(chord, held, plain_modifiers_, binds_);
         })) {
       pressed_ = static_cast<u16>(pressed_ | bit);
     }

@@ -104,7 +104,7 @@ REX_TEST_CASE("A bad bind value keeps the previous chord", "[ui][bind]") {
     CHECK(Read("ui.bind.test") == "Ctrl+NoSuchKey");
     CHECK(h.table.Process(Down(VirtualKey::kF9)));
     CHECK(h.fired == 1);
-    REQUIRE(REX_SETTINGS().SetText("ui.bind.test", "Shift"));
+    REQUIRE(REX_SETTINGS().SetText("ui.bind.test", "Shift+Shift"));
     CHECK(h.table.Process(Down(VirtualKey::kF9)));
     CHECK(h.fired == 2);
   });
