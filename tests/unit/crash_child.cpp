@@ -30,6 +30,7 @@
 #include <rex/logging/logger.h>
 #include <rex/logging/log_category.h>
 #include <rex/memory/virtual_memory.h>
+#include <rex/module.h>
 #include <rex/platform.h>
 #include <rex/platform/process.h>
 #include <rex/ppc/seh.h>
@@ -38,12 +39,22 @@
 #include <rex/ppc/stack.h>
 #include <rex/kernel/heap.h>
 
+#include "base/module_group.h"
+
 #if REX_PLATFORM_WIN32
 #include <windows.h>
 #endif
 
 extern "C" int FaultInScope(volatile int* address);
 extern "C" int FaultBelowHostFrame(volatile int* address);
+
+namespace rex::test::crash_child {
+
+REX_DECLARE_INTERFACE(IVersioned, 1)
+  virtual int GetValue() const = 0;
+};
+
+}  // namespace rex::test::crash_child
 
 alignas(64) static rex::u8 g_detour_memory[0x1000] = {};
 
@@ -300,6 +311,68 @@ int RunStackPushPastLimit() {
   return 0;
 }
 
+using rex::test::crash_child::IVersioned;
+
+constexpr rex::u32 kNewerVersion = IVersioned::kInterface.version + 1;
+
+class VersionedModule final : public rex::IModule, public IVersioned {
+ public:
+  REX_MODULE_SERVES(IVersioned)
+
+  std::string_view GetName() const override { return "versioned"; }
+  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
+  void Disconnect() override {}
+  rex::Result<void> Init() override { return {}; }
+  void Shutdown() override {}
+  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
+    return rex::FindModuleInterface<IVersioned>(*this, name, version);
+  }
+  int GetValue() const override { return 1; }
+};
+
+class NewerUserModule final : public rex::IModule {
+ public:
+  std::string_view GetName() const override { return "newer_user"; }
+  rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    factory_ = &factory;
+    return {};
+  }
+  void Disconnect() override {}
+  rex::Result<void> Init() override {
+    if (!factory_->Find(IVersioned::kInterface.name, kNewerVersion)) {
+      std::puts("module lookup returned null");
+    }
+    return {};
+  }
+  void Shutdown() override {}
+
+ private:
+  rex::IInterfaceFactory* factory_ = nullptr;
+};
+
+int RunInterfaceVersionMiss(std::string_view mode) {
+  VersionedModule versioned;
+  NewerUserModule user;
+  rex::ModuleGroup group;
+  if (!group.Add(versioned) || !group.Connect() || !group.Init()) {
+    return 2;
+  }
+  if (mode == "interface-version-miss") {
+    if (!group.Find(IVersioned::kInterface.name, kNewerVersion)) {
+      std::puts("lookup returned null");
+    }
+  } else if (mode == "interface-version-miss-all") {
+    if (group.FindAll(IVersioned::kInterface.name, kNewerVersion).empty()) {
+      std::puts("lookup returned nothing");
+    }
+  } else if (mode == "interface-version-miss-module") {
+    if (!group.Add(user)) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
 int Run(std::string_view mode) {
   if (mode == "null-write") {
     WriteNull();
@@ -385,6 +458,8 @@ int Run(std::string_view mode) {
     return RunDetourSkipsOriginal();
   } else if (mode == "detour-leaves-frame-open") {
     return RunDetourLeavesFrameOpen();
+  } else if (mode.starts_with("interface-version-miss")) {
+    return RunInterfaceVersionMiss(mode);
   } else if (mode == "foreign-thread") {
     std::thread([] { WriteNull(); }).join();
   } else if (mode == "describer") {

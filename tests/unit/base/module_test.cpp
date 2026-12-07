@@ -84,9 +84,3 @@ REX_TEST_CASE("the factory returns null for another name", "[base][module]") {
   FakeFactory factory;
   CHECK(factory.Get<IOther>() == nullptr);
 }
-
-REX_TEST_CASE("the factory returns null for another version", "[base][module]") {
-  FakeFactory factory;
-  CHECK(factory.Find(IExample::kInterface.name, IExample::kInterface.version + 1) == nullptr);
-  CHECK(factory.Find(IExample::kInterface.name, IExample::kInterface.version - 1) == nullptr);
-}

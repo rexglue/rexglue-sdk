@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <format>
 #include <functional>
+#include <span>
 
 #include <rex/platform/dynlib.h>
 #include <rex/platform/file.h>
@@ -41,6 +42,15 @@ struct Served {
 
 bool Matches(const InterfaceType& type, std::string_view name, u32 version) {
   return type.version == version && name == type.name;
+}
+
+/** Returns "version N" for one version, or "versions N, M" for more. */
+std::string VersionsText(std::span<const u32> versions) {
+  std::string text = versions.size() == 1 ? "version " : "versions ";
+  for (size_t i = 0; i < versions.size(); ++i) {
+    text += std::format("{}{}", i ? ", " : "", versions[i]);
+  }
+  return text;
 }
 
 /** Returns the type the entry lists under the name and version, or null. */
@@ -142,6 +152,133 @@ struct ModuleGroup::State {
     return found;
   }
 
+  /**
+   * Lists the versions other than the asked one at which the candidates serve a name.
+   *
+   * @param with_host True to look at the host list before the candidates.
+   * @param allow_private True when the caller may find private interfaces.
+   * @param each Calls its argument for each candidate entry in order until that returns true.
+   * @return The other versions in the order first seen. Empty when a candidate lists the asked
+   *         version or no candidate lists the name.
+   */
+  template <typename Each>
+  std::vector<u32> OtherVersions(std::string_view name, u32 version, bool with_host,
+                                 bool allow_private, Each&& each) const {
+    std::vector<u32> versions;
+    bool asked = false;
+    const auto see = [&](const InterfaceType& type) {
+      if ((type.is_private && !allow_private) || name != type.name) {
+        return;
+      }
+      if (type.version == version) {
+        asked = true;
+      } else if (std::ranges::find(versions, type.version) == versions.end()) {
+        versions.push_back(type.version);
+      }
+    };
+    if (with_host) {
+      for (const Served& host : served) {
+        see(host.type);
+      }
+    }
+    each([&](Entry& entry) {
+      for (const InterfaceType& type : entry.types) {
+        see(type);
+      }
+      return asked;
+    });
+    if (asked) {
+      versions.clear();
+    }
+    return versions;
+  }
+
+  /**
+   * Returns the build of the host and of every loaded library.
+   *
+   * @param pending A library that is loaded but not in the list yet, or null.
+   */
+  std::vector<std::pair<std::string_view, std::string_view>> Builds(
+      const Entry* pending = nullptr) const {
+    std::vector<std::pair<std::string_view, std::string_view>> builds{{"host", kHostBuild}};
+    const auto add = [&](const Entry& entry) {
+      if (entry.library) {
+        builds.emplace_back(entry.label, entry.build.empty() ? std::string_view("unknown")
+                                                             : std::string_view(entry.build));
+      }
+    };
+    for (const auto& entry : entries) {
+      add(*entry);
+    }
+    if (pending) {
+      add(*pending);
+    }
+    return builds;
+  }
+
+  /** Returns the builds as "host X, label Y". */
+  static std::string BuildsText(
+      std::span<const std::pair<std::string_view, std::string_view>> builds) {
+    std::string text;
+    for (size_t i = 0; i < builds.size(); ++i) {
+      text += std::format("{}{} {}", i ? ", " : "", builds[i].first, builds[i].second);
+    }
+    return text;
+  }
+
+  /**
+   * Stops the program when a lookup that found nothing found the name at other versions. The
+   * caller was built against an interface layout that nothing in the program serves.
+   *
+   * @param others The other versions, from OtherVersions.
+   * @param caller The module that asked, or null for a lookup with no known module.
+   */
+  void StopOnVersionMiss(std::span<const u32> others, std::string_view name, u32 version,
+                         const Entry* caller) const {
+    if (others.empty()) {
+      return;
+    }
+    REX_FATAL(
+        "{} asked for {} version {}, which is served only at {}. Rebuild the program and its "
+        "modules against the installed SDK. builds: {}",
+        caller ? std::format("module '{}'", caller->label) : std::string("a lookup"), name, version,
+        VersionsText(others), BuildsText(Builds()));
+  }
+
+  /** Calls visit for the first limit entries in list order. Stops when visit returns true. */
+  auto EachBefore(size_t limit) const {
+    return [this, limit](auto&& visit) {
+      for (size_t i = 0; i < limit && i < entries.size(); ++i) {
+        if (visit(*entries[i])) {
+          return;
+        }
+      }
+    };
+  }
+
+  /**
+   * Returns a function that calls visit for each entry a module can see. That is every entry before
+   * it, and once the module is open every other connected entry. Stops when visit returns true.
+   */
+  auto EachVisible(const Entry& self, bool open) const {
+    return [this, &self, open](auto&& visit) {
+      for (const auto& other : entries) {
+        if (other.get() == &self) {
+          if (!open) {
+            break;
+          }
+          continue;
+        }
+        if (open && !other->connected) {
+          continue;
+        }
+        if (visit(*other)) {
+          return;
+        }
+      }
+    };
+  }
+
   IInterface* FindBefore(size_t limit, std::string_view name, u32 version, bool allow_private) {
     if (!allow_private && IsPrivate(name, version)) {
       return nullptr;
@@ -151,13 +288,12 @@ struct ModuleGroup::State {
         return host.iface;
       }
     }
-    return Lookup(name, version, [&](auto&& visit) {
-      for (size_t i = 0; i < limit && i < entries.size(); ++i) {
-        if (visit(*entries[i])) {
-          return;
-        }
-      }
-    });
+    IInterface* found = Lookup(name, version, EachBefore(limit));
+    if (!found) {
+      StopOnVersionMiss(OtherVersions(name, version, true, allow_private, EachBefore(limit)), name,
+                        version, nullptr);
+    }
+    return found;
   }
 
   void ShutdownAll() {
@@ -184,16 +320,36 @@ struct ModuleGroup::State {
     Prefix(State& state, const Entry& self) : state_(state), self_(self) {}
     void Open() { open_ = true; }
     IInterface* Find(std::string_view name, u32 version) override {
-      if (state_.IsPrivate(name, version)) {
-        return nullptr;
+      IInterface* found = Search(name, version);
+      if (!found && !state_.IsPrivate(name, version)) {
+        state_.StopOnVersionMiss(OtherVersions(name, version), name, version, &self_);
       }
-      return state_.FindFor(self_, open_, name, version);
+      return found;
     }
     std::vector<IInterface*> FindAll(std::string_view name, u32 version) override {
       if (state_.IsPrivate(name, version)) {
         return {};
       }
-      return state_.FindAllFor(self_, open_, name, version);
+      std::vector<IInterface*> found = state_.FindAllFor(self_, open_, name, version);
+      if (found.empty()) {
+        state_.StopOnVersionMiss(
+            state_.OtherVersions(name, version, false, false, state_.EachVisible(self_, open_)),
+            name, version, &self_);
+      }
+      return found;
+    }
+
+    /** Finds as Find does, and returns null for a name served only at other versions. */
+    IInterface* Search(std::string_view name, u32 version) {
+      if (state_.IsPrivate(name, version)) {
+        return nullptr;
+      }
+      return state_.FindFor(self_, open_, name, version);
+    }
+
+    /** Returns the other versions at which the host and the visible modules serve the name. */
+    std::vector<u32> OtherVersions(std::string_view name, u32 version) const {
+      return state_.OtherVersions(name, version, true, false, state_.EachVisible(self_, open_));
     }
 
    private:
@@ -202,50 +358,32 @@ struct ModuleGroup::State {
     bool open_ = false;
   };
 
-  /**
-   * Calls visit for each entry a module can see. That is every entry before it, and once the module
-   * is open every other connected entry. Stops when visit returns true.
-   */
-  template <typename Visit>
-  void EachVisible(const Entry& self, bool open, Visit&& visit) {
-    for (const auto& other : entries) {
-      if (other.get() == &self) {
-        if (!open) {
-          break;
-        }
-        continue;
-      }
-      if (open && !other->connected) {
-        continue;
-      }
-      if (visit(*other)) {
-        return;
-      }
-    }
-  }
-
   IInterface* FindFor(const Entry& self, bool open, std::string_view name, u32 version) {
     for (const Served& host : served) {
       if (Matches(host.type, name, version)) {
         return host.iface;
       }
     }
-    return Lookup(name, version, [&](auto&& visit) { EachVisible(self, open, visit); });
+    return Lookup(name, version, EachVisible(self, open));
   }
 
   std::vector<IInterface*> FindAllFor(const Entry& self, bool open, std::string_view name,
                                       u32 version) {
-    return Collect(name, version, [&](auto&& visit) { EachVisible(self, open, visit); });
+    return Collect(name, version, EachVisible(self, open));
   }
 
-  std::vector<IInterface*> FindAllEntries(std::string_view name, u32 version) {
-    return Collect(name, version, [&](auto&& visit) {
-      for (const auto& entry : entries) {
-        if (visit(*entry)) {
-          return;
-        }
-      }
-    });
+  /**
+   * Finds the interface of every module that serves it, and stops the program when none does and a
+   * module serves the name at another version.
+   */
+  std::vector<IInterface*> FindAllEntries(std::string_view name, u32 version, bool allow_private) {
+    std::vector<IInterface*> found = Collect(name, version, EachBefore(entries.size()));
+    if (found.empty()) {
+      StopOnVersionMiss(
+          OtherVersions(name, version, false, allow_private, EachBefore(entries.size())), name,
+          version, nullptr);
+    }
+    return found;
   }
 
   /**
@@ -257,29 +395,13 @@ struct ModuleGroup::State {
    * @return The message, with the line when the builds differ.
    */
   std::string WithBuilds(std::string message, const Entry* pending = nullptr) const {
-    std::vector<std::pair<std::string_view, std::string_view>> builds{{"host", kHostBuild}};
-    const auto add = [&](const Entry& entry) {
-      if (entry.library) {
-        builds.emplace_back(entry.label, entry.build.empty() ? std::string_view("unknown")
-                                                             : std::string_view(entry.build));
-      }
-    };
-    for (const auto& entry : entries) {
-      add(*entry);
-    }
-    if (pending) {
-      add(*pending);
-    }
+    const auto builds = Builds(pending);
     const bool same = std::ranges::all_of(
         builds, [&](const auto& build) { return build.second == builds.front().second; });
     if (same) {
       return message;
     }
-    message += "\nbuilds: ";
-    for (size_t i = 0; i < builds.size(); ++i) {
-      message += std::format("{}{} {}", i ? ", " : "", builds[i].first, builds[i].second);
-    }
-    return message;
+    return message + "\nbuilds: " + BuildsText(builds);
   }
 
   Result<void> ConnectEntry(size_t index) {
@@ -288,12 +410,17 @@ struct ModuleGroup::State {
     Prefix& prefix = *prefix_owner;
     entry.factory = std::move(prefix_owner);
     for (const InterfaceType& required : entry.module->GetRequiredInterfaces()) {
-      if (!prefix.Find(required.name, required.version)) {
-        return Err(ErrorCategory::kModule,
-                   WithBuilds(std::format("module '{}' requires {} version {}, which the host "
-                                          "and the earlier modules do not serve",
-                                          entry.label, required.name, required.version)));
+      if (prefix.Search(required.name, required.version)) {
+        continue;
       }
+      const std::vector<u32> others = prefix.OtherVersions(required.name, required.version);
+      const std::string reason =
+          others.empty() ? std::string("which the host and the earlier modules do not serve")
+                         : std::format("and the host and the earlier modules serve it only at {}",
+                                       VersionsText(others));
+      return Err(ErrorCategory::kModule,
+                 WithBuilds(std::format("module '{}' requires {} version {}, {}", entry.label,
+                                        required.name, required.version, reason)));
     }
     if (auto connected_module = entry.module->Connect(prefix); !connected_module) {
       return Err(ErrorCategory::kModule,
@@ -432,7 +559,9 @@ ModuleGroup::ModuleGroup() : state_(std::make_unique<State>()) {
       [state](std::string_view name, u32 version) {
         return state->FindBefore(state->entries.size(), name, version, true);
       },
-      [state](std::string_view name, u32 version) { return state->FindAllEntries(name, version); });
+      [state](std::string_view name, u32 version) {
+        return state->FindAllEntries(name, version, true);
+      });
   state_->served.push_back({&REX_SETTINGS(), ISettingsRegistry::kInterface});
   state_->served.push_back({&REX_LOGGER(), ILogger::kInterface});
   state_->served.push_back({&GetProcessSettingsControl(), ISettingsRegistryControl::kInterface});
@@ -604,7 +733,7 @@ std::vector<IInterface*> ModuleGroup::FindAll(std::string_view name, u32 version
   if (state_->IsPrivate(name, version)) {
     return {};
   }
-  return state_->FindAllEntries(name, version);
+  return state_->FindAllEntries(name, version, false);
 }
 
 }  // namespace rex

@@ -443,6 +443,7 @@ else ()
   )
 endif ()
 target_link_libraries(rex-crash-test PRIVATE rexkernel)
+target_include_directories(rex-crash-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 set_target_properties(
   rex-crash-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexkernel>
 )

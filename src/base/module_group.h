@@ -96,7 +96,8 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
 
   /**
    * Connects every unconnected module in list order. A required interface that the host and the
-   * earlier modules do not serve fails the module. A failure disconnects the earlier modules in
+   * earlier modules do not serve fails the module, and the error gives the versions they serve
+   * when they serve the name at another version. A failure disconnects the earlier modules in
    * reverse.
    *
    * @return Success, or the error of the first module that failed.
@@ -121,7 +122,8 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
    * The host interfaces come first, then each module in list order.
    *
    * @param version The version, matched exactly.
-   * @return The interface, or null when nothing serves that name and version.
+   * @return The interface, or null when nothing serves the name. A name served only at other
+   *         versions stops the program, as IInterfaceFactory::Find states.
    */
   IInterface* Find(std::string_view name, u32 version) override;
 
@@ -129,7 +131,8 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
    * Finds the interface of every module that serves it.
    *
    * @param version The version, matched exactly.
-   * @return The interfaces in list order.
+   * @return The interfaces in list order. When none serves the asked version and a module serves
+   *         the name at another version, the lookup stops the program.
    */
   std::vector<IInterface*> FindAll(std::string_view name, u32 version) override;
 

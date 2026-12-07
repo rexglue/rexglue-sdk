@@ -136,7 +136,10 @@ class IInterfaceFactory {
 
   /**
    * @param version The version, matched exactly.
-   * @return The interface, or null when nothing serves that name and version.
+   * @return The interface, or null when nothing serves the name. When the name is served only at
+   *         other versions, the lookup stops the program with a message that gives the asked and
+   *         the served versions. A private interface asked through a public factory is null at
+   *         every version.
    */
   virtual IInterface* Find(std::string_view name, u32 version) = 0;
 
@@ -144,7 +147,9 @@ class IInterfaceFactory {
    * Finds the interface of every module that serves it, in list order.
    *
    * @param version The version, matched exactly.
-   * @return The interfaces, empty when nothing serves that name and version.
+   * @return The interfaces, empty when nothing serves the name. When no module serves the asked
+   *         version and a module serves the name at another version, the lookup stops the program
+   *         as Find does.
    */
   virtual std::vector<IInterface*> FindAll(std::string_view name, u32 version) = 0;
 
@@ -152,7 +157,8 @@ class IInterfaceFactory {
    * Finds an interface by type.
    *
    * @tparam T An interface declared with REX_DECLARE_INTERFACE.
-   * @return The interface, or null when nothing serves its name and version.
+   * @return The interface, or null when nothing serves its name. A name served only at other
+   *         versions stops the program, as Find does.
    */
   template <typename T>
   T* Get() {
@@ -322,7 +328,9 @@ class AppInterfaces {
    * Finds an interface of the running app.
    *
    * @tparam T An interface declared with REX_DECLARE_INTERFACE.
-   * @return The interface, or null when no app is running or nothing serves it.
+   * @return The interface, or null when no app is running or nothing serves its name. A name
+   *         served only at other versions stops the program with a message that gives the asked
+   *         and the served versions and the SDK builds, as IInterfaceFactory::Find does.
    */
   template <typename T>
   static T* Get() {
@@ -334,7 +342,8 @@ class AppInterfaces {
 /**
  * Finds an interface of the running app, as AppInterfaces::Get does. The pointer stays valid until
  * the app shuts down or the module that serves it retires, and the next call returns the current
- * one.
+ * one. It returns null when nothing serves the name, and stops the program when the name is served
+ * only at other versions.
  *
  * @param T An interface declared with REX_DECLARE_INTERFACE.
  */

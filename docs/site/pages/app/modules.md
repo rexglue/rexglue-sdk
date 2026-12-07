@@ -30,7 +30,7 @@ REX_DECLARE_INTERFACE(IExample, 1)
 }  // namespace rex::example
 ```
 
-The name is the qualified type name, such as `rex::kernel::IObjectTable`, so the class must be in a named namespace. The version is the version of the class layout. A lookup matches both exactly, so a caller built against version 1 never receives a version 2 object.
+The name is the qualified type name, such as `rex::kernel::IObjectTable`, so the class must be in a named namespace. The version is the version of the class layout. A lookup matches both exactly, so a caller built against version 1 never receives a version 2 object. A lookup that finds the name only at other versions stops the program. See [Finding an Interface](#finding-an-interface).
 
 `REX_DECLARE_PRIVATE_INTERFACE(Name, version)` declares an interface that only the app and the kernel can find. The SDK uses private interfaces for calls that code outside the app and the kernel must not make, such as running the frame loop of the UI.
 
@@ -41,6 +41,14 @@ Any code can call `REX_INTERFACE(T)` from `rex/module.h` to get an interface tha
 - No module lists the interface. A module must list every interface it serves, and a lookup asks only the modules that list the name, so an unlisted interface is never found.
 - The app has not connected the modules yet. This includes `App::OnConfigure`, where the `App` getters such as `GetAudio` work instead.
 - `rex::Stop` has run.
+
+A lookup that finds the name only at another version stops the program. The log line gives the interface, both versions and the SDK build of the program and of each module:
+
+```
+a lookup asked for rex::ui::IUISystem version 5, which is served only at version 6. Rebuild the program and its modules against the installed SDK. builds: host 0.14.0-dev.g1a2b3c4d, rexui 0.14.0-dev.g1a2b3c4d
+```
+
+The program or one of its modules was built against other SDK headers than the installed SDK. Rebuild it against the installed SDK. A private interface asked through a public factory stays null at every version.
 
 The filesystem, the content manager and the achievement manager belong to the loaded game, not to a module, so `REX_INTERFACE` does not return them. Get them from the `TitleRuntime`, through `REX_RUNTIME()` or the runtime your code receives, such as `REX_RUNTIME()->GetFileSystem()`. See [Runtime Lifecycle](../runtime/lifecycle.md) for when the runtime exists.
 
@@ -243,7 +251,7 @@ The file name has a postfix for the build configuration: `d` for Debug, `rd` for
 
 ## Versions and Builds
 
-The app does not check which SDK build a module comes from. A module loads when it serves `IModule` at the version the app knows, and every interface it requires is served at the same name and version. A module that requires a version nobody serves fails with "requires X version N". A module that serves another version of `IModule` fails with a message that names both versions.
+The app does not check which SDK build a module comes from. A module loads when it serves `IModule` at the version the app knows, and every interface it requires is served at the same name and version. A module that requires a version nobody serves fails with "requires X version N". When the name is served at another version, the error gives that version. A module that serves another version of `IModule` fails with a message that names both versions.
 
 The build a library reports is logged at info level, one line for each module with its name, its file and the SDK build, or "unknown build" when the library reports none. When loading or starting the modules fails, and the program and the loaded libraries do not all report the same build, the error ends with a line such as `builds: host 0.13.0-dev.g0b78fa33, rexhid 0.13.0-dev.g0b78fa33, rexhid-sdl3 0.13.0-dev.g351bc94d`, where `host` is the program. The error then shows that the install is only partly updated.
 
