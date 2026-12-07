@@ -26,7 +26,7 @@ Guides, the CLI reference and the API reference are at [docs.rexglue.com](https:
 
 | Channel | CI | Download |
 | --- | --- | --- |
-| Release | [![win-amd64](https://github.com/rexglue/rexglue-sdk/actions/workflows/build-win-amd64.yaml/badge.svg)](https://github.com/rexglue/rexglue-sdk/actions/workflows/build-win-amd64.yaml) [![linux-amd64](https://github.com/rexglue/rexglue-sdk/actions/workflows/build-linux-amd64.yaml/badge.svg)](https://github.com/rexglue/rexglue-sdk/actions/workflows/build-linux-amd64.yaml) [![linux-arm64](https://github.com/rexglue/rexglue-sdk/actions/workflows/build-linux-arm64.yaml/badge.svg)](https://github.com/rexglue/rexglue-sdk/actions/workflows/build-linux-arm64.yaml) [![mac-amd64](https://github.com/rexglue/rexglue-sdk/actions/workflows/build-mac-amd64.yaml/badge.svg)](https://github.com/rexglue/rexglue-sdk/actions/workflows/build-mac-amd64.yaml) [![mac-arm64](https://github.com/rexglue/rexglue-sdk/actions/workflows/build-mac-arm64.yaml/badge.svg)](https://github.com/rexglue/rexglue-sdk/actions/workflows/build-mac-arm64.yaml) | [Latest stable](https://github.com/rexglue/rexglue-sdk/releases/latest) |
+| Release | [![release](https://github.com/rexglue/rexglue-sdk/actions/workflows/release.yaml/badge.svg)](https://github.com/rexglue/rexglue-sdk/actions/workflows/release.yaml) | [Latest stable](https://github.com/rexglue/rexglue-sdk/releases/latest) |
 | Nightly | [![nightly](https://github.com/rexglue/rexglue-sdk/actions/workflows/nightly.yaml/badge.svg)](https://github.com/rexglue/rexglue-sdk/actions/workflows/nightly.yaml) | [Latest pre-release](https://github.com/rexglue/rexglue-sdk/releases?q=prerelease%3Atrue) |
 
 Join the [Discord server](https://discord.gg/CNTxwSNZfT) for updates and to share what you make.

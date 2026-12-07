@@ -81,7 +81,7 @@ git tag vX.Y.Z release/X.Y.Z
 git push origin vX.Y.Z
 ```
 
-The tag push triggers `build-win-amd64`, `build-linux-amd64`, `build-linux-arm64`, `build-mac-amd64` and `build-mac-arm64`, which publish a GitHub release with the platform zips.
+The tag push starts the `release` workflow. It creates the GitHub release and attaches the zip of each platform.
 
 Delete the release branch (after tagging):
 
