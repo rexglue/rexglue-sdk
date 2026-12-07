@@ -382,6 +382,30 @@ bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile& regs, u32 normali
   return uses_constant_alpha && !uses_constant_color;
 }
 
+MinMaxSourceAlphaPremultiply GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs) {
+  auto blend_control =
+      regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
+  auto is_min_max = [](xenos::BlendOp op) {
+    return op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax;
+  };
+  auto reads_source_alpha = [](xenos::BlendFactor factor) {
+    return factor == xenos::BlendFactor::kSrcAlpha ||
+           factor == xenos::BlendFactor::kOneMinusSrcAlpha ||
+           factor == xenos::BlendFactor::kSrcAlphaSaturate;
+  };
+  MinMaxSourceAlphaPremultiply premultiply;
+  premultiply.color = is_min_max(blend_control.color_comb_fcn) &&
+                      blend_control.color_srcblend == xenos::BlendFactor::kSrcAlpha &&
+                      blend_control.color_destblend == xenos::BlendFactor::kOne;
+  premultiply.alpha = is_min_max(blend_control.alpha_comb_fcn) &&
+                      blend_control.alpha_srcblend == xenos::BlendFactor::kSrcAlpha &&
+                      blend_control.alpha_destblend == xenos::BlendFactor::kOne &&
+                      (is_min_max(blend_control.color_comb_fcn) ||
+                       !(reads_source_alpha(blend_control.color_srcblend) ||
+                         reads_source_alpha(blend_control.color_destblend)));
+  return premultiply;
+}
+
 void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
                         std::vector<MemExportRange>& ranges_out) {
   if (!shader.GetMemExportEMWritten()) {

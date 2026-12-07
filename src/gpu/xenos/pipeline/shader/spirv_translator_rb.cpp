@@ -1209,6 +1209,35 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
           builder_->getBuildPoint()->addInstruction(std::move(color_rgba_shuffle_op));
         }
 
+        if (color_target_index == 0) {
+          const Modification::PixelShaderModification pixel_modification =
+              GetSPIRVShaderModification().pixel;
+          spv::Id source_alpha = builder_->createCompositeExtract(color, type_float, 3);
+          if (pixel_modification.rt0_premultiply_color_by_source_alpha) {
+            color = builder_->createCompositeInsert(
+                builder_->CreateNoContractionBinOp(
+                    spv::OpFMul, type_float, builder_->createCompositeExtract(color, type_float, 0),
+                    source_alpha),
+                color, type_float4, 0);
+            color = builder_->createCompositeInsert(
+                builder_->CreateNoContractionBinOp(
+                    spv::OpFMul, type_float, builder_->createCompositeExtract(color, type_float, 1),
+                    source_alpha),
+                color, type_float4, 1);
+            color = builder_->createCompositeInsert(
+                builder_->CreateNoContractionBinOp(
+                    spv::OpFMul, type_float, builder_->createCompositeExtract(color, type_float, 2),
+                    source_alpha),
+                color, type_float4, 2);
+          }
+          if (pixel_modification.rt0_premultiply_alpha_by_source_alpha) {
+            color = builder_->createCompositeInsert(
+                builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, source_alpha,
+                                                   source_alpha),
+                color, type_float4, 3);
+          }
+        }
+
         builder_->createStore(color, color_variable);
       }
     }
@@ -2924,121 +2953,93 @@ spv::Id SPIRVShaderTranslator::FSIBlendColorOrAlphaWithUnclampedResult(
       !(is_alpha && (dest_color != spv::NoResult || constant_color_clamped != spv::NoResult)));
   spv::Id value_type = is_alpha ? type_float : type_float3;
 
-  spv::Block& block_min_max_head = *builder_->getBuildPoint();
-  spv::Block& block_min_max_min = builder_->makeNewBlock();
-  spv::Block& block_min_max_max = builder_->makeNewBlock();
-  spv::Block& block_min_max_default = builder_->makeNewBlock();
-  spv::Block& block_min_max_merge = builder_->makeNewBlock();
-  builder_->createSelectionMerge(&block_min_max_merge, spv::SelectionControlDontFlattenMask);
-  {
-    std::unique_ptr<spv::Instruction> min_max_switch_op =
-        std::make_unique<spv::Instruction>(spv::OpSwitch);
-    min_max_switch_op->addIdOperand(equation);
-    min_max_switch_op->addIdOperand(block_min_max_default.getId());
-    min_max_switch_op->addImmediateOperand(static_cast<i32>(xenos::BlendOp::kMin));
-    min_max_switch_op->addIdOperand(block_min_max_min.getId());
-    min_max_switch_op->addImmediateOperand(static_cast<i32>(xenos::BlendOp::kMax));
-    min_max_switch_op->addIdOperand(block_min_max_max.getId());
-    builder_->getBuildPoint()->addInstruction(std::move(min_max_switch_op));
-  }
-  block_min_max_default.addPredecessor(&block_min_max_head);
-  block_min_max_min.addPredecessor(&block_min_max_head);
-  block_min_max_max.addPredecessor(&block_min_max_head);
-
-  builder_->setBuildPoint(&block_min_max_min);
-  spv::Id result_min = builder_->CreateBinBuiltinCall(
-      value_type, ext_inst_glsl_std_450_, GLSLstd450FMin,
-      is_alpha ? source_alpha_clamped : source_color_clamped, is_alpha ? dest_alpha : dest_color);
-  builder_->createBranch(&block_min_max_merge);
-
-  builder_->setBuildPoint(&block_min_max_max);
-  spv::Id result_max = builder_->CreateBinBuiltinCall(
-      value_type, ext_inst_glsl_std_450_, GLSLstd450FMax,
-      is_alpha ? source_alpha_clamped : source_color_clamped, is_alpha ? dest_alpha : dest_color);
-  builder_->createBranch(&block_min_max_merge);
-
-  spv::Id result_factors;
-  {
-    builder_->setBuildPoint(&block_min_max_default);
-
-    spv::Id term_source, term_dest;
-    if (is_alpha) {
-      term_source = FSIApplyAlphaBlendFactor(source_alpha_clamped, is_fixed_point, clamp_min_value,
-                                             clamp_max_value, source_factor, source_alpha_clamped,
-                                             dest_alpha, constant_alpha_clamped);
-      term_dest = FSIApplyAlphaBlendFactor(dest_alpha, is_fixed_point, clamp_min_value,
-                                           clamp_max_value, dest_factor, source_alpha_clamped,
+  // The factors apply to MIN and MAX as well.
+  spv::Id term_source, term_dest;
+  if (is_alpha) {
+    term_source = FSIApplyAlphaBlendFactor(source_alpha_clamped, is_fixed_point, clamp_min_value,
+                                           clamp_max_value, source_factor, source_alpha_clamped,
                                            dest_alpha, constant_alpha_clamped);
-    } else {
-      term_source = FSIApplyColorBlendFactor(source_color_clamped, is_fixed_point, clamp_min_value,
-                                             clamp_max_value, source_factor, source_color_clamped,
-                                             source_alpha_clamped, dest_color, dest_alpha,
-                                             constant_color_clamped, constant_alpha_clamped);
-      term_dest = FSIApplyColorBlendFactor(dest_color, is_fixed_point, clamp_min_value,
-                                           clamp_max_value, dest_factor, source_color_clamped,
+    term_dest = FSIApplyAlphaBlendFactor(dest_alpha, is_fixed_point, clamp_min_value,
+                                         clamp_max_value, dest_factor, source_alpha_clamped,
+                                         dest_alpha, constant_alpha_clamped);
+  } else {
+    term_source = FSIApplyColorBlendFactor(source_color_clamped, is_fixed_point, clamp_min_value,
+                                           clamp_max_value, source_factor, source_color_clamped,
                                            source_alpha_clamped, dest_color, dest_alpha,
                                            constant_color_clamped, constant_alpha_clamped);
-    }
-
-    spv::Block& block_signs_head = *builder_->getBuildPoint();
-    spv::Block& block_signs_add = builder_->makeNewBlock();
-    spv::Block& block_signs_subtract = builder_->makeNewBlock();
-    spv::Block& block_signs_reverse_subtract = builder_->makeNewBlock();
-    spv::Block& block_signs_merge = builder_->makeNewBlock();
-    builder_->createSelectionMerge(&block_signs_merge, spv::SelectionControlDontFlattenMask);
-    {
-      std::unique_ptr<spv::Instruction> signs_switch_op =
-          std::make_unique<spv::Instruction>(spv::OpSwitch);
-      signs_switch_op->addIdOperand(equation);
-      signs_switch_op->addIdOperand(block_signs_add.getId());
-      signs_switch_op->addImmediateOperand(static_cast<i32>(xenos::BlendOp::kSubtract));
-      signs_switch_op->addIdOperand(block_signs_subtract.getId());
-      signs_switch_op->addImmediateOperand(static_cast<i32>(xenos::BlendOp::kRevSubtract));
-      signs_switch_op->addIdOperand(block_signs_reverse_subtract.getId());
-      builder_->getBuildPoint()->addInstruction(std::move(signs_switch_op));
-    }
-    block_signs_add.addPredecessor(&block_signs_head);
-    block_signs_subtract.addPredecessor(&block_signs_head);
-    block_signs_reverse_subtract.addPredecessor(&block_signs_head);
-
-    builder_->setBuildPoint(&block_signs_add);
-    spv::Id result_add =
-        builder_->CreateNoContractionBinOp(spv::OpFAdd, value_type, term_source, term_dest);
-    builder_->createBranch(&block_signs_merge);
-
-    builder_->setBuildPoint(&block_signs_subtract);
-    spv::Id result_subtract =
-        builder_->CreateNoContractionBinOp(spv::OpFSub, value_type, term_source, term_dest);
-    builder_->createBranch(&block_signs_merge);
-
-    builder_->setBuildPoint(&block_signs_reverse_subtract);
-    spv::Id result_reverse_subtract =
-        builder_->CreateNoContractionBinOp(spv::OpFSub, value_type, term_dest, term_source);
-    builder_->createBranch(&block_signs_merge);
-
-    builder_->setBuildPoint(&block_signs_merge);
-    id_vector_temp_.clear();
-    id_vector_temp_.reserve(size_t{2} * 3);
-    id_vector_temp_.push_back(result_add);
-    id_vector_temp_.push_back(block_signs_add.getId());
-    id_vector_temp_.push_back(result_subtract);
-    id_vector_temp_.push_back(block_signs_subtract.getId());
-    id_vector_temp_.push_back(result_reverse_subtract);
-    id_vector_temp_.push_back(block_signs_reverse_subtract.getId());
-    result_factors = builder_->createOp(spv::OpPhi, value_type, id_vector_temp_);
-    builder_->createBranch(&block_min_max_merge);
+    term_dest = FSIApplyColorBlendFactor(dest_color, is_fixed_point, clamp_min_value,
+                                         clamp_max_value, dest_factor, source_color_clamped,
+                                         source_alpha_clamped, dest_color, dest_alpha,
+                                         constant_color_clamped, constant_alpha_clamped);
   }
-  spv::Block& block_min_max_default_end = *builder_->getBuildPoint();
 
-  builder_->setBuildPoint(&block_min_max_merge);
+  spv::Block& block_equation_head = *builder_->getBuildPoint();
+  spv::Block& block_equation_add = builder_->makeNewBlock();
+  spv::Block& block_equation_subtract = builder_->makeNewBlock();
+  spv::Block& block_equation_reverse_subtract = builder_->makeNewBlock();
+  spv::Block& block_equation_min = builder_->makeNewBlock();
+  spv::Block& block_equation_max = builder_->makeNewBlock();
+  spv::Block& block_equation_merge = builder_->makeNewBlock();
+  builder_->createSelectionMerge(&block_equation_merge, spv::SelectionControlDontFlattenMask);
+  {
+    std::unique_ptr<spv::Instruction> equation_switch_op =
+        std::make_unique<spv::Instruction>(spv::OpSwitch);
+    equation_switch_op->addIdOperand(equation);
+    equation_switch_op->addIdOperand(block_equation_add.getId());
+    equation_switch_op->addImmediateOperand(static_cast<i32>(xenos::BlendOp::kSubtract));
+    equation_switch_op->addIdOperand(block_equation_subtract.getId());
+    equation_switch_op->addImmediateOperand(static_cast<i32>(xenos::BlendOp::kRevSubtract));
+    equation_switch_op->addIdOperand(block_equation_reverse_subtract.getId());
+    equation_switch_op->addImmediateOperand(static_cast<i32>(xenos::BlendOp::kMin));
+    equation_switch_op->addIdOperand(block_equation_min.getId());
+    equation_switch_op->addImmediateOperand(static_cast<i32>(xenos::BlendOp::kMax));
+    equation_switch_op->addIdOperand(block_equation_max.getId());
+    builder_->getBuildPoint()->addInstruction(std::move(equation_switch_op));
+  }
+  block_equation_add.addPredecessor(&block_equation_head);
+  block_equation_subtract.addPredecessor(&block_equation_head);
+  block_equation_reverse_subtract.addPredecessor(&block_equation_head);
+  block_equation_min.addPredecessor(&block_equation_head);
+  block_equation_max.addPredecessor(&block_equation_head);
+
+  builder_->setBuildPoint(&block_equation_add);
+  spv::Id result_add =
+      builder_->CreateNoContractionBinOp(spv::OpFAdd, value_type, term_source, term_dest);
+  builder_->createBranch(&block_equation_merge);
+
+  builder_->setBuildPoint(&block_equation_subtract);
+  spv::Id result_subtract =
+      builder_->CreateNoContractionBinOp(spv::OpFSub, value_type, term_source, term_dest);
+  builder_->createBranch(&block_equation_merge);
+
+  builder_->setBuildPoint(&block_equation_reverse_subtract);
+  spv::Id result_reverse_subtract =
+      builder_->CreateNoContractionBinOp(spv::OpFSub, value_type, term_dest, term_source);
+  builder_->createBranch(&block_equation_merge);
+
+  builder_->setBuildPoint(&block_equation_min);
+  spv::Id result_min = builder_->CreateBinBuiltinCall(value_type, ext_inst_glsl_std_450_,
+                                                      GLSLstd450FMin, term_source, term_dest);
+  builder_->createBranch(&block_equation_merge);
+
+  builder_->setBuildPoint(&block_equation_max);
+  spv::Id result_max = builder_->CreateBinBuiltinCall(value_type, ext_inst_glsl_std_450_,
+                                                      GLSLstd450FMax, term_source, term_dest);
+  builder_->createBranch(&block_equation_merge);
+
+  builder_->setBuildPoint(&block_equation_merge);
   id_vector_temp_.clear();
-  id_vector_temp_.reserve(size_t{2} * 3);
+  id_vector_temp_.reserve(size_t{2} * 5);
+  id_vector_temp_.push_back(result_add);
+  id_vector_temp_.push_back(block_equation_add.getId());
+  id_vector_temp_.push_back(result_subtract);
+  id_vector_temp_.push_back(block_equation_subtract.getId());
+  id_vector_temp_.push_back(result_reverse_subtract);
+  id_vector_temp_.push_back(block_equation_reverse_subtract.getId());
   id_vector_temp_.push_back(result_min);
-  id_vector_temp_.push_back(block_min_max_min.getId());
+  id_vector_temp_.push_back(block_equation_min.getId());
   id_vector_temp_.push_back(result_max);
-  id_vector_temp_.push_back(block_min_max_max.getId());
-  id_vector_temp_.push_back(result_factors);
-  id_vector_temp_.push_back(block_min_max_default_end.getId());
+  id_vector_temp_.push_back(block_equation_max.getId());
   return builder_->createOp(spv::OpPhi, value_type, id_vector_temp_);
 }
 

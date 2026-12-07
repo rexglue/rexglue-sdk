@@ -824,6 +824,12 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
       }
     }
+    if (shader.IsColorTargetWritten(0)) {
+      const draw_state::MinMaxSourceAlphaPremultiply premultiply =
+          draw_state::GetMinMaxSourceAlphaPremultiply(regs);
+      modification.pixel.rt0_premultiply_color_by_source_alpha = premultiply.color;
+      modification.pixel.rt0_premultiply_alpha_by_source_alpha = premultiply.alpha;
+    }
   }
 
   return modification;

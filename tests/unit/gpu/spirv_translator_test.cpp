@@ -440,6 +440,47 @@ std::vector<u32> TranslateInterlockColor0(bool demote_to_helper_invocation) {
   return Translate(ucode, rex::xenos::ShaderType::kPixel, true, demote_to_helper_invocation);
 }
 
+/**
+ * Translates the pixel shader writing color 0, max oC0, r0, r0, for host render targets with RT0
+ * multiplied by the source alpha as the modification asks.
+ */
+std::vector<u32> TranslateColor0Premultiplied(bool color, bool alpha) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 15) | (0b1111 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  rex::gpu::SPIRVShaderTranslator::Features features(true);
+  rex::gpu::SPIRVShaderTranslator translator(features, true, true, false);
+  rex::gpu::SPIRVShader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
+                               std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, "");
+  rex::gpu::SPIRVShaderTranslator::Modification modification(
+      translator.GetDefaultPixelShaderModification(shader.GetDynamicAddressableRegisterCount(2)));
+  modification.pixel.rt0_premultiply_color_by_source_alpha = color;
+  modification.pixel.rt0_premultiply_alpha_by_source_alpha = alpha;
+  rex::gpu::Shader::Translation* translation = shader.GetOrCreateTranslation(modification.value);
+  REQUIRE(translator.TranslateAnalyzedShader(*translation));
+  const std::vector<rex::u8>& binary = translation->GetTranslatedBinary();
+  std::vector<u32> words(binary.size() / sizeof(u32));
+  std::memcpy(words.data(), binary.data(), words.size() * sizeof(u32));
+  return words;
+}
+
+u32 CountOpcode(const std::vector<u32>& words, spv::Op opcode) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size(); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == opcode) {
+      ++count;
+    }
+    if (!(words[i] >> 16)) {
+      break;
+    }
+  }
+  return count;
+}
+
 /** Returns the text of an OpName's string operand, which starts at word `first`. */
 std::string NameString(const std::vector<u32>& words, size_t first, size_t end) {
   std::string name;
@@ -866,4 +907,12 @@ REX_TEST_CASE("The system constants follow the standard uniform buffer layout", 
     CAPTURE(misaligned);
     CHECK(misaligned.empty());
   }
+}
+
+REX_TEST_CASE("RT0 output is multiplied by the source alpha for a MIN or MAX source factor",
+              "[gpu]") {
+  const u32 plain = CountOpcode(TranslateColor0Premultiplied(false, false), spv::OpFMul);
+  CHECK(CountOpcode(TranslateColor0Premultiplied(true, false), spv::OpFMul) == plain + 3);
+  CHECK(CountOpcode(TranslateColor0Premultiplied(false, true), spv::OpFMul) == plain + 1);
+  CHECK(CountOpcode(TranslateColor0Premultiplied(true, true), spv::OpFMul) == plain + 4);
 }

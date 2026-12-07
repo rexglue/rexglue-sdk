@@ -32,7 +32,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
  public:
   union Modification {
     /** Pipeline storage version, incremented when the layout changes incompatibly. */
-    static constexpr u32 kVersion = 13;
+    static constexpr u32 kVersion = 14;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -78,6 +78,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       /** Set for point primitives and clear for others when param_gen_enable is set. */
       u32 param_gen_point : 1;
       DepthStencilMode depth_stencil_mode : 3;
+      /** Host render targets, from draw_state::GetMinMaxSourceAlphaPremultiply. */
+      u32 rt0_premultiply_color_by_source_alpha : 1;
+      u32 rt0_premultiply_alpha_by_source_alpha : 1;
     } pixel;
     u64 value = 0;
 

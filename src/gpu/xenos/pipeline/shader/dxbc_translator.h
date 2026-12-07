@@ -69,7 +69,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, increased on incompatible changes to invalidate pipeline
      * storage.
      */
-    static constexpr u32 kVersion = 0x20261127;
+    static constexpr u32 kVersion = 0x20261207;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -120,6 +120,9 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 dynamic_addressable_register_count : 8;
       /** Used without ROV only. */
       DepthStencilMode depth_stencil_mode : 2;
+      /** Without ROV, from draw_state::GetMinMaxSourceAlphaPremultiply. */
+      u32 rt0_premultiply_color_by_source_alpha : 1;
+      u32 rt0_premultiply_alpha_by_source_alpha : 1;
     } pixel;
 
     explicit Modification(u64 modification_value = 0) : value(modification_value) {

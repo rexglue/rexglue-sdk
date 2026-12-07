@@ -282,3 +282,48 @@ REX_TEST_CASE("Constant alpha blending alone replicates the constant alpha", "[g
   SetColorBlend(*regs, 0, BlendFactor::kConstantAlpha, BlendFactor::kOne, BlendOp::kMax);
   CHECK_FALSE(IsBlendConstantAlphaReplicated(*regs, 0x0F, kRT0Bound));
 }
+
+namespace {
+
+rex::gpu::draw_state::MinMaxSourceAlphaPremultiply PremultiplyFor(
+    rex::xenos::BlendOp color_op, rex::xenos::BlendFactor color_src,
+    rex::xenos::BlendFactor color_dest, rex::xenos::BlendOp alpha_op,
+    rex::xenos::BlendFactor alpha_src, rex::xenos::BlendFactor alpha_dest) {
+  auto regs = std::make_unique<RegisterFile>();
+  reg::RB_BLENDCONTROL blend{};
+  blend.color_comb_fcn = color_op;
+  blend.color_srcblend = color_src;
+  blend.color_destblend = color_dest;
+  blend.alpha_comb_fcn = alpha_op;
+  blend.alpha_srcblend = alpha_src;
+  blend.alpha_destblend = alpha_dest;
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] = blend.value;
+  return rex::gpu::draw_state::GetMinMaxSourceAlphaPremultiply(*regs);
+}
+
+}  // namespace
+
+REX_TEST_CASE("MIN and MAX with a source alpha factor and a ONE destination pre-multiply RT0",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  auto both = PremultiplyFor(BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne,
+                             BlendOp::kMin, BlendFactor::kSrcAlpha, BlendFactor::kOne);
+  CHECK(both.color);
+  CHECK(both.alpha);
+  // Other factors aren't emulated, and ADD keeps its host factors.
+  auto other = PremultiplyFor(BlendOp::kMax, BlendFactor::kSrcColor, BlendFactor::kOne,
+                              BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kZero);
+  CHECK_FALSE(other.color);
+  CHECK_FALSE(other.alpha);
+  auto add = PremultiplyFor(BlendOp::kAdd, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kAdd,
+                            BlendFactor::kSrcAlpha, BlendFactor::kOne);
+  CHECK_FALSE(add.color);
+  CHECK_FALSE(add.alpha);
+  // A color blend that reads the source alpha would see it squared.
+  auto squared =
+      PremultiplyFor(BlendOp::kAdd, BlendFactor::kSrcAlpha, BlendFactor::kOneMinusSrcAlpha,
+                     BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne);
+  CHECK_FALSE(squared.color);
+  CHECK_FALSE(squared.alpha);
+}
