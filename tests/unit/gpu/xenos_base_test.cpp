@@ -28,6 +28,7 @@
 #include "fake_driver_context.h"
 #include "fake_title_context.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
+#include "gpu/xenos/pipeline/texture/cache.h"
 #include "gpu/xenos/shared_memory.h"
 #include "test_memory.h"
 
@@ -696,4 +697,126 @@ REX_TEST_CASE_METHOD(Fixture, "a scratch register in a type 0 range is written b
 
   driver.DetachTitle();
   driver.Shutdown();
+}
+
+namespace {
+
+class TestTextureCache final : public rex::gpu::TextureCache {
+ public:
+  TestTextureCache(const rex::xenos::RegisterFile& register_file,
+                   const rex::gpu::XenosSettings& settings, rex::gpu::SharedMemory& shared_memory)
+      : TextureCache(register_file, settings, shared_memory, 1, 1) {}
+
+  bool ValidateFetch(const rex::xenos::TextureFetch& fetch) const {
+    TextureKey key;
+    GetTextureKeyFromFetchConstant(fetch, key, nullptr);
+    return key.is_valid != 0;
+  }
+
+ protected:
+  rex::u32 GetHostFormatSwizzle(TextureKey) const override {
+    return rex::xenos::REXGPU_SWIZZLE_0000;
+  }
+  rex::u32 GetMaxHostTextureWidthHeight(rex::xenos::DataDimension) const override { return 8192; }
+  rex::u32 GetMaxHostTextureDepthOrArraySize(rex::xenos::DataDimension) const override {
+    return 2048;
+  }
+  std::unique_ptr<Texture> CreateTexture(TextureKey) override { return nullptr; }
+  bool LoadHostTextureDataFromResidentMemory(Texture&, bool, bool) override { return false; }
+};
+
+rex::xenos::TextureFetch MakeValid2DFetch() {
+  rex::xenos::TextureFetch fetch = {};
+  fetch.type = rex::xenos::FetchConstantType::kTexture;
+  fetch.dimension = rex::xenos::DataDimension::k2DOrStacked;
+  fetch.format = rex::xenos::TextureFormat::k_DXT1;
+  fetch.tiled = 1;
+  fetch.pitch = 128 >> 5;
+  fetch.base_address = 0x01000;
+  fetch.size_2d.width = 127;
+  fetch.size_2d.height = 127;
+  return fetch;
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(Fixture, "texture fetch validation rejects corrupt and out-of-bounds keys",
+                     "[gpu][xenos][texture_cache]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile regs;
+  struct TestXenosSettings final : rex::gpu::XenosSettings {};
+  TestXenosSettings settings;
+  TestTextureCache cache(regs, settings, shared);
+
+  // Valid 2D, 3D, and Cube textures pass.
+  CHECK(cache.ValidateFetch(MakeValid2DFetch()));
+
+  auto valid_cube = MakeValid2DFetch();
+  valid_cube.dimension = rex::xenos::DataDimension::kCube;
+  valid_cube.size_2d.stack_depth = 5;
+  CHECK(cache.ValidateFetch(valid_cube));
+
+  auto valid_3d = MakeValid2DFetch();
+  valid_3d.dimension = rex::xenos::DataDimension::k3D;
+  valid_3d.size_3d.width = 15;
+  valid_3d.size_3d.height = 15;
+  valid_3d.size_3d.depth = 15;
+  CHECK(cache.ValidateFetch(valid_3d));
+
+  // Invalid dimension flag combinations must be rejected.
+  auto bad_cube_depth = valid_cube;
+  bad_cube_depth.size_2d.stack_depth = 3;
+  CHECK_FALSE(cache.ValidateFetch(bad_cube_depth));
+
+  auto bad_cube_stacked = valid_cube;
+  bad_cube_stacked.stacked = 1;
+  CHECK_FALSE(cache.ValidateFetch(bad_cube_stacked));
+
+  auto bad_3d_stacked = valid_3d;
+  bad_3d_stacked.stacked = 1;
+  CHECK_FALSE(cache.ValidateFetch(bad_3d_stacked));
+
+  auto bad_1d_stacked = MakeValid2DFetch();
+  bad_1d_stacked.dimension = rex::xenos::DataDimension::k1D;
+  bad_1d_stacked.tiled = 0;
+  bad_1d_stacked.stacked = 1;
+  bad_1d_stacked.size_1d.width = 63;
+  CHECK_FALSE(cache.ValidateFetch(bad_1d_stacked));
+
+  // Zero-bytes-per-block 1-bit formats must be rejected.
+  auto bad_1bit = MakeValid2DFetch();
+  bad_1bit.format = rex::xenos::TextureFormat::k_1;
+  CHECK_FALSE(cache.ValidateFetch(bad_1bit));
+
+  // Huge 2D stacked texture whose guest footprint overflows 512 MB (and 32-bit stride).
+  auto huge_stacked = MakeValid2DFetch();
+  huge_stacked.format = rex::xenos::TextureFormat::k_32_32_32_32_FLOAT;
+  huge_stacked.stacked = 1;
+  huge_stacked.size_2d.width = 8191;
+  huge_stacked.size_2d.height = 8191;
+  huge_stacked.size_2d.stack_depth = 63;
+  huge_stacked.pitch = 511;
+  CHECK_FALSE(cache.ValidateFetch(huge_stacked));
+
+  // Base level extending past the 512 MB physical RAM ceiling.
+  auto base_oob = MakeValid2DFetch();
+  base_oob.format = rex::xenos::TextureFormat::k_8_8_8_8;
+  base_oob.base_address = 0x1FFFF;  // last 4 KB page of 512 MB
+  base_oob.size_2d.width = 1023;
+  base_oob.size_2d.height = 1023;
+  base_oob.pitch = 1024 >> 5;
+  CHECK_FALSE(cache.ValidateFetch(base_oob));
+
+  // Mip chain extending past the 512 MB physical RAM ceiling.
+  auto mip_oob = MakeValid2DFetch();
+  mip_oob.format = rex::xenos::TextureFormat::k_8_8_8_8;
+  mip_oob.base_address = 0x01000;
+  mip_oob.mip_address = 0x1FFFF;  // last 4 KB page of 512 MB
+  mip_oob.mip_max_level = 10;
+  mip_oob.size_2d.width = 1023;
+  mip_oob.size_2d.height = 1023;
+  mip_oob.pitch = 1024 >> 5;
+  CHECK_FALSE(cache.ValidateFetch(mip_oob));
 }
