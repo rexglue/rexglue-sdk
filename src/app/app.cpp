@@ -410,8 +410,17 @@ Result<void> App::Init(const CLIArgList& args) {
       Result<void> reported = Fail(step, std::move(error));
       return Result<std::vector<std::string>>(std::unexpected(reported.error()));
     };
+    const auto rejected = [&](Error error) {
+      state.error_reported = true;
+      state.failed = true;
+      const std::string line =
+          std::format("command line action failed: {}\n", error.GetDescription());
+      std::fwrite(line.data(), 1, line.size(), stderr);
+      std::fflush(stderr);
+      return Result<std::vector<std::string>>(std::unexpected(std::move(error)));
+    };
     if (tool_error) {
-      return failed("command line action", *tool_error);
+      return rejected(*tool_error);
     }
     state.input = factory.Get<rex::hid::IInputSystem>();
     state.audio = factory.Get<rex::apu::IAudioSystem>();
@@ -455,7 +464,7 @@ Result<void> App::Init(const CLIArgList& args) {
     }
     const std::span<const CLIAction> actions = GetActions();
     if (auto valid = rex::app::detail::ValidateCLIActions(actions); !valid) {
-      return failed("command line action", valid.error());
+      return rejected(valid.error());
     }
     std::vector<CLIActionHit> hits;
     rex::app::detail::ParseCommandLine(state.args, actions, &hits);
@@ -467,7 +476,7 @@ Result<void> App::Init(const CLIArgList& args) {
         continue;
       }
       if (auto handled = OnAction(hit); !handled) {
-        return failed("command line action", handled.error());
+        return rejected(handled.error());
       }
     }
     if (const std::filesystem::path file = REX_PATHS().config_file.Get(); !file.empty()) {

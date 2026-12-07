@@ -56,6 +56,11 @@ static_assert(kActions[1].tool && kActions[1].tool_options.Has(rex::CLIToolOptio
               kActions[1].tool_options.Has(rex::CLIToolOption::kLogFile));
 static_assert(!kActions[2].tool && kActions[2].tool_options.IsEmpty());
 
+constexpr std::array<rex::CLIAction, 2> kDuplicateActions = {
+    REX_CLI_ACTION(verbose, "Logs more."),
+    REX_CLI_ACTION(verbose, "Logs even more."),
+};
+
 const rex::ppc::PPCImage kNoImage{};
 
 rex::CLIArgList Args(std::vector<std::string> args = {}) {
@@ -223,6 +228,31 @@ class TitleToolApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
     }
     has_window = GetUI().HasWindow();
     return 4;
+  }
+};
+
+class RejectingApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
+ public:
+  RejectingApp() : ObjectApp("rejecting_app", kNoImage) { rex::test::ResetTitleSettings(); }
+
+  rex::test::TempFolder folder{"rex_rejecting_app_"};
+  bool duplicate_actions = false;
+
+ protected:
+  std::span<const rex::CLIAction> GetActions() const override {
+    if (duplicate_actions) {
+      return kDuplicateActions;
+    }
+    return std::span<const rex::CLIAction>(kActions).subspan(2);
+  }
+
+  [[nodiscard]] rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
+    REX_TRY_VOID(REX_PATHS().config_file.SetText(rex::SettingLayer::kTitle, ""));
+    return root.SetText(rex::SettingLayer::kTitle, folder.path.string());
+  }
+
+  [[nodiscard]] rex::Result<void> OnAction(const rex::CLIActionHit& hit) override {
+    return rex::Err(rex::ErrorCategory::kConfig, std::format("{} needs a value", hit.action.name));
   }
 };
 
@@ -522,5 +552,43 @@ REX_TEST_CASE("A failed tool run ends on the error of the handler", "[app]") {
   REQUIRE(failure != std::string::npos);
   CHECK(warning < failure);
   CHECK(rex::test::CountOf(err, "unknown setting 'nope.thing'") == 1);
+}
+#endif
+
+REX_TEST_CASE("A command line error ends Init with no message box", "[app]") {
+  BoxScope boxes;
+  {
+    RejectingApp app;
+    auto started = app.Init(Args({"--verbose"}));
+    REQUIRE_FALSE(started);
+    CHECK(started.error().message == "verbose needs a value");
+    CHECK(app.Shutdown() == 1);
+  }
+  {
+    RejectingApp app;
+    app.duplicate_actions = true;
+    auto started = app.Init(Args({}));
+    REQUIRE_FALSE(started);
+    CHECK(started.error().message.contains("declared twice"));
+    CHECK(app.Shutdown() == 1);
+  }
+  CHECK(g_boxes == 0);
+}
+
+#if !defined(_WIN32)
+REX_TEST_CASE("A command line error is written to stderr once", "[app]") {
+  BoxScope boxes;
+  rex::test::TempFolder streams("rex_cli_error_streams_");
+  RejectingApp app;
+  rex::test::StreamCapture capture(streams.path);
+  REQUIRE(capture.IsStarted());
+  const bool started = static_cast<bool>(app.Init(Args({"--verbose"})));
+  const int code = app.Shutdown();
+  capture.Stop();
+  CHECK_FALSE(started);
+  CHECK(code == 1);
+  CHECK(rex::test::CountOf(capture.Err(), "verbose needs a value") == 1);
+  CHECK(capture.Out().empty());
+  CHECK(g_boxes == 0);
 }
 #endif

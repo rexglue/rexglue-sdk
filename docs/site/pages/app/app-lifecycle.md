@@ -137,6 +137,8 @@ The system getters such as `GetUI` work from `OnConfigure` on. A value that `OnC
 
 A failed step calls `ReportError`, which logs the error, and `App::Init` returns the error. `TitleApp` shows the error in a message box unless the program runs headless.
 
+A command line error shows no message box. When `GetActions` is invalid, `OnAction` returns an error or the command line gives more than one tool action, the app prints the error to standard error and `Shutdown` returns 1.
+
 | Step | Fails when |
 |---|---|
 | 3, 13 | A module fails to load, connect or init. A driver module that fails to load only logs a warning, but a system that needs it then fails to init. |
