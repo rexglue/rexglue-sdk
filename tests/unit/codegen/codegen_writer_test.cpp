@@ -24,6 +24,7 @@
 #include <optional>
 #include <regex>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -337,4 +338,43 @@ REX_TEST_CASE("Every name a recomp file calls is declared in its header",
       CHECK(declared.contains(called));
     }
   }
+}
+
+REX_TEST_CASE("An emit worker's error reaches the caller of Write as its text",
+              "[codegen][codegen_writer]") {
+  // A call to an import named with a non numeric ordinal makes std::stoul throw in the worker.
+  const std::vector<u8> data = {0x48, 0x00, 0x00, 0x09, 0x4E, 0x80,
+                                0x00, 0x20, 0x4E, 0x80, 0x00, 0x20};
+  rex::test::TempFolder folder("rexglue_writer_failure_");
+  StubModule module;
+  module.Load(kBaseAddress, data.data(), data.size());
+  RecompilerConfig config;
+  config.project_name = "testproj";
+  config.out_directory_path = "generated";
+  auto ctx = CodegenContext::Create(BinaryView::FromModule(module), std::move(config));
+  ctx.SetConfigDir(folder.path);
+  ctx.GetAnalysisState().format = "xex";
+  ctx.GetAnalysisState().load_address = kBaseAddress;
+  ctx.GetAnalysisState().entry_point = kBaseAddress;
+  ctx.GetAnalysisState().image_size = static_cast<u32>(data.size());
+  constexpr u32 kImportAddress = kBaseAddress + 8;
+  auto* import = ctx.graph.AddImportFunction(kImportAddress, "xboxkrnl.exe@ordinal");
+  REQUIRE(import != nullptr);
+  import->DiscoverAsImport();
+  import->Seal();
+  auto* caller = ctx.graph.AddFunction(kBaseAddress, 8, FunctionAuthority::kDiscovered, true);
+  REQUIRE(caller != nullptr);
+  caller->Discover({{kBaseAddress, 8}}, {}, {});
+  ctx.graph.AddCallToFunction(kBaseAddress, kBaseAddress,
+                              CallTarget::MakeImport(kImportAddress, "xboxkrnl.exe@ordinal"));
+  caller->Seal();
+
+  CodegenWriter writer(ctx);
+  std::string text;
+  try {
+    (void)writer.Write(false, 4);
+  } catch (const std::runtime_error& error) {
+    text = error.what();
+  }
+  CHECK(text.find("stoul") != std::string::npos);
 }

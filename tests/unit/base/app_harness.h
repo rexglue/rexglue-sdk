@@ -12,7 +12,6 @@
 #pragma once
 
 #include "object_app.h"
-#include <exception>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -26,6 +25,7 @@
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
 
+#include "body_failure.h"
 #include "temp_folder.h"
 
 namespace rex::test {
@@ -42,7 +42,7 @@ class HarnessApp final : public rex::test::ObjectApp<rex::app::App> {
   std::function<Result<void>()> init;
   std::filesystem::path folder;
   /** What the test body threw, rethrown by Finish. */
-  std::exception_ptr failure;
+  rex::test::BodyFailure failure;
 
   explicit HarnessApp(std::filesystem::path given = {}) : ObjectApp("harness") {
     if (given.empty()) {
@@ -60,9 +60,7 @@ class HarnessApp final : public rex::test::ObjectApp<rex::app::App> {
   /** Runs Shutdown, then rethrows what the test body threw. */
   int Finish() {
     const int code = Shutdown();
-    if (failure) {
-      std::rethrow_exception(failure);
-    }
+    failure.Report();
     return code;
   }
 
@@ -82,7 +80,7 @@ class HarnessApp final : public rex::test::ObjectApp<rex::app::App> {
     try {
       return fn();
     } catch (...) {
-      failure = std::current_exception();
+      failure.Capture();
       return Err(ErrorCategory::kRuntime, "the test body threw");
     }
   }

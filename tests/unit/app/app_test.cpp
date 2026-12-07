@@ -19,6 +19,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -38,6 +39,7 @@
 #include <rex/ui/ui_system.h>
 
 #include "base/app_harness.h"
+#include "body_failure.h"
 #include "app/lifecycle.h"
 #include "base/timer_queue_state.h"
 #include "temp_folder.h"
@@ -1042,3 +1044,23 @@ REX_TEST_CASE("a second app in one process starts from default systems", "[app][
 }
 
 }  // namespace system_modules_tests
+
+REX_TEST_CASE("app harness: a body that throws system_error fails the test case",
+              "[app][!shouldfail]") {
+  (void)rex::test::RunInInit([] {
+    throw std::system_error(std::make_error_code(std::errc::invalid_argument),
+                            "the harness body failed");
+  });
+}
+
+REX_TEST_CASE("app harness: a body failure keeps the text of a system_error", "[app]") {
+  rex::test::BodyFailure failure;
+  try {
+    throw std::system_error(std::make_error_code(std::errc::invalid_argument),
+                            "the harness body failed");
+  } catch (...) {
+    failure.Capture();
+  }
+  CHECK(static_cast<bool>(failure));
+  CHECK(failure.GetText().find("the harness body failed") != std::string::npos);
+}

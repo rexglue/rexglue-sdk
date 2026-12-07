@@ -11,6 +11,28 @@
 #include "log_report.h"
 #include "rex_test.h"
 
+#if defined(_WIN32)
+#include <crtdbg.h>
+
+namespace {
+
+/** Prints debug CRT asserts and errors on stderr, where a dialog would stop the run. */
+void SendCRTReportsToStderr() {
+  (void)_CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+  (void)_CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+  (void)_CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+  (void)_CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+}
+
+}  // namespace
+#else
+namespace {
+
+void SendCRTReportsToStderr() {}
+
+}  // namespace
+#endif
+
 namespace {
 
 constexpr const char* kConsoleVariable = "REX_LOG_CONSOLE";
@@ -20,6 +42,7 @@ class TestLoggerListener : public Catch::EventListenerBase {
   using Catch::EventListenerBase::EventListenerBase;
 
   void testRunStarting(const Catch::TestRunInfo&) override {
+    SendCRTReportsToStderr();
     rex::detail::SetMessageBoxForTest([](rex::MessageType, std::string_view) {});
     if (!rex::platform::GetEnvironmentValue(kConsoleVariable)) {
       rex::platform::SetEnvironmentValue(kConsoleVariable, "0");

@@ -9,6 +9,7 @@
  */
 
 #include "rex_test.h"
+#include "body_failure.h"
 #include "object_app.h"
 
 #include <algorithm>
@@ -150,7 +151,7 @@ class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
       : ObjectApp("audio_test"), settings_(std::move(settings)) {}
 
   std::function<void(rex::apu::IAudioSystem&)> body;
-  std::exception_ptr failure;
+  rex::test::BodyFailure failure;
   bool windowed = false;
   RetireProbe probe;
 
@@ -160,9 +161,7 @@ class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
 
   int Finish() {
     const int code = Shutdown();
-    if (failure) {
-      std::rethrow_exception(failure);
-    }
+    failure.Report();
     return code;
   }
 
@@ -200,7 +199,7 @@ class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
         body(GetAudio());
       }
     } catch (...) {
-      failure = std::current_exception();
+      failure.Capture();
       return rex::Err(rex::ErrorCategory::kRuntime, "the test body threw");
     }
     return rex::Ok();

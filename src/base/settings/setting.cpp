@@ -116,35 +116,45 @@ void RunPending(std::span<const std::shared_ptr<detail::SettingWatch>> first = {
     queue.next = 0;
     queue.deliveries.clear();
   });
-  std::exception_ptr failure;
-  const auto deliver = [&failure](detail::SettingWatch& watch) {
-    try {
-      watch.Deliver();
-    } catch (...) {
-      if (!failure) {
-        failure = std::current_exception();
+  size_t first_next = 0;
+  const auto next_watch = [&]() -> std::shared_ptr<detail::SettingWatch> {
+    if (first_next < first.size()) {
+      return first[first_next++];
+    }
+    while (queue.next < queue.pending.size()) {
+      // A copy, since the call may queue a watch and move the list.
+      std::shared_ptr<detail::SettingWatch> watch = queue.pending[queue.next++];
+      if (queue.next == queue.pending.size()) {
+        queue.pending.clear();
+        queue.next = 0;
+      }
+      if (CountDelivery(watch.get()) > kMaxChangeRounds) {
+        REXSYS_ERROR("setting change calls stopped after {} calls of the watch of {}",
+                     kMaxChangeRounds, NameWatch(watch.get()));
+        continue;
+      }
+      return watch;
+    }
+    return nullptr;
+  };
+  // The first exception leaves through 'throw;'. Clang on Windows can lose a copy function.
+  try {
+    while (const auto watch = next_watch()) {
+      watch->Deliver();
+    }
+  } catch (...) {
+    while (const auto watch = next_watch()) {
+      try {
+        watch->Deliver();
+      } catch (const std::exception& error) {
+        REXSYS_WARN("a setting change call of {} threw after an earlier one, {}",
+                    NameWatch(watch.get()), error.what());
+      } catch (...) {
+        REXSYS_WARN("a setting change call of {} threw after an earlier one",
+                    NameWatch(watch.get()));
       }
     }
-  };
-  for (const auto& watch : first) {
-    deliver(*watch);
-  }
-  while (queue.next < queue.pending.size()) {
-    // A copy, since the call may queue a watch and move the list.
-    const std::shared_ptr<detail::SettingWatch> watch = queue.pending[queue.next++];
-    if (queue.next == queue.pending.size()) {
-      queue.pending.clear();
-      queue.next = 0;
-    }
-    if (CountDelivery(watch.get()) > kMaxChangeRounds) {
-      REXSYS_ERROR("setting change calls stopped after {} calls of the watch of {}",
-                   kMaxChangeRounds, NameWatch(watch.get()));
-      continue;
-    }
-    deliver(*watch);
-  }
-  if (failure) {
-    std::rethrow_exception(failure);
+    throw;
   }
 }
 

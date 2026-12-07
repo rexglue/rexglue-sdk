@@ -32,6 +32,7 @@
 #include <stdexcept>
 #include <stop_token>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -1973,6 +1974,39 @@ REX_TEST_CASE("settings: a throwing watch does not drop the other queued watches
           CHECK(stored);
         }(),
         std::runtime_error);
+    CHECK(seen == 1);
+  });
+}
+
+REX_TEST_CASE("settings: the caller of Set gets the system_error a watch threw",
+              "[base][settings]") {
+  RunInInit([] {
+    ChainOwner chain;
+    REQUIRE(REX_SETTINGS().Register(chain));
+    rex::i32 seen = 0;
+    auto writer = chain.a.OnChange([&](const rex::i32&) {
+      CHECK(chain.b.Set(SettingLayer::kRuntime, 1));
+      CHECK(chain.c.Set(SettingLayer::kRuntime, 1));
+    });
+    auto thrower = chain.b.OnChange([](const rex::i32&) {
+      throw std::system_error(std::make_error_code(std::errc::invalid_argument),
+                              "a watch of b failed");
+    });
+    auto second = chain.c.OnChange([&](const rex::i32& value) {
+      seen = value;
+      throw std::runtime_error("a watch of c failed");
+    });
+    std::error_code code;
+    std::string text;
+    try {
+      const auto stored = chain.a.Set(SettingLayer::kRuntime, 1);
+      CHECK(stored);
+    } catch (const std::system_error& error) {
+      code = error.code();
+      text = error.what();
+    }
+    CHECK(code == std::errc::invalid_argument);
+    CHECK(text.find("a watch of b failed") != std::string::npos);
     CHECK(seen == 1);
   });
 }

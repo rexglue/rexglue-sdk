@@ -17,11 +17,10 @@
 using rex::test::Caller;
 using rex::test::KernelFixture;
 
-REX_TEST_CASE("A guest thread body that throws reaches the test thread", "[kernel][fixture]") {
+REX_TEST_CASE("A guest thread body that throws fails the test case",
+              "[kernel][fixture][!shouldfail]") {
   KernelFixture fixture;
-  CHECK_THROWS_AS(
-      fixture.RunOnGuestThread([](Caller&) { throw std::runtime_error("body failed"); }),
-      std::runtime_error);
+  fixture.RunOnGuestThread([](Caller&) { throw std::runtime_error("body failed"); });
 }
 
 REX_TEST_CASE("A guest thread body that returns does not throw", "[kernel][fixture]") {

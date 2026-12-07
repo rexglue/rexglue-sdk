@@ -51,3 +51,9 @@ if (auto opened = fs.Open(path, options); !opened &&
   // The path is on no mount.
 }
 ```
+
+## Exceptions on Windows
+
+On Windows, never copy a caught `std::system_error`, `std::format_error` or `std::filesystem::filesystem_error`. Clang can build these types with a broken copy function ([llvm-project issue 53486](https://github.com/llvm/llvm-project/issues/53486)), and a copy then frees the text of the exception twice.
+
+Catch these types by reference. Do not pass one through `std::current_exception`, `std::rethrow_exception` or `std::make_exception_ptr`. To carry an error to another thread, carry its text.
