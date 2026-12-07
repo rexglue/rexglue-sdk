@@ -63,41 +63,21 @@ jobs:
             echo "should_build=true" >> "$GITHUB_OUTPUT"
           fi
 
-  build-win-amd64:
+  build:
     needs: check
     if: needs.check.outputs.should_build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [win-amd64, linux-amd64, linux-arm64]
     uses: ./.github/workflows/_build-platform.yaml
     with:
-      platform: win-amd64
+      platform: ${{ matrix.platform }}
       ref: ${{ needs.check.outputs.dev_sha }}
-      publish_mode: artifact
-      artifact_name: nightly-win-amd64
-    secrets: inherit
-
-  build-linux-amd64:
-    needs: check
-    if: needs.check.outputs.should_build == 'true'
-    uses: ./.github/workflows/_build-platform.yaml
-    with:
-      platform: linux-amd64
-      ref: ${{ needs.check.outputs.dev_sha }}
-      publish_mode: artifact
-      artifact_name: nightly-linux-amd64
-    secrets: inherit
-
-  build-linux-arm64:
-    needs: check
-    if: needs.check.outputs.should_build == 'true'
-    uses: ./.github/workflows/_build-platform.yaml
-    with:
-      platform: linux-arm64
-      ref: ${{ needs.check.outputs.dev_sha }}
-      publish_mode: artifact
-      artifact_name: nightly-linux-arm64
-    secrets: inherit
+      artifact_name: nightly-${{ matrix.platform }}
 
   publish:
-    needs: [check, build-win-amd64, build-linux-amd64, build-linux-arm64]
+    needs: [check, build]
     if: needs.check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -114,7 +94,6 @@ jobs:
       - name: Publish nightly release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.build-win-amd64.outputs.version }}
           DEV_SHA: ${{ needs.check.outputs.dev_sha }}
           PREV_SHA: ${{ needs.check.outputs.prev_nightly_sha }}
           TAG_NAME: ${{ needs.check.outputs.tag_name }}
@@ -129,6 +108,9 @@ jobs:
           if [ -z "${commits}" ]; then
             commits="- (no new commits)"
           fi
+          package=$(basename artifacts/nightly-win-amd64/*.zip)
+          VERSION=${package#rexglue-sdk-}
+          VERSION=${VERSION%-win-amd64.zip}
           notes=$(printf '%s\n\n%s\n' "${range_header}" "${commits}")
           assets=(
             artifacts/nightly-win-amd64/*.zip
