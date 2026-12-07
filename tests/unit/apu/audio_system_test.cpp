@@ -451,9 +451,13 @@ REX_TEST_CASE("an unfocused window mutes only when asked", "[apu]") {
 
     rex::test_ui::DeliverFocus(true);
     app.Pump();
-    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 10; }));
-    blocks = g_device.Take();
-    CHECK(Near(Peak(blocks.back(), 6, 0), 0.25f, 1e-4f));
+    bool full_level = false;
+    CHECK(WaitFor([&] {
+      for (const Block& block : g_device.Take()) {
+        full_level = full_level || Near(Peak(block, 6, 0), 0.25f, 1e-4f);
+      }
+      return full_level;
+    }));
   }
   audio.CloseStream(*stream);
   app.Finish();

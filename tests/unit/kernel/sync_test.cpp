@@ -306,32 +306,6 @@ REX_TEST_CASE("mutants: a wait all takes the Ke mutant only when every object is
   });
 }
 
-REX_TEST_CASE("mutants: a Ke mutant release hands ownership to 1 waiter", "[kernel][mutants]") {
-  KernelFixture fixture;
-  fixture.RunOnGuestThread([](Caller& c) {
-    const u32 mutant = c.Alloc(0x20);
-    c.Kernel("KeInitializeMutant", {mutant, 1});
-    auto acquired = std::make_shared<std::atomic<int>>(0);
-    auto waiter = [mutant, acquired](Caller& o) {
-      CHECK(WaitObject(o, mutant, -50000000) == 0);
-      ++*acquired;
-      std::this_thread::sleep_for(std::chrono::milliseconds(200));
-      CHECK(o.Kernel("KeReleaseMutant", {mutant, 0, 0, 0}) == 0);
-    };
-    const u32 first = c.Spawn(waiter);
-    const u32 second = c.Spawn(waiter);
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    CHECK(c.Kernel("KeReleaseMutant", {mutant, 0, 0, 0}) == 0);
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK(acquired->load() == 1);
-    CHECK(c.Kernel("NtWaitForSingleObjectEx", {first, 1, 0, c.AllocQuad(-50000000)}) == 0);
-    CHECK(c.Kernel("NtWaitForSingleObjectEx", {second, 1, 0, c.AllocQuad(-50000000)}) == 0);
-    CHECK(acquired->load() == 2);
-    c.Kernel("NtClose", {first});
-    c.Kernel("NtClose", {second});
-  });
-}
-
 REX_TEST_CASE("events: KeInitializeEvent on an initialized event reuses its object",
               "[kernel][events]") {
   KernelFixture fixture;
@@ -1432,6 +1406,49 @@ REX_TEST_CASE("A reset after a set of an auto-reset event wakes the queued waite
           rex::kernel::X_STATUS_TIMEOUT);
     set(c, {event, 0, 0});
     Join(c, waiter);
+  });
+}
+
+REX_TEST_CASE("mutants: a Ke mutant release hands ownership to 1 waiter", "[kernel][mutants]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 mutant = c.Alloc(0x20);
+    c.Kernel("KeInitializeMutant", {mutant, 1});
+    constexpr size_t kNoOwner = 2;
+    auto acquired = std::make_shared<std::atomic<int>>(0);
+    auto first = std::make_shared<std::atomic<size_t>>(kNoOwner);
+    auto held = std::make_shared<std::atomic<bool>>(false);
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    auto ids = std::make_shared<std::array<std::atomic<u32>, 2>>();
+    std::array<u32, 2> waiters{};
+    for (size_t i = 0; i < waiters.size(); ++i) {
+      waiters[i] = c.Spawn([i, mutant, acquired, first, held, release, ids](Caller& t) {
+        (*ids)[i].store(rex::platform::GetCallerSystemThreadID());
+        CHECK(WaitObject(t, mutant, kFiveSeconds) == 0);
+        CHECK_FALSE(held->exchange(true));
+        if (acquired->fetch_add(1) == 0) {
+          first->store(i);
+        }
+        while (!release->load()) {
+          std::this_thread::yield();
+        }
+        held->store(false);
+        CHECK(t.Kernel("KeReleaseMutant", {mutant, 0, 0, 0}) == 0);
+      });
+    }
+    CHECK(WaitUntil([&] { return Asleep((*ids)[0]) && Asleep((*ids)[1]); }));
+    CHECK(c.Kernel("KeReleaseMutant", {mutant, 0, 0, 0}) == 0);
+    const bool handed = WaitUntil([&] { return first->load() != kNoOwner; });
+    CHECK(handed);
+    if (handed) {
+      CHECK(WaitUntil([&] { return Asleep((*ids)[1 - first->load()]); }));
+      CHECK(acquired->load() == 1);
+    }
+    release->store(true);
+    for (const u32 waiter : waiters) {
+      Join(c, waiter);
+    }
+    CHECK(acquired->load() == 2);
   });
 }
 
