@@ -301,7 +301,7 @@ REX_TEST_CASE("Two tool actions on one command line fail Init", "[app]") {
   CHECK(started.error().message.contains("more than one tool action"));
   CHECK(app.tool_in_configure == "unset");
   CHECK(app.tool_runs == 0);
-  CHECK(app.Shutdown() == 1);
+  CHECK(app.Shutdown() == 64);
 }
 
 REX_TEST_CASE("OnAction runs for another action and not for the tool action", "[app]") {
@@ -360,7 +360,7 @@ REX_TEST_CASE("A tool run takes no instance lock unless the action declares it",
     app.lock_name = "rex-tool-action-test";
     REQUIRE_FALSE(app.Init(Args({"--prepare"})));
     CHECK(app.tool_runs == 0);
-    CHECK(app.Shutdown() == 1);
+    CHECK(app.Shutdown() == 75);
   }
 }
 
@@ -576,7 +576,7 @@ REX_TEST_CASE("A command line error ends Init with no message box", "[app]") {
     auto started = app.Init(Args({"--verbose"}));
     REQUIRE_FALSE(started);
     CHECK(started.error().message == "verbose needs a value");
-    CHECK(app.Shutdown() == 1);
+    CHECK(app.Shutdown() == 64);
   }
   {
     RejectingApp app;
@@ -584,7 +584,7 @@ REX_TEST_CASE("A command line error ends Init with no message box", "[app]") {
     auto started = app.Init(Args({}));
     REQUIRE_FALSE(started);
     CHECK(started.error().message.contains("declared twice"));
-    CHECK(app.Shutdown() == 1);
+    CHECK(app.Shutdown() == 64);
   }
   CHECK(g_boxes == 0);
 }
@@ -600,7 +600,7 @@ REX_TEST_CASE("A command line error is written to stderr once", "[app]") {
   const int code = app.Shutdown();
   capture.Stop();
   CHECK_FALSE(started);
-  CHECK(code == 1);
+  CHECK(code == 64);
   CHECK(rex::test::CountOf(capture.Err(), "verbose needs a value") == 1);
   CHECK(capture.Out().empty());
   CHECK(g_boxes == 0);

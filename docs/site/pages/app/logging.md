@@ -161,7 +161,7 @@ Three macros end a function or the process with a log message:
 
 These three start with `REX_CAT_`, not `REXLOG_CAT_`. The prefix forms such as `REXFS_FAIL` take the same arguments without the category. For `core` they are `REX_FAIL`, `REX_FATAL` and `REX_CHECK`.
 
-The assertion macros in `rex/assert.h` print to standard error, not through the logger, and they do nothing in Release builds. Use a `CHECK` or `FATAL` macro for a failure that must reach the log file in every build.
+The assertion macros in `rex/assert.h` print to standard error, not through the logger, and they do nothing in Release builds. Use a `CHECK` or `FATAL` macro for a failure that must reach the log file in every build. The exit code of a process that stops this way is in [Fatal Stops and Crashes](../reference/errors.md#fatal-stops-and-crashes).
 
 | Macro | Effect |
 |---|---|

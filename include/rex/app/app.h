@@ -171,8 +171,10 @@ class REX_APP_API App : public SettingOwner {
   /**
    * The shutdown phase. Safe after a failed Init.
    *
-   * @return The exit code passed to rex::app::RequestShutdown if there was one, else 1 when a
-   *         step failed, else 0.
+   * @return The exit code passed to rex::app::RequestShutdown when it is not 0. Otherwise
+   *         rex::ExitCode::kUsage for a command line error, rex::ExitCode::kTempFail for an
+   *         instance lock held by another instance, rex::ExitCode::kFailure for any other failed
+   *         step, or 0. A requested code outside 0 to 255 gives 1.
    */
   int Shutdown();
 
@@ -218,7 +220,7 @@ class REX_APP_API App : public SettingOwner {
    *
    * @param hit The tool action and the text given with it.
    * @return The exit code, which Shutdown returns, or an error, which fails Init and makes
-   *         Shutdown return 1.
+   *         Shutdown return rex::ExitCode::kFailure.
    */
   [[nodiscard]] virtual Result<i32> OnToolAction(const CLIActionHit& hit);
 
@@ -269,7 +271,7 @@ class REX_APP_API App : public SettingOwner {
   bool IsHeadlessRequested() const;
 
   /**
-   * Marks a failed lifecycle step so Shutdown returns 1, and reports it.
+   * Marks a failed lifecycle step so Shutdown returns rex::ExitCode::kFailure, and reports it.
    *
    * @param step Name of the step, used in the report.
    * @return The error, for the step to return.
@@ -300,7 +302,8 @@ class REX_APP_API App : public SettingOwner {
 /**
  * Requests shutdown of the running app. Any thread. Later requests do not change the exit code.
  *
- * @param exit_code The exit code Shutdown returns.
+ * @param exit_code The exit code Shutdown returns. 0 gives the code of a failed step. A value
+ *                  outside 0 to 255 gives 1.
  */
 REX_APP_API void RequestShutdown(i32 exit_code);
 
@@ -323,7 +326,7 @@ REX_APP_API bool IsShutdownRequested();
 
 /**
  * Defines the entry point for a console app. An exception that escapes is printed to stderr and the
- * exit code is 1.
+ * exit code is rex::ExitCode::kFailure.
  *
  * @param AppClass A class deriving from rex::app::App with a default constructor.
  *
@@ -375,7 +378,7 @@ namespace detail {
 /**
  * Prints an exception that escaped an entry point to stderr.
  *
- * @return 1, the exit code of a failed run.
+ * @return rex::ExitCode::kFailure.
  */
 REX_APP_API int ReportEntryFailure(const char* what) noexcept;
 
@@ -383,7 +386,7 @@ REX_APP_API int ReportEntryFailure(const char* what) noexcept;
  * Runs the body of an entry point and turns an escaping exception into a message on stderr.
  *
  * @tparam Fn Callable that takes no arguments and returns the exit code.
- * @return What fn returns, or 1 when it throws.
+ * @return What fn returns, or rex::ExitCode::kFailure when it throws.
  */
 template <typename Fn>
 int RunGuarded(Fn&& fn) noexcept {

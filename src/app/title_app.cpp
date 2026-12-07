@@ -3,6 +3,7 @@
  */
 
 #include <rex/app/title_app.h>
+#include <rex/exit_code.h>
 
 #include <filesystem>
 #include <format>
@@ -51,6 +52,18 @@ void ShutdownCOM() {}
 namespace rex::app {
 
 namespace {
+
+ExitCode ExitCodeOf(rex::kernel::TitleExitReason reason) {
+  switch (reason) {
+    case rex::kernel::TitleExitReason::kNormalExit:
+    case rex::kernel::TitleExitReason::kHardExit:
+      return ExitCode::kSuccess;
+    case rex::kernel::TitleExitReason::kTitleDataError:
+    case rex::kernel::TitleExitReason::kBugCheck:
+      return ExitCode::kFailure;
+  }
+  return ExitCode::kFailure;
+}
 
 std::string ExitMessage(rex::kernel::TitleExitReason reason) {
   switch (reason) {
@@ -177,8 +190,8 @@ void TitleApp::RestartTitle() {
     return;
   }
   UnloadTitle();
-  if (!LaunchTitle()) {
-    ::rex::app::RequestShutdown(1);
+  if (auto launched = LaunchTitle(); !launched) {
+    ::rex::app::RequestShutdown(static_cast<i32>(ExitCode::kFailure));
   }
 }
 
@@ -195,7 +208,7 @@ void TitleApp::OnTitleExit(rex::kernel::TitleExitReason reason) {
     return;
   }
   if (IsShutdownRequested() || !GetUI().HasWindow()) {
-    ::rex::app::RequestShutdown(0);
+    ::rex::app::RequestShutdown(static_cast<i32>(ExitCodeOf(reason)));
     return;
   }
   GetUI().ShowPrompt(

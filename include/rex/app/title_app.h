@@ -84,7 +84,11 @@ class REX_APP_API TitleApp : public App {
    */
   [[nodiscard]] virtual Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title);
 
-  /** The title exited on its own. The default asks the player to restart or exit. */
+  /**
+   * The title exited on its own. The default asks the player to restart or exit. With no window or
+   * a shutdown requested it requests shutdown with 0 for kNormalExit and kHardExit, and 1 for
+   * kTitleDataError and kBugCheck.
+   */
   virtual void OnTitleExit(rex::kernel::TitleExitReason reason);
 
   /** Runs the title until it exits or shutdown is requested. */
@@ -122,7 +126,7 @@ class REX_APP_API TitleApp : public App {
 
 /**
  * Defines main, and wWinMain on Windows, for a title app. An exception that escapes is printed to
- * stderr and the exit code is 1.
+ * stderr and the exit code is rex::ExitCode::kFailure.
  *
  * @param AppClass A class deriving from rex::app::TitleApp whose default constructor passes the app
  * name and the kPPCImageConfig that the codegen init header declares to TitleApp.

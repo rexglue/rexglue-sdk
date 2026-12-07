@@ -1,8 +1,10 @@
 #include <rex/app/app.h>
+#include <rex/exit_code.h>
 #include <rex/path_settings.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <format>
@@ -51,6 +53,12 @@ namespace rex::app {
 namespace {
 
 constexpr u32 kFrameWaitMs = 16;
+
+#if REX_PLATFORM_WIN32
+constexpr int kLockHeldCode = ERROR_ALREADY_EXISTS;
+#else
+constexpr int kLockHeldCode = EWOULDBLOCK;
+#endif
 
 std::string DescribeLimit(u64 value) {
   return value == std::numeric_limits<u64>::max() ? "unlimited" : std::to_string(value);
@@ -126,7 +134,7 @@ CLIArgList GetWindowsCommandLine() {
 
 int ReportEntryFailure(const char* what) noexcept {
   std::fprintf(stderr, "unhandled exception, %s\n", what);
-  return 1;
+  return static_cast<int>(ExitCode::kFailure);
 }
 
 }  // namespace detail
@@ -160,6 +168,7 @@ struct App::State final : IAppInfo {
   std::optional<platform::InstanceLock> lock;
   Stage stage = Stage::kNone;
   bool failed = false;
+  ExitCode failure_code = ExitCode::kFailure;
   bool error_reported = false;
   bool registered = false;
   bool signals = false;
@@ -199,6 +208,19 @@ struct App::State final : IAppInfo {
         headless = true;
       }
     }
+  }
+
+  i32 ResolveExitCode() const {
+    const std::optional<i32> requested = detail::GetRequestedExitCode();
+    if (requested && *requested != 0) {
+      if (*requested < 0 || *requested > 255) {
+        REXLOG_WARN("exit code {} is outside 0 to 255, ending with {}", *requested,
+                    static_cast<i32>(ExitCode::kFailure));
+        return static_cast<i32>(ExitCode::kFailure);
+      }
+      return *requested;
+    }
+    return failed ? static_cast<i32>(failure_code) : 0;
   }
 
   void ForgetSystems() {
@@ -413,6 +435,7 @@ Result<void> App::Init(const CLIArgList& args) {
     const auto rejected = [&](Error error) {
       state.error_reported = true;
       state.failed = true;
+      state.failure_code = ExitCode::kUsage;
       const std::string line =
           std::format("command line action failed: {}\n", error.GetDescription());
       std::fwrite(line.data(), 1, line.size(), stderr);
@@ -501,7 +524,12 @@ Result<void> App::Init(const CLIArgList& args) {
     if (takes_lock && !single_instance.Get().empty()) {
       auto lock = platform::InstanceLock::Acquire(single_instance.Get());
       if (!lock) {
-        return failed("instance lock", lock.error());
+        const bool held = lock.error().code == kLockHeldCode;
+        auto result = failed("instance lock", lock.error());
+        if (held) {
+          state.failure_code = ExitCode::kTempFail;
+        }
+        return result;
       }
       state.lock.emplace(std::move(*lock));
     }
@@ -652,7 +680,7 @@ int App::Shutdown() {
   if (state.stage == State::Stage::kNone) {
     state.stage = State::Stage::kShutdown;
     state.phase = AppPhase::kShutdown;
-    state.final_code = state.failed ? 1 : 0;
+    state.final_code = state.ResolveExitCode();
     return state.final_code;
   }
   state.phase = AppPhase::kShutdown;
@@ -674,13 +702,7 @@ int App::Shutdown() {
   state.lock.reset();
   rex::Stop();
 
-  if (auto requested = detail::GetRequestedExitCode()) {
-    state.final_code = *requested;
-  } else if (state.failed) {
-    state.final_code = 1;
-  } else {
-    state.final_code = 0;
-  }
+  state.final_code = state.ResolveExitCode();
   if (auto restart = detail::TakeRestartArgs(); restart && detail::CanRelaunchProcess()) {
     std::vector<std::string> relaunch_args = *restart;
     if (relaunch_args.empty()) {
@@ -688,6 +710,7 @@ int App::Shutdown() {
     }
     if (auto relaunched = detail::RelaunchProcess(relaunch_args); !relaunched) {
       REXLOG_ERROR("relaunch failed: {}", relaunched.error().GetDescription());
+      state.final_code = static_cast<i32>(ExitCode::kFailure);
     }
   }
   if (state.logger) {

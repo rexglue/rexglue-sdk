@@ -56,7 +56,9 @@ class REX_API InstanceLock : public MoveOnly {
    * Takes the lock.
    *
    * @param name Lock name, shared by every process of the app.
-   * @return The held lock, or ErrorCategory::kPlatform when another process holds it.
+   * @return The held lock, or ErrorCategory::kPlatform when it fails. The error of a lock another
+   *         process holds carries the platform code, EWOULDBLOCK on POSIX and ERROR_ALREADY_EXISTS
+   *         on Windows.
    */
   [[nodiscard]] static Result<InstanceLock> Acquire(std::string_view name);
 

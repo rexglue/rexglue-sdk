@@ -50,6 +50,22 @@ add_configure_target_args_test(
   "EXCLUDE[ \n]+needs[ \n]+at[ \n]+least[ \n]+one[ \n]+name"
 )
 
+# The rexglue tool ends with 0, 1 or 64
+function (add_rexglue_exit_code_test name expected)
+  string(JOIN "$<SEMICOLON>" arguments ${ARGN})
+  add_test(
+    NAME ${name}
+    COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rexglue> "-DARGS=${arguments}"
+            -DEXPECTED=${expected} -P ${CMAKE_CURRENT_SOURCE_DIR}/rexglue_exit_code/exit_code.cmake
+  )
+endfunction ()
+
+add_rexglue_exit_code_test(rexglue_exit_code_unknown_option 64 --bogus)
+add_rexglue_exit_code_test(rexglue_exit_code_help 0 --help)
+add_rexglue_exit_code_test(rexglue_exit_code_version 0 --version)
+add_rexglue_exit_code_test(rexglue_exit_code_bad_log_level 64 --log-level=nope list shim)
+add_rexglue_exit_code_test(rexglue_exit_code_failed_command 1 codegen no_such_manifest.toml)
+
 # A changed header gets the time of the install and an unchanged one keeps its time
 add_test(
   NAME install_header_times

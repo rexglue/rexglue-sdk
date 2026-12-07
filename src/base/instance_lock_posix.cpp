@@ -10,6 +10,7 @@
 
 #include <rex/platform/process.h>
 
+#include <cerrno>
 #include <format>
 #include <string>
 #include <string_view>
@@ -41,7 +42,7 @@ Result<InstanceLock> InstanceLock::Acquire(std::string_view name) {
   if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
     close(fd);
     return Err<InstanceLock>(ErrorCategory::kPlatform,
-                             std::format("another instance holds '{}'", name));
+                             std::format("another instance holds '{}'", name), EWOULDBLOCK);
   }
   auto handle = std::make_unique<detail::LockHandle>();
   handle->fd = fd;

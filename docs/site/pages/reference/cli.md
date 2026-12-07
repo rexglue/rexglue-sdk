@@ -35,7 +35,7 @@ Global options go before or after the command name.
 With `init`, `--force` replaces an existing `CMakeLists.txt`, `CMakePresets.json` and manifest. With `codegen`, it regenerates even when nothing changed (see [Steps](#steps)), and writes the output even when validation fails, with the validation errors logged as warnings.
 
 - Color is off when stderr is not a terminal or when `NO_COLOR` is set.
-- The exit code is 0 on success and 1 on failure.
+- The exit code is 0 on success, 64 for a command line error and 1 for a failed command. See [Exit Codes](errors.md#exit-codes).
 
 ## `codegen`
 

@@ -24,6 +24,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <rex/app/app.h>
@@ -154,6 +155,39 @@ REX_TEST_CASE("LaunchTitle without a game directory fails", "[ui][title_app]") {
     REQUIRE(app.Shutdown() == 1);
   }
   REQUIRE(rex::platform::detail::GetThreadCount() == before);
+}
+
+class RestartFooApp final : public FooApp {
+ public:
+  void Restart() { RestartTitle(); }
+};
+
+REX_TEST_CASE("A failed RestartTitle ends the run with 1", "[ui][title_app]") {
+  RestartFooApp app;
+  REQUIRE(Open(app));
+  app.Restart();
+  REQUIRE(app.Shutdown() == 1);
+}
+
+class ExitFooApp final : public FooApp {
+ public:
+  ExitFooApp() : FooApp(false) {}
+  void Exit(rex::kernel::TitleExitReason reason) { OnTitleExit(reason); }
+};
+
+REX_TEST_CASE("A headless title exit ends the run with a code for its reason", "[ui][title_app]") {
+  const std::pair<rex::kernel::TitleExitReason, int> cases[] = {
+      {rex::kernel::TitleExitReason::kNormalExit, 0},
+      {rex::kernel::TitleExitReason::kHardExit, 0},
+      {rex::kernel::TitleExitReason::kTitleDataError, 1},
+      {rex::kernel::TitleExitReason::kBugCheck, 1},
+  };
+  for (const auto& [reason, code] : cases) {
+    ExitFooApp app;
+    REQUIRE(Open(app));
+    app.Exit(reason);
+    CHECK(app.Shutdown() == code);
+  }
 }
 
 REX_TEST_CASE("LaunchTitle finds an entrypoint whose file name differs in case",

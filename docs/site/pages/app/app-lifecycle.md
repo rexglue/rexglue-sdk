@@ -137,7 +137,7 @@ The system getters such as `GetUI` work from `OnConfigure` on. A value that `OnC
 
 A failed step calls `ReportError`, which logs the error, and `App::Init` returns the error. `TitleApp` shows the error in a message box unless the program runs headless.
 
-A command line error shows no message box. When `GetActions` is invalid, `OnAction` returns an error or the command line gives more than one tool action, the app prints the error to standard error and `Shutdown` returns 1.
+A command line error shows no message box. When `GetActions` is invalid, `OnAction` returns an error or the command line gives more than one tool action, the app prints the error to standard error and `Shutdown` returns 64, the [exit code](../reference/errors.md#exit-codes) for a command line error.
 
 | Step | Fails when |
 |---|---|
@@ -208,17 +208,17 @@ A game can end on its own. The runtime then reports one of these `kernel::TitleE
 
 The last three stop every guest thread at once. In every case `TitleApp::OnTitleExit` runs on the UI thread. It does not run when the program unloads the game with `UnloadTitle` or `Shutdown`.
 
-The default `OnTitleExit` requests a shutdown with exit code 0 when a shutdown was requested before or no window is open. Otherwise it asks the player to restart the game or exit. If the player closes the prompt, nothing changes. If the restart fails to launch the game, the app requests a shutdown with exit code 1.
+The default `OnTitleExit` requests a shutdown when a shutdown was requested before or no window is open. The exit code comes from the reason, as listed in [Title Exits](../reference/errors.md#title-exits). Otherwise it asks the player to restart the game or exit. If the player closes the prompt, nothing changes. If the restart fails to launch the game, the app requests a shutdown with exit code 1.
 
 ```mermaid
 flowchart TD
     A["Title exits"] --> B["OnTitleExit"]
     B --> C{"Shutdown requested"}
-    C -->|yes| D["RequestShutdown 0"]
+    C -->|yes| R["RequestShutdown 0 or 1"]
     C -->|no| W{"Window open"}
-    W -->|no| D
+    W -->|no| R
     W -->|yes| E["Prompt Restart or Exit"]
-    E -->|Exit| D
+    E -->|Exit| D["RequestShutdown 0"]
     E -->|Closed| N["No change"]
     E -->|Restart| F["UnloadTitle, LaunchTitle"]
     F -->|fails| X["RequestShutdown 1"]
@@ -251,7 +251,7 @@ The `App` destructor then calls `rex::Shutdown`, which unloads the module librar
 
 ### Exit Code
 
-The exit code is the code of the first `RequestShutdown`. Later requests do not change it. Without a request, the code is 1 if `Init` or `LaunchTitle` failed and 0 otherwise.
+[Exit Codes](../reference/errors.md#exit-codes) lists the codes and which one a run ends with.
 
 ## Lifetimes
 
