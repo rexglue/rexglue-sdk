@@ -12,7 +12,7 @@ from importlib import metadata
 from pathlib import Path
 
 CONFIG = Path(".cmake-format.yaml")
-REQUIREMENTS = Path("scripts/requirements-dev.txt")
+REQUIREMENTS = Path("tools/requirements-dev.txt")
 TEMPLATES = (
     "resources/templates/init/cmakelists.inja",
     "resources/templates/codegen/dll_targets_cmake.inja",

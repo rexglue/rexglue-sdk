@@ -4,14 +4,14 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "tools"))
 
 from check_cmake import TEMPLATES, is_cmake_path, render_template, tracked_files
 
 
 def run_checker(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "check_cmake.py"), *args],
+        [sys.executable, str(REPO_ROOT / "tools" / "check_cmake.py"), *args],
         capture_output=True,
         text=True,
     )
@@ -66,7 +66,7 @@ def test_a_tool_failure_is_reported_with_its_error(tmp_path):
 
 
 def test_the_checker_pins_the_yaml_reader():
-    text = (REPO_ROOT / "scripts" / "requirements-dev.txt").read_text(encoding="utf-8")
+    text = (REPO_ROOT / "tools" / "requirements-dev.txt").read_text(encoding="utf-8")
     assert re.search(r"^pyyaml==\S+", text, re.MULTILINE)
 
 

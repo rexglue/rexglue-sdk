@@ -1,6 +1,6 @@
 """Runs clang-tidy on the C and C++ units of the SDK.
 
-Usage: python scripts/lint.py <build dir> (--since <base> | --all | --files <path>...)
+Usage: python tools/lint.py <build dir> (--since <base> | --all | --files <path>...)
                               [--jobs N] [--clang-tidy <path>]
 
 The build dir is a configured CMake build directory with compile_commands.json. Only the Debug
@@ -313,7 +313,7 @@ def build_parser():
         prog="lint.py",
         description="Runs clang-tidy on the C and C++ units of the SDK.",
         usage=(
-            "python scripts/lint.py <build dir> (--since <base> | --all | --files <path>...)\n"
+            "python tools/lint.py <build dir> (--since <base> | --all | --files <path>...)\n"
             "                       [--jobs N] [--clang-tidy <path>]"
         ),
     )

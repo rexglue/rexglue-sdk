@@ -82,11 +82,11 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-          cache-dependency-path: scripts/requirements-dev.txt
+          cache-dependency-path: tools/requirements-dev.txt
 
       - name: Install clang-format
         run: |
-          python -m pip install -r scripts/requirements-dev.txt
+          python -m pip install -r tools/requirements-dev.txt
           clang-format --version
 
       - name: Check C/C++ formatting
@@ -96,10 +96,10 @@ jobs:
             | xargs clang-format --dry-run --Werror
 
       - name: Check CMake format and lint
-        run: python scripts/check_cmake.py
+        run: python tools/check_cmake.py
 
       - name: Run script tests
-        run: python -m pytest scripts/tests -v
+        run: python -m pytest tools/tests -v
 
   lint:
     name: clang-tidy and unit tests
@@ -141,7 +141,7 @@ jobs:
         run: cmake --build out/build/linux-amd64 --config Debug --parallel
 
       - name: Run clang-tidy on the changed files
-        run: python3 scripts/lint.py out/build/linux-amd64 --since ${{ needs.prepare.outputs.base }} --clang-tidy clang-tidy-22
+        run: python3 tools/lint.py out/build/linux-amd64 --since ${{ needs.prepare.outputs.base }} --clang-tidy clang-tidy-22
 
       - name: Build the tests
         run: cmake --build out/build/linux-amd64 --config Debug --target rexglue_tests --parallel

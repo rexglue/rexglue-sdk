@@ -10,8 +10,6 @@ Write any resulting contribution yourself. Be prepared to explain what your chan
 
 Install the tools and build the SDK as the [Getting Started](getting-started.md) guide shows. The SDK needs CMake 3.25 or newer, Clang 22 or newer on Windows, Clang 20 or newer on Linux (Apple Clang 17 or newer on macOS), lld 20 on Linux x86_64, and Ninja. On Linux the SDK packages are built against the GCC 13 libstdc++, so also install `g++-13` and `libstdc++-13-dev` and configure with `-DREXGLUE_GCC_INSTALL_DIR=/usr/lib/gcc/<triple>/13`, where `<triple>` is `x86_64-linux-gnu` or `aarch64-linux-gnu`. A project that uses these packages must build against libstdc++ 13 too.
 
-On Windows, the `scripts/PSReX` PowerShell module wraps the CMake steps. Run `Import-Module ./scripts/PSReX`, then `rex-configure`, `rex-build`, `rex-test` and `rex-format`.
-
 ## Running the tests
 
 The test programs are not part of the default build. The `rextest_check_all` target builds every test program and then runs ctest for the configuration that you build. With a configured build folder, run
@@ -107,6 +105,6 @@ A maintainer starts the pull request checks by hand, in one of two ways:
 The checks build the merge of the pull request with its base and run two jobs:
 
 - `format` checks the C and C++ formatting with clang-format, runs the CMake format and lint check, and runs the script tests.
-- `lint` runs clang-tidy 22 through `scripts/lint.py` on the source files the pull request changes, and on the public headers it changes, each compiled alone through the targets that `REXGLUE_VERIFY_HEADERS` creates. Any warning or error fails the job. To run the same check locally on a configured build directory, use `rex-lint` on Windows or run `python scripts/lint.py <build dir> --since development`. Add `--all` instead of `--since` to check the whole tree. The build directory needs `-DREXGLUE_VERIFY_HEADERS=ON` for the public headers to be checked. The job also builds the SDK with its unit tests and runs them with ctest. A failing test fails the job, the same as a clang-tidy warning.
+- `lint` runs clang-tidy 22 through `tools/lint.py` on the source files the pull request changes, and on the public headers it changes, each compiled alone through the targets that `REXGLUE_VERIFY_HEADERS` creates. Any warning or error fails the job. To run the same check locally on a configured build directory, run `python tools/lint.py <build dir> --since development`. Add `--all` instead of `--since` to check the whole tree. The build directory needs `-DREXGLUE_VERIFY_HEADERS=ON` for the public headers to be checked. The job also builds the SDK with its unit tests and runs them with ctest. A failing test fails the job, the same as a clang-tidy warning.
 
 The checks need no secrets, so they also run for pull requests from forks.
