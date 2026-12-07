@@ -34,6 +34,8 @@ The window takes its size from the first of these that is set:
 
 Writing a setting the value it holds changes nothing. To size the window from the settings again, for example when the user picks the current size in a menu after resizing the window by hand, call `IUISystem::ApplyWindowSize`.
 
+`IUISystem::GetDisplays` lists the displays as `rex::ui::Monitor` values. `x`, `y`, `width` and `height` give the bounds of a display in desktop coordinates. `usable_x`, `usable_y`, `usable_width` and `usable_height` give the area a window can cover, without the taskbar or a dock. When the driver cannot read that area, they equal the bounds.
+
 ### Headless
 
 The UI system runs headless when no display is available. That happens in three cases:

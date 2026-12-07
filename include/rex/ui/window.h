@@ -51,6 +51,14 @@ struct Monitor {
   u32 width = 0;
   /** Current mode height in pixels. */
   u32 height = 0;
+  /** Left edge of the area a window can cover, in desktop coordinates. */
+  i32 usable_x = 0;
+  /** Top edge of the area a window can cover, in desktop coordinates. */
+  i32 usable_y = 0;
+  /** Width in pixels of the area a window can cover, without the taskbar or a dock. */
+  u32 usable_width = 0;
+  /** Height in pixels of the area a window can cover, without the taskbar or a dock. */
+  u32 usable_height = 0;
   /** Current mode refresh rate in hertz. */
   f32 refresh_rate = 0;
   /** Ratio of window pixels to layout size. */
