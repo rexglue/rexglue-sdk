@@ -113,7 +113,7 @@ Only when the public API is changing. Single commit on `development`:
 
 ## Nightly builds
 
-Scheduled workflow that builds dev tip when its SHA has advanced since the last nightly. Each run produces a prerelease tagged `<NIGHTLY_TAG_PREFIX>YYYYMMDD-<short_sha>` and prunes older ones beyond `NIGHTLY_RETENTION`. The nightly builds Windows and Linux. macOS builds only for a release tag or a manual run.
+The `nightly` workflow runs only when started by hand. It builds the tip of `development` when its SHA has advanced since the last nightly. Each run produces a prerelease tagged `<NIGHTLY_TAG_PREFIX>YYYYMMDD-<short_sha>` and prunes older ones beyond `NIGHTLY_RETENTION`. The nightly builds Windows and Linux. macOS builds only for a release tag or a manual run.
 
 ## When something goes wrong
 
