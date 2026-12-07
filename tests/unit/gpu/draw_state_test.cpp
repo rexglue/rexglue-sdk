@@ -245,3 +245,40 @@ REX_TEST_CASE("A 32bpp color clear value is RB_COLOR_CLEAR alone", "[gpu][draw_s
   CHECK(constants.rt_specific.clear_value[0] == 0x11223344);
   CHECK(constants.rt_specific.clear_value[1] == 0x11223344);
 }
+
+namespace {
+
+void SetColorBlend(RegisterFile& regs, rex::u32 rt, rex::xenos::BlendFactor src,
+                   rex::xenos::BlendFactor dest,
+                   rex::xenos::BlendOp op = rex::xenos::BlendOp::kAdd) {
+  reg::RB_BLENDCONTROL blend{};
+  blend.color_srcblend = src;
+  blend.color_destblend = dest;
+  blend.color_comb_fcn = op;
+  blend.alpha_srcblend = rex::xenos::BlendFactor::kOne;
+  blend.alpha_destblend = rex::xenos::BlendFactor::kZero;
+  regs[reg::RB_BLENDCONTROL::kRTRegisterIndices[rt]] = blend.value;
+}
+
+}  // namespace
+
+REX_TEST_CASE("Constant alpha blending alone replicates the constant alpha", "[gpu]") {
+  using rex::gpu::draw_state::IsBlendConstantAlphaReplicated;
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  constexpr rex::u32 kRT0Bound = 0b10;
+  constexpr rex::u32 kRT01Bound = 0b110;
+  auto regs = std::make_unique<RegisterFile>();
+  SetColorBlend(*regs, 0, BlendFactor::kConstantAlpha, BlendFactor::kOneMinusConstantAlpha);
+  CHECK(IsBlendConstantAlphaReplicated(*regs, 0xF, kRT0Bound));
+  // A target that isn't bound or writes no color doesn't count.
+  CHECK_FALSE(IsBlendConstantAlphaReplicated(*regs, 0xF, 0));
+  CHECK_FALSE(IsBlendConstantAlphaReplicated(*regs, 0b1000, kRT0Bound));
+  // Constant color on another target needs the four components as they are.
+  SetColorBlend(*regs, 1, BlendFactor::kConstantColor, BlendFactor::kZero);
+  CHECK_FALSE(IsBlendConstantAlphaReplicated(*regs, 0xFF, kRT01Bound));
+  CHECK(IsBlendConstantAlphaReplicated(*regs, 0x0F, kRT01Bound));
+  // The host ignores the factors of MIN and MAX.
+  SetColorBlend(*regs, 0, BlendFactor::kConstantAlpha, BlendFactor::kOne, BlendOp::kMax);
+  CHECK_FALSE(IsBlendConstantAlphaReplicated(*regs, 0x0F, kRT0Bound));
+}

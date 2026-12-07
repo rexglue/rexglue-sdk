@@ -242,6 +242,17 @@ REX_GPU_XENOS_API u32 GetNormalizedColorMask(const xenos::RegisterFile& regs,
                                              u32 pixel_shader_writes_color_targets);
 
 /**
+ * Returns whether the host constant blend color should be the guest's constant alpha in all four
+ * channels, for hosts whose only constant factor is the four-component blend constant.
+ *
+ * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
+ * @param bound_depth_and_color_render_target_bits Bound render targets, depth in bit 0.
+ */
+REX_GPU_XENOS_API bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile& regs,
+                                                      u32 normalized_color_mask,
+                                                      u32 bound_depth_and_color_render_target_bits);
+
+/**
  * Converts a title 2x MSAA sample index to a host sample index.
  *
  * With native 2x MSAA the top left sample is 1 and the bottom right sample is 0. Otherwise the

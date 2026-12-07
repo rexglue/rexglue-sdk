@@ -348,6 +348,40 @@ u32 GetNormalizedColorMask(const xenos::RegisterFile& regs, u32 pixel_shader_wri
   return normalized_color_mask;
 }
 
+bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile& regs, u32 normalized_color_mask,
+                                    u32 bound_depth_and_color_render_target_bits) {
+  bool uses_constant_color = false;
+  bool uses_constant_alpha = false;
+  for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    if (!(bound_depth_and_color_render_target_bits & (static_cast<u32>(1) << (1 + i))) ||
+        !((normalized_color_mask >> (4 * i)) & 0b0111)) {
+      continue;
+    }
+    auto blend_control =
+        regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]);
+    if (blend_control.color_comb_fcn == xenos::BlendOp::kMin ||
+        blend_control.color_comb_fcn == xenos::BlendOp::kMax) {
+      continue;
+    }
+    for (xenos::BlendFactor factor :
+         {blend_control.color_srcblend, blend_control.color_destblend}) {
+      switch (factor) {
+        case xenos::BlendFactor::kConstantColor:
+        case xenos::BlendFactor::kOneMinusConstantColor:
+          uses_constant_color = true;
+          break;
+        case xenos::BlendFactor::kConstantAlpha:
+        case xenos::BlendFactor::kOneMinusConstantAlpha:
+          uses_constant_alpha = true;
+          break;
+        default:
+          break;
+      }
+    }
+  }
+  return uses_constant_alpha && !uses_constant_color;
+}
+
 void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
                         std::vector<MemExportRange>& ranges_out) {
   if (!shader.GetMemExportEMWritten()) {
