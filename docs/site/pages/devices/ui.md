@@ -26,7 +26,13 @@ The `ui.*` settings set the window size, the fullscreen mode, the display and th
 
 The video mode is the display mode that the game reads, the resolution and refresh rate it renders for. The `ui.video_mode_*` settings set it and apply at the next start, because the game reads the mode once when it launches. While both video mode size settings keep their defaults, the video mode size is taken from `ui.resolution` when it is set. Otherwise it is taken from the window size, when `ui.window_width` and `ui.window_height` are both above 0.
 
-The window takes its size in another order. It uses the window size when `ui.window_width` and `ui.window_height` are both above 0, then `ui.resolution` when it is set, then the video mode size. A write to `ui.resolution` does not resize a window that has a window size.
+The window takes its size from the first of these that is set:
+
+1. `ui.window_width` and `ui.window_height`, when both are above 0
+2. `ui.resolution`
+3. The video mode size
+
+Writing a setting the value it holds changes nothing. To size the window from the settings again, for example when the user picks the current size in a menu after resizing the window by hand, call `IUISystem::ApplyWindowSize`.
 
 ### Headless
 

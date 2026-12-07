@@ -4,6 +4,8 @@
 #include <atomic>
 #include <exception>
 #include <format>
+#include <optional>
+#include <utility>
 
 #include <rex/apu/audio_system.h>
 #include <rex/path_settings.h>
@@ -95,6 +97,17 @@ void UISystem::RaiseWindow() {
   PostTask([this] {
     if (state_->window_open.load()) {
       state_->driver->RaiseWindow();
+    }
+  });
+}
+
+void UISystem::ApplyWindowSize() {
+  PostTask([this] {
+    if (!state_->window_open.load()) {
+      return;
+    }
+    if (const std::optional<std::pair<u32, u32>> size = state_->ResolveSize()) {
+      state_->ApplySize(*size);
     }
   });
 }

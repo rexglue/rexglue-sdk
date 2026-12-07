@@ -319,6 +319,41 @@ REX_TEST_CASE("a window size write resizes the window and a resolution preset wr
   app.Shutdown();
 }
 
+REX_TEST_CASE("ApplyWindowSize sizes the window from the window size after a user resize", "[ui]") {
+  UIApp app;
+  app.configure = [](rex::ui::IUISystem& ui) {
+    CHECK(ui.GetSettings().resolution.SetText(rex::SettingLayer::kTitle, "1080p"));
+    CHECK(ui.GetSettings().window_width.SetText(rex::SettingLayer::kTitle, "1600"));
+    CHECK(ui.GetSettings().window_height.SetText(rex::SettingLayer::kTitle, "900"));
+  };
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  REQUIRE(ui.HasWindow());
+  rex::test_ui::DeliverResize(1000, 600);
+  app.Pump();
+  const int calls = g_ui.set_size_calls;
+  ui.ApplyWindowSize();
+  app.Pump();
+  CHECK(g_ui.set_size_calls == calls + 1);
+  CHECK(g_ui.width == 1600);
+  CHECK(g_ui.height == 900);
+  ui.ApplyWindowSize();
+  app.Pump();
+  CHECK(g_ui.set_size_calls == calls + 2);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("ApplyWindowSize does nothing without a window", "[ui]") {
+  UIApp app(false);
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  REQUIRE_FALSE(ui.HasWindow());
+  ui.ApplyWindowSize();
+  app.Pump();
+  CHECK(g_ui.set_size_calls == 0);
+  app.Shutdown();
+}
+
 REX_TEST_CASE("events reach input and listeners", "[ui]") {
   UIApp app;
   REQUIRE(app.Start());

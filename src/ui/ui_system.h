@@ -59,6 +59,7 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
   VideoMode GetVideoMode() const override;
   [[nodiscard]] Result<NativeWindow> GetNativeWindow() const override;
   void RaiseWindow() override;
+  void ApplyWindowSize() override;
   bool IsUIThread() const override;
   void PostTask(MoveOnlyFunction<void()> fn) override;
   [[nodiscard]] bool RunSynchronous(MoveOnlyFunction<void()> fn) override;

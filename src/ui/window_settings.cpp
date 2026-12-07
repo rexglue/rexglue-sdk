@@ -8,6 +8,7 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -26,6 +27,21 @@ UISystem::State::AppliedFullscreen UISystem::State::ResolveFullscreen() const {
                         settings.monitor.Get(), 0, 0};
   ui::detail::ResolveModeSize(settings, out.mode_width, out.mode_height);
   return out;
+}
+
+std::optional<std::pair<u32, u32>> UISystem::State::ResolveSize() const {
+  i32 width = 0;
+  i32 height = 0;
+  if (!ui::detail::ResolveWindowSize(owner.GetSettings(), width, height) || width <= 0 ||
+      height <= 0) {
+    return std::nullopt;
+  }
+  return std::pair{static_cast<u32>(width), static_cast<u32>(height)};
+}
+
+void UISystem::State::ApplySize(std::pair<u32, u32> size) {
+  applied_size = size;
+  driver->SetSize(size.first, size.second);
 }
 
 UISystem::State::AppliedLimits UISystem::State::ResolveLimits() const {
@@ -52,18 +68,10 @@ void UISystem::State::WatchWindowSettings() {
                           wanted.mode_height);
   };
   const auto apply_size = [this] {
-    i32 width = 0;
-    i32 height = 0;
-    if (!ui::detail::ResolveWindowSize(owner.GetSettings(), width, height) || width <= 0 ||
-        height <= 0) {
-      return;
+    const std::optional<std::pair<u32, u32>> wanted = ResolveSize();
+    if (wanted && applied_size != wanted) {
+      ApplySize(*wanted);
     }
-    const std::pair wanted{static_cast<u32>(width), static_cast<u32>(height)};
-    if (applied_size == wanted) {
-      return;
-    }
-    applied_size = wanted;
-    driver->SetSize(wanted.first, wanted.second);
   };
   const auto apply_limits = [this] {
     const AppliedLimits wanted = ResolveLimits();

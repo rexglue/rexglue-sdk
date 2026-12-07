@@ -159,6 +159,8 @@ struct UISystem::State {
 
   AppliedFullscreen ResolveFullscreen() const;
   AppliedLimits ResolveLimits() const;
+  std::optional<std::pair<u32, u32>> ResolveSize() const;
+  void ApplySize(std::pair<u32, u32> size);
 
   bool IsUIThread() const { return std::this_thread::get_id() == ui_thread; }
   void ExecutePosts();
