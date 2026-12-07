@@ -50,6 +50,27 @@ add_configure_target_args_test(
   "EXCLUDE[ \n]+needs[ \n]+at[ \n]+least[ \n]+one[ \n]+name"
 )
 
+# A changed header gets the time of the install and an unchanged one keeps its time
+add_test(
+  NAME install_header_times
+  COMMAND
+    ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR}
+    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/install_times -DGENERATOR=${CMAKE_GENERATOR}
+    -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/install_times/install_times.cmake
+)
+
+# The SDK install twice into one folder moves no file time, and equals a plain install. It needs
+# every target built, so quick runs leave it out by the install label
+add_test(
+  NAME install_sdk_times
+  COMMAND
+    ${CMAKE_COMMAND} -DBUILD_DIR=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG>
+    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/install_sdk -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/install_times/install_sdk.cmake
+)
+set_tests_properties(install_sdk_times PROPERTIES LABELS install)
+
 # Compile and run checks for the entry point macros
 add_subdirectory(samples)
 
