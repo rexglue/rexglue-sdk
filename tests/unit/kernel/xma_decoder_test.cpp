@@ -14,6 +14,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstring>
 #include <future>
 #include <memory>
 #include <string>
@@ -272,4 +273,214 @@ REX_TEST_CASE("XMA loop data from the title leaves every other context field alo
       CHECK(context[i] == expected[i]);
     }
   }
+}
+
+namespace {
+
+class TestXMAContext final : public rex::kernel::XMAContext {
+ public:
+  void SeedRemainingSubframes(rex::u8 count, rex::u8 fill_byte) {
+    raw_frame_.fill(fill_byte);
+    current_frame_remaining_subframes_ = count;
+  }
+  rex::u8 RemainingSubframes() const { return current_frame_remaining_subframes_; }
+  void CallStoreContextMerged(const rex::kernel::XMA_CONTEXT_DATA& data,
+                              const rex::kernel::XMA_CONTEXT_DATA& initial_data,
+                              rex::u8* context_ptr) {
+    StoreContextMerged(data, initial_data, context_ptr);
+  }
+};
+
+rex::u32 AllocPhysicalZero(rex::kernel::GuestAddressSpace* memory, rex::u32 size) {
+  auto* heap = memory->LookupHeapByType(true, 4096);
+  REQUIRE(heap != nullptr);
+  rex::u32 guest_addr = 0;
+  REQUIRE(heap->Alloc(
+      size, 4096, rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit,
+      rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite, false, &guest_addr));
+  std::memset(memory->TranslateVirtual(guest_addr), 0, size);
+  return guest_addr;
+}
+
+}  // namespace
+
+REX_TEST_CASE("XMAInitializeContext preserves non-zero input_buffer_read_offset", "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto& state = StateOf(fixture.GetRuntime());
+  REQUIRE(state.AttachSystems(nullptr, nullptr, nullptr, nullptr, nullptr, rex::VideoMode{}));
+  auto* memory = state.GetAddressSpace();
+  constexpr rex::u32 kStream2Offset = (2u << 14) + 32u;
+
+  fixture.RunOnGuestThread([&](rex::test::Caller& c) {
+    const rex::u32 ctx_out = c.Alloc(4);
+    REQUIRE(c.Kernel("XMACreateContext", {ctx_out}) == rex::kernel::X_STATUS_SUCCESS);
+    const rex::u32 ctx_addr = c.Load32(ctx_out);
+    REQUIRE(ctx_addr != 0);
+
+    const rex::u32 in_buf = AllocPhysicalZero(memory, 2048 * 4);
+    const rex::u32 out_buf = AllocPhysicalZero(memory, 2048);
+
+    // XMA_CONTEXT_INIT: 56 bytes big-endian (see xboxkrnl_audio_xma.cpp).
+    const rex::u32 init_addr = c.Alloc(56);
+    c.Store32(init_addr + 0, in_buf);           // input_buffer_0_ptr
+    c.Store32(init_addr + 4, 4);                // input_buffer_0_packet_count
+    c.Store32(init_addr + 8, 0);                // input_buffer_1_ptr
+    c.Store32(init_addr + 12, 0);               // input_buffer_1_packet_count
+    c.Store32(init_addr + 16, kStream2Offset);  // input_buffer_read_offset
+    c.Store32(init_addr + 20, out_buf);         // output_buffer_ptr
+    c.Store32(init_addr + 24, 8);               // output_buffer_block_count
+    c.Store32(init_addr + 28, 0);               // work_buffer_ptr
+    c.Store32(init_addr + 32, 1);               // subframe_decode_count
+    c.Store32(init_addr + 36, 1);               // channel_count (stereo)
+    c.Store32(init_addr + 40, 3);               // sample_rate (48 kHz)
+
+    REQUIRE(c.Kernel("XMAInitializeContext", {ctx_addr, init_addr}) == 0);
+
+    const rex::kernel::XMA_CONTEXT_DATA after(memory->TranslateVirtual(ctx_addr));
+    CHECK(after.input_buffer_read_offset == kStream2Offset);
+    CHECK(after.output_buffer_block_count == 8);
+    CHECK(after.is_stereo == 1);
+
+    c.Kernel("XMAReleaseContext", {ctx_addr});
+  });
+}
+
+REX_TEST_CASE("XMAContext::Work drains remaining subframes after input buffers become invalid",
+              "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  const rex::u32 ctx_addr = AllocPhysicalZero(memory, 64);
+  const rex::u32 out_addr = AllocPhysicalZero(memory, 2048);
+  const rex::u32 out_phys = memory->GetPhysicalAddress(out_addr);
+  REQUIRE(out_phys != UINT32_MAX);
+
+  auto ctx = std::make_unique<TestXMAContext>();
+  REQUIRE(ctx->Setup(0, memory, ctx_addr) == 0);
+  ctx->SetAllocated(true);
+
+  rex::kernel::XMA_CONTEXT_DATA init(memory->TranslateVirtual(ctx_addr));
+  init.input_buffer_0_packet_count = 1;  // non-consume-only context
+  init.input_buffer_0_valid = 0;         // final packet already swapped out
+  init.input_buffer_1_valid = 0;
+  init.output_buffer_ptr = out_phys;
+  init.output_buffer_block_count = 8;
+  init.output_buffer_read_offset = 0;
+  init.output_buffer_write_offset = 0;
+  init.output_buffer_valid = 1;
+  init.subframe_decode_count = 1;
+  init.is_stereo = 0;
+  init.Store(memory->TranslateVirtual(ctx_addr));
+
+  ctx->SeedRemainingSubframes(4, 0x5A);
+  ctx->Enable();
+  REQUIRE(ctx->Work());
+
+  const rex::kernel::XMA_CONTEXT_DATA after(memory->TranslateVirtual(ctx_addr));
+  CHECK(after.output_buffer_write_offset == 4);
+  CHECK(ctx->RemainingSubframes() == 0);
+  CHECK(after.output_buffer_valid == 1);
+}
+
+REX_TEST_CASE("XMAContext::Work keeps output_buffer_valid set when zero blocks are written",
+              "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  const rex::u32 ctx_addr = AllocPhysicalZero(memory, 64);
+  const rex::u32 in_addr = AllocPhysicalZero(memory, 2048);
+  const rex::u32 out_addr = AllocPhysicalZero(memory, 2048);
+  const rex::u32 in_phys = memory->GetPhysicalAddress(in_addr);
+  const rex::u32 out_phys = memory->GetPhysicalAddress(out_addr);
+  REQUIRE(in_phys != UINT32_MAX);
+  REQUIRE(out_phys != UINT32_MAX);
+
+  // Packet with skip_count = 0xFF (no decodable frames -> 0 blocks written).
+  auto* pkt = memory->TranslateVirtual<rex::u8*>(in_addr);
+  pkt[3] = 0xFF;
+
+  auto ctx = std::make_unique<TestXMAContext>();
+  REQUIRE(ctx->Setup(0, memory, ctx_addr) == 0);
+  ctx->SetAllocated(true);
+
+  rex::kernel::XMA_CONTEXT_DATA init(memory->TranslateVirtual(ctx_addr));
+  init.input_buffer_0_ptr = in_phys;
+  init.input_buffer_0_packet_count = 1;
+  init.input_buffer_0_valid = 1;
+  init.input_buffer_read_offset = rex::kernel::XMAContext::kBitsPerPacketHeader;
+  init.output_buffer_ptr = out_phys;
+  init.output_buffer_block_count = 8;
+  init.output_buffer_read_offset = 0;
+  init.output_buffer_write_offset = 0;
+  init.output_buffer_valid = 1;
+  init.subframe_decode_count = 1;
+  init.Store(memory->TranslateVirtual(ctx_addr));
+
+  ctx->Enable();
+  REQUIRE(ctx->Work());
+
+  const rex::kernel::XMA_CONTEXT_DATA after(memory->TranslateVirtual(ctx_addr));
+  CHECK(after.output_buffer_write_offset == 0);
+  CHECK(after.output_buffer_valid == 1);
+}
+
+REX_TEST_CASE("XMAContext::Work clears output_buffer_valid when writes fill and wrap the ring",
+              "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  const rex::u32 ctx_addr = AllocPhysicalZero(memory, 64);
+  const rex::u32 out_addr = AllocPhysicalZero(memory, 1024);
+  const rex::u32 out_phys = memory->GetPhysicalAddress(out_addr);
+  REQUIRE(out_phys != UINT32_MAX);
+
+  auto ctx = std::make_unique<TestXMAContext>();
+  REQUIRE(ctx->Setup(0, memory, ctx_addr) == 0);
+  ctx->SetAllocated(true);
+
+  rex::kernel::XMA_CONTEXT_DATA init(memory->TranslateVirtual(ctx_addr));
+  init.input_buffer_0_packet_count = 1;
+  init.output_buffer_ptr = out_phys;
+  init.output_buffer_block_count = 4;  // exact size of 4 mono subframes -> write wraps back to 0
+  init.output_buffer_read_offset = 0;
+  init.output_buffer_write_offset = 0;
+  init.output_buffer_valid = 1;
+  init.subframe_decode_count = 1;
+  init.is_stereo = 0;
+  init.Store(memory->TranslateVirtual(ctx_addr));
+
+  ctx->SeedRemainingSubframes(4, 0x33);
+  ctx->Enable();
+  REQUIRE(ctx->Work());
+
+  const rex::kernel::XMA_CONTEXT_DATA after(memory->TranslateVirtual(ctx_addr));
+  CHECK(after.output_buffer_write_offset == 0);
+  CHECK(after.output_buffer_valid == 0);
+}
+
+REX_TEST_CASE("XMAContext::StoreContextMerged preserves concurrent guest output_buffer_read_offset",
+              "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  const rex::u32 ctx_addr = AllocPhysicalZero(memory, 64);
+  auto* ctx_ptr = memory->TranslateVirtual<rex::u8*>(ctx_addr);
+
+  auto ctx = std::make_unique<TestXMAContext>();
+  REQUIRE(ctx->Setup(0, memory, ctx_addr) == 0);
+
+  rex::kernel::XMA_CONTEXT_DATA initial(ctx_ptr);
+  initial.output_buffer_read_offset = 0;
+  initial.output_buffer_write_offset = 0;
+  initial.Store(ctx_ptr);
+
+  rex::kernel::XMA_CONTEXT_DATA worked = initial;
+  worked.output_buffer_write_offset = 4;
+
+  // Simulate guest advancing output_buffer_read_offset while Work() was decoding.
+  rex::kernel::XMA_CONTEXT_DATA guest_update(ctx_ptr);
+  guest_update.output_buffer_read_offset = 3;
+  guest_update.Store(ctx_ptr);
+
+  ctx->CallStoreContextMerged(worked, initial, ctx_ptr);
+
+  const rex::kernel::XMA_CONTEXT_DATA after(ctx_ptr);
+  CHECK(after.output_buffer_write_offset == 4);
+  CHECK(after.output_buffer_read_offset == 3);
 }

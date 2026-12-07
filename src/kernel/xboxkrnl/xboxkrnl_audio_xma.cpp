@@ -123,6 +123,10 @@ u32 XMAInitializeContext_entry(MappedVoid context_ptr, GuestPtrT<XMA_CONTEXT_INI
                  output_buffer_guest_ptr);
   }
 
+  // Clear prior decoder state before populating the new context so non-zero
+  // input_buffer_read_offset values (e.g. interleaved multi-stream / 5.1 XMA) are preserved.
+  StoreXMAContextIndexedRegister(kernel::GetCurrent(), 0x1A80, context_ptr.GetGuestAddress());
+
   std::memset(context_ptr, 0, sizeof(XMA_CONTEXT_DATA));
 
   XMA_CONTEXT_DATA context(context_ptr);
@@ -142,8 +146,6 @@ u32 XMAInitializeContext_entry(MappedVoid context_ptr, GuestPtrT<XMA_CONTEXT_INI
   context.SetLoopData(context_init->loop_data);
 
   context.Store(context_ptr);
-
-  StoreXMAContextIndexedRegister(kernel::GetCurrent(), 0x1A80, context_ptr.GetGuestAddress());
 
   return 0;
 }
