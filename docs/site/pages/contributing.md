@@ -8,7 +8,7 @@ Write any resulting contribution yourself. Be prepared to explain what your chan
 
 ## Building
 
-Install the tools and build the SDK as the [Getting Started](getting-started.md) guide shows. The SDK needs CMake 3.25 or newer, Clang 20 or newer (Apple Clang 17 or newer on macOS), lld 20 on Linux x86_64, and Ninja. On Linux the SDK packages are built against the GCC 13 libstdc++, so also install `g++-13` and `libstdc++-13-dev` and configure with `-DREXGLUE_GCC_INSTALL_DIR=/usr/lib/gcc/<triple>/13`, where `<triple>` is `x86_64-linux-gnu` or `aarch64-linux-gnu`. A project that uses these packages must build against libstdc++ 13 too.
+Install the tools and build the SDK as the [Getting Started](getting-started.md) guide shows. The SDK needs CMake 3.25 or newer, Clang 22 or newer on Windows, Clang 20 or newer on Linux (Apple Clang 17 or newer on macOS), lld 20 on Linux x86_64, and Ninja. On Linux the SDK packages are built against the GCC 13 libstdc++, so also install `g++-13` and `libstdc++-13-dev` and configure with `-DREXGLUE_GCC_INSTALL_DIR=/usr/lib/gcc/<triple>/13`, where `<triple>` is `x86_64-linux-gnu` or `aarch64-linux-gnu`. A project that uses these packages must build against libstdc++ 13 too.
 
 On Windows, the `scripts/PSReX` PowerShell module wraps the CMake steps. Run `Import-Module ./scripts/PSReX`, then `rex-configure`, `rex-build`, `rex-test` and `rex-format`.
 

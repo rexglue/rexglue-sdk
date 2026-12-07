@@ -185,7 +185,8 @@ Start the program with the game root, the folder that contains `default.xex`. Th
 | Message | Fix |
 |---|---|
 | `ReXGlue requires the Clang compiler` | Configure with a preset, since the presets select Clang. If the build folder was configured with another compiler, delete it and configure again. |
-| `ReXGlue requires Clang 20 or newer` | Install Clang 20 or newer. On Windows, update Visual Studio. |
+| `ReXGlue requires Clang 20 or newer` | Install Clang 20 or newer. |
+| `ReXGlue requires Clang 22 or newer on Windows` | Update Visual Studio 2026 to the version that provides Clang 22, or install LLVM 22 or newer. |
 | `ReXGlue requires AppleClang 17 or newer` | Install Xcode 26 or newer. |
 | `The ReXGlue SDK package was built against libstdc++ 13, but the C++ compiler of this project ... uses libstdc++ 14` | The Linux SDK packages are built against the GCC 13 libstdc++, and a project must use the same major version, since both sides emit the same standard library classes with different layouts and the process crashes at startup. Install `g++-13` and `libstdc++-13-dev`. Or set the CMake cache variable `REXSDK_DIR` to build the SDK from source with the project's own compiler, where the check does not apply (see [SDK Discovery](reference/cmake.md#sdk-discovery)). A package built against another standard library, such as libc++, gives the same error with that library named. |
 | `Could NOT find Vulkan` | Only macOS looks for the SDK. Install the LunarG Vulkan SDK 1.4.328 or newer and source its `setup-env.sh`. Older SDKs include a MoltenVK that reports less than Vulkan 1.4. |
