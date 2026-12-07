@@ -42,6 +42,9 @@ XMAContext::XMAContext()
     : work_completion_event_(rex::platform::Event::CreateAutoResetEvent(false)) {}
 
 XMAContext::~XMAContext() {
+  if (av_packet_) {
+    av_packet_free(&av_packet_);
+  }
   if (av_context_) {
     avcodec_free_context(&av_context_);
   }
@@ -117,18 +120,20 @@ bool XMAContext::Work() {
     return true;
   }
 
+  bool wrote_any = false;
   while (remaining_subframe_blocks_in_output_buffer_ >= minimum_subframe_decode_count) {
     Decode(&data);
-    Consume(&output_rb, &data);
+    wrote_any |= (Consume(&output_rb, &data) > 0);
 
-    if (!data.IsAnyInputBufferValid() || data.error_status == 4) {
+    if ((!data.IsAnyInputBufferValid() && current_frame_remaining_subframes_ == 0) ||
+        data.error_status == 4) {
       break;
     }
   }
 
   data.output_buffer_write_offset = output_rb.GetWriteOffset() / kOutputBytesPerBlock;
 
-  if (output_rb.IsEmpty()) {
+  if (wrote_any && output_rb.IsEmpty()) {
     data.output_buffer_valid = 0;
   }
 
@@ -397,14 +402,13 @@ void XMAContext::StoreContextMerged(const XMA_CONTEXT_DATA& data,
   fresh.input_buffer_read_offset = data.input_buffer_read_offset;
   fresh.error_status = data.error_status;
   fresh.current_buffer = data.current_buffer;
-  fresh.output_buffer_read_offset = data.output_buffer_read_offset;
 
   fresh.Store(context_ptr);
 }
 
-void XMAContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data) {
+u8 XMAContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data) {
   if (!current_frame_remaining_subframes_) {
-    return;
+    return 0;
   }
 
   if (loop_frame_output_limit_ > 0) {
@@ -414,7 +418,7 @@ void XMAContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* 
       remaining_subframe_blocks_in_output_buffer_ -= data->output_buffer_padding;
       current_frame_remaining_subframes_ = 0;
       loop_frame_output_limit_ = 0;
-      return;
+      return 0;
     }
   }
 
@@ -446,6 +450,7 @@ void XMAContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* 
 
   remaining_subframe_blocks_in_output_buffer_ -= subframes_to_write + headroom;
   current_frame_remaining_subframes_ -= subframes_to_write;
+  return static_cast<u8>(subframes_to_write);
 }
 
 int XMAContext::PrepareDecoder(int sample_rate, bool is_two_channel) {
@@ -538,6 +543,13 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
 
   const u32 current_input_size = GetCurrentInputBufferSize(data);
   const u32 current_input_packet_count = current_input_size / kBytesPerPacket;
+
+  if (data->input_buffer_read_offset >= size_t{current_input_size} * 8) {
+    REXAPU_ERROR("XMAContext {}: Input read offset {} is at or past the end of the input buffer",
+                 GetID(), static_cast<u32>(data->input_buffer_read_offset));
+    SwapInputBuffer(data);
+    return;
+  }
 
   const i16 packet_index = GetPacketNumber(current_input_size, data->input_buffer_read_offset);
 
