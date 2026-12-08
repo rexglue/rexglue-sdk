@@ -18,7 +18,6 @@
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 #include <rex/xenos/state.h>
-#include <rex/xenos/ucode.h>
 
 #include "dxbc_translate_fixture.h"
 #include "gpu/xenos/format/dxbc.h"
@@ -34,13 +33,6 @@ struct XenosOwner : rex::gpu::XenosSettings {
   XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
   ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
 };
-
-/** A pixel shader of one exec_end that exports r0 to oC0. */
-std::vector<u32> TrivialPixelUcode() {
-  namespace detail = rex::test::ucode_corpus_detail;
-  return detail::AssembleExecs(
-      {detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 0)});
-}
 
 bool StartsWithDXBC(const std::vector<u8>& bytes) {
   return bytes.size() >= 4 && std::memcmp(bytes.data(), "DXBC", 4) == 0;
@@ -77,7 +69,7 @@ std::vector<u8> HandBuiltContainer() {
 
 REX_TEST_CASE("A trivial pixel shader translates to DXBC in RTV and ROV modes", "[gpu]") {
   XenosOwner settings;
-  const std::vector<u32> ucode = TrivialPixelUcode();
+  const std::vector<u32> ucode = rex::test::BuildTrivialPixelUcode();
   const std::vector<u8> rtv =
       rex::test::TranslateDXBC(ucode, rex::xenos::ShaderType::kPixel, false, settings);
   const std::vector<u8> rov =

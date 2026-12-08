@@ -221,6 +221,13 @@ inline std::vector<rex::u32> BuildPixelUcode(rex::u32 tfetch_count, rex::u32 alu
   return detail::AssembleExecs(instructions);
 }
 
+/** A pixel shader of one exec_end that exports r0 to oC0. */
+inline std::vector<rex::u32> BuildTrivialPixelUcode() {
+  namespace detail = ucode_corpus_detail;
+  return detail::AssembleExecs(
+      {detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 0)});
+}
+
 /**
  * Builds a pixel shader of one loop that fetches tf0 and adds it to r2: loop_start, exec,
  * loop_end, then an exec_end exporting r2 to oC0.
