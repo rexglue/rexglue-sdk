@@ -160,6 +160,18 @@ REX_GPU_XENOS_API void GetPreferredFacePolygonOffset(const xenos::RegisterFile& 
                                                      bool primitive_polygonal, f32& scale_out,
                                                      f32& offset_out);
 
+/** Depth bias of a draw on a host with the Direct3D 10 depth bias. */
+struct D3D10DepthBias {
+  /** Integer bias in units of the depth format. */
+  i32 constant = 0;
+  /** Slope scale in pixels, before resolution scaling. */
+  f32 slope_scaled = 0.0f;
+};
+
+/** Returns the depth bias of a draw from its preferred face polygon offset. */
+REX_GPU_XENOS_API D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs,
+                                                   bool primitive_polygonal);
+
 inline bool IsCoverageAlphaDependent(xenos::reg::RB_COLORCONTROL rb_colorcontrol) {
   return (rb_colorcontrol.alpha_test_enable &&
           rb_colorcontrol.alpha_func != xenos::CompareFunction::kAlways) ||

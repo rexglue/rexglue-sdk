@@ -106,6 +106,16 @@ void GetPreferredFacePolygonOffset(const xenos::RegisterFile& regs, bool primiti
   offset_out = offset;
 }
 
+D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive_polygonal) {
+  f32 scale, offset;
+  GetPreferredFacePolygonOffset(regs, primitive_polygonal, scale, offset);
+  D3D10DepthBias bias;
+  bias.constant =
+      GetD3D10IntegerPolygonOffset(regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format, offset);
+  bias.slope_scaled = scale * xenos::kPolygonOffsetScaleSubpixelUnit;
+  return bias;
+}
+
 bool IsPixelShaderNeededWithRasterization(const Shader& shader, const xenos::RegisterFile& regs,
                                           bool include_memory_export) {
   REX_ASSERT(shader.GetType() == xenos::ShaderType::kPixel);

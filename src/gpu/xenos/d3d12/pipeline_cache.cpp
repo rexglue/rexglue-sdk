@@ -1315,13 +1315,10 @@ bool PipelineCache::GetCurrentStateDescription(
   }
   // With ROV the depth bias is applied in the pixel shader, as MSAA needs per sample depth.
   if (!edram_rov_used) {
-    f32 polygon_offset, polygon_offset_scale;
-    draw_state::GetPreferredFacePolygonOffset(regs, primitive_polygonal, polygon_offset_scale,
-                                              polygon_offset);
-    description_out.depth_bias = draw_state::GetD3D10IntegerPolygonOffset(
-        regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format, polygon_offset);
-    description_out.depth_bias_slope_scaled =
-        polygon_offset_scale * xenos::kPolygonOffsetScaleSubpixelUnit;
+    const draw_state::D3D10DepthBias depth_bias =
+        draw_state::GetD3D10DepthBias(regs, primitive_polygonal);
+    description_out.depth_bias = depth_bias.constant;
+    description_out.depth_bias_slope_scaled = depth_bias.slope_scaled;
   }
   if (tessellated && command_processor_.GetD3D12Settings().tessellation_wireframe.Get()) {
     description_out.fill_mode_wireframe = 1;
