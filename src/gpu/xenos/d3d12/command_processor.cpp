@@ -27,6 +27,7 @@
 #include "gpu/xenos/d3d12/shader.h"
 #include <rex/title.h>
 #include <rex/xenos/register.h>
+#include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -2349,47 +2350,6 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   }
   // Must not call anything that can change the descriptor heap from now on.
 
-  const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
-  for (u32 i = 0; i < rex::CountOf(constant_map_vertex.vertex_fetch_bitmap); ++i) {
-    u32 vfetch_bits_remaining = constant_map_vertex.vertex_fetch_bitmap[i];
-    u32 j;
-    while (rex::bit_scan_forward(vfetch_bits_remaining, &j)) {
-      vfetch_bits_remaining &= ~(static_cast<u32>(1) << j);
-      u32 vfetch_index = i * 32 + j;
-      u64 vfetch_bit = static_cast<u64>(1) << (vfetch_index & 63);
-      if (vertex_buffers_in_sync_[vfetch_index >> 6] & vfetch_bit) {
-        continue;
-      }
-      xenos::VertexFetch vfetch_constant = regs.GetVertexFetch(vfetch_index);
-      switch (vfetch_constant.type) {
-        case xenos::FetchConstantType::kVertex:
-          break;
-        case xenos::FetchConstantType::kInvalidVertex:
-          if (GetXenosSettings().allow_invalid_fetch_constants.Get()) {
-            break;
-          }
-          REXGPU_WARN(
-              "Vertex fetch constant {} ({:08X} {:08X}) has \"invalid\" type! "
-              "This is incorrect behavior, but you can try bypassing this by "
-              "setting xenos.allow_invalid_fetch_constants=true.",
-              vfetch_index, vfetch_constant.dword_0, vfetch_constant.dword_1);
-          return false;
-        default:
-          REXGPU_WARN("Vertex fetch constant {} ({:08X} {:08X}) is completely invalid!",
-                      vfetch_index, vfetch_constant.dword_0, vfetch_constant.dword_1);
-          return false;
-      }
-      REX_PERF_INC("vertex_fetch_range_requests");
-      if (!shared_memory_->RequestRange(vfetch_constant.address << 2, vfetch_constant.size << 2)) {
-        REXGPU_FAIL(false,
-                    "Failed to request vertex buffer at 0x{:08X} (size {}) in the "
-                    "shared memory",
-                    vfetch_constant.address << 2, vfetch_constant.size << 2);
-      }
-      vertex_buffers_in_sync_[vfetch_index >> 6] |= vfetch_bit;
-    }
-  }
-
   memexport_ranges_.clear();
   if (memexport_used_vertex) {
     draw_state::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
@@ -2397,15 +2357,43 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   if (memexport_used_pixel) {
     draw_state::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
   }
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    if (!shared_memory_->RequestRange(memexport_range.base_address_dwords << 2,
-                                      memexport_range.size_bytes)) {
-      REXGPU_FAIL(false,
-                  "Failed to request memexport stream at 0x{:08X} (size {}) in the "
-                  "shared memory",
-                  memexport_range.base_address_dwords << 2, memexport_range.size_bytes);
-    }
+
+  const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
+  draw_request_ranges_.clear();
+  u64 vfetch_gathered[2] = {};
+  const VertexFetchGatherResult vfetch_gather = GatherVertexFetchRanges(
+      constant_map_vertex.vertex_fetch_bitmap, vertex_buffers_in_sync_,
+      GetXenosSettings().allow_invalid_fetch_constants.Get(),
+      [&regs](u32 index) { return regs.GetVertexFetch(index); }, draw_request_ranges_,
+      vfetch_gathered);
+  switch (vfetch_gather.error) {
+    case VertexFetchGatherError::kNone:
+      break;
+    case VertexFetchGatherError::kInvalidType:
+      REXGPU_WARN(
+          "Vertex fetch constant {} ({:08X} {:08X}) has \"invalid\" type! "
+          "This is incorrect behavior, but you can try bypassing this by "
+          "setting xenos.allow_invalid_fetch_constants=true.",
+          vfetch_gather.index, vfetch_gather.fetch.dword_0, vfetch_gather.fetch.dword_1);
+      return false;
+    case VertexFetchGatherError::kNotVertex:
+      REXGPU_WARN("Vertex fetch constant {} ({:08X} {:08X}) is completely invalid!",
+                  vfetch_gather.index, vfetch_gather.fetch.dword_0, vfetch_gather.fetch.dword_1);
+      return false;
   }
+  REX_PERF_ADD("vertex_fetch_range_requests", static_cast<i64>(draw_request_ranges_.size()));
+
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    draw_request_ranges_.emplace_back(memexport_range.base_address_dwords << 2,
+                                      memexport_range.size_bytes);
+  }
+  if (!shared_memory_->RequestRanges(draw_request_ranges_.data(), draw_request_ranges_.size())) {
+    REXGPU_FAIL(false,
+                "Failed to request the vertex buffers and memexport streams of a draw in the "
+                "shared memory");
+  }
+  vertex_buffers_in_sync_[0] |= vfetch_gathered[0];
+  vertex_buffers_in_sync_[1] |= vfetch_gathered[1];
   if (memexport_used && memexport_ranges_.empty()) {
     if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize)) {
       REXGPU_FAIL(false,
