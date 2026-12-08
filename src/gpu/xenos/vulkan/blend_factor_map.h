@@ -63,4 +63,32 @@ inline PipelineBlendFactor GetColorBlendFactor(xenos::BlendFactor factor) {
   return kMap[static_cast<u32>(factor) & 0x1F];
 }
 
+/**
+ * Host factor of a guest alpha slot factor. Factors that read the same alpha map to one host
+ * factor, so they share a pipeline. Unknown values map to zero.
+ */
+inline PipelineBlendFactor GetAlphaBlendFactor(xenos::BlendFactor factor) {
+  static constexpr PipelineBlendFactor kMap[32] = {
+      /*  0 */ PipelineBlendFactor::kZero,
+      /*  1 */ PipelineBlendFactor::kOne,
+      /*  2 */ PipelineBlendFactor::kZero,
+      /*  3 */ PipelineBlendFactor::kZero,
+      /*  4 */ PipelineBlendFactor::kSrcAlpha,
+      /*  5 */ PipelineBlendFactor::kOneMinusSrcAlpha,
+      /*  6 */ PipelineBlendFactor::kSrcAlpha,
+      /*  7 */ PipelineBlendFactor::kOneMinusSrcAlpha,
+      /*  8 */ PipelineBlendFactor::kDstAlpha,
+      /*  9 */ PipelineBlendFactor::kOneMinusDstAlpha,
+      /* 10 */ PipelineBlendFactor::kDstAlpha,
+      /* 11 */ PipelineBlendFactor::kOneMinusDstAlpha,
+      /* 12 */ PipelineBlendFactor::kConstantAlpha,
+      /* 13 */ PipelineBlendFactor::kOneMinusConstantAlpha,
+      /* 14 */ PipelineBlendFactor::kConstantAlpha,
+      /* 15 */ PipelineBlendFactor::kOneMinusConstantAlpha,
+      // The alpha factor of SRC_ALPHA_SATURATE is 1.
+      /* 16 */ PipelineBlendFactor::kOne,
+  };
+  return kMap[static_cast<u32>(factor) & 0x1F];
+}
+
 }  // namespace rex::gpu::vulkan

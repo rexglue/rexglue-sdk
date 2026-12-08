@@ -194,7 +194,7 @@ class VulkanPipelineCache {
     /** Filled only for the attachments present in the render pass object. */
     PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];
 
-    static constexpr u32 kVersion = 0x20260228;
+    static constexpr u32 kVersion = 0x20261208;
     PipelineDescription() {
       Reset();
     }
