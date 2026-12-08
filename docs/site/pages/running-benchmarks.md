@@ -66,7 +66,7 @@ The GPU cases time code of the graphics drivers on the CPU alone, with no GPU an
 | `Shared memory requests of valid ranges and one invalid page` | `RequestRange` of valid ranges and of ranges with one invalid page that uploads, in one batch and one by one |
 | `Shared memory write invalidations with watched pages` | CPU writes that invalidate pages, with and without watches |
 | `Shared memory requests while other threads take write faults` | Range requests on one thread while three other threads take write faults |
-| `SPIR-V translation of the synthetic corpus` | Translation of a vertex shader, of a pixel shader for host render targets and for fragment shader interlock (FSI), of a loop pixel shader for FSI, and of a corpus of 64 shaders on one thread |
+| `SPIR-V translation of the synthetic corpus` | Translation of a vertex shader, of a pixel shader for host render targets and for fragment shader interlock (FSI), of a loop pixel shader for FSI, and of a corpus of 64 shaders on one thread and on N threads, with a baseline that releases and joins N idle threads |
 | `DXBC translation of the synthetic corpus` | Translation of a vertex shader, of a pixel shader for render target views (RTV) and rasterizer ordered views (ROV), and of a loop pixel shader for ROV |
 | `Choosing whether to analyze a shader that is already analyzed` | The check on the draw path that skips the analysis of an analyzed shader |
 | `Vulkan texture descriptor reuse check` | The check of 16 image infos against the kept texture descriptor set when all match and when the last info differs, and keeping 16 infos |
@@ -76,6 +76,8 @@ The GPU cases time code of the graphics drivers on the CPU alone, with no GPU an
 Each case starts with a baseline, `baseline: an empty call` or a similar empty body. A moved baseline shows that the machine was busy.
 
 A case that comes in the same commit as the change it serves, such as the Vulkan cases, has no figures before that change. Read such a case within one build, against its baseline, and compare the commit that adds it with a later commit to find a regression.
+
+In `SPIR-V translation of the synthetic corpus`, N is the number of logical processors minus one, and at least 1, so it differs between machines, and the case prints it. The N threads start before the timing. Each has its own translator and takes the next shader from a shared index, as the driver does when it translates the stored shaders at startup. Read the two rows within one build: divide the median of the one-thread row by the median of the N-thread row of the same build instead. The ratio is an upper bound for the gain at startup, which also starts its threads and keeps the translations of one shader on one thread.
 
 ## The Result
 
