@@ -398,6 +398,20 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                                     Modification::DepthStencilMode::kNoModifiers);
 
   /**
+   * Whether a pixel shader with the modification is executed per sample. The depth mode is read
+   * only on host render targets.
+   */
+  static bool IsSampleRateShading(Modification modification, bool edram_fragment_shader_interlock,
+                                  bool depth_written) {
+    if (edram_fragment_shader_interlock || depth_written) {
+      return false;
+    }
+    Modification::DepthStencilMode depth_stencil_mode = modification.pixel.depth_stencil_mode;
+    return depth_stencil_mode == Modification::DepthStencilMode::kFloat24Truncating ||
+           depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
+  }
+
+  /**
    * Converts a color value clamped to [0, 31.875] to 7e3 float with zeros in bits 10:31,
    * rounding to nearest even.
    *
@@ -567,7 +581,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   }
   bool IsSampleRate() const {
     REX_ASSERT(IsPixelShader());
-    return IsWritingFloat24Depth() && !GetCurrentShader().IsDepthWritten();
+    return IsSampleRateShading(GetSPIRVShaderModification(), edram_fragment_shader_interlock_,
+                               GetCurrentShader().IsDepthWritten());
   }
 
   u32 GetModificationInterpolatorMask() const {

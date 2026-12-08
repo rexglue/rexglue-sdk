@@ -916,3 +916,17 @@ REX_TEST_CASE("RT0 output is multiplied by the source alpha for a MIN or MAX sou
   CHECK(CountOpcode(TranslateColor0Premultiplied(false, true), spv::OpFMul) == plain + 1);
   CHECK(CountOpcode(TranslateColor0Premultiplied(true, true), spv::OpFMul) == plain + 4);
 }
+
+REX_TEST_CASE("Only host render target modifications ask for sample rate shading", "[gpu]") {
+  using Modification = rex::gpu::SPIRVShaderTranslator::Modification;
+  Modification modification;
+  modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kFloat24Truncating;
+  CHECK(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, false, false));
+  CHECK_FALSE(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, true, false));
+  CHECK_FALSE(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, false, true));
+  modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kFloat24Rounding;
+  CHECK(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, false, false));
+  CHECK_FALSE(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, true, false));
+  modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kEarlyHint;
+  CHECK_FALSE(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, false, false));
+}

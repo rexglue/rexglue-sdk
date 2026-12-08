@@ -1091,12 +1091,10 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
     description_out.pixel_shader_modification = pixel_shader->GetModification();
     SPIRVShaderTranslator::Modification pixel_shader_modification(
         description_out.pixel_shader_modification);
-    using DepthStencilMode = SPIRVShaderTranslator::Modification::DepthStencilMode;
-    description_out.sample_rate_shading =
-        !pixel_shader->GetShader().IsDepthWritten() &&
-        (pixel_shader_modification.pixel.depth_stencil_mode ==
-             DepthStencilMode::kFloat24Truncating ||
-         pixel_shader_modification.pixel.depth_stencil_mode == DepthStencilMode::kFloat24Rounding);
+    description_out.sample_rate_shading = SPIRVShaderTranslator::IsSampleRateShading(
+        pixel_shader_modification,
+        render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock,
+        pixel_shader->GetShader().IsDepthWritten());
   }
   description_out.render_pass_key = render_pass_key;
 
