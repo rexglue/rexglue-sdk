@@ -1585,6 +1585,41 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
   return render_target;
 }
 
+u64 D3D12RenderTargetCache::GetRenderTargetUseFrame() const {
+  return command_processor_.GetCurrentFrame();
+}
+
+void D3D12RenderTargetCache::RenderTargetReused(RenderTarget& render_target,
+                                                [[maybe_unused]] RenderTargetKey old_key) {
+  auto& d3d12_rt = static_cast<D3D12RenderTarget&>(render_target);
+  RenderTargetKey key = d3d12_rt.GetKey();
+  {
+    std::u16string resource_name = rex::string::ToUTF16(key.GetDebugName());
+    d3d12_rt.GetResource()->SetName(reinterpret_cast<LPCWSTR>(resource_name.c_str()));
+  }
+  // It may still be bound to the command list under the old key.
+  InvalidateCommandListRenderTargets();
+  // Zeroed like a new render target.
+  DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
+  if (key.is_depth) {
+    command_processor_.PushTransitionBarrier(
+        d3d12_rt.GetResource(), d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_DEPTH_WRITE),
+        D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    command_processor_.SubmitBarriers();
+    command_list.D3DClearDepthStencilView(d3d12_rt.GetDescriptorDraw().GetHandle(),
+                                          D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.0f,
+                                          0, 0, nullptr);
+  } else {
+    command_processor_.PushTransitionBarrier(
+        d3d12_rt.GetResource(), d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_RENDER_TARGET),
+        D3D12_RESOURCE_STATE_RENDER_TARGET);
+    command_processor_.SubmitBarriers();
+    static constexpr FLOAT kZero[4] = {};
+    command_list.D3DClearRenderTargetView(d3d12_rt.GetDescriptorDraw().GetHandle(), kZero, 0,
+                                          nullptr);
+  }
+}
+
 bool D3D12RenderTargetCache::IsHostDepthEncodingDifferent(
     xenos::DepthRenderTargetFormat format) const {
   if (format == xenos::DepthRenderTargetFormat::kD24FS8) {

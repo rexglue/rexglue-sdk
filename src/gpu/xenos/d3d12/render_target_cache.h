@@ -117,6 +117,8 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   u32 GetMaxRenderTargetHeight() const override { return D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION; }
 
   std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key) override;
+  u64 GetRenderTargetUseFrame() const override;
+  void RenderTargetReused(RenderTarget& render_target, RenderTargetKey old_key) override;
 
   bool IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat format) const override;
 
