@@ -945,20 +945,22 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
                                                 main_fsi_offset_64bpp_, main_fsi_offset_32bpp_)),
                 fsi_const_edram_size_dwords));
 
-        id_vector_temp_.clear();
-        id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantEDRAMRTBlendFactorsOps));
-        id_vector_temp_.push_back(const_int_rt_index);
-        spv::Id rt_blend_factors_equations = builder_->createLoad(
-            builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
-                                        id_vector_temp_),
-            spv::NoPrecision);
+        std::optional<SPIRVBuilder::IfBuilder> if_rt_blend_enabled;
+        if (!FSIIsRTBlendingOff()) {
+          id_vector_temp_.clear();
+          id_vector_temp_.push_back(
+              builder_->makeIntConstant(kSystemConstantEDRAMRTBlendFactorsOps));
+          id_vector_temp_.push_back(const_int_rt_index);
+          spv::Id rt_blend_factors_equations = builder_->createLoad(
+              builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                          id_vector_temp_),
+              spv::NoPrecision);
 
-        spv::Id rt_blend_enabled =
-            builder_->createBinOp(spv::OpINotEqual, type_bool, rt_blend_factors_equations,
-                                  builder_->makeUintConstant(0x00010001));
-        SPIRVBuilder::IfBuilder if_rt_blend_enabled(
-            rt_blend_enabled, spv::SelectionControlDontFlattenMask, *builder_);
-        {
+          spv::Id rt_blend_enabled = builder_->createBinOp(
+              spv::OpINotEqual, type_bool, rt_blend_factors_equations,
+              builder_->makeUintConstant(draw_state::kInterlockBlendControlDisabled));
+          if_rt_blend_enabled.emplace(rt_blend_enabled, spv::SelectionControlDontFlattenMask,
+                                      *builder_);
           spv::Id rt_color_is_fixed_point =
               rt_has_format_flag(RenderTargetCache::kPSIColorFormatFlagFixedPointColor);
           spv::Id rt_alpha_is_fixed_point =
@@ -1133,8 +1135,8 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
 
             if_sample_covered.MakeEndIf();
           }
+          if_rt_blend_enabled->MakeBeginElse();
         }
-        if_rt_blend_enabled.MakeBeginElse();
         {
           std::array<spv::Id, 2> color_packed =
               FSIClampAndPackColor(color, rt_format_with_flags, rt_baked_format);
@@ -1243,7 +1245,9 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
           }
           if_rt_keep_mask_not_empty.MakeEndIf();
         }
-        if_rt_blend_enabled.MakeEndIf();
+        if (if_rt_blend_enabled) {
+          if_rt_blend_enabled->MakeEndIf();
+        }
 
         if_rt_write_mask_not_empty.MakeEndIf();
         if_fsi_color_written.MakeEndIf();
@@ -1371,6 +1375,7 @@ void SPIRVShaderTranslator::SetInterlockPixelModification(
     Modification& modification, const draw_state::InterlockPixelShaderState& state) {
   modification.pixel_interlock.depth_stencil_off = static_cast<u32>(state.depth_stencil_off);
   modification.pixel_interlock.msaa_samples = EncodeInterlockMSAASamples(state.msaa_samples);
+  modification.pixel_interlock.no_rt_blending = static_cast<u32>(state.no_blending);
   const u32 baked_rts = state.written_mask & 0b111;
   modification.pixel_interlock.rt_formats_baked = static_cast<u32>(baked_rts != 0);
   modification.pixel_interlock.rt0_format =

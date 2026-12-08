@@ -102,7 +102,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 depth_stencil_off : 1;
       /** From EncodeInterlockMSAASamples, 0 to read the guest sample count from the flags. */
       u32 msaa_samples : 2;
-      u32 no_rt_blending_reserved : 1;
+      /** No render target written by the draw blends. */
+      u32 no_rt_blending : 1;
       /** RT0 to RT2 written by the draw take the formats below rather than the system constants. */
       u32 rt_formats_baked : 1;
       /** xenos::ColorRenderTargetFormat values. */
@@ -934,6 +935,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       return std::nullopt;
     }
     return DecodeInterlockMSAASamples(GetSPIRVShaderModification().pixel_interlock.msaa_samples);
+  }
+  /** Reports whether the modification leaves the render target blending out. */
+  bool FSIIsRTBlendingOff() const {
+    REX_ASSERT(edram_fragment_shader_interlock_);
+    return GetSPIRVShaderModification().pixel_interlock.no_rt_blending != 0;
   }
   /** The format built into an interlock pixel shader for a render target it writes, if any. */
   std::optional<xenos::ColorRenderTargetFormat> FSIBakedRTFormat(u32 rt) const {

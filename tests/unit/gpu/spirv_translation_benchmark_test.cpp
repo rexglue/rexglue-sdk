@@ -190,6 +190,17 @@ REX_TEST_CASE("SPIR-V translation of specialized FSI pixel shaders",
                                   modification.pixel_interlock.rt0_format = std::to_underlying(
                                       rex::xenos::ColorRenderTargetFormat::k_8_8_8_8);
                                 }));
+  const auto no_blending =
+      Prepare(pixel, InterlockOptions([](Modification& modification) {
+                modification.pixel_interlock.depth_stencil_off = 1;
+                modification.pixel_interlock.msaa_samples =
+                    rex::gpu::SPIRVShaderTranslator::EncodeInterlockMSAASamples(
+                        rex::xenos::MSAASamples::k1X);
+                modification.pixel_interlock.no_rt_blending = 1;
+                modification.pixel_interlock.rt_formats_baked = 1;
+                modification.pixel_interlock.rt0_format =
+                    std::to_underlying(rex::xenos::ColorRenderTargetFormat::k_8_8_8_8);
+              }));
 
   rex::u64 baseline_calls = 0;
   BENCHMARK("baseline: an empty call") {
@@ -201,6 +212,7 @@ REX_TEST_CASE("SPIR-V translation of specialized FSI pixel shaders",
       TimeRow("new: PS FSI, depth and stencil off, 1x MSAA", msaa_1x),
       TimeRow("new: PS FSI, depth and stencil off, 4x MSAA", msaa_4x),
       TimeRow("new: PS FSI, depth off, 1x, RT0 8_8_8_8", rt0_8888),
+      TimeRow("new: PS FSI, depth off, 1x, RT0 8_8_8_8, no blending", no_blending),
   };
   CHECK(old_row.calls > 0);
   CHECK(old_row.failed == 0);

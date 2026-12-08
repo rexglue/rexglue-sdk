@@ -1422,3 +1422,53 @@ REX_TEST_CASE("RT3 keeps the run-time format switch", "[gpu]") {
       ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0), options);
   CHECK(CountFormatSwitches(rt0) == 0);
 }
+
+REX_TEST_CASE("The interlock encoder sets no blending from the draw state", "[gpu]") {
+  rex::gpu::SPIRVShaderTranslator::Modification modification;
+  rex::gpu::draw_state::InterlockPixelShaderState state;
+  state.no_blending = true;
+  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  CHECK(modification.pixel_interlock.no_rt_blending == 1);
+  CHECK(((modification.value >> 49) & 1) == 1);
+  state.no_blending = false;
+  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  CHECK(modification.pixel_interlock.no_rt_blending == 0);
+  CHECK(((modification.value >> 49) & 1) == 0);
+}
+
+REX_TEST_CASE("An FSI shader with no blending has no blend path", "[gpu]") {
+  std::vector<std::optional<rex::xenos::ColorRenderTargetFormat>> formats = {std::nullopt};
+  formats.insert(formats.end(), std::begin(kColorRenderTargetFormats),
+                 std::end(kColorRenderTargetFormats));
+  for (bool demote : {false, true}) {
+    for (rex::xenos::MSAASamples msaa_samples : kMSAASampleCounts) {
+      for (const std::optional<rex::xenos::ColorRenderTargetFormat>& format : formats) {
+        for (u32 depth_stencil_off = 0; depth_stencil_off < 2; ++depth_stencil_off) {
+          INFO("demote " << demote << ", MSAA " << std::to_underlying(msaa_samples) << ", format "
+                         << (format ? static_cast<int>(std::to_underlying(*format)) : -1)
+                         << ", depth and stencil off " << depth_stencil_off);
+          std::array<std::vector<u32>, 2> modules;
+          for (u32 no_rt_blending = 0; no_rt_blending < 2; ++no_rt_blending) {
+            modules[no_rt_blending] = TranslateInterlockColor0(
+                demote, [&](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+                  BakeMSAASamples(msaa_samples)(m);
+                  if (format) {
+                    m.pixel_interlock.rt_formats_baked = 1;
+                    m.pixel_interlock.rt0_format = std::to_underlying(*format);
+                  }
+                  m.pixel_interlock.no_rt_blending = no_rt_blending;
+                  m.pixel_interlock.depth_stencil_off = depth_stencil_off;
+                });
+            CHECK(InterlockBeginDominatesEnd(modules[no_rt_blending]));
+            const PhiCheck phis = CheckPhis(modules[no_rt_blending]);
+            CHECK(phis.undominated_incoming == 0);
+            CHECK(phis.unused == 0);
+          }
+          CHECK(CountSwitchesWithCases(modules[0], 13) > 0);
+          CHECK(CountSwitchesWithCases(modules[1], 13) == 0);
+          CHECK(modules[1].size() < modules[0].size());
+        }
+      }
+    }
+  }
+}
