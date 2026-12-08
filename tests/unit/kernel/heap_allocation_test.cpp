@@ -869,6 +869,31 @@ REX_TEST_CASE("A release invalidates an unwatched physical range", "[kernel][phy
   CHECK(range.Seen().length == kViewRangeSize);
 }
 
+REX_TEST_CASE("A protect to read write keeps the other watched host pages of its page read only",
+              "[kernel][physical]") {
+  CachedViewRange range;
+  range.View().EnableAccessCallbacks(range.Physical(), kViewRangeSize, true, false);
+  // One byte invalidates its host page only, but the protect sets the whole 64 KiB page.
+  REQUIRE(range.View().Protect(range.Address(), 1, kViewReadWrite));
+  CHECK(range.Seen().count == 1);
+
+  auto* host = GetTestMemory().TranslateVirtual<u8*>(range.Address());
+  const u32 host_page_size = static_cast<u32>(rex::memory::GetPageSize());
+  const auto host_access = [](u8* page) {
+    size_t length = 1;
+    rex::memory::PageAccess access = rex::memory::PageAccess::kNoAccess;
+    REQUIRE(rex::memory::QueryProtect(page, length, access));
+    return access;
+  };
+  CHECK(host_access(host) == rex::memory::PageAccess::kReadWrite);
+  CHECK(host_access(host + host_page_size) == rex::memory::PageAccess::kReadOnly);
+  CHECK(host_access(host + kViewRangeSize - host_page_size) == rex::memory::PageAccess::kReadOnly);
+  CHECK(GetTestMemory().HandleAccessViolation(host + host_page_size, true) ==
+        rex::kernel::AccessViolationResult::kResumed);
+  CHECK(range.Seen().count == 2);
+  CHECK(range.Seen().start == range.Physical() + host_page_size);
+}
+
 REX_TEST_CASE("LookupHeapByType selects correct heap", "[kernel][heap]") {
   auto& memory = GetTestMemory();
 

@@ -1705,13 +1705,49 @@ bool BaseHeap::ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protec
 
   // Guest pages smaller than host pages are reconciled after the page table update.
   if (page_size_ >= memory_->system_page_size_ && !IsRawPhysicalView(*this)) {
-    const u32 page_count = end_page_number - start_page_number + 1;
+    const u32 host_page_size = memory_->system_page_size_;
+    const rex::memory::PageAccess access = ToPageAccess(protect);
+    const u64 guest_byte_start = static_cast<u64>(start_page_number) << page_size_shift_;
+    const u64 guest_byte_end = (static_cast<u64>(end_page_number) + 1) << page_size_shift_;
+    const u32 host_page_first =
+        static_cast<u32>((guest_byte_start + host_address_offset_) / host_page_size);
+    const u32 host_page_end =
+        static_cast<u32>((guest_byte_end + host_address_offset_) / host_page_size);
+    // A write watched host page stays read only so the watch can fire.
+    const auto host_access = [&](u32 host_page) {
+      return access == rex::memory::PageAccess::kReadWrite && IsHostPageWriteWatched(host_page)
+                 ? rex::memory::PageAccess::kReadOnly
+                 : access;
+    };
+    // Coalesce host pages with equal access into one Protect call.
+    u8* const heap_host_base = membase_ + heap_base_;
     memory::PageAccess old_protect_access;
-    if (!rex::memory::Protect(TranslateRelative(start_page_number << page_size_shift_),
-                              page_count << page_size_shift_, ToPageAccess(protect),
-                              old_protect ? &old_protect_access : nullptr)) {
-      DeferLog(rex::log::Level::kError,
-               "BaseHeap::Protect failed due to host VirtualProtect failure");
+    u32 run_first = host_page_first;
+    rex::memory::PageAccess run_access = host_access(run_first);
+    const auto flush_run = [&](u32 run_end) {
+      const bool first_run = run_first == host_page_first;
+      if (!rex::memory::Protect(heap_host_base + static_cast<size_t>(run_first) * host_page_size,
+                                static_cast<size_t>(run_end - run_first) * host_page_size,
+                                run_access,
+                                old_protect && first_run ? &old_protect_access : nullptr)) {
+        DeferLog(rex::log::Level::kError,
+                 "BaseHeap::Protect failed due to host VirtualProtect failure");
+        return false;
+      }
+      return true;
+    };
+    for (u32 host_page = host_page_first + 1; host_page < host_page_end; ++host_page) {
+      const rex::memory::PageAccess page_access = host_access(host_page);
+      if (page_access == run_access) {
+        continue;
+      }
+      if (!flush_run(host_page)) {
+        return false;
+      }
+      run_first = host_page;
+      run_access = page_access;
+    }
+    if (!flush_run(host_page_end)) {
       return false;
     }
 

@@ -400,8 +400,8 @@ class REX_KERNEL_API BaseHeap {
   bool CheckProtectRangeLocked(u32 address, u32 size, u32* out_start_page, u32* out_end_page);
 
   /**
-   * Reports whether a host page is write watched, so SyncHostPageAccess must not restore write
-   * access to it. Only PhysicalHeap tracks this.
+   * Reports whether a host page is write watched, so SyncHostPageAccess and ProtectLocked must not
+   * give write access to it. Only PhysicalHeap tracks this.
    *
    * @return True when the page is watched.
    */
