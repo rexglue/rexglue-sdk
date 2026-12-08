@@ -387,8 +387,7 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     return true;
   }
 
-  std::vector<std::pair<u32, u32>> merged_ranges;
-  merged_ranges.reserve(count);
+  size_t non_empty_count = 0;
   for (size_t i = 0; i < count; ++i) {
     u32 start = ranges[i].first;
     u32 length = ranges[i].second;
@@ -398,14 +397,40 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     if (start > kBufferSize || (kBufferSize - start) < length) {
       return false;
     }
-    merged_ranges.emplace_back(start, length);
+    ++non_empty_count;
   }
-  if (merged_ranges.empty()) {
+  if (!non_empty_count) {
     return true;
   }
 
   REX_PROFILE_SCOPE("gpu");
 
+  // Allocate every range, valid or not: a resolve can make pages valid without allocating them.
+  bool all_valid = true;
+  for (size_t i = 0; i < count; ++i) {
+    u32 start = ranges[i].first;
+    u32 length = ranges[i].second;
+    if (!length) {
+      continue;
+    }
+    if (!AllocateHostGPUMemory(start, length)) {
+      return false;
+    }
+    if (all_valid) {
+      all_valid = AreAllPagesValidUnlocked(start, length);
+    }
+  }
+  if (all_valid) {
+    return true;
+  }
+
+  std::vector<std::pair<u32, u32>> merged_ranges;
+  merged_ranges.reserve(non_empty_count);
+  for (size_t i = 0; i < count; ++i) {
+    if (ranges[i].second) {
+      merged_ranges.push_back(ranges[i]);
+    }
+  }
   std::sort(
       merged_ranges.begin(), merged_ranges.end(),
       [](const std::pair<u32, u32>& a, const std::pair<u32, u32>& b) { return a.first < b.first; });
@@ -427,12 +452,6 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     }
   }
   merged_ranges.resize(merged_write + 1);
-
-  for (const std::pair<u32, u32>& range : merged_ranges) {
-    if (!AllocateHostGPUMemory(range.first, range.second)) {
-      return false;
-    }
-  }
 
   return UploadMergedRanges(merged_ranges.data(), merged_ranges.size(), count);
 }

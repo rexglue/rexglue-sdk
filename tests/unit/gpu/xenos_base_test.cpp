@@ -423,6 +423,37 @@ REX_TEST_CASE_METHOD(Fixture,
   CHECK(shared.uploads == 1);
 }
 
+REX_TEST_CASE_METHOD(Fixture, "An all-valid RequestRanges takes no write-watch lock",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  title.SetLockingWriteWatches(true);
+  TestSharedMemory shared(title);
+
+  // Overlapping, adjacent and empty ranges.
+  const std::pair<rex::u32, rex::u32> ranges[] = {
+      {0x110000, 0x10000}, {0x100000, 0x10000}, {0x108000, 0x10000}, {0x400000, 0}};
+  REQUIRE(shared.RequestRanges(ranges, std::size(ranges)));
+  CHECK(shared.uploads == 1);
+  const rex::u64 locks = title.GetWriteWatchLockCount();
+  REQUIRE(shared.RequestRanges(ranges, std::size(ranges)));
+  CHECK(title.GetWriteWatchLockCount() == locks);
+  CHECK(shared.uploads == 1);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "RequestRanges fails for an out-of-bounds range after a valid one",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  constexpr rex::u32 kSize = rex::gpu::SharedMemory::kBufferSize;
+
+  REQUIRE(shared.RequestRange(0x100000, 0x10000));
+  const std::pair<rex::u32, rex::u32> ranges[] = {{0x100000, 0x10000}, {kSize - 0x1000, 0x2000}};
+  CHECK_FALSE(shared.RequestRanges(ranges, std::size(ranges)));
+  CHECK(shared.uploads == 1);
+}
+
 namespace {
 
 struct WaitRings {

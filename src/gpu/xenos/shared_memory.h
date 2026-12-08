@@ -88,7 +88,7 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
 
   /**
    * Uploads new data for ranges that changed and makes the host GPU memory backing them resident.
-   * RequestRange takes no lock when every page is valid.
+   * Takes no lock when every page is valid.
    *
    * @param ranges The ranges as start and length pairs.
    */
