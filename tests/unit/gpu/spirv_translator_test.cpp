@@ -29,8 +29,11 @@
 #include <rex/xenos/format.h>
 #include <rex/xenos/ucode.h>
 
+#include <SPIRV/GLSL.std.450.h>
+
 #include "gpu/xenos/pipeline/shader/spirv.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
@@ -540,6 +543,46 @@ u32 CountSwitchesWithCases(const std::vector<u32>& words, u32 case_count) {
   }
   return count;
 }
+
+/**
+ * Counts the color format switches: those with the 8_8_8_8 format and flags literal, which no
+ * blend, stencil or sample count switch has.
+ */
+u32 CountFormatSwitches(const std::vector<u32>& words) {
+  constexpr u32 kFormat8888 = rex::gpu::RenderTargetCache::AddPSIColorFormatFlags(
+      rex::xenos::ColorRenderTargetFormat::k_8_8_8_8);
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) != spv::OpSwitch) {
+      continue;
+    }
+    for (size_t j = 3; j + 1 < (words[i] >> 16); j += 2) {
+      if (words[i + j] == kFormat8888) {
+        ++count;
+        break;
+      }
+    }
+  }
+  return count;
+}
+
+constexpr rex::xenos::ColorRenderTargetFormat kColorRenderTargetFormats[] = {
+    rex::xenos::ColorRenderTargetFormat::k_8_8_8_8,
+    rex::xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA,
+    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10,
+    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT,
+    rex::xenos::ColorRenderTargetFormat::k_16_16,
+    rex::xenos::ColorRenderTargetFormat::k_16_16_16_16,
+    rex::xenos::ColorRenderTargetFormat::k_16_16_FLOAT,
+    rex::xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT,
+    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10,
+    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16,
+    rex::xenos::ColorRenderTargetFormat::k_32_FLOAT,
+    rex::xenos::ColorRenderTargetFormat::k_32_32_FLOAT,
+};
+
+constexpr rex::xenos::MSAASamples kMSAASampleCounts[] = {
+    rex::xenos::MSAASamples::k1X, rex::xenos::MSAASamples::k2X, rex::xenos::MSAASamples::k4X};
 
 /** Sets the guest sample count built into an interlock pixel shader. */
 std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> BakeMSAASamples(
@@ -1182,4 +1225,200 @@ REX_TEST_CASE("Baked 2x MSAA emulated as 4x takes guest sample 1 from host sampl
   CHECK(SampleMask2xSample1Sources(rex::test::TranslateSPIRV(ucode, options)) == std::set<u32>{3});
   options.edit_modification = BakeMSAASamples(rex::xenos::MSAASamples::k1X);
   CHECK(SampleMask2xSample1Sources(rex::test::TranslateSPIRV(ucode, options)).empty());
+}
+
+REX_TEST_CASE("The interlock encoder bakes the formats of written RT0 to RT2 only", "[gpu]") {
+  using rex::gpu::SPIRVShaderTranslator;
+  using rex::xenos::ColorRenderTargetFormat;
+  rex::gpu::draw_state::InterlockPixelShaderState state;
+  state.formats = {ColorRenderTargetFormat::k_16_16, ColorRenderTargetFormat::k_32_FLOAT,
+                   ColorRenderTargetFormat::k_2_10_10_10_FLOAT,
+                   ColorRenderTargetFormat::k_16_16_16_16};
+  SPIRVShaderTranslator::Modification modification;
+  // rt_formats_baked and the formats, from bit 50 up.
+  auto format_bits = [&modification]() { return modification.value >> 50; };
+  state.written_mask = 0b1000;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  CHECK(modification.pixel_interlock.rt_formats_baked == 0);
+  CHECK(format_bits() == 0);
+
+  state.written_mask = 0b0101;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  CHECK(modification.pixel_interlock.rt_formats_baked == 1);
+  CHECK(modification.pixel_interlock.rt0_format ==
+        std::to_underlying(ColorRenderTargetFormat::k_16_16));
+  CHECK(modification.pixel_interlock.rt1_format == 0);
+  CHECK(modification.pixel_interlock.rt2_format ==
+        std::to_underlying(ColorRenderTargetFormat::k_2_10_10_10_FLOAT));
+  CHECK(format_bits() == (1 | (rex::u64{4} << 1) | (rex::u64{3} << 9)));
+
+  state.written_mask = 0b0100;
+  state.formats[2] = ColorRenderTargetFormat::k_32_32_FLOAT;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  CHECK(format_bits() == (1 | (rex::u64{15} << 9)));
+  CHECK_FALSE(modification.value >> 63);
+}
+
+namespace {
+
+/** Reports whether the module has a 32-bit float constant with the value. */
+bool HasFloatConstant(const std::vector<u32>& words, float value) {
+  constexpr u32 kOpTypeFloat = 22;
+  constexpr u32 kOpConstant = 43;
+  std::set<u32> float_types;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 opcode = words[i] & 0xFFFF;
+    if (opcode == kOpTypeFloat && words[i + 2] == 32) {
+      float_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && float_types.contains(words[i + 1]) &&
+               words[i + 3] == std::bit_cast<u32>(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Counts the GLSL.std.450 instructions of a kind. */
+u32 CountGLSLInstructions(const std::vector<u32>& words, GLSLstd450 instruction) {
+  constexpr u32 kOpExtInstImport = 11;
+  constexpr u32 kOpExtInst = 12;
+  constexpr char kGLSLName[] = "GLSL.std.450";
+  std::set<u32> glsl_sets;
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 opcode = words[i] & 0xFFFF;
+    if (opcode == kOpExtInstImport && (words[i] >> 16) * sizeof(u32) >= 8 + sizeof(kGLSLName) &&
+        !std::memcmp(&words[i + 2], kGLSLName, sizeof(kGLSLName))) {
+      glsl_sets.insert(words[i + 1]);
+    } else if (opcode == kOpExtInst && glsl_sets.contains(words[i + 3]) &&
+               words[i + 4] == static_cast<u32>(instruction)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+/** The pack and unpack code that a color render target format takes. */
+enum class FormatCode : rex::u8 { k8888, k8888Gamma, k10, k10Float, k16, k16Float, k32Float };
+
+FormatCode GetFormatCode(rex::xenos::ColorRenderTargetFormat format) {
+  using rex::xenos::ColorRenderTargetFormat;
+  switch (format) {
+    case ColorRenderTargetFormat::k_8_8_8_8:
+      return FormatCode::k8888;
+    case ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
+      return FormatCode::k8888Gamma;
+    case ColorRenderTargetFormat::k_2_10_10_10:
+    case ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
+      return FormatCode::k10;
+    case ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
+    case ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
+      return FormatCode::k10Float;
+    case ColorRenderTargetFormat::k_16_16:
+    case ColorRenderTargetFormat::k_16_16_16_16:
+      return FormatCode::k16;
+    case ColorRenderTargetFormat::k_16_16_FLOAT:
+    case ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
+      return FormatCode::k16Float;
+    default:
+      return FormatCode::k32Float;
+  }
+}
+
+/** Translates the color 0 shader at 1x MSAA with blending and the RT0 format built in. */
+std::vector<u32> TranslateInterlockColor0Format(rex::xenos::ColorRenderTargetFormat format) {
+  return TranslateInterlockColor0(true, [format](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+    BakeMSAASamples(rex::xenos::MSAASamples::k1X)(m);
+    m.pixel_interlock.rt_formats_baked = 1;
+    m.pixel_interlock.rt0_format = std::to_underlying(format);
+  });
+}
+
+}  // namespace
+
+REX_TEST_CASE("A baked RT0 format packs and unpacks with the code of that format", "[gpu]") {
+  using rex::xenos::ColorRenderTargetFormat;
+  const std::vector<u32> format_32 =
+      TranslateInterlockColor0Format(ColorRenderTargetFormat::k_32_FLOAT);
+  const std::vector<u32> format_32_32 =
+      TranslateInterlockColor0Format(ColorRenderTargetFormat::k_32_32_FLOAT);
+  // The second component of a 32_32 destination.
+  CHECK(CountOpcode(format_32_32, spv::OpBitcast) == CountOpcode(format_32, spv::OpBitcast) + 1);
+  // The second dword of 64bpp samples.
+  CHECK(CountOpcode(format_32_32, spv::OpStore) > CountOpcode(format_32, spv::OpStore));
+  CHECK(CountOpcode(format_32_32, spv::OpLoad) > CountOpcode(format_32, spv::OpLoad));
+  for (ColorRenderTargetFormat format : kColorRenderTargetFormats) {
+    INFO("format " << std::to_underlying(format));
+    const std::vector<u32> words = TranslateInterlockColor0Format(format);
+    const FormatCode code = GetFormatCode(format);
+    const bool is_64bpp = rex::xenos::IsColorRenderTargetFormat64bpp(format);
+    const bool is_8888 = code == FormatCode::k8888 || code == FormatCode::k8888Gamma;
+    const bool is_gamma = code == FormatCode::k8888Gamma;
+    const bool is_10 = code == FormatCode::k10 || code == FormatCode::k10Float;
+    // Pack.
+    CHECK(HasFloatConstant(words, 255.0f) == is_8888);
+    CHECK(HasFloatConstant(words, 1023.0f / 8.0f) == is_gamma);
+    CHECK(HasFloatConstant(words, 1023.0f) == (code == FormatCode::k10 || is_gamma));
+    CHECK(HasFloatConstant(words, 3.0f) == is_10);
+    CHECK(HasFloatConstant(words, 31.875f) == (code == FormatCode::k10Float));
+    CHECK(HasFloatConstant(words, 32767.0f / 32.0f) == (code == FormatCode::k16));
+    CHECK((CountGLSLInstructions(words, GLSLstd450PackHalf2x16) != 0) ==
+          (code == FormatCode::k16Float));
+    // Unpack.
+    CHECK(HasFloatConstant(words, 1.0f / 255.0f) == is_8888);
+    CHECK(HasFloatConstant(words, 255.0f * 1024.0f) == is_gamma);
+    CHECK(HasFloatConstant(words, 1.0f / 1023.0f) == (code == FormatCode::k10 || is_gamma));
+    CHECK(HasFloatConstant(words, 1.0f / 3.0f) == is_10);
+    CHECK((CountGLSLInstructions(words, GLSLstd450FindUMsb) != 0) ==
+          (code == FormatCode::k10Float));
+    CHECK(HasFloatConstant(words, 32.0f / 32767.0f) == (code == FormatCode::k16));
+    const u32 components_16 = is_64bpp ? 4 : 2;
+    CHECK(CountOpcode(words, spv::OpBitFieldSExtract) -
+              CountOpcode(format_32, spv::OpBitFieldSExtract) ==
+          (code == FormatCode::k16 ? components_16 : 0));
+    CHECK(CountGLSLInstructions(words, GLSLstd450UnpackHalf2x16) ==
+          (code == FormatCode::k16Float ? components_16 / 2 : 0));
+    // Access to the second dword.
+    const std::vector<u32>& same_size = is_64bpp ? format_32_32 : format_32;
+    CHECK(CountOpcode(words, spv::OpStore) == CountOpcode(same_size, spv::OpStore));
+    CHECK(CountOpcode(words, spv::OpLoad) == CountOpcode(same_size, spv::OpLoad));
+  }
+}
+
+REX_TEST_CASE("A baked RT0 format leaves no format switch", "[gpu]") {
+  for (rex::xenos::MSAASamples msaa_samples : kMSAASampleCounts) {
+    const std::vector<u32> generic = TranslateInterlockColor0(true, BakeMSAASamples(msaa_samples));
+    CHECK(CountFormatSwitches(generic) > 0);
+    for (rex::xenos::ColorRenderTargetFormat format : kColorRenderTargetFormats) {
+      INFO("MSAA " << std::to_underlying(msaa_samples) << ", format "
+                   << std::to_underlying(format));
+      const std::vector<u32> baked = TranslateInterlockColor0(
+          true, [msaa_samples, format](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+            BakeMSAASamples(msaa_samples)(m);
+            m.pixel_interlock.rt_formats_baked = 1;
+            m.pixel_interlock.rt0_format = std::to_underlying(format);
+          });
+      CHECK(CountFormatSwitches(baked) == 0);
+      CHECK(CountSwitchesWithCases(baked, 13) > 0);
+      CHECK(InterlockBeginDominatesEnd(baked));
+      const PhiCheck phis = CheckPhis(baked);
+      CHECK(phis.undominated_incoming == 0);
+      CHECK(phis.unused == 0);
+      CHECK(baked.size() < generic.size());
+    }
+  }
+}
+
+REX_TEST_CASE("RT3 keeps the run-time format switch", "[gpu]") {
+  rex::test::SPIRVTranslateOptions options;
+  options.fsi = true;
+  options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+    modification.pixel_interlock.rt_formats_baked = 1;
+  };
+  const std::vector<u32> rt3 = rex::test::TranslateSPIRV(
+      ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor3), options);
+  CHECK(CountFormatSwitches(rt3) > 0);
+  const std::vector<u32> rt0 = rex::test::TranslateSPIRV(
+      ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0), options);
+  CHECK(CountFormatSwitches(rt0) == 0);
 }

@@ -102,6 +102,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 depth_stencil_off : 1;
       /** From EncodeInterlockMSAASamples, 0 to read the guest sample count from the flags. */
       u32 msaa_samples : 2;
+      u32 no_rt_blending_reserved : 1;
+      /** RT0 to RT2 written by the draw take the formats below rather than the system constants. */
+      u32 rt_formats_baked : 1;
+      /** xenos::ColorRenderTargetFormat values. */
+      u32 rt0_format : xenos::kColorRenderTargetFormatBits;
+      u32 rt1_format : xenos::kColorRenderTargetFormatBits;
+      u32 rt2_format : xenos::kColorRenderTargetFormatBits;
     } pixel_interlock;
     u64 value = 0;
 
@@ -928,6 +935,21 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     }
     return DecodeInterlockMSAASamples(GetSPIRVShaderModification().pixel_interlock.msaa_samples);
   }
+  /** The format built into an interlock pixel shader for a render target it writes, if any. */
+  std::optional<xenos::ColorRenderTargetFormat> FSIBakedRTFormat(u32 rt) const {
+    if (!edram_fragment_shader_interlock_ || !IsPixelShader() || rt >= 3 ||
+        !(GetCurrentShader().GetWritesColorTargets() & (UINT32_C(1) << rt))) {
+      return std::nullopt;
+    }
+    const Modification::PixelShaderInterlockModification modification =
+        GetSPIRVShaderModification().pixel_interlock;
+    if (!modification.rt_formats_baked) {
+      return std::nullopt;
+    }
+    const u32 formats[] = {modification.rt0_format, modification.rt1_format,
+                           modification.rt2_format};
+    return static_cast<xenos::ColorRenderTargetFormat>(formats[rt]);
+  }
   /** The number of samples that per sample code handles. */
   u32 FSISampleLoopCount() const {
     std::optional<xenos::MSAASamples> msaa_samples = FSIBakedMSAASamples();
@@ -986,10 +1008,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * value, and the extended range Xenos float16 is unsupported.
    *
    * @param format_with_flags Uint ID of the color format with flags.
+   * @param format The known format, to emit only its code, or empty to switch on the flags.
    */
-  std::array<spv::Id, 2> FSIClampAndPackColor(spv::Id color_float4, spv::Id format_with_flags);
-  std::array<spv::Id, 4> FSIUnpackColor(std::array<spv::Id, 2> color_packed,
-                                        spv::Id format_with_flags);
+  std::array<spv::Id, 2> FSIClampAndPackColor(
+      spv::Id color_float4, spv::Id format_with_flags,
+      std::optional<xenos::ColorRenderTargetFormat> format = std::nullopt);
+  /** As FSIClampAndPackColor, the other way. */
+  std::array<spv::Id, 4> FSIUnpackColor(
+      std::array<spv::Id, 2> color_packed, spv::Id format_with_flags,
+      std::optional<xenos::ColorRenderTargetFormat> format = std::nullopt);
   /**
    * The bounds must have the same component count as the color or alpha.
    *
