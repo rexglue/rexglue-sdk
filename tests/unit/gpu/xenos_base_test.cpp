@@ -217,6 +217,55 @@ REX_TEST_CASE_METHOD(Fixture, "a watch removed under the lock does not fire", "[
   CHECK(fired == 1);
 }
 
+REX_TEST_CASE_METHOD(Fixture,
+                     "A CPU write fault widens to GPU written pages unless invalidation is exact",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  // The shutdown of shared memory fires the watch left on page 32, so the counter outlives it.
+  int fired = 0;
+  const rex::gpu::SharedMemory::WatchCallback callback = [](void* context, void*, rex::u64, bool) {
+    ++*static_cast<int*>(context);
+  };
+  TestSharedMemory shared(title);
+  const rex::u32 page = rex::u32{1} << shared.PageSizeLog2();
+  constexpr rex::u32 kBlock = 0x04000000;
+  REQUIRE(shared.RequestRange(kBlock, 64 * page));
+  shared.RangeWrittenByGPU(kBlock + 40 * page, page);
+
+  {
+    auto lock = shared.AcquireLock();
+    REQUIRE(shared.WatchMemoryRange(lock, kBlock + 32 * page, page, callback, &fired, nullptr, 0));
+  }
+
+  rex::u32 expected_start = kBlock;
+  rex::u32 expected_pages = 40;
+  int expected_fired = 1;
+  SECTION("widening") {}
+  SECTION("exact") {
+    shared.SetExactWriteInvalidation(true);
+    expected_start = kBlock + page;
+    expected_pages = 1;
+    expected_fired = 0;
+  }
+
+  rex::PhysicalRange invalidated;
+  {
+    auto lock = shared.AcquireLock();
+    invalidated = shared.OnPhysicalWrite({kBlock + page + 8, 4}, false);
+  }
+  CHECK(invalidated.address == expected_start);
+  CHECK(invalidated.length == expected_pages * page);
+  CHECK(fired == expected_fired);
+  {
+    auto lock = shared.AcquireLock();
+    CHECK(shared.IsRangeValid(lock, kBlock + 40 * page, page));
+  }
+  const rex::u64 pages_before = shared.pages;
+  REQUIRE(shared.RequestRange(kBlock, 64 * page));
+  CHECK(shared.pages - pages_before == expected_pages);
+}
+
 REX_TEST_CASE_METHOD(Fixture, "RequestRange uploads the pages RequestRanges uploads for one range",
                      "[gpu][xenos][shared_memory]") {
   auto& memory = rex::test::GetTestMemory();
