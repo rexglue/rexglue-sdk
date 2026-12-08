@@ -697,7 +697,9 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
   reader.SetReadOffset(read_index * sizeof(u32));
   reader.SetWriteOffset(write_index * sizeof(u32));
   const u32 ring_mask = static_cast<u32>(primary_buffer_size_ / sizeof(u32)) - 1;
+  primary_reader_ = &reader;
   do {
+    primary_packet_start_ = static_cast<u32>(reader.GetReadOffset() / sizeof(u32));
     if (!ExecutePacket(&reader)) {
       REXGPU_ERROR("primary ring buffer failed to execute a packet");
       REX_ASSERT_ALWAYS();
@@ -711,6 +713,7 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
       }
     }
   } while (reader.GetReadCount());
+  primary_reader_ = nullptr;
 
   OnPrimaryBufferEnd();
 
@@ -1121,6 +1124,13 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
         break;
     }
     if (!matched) {
+      // The guest may wait for ring space before it writes what this packet waits on. A wait in an
+      // indirect buffer publishes only up to the primary packet that started the buffer.
+      if (attempts == 0 && primary_reader_ != nullptr) {
+        PublishReadPointer(reader == primary_reader_
+                               ? static_cast<u32>(reader->GetReadOffset() / sizeof(u32))
+                               : primary_packet_start_);
+      }
       PrepareForWait(is_memory, poll_reg_addr, attempts);
       back_off();
       if (wait >= 0x100) {
