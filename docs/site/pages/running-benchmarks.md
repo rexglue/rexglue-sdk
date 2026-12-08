@@ -77,6 +77,7 @@ The GPU cases time code of the graphics drivers on the CPU alone, with no GPU an
 | `Analyzing the ucode of fresh corpus shaders` | `AnalyzeUcode` on 64 fresh shaders of the synthetic corpus, and with the disassembly forced on as for a shader dump, a row the build before the change does not have |
 | `CPU vertex shader extent estimate` | `EstimateVertexMaxY` on a 64x64 grid of 23814 indices, on 4096 auto-indexed vertices and on a 6-index quad |
 | `register runs through WriteRegistersFromMem, one at a time and in bulk` | A reference loop of one `WriteRegister` call per register, in the `old:` rows, against `WriteRegistersFromMem`, in the `new:` rows, for 39 known registers at 0x2300-0x2326, 16 known and 48 unknown registers at 0x2000-0x203F, the whole 0x2000-0x23FF context block, and 0x0570-0x058F across the scratch registers. The `old:` rows are a fixed reference, so only the `new:` rows should move. To run only this case, configure with `-DREXTEST_BENCHMARK_FILTER="[register_run][benchmark]"` |
+| `Computing the host viewport of a draw` | The host viewport of one draw, computed on every draw |
 
 Each case starts with a baseline, `baseline: an empty call` or a similar empty body. A moved baseline shows that the machine was busy.
 
