@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstring>
 #include <functional>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -526,6 +527,27 @@ std::vector<u32> TranslateColor0Premultiplied(bool color, bool alpha) {
   std::vector<u32> words(binary.size() / sizeof(u32));
   std::memcpy(words.data(), binary.data(), words.size() * sizeof(u32));
   return words;
+}
+
+/** Counts the OpSwitch instructions with exactly case_count literals. */
+u32 CountSwitchesWithCases(const std::vector<u32>& words, u32 case_count) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpSwitch &&
+        ((words[i] >> 16) - 3) / 2 == case_count) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+/** Sets the guest sample count built into an interlock pixel shader. */
+std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> BakeMSAASamples(
+    rex::xenos::MSAASamples msaa_samples) {
+  return [msaa_samples](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+    modification.pixel_interlock.msaa_samples =
+        rex::gpu::SPIRVShaderTranslator::EncodeInterlockMSAASamples(msaa_samples);
+  };
 }
 
 u32 CountOpcode(const std::vector<u32>& words, spv::Op opcode) {
@@ -1057,4 +1079,107 @@ REX_TEST_CASE("An FSI draw without depth and stencil samples textures before the
     CHECK(CheckPhis(color0).undominated_incoming == 0);
     CHECK(CheckPhis(color0).unused == 0);
   }
+}
+
+REX_TEST_CASE("The interlock MSAA encoding round-trips", "[gpu]") {
+  using rex::gpu::SPIRVShaderTranslator;
+  using rex::xenos::MSAASamples;
+  CHECK(SPIRVShaderTranslator::EncodeInterlockMSAASamples(std::nullopt) == 0);
+  CHECK(SPIRVShaderTranslator::EncodeInterlockMSAASamples(MSAASamples::k1X) == 1);
+  CHECK(SPIRVShaderTranslator::EncodeInterlockMSAASamples(MSAASamples::k2X) == 2);
+  CHECK(SPIRVShaderTranslator::EncodeInterlockMSAASamples(MSAASamples::k4X) == 3);
+  CHECK_FALSE(SPIRVShaderTranslator::DecodeInterlockMSAASamples(0).has_value());
+  CHECK(SPIRVShaderTranslator::DecodeInterlockMSAASamples(1) == MSAASamples::k1X);
+  CHECK(SPIRVShaderTranslator::DecodeInterlockMSAASamples(2) == MSAASamples::k2X);
+  CHECK(SPIRVShaderTranslator::DecodeInterlockMSAASamples(3) == MSAASamples::k4X);
+
+  SPIRVShaderTranslator::Modification modification;
+  auto msaa_bits = [&modification]() { return (modification.value >> 47) & 0b11; };
+  rex::gpu::draw_state::InterlockPixelShaderState state;
+  state.msaa_samples = MSAASamples::k4X;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  CHECK(msaa_bits() == 3);
+  state.msaa_samples = MSAASamples::k1X;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  CHECK(msaa_bits() == 1);
+  state.msaa_samples.reset();
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  CHECK(msaa_bits() == 0);
+}
+
+REX_TEST_CASE("FSI shaders with a baked sample count have no sample count switch", "[gpu]") {
+  using rex::xenos::MSAASamples;
+  for (bool demote : {false, true}) {
+    INFO("demote to helper invocation " << demote);
+    const std::vector<u32> generic = TranslateInterlockColor0(demote);
+    CHECK(CountSwitchesWithCases(generic, 2) > 0);
+    std::array<size_t, 3> word_counts{};
+    for (MSAASamples msaa_samples : {MSAASamples::k1X, MSAASamples::k2X, MSAASamples::k4X}) {
+      INFO("MSAA " << std::to_underlying(msaa_samples));
+      const std::vector<u32> baked =
+          TranslateInterlockColor0(demote, BakeMSAASamples(msaa_samples));
+      CHECK(CountSwitchesWithCases(baked, 2) == 0);
+      CHECK(InterlockBeginDominatesEnd(baked));
+      const PhiCheck phis = CheckPhis(baked);
+      CHECK(phis.undominated_incoming == 0);
+      CHECK(phis.unused == 0);
+      word_counts[std::to_underlying(msaa_samples)] = baked.size();
+    }
+    CHECK(word_counts[0] < word_counts[2]);
+    CHECK(word_counts[2] <= generic.size());
+  }
+}
+
+REX_TEST_CASE("FSI shaders writing depth with a baked sample count keep a valid interlock",
+              "[gpu]") {
+  // The depth test after the shader: max oC0, r0, r0 then max oDepth.x, r0, r0 + kills_eq r0.w.
+  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
+  constexpr u32 kDepth = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSDepth);
+  std::array<u32, 9> ucode{};
+  ucode[0] = 1 | (2 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 15) | (0b1111 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  ucode[6] = kDepth | (1 << 15) | (0b0001 << 16) | (kKillsEq << 26);
+  ucode[8] = (kMax << 24) | (u32{0b111} << 29);
+  const std::optional<rex::xenos::MSAASamples> counts[] = {
+      std::nullopt, rex::xenos::MSAASamples::k1X, rex::xenos::MSAASamples::k2X,
+      rex::xenos::MSAASamples::k4X};
+  for (bool demote : {false, true}) {
+    for (const std::optional<rex::xenos::MSAASamples>& msaa_samples : counts) {
+      for (u32 depth_stencil_off = 0; depth_stencil_off < 2; ++depth_stencil_off) {
+        INFO("demote " << demote << ", MSAA "
+                       << (msaa_samples ? static_cast<int>(std::to_underlying(*msaa_samples)) : -1)
+                       << ", depth and stencil off " << depth_stencil_off);
+        rex::test::SPIRVTranslateOptions options;
+        options.fsi = true;
+        options.demote_to_helper_invocation = demote;
+        options.edit_modification = [&](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+          m.pixel_interlock.msaa_samples =
+              rex::gpu::SPIRVShaderTranslator::EncodeInterlockMSAASamples(msaa_samples);
+          m.pixel_interlock.depth_stencil_off = depth_stencil_off;
+        };
+        const std::vector<u32> words = rex::test::TranslateSPIRV(ucode, options);
+        // No quad check of the early path.
+        CHECK(CountOpcode(words, spv::OpDPdxFine) == 0);
+        CHECK(InterlockBeginDominatesEnd(words));
+        const PhiCheck phis = CheckPhis(words);
+        CHECK(phis.undominated_incoming == 0);
+        CHECK(phis.unused == 0);
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("Baked 2x MSAA emulated as 4x takes guest sample 1 from host sample 3", "[gpu]") {
+  // An empty pixel shader, exec_end 1, 0.
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1;
+  ucode[1] = kExecEnd << 12;
+  rex::test::SPIRVTranslateOptions options;
+  options.fsi = true;
+  options.edit_modification = BakeMSAASamples(rex::xenos::MSAASamples::k2X);
+  CHECK(SampleMask2xSample1Sources(rex::test::TranslateSPIRV(ucode, options)) == std::set<u32>{3});
+  options.edit_modification = BakeMSAASamples(rex::xenos::MSAASamples::k1X);
+  CHECK(SampleMask2xSample1Sources(rex::test::TranslateSPIRV(ucode, options)).empty());
 }

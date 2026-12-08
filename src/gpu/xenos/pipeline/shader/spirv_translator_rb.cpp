@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include <SPIRV/GLSL.std.450.h>
@@ -335,7 +336,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
 
   if (edram_fragment_shader_interlock_ && !FSIIsDepthStencilEarly()) {
     if (msaa_samples == spv::NoResult) {
-      msaa_samples = LoadMSAASamplesFromFlags();
+      msaa_samples = FSIMSAASamples();
     }
     FSILoadSampleMask(msaa_samples);
   }
@@ -556,9 +557,6 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
             const_uint_2);
         spv::Id alpha_to_coverage_offset_float =
             builder_->createUnaryOp(spv::OpConvertUToF, type_float, alpha_to_coverage_offset);
-        if (msaa_samples == spv::NoResult) {
-          msaa_samples = LoadMSAASamplesFromFlags();
-        }
         auto alpha_to_coverage_apply_sample = [&](spv::Id sample_mask, u32 guest_sample_index,
                                                   u32 host_sample_index, f32 threshold_base,
                                                   f32 threshold_offset_scale) -> spv::Id {
@@ -582,82 +580,106 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
                                     builder_->makeUintConstant(UINT32_C(1) << host_sample_index)),
               sample_mask);
         };
+        auto alpha_to_coverage_1x = [&](spv::Id sample_mask) -> spv::Id {
+          return alpha_to_coverage_apply_sample(sample_mask, 0, 0, 1.0f, 1.0f / 4.0f);
+        };
+        auto alpha_to_coverage_2x = [&](spv::Id sample_mask) -> spv::Id {
+          u32 host_sample_0 = 0;
+          u32 host_sample_1 = 1;
+          if (!edram_fragment_shader_interlock_) {
+            if (native_2x_msaa_with_attachments_) {
+              host_sample_0 = 1;
+              host_sample_1 = 0;
+            } else {
+              host_sample_0 = 0;
+              host_sample_1 = 3;
+            }
+          }
+          sample_mask =
+              alpha_to_coverage_apply_sample(sample_mask, 0, host_sample_0, 0.5f, 1.0f / 8.0f);
+          return alpha_to_coverage_apply_sample(sample_mask, 1, host_sample_1, 1.0f, 1.0f / 8.0f);
+        };
+        auto alpha_to_coverage_4x = [&](spv::Id sample_mask) -> spv::Id {
+          u32 host_sample_0 = 0;
+          u32 host_sample_1 = 1;
+          u32 host_sample_2 = 2;
+          u32 host_sample_3 = 3;
+          if (!edram_fragment_shader_interlock_) {
+            host_sample_0 = 0;
+            host_sample_1 = 2;
+            host_sample_2 = 1;
+            host_sample_3 = 3;
+          }
+          sample_mask =
+              alpha_to_coverage_apply_sample(sample_mask, 0, host_sample_0, 0.75f, 1.0f / 16.0f);
+          sample_mask =
+              alpha_to_coverage_apply_sample(sample_mask, 1, host_sample_1, 0.25f, 1.0f / 16.0f);
+          sample_mask =
+              alpha_to_coverage_apply_sample(sample_mask, 2, host_sample_2, 0.5f, 1.0f / 16.0f);
+          return alpha_to_coverage_apply_sample(sample_mask, 3, host_sample_3, 1.0f, 1.0f / 16.0f);
+        };
         spv::Id alpha_to_coverage_mask =
             edram_fragment_shader_interlock_ ? fsi_sample_mask_in_rt_0_alpha_tests : const_uint_0_;
-        spv::Block& block_alpha_to_coverage_msaa_head = *builder_->getBuildPoint();
-        spv::Block& block_alpha_to_coverage_msaa_1x = builder_->makeNewBlock();
-        spv::Block& block_alpha_to_coverage_msaa_2x = builder_->makeNewBlock();
-        spv::Block& block_alpha_to_coverage_msaa_4x = builder_->makeNewBlock();
-        spv::Block& block_alpha_to_coverage_msaa_merge = builder_->makeNewBlock();
-        builder_->createSelectionMerge(&block_alpha_to_coverage_msaa_merge,
-                                       spv::SelectionControlDontFlattenMask);
-        {
-          std::unique_ptr<spv::Instruction> alpha_to_coverage_msaa_switch_op =
-              std::make_unique<spv::Instruction>(spv::OpSwitch);
-          alpha_to_coverage_msaa_switch_op->addIdOperand(msaa_samples);
-          alpha_to_coverage_msaa_switch_op->addIdOperand(block_alpha_to_coverage_msaa_1x.getId());
-          alpha_to_coverage_msaa_switch_op->addImmediateOperand(
-              static_cast<i32>(xenos::MSAASamples::k2X));
-          alpha_to_coverage_msaa_switch_op->addIdOperand(block_alpha_to_coverage_msaa_2x.getId());
-          alpha_to_coverage_msaa_switch_op->addImmediateOperand(
-              static_cast<i32>(xenos::MSAASamples::k4X));
-          alpha_to_coverage_msaa_switch_op->addIdOperand(block_alpha_to_coverage_msaa_4x.getId());
-          builder_->getBuildPoint()->addInstruction(std::move(alpha_to_coverage_msaa_switch_op));
-        }
-        block_alpha_to_coverage_msaa_1x.addPredecessor(&block_alpha_to_coverage_msaa_head);
-        block_alpha_to_coverage_msaa_2x.addPredecessor(&block_alpha_to_coverage_msaa_head);
-        block_alpha_to_coverage_msaa_4x.addPredecessor(&block_alpha_to_coverage_msaa_head);
-        builder_->setBuildPoint(&block_alpha_to_coverage_msaa_1x);
-        spv::Id alpha_to_coverage_mask_1x =
-            alpha_to_coverage_apply_sample(alpha_to_coverage_mask, 0, 0, 1.0f, 1.0f / 4.0f);
-        builder_->createBranch(&block_alpha_to_coverage_msaa_merge);
-        builder_->setBuildPoint(&block_alpha_to_coverage_msaa_2x);
-        u32 alpha_to_coverage_host_sample_0 = 0;
-        u32 alpha_to_coverage_host_sample_1 = 1;
-        if (!edram_fragment_shader_interlock_) {
-          if (native_2x_msaa_with_attachments_) {
-            alpha_to_coverage_host_sample_0 = 1;
-            alpha_to_coverage_host_sample_1 = 0;
-          } else {
-            alpha_to_coverage_host_sample_0 = 0;
-            alpha_to_coverage_host_sample_1 = 3;
+        std::optional<xenos::MSAASamples> baked_msaa_samples = FSIBakedMSAASamples();
+        if (baked_msaa_samples) {
+          switch (*baked_msaa_samples) {
+            case xenos::MSAASamples::k1X:
+              alpha_to_coverage_mask = alpha_to_coverage_1x(alpha_to_coverage_mask);
+              break;
+            case xenos::MSAASamples::k2X:
+              alpha_to_coverage_mask = alpha_to_coverage_2x(alpha_to_coverage_mask);
+              break;
+            default:
+              alpha_to_coverage_mask = alpha_to_coverage_4x(alpha_to_coverage_mask);
+              break;
           }
+        } else {
+          if (msaa_samples == spv::NoResult) {
+            msaa_samples = FSIMSAASamples();
+          }
+          spv::Block& block_alpha_to_coverage_msaa_head = *builder_->getBuildPoint();
+          spv::Block& block_alpha_to_coverage_msaa_1x = builder_->makeNewBlock();
+          spv::Block& block_alpha_to_coverage_msaa_2x = builder_->makeNewBlock();
+          spv::Block& block_alpha_to_coverage_msaa_4x = builder_->makeNewBlock();
+          spv::Block& block_alpha_to_coverage_msaa_merge = builder_->makeNewBlock();
+          builder_->createSelectionMerge(&block_alpha_to_coverage_msaa_merge,
+                                         spv::SelectionControlDontFlattenMask);
+          {
+            std::unique_ptr<spv::Instruction> alpha_to_coverage_msaa_switch_op =
+                std::make_unique<spv::Instruction>(spv::OpSwitch);
+            alpha_to_coverage_msaa_switch_op->addIdOperand(msaa_samples);
+            alpha_to_coverage_msaa_switch_op->addIdOperand(block_alpha_to_coverage_msaa_1x.getId());
+            alpha_to_coverage_msaa_switch_op->addImmediateOperand(
+                static_cast<i32>(xenos::MSAASamples::k2X));
+            alpha_to_coverage_msaa_switch_op->addIdOperand(block_alpha_to_coverage_msaa_2x.getId());
+            alpha_to_coverage_msaa_switch_op->addImmediateOperand(
+                static_cast<i32>(xenos::MSAASamples::k4X));
+            alpha_to_coverage_msaa_switch_op->addIdOperand(block_alpha_to_coverage_msaa_4x.getId());
+            builder_->getBuildPoint()->addInstruction(std::move(alpha_to_coverage_msaa_switch_op));
+          }
+          block_alpha_to_coverage_msaa_1x.addPredecessor(&block_alpha_to_coverage_msaa_head);
+          block_alpha_to_coverage_msaa_2x.addPredecessor(&block_alpha_to_coverage_msaa_head);
+          block_alpha_to_coverage_msaa_4x.addPredecessor(&block_alpha_to_coverage_msaa_head);
+          builder_->setBuildPoint(&block_alpha_to_coverage_msaa_1x);
+          spv::Id alpha_to_coverage_mask_1x = alpha_to_coverage_1x(alpha_to_coverage_mask);
+          builder_->createBranch(&block_alpha_to_coverage_msaa_merge);
+          builder_->setBuildPoint(&block_alpha_to_coverage_msaa_2x);
+          spv::Id alpha_to_coverage_mask_2x = alpha_to_coverage_2x(alpha_to_coverage_mask);
+          builder_->createBranch(&block_alpha_to_coverage_msaa_merge);
+          builder_->setBuildPoint(&block_alpha_to_coverage_msaa_4x);
+          spv::Id alpha_to_coverage_mask_4x = alpha_to_coverage_4x(alpha_to_coverage_mask);
+          builder_->createBranch(&block_alpha_to_coverage_msaa_merge);
+          builder_->setBuildPoint(&block_alpha_to_coverage_msaa_merge);
+          id_vector_temp_.clear();
+          id_vector_temp_.reserve(size_t{2} * 3);
+          id_vector_temp_.push_back(alpha_to_coverage_mask_1x);
+          id_vector_temp_.push_back(block_alpha_to_coverage_msaa_1x.getId());
+          id_vector_temp_.push_back(alpha_to_coverage_mask_2x);
+          id_vector_temp_.push_back(block_alpha_to_coverage_msaa_2x.getId());
+          id_vector_temp_.push_back(alpha_to_coverage_mask_4x);
+          id_vector_temp_.push_back(block_alpha_to_coverage_msaa_4x.getId());
+          alpha_to_coverage_mask = builder_->createOp(spv::OpPhi, type_uint, id_vector_temp_);
         }
-        spv::Id alpha_to_coverage_mask_2x = alpha_to_coverage_apply_sample(
-            alpha_to_coverage_mask, 0, alpha_to_coverage_host_sample_0, 0.5f, 1.0f / 8.0f);
-        alpha_to_coverage_mask_2x = alpha_to_coverage_apply_sample(
-            alpha_to_coverage_mask_2x, 1, alpha_to_coverage_host_sample_1, 1.0f, 1.0f / 8.0f);
-        builder_->createBranch(&block_alpha_to_coverage_msaa_merge);
-        builder_->setBuildPoint(&block_alpha_to_coverage_msaa_4x);
-        u32 alpha_to_coverage_host_sample_4x_0 = 0;
-        u32 alpha_to_coverage_host_sample_4x_1 = 1;
-        u32 alpha_to_coverage_host_sample_4x_2 = 2;
-        u32 alpha_to_coverage_host_sample_4x_3 = 3;
-        if (!edram_fragment_shader_interlock_) {
-          alpha_to_coverage_host_sample_4x_0 = 0;
-          alpha_to_coverage_host_sample_4x_1 = 2;
-          alpha_to_coverage_host_sample_4x_2 = 1;
-          alpha_to_coverage_host_sample_4x_3 = 3;
-        }
-        spv::Id alpha_to_coverage_mask_4x = alpha_to_coverage_apply_sample(
-            alpha_to_coverage_mask, 0, alpha_to_coverage_host_sample_4x_0, 0.75f, 1.0f / 16.0f);
-        alpha_to_coverage_mask_4x = alpha_to_coverage_apply_sample(
-            alpha_to_coverage_mask_4x, 1, alpha_to_coverage_host_sample_4x_1, 0.25f, 1.0f / 16.0f);
-        alpha_to_coverage_mask_4x = alpha_to_coverage_apply_sample(
-            alpha_to_coverage_mask_4x, 2, alpha_to_coverage_host_sample_4x_2, 0.5f, 1.0f / 16.0f);
-        alpha_to_coverage_mask_4x = alpha_to_coverage_apply_sample(
-            alpha_to_coverage_mask_4x, 3, alpha_to_coverage_host_sample_4x_3, 1.0f, 1.0f / 16.0f);
-        builder_->createBranch(&block_alpha_to_coverage_msaa_merge);
-        builder_->setBuildPoint(&block_alpha_to_coverage_msaa_merge);
-        id_vector_temp_.clear();
-        id_vector_temp_.reserve(size_t{2} * 3);
-        id_vector_temp_.push_back(alpha_to_coverage_mask_1x);
-        id_vector_temp_.push_back(block_alpha_to_coverage_msaa_1x.getId());
-        id_vector_temp_.push_back(alpha_to_coverage_mask_2x);
-        id_vector_temp_.push_back(block_alpha_to_coverage_msaa_2x.getId());
-        id_vector_temp_.push_back(alpha_to_coverage_mask_4x);
-        id_vector_temp_.push_back(block_alpha_to_coverage_msaa_4x.getId());
-        alpha_to_coverage_mask = builder_->createOp(spv::OpPhi, type_uint, id_vector_temp_);
         if (edram_fragment_shader_interlock_) {
           fsi_sample_mask_in_rt_0_alpha_tests = alpha_to_coverage_mask;
         } else {
@@ -704,7 +726,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
   if (edram_fragment_shader_interlock_) {
     if (!FSIIsDepthStencilEarly()) {
       if (msaa_samples == spv::NoResult) {
-        msaa_samples = LoadMSAASamplesFromFlags();
+        msaa_samples = FSIMSAASamples();
       }
       FSILoadEDRAMOffsets(msaa_samples);
       // Before the kill check, so a killed pixel also enters the interlock it leaves at the end.
@@ -733,7 +755,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
 
     spv::Id color_write_depth_stencil_condition = spv::NoResult;
     if (FSIIsDepthStencilEarly()) {
-      for (u32 i = 0; i < 4; ++i) {
+      for (u32 i = 0; i < FSISampleLoopCount(); ++i) {
         spv::Id sample_late_depth_stencil_write_needed = builder_->createBinOp(
             spv::OpINotEqual, type_bool,
             builder_->createBinOp(spv::OpBitwiseAnd, type_uint, main_fsi_sample_mask_,
@@ -796,7 +818,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
       u32 tile_height = xenos::kEDRAMTileHeightSamples * draw_resolution_scale_y_;
       fsi_const_edram_size_dwords =
           builder_->makeUintConstant(tile_width * tile_height * xenos::kEDRAMTileCount);
-      for (u32 i = 0; i < 4; ++i) {
+      for (u32 i = 0; i < FSISampleLoopCount(); ++i) {
         fsi_samples_covered[i] = builder_->createBinOp(
             spv::OpINotEqual, type_bool,
             builder_->createBinOp(spv::OpBitwiseAnd, type_uint, main_fsi_sample_mask_,
@@ -999,7 +1021,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
             rt_replace_mask[i] = builder_->createUnaryOp(spv::OpNot, type_uint, rt_keep_mask[i]);
           }
 
-          for (u32 i = 0; i < 4; ++i) {
+          for (u32 i = 0; i < FSISampleLoopCount(); ++i) {
             SPIRVBuilder::IfBuilder if_sample_covered(
                 fsi_samples_covered[i], spv::SelectionControlDontFlattenMask, *builder_);
 
@@ -1102,7 +1124,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
                   spv::OpBitwiseAnd, type_uint, color_packed[i],
                   builder_->createUnaryOp(spv::OpNot, type_uint, rt_keep_mask[i]));
             }
-            for (u32 i = 0; i < 4; ++i) {
+            for (u32 i = 0; i < FSISampleLoopCount(); ++i) {
               SPIRVBuilder::IfBuilder if_sample_covered(
                   fsi_samples_covered[i], spv::SelectionControlDontFlattenMask, *builder_);
               spv::Id rt_sample_address = FSIAddSampleOffset(rt_sample_0_address, i, rt_is_64bpp);
@@ -1147,7 +1169,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
           }
           if_rt_keep_mask_not_empty.MakeBeginElse();
           {
-            for (u32 i = 0; i < 4; ++i) {
+            for (u32 i = 0; i < FSISampleLoopCount(); ++i) {
               SPIRVBuilder::IfBuilder if_sample_covered(
                   fsi_samples_covered[i], spv::SelectionControlDontFlattenMask, *builder_);
               spv::Id rt_sample_address = FSIAddSampleOffset(rt_sample_0_address, i, rt_is_64bpp);
@@ -1303,6 +1325,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
 void SPIRVShaderTranslator::SetInterlockPixelModification(
     Modification& modification, const draw_state::InterlockPixelShaderState& state) {
   modification.pixel_interlock.depth_stencil_off = static_cast<u32>(state.depth_stencil_off);
+  modification.pixel_interlock.msaa_samples = EncodeInterlockMSAASamples(state.msaa_samples);
 }
 
 spv::Id SPIRVShaderTranslator::LoadMSAASamplesFromFlags() {
@@ -1323,6 +1346,44 @@ void SPIRVShaderTranslator::FSILoadSampleMask(spv::Id msaa_samples) {
       builder_->createLoad(
           builder_->createAccessChain(spv::StorageClassInput, input_sample_mask_, id_vector_temp_),
           spv::NoPrecision));
+
+  auto sample_mask_2x = [&]() -> spv::Id {
+    if (native_2x_msaa_no_attachments_) {
+      return builder_->createBinOp(
+          spv::OpShiftRightLogical, type_uint,
+          builder_->createUnaryOp(spv::OpBitReverse, type_uint, input_sample_mask_value),
+          builder_->makeUintConstant(32 - 2));
+    }
+    return builder_->CreateQuadOp(
+        spv::OpBitFieldInsert, type_uint, input_sample_mask_value,
+        builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, input_sample_mask_value,
+                              builder_->makeUintConstant(3), const_uint_1),
+        const_uint_1, builder_->makeUintConstant(32 - 1));
+  };
+  auto sample_mask_4x = [&]() -> spv::Id {
+    return builder_->CreateQuadOp(
+        spv::OpBitFieldInsert, type_uint, input_sample_mask_value,
+        builder_->createBinOp(
+            spv::OpShiftRightLogical, type_uint,
+            builder_->createUnaryOp(spv::OpBitReverse, type_uint, input_sample_mask_value),
+            builder_->makeUintConstant(32 - 1 - 2)),
+        const_uint_1, const_uint_2);
+  };
+
+  if (std::optional<xenos::MSAASamples> baked_msaa_samples = FSIBakedMSAASamples()) {
+    switch (*baked_msaa_samples) {
+      case xenos::MSAASamples::k1X:
+        main_fsi_sample_mask_ = input_sample_mask_value;
+        break;
+      case xenos::MSAASamples::k2X:
+        main_fsi_sample_mask_ = sample_mask_2x();
+        break;
+      default:
+        main_fsi_sample_mask_ = sample_mask_4x();
+        break;
+    }
+    return;
+  }
 
   spv::Block& block_msaa_head = *builder_->getBuildPoint();
   spv::Block& block_msaa_1x = builder_->makeNewBlock();
@@ -1349,29 +1410,11 @@ void SPIRVShaderTranslator::FSILoadSampleMask(spv::Id msaa_samples) {
   builder_->createBranch(&block_msaa_merge);
 
   builder_->setBuildPoint(&block_msaa_2x);
-  spv::Id sample_mask_2x;
-  if (native_2x_msaa_no_attachments_) {
-    sample_mask_2x = builder_->createBinOp(
-        spv::OpShiftRightLogical, type_uint,
-        builder_->createUnaryOp(spv::OpBitReverse, type_uint, input_sample_mask_value),
-        builder_->makeUintConstant(32 - 2));
-  } else {
-    sample_mask_2x = builder_->CreateQuadOp(
-        spv::OpBitFieldInsert, type_uint, input_sample_mask_value,
-        builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, input_sample_mask_value,
-                              builder_->makeUintConstant(3), const_uint_1),
-        const_uint_1, builder_->makeUintConstant(32 - 1));
-  }
+  spv::Id msaa_2x_sample_mask = sample_mask_2x();
   builder_->createBranch(&block_msaa_merge);
 
   builder_->setBuildPoint(&block_msaa_4x);
-  spv::Id sample_mask_4x = builder_->CreateQuadOp(
-      spv::OpBitFieldInsert, type_uint, input_sample_mask_value,
-      builder_->createBinOp(
-          spv::OpShiftRightLogical, type_uint,
-          builder_->createUnaryOp(spv::OpBitReverse, type_uint, input_sample_mask_value),
-          builder_->makeUintConstant(32 - 1 - 2)),
-      const_uint_1, const_uint_2);
+  spv::Id msaa_4x_sample_mask = sample_mask_4x();
   builder_->createBranch(&block_msaa_merge);
 
   builder_->setBuildPoint(&block_msaa_merge);
@@ -1379,23 +1422,26 @@ void SPIRVShaderTranslator::FSILoadSampleMask(spv::Id msaa_samples) {
   id_vector_temp_.reserve(size_t{2} * 3);
   id_vector_temp_.push_back(input_sample_mask_value);
   id_vector_temp_.push_back(block_msaa_1x.getId());
-  id_vector_temp_.push_back(sample_mask_2x);
+  id_vector_temp_.push_back(msaa_2x_sample_mask);
   id_vector_temp_.push_back(block_msaa_2x.getId());
-  id_vector_temp_.push_back(sample_mask_4x);
+  id_vector_temp_.push_back(msaa_4x_sample_mask);
   id_vector_temp_.push_back(block_msaa_4x.getId());
   main_fsi_sample_mask_ = builder_->createOp(spv::OpPhi, type_uint, id_vector_temp_);
 }
 
 void SPIRVShaderTranslator::FSILoadEDRAMOffsets(spv::Id msaa_samples) {
   REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
+  std::optional<xenos::MSAASamples> baked_msaa_samples = FSIBakedMSAASamples();
   spv::Id axes_have_two_msaa_samples[2];
   spv::Id sample_coordinates[2];
   spv::Id const_uint_1 = builder_->makeUintConstant(1);
   for (u32 i = 0; i < 2; ++i) {
-    spv::Id axis_has_two_msaa_samples = builder_->createBinOp(
-        spv::OpUGreaterThanEqual, type_bool, msaa_samples,
-        builder_->makeUintConstant(
-            static_cast<u32>(i ? xenos::MSAASamples::k2X : xenos::MSAASamples::k4X)));
+    xenos::MSAASamples two_samples_min = i ? xenos::MSAASamples::k2X : xenos::MSAASamples::k4X;
+    spv::Id axis_has_two_msaa_samples =
+        baked_msaa_samples ? builder_->makeBoolConstant(*baked_msaa_samples >= two_samples_min)
+                           : builder_->createBinOp(
+                                 spv::OpUGreaterThanEqual, type_bool, msaa_samples,
+                                 builder_->makeUintConstant(std::to_underlying(two_samples_min)));
     axes_have_two_msaa_samples[i] = axis_has_two_msaa_samples;
     id_vector_temp_.clear();
     id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<i32>(i)));
@@ -1570,12 +1616,17 @@ void SPIRVShaderTranslator::FSIDepthStencilTest(spv::Id msaa_samples,
     builder_->setBuildPoint(block_any_sample_covered);
   }
 
-  spv::Id msaa_is_2x_4x = builder_->createBinOp(
-      spv::OpUGreaterThanEqual, type_bool, msaa_samples,
-      builder_->makeUintConstant(std::to_underlying(xenos::MSAASamples::k2X)));
-  spv::Id msaa_is_4x = builder_->createBinOp(
-      spv::OpUGreaterThanEqual, type_bool, msaa_samples,
-      builder_->makeUintConstant(std::to_underlying(xenos::MSAASamples::k4X)));
+  std::optional<xenos::MSAASamples> baked_msaa_samples = FSIBakedMSAASamples();
+  auto msaa_at_least = [&](xenos::MSAASamples min_samples) -> spv::Id {
+    if (baked_msaa_samples) {
+      return builder_->makeBoolConstant(*baked_msaa_samples >= min_samples);
+    }
+    return builder_->createBinOp(spv::OpUGreaterThanEqual, type_bool, msaa_samples,
+                                 builder_->makeUintConstant(std::to_underlying(min_samples)));
+  };
+  spv::Id msaa_is_2x_4x = msaa_at_least(xenos::MSAASamples::k2X);
+  spv::Id msaa_is_4x = msaa_at_least(xenos::MSAASamples::k4X);
+  const u32 sample_count = FSISampleLoopCount();
   spv::Id depth_is_float24 = builder_->createBinOp(
       spv::OpINotEqual, type_bool,
       builder_->createBinOp(spv::OpBitwiseAnd, type_uint, main_system_constant_flags_,
@@ -1715,8 +1766,9 @@ void SPIRVShaderTranslator::FSIDepthStencilTest(spv::Id msaa_samples,
   }
 
   spv::Id new_sample_mask = main_fsi_sample_mask_;
-  std::array<spv::Id, 4> late_write_depth_stencil{};
-  for (u32 i = 0; i < 4; ++i) {
+  std::array<spv::Id, 4> late_write_depth_stencil;
+  late_write_depth_stencil.fill(const_uint_0_);
+  for (u32 i = 0; i < sample_count; ++i) {
     spv::Id sample_covered = builder_->createBinOp(
         spv::OpINotEqual, type_bool,
         builder_->createBinOp(spv::OpBitwiseAnd, type_uint, new_sample_mask,
@@ -2044,7 +2096,7 @@ void SPIRVShaderTranslator::FSIDepthStencilTest(spv::Id msaa_samples,
     id_vector_temp_.push_back(block_any_sample_covered_head->getId());
     new_sample_mask = builder_->createOp(spv::OpPhi, type_uint, id_vector_temp_);
     if (is_early) {
-      for (u32 i = 0; i < 4; ++i) {
+      for (u32 i = 0; i < sample_count; ++i) {
         id_vector_temp_.clear();
         id_vector_temp_.push_back(late_write_depth_stencil[i]);
         id_vector_temp_.push_back(block_any_sample_covered_end.getId());
@@ -2058,7 +2110,8 @@ void SPIRVShaderTranslator::FSIDepthStencilTest(spv::Id msaa_samples,
   main_fsi_sample_mask_ =
       if_depth_stencil_enabled.CreateMergePhi(new_sample_mask, main_fsi_sample_mask_);
   if (is_early) {
-    for (u32 i = 0; i < 4; ++i) {
+    main_fsi_late_write_depth_stencil_.fill(const_uint_0_);
+    for (u32 i = 0; i < sample_count; ++i) {
       main_fsi_late_write_depth_stencil_[i] =
           if_depth_stencil_enabled.CreateMergePhi(late_write_depth_stencil[i], const_uint_0_);
     }

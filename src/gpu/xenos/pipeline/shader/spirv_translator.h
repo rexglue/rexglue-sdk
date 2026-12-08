@@ -14,6 +14,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -99,6 +100,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 param_gen_point : 1;
       /** Begins the interlock after the shader and has no depth and stencil test. */
       u32 depth_stencil_off : 1;
+      /** From EncodeInterlockMSAASamples, 0 to read the guest sample count from the flags. */
+      u32 msaa_samples : 2;
     } pixel_interlock;
     u64 value = 0;
 
@@ -427,6 +430,17 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     Modification::DepthStencilMode depth_stencil_mode = modification.pixel.depth_stencil_mode;
     return depth_stencil_mode == Modification::DepthStencilMode::kFloat24Truncating ||
            depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
+  }
+
+  /** Returns 0 for a sample count left to run time, otherwise the sample count plus 1. */
+  static constexpr u32 EncodeInterlockMSAASamples(std::optional<xenos::MSAASamples> msaa_samples) {
+    return msaa_samples ? std::to_underlying(*msaa_samples) + 1 : 0;
+  }
+  static constexpr std::optional<xenos::MSAASamples> DecodeInterlockMSAASamples(u32 field) {
+    if (!field) {
+      return std::nullopt;
+    }
+    return static_cast<xenos::MSAASamples>(field - 1);
   }
 
   /** Specializes an interlock pixel shader modification for the draw state. */
@@ -906,6 +920,24 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool FSIIsDepthStencilOff() const {
     REX_ASSERT(edram_fragment_shader_interlock_);
     return GetSPIRVShaderModification().pixel_interlock.depth_stencil_off != 0;
+  }
+  /** The guest sample count built into an interlock pixel shader, if any. */
+  std::optional<xenos::MSAASamples> FSIBakedMSAASamples() const {
+    if (!edram_fragment_shader_interlock_ || !IsPixelShader()) {
+      return std::nullopt;
+    }
+    return DecodeInterlockMSAASamples(GetSPIRVShaderModification().pixel_interlock.msaa_samples);
+  }
+  /** The number of samples that per sample code handles. */
+  u32 FSISampleLoopCount() const {
+    std::optional<xenos::MSAASamples> msaa_samples = FSIBakedMSAASamples();
+    return msaa_samples ? UINT32_C(1) << std::to_underlying(*msaa_samples) : 4;
+  }
+  /** Returns the uint ID of the guest sample count, a constant when it is built in. */
+  spv::Id FSIMSAASamples() {
+    std::optional<xenos::MSAASamples> msaa_samples = FSIBakedMSAASamples();
+    return msaa_samples ? builder_->makeUintConstant(std::to_underlying(*msaa_samples))
+                        : LoadMSAASamplesFromFlags();
   }
   /** Reports whether the depth and stencil test runs early. */
   bool FSIIsDepthStencilEarly() const {

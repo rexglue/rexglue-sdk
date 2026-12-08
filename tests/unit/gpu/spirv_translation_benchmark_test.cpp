@@ -171,6 +171,15 @@ REX_TEST_CASE("SPIR-V translation of specialized FSI pixel shaders",
   const auto depth_stencil_off = Prepare(pixel, InterlockOptions([](Modification& modification) {
                                            modification.pixel_interlock.depth_stencil_off = 1;
                                          }));
+  auto depth_stencil_off_msaa = [&](rex::xenos::MSAASamples msaa_samples) {
+    return Prepare(pixel, InterlockOptions([msaa_samples](Modification& modification) {
+                     modification.pixel_interlock.depth_stencil_off = 1;
+                     modification.pixel_interlock.msaa_samples =
+                         rex::gpu::SPIRVShaderTranslator::EncodeInterlockMSAASamples(msaa_samples);
+                   }));
+  };
+  const auto msaa_1x = depth_stencil_off_msaa(rex::xenos::MSAASamples::k1X);
+  const auto msaa_4x = depth_stencil_off_msaa(rex::xenos::MSAASamples::k4X);
 
   rex::u64 baseline_calls = 0;
   BENCHMARK("baseline: an empty call") {
@@ -179,6 +188,8 @@ REX_TEST_CASE("SPIR-V translation of specialized FSI pixel shaders",
   const Row old_row = TimeRow("old: PS FSI generic, 4 tfetch and 32 ALU", generic);
   const Row new_rows[] = {
       TimeRow("new: PS FSI, depth and stencil off", depth_stencil_off),
+      TimeRow("new: PS FSI, depth and stencil off, 1x MSAA", msaa_1x),
+      TimeRow("new: PS FSI, depth and stencil off, 4x MSAA", msaa_4x),
   };
   CHECK(old_row.calls > 0);
   CHECK(old_row.failed == 0);
