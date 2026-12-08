@@ -42,6 +42,7 @@
 #include <rex/platform/sync.h>
 #include "gpu/xenos/primitive_processor.h"
 #include <rex/xenos/register.h>
+#include "gpu/xenos/vulkan/blend_factor_map.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include <rex/xenos/packet.h>
@@ -141,25 +142,6 @@ class VulkanPipelineCache {
     kFill,
     kLine,
     kPoint,
-  };
-
-  // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-  enum class PipelineBlendFactor : u32 {
-    kZero,
-    kOne,
-    kSrcColor,
-    kOneMinusSrcColor,
-    kDstColor,
-    kOneMinusDstColor,
-    kSrcAlpha,
-    kOneMinusSrcAlpha,
-    kDstAlpha,
-    kOneMinusDstAlpha,
-    kConstantColor,
-    kOneMinusConstantColor,
-    kConstantAlpha,
-    kOneMinusConstantAlpha,
-    kSrcAlphaSaturate,
   };
 
   // Update PipelineDescription::kVersion if anything is changed!

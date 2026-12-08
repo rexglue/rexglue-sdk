@@ -1001,35 +1001,11 @@ void VulkanPipelineCache::WritePipelineRenderTargetDescription(
     PipelineRenderTarget& render_target_out) const {
   if (write_mask) {
     REX_ASSERT((write_mask & ~static_cast<u32>(0b1111)) == 0);
-    // 32 entries cover the 0x1F mask, unknown values map to zero.
-    static const PipelineBlendFactor kBlendFactorMap[32] = {
-        /*  0 */ PipelineBlendFactor::kZero,
-        /*  1 */ PipelineBlendFactor::kOne,
-        /*  2 */ PipelineBlendFactor::kZero,
-        /*  3 */ PipelineBlendFactor::kZero,
-        /*  4 */ PipelineBlendFactor::kSrcColor,
-        /*  5 */ PipelineBlendFactor::kOneMinusSrcColor,
-        /*  6 */ PipelineBlendFactor::kSrcAlpha,
-        /*  7 */ PipelineBlendFactor::kOneMinusSrcAlpha,
-        /*  8 */ PipelineBlendFactor::kDstColor,
-        /*  9 */ PipelineBlendFactor::kOneMinusDstColor,
-        /* 10 */ PipelineBlendFactor::kDstAlpha,
-        /* 11 */ PipelineBlendFactor::kOneMinusDstAlpha,
-        /* 12 */ PipelineBlendFactor::kConstantColor,
-        /* 13 */ PipelineBlendFactor::kOneMinusConstantColor,
-        /* 14 */ PipelineBlendFactor::kConstantAlpha,
-        /* 15 */ PipelineBlendFactor::kOneMinusConstantAlpha,
-        /* 16 */ PipelineBlendFactor::kSrcAlphaSaturate,
-    };
-    render_target_out.src_color_blend_factor =
-        kBlendFactorMap[static_cast<u32>(blend_control.color_srcblend)];
-    render_target_out.dst_color_blend_factor =
-        kBlendFactorMap[static_cast<u32>(blend_control.color_destblend)];
+    render_target_out.src_color_blend_factor = GetColorBlendFactor(blend_control.color_srcblend);
+    render_target_out.dst_color_blend_factor = GetColorBlendFactor(blend_control.color_destblend);
     render_target_out.color_blend_op = blend_control.color_comb_fcn;
-    render_target_out.src_alpha_blend_factor =
-        kBlendFactorMap[static_cast<u32>(blend_control.alpha_srcblend)];
-    render_target_out.dst_alpha_blend_factor =
-        kBlendFactorMap[static_cast<u32>(blend_control.alpha_destblend)];
+    render_target_out.src_alpha_blend_factor = GetColorBlendFactor(blend_control.alpha_srcblend);
+    render_target_out.dst_alpha_blend_factor = GetColorBlendFactor(blend_control.alpha_destblend);
     render_target_out.alpha_blend_op = blend_control.alpha_comb_fcn;
     if (!command_processor_.GetVulkanDevice()->GetProperties().constantAlphaColorBlendFactors) {
       if (blend_control.color_srcblend == xenos::BlendFactor::kConstantAlpha) {
