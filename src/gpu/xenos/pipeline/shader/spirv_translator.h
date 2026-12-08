@@ -451,6 +451,14 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     return static_cast<xenos::MSAASamples>(field - 1);
   }
 
+  /**
+   * Whether interlock draws may still ask for a pixel shader modification. Draws with a valid
+   * sample count build it in, so a modification without one is left only by older storage.
+   */
+  static bool IsInterlockPixelModificationRequested(Modification modification) {
+    return modification.pixel_interlock.msaa_samples != 0;
+  }
+
   /** Specializes an interlock pixel shader modification for the draw state. */
   static void SetInterlockPixelModification(Modification& modification,
                                             const draw_state::InterlockPixelShaderState& state);

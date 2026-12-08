@@ -239,6 +239,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
       size_t pipeline_storage_read_count = pipeline_stored_descriptions.size();
       size_t pipeline_storage_kept_count = 0;
       size_t pipeline_storage_skipped_unsupported_count = 0;
+      size_t pipeline_storage_skipped_generic_count = 0;
       size_t pipeline_storage_skipped_corrupted_count = 0;
       for (size_t i = 0; i < pipeline_storage_read_count; ++i) {
         const PipelineStoredDescription pipeline_stored_description =
@@ -254,6 +255,14 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
           ++pipeline_storage_skipped_unsupported_count;
           continue;
         }
+        if (edram_fragment_shader_interlock &&
+            pipeline_stored_description.description.pixel_shader_hash &&
+            !SPIRVShaderTranslator::IsInterlockPixelModificationRequested(
+                SPIRVShaderTranslator::Modification(
+                    pipeline_stored_description.description.pixel_shader_modification))) {
+          ++pipeline_storage_skipped_generic_count;
+          continue;
+        }
         pipeline_stored_descriptions[pipeline_storage_kept_count++] = pipeline_stored_description;
         shader_translations_needed.emplace(
             pipeline_stored_description.description.vertex_shader_hash,
@@ -265,19 +274,20 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
         }
       }
       pipeline_stored_descriptions.resize(pipeline_storage_kept_count);
-      if (pipeline_storage_skipped_unsupported_count) {
+      if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_generic_count) {
         // Truncating would keep the skipped descriptions on disk and drop later kept ones.
         pipeline_storage::RewriteDescriptions(
             storage_.pipeline_file, storage_.pipeline_file_path,
             sizeof(pipeline_storage_file_header),
             std::span<const PipelineStoredDescription>(pipeline_stored_descriptions));
       }
-      if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_corrupted_count) {
+      if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_generic_count ||
+          pipeline_storage_skipped_corrupted_count) {
         REXGPU_INFO(
             "VulkanPipelineCache: Pipeline storage filtering kept {} descriptions (skipped {} "
-            "unsupported, {} corrupted)",
+            "unsupported, {} generic interlock, {} corrupted)",
             pipeline_storage_kept_count, pipeline_storage_skipped_unsupported_count,
-            pipeline_storage_skipped_corrupted_count);
+            pipeline_storage_skipped_generic_count, pipeline_storage_skipped_corrupted_count);
       }
     }
   }

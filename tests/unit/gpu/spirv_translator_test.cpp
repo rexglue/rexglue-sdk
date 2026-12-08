@@ -1472,3 +1472,33 @@ REX_TEST_CASE("An FSI shader with no blending has no blend path", "[gpu]") {
     }
   }
 }
+
+REX_TEST_CASE("Interlock draws ask only for pixel modifications with a sample count", "[gpu]") {
+  using rex::gpu::SPIRVShaderTranslator;
+  // Interlock modifications in storage from before the specialization set only the common fields.
+  SPIRVShaderTranslator::Modification modification;
+  modification.pixel.interpolator_mask = 0x00FF;
+  modification.pixel.dynamic_addressable_register_count = 7;
+  CHECK_FALSE(SPIRVShaderTranslator::IsInterlockPixelModificationRequested(modification));
+  rex::gpu::draw_state::InterlockPixelShaderState state;
+  for (rex::xenos::MSAASamples msaa_samples : kMSAASampleCounts) {
+    for (bool depth_stencil_off : {false, true}) {
+      for (bool no_blending : {false, true}) {
+        for (rex::u32 written_mask : {0b0000u, 0b0001u, 0b1000u}) {
+          INFO("MSAA " << std::to_underlying(msaa_samples) << ", depth and stencil off "
+                       << depth_stencil_off << ", no blending " << no_blending << ", written "
+                       << written_mask);
+          state.msaa_samples = msaa_samples;
+          state.depth_stencil_off = depth_stencil_off;
+          state.no_blending = no_blending;
+          state.written_mask = written_mask;
+          SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+          CHECK(SPIRVShaderTranslator::IsInterlockPixelModificationRequested(modification));
+        }
+      }
+    }
+  }
+  state.msaa_samples.reset();
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  CHECK_FALSE(SPIRVShaderTranslator::IsInterlockPixelModificationRequested(modification));
+}
