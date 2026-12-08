@@ -22,6 +22,7 @@
 
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
+#include <rex/xenos/format.h>
 #include <rex/xenos/register.h>
 
 #include "fake_title_context.h"
@@ -31,6 +32,31 @@
 #include "gpu/xenos/xenos_settings.h"
 
 namespace rex::test {
+
+/** A tiled 2D 8_8_8_8 texture with one level. */
+inline rex::xenos::TextureFetch MakeTextureFetch2D(rex::u32 address, rex::u32 width,
+                                                   rex::u32 height) {
+  rex::xenos::TextureFetch fetch{};
+  fetch.type = rex::xenos::FetchConstantType::kTexture;
+  fetch.format = rex::xenos::TextureFormat::k_8_8_8_8;
+  fetch.endianness = rex::xenos::Endian::k8in32;
+  fetch.tiled = 1;
+  fetch.pitch = width >> 5;
+  fetch.base_address = address >> 12;
+  fetch.size_2d.width = width - 1;
+  fetch.size_2d.height = height - 1;
+  fetch.dimension = rex::xenos::DataDimension::k2DOrStacked;
+  fetch.swizzle = rex::xenos::REXGPU_SWIZZLE_RGBA;
+  return fetch;
+}
+
+inline void SetTextureFetch(rex::xenos::RegisterFile& registers, rex::u32 index,
+                            const rex::xenos::TextureFetch& fetch) {
+  std::memcpy(
+      &registers.values[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0) +
+                        (sizeof(fetch) / sizeof(rex::u32)) * index],
+      &fetch, sizeof(fetch));
+}
 
 class TestSharedMemory final : public rex::gpu::SharedMemory {
  public:
