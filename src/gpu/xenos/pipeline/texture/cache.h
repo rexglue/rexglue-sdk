@@ -464,14 +464,15 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   virtual void UpdateHostTextureBindings(u32 /*fetch_constant_mask*/) {}
 
  private:
+  // Trivial, so the request arrays are not cleared on each call.
   struct PendingTextureLoad {
-    Texture* texture = nullptr;
-    bool load_base = false;
-    bool load_mips = false;
+    Texture* texture;
+    bool load_base;
+    bool load_mips;
   };
   struct PendingSharedMemoryRange {
-    u32 start = 0;
-    u32 length = 0;
+    u32 start;
+    u32 length;
   };
   bool PrepareTextureLoad(Texture& texture, PendingTextureLoad& pending_load_out,
                           PendingSharedMemoryRange* pending_ranges_out,

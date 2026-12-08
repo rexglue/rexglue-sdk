@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <utility>
 
 #include <rex/assert.h>
@@ -274,27 +275,30 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
   texture_bindings_outdated_check_ &= ~used_texture_mask;
 
   u32 bindings_changed = 0;
-  std::vector<PendingTextureLoad> pending_texture_loads;
-  std::vector<PendingSharedMemoryRange> pending_shared_memory_ranges;
+  // Up to two textures per binding and two ranges per texture.
+  PendingTextureLoad pending_texture_loads[2 * xenos::kTextureFetchConstantCount];
+  size_t pending_texture_load_count = 0;
+  PendingSharedMemoryRange pending_shared_memory_ranges[4 * xenos::kTextureFetchConstantCount];
+  size_t pending_shared_memory_range_count = 0;
   auto queue_pending_texture_load = [&](Texture* texture) {
     if (texture == nullptr) {
       return;
     }
-    for (const PendingTextureLoad& pending_load : pending_texture_loads) {
-      if (pending_load.texture == texture) {
+    for (size_t i = 0; i < pending_texture_load_count; ++i) {
+      if (pending_texture_loads[i].texture == texture) {
         return;
       }
     }
-    PendingTextureLoad pending_load;
-    PendingSharedMemoryRange pending_ranges[2];
+    REX_ASSERT(pending_texture_load_count < std::size(pending_texture_loads));
+    REX_ASSERT(pending_shared_memory_range_count + 2 <= std::size(pending_shared_memory_ranges));
     size_t pending_range_count = 0;
-    if (!PrepareTextureLoad(*texture, pending_load, pending_ranges, pending_range_count)) {
+    if (!PrepareTextureLoad(*texture, pending_texture_loads[pending_texture_load_count],
+                            pending_shared_memory_ranges + pending_shared_memory_range_count,
+                            pending_range_count)) {
       return;
     }
-    pending_texture_loads.push_back(pending_load);
-    for (size_t i = 0; i < pending_range_count; ++i) {
-      pending_shared_memory_ranges.push_back(pending_ranges[i]);
-    }
+    ++pending_texture_load_count;
+    pending_shared_memory_range_count += pending_range_count;
   };
   {
     REX_PROFILE_SCOPE("gpu");
@@ -385,31 +389,32 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
   }
 
   REX_PROFILE_PLOT("gpu/texture_cache/request_textures_pending_load_count",
-                   static_cast<u32>(pending_texture_loads.size()));
+                   static_cast<u32>(pending_texture_load_count));
   REX_PROFILE_PLOT("gpu/texture_cache/request_textures_pending_range_count",
-                   static_cast<u32>(pending_shared_memory_ranges.size()));
+                   static_cast<u32>(pending_shared_memory_range_count));
 
   {
     REX_PROFILE_SCOPE("gpu");
     bool batched_shared_memory_request_succeeded = true;
-    std::vector<std::pair<u32, u32>> pending_shared_memory_range_pairs;
-    if (!pending_shared_memory_ranges.empty()) {
-      pending_shared_memory_range_pairs.reserve(pending_shared_memory_ranges.size());
-      for (const PendingSharedMemoryRange& pending_range : pending_shared_memory_ranges) {
-        pending_shared_memory_range_pairs.emplace_back(pending_range.start, pending_range.length);
+    if (pending_shared_memory_range_count) {
+      std::pair<u32, u32>
+          pending_shared_memory_range_pairs[std::size(pending_shared_memory_ranges)];
+      for (size_t i = 0; i < pending_shared_memory_range_count; ++i) {
+        pending_shared_memory_range_pairs[i] = {pending_shared_memory_ranges[i].start,
+                                                pending_shared_memory_ranges[i].length};
       }
       batched_shared_memory_request_succeeded = GetSharedMemory().RequestRanges(
-          pending_shared_memory_range_pairs.data(), pending_shared_memory_range_pairs.size());
+          pending_shared_memory_range_pairs, pending_shared_memory_range_count);
     }
 
     if (batched_shared_memory_request_succeeded) {
-      for (const PendingTextureLoad& pending_load : pending_texture_loads) {
-        CommitPreparedTextureLoad(pending_load);
+      for (size_t i = 0; i < pending_texture_load_count; ++i) {
+        CommitPreparedTextureLoad(pending_texture_loads[i]);
       }
     } else {
-      for (const PendingTextureLoad& pending_load : pending_texture_loads) {
-        if (pending_load.texture != nullptr) {
-          LoadTextureData(*pending_load.texture);
+      for (size_t i = 0; i < pending_texture_load_count; ++i) {
+        if (pending_texture_loads[i].texture != nullptr) {
+          LoadTextureData(*pending_texture_loads[i].texture);
         }
       }
     }
@@ -736,8 +741,8 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
 }
 
 bool TextureCache::LoadTextureData(Texture& texture) {
-  PendingTextureLoad pending_load;
-  PendingSharedMemoryRange pending_ranges[2];
+  PendingTextureLoad pending_load{};
+  PendingSharedMemoryRange pending_ranges[2] = {};
   size_t pending_range_count = 0;
   if (!PrepareTextureLoad(texture, pending_load, pending_ranges, pending_range_count)) {
     return true;
