@@ -3119,20 +3119,13 @@ VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
     [[maybe_unused]] const gpu::vulkan::VulkanDevice::Functions& dfn =
         vulkan_device->GetFunctions();
     [[maybe_unused]] const VkDevice device = vulkan_device->GetDevice();
-    bool is_storage_buffer =
-        transient_descriptor_layout == SingleTransientDescriptorLayout::kStorageBufferCompute ||
-        transient_descriptor_layout == SingleTransientDescriptorLayout::kStorageBufferPairCompute;
-    gpu::vulkan::LinkedTypeDescriptorSetAllocator& transient_descriptor_allocator =
-        is_storage_buffer ? transient_descriptor_allocator_storage_buffer_
-                          : transient_descriptor_allocator_uniform_buffer_;
     VkDescriptorPoolSize descriptor_count;
-    descriptor_count.type =
-        is_storage_buffer ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    descriptor_count.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     descriptor_count.descriptorCount =
         transient_descriptor_layout == SingleTransientDescriptorLayout::kStorageBufferPairCompute
             ? 2
             : 1;
-    descriptor_set = transient_descriptor_allocator.Allocate(
+    descriptor_set = transient_descriptor_allocator_storage_buffer_.Allocate(
         GetSingleTransientDescriptorLayout(transient_descriptor_layout), &descriptor_count, 1);
     if (descriptor_set == VK_NULL_HANDLE) {
       return VK_NULL_HANDLE;
