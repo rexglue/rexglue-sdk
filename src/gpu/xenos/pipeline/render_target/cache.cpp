@@ -311,18 +311,7 @@ void RenderTargetCache::ShutdownCommon() noexcept {
 void RenderTargetCache::ClearCache() {
   if (!render_targets_.empty()) {
     std::unordered_set<RenderTargetKey, RenderTargetKey::Hasher> used_render_targets;
-    for (const auto& ownership_range_pair : ownership_ranges_) {
-      const OwnershipRange& ownership_range = ownership_range_pair.second;
-      if (!ownership_range.render_target.IsEmpty()) {
-        used_render_targets.emplace(ownership_range.render_target);
-      }
-      if (!ownership_range.host_depth_render_target_unorm24.IsEmpty()) {
-        used_render_targets.emplace(ownership_range.host_depth_render_target_unorm24);
-      }
-      if (!ownership_range.host_depth_render_target_float24.IsEmpty()) {
-        used_render_targets.emplace(ownership_range.host_depth_render_target_float24);
-      }
-    }
+    ForEachEDRAMOwner([&](RenderTargetKey owner) { used_render_targets.emplace(owner); });
     if (render_targets_.size() != used_render_targets.size()) {
       decltype(render_targets_)::iterator it_next;
       for (auto it = render_targets_.begin(); it != render_targets_.end(); it = it_next) {

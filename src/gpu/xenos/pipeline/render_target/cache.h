@@ -586,6 +586,26 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
                        std::vector<Transfer>* transfers_append_out,
                        const Transfer::Rectangle* resolve_clear_cutout = nullptr);
 
+  /**
+   * Calls function(RenderTargetKey) for each render target of each ownership range, host depth
+   * ones included. A key owning several ranges is passed once for each of them.
+   */
+  template <typename Function>
+  void ForEachEDRAMOwner(Function function) const {
+    for (const auto& ownership_range_pair : ownership_ranges_) {
+      const OwnershipRange& ownership_range = ownership_range_pair.second;
+      if (!ownership_range.render_target.IsEmpty()) {
+        function(ownership_range.render_target);
+      }
+      if (!ownership_range.host_depth_render_target_unorm24.IsEmpty()) {
+        function(ownership_range.host_depth_render_target_unorm24);
+      }
+      if (!ownership_range.host_depth_render_target_float24.IsEmpty()) {
+        function(ownership_range.host_depth_render_target_float24);
+      }
+    }
+  }
+
   /** May hold null after a failed creation, to prevent attempting to create it twice. */
   std::unordered_map<RenderTargetKey, std::unique_ptr<RenderTarget>, RenderTargetKey::Hasher>
       render_targets_;
