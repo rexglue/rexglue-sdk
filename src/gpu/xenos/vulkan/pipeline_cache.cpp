@@ -42,6 +42,7 @@
 #include "gpu/xenos/pipeline_priority.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "gpu/xenos/pipeline/shader/translation_threads.h"
 #include <rex/string/text.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
@@ -79,18 +80,23 @@ VulkanPipelineCache::~VulkanPipelineCache() {
   log::NoThrow(log::gpu, [this] { Shutdown(); });
 }
 
+std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslator() const {
+  return std::make_unique<SPIRVShaderTranslator>(
+      SPIRVShaderTranslator::Features(command_processor_.GetVulkanDevice()),
+      render_target_cache_.IsMSAA2xAttachmentsSupported(),
+      render_target_cache_.IsMSAA2xNoAttachmentsSupported(),
+      render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock,
+      render_target_cache_.GetDrawResolutionScaleX(),
+      render_target_cache_.GetDrawResolutionScaleY());
+}
+
 bool VulkanPipelineCache::Initialize() {
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
 
   bool edram_fragment_shader_interlock =
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
 
-  shader_translator_ = std::make_unique<SPIRVShaderTranslator>(
-      SPIRVShaderTranslator::Features(vulkan_device),
-      render_target_cache_.IsMSAA2xAttachmentsSupported(),
-      render_target_cache_.IsMSAA2xNoAttachmentsSupported(), edram_fragment_shader_interlock,
-      render_target_cache_.GetDrawResolutionScaleX(),
-      render_target_cache_.GetDrawResolutionScaleY());
+  shader_translator_ = CreateShaderTranslator();
 
   if (edram_fragment_shader_interlock) {
     std::vector<u8> depth_only_fragment_shader_code =
@@ -330,31 +336,59 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   }
 
   u64 shader_translation_start = rex::Clock::GetHostTickCount();
-  size_t shaders_translated = 0;
-  for (const std::pair<u64, u64>& translation_needed : shader_translations_needed) {
-    auto shader_it = shaders_.find(translation_needed.first);
-    if (shader_it == shaders_.end()) {
-      continue;
+  // One group per shader, so only one thread changes the translations of a shader.
+  struct TranslationGroup {
+    VulkanShader* shader;
+    std::set<std::pair<u64, u64>>::const_iterator begin;
+    std::set<std::pair<u64, u64>>::const_iterator end;
+  };
+  std::vector<TranslationGroup> translation_groups;
+  for (auto it = shader_translations_needed.cbegin(); it != shader_translations_needed.cend();) {
+    auto group_end = std::next(it);
+    while (group_end != shader_translations_needed.cend() && group_end->first == it->first) {
+      ++group_end;
     }
-    auto* shader = shader_it->second.get();
-    if (!shader->IsUcodeAnalyzed()) {
-      shader->AnalyzeUcode(ucode_disasm_buffer_,
-                           command_processor_.GetXenosSettings().dump_shaders.Get());
+    if (auto shader_it = shaders_.find(it->first); shader_it != shaders_.end()) {
+      translation_groups.push_back({shader_it->second.get(), it, group_end});
     }
-    bool translation_is_new = false;
-    auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
-        shader->GetOrCreateTranslation(translation_needed.second, &translation_is_new));
-    if (!translation->IsTranslated()) {
-      if (TranslateAnalyzedShader(*shader_translator_, *translation)) {
-        ++shaders_translated;
-      } else if (translation_is_new) {
-        shader->DestroyTranslation(translation_needed.second);
-      }
-    }
+    it = group_end;
   }
+  struct TranslationThreadState {
+    std::unique_ptr<SPIRVShaderTranslator> translator;
+    string::StringBuffer ucode_disasm_buffer;
+  };
+  const std::string dump_shaders_path = command_processor_.GetXenosSettings().dump_shaders.Get();
+  std::atomic<size_t> shaders_translated{0};
+  RunTranslationGroups(
+      translation_groups.size(), std::max<size_t>(rex::platform::GetLogicalProcessorCount(), 2) - 1,
+      [this] {
+        auto state = std::make_unique<TranslationThreadState>();
+        state->translator = CreateShaderTranslator();
+        return state;
+      },
+      [&](TranslationThreadState& state, size_t group_index) {
+        const TranslationGroup& group = translation_groups[group_index];
+        VulkanShader* shader = group.shader;
+        if (!shader->IsUcodeAnalyzed()) {
+          shader->AnalyzeUcode(state.ucode_disasm_buffer, dump_shaders_path);
+        }
+        for (auto it = group.begin; it != group.end; ++it) {
+          bool translation_is_new = false;
+          auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
+              shader->GetOrCreateTranslation(it->second, &translation_is_new));
+          if (translation->IsTranslated()) {
+            continue;
+          }
+          if (TranslateAnalyzedShader(*state.translator, *translation)) {
+            shaders_translated.fetch_add(1, std::memory_order_relaxed);
+          } else if (translation_is_new) {
+            shader->DestroyTranslation(it->second);
+          }
+        }
+      });
   if (!shader_translations_needed.empty()) {
     REXGPU_INFO("Translated {} shaders from the Vulkan storage in {} milliseconds",
-                shaders_translated,
+                shaders_translated.load(),
                 (rex::Clock::GetHostTickCount() - shader_translation_start) * 1000 /
                     rex::Clock::GetHostTickFrequency());
   }

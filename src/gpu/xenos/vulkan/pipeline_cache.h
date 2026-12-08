@@ -306,6 +306,9 @@ class VulkanPipelineCache {
   VulkanShader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count,
                            u64 data_hash);
 
+  /** Creates a translator for this device and render target path. */
+  std::unique_ptr<SPIRVShaderTranslator> CreateShaderTranslator() const;
+
   // Can be called from multiple threads.
   bool TranslateAnalyzedShader(SPIRVShaderTranslator& translator,
                                VulkanShader::VulkanTranslation& translation);
