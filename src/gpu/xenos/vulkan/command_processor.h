@@ -825,6 +825,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   SPIRVShaderTranslator::SystemConstants system_constants_;
 
   std::vector<draw_state::MemExportRange> memexport_ranges_;
+  /** The vertex fetch and memexport ranges of a draw, requested in one call. */
+  std::vector<std::pair<u32, u32>> draw_request_ranges_;
 };
 
 }  // namespace rex::gpu::vulkan
