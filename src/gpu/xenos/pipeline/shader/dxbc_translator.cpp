@@ -467,7 +467,7 @@ void DXBCShaderTranslator::StartPixelShader() {
     if (IsROVDepthStencilEarly()) {
       ROVDepthStencilTest();
     } else {
-      if (!GetCurrentShader().IsDepthWritten()) {
+      if (IsROVDepthStencilUsed() && !GetCurrentShader().IsDepthWritten()) {
         REX_ASSERT(system_temp_depth_stencil_ != UINT32_MAX);
         dxbc::Src in_position_z(dxbc::Src::V1D(in_reg_ps_position_, dxbc::Src::kZZZZ));
         in_position_used_ |= 0b0100;

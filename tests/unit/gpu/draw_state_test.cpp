@@ -418,6 +418,16 @@ rex::gpu::draw_state::InterlockPixelShaderState InterlockStateFor(const Register
 
 }  // namespace
 
+namespace {
+
+bool IsInterlockDepthStencilDisabled(const RegisterFile& regs) {
+  return rex::gpu::draw_state::GetInterlockPixelShaderSpecialization(
+             regs, rex::gpu::draw_state::GetNormalizedDepthControl(regs))
+      .depth_stencil_disabled;
+}
+
+}  // namespace
+
 REX_TEST_CASE("Interlock depth and stencil are off only when both are off", "[gpu]") {
   CHECK(InterlockStateFor(*MakeInterlockDraw(false, false), 0xF).depth_stencil_off);
   CHECK_FALSE(InterlockStateFor(*MakeInterlockDraw(true, false), 0xF).depth_stencil_off);
@@ -483,4 +493,29 @@ REX_TEST_CASE("Bits outside 0x1FFF1FFF of RB_BLENDCONTROL do not count as blendi
   CHECK(InterlockStateFor(*regs, 0xF).no_blending);
   (*regs)[index] = rex::gpu::draw_state::kInterlockBlendControlDisabled | 0x00000100;
   CHECK_FALSE(InterlockStateFor(*regs, 0xF).no_blending);
+}
+
+REX_TEST_CASE(
+    "An interlock pixel shader is specialized without depth and stencil only when both "
+    "are off",
+    "[gpu]") {
+  CHECK_FALSE(IsInterlockDepthStencilDisabled(*MakeDraw(CompareFunction::kLess, true, false)));
+  CHECK_FALSE(IsInterlockDepthStencilDisabled(*MakeDraw(CompareFunction::kLess, false, true)));
+  CHECK_FALSE(IsInterlockDepthStencilDisabled(*MakeDraw(CompareFunction::kLess, true, true)));
+  CHECK(IsInterlockDepthStencilDisabled(*MakeDraw(CompareFunction::kLess, false, false)));
+
+  // A copy does not use depth and stencil whatever RB_DEPTHCONTROL says.
+  auto copy = MakeDraw(CompareFunction::kLess, true, true);
+  reg::RB_MODECONTROL mode{};
+  mode.edram_mode = EDRAMMode::kCopy;
+  Write(*copy, mode);
+  CHECK(IsInterlockDepthStencilDisabled(*copy));
+
+  // A depth test that always passes and does not write is normalized to off.
+  auto always = MakeDraw(CompareFunction::kAlways, true, false);
+  CHECK(IsInterlockDepthStencilDisabled(*always));
+  reg::RB_DEPTHCONTROL depth = always->Get<reg::RB_DEPTHCONTROL>();
+  depth.z_write_enable = 1;
+  Write(*always, depth);
+  CHECK_FALSE(IsInterlockDepthStencilDisabled(*always));
 }

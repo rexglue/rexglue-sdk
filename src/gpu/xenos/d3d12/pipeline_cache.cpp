@@ -844,6 +844,11 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
       modification.pixel.rt0_premultiply_color_by_source_alpha = premultiply.color;
       modification.pixel.rt0_premultiply_alpha_by_source_alpha = premultiply.alpha;
     }
+  } else if (render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
+    const draw_state::InterlockPixelShaderSpecialization specialization =
+        draw_state::GetInterlockPixelShaderSpecialization(regs, normalized_depth_control);
+    modification.pixel.rov_depth_stencil_disabled =
+        static_cast<u32>(specialization.depth_stencil_disabled);
   }
 
   return modification;

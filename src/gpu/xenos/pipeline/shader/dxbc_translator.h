@@ -69,7 +69,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, increased on incompatible changes to invalidate pipeline
      * storage.
      */
-    static constexpr u32 kVersion = 0x20261207;
+    static constexpr u32 kVersion = 0x20261208;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -123,6 +123,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
       /** Without ROV, from draw_state::GetMinMaxSourceAlphaPremultiply. */
       u32 rt0_premultiply_color_by_source_alpha : 1;
       u32 rt0_premultiply_alpha_by_source_alpha : 1;
+      /** With ROV, set when the draw has no depth or stencil test or write. */
+      u32 rov_depth_stencil_disabled : 1;
     } pixel;
 
     explicit Modification(u64 modification_value = 0) : value(modification_value) {
@@ -682,7 +684,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
     return IsDSVWritingFloat24Depth() && !GetCurrentShader().IsDepthWritten();
   }
   bool IsDepthStencilSystemTempUsed() const {
-    if (edram_rov_used_) {
+    if (edram_rov_used_ && IsROVDepthStencilUsed()) {
       return true;
     }
     if (GetCurrentShader().IsDepthWritten()) {
@@ -699,11 +701,16 @@ class DXBCShaderTranslator : public ShaderTranslator {
     return depth_stencil_mode == Modification::DepthStencilMode::kFloat24Truncating ||
            depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
   }
+  /** Reports whether the ROV shader may test or write depth and stencil. */
+  bool IsROVDepthStencilUsed() const {
+    REX_ASSERT(edram_rov_used_);
+    return !GetDXBCShaderModification().pixel.rov_depth_stencil_disabled;
+  }
   /** Reports whether it is possible and worthwhile to skip running the shader for 2x2 quads. */
   bool IsROVDepthStencilEarly() const {
     REX_ASSERT(edram_rov_used_);
-    return !is_depth_only_pixel_shader_ && !GetCurrentShader().IsDepthWritten() &&
-           !GetCurrentShader().GetMemExportEMWritten();
+    return IsROVDepthStencilUsed() && !is_depth_only_pixel_shader_ &&
+           !GetCurrentShader().IsDepthWritten() && !GetCurrentShader().GetMemExportEMWritten();
   }
   /**
    * Converts the pre clamped depth to 24 bit in bits 0 to 23 with 24 to 31 zero, using the format

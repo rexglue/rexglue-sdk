@@ -1114,7 +1114,7 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
                                         : static_cast<i32>(tile_width)));
       }
     }
-  } else {
+  } else if (IsROVDepthStencilUsed()) {
     ROVDepthStencilTest();
   }
 
