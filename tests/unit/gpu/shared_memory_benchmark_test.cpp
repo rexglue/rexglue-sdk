@@ -333,6 +333,13 @@ REX_TEST_CASE_METHOD(Fixture, "Shared memory write invalidations with watched pa
     return watch_then_write(32);
   };
   CHECK(CountLeftoverWatches(shared, kBucket, {&watches, &elsewhere}) == 0);
+
+  shared.SetExactWriteInvalidation(true);
+  CHECK(watch_then_write(BlockWatches::kPages) == 1);
+  BENCHMARK("64 one-page watches in one block, exact invalidation, then a write to page 0") {
+    return watch_then_write(BlockWatches::kPages);
+  };
+  CHECK(CountLeftoverWatches(shared, kBucket, {&watches, &elsewhere}) == 0);
 }
 REX_TEST_CASE_METHOD(Fixture, "Shared memory requests while other threads take write faults",
                      "[gpu][benchmark]") {
