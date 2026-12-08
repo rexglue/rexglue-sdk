@@ -3710,6 +3710,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
 
   draw_state::HostViewport viewport_info;
   // maxViewportDimensions alone suffices since viewportBoundsRange[1] is at least twice as large.
+  REX_PERF_INC("host_viewport_recomputed");
   draw_state::GetHostViewport(
       GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, false,
       device_properties.maxViewportDimensions[0], device_properties.maxViewportDimensions[1], true,
