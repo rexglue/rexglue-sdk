@@ -335,3 +335,47 @@ REX_TEST_CASE("ROV color packing is fixed for a known render target format",
           rex::test::CountOpcode(both_run_time, Opcode::kSwitch));
   }
 }
+
+REX_TEST_CASE("ROV pixel shaders of draws that do not blend have no blend code",
+              "[gpu][shader][dxbc]") {
+  using rex::xenos::ColorRenderTargetFormat;
+  XenosOwner settings;
+  const std::vector<u32> trivial = rex::test::BuildTrivialPixelUcode();
+  const auto translate = [&](std::optional<ColorRenderTargetFormat> rt0_format, bool no_blend) {
+    const rex::test::DXBCModificationEdit color_only = SingleSampleColorOnly(rt0_format);
+    return TranslateROV(trivial, settings, [&color_only, no_blend](Modification& modification) {
+      color_only(modification);
+      modification.pixel.rov_no_blend = static_cast<u32>(no_blend);
+    });
+  };
+  const auto switches = [](const rex::test::DXBCShaderStats& stats) {
+    return rex::test::CountOpcode(stats, Opcode::kSwitch);
+  };
+  const rex::test::DXBCShaderStats blend = translate(std::nullopt, false);
+  const rex::test::DXBCShaderStats no_blend = translate(std::nullopt, true);
+  const rex::test::DXBCShaderStats format_blend =
+      translate(ColorRenderTargetFormat::k_8_8_8_8, false);
+  const rex::test::DXBCShaderStats format_no_blend =
+      translate(ColorRenderTargetFormat::k_8_8_8_8, true);
+
+  // The unpacking, the 4 blend factors and the packing after blending.
+  CHECK(switches(no_blend) + 6 == switches(blend));
+  // The packing before the sample loop is left.
+  CHECK(switches(format_no_blend) + 1 == switches(no_blend));
+  CHECK(switches(format_no_blend) + 4 == switches(format_blend));
+  CHECK(no_blend.instruction_count < blend.instruction_count);
+
+  // The compares with the 1 * src + 0 * dst factors: before packing, the load condition and the
+  // blend gate in the sample loop.
+  const auto passthrough_compares = [](const rex::test::DXBCShaderStats& stats, Opcode opcode) {
+    return rex::test::CountOpcodeWithImmediate(stats, opcode, 0x00010001);
+  };
+  for (const rex::test::DXBCShaderStats* stats : {&blend, &format_blend}) {
+    CHECK(passthrough_compares(*stats, Opcode::kIEq) == 1);
+    CHECK(passthrough_compares(*stats, Opcode::kINE) == 2);
+  }
+  for (const rex::test::DXBCShaderStats* stats : {&no_blend, &format_no_blend}) {
+    CHECK(passthrough_compares(*stats, Opcode::kIEq) == 0);
+    CHECK(passthrough_compares(*stats, Opcode::kINE) == 0);
+  }
+}

@@ -439,6 +439,10 @@ InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
     if (xenos::IsColorRenderTargetFormatValid(format)) {
       specialization.color_formats[i] = format;
     }
+    if ((regs[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]] & kBlendControlFactorsOpsMask) !=
+        kBlendControlNoBlend) {
+      specialization.no_blend = false;
+    }
   }
   return specialization;
 }

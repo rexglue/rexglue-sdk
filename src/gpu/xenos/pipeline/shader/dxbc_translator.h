@@ -135,6 +135,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 rov_rt0_format : 4;
       u32 rov_rt1_format : 4;
       u32 rov_rt2_format : 4;
+      /** With ROV, set when every render target the draw writes has no blending. */
+      u32 rov_no_blend : 1;
     } pixel;
 
     /** Render targets 0 to this count - 1 can have a ROV format fixed at translation. */
@@ -785,6 +787,11 @@ class DXBCShaderTranslator : public ShaderTranslator {
       return std::nullopt;
     }
     return GetDXBCShaderModification().GetROVColorFormat(rt_index);
+  }
+  /** Reports whether the ROV shader writes colors without blending. */
+  bool IsROVNoBlend() const {
+    REX_ASSERT(edram_rov_used_);
+    return GetDXBCShaderModification().pixel.rov_no_blend != 0;
   }
   /** Reports whether the ROV shader may test or write depth and stencil. */
   bool IsROVDepthStencilUsed() const {

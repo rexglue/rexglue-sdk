@@ -1280,8 +1280,12 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
     dxbc::Src rt_clamp_vec_src(LoadSystemConstant(
         SystemConstants::Index::kEDRAMRTClamp,
         offsetof(SystemConstants, edram_rt_clamp) + sizeof(f32) * 4 * i, dxbc::Src::kXYZW));
-    a_.OpIEq(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(0x00010001));
-    a_.OpIf(true, temp_x_src);
+    // Without blending, the color is packed once for all samples.
+    const bool no_blend = IsROVNoBlend();
+    if (!no_blend) {
+      a_.OpIEq(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(0x00010001));
+      a_.OpIf(true, temp_x_src);
+    }
     {
       a_.OpMax(dxbc::Dest::R(system_temps_color_[i]), dxbc::Src::R(system_temps_color_[i]),
                rt_clamp_vec_src.Swizzle(0b01000000));
@@ -1289,30 +1293,32 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
                rt_clamp_vec_src.Swizzle(0b11101010));
       ROVPackPreClampedColor(i, system_temps_color_[i], temp, 0, temp, 2, temp, 3);
     }
-    a_.OpElse();
-    {
-      test_format_flag(temp_x_dest, RenderTargetCache::kPSIColorFormatFlagFixedPointColor);
-      if (begin_format_flag(temp_x_src, RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
-        a_.OpMax(dxbc::Dest::R(system_temps_color_[i], 0b0111),
-                 dxbc::Src::R(system_temps_color_[i]), rt_clamp_vec_src.Select(0));
-        a_.OpMin(dxbc::Dest::R(system_temps_color_[i], 0b0111),
-                 dxbc::Src::R(system_temps_color_[i]), rt_clamp_vec_src.Select(2));
-        end_format_flag();
-      }
+    if (!no_blend) {
+      a_.OpElse();
+      {
+        test_format_flag(temp_x_dest, RenderTargetCache::kPSIColorFormatFlagFixedPointColor);
+        if (begin_format_flag(temp_x_src, RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
+          a_.OpMax(dxbc::Dest::R(system_temps_color_[i], 0b0111),
+                   dxbc::Src::R(system_temps_color_[i]), rt_clamp_vec_src.Select(0));
+          a_.OpMin(dxbc::Dest::R(system_temps_color_[i], 0b0111),
+                   dxbc::Src::R(system_temps_color_[i]), rt_clamp_vec_src.Select(2));
+          end_format_flag();
+        }
 
-      test_format_flag(temp_x_dest, RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
-      if (begin_format_flag(temp_x_src, RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha)) {
-        a_.OpMax(dxbc::Dest::R(system_temps_color_[i], 0b1000),
-                 dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
-                 rt_clamp_vec_src.Select(1));
-        a_.OpMin(dxbc::Dest::R(system_temps_color_[i], 0b1000),
-                 dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
-                 rt_clamp_vec_src.Select(3));
-        end_format_flag();
+        test_format_flag(temp_x_dest, RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
+        if (begin_format_flag(temp_x_src, RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha)) {
+          a_.OpMax(dxbc::Dest::R(system_temps_color_[i], 0b1000),
+                   dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
+                   rt_clamp_vec_src.Select(1));
+          a_.OpMin(dxbc::Dest::R(system_temps_color_[i], 0b1000),
+                   dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
+                   rt_clamp_vec_src.Select(3));
+          end_format_flag();
+        }
+        a_.OpMov(dxbc::Dest::R(temp, 0b0011), dxbc::Src::LU(0));
       }
-      a_.OpMov(dxbc::Dest::R(temp, 0b0011), dxbc::Src::LU(0));
+      a_.OpEndIf();
     }
-    a_.OpEndIf();
 
     for (u32 j = 0; j < sample_loop_count; ++j) {
       a_.OpAnd(temp_z_dest, dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kXXXX),
@@ -1322,8 +1328,10 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
 
       a_.OpOr(temp_z_dest, keep_mask_src.SelectFromSwizzled(0),
               keep_mask_src.SelectFromSwizzled(1));
-      a_.OpMovC(temp_z_dest, temp_z_src, dxbc::Src::LU(0), rt_blend_factors_ops_src);
-      a_.OpINE(temp_z_dest, temp_z_src, dxbc::Src::LU(0x00010001));
+      if (!no_blend) {
+        a_.OpMovC(temp_z_dest, temp_z_src, dxbc::Src::LU(0), rt_blend_factors_ops_src);
+        a_.OpINE(temp_z_dest, temp_z_src, dxbc::Src::LU(0x00010001));
+      }
       a_.OpIf(true, temp_z_src);
       {
         if (uav_index_edram_ == kBindingIndexUnallocated) {
@@ -1360,187 +1368,196 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
         dxbc::Src color_temp_src(dxbc::Src::R(color_temp));
         dxbc::Src color_temp_a_src(dxbc::Src::R(color_temp, dxbc::Src::kWWWW));
 
-        a_.OpINE(dxbc::Dest::R(color_temp, 0b0001), rt_blend_factors_ops_src,
-                 dxbc::Src::LU(0x00010001));
-        a_.OpIf(true, dxbc::Src::R(color_temp, dxbc::Src::kXXXX));
-        {
-          ROVUnpackColor(i, temp, 2, color_temp, temp, 0, temp, 1);
-
-          a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (5 + 1)));
-          a_.OpIf(false, temp_x_src);
+        if (!no_blend) {
+          a_.OpINE(dxbc::Dest::R(color_temp, 0b0001), rt_blend_factors_ops_src,
+                   dxbc::Src::LU(0x00010001));
+          a_.OpIf(true, dxbc::Src::R(color_temp, dxbc::Src::kXXXX));
           {
-            u32 blend_src_temp = PushSystemTemp();
-            dxbc::Dest blend_src_temp_rgb_dest(dxbc::Dest::R(blend_src_temp, 0b0111));
-            dxbc::Src blend_src_temp_src(dxbc::Src::R(blend_src_temp));
+            ROVUnpackColor(i, temp, 2, color_temp, temp, 0, temp, 1);
 
-            a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU((1 << 5) - 1));
-            a_.OpIf(true, temp_x_src);
+            a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (5 + 1)));
+            a_.OpIf(false, temp_x_src);
             {
-              a_.OpSwitch(temp_x_src);
-              ROVHandleColorBlendFactorCases(system_temps_color_[i], color_temp, blend_src_temp);
-              a_.OpEndSwitch();
-              test_format_flag(temp_x_dest, RenderTargetCache::kPSIColorFormatFlagFixedPointColor);
-              if (begin_format_flag(temp_x_src,
-                                    RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
-                a_.OpMax(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(0));
-                a_.OpMin(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(2));
-                end_format_flag();
+              u32 blend_src_temp = PushSystemTemp();
+              dxbc::Dest blend_src_temp_rgb_dest(dxbc::Dest::R(blend_src_temp, 0b0111));
+              dxbc::Src blend_src_temp_src(dxbc::Src::R(blend_src_temp));
+
+              a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU((1 << 5) - 1));
+              a_.OpIf(true, temp_x_src);
+              {
+                a_.OpSwitch(temp_x_src);
+                ROVHandleColorBlendFactorCases(system_temps_color_[i], color_temp, blend_src_temp);
+                a_.OpEndSwitch();
+                test_format_flag(temp_x_dest,
+                                 RenderTargetCache::kPSIColorFormatFlagFixedPointColor);
+                if (begin_format_flag(temp_x_src,
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
+                  a_.OpMax(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(0));
+                  a_.OpMin(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(2));
+                  end_format_flag();
+                }
+                a_.OpMul(blend_src_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]),
+                         blend_src_temp_src);
+                if (begin_format_flag(temp_x_src,
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
+                  a_.OpMax(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(0));
+                  a_.OpMin(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(2));
+                  end_format_flag();
+                }
+                a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (5 + 2)));
+                a_.OpMovC(blend_src_temp_rgb_dest, temp_x_src, -blend_src_temp_src,
+                          blend_src_temp_src);
               }
-              a_.OpMul(blend_src_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]),
-                       blend_src_temp_src);
-              if (begin_format_flag(temp_x_src,
-                                    RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
-                a_.OpMax(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(0));
-                a_.OpMin(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(2));
-                end_format_flag();
+              a_.OpElse();
+              { a_.OpMov(blend_src_temp_rgb_dest, dxbc::Src::LF(0.0f)); }
+              a_.OpEndIf();
+
+              a_.OpUBFE(temp_x_dest, dxbc::Src::LU(5), dxbc::Src::LU(8), rt_blend_factors_ops_src);
+              a_.OpIf(true, temp_x_src);
+              {
+                u32 blend_dest_factor_temp = PushSystemTemp();
+                dxbc::Src blend_dest_factor_temp_src(dxbc::Src::R(blend_dest_factor_temp));
+                a_.OpSwitch(temp_x_src);
+                ROVHandleColorBlendFactorCases(system_temps_color_[i], color_temp,
+                                               blend_dest_factor_temp);
+                a_.OpEndSwitch();
+                test_format_flag(temp_x_dest,
+                                 RenderTargetCache::kPSIColorFormatFlagFixedPointColor);
+                if (begin_format_flag(temp_x_src,
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
+                  a_.OpMax(dxbc::Dest::R(blend_dest_factor_temp, 0b0111),
+                           blend_dest_factor_temp_src, rt_clamp_vec_src.Select(0));
+                  a_.OpMin(dxbc::Dest::R(blend_dest_factor_temp, 0b0111),
+                           blend_dest_factor_temp_src, rt_clamp_vec_src.Select(2));
+                  end_format_flag();
+                }
+                a_.OpMul(color_temp_rgb_dest, color_temp_src, blend_dest_factor_temp_src);
+                PopSystemTemp();
+                if (begin_format_flag(temp_x_src,
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
+                  a_.OpMax(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(0));
+                  a_.OpMin(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(2));
+                  end_format_flag();
+                }
+                a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 5));
+                a_.OpMovC(temp_x_dest, temp_x_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(1.0f));
+                a_.OpMAd(color_temp_rgb_dest, color_temp_src, temp_x_src, blend_src_temp_src);
               }
-              a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (5 + 2)));
-              a_.OpMovC(blend_src_temp_rgb_dest, temp_x_src, -blend_src_temp_src,
-                        blend_src_temp_src);
+              a_.OpElse();
+              { a_.OpMov(color_temp_rgb_dest, blend_src_temp_src); }
+              a_.OpEndIf();
+
+              PopSystemTemp();
+
+              a_.OpMax(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(0));
+              a_.OpMin(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(2));
             }
             a_.OpElse();
-            { a_.OpMov(blend_src_temp_rgb_dest, dxbc::Src::LF(0.0f)); }
-            a_.OpEndIf();
-
-            a_.OpUBFE(temp_x_dest, dxbc::Src::LU(5), dxbc::Src::LU(8), rt_blend_factors_ops_src);
-            a_.OpIf(true, temp_x_src);
             {
-              u32 blend_dest_factor_temp = PushSystemTemp();
-              dxbc::Src blend_dest_factor_temp_src(dxbc::Src::R(blend_dest_factor_temp));
-              a_.OpSwitch(temp_x_src);
-              ROVHandleColorBlendFactorCases(system_temps_color_[i], color_temp,
-                                             blend_dest_factor_temp);
-              a_.OpEndSwitch();
-              test_format_flag(temp_x_dest, RenderTargetCache::kPSIColorFormatFlagFixedPointColor);
-              if (begin_format_flag(temp_x_src,
-                                    RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
-                a_.OpMax(dxbc::Dest::R(blend_dest_factor_temp, 0b0111), blend_dest_factor_temp_src,
-                         rt_clamp_vec_src.Select(0));
-                a_.OpMin(dxbc::Dest::R(blend_dest_factor_temp, 0b0111), blend_dest_factor_temp_src,
-                         rt_clamp_vec_src.Select(2));
-                end_format_flag();
-              }
-              a_.OpMul(color_temp_rgb_dest, color_temp_src, blend_dest_factor_temp_src);
-              PopSystemTemp();
-              if (begin_format_flag(temp_x_src,
-                                    RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
-                a_.OpMax(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(0));
-                a_.OpMin(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(2));
-                end_format_flag();
-              }
               a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 5));
-              a_.OpMovC(temp_x_dest, temp_x_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(1.0f));
-              a_.OpMAd(color_temp_rgb_dest, color_temp_src, temp_x_src, blend_src_temp_src);
+              a_.OpIf(true, temp_x_src);
+              {
+                a_.OpMax(color_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]), color_temp_src);
+              }
+              a_.OpElse();
+              {
+                a_.OpMin(color_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]), color_temp_src);
+              }
+              a_.OpEndIf();
             }
-            a_.OpElse();
-            { a_.OpMov(color_temp_rgb_dest, blend_src_temp_src); }
             a_.OpEndIf();
 
+            a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (21 + 1)));
+            a_.OpIf(false, temp_x_src);
+            {
+              a_.OpUBFE(temp_x_dest, dxbc::Src::LU(5), dxbc::Src::LU(16), rt_blend_factors_ops_src);
+              a_.OpIf(true, temp_x_src);
+              {
+                a_.OpSwitch(temp_x_src);
+                ROVHandleAlphaBlendFactorCases(system_temps_color_[i], color_temp, temp, 0);
+                a_.OpEndSwitch();
+                test_format_flag(temp_y_dest,
+                                 RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
+                if (begin_format_flag(temp_y_src,
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha)) {
+                  a_.OpMax(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(1));
+                  a_.OpMin(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(3));
+                  end_format_flag();
+                }
+                a_.OpMul(temp_x_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
+                         temp_x_src);
+                if (begin_format_flag(temp_y_src,
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha)) {
+                  a_.OpMax(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(1));
+                  a_.OpMin(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(3));
+                  end_format_flag();
+                }
+                a_.OpAnd(temp_y_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (21 + 2)));
+                a_.OpMovC(temp_x_dest, temp_y_src, -temp_x_src, temp_x_src);
+              }
+              a_.OpElse();
+              { a_.OpMov(temp_x_dest, dxbc::Src::LF(0.0f)); }
+              a_.OpEndIf();
+
+              a_.OpUBFE(temp_y_dest, dxbc::Src::LU(5), dxbc::Src::LU(24), rt_blend_factors_ops_src);
+              a_.OpIf(true, temp_y_src);
+              {
+                a_.OpSwitch(temp_y_src);
+                ROVHandleAlphaBlendFactorCases(system_temps_color_[i], color_temp, temp, 1);
+                a_.OpEndSwitch();
+                u32 alpha_is_fixed_temp = PushSystemTemp();
+                test_format_flag(dxbc::Dest::R(alpha_is_fixed_temp, 0b0001),
+                                 RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
+                if (begin_format_flag(dxbc::Src::R(alpha_is_fixed_temp, dxbc::Src::kXXXX),
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha)) {
+                  a_.OpMax(temp_y_dest, temp_y_src, rt_clamp_vec_src.Select(1));
+                  a_.OpMin(temp_y_dest, temp_y_src, rt_clamp_vec_src.Select(3));
+                  end_format_flag();
+                }
+                a_.OpMul(color_temp_a_dest, color_temp_a_src, temp_y_src);
+                const bool alpha_clamped =
+                    begin_format_flag(dxbc::Src::R(alpha_is_fixed_temp, dxbc::Src::kXXXX),
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
+                PopSystemTemp();
+                if (alpha_clamped) {
+                  a_.OpMax(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(1));
+                  a_.OpMin(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(3));
+                  end_format_flag();
+                }
+                a_.OpAnd(temp_y_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 21));
+                a_.OpMovC(temp_y_dest, temp_y_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(1.0f));
+                a_.OpMAd(color_temp_a_dest, color_temp_a_src, temp_y_src, temp_x_src);
+              }
+              a_.OpElse();
+              { a_.OpMov(color_temp_a_dest, temp_x_src); }
+              a_.OpEndIf();
+
+              a_.OpMax(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(1));
+              a_.OpMin(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(3));
+            }
+            a_.OpElse();
+            {
+              a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 21));
+              a_.OpIf(true, temp_x_src);
+              {
+                a_.OpMax(color_temp_a_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
+                         color_temp_a_src);
+              }
+              a_.OpElse();
+              {
+                a_.OpMin(color_temp_a_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
+                         color_temp_a_src);
+              }
+              a_.OpEndIf();
+            }
+            a_.OpEndIf();
+
+            u32 color_pack_temp = PushSystemTemp();
+            ROVPackPreClampedColor(i, color_temp, temp, 0, color_pack_temp, 0, color_pack_temp, 1);
             PopSystemTemp();
-
-            a_.OpMax(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(0));
-            a_.OpMin(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(2));
-          }
-          a_.OpElse();
-          {
-            a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 5));
-            a_.OpIf(true, temp_x_src);
-            { a_.OpMax(color_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]), color_temp_src); }
-            a_.OpElse();
-            { a_.OpMin(color_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]), color_temp_src); }
-            a_.OpEndIf();
           }
           a_.OpEndIf();
-
-          a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (21 + 1)));
-          a_.OpIf(false, temp_x_src);
-          {
-            a_.OpUBFE(temp_x_dest, dxbc::Src::LU(5), dxbc::Src::LU(16), rt_blend_factors_ops_src);
-            a_.OpIf(true, temp_x_src);
-            {
-              a_.OpSwitch(temp_x_src);
-              ROVHandleAlphaBlendFactorCases(system_temps_color_[i], color_temp, temp, 0);
-              a_.OpEndSwitch();
-              test_format_flag(temp_y_dest, RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
-              if (begin_format_flag(temp_y_src,
-                                    RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha)) {
-                a_.OpMax(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(1));
-                a_.OpMin(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(3));
-                end_format_flag();
-              }
-              a_.OpMul(temp_x_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
-                       temp_x_src);
-              if (begin_format_flag(temp_y_src,
-                                    RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha)) {
-                a_.OpMax(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(1));
-                a_.OpMin(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(3));
-                end_format_flag();
-              }
-              a_.OpAnd(temp_y_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (21 + 2)));
-              a_.OpMovC(temp_x_dest, temp_y_src, -temp_x_src, temp_x_src);
-            }
-            a_.OpElse();
-            { a_.OpMov(temp_x_dest, dxbc::Src::LF(0.0f)); }
-            a_.OpEndIf();
-
-            a_.OpUBFE(temp_y_dest, dxbc::Src::LU(5), dxbc::Src::LU(24), rt_blend_factors_ops_src);
-            a_.OpIf(true, temp_y_src);
-            {
-              a_.OpSwitch(temp_y_src);
-              ROVHandleAlphaBlendFactorCases(system_temps_color_[i], color_temp, temp, 1);
-              a_.OpEndSwitch();
-              u32 alpha_is_fixed_temp = PushSystemTemp();
-              test_format_flag(dxbc::Dest::R(alpha_is_fixed_temp, 0b0001),
-                               RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
-              if (begin_format_flag(dxbc::Src::R(alpha_is_fixed_temp, dxbc::Src::kXXXX),
-                                    RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha)) {
-                a_.OpMax(temp_y_dest, temp_y_src, rt_clamp_vec_src.Select(1));
-                a_.OpMin(temp_y_dest, temp_y_src, rt_clamp_vec_src.Select(3));
-                end_format_flag();
-              }
-              a_.OpMul(color_temp_a_dest, color_temp_a_src, temp_y_src);
-              const bool alpha_clamped =
-                  begin_format_flag(dxbc::Src::R(alpha_is_fixed_temp, dxbc::Src::kXXXX),
-                                    RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
-              PopSystemTemp();
-              if (alpha_clamped) {
-                a_.OpMax(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(1));
-                a_.OpMin(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(3));
-                end_format_flag();
-              }
-              a_.OpAnd(temp_y_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 21));
-              a_.OpMovC(temp_y_dest, temp_y_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(1.0f));
-              a_.OpMAd(color_temp_a_dest, color_temp_a_src, temp_y_src, temp_x_src);
-            }
-            a_.OpElse();
-            { a_.OpMov(color_temp_a_dest, temp_x_src); }
-            a_.OpEndIf();
-
-            a_.OpMax(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(1));
-            a_.OpMin(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(3));
-          }
-          a_.OpElse();
-          {
-            a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 21));
-            a_.OpIf(true, temp_x_src);
-            {
-              a_.OpMax(color_temp_a_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
-                       color_temp_a_src);
-            }
-            a_.OpElse();
-            {
-              a_.OpMin(color_temp_a_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
-                       color_temp_a_src);
-            }
-            a_.OpEndIf();
-          }
-          a_.OpEndIf();
-
-          u32 color_pack_temp = PushSystemTemp();
-          ROVPackPreClampedColor(i, color_temp, temp, 0, color_pack_temp, 0, color_pack_temp, 1);
-          PopSystemTemp();
         }
-        a_.OpEndIf();
 
         a_.OpAnd(dxbc::Dest::R(temp, 0b1100), dxbc::Src::R(temp),
                  keep_mask_src.SwizzleSwizzled(0b0100 << 4));

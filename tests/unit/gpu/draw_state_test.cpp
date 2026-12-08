@@ -582,3 +582,37 @@ REX_TEST_CASE(
     CHECK_FALSE(format.has_value());
   }
 }
+
+REX_TEST_CASE(
+    "An interlock pixel shader is specialized without blending only when no written "
+    "render target blends",
+    "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  auto regs = MakeDraw(CompareFunction::kLess, true, false);
+  (*regs)[rex::xenos::Register::RB_COLOR_MASK] = 0xFFFF;
+  for (rex::u32 i = 0; i < 4; ++i) {
+    SetColorBlend(*regs, i, BlendFactor::kOne, BlendFactor::kZero);
+  }
+  CHECK(SpecializeInterlock(*regs, 0b0011).no_blend);
+  // No render target written.
+  CHECK(SpecializeInterlock(*regs, 0).no_blend);
+
+  // An unwritten render target, or one with no written component, does not count.
+  SetColorBlend(*regs, 2, BlendFactor::kSrcAlpha, BlendFactor::kOneMinusSrcAlpha);
+  CHECK(SpecializeInterlock(*regs, 0b0011).no_blend);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0111).no_blend);
+  (*regs)[rex::xenos::Register::RB_COLOR_MASK] = 0xF0FF;
+  CHECK(SpecializeInterlock(*regs, 0b0111).no_blend);
+
+  // MIN with ONE and ZERO is not ADD.
+  SetColorBlend(*regs, 1, BlendFactor::kOne, BlendFactor::kZero, BlendOp::kMin);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0011).no_blend);
+  // Nor is an alpha blend.
+  SetColorBlend(*regs, 1, BlendFactor::kOne, BlendFactor::kZero);
+  reg::RB_BLENDCONTROL blend =
+      regs->Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::kRTRegisterIndices[1]);
+  blend.alpha_destblend = BlendFactor::kOne;
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[1]] = blend.value;
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0011).no_blend);
+}

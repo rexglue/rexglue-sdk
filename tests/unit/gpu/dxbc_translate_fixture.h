@@ -350,4 +350,21 @@ inline std::optional<DXBCTempComponent> DecodeDXBCUAVTypedAddress(const DXBCShad
   return dest_length ? DecodeDXBCTempComponent(dwords, 1 + dest_length) : std::nullopt;
 }
 
+/** The number of instructions with the opcode whose last source is the scalar immediate. */
+inline rex::u32 CountOpcodeWithImmediate(const DXBCShaderStats& stats,
+                                         rex::gpu::dxbc::Opcode opcode, rex::u32 immediate) {
+  rex::u32 count = 0;
+  for (size_t i = 0; i < stats.sequence.size(); ++i) {
+    if (stats.sequence[i] != rex::u32{std::to_underlying(opcode)}) {
+      continue;
+    }
+    const std::span<const rex::u32> dwords = InstructionDwords(stats, i);
+    if (dwords.size() >= 3 && dwords[dwords.size() - 2] == kDXBCScalarImmediateToken &&
+        dwords.back() == immediate) {
+      ++count;
+    }
+  }
+  return count;
+}
+
 }  // namespace rex::test

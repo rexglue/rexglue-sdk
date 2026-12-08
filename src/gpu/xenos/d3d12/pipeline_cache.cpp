@@ -860,6 +860,7 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
         modification.SetROVColorFormat(i, *specialization.color_formats[i]);
       }
     }
+    modification.pixel.rov_no_blend = static_cast<u32>(specialization.no_blend);
   }
 
   return modification;
