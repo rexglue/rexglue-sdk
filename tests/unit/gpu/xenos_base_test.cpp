@@ -299,6 +299,41 @@ REX_TEST_CASE_METHOD(Fixture, "RequestRange of valid and invalid ranges, with th
   CHECK(small_pages == small_calls * ((0x1000 + page_size - 1) / page_size));
 }
 
+REX_TEST_CASE_METHOD(Fixture, "A request allocates the sparse memory of pages a resolve made valid",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title, 16);
+
+  shared.RangeWrittenByGPU(0x200000, 0x10000);
+  CHECK(shared.sparse_allocations == 0);
+  REQUIRE(shared.RequestRange(0x200000, 0x10000));
+  CHECK(shared.sparse_allocations == 1);
+  CHECK(shared.uploads == 0);
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "RequestRanges allocates the sparse memory of every range, valid or not",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title, 16);
+
+  shared.RangeWrittenByGPU(0x400000, 0x10000);
+  shared.RangeWrittenByGPU(0x600000, 0x10000);
+  const std::pair<rex::u32, rex::u32> valid[] = {{0x400000, 0x10000}, {0x600000, 0x10000}};
+  REQUIRE(shared.RequestRanges(valid, std::size(valid)));
+  CHECK(shared.sparse_allocations == 2);
+  CHECK(shared.uploads == 0);
+
+  // The invalid range comes first, so the resolved range after it must still be allocated.
+  shared.RangeWrittenByGPU(0xA00000, 0x10000);
+  const std::pair<rex::u32, rex::u32> mixed[] = {{0x800000, 0x10000}, {0xA00000, 0x10000}};
+  REQUIRE(shared.RequestRanges(mixed, std::size(mixed)));
+  CHECK(shared.sparse_allocations == 4);
+  CHECK(shared.uploads == 1);
+}
+
 namespace {
 
 struct WaitRings {

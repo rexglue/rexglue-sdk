@@ -34,8 +34,13 @@ namespace rex::test {
 
 class TestSharedMemory final : public rex::gpu::SharedMemory {
  public:
-  explicit TestSharedMemory(FakeTitleContext& title) : SharedMemory(title, title) {
+  /** A sparse_granularity_log2 other than UINT32_MAX makes the host memory sparse. */
+  explicit TestSharedMemory(FakeTitleContext& title, rex::u32 sparse_granularity_log2 = UINT32_MAX)
+      : SharedMemory(title, title) {
     InitializeCommon();
+    if (sparse_granularity_log2 != UINT32_MAX) {
+      InitializeSparseHostGPUMemory(sparse_granularity_log2);
+    }
   }
 
   rex::u32 PageSizeLog2() const { return GetPageSizeLog2(); }
@@ -46,8 +51,14 @@ class TestSharedMemory final : public rex::gpu::SharedMemory {
   /** False leaves the uploaded pages invalid, so the next request uploads them again. */
   bool mark_valid = true;
   std::vector<std::pair<rex::u32, rex::u32>> recorded;
+  /** The sparse allocations made, in allocations. */
+  rex::u64 sparse_allocations = 0;
 
  protected:
+  bool AllocateSparseHostGPUMemoryRange(rex::u32, rex::u32 length_allocations) override {
+    sparse_allocations += length_allocations;
+    return true;
+  }
   bool UploadRanges(const std::vector<std::pair<rex::u32, rex::u32>>& ranges) override {
     ++uploads;
     for (const auto& [start, count] : ranges) {
