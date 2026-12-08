@@ -91,7 +91,7 @@ The Xenos drivers use write watches in two places.
 Watches are kept per host page, the size `rex::memory::GetPageSize` returns, and per physical view (see [Physical Memory](../runtime/memory.md#physical-memory)):
 
 - `WatchPhysicalWrites` watches the host pages that cover the range in each of the three views.
-- In each view, it watches only the pages whose protection there is read write, and sets their host protection to read only.
+- In each view, it watches only the pages whose protection there is read write, and sets their host protection to read only. It records the committed pages the title cannot write there, and a later Protect that makes them writable arms their watch (see below).
 - When a host page holds several guest pages, as on macOS arm64, its protection is the combined protection of all the guest pages in it. A host page with any writable guest page is watched, and when its watch fires the page becomes writable again by the same rule.
 
 These writes call the listeners:
@@ -100,7 +100,7 @@ These writes call the listeners:
 - After the listeners return, the handler unwatches a range in the view that was written, restores write access to it, and resumes the write. The range is the overlap of the ranges the listeners return, extended to cover the written page and limited to the 4 MiB aligned block that holds it.
 - `CopyToPhysical` writes the bytes, then calls the listeners once for each view that has a watched page in the range. It passes the host pages that cover the range and `exact` true, and unwatches exactly those pages in that view.
 - Releasing or decommitting pages in a view calls the listeners with the host pages that cover the range and `exact` true, whether or not any page in it is watched.
-- Setting pages in a view writable, read with write or write-combine, calls the listeners for the watched pages of that view with `exact` true.
+- Setting pages in a view writable, read with write or write-combine, calls the listeners for the watched pages of that view with `exact` true. A page watched while the title could not write it is not invalidated. Its watch is armed instead, so GPU written data stays valid until the first write after the change, which faults as above.
 - Writes through `GetWritablePhysicalSpan`, `StoreRelease32` and other writes through the host mapping at `base + 0x100000000` call no listener.
 
 A watch fires once. After it fires, the page stays unwatched in that view until `WatchPhysicalWrites` covers it again. A page watched in two views fires again on a write through the other view.

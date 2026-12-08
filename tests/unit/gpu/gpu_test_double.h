@@ -69,6 +69,11 @@ class TestSharedMemory final : public rex::gpu::SharedMemory {
       InitializeSparseHostGPUMemory(sparse_granularity_log2);
     }
   }
+  /** Shared memory on another title context, such as the kernel one with real write watches. */
+  TestSharedMemory(rex::IPhysicalMemory& memory, rex::IPhysicalWriteWatch& watch)
+      : SharedMemory(memory, watch) {
+    InitializeCommon();
+  }
 
   rex::u32 PageSizeLog2() const { return GetPageSizeLog2(); }
 

@@ -2065,7 +2065,7 @@ bool PhysicalHeap::Decommit(u32 address, u32 size) {
   std::lock_guard lock(memory_->watch_mutex_);
 
   // The callbacks run outside the heap locks, before either heap changes. A page that was read
-  // only when it became valid has no watch.
+  // only when it became valid has no armed watch, so call the listeners for the whole range.
   TriggerCallbacksLocked(address, size, true, true, true, true);
 
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
@@ -2090,7 +2090,8 @@ bool PhysicalHeap::Release(u32 base_address, u32* out_region_size) {
   if (parent_heap_->QueryRegionInfo(parent_base_address, &parent_info) && parent_info.state &&
       parent_info.allocation_base == (parent_base_address & ~(parent_heap_->GetPageSize() - 1)) &&
       QuerySize(base_address, &region_size)) {
-    // A page that was read only when it became valid has no watch.
+    // A page that was read only when it became valid has no armed watch, so call the listeners
+    // for the whole range.
     TriggerCallbacksLocked(base_address, region_size, true, true, true, true);
   }
 
@@ -2110,8 +2111,10 @@ bool PhysicalHeap::Protect(u32 address, u32 size, u32 protect, u32* old_protect)
 
   // Only invalidate when making writable again, not when marking a range immutable or no access.
   // Write-combine with read is writable, as in ToPageAccess. The callbacks run outside the heap
-  // locks, before either heap changes.
-  if (ToPageAccess(protect) == rex::memory::PageAccess::kReadWrite) {
+  // locks, before either heap changes. A page watched while the title could not write it is armed
+  // instead, so GPU written data in it stays valid until a CPU write.
+  const bool writable = ToPageAccess(protect) == rex::memory::PageAccess::kReadWrite;
+  if (writable) {
     TriggerCallbacksLocked(address, size, true, true, false);
   }
 
@@ -2135,13 +2138,56 @@ bool PhysicalHeap::Protect(u32 address, u32 size, u32 protect, u32* old_protect)
   }
   ObservePhysicalHeap();
 
+  // Armed first, ProtectLocked keeps these host pages read only, with no writable window.
+  if (writable) {
+    ArmPendingWatchesLocked(start_page_number, end_page_number);
+  }
   return BaseHeap::ProtectLocked(address, size, protect, nullptr);
+}
+
+bool PhysicalHeap::HasCommittedGuestPage(u32 host_page_number) const {
+  const u64 host_offset = GetHostAddressOffset();
+  const u64 host_start = static_cast<u64>(host_page_number) * system_page_size_;
+  const u64 host_end = host_start + system_page_size_;
+  if (host_end <= host_offset || page_table_.empty()) {
+    return false;
+  }
+  const u64 guest_page_first =
+      (std::max(host_start, host_offset) - host_offset) >> page_size_shift_;
+  const u64 guest_page_last =
+      std::min<u64>((host_end - 1 - host_offset) >> page_size_shift_, page_table_.size() - 1);
+  for (u64 page_number = guest_page_first; page_number <= guest_page_last; ++page_number) {
+    if (page_table_[page_number].state & kernel::kMemoryAllocationCommit) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void PhysicalHeap::ArmPendingWatchesLocked(u32 start_page_number, u32 end_page_number) {
+  // Every host page over the guest pages becomes writable with them.
+  const u64 host_byte_start =
+      (static_cast<u64>(start_page_number) << page_size_shift_) + GetHostAddressOffset();
+  const u64 host_byte_last =
+      ((static_cast<u64>(end_page_number) + 1) << page_size_shift_) - 1 + GetHostAddressOffset();
+  const u32 system_page_first = static_cast<u32>(host_byte_start / system_page_size_);
+  const u32 system_page_last =
+      std::min(static_cast<u32>(host_byte_last / system_page_size_), system_page_count_ - 1);
+  for (u32 i = system_page_first; i <= system_page_last; ++i) {
+    SystemPageFlagsBlock& page_flags_block = system_page_flags_[i >> 6];
+    const u64 page_flags_bit = static_cast<u64>(1) << (i & 63);
+    if (page_flags_block.notify_on_write_enable & page_flags_bit) {
+      page_flags_block.notify_on_invalidation |= page_flags_bit;
+      page_flags_block.notify_on_write_enable &= ~page_flags_bit;
+    }
+  }
 }
 
 /**
  * Enables write invalidation notifications for system pages.
  *
- * A page the title cannot write is left alone because access violations must reach the title there.
+ * A page the title cannot write keeps its host access because access violations must reach the
+ * title there. A committed one is marked, so a Protect that makes it writable arms its watch.
  *
  * @param physical_address Start of the physical range.
  * @param length Size of the range in bytes.
@@ -2201,16 +2247,18 @@ void PhysicalHeap::EnableAccessCallbacks(u32 physical_address, u32 length,
     // A host page larger than a guest page takes the access of every guest page in it.
     rex::memory::PageAccess current_page_access =
         page_size_ < system_page_size_
-            ? GetHostPageAccess(i)
+            ? GetHostPageGuestAccess(i)
             : ToPageAccess(page_table_[guest_page_number].current_protect);
     bool protect_system_page = false;
-    if (current_page_access != rex::memory::PageAccess::kNoAccess) {
-      if (enable_invalidation_notifications) {
-        if (current_page_access != rex::memory::PageAccess::kReadOnly &&
-            (page_flags_block.notify_on_invalidation & page_flags_bit) == 0) {
+    if (enable_invalidation_notifications) {
+      if (current_page_access == rex::memory::PageAccess::kReadWrite) {
+        if ((page_flags_block.notify_on_invalidation & page_flags_bit) == 0) {
           protect_system_page = true;
           page_flags_block.notify_on_invalidation |= page_flags_bit;
         }
+        page_flags_block.notify_on_write_enable &= ~page_flags_bit;
+      } else if (HasCommittedGuestPage(i)) {
+        page_flags_block.notify_on_write_enable |= page_flags_bit;
       }
     }
     if (protect_system_page) {
@@ -2387,6 +2435,7 @@ bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool 
       mask |= ~((static_cast<u64>(1) << ((system_page_last & 63) + 1)) - 1);
     }
     system_page_flags_[i].notify_on_invalidation &= mask;
+    system_page_flags_[i].notify_on_write_enable &= mask;
   }
 
   return any_watched;

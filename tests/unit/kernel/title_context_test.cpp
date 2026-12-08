@@ -21,6 +21,7 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/xam/achievement_manager.h>
 #include <rex/kernel/heap.h>
+#include <rex/memory/virtual_memory.h>
 #include <rex/title.h>
 
 #include "../kernel/kernel_fixture.h"
@@ -55,6 +56,36 @@ class PhysicalBlock {
 
  private:
   rex::kernel::GuestAddressSpace& memory_;
+  rex::u32 address_ = 0;
+  rex::u32 physical_ = 0;
+};
+
+constexpr rex::u32 kReadWrite = rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite;
+
+/** A read only 64 KiB block in the 0xA0000000 view, whose pages are whole host pages. */
+class ReadOnlyCachedBlock {
+ public:
+  static constexpr rex::u32 kSize = 0x10000;
+
+  explicit ReadOnlyCachedBlock(rex::kernel::GuestAddressSpace& memory)
+      : heap_(memory.LookupHeap(0xA0000000)) {
+    REQUIRE(heap_ != nullptr);
+    REQUIRE(heap_->Alloc(
+        kSize, kSize, rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit,
+        kReadWrite, true, &address_));
+    physical_ = memory.GetPhysicalAddress(address_);
+    REQUIRE(heap_->Protect(address_, kSize, rex::kernel::kMemoryProtectRead));
+  }
+  ~ReadOnlyCachedBlock() { heap_->Release(address_); }
+  ReadOnlyCachedBlock(const ReadOnlyCachedBlock&) = delete;
+  ReadOnlyCachedBlock& operator=(const ReadOnlyCachedBlock&) = delete;
+
+  rex::kernel::BaseHeap& Heap() { return *heap_; }
+  rex::u32 GetAddress() const { return address_; }
+  rex::u32 GetPhysical() const { return physical_; }
+
+ private:
+  rex::kernel::BaseHeap* heap_ = nullptr;
   rex::u32 address_ = 0;
   rex::u32 physical_ = 0;
 };
@@ -108,6 +139,26 @@ REX_TEST_CASE("write listener fires once per watch", "[kernel][title_context]") 
   context.WatchPhysicalWrites({block.GetPhysical(), 0x1000});
   REQUIRE(context.CopyToPhysical(block.GetPhysical(), data).has_value());
   CHECK(listener.calls.load() == 2);
+}
+
+REX_TEST_CASE("a protect to read write arms a block watched while read only",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::GuestAddressSpace& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  ReadOnlyCachedBlock block(memory);
+  CountingListener listener;
+  const rex::ScopeGuard handle = context.AddWriteListener(listener);
+  context.WatchPhysicalWrites({block.GetPhysical(), ReadOnlyCachedBlock::kSize});
+
+  // The protect keeps the data valid, and the first write after it calls the listeners.
+  REQUIRE(block.Heap().Protect(block.GetAddress(), ReadOnlyCachedBlock::kSize, kReadWrite));
+  CHECK(listener.calls.load() == 0);
+  CHECK(memory.HandleAccessViolation(memory.TranslateVirtual(block.GetAddress()), true) ==
+        rex::kernel::AccessViolationResult::kResumed);
+  CHECK(listener.calls.load() == 1);
+  CHECK(listener.last.address == block.GetPhysical());
+  CHECK(listener.last.length == static_cast<rex::u32>(rex::memory::GetPageSize()));
 }
 
 REX_TEST_CASE("release store seen by acquire load", "[kernel][title_context]") {

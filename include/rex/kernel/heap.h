@@ -531,8 +531,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    */
   bool Release(u32 base_address, u32* out_region_size = nullptr) override;
   /**
-   * Changes protection in the parent heap and in this heap, invalidating watched pages when the
-   * range becomes writable.
+   * Changes protection in the parent heap and in this heap. When the range becomes writable, it
+   * invalidates the watched pages and arms the pages watched while the title could not write them.
    *
    * @param protect MemoryProtectFlag bits.
    * @param old_protect Receives the previous protection.
@@ -591,10 +591,32 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   /** Number of host pages that cover the heap including host_address_offset_. */
   u32 system_page_count_;
 
+  /**
+   * Reports whether a guest page in a host page is committed.
+   *
+   * @param host_page_number Host page counted from the heap base, including the host offset.
+   */
+  bool HasCommittedGuestPage(u32 host_page_number) const;
+
+  /**
+   * Arms the watch of the host pages over a range of guest pages that were watched while the title
+   * could not write them. Called with the watch lock and the heap lock held, before ProtectLocked
+   * makes the guest pages writable, so the armed host pages go straight to read only.
+   *
+   * @param start_page_number First guest page of the range.
+   * @param end_page_number Last guest page of the range.
+   */
+  void ArmPendingWatchesLocked(u32 start_page_number, u32 end_page_number);
+
   /** Watch flags for 64 system pages. */
   struct SystemPageFlagsBlock {
     /** Set bits mark the pages whose writes trigger invalidation callbacks. */
     u64 notify_on_invalidation;
+    /**
+     * Set bits mark committed pages watched while the title could not write them. A Protect that
+     * makes them writable arms their watch.
+     */
+    u64 notify_on_write_enable;
   };
   /** Guarded by GuestAddressSpace::LockWatches(). */
   std::vector<SystemPageFlagsBlock> system_page_flags_;

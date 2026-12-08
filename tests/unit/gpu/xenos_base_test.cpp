@@ -20,16 +20,20 @@
 #include <utility>
 #include <vector>
 
+#include <rex/kernel/heap.h>
 #include <rex/logging/log_category.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/packet.h>
 
+#include "../kernel/kernel_fixture.h"
 #include "fake_driver_context.h"
 #include "fake_title_context.h"
 #include "gpu_test_double.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
 #include "gpu/xenos/shared_memory.h"
+#include "kernel/title_context.h"
+#include "kernel/title_state.h"
 #include "test_memory.h"
 
 namespace {
@@ -264,6 +268,46 @@ REX_TEST_CASE_METHOD(Fixture,
   const rex::u64 pages_before = shared.pages;
   REQUIRE(shared.RequestRange(kBlock, 64 * page));
   CHECK(shared.pages - pages_before == expected_pages);
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "GPU written data in a read only range stays valid until a CPU write after a "
+                     "protect to read write",
+                     "[gpu][xenos][shared_memory]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::GuestAddressSpace& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  // The 0xA0000000 view has 64 KiB pages, so the range is whole host pages on every host.
+  constexpr rex::u32 kSize = 0x10000;
+  constexpr rex::u32 kReadWrite =
+      rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite;
+  rex::kernel::BaseHeap* view = memory.LookupHeap(0xA0000000);
+  REQUIRE(view != nullptr);
+  rex::u32 address = 0;
+  REQUIRE(view->Alloc(kSize, kSize,
+                      rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit,
+                      kReadWrite, true, &address));
+  const rex::ScopeGuard release([&] { view->Release(address); });
+  REQUIRE(view->Protect(address, kSize, rex::kernel::kMemoryProtectRead));
+  const rex::u32 physical = memory.GetPhysicalAddress(address);
+
+  TestSharedMemory shared(context, context);
+  // A resolve into the read only range.
+  shared.RangeWrittenByGPU(physical, kSize);
+  REQUIRE(view->Protect(address, kSize, kReadWrite));
+  {
+    auto lock = shared.AcquireLock();
+    CHECK(shared.IsRangeValid(lock, physical, kSize));
+  }
+  REQUIRE(shared.RequestRange(physical, kSize));
+  CHECK(shared.uploads == 0);
+
+  CHECK(memory.HandleAccessViolation(memory.TranslateVirtual(address), true) ==
+        rex::kernel::AccessViolationResult::kResumed);
+  {
+    auto lock = shared.AcquireLock();
+    CHECK_FALSE(shared.IsRangeValid(lock, physical, kSize));
+  }
 }
 
 REX_TEST_CASE_METHOD(Fixture, "RequestRange uploads the pages RequestRanges uploads for one range",

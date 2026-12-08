@@ -159,7 +159,7 @@ See `GuestMemory` in the API reference for the signatures.
 - `Free` needs the first address of an allocation.
 - `Protect` needs a non empty range inside one allocation with every page committed. It sets every page from the one that holds the first byte to the one that holds the last byte, in the page size of the heap.
 - In a physical view, a release or a decommit first calls the write listeners for the whole range, whether or not any page in it is watched.
-- In a physical view, a `Protect` to a writable access (read with write or write-combine) first calls the write listeners of the watched pages in the range.
+- In a physical view, a `Protect` to a writable access (read with write or write-combine) first calls the write listeners of the watched pages in the range. Pages watched while they were read only or no access are armed instead, so the first write after the `Protect` calls the listeners.
 
 ### From Any Thread {#from-any-thread}
 
