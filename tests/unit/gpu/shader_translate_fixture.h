@@ -16,6 +16,7 @@
 #include <bit>
 #include <cstring>
 #include <memory>
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -39,6 +40,8 @@ struct SPIRVTranslateOptions {
   std::optional<rex::u64> modification;
   /** All features on when empty. */
   std::optional<rex::gpu::SPIRVShaderTranslator::Features> features;
+  /** Changes the chosen modification when set. */
+  std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit_modification;
 };
 
 /** A translator, an analyzed shader and its translation, built once and translated many times. */
@@ -50,13 +53,16 @@ class PreparedSPIRV {
     rex::string::StringBuffer disassembly;
     shader_.AnalyzeUcode(disassembly, "");
     const rex::u32 register_count = shader_.GetDynamicAddressableRegisterCount(2);
-    const rex::u64 modification =
+    rex::gpu::SPIRVShaderTranslator::Modification modification(
         options.modification
             ? *options.modification
             : (options.type == rex::xenos::ShaderType::kVertex
                    ? translator_.GetDefaultVertexShaderModification(register_count)
-                   : translator_.GetDefaultPixelShaderModification(register_count));
-    translation_ = shader_.GetOrCreateTranslation(modification);
+                   : translator_.GetDefaultPixelShaderModification(register_count)));
+    if (options.edit_modification) {
+      options.edit_modification(modification);
+    }
+    translation_ = shader_.GetOrCreateTranslation(modification.value);
   }
 
   PreparedSPIRV(const PreparedSPIRV&) = delete;

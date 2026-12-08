@@ -15,6 +15,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <set>
 #include <span>
 #include <string>
@@ -28,7 +29,10 @@
 #include <rex/xenos/ucode.h>
 
 #include "gpu/xenos/pipeline/shader/spirv.h"
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "shader_translate_fixture.h"
+#include "ucode_corpus.h"
 
 namespace {
 
@@ -204,24 +208,24 @@ std::set<u32> SampleMask2xSample1Sources(const std::vector<u32>& words) {
 }
 
 /**
- * Reports whether every path from the start of the function that ends the fragment shader interlock
- * passes through its begin first.
+ * Reports whether every path from the start of the first function with an instruction that the
+ * predicate accepts passes through the fragment shader interlock begin before that instruction.
  */
-bool InterlockBeginDominatesEnd(const std::vector<u32>& words) {
+bool InterlockBeginDominates(const std::vector<u32>& words,
+                             const std::function<bool(u32 opcode)>& is_target) {
   constexpr u32 kOpFunction = 54;
   constexpr u32 kOpLabel = 248;
   constexpr u32 kOpBranch = 249;
   constexpr u32 kOpBranchConditional = 250;
   constexpr u32 kOpSwitch = 251;
   constexpr u32 kOpBeginInvocationInterlock = 5364;
-  constexpr u32 kOpEndInvocationInterlock = 5365;
 
   struct Function {
     u32 entry = 0;
     std::unordered_map<u32, std::vector<u32>> successors;
     u32 begin_block = 0;
-    u32 end_block = 0;
-    bool begin_before_end_in_block = false;
+    u32 target_block = 0;
+    bool begin_before_target_in_block = false;
   };
   std::vector<Function> functions;
   u32 label = 0;
@@ -250,27 +254,29 @@ bool InterlockBeginDominatesEnd(const std::vector<u32>& words) {
       }
     } else if (opcode == kOpBeginInvocationInterlock) {
       functions.back().begin_block = label;
-    } else if (opcode == kOpEndInvocationInterlock) {
-      functions.back().end_block = label;
-      functions.back().begin_before_end_in_block = functions.back().begin_block == label;
+    } else if (!functions.empty() && !functions.back().target_block && is_target(opcode)) {
+      functions.back().target_block = label;
+      functions.back().begin_before_target_in_block = functions.back().begin_block == label;
     }
     i += count;
   }
   for (const Function& function : functions) {
-    if (!function.end_block) {
+    if (!function.target_block) {
       continue;
     }
-    REQUIRE(function.begin_block);
-    if (function.begin_block == function.end_block) {
-      return function.begin_before_end_in_block;
+    if (!function.begin_block) {
+      return false;
     }
-    // Look for the end's block without going through the begin's.
+    if (function.begin_block == function.target_block) {
+      return function.begin_before_target_in_block;
+    }
+    // Look for the target's block without going through the begin's.
     std::set<u32> visited{function.entry};
     std::vector<u32> pending{function.entry};
     while (!pending.empty()) {
       const u32 block = pending.back();
       pending.pop_back();
-      if (block == function.end_block) {
+      if (block == function.target_block) {
         return false;
       }
       if (block == function.begin_block) {
@@ -286,8 +292,37 @@ bool InterlockBeginDominatesEnd(const std::vector<u32>& words) {
     }
     return true;
   }
-  FAIL("no interlock end");
+  FAIL("no target instruction");
   return false;
+}
+
+/**
+ * Reports whether every path from the start of the function that ends the fragment shader interlock
+ * passes through its begin first.
+ */
+bool InterlockBeginDominatesEnd(const std::vector<u32>& words) {
+  constexpr u32 kOpEndInvocationInterlock = 5365;
+  return InterlockBeginDominates(words,
+                                 [](u32 opcode) { return opcode == kOpEndInvocationInterlock; });
+}
+
+/** Reports whether the first image sample instruction is after the interlock begin. */
+bool InterlockBeginDominatesImageSample(const std::vector<u32>& words) {
+  return InterlockBeginDominates(words, [](u32 opcode) {
+    switch (static_cast<spv::Op>(opcode)) {
+      case spv::OpImageSampleImplicitLod:
+      case spv::OpImageSampleExplicitLod:
+      case spv::OpImageSampleDrefImplicitLod:
+      case spv::OpImageSampleDrefExplicitLod:
+      case spv::OpImageSampleProjImplicitLod:
+      case spv::OpImageSampleProjExplicitLod:
+      case spv::OpImageSampleProjDrefImplicitLod:
+      case spv::OpImageSampleProjDrefExplicitLod:
+        return true;
+      default:
+        return false;
+    }
+  });
 }
 
 struct PhiCheck {
@@ -438,6 +473,31 @@ std::vector<u32> TranslateInterlockColor0(bool demote_to_helper_invocation) {
   ucode[3] = (1 << 15) | (0b1111 << 16);
   ucode[5] = (kMax << 24) | (u32{0b111} << 29);
   return Translate(ucode, rex::xenos::ShaderType::kPixel, true, demote_to_helper_invocation);
+}
+
+/** As TranslateInterlockColor0, with the default modification changed by edit. */
+std::vector<u32> TranslateInterlockColor0(
+    bool demote_to_helper_invocation,
+    const std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)>& edit) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 15) | (0b1111 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  rex::test::SPIRVTranslateOptions options;
+  options.fsi = true;
+  options.demote_to_helper_invocation = demote_to_helper_invocation;
+  options.edit_modification = edit;
+  return rex::test::TranslateSPIRV(ucode, options);
+}
+
+/** Translates the corpus pixel shader of 1 tfetch and 8 ALU for the interlock. */
+std::vector<u32> TranslateInterlockFetch(
+    const std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)>& edit) {
+  rex::test::SPIRVTranslateOptions options;
+  options.fsi = true;
+  options.edit_modification = edit;
+  return rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 8), options);
 }
 
 /**
@@ -929,4 +989,72 @@ REX_TEST_CASE("Only host render target modifications ask for sample rate shading
   CHECK_FALSE(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, true, false));
   modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kEarlyHint;
   CHECK_FALSE(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, false, false));
+}
+
+REX_TEST_CASE("The FSI view of the pixel modification shares the common fields", "[gpu]") {
+  rex::gpu::SPIRVShaderTranslator::Modification modification;
+  modification.pixel.interpolator_mask = 0x8421;
+  modification.pixel.interpolators_centroid = 0x0180;
+  modification.pixel.dynamic_addressable_register_count = 0xA5;
+  modification.pixel.param_gen_enable = 1;
+  modification.pixel.param_gen_interpolator = 0b1010;
+  modification.pixel.param_gen_point = 1;
+  CHECK(modification.pixel_interlock.interpolator_mask == 0x8421);
+  CHECK(modification.pixel_interlock.interpolators_centroid == 0x0180);
+  CHECK(modification.pixel_interlock.dynamic_addressable_register_count == 0xA5);
+  CHECK(modification.pixel_interlock.param_gen_enable == 1);
+  CHECK(modification.pixel_interlock.param_gen_interpolator == 0b1010);
+  CHECK(modification.pixel_interlock.param_gen_point == 1);
+  CHECK(modification.pixel_interlock.depth_stencil_off == 0);
+
+  rex::gpu::SPIRVShaderTranslator::Modification depth_stencil_off;
+  depth_stencil_off.pixel_interlock.depth_stencil_off = 1;
+  CHECK(depth_stencil_off.value == rex::u64{1} << 46);
+}
+
+REX_TEST_CASE("The interlock encoder sets depth and stencil off from the draw state", "[gpu]") {
+  rex::gpu::SPIRVShaderTranslator::Modification modification;
+  modification.pixel.interpolator_mask = 0x00FF;
+  modification.pixel.dynamic_addressable_register_count = 7;
+  const rex::u64 common = modification.value;
+  // The fields shared with host render targets, below depth_stencil_off.
+  constexpr rex::u64 kCommonMask = (rex::u64{1} << 46) - 1;
+  rex::gpu::draw_state::InterlockPixelShaderState state;
+  state.depth_stencil_off = true;
+  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  CHECK(modification.pixel_interlock.depth_stencil_off == 1);
+  CHECK((modification.value & kCommonMask) == common);
+  state.depth_stencil_off = false;
+  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  CHECK(modification.pixel_interlock.depth_stencil_off == 0);
+  CHECK((modification.value & kCommonMask) == common);
+}
+
+REX_TEST_CASE("An FSI draw without depth and stencil samples textures before the interlock",
+              "[gpu]") {
+  const std::vector<u32> generic = TranslateInterlockFetch({});
+  const std::vector<u32> off =
+      TranslateInterlockFetch([](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+        modification.pixel_interlock.depth_stencil_off = 1;
+      });
+  CHECK(InterlockBeginDominatesImageSample(generic));
+  CHECK_FALSE(InterlockBeginDominatesImageSample(off));
+  CHECK(InterlockBeginDominatesEnd(off));
+  const PhiCheck phis = CheckPhis(off);
+  CHECK(phis.undominated_incoming == 0);
+  CHECK(phis.unused == 0);
+  // The early path's quad check and the depth test's derivative are gone.
+  CHECK(CountOpcode(generic, spv::OpDPdxFine) == 1);
+  CHECK(CountOpcode(off, spv::OpDPdxFine) == 0);
+  CHECK(CountOpcode(generic, spv::OpDPdxCoarse) - CountOpcode(off, spv::OpDPdxCoarse) == 1);
+  for (bool demote : {false, true}) {
+    INFO("demote to helper invocation " << demote);
+    const std::vector<u32> color0 =
+        TranslateInterlockColor0(demote, [](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+          m.pixel_interlock.depth_stencil_off = 1;
+        });
+    CHECK(InterlockBeginDominatesEnd(color0));
+    CHECK(CheckPhis(color0).undominated_incoming == 0);
+    CHECK(CheckPhis(color0).unused == 0);
+  }
 }

@@ -739,6 +739,12 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
       modification.pixel.rt0_premultiply_color_by_source_alpha = premultiply.color;
       modification.pixel.rt0_premultiply_alpha_by_source_alpha = premultiply.alpha;
     }
+  } else {
+    SPIRVShaderTranslator::SetInterlockPixelModification(
+        modification,
+        draw_state::GetInterlockPixelShaderState(
+            regs, normalized_depth_control,
+            draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets())));
   }
 
   return modification;

@@ -761,8 +761,10 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
             const_uint_0_);
       }
     } else {
-      FSIDepthStencilTest(msaa_samples,
-                          fsi_pixel_potentially_killed || (color_targets_written & 0b1));
+      if (!FSIIsDepthStencilOff()) {
+        FSIDepthStencilTest(msaa_samples,
+                            fsi_pixel_potentially_killed || (color_targets_written & 0b1));
+      }
       if (color_targets_written) {
         color_write_depth_stencil_condition = builder_->createBinOp(
             spv::OpINotEqual, type_bool, main_fsi_sample_mask_, const_uint_0_);
@@ -1296,6 +1298,11 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
 
     builder_->createNoResultOp(spv::OpEndInvocationInterlockEXT);
   }
+}
+
+void SPIRVShaderTranslator::SetInterlockPixelModification(
+    Modification& modification, const draw_state::InterlockPixelShaderState& state) {
+  modification.pixel_interlock.depth_stencil_off = static_cast<u32>(state.depth_stencil_off);
 }
 
 spv::Id SPIRVShaderTranslator::LoadMSAASamplesFromFlags() {

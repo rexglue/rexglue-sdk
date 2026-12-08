@@ -28,6 +28,10 @@
 
 namespace rex::gpu {
 
+namespace draw_state {
+struct InterlockPixelShaderState;
+}  // namespace draw_state
+
 class SPIRVShaderTranslator : public ShaderTranslator {
  public:
   union Modification {
@@ -82,6 +86,20 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 rt0_premultiply_color_by_source_alpha : 1;
       u32 rt0_premultiply_alpha_by_source_alpha : 1;
     } pixel;
+    /**
+     * Pixel modification on the fragment shader interlock. The fields after param_gen_point reuse
+     * host render target fields of pixel, and 0 in them selects the generic shader.
+     */
+    struct PixelShaderInterlockModification {
+      u32 interpolator_mask : xenos::kMaxInterpolators;
+      u32 interpolators_centroid : xenos::kMaxInterpolators;
+      u32 dynamic_addressable_register_count : 8;
+      u32 param_gen_enable : 1;
+      u32 param_gen_interpolator : 4;
+      u32 param_gen_point : 1;
+      /** Begins the interlock after the shader and has no depth and stencil test. */
+      u32 depth_stencil_off : 1;
+    } pixel_interlock;
     u64 value = 0;
 
     explicit Modification(u64 modification_value = 0) : value(modification_value) {
@@ -410,6 +428,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     return depth_stencil_mode == Modification::DepthStencilMode::kFloat24Truncating ||
            depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
   }
+
+  /** Specializes an interlock pixel shader modification for the draw state. */
+  static void SetInterlockPixelModification(Modification& modification,
+                                            const draw_state::InterlockPixelShaderState& state);
 
   /**
    * Converts a color value clamped to [0, 31.875] to 7e3 float with zeros in bits 10:31,
@@ -880,11 +902,16 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                           spv::Id is_all_signed);
 
   spv::Id LoadMSAASamplesFromFlags();
+  /** Reports whether the modification has no depth and stencil test. */
+  bool FSIIsDepthStencilOff() const {
+    REX_ASSERT(edram_fragment_shader_interlock_);
+    return GetSPIRVShaderModification().pixel_interlock.depth_stencil_off != 0;
+  }
   /** Reports whether the depth and stencil test runs early. */
   bool FSIIsDepthStencilEarly() const {
     REX_ASSERT(edram_fragment_shader_interlock_);
     return !is_depth_only_fragment_shader_ && !GetCurrentShader().IsDepthWritten() &&
-           !GetCurrentShader().GetMemExportEMWritten();
+           !GetCurrentShader().GetMemExportEMWritten() && !FSIIsDepthStencilOff();
   }
   /**
    * On the Xenos 2x MSAA doubles the storage height and 4x MSAA doubles the storage width. Vulkan
