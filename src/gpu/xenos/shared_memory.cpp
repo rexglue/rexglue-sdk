@@ -424,20 +424,20 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     return true;
   }
 
-  std::vector<std::pair<u32, u32>> merged_ranges;
-  merged_ranges.reserve(non_empty_count);
+  merged_ranges_.clear();
+  merged_ranges_.reserve(non_empty_count);
   for (size_t i = 0; i < count; ++i) {
     if (ranges[i].second) {
-      merged_ranges.push_back(ranges[i]);
+      merged_ranges_.push_back(ranges[i]);
     }
   }
   std::sort(
-      merged_ranges.begin(), merged_ranges.end(),
+      merged_ranges_.begin(), merged_ranges_.end(),
       [](const std::pair<u32, u32>& a, const std::pair<u32, u32>& b) { return a.first < b.first; });
   size_t merged_write = 0;
-  for (size_t i = 1; i < merged_ranges.size(); ++i) {
-    std::pair<u32, u32>& range_previous = merged_ranges[merged_write];
-    const std::pair<u32, u32>& range_current = merged_ranges[i];
+  for (size_t i = 1; i < merged_ranges_.size(); ++i) {
+    std::pair<u32, u32>& range_previous = merged_ranges_[merged_write];
+    const std::pair<u32, u32>& range_current = merged_ranges_[i];
     u64 previous_end =
         static_cast<u64>(range_previous.first) + static_cast<u64>(range_previous.second);
     u64 current_start = static_cast<u64>(range_current.first);
@@ -448,12 +448,12 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
             static_cast<u32>(current_end - static_cast<u64>(range_previous.first));
       }
     } else {
-      merged_ranges[++merged_write] = range_current;
+      merged_ranges_[++merged_write] = range_current;
     }
   }
-  merged_ranges.resize(merged_write + 1);
+  merged_ranges_.resize(merged_write + 1);
 
-  return UploadMergedRanges(merged_ranges.data(), merged_ranges.size(), count);
+  return UploadMergedRanges(merged_ranges_.data(), merged_ranges_.size(), count);
 }
 
 bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t merged_count,
