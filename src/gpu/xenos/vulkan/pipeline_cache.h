@@ -369,7 +369,6 @@ class VulkanPipelineCache {
   bool CreatePipeline(const PipelineCreationArguments& creation_arguments,
                       VkShaderModule fragment_shader_override = VK_NULL_HANDLE);
   void CreationThread(size_t thread_index);
-  void CreateQueuedPipelinesOnProcessorThread();
   void ProcessDeferredPipelineDestructions(bool force_all);
 
   VulkanCommandProcessor& command_processor_;

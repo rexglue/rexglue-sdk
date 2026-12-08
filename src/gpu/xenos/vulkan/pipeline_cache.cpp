@@ -543,33 +543,6 @@ void VulkanPipelineCache::EndSubmission() {
     storage_.pipeline_file_flush_needed = false;
   }
 
-  if (!creation_threads_.empty()) {
-    bool startup_loading = false;
-    {
-      std::lock_guard<std::mutex> lock(creation_request_lock_);
-      startup_loading = startup_loading_;
-    }
-    if (startup_loading) {
-      creation_request_cond_.notify_one();
-    } else {
-      CreateQueuedPipelinesOnProcessorThread();
-      bool await_creation_completion_event;
-      {
-        std::lock_guard<std::mutex> lock(creation_request_lock_);
-        // The queue is empty here, so only in flight worker creation is checked.
-        await_creation_completion_event = creation_threads_busy_ != 0;
-        if (await_creation_completion_event) {
-          creation_completion_event_->Reset();
-          creation_completion_set_event_ = true;
-        }
-      }
-      if (await_creation_completion_event) {
-        creation_request_cond_.notify_one();
-        rex::platform::Wait(creation_completion_event_.get(), false);
-      }
-    }
-  }
-
   ProcessDeferredPipelineDestructions(false);
 }
 
@@ -3207,36 +3180,6 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
       --creation_threads_busy_;
-    }
-  }
-}
-
-void VulkanPipelineCache::CreateQueuedPipelinesOnProcessorThread() {
-  REX_ASSERT(!creation_threads_.empty());
-  while (true) {
-    PipelineCreationArguments creation_arguments;
-    {
-      std::lock_guard<std::mutex> lock(creation_request_lock_);
-      if (creation_queue_.empty()) {
-        break;
-      }
-      creation_arguments = creation_queue_.top();
-      creation_queue_.pop();
-    }
-    bool created = CreatePipeline(creation_arguments);
-    if (created) {
-      REX_PERF_INC("pipelines_created_on_gpu_thread");
-    } else {
-      bool has_placeholder =
-          creation_arguments.pipeline->second.is_placeholder.load(std::memory_order_acquire);
-      VkPipeline pipeline =
-          creation_arguments.pipeline->second.pipeline.load(std::memory_order_acquire);
-      if (has_placeholder && pipeline != VK_NULL_HANDLE) {
-        creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
-      } else {
-        creation_arguments.pipeline->second.pipeline.store(VK_NULL_HANDLE,
-                                                           std::memory_order_release);
-      }
     }
   }
 }
