@@ -2170,8 +2170,8 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
     if (!skipped_incomplete_frame_logged) {
       skipped_incomplete_frame_logged = true;
       REXGPU_WARN(
-          "Skipping Vulkan frame presentation due to async placeholder draw "
-          "usage in this frame");
+          "Skipping Vulkan frame presentation because the frame skipped draws whose "
+          "pipelines were still being created");
     }
     REX_PERF_INC("frames_skipped_incomplete");
     EndSubmission(true);
