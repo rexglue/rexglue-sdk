@@ -392,6 +392,32 @@ bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile& regs, u32 normali
   return uses_constant_alpha && !uses_constant_color;
 }
 
+InterlockPixelShaderState GetInterlockPixelShaderState(
+    const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    u32 normalized_color_mask) {
+  InterlockPixelShaderState state;
+  state.depth_stencil_off =
+      !normalized_depth_control.z_enable && !normalized_depth_control.stencil_enable;
+  xenos::MSAASamples msaa_samples = regs.Get<xenos::reg::RB_SURFACE_INFO>().msaa_samples;
+  if (msaa_samples <= xenos::MSAASamples::k4X) {
+    state.msaa_samples = msaa_samples;
+  }
+  for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    if (!((normalized_color_mask >> (4 * i)) & 0b1111)) {
+      continue;
+    }
+    state.written_mask |= static_cast<u32>(1) << i;
+    state.formats[i] =
+        regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i])
+            .color_format;
+    if ((regs[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]] & kInterlockBlendControlMask) !=
+        kInterlockBlendControlDisabled) {
+      state.no_blending = false;
+    }
+  }
+  return state;
+}
+
 MinMaxSourceAlphaPremultiply GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs) {
   auto blend_control =
       regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
