@@ -154,6 +154,7 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `shared_memory_upload_bytes` | GPU, both drivers | Bytes of guest memory uploaded to the GPU copy of guest memory |
 | `shared_memory_upload_ranges` | GPU, both drivers | Ranges of those uploads |
 | `shared_memory_write_invalidations` | GPU, both drivers | CPU writes that invalidated pages of the GPU copy of guest memory |
+| `shared_memory_write_faults` | GPU, both drivers | CPU write faults on watched pages that invalidated the GPU copy of guest memory |
 | `vertex_fetch_range_requests` | GPU, both drivers | Requests of vertex buffer ranges for draws |
 | `pipelines_created_on_gpu_thread` | GPU, both drivers | Pipelines created on the command processor thread while it waits for them. Pipelines loaded from the pipeline storage at startup are not counted |
 | `gpu_submissions` | GPU, both drivers | Submissions to the GPU queue |

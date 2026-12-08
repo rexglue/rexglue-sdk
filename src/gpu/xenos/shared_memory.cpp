@@ -589,6 +589,10 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
   }
 
   REX_PERF_INC("shared_memory_write_invalidations");
+  // Only an access violation passes an inexact range.
+  if (!exact_range) {
+    REX_PERF_INC("shared_memory_write_faults");
+  }
   for (u32 i = block_first; i <= block_last; ++i) {
     u64 invalidate_bits = UINT64_MAX;
     if (i == block_first) {
