@@ -41,6 +41,7 @@
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
 #include "gpu/xenos/primitive_processor.h"
+#include "gpu/xenos/submission_release_queue.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/render_target_cache.h"
 #include "gpu/xenos/vulkan/shader.h"
@@ -409,9 +410,8 @@ class VulkanPipelineCache {
   std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
 
   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
-  /** Pairs of submission index and pipeline. */
-  std::deque<std::pair<u64, VkPipeline>> deferred_destroy_pipelines_;
-  std::mutex deferred_destroy_lock_;
+  /** Placeholders replaced on creation threads, destroyed once no submission uses them. */
+  SubmissionReleaseQueue<VkPipeline> replaced_placeholder_pipelines_;
 
   void StorageWriteThread();
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;

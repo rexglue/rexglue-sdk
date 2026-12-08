@@ -3145,9 +3145,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
   } else {
     creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
     if (was_placeholder && old_pipeline != VK_NULL_HANDLE) {
-      std::lock_guard<std::mutex> lock(deferred_destroy_lock_);
-      deferred_destroy_pipelines_.emplace_back(command_processor_.GetCurrentSubmission(),
-                                               old_pipeline);
+      replaced_placeholder_pipelines_.Add(old_pipeline);
     }
   }
 
@@ -3227,26 +3225,13 @@ void VulkanPipelineCache::CreateQueuedPipelinesOnProcessorThread() {
 }
 
 void VulkanPipelineCache::ProcessDeferredPipelineDestructions(bool force_all) {
-  std::vector<VkPipeline> pipelines_to_destroy;
-  u64 completed_submission = command_processor_.GetCompletedSubmission();
-  {
-    std::lock_guard<std::mutex> lock(deferred_destroy_lock_);
-    if (deferred_destroy_pipelines_.empty()) {
-      return;
-    }
-    auto it = deferred_destroy_pipelines_.begin();
-    while (it != deferred_destroy_pipelines_.end()) {
-      if (force_all || it->first <= completed_submission) {
-        pipelines_to_destroy.push_back(it->second);
-        it = deferred_destroy_pipelines_.erase(it);
-      } else if (!force_all) {
-        // The queue is sorted by submission index.
-        break;
-      } else {
-        ++it;
-      }
-    }
+  if (!force_all) {
+    // Called while the submission that may have bound the placeholders is still open.
+    replaced_placeholder_pipelines_.Stamp(command_processor_.GetCurrentSubmission());
   }
+  std::vector<VkPipeline> pipelines_to_destroy;
+  replaced_placeholder_pipelines_.TakeReleasable(command_processor_.GetCompletedSubmission(),
+                                                 force_all, pipelines_to_destroy);
   if (pipelines_to_destroy.empty()) {
     return;
   }
