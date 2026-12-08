@@ -513,11 +513,25 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
       creation_threads_.push_back(std::move(creation_thread));
     }
 
+    // With the dynamic depth bias the runtime key has no bias, so stored biased keys are loaded as
+    // that key. Storage from a dynamic device has zero bias, so a device without it misses those.
+    const bool normalize_depth_bias =
+        !edram_rov_used && command_processor_.GetD3D12Provider().IsDynamicDepthBiasSupported();
     size_t pipelines_created = 0;
     for (const PipelineStoredDescription& pipeline_stored_description :
          pipeline_stored_descriptions) {
-      const PipelineDescription& pipeline_description = pipeline_stored_description.description;
-      auto found_range = pipelines_.equal_range(pipeline_stored_description.description_hash);
+      PipelineDescription normalized_description{};
+      u64 description_hash = pipeline_stored_description.description_hash;
+      if (normalize_depth_bias) {
+        std::memcpy(&normalized_description, &pipeline_stored_description.description,
+                    sizeof(normalized_description));
+        normalized_description.depth_bias = 0;
+        normalized_description.depth_bias_slope_scaled = 0.0f;
+        description_hash = XXH3_64bits(&normalized_description, sizeof(normalized_description));
+      }
+      const PipelineDescription& pipeline_description =
+          normalize_depth_bias ? normalized_description : pipeline_stored_description.description;
+      auto found_range = pipelines_.equal_range(description_hash);
       bool pipeline_found = false;
       for (auto it = found_range.first; it != found_range.second; ++it) {
         Pipeline* found_pipeline = it->second.get();
@@ -603,8 +617,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
               : pipeline_runtime_description.description.depth_write != 0;
       new_pipeline->priority = pipeline_priority::CalculatePipelinePriority(
           bound_rts, shader_writes_color_targets, shader_writes_depth);
-      pipelines_.emplace(pipeline_stored_description.description_hash,
-                         std::move(new_pipeline_owner));
+      pipelines_.emplace(description_hash, std::move(new_pipeline_owner));
       REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
       if (!creation_threads_.empty()) {
         {
@@ -1313,8 +1326,9 @@ bool PipelineCache::GetCurrentStateDescription(
     cull_front = false;
     cull_back = false;
   }
-  // With ROV the depth bias is applied in the pixel shader, as MSAA needs per sample depth.
-  if (!edram_rov_used) {
+  // With ROV the depth bias is applied in the pixel shader, as MSAA needs per sample depth. With
+  // the dynamic depth bias, the command processor sets it and the key keeps zero.
+  if (!edram_rov_used && !command_processor_.GetD3D12Provider().IsDynamicDepthBiasSupported()) {
     const draw_state::D3D10DepthBias depth_bias =
         draw_state::GetD3D10DepthBias(regs, primitive_polygonal);
     description_out.depth_bias = depth_bias.constant;
@@ -2576,6 +2590,9 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
       static_cast<f32>(std::max(render_target_cache_.GetDrawResolutionScaleX(),
                                 render_target_cache_.GetDrawResolutionScaleY()));
   state_desc.RasterizerState.DepthClipEnable = description.depth_clip ? TRUE : FALSE;
+  if (!edram_rov_used && command_processor_.GetD3D12Provider().IsDynamicDepthBiasSupported()) {
+    state_desc.Flags |= D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS;
+  }
   u32 msaa_sample_count = static_cast<u32>(1) << static_cast<u32>(description.host_msaa_samples);
   if (edram_rov_used) {
     REX_ASSERT(msaa_sample_count == 1 || msaa_sample_count == 4);

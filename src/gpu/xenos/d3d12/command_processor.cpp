@@ -732,6 +732,8 @@ void D3D12CommandProcessor::SetExternalPipeline(ID3D12PipelineState* pipeline) {
     current_external_pipeline_ = pipeline;
     current_guest_pipeline_ = nullptr;
     deferred_command_list_.D3DSetPipelineState(pipeline);
+    // The dynamic depth bias may not survive a pipeline without the flag.
+    ff_depth_bias_update_needed_ = true;
   }
 }
 
@@ -3155,6 +3157,7 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     ff_scissor_update_needed_ = true;
     ff_blend_factor_update_needed_ = true;
     ff_stencil_ref_update_needed_ = true;
+    ff_depth_bias_update_needed_ = true;
     viewport_cache_valid_ = false;
     current_guest_pipeline_ = nullptr;
     current_external_pipeline_ = nullptr;
@@ -3447,6 +3450,28 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
                                                               ff_stencil_ref_back_);
       }
       ff_stencil_ref_update_needed_ = false;
+    }
+
+    // Guest pipelines have the dynamic depth bias flag here, and the pipeline is already bound.
+    if (GetD3D12Provider().IsDynamicDepthBiasSupported()) {
+      const draw_state::D3D10DepthBias depth_bias =
+          draw_state::GetD3D10DepthBias(regs, primitive_polygonal);
+      const f32 depth_bias_constant = static_cast<f32>(depth_bias.constant);
+      // The values the pipeline cache bakes without the dynamic depth bias.
+      const f32 depth_bias_slope_scaled =
+          depth_bias.slope_scaled *
+          static_cast<f32>(std::max(render_target_cache_->GetDrawResolutionScaleX(),
+                                    render_target_cache_->GetDrawResolutionScaleY()));
+      ff_depth_bias_update_needed_ |=
+          std::bit_cast<u32>(ff_depth_bias_) != std::bit_cast<u32>(depth_bias_constant) ||
+          std::bit_cast<u32>(ff_depth_bias_slope_scaled_) !=
+              std::bit_cast<u32>(depth_bias_slope_scaled);
+      if (ff_depth_bias_update_needed_) {
+        ff_depth_bias_ = depth_bias_constant;
+        ff_depth_bias_slope_scaled_ = depth_bias_slope_scaled;
+        deferred_command_list_.D3DRSSetDepthBias(ff_depth_bias_, 0.0f, ff_depth_bias_slope_scaled_);
+        ff_depth_bias_update_needed_ = false;
+      }
     }
   }
 }

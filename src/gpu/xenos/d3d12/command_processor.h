@@ -654,10 +654,14 @@ class D3D12CommandProcessor : public CommandProcessor {
   f32 ff_blend_factor_[4];
   u32 ff_stencil_ref_;
   u32 ff_stencil_ref_back_ = 0;
+  /** Set through the command list only with the dynamic depth bias. */
+  f32 ff_depth_bias_ = 0.0f;
+  f32 ff_depth_bias_slope_scaled_ = 0.0f;
   bool ff_viewport_update_needed_;
   bool ff_scissor_update_needed_;
   bool ff_blend_factor_update_needed_;
   bool ff_stencil_ref_update_needed_;
+  bool ff_depth_bias_update_needed_ = true;
 
   /**
    * The bound pipeline is either a pipeline cache graphics pipeline, possibly with deferred
