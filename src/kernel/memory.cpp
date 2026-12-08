@@ -2296,44 +2296,16 @@ bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool 
     return false;
   }
 
-  if (virtual_address < heap_base_) {
-    if (heap_base_ - virtual_address >= length) {
-      return false;
-    }
-    length -= heap_base_ - virtual_address;
-    virtual_address = heap_base_;
-  }
-  u32 heap_relative_address = virtual_address - heap_base_;
-  if (heap_relative_address >= heap_size_) {
+  u32 system_page_first;
+  u32 system_page_last;
+  if (!GetSystemPageRange(virtual_address, length, &system_page_first, &system_page_last)) {
     return false;
   }
-  length = std::min(length, heap_size_ - heap_relative_address);
-  if (length == 0) {
-    return false;
-  }
-
-  u32 system_page_first = (heap_relative_address + GetHostAddressOffset()) / system_page_size_;
-  u32 system_page_last =
-      (heap_relative_address + length - 1 + GetHostAddressOffset()) / system_page_size_;
-  system_page_last = std::min(system_page_last, system_page_count_ - 1);
-  REX_ASSERT(system_page_first <= system_page_last);
   u32 block_index_first = system_page_first >> 6;
   u32 block_index_last = system_page_last >> 6;
 
-  bool any_watched = false;
-  for (u32 i = block_index_first; i <= block_index_last; ++i) {
-    u64 block = system_page_flags_[i].notify_on_invalidation;
-    if (i == block_index_first) {
-      block &= ~((static_cast<u64>(1) << (system_page_first & 63)) - 1);
-    }
-    if (i == block_index_last && (system_page_last & 63) != 63) {
-      block &= (static_cast<u64>(1) << ((system_page_last & 63) + 1)) - 1;
-    }
-    if (block) {
-      any_watched = true;
-      break;
-    }
-  }
+  const bool any_watched = AnySystemPageFlag(&SystemPageFlagsBlock::notify_on_invalidation,
+                                             system_page_first, system_page_last);
   if (!any_watched &&
       (!invalidate_unwatched || memory_->physical_memory_invalidation_callbacks_.empty())) {
     return false;
@@ -2439,6 +2411,62 @@ bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool 
   }
 
   return any_watched;
+}
+
+bool PhysicalHeap::IsWriteWatchRequestedLocked(u32 virtual_address, u32 length) const {
+  u32 system_page_first;
+  u32 system_page_last;
+  if (!GetSystemPageRange(virtual_address, length, &system_page_first, &system_page_last)) {
+    return false;
+  }
+  return AnySystemPageFlag(&SystemPageFlagsBlock::notify_on_invalidation, system_page_first,
+                           system_page_last) ||
+         AnySystemPageFlag(&SystemPageFlagsBlock::notify_on_write_enable, system_page_first,
+                           system_page_last);
+}
+
+bool PhysicalHeap::GetSystemPageRange(u32 virtual_address, u32 length, u32* out_first,
+                                      u32* out_last) const {
+  if (virtual_address < heap_base_) {
+    if (heap_base_ - virtual_address >= length) {
+      return false;
+    }
+    length -= heap_base_ - virtual_address;
+    virtual_address = heap_base_;
+  }
+  const u32 heap_relative_address = virtual_address - heap_base_;
+  if (heap_relative_address >= heap_size_) {
+    return false;
+  }
+  length = std::min(length, heap_size_ - heap_relative_address);
+  if (length == 0) {
+    return false;
+  }
+  *out_first = (heap_relative_address + GetHostAddressOffset()) / system_page_size_;
+  *out_last =
+      std::min((heap_relative_address + length - 1 + GetHostAddressOffset()) / system_page_size_,
+               system_page_count_ - 1);
+  REX_ASSERT(*out_first <= *out_last);
+  return true;
+}
+
+bool PhysicalHeap::AnySystemPageFlag(u64 SystemPageFlagsBlock::* flags, u32 system_page_first,
+                                     u32 system_page_last) const {
+  const u32 block_index_first = system_page_first >> 6;
+  const u32 block_index_last = system_page_last >> 6;
+  for (u32 i = block_index_first; i <= block_index_last; ++i) {
+    u64 block = system_page_flags_[i].*flags;
+    if (i == block_index_first) {
+      block &= ~((static_cast<u64>(1) << (system_page_first & 63)) - 1);
+    }
+    if (i == block_index_last && (system_page_last & 63) != 63) {
+      block &= (static_cast<u64>(1) << ((system_page_last & 63) + 1)) - 1;
+    }
+    if (block) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::unique_lock<rex::platform::RankedMutex> PhysicalHeap::AcquireHostPageReconcileLock() const {

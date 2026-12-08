@@ -568,6 +568,12 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
                               bool invalidate_unwatched = false);
 
   /**
+   * Reports whether a page in a range is watched, or was watched while the title could not write
+   * it. Called with the watch lock held.
+   */
+  bool IsWriteWatchRequestedLocked(u32 virtual_address, u32 length) const;
+
+  /**
    * Translates a guest address in this heap to its physical address.
    *
    * @return The physical address, offset by 0x1000 in the 0xE0000000 view.
@@ -618,6 +624,18 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
      */
     u64 notify_on_write_enable;
   };
+
+  /**
+   * Converts a range of this heap to the host pages that cover it.
+   *
+   * @return False when no byte of the range is in the heap.
+   */
+  bool GetSystemPageRange(u32 virtual_address, u32 length, u32* out_first, u32* out_last) const;
+
+  /** Reports whether one of the flags is set for a host page in a range. */
+  bool AnySystemPageFlag(u64 SystemPageFlagsBlock::* flags, u32 system_page_first,
+                         u32 system_page_last) const;
+
   /** Guarded by GuestAddressSpace::LockWatches(). */
   std::vector<SystemPageFlagsBlock> system_page_flags_;
 };

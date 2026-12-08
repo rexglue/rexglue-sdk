@@ -100,15 +100,20 @@ Result<void> TitleContext::CopyToPhysical(u32 address, std::span<const std::byte
   std::memcpy(memory.TranslatePhysical<u8*>(address), data.data(), data.size());
   if (!data.empty()) {
     const u32 length = static_cast<u32>(data.size());
+    const auto lock = memory.LockWatches();
     for (const u32 view_base : kPhysicalViewBases) {
       const u32 offset = view_base == kLastViewBase ? kLastViewOffset : 0;
       if (address < offset) {
         continue;
       }
-      kernel::BaseHeap* heap = memory.LookupHeap(view_base + address - offset);
+      const u32 view_address = view_base + address - offset;
+      kernel::BaseHeap* heap = memory.LookupHeap(view_address);
       if (heap != nullptr && heap->GetHeapType() == kernel::HeapType::kGuestPhysical) {
-        static_cast<kernel::PhysicalHeap*>(heap)->TriggerCallbacks(view_base + address - offset,
-                                                                   length, true, true);
+        auto* view = static_cast<kernel::PhysicalHeap*>(heap);
+        // A page watched while read only has no armed watch.
+        if (view->IsWriteWatchRequestedLocked(view_address, length)) {
+          view->TriggerCallbacksLocked(view_address, length, true, true, true, true);
+        }
       }
     }
   }

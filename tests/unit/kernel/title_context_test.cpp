@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fstream>
 #include <thread>
+#include <vector>
 
 #include <rex/kernel/title_runtime.h>
 #include <rex/xam/achievement_manager.h>
@@ -139,6 +140,25 @@ REX_TEST_CASE("write listener fires once per watch", "[kernel][title_context]") 
   context.WatchPhysicalWrites({block.GetPhysical(), 0x1000});
   REQUIRE(context.CopyToPhysical(block.GetPhysical(), data).has_value());
   CHECK(listener.calls.load() == 2);
+}
+
+REX_TEST_CASE("a copy to physical memory calls the listeners for a block watched while read only",
+              "[kernel][title_context]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  ReadOnlyCachedBlock block(*StateOf(fixture.GetRuntime()).GetAddressSpace());
+  CountingListener listener;
+  const rex::ScopeGuard handle = context.AddWriteListener(listener);
+  context.WatchPhysicalWrites({block.GetPhysical(), ReadOnlyCachedBlock::kSize});
+
+  const std::vector<std::byte> data(ReadOnlyCachedBlock::kSize, std::byte{0x5A});
+  REQUIRE(context.CopyToPhysical(block.GetPhysical(), data).has_value());
+  CHECK(listener.calls.load() == 1);
+  CHECK(listener.last.address == block.GetPhysical());
+  CHECK(listener.last.length == ReadOnlyCachedBlock::kSize);
+  // The copy used up the watch.
+  REQUIRE(context.CopyToPhysical(block.GetPhysical(), data).has_value());
+  CHECK(listener.calls.load() == 1);
 }
 
 REX_TEST_CASE("a protect to read write arms a block watched while read only",
