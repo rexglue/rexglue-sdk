@@ -231,9 +231,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    public:
     virtual ~RenderTarget() = default;
     RenderTargetKey GetKey() const { return key_; }
+    /** Changes the key when the cache reuses the render target for another one. */
+    void SetKey(RenderTargetKey key) { key_ = key; }
     /** Bytes of host memory the render target takes, 0 when unknown. */
     u64 GetHostMemoryUsage() const { return host_memory_usage_; }
     void SetHostMemoryUsage(u64 host_memory_usage) { host_memory_usage_ = host_memory_usage; }
+    /** Frame of the last lookup for a draw or a resolve clear, from GetRenderTargetUseFrame. */
+    u64 GetLastUseFrame() const { return last_use_frame_; }
+    void SetLastUseFrame(u64 frame) { last_use_frame_ = frame; }
 
    protected:
     RenderTarget(RenderTargetKey key) : key_(key) {}
@@ -241,6 +246,7 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    private:
     RenderTargetKey key_;
     u64 host_memory_usage_ = 0;
+    u64 last_use_frame_ = 0;
   };
 
   /**
@@ -420,6 +426,18 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
 
   virtual std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key) = 0;
 
+  /** The current frame; 0 means not tracked, which turns reuse off. */
+  virtual u64 GetRenderTargetUseFrame() const { return 0; }
+  /**
+   * Called after an idle render target took a new key, the EDRAM base of a missing one. Its
+   * contents are undefined from then on, as for a new render target.
+   *
+   * @param render_target The render target, which has the new key.
+   * @param old_key The key it had before.
+   */
+  virtual void RenderTargetReused([[maybe_unused]] RenderTarget& render_target,
+                                  [[maybe_unused]] RenderTargetKey old_key) {}
+
   /** Returns the host memory of all render targets, the sum of GetHostMemoryUsage. */
   u64 GetRenderTargetsHostMemoryUsage() const { return render_targets_host_memory_usage_; }
 
@@ -562,6 +580,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   }
 
   RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
+  /**
+   * Gives a missing key the render target of the same size and format that has been unused the
+   * longest, if it is unused for kRenderTargetReuseUnusedFrames, unbound and owns no EDRAM.
+   *
+   * @return The render target, or null when none can be reused.
+   */
+  RenderTarget* ReuseRenderTarget(RenderTargetKey key);
+  static constexpr u64 kRenderTargetReuseUnusedFrames = 4;
 
   /**
    * Reports whether changing ownership of the range would require transferring data.
@@ -611,6 +637,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
       render_targets_;
   /** Sum of the host memory usage of render_targets_. */
   u64 render_targets_host_memory_usage_ = 0;
+  /** EDRAM owner keys gathered by ReuseRenderTarget, kept to reuse the allocation. */
+  std::vector<RenderTargetKey> reuse_owners_;
 
   /**
    * Host render targets holding the most up to date tile data. Has no gaps, unused parts are
@@ -622,14 +650,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * Render targets of the last successful update draw. Index 0 is depth, colors start from 1.
    * Valid only off the pixel shader interlock path.
    */
-  RenderTarget* last_update_used_render_targets_[1 + xenos::kMaxColorRenderTargets];
+  RenderTarget* last_update_used_render_targets_[1 + xenos::kMaxColorRenderTargets] = {};
   /**
    * Render targets of the last successful update or earlier ones, unless a different or new one
    * was bound or surface info changed, to avoid needless switching (undesirable on tile based
    * GPUs) when depth and stencil test or color writes are toggled. Valid only off the pixel
    * shader interlock path.
    */
-  RenderTarget* last_update_accumulated_render_targets_[1 + xenos::kMaxColorRenderTargets];
+  RenderTarget* last_update_accumulated_render_targets_[1 + xenos::kMaxColorRenderTargets] = {};
   /** When false, the next update resets the accumulated render targets to the used ones. */
   bool are_accumulated_render_targets_valid_ = false;
   /** Transfer sources for each render target after an update, grouped by source. */

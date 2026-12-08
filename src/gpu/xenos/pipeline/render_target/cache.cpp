@@ -968,6 +968,8 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(Rend
   RenderTarget* render_target;
   if (it_rt != render_targets_.end()) {
     render_target = it_rt->second.get();
+  } else if (RenderTarget* reused = ReuseRenderTarget(key)) {
+    render_target = reused;
   } else {
     std::unique_ptr<RenderTarget> created = CreateRenderTarget(key);
     render_target = created.get();
@@ -995,6 +997,67 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(Rend
     render_targets_.emplace(key, std::move(created));
     REX_PERF_SET("render_targets_live", static_cast<i64>(render_targets_.size()));
   }
+  if (render_target) {
+    render_target->SetLastUseFrame(GetRenderTargetUseFrame());
+  }
+  return render_target;
+}
+
+RenderTargetCache::RenderTarget* RenderTargetCache::ReuseRenderTarget(RenderTargetKey key) {
+  const u64 frame = GetRenderTargetUseFrame();
+  if (!frame) {
+    return nullptr;
+  }
+  RenderTargetKey shape = key;
+  shape.base_tiles = 0;
+  auto is_bound = [this](const RenderTarget* render_target) {
+    return std::ranges::find(last_update_used_render_targets_, render_target) !=
+               std::end(last_update_used_render_targets_) ||
+           std::ranges::find(last_update_accumulated_render_targets_, render_target) !=
+               std::end(last_update_accumulated_render_targets_);
+  };
+  bool owners_gathered = false;
+  auto it_reused = render_targets_.end();
+  u64 reused_last_use_frame = 0;
+  for (auto it = render_targets_.begin(); it != render_targets_.end(); ++it) {
+    const RenderTarget* render_target = it->second.get();
+    if (!render_target) {
+      continue;
+    }
+    RenderTargetKey candidate_shape = it->first;
+    candidate_shape.base_tiles = 0;
+    if (candidate_shape != shape) {
+      continue;
+    }
+    u64 last_use_frame = render_target->GetLastUseFrame();
+    if (frame < last_use_frame + kRenderTargetReuseUnusedFrames ||
+        (it_reused != render_targets_.end() && last_use_frame >= reused_last_use_frame) ||
+        is_bound(render_target)) {
+      continue;
+    }
+    if (!owners_gathered) {
+      reuse_owners_.clear();
+      ForEachEDRAMOwner([this](RenderTargetKey owner) { reuse_owners_.push_back(owner); });
+      owners_gathered = true;
+    }
+    if (std::ranges::find(reuse_owners_, it->first) != reuse_owners_.end()) {
+      continue;
+    }
+    it_reused = it;
+    reused_last_use_frame = last_use_frame;
+  }
+  if (it_reused == render_targets_.end()) {
+    return nullptr;
+  }
+  RenderTargetKey old_key = it_reused->first;
+  auto node = render_targets_.extract(it_reused);
+  node.key() = key;
+  RenderTarget* render_target = node.mapped().get();
+  render_target->SetKey(key);
+  render_targets_.insert(std::move(node));
+  REXGPU_DEBUG("Reusing render target {} as {}", old_key.GetDebugName(), key.GetDebugName());
+  REX_PERF_INC("render_targets_reused");
+  RenderTargetReused(*render_target, old_key);
   return render_target;
 }
 
