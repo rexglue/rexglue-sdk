@@ -115,6 +115,19 @@ REX_TEST_CASE("Analyzing the ucode of fresh corpus shaders", "[gpu][shader][benc
     });
     last_sets = std::move(sets);
   };
+  BENCHMARK_ADVANCED("AnalyzeUcode on 64 fresh shaders with the disassembly")
+  (Catch::Benchmark::Chronometer meter) {
+    std::vector<std::vector<std::unique_ptr<rex::gpu::Shader>>> sets(meter.runs());
+    for (auto& set : sets) {
+      set = make_set();
+    }
+    meter.measure([&](int run) {
+      for (auto& shader : sets[run]) {
+        shader->AnalyzeUcode(disasm, path, true);
+      }
+      return sets[run].size();
+    });
+  };
   WARN("gpu dev log enabled: " << rex::log::gpu.IsEnabled(rex::log::Level::kDev)
                                << ", dump_shaders length: " << path.size());
   REQUIRE(!last_sets.empty());

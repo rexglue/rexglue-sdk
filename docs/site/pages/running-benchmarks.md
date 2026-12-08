@@ -74,7 +74,7 @@ The GPU cases time code of the graphics drivers on the CPU alone, with no GPU an
 | `Vulkan sampler reuse check` | The reuse check of 4 kept samplers against 4 finds in a sampler map keyed by `u32`, the lookup it skips |
 | `SPIR-V translation of specialized FSI pixel shaders` | Translation of the generic FSI pixel shader of 4 tfetch and 32 ALU against the same shader with depth and stencil off, with the MSAA sample count built in, with the RT0 format built in and with no blending |
 | `Texture requests of 16 bound textures after one or all are written` | `RequestTextures` of 16 bound textures in sync, after one is written and after all 16 are written, at resolution scales 1 and 2. Its warnings give the loads, host binding slots and write-watch locks per call. `-DREXTEST_BENCHMARK_FILTER="[texture_cache][benchmark]"` runs it alone |
-| `Analyzing the ucode of fresh corpus shaders` | `AnalyzeUcode` on 64 fresh shaders of the synthetic corpus |
+| `Analyzing the ucode of fresh corpus shaders` | `AnalyzeUcode` on 64 fresh shaders of the synthetic corpus, and with the disassembly forced on as for a shader dump, a row the build before the change does not have |
 
 Each case starts with a baseline, `baseline: an empty call` or a similar empty body. A moved baseline shows that the machine was busy.
 
