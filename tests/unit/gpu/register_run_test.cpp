@@ -290,6 +290,25 @@ REX_TEST_CASE_METHOD(Fixture, "random register runs in bulk match the runs one r
 }
 
 REX_TEST_CASE_METHOD(Fixture,
+                     "a register run calls WriteRegister only for registers with side effects",
+                     "[gpu][xenos][register_run]") {
+  auto h = std::make_unique<Harness>();
+  auto& cp = h->cp;
+  const auto calls = [&](u32 start, u32 count) {
+    std::vector<u32> ring = ToRing(Sequence(count, 0x01000000));
+    const u32 before = cp.write_register_calls;
+    cp.WriteRegistersFromMem(start, ring.data(), count);
+    return cp.write_register_calls - before;
+  };
+  CHECK(calls(0x2300, 0x27) == 0);
+  // SCRATCH_REG0 to SCRATCH_REG7.
+  CHECK(calls(0x0570, 0x20) == 8);
+  // Four float constants and four fetch constants, which the backends hook.
+  CHECK(calls(Reg(Register::SHADER_CONSTANT_511_W) - 3, 8) == 8);
+  CHECK(cp.constant_dirty.count() == 8);
+}
+
+REX_TEST_CASE_METHOD(Fixture,
                      "register runs through WriteRegistersFromMem, one at a time and in bulk",
                      "[gpu][xenos][register_run][benchmark]") {
   auto h = std::make_unique<Harness>();

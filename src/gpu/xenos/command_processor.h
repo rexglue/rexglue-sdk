@@ -237,6 +237,13 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    */
   virtual void WriteRegister(u32 index, u32 value);
   u32 ReadRegisterValue(u32 index) const;
+  /**
+   * Writes a run of registers in order. The scratch, COHER_STATUS_HOST and DC_LUT registers and
+   * the shader constants go through WriteRegister; the rest are copied. A backend that hooks
+   * another register in WriteRegister must add it to the per-register set in the .cpp.
+   *
+   * @param base The values, big endian.
+   */
   virtual void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers);
   virtual void WriteRegisterRangeFromRing(memory::RingBuffer* ring, u32 base, u32 num_registers);
   void WriteALURangeFromRing(memory::RingBuffer* ring, u32 base, u32 num_registers);
