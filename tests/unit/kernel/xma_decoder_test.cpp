@@ -14,6 +14,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstring>
 #include <future>
 #include <memory>
 #include <string>
@@ -272,4 +273,185 @@ REX_TEST_CASE("XMA loop data from the title leaves every other context field alo
       CHECK(context[i] == expected[i]);
     }
   }
+}
+
+namespace {
+
+rex::u32 AllocPhysicalZero(rex::kernel::GuestAddressSpace* memory, rex::u32 size) {
+  auto* heap = memory->LookupHeapByType(true, 4096);
+  REQUIRE(heap != nullptr);
+  rex::u32 guest_addr = 0;
+  REQUIRE(heap->Alloc(
+      size, 4096, rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit,
+      rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite, false, &guest_addr));
+  std::memset(memory->TranslateVirtual(guest_addr), 0, size);
+  return guest_addr;
+}
+
+void WriteBits(rex::u8* buf, rex::u32 bit_offset, rex::u32 value, rex::u32 width) {
+  for (rex::u32 i = 0; i < width; ++i) {
+    const rex::u32 pos = bit_offset + i;
+    const rex::u8 bit = static_cast<rex::u8>((value >> (width - 1 - i)) & 1u);
+    if (bit) {
+      buf[pos >> 3] |= static_cast<rex::u8>(1u << (7u - (pos & 7u)));
+    } else {
+      buf[pos >> 3] &= static_cast<rex::u8>(~(1u << (7u - (pos & 7u))));
+    }
+  }
+}
+
+}  // namespace
+
+REX_TEST_CASE("XMAContext::Work advances past an XMA1 frame whose 15-bit header spans two packets",
+              "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  const rex::u32 ctx_addr = AllocPhysicalZero(memory, 64);
+  const rex::u32 in_addr = AllocPhysicalZero(memory, 2 * rex::kernel::XMAContext::kBytesPerPacket);
+  const rex::u32 out_addr = AllocPhysicalZero(memory, 2048);
+  const rex::u32 in_phys = memory->GetPhysicalAddress(in_addr);
+  const rex::u32 out_phys = memory->GetPhysicalAddress(out_addr);
+  REQUIRE(in_phys != UINT32_MAX);
+  REQUIRE(out_phys != UINT32_MAX);
+
+  auto* pkt0 = memory->TranslateVirtual<rex::u8*>(in_addr);
+  auto* pkt1 = pkt0 + rex::kernel::XMAContext::kBytesPerPacket;
+
+  // XMA1 packets (metadata == 0):
+  // Packet 0: first_frame_offset = 32 (header offset field = 0), skip_count = 0.
+  // Place two frames in packet 0 so frame_count == 2 and the 3rd frame starts at bit 16376
+  // (8 bits remaining < kBitsPerFrameHeader=15, so its 15-bit header spans into packet 1).
+  pkt0[0] = 0x08;  // XMA1 seq=0, offset=0
+  pkt0[1] = 0x00;
+  pkt0[2] = 0x00;  // metadata = 0 (XMA1)
+  pkt0[3] = 0x00;  // skip_count = 0
+
+  // Frame 0: offset 32, size 8172 bits -> ends at 8204, trailing more-frames bit = 1.
+  WriteBits(pkt0, 32, 8172, 15);
+  WriteBits(pkt0, 32 + 8172 - 1, 1, 1);
+
+  // Frame 1: offset 8204, size 8172 bits -> ends at 16376 (8 bits left in packet 0), more = 1.
+  WriteBits(pkt0, 8204, 8172, 15);
+  WriteBits(pkt0, 8204 + 8172 - 1, 1, 1);
+
+  // Frame 2 (split header): starts at bit 16376 in pkt0, size = 128 bits (8 bits in pkt0, 120 in
+  // pkt1). Top 8 bits of 15-bit value 128 (0b0000000_10000000) -> 0b00000001 at pkt0[2047];
+  // bottom 7 bits (0b0000000) at pkt1 bits 32..38.
+  WriteBits(pkt0, 16376, 128 >> 7, 8);
+
+  // Packet 1: first_frame_offset = 32 + 120 = 152 (offset field = 120), metadata = 0 (XMA1).
+  const rex::u32 pkt1_off = 120;
+  pkt1[0] = static_cast<rex::u8>(0x18 | ((pkt1_off >> 13) & 0x03));
+  pkt1[1] = static_cast<rex::u8>((pkt1_off >> 5) & 0xFF);
+  pkt1[2] = static_cast<rex::u8>((pkt1_off & 0x1F) << 3);  // metadata = 0 (XMA1)
+  pkt1[3] = 0x00;
+  WriteBits(pkt1, 32, 128 & 0x7F, 7);
+  // End-of-stream marker at packet 1's first_frame_offset (152): 0x7FFF.
+  WriteBits(pkt1, 32 + pkt1_off, 0x7FFF, 15);
+
+  auto ctx = std::make_unique<rex::kernel::XMAContext>();
+  REQUIRE(ctx->Setup(0, memory, ctx_addr) == 0);
+  ctx->SetAllocated(true);
+
+  rex::kernel::XMA_CONTEXT_DATA init(memory->TranslateVirtual(ctx_addr));
+  init.input_buffer_0_ptr = in_phys;
+  init.input_buffer_0_packet_count = 2;
+  init.input_buffer_0_valid = 1;
+  init.input_buffer_read_offset = 16376;  // right on the split-header frame in packet 0
+  init.output_buffer_ptr = out_phys;
+  init.output_buffer_block_count = 8;
+  init.output_buffer_read_offset = 0;
+  init.output_buffer_write_offset = 0;
+  init.output_buffer_valid = 1;
+  init.subframe_decode_count = 1;
+  init.sample_rate = 3;  // 48 kHz
+  init.is_stereo = 0;
+  init.Store(memory->TranslateVirtual(ctx_addr));
+
+  ctx->Enable();
+  REQUIRE(ctx->Work());
+
+  const rex::kernel::XMA_CONTEXT_DATA after(memory->TranslateVirtual(ctx_addr));
+  // Must have advanced out of packet 0 into packet 1 and consumed buffer 0 (hitting packet 1's
+  // 0x7FFF end marker and swapping input buffers) rather than wrapping back into packet 0.
+  CHECK(after.input_buffer_0_valid == 0);
+  CHECK(after.current_buffer == 1);
+  CHECK(after.error_status == 0);
+}
+
+REX_TEST_CASE("XMAContext::Work visits a trailing XMA1 split-header frame after the prior frame",
+              "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  const rex::u32 ctx_addr = AllocPhysicalZero(memory, 64);
+  const rex::u32 in_addr = AllocPhysicalZero(memory, 2 * rex::kernel::XMAContext::kBytesPerPacket);
+  const rex::u32 out_addr = AllocPhysicalZero(memory, 2048);
+  const rex::u32 in_phys = memory->GetPhysicalAddress(in_addr);
+  const rex::u32 out_phys = memory->GetPhysicalAddress(out_addr);
+  REQUIRE(in_phys != UINT32_MAX);
+  REQUIRE(out_phys != UINT32_MAX);
+
+  auto* pkt0 = memory->TranslateVirtual<rex::u8*>(in_addr);
+  auto* pkt1 = pkt0 + rex::kernel::XMAContext::kBytesPerPacket;
+
+  pkt0[0] = 0x08;  // XMA1 seq=0, offset=0
+  pkt0[1] = 0x00;
+  pkt0[2] = 0x00;  // metadata = 0 (XMA1)
+  pkt0[3] = 0x00;
+
+  // Frame 0: offset 32, size 8172 -> ends at 8204, more = 1.
+  WriteBits(pkt0, 32, 8172, 15);
+  WriteBits(pkt0, 32 + 8172 - 1, 1, 1);
+
+  // Frame 1: offset 8204, size 8172 -> ends at 16376 (8 bits remaining), more = 1.
+  WriteBits(pkt0, 8204, 8172, 15);
+  WriteBits(pkt0, 8204 + 8172 - 1, 1, 1);
+
+  // Frame 2 (split header at bit 16376): 0x7FFF split across pkt0 (8 bits) and pkt1 (7 bits),
+  // which causes Decode() to set error_status = 4 when reached.
+  WriteBits(pkt0, 16376, 0xFF, 8);
+  pkt1[0] = 0x18;
+  pkt1[1] = 0x00;
+  pkt1[2] = 0x00;
+  pkt1[3] = 0xFF;  // skip packet 1 if Frame 1 wrongly jumped straight past Frame 2
+  WriteBits(pkt1, 32, 0x7F, 7);
+
+  auto ctx = std::make_unique<rex::kernel::XMAContext>();
+  REQUIRE(ctx->Setup(0, memory, ctx_addr) == 0);
+  ctx->SetAllocated(true);
+
+  auto run_from_frame1 = [&]() {
+    rex::kernel::XMA_CONTEXT_DATA init(memory->TranslateVirtual(ctx_addr));
+    init.input_buffer_0_ptr = in_phys;
+    init.input_buffer_0_packet_count = 2;
+    init.input_buffer_0_valid = 1;
+    init.input_buffer_read_offset = 8204;  // Frame 1 (immediately preceding the split-header frame)
+    init.output_buffer_ptr = out_phys;
+    init.output_buffer_block_count = 8;
+    init.output_buffer_read_offset = 0;
+    init.output_buffer_write_offset = 0;
+    init.output_buffer_valid = 1;
+    init.subframe_decode_count = 1;
+    init.sample_rate = 3;
+    init.is_stereo = 0;
+    init.current_buffer = 0;
+    init.error_status = 0;
+    init.Store(memory->TranslateVirtual(ctx_addr));
+
+    ctx->Enable();
+    REQUIRE(ctx->Work());
+    return rex::kernel::XMA_CONTEXT_DATA(memory->TranslateVirtual(ctx_addr));
+  };
+
+  // With Frame 1's more-frames bit = 1, Decode() must advance to Frame 2 at bit 16376.
+  const rex::kernel::XMA_CONTEXT_DATA visited = run_from_frame1();
+  CHECK(visited.input_buffer_read_offset == 16376);
+  CHECK(visited.error_status == 4);
+
+  // With Frame 1's more-frames bit = 0, trailing bits are padding, not a split-header frame.
+  WriteBits(pkt0, 8204 + 8172 - 1, 0, 1);
+  const rex::kernel::XMA_CONTEXT_DATA skipped_padding = run_from_frame1();
+  CHECK(skipped_padding.input_buffer_0_valid == 0);
+  CHECK(skipped_padding.current_buffer == 1);
+  CHECK(skipped_padding.error_status == 0);
 }
