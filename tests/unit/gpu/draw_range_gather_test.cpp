@@ -1,0 +1,162 @@
+/**
+ * @file        tests/unit/gpu/draw_range_gather_test.cpp
+ * @brief       Tests of the gatherer of the vertex fetch ranges of a draw.
+ *
+ * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <array>
+#include <utility>
+#include <vector>
+
+#include <rex/types.h>
+#include <rex/xenos/fetch.h>
+
+#include "gpu/xenos/draw_range_gather.h"
+
+namespace {
+
+using rex::u32;
+using rex::u64;
+using rex::gpu::GatherVertexFetchRanges;
+using rex::gpu::VertexFetchGatherError;
+using rex::xenos::FetchConstantType;
+using rex::xenos::VertexFetch;
+using Ranges = std::vector<std::pair<u32, u32>>;
+
+/** Vertex fetch constants by index, each of the vertex type with its index in the address. */
+struct Constants {
+  std::array<VertexFetch, rex::xenos::kVertexFetchConstantCount> fetches{};
+
+  Constants() {
+    for (u32 i = 0; i < fetches.size(); ++i) {
+      fetches[i].type = FetchConstantType::kVertex;
+      fetches[i].address = 0x1000 + i * 0x100;
+      fetches[i].size = 0x40 + i;
+    }
+  }
+
+  auto Getter() const {
+    return [this](u32 index) { return fetches[index]; };
+  }
+};
+
+std::pair<u32, u32> RangeOf(const VertexFetch& fetch) {
+  return {static_cast<u32>(fetch.address) << 2, static_cast<u32>(fetch.size) << 2};
+}
+
+}  // namespace
+
+REX_TEST_CASE("The vertex fetch gatherer skips constants in sync", "[gpu][xenos]") {
+  const Constants constants;
+  const u32 bitmap[3] = {0b1011, 0, 0};
+  const u64 in_sync[2] = {0b0010, 0};
+  Ranges ranges;
+  u64 gathered[2] = {~u64{0}, ~u64{0}};
+  const auto result =
+      GatherVertexFetchRanges(bitmap, in_sync, false, constants.Getter(), ranges, gathered);
+  CHECK(result.error == VertexFetchGatherError::kNone);
+  CHECK(ranges == Ranges{RangeOf(constants.fetches[0]), RangeOf(constants.fetches[3])});
+  CHECK(gathered[0] == 0b1001);
+  CHECK(gathered[1] == 0);
+}
+
+REX_TEST_CASE("The vertex fetch gatherer gives no range for an empty bitmap", "[gpu][xenos]") {
+  const Constants constants;
+  const u32 bitmap[3] = {};
+  const u64 in_sync[2] = {};
+  Ranges ranges;
+  u64 gathered[2] = {1, 1};
+  const auto result =
+      GatherVertexFetchRanges(bitmap, in_sync, false, constants.Getter(), ranges, gathered);
+  CHECK(result.error == VertexFetchGatherError::kNone);
+  CHECK(ranges.empty());
+  CHECK(gathered[0] == 0);
+  CHECK(gathered[1] == 0);
+}
+
+REX_TEST_CASE("The vertex fetch gatherer fails on the invalid vertex type unless it is allowed",
+              "[gpu][xenos]") {
+  Constants constants;
+  constants.fetches[5].type = FetchConstantType::kInvalidVertex;
+  const u32 bitmap[3] = {(1u << 2) | (1u << 5) | (1u << 7), 0, 0};
+  const u64 in_sync[2] = {};
+
+  Ranges ranges;
+  u64 gathered[2] = {};
+  auto result =
+      GatherVertexFetchRanges(bitmap, in_sync, false, constants.Getter(), ranges, gathered);
+  CHECK(result.error == VertexFetchGatherError::kInvalidType);
+  CHECK(result.index == 5);
+  CHECK(result.fetch.dword_0 == constants.fetches[5].dword_0);
+  CHECK(result.fetch.dword_1 == constants.fetches[5].dword_1);
+
+  ranges.clear();
+  result = GatherVertexFetchRanges(bitmap, in_sync, true, constants.Getter(), ranges, gathered);
+  CHECK(result.error == VertexFetchGatherError::kNone);
+  CHECK(ranges == Ranges{RangeOf(constants.fetches[2]), RangeOf(constants.fetches[5]),
+                         RangeOf(constants.fetches[7])});
+  CHECK(gathered[0] == ((1u << 2) | (1u << 5) | (1u << 7)));
+}
+
+REX_TEST_CASE("The vertex fetch gatherer fails on a texture fetch constant", "[gpu][xenos]") {
+  Constants constants;
+  constants.fetches[40].type = FetchConstantType::kTexture;
+  const u32 bitmap[3] = {0, 1u << (40 - 32), 0};
+  const u64 in_sync[2] = {};
+  Ranges ranges;
+  u64 gathered[2] = {};
+  const auto result =
+      GatherVertexFetchRanges(bitmap, in_sync, true, constants.Getter(), ranges, gathered);
+  CHECK(result.error == VertexFetchGatherError::kNotVertex);
+  CHECK(result.index == 40);
+  CHECK(ranges.empty());
+}
+
+REX_TEST_CASE("The vertex fetch gatherer shifts the address and size from dwords to bytes",
+              "[gpu][xenos]") {
+  Constants constants;
+  constants.fetches[0].address = 0x3FFFFFFF >> 2;
+  constants.fetches[0].size = 0xFFFFFF;
+  const u32 bitmap[3] = {1, 0, 0};
+  const u64 in_sync[2] = {};
+  Ranges ranges;
+  u64 gathered[2] = {};
+  REQUIRE(
+      GatherVertexFetchRanges(bitmap, in_sync, false, constants.Getter(), ranges, gathered).error ==
+      VertexFetchGatherError::kNone);
+  CHECK(ranges == Ranges{{(0x3FFFFFFFu >> 2) << 2, 0xFFFFFFu << 2}});
+}
+
+REX_TEST_CASE("The vertex fetch gatherer appends to the ranges and marks indices 63, 64 and 95",
+              "[gpu][xenos]") {
+  const Constants constants;
+  const u32 bitmap[3] = {0, 1u << 31, (1u << 0) | (1u << 31)};
+  const u64 in_sync[2] = {};
+  Ranges ranges = {{0x10, 0x20}};
+  u64 gathered[2] = {};
+  REQUIRE(
+      GatherVertexFetchRanges(bitmap, in_sync, false, constants.Getter(), ranges, gathered).error ==
+      VertexFetchGatherError::kNone);
+  CHECK(ranges == Ranges{{0x10, 0x20},
+                         RangeOf(constants.fetches[63]),
+                         RangeOf(constants.fetches[64]),
+                         RangeOf(constants.fetches[95])});
+  CHECK(gathered[0] == u64{1} << 63);
+  CHECK(gathered[1] == ((u64{1} << 0) | (u64{1} << 31)));
+
+  // With 64 in sync, only 63 and 95 are gathered.
+  const u64 in_sync_64[2] = {0, 1};
+  ranges.clear();
+  REQUIRE(GatherVertexFetchRanges(bitmap, in_sync_64, false, constants.Getter(), ranges, gathered)
+              .error == VertexFetchGatherError::kNone);
+  CHECK(ranges == Ranges{RangeOf(constants.fetches[63]), RangeOf(constants.fetches[95])});
+  CHECK(gathered[0] == u64{1} << 63);
+  CHECK(gathered[1] == u64{1} << 31);
+}
