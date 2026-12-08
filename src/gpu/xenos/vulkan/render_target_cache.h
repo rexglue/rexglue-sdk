@@ -19,10 +19,12 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
@@ -178,6 +180,8 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   u32 GetMaxRenderTargetHeight() const override;
 
   std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key) override;
+  u64 GetRenderTargetUseFrame() const override;
+  void RenderTargetReused(RenderTarget& render_target, RenderTargetKey old_key) override;
 
   bool IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat format) const override;
 
@@ -820,6 +824,10 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   std::unordered_map<RenderPassKey, VkRenderPass, RenderPassKey::Hasher> render_passes_;
 
   std::unordered_map<FramebufferKey, Framebuffer, FramebufferKey::Hasher> framebuffers_;
+  /** Framebuffers dropped on a render target reuse, with the submission that last used them. */
+  std::deque<std::pair<u64, VkFramebuffer>> framebuffers_to_destroy_;
+  /** Destroys the queued framebuffers whose submission is up to completed_submission. */
+  void DestroyQueuedFramebuffers(u64 completed_submission);
 
   /**
    * Set 0 is the EDRAM storage buffer, set 1 is the source depth sampled image (and unused

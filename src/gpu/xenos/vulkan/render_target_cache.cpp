@@ -980,6 +980,7 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
     dfn.vkDestroyFramebuffer(device, framebuffer_pair.second.framebuffer, nullptr);
   }
   framebuffers_.clear();
+  DestroyQueuedFramebuffers(UINT64_MAX);
 
   last_update_render_pass_ = VK_NULL_HANDLE;
   for (const auto& render_pass_pair : render_passes_) {
@@ -1027,6 +1028,7 @@ void VulkanRenderTargetCache::ClearCache() {
     dfn.vkDestroyFramebuffer(device, framebuffer_pair.second.framebuffer, nullptr);
   }
   framebuffers_.clear();
+  DestroyQueuedFramebuffers(UINT64_MAX);
 
   last_update_render_pass_ = VK_NULL_HANDLE;
   for (const auto& render_pass_pair : render_passes_) {
@@ -1040,6 +1042,21 @@ void VulkanRenderTargetCache::ClearCache() {
 void VulkanRenderTargetCache::CompletedSubmissionUpdated() {
   if (transfer_vertex_buffer_pool_) {
     transfer_vertex_buffer_pool_->Reclaim(command_processor_.GetCompletedSubmission());
+  }
+  DestroyQueuedFramebuffers(command_processor_.GetCompletedSubmission());
+}
+
+void VulkanRenderTargetCache::DestroyQueuedFramebuffers(u64 completed_submission) {
+  if (framebuffers_to_destroy_.empty()) {
+    return;
+  }
+  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+  while (!framebuffers_to_destroy_.empty() &&
+         framebuffers_to_destroy_.front().first <= completed_submission) {
+    dfn.vkDestroyFramebuffer(device, framebuffers_to_destroy_.front().second, nullptr);
+    framebuffers_to_destroy_.pop_front();
   }
 }
 
@@ -1975,6 +1992,25 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
       view_color_transfer_separate, descriptor_set_index_transfer_source);
   render_target->SetHostMemoryUsage(memory_size);
   return render_target;
+}
+
+u64 VulkanRenderTargetCache::GetRenderTargetUseFrame() const {
+  return command_processor_.GetCurrentFrame();
+}
+
+void VulkanRenderTargetCache::RenderTargetReused([[maybe_unused]] RenderTarget& render_target,
+                                                 [[maybe_unused]] RenderTargetKey old_key) {
+  // Framebuffers are keyed by EDRAM bases, so one at the old base would bind the reused image.
+  if (command_processor_.IsSubmissionOpen()) {
+    command_processor_.EndRenderPass();
+  }
+  last_update_framebuffer_ = nullptr;
+  std::ranges::fill(last_update_framebuffer_attachments_, nullptr);
+  const u64 submission = command_processor_.GetCurrentSubmission();
+  for (const auto& framebuffer_pair : framebuffers_) {
+    framebuffers_to_destroy_.emplace_back(submission, framebuffer_pair.second.framebuffer);
+  }
+  framebuffers_.clear();
 }
 
 bool VulkanRenderTargetCache::IsHostDepthEncodingDifferent(
