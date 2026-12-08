@@ -159,6 +159,7 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `render_passes_begun` | GPU, Vulkan | Render passes begun |
 | `render_targets_created` | GPU, both drivers | Host render targets created |
 | `render_targets_live` | GPU, both drivers | Gauge. Host render targets that exist |
+| `render_target_memory_bytes` | GPU, both drivers | Gauge. Bytes of host GPU memory those render targets take |
 | `textures_loaded` | GPU, both drivers | Textures loaded from guest memory |
 | `texture_load_bytes` | GPU, both drivers | Bytes of those loads |
 | `texture_binding_resets` | GPU, both drivers | Resets of every texture binding after a texture became outdated |

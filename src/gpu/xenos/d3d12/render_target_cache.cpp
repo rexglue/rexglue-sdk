@@ -1577,9 +1577,12 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
   }
   device->CreateShaderResourceView(resource.Get(), &srv_desc, descriptor_srv.GetHandle());
 
-  return std::make_unique<D3D12RenderTarget>(
+  auto render_target = std::make_unique<D3D12RenderTarget>(
       key, resource.Get(), std::move(descriptor_draw), std::move(descriptor_load_separate),
       std::move(descriptor_srv), std::move(descriptor_srv_stencil), resource_state);
+  render_target->SetHostMemoryUsage(
+      device->GetResourceAllocationInfo(0, 1, &resource_desc).SizeInBytes);
+  return render_target;
 }
 
 bool D3D12RenderTargetCache::IsHostDepthEncodingDifferent(

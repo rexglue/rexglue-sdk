@@ -299,7 +299,9 @@ void RenderTargetCache::InitializeCommon() {
 void RenderTargetCache::DestroyAllRenderTargets() noexcept {
   ownership_ranges_.clear();
   render_targets_.clear();
+  render_targets_host_memory_usage_ = 0;
   REX_PERF_SET("render_targets_live", 0);
+  REX_PERF_SET("render_target_memory_bytes", 0);
 }
 
 void RenderTargetCache::ShutdownCommon() noexcept {
@@ -330,10 +332,13 @@ void RenderTargetCache::ClearCache() {
           continue;
         }
         if (used_render_targets.find(it->second->GetKey()) == used_render_targets.end()) {
+          render_targets_host_memory_usage_ -= it->second->GetHostMemoryUsage();
           render_targets_.erase(it);
         }
       }
       REX_PERF_SET("render_targets_live", static_cast<i64>(render_targets_.size()));
+      REX_PERF_SET("render_target_memory_bytes",
+                   static_cast<i64>(render_targets_host_memory_usage_));
     }
   }
 }
@@ -987,6 +992,9 @@ RenderTargetCache::RenderTarget* RenderTargetCache::GetOrCreateRenderTarget(Rend
           key.is_depth ? "depth" : "color", static_cast<u32>(key.resource_format),
           static_cast<u32>(key.base_tiles));
       REX_PERF_INC("render_targets_created");
+      render_targets_host_memory_usage_ += render_target->GetHostMemoryUsage();
+      REX_PERF_SET("render_target_memory_bytes",
+                   static_cast<i64>(render_targets_host_memory_usage_));
     } else {
       REXGPU_ERROR(
           "Failed to create a {}x{} {}xMSAA {} render target with guest format "

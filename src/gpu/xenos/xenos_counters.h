@@ -51,6 +51,7 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
     {"render_passes_begun"},
     {"render_targets_created"},
     {"render_targets_live", platform::CounterType::kGauge},
+    {"render_target_memory_bytes", platform::CounterType::kGauge},
     {"textures_loaded"},
     {"texture_load_bytes"},
     {"texture_binding_resets"},

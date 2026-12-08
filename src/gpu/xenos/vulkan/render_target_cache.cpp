@@ -1808,9 +1808,10 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
   }
   VkImage image;
   VkDeviceMemory memory;
+  VkDeviceSize memory_size = 0;
   if (!gpu::vulkan::objects::CreateDedicatedAllocationImage(
           vulkan_device, image_create_info, gpu::vulkan::objects::MemoryPurpose::kDeviceLocal,
-          image, memory)) {
+          image, memory, nullptr, &memory_size)) {
     REXGPU_FAIL(nullptr,
                 "VulkanRenderTarget: Failed to create a {}x{} {}xMSAA {} render target "
                 "image",
@@ -1969,9 +1970,11 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
   }
   dfn.vkUpdateDescriptorSets(device, key.is_depth ? 2 : 1, descriptor_set_write, 0, nullptr);
 
-  return std::make_unique<VulkanRenderTarget>(
+  auto render_target = std::make_unique<VulkanRenderTarget>(
       key, *this, image, memory, view_depth_color, view_depth_stencil, view_stencil, view_srgb,
       view_color_transfer_separate, descriptor_set_index_transfer_source);
+  render_target->SetHostMemoryUsage(memory_size);
+  return render_target;
 }
 
 bool VulkanRenderTargetCache::IsHostDepthEncodingDifferent(

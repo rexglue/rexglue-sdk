@@ -231,12 +231,16 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    public:
     virtual ~RenderTarget() = default;
     RenderTargetKey GetKey() const { return key_; }
+    /** Bytes of host memory the render target takes, 0 when unknown. */
+    u64 GetHostMemoryUsage() const { return host_memory_usage_; }
+    void SetHostMemoryUsage(u64 host_memory_usage) { host_memory_usage_ = host_memory_usage; }
 
    protected:
     RenderTarget(RenderTargetKey key) : key_(key) {}
 
    private:
     RenderTargetKey key_;
+    u64 host_memory_usage_ = 0;
   };
 
   /**
@@ -416,6 +420,9 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
 
   virtual std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key) = 0;
 
+  /** Returns the host memory of all render targets, the sum of GetHostMemoryUsage. */
+  u64 GetRenderTargetsHostMemoryUsage() const { return render_targets_host_memory_usage_; }
+
   /**
    * Reports whether the depth buffer is encoded differently on the host, so naive aliasing may lose
    * precision. Host depth must be overwritten only if the new guest value differs from the current
@@ -582,6 +589,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   /** May hold null after a failed creation, to prevent attempting to create it twice. */
   std::unordered_map<RenderTargetKey, std::unique_ptr<RenderTarget>, RenderTargetKey::Hasher>
       render_targets_;
+  /** Sum of the host memory usage of render_targets_. */
+  u64 render_targets_host_memory_usage_ = 0;
 
   /**
    * Host render targets holding the most up to date tile data. Has no gaps, unused parts are
