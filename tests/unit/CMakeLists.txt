@@ -58,6 +58,7 @@ add_executable(
   gpu/vulkan_shared_memory_descriptor_test.cpp
   gpu/vulkan_sampler_memo_test.cpp
   gpu/vulkan_binding_benchmark_test.cpp
+  gpu/pipeline_storage_test.cpp
   kernel/be_ptr_test.cpp
   kernel/exit_title_test.cpp
   kernel/xam_input_test.cpp

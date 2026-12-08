@@ -21,6 +21,7 @@
 #include <cstring>
 #include <memory>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -40,6 +41,7 @@
 #include <rex/memory.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline_priority.h"
+#include "gpu/xenos/pipeline_storage.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/pipeline/shader/translation_threads.h"
@@ -263,6 +265,13 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
         }
       }
       pipeline_stored_descriptions.resize(pipeline_storage_kept_count);
+      if (pipeline_storage_skipped_unsupported_count) {
+        // Truncating would keep the skipped descriptions on disk and drop later kept ones.
+        pipeline_storage::RewriteDescriptions(
+            storage_.pipeline_file, storage_.pipeline_file_path,
+            sizeof(pipeline_storage_file_header),
+            std::span<const PipelineStoredDescription>(pipeline_stored_descriptions));
+      }
       if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_corrupted_count) {
         REXGPU_INFO(
             "VulkanPipelineCache: Pipeline storage filtering kept {} descriptions (skipped {} "
