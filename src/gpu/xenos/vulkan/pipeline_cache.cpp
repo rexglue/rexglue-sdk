@@ -166,7 +166,6 @@ bool VulkanPipelineCache::Initialize() {
     logical_processor_count = 6;
   }
   creation_threads_busy_ = 0;
-  startup_loading_ = false;
   creation_completion_event_ = rex::platform::Event::CreateManualResetEvent(true);
   REX_ASSERT(creation_completion_event_ != nullptr);
   creation_completion_set_event_ = false;
@@ -195,10 +194,6 @@ bool VulkanPipelineCache::Initialize() {
 void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_root,
                                                   u32 title_id, bool blocking) {
   ShutdownShaderStorage();
-  {
-    std::lock_guard<std::mutex> lock(creation_request_lock_);
-    startup_loading_ = false;
-  }
 
   auto shader_storage_root = cache_root / "shaders";
   auto shader_storage_shareable_root = shader_storage_root / "shareable";
@@ -431,10 +426,6 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   }
 
   if (!pipeline_creations.empty()) {
-    {
-      std::lock_guard<std::mutex> lock(creation_request_lock_);
-      startup_loading_ = true;
-    }
     u32 logical_processor_count = rex::platform::GetLogicalProcessorCount();
     if (!logical_processor_count) {
       logical_processor_count = 6;
@@ -492,10 +483,6 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
         created_pipeline_count.load(), pipeline_creations.size(),
         (rex::Clock::GetHostTickCount() - pipeline_creation_start) * 1000 /
             rex::Clock::GetHostTickFrequency());
-    {
-      std::lock_guard<std::mutex> lock(creation_request_lock_);
-      startup_loading_ = false;
-    }
   }
 
   platform::ResetStorageFile(
@@ -565,7 +552,6 @@ void VulkanPipelineCache::Shutdown() {
       creation_queue_.pop();
     }
     creation_threads_busy_ = 0;
-    startup_loading_ = false;
     creation_completion_set_event_ = false;
     creation_threads_shutdown_from_ = SIZE_MAX;
   }
@@ -952,14 +938,6 @@ bool VulkanPipelineCache::ConfigurePipeline(
     *pipeline_handle_out = &pipeline.second;
   }
   return pipeline_out != VK_NULL_HANDLE && pipeline_layout_out != nullptr;
-}
-
-bool VulkanPipelineCache::IsCreatingPipelines() const {
-  std::lock_guard<std::mutex> lock(creation_request_lock_);
-  if (creation_threads_.empty()) {
-    return startup_loading_;
-  }
-  return startup_loading_ || !creation_queue_.empty() || creation_threads_busy_ != 0;
 }
 
 void VulkanPipelineCache::AwaitPipelineCreation() {

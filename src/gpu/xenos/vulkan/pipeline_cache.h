@@ -101,7 +101,6 @@ class VulkanPipelineCache {
       xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
       VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
       const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr);
-  bool IsCreatingPipelines() const;
   /** Waits until the creation threads have created every queued pipeline. */
   void AwaitPipelineCreation();
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
@@ -423,7 +422,6 @@ class VulkanPipelineCache {
                       PipelineCreationArgumentsPriorityComparator>
       creation_queue_;
   size_t creation_threads_busy_ = 0;
-  bool startup_loading_ = false;
   std::unique_ptr<rex::platform::Event> creation_completion_event_;
   bool creation_completion_set_event_ = false;
   size_t creation_threads_shutdown_from_ = SIZE_MAX;

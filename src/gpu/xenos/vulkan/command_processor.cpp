@@ -4925,7 +4925,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
 }
 
 bool VulkanCommandProcessor::CanEndSubmissionImmediately() const {
-  return !submission_open_ || (!scratch_buffer_used_ && !pipeline_cache_->IsCreatingPipelines());
+  return !submission_open_ || !scratch_buffer_used_;
 }
 
 bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
