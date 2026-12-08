@@ -15,9 +15,12 @@
 
 #include <array>
 
+#include "gpu/xenos/vulkan/constant_buffer_binding.h"
 #include "gpu/xenos/vulkan/texture_descriptor_reuse.h"
 
 using rex::u32;
+using rex::u64;
+using rex::gpu::vulkan::DynamicConstantBindings;
 using rex::gpu::vulkan::KeptTextureDescriptors;
 
 namespace {
@@ -80,4 +83,42 @@ REX_TEST_CASE("Vulkan texture descriptor reuse check", "[gpu][vulkan][benchmark]
   CHECK(matches > 0);
   CHECK(misses > 0);
   CHECK(kept_again.Matches(kTextureCount, kSamplerCount, infos.data()));
+}
+
+REX_TEST_CASE("Vulkan constant buffer binding update", "[gpu][vulkan][benchmark]") {
+  constexpr u32 kBufferCount = 5;
+  DynamicConstantBindings<u64, kBufferCount> bindings;
+  for (u32 i = 0; i < kBufferCount; ++i) {
+    bindings.Update(i, 1, 64, 0);
+  }
+  bindings.MarkWritten();
+  u32 offset = 0;
+  u64 page = 1;
+  u32 rewrites = 0;
+  u32 offset_changes = 0;
+  BENCHMARK("baseline: an empty call") {
+    return 0;
+  };
+  BENCHMARK("5 updates, new offsets only") {
+    offset += 256;
+    bool rewrite = false;
+    for (u32 i = 0; i < kBufferCount; ++i) {
+      const auto result = bindings.Update(i, page, 64, offset);
+      rewrite |= result.rewrite;
+      offset_changes += result.offset_changed ? 1 : 0;
+    }
+    return rewrite;
+  };
+  BENCHMARK("5 updates, new page") {
+    ++page;
+    bool rewrite = false;
+    for (u32 i = 0; i < kBufferCount; ++i) {
+      rewrite |= bindings.Update(i, page, 64, offset).rewrite;
+    }
+    rewrites += rewrite ? 1 : 0;
+    bindings.MarkWritten();
+    return rewrite;
+  };
+  CHECK(offset_changes > 0);
+  CHECK(rewrites > 0);
 }
