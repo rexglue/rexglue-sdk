@@ -13,6 +13,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <bit>
 #include <cstddef>
 #include <cstring>
 #include <functional>
@@ -167,6 +168,10 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   rex::u32 loads = 0;
   rex::u64 load_bytes = 0;
   std::vector<rex::u32> binding_masks;
+  /** Fetch constant slots passed to UpdateHostTextureBindings, summed over all calls. */
+  rex::u64 binding_slots = 0;
+  /** False stops binding_masks from growing, for benchmarks. */
+  bool record_binding_masks = true;
   bool scaled_resolve_supported = false;
 
  protected:
@@ -205,7 +210,10 @@ class TestTextureCache final : public rex::gpu::TextureCache {
     return true;
   }
   void UpdateHostTextureBindings(rex::u32 fetch_constant_mask) override {
-    binding_masks.push_back(fetch_constant_mask);
+    binding_slots += static_cast<rex::u64>(std::popcount(fetch_constant_mask));
+    if (record_binding_masks) {
+      binding_masks.push_back(fetch_constant_mask);
+    }
   }
 };
 
