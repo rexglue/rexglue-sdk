@@ -163,6 +163,7 @@ class TestTextureCache final : public rex::gpu::TextureCache {
                      draw_resolution_scale_y) {}
 
   using TextureCache::GetTextureKeyFromFetchConstant;
+  using TextureCache::Texture;
   using TextureCache::TextureKey;
 
   rex::u32 loads = 0;
@@ -173,6 +174,18 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   /** False stops binding_masks from growing, for benchmarks. */
   bool record_binding_masks = true;
   bool scaled_resolve_supported = false;
+  /** Calls of CreateTexture, failed ones included. */
+  rex::u32 creates = 0;
+  /** True makes CreateTexture fail. */
+  bool fail_creation = false;
+
+  /** The texture bound to the fetch constant by the latest request, or null. */
+  const Texture* BoundTexture(rex::u32 index) const {
+    const TextureBinding* binding = GetValidTextureBinding(index);
+    return binding ? binding->texture : nullptr;
+  }
+
+  bool CommitScaledResolveMemory(rex::u32, rex::u32, rex::u32) override { return true; }
 
  protected:
   class TestTexture final : public Texture {
@@ -196,6 +209,10 @@ class TestTextureCache final : public rex::gpu::TextureCache {
     return rex::xenos::kTexture3DMaxDepth;
   }
   std::unique_ptr<Texture> CreateTexture(TextureKey key) override {
+    ++creates;
+    if (fail_creation) {
+      return nullptr;
+    }
     return std::make_unique<TestTexture>(*this, key);
   }
   bool LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
