@@ -72,6 +72,7 @@ The GPU cases time code of the graphics drivers on the CPU alone, with no GPU an
 | `Vulkan texture descriptor reuse check` | The check of 16 image infos against the kept texture descriptor set when all match and when the last info differs, and keeping 16 infos |
 | `Vulkan constant buffer binding update` | The update of the 5 guest constant buffer bindings when only their offsets change and when their page changes |
 | `Vulkan sampler reuse check` | The reuse check of 4 kept samplers against 4 finds in a sampler map keyed by `u32`, the lookup it skips |
+| `SPIR-V translation of specialized FSI pixel shaders` | Translation of the generic FSI pixel shader of 4 tfetch and 32 ALU against the same shader with depth and stencil off, with the MSAA sample count built in, with the RT0 format built in and with no blending |
 
 Each case starts with a baseline, `baseline: an empty call` or a similar empty body. A moved baseline shows that the machine was busy.
 
