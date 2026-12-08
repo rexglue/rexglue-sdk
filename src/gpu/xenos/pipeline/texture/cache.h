@@ -477,6 +477,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
                           PendingSharedMemoryRange* pending_ranges_out,
                           size_t& pending_range_count_out);
   bool CommitPreparedTextureLoad(const PendingTextureLoad& pending_load);
+  /** Reports whether the binding holds an outdated texture or lacks one it needs. */
+  bool IsTextureBindingOutdated(const TextureBinding& binding) const;
 
   void UpdateTexturesTotalHostMemoryUsage(u64 add, u64 subtract);
 
@@ -537,6 +539,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   std::array<TextureBinding, xenos::kTextureFetchConstantCount> texture_bindings_;
   u32 texture_bindings_in_sync_ = 0;
+  /** Bindings to check for outdated textures at their next use. */
+  u32 texture_bindings_outdated_check_ = 0;
 };
 
 }  // namespace rex::gpu

@@ -141,11 +141,13 @@ REX_TEST_CASE_METHOD(Fixture,
     bound[i] = cache.BoundTexture(i);
     REQUIRE(bound[i] != nullptr);
   }
+  const rex::u64 binding_slots = cache.binding_slots;
 
   WriteFromCpu(shared, TextureAddress(3), TextureBytes(cache, registers));
   cache.TextureFetchConstantsWritten(0, 7);
   cache.RequestTextures(0xFF);
   CHECK(cache.loads == 9);
+  CHECK(cache.binding_slots == binding_slots);
   for (rex::u32 i = 0; i < 8; ++i) {
     CHECK(cache.BoundTexture(i) == bound[i]);
   }
@@ -267,4 +269,24 @@ REX_TEST_CASE_METHOD(Fixture,
   CHECK(cache.creates == 3);
   CHECK(cache.BoundTexture(1) != nullptr);
   CHECK(cache.loads == 3);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A write to one of 8 bound textures updates no host texture bindings",
+                     "[gpu][texture_cache]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetches(registers, 8);
+  TestTextureCache cache(registers, settings, shared);
+
+  cache.RequestTextures(0xFF);
+  REQUIRE(cache.loads == 8);
+  const rex::u64 binding_slots = cache.binding_slots;
+
+  WriteFromCpu(shared, TextureAddress(3), TextureBytes(cache, registers));
+  cache.RequestTextures(0xFF);
+  CHECK(cache.binding_slots == binding_slots);
+  CHECK(cache.loads == 9);
 }
