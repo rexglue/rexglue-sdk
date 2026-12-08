@@ -2163,7 +2163,6 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
   }
 
   bool skip_present_due_async_placeholder =
-      GetXenosSettings().async_shader_compilation.Get() &&
       GetVulkanSettings().async_skip_incomplete_frames.Get() &&
       frame_used_async_placeholder_pipeline_;
   if (skip_present_due_async_placeholder) {
@@ -3659,10 +3658,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     return draw_fail("configure_pipeline");
   }
   bool pipeline_is_placeholder = false;
-  // Reload the handle state to see async hot swaps completed since configuration.
+  // Reload the handle state to see creation that finished or failed since configuration.
   pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
                                                 &pipeline_is_placeholder);
-  if (GetXenosSettings().async_shader_compilation.Get() && pipeline_is_placeholder) {
+  if (pipeline_is_placeholder) {
     REX_PERF_INC("async_placeholder_draws_skipped");
     frame_used_async_placeholder_pipeline_ = true;
     return true;
