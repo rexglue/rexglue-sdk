@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <memory>
 #include <utility>
@@ -23,6 +24,18 @@
 #include <rex/memory.h>
 
 namespace rex::gpu {
+
+namespace {
+
+static_assert(std::atomic_ref<u64>::is_always_lock_free);
+static_assert(std::atomic_ref<u64>::required_alignment == alignof(u64));
+
+/** Writes valid page bits atomically so they can be read without the lock. */
+void StoreBits(u64& bits, u64 value) {
+  std::atomic_ref<u64>(bits).store(value, std::memory_order_relaxed);
+}
+
+}  // namespace
 
 SharedMemory::SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch)
     : physical_memory_(memory), write_watch_(watch) {
@@ -89,7 +102,9 @@ void SharedMemory::ShutdownCommon() {
 void SharedMemory::InvalidateAllPages() {
   auto lock = AcquireLock();
 
-  std::fill(system_page_flags_valid_.begin(), system_page_flags_valid_.end(), static_cast<u64>(0));
+  for (u64& bits : system_page_flags_valid_) {
+    StoreBits(bits, 0);
+  }
   std::fill(system_page_flags_valid_and_gpu_written_.begin(),
             system_page_flags_valid_and_gpu_written_.end(), static_cast<u64>(0));
 }
@@ -97,7 +112,9 @@ void SharedMemory::InvalidateAllPages() {
 void SharedMemory::SetSystemPageFlagsValidWithGPUDataWritten() {
   auto lock = AcquireLock();
 
-  system_page_flags_valid_ = system_page_flags_valid_and_gpu_written_;
+  for (u32 i = 0; i < num_system_page_flags_; ++i) {
+    StoreBits(system_page_flags_valid_[i], system_page_flags_valid_and_gpu_written_[i]);
+  }
 }
 
 void SharedMemory::ClearCache() {
@@ -309,7 +326,7 @@ void SharedMemory::MarkRangeValid(u32 start, u32 length, bool written_by_gpu) {
       if (i == valid_block_last && (valid_page_last & 63) != 63) {
         valid_bits &= (static_cast<u64>(1) << ((valid_page_last & 63) + 1)) - 1;
       }
-      system_page_flags_valid_[i] |= valid_bits;
+      StoreBits(system_page_flags_valid_[i], system_page_flags_valid_[i] | valid_bits);
       u64& gpu_written = system_page_flags_valid_and_gpu_written_[i];
       gpu_written = written_by_gpu ? (gpu_written | valid_bits) : (gpu_written & ~valid_bits);
     }
@@ -536,7 +553,7 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
     if (i == block_last && (page_last & 63) != 63) {
       invalidate_bits &= (static_cast<u64>(1) << ((page_last & 63) + 1)) - 1;
     }
-    system_page_flags_valid_[i] &= ~invalidate_bits;
+    StoreBits(system_page_flags_valid_[i], system_page_flags_valid_[i] & ~invalidate_bits);
     system_page_flags_valid_and_gpu_written_[i] &= ~invalidate_bits;
   }
 

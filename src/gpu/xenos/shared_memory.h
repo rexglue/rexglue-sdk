@@ -200,7 +200,10 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
 
   // Members below are guarded by the memory watch lock.
 
-  /** Pages whose buffer contents are in sync with guest memory. */
+  /**
+   * Pages whose buffer contents are in sync with guest memory. Written under the lock through
+   * atomic_ref so the GPU thread can also read it without the lock.
+   */
   std::vector<u64> system_page_flags_valid_;
   std::vector<u64> system_page_flags_valid_and_gpu_written_;
   u32 num_system_page_flags_ = 0;
