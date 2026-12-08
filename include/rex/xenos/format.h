@@ -78,6 +78,27 @@ enum class ColorRenderTargetFormat : u32 {
  */
 const char* GetColorRenderTargetFormatName(ColorRenderTargetFormat format);
 
+/** Reports whether a color render target format value is one of the enumerators. */
+constexpr bool IsColorRenderTargetFormatValid(ColorRenderTargetFormat format) {
+  switch (format) {
+    case ColorRenderTargetFormat::k_8_8_8_8:
+    case ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
+    case ColorRenderTargetFormat::k_2_10_10_10:
+    case ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
+    case ColorRenderTargetFormat::k_16_16:
+    case ColorRenderTargetFormat::k_16_16_16_16:
+    case ColorRenderTargetFormat::k_16_16_FLOAT:
+    case ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
+    case ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
+    case ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
+    case ColorRenderTargetFormat::k_32_FLOAT:
+    case ColorRenderTargetFormat::k_32_32_FLOAT:
+      return true;
+    default:
+      return false;
+  }
+}
+
 /**
  * Reports whether a color render target format uses 64 bits per sample.
  *

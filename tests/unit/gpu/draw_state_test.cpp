@@ -420,10 +420,15 @@ rex::gpu::draw_state::InterlockPixelShaderState InterlockStateFor(const Register
 
 namespace {
 
-bool IsInterlockDepthStencilDisabled(const RegisterFile& regs) {
+rex::gpu::draw_state::InterlockPixelShaderSpecialization SpecializeInterlock(
+    const RegisterFile& regs, rex::u32 shader_writes_color_targets = 0) {
   return rex::gpu::draw_state::GetInterlockPixelShaderSpecialization(
-             regs, rex::gpu::draw_state::GetNormalizedDepthControl(regs))
-      .depth_stencil_disabled;
+      regs, rex::gpu::draw_state::GetNormalizedDepthControl(regs),
+      rex::gpu::draw_state::GetNormalizedColorMask(regs, shader_writes_color_targets));
+}
+
+bool IsInterlockDepthStencilDisabled(const RegisterFile& regs) {
+  return SpecializeInterlock(regs).depth_stencil_disabled;
 }
 
 }  // namespace
@@ -527,15 +532,53 @@ REX_TEST_CASE("An interlock pixel shader is specialized for the guest MSAA sampl
     reg::RB_SURFACE_INFO surface = regs->Get<reg::RB_SURFACE_INFO>();
     surface.msaa_samples = samples;
     Write(*regs, surface);
-    CHECK(rex::gpu::draw_state::GetInterlockPixelShaderSpecialization(
-              *regs, rex::gpu::draw_state::GetNormalizedDepthControl(*regs))
-              .msaa_samples == samples);
+    CHECK(SpecializeInterlock(*regs).msaa_samples == samples);
   }
   // Register value 3 is not a sample count.
   reg::RB_SURFACE_INFO surface = regs->Get<reg::RB_SURFACE_INFO>();
   surface.msaa_samples = static_cast<MSAASamples>(3);
   Write(*regs, surface);
+  CHECK_FALSE(SpecializeInterlock(*regs).msaa_samples.has_value());
+}
+
+REX_TEST_CASE(
+    "An interlock pixel shader is specialized for the formats of the written render "
+    "targets",
+    "[gpu]") {
+  using rex::xenos::ColorRenderTargetFormat;
+  auto regs = MakeDraw(CompareFunction::kLess, true, false);
+  const ColorRenderTargetFormat formats[] = {
+      ColorRenderTargetFormat::k_8_8_8_8, ColorRenderTargetFormat::k_16_16_16_16_FLOAT,
+      ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10, ColorRenderTargetFormat::k_32_FLOAT};
+  for (rex::u32 i = 0; i < 4; ++i) {
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = formats[i];
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[i]] = color_info.value;
+  }
+  // RT1 writes no component.
+  (*regs)[rex::xenos::Register::RB_COLOR_MASK] = 0xFF0F;
+
+  const auto specialization = SpecializeInterlock(*regs, 0b1011);
+  CHECK(specialization.color_formats[0] == formats[0]);
+  CHECK_FALSE(specialization.color_formats[1].has_value());
+  // The shader does not write RT2.
+  CHECK_FALSE(specialization.color_formats[2].has_value());
+  CHECK(specialization.color_formats[3] == formats[3]);
+
+  // An invalid format never has a fixed format, whatever the mask says.
+  reg::RB_COLOR_INFO invalid{};
+  invalid.color_format = static_cast<ColorRenderTargetFormat>(9);
+  (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[0]] = invalid.value;
   CHECK_FALSE(rex::gpu::draw_state::GetInterlockPixelShaderSpecialization(
-                  *regs, rex::gpu::draw_state::GetNormalizedDepthControl(*regs))
-                  .msaa_samples.has_value());
+                  *regs, rex::gpu::draw_state::GetNormalizedDepthControl(*regs), 0xF)
+                  .color_formats[0]
+                  .has_value());
+
+  // A copy writes no render target.
+  reg::RB_MODECONTROL mode{};
+  mode.edram_mode = EDRAMMode::kCopy;
+  Write(*regs, mode);
+  for (const auto& format : SpecializeInterlock(*regs, 0b1111).color_formats) {
+    CHECK_FALSE(format.has_value());
+  }
 }

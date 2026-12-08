@@ -243,3 +243,95 @@ REX_TEST_CASE("RTV pixel shaders ignore the ROV sample count", "[gpu][shader][dx
   CHECK(count_ge(DepthStencilMode::kFloat24Truncating) == no_modifiers);
   CHECK(count_ge(DepthStencilMode::kFloat24Rounding) == no_modifiers);
 }
+
+namespace {
+
+constexpr rex::xenos::ColorRenderTargetFormat kColorFormats[] = {
+    rex::xenos::ColorRenderTargetFormat::k_8_8_8_8,
+    rex::xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA,
+    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10,
+    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT,
+    rex::xenos::ColorRenderTargetFormat::k_16_16,
+    rex::xenos::ColorRenderTargetFormat::k_16_16_16_16,
+    rex::xenos::ColorRenderTargetFormat::k_16_16_FLOAT,
+    rex::xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT,
+    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10,
+    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16,
+    rex::xenos::ColorRenderTargetFormat::k_32_FLOAT,
+    rex::xenos::ColorRenderTargetFormat::k_32_32_FLOAT,
+};
+
+/** No depth and stencil and 1x MSAA, with RT0's format fixed if given. */
+rex::test::DXBCModificationEdit SingleSampleColorOnly(
+    std::optional<rex::xenos::ColorRenderTargetFormat> rt0_format) {
+  return [rt0_format](Modification& modification) {
+    modification.pixel.rov_depth_stencil_disabled = 1;
+    modification.SetROVMSAASamples(rex::xenos::MSAASamples::k1X);
+    if (rt0_format) {
+      modification.SetROVColorFormat(0, *rt0_format);
+    }
+  };
+}
+
+/** A pixel shader that exports r0 to oC0 and oC3. */
+std::vector<u32> RT0AndRT3PixelUcode() {
+  namespace detail = rex::test::ucode_corpus_detail;
+  using rex::xenos::ucode::ExportRegister;
+  return detail::AssembleExecs({detail::Export(std::to_underlying(ExportRegister::kPSColor0), 0),
+                                detail::Export(std::to_underlying(ExportRegister::kPSColor3), 0)});
+}
+
+}  // namespace
+
+REX_TEST_CASE("ROV color packing is fixed for a known render target format",
+              "[gpu][shader][dxbc]") {
+  SECTION("the modification keeps the format of render targets 0 to 2") {
+    CHECK_FALSE(Modification::DecodeROVColorFormat(0).has_value());
+    for (const rex::xenos::ColorRenderTargetFormat format : kColorFormats) {
+      CHECK(Modification::EncodeROVColorFormat(format) != 0);
+      CHECK(Modification::DecodeROVColorFormat(Modification::EncodeROVColorFormat(format)) ==
+            format);
+      for (u32 rt = 0; rt < Modification::kROVColorFormatRenderTargets; ++rt) {
+        Modification modification;
+        modification.SetROVColorFormat(rt, format);
+        for (u32 other = 0; other < 4; ++other) {
+          CHECK(modification.GetROVColorFormat(other) ==
+                (other == rt ? std::optional(format) : std::nullopt));
+        }
+      }
+    }
+  }
+
+  XenosOwner settings;
+  const std::vector<u32> trivial = rex::test::BuildTrivialPixelUcode();
+  const rex::test::DXBCShaderStats run_time =
+      TranslateROV(trivial, settings, SingleSampleColorOnly(std::nullopt));
+  const u32 run_time_switches = rex::test::CountOpcode(run_time, Opcode::kSwitch);
+  CHECK(rex::test::CountOpcode(run_time, Opcode::kLdUAVTyped) == 2);
+  CHECK(rex::test::CountOpcode(run_time, Opcode::kStoreUAVTyped) == 2);
+
+  for (const rex::xenos::ColorRenderTargetFormat format : kColorFormats) {
+    CAPTURE(format);
+    const rex::test::DXBCShaderStats fixed =
+        TranslateROV(trivial, settings, SingleSampleColorOnly(format));
+    // The switches before packing, at unpacking and at packing after blending.
+    CHECK(rex::test::CountOpcode(fixed, Opcode::kSwitch) + 3 == run_time_switches);
+    const u32 edram_dwords = rex::xenos::IsColorRenderTargetFormat64bpp(format) ? 2 : 1;
+    CHECK(rex::test::CountOpcode(fixed, Opcode::kLdUAVTyped) == edram_dwords);
+    CHECK(rex::test::CountOpcode(fixed, Opcode::kStoreUAVTyped) == edram_dwords);
+    CHECK(fixed.instruction_count < run_time.instruction_count);
+  }
+
+  SECTION("render target 3 keeps the run-time format") {
+    const std::vector<u32> rt0_and_rt3 = RT0AndRT3PixelUcode();
+    const rex::test::DXBCShaderStats both_run_time =
+        TranslateROV(rt0_and_rt3, settings, SingleSampleColorOnly(std::nullopt));
+    const rex::test::DXBCShaderStats rt0_fixed =
+        TranslateROV(rt0_and_rt3, settings,
+                     SingleSampleColorOnly(rex::xenos::ColorRenderTargetFormat::k_8_8_8_8));
+    // RT3 adds 3 format and 4 blend factor switches, and keeps its format switches.
+    CHECK(rex::test::CountOpcode(both_run_time, Opcode::kSwitch) == run_time_switches + 7);
+    CHECK(rex::test::CountOpcode(rt0_fixed, Opcode::kSwitch) + 3 ==
+          rex::test::CountOpcode(both_run_time, Opcode::kSwitch));
+  }
+}

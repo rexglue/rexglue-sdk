@@ -313,15 +313,20 @@ struct InterlockPixelShaderSpecialization {
   bool depth_stencil_disabled = false;
   /** The guest sample count, nullopt for an invalid RB_SURFACE_INFO value. */
   std::optional<xenos::MSAASamples> msaa_samples;
+  /** The format of each render target the draw writes, nullopt for the others. */
+  std::array<std::optional<xenos::ColorRenderTargetFormat>, xenos::kMaxColorRenderTargets>
+      color_formats;
 };
 
 /**
  * Returns the draw state that an interlock pixel shader can be specialized for.
  *
  * @param normalized_depth_control The draw's depth control from GetNormalizedDepthControl.
+ * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
  */
 REX_GPU_XENOS_API InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
-    const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control);
+    const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    u32 normalized_color_mask);
 
 /**
  * Converts a title 2x MSAA sample index to a host sample index.
