@@ -361,6 +361,7 @@ class VulkanPipelineCache {
     size_t vector_span_offset;
     size_t vector_span_length;
   };
+  /** Guards the texture binding layouts. Taken once per new shader, not per draw. */
   std::mutex layouts_mutex_;
   std::vector<VulkanShader::TranslatedTextureBinding> texture_binding_layouts_;
   /** Keys are XXH3 hashes of layouts, collisions resolved through texture_binding_layouts_. */
