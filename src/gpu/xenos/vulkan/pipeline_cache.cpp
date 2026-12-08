@@ -989,6 +989,23 @@ bool VulkanPipelineCache::IsCreatingPipelines() const {
   return startup_loading_ || !creation_queue_.empty() || creation_threads_busy_ != 0;
 }
 
+void VulkanPipelineCache::AwaitPipelineCreation() {
+  if (creation_threads_.empty()) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(creation_request_lock_);
+    if (creation_queue_.empty() && creation_threads_busy_ == 0) {
+      return;
+    }
+    // The last creation thread to go idle sets the event.
+    creation_completion_event_->Reset();
+    creation_completion_set_event_ = true;
+  }
+  creation_request_cond_.notify_all();
+  rex::platform::Wait(creation_completion_event_.get(), false);
+}
+
 void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
     void* handle, VkPipeline& pipeline_out, const IPipelineLayoutProvider*& pipeline_layout_out,
     bool* is_placeholder_out) const {

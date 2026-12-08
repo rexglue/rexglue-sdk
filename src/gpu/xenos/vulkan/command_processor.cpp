@@ -5295,6 +5295,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     if (cache_clear_requested_ && AwaitAllQueueOperationsCompletion()) {
       cache_clear_requested_ = false;
 
+      // Creation threads may hold render passes the clear destroys.
+      pipeline_cache_->AwaitPipelineCreation();
+
       DestroyScratchBuffer();
 
       for (SwapFramebuffer& swap_framebuffer : swap_framebuffers_) {
