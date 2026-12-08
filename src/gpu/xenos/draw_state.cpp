@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/texture/cache.h"
@@ -295,6 +296,35 @@ void GetHostViewport(const XenosSettings& settings, const xenos::RegisterFile& r
     viewport_info_out.ndc_scale[i] = ndc_scale[i];
     viewport_info_out.ndc_offset[i] = ndc_offset[i];
   }
+}
+
+HostViewportKey MakeHostViewportKey(bool half_pixel_offset, const xenos::RegisterFile& regs,
+                                    u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
+                                    bool origin_bottom_left, u32 x_max, u32 y_max,
+                                    bool allow_reverse_z,
+                                    xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                    bool convert_z_to_float24, bool full_float24_in_0_to_1,
+                                    bool pixel_shader_writes_depth) {
+  HostViewportKey key{};
+  key.pa_cl_clip_cntl = regs[xenos::Register::PA_CL_CLIP_CNTL];
+  key.pa_cl_vte_cntl = regs[xenos::Register::PA_CL_VTE_CNTL];
+  key.pa_su_sc_mode_cntl = regs[xenos::Register::PA_SU_SC_MODE_CNTL];
+  key.pa_su_vtx_cntl = regs[xenos::Register::PA_SU_VTX_CNTL];
+  key.pa_sc_window_offset = regs[xenos::Register::PA_SC_WINDOW_OFFSET];
+  std::memcpy(key.vport, &regs[xenos::Register::PA_CL_VPORT_XSCALE], sizeof(key.vport));
+  key.depth_format = static_cast<u32>(regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format);
+  key.draw_resolution_scale_x = draw_resolution_scale_x;
+  key.draw_resolution_scale_y = draw_resolution_scale_y;
+  key.x_max = x_max;
+  key.y_max = y_max;
+  key.flags = (half_pixel_offset ? HostViewportKey::kHalfPixelOffset : 0) |
+              (origin_bottom_left ? HostViewportKey::kOriginBottomLeft : 0) |
+              (allow_reverse_z ? HostViewportKey::kAllowReverseZ : 0) |
+              (convert_z_to_float24 ? HostViewportKey::kConvertZToFloat24 : 0) |
+              (full_float24_in_0_to_1 ? HostViewportKey::kFullFloat24In0To1 : 0) |
+              (pixel_shader_writes_depth ? HostViewportKey::kPixelShaderWritesDepth : 0) |
+              (normalized_depth_control.z_enable ? HostViewportKey::kZEnable : 0);
+  return key;
 }
 
 void GetScissor(const xenos::RegisterFile& regs, Scissor& scissor_out,
