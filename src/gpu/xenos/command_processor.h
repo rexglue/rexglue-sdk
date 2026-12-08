@@ -420,8 +420,11 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   u32 primary_buffer_size_ = 0;
 
   u32 read_ptr_index_ = 0;
+  /** Dwords read between read pointer write-backs, from RB_BLKSZ. */
   u32 read_ptr_update_freq_ = 0;
   u32 read_ptr_writeback_ptr_ = 0;
+  /** The read pointer last stored to the write-back address. */
+  u32 read_ptr_published_ = 0;
 
   std::unique_ptr<rex::platform::Event> write_ptr_index_event_;
   std::atomic<u32> write_ptr_index_;

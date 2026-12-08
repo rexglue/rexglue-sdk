@@ -916,3 +916,134 @@ REX_TEST_CASE_METHOD(Fixture, "a scratch register in a type 0 range is written b
   driver.DetachTitle();
   driver.Shutdown();
 }
+
+namespace {
+
+struct WritebackRing {
+  rex::u32 base = 0;
+  rex::u32 dwords = 0;
+  rex::u32 writeback = 0;
+  rex::u32 target = 0;
+};
+
+// A ring with room for 1024 dwords, the write-back address and the MEM_WRITE targets.
+WritebackRing AllocateWritebackRing(rex::kernel::GuestAddressSpace& memory, rex::u32 size_log2) {
+  const rex::u32 block = memory.SystemHeapAlloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  WritebackRing ring;
+  ring.base = memory.GetPhysicalAddress(block);
+  ring.dwords = (1u << (size_log2 + 3)) / 4;
+  ring.writeback = ring.base + 0x1000;
+  ring.target = ring.base + 0x1100;
+  return ring;
+}
+
+// Writes `count` three-dword MEM_WRITE packets from dword `first`, wrapping at the ring end.
+void PutMemWrites(rex::kernel::GuestAddressSpace& memory, const WritebackRing& ring, rex::u32 first,
+                  rex::u32 count) {
+  const auto swap = std::to_underlying(rex::xenos::Endian::k8in32);
+  for (rex::u32 i = 0; i < count; ++i) {
+    const rex::u32 packet[] = {rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
+                               (ring.target + (i % 64) * 4) | swap, i};
+    for (rex::u32 j = 0; j < 3; ++j) {
+      Put(memory, ring.base + ((first + i * 3 + j) % ring.dwords) * 4, packet[j]);
+    }
+  }
+}
+
+std::vector<rex::u32> WritebackValues(FakeTitleContext& title, rex::u32 address) {
+  std::vector<rex::u32> values;
+  for (const auto& store : title.GetStores()) {
+    if (store.address == address) {
+      values.push_back(store.value);
+    }
+  }
+  return values;
+}
+
+// Runs 40 MEM_WRITE packets, 120 dwords, in one burst and returns the write-back stores.
+std::vector<rex::u32> RunMemWrites(rex::u32 block_size_log2) {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+  const WritebackRing ring = AllocateWritebackRing(memory, 9);
+  PutMemWrites(memory, ring, 0, 40);
+  driver.InitializeRingBuffer(ring.base, 9);
+  driver.EnableReadPointerWriteBack(ring.writeback, block_size_log2);
+  REQUIRE(WaitFor([&] { return !WritebackValues(title, ring.writeback).empty(); }));
+  driver.WriteRegister(kWritePointerRegister, 120);
+  CHECK(WaitFor([&] { return Get(memory, ring.writeback) == 120; }));
+  driver.DetachTitle();
+  driver.Shutdown();
+  return WritebackValues(title, ring.writeback);
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(Fixture, "the read pointer is written back every RB_BLKSZ block of a burst",
+                     "[gpu][xenos]") {
+  // Block log2 4 is 16 quadwords, 32 dwords: each store is at the first packet end 32 dwords on.
+  CHECK(RunMemWrites(4) == std::vector<rex::u32>{0, 33, 66, 99, 120});
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a burst shorter than RB_BLKSZ writes the read pointer back once",
+                     "[gpu][xenos]") {
+  CHECK(RunMemWrites(6) == std::vector<rex::u32>{0, 120});
+}
+
+REX_TEST_CASE_METHOD(Fixture, "the read pointer write-back steps across the end of the ring",
+                     "[gpu][xenos]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+  // 128 dwords.
+  const WritebackRing ring = AllocateWritebackRing(memory, 6);
+  PutMemWrites(memory, ring, 0, 30);
+  driver.InitializeRingBuffer(ring.base, 6);
+  driver.EnableReadPointerWriteBack(ring.writeback, 4);
+  REQUIRE(WaitFor([&] { return !WritebackValues(title, ring.writeback).empty(); }));
+  driver.WriteRegister(kWritePointerRegister, 90);
+  REQUIRE(WaitFor([&] { return Get(memory, ring.writeback) == 90; }));
+  PutMemWrites(memory, ring, 90, 30);
+  driver.WriteRegister(kWritePointerRegister, 180 % ring.dwords);
+  CHECK(WaitFor([&] { return Get(memory, ring.writeback) == 180 % ring.dwords; }));
+  driver.DetachTitle();
+  driver.Shutdown();
+  CHECK(WritebackValues(title, ring.writeback) ==
+        std::vector<rex::u32>{0, 33, 66, 90, 123, 156 % 128, 180 % 128});
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a new ring buffer restarts the read pointer write-back steps",
+                     "[gpu][xenos]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+  const WritebackRing first = AllocateWritebackRing(memory, 9);
+  PutMemWrites(memory, first, 0, 40);
+  driver.InitializeRingBuffer(first.base, 9);
+  driver.EnableReadPointerWriteBack(first.writeback, 4);
+  driver.WriteRegister(kWritePointerRegister, 120);
+  REQUIRE(WaitFor([&] { return Get(memory, first.writeback) == 120; }));
+  const size_t first_stores = WritebackValues(title, first.writeback).size();
+
+  // The write pointer stays at 120, so the new ring runs as soon as it is set up. Write-back stays
+  // enabled at the same address.
+  const WritebackRing second = AllocateWritebackRing(memory, 9);
+  PutMemWrites(memory, second, 0, 40);
+  driver.InitializeRingBuffer(second.base, 9);
+  CHECK(
+      WaitFor([&] { return WritebackValues(title, first.writeback).size() >= first_stores + 4; }));
+  driver.DetachTitle();
+  driver.Shutdown();
+  const std::vector<rex::u32> values = WritebackValues(title, first.writeback);
+  CHECK(std::vector<rex::u32>(values.begin() + static_cast<std::ptrdiff_t>(first_stores),
+                              values.end()) == std::vector<rex::u32>{33, 66, 99, 120});
+}

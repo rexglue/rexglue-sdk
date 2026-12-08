@@ -379,6 +379,7 @@ void CommandProcessor::ShutdownContext() {}
 void CommandProcessor::InitializeRingBuffer(u32 ptr, u32 size_log2) {
   CallInThreadNoWait([this, ptr, size_log2]() {
     read_ptr_index_ = 0;
+    read_ptr_published_ = 0;
     primary_buffer_ptr_ = ptr;
     primary_buffer_size_ = static_cast<u32>(1) << (size_log2 + 3);
   });
@@ -387,7 +388,8 @@ void CommandProcessor::InitializeRingBuffer(u32 ptr, u32 size_log2) {
 void CommandProcessor::EnableReadPointerWriteBack(u32 ptr, u32 block_size_log2) {
   CallInThreadNoWait([this, ptr, block_size_log2]() {
     read_ptr_writeback_ptr_ = ptr;
-    read_ptr_update_freq_ = static_cast<u32>(1) << block_size_log2 >> 2;
+    // RB_BLKSZ is log2 of quadwords, at most 19.
+    read_ptr_update_freq_ = (UINT32_C(1) << std::min<u32>(block_size_log2, 19)) * 2;
     PublishReadPointer(read_ptr_index_);
   });
 }
@@ -397,6 +399,7 @@ void CommandProcessor::PublishReadPointer(u32 index) {
     return;
   }
   StoreReleaseHost(physical_memory_, read_ptr_writeback_ptr_, index);
+  read_ptr_published_ = index;
   REX_PERF_INC("pm4_read_ptr_writebacks");
 }
 
@@ -693,11 +696,19 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
   memory::RingBuffer reader(primary_buffer, primary_buffer_size_);
   reader.SetReadOffset(read_index * sizeof(u32));
   reader.SetWriteOffset(write_index * sizeof(u32));
+  const u32 ring_mask = static_cast<u32>(primary_buffer_size_ / sizeof(u32)) - 1;
   do {
     if (!ExecutePacket(&reader)) {
       REXGPU_ERROR("primary ring buffer failed to execute a packet");
       REX_ASSERT_ALWAYS();
       break;
+    }
+    // Between packets every dword up to the read offset has been consumed.
+    if (read_ptr_writeback_ptr_) {
+      const auto index = static_cast<u32>(reader.GetReadOffset() / sizeof(u32));
+      if (((index - read_ptr_published_) & ring_mask) >= read_ptr_update_freq_) {
+        PublishReadPointer(index);
+      }
     }
   } while (reader.GetReadCount());
 
