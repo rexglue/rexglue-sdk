@@ -66,6 +66,8 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
     {"gpu_busy_us"},
     {"gpu_timed_submissions"},
     {"gpu_untimed_submissions"},
+    {"pm4_read_ptr_writebacks"},
+    {"pm4_burst_dwords"},
 });
 
 /**

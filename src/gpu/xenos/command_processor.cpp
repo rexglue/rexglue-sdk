@@ -356,11 +356,14 @@ void CommandProcessor::WorkerThreadMain() {
     }
     REX_ASSERT(read_ptr_index_ != write_ptr_index);
 
+    if (primary_buffer_size_ != 0) {
+      // The ring size is a power of two.
+      REX_PERF_ADD("pm4_burst_dwords",
+                   (write_ptr_index - read_ptr_index_) & (primary_buffer_size_ / 4 - 1));
+    }
     read_ptr_index_ = ExecutePrimaryBuffer(read_ptr_index_, write_ptr_index);
 
-    if (read_ptr_writeback_ptr_) {
-      StoreReleaseHost(physical_memory_, read_ptr_writeback_ptr_, read_ptr_index_);
-    }
+    PublishReadPointer(read_ptr_index_);
   }
 
   RunPendingFns();
@@ -385,10 +388,16 @@ void CommandProcessor::EnableReadPointerWriteBack(u32 ptr, u32 block_size_log2) 
   CallInThreadNoWait([this, ptr, block_size_log2]() {
     read_ptr_writeback_ptr_ = ptr;
     read_ptr_update_freq_ = static_cast<u32>(1) << block_size_log2 >> 2;
-    if (read_ptr_writeback_ptr_) {
-      StoreReleaseHost(physical_memory_, read_ptr_writeback_ptr_, read_ptr_index_);
-    }
+    PublishReadPointer(read_ptr_index_);
   });
+}
+
+void CommandProcessor::PublishReadPointer(u32 index) {
+  if (!read_ptr_writeback_ptr_) {
+    return;
+  }
+  StoreReleaseHost(physical_memory_, read_ptr_writeback_ptr_, index);
+  REX_PERF_INC("pm4_read_ptr_writebacks");
 }
 
 void CommandProcessor::UpdateWritePointer(u32 value) {

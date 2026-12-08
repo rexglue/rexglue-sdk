@@ -441,6 +441,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   const Setting<bool>* driver_readback_memexport_ = nullptr;
 
  private:
+  /** Stores the ring read pointer to the write-back address, when write-back is enabled. */
+  void PublishReadPointer(u32 index);
+
   xenos::reg::DC_LUT_30_COLOR gamma_ramp_256_entry_table_[256] = {};
   xenos::reg::DC_LUT_PWL_DATA gamma_ramp_pwl_rgb_[128][3] = {};
   u32 gamma_ramp_rw_component_ = 0;
