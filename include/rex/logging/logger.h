@@ -225,8 +225,10 @@ class REX_API Logger final : public SettingOwner, public ILogger {
   REX_SETTING(bool, console, true, "Write to the console", kInitOnly);
   REX_SETTING(bool, debugger, true, "Write to an attached debugger", kInitOnly);
   REX_SETTING(bool, file, true, "Write a log file under app.log_root", kInitOnly);
-  REX_SETTING(std::string, file_name, "", "File name, the app name when empty", kInitOnly);
-  REX_SETTING(i64, folder_budget, 0, "Bytes of old log files kept, 0 keeps all",
+  REX_SETTING(std::string, file_name, "", "File name. When empty, the file has the name of the app",
+              kInitOnly);
+  REX_SETTING(i64, folder_budget, 0,
+              "Bytes of old log files to keep. When 0, the logger keeps all of them",
               Range{0, 9007199254740992.0}, kInitOnly);
   REX_SETTING(std::string, pattern, "%^%Y-%m-%d %H:%M:%S.%e %Q %-10n %j %v%$",
               "Layout of each line, an spdlog pattern with %Q for the level letter and %j for the "

@@ -20,8 +20,9 @@ namespace rex::kernel {
 
 class REX_KERNEL_API KernelSettings final : public SettingOwner {
  public:
-  REX_SETTING(bool, headless, false, "System dialogs answer at once without showing");
-  REX_SETTING(u32, user_language, 1, "XLanguage ID, 0 follows the host language", kLockedInGame);
+  REX_SETTING(bool, headless, false, "System dialogs return immediately without showing");
+  REX_SETTING(u32, user_language, 1, "XLanguage ID. When 0, the title reads the host language",
+              kLockedInGame);
   REX_SETTING(u32, user_country, 103, "Console country code", kLockedInGame);
   REX_SETTING(u32, license_mask, 0, "Content license mask", kLockedInGame);
   REX_SETTING(std::string, command_line, "", "Arguments the title sees after default.xex",

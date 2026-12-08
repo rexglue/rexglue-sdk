@@ -162,7 +162,7 @@ option(REXTEST_BENCHMARK_HIGH_PRIORITY
        "Run the rextest_benchmark_all target in the high priority class on Windows" ON
 )
 
-# Runs every benchmark with full sampling and writes the CSV file the contributing page describes
+# Runs every benchmark with full sampling and writes the CSV file the benchmarks page lists
 add_custom_target(
   rextest_benchmark_all
   COMMAND

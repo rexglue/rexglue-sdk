@@ -1,57 +1,27 @@
 # Log Categories and Macros
 
-## Built in Categories
+## Categories and Prefixes {#built-in-categories}
 
-The SDK declares these log categories. Each one has a setting such as `log.categories.gpu` that sets its level. See [Logging](../app/logging.md#categories) for how to add your own.
+The SDK declares these log categories. Each one has a setting such as `log.categories.gpu` that sets its level, and a prefix that forms its macros, such as `REXGPU_INFO` and `REXGPU_FAIL`. In your own code, declare a category of your own and log with the `REXLOG_CAT_` macros (see [Logging](../app/logging.md#categories)). See [Writing Messages](../app/logging.md#writing-messages) for the macro forms.
 
-| Category | Messages |
-|---|---|
-| `core` | The core library, module loading, settings and the app lifecycle. |
-| `filesystem` | The mount table, links and file providers. |
-| `kernel` | The xboxkrnl kernel exports, and the [debug text of the title](../runtime/kernel.md#debug-text-of-the-title) unless the title sends it to a category of its own. |
-| `xam` | The XAM exports. |
-| `system` | Kernel objects, guest threads, guest memory and modules, and the host threads and memory behind them. |
-| `cpu` | Function dispatch and the PPC context. |
-| `apu` | Guest audio, XMA decoding and the audio driver modules. |
-| `hid` | Input devices and the input driver modules. |
-| `ui` | Windows, presenters, overlays and ImGui. |
-| `console` | The output of console overlay commands. |
-| `gpu` | Xenos emulation, shader translation and the host graphics paths. |
-| `codegen` | Recompiler analysis and code generation. |
-| `rexglue` | The `rexglue` command line tool. |
+| Category | Macro prefix | Messages |
+|---|---|---|
+| `core` | `REXLOG_` | The core library, module loading, settings and the app lifecycle |
+| `system` | `REXSYS_` | Kernel objects, guest threads, guest memory and the binaries of the game, and the host threads and memory behind them |
+| `filesystem` | `REXFS_` | The mount table, links and mount sources |
+| `cpu` | `REXCPU_` | Function dispatch and the PPC context |
+| `apu` | `REXAPU_` | Guest audio, XMA decoding and the audio driver modules |
+| `hid` | `REXHID_` | Input devices and the input driver modules |
+| `ui` | `REXUI_` | Windows, presenters, UI overlays and ImGui |
+| `gpu` | `REXGPU_` | Xenos emulation, shader translation and the host graphics paths |
+| `console` | `REXCON_` | The output of console overlay commands |
+| `kernel` | Private | The xboxkrnl kernel exports, and the [debug text of the title](../runtime/kernel.md#debug-text-of-the-title) unless the title sends it to a category of its own |
+| `xam` | Private | The XAM exports |
+| `codegen` | Private | Recompiler analysis and code generation |
+| `rexglue` | Private | The `rexglue` command line tool |
 
-## Category Prefixes
+### Macro Prefixes {#category-prefixes}
 
-Each prefix forms the macros of one category, such as `REXGPU_INFO` and `REXGPU_FAIL`. See [Logging](../app/logging.md#writing-messages) for the macro forms.
+A private prefix is declared in a header under `src` and is not available to project code.
 
-| Prefix | Category |
-|---|---|
-| `REXLOG_` | `core` |
-| `REXSYS_` | `system` |
-| `REXFS_` | `filesystem` |
-| `REXAPU_` | `apu` |
-| `REXGPU_` | `gpu` |
-| `REXHID_` | `hid` |
-| `REXCPU_` | `cpu` |
-| `REXUI_` | `ui` |
-| `REXCON_` | `console` |
-
-Each prefix has `WARN_ONCE`, which writes once per key, and `WARN_FIRST`, which writes the first `n` runs of its call site, as in `REXGPU_WARN_FIRST(3, "unsupported blend {}", blend)`.
-
-The `core` failure macros have no `LOG` in their names: `REX_FAIL`, `REX_FATAL` and `REX_CHECK`.
-
-The prefixes of `kernel`, `xam`, `codegen` and `rexglue` are declared in private headers under `src`, not in the public headers.
-
-## Level Letters
-
-The `%Q` flag of `log.pattern` writes the level as one letter. See [Logging](../app/logging.md#settings) for `log.pattern`.
-
-| Letter | Level |
-|---|---|
-| `T` | trace |
-| `V` | dev |
-| `D` | debug |
-| `I` | info |
-| `W` | warn |
-| `E` | error |
-| `C` | critical |
+The failure macros of `core` are `REX_FAIL`, `REX_FATAL` and `REX_CHECK`, without `LOG` in the name. Every other public prefix forms them like `REXGPU_FAIL`, `REXGPU_FATAL` and `REXGPU_CHECK`.

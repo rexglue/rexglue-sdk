@@ -1,6 +1,8 @@
-# Driver Context
+# Writing a Driver
 
-The graphics, audio, input and UI [systems](../reference/glossary.md#system) and their drivers live longer than any one game, so they hold no reference to a running game. They receive what they need at two points:
+A [driver](../reference/glossary.md#driver) is the host implementation that a [system](../reference/glossary.md#system) runs, such as SDL3 audio or Vulkan graphics. This page covers what a driver receives from the SDK. See [Write a Module](../app/modules.md#write-a-module) for how to package a driver in a driver module.
+
+The graphics, audio, input and UI systems and their drivers exist before the first game launches and after the last one exits, and they hold no reference to a running game. They receive what they need at two points:
 
 - When a driver starts, it receives an `IDriverContext` from `rex/driver_context.h`, which gives access to the settings registry, the logger and the UI thread.
 - When a game launches, the runtime attaches it to each system. The system then receives the game interfaces it needs, and gives them back when the game exits.
@@ -49,7 +51,7 @@ The game and the GPU signal each other through fences, 32 bit values in memory t
 
 ## Write Watches
 
-A graphics driver keeps copies of guest memory on the host GPU, such as textures and vertex data. When the game writes that memory, the copies go stale. A write watch reports which pages changed. It calls a listener on the next write to a watched physical page. See [Write Watches](../runtime/memory.md#write-watches) for which writes call the listeners and which pages a watch covers.
+A graphics driver keeps copies of guest memory on the host GPU, such as textures and vertex data. When the game writes that memory, the copies go stale. A write watch reports which pages changed. It calls a listener on the next write to a watched physical page. [Which Writes Call the Listeners](#which-writes-call-the-listeners) lists the writes and the pages that a watch covers.
 
 A driver adds its listener once and then watches ranges:
 
@@ -67,30 +69,59 @@ sequenceDiagram
     D->>W: WatchPhysicalWrites
 ```
 
-1. `AddWriteListener` adds the listener and returns a `ScopeGuard`. Destroying the guard removes the listener, so the listener must outlive the guard.
+1. `AddWriteListener` adds the listener and returns a `ScopeGuard`. Destroying the guard removes the listener. Destroy the guard before the listener object.
 2. `WatchPhysicalWrites` watches a range of physical addresses until the next write to it. A range that ends above `0x20000000` is ignored.
 3. On a write to a watched page, `OnPhysicalWrite(range, exact)` runs on the writing thread, with the write watch lock held. `range` is in physical addresses and covers whole host pages.
-4. `exact` is false when a write hit a watched page. The listener then returns the largest range around `range` that it no longer needs watched, or `{0, 0xFFFFFFFF}` when it needs no range to stay watched. `exact` is true when the runtime unwatches exactly `range`, such as after `CopyToPhysical`. The return value is then ignored.
+4. The `exact` argument selects one of two cases.
+
+    | `exact` | Meaning | Return value |
+    |---|---|---|
+    | false | A write hit a watched page. | The largest range around `range` that the listener no longer needs watched, or `{0, 0xFFFFFFFF}` when it needs no range watched. |
+    | true | The runtime unwatches exactly `range`, such as after `CopyToPhysical`. | Ignored. |
+
 5. A watch fires once. To watch the range again, the driver calls `WatchPhysicalWrites` after the listener returns.
 
-The Xenos drivers use write watches in two places. Shared memory, the driver's copy of guest memory on the GPU, watches each range after it uploads it, and its listener marks the written pages for upload again. The primitive processor, which converts index data the host GPU cannot read as it is, watches that index data and removes its cached conversions when the data changes.
+The Xenos drivers use write watches in two places.
+
+- Shared memory is the driver's copy of guest memory on the GPU. It watches each range after the upload, and its listener marks the written pages for another upload.
+- The primitive processor converts index data that the host GPU cannot read as it is. It watches that index data and removes its cached conversions when the data changes.
+
+### Which Writes Call the Listeners
+
+Watches are kept per host page, the size `rex::memory::GetPageSize` returns, and per physical view (see [Physical Memory](../runtime/memory.md#physical-memory)):
+
+- `WatchPhysicalWrites` watches the host pages that cover the range in each of the three views.
+- In each view, it watches only the pages whose protection there is read write, and sets their host protection to read only.
+- When a host page holds several guest pages, as on macOS arm64, its protection is the combined protection of all the guest pages in it. A host page with any writable guest page is watched, and when its watch fires the page becomes writable again by the same rule.
+
+These writes call the listeners:
+
+- A write through a view address to a watched page faults. The [access violation handler](../runtime/memory.md#access-violation-handler) calls every listener on the writing thread with the physical range of that host page and `exact` false. This covers game code and host writes through `GuestMemory`.
+- After the listeners return, the handler unwatches a range in the view that was written, restores write access to it, and resumes the write. The range is the overlap of the ranges the listeners return, extended to cover the written page and limited to the 4 MiB aligned block that holds it.
+- `CopyToPhysical` writes the bytes, then calls the listeners once for each view that has a watched page in the range. It passes the host pages that cover the range and `exact` true, and unwatches exactly those pages in that view.
+- Releasing or decommitting pages in a view, and setting them read write, calls the listeners for the watched pages of that view with `exact` true.
+- Writes through `GetWritablePhysicalSpan`, `StoreRelease32` and other writes through the host mapping at `base + 0x100000000` call no listener.
+
+A watch fires once. After it fires, the page stays unwatched in that view until `WatchPhysicalWrites` covers it again. A page watched in two views fires again on a write through the other view.
 
 ### Write Watch Lock
 
-A `RankedMutex` carries a rank, and a thread may take it only when its rank is above every rank the thread holds. A Debug build reports a lock taken out of order. The write watch lock is a `RankedMutex` with the highest rank, `LockRank::kLeaf`, and it is not recursive. So while a thread holds it, in a listener or under `LockWriteWatches`, the thread must not:
+A listener runs with the write watch lock held, and so does code between `LockWriteWatches` and the end of its guard. While a thread holds the lock it must not:
 
 - Call `AddWriteListener`, `WatchPhysicalWrites`, `LockWriteWatches` or `CopyToPhysical`.
 - Destroy a listener guard.
 - Take another `RankedMutex`.
 
+The lock is a `RankedMutex` of the highest rank, `LockRank::kLeaf`, and is not recursive. A thread may take a `RankedMutex` only when its rank is above every rank the thread holds, and a Debug build reports a lock taken out of order.
+
 `LockWriteWatches` takes the lock until the returned `ScopeGuard` is destroyed. A driver takes it while it changes the state that its listener reads, so no listener runs at the same time.
 
 ## Host Threads
 
-Guest code runs only on threads that the kernel created, because each needs a guest thread state and a guest stack. A driver thread that calls into the game is such a thread. `IGuestInterrupts::StartHostThread(name, fn)` starts one:
+Guest code runs only on a thread with a guest thread state and a guest stack, which the kernel creates. A driver thread that calls into the game, for example to raise an interrupt, must be such a thread. Start it with `IGuestInterrupts::StartHostThread(name, fn)`.
 
-- The function receives a `std::stop_token`.
-- The call returns a `Result` that holds a `ScopeGuard`. Destroying the guard stops the thread and waits for it to end.
+- The function receives a `std::stop_token` and returns when a stop is requested.
+- The call returns a `Result` that holds a `ScopeGuard`. Destroying the guard requests the stop and waits for the thread to end.
 
 The game registers a graphics interrupt callback, which the GPU calls at each vblank and at some command stream events. `RaiseGraphicsInterrupt(source, cpu)` runs that callback on the calling thread:
 
@@ -100,8 +131,8 @@ The game registers a graphics interrupt callback, which the GPU calls at each vb
 
 ## Achievements
 
-`IAchievementRegistry` lists the achievements of the game with their unlock state, returns their icons as PNG data, and calls a function on each unlock. `Achievement::GetDescription` returns `description` for an unlocked achievement and `unachieved_description` for a locked one.
+`IAchievementRegistry` lists the achievements of the game with their unlock state, returns their icons as PNG data, and calls a function on each unlock. Only the UI system receives it. Project code reaches the achievements through `TitleRuntime::GetAchievementManager`. `Achievement::GetDescription` returns `description` for an unlocked achievement and `unachieved_description` for a locked one.
 
 ## Detach
 
-When the game exits, the runtime detaches it from the systems, and `IGraphicsDriver::DetachTitle` runs. Detaching waits until every `ScopeGuard` from these interfaces is destroyed: the listener guards, the host thread guards and the unlock callback guards. Destroy them in `DetachTitle`. Memory spans from `IPhysicalMemory` are invalid after the detach.
+When the game exits, the runtime detaches it from the systems and calls `IGraphicsDriver::DetachTitle`. In `DetachTitle`, destroy every `ScopeGuard` that the game interfaces returned (listener guards, host thread guards and unlock callback guards). The detach waits for them with no time limit, and a guard that is kept blocks the unload. Memory spans from `IPhysicalMemory` are invalid after the detach.

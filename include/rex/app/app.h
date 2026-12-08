@@ -57,8 +57,8 @@ namespace rex::app {
  * TitleApp.
  */
 enum class AppPhase : u8 {
-  kStart,       /**< Init. Logging, settings and paths come up and the layers apply. */
-  kProviders,   /**< Modules load and connect and drivers initialize. */
+  kStart,       /**< Init. Modules load and connect, and the settings layers apply. */
+  kProviders,   /**< Driver modules load, every module inits and the drivers start. */
   kRunning,     /**< Window, input, audio, UI and overlays work, with no title. */
   kTitleLaunch, /**< rex::kernel::TitleRuntime loads and launches and drivers attach. */
   kTitleRunning,

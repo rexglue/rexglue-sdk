@@ -1,26 +1,30 @@
 # Binaries and Modules
 
+This page lists the compiled files of the SDK. A game needs most of them next to its executable (see [Runtime Files](../reference/cmake.md#runtime-files)).
+
+- A linked library is on the link line of the program, through the `rex::sdk` CMake target.
+- An [SDK module](../reference/glossary.md#sdk-module) is a library that `rex::Init` loads by name at startup. Some libraries are both.
+- A driver module is an SDK module that provides a driver.
+
+None of these is a [DLL module](../reference/glossary.md#dll-module), which is a XEX of the game.
+
 ## SDK Libraries
 
-On this page, an [SDK module](../reference/glossary.md#sdk-module) is an SDK library that serves interfaces, which `rex::Init` loads at runtime. It is not a [DLL module](../reference/glossary.md#dll-module), which is a XEX of the game. A library here is a compiled file of the SDK, not a XEX that codegen recompiles.
+The program links the first seven libraries of the table. At startup `rex::Init` loads the eight system libraries by name, in the order of [Interfaces of the System Libraries](#system-libraries). Three of them, `rexkernel`, `rexxam` and `rexxbdm`, are among the linked seven and are in the process when `rex::Init` looks them up. `rex::Init` finds every one of the eight by its file, and a missing file fails startup with "module '<name>' not found" (see [Where Modules Load From](../app/modules.md#where-modules-load-from)). See [Introduction](../index.md#runtime) for how the libraries fit together.
 
-The program links the first seven libraries of the table through the `rex::sdk` CMake target. Three of them, `rexxam`, `rexxbdm` and `rexkernel`, are also system libraries. `rex::Init` loads these three from the program itself, not from files, in the order of [System Libraries](#system-libraries). It loads the remaining libraries from files by name at runtime. See [Introduction](../index.md#runtime) for how they fit together.
+| Library | Linked | Loaded by name | Purpose |
+|---|---|---|---|
+| `rexbase` | Yes | No | Settings, logging, `rex::Init`, ImGui and the platform layer |
+| `rexppc` | Yes | No | What recompiled code needs at runtime, which is the routing of the MMIO blocks, the registry of recompiled code, exception handling, and the guest stack and detour frames |
+| `rexxenos` | Yes, as a static library | No | The register, format and texture layout definitions of the Xenos GPU |
+| `rexapp` | Yes | No | `App`, `TitleApp`, the command line and the entry macros |
+| `rexkernel` | Yes | Yes | `TitleRuntime`, the kernel exports, guest memory, and guest audio with XMA decoding |
+| `rexxam` | Yes | Yes | The XAM exports |
+| `rexxbdm` | Yes | Yes | The XBDM exports |
+| `rexfilesystem` | No | Yes | The filesystem |
+| `rexhid`, `rexapu`, `rexui`, `rexgpu` | No | Yes | The input, audio, UI and graphics systems |
 
-| Library | Purpose |
-|---|---|
-| `rexbase` | Provides settings, logging, `rex::Init`, ImGui and the platform layer. |
-| `rexppc` | Provides what recompiled code needs at runtime: the routing of the MMIO blocks, the registry of recompiled code, exception handling, and the guest stack and detour frames. |
-| `rexxenos` | Holds the register, format and texture layout definitions of the Xenos GPU. It is a static library. |
-| `rexkernel` | Provides `TitleRuntime`, the kernel exports, guest memory, and guest audio with XMA decoding. |
-| `rexxam` | Implements the XAM exports. |
-| `rexxbdm` | Implements the XBDM exports. |
-| `rexapp` | Provides `App`, `TitleApp`, the command line and the entry macros. |
-| `rexfilesystem` | Provides the filesystem. `rex::Init` loads it by name. |
-| `rexhid`, `rexapu`, `rexui`, `rexgpu` | Provide the input, audio, UI and graphics systems. `rex::Init` loads each by name. |
-| Driver modules | Provide the drivers. `rex::Init` loads the ones that the settings select. |
-| `rexglue` | Creates projects and recompiles the XEX. It is a separate program and never loads into the program it builds. |
-
-The driver modules in the next section are also SDK modules.
+The [driver modules](#driver-modules) are loaded by name too, when a setting selects them. The `rexglue` tool creates projects and recompiles the XEX. It is a separate program and is never loaded into a game.
 
 ## Driver Modules
 
@@ -36,21 +40,9 @@ See [Modules and Interfaces](../app/modules.md#selecting-drivers) for how a syst
 | `rexgpu-xenos-vulkan` | `vulkan`, family `xenos` | Renders graphics through Vulkan. |
 | `rexgpu-xenos-null` | `null`, family `xenos` | Processes the GPU commands of the game and draws nothing, so a game runs without a host GPU. |
 
-## Graphics Driver Values
+## Interfaces of the System Libraries {#system-libraries}
 
-See [Graphics](../devices/graphics.md#drivers) for the `gpu.driver` setting.
-
-| `gpu.driver` | Driver |
-|---|---|
-| `any` | Selects `d3d12` on Windows and `vulkan` elsewhere. This is the default. |
-| `d3d12` | Selects Direct3D 12, on Windows only. |
-| `vulkan` | Selects Vulkan. |
-| `null` | Selects the null Xenos driver. |
-| `none` | Starts no driver. A `TitleApp` then fails in `Init`. |
-
-## System Libraries
-
-`rex::Init` loads these eight libraries, from files or from the program for the three linked ones, in the order of the table. A library starts only when the SDK or an earlier library serves every interface that it requires. See [Modules and Interfaces](../app/modules.md#system-libraries) for the load order.
+`rex::Init` loads these eight libraries by name, in the order of the table. A library starts only when the SDK or an earlier library serves every interface that it requires. See [Modules and Interfaces](../app/modules.md#system-libraries) for the rules of the order.
 
 | Library | Serves | Requires |
 |---|---|---|
@@ -63,4 +55,5 @@ See [Graphics](../devices/graphics.md#drivers) for the `gpu.driver` setting.
 | `rexxbdm` | `IXBDMExports` | none |
 | `rexkernel` | `IKernelControl`, `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster`, `IOverlappedDispatcher` | `ISettingsRegistry`, `ILogger`, `IFileSystemFactory`, `IUISystem` |
 
-`IUIControl`, `IGraphicsControl`, `IXAMExports`, `IXBDMExports` and `IKernelControl` are private interfaces that only the app and the kernel can find. The app serves `IAppInfo` itself, from a module that is compiled into the program.
+- `IUIControl`, `IGraphicsControl`, `IXAMExports`, `IXBDMExports` and `IKernelControl` are private interfaces for the app and the kernel. Their headers are under `src` and are not installed.
+- The app serves `IAppInfo` itself, from a module that is compiled into the program.

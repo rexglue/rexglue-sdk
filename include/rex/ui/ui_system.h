@@ -140,7 +140,8 @@ class REX_UI_API UISettings final : public SettingOwner {
               kRequiresRestart);
   REX_SETTING(f64, video_mode_refresh_rate, 60.0, "Refresh rate the title sees", Range{24.0, 240.0},
               kRequiresRestart);
-  REX_SETTING(f64, cursor_timeout, 0.0, "Seconds before an idle cursor hides, 0 never hides",
+  REX_SETTING(f64, cursor_timeout, 0.0,
+              "Seconds before an idle cursor hides. When 0, the cursor never hides",
               Range{0.0, 3600.0});
 };
 

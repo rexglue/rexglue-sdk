@@ -44,13 +44,14 @@ class REX_APU_API AudioSettings final : public SettingOwner {
               "Audio driver, none for silence in an app that does not require audio", kInitOnly);
   REX_SETTING(bool, mute, false, "Mute the audio output");
   REX_SETTING(bool, mute_unfocused, false, "Mute while the window does not have focus");
-  REX_SETTING(f64, gain, 1.0, "Output gain, 1 is unity", Range{0.0, 4.0});
+  REX_SETTING(f64, gain, 1.0, "Output gain as a factor", Range{0.0, 4.0});
   REX_SETTING(f64, center, 1.0, "Center level on a surround device", Range{0.0, 2.0});
   REX_SETTING(f64, surround, 1.0, "Surround level on a surround device", Range{0.0, 2.0});
   REX_SETTING(f64, lfe, 1.0, "LFE level on a surround device", Range{0.0, 2.0});
   REX_SETTING(bool, force_stereo, false,
               "Open the device with 2 channels and fold the mix to stereo", kInitOnly);
-  REX_SETTING(f64, peak_limit, 0.0, "Silence a stream that stays above this peak, 0 is off",
+  REX_SETTING(f64, peak_limit, 0.0,
+              "Silence a stream that stays above this peak. When 0, the limit is off",
               Range{0.0, 8.0});
   REX_SETTING(u32, max_queued_frames, 8, "Frames a stream may queue", Range{4, 64}, kLockedInGame);
 };
