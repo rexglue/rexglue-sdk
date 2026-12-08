@@ -419,11 +419,14 @@ InterlockPixelShaderState GetInterlockPixelShaderState(
 }
 
 InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
-    [[maybe_unused]] const xenos::RegisterFile& regs,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control) {
+    const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control) {
   InterlockPixelShaderSpecialization specialization;
   specialization.depth_stencil_disabled =
       !normalized_depth_control.z_enable && !normalized_depth_control.stencil_enable;
+  const xenos::MSAASamples msaa_samples = regs.Get<xenos::reg::RB_SURFACE_INFO>().msaa_samples;
+  if (msaa_samples <= xenos::MSAASamples::k4X) {
+    specialization.msaa_samples = msaa_samples;
+  }
   return specialization;
 }
 

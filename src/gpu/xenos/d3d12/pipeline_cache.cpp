@@ -849,6 +849,9 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
         draw_state::GetInterlockPixelShaderSpecialization(regs, normalized_depth_control);
     modification.pixel.rov_depth_stencil_disabled =
         static_cast<u32>(specialization.depth_stencil_disabled);
+    if (specialization.msaa_samples) {
+      modification.SetROVMSAASamples(*specialization.msaa_samples);
+    }
   }
 
   return modification;

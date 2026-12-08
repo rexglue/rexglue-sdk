@@ -23,6 +23,7 @@ using namespace xenos::ucode;
 
 void DXBCShaderTranslator::StartPixelShaderLoadROVParameters() {
   bool any_color_targets_written = GetCurrentShader().GetWritesColorTargets() != 0;
+  const u32 sample_count = GetROVSampleCount();
 
   // system_temp_rov_params_.y is the absolute depth offset, .z 32bpp and .w 64bpp base relative.
 
@@ -30,9 +31,15 @@ void DXBCShaderTranslator::StartPixelShaderLoadROVParameters() {
 
   in_position_used_ |= 0b0011;
   a_.OpFToU(dxbc::Dest::R(system_temp_rov_params_, 0b0011), dxbc::Src::V1D(in_reg_ps_position_));
-  a_.OpIShL(dxbc::Dest::R(system_temp_rov_params_, 0b0011), dxbc::Src::R(system_temp_rov_params_),
-            LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
-                               offsetof(SystemConstants, sample_count_log2), 0b0100));
+  if (!sample_count) {
+    a_.OpIShL(dxbc::Dest::R(system_temp_rov_params_, 0b0011), dxbc::Src::R(system_temp_rov_params_),
+              LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
+                                 offsetof(SystemConstants, sample_count_log2), 0b0100));
+  } else if (sample_count > 1) {
+    // 2x doubles Y, 4x doubles X and Y.
+    a_.OpIShL(dxbc::Dest::R(system_temp_rov_params_, sample_count == 4 ? 0b0011 : 0b0010),
+              dxbc::Src::R(system_temp_rov_params_), dxbc::Src::LU(1));
+  }
   // Depth only uses full 80x16 tiles instead of 40x16 half tiles.
   u32 tile_width = xenos::kEDRAMTileWidthSamples * draw_resolution_scale_x_;
   u32 tile_or_tile_half_width = tile_width >> static_cast<u32>(any_color_targets_written);
@@ -136,23 +143,30 @@ void DXBCShaderTranslator::StartPixelShaderLoadROVParameters() {
 
   // ForcedSampleCount is 4 as 2 is unsupported on Nvidia, so 2x MSAA samples 0 and 3 become 0, 1.
 
-  a_.OpIf(true, LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
-                                   offsetof(SystemConstants, sample_count_log2), dxbc::Src::kXXXX));
-  {
+  if (!sample_count) {
+    a_.OpIf(true,
+            LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
+                               offsetof(SystemConstants, sample_count_log2), dxbc::Src::kXXXX));
+  }
+  if (sample_count == 0 || sample_count == 4) {
     a_.OpBFRev(dxbc::Dest::R(system_temp_rov_params_, 0b0001), dxbc::Src::VCoverage());
     a_.OpUShR(dxbc::Dest::R(system_temp_rov_params_, 0b0001),
               dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kXXXX), dxbc::Src::LU(29));
     a_.OpBFI(dxbc::Dest::R(system_temp_rov_params_, 0b0001), dxbc::Src::LU(2), dxbc::Src::LU(1),
              dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kXXXX), dxbc::Src::VCoverage());
   }
-  a_.OpElse();
-  {
+  if (!sample_count) {
+    a_.OpElse();
+  }
+  if (sample_count != 4) {
     a_.OpUBFE(dxbc::Dest::R(system_temp_rov_params_, 0b0001), dxbc::Src::LU(1), dxbc::Src::LU(3),
               dxbc::Src::VCoverage());
     a_.OpBFI(dxbc::Dest::R(system_temp_rov_params_, 0b0001), dxbc::Src::LU(31), dxbc::Src::LU(1),
              dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kXXXX), dxbc::Src::VCoverage());
   }
-  a_.OpEndIf();
+  if (!sample_count) {
+    a_.OpEndIf();
+  }
 }
 
 void DXBCShaderTranslator::ROVDepthStencilTest() {
@@ -170,6 +184,10 @@ void DXBCShaderTranslator::ROVDepthStencilTest() {
 
   bool shader_writes_depth = GetCurrentShader().IsDepthWritten();
   bool depth_stencil_early = IsROVDepthStencilEarly();
+  const u32 sample_count = GetROVSampleCount();
+  const u32 sample_loop_count = sample_count ? sample_count : 4;
+  u32 tile_width = xenos::kEDRAMTileWidthSamples * draw_resolution_scale_x_;
+  i32 sample_address_offset = 0;
 
   dxbc::Src z_ddx_src(dxbc::Src::LF(0.0f)), z_ddy_src(dxbc::Src::LF(0.0f));
 
@@ -211,7 +229,7 @@ void DXBCShaderTranslator::ROVDepthStencilTest() {
     a_.OpAdd(temp_z_dest, temp_z_src, in_position_z);
   }
 
-  for (u32 i = 0; i < 4; ++i) {
+  for (u32 i = 0; i < sample_loop_count; ++i) {
     // Early depth/stencil writes may defer to shader end, so write system_temp_depth_stencil_.
     dxbc::Dest sample_depth_stencil_dest(
         depth_stencil_early ? dxbc::Dest::R(system_temp_depth_stencil_, 1 << i) : temp_w_dest);
@@ -239,6 +257,11 @@ void DXBCShaderTranslator::ROVDepthStencilTest() {
     } else {
       switch (i) {
         case 0:
+          if (sample_count == 1) {
+            // A single sample is at the center.
+            a_.OpMov(sample_depth_stencil_dest, temp_z_src, true);
+            break;
+          }
           a_.OpMAd(
               sample_depth_stencil_dest, z_ddx_src,
               dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[0][0]) *
@@ -248,40 +271,43 @@ void DXBCShaderTranslator::ROVDepthStencilTest() {
               sample_depth_stencil_dest, z_ddy_src,
               dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[0][1]) *
                             (1.0f / 16.0f)),
-              sample_depth_stencil_src);
-          a_.OpMovC(
-              sample_depth_stencil_dest,
-              LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
-                                 offsetof(SystemConstants, sample_count_log2), dxbc::Src::kYYYY),
-              sample_depth_stencil_src, temp_z_src, true);
+              sample_depth_stencil_src, sample_count != 0);
+          if (!sample_count) {
+            a_.OpMovC(
+                sample_depth_stencil_dest,
+                LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
+                                   offsetof(SystemConstants, sample_count_log2), dxbc::Src::kYYYY),
+                sample_depth_stencil_src, temp_z_src, true);
+          }
           break;
         case 1:
           // With ForcedSampleCount 4 the 2x MSAA bottom sample is 3 and the 4x bottom left is 2.
-          a_.OpIf(true, LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
-                                           offsetof(SystemConstants, sample_count_log2),
-                                           dxbc::Src::kXXXX));
-          a_.OpMAd(
-              sample_depth_stencil_dest, z_ddx_src,
-              dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[2][0]) *
-                            (1.0f / 16.0f)),
-              temp_z_src);
-          a_.OpMAd(
-              sample_depth_stencil_dest, z_ddy_src,
-              dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[2][1]) *
-                            (1.0f / 16.0f)),
-              sample_depth_stencil_src, true);
-          a_.OpElse();
-          a_.OpMAd(
-              sample_depth_stencil_dest, z_ddx_src,
-              dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[3][0]) *
-                            (1.0f / 16.0f)),
-              temp_z_src);
-          a_.OpMAd(
-              sample_depth_stencil_dest, z_ddy_src,
-              dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[3][1]) *
-                            (1.0f / 16.0f)),
-              sample_depth_stencil_src, true);
-          a_.OpEndIf();
+          if (!sample_count) {
+            a_.OpIf(true, LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
+                                             offsetof(SystemConstants, sample_count_log2),
+                                             dxbc::Src::kXXXX));
+          }
+          for (u32 position : {2u, 3u}) {
+            if (sample_count && sample_count != (position == 2 ? 4 : 2)) {
+              continue;
+            }
+            if (position == 3 && !sample_count) {
+              a_.OpElse();
+            }
+            a_.OpMAd(sample_depth_stencil_dest, z_ddx_src,
+                     dxbc::Src::LF(static_cast<f32>(
+                                       draw_state::kD3D10StandardSamplePositions4x[position][0]) *
+                                   (1.0f / 16.0f)),
+                     temp_z_src);
+            a_.OpMAd(sample_depth_stencil_dest, z_ddy_src,
+                     dxbc::Src::LF(static_cast<f32>(
+                                       draw_state::kD3D10StandardSamplePositions4x[position][1]) *
+                                   (1.0f / 16.0f)),
+                     sample_depth_stencil_src, true);
+          }
+          if (!sample_count) {
+            a_.OpEndIf();
+          }
           break;
         default: {
           // Samples 2 and 3 (top right and bottom right) map to Direct3D 11 samples 1 and 3.
@@ -492,11 +518,20 @@ void DXBCShaderTranslator::ROVDepthStencilTest() {
     a_.OpEndIf();
 
     // Sample offsets are +0, +(80*scale_x), +1 and +(80*scale_x+1).
-    u32 tile_width = xenos::kEDRAMTileWidthSamples * draw_resolution_scale_x_;
+    if (i + 1 < sample_loop_count) {
+      i32 sample_address_step = (i & 1) ? -static_cast<i32>(tile_width) + 2 - static_cast<i32>(i)
+                                        : static_cast<i32>(tile_width);
+      a_.OpIAdd(dxbc::Dest::R(system_temp_rov_params_, 0b0010),
+                dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY),
+                dxbc::Src::LI(sample_address_step));
+      sample_address_offset += sample_address_step;
+    }
+  }
+  // The deferred stores start from the first sample.
+  if (sample_address_offset) {
     a_.OpIAdd(dxbc::Dest::R(system_temp_rov_params_, 0b0010),
               dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY),
-              dxbc::Src::LI((i & 1) ? -static_cast<i32>(tile_width) + 2 - static_cast<i32>(i)
-                                    : static_cast<i32>(tile_width)));
+              dxbc::Src::LI(-sample_address_offset));
   }
 
   if (IsROVDepthStencilEarly()) {
@@ -1033,12 +1068,17 @@ void DXBCShaderTranslator::CompletePixelShaderAlphaToMask() {
   u32 coverage_temp = edram_rov_used_ ? system_temp_rov_params_ : temp;
   u32 coverage_temp_component = edram_rov_used_ ? 0 : 2;
 
-  a_.OpIf(true, LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
-                                   offsetof(SystemConstants, sample_count_log2), dxbc::Src::kYYYY));
-  {
+  // Always 0 without ROV, where the modification field holds a DepthStencilMode.
+  const u32 sample_count = GetROVSampleCount();
+  if (!sample_count) {
+    a_.OpIf(true,
+            LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
+                               offsetof(SystemConstants, sample_count_log2), dxbc::Src::kYYYY));
     a_.OpIf(true,
             LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
                                offsetof(SystemConstants, sample_count_log2), dxbc::Src::kXXXX));
+  }
+  if (!sample_count || sample_count == 4) {
     // Check sample 0 first, CompletePixelShaderAlphaToMaskSample initializes the result with it.
     CompletePixelShaderAlphaToMaskSample(true, 0, 0.75f, temp_x_src, 1.0f / 16.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
@@ -1048,20 +1088,30 @@ void DXBCShaderTranslator::CompletePixelShaderAlphaToMask() {
                                          coverage_temp_component, temp, 1);
     CompletePixelShaderAlphaToMaskSample(false, 3, 1.0f, temp_x_src, 1.0f / 16.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
-    // Without ROV, native 2x maps top to 1 and bottom to 0, 2x as 4x maps top to 0, bottom to 3.
+  }
+  if (!sample_count) {
     a_.OpElse();
+  }
+  if (!sample_count || sample_count == 2) {
+    // Without ROV, native 2x maps top to 1 and bottom to 0, 2x as 4x maps top to 0, bottom to 3.
     CompletePixelShaderAlphaToMaskSample(true, (!edram_rov_used_ && msaa_2x_supported_) ? 1 : 0,
                                          0.5f, temp_x_src, 1.0f / 8.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
     CompletePixelShaderAlphaToMaskSample(false, edram_rov_used_ ? 1 : (msaa_2x_supported_ ? 0 : 3),
                                          1.0f, temp_x_src, 1.0f / 8.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
+  }
+  if (!sample_count) {
+    a_.OpEndIf();
+    a_.OpElse();
+  }
+  if (!sample_count || sample_count == 1) {
+    CompletePixelShaderAlphaToMaskSample(true, 0, 1.0f, temp_x_src, 1.0f / 4.0f, coverage_temp,
+                                         coverage_temp_component, temp, 1);
+  }
+  if (!sample_count) {
     a_.OpEndIf();
   }
-  a_.OpElse();
-  CompletePixelShaderAlphaToMaskSample(true, 0, 1.0f, temp_x_src, 1.0f / 4.0f, coverage_temp,
-                                       coverage_temp_component, temp, 1);
-  a_.OpEndIf();
 
   if (edram_rov_used_) {
     // The mask covers bits 0:3 and 4:7 as stencil may need writing for samples removed in 0:3.
@@ -1091,9 +1141,11 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
   dxbc::Src temp_w_src(dxbc::Src::R(temp, dxbc::Src::kWWWW));
 
   u32 tile_width = xenos::kEDRAMTileWidthSamples * draw_resolution_scale_x_;
+  const u32 sample_count = GetROVSampleCount();
+  const u32 sample_loop_count = sample_count ? sample_count : 4;
 
   if (IsROVDepthStencilEarly()) {
-    for (u32 i = 0; i < 4; ++i) {
+    for (u32 i = 0; i < sample_loop_count; ++i) {
       a_.OpAnd(temp_x_dest, dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kXXXX),
                dxbc::Src::LU(1 << (4 + i)));
       a_.OpIf(true, temp_x_src);
@@ -1107,7 +1159,7 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
       }
       a_.OpEndIf();
       // Samples are at +0, +(80*scale_x), +1 and +(80*scale_x+1).
-      if (i < 3) {
+      if (i + 1 < sample_loop_count) {
         a_.OpIAdd(dxbc::Dest::R(system_temp_rov_params_, 0b0010),
                   dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY),
                   dxbc::Src::LI((i & 1) ? -static_cast<i32>(tile_width) + 2 - static_cast<i32>(i)
@@ -1213,7 +1265,7 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
     }
     a_.OpEndIf();
 
-    for (u32 j = 0; j < 4; ++j) {
+    for (u32 j = 0; j < sample_loop_count; ++j) {
       a_.OpAnd(temp_z_dest, dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kXXXX),
                dxbc::Src::LU(1 << j));
 
@@ -1469,7 +1521,7 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
       a_.OpEndIf();
 
       // Samples are at +0, +(80*scale_x), +dwpp and +(80*scale_x+dwpp).
-      if (j < 3) {
+      if (j + 1 < sample_loop_count) {
         if (j & 1) {
           a_.OpAnd(temp_z_dest, rt_format_flags_src,
                    dxbc::Src::LU(RenderTargetCache::kPSIColorFormatFlag64bpp));

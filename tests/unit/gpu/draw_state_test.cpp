@@ -519,3 +519,23 @@ REX_TEST_CASE(
   Write(*always, depth);
   CHECK_FALSE(IsInterlockDepthStencilDisabled(*always));
 }
+
+REX_TEST_CASE("An interlock pixel shader is specialized for the guest MSAA sample count", "[gpu]") {
+  using rex::xenos::MSAASamples;
+  auto regs = MakeDraw(CompareFunction::kLess, true, false);
+  for (MSAASamples samples : {MSAASamples::k1X, MSAASamples::k2X, MSAASamples::k4X}) {
+    reg::RB_SURFACE_INFO surface = regs->Get<reg::RB_SURFACE_INFO>();
+    surface.msaa_samples = samples;
+    Write(*regs, surface);
+    CHECK(rex::gpu::draw_state::GetInterlockPixelShaderSpecialization(
+              *regs, rex::gpu::draw_state::GetNormalizedDepthControl(*regs))
+              .msaa_samples == samples);
+  }
+  // Register value 3 is not a sample count.
+  reg::RB_SURFACE_INFO surface = regs->Get<reg::RB_SURFACE_INFO>();
+  surface.msaa_samples = static_cast<MSAASamples>(3);
+  Write(*regs, surface);
+  CHECK_FALSE(rex::gpu::draw_state::GetInterlockPixelShaderSpecialization(
+                  *regs, rex::gpu::draw_state::GetNormalizedDepthControl(*regs))
+                  .msaa_samples.has_value());
+}

@@ -311,6 +311,8 @@ REX_GPU_XENOS_API InterlockPixelShaderState GetInterlockPixelShaderState(
 struct InterlockPixelShaderSpecialization {
   /** The draw neither tests nor writes depth and stencil. */
   bool depth_stencil_disabled = false;
+  /** The guest sample count, nullopt for an invalid RB_SURFACE_INFO value. */
+  std::optional<xenos::MSAASamples> msaa_samples;
 };
 
 /**

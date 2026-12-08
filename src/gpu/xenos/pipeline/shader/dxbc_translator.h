@@ -13,11 +13,13 @@
 
 #include <cstddef>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <rex/assert.h>
 #include "gpu/xenos/format/dxbc.h"
+#include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 #include "gpu/xenos/pipeline/shader/translator.h"
 #include <rex/math.h>
@@ -118,7 +120,10 @@ class DXBCShaderTranslator : public ShaderTranslator {
        */
       u32 param_gen_point : 1;
       u32 dynamic_addressable_register_count : 8;
-      /** Used without ROV only. */
+      /**
+       * Without ROV, a DepthStencilMode. With ROV, 0 for the run-time sample count, else 1 +
+       * xenos::MSAASamples, read through GetROVMSAASamples.
+       */
       DepthStencilMode depth_stencil_mode : 2;
       /** Without ROV, from draw_state::GetMinMaxSourceAlphaPremultiply. */
       u32 rt0_premultiply_color_by_source_alpha : 1;
@@ -129,6 +134,19 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
     explicit Modification(u64 modification_value = 0) : value(modification_value) {
       REX_STATIC_ASSERT_SIZE(*this, sizeof(value));
+    }
+
+    /** With ROV, the guest sample count the pixel shader is for, nullopt for the run-time one. */
+    std::optional<xenos::MSAASamples> GetROVMSAASamples() const {
+      const u32 mode = static_cast<u32>(pixel.depth_stencil_mode);
+      if (!mode) {
+        return std::nullopt;
+      }
+      return static_cast<xenos::MSAASamples>(mode - 1);
+    }
+    void SetROVMSAASamples(xenos::MSAASamples samples) {
+      REX_ASSERT(samples <= xenos::MSAASamples::k4X);
+      pixel.depth_stencil_mode = static_cast<DepthStencilMode>(static_cast<u32>(samples) + 1);
     }
 
     u32 GetVertexClipDistanceCount() const {
@@ -700,6 +718,15 @@ class DXBCShaderTranslator : public ShaderTranslator {
         GetDXBCShaderModification().pixel.depth_stencil_mode;
     return depth_stencil_mode == Modification::DepthStencilMode::kFloat24Truncating ||
            depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
+  }
+  /** With ROV, the guest sample count fixed at translation, 1, 2 or 4, or 0 for run time. */
+  u32 GetROVSampleCount() const {
+    if (!edram_rov_used_) {
+      return 0;
+    }
+    const std::optional<xenos::MSAASamples> samples =
+        GetDXBCShaderModification().GetROVMSAASamples();
+    return samples ? u32{1} << static_cast<u32>(*samples) : 0;
   }
   /** Reports whether the ROV shader may test or write depth and stencil. */
   bool IsROVDepthStencilUsed() const {
