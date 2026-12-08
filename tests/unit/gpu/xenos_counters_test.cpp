@@ -11,6 +11,9 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
+#include <string_view>
+
 #include <rex/platform/perf.h>
 
 #include "gpu/xenos/xenos_counters.h"
@@ -29,6 +32,14 @@ REX_TEST_CASE("RegisterXenosCounters registers every Xenos counter", "[gpu]") {
       SKIP("counter table full");
     }
     CHECK(registered);
+  }
+}
+
+REX_TEST_CASE("The Xenos counter table holds both extent estimator counters", "[gpu]") {
+  for (std::string_view name : {"extent_estimator_vs_indices", "extent_estimator_vs_executions"}) {
+    INFO(name);
+    CHECK(std::ranges::any_of(
+        kXenosCounters, [name](const XenosCounter& counter) { return counter.name == name; }));
   }
 }
 

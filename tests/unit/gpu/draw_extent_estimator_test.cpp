@@ -12,15 +12,20 @@
 #include "rex_test.h"
 
 #include <catch2/benchmark/catch_benchmark.hpp>
+#include <catch2/reporters/catch_reporter_event_listener.hpp>
 
 #include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
+#include <rex/guest.h>
+#include <rex/platform/perf.h>
+#include <rex/result.h>
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
 #include <rex/types.h>
@@ -32,6 +37,7 @@
 #include "gpu/xenos/draw_extent_estimator.h"
 #include "gpu/xenos/pipeline/shader/interpreter.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
+#include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "test_memory.h"
 #include "ucode_corpus.h"
@@ -47,6 +53,19 @@ constexpr u32 kVertexBase = 0x200000;
 /** vf0, the fetch constant of ucode_corpus_detail::VertexFetchPosition. */
 constexpr u32 kVertexFetchConstant = 95;
 
+#ifdef REX_TEST_PERF_COUNTERS_BUILD
+/** Registers the Xenos counters first, as REX_PERF_ADD looks up its counter once. */
+class XenosCountersListener : public Catch::EventListenerBase {
+ public:
+  using Catch::EventListenerBase::EventListenerBase;
+
+  void testRunStarting(const Catch::TestRunInfo&) override { rex::gpu::RegisterXenosCounters(); }
+};
+
+const auto kXenosCountersRegistrar =
+    rex::test::RegisterListener<XenosCountersListener>("XenosCountersListener"_catch_sr);
+#endif
+
 struct XenosOwner : rex::gpu::XenosSettings {
   XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
   ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
@@ -60,14 +79,46 @@ std::vector<u32> PositionUcode() {
        detail::Export(std::to_underlying(xenos::ucode::ExportRegister::kVSPosition), 1)});
 }
 
+/** Forwards to a FakeTitleContext and counts the read-only spans taken. */
+class CountingPhysicalMemory final : public rex::IPhysicalMemory {
+ public:
+  explicit CountingPhysicalMemory(rex::IPhysicalMemory& memory) : memory_(memory) {}
+
+  rex::Result<void> CopyFromPhysical(u32 address, std::span<std::byte> out) override {
+    return memory_.CopyFromPhysical(address, out);
+  }
+  rex::Result<void> CopyToPhysical(u32 address, std::span<const std::byte> data) override {
+    return memory_.CopyToPhysical(address, data);
+  }
+  rex::Result<std::span<const std::byte>> GetReadOnlyPhysicalSpan(
+      rex::PhysicalRange range) override {
+    ++reads_;
+    return memory_.GetReadOnlyPhysicalSpan(range);
+  }
+  rex::Result<std::span<std::byte>> GetWritablePhysicalSpan(rex::PhysicalRange range) override {
+    return memory_.GetWritablePhysicalSpan(range);
+  }
+  rex::Result<void> StoreRelease32(u32 address, u32 value) override {
+    return memory_.StoreRelease32(address, value);
+  }
+  rex::Result<u32> LoadAcquire32(u32 address) override { return memory_.LoadAcquire32(address); }
+
+  rex::u64 GetReads() const { return reads_; }
+
+ private:
+  rex::IPhysicalMemory& memory_;
+  rex::u64 reads_ = 0;
+};
+
 /** A vertex shader, vertex buffer and index buffer for EstimateVertexMaxY. */
 class ExtentDraw {
  public:
   explicit ExtentDraw(const std::vector<u32>& ucode)
       : registers_(std::make_unique<xenos::RegisterFile>()),
         title_(rex::test::GetTestMemory()),
+        memory_(title_),
         shader_(xenos::ShaderType::kVertex, 1, ucode.data(), ucode.size(), std::endian::native),
-        estimator_(*registers_, settings_, title_) {
+        estimator_(*registers_, settings_, memory_) {
     rex::string::StringBuffer disasm;
     shader_.AnalyzeUcode(disasm, {});
     REQUIRE(rex::gpu::ShaderInterpreter::CanInterpretShader(shader_));
@@ -132,6 +183,14 @@ class ExtentDraw {
 
   u32 Estimate() { return estimator_.EstimateVertexMaxY(shader_); }
 
+  /** Returns the vertex shader runs of a DMA draw: one vfetch each, after one index buffer read. */
+  rex::u64 CountExecutions(const std::vector<u32>& indices) {
+    SetIndices(indices);
+    const rex::u64 before = memory_.GetReads();
+    Estimate();
+    return memory_.GetReads() - before - 1;
+  }
+
   /** Sets up the indices and returns the estimate. */
   u32 Draw(const std::vector<u32>& indices, u32 num_indices = 0) {
     SetIndices(indices, num_indices);
@@ -156,6 +215,7 @@ class ExtentDraw {
   XenosOwner settings_;
   std::unique_ptr<xenos::RegisterFile> registers_;
   rex::test::FakeTitleContext title_;
+  CountingPhysicalMemory memory_;
   rex::gpu::Shader shader_;
   rex::gpu::DrawExtentEstimator estimator_;
 };
@@ -258,6 +318,39 @@ REX_TEST_CASE("Indices are clamped to the min and max index", "[gpu]") {
   const u32 raised = draw.Draw({0, 1});
   CHECK(raised > low);
   CHECK(raised == draw.Draw({3}));
+}
+
+REX_TEST_CASE("The CPU vertex shader runs once per distinct clamped index", "[gpu]") {
+  ExtentDraw draw(PositionUcode());
+  std::vector<f32> ys(100);
+  for (size_t i = 0; i < ys.size(); ++i) {
+    ys[i] = static_cast<f32>(i);
+  }
+  draw.SetVertexYs(ys);
+
+  std::vector<u32> indices(600);
+  for (size_t i = 0; i < indices.size(); ++i) {
+    indices[i] = static_cast<u32>((i * 7) % 100);
+  }
+  CHECK(draw.CountExecutions(indices) == 100);
+  // The bitmap is cleared after each draw.
+  CHECK(draw.CountExecutions(indices) == 100);
+
+#ifdef REX_TEST_PERF_COUNTERS_BUILD
+  // Every index read is counted, and only the distinct ones run the shader.
+  const auto vs_indices = rex::platform::FindCounter("extent_estimator_vs_indices");
+  const auto vs_executions = rex::platform::FindCounter("extent_estimator_vs_executions");
+  REQUIRE(vs_indices);
+  REQUIRE(vs_executions);
+  const rex::i64 indices_before = rex::platform::GetCounter(*vs_indices);
+  const rex::i64 executions_before = rex::platform::GetCounter(*vs_executions);
+  draw.Draw(indices);
+  CHECK(rex::platform::GetCounter(*vs_indices) - indices_before == 600);
+  CHECK(rex::platform::GetCounter(*vs_executions) - executions_before == 100);
+#endif
+
+  draw.SetIndexBounds(5, 0xFFFFFF);
+  CHECK(draw.CountExecutions(Iota(10)) == 5);
 }
 
 REX_TEST_CASE("CPU vertex shader extent estimate", "[gpu][benchmark]") {

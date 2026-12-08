@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 #include "gpu/xenos/pipeline/shader/interpreter.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
@@ -78,6 +79,11 @@ class DrawExtentEstimator {
   IPhysicalMemory& physical_memory_;
 
   ShaderInterpreter shader_interpreter_;
+
+  /** One bit per 24-bit vertex index, allocated on first use. */
+  std::vector<u64> executed_index_bits_;
+  /** Indices with a set bit, to clear after the draw. */
+  std::vector<u32> executed_indices_;
 };
 
 }  // namespace rex::gpu
