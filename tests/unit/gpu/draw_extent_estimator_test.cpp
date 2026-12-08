@@ -1,0 +1,292 @@
+/**
+ * @file        tests/unit/gpu/draw_extent_estimator_test.cpp
+ * @brief       Vertex extent estimates from the CPU vertex shader, and their benchmarks.
+ *
+ * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <catch2/benchmark/catch_benchmark.hpp>
+
+#include <algorithm>
+#include <bit>
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include <rex/settings_registry.h>
+#include <rex/string/text.h>
+#include <rex/types.h>
+#include <rex/xenos/fetch.h>
+#include <rex/xenos/register.h>
+#include <rex/xenos/ucode.h>
+
+#include "fake_title_context.h"
+#include "gpu/xenos/draw_extent_estimator.h"
+#include "gpu/xenos/pipeline/shader/interpreter.h"
+#include "gpu/xenos/pipeline/shader/shader.h"
+#include "gpu/xenos/xenos_settings.h"
+#include "test_memory.h"
+#include "ucode_corpus.h"
+
+namespace {
+
+using rex::f32;
+using rex::u32;
+namespace xenos = rex::xenos;
+
+constexpr u32 kIndexBase = 0x100000;
+constexpr u32 kVertexBase = 0x200000;
+/** vf0, the fetch constant of ucode_corpus_detail::VertexFetchPosition. */
+constexpr u32 kVertexFetchConstant = 95;
+
+struct XenosOwner : rex::gpu::XenosSettings {
+  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
+};
+
+/** vfetch r1 at the index in r0.x, exported as the position. */
+std::vector<u32> PositionUcode() {
+  namespace detail = rex::test::ucode_corpus_detail;
+  return detail::AssembleExecs(
+      {detail::VertexFetchPosition(1, 0),
+       detail::Export(std::to_underlying(xenos::ucode::ExportRegister::kVSPosition), 1)});
+}
+
+/** A vertex shader, vertex buffer and index buffer for EstimateVertexMaxY. */
+class ExtentDraw {
+ public:
+  explicit ExtentDraw(const std::vector<u32>& ucode)
+      : registers_(std::make_unique<xenos::RegisterFile>()),
+        title_(rex::test::GetTestMemory()),
+        shader_(xenos::ShaderType::kVertex, 1, ucode.data(), ucode.size(), std::endian::native),
+        estimator_(*registers_, settings_, title_) {
+    rex::string::StringBuffer disasm;
+    shader_.AnalyzeUcode(disasm, {});
+    REQUIRE(rex::gpu::ShaderInterpreter::CanInterpretShader(shader_));
+    xenos::reg::PA_CL_VTE_CNTL vte{};
+    vte.vtx_xy_fmt = 1;
+    Set(vte);
+    SetIndexBounds(0, 0xFFFFFF);
+  }
+
+  /** Writes a vertex (0, y, 0, 1) per value and binds them to the fetch constant. */
+  void SetVertexYs(const std::vector<f32>& ys) {
+    auto* vertices = rex::test::GetTestMemory().TranslatePhysical<f32*>(kVertexBase);
+    for (size_t i = 0; i < ys.size(); ++i) {
+      vertices[i * 4] = 0.0f;
+      vertices[i * 4 + 1] = ys[i];
+      vertices[i * 4 + 2] = 0.0f;
+      vertices[i * 4 + 3] = 1.0f;
+    }
+    xenos::VertexFetch fetch{};
+    fetch.type = xenos::FetchConstantType::kVertex;
+    fetch.address = kVertexBase >> 2;
+    fetch.endian = xenos::Endian::kNone;
+    fetch.size = static_cast<u32>(ys.size() * 4);
+    const auto base = std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
+    (*registers_)[base + kVertexFetchConstant * 2] = fetch.dword_0;
+    (*registers_)[base + kVertexFetchConstant * 2 + 1] = fetch.dword_1;
+  }
+
+  void SetIndexBounds(u32 min_index, u32 max_index) {
+    xenos::reg::VGT_MIN_VTX_INDX min{};
+    min.min_indx = min_index;
+    Set(min);
+    xenos::reg::VGT_MAX_VTX_INDX max{};
+    max.max_indx = max_index;
+    Set(max);
+  }
+
+  /** Enables the primitive reset index, or disables it with nullopt. */
+  void SetResetIndex(std::optional<u32> reset_index) {
+    xenos::reg::PA_SU_SC_MODE_CNTL mode{};
+    mode.multi_prim_ib_ena = reset_index.has_value();
+    Set(mode);
+    xenos::reg::VGT_MULTI_PRIM_IB_RESET_INDX reset{};
+    reset.reset_indx = reset_index.value_or(0);
+    Set(reset);
+  }
+
+  /** Sets up a 32-bit indexed triangle list, with num_indices from the list if 0. */
+  void SetIndices(const std::vector<u32>& indices, u32 num_indices = 0) {
+    auto* guest = rex::test::GetTestMemory().TranslatePhysical<u32*>(kIndexBase);
+    std::copy(indices.begin(), indices.end(), guest);
+    xenos::reg::VGT_DMA_SIZE dma_size{};
+    dma_size.num_words = static_cast<u32>(indices.size());
+    dma_size.swap_mode = xenos::Endian::kNone;
+    Set(dma_size);
+    (*registers_)[xenos::Register::VGT_DMA_BASE] = kIndexBase;
+    SetInitiator(xenos::SourceSelect::kDMA,
+                 num_indices ? num_indices : static_cast<u32>(indices.size()));
+  }
+
+  void SetAutoIndices(u32 count) { SetInitiator(xenos::SourceSelect::kAutoIndex, count); }
+
+  u32 Estimate() { return estimator_.EstimateVertexMaxY(shader_); }
+
+  /** Sets up the indices and returns the estimate. */
+  u32 Draw(const std::vector<u32>& indices, u32 num_indices = 0) {
+    SetIndices(indices, num_indices);
+    return Estimate();
+  }
+
+ private:
+  template <typename T>
+  void Set(T value) {
+    (*registers_)[T::kRegisterIndex] = value.value;
+  }
+
+  void SetInitiator(xenos::SourceSelect source, u32 count) {
+    xenos::reg::VGT_DRAW_INITIATOR initiator{};
+    initiator.prim_type = xenos::PrimitiveType::kTriangleList;
+    initiator.source_select = source;
+    initiator.index_size = xenos::IndexFormat::kInt32;
+    initiator.num_indices = count;
+    Set(initiator);
+  }
+
+  XenosOwner settings_;
+  std::unique_ptr<xenos::RegisterFile> registers_;
+  rex::test::FakeTitleContext title_;
+  rex::gpu::Shader shader_;
+  rex::gpu::DrawExtentEstimator estimator_;
+};
+
+/** Triangle list indices of a side x side vertex grid, each inner vertex used 6 times. */
+std::vector<u32> GridIndices(u32 side) {
+  std::vector<u32> indices;
+  indices.reserve(size_t{side - 1} * (side - 1) * 6);
+  for (u32 y = 0; y + 1 < side; ++y) {
+    for (u32 x = 0; x + 1 < side; ++x) {
+      const u32 v = y * side + x;
+      for (u32 index : {v, v + 1, v + side, v + 1, v + side + 1, v + side}) {
+        indices.push_back(index);
+      }
+    }
+  }
+  return indices;
+}
+
+/** Y of each vertex of a side x side grid, 4 per row. */
+std::vector<f32> GridYs(u32 side) {
+  std::vector<f32> ys(size_t{side} * side);
+  for (size_t i = 0; i < ys.size(); ++i) {
+    const size_t row = i / side;
+    ys[i] = static_cast<f32>(row) * 4.0f + 1.5f;
+  }
+  return ys;
+}
+
+std::vector<u32> Iota(u32 count) {
+  std::vector<u32> indices(count);
+  for (u32 i = 0; i < count; ++i) {
+    indices[i] = i;
+  }
+  return indices;
+}
+
+}  // namespace
+
+REX_TEST_CASE("The extent is the same when indices repeat", "[gpu]") {
+  constexpr u32 kSide = 8;
+  ExtentDraw draw(PositionUcode());
+  auto ys = GridYs(kSide);
+  draw.SetVertexYs(ys);
+  const auto grid = GridIndices(kSide);
+  REQUIRE(grid.size() == 294);
+  const u32 repeated = draw.Draw(grid);
+  const u32 distinct = draw.Draw(Iota(kSide * kSide));
+  CHECK(repeated == distinct);
+  CHECK(repeated > 8);
+  CHECK(repeated < 64);
+
+  ys[10] = 1000.0f;
+  draw.SetVertexYs(ys);
+  const u32 raised = draw.Draw(grid);
+  CHECK(raised > repeated);
+  CHECK(raised == draw.Draw(Iota(kSide * kSide)));
+}
+
+REX_TEST_CASE("Reset indices are skipped and indices past the DMA size read as 0", "[gpu]") {
+  ExtentDraw draw(PositionUcode());
+  std::vector<f32> ys(10);
+  for (size_t i = 0; i < ys.size(); ++i) {
+    ys[i] = 10.0f + static_cast<f32>(i);
+  }
+  ys[0] = 400.0f;
+  ys[7] = 500.0f;
+  draw.SetVertexYs(ys);
+
+  const u32 without_7 = draw.Draw({1, 2, 3});
+  const u32 with_7 = draw.Draw({1, 2, 7, 3});
+  CHECK(with_7 > without_7);
+  draw.SetResetIndex(7);
+  CHECK(draw.Draw({1, 2, 7, 3}) == without_7);
+  draw.SetResetIndex(std::nullopt);
+
+  const u32 with_0 = draw.Draw({1, 2, 3, 0});
+  CHECK(with_0 > without_7);
+  // Leaves index 1 after the 3 words, so a read past them would not give vertex 0.
+  CHECK(draw.Draw({1, 2, 3, 1}) == without_7);
+  CHECK(draw.Draw({1, 2, 3}, 4) == with_0);
+}
+
+REX_TEST_CASE("Indices are clamped to the min and max index", "[gpu]") {
+  ExtentDraw draw(PositionUcode());
+  std::vector<f32> ys(10);
+  for (size_t i = 0; i < ys.size(); ++i) {
+    ys[i] = 20.0f * static_cast<f32>(i + 1);
+  }
+  draw.SetVertexYs(ys);
+
+  const u32 unclamped = draw.Draw({1, 7});
+  const u32 low = draw.Draw({0, 1});
+  draw.SetIndexBounds(0, 5);
+  const u32 clamped = draw.Draw({1, 7});
+  CHECK(clamped < unclamped);
+  CHECK(clamped == draw.Draw({1, 5}));
+
+  draw.SetIndexBounds(3, 0xFFFFFF);
+  const u32 raised = draw.Draw({0, 1});
+  CHECK(raised > low);
+  CHECK(raised == draw.Draw({3}));
+}
+
+REX_TEST_CASE("CPU vertex shader extent estimate", "[gpu][benchmark]") {
+  constexpr u32 kSide = 64;
+  ExtentDraw draw(rex::test::BuildVertexUcode(24, 1));
+  draw.SetVertexYs(GridYs(kSide));
+  u32 estimate = 0;
+
+  BENCHMARK("baseline: an empty call") {
+    return 0;
+  };
+
+  const auto grid = GridIndices(kSide);
+  REQUIRE(grid.size() == 23814);
+  draw.SetIndices(grid);
+  BENCHMARK("64x64 grid, 23814 indices of 4096 vertices") {
+    estimate = draw.Estimate();
+    return estimate;
+  };
+
+  draw.SetAutoIndices(kSide * kSide);
+  BENCHMARK("4096 auto-indexed vertices") {
+    return draw.Estimate();
+  };
+
+  draw.SetIndices({0, 1, kSide, 1, kSide + 1, kSide});
+  BENCHMARK("a 6-index quad") {
+    return draw.Estimate();
+  };
+
+  WARN("grid estimate: " << estimate);
+}
