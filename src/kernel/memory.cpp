@@ -2070,9 +2070,10 @@ bool PhysicalHeap::Protect(u32 address, u32 size, u32 protect, u32* old_protect)
   const DeferredLogScope deferred_logs;
   std::lock_guard lock(memory_->watch_mutex_);
 
-  // Only invalidate when making writable again, not when marking a range immutable. The callbacks
-  // run outside the heap locks, before either heap changes.
-  if (protect & kernel::kMemoryProtectWrite) {
+  // Only invalidate when making writable again, not when marking a range immutable or no access.
+  // Write-combine with read is writable, as in ToPageAccess. The callbacks run outside the heap
+  // locks, before either heap changes.
+  if (ToPageAccess(protect) == rex::memory::PageAccess::kReadWrite) {
     TriggerCallbacksLocked(address, size, true, true, false);
   }
 

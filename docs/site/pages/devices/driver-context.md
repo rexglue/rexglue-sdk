@@ -99,7 +99,7 @@ These writes call the listeners:
 - A write through a view address to a watched page faults. The [access violation handler](../runtime/memory.md#access-violation-handler) calls every listener on the writing thread with the physical range of that host page and `exact` false. This covers game code and host writes through `GuestMemory`.
 - After the listeners return, the handler unwatches a range in the view that was written, restores write access to it, and resumes the write. The range is the overlap of the ranges the listeners return, extended to cover the written page and limited to the 4 MiB aligned block that holds it.
 - `CopyToPhysical` writes the bytes, then calls the listeners once for each view that has a watched page in the range. It passes the host pages that cover the range and `exact` true, and unwatches exactly those pages in that view.
-- Releasing or decommitting pages in a view, and setting them read write, calls the listeners for the watched pages of that view with `exact` true.
+- Releasing or decommitting pages in a view, and setting them writable, read with write or write-combine, calls the listeners for the watched pages of that view with `exact` true.
 - Writes through `GetWritablePhysicalSpan`, `StoreRelease32` and other writes through the host mapping at `base + 0x100000000` call no listener.
 
 A watch fires once. After it fires, the page stays unwatched in that view until `WatchPhysicalWrites` covers it again. A page watched in two views fires again on a write through the other view.

@@ -102,6 +102,15 @@ u32 AllocViewRange(rex::kernel::PhysicalHeap& view) {
   return address;
 }
 
+struct Invalidations {
+  u32 count = 0;
+};
+
+std::pair<u32, u32> CountInvalidation(void* context, u32 physical_address_start, u32 length, bool) {
+  ++static_cast<Invalidations*>(context)->count;
+  return {physical_address_start, length};
+}
+
 rex::kernel::HeapAllocation QueryRegion(rex::kernel::BaseHeap& heap, u32 address) {
   rex::kernel::HeapAllocation info{};
   REQUIRE(heap.QueryRegionInfo(address, &info));
@@ -757,6 +766,44 @@ REX_TEST_CASE("A physical view protect holds off a commit until both heaps are p
   REQUIRE(parent.QueryProtect(view.GetPhysicalAddress(address), &parent_protect));
   CHECK(view_protect == parent_protect);
   CHECK(view.Release(address));
+}
+
+REX_TEST_CASE("A protect to read only write-combine invalidates a watched physical range",
+              "[kernel][physical]") {
+  auto& memory = GetTestMemory();
+  rex::kernel::PhysicalHeap& view = WriteCombinedView();
+  const u32 address = AllocViewRange(view);
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  const rex::ScopeGuard cleanup([&] {
+    memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+    view.Release(address);
+  });
+
+  view.EnableAccessCallbacks(view.GetPhysicalAddress(address), kViewRangeSize, true, false);
+  REQUIRE(view.Protect(address, kViewRangeSize,
+                       rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWriteCombine));
+  CHECK(invalidations.count == 1);
+}
+
+REX_TEST_CASE("A protect to write-combine without read does not invalidate a watched range",
+              "[kernel][physical]") {
+  auto& memory = GetTestMemory();
+  rex::kernel::PhysicalHeap& view = WriteCombinedView();
+  const u32 address = AllocViewRange(view);
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  const rex::ScopeGuard cleanup([&] {
+    memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+    view.Release(address);
+  });
+
+  view.EnableAccessCallbacks(view.GetPhysicalAddress(address), kViewRangeSize, true, false);
+  // The host pages get no access, so no CPU write can reach them.
+  REQUIRE(view.Protect(address, kViewRangeSize, rex::kernel::kMemoryProtectWriteCombine));
+  CHECK(invalidations.count == 0);
 }
 
 REX_TEST_CASE("LookupHeapByType selects correct heap", "[kernel][heap]") {
