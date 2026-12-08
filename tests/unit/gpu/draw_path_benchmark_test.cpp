@@ -201,8 +201,41 @@ REX_TEST_CASE("Computing the host viewport of a draw", "[gpu][draw_state][benchm
                                 false, true, false, viewport);
     return viewport.xy_extent[0];
   };
+  draw_state::HostViewportCache unchanged_cache;
+  rex::u64 unchanged_calls = 0;
+  rex::u64 unchanged_recomputes = 0;
+  BENCHMARK("HostViewportCache::Get with an unchanged key") {
+    ++unchanged_calls;
+    unchanged_recomputes += unchanged_cache.Get(settings, *regs, 1, 1, false, 16384, 16384, true,
+                                                depth_control, false, true, false, viewport)
+                                ? 1
+                                : 0;
+    return viewport.xy_extent[0];
+  };
+  // Two draws with other window offsets take turns: every call misses.
+  auto other_regs = std::make_unique<rex::xenos::RegisterFile>(*regs);
+  rex::xenos::reg::PA_SC_WINDOW_OFFSET other_window_offset{};
+  other_window_offset.window_x_offset = 32;
+  Write(*other_regs, other_window_offset);
+  draw_state::HostViewportCache alternating_cache;
+  rex::u64 alternating_calls = 0;
+  rex::u64 alternating_recomputes = 0;
+  BENCHMARK("HostViewportCache::Get with alternating keys") {
+    const rex::xenos::RegisterFile& draw_regs = (++alternating_calls & 1) ? *other_regs : *regs;
+    alternating_recomputes +=
+        alternating_cache.Get(settings, draw_regs, 1, 1, false, 16384, 16384, true, depth_control,
+                              false, true, false, viewport)
+            ? 1
+            : 0;
+    return viewport.xy_extent[0];
+  };
   WARN("viewport extent: " << viewport.xy_extent[0] << "x" << viewport.xy_extent[1]
-                           << ", computes: " << computes);
+                           << ", computes: " << computes << ", unchanged key: "
+                           << unchanged_recomputes << " recomputes in " << unchanged_calls
+                           << " calls, alternating keys: " << alternating_recomputes
+                           << " recomputes in " << alternating_calls << " calls");
   CHECK(viewport.xy_extent[0] != 0);
   CHECK(viewport.xy_extent[1] != 0);
+  CHECK(unchanged_recomputes == 1);
+  CHECK(alternating_recomputes == alternating_calls);
 }

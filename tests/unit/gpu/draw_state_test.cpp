@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <random>
 #include <span>
 #include <string>
 #include <utility>
@@ -831,4 +832,123 @@ REX_TEST_CASE("A depth base change keeps the host viewport key", "[gpu][draw_sta
     CHECK_FALSE(result.viewport_changed);
     CHECK_FALSE(result.key_changed);
   }
+}
+
+REX_TEST_CASE("A host viewport cache hit is bit-identical to a recomputation",
+              "[gpu][draw_state]") {
+  XenosOwner settings;
+  auto regs = MakeViewportRegisters(DepthRenderTargetFormat::kD24S8, 0.5f, 0.5f);
+  ViewportArgs args;
+  args.depth_control.z_enable = 1;
+  // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
+  std::mt19937 random(0x5EED);
+  const auto pick = [&random](rex::u32 count) {
+    return std::uniform_int_distribution<rex::u32>(0, count - 1)(random);
+  };
+  const float z_scales[] = {0.5f, 0.3f, -1.0f};
+  const float z_offsets[] = {0.5f, 0.1f, 1.0f};
+  draw_state::HostViewportCache cache;
+  rex::u32 recomputes = 0;
+  rex::u32 key_changes = 0;
+  draw_state::HostViewportKey previous_key{};
+  for (rex::u32 i = 0; i < 2000; ++i) {
+    // Change at most one input, so consecutive keys often repeat.
+    switch (pick(16)) {
+      case 0: {
+        reg::RB_DEPTH_INFO depth_info = regs->Get<reg::RB_DEPTH_INFO>();
+        depth_info.depth_format =
+            pick(2) ? DepthRenderTargetFormat::kD24FS8 : DepthRenderTargetFormat::kD24S8;
+        Write(*regs, depth_info);
+        break;
+      }
+      case 1:
+        SetFloat(*regs, Register::PA_CL_VPORT_ZSCALE, z_scales[pick(3)]);
+        break;
+      case 2:
+        SetFloat(*regs, Register::PA_CL_VPORT_ZOFFSET, z_offsets[pick(3)]);
+        break;
+      case 3: {
+        reg::PA_SC_WINDOW_OFFSET window_offset{};
+        window_offset.window_x_offset = pick(2) ? 16 : -608;
+        window_offset.window_y_offset = 8;
+        Write(*regs, window_offset);
+        break;
+      }
+      case 4: {
+        reg::PA_SU_VTX_CNTL vtx{};
+        vtx.pix_center =
+            pick(2) ? rex::xenos::PixelCenter::kD3DZero : rex::xenos::PixelCenter::kOGLHalf;
+        Write(*regs, vtx);
+        break;
+      }
+      case 5:
+        args.half_pixel_offset = pick(2) != 0;
+        REQUIRE(settings.half_pixel_offset.Set(args.half_pixel_offset));
+        break;
+      case 6:
+        args.origin_bottom_left = pick(2) != 0;
+        break;
+      case 7:
+        args.allow_reverse_z = pick(2) != 0;
+        break;
+      case 8:
+        args.depth_control.z_enable = pick(2);
+        break;
+      case 9:
+        args.convert_z_to_float24 = pick(2) != 0;
+        break;
+      case 10:
+        args.full_float24_in_0_to_1 = pick(2) != 0;
+        break;
+      case 11:
+        args.pixel_shader_writes_depth = pick(2) != 0;
+        break;
+      default:
+        break;
+    }
+    CAPTURE(i);
+    draw_state::HostViewport cached{};
+    if (cache.Get(settings, *regs, args.scale_x, args.scale_y, args.origin_bottom_left, args.x_max,
+                  args.y_max, args.allow_reverse_z, args.depth_control, args.convert_z_to_float24,
+                  args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, cached)) {
+      ++recomputes;
+    }
+    // The setting holds args.half_pixel_offset already.
+    draw_state::HostViewport fresh{};
+    draw_state::GetHostViewport(settings, *regs, args.scale_x, args.scale_y,
+                                args.origin_bottom_left, args.x_max, args.y_max,
+                                args.allow_reverse_z, args.depth_control, args.convert_z_to_float24,
+                                args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, fresh);
+    CHECK(SameViewport(cached, fresh));
+    const auto key = KeyOf(*regs, args);
+    if (i != 0 && !(key == previous_key)) {
+      ++key_changes;
+    }
+    previous_key = key;
+  }
+  REQUIRE(settings.half_pixel_offset.Reset());
+  CHECK(key_changes > 100);
+  CHECK(recomputes == key_changes + 1);
+}
+
+REX_TEST_CASE("Invalidating the host viewport cache computes the viewport again",
+              "[gpu][draw_state]") {
+  XenosOwner settings;
+  const auto regs = MakeViewportRegisters(DepthRenderTargetFormat::kD24S8, 0.5f, 0.5f);
+  reg::RB_DEPTHCONTROL depth_control{};
+  depth_control.z_enable = 1;
+  draw_state::HostViewportCache cache;
+  const auto get = [&](draw_state::HostViewport& viewport) {
+    return cache.Get(settings, *regs, 1, 1, false, 8192, 8192, true, depth_control, false, false,
+                     false, viewport);
+  };
+  draw_state::HostViewport first{};
+  draw_state::HostViewport second{};
+  draw_state::HostViewport third{};
+  CHECK(get(first));
+  CHECK_FALSE(get(second));
+  cache.Invalidate();
+  CHECK(get(third));
+  CHECK(SameViewport(first, second));
+  CHECK(SameViewport(first, third));
 }

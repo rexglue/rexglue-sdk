@@ -266,6 +266,29 @@ REX_GPU_XENOS_API HostViewportKey MakeHostViewportKey(
     bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth);
 
+/** Reuses the host viewport of the previous Get while its key is unchanged. */
+class REX_GPU_XENOS_API HostViewportCache {
+ public:
+  /**
+   * Gets the host viewport that GetHostViewport would return for the same arguments.
+   *
+   * @return True when it computed the viewport, false when it reused the previous one.
+   */
+  bool Get(const XenosSettings& settings, const xenos::RegisterFile& regs,
+           u32 draw_resolution_scale_x, u32 draw_resolution_scale_y, bool origin_bottom_left,
+           u32 x_max, u32 y_max, bool allow_reverse_z,
+           xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool convert_z_to_float24,
+           bool full_float24_in_0_to_1, bool pixel_shader_writes_depth, HostViewport& viewport_out);
+
+  /** Makes the next Get compute the viewport. */
+  void Invalidate() { valid_ = false; }
+
+ private:
+  HostViewportKey key_{};
+  HostViewport viewport_{};
+  bool valid_ = false;
+};
+
 struct REX_GPU_XENOS_API Scissor {
   /** Offset from the render target origin in pixels. */
   u32 offset[2];
