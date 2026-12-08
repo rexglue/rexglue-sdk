@@ -42,6 +42,7 @@
 #include "gpu/xenos/host/present_policy.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
+#include "gpu/xenos/vulkan/sampler_memo.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include <rex/xenos/fetch.h>
@@ -3577,24 +3578,34 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     for (u32 j = 0; j < 2; ++j) {
       std::vector<std::pair<VulkanTextureCache::SamplerParameters, VkSampler>>& shader_samplers =
           j ? current_samplers_pixel_ : current_samplers_vertex_;
-      if (!i) {
-        shader_samplers.clear();
-      }
       const VulkanShader* shader = j ? pixel_shader : vertex_shader;
       if (!shader) {
+        if (!i) {
+          shader_samplers.clear();
+        }
         continue;
       }
       const std::vector<VulkanShader::SamplerBinding>& shader_sampler_bindings =
           shader->GetSamplerBindingsAfterTranslation();
+      u64 submission_current = GetCurrentSubmission();
       if (!i) {
-        shader_samplers.reserve(shader_sampler_bindings.size());
-        for (const VulkanShader::SamplerBinding& shader_sampler_binding : shader_sampler_bindings) {
-          shader_samplers.emplace_back(texture_cache_->GetSamplerParameters(shader_sampler_binding),
-                                       VK_NULL_HANDLE);
-        }
+        // Earlier slots keep their parameters and samplers for the reuse check.
+        shader_samplers.resize(shader_sampler_bindings.size());
       }
-      for (std::pair<VulkanTextureCache::SamplerParameters, VkSampler>& shader_sampler_pair :
-           shader_samplers) {
+      for (size_t k = 0; k < shader_samplers.size(); ++k) {
+        std::pair<VulkanTextureCache::SamplerParameters, VkSampler>& shader_sampler_pair =
+            shader_samplers[k];
+        if (!i) {
+          VulkanTextureCache::SamplerParameters sampler_parameters =
+              texture_cache_->GetSamplerParameters(shader_sampler_bindings[k]);
+          // Samplers used in this submission are never evicted, so the kept handle is live.
+          if (CanReuseSampler(shader_sampler_pair.first, shader_sampler_pair.second,
+                              current_samplers_submission_[j], sampler_parameters,
+                              submission_current, i)) {
+            continue;
+          }
+          shader_sampler_pair.first = sampler_parameters;
+        }
         // UseSampler repeats on iteration 2 as a split submission needs fresh last usage indices.
         bool sampler_overflowed;
         VkSampler shader_sampler =
@@ -3608,6 +3619,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
           ++samplers_overflowed_count;
         }
       }
+      current_samplers_submission_[j] = submission_current;
     }
     if (!samplers_overflowed_count) {
       break;

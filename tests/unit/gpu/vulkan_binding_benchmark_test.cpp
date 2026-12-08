@@ -14,12 +14,16 @@
 #include <catch2/benchmark/catch_benchmark.hpp>
 
 #include <array>
+#include <unordered_map>
+#include <utility>
 
 #include "gpu/xenos/vulkan/constant_buffer_binding.h"
+#include "gpu/xenos/vulkan/sampler_memo.h"
 #include "gpu/xenos/vulkan/texture_descriptor_reuse.h"
 
 using rex::u32;
 using rex::u64;
+using rex::gpu::vulkan::CanReuseSampler;
 using rex::gpu::vulkan::DynamicConstantBindings;
 using rex::gpu::vulkan::KeptTextureDescriptors;
 
@@ -121,4 +125,45 @@ REX_TEST_CASE("Vulkan constant buffer binding update", "[gpu][vulkan][benchmark]
   };
   CHECK(offset_changes > 0);
   CHECK(rewrites > 0);
+}
+
+REX_TEST_CASE("Vulkan sampler reuse check", "[gpu][vulkan][benchmark]") {
+  constexpr u32 kSlotCount = 4;
+  constexpr u64 kSubmission = 3;
+  // Parameters and sampler of each slot, as the draw keeps them.
+  std::array<std::pair<u32, const void*>, kSlotCount> slots{};
+  // The model of the sampler map that UseSampler searches on a hit.
+  std::unordered_map<u32, const void*> samplers;
+  for (u32 i = 0; i < 64; ++i) {
+    samplers.emplace(i * 0x9E3779B1u, &objects[i % kInfoCount]);
+  }
+  for (u32 i = 0; i < kSlotCount; ++i) {
+    const u32 parameters = (i * 7) * 0x9E3779B1u;
+    slots[i] = {parameters, samplers.at(parameters)};
+  }
+  u32 hits = 0;
+  u32 finds = 0;
+  BENCHMARK("baseline: an empty call") {
+    return 0;
+  };
+  BENCHMARK("4 memo hits") {
+    u32 reused = 0;
+    for (const auto& slot : slots) {
+      reused +=
+          CanReuseSampler(slot.first, slot.second, kSubmission, slot.first, kSubmission, 0) ? 1 : 0;
+    }
+    hits += reused;
+    return reused;
+  };
+  BENCHMARK("4 unordered_map<u32> finds") {
+    u32 found = 0;
+    for (const auto& slot : slots) {
+      auto it = samplers.find(slot.first);
+      found += (it != samplers.end() && it->second == slot.second) ? 1 : 0;
+    }
+    finds += found;
+    return found;
+  };
+  CHECK(hits > 0);
+  CHECK(finds > 0);
 }

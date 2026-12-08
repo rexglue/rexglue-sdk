@@ -773,6 +773,8 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   std::vector<std::pair<VulkanTextureCache::SamplerParameters, VkSampler>> current_samplers_vertex_;
   std::vector<std::pair<VulkanTextureCache::SamplerParameters, VkSampler>> current_samplers_pixel_;
+  /** Submission in which each stage's samplers were last obtained, 0 = vertex, 1 = pixel. */
+  u64 current_samplers_submission_[2] = {};
 
   /** VK_NULL_HANDLE with dynamic rendering, where in_render_pass_ is still true. */
   VkRenderPass current_render_pass_;
