@@ -181,7 +181,7 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `gpu_untimed_submissions` | GPU, both drivers | With `perf.gpu_timing`, submissions left out of `gpu_busy_us` |
 | `pm4_read_ptr_writebacks` | GPU, both drivers | Stores of the ring buffer read pointer to the title's write-back address, including the store when the title enables write-back |
 | `pm4_burst_dwords` | GPU, both drivers | Dwords the command processor read from the primary ring buffer, not counting indirect buffers |
-| `host_viewport_recomputed` | GPU, Vulkan | Draws that computed the host viewport instead of reusing the one of an earlier draw |
+| `host_viewport_recomputed` | GPU, both drivers | Draws that computed the host viewport instead of reusing the one of an earlier draw |
 | `xma_frames_decoded` | kernel | XMA audio decode passes that did work |
 | `functions_dispatched` | kernel | Guest functions the host called |
 | `interrupt_dispatches` | kernel | Guest interrupt callbacks run |

@@ -460,23 +460,7 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   bool debug_markers_enabled_ = false;
 
-  /** Skips GetHostViewport when the affecting registers are unchanged. */
-  struct ViewportCacheKey {
-    u32 pa_cl_clip_cntl;
-    u32 pa_cl_vte_cntl;
-    u32 pa_su_sc_mode_cntl;
-    u32 pa_su_vtx_cntl;
-    u32 pa_sc_window_offset;
-    u32 normalized_depth_control;
-    /** Register order is XSCALE, XOFFSET, YSCALE, YOFFSET, ZSCALE, ZOFFSET. */
-    u32 vport_regs[6];
-    /** Packed convert_z_to_float24, full_float24 and ps_writes_depth. */
-    u32 flags;
-    bool operator==(const ViewportCacheKey&) const = default;
-  };
-  ViewportCacheKey previous_viewport_key_{};
-  draw_state::HostViewport previous_host_viewport_{};
-  bool viewport_cache_valid_ = false;
+  draw_state::HostViewportCache host_viewport_cache_;
 
   /** Bindless is much faster than bindful, where CopyDescriptorsSimple dominates UpdateBindings. */
   bool bindless_resources_used_ = false;

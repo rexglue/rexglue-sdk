@@ -2303,31 +2303,12 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
       host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader();
   bool ps_writes_depth = pixel_shader && pixel_shader->IsDepthWritten();
 
-  ViewportCacheKey viewport_key;
-  viewport_key.pa_cl_clip_cntl = regs[std::to_underlying(xenos::Register::PA_CL_CLIP_CNTL)];
-  viewport_key.pa_cl_vte_cntl = regs[std::to_underlying(xenos::Register::PA_CL_VTE_CNTL)];
-  viewport_key.pa_su_sc_mode_cntl = regs[std::to_underlying(xenos::Register::PA_SU_SC_MODE_CNTL)];
-  viewport_key.pa_su_vtx_cntl = regs[std::to_underlying(xenos::Register::PA_SU_VTX_CNTL)];
-  viewport_key.pa_sc_window_offset = regs[std::to_underlying(xenos::Register::PA_SC_WINDOW_OFFSET)];
-  viewport_key.normalized_depth_control = normalized_depth_control.value;
-  std::memcpy(viewport_key.vport_regs,
-              &regs[std::to_underlying(xenos::Register::PA_CL_VPORT_XSCALE)],
-              sizeof(viewport_key.vport_regs));
-  viewport_key.flags = (static_cast<u32>(convert_z_to_float24) << 0) |
-                       (static_cast<u32>(host_render_targets_used) << 1) |
-                       (static_cast<u32>(ps_writes_depth) << 2);
-
   draw_state::HostViewport viewport_info;
-  if (viewport_cache_valid_ && viewport_key == previous_viewport_key_) {
-    viewport_info = previous_host_viewport_;
-  } else {
-    draw_state::GetHostViewport(
-        GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, true,
-        D3D12_VIEWPORT_BOUNDS_MAX, D3D12_VIEWPORT_BOUNDS_MAX, false, normalized_depth_control,
-        convert_z_to_float24, host_render_targets_used, ps_writes_depth, viewport_info);
-    previous_viewport_key_ = viewport_key;
-    previous_host_viewport_ = viewport_info;
-    viewport_cache_valid_ = true;
+  if (host_viewport_cache_.Get(
+          GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, true,
+          D3D12_VIEWPORT_BOUNDS_MAX, D3D12_VIEWPORT_BOUNDS_MAX, false, normalized_depth_control,
+          convert_z_to_float24, host_render_targets_used, ps_writes_depth, viewport_info)) {
+    REX_PERF_INC("host_viewport_recomputed");
   }
 
   draw_state::Scissor scissor;
@@ -3147,7 +3128,7 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     ff_blend_factor_update_needed_ = true;
     ff_stencil_ref_update_needed_ = true;
     ff_depth_bias_update_needed_ = true;
-    viewport_cache_valid_ = false;
+    host_viewport_cache_.Invalidate();
     current_guest_pipeline_ = nullptr;
     current_external_pipeline_ = nullptr;
     current_graphics_root_signature_ = nullptr;
