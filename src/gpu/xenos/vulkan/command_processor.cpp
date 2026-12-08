@@ -4978,6 +4978,12 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
     current_external_compute_pipeline_ = VK_NULL_HANDLE;
     current_guest_graphics_pipeline_layout_ = nullptr;
     current_graphics_descriptor_sets_bound_up_to_date_ = 0;
+    // Kept sets may reference objects freed once their submission completes.
+    current_graphics_descriptor_set_values_up_to_date_ &=
+        ~((UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesVertex) |
+          (UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesPixel));
+    kept_texture_descriptors_[0].Invalidate();
+    kept_texture_descriptors_[1].Invalidate();
 
     primitive_processor_->BeginSubmission();
 
@@ -4996,6 +5002,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
         shared_memory_and_edram_descriptor_set_;
     current_graphics_descriptor_set_values_up_to_date_ =
         UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetSharedMemoryAndEDRAM;
+    kept_texture_descriptors_[0].Invalidate();
+    kept_texture_descriptors_[1].Invalidate();
 
     // Pool pages are reclaimed per frame because small submissions may reuse them.
     uniform_buffer_pool_->Reclaim(frame_completed_);
@@ -6296,47 +6304,29 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
     sampler_count_pixel = 0;
     texture_count_pixel = 0;
   }
-  current_graphics_descriptor_set_values_up_to_date_ &=
-      ~((UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesVertex) |
-        (UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesPixel));
-
-  current_graphics_descriptor_sets_bound_up_to_date_ &=
-      current_graphics_descriptor_set_values_up_to_date_;
-
-  bool write_vertex_textures =
-      (texture_count_vertex || sampler_count_vertex) &&
-      !(current_graphics_descriptor_set_values_up_to_date_ &
-        (UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesVertex));
-  bool write_pixel_textures =
-      (texture_count_pixel || sampler_count_pixel) &&
-      !(current_graphics_descriptor_set_values_up_to_date_ &
-        (UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesPixel));
+  bool has_vertex_textures = texture_count_vertex || sampler_count_vertex;
+  bool has_pixel_textures = texture_count_pixel || sampler_count_pixel;
   descriptor_write_image_info_.clear();
-  descriptor_write_image_info_.reserve(
-      (write_vertex_textures ? texture_count_vertex + sampler_count_vertex : 0) +
-      (write_pixel_textures ? texture_count_pixel + sampler_count_pixel : 0));
+  descriptor_write_image_info_.reserve(texture_count_vertex + sampler_count_vertex +
+                                       texture_count_pixel + sampler_count_pixel);
   size_t vertex_texture_image_info_offset = descriptor_write_image_info_.size();
-  if (write_vertex_textures && texture_count_vertex) {
-    for (const VulkanShader::TranslatedTextureBinding& texture_binding : textures_vertex) {
-      VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
-      descriptor_image_info.imageView = texture_cache_->GetActiveBindingOrNullImageView(
-          texture_binding.fetch_constant, texture_binding.dimension,
-          static_cast<bool>(texture_binding.is_signed));
-      descriptor_image_info.imageLayout = descriptor_image_info.imageView != VK_NULL_HANDLE
-                                              ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                                              : VK_IMAGE_LAYOUT_UNDEFINED;
-    }
+  for (const VulkanShader::TranslatedTextureBinding& texture_binding : textures_vertex) {
+    VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
+    descriptor_image_info.imageView = texture_cache_->GetActiveBindingOrNullImageView(
+        texture_binding.fetch_constant, texture_binding.dimension,
+        static_cast<bool>(texture_binding.is_signed));
+    descriptor_image_info.imageLayout = descriptor_image_info.imageView != VK_NULL_HANDLE
+                                            ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                            : VK_IMAGE_LAYOUT_UNDEFINED;
   }
   size_t vertex_sampler_image_info_offset = descriptor_write_image_info_.size();
-  if (write_vertex_textures && sampler_count_vertex) {
-    for (const std::pair<VulkanTextureCache::SamplerParameters, VkSampler>& sampler_pair :
-         current_samplers_vertex_) {
-      VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
-      descriptor_image_info.sampler = sampler_pair.second;
-    }
+  for (const std::pair<VulkanTextureCache::SamplerParameters, VkSampler>& sampler_pair :
+       current_samplers_vertex_) {
+    VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
+    descriptor_image_info.sampler = sampler_pair.second;
   }
   size_t pixel_texture_image_info_offset = descriptor_write_image_info_.size();
-  if (write_pixel_textures && texture_count_pixel) {
+  if (textures_pixel) {
     for (const VulkanShader::TranslatedTextureBinding& texture_binding : *textures_pixel) {
       VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
       descriptor_image_info.imageView = texture_cache_->GetActiveBindingOrNullImageView(
@@ -6348,13 +6338,37 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
     }
   }
   size_t pixel_sampler_image_info_offset = descriptor_write_image_info_.size();
-  if (write_pixel_textures && sampler_count_pixel) {
-    for (const std::pair<VulkanTextureCache::SamplerParameters, VkSampler>& sampler_pair :
-         current_samplers_pixel_) {
-      VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
-      descriptor_image_info.sampler = sampler_pair.second;
-    }
+  for (const std::pair<VulkanTextureCache::SamplerParameters, VkSampler>& sampler_pair :
+       current_samplers_pixel_) {
+    VkDescriptorImageInfo& descriptor_image_info = descriptor_write_image_info_.emplace_back();
+    descriptor_image_info.sampler = sampler_pair.second;
   }
+
+  if (has_vertex_textures &&
+      !kept_texture_descriptors_[0].Matches(
+          texture_count_vertex, sampler_count_vertex,
+          descriptor_write_image_info_.data() + vertex_texture_image_info_offset)) {
+    current_graphics_descriptor_set_values_up_to_date_ &=
+        ~(UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesVertex);
+  }
+  if (has_pixel_textures &&
+      !kept_texture_descriptors_[1].Matches(
+          texture_count_pixel, sampler_count_pixel,
+          descriptor_write_image_info_.data() + pixel_texture_image_info_offset)) {
+    current_graphics_descriptor_set_values_up_to_date_ &=
+        ~(UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesPixel);
+  }
+
+  current_graphics_descriptor_sets_bound_up_to_date_ &=
+      current_graphics_descriptor_set_values_up_to_date_;
+
+  bool write_vertex_textures =
+      has_vertex_textures &&
+      !(current_graphics_descriptor_set_values_up_to_date_ &
+        (UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesVertex));
+  bool write_pixel_textures =
+      has_pixel_textures && !(current_graphics_descriptor_set_values_up_to_date_ &
+                              (UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesPixel));
 
   std::array<VkWriteDescriptorSet, SPIRVShaderTranslator::kConstantBufferCount + 2 * 2>
       write_descriptor_sets;
@@ -6437,6 +6451,16 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
   }
   // Mark valid only when all descriptor sets are allocated and written.
   current_graphics_descriptor_set_values_up_to_date_ |= write_descriptor_set_bits;
+  if (write_vertex_textures) {
+    kept_texture_descriptors_[0].Keep(
+        texture_count_vertex, sampler_count_vertex,
+        descriptor_write_image_info_.data() + vertex_texture_image_info_offset);
+  }
+  if (write_pixel_textures) {
+    kept_texture_descriptors_[1].Keep(
+        texture_count_pixel, sampler_count_pixel,
+        descriptor_write_image_info_.data() + pixel_texture_image_info_offset);
+  }
 
   u32 descriptor_sets_needed = (UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetCount) - 1;
   if (!texture_count_vertex && !sampler_count_vertex) {

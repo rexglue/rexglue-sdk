@@ -1,0 +1,83 @@
+/**
+ * @file        tests/unit/gpu/vulkan_binding_benchmark_test.cpp
+ * @brief       Cost of the Vulkan draw binding checks on the CPU.
+ *
+ * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <catch2/benchmark/catch_benchmark.hpp>
+
+#include <array>
+
+#include "gpu/xenos/vulkan/texture_descriptor_reuse.h"
+
+using rex::u32;
+using rex::gpu::vulkan::KeptTextureDescriptors;
+
+namespace {
+
+/** Stands in for VkDescriptorImageInfo. */
+struct FakeImageInfo {
+  const void* sampler;
+  // NOLINTNEXTLINE(readability-identifier-naming): the VkDescriptorImageInfo field name
+  const void* imageView;
+  // NOLINTNEXTLINE(readability-identifier-naming): the VkDescriptorImageInfo field name
+  int imageLayout;
+};
+
+constexpr u32 kInfoCount = 16;
+constexpr u32 kTextureCount = 12;
+constexpr u32 kSamplerCount = kInfoCount - kTextureCount;
+
+std::array<int, kInfoCount + 1> objects;
+
+std::array<FakeImageInfo, kInfoCount> MakeInfos() {
+  std::array<FakeImageInfo, kInfoCount> infos{};
+  for (u32 i = 0; i < kInfoCount; ++i) {
+    if (i < kTextureCount) {
+      infos[i] = {nullptr, &objects[i], 1};
+    } else {
+      infos[i] = {&objects[i], nullptr, 0};
+    }
+  }
+  return infos;
+}
+
+}  // namespace
+
+REX_TEST_CASE("Vulkan texture descriptor reuse check", "[gpu][vulkan][benchmark]") {
+  const std::array<FakeImageInfo, kInfoCount> infos = MakeInfos();
+  std::array<FakeImageInfo, kInfoCount> last_differs = MakeInfos();
+  last_differs[kInfoCount - 1].sampler = &objects[kInfoCount];
+  KeptTextureDescriptors<FakeImageInfo> kept;
+  kept.Keep(kTextureCount, kSamplerCount, infos.data());
+  u32 matches = 0;
+  u32 misses = 0;
+  BENCHMARK("baseline: an empty call") {
+    return 0;
+  };
+  BENCHMARK("16 matching infos") {
+    const bool matched = kept.Matches(kTextureCount, kSamplerCount, infos.data());
+    matches += matched ? 1 : 0;
+    return matched;
+  };
+  BENCHMARK("16 infos, last differs") {
+    const bool matched = kept.Matches(kTextureCount, kSamplerCount, last_differs.data());
+    misses += matched ? 0 : 1;
+    return matched;
+  };
+  KeptTextureDescriptors<FakeImageInfo> kept_again;
+  BENCHMARK("Keep of 16 infos") {
+    kept_again.Keep(kTextureCount, kSamplerCount, infos.data());
+    return kept_again.Matches(0, 0, infos.data());
+  };
+  CHECK(matches > 0);
+  CHECK(misses > 0);
+  CHECK(kept_again.Matches(kTextureCount, kSamplerCount, infos.data()));
+}

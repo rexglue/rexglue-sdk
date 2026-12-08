@@ -69,8 +69,11 @@ The GPU cases time code of the graphics drivers on the CPU alone, with no GPU an
 | `SPIR-V translation of the synthetic corpus` | Translation of a vertex shader, of a pixel shader for host render targets and for fragment shader interlock (FSI), of a loop pixel shader for FSI, and of a corpus of 64 shaders on one thread |
 | `DXBC translation of the synthetic corpus` | Translation of a vertex shader, of a pixel shader for render target views (RTV) and rasterizer ordered views (ROV), and of a loop pixel shader for ROV |
 | `Choosing whether to analyze a shader that is already analyzed` | The check on the draw path that skips the analysis of an analyzed shader |
+| `Vulkan texture descriptor reuse check` | The check of 16 image infos against the kept texture descriptor set when all match and when the last info differs, and keeping 16 infos |
 
 Each case starts with a baseline, `baseline: an empty call` or a similar empty body. A moved baseline shows that the machine was busy.
+
+A case that comes in the same commit as the change it serves, such as the Vulkan cases, has no figures before that change. Read such a case within one build, against its baseline, and compare the commit that adds it with a later commit to find a regression.
 
 ## The Result
 

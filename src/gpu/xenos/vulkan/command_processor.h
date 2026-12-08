@@ -38,6 +38,7 @@
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include "gpu/xenos/vulkan/texture_cache.h"
+#include "gpu/xenos/vulkan/texture_descriptor_reuse.h"
 #include <rex/xenos/state.h>
 #include <rex/hash.h>
 #include "gpu/xenos/host/vulkan/linked_type_descriptor_set_allocator.h"
@@ -796,7 +797,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   u32 current_constant_buffers_up_to_date_;
   VkDescriptorSet current_graphics_descriptor_sets_[SPIRVShaderTranslator::kDescriptorSetCount];
   /** Mask of sets in current_graphics_descriptor_sets_ that point to up to date data. */
-  u32 current_graphics_descriptor_set_values_up_to_date_;
+  u32 current_graphics_descriptor_set_values_up_to_date_ = 0;
   /**
    * Mask of sets bound to the command buffer. A pipeline layout change keeps only the low bits of
    * unchanged set layouts. May differ from current_graphics_descriptor_set_values_up_to_date_ and
@@ -809,6 +810,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   static_assert(SPIRVShaderTranslator::kDescriptorSetCount <=
                     sizeof(current_graphics_descriptor_sets_bound_up_to_date_) * CHAR_BIT,
                 "Bit fields storing descriptor set validity must be large enough");
+  /** Infos of the texture sets written in this submission, 0 = vertex, 1 = pixel. */
+  KeptTextureDescriptors<VkDescriptorImageInfo> kept_texture_descriptors_[2];
 
   u64 current_float_constant_map_vertex_[4];
   u64 current_float_constant_map_pixel_[4];
