@@ -88,6 +88,7 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
 
   /**
    * Uploads new data for ranges that changed and makes the host GPU memory backing them resident.
+   * RequestRange takes no lock when every page is valid.
    *
    * @param ranges The ranges as start and length pairs.
    */
@@ -176,6 +177,15 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   u32 page_size_log2_;
 
   bool AllocateHostGPUMemory(u32 start, u32 length);
+
+  /**
+   * Returns true when every page of the range is valid, without taking the lock. Runs on the GPU
+   * thread only.
+   *
+   * @param start The first byte of the range, in bounds.
+   * @param length The range length in bytes, not zero.
+   */
+  bool AreAllPagesValidUnlocked(u32 start, u32 length);
 
   /**
    * Finds the pages of sorted, merged ranges that are not valid, and uploads them.

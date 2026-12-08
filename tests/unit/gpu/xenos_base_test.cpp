@@ -334,6 +334,95 @@ REX_TEST_CASE_METHOD(Fixture,
   CHECK(shared.uploads == 1);
 }
 
+REX_TEST_CASE_METHOD(Fixture, "An all-valid RequestRange takes no write-watch lock",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  title.SetLockingWriteWatches(true);
+  TestSharedMemory shared(title);
+
+  REQUIRE(shared.RequestRange(0x100000, 0x10000));
+  CHECK(shared.uploads == 1);
+  const rex::u64 locks = title.GetWriteWatchLockCount();
+  REQUIRE(shared.RequestRange(0x100000, 0x10000));
+  CHECK(title.GetWriteWatchLockCount() == locks);
+  CHECK(shared.uploads == 1);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "One invalid page uploads only that page",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  title.SetLockingWriteWatches(true);
+  TestSharedMemory shared(title);
+  shared.record = true;
+  const rex::u32 page_size_log2 = shared.PageSizeLog2();
+  constexpr rex::u32 kStart = 0x100000;
+
+  REQUIRE(shared.RequestRange(kStart, 16 << page_size_log2));
+  {
+    auto lock = shared.AcquireLock();
+    shared.OnPhysicalWrite({kStart + (5 << page_size_log2), 1}, true);
+  }
+  REQUIRE(shared.RequestRange(kStart, 16 << page_size_log2));
+  CHECK(shared.uploads == 2);
+  CHECK(shared.pages == 17);
+  REQUIRE(shared.recorded.size() == 2);
+  CHECK(shared.recorded[1] == std::pair<rex::u32, rex::u32>((kStart >> page_size_log2) + 5, 1));
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "An all-valid RequestRange stays valid while a neighbor page is invalidated",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  title.SetLockingWriteWatches(true);
+  TestSharedMemory shared(title);
+  const rex::u32 page_size_log2 = shared.PageSizeLog2();
+  constexpr rex::u32 kStart = 0x100000;
+  const rex::u32 length = 2 << page_size_log2;
+  // The neighbor page shares the 64-page word of valid bits with the requested pages.
+  const rex::PhysicalRange neighbor{kStart + (8 << page_size_log2), 1};
+
+  REQUIRE(shared.RequestRange(kStart, length));
+  {
+    auto lock = shared.AcquireLock();
+    shared.OnPhysicalWrite(neighbor, true);
+  }
+  const rex::u64 locks = title.GetWriteWatchLockCount();
+  REQUIRE(shared.RequestRange(kStart, length));
+  CHECK(title.GetWriteWatchLockCount() == locks);
+  CHECK(shared.uploads == 1);
+
+  std::atomic<bool> stop = false;
+  std::atomic<rex::u64> writes = 0;
+  std::thread writer([&] {
+    while (!stop.load(std::memory_order_acquire)) {
+      auto lock = shared.AcquireLock();
+      shared.OnPhysicalWrite(neighbor, true);
+      writes.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+  const bool started = WaitFor([&] { return writes.load(std::memory_order_relaxed) != 0; });
+  // Keep requesting until enough writes have landed during the requests.
+  const rex::u64 writes_before = writes.load(std::memory_order_relaxed);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  int requests = 0;
+  int failed = 0;
+  while (requests < 10000 || (writes.load(std::memory_order_relaxed) - writes_before < 100 &&
+                              std::chrono::steady_clock::now() < deadline)) {
+    failed += shared.RequestRange(kStart, length) ? 0 : 1;
+    ++requests;
+  }
+  const rex::u64 writes_during = writes.load(std::memory_order_relaxed) - writes_before;
+  stop.store(true, std::memory_order_release);
+  writer.join();
+  REQUIRE(started);
+  CHECK(writes_during > 0);
+  CHECK(failed == 0);
+  CHECK(shared.uploads == 1);
+}
+
 namespace {
 
 struct WaitRings {

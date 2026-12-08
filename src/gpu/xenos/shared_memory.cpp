@@ -296,6 +296,28 @@ bool SharedMemory::IsRangeValid(const ScopeGuard&, u32 start, u32 length) const 
   return true;
 }
 
+bool SharedMemory::AreAllPagesValidUnlocked(u32 start, u32 length) {
+  u32 page_first = start >> page_size_log2_;
+  u32 page_last = (start + length - 1) >> page_size_log2_;
+  u32 block_first = page_first >> 6;
+  u32 block_last = page_last >> 6;
+  for (u32 i = block_first; i <= block_last; ++i) {
+    u64 range_bits = UINT64_MAX;
+    if (i == block_first) {
+      range_bits &= ~((static_cast<u64>(1) << (page_first & 63)) - 1);
+    }
+    if (i == block_last && (page_last & 63) != 63) {
+      range_bits &= (static_cast<u64>(1) << ((page_last & 63) + 1)) - 1;
+    }
+    // Only the GPU thread sets bits, so a relaxed load is enough.
+    u64 valid = std::atomic_ref<u64>(system_page_flags_valid_[i]).load(std::memory_order_relaxed);
+    if ((valid & range_bits) != range_bits) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool SharedMemory::AllocateSparseHostGPUMemoryRange([[maybe_unused]] u32 offset_allocations,
                                                     [[maybe_unused]] u32 length_allocations) {
   REX_ASSERT_ALWAYS(
@@ -511,6 +533,9 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
 
   if (!AllocateHostGPUMemory(start, length)) {
     return false;
+  }
+  if (AreAllPagesValidUnlocked(start, length)) {
+    return true;
   }
   const std::pair<u32, u32> range(start, length);
   return UploadMergedRanges(&range, 1, 1);
