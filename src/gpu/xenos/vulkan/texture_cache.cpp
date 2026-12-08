@@ -2633,7 +2633,8 @@ bool VulkanTextureCache::Initialize() {
     REXGPU_FAIL(false, "VulkanTextureCache: Failed to create the texture load pipeline layout");
   }
 
-  // Unscaled loads address shared memory through one set, or through transient sets without it.
+  // Unscaled loads and resolves address shared memory through one set, or through transient sets
+  // without it.
   if (CanBindWholeSharedMemory(device_properties.maxStorageBufferRange,
                                SharedMemory::kBufferSize)) {
     VkDescriptorPoolSize shared_memory_descriptor_pool_size;
