@@ -104,12 +104,58 @@ u32 AllocViewRange(rex::kernel::PhysicalHeap& view) {
 
 struct Invalidations {
   u32 count = 0;
+  u32 start = 0;
+  u32 length = 0;
 };
 
 std::pair<u32, u32> CountInvalidation(void* context, u32 physical_address_start, u32 length, bool) {
-  ++static_cast<Invalidations*>(context)->count;
+  auto& invalidations = *static_cast<Invalidations*>(context);
+  ++invalidations.count;
+  invalidations.start = physical_address_start;
+  invalidations.length = length;
   return {physical_address_start, length};
 }
+
+/** A 64 KiB range in the 0xA0000000 view, whose pages are whole host pages on every host. */
+class CachedViewRange {
+ public:
+  CachedViewRange() {
+    view_ = static_cast<rex::kernel::PhysicalHeap*>(GetTestMemory().LookupHeap(0xA0000000));
+    REQUIRE(view_ != nullptr);
+    REQUIRE(view_->Alloc(kViewRangeSize, kViewRangeSize, kViewReserveCommit, kViewReadWrite, true,
+                         &address_));
+    handle_ = GetTestMemory().RegisterPhysicalMemoryInvalidationCallback(CountInvalidation,
+                                                                         &invalidations_);
+  }
+  ~CachedViewRange() {
+    GetTestMemory().UnregisterPhysicalMemoryInvalidationCallback(handle_);
+    if (address_) {
+      view_->Release(address_);
+    }
+  }
+  CachedViewRange(const CachedViewRange&) = delete;
+  CachedViewRange& operator=(const CachedViewRange&) = delete;
+
+  rex::kernel::PhysicalHeap& View() { return *view_; }
+  u32 Address() const { return address_; }
+  u32 Physical() const { return view_->GetPhysicalAddress(address_); }
+  const Invalidations& Seen() const { return invalidations_; }
+
+  /** Releases the range with the callback still registered. */
+  bool Release() {
+    const bool released = view_->Release(address_);
+    if (released) {
+      address_ = 0;
+    }
+    return released;
+  }
+
+ private:
+  rex::kernel::PhysicalHeap* view_ = nullptr;
+  u32 address_ = 0;
+  void* handle_ = nullptr;
+  Invalidations invalidations_;
+};
 
 rex::kernel::HeapAllocation QueryRegion(rex::kernel::BaseHeap& heap, u32 address) {
   rex::kernel::HeapAllocation info{};
@@ -804,6 +850,23 @@ REX_TEST_CASE("A protect to write-combine without read does not invalidate a wat
   // The host pages get no access, so no CPU write can reach them.
   REQUIRE(view.Protect(address, kViewRangeSize, rex::kernel::kMemoryProtectWriteCombine));
   CHECK(invalidations.count == 0);
+}
+
+REX_TEST_CASE("A decommit invalidates an unwatched physical range", "[kernel][physical]") {
+  CachedViewRange range;
+  REQUIRE(range.View().Decommit(range.Address(), kViewRangeSize));
+  CHECK(range.Seen().count == 1);
+  CHECK(range.Seen().start == range.Physical());
+  CHECK(range.Seen().length == kViewRangeSize);
+}
+
+REX_TEST_CASE("A release invalidates an unwatched physical range", "[kernel][physical]") {
+  CachedViewRange range;
+  const u32 physical = range.Physical();
+  REQUIRE(range.Release());
+  CHECK(range.Seen().count == 1);
+  CHECK(range.Seen().start == physical);
+  CHECK(range.Seen().length == kViewRangeSize);
 }
 
 REX_TEST_CASE("LookupHeapByType selects correct heap", "[kernel][heap]") {

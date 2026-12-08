@@ -518,10 +518,14 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    */
   bool AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
                        u32* out_address) override;
-  /** Decommits pages in the parent heap and in this heap, invalidating watched pages. */
+  /**
+   * Decommits pages in the parent heap and in this heap, first calling the write listeners for
+   * the whole range, watched or not.
+   */
   bool Decommit(u32 address, u32 size) override;
   /**
-   * Releases the region in the parent heap and in this heap, invalidating watched pages.
+   * Releases the region in the parent heap and in this heap, first calling the write listeners
+   * for the whole range, watched or not.
    *
    * @param out_region_size Receives the size of the released region.
    */
@@ -553,8 +557,15 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   bool TriggerCallbacks(u32 virtual_address, u32 length, bool is_write, bool unwatch_exact_range,
                         bool unprotect = true);
 
+  /**
+   * Same as TriggerCallbacks, called with the watch lock held.
+   *
+   * @param invalidate_unwatched True to call the callbacks even when no page in the range is
+   * watched.
+   */
   bool TriggerCallbacksLocked(u32 virtual_address, u32 length, bool is_write,
-                              bool unwatch_exact_range, bool unprotect = true);
+                              bool unwatch_exact_range, bool unprotect = true,
+                              bool invalidate_unwatched = false);
 
   /**
    * Translates a guest address in this heap to its physical address.

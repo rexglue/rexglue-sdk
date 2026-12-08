@@ -2028,8 +2028,9 @@ bool PhysicalHeap::Decommit(u32 address, u32 size) {
   const DeferredLogScope deferred_logs;
   std::lock_guard lock(memory_->watch_mutex_);
 
-  // The callbacks run outside the heap locks, before either heap changes.
-  TriggerCallbacksLocked(address, size, true, true);
+  // The callbacks run outside the heap locks, before either heap changes. A page that was read
+  // only when it became valid has no watch.
+  TriggerCallbacksLocked(address, size, true, true, true, true);
 
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
   if (!parent_heap_->DecommitLocked(GetPhysicalAddress(address), size)) {
@@ -2053,7 +2054,8 @@ bool PhysicalHeap::Release(u32 base_address, u32* out_region_size) {
   if (parent_heap_->QueryRegionInfo(parent_base_address, &parent_info) && parent_info.state &&
       parent_info.allocation_base == (parent_base_address & ~(parent_heap_->GetPageSize() - 1)) &&
       QuerySize(base_address, &region_size)) {
-    TriggerCallbacksLocked(base_address, region_size, true, true);
+    // A page that was read only when it became valid has no watch.
+    TriggerCallbacksLocked(base_address, region_size, true, true, true, true);
   }
 
   std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
@@ -2203,7 +2205,8 @@ bool PhysicalHeap::TriggerCallbacks(u32 virtual_address, u32 length, bool is_wri
 }
 
 bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool is_write,
-                                          bool unwatch_exact_range, bool unprotect) {
+                                          bool unwatch_exact_range, bool unprotect,
+                                          bool invalidate_unwatched) {
   REX_ASSERT(is_write);
   if (!is_write) {
     return false;
@@ -2247,7 +2250,8 @@ bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool 
       break;
     }
   }
-  if (!any_watched) {
+  if (!any_watched &&
+      (!invalidate_unwatched || memory_->physical_memory_invalidation_callbacks_.empty())) {
     return false;
   }
 
@@ -2298,7 +2302,7 @@ bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool 
     block_index_last = system_page_last >> 6;
   }
 
-  if (unprotect) {
+  if (unprotect && any_watched) {
     u8* protect_base = membase_ + heap_base_;
     u32 unprotect_system_page_first = UINT32_MAX;
     for (u32 i = system_page_first; i <= system_page_last; ++i) {
@@ -2349,7 +2353,7 @@ bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool 
     system_page_flags_[i].notify_on_invalidation &= mask;
   }
 
-  return true;
+  return any_watched;
 }
 
 std::unique_lock<rex::platform::RankedMutex> PhysicalHeap::AcquireHostPageReconcileLock() const {
