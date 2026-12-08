@@ -17,6 +17,9 @@
 #include <bit>
 #include <cstddef>
 #include <cstring>
+#include <functional>
+#include <initializer_list>
+#include <limits>
 #include <map>
 #include <span>
 #include <utility>
@@ -34,26 +37,33 @@
 
 namespace rex::test {
 
+/** Changes the default modification before the translation. */
+using DXBCModificationEdit = std::function<void(rex::gpu::DXBCShaderTranslator::Modification&)>;
+
 /**
  * A DXBC translator with bindless resources, an analyzed shader and its translation with the
- * default modification, built once and translated many times.
+ * default modification, optionally edited, built once and translated many times.
  */
 class PreparedDXBC {
  public:
   PreparedDXBC(std::span<const rex::u32> ucode, rex::xenos::ShaderType type, bool rov,
                const rex::gpu::XenosSettings& settings,
                rex::gpu::GraphicsProvider::GPUVendorID vendor =
-                   rex::gpu::GraphicsProvider::GPUVendorID::kNvidia)
+                   rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+               const DXBCModificationEdit& edit = {})
       : translator_(settings, rex::gpu::DXBCOptions{}, vendor, true, rov),
         shader_(type, 1, ucode.data(), ucode.size(), std::endian::native) {
     rex::string::StringBuffer disassembly;
     shader_.AnalyzeUcode(disassembly, "");
     const rex::u32 register_count = shader_.GetDynamicAddressableRegisterCount(2);
-    const rex::u64 modification =
+    rex::gpu::DXBCShaderTranslator::Modification modification(
         type == rex::xenos::ShaderType::kVertex
             ? translator_.GetDefaultVertexShaderModification(register_count)
-            : translator_.GetDefaultPixelShaderModification(register_count);
-    translation_ = shader_.GetOrCreateTranslation(modification);
+            : translator_.GetDefaultPixelShaderModification(register_count));
+    if (edit) {
+      edit(modification);
+    }
+    translation_ = shader_.GetOrCreateTranslation(modification.value);
   }
 
   PreparedDXBC(const PreparedDXBC&) = delete;
@@ -78,8 +88,9 @@ inline std::vector<rex::u8> TranslateDXBC(std::span<const rex::u32> ucode,
                                           rex::xenos::ShaderType type, bool rov,
                                           const rex::gpu::XenosSettings& settings,
                                           rex::gpu::GraphicsProvider::GPUVendorID vendor =
-                                              rex::gpu::GraphicsProvider::GPUVendorID::kNvidia) {
-  PreparedDXBC prepared(ucode, type, rov, settings, vendor);
+                                              rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+                                          const DXBCModificationEdit& edit = {}) {
+  PreparedDXBC prepared(ucode, type, rov, settings, vendor, edit);
   REQUIRE(prepared.Translate());
   REQUIRE(prepared.IsValid());
   return prepared.Bytes();
@@ -91,6 +102,8 @@ struct DXBCShaderStats {
   rex::u32 instruction_count = 0;
   /** Instructions by opcode, declarations included. */
   std::map<rex::u32, rex::u32> opcodes;
+  /** Opcodes in shader order, declarations included. */
+  std::vector<rex::u32> sequence;
   /** The length token of the chunk, in dwords, with the version and length tokens. */
   rex::u32 length_dwords = 0;
   /** The dwords of the version and length tokens plus every walked instruction. */
@@ -143,12 +156,45 @@ inline DXBCShaderStats WalkDXBCShader(std::span<const rex::u8> container) {
       }
       ++stats.instruction_count;
       ++stats.opcodes[opcode];
+      stats.sequence.push_back(opcode);
       position += length;
     }
     stats.walked_dwords = std::min(position, end);
     break;
   }
   return stats;
+}
+
+/** The number of instructions with the opcode. */
+inline rex::u32 CountOpcode(const DXBCShaderStats& stats, rex::gpu::dxbc::Opcode opcode) {
+  const auto it = stats.opcodes.find(rex::u32{std::to_underlying(opcode)});
+  return it != stats.opcodes.end() ? it->second : 0;
+}
+
+/** The index in the sequence of the first instruction with one of the opcodes, or SIZE_MAX. */
+inline size_t FirstIndexOf(const DXBCShaderStats& stats,
+                           std::initializer_list<rex::gpu::dxbc::Opcode> opcodes) {
+  for (size_t i = 0; i < stats.sequence.size(); ++i) {
+    for (const rex::gpu::dxbc::Opcode opcode : opcodes) {
+      if (stats.sequence[i] == rex::u32{std::to_underlying(opcode)}) {
+        return i;
+      }
+    }
+  }
+  return std::numeric_limits<size_t>::max();
+}
+
+/** The index in the sequence of the last instruction with one of the opcodes, or SIZE_MAX. */
+inline size_t LastIndexOf(const DXBCShaderStats& stats,
+                          std::initializer_list<rex::gpu::dxbc::Opcode> opcodes) {
+  for (size_t i = stats.sequence.size(); i-- > 0;) {
+    for (const rex::gpu::dxbc::Opcode opcode : opcodes) {
+      if (stats.sequence[i] == rex::u32{std::to_underlying(opcode)}) {
+        return i;
+      }
+    }
+  }
+  return std::numeric_limits<size_t>::max();
 }
 
 }  // namespace rex::test
