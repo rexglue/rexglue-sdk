@@ -24,6 +24,7 @@
 
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
+#include "shader_translate_helpers.h"
 #include "ucode_corpus.h"
 
 namespace {
@@ -128,4 +129,51 @@ REX_TEST_CASE("Memexport ranges follow the streams the host shader writes", "[gp
     CHECK(ranges[0].base_address_dwords == kBaseDwords + 0x400);
     CHECK(ranges[0].size_bytes == kIndexCount * 8);
   }
+}
+
+REX_TEST_CASE("Memexport destinations are known, none or unknown", "[gpu][memexport]") {
+  using draw_state::MemExportDestinations;
+  CHECK(draw_state::ClassifyMemExportDestinations(false, 0) == MemExportDestinations::kNone);
+  CHECK(draw_state::ClassifyMemExportDestinations(false, 2) == MemExportDestinations::kKnown);
+  CHECK(draw_state::ClassifyMemExportDestinations(true, 0) == MemExportDestinations::kUnknown);
+  CHECK(draw_state::ClassifyMemExportDestinations(true, 2) == MemExportDestinations::kUnknown);
+  CHECK_FALSE(draw_state::IsMemExportWholeMemory(MemExportDestinations::kKnown));
+  CHECK(draw_state::IsMemExportWholeMemory(MemExportDestinations::kUnknown));
+}
+
+REX_TEST_CASE("Mixed known and unknown memexport streams take the whole memory",
+              "[gpu][memexport]") {
+  const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kAddressRelative);
+  REQUIRE(shader->HasUnknownMemExportStream());
+  auto regs = std::make_unique<RegisterFile>();
+  WriteStream(*regs, 5, MakeStream(ColorFormat::k_8_8_8_8));
+  std::vector<draw_state::MemExportRange> ranges;
+  draw_state::AddMemExportRanges(*regs, *shader, ranges);
+  // The known stream alone would cover only its own range.
+  REQUIRE(ranges.size() == 1);
+  const auto destinations =
+      draw_state::ClassifyMemExportDestinations(shader->HasUnknownMemExportStream(), ranges.size());
+  CHECK(destinations == draw_state::MemExportDestinations::kUnknown);
+  CHECK(draw_state::IsMemExportWholeMemory(destinations));
+}
+
+REX_TEST_CASE("The SPIR-V translator stores an unknown eA only when asked", "[gpu][memexport]") {
+  using rex::test::SecondMemExportStream;
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  auto translate = [&](SecondMemExportStream second, bool unknown_written) {
+    const std::vector<u32> ucode = rex::test::BuildMemExportVertexUcode(second);
+    rex::test::PreparedSPIRV prepared(ucode, options);
+    auto translator = rex::test::PreparedSPIRV::MakeTranslator(options);
+    translator->SetUnknownMemExportStreamsWritten(unknown_written);
+    REQUIRE(prepared.Translate(*translator));
+    REQUIRE(prepared.GetTranslation().IsValid());
+    return prepared.Words();
+  };
+  CHECK(translate(SecondMemExportStream::kConstant, false) ==
+        translate(SecondMemExportStream::kConstant, true));
+  const std::vector<u32> dropped = translate(SecondMemExportStream::kAddressRelative, false);
+  const std::vector<u32> stored = translate(SecondMemExportStream::kAddressRelative, true);
+  CHECK(stored != dropped);
+  CHECK(stored.size() > dropped.size());
 }

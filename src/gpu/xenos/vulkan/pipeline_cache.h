@@ -85,6 +85,8 @@ class VulkanPipelineCache {
   VulkanShader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
   // Analyze shader microcode on the translator thread.
   void AnalyzeShaderUCode(Shader& shader);
+  /** Whether translated shaders store eA writes without a stream constant addend. */
+  bool AreUnknownMemExportStreamsWritten() const { return unknown_memexport_streams_written_; }
 
   // The shader must have microcode analyzed.
   SPIRVShaderTranslator::Modification GetCurrentVertexShaderModification(
@@ -366,6 +368,8 @@ class VulkanPipelineCache {
   const xenos::RegisterFile& register_file_;
   VulkanRenderTargetCache& render_target_cache_;
   VkShaderStageFlags guest_shader_vertex_stages_;
+  // Read once so every translator and draw agree.
+  bool unknown_memexport_streams_written_;
 
   string::StringBuffer ucode_disasm_buffer_;
   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;

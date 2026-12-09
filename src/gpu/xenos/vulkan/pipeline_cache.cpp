@@ -70,7 +70,9 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
     : command_processor_(command_processor),
       register_file_(register_file),
       render_target_cache_(render_target_cache),
-      guest_shader_vertex_stages_(guest_shader_vertex_stages) {}
+      guest_shader_vertex_stages_(guest_shader_vertex_stages),
+      unknown_memexport_streams_written_(
+          command_processor.GetXenosSettings().memexport_unknown_streams.Get()) {}
 
 void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
   if (shader.IsUcodeAnalyzed()) {
@@ -85,13 +87,15 @@ VulkanPipelineCache::~VulkanPipelineCache() {
 }
 
 std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslator() const {
-  return std::make_unique<SPIRVShaderTranslator>(
+  auto translator = std::make_unique<SPIRVShaderTranslator>(
       SPIRVShaderTranslator::Features(command_processor_.GetVulkanDevice()),
       render_target_cache_.IsMSAA2xAttachmentsSupported(),
       render_target_cache_.IsMSAA2xNoAttachmentsSupported(),
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock,
       render_target_cache_.GetDrawResolutionScaleX(),
       render_target_cache_.GetDrawResolutionScaleY());
+  translator->SetUnknownMemExportStreamsWritten(unknown_memexport_streams_written_);
+  return translator;
 }
 
 bool VulkanPipelineCache::Initialize() {

@@ -3542,6 +3542,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   VulkanShader::VulkanTranslation* vertex_shader_translation;
   VulkanShader::VulkanTranslation* pixel_shader_translation;
   bool memexport_writes_possible = memexport_used_vertex || memexport_used_pixel;
+  const bool memexport_whole_memory =
+      memexport_writes_possible &&
+      draw_state::IsMemExportWholeMemory(draw_state::ClassifyMemExportDestinations(
+          pipeline_cache_->AreUnknownMemExportStreamsWritten() &&
+              ((memexport_used_vertex && vertex_shader->HasUnknownMemExportStream()) ||
+               (memexport_used_pixel && pixel_shader->HasUnknownMemExportStream())),
+          memexport_ranges_.size()));
 
   // 2 iterations because awaiting a submission on sampler overflow invalidates earlier updates.
   for (u32 i = 0; i < 2; ++i) {
@@ -3824,7 +3831,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   }
   vertex_buffers_in_sync_[0] |= vfetch_gathered[0];
   vertex_buffers_in_sync_[1] |= vfetch_gathered[1];
-  if (memexport_writes_possible && memexport_ranges_.empty()) {
+  if (memexport_whole_memory) {
     if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize)) {
       REXGPU_FAIL(false,
                   "Failed to request full shared memory residency for unresolved "
@@ -3867,14 +3874,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
   }
 
-  if (memexport_extent_start < memexport_extent_end) {
-    shared_memory_->Use(
-        VulkanSharedMemory::Usage::kGuestDrawReadWrite,
-        std::make_pair(memexport_extent_start, memexport_extent_end - memexport_extent_start));
-  } else if (memexport_writes_possible) {
-    // Stream constants may be invalid or dynamic, so the whole buffer is used.
+  if (memexport_whole_memory) {
+    // An export may write outside the known streams, so the whole buffer is used.
     shared_memory_->Use(VulkanSharedMemory::Usage::kGuestDrawReadWrite,
                         std::make_pair(0u, SharedMemory::kBufferSize));
+  } else if (memexport_writes_possible) {
+    shared_memory_->Use(
+        VulkanSharedMemory::Usage::kGuestDrawReadWrite,
+        memexport_extent_start < memexport_extent_end
+            ? std::make_pair(memexport_extent_start, memexport_extent_end - memexport_extent_start)
+            : std::make_pair(0u, 0u));
   } else {
     shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
   }
@@ -3948,14 +3957,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   // buffer must be released first.
   guest_dma_index_scratch_buffer = ScratchBufferAcquisition();
 
-  if (!memexport_ranges_.empty()) {
+  if (memexport_whole_memory) {
+    // An export may write outside the known streams, so invalidation covers all of memory.
+    shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
+  } else {
     for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
       shared_memory_->RangeWrittenByGPU(memexport_range.base_address_dwords << 2,
                                         memexport_range.size_bytes);
     }
-  } else if (memexport_writes_possible) {
-    // Stream constants may be invalid or dynamic, so invalidation covers unknown destinations.
-    shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
   }
 
   if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {

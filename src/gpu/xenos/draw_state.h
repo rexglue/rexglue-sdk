@@ -15,6 +15,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -413,6 +414,33 @@ REX_GPU_XENOS_API bool IsMemExportStreamWritten(const xenos::MemExportStream& st
  */
 REX_GPU_XENOS_API void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
                                           std::vector<MemExportRange>& ranges_out);
+
+/** Where the memory exports of a draw may write. */
+enum class MemExportDestinations : u8 {
+  kNone,    /**< No stream the host shaders write through. */
+  kKnown,   /**< Only the ranges from AddMemExportRanges. */
+  kUnknown, /**< Anywhere, through an eA that is not a stream constant plus an offset. */
+};
+
+/**
+ * Classifies the destinations of a memexporting draw.
+ *
+ * @param unknown_stream_written Whether a memexporting shader of the draw has an eA write without
+ * a c# addend and the translator stores such writes.
+ * @param range_count Number of ranges from AddMemExportRanges.
+ */
+inline MemExportDestinations ClassifyMemExportDestinations(bool unknown_stream_written,
+                                                           size_t range_count) {
+  if (unknown_stream_written) {
+    return MemExportDestinations::kUnknown;
+  }
+  return range_count ? MemExportDestinations::kKnown : MemExportDestinations::kNone;
+}
+
+/** Whether a memexporting draw requests and invalidates all of shared memory. */
+inline bool IsMemExportWholeMemory(MemExportDestinations destinations) {
+  return destinations != MemExportDestinations::kKnown;
+}
 
 /**
  * Clamps a copy sample selection to values the shader understands, even though Direct3D 9 should
