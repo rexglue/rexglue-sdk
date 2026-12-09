@@ -50,7 +50,6 @@ add_executable(
   gpu/point_sprite_test.cpp
   gpu/vulkan_blend_factor_test.cpp
   gpu/dual_source_blend_test.cpp
-  gpu/dxbc_clip_distances_test.cpp
   gpu/draw_range_gather_test.cpp
   gpu/dxbc_operand_test.cpp
   gpu/present_policy_test.cpp
@@ -413,6 +412,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_rov_specialization_test.cpp
             gpu/dxbc_shader_bindings_test.cpp
             gpu/dxbc_parallel_translation_test.cpp
+            gpu/dxbc_clip_distances_test.cpp
   )
   target_include_directories(unit_tests PRIVATE ${PROJECT_SOURCE_DIR})
   set_source_files_properties(
