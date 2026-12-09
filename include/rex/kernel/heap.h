@@ -618,7 +618,7 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   /**
    * Arms the watch of the host pages over a range of guest pages that were watched while the title
    * could not write them. Called with the watch lock and the heap lock held, before ProtectLocked
-   * makes the guest pages writable, so the armed host pages go straight to read only.
+   * or a commit makes the guest pages writable, so the armed host pages go straight to read only.
    *
    * @param start_page_number First guest page of the range.
    * @param end_page_number Last guest page of the range.
@@ -630,10 +630,11 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   /**
    * AllocFixed without the write listener call.
    *
-   * @param out_new_pages Set when a page of the range was not committed in the parent heap.
+   * @param out_new_runs Receives the runs of the range, as view address and length, whose pages
+   * were not committed in the parent heap.
    */
   bool AllocFixedPages(u32 base_address, u32 size, u32 alignment, u32 allocation_type, u32 protect,
-                       bool* out_new_pages);
+                       std::vector<std::pair<u32, u32>>* out_new_runs);
   /** AllocRange without the write listener call. */
   bool AllocRangePages(u32 low_address, u32 high_address, u32 size, u32 alignment,
                        u32 allocation_type, u32 protect, bool top_down, u32* out_address);
