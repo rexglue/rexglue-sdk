@@ -10,7 +10,6 @@
  */
 #pragma once
 
-#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <span>
@@ -20,9 +19,12 @@
 
 namespace rex::gpu::pipeline_storage {
 
-/** Storage file version from the pipeline description and shader modification versions. */
+/**
+ * Storage file version from the pipeline description and shader modification versions. Both only
+ * increase, so a bump of either changes the sum; two 0xYYYYMMDD dates cannot wrap.
+ */
 constexpr u32 CombineVersions(u32 description_version, u32 modification_version) {
-  return std::max(description_version, modification_version);
+  return description_version + modification_version;
 }
 
 /**
