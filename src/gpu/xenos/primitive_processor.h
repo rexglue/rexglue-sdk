@@ -120,10 +120,33 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
      * kHostConverted, kHostBuiltinForAuto and kHostBuiltinForDMA.
      */
     size_t host_index_buffer_handle;
+    /**
+     * kAdaptive without full 32 bit indices only: the host indices hold the edge factors encoded
+     * by TessellationFactorTo24Bit, already endian swapped.
+     */
+    bool host_tessellation_factors_24bit;
     bool IsTessellated() const {
       return Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
     }
   };
+
+  /**
+   * Shift that fits a float edge factor into a 24 bit index, keeping the sign, the exponent and
+   * the top 15 mantissa bits.
+   */
+  static constexpr u32 kTessellationFactor24BitShift = 8;
+
+  /**
+   * Encodes the endian swapped bits of a float edge factor for hosts with 24 bit indices. The
+   * shader shifts the value back left. NaN stays NaN.
+   */
+  static constexpr u32 TessellationFactorTo24Bit(u32 factor_bits) {
+    u32 encoded = factor_bits >> kTessellationFactor24BitShift;
+    if ((factor_bits & 0x7F800000u) == 0x7F800000u && (factor_bits & 0x007FFFFFu)) {
+      encoded |= 0x00400000u >> kTessellationFactor24BitShift;
+    }
+    return encoded;
+  }
 
   virtual ~PrimitiveProcessor();
 
@@ -467,13 +490,15 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
        * vertex shader types on drivers without full 32 bit index fetch in this path.
        */
       u32 non_vertex_32bit_dma_to_24bit : 1;
+      /** With non_vertex_32bit_dma_to_24bit, the indices are adaptive tessellation factors. */
+      u32 tessellation_factors_24bit : 1;
     };
 
     CacheKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
     CacheKey(u32 base, u32 count, xenos::IndexFormat format, xenos::Endian endian,
              bool is_reset_enabled,
              xenos::PrimitiveType conversion_guest_primitive_type = xenos::PrimitiveType::kNone,
-             bool non_vertex_32bit_dma_to_24bit = false) {
+             bool non_vertex_32bit_dma_to_24bit = false, bool tessellation_factors_24bit = false) {
       // An initializer list would skip key = 0 and cannot init aliasing union members.
       key = 0;
       this->base = base;
@@ -483,6 +508,7 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
       this->is_reset_enabled = is_reset_enabled;
       this->conversion_guest_primitive_type = conversion_guest_primitive_type;
       this->non_vertex_32bit_dma_to_24bit = non_vertex_32bit_dma_to_24bit;
+      this->tessellation_factors_24bit = tessellation_factors_24bit;
     }
 
     using Hasher = rex::KeyHasher<CacheKey>;

@@ -188,6 +188,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * output.
      */
     kSysFlagFSIDepthStencilEarlyWriteShift,
+    /**
+     * Adaptive tessellation vertex shader only: the host index holds an edge factor encoded by
+     * PrimitiveProcessor::TessellationFactorTo24Bit, already endian swapped.
+     */
+    kSysFlagTessellationFactors24BitShift,
 
     kSysFlagCount,
 
@@ -234,6 +239,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSysFlagFSIDepthWrite = 1u << kSysFlagFSIDepthWriteShift,
     kSysFlagFSIStencilTest = 1u << kSysFlagFSIStencilTestShift,
     kSysFlagFSIDepthStencilEarlyWrite = 1u << kSysFlagFSIDepthStencilEarlyWriteShift,
+    kSysFlagTessellationFactors24Bit = 1u << kSysFlagTessellationFactors24BitShift,
   };
   static_assert(kSysFlagCount <= 32, "Too many flags in the system constants");
 

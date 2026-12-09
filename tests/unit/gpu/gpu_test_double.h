@@ -121,8 +121,9 @@ class RecordingPrimitiveProcessor final : public rex::gpu::PrimitiveProcessor {
                               rex::test::FakeTitleContext& title, rex::gpu::SharedMemory& shared)
       : PrimitiveProcessor(registers, settings, title, title, shared) {}
 
-  bool Init(bool triangle_fans_supported) {
-    return InitializeCommon(true, triangle_fans_supported, true, true, true, true);
+  bool Init(bool triangle_fans_supported, bool full_32bit_vertex_indices_supported = true) {
+    return InitializeCommon(full_32bit_vertex_indices_supported, triangle_fans_supported, true,
+                            true, true, true);
   }
 
   std::vector<rex::u16> ReadIndices(const ProcessingResult& result) const {
@@ -137,11 +138,21 @@ class RecordingPrimitiveProcessor final : public rex::gpu::PrimitiveProcessor {
     return indices;
   }
 
+  /** The 32 bit indices of a converted index buffer. */
+  std::vector<rex::u32> ReadConvertedIndices32(const ProcessingResult& result) const {
+    std::vector<rex::u32> indices(result.host_draw_vertex_count);
+    std::memcpy(indices.data(), converted_[result.host_index_buffer_handle].data(),
+                indices.size() * sizeof(rex::u32));
+    return indices;
+  }
+
   /** Index buffers converted so far. */
   size_t Conversions() const { return converted_.size(); }
 
   /** Called when a converted index buffer is requested, before the conversion writes it. */
   std::function<void()> on_convert;
+  /** Accepts 32 bit converted index buffers, read with ReadConvertedIndices32. */
+  bool allow_32bit_conversions = false;
 
  protected:
   bool InitializeBuiltinIndexBuffer(size_t size_bytes,
@@ -153,11 +164,14 @@ class RecordingPrimitiveProcessor final : public rex::gpu::PrimitiveProcessor {
   void* RequestHostConvertedIndexBufferForCurrentFrame(rex::xenos::IndexFormat format,
                                                        rex::u32 index_count, bool, rex::u32,
                                                        size_t& driver_handle_out) override {
-    REQUIRE(format == rex::xenos::IndexFormat::kInt16);
+    REQUIRE((format == rex::xenos::IndexFormat::kInt16 || allow_32bit_conversions));
     if (on_convert) {
       on_convert();
     }
-    converted_.emplace_back(index_count * sizeof(rex::u16) + 16);
+    converted_.emplace_back(index_count * (format == rex::xenos::IndexFormat::kInt32
+                                               ? sizeof(rex::u32)
+                                               : sizeof(rex::u16)) +
+                            16);
     driver_handle_out = converted_.size() - 1;
     return converted_.back().data();
   }

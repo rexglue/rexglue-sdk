@@ -6875,6 +6875,9 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
            Shader::HostVertexShaderType::kQuadDomainPatchIndexed)) {
     flags |= SPIRVShaderTranslator::kSysFlagComputeMemExportPatchIndexFromInvocation;
   }
+  if (primitive_processing_result.host_tessellation_factors_24bit) {
+    flags |= SPIRVShaderTranslator::kSysFlagTessellationFactors24Bit;
+  }
   if (pa_cl_vte_cntl.vtx_xy_fmt) {
     flags |= SPIRVShaderTranslator::kSysFlagXYDividedByW;
   }

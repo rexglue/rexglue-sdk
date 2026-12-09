@@ -4,6 +4,7 @@
 #include <format>
 
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "gpu/xenos/primitive_processor.h"
 
 namespace rex::gpu::vulkan {
 
@@ -22,6 +23,8 @@ std::string GetTessellationSystemConstantsBlockGLSL() {
   source += std::format("layout(set = {}, binding = {}, std140) uniform XeSystemConstants {{\n",
                         static_cast<i32>(SPIRVShaderTranslator::kDescriptorSetConstants),
                         static_cast<i32>(SPIRVShaderTranslator::kConstantBufferSystem));
+  source += std::format("  layout(offset = {}) uint xe_flags;\n",
+                        offsetof(SPIRVShaderTranslator::SystemConstants, flags));
   source += std::format("  layout(offset = {}) uint xe_vertex_index_endian;\n",
                         offsetof(SPIRVShaderTranslator::SystemConstants, vertex_index_endian));
   source += std::format("  layout(offset = {}) int xe_vertex_base_index;\n",
@@ -66,13 +69,22 @@ std::string GetTessellationAdaptiveVertexShaderGLSL() {
   source += "#version 450\n";
   source += GetTessellationSystemConstantsBlockGLSL();
   source += GetTessellationEndianSwapGLSL();
-  source += R"(
+  source += std::format(R"(
 layout(location = 0) out float xe_out_value;
 
-void main() {
-  uint value = xe_endian_swap_32(uint(gl_VertexIndex),
-                                 xe_system_cbuffer.xe_vertex_index_endian);
-  // The guest stores float32 edge factors in a 32 bit index buffer.
+void main() {{
+  uint value;
+  if ((xe_system_cbuffer.xe_flags & {}u) != 0u) {{
+    // Swapped on the CPU and shifted right to fit a 24 bit index.
+    value = uint(gl_VertexIndex) << {}u;
+  }} else {{
+    value = xe_endian_swap_32(uint(gl_VertexIndex),
+                              xe_system_cbuffer.xe_vertex_index_endian);
+  }}
+)",
+                        static_cast<u32>(SPIRVShaderTranslator::kSysFlagTessellationFactors24Bit),
+                        PrimitiveProcessor::kTessellationFactor24BitShift);
+  source += R"(  // The guest stores float32 edge factors in a 32 bit index buffer.
   float tessellation_factor = uintBitsToFloat(value) + 1.0;
   tessellation_factor = max(
       tessellation_factor, xe_system_cbuffer.xe_tessellation_factor_range_min);

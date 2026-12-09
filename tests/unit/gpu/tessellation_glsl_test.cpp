@@ -117,6 +117,21 @@ REX_TEST_CASE("the adaptive tessellation vertex shader reads the edge factor as 
         std::string::npos);
 }
 
+REX_TEST_CASE("the adaptive tessellation vertex shader decodes 24 bit factors behind a system flag",
+              "[gpu][tessellation]") {
+  CHECK(GetTessellationSystemConstantsBlockGLSL().find("layout(offset = 0) uint xe_flags;") !=
+        std::string::npos);
+  const std::string adaptive = GetTessellationAdaptiveVertexShaderGLSL();
+  CHECK(adaptive.find(std::format(
+            "if ((xe_system_cbuffer.xe_flags & {}u) != 0u) {{",
+            static_cast<u32>(SPIRVShaderTranslator::kSysFlagTessellationFactors24Bit))) !=
+        std::string::npos);
+  CHECK(adaptive.find("value = uint(gl_VertexIndex) << 8u;") != std::string::npos);
+  // The flag must not overlap the flags the translated shaders use.
+  CHECK(SPIRVShaderTranslator::kSysFlagTessellationFactors24Bit ==
+        (1u << (SPIRVShaderTranslator::kSysFlagCount - 1)));
+}
+
 namespace {
 
 // The spacing execution modes (SpacingEqual 1 to SpacingFractionalOdd 3) of a SPIR-V module.
