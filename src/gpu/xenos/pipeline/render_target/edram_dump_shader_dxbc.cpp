@@ -8,7 +8,8 @@
  *
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  *
- * @modified    Rien Gupta, 2026 - Moved the DXBC EDRAM dump emitter out of the render target cache
+ * @modified    Rien Gupta, 2026 - Moved the DXBC EDRAM dump emitter out of the render target cache,
+ *              added the resolution-scaled direct resolve layout
  */
 
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader_dxbc.h"
@@ -28,12 +29,6 @@ namespace rex::gpu {
 
 bool BuildEDRAMDumpShaderDXBC(EDRAMDumpShaderKey key, const EDRAMDumpShaderDXBCOptions& options,
                               std::vector<u32>& shader_out) {
-  // The direct resolve shaders only write the unscaled destination layout.
-  if (key.direct_resolve && (options.resolution_scale_x != 1 || options.resolution_scale_y != 1)) {
-    shader_out.clear();
-    return false;
-  }
-
   // shader_out.resize() invalidates pointers and zeroes the new memory.
   shader_out.clear();
 
@@ -365,8 +360,9 @@ bool BuildEDRAMDumpShaderDXBC(EDRAMDumpShaderKey key, const EDRAMDumpShaderDXBCO
                                   dxbc::Src::U(dxbc::Src::kDcl, 0, 0, 0));
   a.OpDclInput(dxbc::Dest::VThreadID(0b0011));
   // r0 = addressing then conversion scratch, r1 = addressing scratch then data. The direct resolve
-  // shaders also keep the run in r2 to r5.
-  stat.temp_register_count = key.direct_resolve ? 6 : 2;
+  // shaders also keep the run in r2 to r5, and the scaled layout's block placement in r6.
+  bool dest_scaled = options.resolution_scale_x > 1 || options.resolution_scale_y > 1;
+  stat.temp_register_count = key.direct_resolve ? (dest_scaled ? 7 : 6) : 2;
   a.OpDclTemps(stat.temp_register_count);
   if (key.direct_resolve) {
     a.OpDclThreadGroup(kEDRAMDumpShaderResolveThreadsPerGroupX,
@@ -588,16 +584,32 @@ bool BuildEDRAMDumpShaderDXBC(EDRAMDumpShaderKey key, const EDRAMDumpShaderDXBCO
   } else {
     // One thread writes a run of destination pixels that the guest layout stores contiguously,
     // mirroring the SPIR-V shaders and GetDirectResolveThread in direct_resolve.h. r0 to r2 are
-    // scratch, r3.xyz is the source pixel and sample, r3.w the destination address, and r4 and r5
-    // hold the two 16-byte blocks of the run.
+    // scratch, r2.w the half pixel offset fill of the run, r3.xyz is the source pixel and sample,
+    // r3.w the destination address, and r4 and r5 hold the two 16-byte blocks of the run. With
+    // resolution scaling, pixels are host pixels and the destination is the scaled layout.
     using dxbc::Dest;
     using dxbc::Src;
     u32 pixels_per_thread = GetEDRAMDumpShaderResolvePixelsPerThread(format_is_64bpp);
     u32 pixels_per_store = pixels_per_thread >> 1;
     u32 msaa_x_log2 = static_cast<u32>(key.msaa_samples >= xenos::MSAASamples::k4X);
     u32 msaa_y_log2 = static_cast<u32>(key.msaa_samples >= xenos::MSAASamples::k2X);
+    u32 scale_x = draw_resolution_scale_x;
+    u32 scale_y = draw_resolution_scale_y;
     auto [tile_pixels_x, tile_pixels_y] =
-        GetDirectResolveTilePixels(format_is_64bpp, key.msaa_samples);
+        GetDirectResolveTilePixels(format_is_64bpp, key.msaa_samples, scale_x, scale_y);
+    u32 fill_extent_x = GetDirectResolveFillExtent(scale_x, true);
+    u32 fill_extent_y = GetDirectResolveFillExtent(scale_y, true);
+    // Multiplies the guest pixel counts in r0.xy by 8 and the scale.
+    auto pixels_from_div_8 = [&]() {
+      if (dest_scaled) {
+        a.OpUMAd(Dest::R(0, 0b0011), Src::R(0),
+                 Src::LU(scale_x << xenos::kResolveAlignmentPixelsLog2,
+                         scale_y << xenos::kResolveAlignmentPixelsLog2, 0, 0),
+                 Src::LU(0));
+      } else {
+        a.OpIShL(Dest::R(0, 0b0011), Src::R(0), Src::LU(xenos::kResolveAlignmentPixelsLog2));
+      }
+    };
     u32 tile_width_samples = tile_pixels_x << msaa_x_log2;
     u32 tile_height_samples = tile_pixels_y << msaa_y_log2;
     u32 bytes_per_block_log2 = 2 + static_cast<u32>(format_is_64bpp);
@@ -640,12 +652,12 @@ bool BuildEDRAMDumpShaderDXBC(EDRAMDumpShaderKey key, const EDRAMDumpShaderDXBCO
              Src::LU(kDirectResolveCoordinateInfoOffsetXShift,
                      kDirectResolveCoordinateInfoOffsetYShift, 0, 0),
              coordinate_info);
-    a.OpIShL(Dest::R(0, 0b0011), Src::R(0), Src::LU(xenos::kResolveAlignmentPixelsLog2));
+    pixels_from_div_8();
     a.OpIAdd(Dest::R(1, 0b0011), Src::R(1), -Src::R(0));
     a.OpUBFE(Dest::R(0, 0b0001), Src::LU(kDirectResolveCoordinateInfoWidthBits),
              Src::LU(kDirectResolveCoordinateInfoWidthShift), coordinate_info);
     a.OpMov(Dest::R(0, 0b0010), resolve_constant(kEDRAMDumpShaderPushConstantResolveHeightDiv8));
-    a.OpIShL(Dest::R(0, 0b0011), Src::R(0), Src::LU(xenos::kResolveAlignmentPixelsLog2));
+    pixels_from_div_8();
     a.OpULT(Dest::R(0, 0b0011), Src::R(1), Src::R(0));
     a.OpAnd(Dest::R(0, 0b0100), Src::R(0, Src::kZZZZ), Src::R(0, Src::kXXXX));
     a.OpAnd(Dest::R(0, 0b0100), Src::R(0, Src::kZZZZ), Src::R(0, Src::kYYYY));
@@ -701,14 +713,53 @@ bool BuildEDRAMDumpShaderDXBC(EDRAMDumpShaderKey key, const EDRAMDumpShaderDXBCO
       // r3.xy = pixel in the source render target. The sample stays the same across the run.
       a.OpUShR(Dest::R(3, 0b0011), Src::R(3), Src::LU(msaa_x_log2, msaa_y_log2, 0, 0));
     }
+    if (fill_extent_x || fill_extent_y) {
+      // The half pixel offset fill of the scaled copies: host pixels in the band left and above
+      // the resolve area read the first one past it. r0.yz = umax(fill, dest) - dest, the distance
+      // to it. Only the first run of a row is in the band, and its pixel i reads max(r2.w, i).
+      constexpr u32 kSwizzleXXYX = 0b00010000;
+      a.OpAnd(Dest::R(0, 0b0001), edram_info,
+              Src::LU(u32(1) << kDirectResolveEDRAMInfoFillHalfPixelOffsetShift));
+      a.OpMovC(Dest::R(0, 0b0110), Src::R(0, Src::kXXXX),
+               Src::LU(0, fill_extent_x, fill_extent_y, 0), Src::LU(0));
+      a.OpUMax(Dest::R(0, 0b0110), Src::R(0), Src::R(1, kSwizzleXXYX));
+      a.OpIAdd(Dest::R(0, 0b0110), Src::R(0), -Src::R(1, kSwizzleXXYX));
+      if (fill_extent_y) {
+        a.OpIAdd(Dest::R(3, 0b0010), Src::R(3, Src::kYYYY), Src::R(0, Src::kZZZZ));
+      }
+      if (fill_extent_x) {
+        a.OpMov(Dest::R(2, 0b1000), Src::R(0, Src::kYYYY));
+      }
+    }
 
     // r1.xy = pixel in the destination texture, XeResolveDestPixelAddress for the run.
     a.OpUBFE(Dest::R(0, 0b0011), Src::LU(kDirectResolveDestCoordinateInfoOffsetBits),
              Src::LU(kDirectResolveDestCoordinateInfoOffsetXShift,
                      kDirectResolveDestCoordinateInfoOffsetYShift, 0, 0),
              dest_coordinate_info);
-    a.OpIShL(Dest::R(0, 0b0011), Src::R(0), Src::LU(xenos::kResolveAlignmentPixelsLog2));
+    pixels_from_div_8();
     a.OpIAdd(Dest::R(1, 0b0011), Src::R(1), Src::R(0));
+    if (dest_scaled) {
+      // GetDirectResolveScaledDestOffset: r1.xy = the guest 16-byte block and row holding the
+      // host block, which the tiled addressing below takes, and r6.xy = the host block within it.
+      u32 pixels_per_block_log2 = 4 - bytes_per_block_log2;
+      a.OpUShR(Dest::R(1, 0b0001), Src::R(1, Src::kXXXX), Src::LU(pixels_per_block_log2));
+      a.OpUDiv(Dest::R(1, 0b0011), Dest::R(6, 0b0011), Src::R(1), Src::LU(scale_x, scale_y, 1, 1));
+      // r6.z = distance to the second block of the run, further when it leaves the guest block.
+      u32 distance_leaving =
+          GetDirectResolveScaledSecondBlockDistance(scale_x - 1, scale_x, scale_y);
+      if (scale_x > 1) {
+        a.OpIEq(Dest::R(6, 0b0100), Src::R(6, Src::kXXXX), Src::LU(scale_x - 1));
+        a.OpMovC(Dest::R(6, 0b0100), Src::R(6, Src::kZZZZ), Src::LU(distance_leaving),
+                 Src::LU(GetDirectResolveScaledSecondBlockDistance(0, scale_x, scale_y)));
+      } else {
+        a.OpMov(Dest::R(6, 0b0100), Src::LU(distance_leaving));
+      }
+      // r6.x = byte offset of the host block from the guest block's scaled address.
+      a.OpUMAd(Dest::R(6, 0b0001), Src::R(6, Src::kXXXX), Src::LU(scale_y), Src::R(6, Src::kYYYY));
+      a.OpIShL(Dest::R(6, 0b0001), Src::R(6, Src::kXXXX), Src::LU(4));
+      a.OpIShL(Dest::R(1, 0b0001), Src::R(1, Src::kXXXX), Src::LU(pixels_per_block_log2));
+    }
     // r2.x = destination pitch in macro tiles.
     a.OpUBFE(Dest::R(2, 0b0001), Src::LU(kDirectResolveDestCoordinateInfoPitchBits), Src::LU(0),
              dest_coordinate_info);
@@ -783,13 +834,26 @@ bool BuildEDRAMDumpShaderDXBC(EDRAMDumpShaderKey key, const EDRAMDumpShaderDXBCO
     a.OpUShR(Dest::R(1, 0b0001), Src::R(0, Src::kXXXX), Src::LU(8));
     a.OpBFI(Dest::R(3, 0b1000), Src::LU(20), Src::LU(12), Src::R(1, Src::kXXXX),
             Src::R(3, Src::kWWWW));
-    a.OpIAdd(Dest::R(3, 0b1000), Src::R(3, Src::kWWWW),
-             resolve_constant(kEDRAMDumpShaderPushConstantResolveDestBase));
+    if (dest_scaled) {
+      // The scaled binding starts at the destination base.
+      a.OpUMAd(Dest::R(3, 0b1000), Src::R(3, Src::kWWWW), Src::LU(scale_x * scale_y),
+               Src::R(6, Src::kXXXX));
+    } else {
+      a.OpIAdd(Dest::R(3, 0b1000), Src::R(3, Src::kWWWW),
+               resolve_constant(kEDRAMDumpShaderPushConstantResolveDestBase));
+    }
 
     // r4 and r5 = the run, dense dwords, one per pixel at 32bpp and two at 64bpp.
     u32 dwords_per_pixel = 1 + static_cast<u32>(format_is_64bpp);
     for (u32 i = 0; i < pixels_per_thread; ++i) {
-      if (i) {
+      if (i < fill_extent_x) {
+        if (i) {
+          a.OpUMax(Dest::R(0, 0b0001), Src::R(2, Src::kWWWW), Src::LU(i));
+          a.OpIAdd(Dest::R(0, 0b0001), Src::R(3, Src::kXXXX), Src::R(0, Src::kXXXX));
+        } else {
+          a.OpIAdd(Dest::R(0, 0b0001), Src::R(3, Src::kXXXX), Src::R(2, Src::kWWWW));
+        }
+      } else if (i) {
         a.OpIAdd(Dest::R(0, 0b0001), Src::R(3, Src::kXXXX), Src::LU(i));
       } else {
         a.OpMov(Dest::R(0, 0b0001), Src::R(3, Src::kXXXX));
@@ -883,12 +947,13 @@ bool BuildEDRAMDumpShaderDXBC(EDRAMDumpShaderKey key, const EDRAMDumpShaderDXBCO
       a.OpMovC(Dest::R(reg), Src::R(0, Src::kWWWW), Src::R(1), Src::R(reg));
     }
 
-    // Within a run, the second half is not adjacent to the first in the tiled layout.
+    // Within a run, the second half is not adjacent to the first in either layout.
     a.OpUShR(Dest::R(0, 0b0001), Src::R(3, Src::kWWWW), Src::LU(4));
     a.OpStoreUAVTyped(Dest::U(0, 0), Src::R(0, Src::kXXXX), 1, Src::R(4));
-    a.OpIAdd(
-        Dest::R(0, 0b0001), Src::R(3, Src::kWWWW),
-        Src::LU(GetDirectResolveTiledAddressXInMacroXor(pixels_per_store, bytes_per_block_log2)));
+    a.OpIAdd(Dest::R(0, 0b0001), Src::R(3, Src::kWWWW),
+             dest_scaled ? Src::R(6, Src::kZZZZ)
+                         : Src::LU(GetDirectResolveTiledAddressXInMacroXor(pixels_per_store,
+                                                                           bytes_per_block_log2)));
     a.OpUShR(Dest::R(0, 0b0001), Src::R(0, Src::kXXXX), Src::LU(4));
     a.OpStoreUAVTyped(Dest::U(0, 0), Src::R(0, Src::kXXXX), 1, Src::R(5));
   }

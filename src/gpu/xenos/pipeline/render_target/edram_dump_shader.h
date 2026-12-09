@@ -9,7 +9,8 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  *
  * @modified    Rien Gupta, 2026 - Moved the EDRAM dump shader key, constants and SPIR-V emitter
- *              out of the Vulkan render target cache, added the direct resolve variant
+ *              out of the Vulkan render target cache, added the direct resolve variant and its
+ *              resolution-scaled layout
  */
 
 #pragma once
@@ -40,7 +41,9 @@ union EDRAMDumpShaderKey {
     u32 is_depth : 1;
     /**
      * Store into the resolve destination in the guest texture layout instead of the EDRAM buffer.
-     * Only for resolves the copy would do bitwise, without resolution scaling.
+     * Only for resolves the copy would do bitwise. With resolution scaling, the destination is
+     * the scaled layout, bound from the destination base, and the destination base constant is
+     * unused.
      */
     u32 direct_resolve : 1;
   };

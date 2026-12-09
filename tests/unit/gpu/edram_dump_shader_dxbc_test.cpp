@@ -175,17 +175,34 @@ TEST_CASE("DXBC direct resolve shader stores two blocks of a whole run for every
   }
 }
 
-TEST_CASE("DXBC direct resolve shader is not built with resolution scaling",
-          "[gpu][edram_dump][dxbc][direct_resolve]") {
-  EDRAMDumpShaderKey key;
-  key.resource_format = static_cast<u32>(xenos::ColorRenderTargetFormat::k_8_8_8_8);
-  EDRAMDumpShaderDXBCOptions options;
-  options.resolution_scale_x = 2;
-  options.resolution_scale_y = 2;
-  std::vector<u32> shader{1, 2, 3};
-  CHECK(BuildEDRAMDumpShaderDXBC(key, options, shader));
-  CHECK_FALSE(shader.empty());
-  key.direct_resolve = 1;
-  CHECK_FALSE(BuildEDRAMDumpShaderDXBC(key, options, shader));
-  CHECK(shader.empty());
+TEST_CASE("DXBC direct resolve shader writes the scaled layout with resolution scaling",
+          "[gpu][edram_dump][dxbc][direct_resolve][resolution_scale]") {
+  for (auto [scale_x, scale_y] : {std::pair{2u, 2u}, std::pair{3u, 2u}, std::pair{1u, 2u},
+                                  std::pair{2u, 1u}, std::pair{7u, 7u}}) {
+    for (const auto& [key, unscaled_options] : AllKeys(true)) {
+      INFO("key " << key.key << " scale " << scale_x << "x" << scale_y);
+      EDRAMDumpShaderDXBCOptions options = unscaled_options;
+      options.resolution_scale_x = scale_x;
+      options.resolution_scale_y = scale_y;
+      std::vector<u32> shader;
+      REQUIRE(BuildEDRAMDumpShaderDXBC(key, options, shader));
+      rex::test::DXBCShaderStats stats = CheckContainer(shader);
+      // r6 holds the host block placement.
+      CHECK(FirstOperands(stats, Opcode::kDclTemps) == std::vector<u32>{7});
+      CHECK(rex::test::CountOpcode(stats, Opcode::kStoreUAVTyped) == 2);
+      bool is_64bpp = !key.is_depth && xenos::IsColorRenderTargetFormat64bpp(key.GetColorFormat());
+      CHECK(rex::test::CountOpcode(stats, Opcode::kLd) +
+                rex::test::CountOpcode(stats, Opcode::kLdMS) ==
+            rex::gpu::GetEDRAMDumpShaderResolvePixelsPerThread(is_64bpp) * (1u + key.is_depth));
+      CHECK(rex::test::FirstIndexOf(stats, {Opcode::kRetC}) <
+            rex::test::FirstIndexOf(stats, {Opcode::kLd, Opcode::kLdMS}));
+      // The fill: one for the row and the run, then one per further pixel in the band.
+      u32 fill_x = scale_x >> 1, fill_y = scale_y >> 1;
+      CHECK(rex::test::CountOpcode(stats, Opcode::kUMax) ==
+            ((fill_x || fill_y) ? 1u : 0u) + (fill_x ? fill_x - 1 : 0u));
+      std::vector<u32> unscaled;
+      REQUIRE(BuildEDRAMDumpShaderDXBC(key, unscaled_options, unscaled));
+      CHECK(rex::test::CountOpcode(CheckContainer(unscaled), Opcode::kUMax) == 0);
+    }
+  }
 }
