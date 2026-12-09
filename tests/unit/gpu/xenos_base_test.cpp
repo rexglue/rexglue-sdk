@@ -1344,3 +1344,53 @@ REX_TEST_CASE_METHOD(Fixture,
   driver.DetachTitle();
   driver.Shutdown();
 }
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "REG_TO_MEM and WAIT_REG_MEM read constant registers as the CPU reads them",
+                     "[gpu][xenos][registers]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  rex::TitleInfo info;
+  info.video_mode = rex::VideoMode{1280, 720, 60.0f};
+  REQUIRE(driver.AttachTitle(info, title, title, title));
+
+  // Overwrite both registers from the ring, copy them out, wait on the aligner value, then mark.
+  const WaitRings rings = BuildWaitRings(memory);
+  const auto swap = std::to_underlying(rex::xenos::Endian::k8in32);
+  const rex::u32 packets[] = {
+      rex::xenos::BuildPacketType0(static_cast<rex::u16>(kHsioAlignerRegister), 1),
+      0x12345678,
+      rex::xenos::BuildPacketType0(static_cast<rex::u16>(kBcControlRegister), 1),
+      0,
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_REG_TO_MEM, 2),
+      kHsioAlignerRegister,
+      rings.first_marker | swap,
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_REG_TO_MEM, 2),
+      kBcControlRegister,
+      rings.second_marker | swap,
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_WAIT_REG_MEM, 5),
+      0x03,
+      kHsioAlignerRegister,
+      0x00BBBBBB,
+      0xFFFFFFFF,
+      0x0A,
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
+      rings.reached_marker | swap,
+      kReachedValue,
+  };
+  for (rex::u32 i = 0; i < std::size(packets); ++i) {
+    Put(memory, rings.first + i * 4, packets[i]);
+  }
+  driver.InitializeRingBuffer(rings.first, 9);
+  driver.WriteRegister(kWritePointerRegister, static_cast<rex::u32>(std::size(packets)));
+
+  REQUIRE(WaitFor([&] { return Get(memory, rings.reached_marker) == kReachedValue; }));
+  CHECK(Get(memory, rings.first_marker) == 0x00BBBBBBu);
+  CHECK(Get(memory, rings.second_marker) == 0x0000200Eu);
+
+  driver.DetachTitle();
+  driver.Shutdown();
+}

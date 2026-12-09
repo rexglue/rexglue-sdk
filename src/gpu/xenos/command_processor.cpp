@@ -446,6 +446,10 @@ u32 CommandProcessor::ReadRegisterValue(u32 index) const {
       GetXenosSettings().v_counter_scanout.Get()) {
     return graphics_system_->ReadVCounter();
   }
+  // Registers the CPU always reads as one value read the same here.
+  if (const auto constant = xenos::ReadConstantRegister(index)) {
+    return *constant;
+  }
   if (index < xenos::RegisterFile::kRegisterCount) {
     return register_file_->values[index];
   }
