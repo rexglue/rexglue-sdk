@@ -1678,3 +1678,42 @@ REX_TEST_CASE("The SPIR-V memexport masks the stream base to physical memory",
       rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant), options));
   CHECK(masks.contains(0x1FFFFFFFu));
 }
+
+REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range",
+              "[gpu][shader][memexport]") {
+  constexpr u32 kOpExtInst = 12;
+  constexpr u32 kOpTypeFloat = 22;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kGLSLstd450FClamp = 43;
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  const std::vector<u32> words = rex::test::TranslateSPIRV(
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant), options);
+  std::set<u32> float_types;
+  std::unordered_map<u32, float> float_constants;
+  std::set<std::pair<float, float>> scalar_clamps;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpTypeFloat && words[i + 2] == 32) {
+      float_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && count == 4 && float_types.contains(words[i + 1])) {
+      float_constants[words[i + 2]] = std::bit_cast<float>(words[i + 3]);
+    } else if (opcode == kOpExtInst && count == 8 && words[i + 4] == kGLSLstd450FClamp) {
+      const auto min = float_constants.find(words[i + 6]);
+      const auto max = float_constants.find(words[i + 7]);
+      if (min != float_constants.end() && max != float_constants.end()) {
+        scalar_clamps.emplace(min->second, max->second);
+      }
+    }
+    i += count;
+  }
+  // k_8 and k_16, signed and unsigned.
+  CHECK(scalar_clamps.contains({-128.0f, 127.0f}));
+  CHECK(scalar_clamps.contains({0.0f, 255.0f}));
+  CHECK(scalar_clamps.contains({-32768.0f, 32767.0f}));
+  CHECK(scalar_clamps.contains({0.0f, 65535.0f}));
+}

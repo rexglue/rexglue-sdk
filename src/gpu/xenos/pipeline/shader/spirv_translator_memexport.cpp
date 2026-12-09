@@ -20,6 +20,7 @@
 
 #include <rex/assert.h>
 #include <rex/xenos/ucode.h>
+#include "gpu/xenos/memexport_format.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/bit.h>
@@ -154,6 +155,31 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
   std::array<spv::Id, 4> const_float_vectors_minus_0_5 = make_float_constant_vectors(-0.5f);
   std::array<spv::Id, 4> const_float_vectors_0_5 = make_float_constant_vectors(0.5f);
 
+  // A float constant of count components, one per channel width.
+  auto make_width_constant = [&](const std::array<u32, 4>& widths, unsigned int count,
+                                 auto value_of_width) -> spv::Id {
+    id_vector_temp_.clear();
+    for (unsigned int i = 0; i < count; ++i) {
+      id_vector_temp_.push_back(builder_->makeFloatConstant(value_of_width(widths[i])));
+    }
+    return count > 1
+               ? builder_->makeCompositeConstant(type_float_vectors[count - 1], id_vector_temp_)
+               : id_vector_temp_.front();
+  };
+
+  // Integer channels saturate to the destination range rather than wrap, as in DXBC.
+  auto saturate_integer = [&](spv::Id value, const std::array<u32, 4>& widths, unsigned int count,
+                              bool is_signed) -> spv::Id {
+    return builder_->CreateTriBuiltinCall(
+        type_float_vectors[count - 1], ext_inst_glsl_std_450_, GLSLstd450FClamp, value,
+        make_width_constant(
+            widths, count,
+            [is_signed](u32 width) { return memexport::IntegerMin(width, is_signed); }),
+        make_width_constant(widths, count, [is_signed](u32 width) {
+          return memexport::IntegerMax(width, is_signed);
+        }));
+  };
+
   auto pack_8_16_32 = [&](std::array<u32, 4> widths) -> EMIdArray {
     unsigned int component_count;
     std::array<u32, 4> offsets{};
@@ -219,7 +245,9 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       }
       if_norm.MakeEndIf();
       for_each_em([&](u32 em_index) {
-        em_signed[em_index] = if_norm.CreateMergePhi(em_norm[em_index], em_flushed[em_index]);
+        em_signed[em_index] =
+            saturate_integer(if_norm.CreateMergePhi(em_norm[em_index], em_flushed[em_index]),
+                             widths, component_count, true);
       });
       for_each_em([&](u32 em_index) {
         em_signed[em_index] = builder_->createUnaryOp(
@@ -265,7 +293,9 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       }
       if_norm.MakeEndIf();
       for_each_em([&](u32 em_index) {
-        em_unsigned[em_index] = if_norm.CreateMergePhi(em_norm[em_index], em_flushed[em_index]);
+        em_unsigned[em_index] =
+            saturate_integer(if_norm.CreateMergePhi(em_norm[em_index], em_flushed[em_index]),
+                             widths, component_count, false);
       });
       for_each_em([&](u32 em_index) {
         em_unsigned[em_index] = builder_->createUnaryOp(
@@ -371,6 +401,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
   format_switch.MakeBeginCase(static_cast<unsigned int>(xenos::ColorFormat::k_16_16_16_16));
   {
     EMIdArray fixed16_flushed = flush_nan(em_swapped);
+    constexpr std::array<u32, 4> kFixed16Widths = {16, 16, 16, 16};
 
     SPIRVBuilder::IfBuilder if_signed(is_signed, spv::SelectionControlDontFlattenMask, *builder_);
     EMIdArray fixed16_signed;
@@ -394,8 +425,9 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       }
       if_norm.MakeEndIf();
       for_each_em([&](u32 em_index) {
-        fixed16_signed[em_index] =
-            if_norm.CreateMergePhi(fixed16_norm[em_index], fixed16_flushed[em_index]);
+        fixed16_signed[em_index] = saturate_integer(
+            if_norm.CreateMergePhi(fixed16_norm[em_index], fixed16_flushed[em_index]),
+            kFixed16Widths, 4, true);
       });
       for_each_em([&](u32 em_index) {
         fixed16_signed[em_index] = builder_->createUnaryOp(
@@ -433,8 +465,9 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       }
       if_norm.MakeEndIf();
       for_each_em([&](u32 em_index) {
-        fixed16_unsigned[em_index] =
-            if_norm.CreateMergePhi(fixed16_norm[em_index], fixed16_flushed[em_index]);
+        fixed16_unsigned[em_index] = saturate_integer(
+            if_norm.CreateMergePhi(fixed16_norm[em_index], fixed16_flushed[em_index]),
+            kFixed16Widths, 4, false);
       });
       for_each_em([&](u32 em_index) {
         fixed16_unsigned[em_index] = builder_->createUnaryOp(
