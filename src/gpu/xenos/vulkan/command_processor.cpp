@@ -4325,19 +4325,12 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
         REXGPU_FAIL(true, "Failed to create a {} MB Vulkan resolve downscale buffer",
                     downscale_buffer_size >> 20);
       }
-      if (resolve_downscale_buffer_ != VK_NULL_HANDLE ||
-          resolve_downscale_buffer_memory_ != VK_NULL_HANDLE) {
-        if (!AwaitAllQueueOperationsCompletion()) {
-          dfn.vkDestroyBuffer(device, new_buffer, nullptr);
-          dfn.vkFreeMemory(device, new_memory, nullptr);
-          return true;
-        }
-        if (resolve_downscale_buffer_ != VK_NULL_HANDLE) {
-          dfn.vkDestroyBuffer(device, resolve_downscale_buffer_, nullptr);
-        }
-        if (resolve_downscale_buffer_memory_ != VK_NULL_HANDLE) {
-          dfn.vkFreeMemory(device, resolve_downscale_buffer_memory_, nullptr);
-        }
+      // Earlier downscales in this or an in-flight submission may still use the old buffer.
+      if (resolve_downscale_buffer_ != VK_NULL_HANDLE) {
+        destroy_buffers_.emplace_back(GetCurrentSubmission(), resolve_downscale_buffer_);
+      }
+      if (resolve_downscale_buffer_memory_ != VK_NULL_HANDLE) {
+        destroy_memory_.emplace_back(GetCurrentSubmission(), resolve_downscale_buffer_memory_);
       }
       resolve_downscale_buffer_ = new_buffer;
       resolve_downscale_buffer_memory_ = new_memory;
