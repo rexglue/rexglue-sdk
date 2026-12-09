@@ -1817,6 +1817,7 @@ void VulkanCommandProcessor::ShutdownContext() {
     }
   }
   memexport_readback_buffers_.clear();
+  memexport_deferred_.Clear();
 
   resolve_downscale_buffer_size_ = 0;
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
@@ -3885,10 +3886,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       memexport_readback_size += memexport_range.size_bytes;
     }
   }
+  const bool memexport_readback_at_sync =
+      memexport_readback_size && GetXenosSettings().readback_memexport_await_at_sync.Get();
   // Snapshot the export ranges before the draw so the readback can tell what it changed.
   const bool memexport_readback_snapshot =
       memexport_readback_size && GetXenosSettings().readback_memexport_changed_bytes.Get() &&
-      SnapshotMemexportForReadback(memexport_readback_size);
+      SnapshotMemexportForReadback(memexport_readback_size, memexport_readback_at_sync);
 
   if (memexport_whole_memory) {
     // An export may write outside the known streams, so the whole buffer is used.
@@ -3984,7 +3987,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   }
 
   if (memexport_readback_size) {
-    if (memexport_readback_snapshot) {
+    if (memexport_readback_at_sync) {
+      StageMemexportReadback(memexport_readback_size, memexport_readback_snapshot,
+                             readback::IsDeferredExportAwaited(
+                                 memexport_used_vertex, memexport_used_pixel,
+                                 GetXenosSettings().readback_memexport_sync_vertex_exports.Get()));
+    } else if (memexport_readback_snapshot) {
       IssueDrawMemexportReadbackChangedBytes(memexport_readback_size,
                                              GetXenosSettings().readback_memexport_fast.Get());
     } else if (GetXenosSettings().readback_memexport_fast.Get()) {
@@ -4195,14 +4203,30 @@ bool VulkanCommandProcessor::AcquireMemexportReadbackSlot(ReadbackBuffer& readba
   return true;
 }
 
-bool VulkanCommandProcessor::SnapshotMemexportForReadback(u32 total_size) {
+bool VulkanCommandProcessor::SnapshotMemexportForReadback(u32 total_size, bool deferred) {
   if (!readback::CanReadBackChangedBytes(total_size) || memexport_ranges_.empty()) {
     return false;
   }
-  ReadbackBuffer& readback = memexport_readback_buffers_[readback::GetChangedBytesReadbackKey(
-      BuildMemexportReadbackKey(memexport_ranges_.front().base_address_dwords, total_size))];
+  u64 key;
+  if (deferred) {
+    const std::vector<readback::DeferredRange> ranges = GetMemexportDeferredRanges();
+    key = readback::BuildDeferredReadbackKey(ranges, true);
+    // Ranges staged again before a sync point keep the snapshot from before their first draw.
+    if (memexport_deferred_.CanReuseSnapshot(key, ranges)) {
+      memexport_readback_buffers_[key].last_used_frame = frame_current_;
+      return true;
+    }
+    if (memexport_deferred_.Find(key)) {
+      return false;
+    }
+  } else {
+    key = readback::GetChangedBytesReadbackKey(
+        BuildMemexportReadbackKey(memexport_ranges_.front().base_address_dwords, total_size));
+  }
+  ReadbackBuffer& readback = memexport_readback_buffers_[key];
   readback.last_used_frame = frame_current_;
-  const u32 write_index = readback.current_index;
+  // A staged slot is written and read whole, so it uses only the first buffer.
+  const u32 write_index = deferred ? 0 : readback.current_index;
   if (!AcquireMemexportReadbackSlot(
           readback, write_index,
           AlignReadbackBufferSize(readback::GetChangedBytesSlotSize(total_size)))) {
@@ -4309,15 +4333,132 @@ u32 VulkanCommandProcessor::WriteMemexportChangedBytes(const u8* slot_data, u32 
   return written;
 }
 
+std::vector<readback::DeferredRange> VulkanCommandProcessor::GetMemexportDeferredRanges() const {
+  std::vector<readback::DeferredRange> ranges;
+  ranges.reserve(memexport_ranges_.size());
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    ranges.push_back({memexport_range.base_address_dwords << 2, memexport_range.size_bytes});
+  }
+  return ranges;
+}
+
+void VulkanCommandProcessor::StageMemexportReadback(u32 total_size, bool changed_bytes,
+                                                    bool awaited) {
+  if (!total_size || memexport_ranges_.empty()) {
+    return;
+  }
+  std::vector<readback::DeferredRange> ranges = GetMemexportDeferredRanges();
+  const u64 key = readback::BuildDeferredReadbackKey(ranges, changed_bytes);
+  ReadbackBuffer& readback = memexport_readback_buffers_[key];
+  readback.last_used_frame = frame_current_;
+  const u32 slot_length =
+      changed_bytes ? readback::GetChangedBytesSlotSize(total_size) : total_size;
+  // The snapshot acquired a changed bytes slot. A key staged for other ranges is a hash collision.
+  if (!changed_bytes) {
+    const readback::DeferredReadback* staged = memexport_deferred_.Find(key);
+    if ((staged && staged->ranges != ranges) ||
+        !AcquireMemexportReadbackSlot(readback, 0, AlignReadbackBufferSize(slot_length))) {
+      IssueDrawMemexportReadbackFullPath(total_size);
+      return;
+    }
+  }
+
+  shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+  OrderReadbackSlotWrite(readback, 0);
+  SubmitBarriers(true);
+  u32 output_offset = changed_bytes ? total_size : 0;
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    VkBufferCopy output_region = {};
+    output_region.srcOffset = memexport_range.base_address_dwords << 2;
+    output_region.dstOffset = output_offset;
+    output_region.size = memexport_range.size_bytes;
+    deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(), readback.buffers[0], 1,
+                                             &output_region);
+    output_offset += memexport_range.size_bytes;
+  }
+  PushBufferMemoryBarrier(readback.buffers[0], 0, slot_length, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                          VK_ACCESS_HOST_READ_BIT);
+  readback.submission_written[0] = GetCurrentSubmission();
+  readback.written_size[0] = slot_length;
+  readback.applied[0] = false;
+
+  readback::DeferredReadback entry;
+  entry.key = key;
+  entry.submission = GetCurrentSubmission();
+  entry.total_size = total_size;
+  entry.changed_bytes = changed_bytes;
+  entry.awaited = awaited;
+  entry.ranges = std::move(ranges);
+  memexport_deferred_.Stage(std::move(entry));
+}
+
+void VulkanCommandProcessor::FlushDeferredMemexportReadback() {
+  if (memexport_deferred_.empty()) {
+    return;
+  }
+  const u64 flush_submission = memexport_deferred_.GetFlushSubmission();
+  CheckSubmissionFenceAndDeviceLoss(flush_submission);
+  if (submission_completed_ < flush_submission) {
+    if (device_lost_) {
+      memexport_deferred_.Clear();
+    } else {
+      // Kept for the next sync point.
+      REXGPU_ERROR("Failed to await completion of Vulkan staged memexport readback");
+    }
+    return;
+  }
+
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+  for (const readback::DeferredReadback& entry : memexport_deferred_.Take()) {
+    auto it = memexport_readback_buffers_.find(entry.key);
+    if (it == memexport_readback_buffers_.end()) {
+      continue;
+    }
+    ReadbackBuffer& readback = it->second;
+    if (readback.memories[0] == VK_NULL_HANDLE || !readback.mapped_data[0]) {
+      continue;
+    }
+    VkMappedMemoryRange readback_memory_range = {};
+    readback_memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+    readback_memory_range.memory = readback.memories[0];
+    readback_memory_range.offset = 0;
+    readback_memory_range.size = VK_WHOLE_SIZE;
+    dfn.vkInvalidateMappedMemoryRanges(device, 1, &readback_memory_range);
+    [[maybe_unused]] const u32 written = readback::WriteDeferredReadback(
+        entry, static_cast<const u8*>(readback.mapped_data[0]),
+        [this](u32 address, u32 length) -> u8* {
+          return GetPhysicalForWrite(physical_memory_, address, length);
+        });
+    if (entry.changed_bytes) {
+      REX_PERF_ADD("memexport_readback_changed_bytes", written);
+    }
+    readback.applied[0] = true;
+  }
+}
+
+void VulkanCommandProcessor::OnGuestSync(readback::GuestSync sync) {
+  if (memexport_deferred_.ShouldFlush(sync)) {
+    FlushDeferredMemexportReadback();
+  }
+}
+
 bool VulkanCommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
+
+  ReadbackResolveMode readback_mode =
+      GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());
+  // A resolve read back to guest memory must land after older export output staged there.
+  if (readback_mode != ReadbackResolveMode::kDisabled) {
+    FlushDeferredMemexportReadback();
+  }
 
   if (!BeginSubmission(true)) {
     return false;
   }
 
-  ReadbackResolveMode readback_mode =
-      GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());
   if (readback_mode == ReadbackResolveMode::kDisabled) {
     u32 written_address, written_length;
     return render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
@@ -4660,6 +4801,10 @@ void VulkanCommandProcessor::EvictOldReadbackBuffers(
   std::vector<readback::EvictionCandidate> candidates;
   candidates.reserve(buffer_map.size());
   for (const auto& [key, readback] : buffer_map) {
+    // A staged slot is written to guest memory before it may go.
+    if (memexport_deferred_.Find(key)) {
+      continue;
+    }
     candidates.push_back({key, readback.last_used_frame});
   }
   for (u64 key : readback::SelectEvictions(candidates, frame_current_, kMaxReadbackBuffers,
@@ -6044,6 +6189,10 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     frame_open_ = false;
     // The frame's last submission is the one that ended.
     closed_frame_submissions_[(frame_current_++) % kMaxFramesInFlight] = GetCurrentSubmission() - 1;
+    // Export output no sync point asked for does not stay staged past the frame.
+    if (!submission_open_) {
+      OnGuestSync(readback::GuestSync::kFrameEnd);
+    }
 
     if (cache_clear_requested_ && AwaitAllQueueOperationsCompletion()) {
       cache_clear_requested_ = false;

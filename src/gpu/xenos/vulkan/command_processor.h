@@ -299,6 +299,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
   void OnPrimaryBufferEnd() override;
+  void OnGuestSync(readback::GuestSync sync) override;
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
@@ -472,12 +473,21 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool IssueCopyReadbackResolvePath();
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
-  /** Before a draw, copies its export ranges into a changed bytes slot. False when it did not. */
-  bool SnapshotMemexportForReadback(u32 total_size);
+  /**
+   * Before a draw, copies its export ranges into a changed bytes slot, or the slot staged for a
+   * guest sync point when deferred. False when it did not.
+   */
+  bool SnapshotMemexportForReadback(u32 total_size, bool deferred);
   /** After a draw snapshotted for readback, writes back only the bytes exports changed. */
   void IssueDrawMemexportReadbackChangedBytes(u32 total_size, bool fast);
   /** Writes the changes in a changed bytes slot to guest memory. Returns the bytes written. */
   u32 WriteMemexportChangedBytes(const u8* slot_data, u32 total_size);
+  /** The draw's export ranges as staged readback ranges. */
+  std::vector<readback::DeferredRange> GetMemexportDeferredRanges() const;
+  /** After a draw, copies its export output into a slot written at the next guest sync point. */
+  void StageMemexportReadback(u32 total_size, bool changed_bytes, bool awaited);
+  /** Awaits the newest staged copy and writes every staged slot to guest memory. */
+  void FlushDeferredMemexportReadback();
 
   void SplitPendingBarrier();
 
@@ -831,6 +841,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool zpd_pass_beginning_ = false;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
+  /** Memexport readback slots copied at draws and written at the next guest sync point. */
+  readback::DeferredReadbackQueue memexport_deferred_;
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */
