@@ -96,6 +96,8 @@ struct XEXSecurityInfo {
   u32 export_table = 0;           /**< Guest address of the export table, 0 for none. */
   u32 load_address = 0;
   std::vector<XEXPageRange> pages; /**< Page descriptors in image order. */
+  std::array<u8, 0x14>
+      section_digest{}; /**< Section digest of an XEX2 image, image digest of an XEX1 image. */
 };
 
 struct XEXImportLibrary {

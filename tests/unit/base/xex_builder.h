@@ -59,6 +59,7 @@ struct XEXSpec {
   u8 disc_count = 0;
   u32 system_flags = 0;
   u32 workspace_size = 0;
+  std::array<u8, 0x14> section_digest{};
   std::vector<u32> alternate_title_ids;
   std::vector<u8> image;
   std::vector<u8> patch_descriptor;
@@ -278,6 +279,7 @@ inline std::vector<u8> BuildXEX(const XEXSpec& spec) {
   PutBE32(header, security_offset + 0x4, pages * page_size);
   PutBE32(header, security_offset + 0x10C, spec.page_size_4kb ? kernel::kXEXImagePageSize4KB : 0);
   PutBE32(header, security_offset + 0x110, spec.load_address);
+  std::memcpy(header.data() + security_offset + 0x114, spec.section_digest.data(), 0x14);
   const Key encrypted_key = EncryptKey(master, kSessionKey);
   std::memcpy(header.data() + security_offset + 0x150, encrypted_key.data(), 16);
   PutBE32(header, security_offset + 0x160, spec.export_table);

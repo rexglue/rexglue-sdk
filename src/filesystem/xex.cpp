@@ -245,9 +245,13 @@ Result<void> XEXImage::ReadSecurityInfo() {
   };
   const u8* base = header_.data() + offset;
   if (xex1_) {
-    return read(*reinterpret_cast<const kernel::XEX1SecurityInfo*>(base));
+    const auto& info = *reinterpret_cast<const kernel::XEX1SecurityInfo*>(base);
+    std::memcpy(security_.section_digest.data(), info.image_digest, 0x14);
+    return read(info);
   }
-  return read(*reinterpret_cast<const kernel::XEXSecurityInfoHeader*>(base));
+  const auto& info = *reinterpret_cast<const kernel::XEXSecurityInfoHeader*>(base);
+  std::memcpy(security_.section_digest.data(), info.section_digest, 0x14);
+  return read(info);
 }
 
 Result<void> XEXImage::ReadImports() {

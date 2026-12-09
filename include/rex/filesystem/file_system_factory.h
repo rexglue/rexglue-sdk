@@ -10,12 +10,15 @@
 
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 
 #include <rex/filesystem/file_system.h>
+#include <rex/filesystem/file_system_provider.h>
 #include <rex/filesystem/xdbf.h>
 #include <rex/filesystem/xex.h>
 #include <rex/kernel/types/xex.h>
@@ -28,7 +31,7 @@ class IContainerImage;
 struct XContentPackageHeader;
 
 /** Creates file systems and parsers. Its objects must be destroyed before the module unloads. */
-REX_DECLARE_INTERFACE(IFileSystemFactory, 3)
+REX_DECLARE_INTERFACE(IFileSystemFactory, 4)
 /**
  * Creates an empty mount table.
  *
@@ -94,6 +97,28 @@ REX_DECLARE_INTERFACE(IFileSystemFactory, 3)
    */
   [[nodiscard]] virtual Result<XContentPackageHeader> ReadPackageHeader(
       const std::filesystem::path& path) = 0;
+
+  /**
+   * Reads the section digest of an executable in a game source, from its headers. When the
+   * source holds a title update beside it, the entry path with p appended, the digest is that
+   * of the updated executable.
+   *
+   * @param source The game files.
+   * @param entry The path of the executable in the source, such as default.xex.
+   * @return The digest, or the error of the read or of the header.
+   */
+  [[nodiscard]] virtual Result<std::array<u8, 0x14>> ReadImageDigest(IFileSystemProvider& source,
+                                                                     std::string_view entry) = 0;
+
+  /**
+   * Reads the section digest of an executable through a mount table, as the other overload does.
+   *
+   * @param files The mount table.
+   * @param path The guest path of the executable, such as game:\default.xex.
+   * @return The digest, or the error of the read or of the header.
+   */
+  [[nodiscard]] virtual Result<std::array<u8, 0x14>> ReadImageDigest(IFileSystem& files,
+                                                                     std::string_view path) = 0;
 };
 
 }  // namespace rex::filesystem
