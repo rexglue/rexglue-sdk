@@ -231,6 +231,18 @@ class D3D12TextureCache final : public TextureCache {
   void UpdateHostTextureBindings(u32 fetch_constant_mask) override;
 
  private:
+  class D3D12Texture;
+  /** Loads levels level_first to level_last, 0 being the base. */
+  bool LoadHostTextureLevelsFromResidentMemory(D3D12Texture& texture, u32 level_first,
+                                               u32 level_last);
+  /**
+   * Makes mips level_first to the last from the levels above them with unordered access, leaving
+   * the texture a non-pixel shader resource.
+   */
+  bool GenerateScaledMips(D3D12Texture& texture, u32 level_first);
+  /** Whether views of the format can make mips: typed unordered access stores and loads. */
+  bool IsScaledMipGenerationSupported(DXGI_FORMAT view_format);
+
   struct HostFormat {
     /** Typeless when the signedness or number representation differs. */
     DXGI_FORMAT dxgi_format_resource;
@@ -304,9 +316,14 @@ class D3D12TextureCache final : public TextureCache {
       srv_descriptors_.emplace(descriptor_key, descriptor_index);
     }
 
+    /** The typed format mips are generated through, or unknown when they load. */
+    DXGI_FORMAT GetScaledMipFormat() const { return scaled_mip_format_; }
+    void SetScaledMipFormat(DXGI_FORMAT format) { scaled_mip_format_ = format; }
+
    private:
     Microsoft::WRL::ComPtr<ID3D12Resource> resource_;
     D3D12_RESOURCE_STATES resource_state_;
+    DXGI_FORMAT scaled_mip_format_ = DXGI_FORMAT_UNKNOWN;
     std::unique_ptr<D3D12Texture> texture_3d_as_2d_;
 
     /** Bindful uses the non shader visible cache, bindless the global shader visible heap. */
@@ -461,6 +478,11 @@ class D3D12TextureCache final : public TextureCache {
   Microsoft::WRL::ComPtr<ID3D12RootSignature> load_root_signature_;
   std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, kLoadShaderCount> load_pipelines_;
   std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, kLoadShaderCount> load_pipelines_scaled_;
+  /** With the load root signature, only with resolution scaling. */
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> mip_generate_pipeline_;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> mip_generate_3d_pipeline_;
+  /** Per DXGI format: 0 not checked, 1 unsupported, 2 supported. */
+  std::array<u8, 256> scaled_mip_format_support_ = {};
 
   std::vector<SRVDescriptorCachePage> srv_descriptor_cache_;
   u32 srv_descriptor_cache_allocated_;
