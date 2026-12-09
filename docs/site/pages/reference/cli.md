@@ -9,7 +9,7 @@ rexglue [global options] <command> [options]
 | Command | Purpose |
 |---|---|
 | [`codegen`](#codegen) | Writes the C++ for a project. The project build runs it. |
-| [`init`](#init) | Creates a project from an entrypoint XEX. |
+| [`init`](#init) | Creates a project template. |
 | [`init module`](#init-module) | Adds a DLL module to a project. |
 | [`init achievements`](#init-achievements) | Writes the achievements of a XEX to a TOML file. |
 | [`list shim`](#list-shim) | Lists the routines that the `[shim]` table accepts. |
@@ -115,19 +115,19 @@ The limits bound the analysis passes and the size of the output files.
 
 ## `init`
 
-Creates a project from an entrypoint XEX.
+Creates a project template. You can add the entrypoint XEX after generating the template and before building.
 
 ```
-rexglue init --project-name NAME --xex-path PATH [options]
+rexglue init --project-name NAME [--project-root PATH] [options]
 ```
 
 | Option | Meaning |
 |---|---|
 | `--project-name NAME` | Required. Sets `[project].name`. The name starts with a letter and contains only letters, digits and `_`. |
-| `--xex-path PATH` | Required. Points to the entrypoint XEX, which must be inside the game root. |
-| `--game-root PATH` | Sets the game assets folder. The default is the XEX folder. |
+| `--xex-path PATH` | Points to an existing entrypoint XEX inside the game root. If omitted, the manifest uses `assets/default.xex` in the project or `default.xex` in an explicit game root. The default file can be added later. |
+| `--game-root PATH` | Sets an existing game assets folder. The default is the explicit XEX's folder or the project's `assets` folder. |
 | `--project-root PATH` | Sets the folder to create the project in. The default is the current directory. |
-| `--scan-dll` | Scans the game root and its subfolders for `.dll` files and adds each one as a `[[modules]]` entry. |
+| `--scan-dll` | Requires an existing game root. Scans it and its subfolders for `.dll` files and adds each one as a `[[modules]]` entry. |
 | `--template-dir PATH` | Points to a folder of `.inja` template files. A file replaces the built in template with the same path, such as `init/manifest_module.inja`, for the files that `init` writes. For codegen, set `template_dir` in the manifest. |
 
 The manifest holds the XEX, the game root and each DLL as paths relative to the project folder. When one of them has no relative path, such as a file on another disk, `init` fails with an error that gives the file and the project folder, and writes nothing.

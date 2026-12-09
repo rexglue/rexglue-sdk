@@ -126,8 +126,6 @@ Result<void> InitProject(const InitOptions& opts, const CLIContext& ctx) {
 
   if (opts.project_name.empty())
     return Err<void>(ErrorCategory::kConfig, "--project-name is required");
-  if (opts.xex_path.empty())
-    return Err<void>(ErrorCategory::kConfig, "--xex-path is required (path to entrypoint XEX)");
 
   std::string validation_error;
   if (!ValidateProjectName(opts.project_name, validation_error))
@@ -140,31 +138,37 @@ Result<void> InitProject(const InitOptions& opts, const CLIContext& ctx) {
   if (ec)
     return Err<void>(ErrorCategory::kIO, "Failed to resolve project root: " + ec.message());
 
-  fs::path xex_abs = ResolveDir(opts.xex_path, ec);
-  if (ec)
-    return Err<void>(ErrorCategory::kIO,
-                     "Failed to resolve --xex-path '" + opts.xex_path + "': " + ec.message());
-  if (!fs::exists(xex_abs))
-    return Err<void>(ErrorCategory::kIO, "Entrypoint XEX not found: " + xex_abs.string());
-  if (!fs::is_regular_file(xex_abs))
-    return Err<void>(ErrorCategory::kIO, "--xex-path is not a regular file: " + xex_abs.string());
+  fs::path xex_abs;
+  if (!opts.xex_path.empty()) {
+    xex_abs = ResolveDir(opts.xex_path, ec);
+    if (ec)
+      return Err<void>(ErrorCategory::kIO,
+                       "Failed to resolve --xex-path '" + opts.xex_path + "': " + ec.message());
+    if (!fs::exists(xex_abs))
+      return Err<void>(ErrorCategory::kIO, "Entrypoint XEX not found: " + xex_abs.string());
+  }
 
-  std::string xex_stem = xex_abs.stem().string();
-  if (xex_stem.empty())
-    return Err<void>(ErrorCategory::kConfig, "--xex-path has no filename: " + opts.xex_path);
-
-  fs::path game_root_abs;
-  if (opts.game_root.empty()) {
-    game_root_abs = xex_abs.parent_path();
-  } else {
+  fs::path game_root_abs = xex_abs.empty() ? project_root / "assets" : xex_abs.parent_path();
+  if (!opts.game_root.empty()) {
     game_root_abs = ResolveDir(opts.game_root, ec);
     if (ec)
       return Err<void>(ErrorCategory::kIO,
                        "Failed to resolve --game-root '" + opts.game_root + "': " + ec.message());
   }
-  if (!fs::exists(game_root_abs) || !fs::is_directory(game_root_abs))
+  if ((opts.scan_dlls || !opts.game_root.empty() || fs::exists(game_root_abs)) &&
+      !fs::is_directory(game_root_abs))
     return Err<void>(ErrorCategory::kIO,
                      "--game-root is not a directory: " + game_root_abs.string());
+
+  if (xex_abs.empty())
+    xex_abs = game_root_abs / "default.xex";
+  if (fs::exists(xex_abs) && !fs::is_regular_file(xex_abs))
+    return Err<void>(ErrorCategory::kIO,
+                     "Entrypoint XEX is not a regular file: " + xex_abs.string());
+
+  std::string xex_stem = xex_abs.stem().string();
+  if (xex_stem.empty())
+    return Err<void>(ErrorCategory::kConfig, "--xex-path has no filename: " + opts.xex_path);
 
   fs::path xex_rel_to_game = fs::relative(xex_abs, game_root_abs, ec);
   if (ec || xex_rel_to_game.empty() || *xex_rel_to_game.begin() == fs::path("..")) {
@@ -593,9 +597,11 @@ void RegisterInit(CLI::App& parent, const CLIContext& ctx, DeferredAction& pendi
   init->add_option("--project-name", args->project_name,
                    "Project name (becomes [project].name in the manifest)")
       ->type_name("NAME");
-  init->add_option("--xex-path", args->xex_path, "Path to entrypoint XEX (e.g. assets/Default.xex)")
+  init->add_option("--xex-path", args->xex_path,
+                   "Path to an existing entrypoint XEX (default: assets/default.xex in the project "
+                   "or default.xex in --game-root)")
       ->type_name("PATH");
-  init->add_option("--game-root", args->game_root, "Game asset root for DLL guest-path derivation")
+  init->add_option("--game-root", args->game_root, "Game assets folder (default: the XEX folder)")
       ->type_name("PATH");
   init->add_option("--project-root", args->project_root,
                    "Where to create the project (defaults to current directory)")
@@ -623,8 +629,6 @@ void RegisterInit(CLI::App& parent, const CLIContext& ctx, DeferredAction& pendi
       return;
     if (args->project_name.empty())
       throw CLI::RequiredError("--project-name");
-    if (args->xex_path.empty())
-      throw CLI::RequiredError("--xex-path");
     pending = [args, &ctx]() -> Result<void> {
       InitOptions opts;
       opts.project_name = args->project_name;
