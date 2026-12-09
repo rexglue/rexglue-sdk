@@ -1608,6 +1608,15 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
   }
   device->CreateShaderResourceView(resource.Get(), &srv_desc, descriptor_srv.GetHandle());
 
+  if (key.is_depth && key.msaa_samples != xenos::MSAASamples::k1X &&
+      command_processor_.AreXenosSamplePositionsUsed()) {
+    // Depth takes the sample positions it is cleared with, and a new one starts on the default.
+    command_processor_.UpdateSamplePositions(key.msaa_samples);
+    command_processor_.GetDeferredCommandList().D3DClearDepthStencilView(
+        descriptor_draw_handle, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.0f, 0, 0,
+        nullptr);
+  }
+
   auto render_target = std::make_unique<D3D12RenderTarget>(
       key, resource.Get(), std::move(descriptor_draw), std::move(descriptor_load_separate),
       std::move(descriptor_srv), std::move(descriptor_srv_stencil), resource_state);
