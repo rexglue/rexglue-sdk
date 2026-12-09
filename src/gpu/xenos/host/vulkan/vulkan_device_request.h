@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -26,12 +27,21 @@ namespace rex {
 namespace gpu {
 namespace vulkan {
 
-/** Returns the Vulkan API version used with a device. */
+/**
+ * Returns the Vulkan API version used with a device: the device version, at most
+ * VulkanDevice::kHighestUsedAPIVersion (1.0 with a 1.0 instance), keeping the device patch.
+ */
 inline u32 ResolveDeviceApiVersion(const u32 instance_api_version, const u32 device_api_version) {
-  if (instance_api_version < VK_MAKE_API_VERSION(0, 1, 1, 0)) {
-    return VK_MAKE_API_VERSION(0, 1, 0, VK_API_VERSION_PATCH(device_api_version));
-  }
-  return device_api_version;
+  const u32 device_minor_version = VK_MAKE_API_VERSION(VK_API_VERSION_VARIANT(device_api_version),
+                                                       VK_API_VERSION_MAJOR(device_api_version),
+                                                       VK_API_VERSION_MINOR(device_api_version), 0);
+  const u32 highest_minor_version = instance_api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)
+                                        ? VulkanDevice::kHighestUsedAPIVersion
+                                        : VK_MAKE_API_VERSION(0, 1, 0, 0);
+  const u32 used_minor_version = std::min(device_minor_version, highest_minor_version);
+  return VK_MAKE_API_VERSION(
+      VK_API_VERSION_VARIANT(used_minor_version), VK_API_VERSION_MAJOR(used_minor_version),
+      VK_API_VERSION_MINOR(used_minor_version), VK_API_VERSION_PATCH(device_api_version));
 }
 
 struct DeviceRequestInput {

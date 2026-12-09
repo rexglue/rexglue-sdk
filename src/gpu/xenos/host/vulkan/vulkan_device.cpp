@@ -34,15 +34,16 @@ namespace vulkan {
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 namespace {
 
-void PublishDeviceRunInfo(const VulkanDevice::Properties& properties, bool driver_properties) {
+// api_version is the device's own version, so runs compare across changes of the used version.
+void PublishDeviceRunInfo(const VulkanDevice::Properties& properties, u32 api_version,
+                          bool driver_properties) {
   rex::platform::SetRunInfo("backend", "vulkan");
   rex::platform::SetRunInfo("gpu", properties.deviceName);
   rex::platform::SetRunInfo("vendor_id", std::format("0x{:04X}", properties.vendorID));
   rex::platform::SetRunInfo("device_id", std::format("0x{:04X}", properties.deviceID));
-  rex::platform::SetRunInfo("api_version",
-                            std::format("{}.{}.{}", VK_VERSION_MAJOR(properties.apiVersion),
-                                        VK_VERSION_MINOR(properties.apiVersion),
-                                        VK_VERSION_PATCH(properties.apiVersion)));
+  rex::platform::SetRunInfo(
+      "api_version", std::format("{}.{}.{}", VK_VERSION_MAJOR(api_version),
+                                 VK_VERSION_MINOR(api_version), VK_VERSION_PATCH(api_version)));
   rex::platform::SetRunInfo("driver_version", std::format("0x{:X}", properties.driverVersion));
   if (driver_properties) {
     rex::platform::SetRunInfo("driver_id",
@@ -404,18 +405,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                               sizeof(device->properties_.deviceName));
 
   REXUI_INFO(
-      "Vulkan device '{}': API {}.{}.{}, vendor 0x{:04X}, device 0x{:04X}, "
+      "Vulkan device '{}': API {}.{}.{} ({}.{} used), vendor 0x{:04X}, device 0x{:04X}, "
       "driver version 0x{:X}",
-      std::string_view{properties.deviceName}, VK_VERSION_MAJOR(properties.apiVersion),
-      VK_VERSION_MINOR(properties.apiVersion), VK_VERSION_PATCH(properties.apiVersion),
+      std::string_view{properties.deviceName}, VK_VERSION_MAJOR(unclamped_api_version),
+      VK_VERSION_MINOR(unclamped_api_version), VK_VERSION_PATCH(unclamped_api_version),
+      VK_VERSION_MAJOR(properties.apiVersion), VK_VERSION_MINOR(properties.apiVersion),
       properties.vendorID, properties.deviceID, properties.driverVersion);
-  if (unclamped_api_version != properties.apiVersion) {
-    REXUI_INFO(
-        "Device supports Vulkan API {}.{}.{}, but the used version is limited "
-        "by the instance",
-        VK_VERSION_MAJOR(unclamped_api_version), VK_VERSION_MINOR(unclamped_api_version),
-        VK_VERSION_PATCH(unclamped_api_version));
-  }
 
   REXUI_DEBUG("Enabled Vulkan device extensions:");
   for (u32 enabled_extension_index = 0;
@@ -721,7 +716,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   }
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
-  PublishDeviceRunInfo(device->properties_, creation.ext_1_2_KHR_driver_properties);
+  PublishDeviceRunInfo(device->properties_, unclamped_api_version,
+                       creation.ext_1_2_KHR_driver_properties);
 #endif
   return device;
 }

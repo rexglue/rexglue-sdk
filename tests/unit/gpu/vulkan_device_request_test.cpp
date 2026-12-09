@@ -214,3 +214,17 @@ REX_TEST_CASE("The other Vulkan device extension requests are unchanged", "[gpu]
     CheckOtherFlags(none, test.api, false);
   }
 }
+
+REX_TEST_CASE("The Vulkan device API version is clamped to the highest used version",
+              "[gpu][vulkan]") {
+  CHECK(ResolveDeviceApiVersion(kApi14, VK_MAKE_API_VERSION(0, 1, 4, 329)) ==
+        VK_MAKE_API_VERSION(0, 1, 3, 329));
+  CHECK(ResolveDeviceApiVersion(kApi13, VK_MAKE_API_VERSION(0, 1, 5, 0)) == kApi13);
+  CHECK(ResolveDeviceApiVersion(kApi14, VK_MAKE_API_VERSION(0, 1, 2, 198)) ==
+        VK_MAKE_API_VERSION(0, 1, 2, 198));
+  CHECK(ResolveDeviceApiVersion(kApi10, VK_MAKE_API_VERSION(0, 1, 3, 250)) ==
+        VK_MAKE_API_VERSION(0, 1, 0, 250));
+  // VMA accepts minor versions up to 4.
+  CHECK(VK_API_VERSION_MINOR(ResolveDeviceApiVersion(kApi14, VK_MAKE_API_VERSION(0, 1, 9, 0))) <=
+        4);
+}
