@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <iterator>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -187,29 +188,6 @@ inline u32 CopyChangedBytes(u8* dest, const u8* snapshot, const u8* output, u32 
   return written;
 }
 
-/** What a changed bytes memexport readback does after the draw's output copy is recorded. */
-struct ChangedBytesReadPlan {
-  /** Write the changes in the other slot, from an earlier draw, first. */
-  bool apply_previous = false;
-  /** Await all queue operations, then write the changes of this draw. */
-  bool await_and_apply_written = false;
-};
-
-/**
- * Plans a changed bytes readback. Fast writes the previous draw's changes once its copy completed
- * and leaves this draw's for the next one. Full, or fast without a completed previous slot, awaits
- * and writes this draw's changes, after any previous ones not yet written, so none are lost.
- */
-constexpr ChangedBytesReadPlan PlanChangedBytesRead(bool fast, const SlotView& previous,
-                                                    bool previous_applied, u32 slot_length,
-                                                    u64 submission_completed) {
-  const bool previous_unapplied = SlotHoldsWrite(previous, slot_length) && !previous_applied;
-  if (fast && IsSlotReadable(previous, slot_length, submission_completed)) {
-    return {previous_unapplied, false};
-  }
-  return {previous_unapplied, true};
-}
-
 /** Points where the guest may next read memory the GPU wrote. */
 enum class GuestSync : u8 {
   /** EVENT_WRITE_SHD stores a value the guest polls. */
@@ -340,18 +318,20 @@ class DeferredReadbackQueue {
 };
 
 /**
- * Writes a staged slot to guest memory. get_destination(address, length) returns the guest bytes
- * or nullptr to skip a range. Returns the bytes written.
+ * Writes a slot holding ranges back to back to guest memory: whole, or with changed_bytes only
+ * the bytes where the output at total_size differs from the snapshot before it.
+ * get_destination(address, length) returns the guest bytes or nullptr to skip a range. Returns
+ * the bytes written.
  */
 template <typename GetDestination>
-u32 WriteDeferredReadback(const DeferredReadback& entry, const u8* slot_data,
-                          GetDestination&& get_destination) {
+u32 WriteReadbackRanges(std::span<const DeferredRange> ranges, u32 total_size, bool changed_bytes,
+                        const u8* slot_data, GetDestination&& get_destination) {
   u32 written = 0;
   u32 offset = 0;
-  for (const DeferredRange& range : entry.ranges) {
+  for (const DeferredRange& range : ranges) {
     if (u8* dest = get_destination(range.address, range.length)) {
-      if (entry.changed_bytes) {
-        written += CopyChangedBytes(dest, slot_data + offset, slot_data + entry.total_size + offset,
+      if (changed_bytes) {
+        written += CopyChangedBytes(dest, slot_data + offset, slot_data + total_size + offset,
                                     range.length);
       } else {
         std::memcpy(dest, slot_data + offset, range.length);
@@ -361,6 +341,107 @@ u32 WriteDeferredReadback(const DeferredReadback& entry, const u8* slot_data,
     offset += range.length;
   }
   return written;
+}
+
+/** Writes a staged slot to guest memory. See WriteReadbackRanges. */
+template <typename GetDestination>
+u32 WriteDeferredReadback(const DeferredReadback& entry, const u8* slot_data,
+                          GetDestination&& get_destination) {
+  return WriteReadbackRanges(entry.ranges, entry.total_size, entry.changed_bytes, slot_data,
+                             std::forward<GetDestination>(get_destination));
+}
+
+/** A changed bytes slot of a draw whose changes are not yet written to guest memory. */
+struct PendingChangedBytes {
+  u64 key = 0;
+  u32 index = 0;
+  /** Submission of the slot's output copy. */
+  u64 submission = 0;
+  u32 total_size = 0;
+  /** The draw's ranges, which the slot holds back to back. */
+  std::vector<DeferredRange> ranges;
+};
+
+/**
+ * Changed bytes slots not yet written, in draw order. They are written in that order and before
+ * any other memexport readback writes guest memory, so an older draw's changes never land after
+ * newer data.
+ */
+class ChangedBytesQueue {
+ public:
+  bool empty() const { return entries_.empty(); }
+  size_t size() const { return entries_.size(); }
+
+  void Push(PendingChangedBytes entry) { entries_.push_back(std::move(entry)); }
+
+  bool Contains(u64 key) const {
+    return std::any_of(entries_.begin(), entries_.end(),
+                       [key](const PendingChangedBytes& entry) { return entry.key == key; });
+  }
+
+  bool Contains(u64 key, u32 index) const { return CountThrough(key, index) != 0; }
+
+  /** Leading entries whose copies completed. */
+  size_t CountReady(u64 submission_completed) const {
+    size_t count = 0;
+    while (count < entries_.size() && entries_[count].submission <= submission_completed) {
+      ++count;
+    }
+    return count;
+  }
+
+  /** Entries up to and including the slot's, or 0 when the slot is not pending. */
+  size_t CountThrough(u64 key, u32 index) const {
+    for (size_t i = 0; i < entries_.size(); ++i) {
+      if (entries_[i].key == key && entries_[i].index == index) {
+        return i + 1;
+      }
+    }
+    return 0;
+  }
+
+  /** Removes the count oldest entries, oldest first. */
+  std::vector<PendingChangedBytes> TakeFront(size_t count) {
+    count = std::min(count, entries_.size());
+    const auto end = entries_.begin() + static_cast<std::ptrdiff_t>(count);
+    std::vector<PendingChangedBytes> taken(std::make_move_iterator(entries_.begin()),
+                                           std::make_move_iterator(end));
+    entries_.erase(entries_.begin(), end);
+    return taken;
+  }
+
+  void Clear() { entries_.clear(); }
+
+ private:
+  std::vector<PendingChangedBytes> entries_;
+};
+
+/** What a changed bytes memexport readback writes after its slot was pushed as pending. */
+struct ChangedBytesApplyPlan {
+  /** Await all queue operations, then write every pending slot. */
+  bool await_all = false;
+  /** Otherwise, write this many of the oldest pending slots. */
+  size_t apply_count = 0;
+};
+
+/**
+ * Plans a changed bytes readback. Full, or fast before the key's other slot held a write of this
+ * size, awaits and writes every pending slot. Fast writes the pending slots whose copies completed
+ * and leaves the rest, but awaits when the key's other slot, which its next draw overwrites, is
+ * still pending behind a copy in flight.
+ */
+inline ChangedBytesApplyPlan PlanChangedBytesApply(bool fast, const SlotView& previous,
+                                                   u32 slot_length,
+                                                   const ChangedBytesQueue& pending, u64 key,
+                                                   u32 previous_index, u64 submission_completed) {
+  if (!fast || !SlotHoldsWrite(previous, slot_length)) {
+    return {true, 0};
+  }
+  const size_t ready = pending.CountReady(submission_completed);
+  if (pending.CountThrough(key, previous_index) > ready) {
+    return {true, 0};
+  }
+  return {false, ready};
 }
 
 struct EvictionCandidate {

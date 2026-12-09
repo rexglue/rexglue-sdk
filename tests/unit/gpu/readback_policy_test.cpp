@@ -247,98 +247,165 @@ REX_TEST_CASE("Changed bytes readback plans never skip or repeat a draw's change
               "[gpu][readback][memexport]") {
   const SlotView empty;
   const SlotView done = WrittenSlot(64, 3);
-  const SlotView pending = WrittenSlot(64, 9);
   // A slot written by the whole copy readback holds no snapshot.
   SlotView small = WrittenSlot(64, 3);
   small.written_size = 32;
+  const u64 key = 0x8000000000000001ull, other_key = 0x8000000000000002ull;
 
-  // Full mode always awaits and writes this draw, after an earlier draw not yet written.
-  ChangedBytesReadPlan plan = PlanChangedBytesRead(false, empty, false, 64, 5);
-  REQUIRE_FALSE(plan.apply_previous);
-  REQUIRE(plan.await_and_apply_written);
-  plan = PlanChangedBytesRead(false, done, true, 64, 5);
-  REQUIRE_FALSE(plan.apply_previous);
-  REQUIRE(plan.await_and_apply_written);
-  plan = PlanChangedBytesRead(false, pending, false, 64, 5);
-  REQUIRE(plan.apply_previous);
-  REQUIRE(plan.await_and_apply_written);
+  // Full mode always awaits and writes every pending slot.
+  ChangedBytesQueue pending;
+  pending.Push({key, 0, 9, 32, {{0, 32}}});
+  ChangedBytesApplyPlan plan = PlanChangedBytesApply(false, done, 64, pending, key, 1, 5);
+  REQUIRE(plan.await_all);
 
-  // Fast mode writes a completed previous draw once and leaves this one for the next draw.
-  plan = PlanChangedBytesRead(true, done, false, 64, 5);
-  REQUIRE(plan.apply_previous);
-  REQUIRE_FALSE(plan.await_and_apply_written);
-  plan = PlanChangedBytesRead(true, done, true, 64, 5);
-  REQUIRE_FALSE(plan.apply_previous);
-  REQUIRE_FALSE(plan.await_and_apply_written);
-  // A pending previous draw is awaited and written before this one.
-  plan = PlanChangedBytesRead(true, pending, false, 64, 5);
-  REQUIRE(plan.apply_previous);
-  REQUIRE(plan.await_and_apply_written);
-  // Nothing usable in the other slot: await and write this draw.
-  plan = PlanChangedBytesRead(true, empty, false, 64, 5);
-  REQUIRE_FALSE(plan.apply_previous);
-  REQUIRE(plan.await_and_apply_written);
-  plan = PlanChangedBytesRead(true, small, false, 64, 5);
-  REQUIRE_FALSE(plan.apply_previous);
-  REQUIRE(plan.await_and_apply_written);
+  // Fast mode with nothing usable in the other slot awaits too.
+  plan = PlanChangedBytesApply(true, empty, 64, pending, key, 1, 5);
+  REQUIRE(plan.await_all);
+  plan = PlanChangedBytesApply(true, small, 64, pending, key, 1, 5);
+  REQUIRE(plan.await_all);
+
+  // Fast mode writes the completed oldest slots and leaves this draw's.
+  pending.Clear();
+  pending.Push({other_key, 0, 2, 32, {{0, 32}}});
+  pending.Push({key, 1, 3, 32, {{0, 32}}});
+  pending.Push({key, 0, 9, 32, {{0, 32}}});
+  plan = PlanChangedBytesApply(true, done, 64, pending, key, 1, 5);
+  REQUIRE_FALSE(plan.await_all);
+  REQUIRE(plan.apply_count == 2);
+  // A slot behind a copy in flight is never written without awaiting.
+  plan = PlanChangedBytesApply(true, done, 64, pending, key, 1, 2);
+  REQUIRE(plan.await_all);
+  // Another key's slot in flight is left pending, in order.
+  pending.Clear();
+  pending.Push({other_key, 0, 8, 32, {{0, 32}}});
+  pending.Push({key, 0, 9, 32, {{0, 32}}});
+  plan = PlanChangedBytesApply(true, done, 64, pending, key, 1, 5);
+  REQUIRE_FALSE(plan.await_all);
+  REQUIRE(plan.apply_count == 0);
+  REQUIRE(pending.Contains(other_key));
+  REQUIRE(pending.Contains(key, 0));
+  REQUIRE_FALSE(pending.Contains(key, 1));
+  REQUIRE(pending.TakeFront(1).front().key == other_key);
+  REQUIRE(pending.size() == 1);
 }
 
-REX_TEST_CASE("Changed bytes readback writes every draw once and in order",
+REX_TEST_CASE("Changed bytes readback never writes a draw's changes after newer data",
               "[gpu][readback][memexport]") {
+  // Layouts 0 and 1 share their first range and total, so they share a slot key.
+  const std::vector<std::vector<DeferredRange>> layouts = {
+      {{0, 16}, {32, 16}}, {{0, 16}, {48, 16}}, {{8, 16}}, {{0, 48}}};
   struct Slot {
+    std::vector<u8> data;
     u64 submission = 0;
-    bool applied = false;
-    int draw = -1;
   };
-  for (u32 seed = 1; seed <= 32; ++seed) {
-    std::mt19937 random(seed);
+  struct Key {
     std::array<Slot, 2> slots;
     u32 current_index = 0;
+  };
+  for (u32 seed = 1; seed <= 64; ++seed) {
+    std::mt19937 random(seed);
+    std::array<u8, 64> gpu{}, guest{};
+    std::array<bool, 64> gpu_written{};
+    std::vector<std::pair<u64, Key>> keys;
+    auto find_key = [&keys](u64 key) -> Key& {
+      for (auto& entry : keys) {
+        if (entry.first == key) {
+          return entry.second;
+        }
+      }
+      return keys.emplace_back(key, Key()).second;
+    };
+    ChangedBytesQueue pending;
     u64 submission_current = 1, submission_completed = 0;
-    std::vector<int> applied_draws;
-    const bool fast = (seed & 1) != 0;
-    const int draw_count = 40;
-    for (int draw = 0; draw < draw_count; ++draw) {
-      // Submissions end and complete at random between draws.
+    std::array<u8, 64> guest_before{};
+    auto write = [&](size_t count) {
+      for (const PendingChangedBytes& entry : pending.TakeFront(count)) {
+        const Slot& slot = find_key(entry.key).slots[entry.index];
+        REQUIRE(slot.submission <= submission_completed);
+        WriteReadbackRanges(entry.ranges, entry.total_size, true, slot.data.data(),
+                            [&](u32 address, u32) -> u8* { return guest.data() + address; });
+      }
+    };
+    auto flush = [&]() {
+      submission_completed = submission_current++;
+      write(pending.size());
+    };
+    for (int draw = 0; draw < 60; ++draw) {
       if (random() % 2) {
         ++submission_current;
       }
-      const u64 lag = 1 + random() % 3;
+      const u64 lag = random() % 3;
       if (submission_current > lag) {
-        submission_completed = std::max(submission_completed, submission_current - lag);
+        submission_completed = std::max(submission_completed, submission_current - 1 - lag);
       }
-
-      const u32 write_index = current_index, read_index = 1 - write_index;
-      slots[write_index] = {submission_current, false, draw};
-      SlotView previous;
-      if (slots[read_index].submission) {
-        previous = WrittenSlot(64, slots[read_index].submission);
+      guest_before = guest;
+      const std::vector<DeferredRange>& ranges = layouts[random() % layouts.size()];
+      u32 total = 0;
+      for (const DeferredRange& range : ranges) {
+        total += range.length;
       }
-      const ChangedBytesReadPlan plan =
-          PlanChangedBytesRead(fast, previous, slots[read_index].applied, 64, submission_completed);
-      if (plan.await_and_apply_written) {
-        submission_completed = submission_current;
+      // The export writes some bytes of its ranges, always to a newer value.
+      auto run_export = [&]() {
+        for (const DeferredRange& range : ranges) {
+          for (u32 i = range.address; i < range.address + range.length; ++i) {
+            if (random() % 4 == 0) {
+              gpu[i] = static_cast<u8>(gpu[i] + 1);
+              gpu_written[i] = true;
+            }
+          }
+        }
+      };
+      // A quarter of the draws use the whole copy path, as with the setting off.
+      if (random() % 4 == 0) {
+        run_export();
+        flush();
+        for (const DeferredRange& range : ranges) {
+          std::copy_n(gpu.begin() + range.address, range.length, guest.begin() + range.address);
+        }
+      } else {
+        const u64 key = GetChangedBytesReadbackKey(ranges.front().address | (u64{total} << 32));
+        Key& slots = find_key(key);
+        const u32 write_index = slots.current_index, read_index = 1 - write_index;
+        // The slot a snapshot goes into is never pending.
+        REQUIRE_FALSE(pending.Contains(key, write_index));
+        Slot& slot = slots.slots[write_index];
+        slot.data.assign(size_t{total} * 2, 0);
+        u32 offset = 0;
+        for (const DeferredRange& range : ranges) {
+          std::copy_n(gpu.begin() + range.address, range.length, slot.data.begin() + offset);
+          offset += range.length;
+        }
+        run_export();
+        for (const DeferredRange& range : ranges) {
+          std::copy_n(gpu.begin() + range.address, range.length, slot.data.begin() + offset);
+          offset += range.length;
+        }
+        slot.submission = submission_current;
+        pending.Push({key, write_index, submission_current, total, ranges});
+        SlotView previous;
+        if (slots.slots[read_index].submission) {
+          previous = WrittenSlot(total * 2, slots.slots[read_index].submission);
+        }
+        const ChangedBytesApplyPlan plan = PlanChangedBytesApply(
+            (seed & 1) != 0, previous, total * 2, pending, key, read_index, submission_completed);
+        slots.current_index = read_index;
+        if (plan.await_all) {
+          flush();
+        } else {
+          write(plan.apply_count);
+        }
       }
-      if (plan.apply_previous) {
-        REQUIRE(slots[read_index].submission <= submission_completed);
-        applied_draws.push_back(slots[read_index].draw);
-        slots[read_index].applied = true;
+      // Guest bytes only move forward, toward what the GPU holds.
+      for (size_t i = 0; i < gpu.size(); ++i) {
+        REQUIRE(guest[i] >= guest_before[i]);
+        REQUIRE(guest[i] <= gpu[i]);
       }
-      if (plan.await_and_apply_written) {
-        applied_draws.push_back(slots[write_index].draw);
-        slots[write_index].applied = true;
-      }
-      // A slot is only rewritten after its changes were written.
-      REQUIRE((slots[read_index].submission == 0 || slots[read_index].applied));
-      current_index = read_index;
     }
-    // Every draw but at most the last is written, once and in draw order.
-    REQUIRE(applied_draws.size() + 1 >= static_cast<size_t>(draw_count));
-    for (size_t i = 0; i < applied_draws.size(); ++i) {
-      REQUIRE(applied_draws[i] == static_cast<int>(i));
-    }
-    if (!fast) {
-      REQUIRE(applied_draws.size() == static_cast<size_t>(draw_count));
+    flush();
+    for (size_t i = 0; i < gpu.size(); ++i) {
+      if (gpu_written[i]) {
+        REQUIRE(guest[i] == gpu[i]);
+      }
     }
   }
 }
