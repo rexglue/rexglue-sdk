@@ -352,6 +352,49 @@ REX_TEST_CASE("An unpacked level 0 strides layers by its own height and depth", 
   CHECK(volume.base.array_layer_stride_bytes == 32 * 32 * 4 * 12);
 }
 
+namespace {
+
+// Brute force end of the tiled 3D blocks of a level, addressed as the loaders do.
+rex::u64 TiledLevelDataEnd3D(const rex::xenos::GuestTextureLayout::Level& level,
+                             rex::u32 bytes_per_block_log2) {
+  const rex::u32 pitch = level.row_pitch_bytes >> bytes_per_block_log2;
+  rex::u64 end = 0;
+  for (rex::u32 z = 0; z < level.z_extent; ++z) {
+    for (rex::u32 y = 0; y < level.y_extent_blocks; ++y) {
+      for (rex::u32 x = 0; x < level.x_extent_blocks; ++x) {
+        end = std::max(
+            end, static_cast<rex::u64>(rex::xenos::GetTiledOffset3D(
+                     static_cast<rex::i32>(x), static_cast<rex::i32>(y), static_cast<rex::i32>(z),
+                     pitch, level.z_layer_stride_block_rows, bytes_per_block_log2)) +
+                     (rex::u64(1) << bytes_per_block_log2));
+      }
+    }
+  }
+  return end;
+}
+
+}  // namespace
+
+REX_TEST_CASE("Tiled 3D level extents cover the layer groups spaced by the stored height",
+              "[gpu][texture]") {
+  using rex::xenos::DataDimension;
+  using rex::xenos::TextureFormat;
+  // A tall packed level 0 strides by its power of two height.
+  const rex::xenos::GuestTextureLayout tall = rex::xenos::GetGuestTextureLayout(
+      DataDimension::k3D, 1, 8, 600, 8, true, TextureFormat::k_8_8_8_8, true, true, 0);
+  REQUIRE(tall.packed_level == 0);
+  REQUIRE(tall.base.z_layer_stride_block_rows == 1024);
+  CHECK(tall.base.array_layer_data_extent_bytes == TiledLevelDataEnd3D(tall.base, 2));
+  CHECK(tall.base.level_data_extent_bytes >= TiledLevelDataEnd3D(tall.base, 2));
+  // A mip of a non-power-of-two height strides by the halved power of two height.
+  const rex::xenos::GuestTextureLayout odd = rex::xenos::GetGuestTextureLayout(
+      DataDimension::k3D, 2, 64, 65, 16, true, TextureFormat::k_8_8_8_8, false, true, 1);
+  REQUIRE(odd.mips[1].z_layer_stride_block_rows == 64);
+  CHECK(odd.base.array_layer_data_extent_bytes == TiledLevelDataEnd3D(odd.base, 2));
+  CHECK(odd.mips[1].array_layer_data_extent_bytes == TiledLevelDataEnd3D(odd.mips[1], 2));
+  CHECK(odd.mips_total_extent_bytes >= TiledLevelDataEnd3D(odd.mips[1], 2));
+}
+
 REX_TEST_CASE("The tail levels of a 2x1 texture go along Y unless placed along X",
               "[gpu][texture]") {
   using rex::xenos::TextureFormat;
