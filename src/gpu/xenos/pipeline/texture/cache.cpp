@@ -942,6 +942,35 @@ void TextureCache::ResetTextureBindings(bool from_destructor) {
   }
 }
 
+void TextureCache::GetActiveTextureBindingKey(u32 fetch_constant_index,
+                                              ActiveTextureBindingKey& key_out) const {
+  const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
+  if (!binding) {
+    key_out.key.Invalidate();
+    key_out.host_swizzle = xenos::REXGPU_SWIZZLE_0000;
+    key_out.swizzled_signs = kSwizzledSignsUnsigned;
+    key_out.texture = nullptr;
+    key_out.texture_signed = nullptr;
+    return;
+  }
+  key_out.key = binding->key;
+  key_out.host_swizzle = binding->host_swizzle;
+  key_out.swizzled_signs = binding->swizzled_signs;
+  key_out.texture = binding->texture;
+  key_out.texture_signed = binding->texture_signed;
+}
+
+bool TextureCache::IsActiveTextureBindingKeyUpToDate(u32 fetch_constant_index,
+                                                     const ActiveTextureBindingKey& key) const {
+  const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
+  if (!binding) {
+    return !key.key.is_valid;
+  }
+  return key.key == binding->key && key.host_swizzle == binding->host_swizzle &&
+         key.swizzled_signs == binding->swizzled_signs && key.texture == binding->texture &&
+         key.texture_signed == binding->texture_signed;
+}
+
 bool TextureCache::IsTextureBindingOutdated(const TextureBinding& binding) const {
   if (!binding.key.is_valid) {
     return false;

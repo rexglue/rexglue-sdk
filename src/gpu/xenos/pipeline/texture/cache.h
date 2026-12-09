@@ -398,6 +398,23 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     }
   };
 
+ public:
+  /**
+   * What a host view of an active binding depends on. The textures are included because a scaled
+   * resolve can switch the texture without changing the guest key.
+   */
+  struct ActiveTextureBindingKey {
+    TextureKey key;
+    u32 host_swizzle;
+    u8 swizzled_signs;
+    const Texture* texture;
+    const Texture* texture_signed;
+  };
+  void GetActiveTextureBindingKey(u32 fetch_constant_index, ActiveTextureBindingKey& key_out) const;
+  bool IsActiveTextureBindingKeyUpToDate(u32 fetch_constant_index,
+                                         const ActiveTextureBindingKey& key) const;
+
+ protected:
   explicit TextureCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
                         SharedMemory& shared_memory, u32 draw_resolution_scale_x,
                         u32 draw_resolution_scale_y);
