@@ -63,9 +63,32 @@ struct CompetingCall {
   }
 };
 
-std::pair<u32, u32> StartFromInvalidation(void* context, u32 physical_address_start, u32 length,
-                                          bool) {
-  static_cast<CompetingCall*>(context)->Start(kCallTimeout);
+/** A view allocation started from a write listener, at an address known in advance. */
+struct HeldAllocation {
+  CompetingCall call;
+  rex::kernel::BaseHeap* view = nullptr;
+  u32 expected = 0;
+  bool committed_in_window = false;
+};
+
+/** Starts the allocation, waits for its pages, then gives it a window to return. */
+std::pair<u32, u32> StartAllocationFromInvalidation(void* context, u32 physical_address_start,
+                                                    u32 length, bool) {
+  auto& held = *static_cast<HeldAllocation*>(context);
+  if (held.call.starts == 0) {
+    held.call.Start(std::chrono::milliseconds(0));
+    const auto deadline = std::chrono::steady_clock::now() + kCallTimeout;
+    while (!held.committed_in_window && std::chrono::steady_clock::now() < deadline) {
+      rex::kernel::HeapAllocation info{};
+      held.committed_in_window = held.view->QueryRegionInfo(held.expected, &info) &&
+                                 (info.state & rex::kernel::kMemoryAllocationCommit) != 0;
+      if (!held.committed_in_window) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+    held.call.finished_in_window =
+        held.call.done.wait_for(kHeldWindow) == std::future_status::ready;
+  }
   return {physical_address_start, length};
 }
 
@@ -705,21 +728,29 @@ REX_TEST_CASE("A physical view allocation made from a release callback stays com
   rex::kernel::PhysicalHeap& view = WriteCombinedView();
   rex::kernel::BaseHeap& parent = *memory.GetPhysicalHeap();
   const u32 released = AllocViewRange(view);
+  // Allocation runs top down, so the next one takes the range freed here.
+  const u32 expected = AllocViewRange(view);
+  REQUIRE(view.Release(expected));
 
   u32 allocated = 0;
-  CompetingCall competing([&view, &allocated] {
-    return view.Alloc(kViewRangeSize, rex::kernel::kPageSize4KiB, kViewReserveCommit,
-                      kViewReadWrite, true, &allocated);
-  });
+  HeldAllocation held{.call = CompetingCall([&view, &allocated] {
+                        return view.Alloc(kViewRangeSize, rex::kernel::kPageSize4KiB,
+                                          kViewReserveCommit, kViewReadWrite, true, &allocated);
+                      }),
+                      .view = &view,
+                      .expected = expected};
   void* handle =
-      memory.RegisterPhysicalMemoryInvalidationCallback(StartFromInvalidation, &competing);
+      memory.RegisterPhysicalMemoryInvalidationCallback(StartAllocationFromInvalidation, &held);
   view.EnableAccessCallbacks(view.GetPhysicalAddress(released), kViewRangeSize, true, false);
   const bool release_result = view.Release(released);
   memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
 
   REQUIRE(release_result);
-  REQUIRE(competing.finished_in_window);
-  REQUIRE(competing.Finish());
+  REQUIRE(held.committed_in_window);
+  // The new pages go to the write listeners, which wait for the watch lock the release holds.
+  CHECK_FALSE(held.call.finished_in_window);
+  REQUIRE(held.call.Finish());
+  CHECK(allocated == expected);
   CHECK(allocated != released);
   const rex::kernel::HeapAllocation view_info = QueryRegion(view, allocated);
   CHECK((view_info.state & rex::kernel::kMemoryAllocationCommit) != 0);

@@ -480,7 +480,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
                   u32 heap_size, u32 page_size, VirtualHeap* parent_heap);
 
   /**
-   * Allocates pages in the parent heap and maps them at the matching address of this heap.
+   * Allocates pages in the parent heap and maps them at the matching address of this heap. A commit
+   * then calls the write listeners for the whole range, watched or not.
    *
    * @param allocation_type MemoryAllocationFlag bits.
    * @param protect MemoryProtectFlag bits.
@@ -490,7 +491,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   bool Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
              u32* out_address) override;
   /**
-   * Allocates pages at the given address in the parent heap and in this heap.
+   * Allocates pages at the given address in the parent heap and in this heap. A commit of pages the
+   * parent heap did not have committed then calls the write listeners for the whole range.
    *
    * @param base_address Guest address to allocate at.
    * @param allocation_type MemoryAllocationFlag bits.
@@ -499,7 +501,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   bool AllocFixed(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
                   u32 protect) override;
   /**
-   * Allocates pages within an address range in the parent heap and in this heap.
+   * Allocates pages within an address range in the parent heap and in this heap. A commit then
+   * calls the write listeners for the whole range, watched or not.
    *
    * @param allocation_type MemoryAllocationFlag bits.
    * @param protect MemoryProtectFlag bits.
@@ -621,6 +624,25 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @param end_page_number Last guest page of the range.
    */
   void ArmPendingWatchesLocked(u32 start_page_number, u32 end_page_number);
+
+  /** Alloc without the write listener call. */
+  bool AllocPages(u32 size, u32 alignment, u32 allocation_type, u32 protect, u32* out_address);
+  /**
+   * AllocFixed without the write listener call.
+   *
+   * @param out_new_pages Set when a page of the range was not committed in the parent heap.
+   */
+  bool AllocFixedPages(u32 base_address, u32 size, u32 alignment, u32 allocation_type, u32 protect,
+                       bool* out_new_pages);
+  /** AllocRange without the write listener call. */
+  bool AllocRangePages(u32 low_address, u32 high_address, u32 size, u32 alignment,
+                       u32 allocation_type, u32 protect, bool top_down, u32* out_address);
+  /**
+   * Calls the write listeners for newly committed pages, watched or not. The GPU may have taken
+   * them as valid while no title owned them, and such pages carry no write watch. Takes the watch
+   * lock, so it runs with no heap lock held.
+   */
+  void InvalidateCommittedPages(u32 address, u32 size, u32 allocation_type);
 
   /** Watch flags for 64 system pages. */
   struct SystemPageFlagsBlock {

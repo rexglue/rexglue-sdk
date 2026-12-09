@@ -1917,12 +1917,21 @@ void PhysicalHeap::Initialize(kernel::GuestAddressSpace* memory, u8* membase, He
   system_page_flags_.resize((system_page_count_ + 63) / 64);
 }
 
-bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
-                         u32* out_address) {
+bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect,
+                         [[maybe_unused]] bool top_down, u32* out_address) {
+  if (!AllocPages(size, alignment, allocation_type, protect, out_address)) {
+    return false;
+  }
+  InvalidateCommittedPages(*out_address, size, allocation_type);
+  return true;
+}
+
+bool PhysicalHeap::AllocPages(u32 size, u32 alignment, u32 allocation_type, u32 protect,
+                              u32* out_address) {
   *out_address = 0;
 
   // Always top down. The parent heap is bottom up, so this avoids collisions.
-  top_down = true;
+  const bool top_down = true;
 
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
@@ -1960,6 +1969,19 @@ bool PhysicalHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 prote
 
 bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
                               u32 protect) {
+  bool new_pages = false;
+  if (!AllocFixedPages(base_address, size, alignment, allocation_type, protect, &new_pages)) {
+    return false;
+  }
+  if (new_pages) {
+    InvalidateCommittedPages(base_address, size, allocation_type);
+  }
+  return true;
+}
+
+bool PhysicalHeap::AllocFixedPages(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
+                                   u32 protect, bool* out_new_pages) {
+  *out_new_pages = false;
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
@@ -1983,6 +2005,10 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
   const bool parent_was_free =
       parent_in_range && std::ranges::all_of(parent_pages, [](const PageEntry& page_entry) {
         return page_entry.state == 0;
+      });
+  const bool parent_was_committed =
+      parent_in_range && std::ranges::all_of(parent_pages, [](const PageEntry& page_entry) {
+        return (page_entry.state & kernel::kMemoryAllocationCommit) != 0;
       });
   if (parent_in_range && !parent_was_free &&
       std::ranges::any_of(parent_pages,
@@ -2011,12 +2037,24 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
   }
   scribble.Add(*parent_heap_, parent_base_address, size);
   scribble.Add(*this, address, size);
+  *out_new_pages = !parent_was_committed;
 
   return true;
 }
 
 bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 alignment,
                               u32 allocation_type, u32 protect, bool top_down, u32* out_address) {
+  if (!AllocRangePages(low_address, high_address, size, alignment, allocation_type, protect,
+                       top_down, out_address)) {
+    return false;
+  }
+  InvalidateCommittedPages(*out_address, size, allocation_type);
+  return true;
+}
+
+bool PhysicalHeap::AllocRangePages(u32 low_address, u32 high_address, u32 size, u32 alignment,
+                                   u32 allocation_type, u32 protect, bool top_down,
+                                   u32* out_address) {
   *out_address = 0;
 
   size = rex::RoundUpNonZero(size, page_size_);
@@ -2053,6 +2091,17 @@ bool PhysicalHeap::AllocRange(u32 low_address, u32 high_address, u32 size, u32 a
   scribble.Add(*this, address, size);
   *out_address = address;
   return true;
+}
+
+void PhysicalHeap::InvalidateCommittedPages(u32 address, u32 size, u32 allocation_type) {
+  if (!(allocation_type & kernel::kMemoryAllocationCommit)) {
+    return;
+  }
+  const DeferredLogScope deferred_logs;
+  std::lock_guard lock(memory_->watch_mutex_);
+  const u32 start = address & ~(page_size_ - 1);
+  TriggerCallbacksLocked(start, rex::RoundUpNonZero(address - start + size, page_size_), true, true,
+                         true, true);
 }
 
 bool PhysicalHeap::AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32 protect,
