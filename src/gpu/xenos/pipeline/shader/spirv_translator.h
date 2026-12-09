@@ -40,7 +40,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Added to PipelineDescription::kVersion for the pipeline storage version. Only ever increase
      * it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 14;
+    static constexpr u32 kVersion = 15;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -86,9 +86,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       /** Set for point primitives and clear for others when param_gen_enable is set. */
       u32 param_gen_point : 1;
       DepthStencilMode depth_stencil_mode : 3;
-      /** Host render targets, from draw_state::GetMinMaxSourceAlphaPremultiply. */
-      u32 rt0_premultiply_color_by_source_alpha : 1;
-      u32 rt0_premultiply_alpha_by_source_alpha : 1;
+      /**
+       * Host render targets, a bit per render target, from
+       * draw_state::GetMinMaxSourceAlphaPremultiplyMasks.
+       */
+      u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
+      u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
     } pixel;
     /**
      * Pixel modification on the fragment shader interlock. The fields after param_gen_point reuse

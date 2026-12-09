@@ -636,14 +636,14 @@ std::vector<u32> TranslateInterlockFetch(
 }
 
 /**
- * Translates the pixel shader writing color 0, max oC0, r0, r0, for host render targets with RT0
- * multiplied by the source alpha as the modification asks.
+ * Translates the pixel shader writing one color, max oC<color_target>, r0, r0, for host render
+ * targets with the premultiply masks of the modification.
  */
-std::vector<u32> TranslateColor0Premultiplied(bool color, bool alpha) {
+std::vector<u32> TranslateColorPremultiplied(u32 color_target, u32 color_mask, u32 alpha_mask) {
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12);
   ucode[1] = kExecEnd << 12;
-  ucode[3] = (1 << 15) | (0b1111 << 16);
+  ucode[3] = color_target | (1 << 15) | (0b1111 << 16);
   ucode[5] = (kMax << 24) | (u32{0b111} << 29);
   rex::gpu::SPIRVShaderTranslator::Features features(true);
   rex::gpu::SPIRVShaderTranslator translator(features, true, true, false);
@@ -653,8 +653,8 @@ std::vector<u32> TranslateColor0Premultiplied(bool color, bool alpha) {
   shader.AnalyzeUcode(disassembly, "");
   rex::gpu::SPIRVShaderTranslator::Modification modification(
       translator.GetDefaultPixelShaderModification(shader.GetDynamicAddressableRegisterCount(2)));
-  modification.pixel.rt0_premultiply_color_by_source_alpha = color;
-  modification.pixel.rt0_premultiply_alpha_by_source_alpha = alpha;
+  modification.pixel.premultiply_color_by_source_alpha = color_mask;
+  modification.pixel.premultiply_alpha_by_source_alpha = alpha_mask;
   rex::gpu::Shader::Translation* translation = shader.GetOrCreateTranslation(modification.value);
   REQUIRE(translator.TranslateAnalyzedShader(*translation));
   const std::vector<rex::u8>& binary = translation->GetTranslatedBinary();
@@ -1257,10 +1257,24 @@ REX_TEST_CASE("The system constants follow the standard uniform buffer layout", 
 
 REX_TEST_CASE("RT0 output is multiplied by the source alpha for a MIN or MAX source factor",
               "[gpu]") {
-  const u32 plain = CountOpcode(TranslateColor0Premultiplied(false, false), spv::OpFMul);
-  CHECK(CountOpcode(TranslateColor0Premultiplied(true, false), spv::OpFMul) == plain + 3);
-  CHECK(CountOpcode(TranslateColor0Premultiplied(false, true), spv::OpFMul) == plain + 1);
-  CHECK(CountOpcode(TranslateColor0Premultiplied(true, true), spv::OpFMul) == plain + 4);
+  const u32 plain = CountOpcode(TranslateColorPremultiplied(0, 0, 0), spv::OpFMul);
+  CHECK(CountOpcode(TranslateColorPremultiplied(0, 0b0001, 0), spv::OpFMul) == plain + 3);
+  CHECK(CountOpcode(TranslateColorPremultiplied(0, 0, 0b0001), spv::OpFMul) == plain + 1);
+  CHECK(CountOpcode(TranslateColorPremultiplied(0, 0b0001, 0b0001), spv::OpFMul) == plain + 4);
+}
+
+REX_TEST_CASE("RT1 to RT3 output is multiplied by the source alpha by its own mask bit", "[gpu]") {
+  for (u32 rt = 1; rt < rex::xenos::kMaxColorRenderTargets; ++rt) {
+    CAPTURE(rt);
+    const u32 bit = u32{1} << rt;
+    const u32 plain = CountOpcode(TranslateColorPremultiplied(rt, 0, 0), spv::OpFMul);
+    CHECK(CountOpcode(TranslateColorPremultiplied(rt, bit, 0), spv::OpFMul) == plain + 3);
+    CHECK(CountOpcode(TranslateColorPremultiplied(rt, 0, bit), spv::OpFMul) == plain + 1);
+    CHECK(CountOpcode(TranslateColorPremultiplied(rt, bit, bit), spv::OpFMul) == plain + 4);
+    // Bits of other render targets leave this one alone.
+    CHECK(CountOpcode(TranslateColorPremultiplied(rt, 0b1111 & ~bit, 0b1111 & ~bit), spv::OpFMul) ==
+          plain);
+  }
 }
 
 REX_TEST_CASE("Only host render target modifications ask for sample rate shading", "[gpu]") {

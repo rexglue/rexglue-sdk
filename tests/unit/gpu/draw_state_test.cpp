@@ -342,11 +342,9 @@ REX_TEST_CASE("Constant alpha blending alone replicates the constant alpha", "[g
 
 namespace {
 
-rex::gpu::draw_state::MinMaxSourceAlphaPremultiply PremultiplyFor(
-    rex::xenos::BlendOp color_op, rex::xenos::BlendFactor color_src,
-    rex::xenos::BlendFactor color_dest, rex::xenos::BlendOp alpha_op,
-    rex::xenos::BlendFactor alpha_src, rex::xenos::BlendFactor alpha_dest) {
-  auto regs = std::make_unique<RegisterFile>();
+rex::u32 MinMaxBlendControl(rex::xenos::BlendOp color_op, rex::xenos::BlendFactor color_src,
+                            rex::xenos::BlendFactor color_dest, rex::xenos::BlendOp alpha_op,
+                            rex::xenos::BlendFactor alpha_src, rex::xenos::BlendFactor alpha_dest) {
   reg::RB_BLENDCONTROL blend{};
   blend.color_comb_fcn = color_op;
   blend.color_srcblend = color_src;
@@ -354,8 +352,17 @@ rex::gpu::draw_state::MinMaxSourceAlphaPremultiply PremultiplyFor(
   blend.alpha_comb_fcn = alpha_op;
   blend.alpha_srcblend = alpha_src;
   blend.alpha_destblend = alpha_dest;
-  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] = blend.value;
-  return rex::gpu::draw_state::GetMinMaxSourceAlphaPremultiply(*regs);
+  return blend.value;
+}
+
+rex::gpu::draw_state::MinMaxSourceAlphaPremultiply PremultiplyFor(
+    rex::xenos::BlendOp color_op, rex::xenos::BlendFactor color_src,
+    rex::xenos::BlendFactor color_dest, rex::xenos::BlendOp alpha_op,
+    rex::xenos::BlendFactor alpha_src, rex::xenos::BlendFactor alpha_dest) {
+  auto regs = std::make_unique<RegisterFile>();
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] =
+      MinMaxBlendControl(color_op, color_src, color_dest, alpha_op, alpha_src, alpha_dest);
+  return rex::gpu::draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 0);
 }
 
 }  // namespace
@@ -416,6 +423,46 @@ REX_TEST_CASE("MIN and MAX pre-multiply RT0 alpha for a source color factor in t
                                factor, BlendFactor::kOne)
                     .alpha);
   }
+}
+
+REX_TEST_CASE("MIN and MAX pre-multiply each written render target by its own blend control",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  // RT0 does not pre-multiply, RT1 the color, RT2 both, RT3 the alpha only.
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] =
+      MinMaxBlendControl(BlendOp::kAdd, BlendFactor::kOne, BlendFactor::kZero, BlendOp::kAdd,
+                         BlendFactor::kOne, BlendFactor::kZero);
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[1]] =
+      MinMaxBlendControl(BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kMax,
+                         BlendFactor::kOne, BlendFactor::kOne);
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[2]] =
+      MinMaxBlendControl(BlendOp::kMin, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kMin,
+                         BlendFactor::kSrcAlpha, BlendFactor::kOne);
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[3]] =
+      MinMaxBlendControl(BlendOp::kMax, BlendFactor::kOne, BlendFactor::kOne, BlendOp::kMax,
+                         BlendFactor::kSrcColor, BlendFactor::kOne);
+  CHECK_FALSE(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 0).color);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 1).color);
+  CHECK_FALSE(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 1).alpha);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 2).color);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 2).alpha);
+  CHECK_FALSE(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 3).color);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 3).alpha);
+
+  draw_state::MinMaxSourceAlphaPremultiplyMasks all =
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0b1111);
+  CHECK(all.color == 0b0110);
+  CHECK(all.alpha == 0b1100);
+  // Render targets the shader does not write stay clear.
+  draw_state::MinMaxSourceAlphaPremultiplyMasks some =
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0b1001);
+  CHECK(some.color == 0);
+  CHECK(some.alpha == 0b1000);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0).color == 0);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0).alpha == 0);
 }
 
 REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",

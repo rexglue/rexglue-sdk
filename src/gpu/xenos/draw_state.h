@@ -318,19 +318,30 @@ REX_GPU_XENOS_API void GetScissor(const xenos::RegisterFile& regs, Scissor& scis
 REX_GPU_XENOS_API u32 GetNormalizedColorMask(const xenos::RegisterFile& regs,
                                              u32 pixel_shader_writes_color_targets);
 
-/** RT0 color and alpha that a host render target pixel shader multiplies by the source alpha. */
+/** A render target's color and alpha that a host render target pixel shader multiplies by alpha. */
 struct MinMaxSourceAlphaPremultiply {
   bool color = false;
   bool alpha = false;
 };
 
 /**
- * Returns what RT0's pixel shader output must be multiplied by the source alpha for, so that a MIN
- * or MAX blend with a SRC_ALPHA source and a ONE destination factor applies its source factor on
- * hosts whose MIN and MAX ignore the factors. In the alpha slot, SRC_COLOR counts as SRC_ALPHA.
+ * Returns what a render target's pixel shader output must be multiplied by the source alpha for, so
+ * that a MIN or MAX blend with a SRC_ALPHA source and a ONE destination factor applies its source
+ * factor on hosts whose MIN and MAX ignore the factors. In the alpha slot, SRC_COLOR counts as
+ * SRC_ALPHA.
  */
 REX_GPU_XENOS_API MinMaxSourceAlphaPremultiply
-GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs);
+GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs, u32 rt_index);
+
+/** GetMinMaxSourceAlphaPremultiply of every render target as a bit per render target. */
+struct MinMaxSourceAlphaPremultiplyMasks {
+  u32 color = 0;
+  u32 alpha = 0;
+};
+
+/** Returns GetMinMaxSourceAlphaPremultiply of the render targets in written_color_targets. */
+REX_GPU_XENOS_API MinMaxSourceAlphaPremultiplyMasks
+GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 written_color_targets);
 
 /**
  * Returns whether the host constant blend color should be the guest's constant alpha in all four

@@ -1282,11 +1282,15 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
           builder_->getBuildPoint()->addInstruction(std::move(color_rgba_shuffle_op));
         }
 
-        if (color_target_index == 0) {
-          const Modification::PixelShaderModification pixel_modification =
-              GetSPIRVShaderModification().pixel;
+        const Modification::PixelShaderModification pixel_modification =
+            GetSPIRVShaderModification().pixel;
+        const bool premultiply_color =
+            (pixel_modification.premultiply_color_by_source_alpha >> color_target_index) & 1;
+        const bool premultiply_alpha =
+            (pixel_modification.premultiply_alpha_by_source_alpha >> color_target_index) & 1;
+        if (premultiply_color || premultiply_alpha) {
           spv::Id source_alpha = builder_->createCompositeExtract(color, type_float, 3);
-          if (pixel_modification.rt0_premultiply_color_by_source_alpha) {
+          if (premultiply_color) {
             color = builder_->createCompositeInsert(
                 builder_->CreateNoContractionBinOp(
                     spv::OpFMul, type_float, builder_->createCompositeExtract(color, type_float, 0),
@@ -1303,7 +1307,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
                     source_alpha),
                 color, type_float4, 2);
           }
-          if (pixel_modification.rt0_premultiply_alpha_by_source_alpha) {
+          if (premultiply_alpha) {
             color = builder_->createCompositeInsert(
                 builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, source_alpha,
                                                    source_alpha),
