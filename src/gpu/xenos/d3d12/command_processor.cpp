@@ -4175,6 +4175,18 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
     }
   }
 
+  // Guard band and discard band half sizes for the raw position clip and cull distances.
+  const f32 guard_band_adj[4] = {
+      regs.Get<f32>(xenos::Register::PA_CL_GB_HORZ_CLIP_ADJ),
+      regs.Get<f32>(xenos::Register::PA_CL_GB_VERT_CLIP_ADJ),
+      regs.Get<f32>(xenos::Register::PA_CL_GB_HORZ_DISC_ADJ),
+      regs.Get<f32>(xenos::Register::PA_CL_GB_VERT_DISC_ADJ),
+  };
+  if (!AreBitsEqual(std::span<const f32>(system_constants_.guard_band_adj), guard_band_adj)) {
+    dirty = true;
+    std::ranges::copy(guard_band_adj, system_constants_.guard_band_adj);
+  }
+
   for (u32 i = 0; i < 3; ++i) {
     dirty |= system_constants_.ndc_scale[i] != viewport_info.ndc_scale[i];
     dirty |= system_constants_.ndc_offset[i] != viewport_info.ndc_offset[i];

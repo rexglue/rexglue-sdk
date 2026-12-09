@@ -110,6 +110,11 @@ class DXBCShaderTranslator : public ShaderTranslator {
       /** Value of PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
       u32 point_ps_ucp_mode : 2;
       Shader::HostVertexShaderType host_vertex_shader_type : Shader::kHostVertexShaderTypeBitCount;
+      /** draw_state::DrawClipping fields, clip and cull distances from the raw position. */
+      u32 z_clip_distances : 1;
+      u32 z_clip_near_at_minus_w : 1;
+      u32 guard_band_clip_distances : 1;
+      u32 discard_band_cull_distances : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
@@ -148,29 +153,14 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 param_gen_point : 1;
       u32 dynamic_addressable_register_count : 8;
       DepthStencilMode depth_stencil_mode : 2;
-      /**
-       * Pixel modification without ROV. The fields up to rt0_premultiply_alpha_by_source_alpha are
-       * those of pixel, and the fields after them reuse ROV-only bits of pixel.
-       */
-      struct PixelShaderRTVModification {
-        u32 interpolator_mask : xenos::kMaxInterpolators;
-        u32 interpolators_centroid : xenos::kMaxInterpolators;
-        u32 param_gen_enable : 1;
-        u32 param_gen_interpolator : 4;
-        u32 param_gen_point : 1;
-        u32 dynamic_addressable_register_count : 8;
-        DepthStencilMode depth_stencil_mode : 2;
-        u32 rt0_premultiply_color_by_source_alpha : 1;
-        u32 rt0_premultiply_alpha_by_source_alpha : 1;
-        /**
-         * From draw_state::IsRT0DualSourceBlendNeeded. RT0 also outputs its source without the
-         * 16-bit fixed divide by 32 to o1 for SRC1 blend factors.
-         */
-        u32 rt0_dual_source_blend : 1;
-      } pixel_rtv;
       /** A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. */
       u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
       u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
+      /**
+       * From draw_state::IsRT0DualSourceBlendNeeded. RT0 also outputs its source without the
+       * 16-bit fixed divide by 32 to o1 for SRC1 blend factors.
+       */
+      u32 rt0_dual_source_blend : 1;
     } pixel_rtv;
 
     /** Render targets 0 to this count - 1 can have a ROV format fixed at translation. */
@@ -236,12 +226,21 @@ class DXBCShaderTranslator : public ShaderTranslator {
       }
     }
 
-    u32 GetVertexClipDistanceCount() const {
+    /** User clip planes in clip mode, the first clip distances. */
+    u32 GetVertexUserClipDistanceCount() const {
       return vertex.user_clip_plane_cull ? 0 : vertex.user_clip_plane_count;
     }
+    /** Raw position Z, then guard band, clip distances after the user clip plane ones. */
+    u32 GetVertexRawClipDistanceCount() const {
+      return (vertex.z_clip_distances ? 2 : 0) + (vertex.guard_band_clip_distances ? 4 : 0);
+    }
+    u32 GetVertexClipDistanceCount() const {
+      return GetVertexUserClipDistanceCount() + GetVertexRawClipDistanceCount();
+    }
+    /** User clip planes in cull mode, the vertex kill one, then the discard band ones. */
     u32 GetVertexCullDistanceCount() const {
       return (vertex.user_clip_plane_cull ? vertex.user_clip_plane_count : 0) +
-             vertex.vertex_kill_and;
+             vertex.vertex_kill_and + (vertex.discard_band_cull_distances ? 4 : 0);
     }
   };
 
@@ -450,6 +449,9 @@ class DXBCShaderTranslator : public ShaderTranslator {
      */
     alignas(16) u32 texture_integer_scale_bits[32];
 
+    /** PA_CL_GB_HORZ_CLIP_ADJ, PA_CL_GB_VERT_CLIP_ADJ, PA_CL_GB_HORZ_DISC_ADJ, VERT_DISC_ADJ. */
+    f32 guard_band_adj[4];
+
    private:
     friend class DXBCShaderTranslator;
 
@@ -503,6 +505,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
       kEDRAMBlendConstant,
 
       kTextureIntegerScaleBits,
+
+      kGuardBandAdj,
 
       kCount,
     };

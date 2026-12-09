@@ -81,7 +81,7 @@ class PipelineCache {
 
   /** Host features the guard band clipping of draws may use, for the viewport and the shaders. */
   static draw_state::DrawClippingHost GetDrawClippingHost() {
-    return draw_state::DrawClippingHost{true, false, false};
+    return draw_state::DrawClippingHost{true, true, true};
   }
 
   /**
@@ -308,6 +308,10 @@ class PipelineCache {
       u32 has_point_coordinates : 1;
       /** PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
       u32 point_ps_ucp_mode : 2;
+      /** Raw position clip and cull distances, see DXBCShaderTranslator::Modification. */
+      u32 z_clip_distances : 1;
+      u32 guard_band_clip_distances : 1;
+      u32 discard_band_cull_distances : 1;
     };
 
     GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
