@@ -60,6 +60,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   enum class SingleTransientDescriptorLayout : u8 {
     kStorageBufferCompute,
     kStorageBufferPairCompute,
+    /** A storage buffer at binding 0 and a storage image at binding 1. */
+    kStorageBufferAndImageCompute,
     kCount,
   };
 
@@ -232,6 +234,12 @@ class VulkanCommandProcessor : public CommandProcessor {
     return descriptor_set_layouts_single_transient_[static_cast<size_t>(
         transient_descriptor_layout)];
   }
+  /**
+   * Destroys an image, its view and its memory once the current submission completes. Any may be
+   * null.
+   */
+  void DestroyImageWhenIdle(VkImage image, VkImageView image_view, VkDeviceMemory memory);
+
   // A frame must be open.
   VkDescriptorSet AllocateSingleTransientDescriptor(
       SingleTransientDescriptorLayout transient_descriptor_layout);
@@ -690,8 +698,11 @@ class VulkanCommandProcessor : public CommandProcessor {
   static const VkDescriptorPoolSize kDescriptorPoolSizeUniformBufferDynamic;
   static const VkDescriptorPoolSize kDescriptorPoolSizeStorageBuffer;
   static const VkDescriptorPoolSize kDescriptorPoolSizeTextures[2];
+  static const VkDescriptorPoolSize kDescriptorPoolSizeStorageBufferAndImage[2];
   gpu::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_uniform_buffer_;
   gpu::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_storage_buffer_;
+  gpu::vulkan::LinkedTypeDescriptorSetAllocator
+      transient_descriptor_allocator_storage_buffer_and_image_;
   std::deque<UsedSingleTransientDescriptor> single_transient_descriptors_used_;
   std::array<std::vector<VkDescriptorSet>,
              static_cast<size_t>(SingleTransientDescriptorLayout::kCount)>
