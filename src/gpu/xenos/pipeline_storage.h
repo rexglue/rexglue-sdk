@@ -10,6 +10,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <span>
@@ -18,6 +19,11 @@
 #include <rex/types.h>
 
 namespace rex::gpu::pipeline_storage {
+
+/** Storage file version from the pipeline description and shader modification versions. */
+constexpr u32 CombineVersions(u32 description_version, u32 modification_version) {
+  return std::max(description_version, modification_version);
+}
 
 /**
  * Replaces the descriptions after the header of a storage file with the given ones, in order, and

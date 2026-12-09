@@ -210,8 +210,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   // 'XEPS'.
   const u32 pipeline_storage_magic = 0x53504558;
   const u32 pipeline_storage_magic_api = edram_fragment_shader_interlock ? 1u : 0u;
-  const u32 pipeline_storage_version =
-      std::max(PipelineDescription::kVersion, SPIRVShaderTranslator::Modification::kVersion);
+  const u32 pipeline_storage_version = pipeline_storage::CombineVersions(
+      PipelineDescription::kVersion, SPIRVShaderTranslator::Modification::kVersion);
   struct {
     u32 magic;
     u32 magic_api;
