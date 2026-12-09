@@ -1201,10 +1201,11 @@ void SPIRVShaderTranslator::PostTranslation() {
     return;
   }
   SPIRVShader* spirv_shader = dynamic_cast<SPIRVShader*>(&translation.GetShader());
-  if (spirv_shader &&
-      !spirv_shader->bindings_setup_entered_.test_and_set(std::memory_order_relaxed)) {
+  // A translation that loses the write waits for it, as it counts as done once this returns.
+  if (spirv_shader && spirv_shader->bindings_publication_.EnterOrWait()) {
     spirv_shader->translated_texture_bindings_.clear();
     spirv_shader->translated_texture_bindings_.reserve(texture_bindings_.size());
+    spirv_shader->used_texture_mask_ = 0;
     for (const TextureBinding& translator_binding : texture_bindings_) {
       SPIRVShader::TranslatedTextureBinding& shader_binding =
           spirv_shader->translated_texture_bindings_.emplace_back();
@@ -1224,6 +1225,7 @@ void SPIRVShaderTranslator::PostTranslation() {
       shader_binding.mip_filter = translator_binding.mip_filter;
       shader_binding.aniso_filter = translator_binding.aniso_filter;
     }
+    spirv_shader->bindings_publication_.Publish();
   }
 }
 

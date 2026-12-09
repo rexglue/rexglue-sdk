@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/pipeline/shader/once_publication.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/state.h>
@@ -65,7 +66,7 @@ class DXBCShader : public Shader {
    * Whether a translation has finished writing the bindings. Every valid translation waits for
    * this before returning, so it is true once any valid translation is translated.
    */
-  bool AreBindingsPublished() const { return bindings_published_.load(std::memory_order_acquire); }
+  bool AreBindingsPublished() const { return bindings_publication_.IsPublished(); }
   /** Binding counts, 0 until published, safe to call while another thread translates. */
   u32 GetPublishedTextureBindingCount() const {
     return AreBindingsPublished() ? static_cast<u32>(translated_texture_bindings_.size()) : 0;
@@ -80,8 +81,7 @@ class DXBCShader : public Shader {
  private:
   friend class DXBCShaderTranslator;
 
-  std::atomic_flag bindings_setup_entered_;
-  std::atomic<bool> bindings_published_{false};
+  OncePublication bindings_publication_;
   std::vector<TextureBinding> translated_texture_bindings_;
   std::vector<SamplerBinding> sampler_bindings_;
   u32 used_texture_mask_ = 0;
