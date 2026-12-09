@@ -290,3 +290,27 @@ REX_TEST_CASE_METHOD(Fixture, "A write to one of 8 bound textures updates no hos
   CHECK(cache.binding_slots == binding_slots);
   CHECK(cache.loads == 9);
 }
+
+REX_TEST_CASE_METHOD(Fixture, "The host extent of a texture is scaled only for a scaled resolve",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared, 3, 2);
+
+  TestTextureCache::TextureKey key;
+  cache.GetTextureKeyFromFetchConstant(MakeTextureFetch2D(kFirstAddress, 64, 32), key, nullptr);
+  REQUIRE(key.is_valid);
+  auto unscaled = cache.GetHostExtent(key);
+  CHECK(unscaled.width == 64);
+  CHECK(unscaled.height == 32);
+  CHECK(unscaled.depth_or_array_size == 1);
+
+  key.scaled_resolve = 1;
+  auto scaled = cache.GetHostExtent(key);
+  CHECK(scaled.width == 192);
+  CHECK(scaled.height == 64);
+  CHECK(scaled.depth_or_array_size == 1);
+}

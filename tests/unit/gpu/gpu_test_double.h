@@ -176,6 +176,7 @@ class TestTextureCache final : public rex::gpu::TextureCache {
       : TextureCache(register_file, settings, shared_memory, draw_resolution_scale_x,
                      draw_resolution_scale_y) {}
 
+  using TextureCache::GetHostExtent;
   using TextureCache::GetTextureKeyFromFetchConstant;
   using TextureCache::Texture;
   using TextureCache::TextureKey;

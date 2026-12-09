@@ -1889,13 +1889,15 @@ VkImageView VulkanTextureCache::VulkanTexture::GetOrCreate3DAs2DImageView(bool i
       return VK_NULL_HANDLE;
     }
 
+    // A scaled resolve loads scaled, so the wrapper has the host size of the texture.
+    const TextureHostExtent host_extent = vulkan_texture_cache.GetHostExtent(GetKey());
     const VkImageCreateInfo image_create_info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
         .imageType = VK_IMAGE_TYPE_2D,
         .format = texture_3d_as_2d_format,
-        .extent = {.width = GetKey().GetWidth(), .height = GetKey().GetHeight(), .depth = 1},
+        .extent = {.width = host_extent.width, .height = host_extent.height, .depth = 1},
         .mipLevels = 1,
         .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT,

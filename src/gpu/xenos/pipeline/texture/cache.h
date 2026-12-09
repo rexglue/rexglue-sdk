@@ -420,6 +420,12 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * @return Texture, or null if the key is unsupported or creation failed.
    */
   Texture* FindOrCreateTexture(TextureKey key);
+  /** The host size of a texture, larger by the draw resolution scale for a scaled resolve. */
+  TextureHostExtent GetHostExtent(const TextureKey& key) const {
+    return GetTextureHostExtent(key.GetWidth(), key.GetHeight(), key.GetDepthOrArraySize(),
+                                key.scaled_resolve != 0, draw_resolution_scale_x_,
+                                draw_resolution_scale_y_);
+  }
 
   static const LoadShaderInfo& GetLoadShaderInfo(LoadShaderIndex load_shader_index) {
     REX_ASSERT(load_shader_index < kLoadShaderCount);

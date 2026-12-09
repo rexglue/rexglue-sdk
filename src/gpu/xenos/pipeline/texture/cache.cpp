@@ -644,13 +644,10 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
 
   auto get_host_extent = [this, &key](u32& host_width_out, u32& host_height_out,
                                       u32& host_depth_or_array_size_out) {
-    host_width_out = key.GetWidth();
-    host_height_out = key.GetHeight();
-    if (key.scaled_resolve) {
-      host_width_out *= GetDrawResolutionScaleX();
-      host_height_out *= GetDrawResolutionScaleY();
-    }
-    host_depth_or_array_size_out = key.GetDepthOrArraySize();
+    TextureHostExtent host_extent = GetHostExtent(key);
+    host_width_out = host_extent.width;
+    host_height_out = host_extent.height;
+    host_depth_or_array_size_out = host_extent.depth_or_array_size;
   };
   auto try_drop_top_level = [&key]() {
     if (!key.mip_page || !key.mip_max_level) {
