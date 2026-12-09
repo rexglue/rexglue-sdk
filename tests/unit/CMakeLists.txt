@@ -75,6 +75,7 @@ add_executable(
   gpu/async_pipeline_creation_test.cpp
   gpu/zpd_pass_segments_test.cpp
   gpu/viz_query_test.cpp
+  gpu/screen_extent_test.cpp
   kernel/be_ptr_test.cpp
   kernel/exit_title_test.cpp
   kernel/xam_input_test.cpp
