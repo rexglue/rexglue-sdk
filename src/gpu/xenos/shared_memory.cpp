@@ -107,6 +107,7 @@ void SharedMemory::InvalidateAllPages() {
   }
   std::fill(system_page_flags_valid_and_gpu_written_.begin(),
             system_page_flags_valid_and_gpu_written_.end(), static_cast<u64>(0));
+  invalidation_generation_.fetch_add(1, std::memory_order_release);
 }
 
 void SharedMemory::SetSystemPageFlagsValidWithGPUDataWritten() {
@@ -115,6 +116,7 @@ void SharedMemory::SetSystemPageFlagsValidWithGPUDataWritten() {
   for (u32 i = 0; i < num_system_page_flags_; ++i) {
     StoreBits(system_page_flags_valid_[i], system_page_flags_valid_and_gpu_written_[i]);
   }
+  invalidation_generation_.fetch_add(1, std::memory_order_release);
 }
 
 void SharedMemory::SetExactWriteInvalidation(bool exact) {
@@ -609,6 +611,7 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
     StoreBits(system_page_flags_valid_[i], system_page_flags_valid_[i] & ~invalidate_bits);
     system_page_flags_valid_and_gpu_written_[i] &= ~invalidate_bits;
   }
+  invalidation_generation_.fetch_add(1, std::memory_order_release);
 
   FireWatchesLocked(page_first, page_last, false);
 
