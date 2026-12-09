@@ -53,6 +53,7 @@ add_executable(
   gpu/spirv_translation_benchmark_test.cpp
   gpu/translation_threads_test.cpp
   gpu/translation_claims_test.cpp
+  gpu/once_publication_test.cpp
   gpu/draw_path_benchmark_test.cpp
   gpu/draw_extent_estimator_test.cpp
   gpu/tessellation_glsl_test.cpp
