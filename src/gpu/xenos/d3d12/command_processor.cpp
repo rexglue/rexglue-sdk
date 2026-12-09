@@ -145,8 +145,8 @@ void D3D12CommandProcessor::InitializeShaderStorage(const std::filesystem::path&
 class D3D12CommandProcessor::ZpdHost {
  public:
   explicit ZpdHost(D3D12CommandProcessor& command_processor,
-                   xenos::DepthSampleCounts* sample_counts = nullptr)
-      : cp_(command_processor), sample_counts_(sample_counts) {}
+                   xenos::DepthSampleCounts* sample_counts = nullptr, u32 address = 0)
+      : cp_(command_processor), sample_counts_(sample_counts), address_(address) {}
 
   bool BeginSubmission() { return cp_.BeginSubmission(true); }
 
@@ -154,7 +154,9 @@ class D3D12CommandProcessor::ZpdHost {
     if (!cp_.submission_open_) {
       return false;
     }
-    cp_.AcquireOcclusionQueryIndex(host_index);
+    if (!cp_.AcquireHostOcclusionQuery(host_index)) {
+      return false;
+    }
     cp_.deferred_command_list_.D3DBeginQuery(cp_.occlusion_query_heap_.Get(),
                                              D3D12_QUERY_TYPE_OCCLUSION, host_index);
     return true;
@@ -169,8 +171,6 @@ class D3D12CommandProcessor::ZpdHost {
           cp_.occlusion_query_readback_.Get(), sizeof(u64) * host_index);
     }
   }
-
-  bool RetireLater(std::span<const u32>) { return false; }
 
   bool Resolve(std::span<const u32> host_indices, u64& host_samples) {
     if (!cp_.EndSubmission(false)) {
@@ -188,14 +188,34 @@ class D3D12CommandProcessor::ZpdHost {
     return true;
   }
 
+  bool RetireLater(std::span<const u32> host_indices) {
+    if (!sample_counts_ || !cp_.GetXenosSettings().zpd_async_retire.Get()) {
+      return false;
+    }
+    ZpdRetire retire;
+    retire.host_indices.assign(host_indices.begin(), host_indices.end());
+    retire.address = address_;
+    retire.scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
+    retire.scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
+    retire.sequence = cp_.zpd_report_retires_.Add(address_);
+    cp_.zpd_query_slots_.MarkPending(host_indices);
+    // The END marker stays in the report until the result is written.
+    cp_.RunOnGpuCompletion([cp = &cp_, retire = std::move(retire)](bool completed) {
+      cp->RetireZpdResult(retire, completed);
+    });
+    return true;
+  }
+
   void WriteZero() {
     if (sample_counts_) {
+      cp_.zpd_report_retires_.Supersede(address_);
       WriteSampleCounts(*sample_counts_, 0);
     }
   }
 
   void WriteFake() {
     if (sample_counts_) {
+      cp_.zpd_report_retires_.Supersede(address_);
       cp_.WriteFakeSampleCounts(*sample_counts_, true);
     }
   }
@@ -203,6 +223,7 @@ class D3D12CommandProcessor::ZpdHost {
   void WriteResult(u64 host_samples) {
     u32 scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
     u32 scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
+    cp_.zpd_report_retires_.Supersede(address_);
     cp_.WriteGuestOcclusionResult(sample_counts_,
                                   NormalizeOcclusionSamples(host_samples, scale_x, scale_y));
   }
@@ -217,6 +238,7 @@ class D3D12CommandProcessor::ZpdHost {
  private:
   D3D12CommandProcessor& cp_;
   xenos::DepthSampleCounts* sample_counts_;
+  u32 address_;
 };
 
 bool D3D12CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,
@@ -3102,6 +3124,8 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
     resources_for_deletion_.pop_front();
   }
 
+  RetireGpuCompletions(submission_completed_);
+
   shared_memory_->CompletedSubmissionUpdated();
 
   render_target_cache_->CompletedSubmissionUpdated();
@@ -4666,6 +4690,8 @@ ID3D12Resource* D3D12CommandProcessor::RequestReadbackBuffer(u32 size) {
 bool D3D12CommandProcessor::InitializeOcclusionQueryResources() {
   active_occlusion_query_ = {};
   zpd_lifecycle_.Reset();
+  zpd_query_slots_.Reset(kMaxOcclusionQueries);
+  zpd_report_retires_.Reset();
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
   occlusion_query_heap_.Reset();
@@ -4719,6 +4745,13 @@ bool D3D12CommandProcessor::InitializeOcclusionQueryResources() {
 
 void D3D12CommandProcessor::ShutdownOcclusionQueryResources() {
   DisableHostOcclusionQueries();
+  // Deferred results read the readback buffer.
+  if (zpd_query_slots_.GetPendingCount()) {
+    AwaitAllQueueOperationsCompletion();
+    if (zpd_query_slots_.GetPendingCount()) {
+      gpu_completion_queue_.Cancel();
+    }
+  }
 
   if (occlusion_query_readback_ && occlusion_query_readback_mapping_) {
     occlusion_query_readback_->Unmap(0, nullptr);
@@ -4835,7 +4868,7 @@ bool D3D12CommandProcessor::BeginGuestOcclusionQuery(u32 sample_count_address) {
   }
 
   u32 host_index = 0;
-  if (!AcquireOcclusionQueryIndex(host_index)) {
+  if (!AcquireHostOcclusionQuery(host_index)) {
     return false;
   }
   if (!BeginSubmission(true)) {
@@ -4901,7 +4934,7 @@ bool D3D12CommandProcessor::ExecuteZpdLifecycleEvent(memory::RingBuffer* reader,
   const bool host_queries = GetXenosSettings().occlusion_query_enable.Get() &&
                             occlusion_query_resources_available_ && occlusion_query_heap_ &&
                             occlusion_query_readback_mapping_ != nullptr;
-  ZpdHost host(*this, sample_counts);
+  ZpdHost host(*this, sample_counts, address);
   zpd_lifecycle_.OnEvent(host, IsZpdEndReport(*sample_counts), address, host_queries);
   return true;
 }
@@ -4924,6 +4957,50 @@ void D3D12CommandProcessor::AbandonZpdLifecycleQuery() {
   }
   ZpdHost host(*this);
   zpd_lifecycle_.Abandon(host);
+}
+
+bool D3D12CommandProcessor::AcquireHostOcclusionQuery(u32& host_index) {
+  AcquireOcclusionQueryIndex(host_index);
+  const u32 index = host_index;
+  if (zpd_query_slots_.IsPending(index) &&
+      !AwaitGpuCompletionsUntil(
+          gpu_completion_queue_, submission_open_ ? submission_current_ : 0,
+          [this](u64 submission) { CheckSubmissionFence(submission); },
+          [this, index] { return !zpd_query_slots_.IsPending(index); })) {
+    return false;
+  }
+  zpd_query_slots_.TakeForUse(index);
+  return true;
+}
+
+void D3D12CommandProcessor::RetireZpdResult(const ZpdRetire& retire, bool completed) {
+  const bool write = zpd_report_retires_.Finish(retire.address, retire.sequence);
+  auto* sample_counts =
+      write ? GetPhysicalForWrite<xenos::DepthSampleCounts>(physical_memory_, retire.address,
+                                                            sizeof(xenos::DepthSampleCounts))
+            : nullptr;
+  if (!completed || !occlusion_query_readback_mapping_) {
+    zpd_query_slots_.Release(retire.host_indices, false);
+    if (sample_counts) {
+      WriteFakeSampleCounts(*sample_counts, true);
+    }
+    return;
+  }
+  u64 host_samples = 0;
+  for (u32 host_index : retire.host_indices) {
+    host_samples += std::min(occlusion_query_readback_mapping_[host_index], ~host_samples);
+  }
+  zpd_query_slots_.Release(retire.host_indices, false);
+  WriteGuestOcclusionResult(
+      sample_counts, NormalizeOcclusionSamples(host_samples, retire.scale_x, retire.scale_y));
+}
+
+void D3D12CommandProcessor::PollGpuCompletions() {
+  // Completion work waiting for the open submission needs it submitted.
+  if (submission_open_ && gpu_completion_queue_.GetNewestSubmission() >= submission_current_) {
+    EndSubmission(false);
+  }
+  CheckSubmissionFence(0);
 }
 
 void D3D12CommandProcessor::WriteGuestOcclusionResult(xenos::DepthSampleCounts* sample_counts,

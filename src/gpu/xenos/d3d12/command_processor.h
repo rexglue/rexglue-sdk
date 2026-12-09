@@ -223,6 +223,12 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool SetupContext() override;
   void ShutdownContext() override;
 
+  u64 GetGpuSubmissionOfRecordedWork() const override {
+    return submission_open_ ? submission_current_ : submission_current_ - 1;
+  }
+  u64 GetGpuCompletedSubmission() const override { return submission_completed_; }
+  void PollGpuCompletions() override;
+
   void WriteRegister(u32 index, u32 value) override;
   void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) override;
   bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
@@ -427,6 +433,21 @@ class D3D12CommandProcessor : public CommandProcessor {
   void AbandonGuestOcclusionQuery();
   /** Ends the lifecycle query without a result. */
   void AbandonZpdLifecycleQuery();
+  /**
+   * Takes a host occlusion query slot, waiting for a deferred retire that still reads it.
+   *
+   * @return False when the slot cannot be freed without ending the open submission.
+   */
+  bool AcquireHostOcclusionQuery(u32& host_index);
+  /** A lifecycle END result written once its submission completes. */
+  struct ZpdRetire {
+    std::vector<u32> host_indices;
+    u32 address = 0;
+    u32 scale_x = 1;
+    u32 scale_y = 1;
+    u64 sequence = 0;
+  };
+  void RetireZpdResult(const ZpdRetire& retire, bool completed);
 
   void WriteGammaRampSRV(bool is_pwl, D3D12_CPU_DESCRIPTOR_HANDLE handle) const;
 
@@ -632,6 +653,8 @@ class D3D12CommandProcessor : public CommandProcessor {
     bool valid = false;
   } active_occlusion_query_;
   ZpdQueryLifecycle zpd_lifecycle_;
+  ZpdQuerySlots zpd_query_slots_;
+  ZpdReportRetires zpd_report_retires_;
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */
