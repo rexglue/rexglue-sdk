@@ -1026,10 +1026,12 @@ bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
                                             D3D12Shader::D3D12Translation& translation,
                                             IDxbcConverter* dxbc_converter, IDxcUtils* dxc_utils,
                                             IDxcCompiler* dxc_compiler) {
+  // Every return path must call MarkTranslated, or the shader is translated again on every draw.
   D3D12Shader& shader = static_cast<D3D12Shader&>(translation.GetShader());
 
   translator.SetOptions(GetDXBCOptions());
   if (!translator.TranslateAnalyzedShader(translation)) {
+    translation.MarkTranslated();
     REXGPU_FAIL(false, "Shader {:016X} translation failed and the shader is marked as ignored",
                 shader.GetUcodeDataHash());
   }
@@ -1190,6 +1192,7 @@ bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
                                                : "d3d12");
   }
 
+  translation.MarkTranslated();
   return translation.IsValid();
 }
 
