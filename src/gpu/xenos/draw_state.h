@@ -823,6 +823,25 @@ struct REX_GPU_XENOS_API ResolveRequest {
 };
 
 /**
+ * Returns the destination height that spaces the slices of a volume resolve.
+ *
+ * D3D writes the row pitch times the level height to RB_COPY_SURFACE_SLICE for volume resolves,
+ * while copy_dest_height also depends on the source and destination rectangles. Other resolves and
+ * an unset slice size keep copy_dest_height.
+ *
+ * @param rb_copy_surface_slice RB_COPY_SURFACE_SLICE, the slice size in blocks.
+ */
+inline u32 GetResolveCopyDestSliceHeight(xenos::reg::RB_COPY_DEST_INFO rb_copy_dest_info,
+                                         xenos::reg::RB_COPY_DEST_PITCH rb_copy_dest_pitch,
+                                         u32 rb_copy_surface_slice) {
+  if (!rb_copy_dest_info.copy_dest_array || !rb_copy_surface_slice ||
+      !rb_copy_dest_pitch.copy_dest_pitch) {
+    return rb_copy_dest_pitch.copy_dest_height;
+  }
+  return std::min(rb_copy_surface_slice / rb_copy_dest_pitch.copy_dest_pitch, u32(0x3FFF));
+}
+
+/**
  * Returns the resolve info from the registers. An invalid resolve leaves info_out empty. It returns
  * false when an error made the info invalid.
  *

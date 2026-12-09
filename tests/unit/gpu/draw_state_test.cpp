@@ -137,6 +137,53 @@ auto ResolveDest(rex::xenos::TextureFormat format, rex::u32 x0, rex::u32 dest_ba
                                  info.copy_dest_extent_start, info.copy_dest_extent_length};
 }
 
+// A 32x32 volume resolve to layer 5, returns the slice height in tiles and the extent start.
+std::pair<rex::u32, rex::u32> ResolveVolumeDest(rex::u32 copy_dest_height,
+                                                rex::u32 rb_copy_surface_slice) {
+  XenosOwner settings;
+  rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
+  const std::array<float, 6> vertices{0.0f, 0.0f, 32.0f, 0.0f, 32.0f, 32.0f};
+  REQUIRE(memory.CopyToPhysical(kResolveVerticesAddress, std::as_bytes(std::span(vertices)))
+              .has_value());
+  auto regs = std::make_unique<RegisterFile>();
+  rex::xenos::VertexFetch fetch{};
+  fetch.type = rex::xenos::FetchConstantType::kVertex;
+  fetch.address = kResolveVerticesAddress >> 2;
+  fetch.size = 6;
+  (*regs)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0)] = fetch.dword_0;
+  (*regs)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0) + 1] = fetch.dword_1;
+  reg::RB_SURFACE_INFO surface{};
+  surface.surface_pitch = 1280;
+  Write(*regs, surface);
+  reg::PA_SC_WINDOW_SCISSOR_TL window_tl{};
+  window_tl.window_offset_disable = 1;
+  Write(*regs, window_tl);
+  reg::PA_SC_WINDOW_SCISSOR_BR window_br{};
+  window_br.br_x = 1280;
+  window_br.br_y = 720;
+  Write(*regs, window_br);
+  reg::PA_SC_SCREEN_SCISSOR_BR screen_br{};
+  screen_br.br_x = 1280;
+  screen_br.br_y = 720;
+  Write(*regs, screen_br);
+  reg::RB_COPY_DEST_INFO dest_info{};
+  dest_info.copy_dest_format =
+      static_cast<rex::xenos::ColorFormat>(rex::xenos::TextureFormat::k_8_8_8_8);
+  dest_info.copy_dest_array = 1;
+  dest_info.copy_dest_layer = 5;
+  Write(*regs, dest_info);
+  reg::RB_COPY_DEST_PITCH dest_pitch{};
+  dest_pitch.copy_dest_pitch = 64;
+  dest_pitch.copy_dest_height = copy_dest_height;
+  Write(*regs, dest_pitch);
+  (*regs)[std::to_underlying(rex::xenos::Register::RB_COPY_DEST_BASE)] = kCopyDestBase;
+  (*regs)[std::to_underlying(rex::xenos::Register::RB_COPY_SURFACE_SLICE)] = rb_copy_surface_slice;
+  rex::gpu::draw_state::ResolveRequest info;
+  REQUIRE(rex::gpu::draw_state::GetResolveInfo(settings, *regs, memory, 1, 1, false, false, info));
+  return {rex::u32(info.copy_dest_coordinate_info.height_aligned_div_32),
+          info.copy_dest_extent_start};
+}
+
 }  // namespace
 
 REX_TEST_CASE("A resolve below 32 bpp takes the x offset left in the base's low bits", "[gpu]") {
@@ -951,4 +998,32 @@ REX_TEST_CASE("Invalidating the host viewport cache computes the viewport again"
   CHECK(get(third));
   CHECK(SameViewport(first, second));
   CHECK(SameViewport(first, third));
+}
+
+REX_TEST_CASE("Volume resolve slices are spaced by the surface slice size", "[gpu][draw_state]") {
+  using rex::gpu::draw_state::GetResolveCopyDestSliceHeight;
+  reg::RB_COPY_DEST_INFO volume{};
+  volume.copy_dest_array = 1;
+  reg::RB_COPY_DEST_PITCH pitch{};
+  pitch.copy_dest_pitch = 64;
+  pitch.copy_dest_height = 40;
+  CHECK(GetResolveCopyDestSliceHeight(volume, pitch, 64 * 64) == 64);
+  CHECK(GetResolveCopyDestSliceHeight(volume, pitch, 0) == 40);
+  reg::RB_COPY_DEST_INFO flat{};
+  CHECK(GetResolveCopyDestSliceHeight(flat, pitch, 64 * 64) == 40);
+  reg::RB_COPY_DEST_PITCH no_pitch{};
+  no_pitch.copy_dest_height = 40;
+  CHECK(GetResolveCopyDestSliceHeight(volume, no_pitch, 64 * 64) == 40);
+}
+
+REX_TEST_CASE("A volume resolve takes its slice height from the surface slice size",
+              "[gpu][draw_state]") {
+  // A destination rectangle 48 rows down a 64 row level leaves copy_dest_height at 16.
+  const auto from_slice = ResolveVolumeDest(16, 64 * 64);
+  const auto from_level = ResolveVolumeDest(64, 0);
+  CHECK(from_slice.first == 2);
+  CHECK(from_slice == from_level);
+  const auto from_height = ResolveVolumeDest(16, 0);
+  CHECK(from_height.first == 1);
+  CHECK(from_height.second != from_level.second);
 }

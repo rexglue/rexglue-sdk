@@ -855,8 +855,11 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
       (rb_copy_dest_pitch.copy_dest_pitch + (xenos::kTextureTileWidthHeight - 1)) >>
       xenos::kTextureTileWidthHeightLog2;
   info_out.copy_dest_coordinate_info.pitch_aligned_div_32 = copy_dest_pitch_aligned_div_32;
+  u32 copy_dest_height = GetResolveCopyDestSliceHeight(
+      rb_copy_dest_info, rb_copy_dest_pitch,
+      regs[std::to_underlying(xenos::Register::RB_COPY_SURFACE_SLICE)]);
   info_out.copy_dest_coordinate_info.height_aligned_div_32 =
-      (rb_copy_dest_pitch.copy_dest_height + (xenos::kTextureTileWidthHeight - 1)) >>
+      (copy_dest_height + (xenos::kTextureTileWidthHeight - 1)) >>
       xenos::kTextureTileWidthHeightLog2;
   const xenos::FormatInfo& dest_format_info = *xenos::FormatInfo::Get(dest_format);
   if (is_depth || dest_format_info.type == xenos::FormatType::kResolvable) {
@@ -889,19 +892,17 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
     u32 dest_base_x = dest_addr_x0 & ~dest_base_relative_x_mask;
     u32 dest_base_y = dest_addr_y0 & ~dest_base_relative_y_mask;
     if (rb_copy_dest_info.copy_dest_array) {
-      copy_dest_base_adjusted += xenos::GetTiledOffset3D(
-          static_cast<i32>(dest_base_x), static_cast<i32>(dest_base_y), 0,
-          rb_copy_dest_pitch.copy_dest_pitch, rb_copy_dest_pitch.copy_dest_height, bpp_log2);
+      copy_dest_base_adjusted +=
+          xenos::GetTiledOffset3D(static_cast<i32>(dest_base_x), static_cast<i32>(dest_base_y), 0,
+                                  rb_copy_dest_pitch.copy_dest_pitch, copy_dest_height, bpp_log2);
       copy_dest_extent_start =
           dest_addr_base + xenos::GetTiledAddressLowerBound3D(
                                dest_addr_x0, dest_addr_y0, rb_copy_dest_info.copy_dest_layer,
-                               rb_copy_dest_pitch.copy_dest_pitch,
-                               rb_copy_dest_pitch.copy_dest_height, bpp_log2);
+                               rb_copy_dest_pitch.copy_dest_pitch, copy_dest_height, bpp_log2);
       copy_dest_extent_end =
           dest_addr_base + xenos::GetTiledAddressUpperBound3D(
                                dest_addr_x1, dest_addr_y1, rb_copy_dest_info.copy_dest_layer + 1,
-                               rb_copy_dest_pitch.copy_dest_pitch,
-                               rb_copy_dest_pitch.copy_dest_height, bpp_log2);
+                               rb_copy_dest_pitch.copy_dest_pitch, copy_dest_height, bpp_log2);
     } else {
       copy_dest_base_adjusted +=
           xenos::GetTiledOffset2D(static_cast<i32>(dest_base_x), static_cast<i32>(dest_base_y),
