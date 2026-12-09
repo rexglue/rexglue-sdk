@@ -28,6 +28,7 @@
 #include <mutex>
 #include <queue>
 #include <set>
+#include <span>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -41,6 +42,7 @@
 #include <rex/hash.h>
 #include <rex/platform.h>
 #include "gpu/xenos/host/shader_storage.h"
+#include "gpu/xenos/pipeline_storage_warmup.h"
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
 #include "gpu/xenos/primitive_processor.h"
@@ -117,6 +119,8 @@ class VulkanPipelineCache {
   void AwaitPipelineCreation();
   /** Pending pipelines a draw that could not be skipped created or waited for. */
   u64 GetDrawPipelineAwaitCount() const { return draw_pipeline_awaits_; }
+  /** Whether the background storage warm-up is still creating pipelines. */
+  bool IsStorageWarmUpRunning() const { return storage_warmup_.IsRunning(); }
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
                                     const IPipelineLayoutProvider*& pipeline_layout_out,
                                     bool* is_placeholder_out = nullptr) const;
@@ -242,6 +246,8 @@ class VulkanPipelineCache {
     std::atomic<const IPipelineLayoutProvider*> pipeline_layout{nullptr};
     std::atomic<bool> is_placeholder{false};
     AsyncPipelineCreation creation;
+    /** Set by the one thread that creates a queued pipeline, cleared when it is queued. */
+    std::atomic<bool> creation_taken{false};
     Pipeline() = default;
     Pipeline(const IPipelineLayoutProvider* pipeline_layout_provider)
         : pipeline_layout(pipeline_layout_provider) {}
@@ -249,6 +255,7 @@ class VulkanPipelineCache {
         : pipeline(other.pipeline.load(std::memory_order_acquire)),
           pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
           is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
+          creation_taken(other.creation_taken.load(std::memory_order_acquire)),
           creation(other.creation) {}
     Pipeline& operator=(const Pipeline& other) {
       if (this == &other) {
@@ -260,6 +267,8 @@ class VulkanPipelineCache {
       is_placeholder.store(other.is_placeholder.load(std::memory_order_acquire),
                            std::memory_order_release);
       creation = other.creation;
+      creation_taken.store(other.creation_taken.load(std::memory_order_acquire),
+                           std::memory_order_release);
       return *this;
     }
   };
@@ -381,9 +390,34 @@ class VulkanPipelineCache {
    * @return True on success.
    */
   bool CreatePipeline(const PipelineCreationArguments& creation_arguments);
+  /**
+   * Creates a queued pipeline unless a draw took it, translating its shaders first if deferred.
+   * Clears the pending flag either way.
+   *
+   * @return True if this call took the pipeline.
+   */
+  bool CreateQueuedPipeline(PipelineCreationArguments& creation_arguments,
+                            std::unique_ptr<SPIRVShaderTranslator>& translator);
+  /** Pops one queued pipeline and creates it. Returns false when the queue is empty. */
+  bool CreateNextQueuedPipeline(std::unique_ptr<SPIRVShaderTranslator>& translator);
   /** Creates a pipeline still queued on this thread, or waits for the creation thread. */
   void AwaitPendingPipeline(std::pair<const PipelineDescription, Pipeline>& pipeline);
   void CreationThread(size_t thread_index);
+  /** Whether a draw may skip a pipeline still being created instead of waiting for it. */
+  bool MayDrawSkipPendingPipeline() const;
+  /**
+   * Creates a pending pipeline on the command processor thread if no creation thread took it yet,
+   * else waits for that thread. The draw's shaders must be translated.
+   */
+  void AwaitPendingPipeline(std::pair<const PipelineDescription, Pipeline>& pipeline);
+  /** Creation priority of a stored pipeline. The pixel shader ucode must be analyzed. */
+  static u8 GetStoredPipelinePriority(const PipelineDescription& description,
+                                      const PipelineCreationArguments& creation_arguments);
+  /** Threads that create the stored pipelines, from gpu.vulkan.pipeline_creation_threads. */
+  size_t GetStorageCreationThreadCount() const;
+  /** Queues the stored pipelines for the background warm-up, with their shaders untranslated. */
+  void StartStorageWarmUp(std::span<const PipelineStoredDescription> stored_descriptions,
+                          const std::set<std::pair<u64, u64>>& shader_translations_needed);
 
   VulkanCommandProcessor& command_processor_;
   const xenos::RegisterFile& register_file_;
@@ -446,6 +480,10 @@ class VulkanPipelineCache {
   bool creation_completion_set_event_ = false;
   size_t creation_threads_shutdown_from_ = SIZE_MAX;
   std::vector<std::unique_ptr<rex::platform::Thread>> creation_threads_;
+
+  /** Last, so its threads are joined before the queue and the pipelines go away. */
+  pipeline_storage::StorageWarmUp storage_warmup_;
+  u64 storage_warmup_start_ = 0;
 };
 
 }  // namespace rex::gpu::vulkan

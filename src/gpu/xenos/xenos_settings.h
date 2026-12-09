@@ -159,6 +159,11 @@ class XenosSettings : public SettingOwner {
               "When a draw that must not be skipped needs a pipeline still queued for a background "
               "thread, create that pipeline at the draw, or wait only for the thread building it, "
               "instead of waiting for every queued pipeline. Applies to async_memexport_sync");
+  REX_SETTING(bool, pipeline_storage_background_warmup, false,
+              "Create the pipelines loaded from the shader storage on background threads while the "
+              "title starts, instead of before the first draw. Draws wait for a stored pipeline "
+              "still being created, and no draw is skipped while the warm-up runs",
+              kRequiresRestart);
   REX_SETTING(bool, native_2x_msaa, true, "Enable native 2x MSAA");
   REX_SETTING(bool, depth_float24_round, false, "Round float24 depth values");
   REX_SETTING(bool, depth_float24_convert_in_pixel_shader, false,
