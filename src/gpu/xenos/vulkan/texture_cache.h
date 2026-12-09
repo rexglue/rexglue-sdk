@@ -227,6 +227,11 @@ class VulkanTextureCache final : public TextureCache {
 
     VkImageView GetView(bool is_signed, u32 host_swizzle, bool is_array = true);
     VkImageView GetOrCreate3DAs2DImageView(bool is_signed, u32 host_swizzle);
+    /**
+     * Reloads the 3D as 2D wrapper if its guest memory changed since it was loaded, and leaves it
+     * sampled. Loading may bind compute pipelines.
+     */
+    bool Reload3DAs2DIfOutdated();
 
    private:
     union ViewKey {

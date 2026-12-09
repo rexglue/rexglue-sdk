@@ -178,6 +178,7 @@ class TestTextureCache final : public rex::gpu::TextureCache {
 
   using TextureCache::GetHostExtent;
   using TextureCache::GetTextureKeyFromFetchConstant;
+  using TextureCache::LoadTextureData;
   using TextureCache::Texture;
   using TextureCache::TextureKey;
 
@@ -205,11 +206,19 @@ class TestTextureCache final : public rex::gpu::TextureCache {
  protected:
   class TestTexture final : public Texture {
    public:
-    TestTexture(TextureCache& texture_cache, const TextureKey& key) : Texture(texture_cache, key) {
+    TestTexture(TextureCache& texture_cache, const TextureKey& key, bool track_usage = true)
+        : Texture(texture_cache, key, track_usage) {
       SetHostMemoryUsage(0);
     }
   };
 
+ public:
+  /** A texture the cache does not own, like a backend's 3D as 2D wrapper. */
+  std::unique_ptr<Texture> CreateUntrackedTexture(const TextureKey& key) {
+    return std::make_unique<TestTexture>(*this, key, false);
+  }
+
+ protected:
   bool IsScaledResolveSupportedForFormat(TextureKey) const override {
     return scaled_resolve_supported;
   }

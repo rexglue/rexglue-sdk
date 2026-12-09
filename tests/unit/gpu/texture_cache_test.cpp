@@ -11,6 +11,8 @@
 
 #include "rex_test.h"
 
+#include <memory>
+
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
@@ -289,6 +291,40 @@ REX_TEST_CASE_METHOD(Fixture, "A write to one of 8 bound textures updates no hos
   cache.RequestTextures(0xFF);
   CHECK(cache.binding_slots == binding_slots);
   CHECK(cache.loads == 9);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A texture outside the cache reloads through its own watch",
+                     "[gpu][texture_cache]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetches(registers, 1);
+  TestTextureCache cache(registers, settings, shared);
+
+  cache.RequestTextures(1);
+  REQUIRE(cache.loads == 1);
+  TestTextureCache::TextureKey key;
+  cache.GetTextureKeyFromFetchConstant(registers.GetTextureFetch(0), key, nullptr);
+  REQUIRE(key.is_valid);
+  // Like the 3D as 2D wrapper: a copy of the bound texture's data the cache does not own.
+  std::unique_ptr<TestTextureCache::Texture> wrapper = cache.CreateUntrackedTexture(key);
+  REQUIRE(cache.LoadTextureData(*wrapper));
+  CHECK(cache.loads == 2);
+
+  // Up to date: reloading on the cached path loads nothing.
+  REQUIRE(cache.LoadTextureData(*wrapper));
+  CHECK(cache.loads == 2);
+
+  // A write outdates the bound texture and the wrapper separately.
+  WriteFromCpu(shared, TextureAddress(0), TextureBytes(cache, registers));
+  cache.RequestTextures(1);
+  CHECK(cache.loads == 3);
+  REQUIRE(cache.LoadTextureData(*wrapper));
+  CHECK(cache.loads == 4);
+  REQUIRE(cache.LoadTextureData(*wrapper));
+  CHECK(cache.loads == 4);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "The host extent of a texture is scaled only for a scaled resolve",

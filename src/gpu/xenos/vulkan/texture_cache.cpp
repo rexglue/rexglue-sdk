@@ -518,10 +518,12 @@ void VulkanTextureCache::RequestTextures(u32 used_texture_mask) {
       }
       VulkanTexture* texture = static_cast<VulkanTexture*>(binding->texture);
       if (texture) {
+        texture->Reload3DAs2DIfOutdated();
         texture->GetOrCreate3DAs2DImageView(false, binding->host_swizzle);
       }
       VulkanTexture* texture_signed = static_cast<VulkanTexture*>(binding->texture_signed);
       if (texture_signed) {
+        texture_signed->Reload3DAs2DIfOutdated();
         texture_signed->GetOrCreate3DAs2DImageView(true, binding->host_swizzle);
       }
     }
@@ -1976,6 +1978,32 @@ VkImageView VulkanTextureCache::VulkanTexture::GetOrCreate3DAs2DImageView(bool i
   }
 
   return cached_view;
+}
+
+bool VulkanTextureCache::VulkanTexture::Reload3DAs2DIfOutdated() {
+  if (!texture_3d_as_2d_) {
+    return true;
+  }
+  // The wrapper watches its own copy of the guest data, so a write leaves it outdated here.
+  VulkanTextureCache& vulkan_texture_cache = static_cast<VulkanTextureCache&>(GetTextureCache());
+  if (!vulkan_texture_cache.LoadTextureData(*texture_3d_as_2d_)) {
+    REXGPU_ERROR("VulkanTextureCache: Failed to reload 3D as 2D wrapper data");
+    return false;
+  }
+  Usage old_usage = texture_3d_as_2d_->SetUsage(Usage::kGuestShaderSampled);
+  if (old_usage != Usage::kGuestShaderSampled) {
+    VkPipelineStageFlags src_stage_mask, dst_stage_mask;
+    VkAccessFlags src_access_mask, dst_access_mask;
+    VkImageLayout old_layout, new_layout;
+    vulkan_texture_cache.GetTextureUsageMasks(old_usage, src_stage_mask, src_access_mask,
+                                              old_layout);
+    vulkan_texture_cache.GetTextureUsageMasks(Usage::kGuestShaderSampled, dst_stage_mask,
+                                              dst_access_mask, new_layout);
+    vulkan_texture_cache.command_processor_.PushImageMemoryBarrier(
+        texture_3d_as_2d_->GetImage(), gpu::vulkan::objects::BuildSubresourceRange(),
+        src_stage_mask, dst_stage_mask, src_access_mask, dst_access_mask, old_layout, new_layout);
+  }
+  return true;
 }
 
 VulkanTextureCache::VulkanTextureCache(Key, const xenos::RegisterFile& register_file,
