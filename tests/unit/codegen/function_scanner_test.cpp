@@ -40,7 +40,7 @@ struct ScannerFixture {
   StubModule module;
   std::unique_ptr<CodegenContext> ctx;
 
-  explicit ScannerFixture(std::initializer_list<u32> words) {
+  explicit ScannerFixture(const std::vector<u32>& words) {
     for (u32 word : words) {
       data.resize(data.size() + 4);
       rex::memory::store<be_u32>(data.data() + data.size() - 4, word);
@@ -257,4 +257,177 @@ REX_TEST_CASE("A return with nothing after it is not a cut", "[codegen][scanner]
   ScannerFixture fixture({kLiR3One, kBlr});
   const BlockDiscoveryResult result = fixture.Discover({kBase});
   CHECK_FALSE(FindReturnCut(result, kBase).has_value());
+}
+
+namespace {
+
+constexpr u32 kSlwiR10R3By2 = 0x546A103A;
+constexpr u32 kCmplwiCR6R3 = 0x2B030000;
+constexpr u32 kCmpwiCR6R3 = 0x2F030000;
+constexpr u32 kBgtCR6 = 0x41990000;
+constexpr u32 kBleCR6 = 0x40990000;
+constexpr u32 kBgeCR6 = 0x40980000;
+constexpr u32 kBeqCR6 = 0x419A0000;
+constexpr u32 kBranch = 0x48000000;
+constexpr u32 kLwzR3R4 = 0x80640000;
+constexpr u32 kClrlwiR3R3By30 = 0x546307BE;
+constexpr u32 kLbzxR10R11R3 = 0x7D4B18AE;
+constexpr u32 kSlwiR10R10By2 = 0x554A103A;
+constexpr u32 kAddR9R10R12 = 0x7D2A6214;
+constexpr u32 kMtctrR9 = 0x7D2903A6;
+
+constexpr u32 At(u32 index) {
+  return kBase + index * 4;
+}
+
+constexpr u32 LisR11(u32 address) {
+  return 0x3D600000 | ((address + 0x8000) >> 16);
+}
+
+constexpr u32 AddiR11(u32 address) {
+  return 0x396B0000 | (address & 0xFFFF);
+}
+
+constexpr u32 LisR12(u32 address) {
+  return 0x3D800000 | ((address + 0x8000) >> 16);
+}
+
+constexpr u32 AddiR12(u32 address) {
+  return 0x398C0000 | (address & 0xFFFF);
+}
+
+size_t CountTableTargets(const std::vector<u32>& words,
+                         const std::unordered_set<u32>& known_functions = {kBase}) {
+  ScannerFixture fixture(words);
+  const BlockDiscoveryResult result = fixture.Discover(known_functions);
+  REQUIRE(result.jump_tables.size() == 1);
+  CHECK(result.jump_tables[0].index_register == 3);
+  return result.jump_tables[0].targets.size();
+}
+
+}  // namespace
+
+REX_TEST_CASE("A branch on greater than gives a jump table one entry more than the immediate",
+              "[codegen]") {
+  CHECK(CountTableTargets({kCmplwiCR6R3 | 1, kBgtCR6 | 48, LisR11(At(8)), AddiR11(At(8)),
+                           kSlwiR10R3By2, kLwzxR10R11R10, kMtctrR10, kBctr, At(11), At(13), At(2),
+                           kLiR3One, kBlr, kLiR3Two, kBlr}) == 2);
+}
+
+REX_TEST_CASE("A branch on less than gives a jump table as many entries as the immediate",
+              "[codegen]") {
+  CHECK(CountTableTargets({kCmplwiCR6R3 | 2, kBgeCR6 | 48, LisR11(At(8)), AddiR11(At(8)),
+                           kSlwiR10R3By2, kLwzxR10R11R10, kMtctrR10, kBctr, At(11), At(13), At(2),
+                           kLiR3One, kBlr, kLiR3Two, kBlr}) == 2);
+}
+
+REX_TEST_CASE("A branch over the branch to the default case bounds a jump table", "[codegen]") {
+  CHECK(CountTableTargets({kCmplwiCR6R3 | 1, kBleCR6 | 8, kBranch | 48, LisR11(At(9)),
+                           AddiR11(At(9)), kSlwiR10R3By2, kLwzxR10R11R10, kMtctrR10, kBctr, At(12),
+                           At(14), At(3), kLiR3One, kBlr, kLiR3Two, kBlr}) == 2);
+}
+
+REX_TEST_CASE("A compare bound above the jump table entry limit is not cut to the limit",
+              "[codegen]") {
+  constexpr u32 kEntries = 600;
+  std::vector<u32> words{kCmplwiCR6R3 | (kEntries - 1),
+                         kBgtCR6 | (kEntries + 7) * 4,
+                         LisR11(At(8)),
+                         AddiR11(At(8)),
+                         kSlwiR10R3By2,
+                         kLwzxR10R11R10,
+                         kMtctrR10,
+                         kBctr};
+  words.resize(8 + kEntries, At(8 + kEntries));
+  words.push_back(kLiR3One);
+  words.push_back(kBlr);
+  CHECK(CountTableTargets(words) == kEntries);
+}
+
+REX_TEST_CASE("A repeat of the index register write after the bounds branch keeps the bound",
+              "[codegen]") {
+  constexpr u32 kAddiR3R4MinusOne = 0x3864FFFF;
+  for (const u32 write : {kLwzR3R4, kAddiR3R4MinusOne}) {
+    CHECK(CountTableTargets({write, kCmplwiCR6R3 | 1, kBgtCR6 | 52, write, LisR11(At(10)),
+                             AddiR11(At(10)), kSlwiR10R3By2, kLwzxR10R11R10, kMtctrR10, kBctr,
+                             At(13), At(15), At(4), kLiR3One, kBlr, kLiR3Two, kBlr}) == 2);
+  }
+}
+
+REX_TEST_CASE("A rotate of the index register by 0 after the bounds branch keeps the bound",
+              "[codegen]") {
+  constexpr u32 kRotlwiR3R3By0 = 0x5463003E;
+  CHECK(CountTableTargets({kCmplwiCR6R3 | 1, kBgtCR6 | 52, kRotlwiR3R3By0, LisR11(At(9)),
+                           AddiR11(At(9)), kSlwiR10R3By2, kLwzxR10R11R10, kMtctrR10, kBctr, At(12),
+                           At(14), At(2), kLiR3One, kBlr, kLiR3Two, kBlr}) == 2);
+}
+
+REX_TEST_CASE("An instruction between the repeated writes decides if the bound is kept",
+              "[codegen]") {
+  constexpr u32 kLiR5One = 0x38A00001;
+  constexpr u32 kStwR5R4 = 0x90A40000;
+  constexpr u32 kLiR4One = 0x38800001;
+  const auto count_with = [](u32 between) {
+    return CountTableTargets({kLwzR3R4, between, kCmplwiCR6R3 | 1, kBgtCR6 | 52, kLwzR3R4,
+                              LisR11(At(11)), AddiR11(At(11)), kSlwiR10R3By2, kLwzxR10R11R10,
+                              kMtctrR10, kBctr, At(14), At(16), At(5), kLiR3One, kBlr, kLiR3Two,
+                              kBlr});
+  };
+  CHECK(count_with(kLiR5One) == 2);
+  CHECK(count_with(kStwR5R4) == 3);
+  CHECK(count_with(kLiR4One) == 3);
+}
+
+REX_TEST_CASE("A repeated write that reads the index register does not keep the bound",
+              "[codegen]") {
+  constexpr u32 kAddiR3R3MinusOne = 0x3863FFFF;
+  CHECK(
+      CountTableTargets({kAddiR3R3MinusOne, kCmplwiCR6R3 | 1, kBgtCR6 | 52, kAddiR3R3MinusOne,
+                         LisR11(At(10)), AddiR11(At(10)), kSlwiR10R3By2, kLwzxR10R11R10, kMtctrR10,
+                         kBctr, At(13), At(15), At(4), kLiR3One, kBlr, kLiR3Two, kBlr}) == 3);
+}
+
+REX_TEST_CASE("A mask of the index register bounds a jump table", "[codegen]") {
+  CHECK(CountTableTargets({kClrlwiR3R3By30, LisR11(At(7)), AddiR11(At(7)), kSlwiR10R3By2,
+                           kLwzxR10R11R10, kMtctrR10, kBctr, At(12), At(14), At(12), At(14), At(1),
+                           kLiR3One, kBlr, kLiR3Two, kBlr}) == 4);
+}
+
+REX_TEST_CASE("A compare used by an equality branch does not bound a jump table", "[codegen]") {
+  CHECK(CountTableTargets({kCmplwiCR6R3, kBeqCR6 | 56, LisR11(At(8)), AddiR11(At(8)), kSlwiR10R3By2,
+                           kLwzxR10R11R10, kMtctrR10, kBctr, At(11), At(13), At(15), kLiR3One, kBlr,
+                           kLiR3Two, kBlr, kLiR3One, kBlr}) == 3);
+}
+
+REX_TEST_CASE("A compare on a register reloaded before the dispatch does not bound a jump table",
+              "[codegen]") {
+  CHECK(CountTableTargets({kCmplwiCR6R3, kBgtCR6 | 60, kLwzR3R4, LisR11(At(9)), AddiR11(At(9)),
+                           kSlwiR10R3By2, kLwzxR10R11R10, kMtctrR10, kBctr, At(12), At(14), At(16),
+                           kLiR3One, kBlr, kLiR3Two, kBlr, kLiR3One, kBlr}) == 3);
+}
+
+REX_TEST_CASE("A signed compare does not bound a jump table", "[codegen]") {
+  CHECK(CountTableTargets({kCmpwiCR6R3 | 1, kBgeCR6 | 56, LisR11(At(8)), AddiR11(At(8)),
+                           kSlwiR10R3By2, kLwzxR10R11R10, kMtctrR10, kBctr, At(11), At(13), At(15),
+                           kLiR3One, kBlr, kLiR3Two, kBlr, kLiR3One, kBlr}) == 3);
+}
+
+REX_TEST_CASE("A computed jump table with no bounds check ends at its lowest target", "[codegen]") {
+  std::vector<u32> words{LisR11(At(9)),  AddiR11(At(9)),
+                         kLbzxR10R11R3,  kSlwiR10R10By2,
+                         LisR12(At(10)), AddiR12(At(10)),
+                         kAddR9R10R12,   kMtctrR9,
+                         kBctr,          0x00020400,
+                         kLiR3One,       kBlr,
+                         kLiR3Two,       kBlr,
+                         kLiR3One,       kBlr};
+  words.resize(80, kNop);
+  CHECK(CountTableTargets(words) == 4);
+}
+
+REX_TEST_CASE("A jump table with no bounds check ends at the next function", "[codegen]") {
+  CHECK(CountTableTargets(
+            {kBranch | 20, kLiR3One, kBlr, kLiR3Two, kBlr, LisR11(At(11)), AddiR11(At(11)),
+             kSlwiR10R3By2, kLwzxR10R11R10, kMtctrR10, kBctr, At(1), At(3), At(1), kBlr},
+            {kBase, At(13)}) == 2);
 }

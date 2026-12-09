@@ -90,11 +90,18 @@ std::optional<u32> FindReturnCut(const BlockDiscoveryResult& result, u32 entry_p
  * addresses), COMPUTED (lbzx and rlwinm, a byte offset with shift), BYTEOFFSET (lbzx and add) and
  * SHORTOFFSET (lhzx and add, a 16 bit offset).
  *
+ * An unsigned compare of the index register with an immediate gives the entry count when the
+ * nearest conditional branch before the bctr tests it as an upper limit. Any other table is read
+ * up to the first entry whose address reaches its lowest target above the table address or a
+ * known function entry, or whose target is invalid.
+ *
  * @param containing_region Code region for validation
+ * @param known_functions Known function entry points. One ends a table that has no compare bound
  * @return JumpTable if detected, empty optional otherwise
  */
 std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& limits,
                                          u32 bctr_addr, const CodeRegion& containing_region,
-                                         u32 func_start, u32 func_end);
+                                         u32 func_start, u32 func_end,
+                                         const std::unordered_set<u32>& known_functions);
 
 }  // namespace rex::codegen

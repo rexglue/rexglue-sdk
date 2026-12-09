@@ -90,7 +90,7 @@ Discover follows the instructions of each registered function from its start and
 New functions come from three places:
 
 - A `bl` (branch and link, a call) to an address outside the current function makes that address a function.
-- A `bctr` (an indirect branch through the count register) with no condition is read as a jump table. Analysis reads the targets from the table, unless a `[[switch_tables]]` entry gives them. A target past the end of the function extends the function.
+- A `bctr` (an indirect branch through the count register) with no condition is read as a jump table. Analysis reads the targets from the table, unless a `[[switch_tables]]` entry gives them. The range check on the index before the `bctr` gives the number of entries. Without one, the table ends at the first entry that is not a valid target, that overlaps the code the table points to, or that starts a function. A target past the end of the function extends the function.
 - The vtable scan finds the vtables of C++ classes, the tables of virtual function pointers, through the MSVC RTTI complete object locators in `.rdata`, and makes every slot a function.
 
 A `b` (an unconditional jump) to an address outside the current function stays a pending jump until Merge resolves it.

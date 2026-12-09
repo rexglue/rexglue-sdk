@@ -1,11 +1,15 @@
 #include "decoded_binary.h"
+#include "ppc/disasm.h"
 #include "ppc/instruction.h"
 #include "ppc/opcode.h"
 
 #include <algorithm>
+#include <array>
+#include <limits>
 #include <queue>
 #include <set>
 #include <stack>
+#include <string_view>
 #include <unordered_set>
 
 #include <format>
@@ -64,6 +68,7 @@ struct Bounds {
   u8 index_reg = 0;
   u32 default_target = 0;
   bool found = false;
+  bool from_compare = false;
 };
 
 }  // namespace
@@ -106,79 +111,296 @@ bool IsBlockTerminator(const DecodedInsn& insn, const CodeRegion& region,
   return false;
 }
 
+constexpr u8 kEveryCRField = 0xFF;
+
 /**
- * Scans back from a bctr for the bounds of its index register. The scan starts no lower than the
- * function start and stops at an unconditional terminator, since earlier comparisons are
- * unrelated. A cmpli or cmpi on the register gives its immediate plus 1 entries and a clrlwi
- * (rlwinm with SH 0, ME 31 and MB above 0) gives 2^(32-MB).
+ * Returns the condition register fields an instruction writes, as a mask with bit n set for crn.
+ * A call and an undecodable word give every field.
+ */
+u8 GetCRFieldsWritten(const DecodedInsn& insn) {
+  using namespace rex::codegen::detail;
+
+  if (IsCall(insn))
+    return kEveryCRField;
+
+  ppc_insn decoded{};
+  Disassemble(&insn.code, 4, insn.address, decoded);
+  if (decoded.opcode == nullptr)
+    return kEveryCRField;
+
+  const std::string_view name = decoded.opcode->name;
+  const u32 word = static_cast<u32>(insn.code);
+  const u32 primary = word >> 26;
+  if (name.starts_with("mtcr") || name.starts_with("mtocrf"))
+    return kEveryCRField;
+  if (name.starts_with("cmp") || name.starts_with("fcmp") || name.starts_with("mcr") ||
+      name.starts_with("cr")) {
+    return static_cast<u8>(1u << ((word >> 23) & 7));
+  }
+  if (name.ends_with('.')) {
+    if (primary == 4 || primary == 5 || primary == 6)
+      return 1u << 6;
+    if (primary == 59 || primary == 63)
+      return 1u << 1;
+    return 1u << 0;
+  }
+  return 0;
+}
+
+/** Returns the mnemonic of an instruction, empty for an undecodable word. */
+std::string_view GetMnemonic(const DecodedInsn& insn) {
+  ppc_insn decoded{};
+  rex::codegen::detail::Disassemble(&insn.code, 4, insn.address, decoded);
+  return decoded.opcode ? std::string_view(decoded.opcode->name) : std::string_view();
+}
+
+/** Reports whether an instruction can write memory. An undecodable word counts as a write. */
+bool WritesMemory(const DecodedInsn& insn) {
+  const std::string_view name = GetMnemonic(insn);
+  return name.empty() || name.starts_with("st") || name.starts_with("dcbz");
+}
+
+/**
+ * Reports whether an instruction changes the low 32 bits of a register. A rotate by 0 with a full
+ * mask (rlwinm rN,rN,0,0,31) and a move of the register to itself (or rN,rN,rN) do not.
+ */
+bool WritesRegister(const DecodedInsn& insn, u8 reg) {
+  using namespace rex::codegen::detail;
+
+  if (!(GetRegisterEffects(insn).gpr_def & (1u << reg)))
+    return false;
+  if (insn.opcode == Opcode::rlwinm) {
+    return !(insn.M.RS == reg && insn.M.RA == reg && insn.M.SH == 0 && insn.M.MB == 0 &&
+             insn.M.ME == 31);
+  }
+  if (insn.opcode == Opcode::mr || insn.opcode == Opcode::or_)
+    return !(insn.X.RT == reg && insn.X.RA == reg && insn.X.RB == reg);
+  return true;
+}
+
+/**
+ * Reports whether the value an instruction computes depends only on general purpose registers
+ * other than its own destination, and on memory. A move from a special register and an add or
+ * subtract with carry in do not qualify.
+ */
+bool IsRepeatable(const DecodedInsn& insn) {
+  const rex::codegen::detail::RegisterEffects effects = GetRegisterEffects(insn);
+  if (effects.gpr_def & effects.gpr_use)
+    return false;
+  const std::string_view name = GetMnemonic(insn);
+  constexpr std::array<std::string_view, 7> kPrefixes = {"mf",    "adde",   "addme", "addze",
+                                                         "subfe", "subfme", "subfze"};
+  return !name.empty() && std::ranges::none_of(kPrefixes, [&](std::string_view prefix) {
+    return name.starts_with(prefix);
+  });
+}
+
+/**
+ * Scans back from a bctr for the bound of its index register. The scan starts no lower than the
+ * function start and ends at the nearest conditional branch. Before that branch, a clrlwi of the
+ * index register (rlwinm with SH 0, ME 31 and MB above 0) gives 2^(32-MB) entries, and an
+ * unconditional terminator, the function start and the scan limit give no bound. Any other write
+ * to the register gives no bound, except a repeat of the write before the compare (see below).
+ * An instruction that leaves the register unchanged (see WritesRegister) is not a write.
+ *
+ * The branch bounds the table when all of these hold.
+ * - It is a bc or bclr that tests the LT or GT bit of one CR field and does not decrement CTR.
+ * - The nearest earlier write to that field is a cmpli of the index register with an immediate,
+ *   and nothing from the cmpli to the bctr writes the register, except the repeat below.
+ * - One side of the branch reaches the bctr. That is the fall through of a conditional return or
+ *   of a branch whose target is outside the span from the branch to the bctr, or the taken side
+ *   of a branch over an unconditional b that leaves the span.
+ *
+ * GT clear on the side of the bctr gives the immediate plus one entries. LT set gives the
+ * immediate entries, and no bound for an immediate of 0. A signed compare (cmpi) and a test of
+ * the EQ or SO bit give no bound. The jump table entry limit applies to a clrlwi bound and not to
+ * a cmpli bound.
+ *
+ * A compiler can repeat the load or the arithmetic that produced the index after the branch. One
+ * write to the register after the branch keeps the bound when all of these hold.
+ * - The fall through of the branch reaches the bctr.
+ * - The nearest write to the register before the cmpli has the same instruction word.
+ * - The instruction reads no register that it writes, no special register and no carry.
+ * - Every instruction between the two writes, other than the cmpli and conditional branches,
+ *   writes no register the repeated instruction reads, no CR field of the compare and no memory,
+ *   and is not a call.
  *
  * @param region The code region that holds the bctr.
  * @param expected_reg The index register of the bctr.
  * @param func_start The function start, the lowest address the scan reaches.
- * @return The bounds found.
+ * @return The bound found.
  */
 Bounds ScanForBounds(DecodedBinary& decoded, const Limits& limits, u32 bctr_addr,
                      const CodeRegion& region, u8 expected_reg, u32 func_start) {
+  using namespace rex::codegen::detail;
+
+  constexpr u32 kBranchOptionMask = 0x1C;
+  constexpr u32 kBranchIfTrue = 0x0C;
+  constexpr u32 kBranchIfFalse = 0x04;
+  constexpr u32 kBitLT = 0;
+  constexpr u32 kBitGT = 1;
+
   Bounds result;
   const int backward_scan_limit = static_cast<int>(limits.backward_scan_limit);
-
-  u32 scan_lower_bound = std::max(region.start, func_start);
+  const u32 scan_lower_bound = std::max(region.start, func_start);
 
   REXCG_TRACE(
       "scanForBounds: bctr=0x{:08X} region=[0x{:08X}-0x{:08X}] funcStart=0x{:08X} expectedReg=r{}",
       bctr_addr, region.start, region.end, func_start, expected_reg);
 
+  auto no_bound = [&](std::string_view reason, u32 at) {
+    REXCG_TRACE("scanForBounds: bctr=0x{:08X} no bound, {} at 0x{:08X}", bctr_addr, reason, at);
+    return result;
+  };
+  const DecodedInsn* repeated_write = nullptr;
+  u32 repeated_sources = 0;
+  auto keeps_repeated_value = [&](const DecodedInsn& insn) {
+    return !IsCall(insn) && !WritesMemory(insn) && !WritesRegister(insn, expected_reg) &&
+           !(GetRegisterEffects(insn).gpr_def & repeated_sources);
+  };
+  auto leaves_span = [&](const DecodedInsn& branch) {
+    const auto target = GetBranchTarget(branch);
+    return target && (*target <= branch.address || *target > bctr_addr);
+  };
+
+  const DecodedInsn* bounding_branch = nullptr;
+  u8 fields_after_branch = 0;
+  bool table_on_taken_side = false;
+
   u32 scan_addr = bctr_addr;
-  for (int i = 0; i < backward_scan_limit && scan_addr >= scan_lower_bound + 4; i++) {
+  int scanned = 0;
+  for (; scanned < backward_scan_limit && scan_addr >= scan_lower_bound + 4; scanned++) {
     scan_addr -= 4;
     auto* insn = decoded.FindInsn(scan_addr);
     if (!insn)
+      return no_bound("no instruction", scan_addr);
+
+    if (IsTerminator(*insn) && IsConditional(*insn)) {
+      bounding_branch = insn;
       break;
+    }
 
-    if (IsTerminator(*insn) && !IsConditional(*insn))
+    if (IsTerminator(*insn)) {
+      auto* before = scan_addr >= scan_lower_bound + 4 ? decoded.FindInsn(scan_addr - 4) : nullptr;
+      const bool is_inverted_form = insn->opcode == Opcode::b && leaves_span(*insn) && before &&
+                                    before->opcode == Opcode::bc && IsConditional(*before) &&
+                                    GetBranchTarget(*before) == scan_addr + 4;
+      if (!is_inverted_form || repeated_write)
+        return no_bound("unconditional terminator", scan_addr);
+      bounding_branch = before;
+      table_on_taken_side = true;
+      scan_addr -= 4;
+      scanned++;
       break;
-
-    using namespace rex::codegen::detail;
-
-    if (insn->opcode == Opcode::cmpli) {
-      REXCG_TRACE("scanForBounds: found cmpli at 0x{:08X} RA=r{} UIMM={} (expecting r{})",
-                  scan_addr, static_cast<unsigned>(insn->D.RA), static_cast<int>(insn->D.d),
-                  expected_reg);
-      if (insn->D.RA == expected_reg) {
-        result.max_entries = static_cast<u32>(insn->D.d) + 1;
-        result.index_reg = expected_reg;
-        result.found = true;
-        REXCG_TRACE("scanForBounds: MATCHED! maxEntries={}", result.max_entries);
-        return result;
-      }
     }
 
-    if (insn->opcode == Opcode::cmpi) {
-      REXCG_TRACE("scanForBounds: found cmpi at 0x{:08X} RA=r{} SIMM={} (expecting r{})", scan_addr,
-                  static_cast<unsigned>(insn->D.RA), static_cast<int>(insn->D.d), expected_reg);
-      if (insn->D.RA == expected_reg) {
-        result.max_entries = static_cast<u32>(insn->D.d) + 1;
-        result.index_reg = expected_reg;
-        result.found = true;
-        REXCG_TRACE("scanForBounds: MATCHED! maxEntries={}", result.max_entries);
-        return result;
-      }
+    if (repeated_write) {
+      if (!keeps_repeated_value(*insn))
+        return no_bound("index register written", repeated_write->address);
+      fields_after_branch |= GetCRFieldsWritten(*insn);
+      continue;
     }
 
-    if (insn->opcode == Opcode::rlwinm) {
-      if (insn->M.RA == expected_reg && insn->M.SH == 0 && insn->M.ME == 31 && insn->M.MB > 0) {
-        u32 bits = 32 - insn->M.MB;
-        result.max_entries = 1u << bits;
-        result.index_reg = expected_reg;
-        result.found = true;
-        REXCG_TRACE("scanForBounds: found clrlwi at 0x{:08X} MB={} maxEntries={}", scan_addr,
-                    static_cast<unsigned>(insn->M.MB), result.max_entries);
-        return result;
-      }
+    if (!WritesRegister(*insn, expected_reg))
+      continue;
+
+    if (insn->opcode == Opcode::rlwinm && insn->M.RA == expected_reg && insn->M.SH == 0 &&
+        insn->M.ME == 31 && insn->M.MB > 0) {
+      result.max_entries = std::min(1u << (32 - insn->M.MB), limits.max_jump_table_entries);
+      result.index_reg = expected_reg;
+      result.found = true;
+      REXCG_TRACE("scanForBounds: bctr=0x{:08X} bound {} from clrlwi at 0x{:08X} MB={}", bctr_addr,
+                  result.max_entries, scan_addr, static_cast<unsigned>(insn->M.MB));
+      return result;
     }
+
+    if (!IsRepeatable(*insn))
+      return no_bound("index register written", scan_addr);
+    repeated_write = insn;
+    repeated_sources = GetRegisterEffects(*insn).gpr_use;
   }
 
-  REXCG_TRACE("scanForBounds: no bounds found for bctr=0x{:08X}", bctr_addr);
+  if (!bounding_branch)
+    return no_bound("no conditional branch down to", scan_addr);
+
+  const u32 branch_addr = bounding_branch->address;
+  const bool is_return = bounding_branch->opcode == Opcode::bclr;
+  if (bounding_branch->opcode != Opcode::bc && !is_return)
+    return no_bound("branch is not bc or bclr", branch_addr);
+
+  const u32 branch_options = is_return ? bounding_branch->XL.BO : bounding_branch->B.BO;
+  const u32 condition_bit = is_return ? bounding_branch->XL.BI : bounding_branch->B.BI;
+  const u32 options = branch_options & kBranchOptionMask;
+  if (options != kBranchIfTrue && options != kBranchIfFalse)
+    return no_bound("branch does not test one CR bit", branch_addr);
+  if (!table_on_taken_side && !is_return && !leaves_span(*bounding_branch))
+    return no_bound("both sides of the branch reach the bctr", branch_addr);
+
+  const u32 field = condition_bit >> 2;
+  const u32 bit = condition_bit & 3;
+  const bool branches_when_set = options == kBranchIfTrue;
+  const bool set_on_table_side = branches_when_set == table_on_taken_side;
+  const bool is_inclusive = bit == kBitGT && !set_on_table_side;
+  const bool is_exclusive = bit == kBitLT && set_on_table_side;
+  if (!is_inclusive && !is_exclusive)
+    return no_bound("branch condition is not an upper limit", branch_addr);
+
+  if (repeated_write && (fields_after_branch & (1u << field)))
+    return no_bound("index register written", repeated_write->address);
+
+  const DecodedInsn* compare = nullptr;
+  bool found_first_write = repeated_write == nullptr;
+  for (scanned++; scanned < backward_scan_limit && scan_addr >= scan_lower_bound + 4; scanned++) {
+    scan_addr -= 4;
+    auto* insn = decoded.FindInsn(scan_addr);
+    if (!insn)
+      return no_bound("no instruction", scan_addr);
+    if (IsTerminator(*insn) && !IsConditional(*insn))
+      return no_bound("unconditional terminator before the branch", scan_addr);
+
+    const bool is_conditional_branch = IsTerminator(*insn) && !IsCall(*insn);
+    const bool writes_field = (GetCRFieldsWritten(*insn) & (1u << field)) != 0;
+    if (compare) {
+      if (static_cast<u32>(insn->code) == static_cast<u32>(repeated_write->code)) {
+        found_first_write = true;
+        break;
+      }
+      if (is_conditional_branch || (keeps_repeated_value(*insn) && !writes_field))
+        continue;
+      break;
+    }
+
+    if (WritesRegister(*insn, expected_reg))
+      return no_bound("index register written before the branch", scan_addr);
+    if (!writes_field) {
+      if (repeated_write && !is_conditional_branch && !keeps_repeated_value(*insn))
+        break;
+      continue;
+    }
+
+    if (insn->opcode != Opcode::cmpli || ((static_cast<u32>(insn->code) >> 23) & 7) != field ||
+        insn->D.RA != expected_reg) {
+      return no_bound("CR field not written by a cmpli of the index register", scan_addr);
+    }
+    if (is_exclusive && insn->D.UIMM() == 0)
+      return no_bound("limit of 0", scan_addr);
+
+    compare = insn;
+    if (!repeated_write)
+      break;
+  }
+
+  if (!found_first_write)
+    return no_bound("index register written", repeated_write->address);
+  if (!compare)
+    return no_bound("no compare down to", scan_addr);
+
+  result.max_entries = is_inclusive ? compare->D.UIMM() + 1 : compare->D.UIMM();
+  result.index_reg = expected_reg;
+  result.found = true;
+  result.from_compare = true;
+  REXCG_TRACE("scanForBounds: bctr=0x{:08X} bound {} from cmpli at 0x{:08X} branch at 0x{:08X}",
+              bctr_addr, result.max_entries, compare->address, branch_addr);
   return result;
 }
 
@@ -192,10 +414,16 @@ Bounds ScanForBounds(DecodedBinary& decoded, const Limits& limits, u32 bctr_addr
  * half is sign extended and an ori low half is OR ed. Targets must be 4 byte aligned, inside the
  * code region and not below the function start. A target pointing at null padding is stored as
  * the sentinel 0, which codegen emits as a trap.
+ *
+ * A cmpli bound (see ScanForBounds) gives the entry count. Any other table is read up to the
+ * clrlwi bound or the jump table entry limit. The read ends earlier at an entry that fails a
+ * target test, at an entry whose address reaches the lowest target above the table address, and
+ * at an entry whose address is a known function entry.
  */
 std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& limits,
                                          u32 bctr_addr, const CodeRegion& containing_region,
-                                         u32 func_start, u32 func_end) {
+                                         u32 func_start, u32 func_end,
+                                         const std::unordered_set<u32>& known_functions) {
   using namespace rex::codegen::detail;
 
   const int k_max_backward_scan = static_cast<int>(limits.backward_scan_limit);
@@ -451,25 +679,40 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
       "detectJumpTable: bctr=0x{:08X} reading {} entries from table=0x{:08X} base=0x{:08X} type={}",
       bctr_addr, entry_count, table_addr, base_addr, static_cast<int>(table_type));
 
+  const u32 entry_size = table_type == JumpTableType::kAbsolute      ? 4
+                         : table_type == JumpTableType::kShortOffset ? 2
+                                                                     : 1;
+  u32 lowest_target = std::numeric_limits<u32>::max();
+  std::string_view stop_reason = bounds.found ? "bound" : "entry limit";
+
   for (u32 i = 0; i < entry_count; i++) {
+    const u32 entry_addr = table_addr + i * entry_size;
+    if (!bounds.from_compare && entry_addr >= lowest_target) {
+      stop_reason = "lowest target";
+      break;
+    }
+    if (!bounds.from_compare && i > 0 && known_functions.contains(entry_addr)) {
+      stop_reason = "function entry";
+      break;
+    }
+
     u32 target = 0;
+    bool read_failed = false;
 
     switch (table_type) {
       case JumpTableType::kAbsolute: {
-        auto val = decoded.Read<u32>(table_addr + i * 4);
+        auto val = decoded.Read<u32>(entry_addr);
         if (!val) {
-          REXCG_TRACE("detectJumpTable: bctr=0x{:08X} entry[{}] read failed at 0x{:08X}", bctr_addr,
-                      i, table_addr + i * 4);
+          read_failed = true;
           break;
         }
         target = *val;
         break;
       }
       case JumpTableType::kByteOffset: {
-        auto val = decoded.Read<u8>(table_addr + i);
+        auto val = decoded.Read<u8>(entry_addr);
         if (!val) {
-          REXCG_TRACE("detectJumpTable: bctr=0x{:08X} entry[{}] read failed at 0x{:08X}", bctr_addr,
-                      i, table_addr + i);
+          read_failed = true;
           break;
         }
         target = base_addr + *val;
@@ -478,19 +721,32 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
         break;
       }
       case JumpTableType::kComputed: {
-        auto val = decoded.Read<u8>(table_addr + i);
-        if (!val)
+        auto val = decoded.Read<u8>(entry_addr);
+        if (!val) {
+          read_failed = true;
           break;
+        }
         target = base_addr + (static_cast<u32>(*val) << shift_amount);
         break;
       }
       case JumpTableType::kShortOffset: {
-        auto val = decoded.Read<u16>(table_addr + i * 2);
-        if (!val)
+        auto val = decoded.Read<u16>(entry_addr);
+        if (!val) {
+          read_failed = true;
           break;
+        }
         target = base_addr + *val;
         break;
       }
+    }
+
+    if (read_failed) {
+      REXCG_TRACE("detectJumpTable: bctr=0x{:08X} entry[{}] read failed at 0x{:08X}", bctr_addr, i,
+                  entry_addr);
+      if (jt.targets.empty())
+        return std::nullopt;
+      stop_reason = "read failure";
+      break;
     }
 
     if (target & 3) {
@@ -498,6 +754,7 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
                   bctr_addr, i, target);
       if (jt.targets.empty())
         return std::nullopt;
+      stop_reason = "invalid target";
       break;
     }
 
@@ -517,6 +774,7 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
           bctr_addr, i, target, containing_region.start, containing_region.end);
       if (jt.targets.empty())
         return std::nullopt;
+      stop_reason = "invalid target";
       break;
     }
 
@@ -525,6 +783,7 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
                   bctr_addr, i, target, func_start);
       if (jt.targets.empty())
         return std::nullopt;
+      stop_reason = "invalid target";
       break;
     }
 
@@ -539,6 +798,8 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
     }
 
     jt.targets.push_back(target);
+    if (target > table_addr)
+      lowest_target = std::min(lowest_target, target);
   }
 
   if (jt.targets.empty()) {
@@ -549,8 +810,10 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
     return std::nullopt;
   }
 
-  REXCG_TRACE("detectJumpTable: bctr=0x{:08X} table=0x{:08X} entries={} funcEnd=0x{:08X}",
-              bctr_addr, table_addr, jt.targets.size(), func_end);
+  REXCG_TRACE(
+      "detectJumpTable: bctr=0x{:08X} table=0x{:08X} entries={} stop={} type={} funcEnd=0x{:08X}",
+      bctr_addr, table_addr, jt.targets.size(), stop_reason, static_cast<int>(table_type),
+      func_end);
   return jt;
 }
 
@@ -665,7 +928,8 @@ BlockDiscoveryResult DiscoverBlocks(
             }
           }
           if (!jt) {
-            jt = DetectJumpTable(decoded, limits, addr, containing_region, entry_point, func_end);
+            jt = DetectJumpTable(decoded, limits, addr, containing_region, entry_point, func_end,
+                                 known_functions);
           }
           if (jt) {
             REXCG_TRACE("discoverBlocks: detected jump table at bctr 0x{:08X} with {} targets",
