@@ -3832,6 +3832,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   vertex_buffers_in_sync_[0] |= vfetch_gathered[0];
   vertex_buffers_in_sync_[1] |= vfetch_gathered[1];
   if (memexport_whole_memory) {
+    REX_PERF_INC("memexport_whole_memory_draws");
     if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize)) {
       REXGPU_FAIL(false,
                   "Failed to request full shared memory residency for unresolved "
