@@ -251,6 +251,20 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * submission, ends it first, so the work can complete. Only called with work queued.
    */
   virtual void PollGpuCompletions() {}
+  /**
+   * Waits for the GPU until no completion work is queued, ending the open submission when work
+   * waits for it. Work that cannot complete runs with false.
+   */
+  virtual void AwaitGpuCompletions() { gpu_completion_queue_.Cancel(); }
+  /**
+   * Before the command stream writes guest memory or raises an interrupt: completion work writes
+   * guest memory first, as the GPU orders those writes.
+   */
+  void AwaitGpuCompletionsBeforeGuestWrite() {
+    if (HasPendingGpuCompletions()) {
+      AwaitGpuCompletions();
+    }
+  }
 
   /**
    * Runs work on this thread once the commands recorded so far complete on the GPU, with false when

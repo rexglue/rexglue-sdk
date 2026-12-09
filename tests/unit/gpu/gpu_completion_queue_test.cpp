@@ -24,6 +24,7 @@ namespace {
 
 using rex::u32;
 using rex::u64;
+using rex::gpu::AwaitAllGpuCompletions;
 using rex::gpu::AwaitGpuCompletionsUntil;
 using rex::gpu::GpuCompletionQueue;
 using rex::gpu::ZpdQueryLifecycle;
@@ -69,6 +70,7 @@ struct FakeTimeline {
 
 constexpr u32 kBeginAddress = 0x1000;
 constexpr u32 kEndAddress = 0x1020;
+constexpr u32 kFenceAddress = 0x3000;
 constexpr u64 kMarker = 0xFFFFFEED;
 constexpr u64 kFake = 1000;
 
@@ -161,6 +163,21 @@ struct AsyncHost {
     reports[address] = samples;
   }
   void OnDisabled(ZpdQueryLifecycle::DisableReason) { misuse = true; }
+
+  /** As the backends' AwaitGpuCompletions. */
+  void AwaitAll() {
+    AwaitAllGpuCompletions(gpu.queue, [this](u64 s) {
+      if (gpu.open && s >= gpu.current) {
+        EndSubmission();
+      }
+      gpu.Await(s);
+    });
+  }
+  /** A fence or another guest memory write from the command stream. */
+  void GuestWrite(u32 report, u64 value) {
+    AwaitAll();
+    reports[report] = value;
+  }
 
   void Draw(u64 samples) {
     for (auto& [index, count] : running) {
@@ -440,4 +457,53 @@ REX_TEST_CASE("A cancelled deferred ZPD result gets the fake count",
   CHECK(host.reports[kEndAddress] == kFake);
   CHECK(host.slots.GetPendingCount() == 0);
   CHECK(host.slots.GetState(0) == SlotState::kUsed);
+}
+
+REX_TEST_CASE("Awaiting all GPU completions awaits the newest and cancels what is left",
+              "[gpu][completion]") {
+  GpuCompletionQueue queue;
+  int completed_runs = 0;
+  int cancelled_runs = 0;
+  auto work = [&](bool completed) { ++(completed ? completed_runs : cancelled_runs); };
+  queue.Enqueue(1, work);
+  queue.Enqueue(2, work);
+  u64 awaited = 0;
+  int awaits = 0;
+  // The wait only reaches submission 1, as when it fails.
+  AwaitAllGpuCompletions(queue, [&](u64 submission) {
+    ++awaits;
+    awaited = submission;
+    queue.Retire(1);
+  });
+  CHECK(awaits == 1);
+  CHECK(awaited == 2);
+  CHECK(completed_runs == 1);
+  CHECK(cancelled_runs == 1);
+  CHECK(queue.empty());
+  AwaitAllGpuCompletions(queue, [&](u64) { ++awaits; });
+  CHECK(awaits == 1);
+}
+
+REX_TEST_CASE("A guest write after a deferred ZPD END lands after its result",
+              "[gpu][occlusion][completion]") {
+  ZpdQueryLifecycle lifecycle;
+  FakeTimeline gpu;
+  AsyncHost host(lifecycle, gpu, 8);
+  host.Begin(kBeginAddress);
+  host.Draw(5);
+  host.End(kEndAddress);
+  CHECK(host.reports[kEndAddress] == kMarker);
+  REQUIRE(gpu.open);
+  // The fence ends the open submission holding the copy and waits for it.
+  host.GuestWrite(kFenceAddress, 1);
+  CHECK(host.reports[kEndAddress] == 5);
+  CHECK(host.reports[kFenceAddress] == 1);
+  CHECK_FALSE(gpu.open);
+  CHECK(gpu.queue.empty());
+  CHECK(host.slots.GetPendingCount() == 0);
+  // Nothing pending: no wait.
+  const int awaits = gpu.awaits;
+  host.GuestWrite(kFenceAddress, 2);
+  CHECK(gpu.awaits == awaits);
+  CHECK_FALSE(host.misuse);
 }

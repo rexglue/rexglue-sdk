@@ -104,4 +104,19 @@ bool AwaitGpuCompletionsUntil(const GpuCompletionQueue& queue, u64 open_submissi
   return true;
 }
 
+/**
+ * Awaits the newest queued submission, then runs what is still queued with completed false, so no
+ * work queued now runs after a later guest-visible write.
+ *
+ * @param await Awaits a submission, ending it first when it is open, and retires the queue.
+ */
+template <typename Await>
+void AwaitAllGpuCompletions(GpuCompletionQueue& queue, Await&& await) {
+  if (queue.empty()) {
+    return;
+  }
+  await(queue.GetNewestSubmission());
+  queue.Cancel();
+}
+
 }  // namespace rex::gpu

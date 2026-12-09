@@ -5012,6 +5012,11 @@ void D3D12CommandProcessor::PollGpuCompletions() {
   CheckSubmissionFence(0);
 }
 
+void D3D12CommandProcessor::AwaitGpuCompletions() {
+  AwaitAllGpuCompletions(gpu_completion_queue_,
+                         [this](u64 submission) { CheckSubmissionFence(submission); });
+}
+
 void D3D12CommandProcessor::WriteGuestOcclusionResult(xenos::DepthSampleCounts* sample_counts,
                                                       u32 samples) {
   if (!sample_counts) {

@@ -457,6 +457,7 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
     if ((1 << scratch_reg) & regs.values[std::to_underlying(xenos::Register::SCRATCH_UMSK)]) {
       u32 scratch_addr = regs.values[std::to_underlying(xenos::Register::SCRATCH_ADDR)];
       u32 mem_addr = scratch_addr + (scratch_reg * 4);
+      AwaitGpuCompletionsBeforeGuestWrite();
       StoreReleaseHost(physical_memory_, mem_addr, value);
     }
   } else {
@@ -1017,6 +1018,7 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
   REX_PROFILE_SCOPE("gpu");
 
   u32 cpu_mask = reader->ReadAndSwap<u32>();
+  AwaitGpuCompletionsBeforeGuestWrite();
   for (int n = 0; n < 6; n++) {
     if (cpu_mask & (1 << n)) {
       if (graphics_system_) {
@@ -1201,6 +1203,7 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
   auto endianness = static_cast<xenos::Endian>(mem_addr & 0x3);
   mem_addr &= ~0x3;
   reg_val = GPUSwap(reg_val, endianness);
+  AwaitGpuCompletionsBeforeGuestWrite();
   StoreRelease(physical_memory_, mem_addr, reg_val);
 
   return true;
@@ -1209,6 +1212,7 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
 bool CommandProcessor::ExecutePacketType3_MEM_WRITE(memory::RingBuffer* reader,
                                                     [[maybe_unused]] u32 packet, u32 count) {
   u32 write_addr = reader->ReadAndSwap<u32>();
+  AwaitGpuCompletionsBeforeGuestWrite();
   for (u32 i = 0; i < count - 1; i++) {
     u32 write_data = reader->ReadAndSwap<u32>();
 
@@ -1276,6 +1280,7 @@ bool CommandProcessor::ExecutePacketType3_COND_WRITE(memory::RingBuffer* reader,
       auto endianness = static_cast<xenos::Endian>(write_reg_addr & 0x3);
       write_reg_addr &= ~0x3;
       write_data = GPUSwap(write_data, endianness);
+      AwaitGpuCompletionsBeforeGuestWrite();
       StoreRelease(physical_memory_, write_reg_addr, write_data);
     } else {
       WriteRegister(write_reg_addr, write_data);
@@ -1313,6 +1318,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
   auto endianness = static_cast<xenos::Endian>(address & 0x3);
   address &= ~0x3;
   data_value = GPUSwap(data_value, endianness);
+  AwaitGpuCompletionsBeforeGuestWrite();
   StoreRelease(physical_memory_, address, data_value);
   return true;
 }
@@ -1339,6 +1345,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
   if (!extents_destination) {
     return true;
   }
+  AwaitGpuCompletionsBeforeGuestWrite();
   memory::copy_and_swap_16_unaligned(extents_destination, extents, rex::CountOf(extents));
   return true;
 }

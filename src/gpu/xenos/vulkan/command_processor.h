@@ -281,6 +281,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   }
   u64 GetGpuCompletedSubmission() const override { return submission_completed_; }
   void PollGpuCompletions() override;
+  void AwaitGpuCompletions() override;
 
   void WriteRegister(u32 index, u32 value) override;
   void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) override;

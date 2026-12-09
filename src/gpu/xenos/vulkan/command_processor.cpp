@@ -4976,6 +4976,11 @@ void VulkanCommandProcessor::PollGpuCompletions() {
   CheckSubmissionFenceAndDeviceLoss(0);
 }
 
+void VulkanCommandProcessor::AwaitGpuCompletions() {
+  AwaitAllGpuCompletions(gpu_completion_queue_,
+                         [this](u64 submission) { CheckSubmissionFenceAndDeviceLoss(submission); });
+}
+
 void VulkanCommandProcessor::WriteGuestOcclusionResult(u32 sample_count_address, u32 samples) {
   auto* sample_counts = GetPhysicalForWrite<xenos::DepthSampleCounts>(
       physical_memory_, sample_count_address, sizeof(xenos::DepthSampleCounts));
