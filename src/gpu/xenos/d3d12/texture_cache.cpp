@@ -22,6 +22,7 @@
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/d3d12/shared_memory.h"
 #include "gpu/xenos/d3d12/texture_cache.h"
+#include "gpu/xenos/texture_border_color.h"
 #include <rex/xenos/texture.h>
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -626,6 +627,7 @@ D3D12TextureCache::SamplerParameters D3D12TextureCache::GetSamplerParameters(
       xenos::ClampModeUsesBorder(parameters.clamp_y) ||
       xenos::ClampModeUsesBorder(parameters.clamp_z)) {
     parameters.border_color = fetch.border_color;
+    parameters.force_bc_w_to_max = fetch.force_bc_w_to_max;
   } else {
     parameters.border_color = xenos::BorderColor::k_ABGR_Black;
   }
@@ -710,33 +712,9 @@ void D3D12TextureCache::WriteSampler(SamplerParameters parameters,
   // LOD biasing is performed in shaders.
   desc.MipLODBias = 0.0f;
   desc.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
-  switch (parameters.border_color) {
-    case xenos::BorderColor::k_ABGR_White:
-      desc.BorderColor[0] = 1.0f;
-      desc.BorderColor[1] = 1.0f;
-      desc.BorderColor[2] = 1.0f;
-      desc.BorderColor[3] = 1.0f;
-      break;
-    case xenos::BorderColor::k_ACBYCR_Black:
-      desc.BorderColor[0] = 0.5f;
-      desc.BorderColor[1] = 0.0f;
-      desc.BorderColor[2] = 0.5f;
-      desc.BorderColor[3] = 0.0f;
-      break;
-    case xenos::BorderColor::k_ACBCRY_Black:
-      desc.BorderColor[0] = 0.0f;
-      desc.BorderColor[1] = 0.5f;
-      desc.BorderColor[2] = 0.5f;
-      desc.BorderColor[3] = 0.0f;
-      break;
-    default:
-      REX_ASSERT(parameters.border_color == xenos::BorderColor::k_ABGR_Black);
-      desc.BorderColor[0] = 0.0f;
-      desc.BorderColor[1] = 0.0f;
-      desc.BorderColor[2] = 0.0f;
-      desc.BorderColor[3] = 0.0f;
-      break;
-  }
+  const std::array<f32, 4> border_color =
+      GetTextureBorderColor(parameters.border_color, parameters.force_bc_w_to_max != 0);
+  std::memcpy(desc.BorderColor, border_color.data(), sizeof(desc.BorderColor));
   desc.MinLOD = static_cast<f32>(parameters.mip_min_level);
   if (parameters.mip_base_map) {
     desc.MaxLOD = desc.MinLOD;
