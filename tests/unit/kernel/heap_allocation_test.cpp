@@ -1057,6 +1057,62 @@ REX_TEST_CASE("A physical view commit in the 0xE0000000 view invalidates its pag
   CHECK(u64{invalidations.start} + invalidations.length >= u64{physical} + kViewRangeSize);
 }
 
+namespace {
+
+/** Allocates in the 0xA0000000 view and counts the invalidations the allocation runs. */
+Invalidations CountAllocInvalidations(u32* out_address, u32* out_physical) {
+  auto& memory = GetTestMemory();
+  auto* view = static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
+  REQUIRE(view != nullptr);
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  u32 address = 0;
+  const bool allocated = view->Alloc(kViewRangeSize, kViewRangeSize, kViewReserveCommit,
+                                     kViewReadWrite, true, &address);
+  memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+  REQUIRE(allocated);
+  *out_address = address;
+  *out_physical = view->GetPhysicalAddress(address);
+  CHECK(view->Release(address));
+  return invalidations;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A physical allocation invalidates the pages it commits", "[kernel][physical]") {
+  u32 address = 0;
+  u32 physical = 0;
+  const Invalidations seen = CountAllocInvalidations(&address, &physical);
+  CHECK(seen.count == 1);
+  CHECK(seen.start == physical);
+  CHECK(seen.length == kViewRangeSize);
+}
+
+REX_TEST_CASE("A fixed commit over a decommitted page invalidates only that page",
+              "[kernel][physical]") {
+  auto& memory = GetTestMemory();
+  auto* view = static_cast<rex::kernel::PhysicalHeap*>(memory.LookupHeap(0xA0000000));
+  REQUIRE(view != nullptr);
+  u32 address = 0;
+  REQUIRE(view->Alloc(2 * kViewRangeSize, kViewRangeSize, kViewReserveCommit, kViewReadWrite, true,
+                      &address));
+  const rex::ScopeGuard cleanup([&] { view->Release(address); });
+  REQUIRE(view->Decommit(address + kViewRangeSize, kViewRangeSize));
+
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  const bool committed = view->AllocFixed(address, 2 * kViewRangeSize, kViewRangeSize,
+                                          rex::kernel::kMemoryAllocationCommit, kViewReadWrite);
+  memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+  REQUIRE(committed);
+  // The first page stayed committed, so its GPU data stays valid.
+  CHECK(invalidations.count == 1);
+  CHECK(invalidations.start == view->GetPhysicalAddress(address) + kViewRangeSize);
+  CHECK(invalidations.length == kViewRangeSize);
+}
+
 REX_TEST_CASE("A protect to read write keeps the other watched host pages of its page read only",
               "[kernel][physical]") {
   CachedViewRange range;
