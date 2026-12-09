@@ -131,6 +131,19 @@ class ShaderInterpreter {
   const std::array<f32, 4> GetFloatConstant(u32 address, bool is_relative,
                                             bool relative_address_is_a0) const;
 
+  bool RoundsTowardZero() const {
+    return shader_type_ == xenos::ShaderType::kVertex && alu_precision_.round_toward_zero;
+  }
+  /** Guest ALU sums and products, rounded toward zero with alu_round_toward_zero. */
+  f32 AluAdd(f32 a, f32 b) const;
+  f32 AluSubtract(f32 a, f32 b) const;
+  f32 AluMultiply(f32 a, f32 b) const;
+  /**
+   * RCP, RSQ, SQRT, EXP or LOG: the console's estimate with alu_exact_scalar_estimates in vertex
+   * shaders, otherwise the host result rounded to 21 mantissa bits.
+   */
+  f32 AluScalarEstimate(alu::ScalarEstimateOp op, f32 value) const;
+
   void ExecuteALUInstruction(xenos::ucode::AluInstruction instr);
   void StoreFetchResult(u32 dest, bool is_dest_relative, u32 swizzle, const f32* value);
   void ExecuteVertexFetchInstruction(xenos::ucode::VertexFetchInstruction instr);
@@ -142,6 +155,8 @@ class ShaderInterpreter {
 
   xenos::ShaderType shader_type_ = xenos::ShaderType::kVertex;
   const u32* ucode_ = nullptr;
+  /** Taken from GetAluPrecision when execution starts. */
+  alu::Precision alu_precision_;
 
   f32 temp_registers_[xenos::kMaxShaderTempRegisters][4];
 

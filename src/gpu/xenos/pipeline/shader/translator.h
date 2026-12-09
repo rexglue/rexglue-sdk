@@ -87,6 +87,8 @@ class REX_GPU_XENOS_API ShaderTranslator : public rex::NonCopyable {
    * vector mask, so such an instruction is never a MAD with a c# addend to all of eA.
    */
   bool CanStoreScalarMemExportAddress() const { return unknown_memexport_streams_written_; }
+  /** Address of the fetch or ALU instruction being translated. */
+  u32 GetCurrentInstructionAddress() const { return instruction_address_; }
 
   bool IsVertexShader() const { return GetCurrentShader().GetType() == xenos::ShaderType::kVertex; }
   bool IsPixelShader() const { return GetCurrentShader().GetType() == xenos::ShaderType::kPixel; }
@@ -155,6 +157,8 @@ class REX_GPU_XENOS_API ShaderTranslator : public rex::NonCopyable {
   bool memexport_console_conversion_ = false;
 
   u32 cf_index_ = 0;
+
+  u32 instruction_address_ = 0;
 
   xenos::ucode::VertexFetchInstruction previous_vfetch_full_;
 };

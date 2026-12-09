@@ -32,6 +32,7 @@
 #include <rex/bit.h>
 #include <rex/string/text.h>
 #include <rex/types.h>
+#include "gpu/xenos/pipeline/shader/alu_precision.h"
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
@@ -521,6 +522,13 @@ constexpr u32 GetScalarOperandBSwizzleSlot(u32 vector_operand_count,
 REX_GPU_XENOS_API void SetScalarBFromZWith3SrcVector(bool enabled);
 REX_GPU_XENOS_API bool IsScalarBFromZWith3SrcVector();
 
+/**
+ * Process wide shader ALU precision from the gpu.xenos.alu_* settings, read by the shader
+ * translators and the shader interpreter. All off by default.
+ */
+REX_GPU_XENOS_API void SetAluPrecision(const alu::Precision& precision);
+REX_GPU_XENOS_API alu::Precision GetAluPrecision();
+
 class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
  public:
   /**
@@ -835,6 +843,21 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
     return !DoesKillPixels() && !IsDepthWritten() && !GetMemExportEMWritten();
   }
 
+  /**
+   * Reports whether the result of the vector or the scalar operation of the ALU instruction at the
+   * address may reach a vertex fetch index, the address register, a memory export, a floor, trunc
+   * or frc operand, or the position's Z or W, where rounding it differently may change the outcome
+   * by a whole unit or clip a whole primitive. Vertex shaders only.
+   */
+  bool IsAluVectorResultRoundingSensitive(u32 address) const {
+    return address < alu_rounding_sensitive_results_.size() &&
+           (alu_rounding_sensitive_results_[address] & 0b01);
+  }
+  bool IsAluScalarResultRoundingSensitive(u32 address) const {
+    return address < alu_rounding_sensitive_results_.size() &&
+           (alu_rounding_sensitive_results_[address] & 0b10);
+  }
+
   /** Mask of color render targets written on any execution path. */
   u32 GetWritesColorTargets() const { return writes_color_targets_; }
   bool IsColorTargetWritten(u32 i) const {
@@ -911,6 +934,11 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   bool memexport_stream_unknown_ = false;
   std::map<u32, u32> memexport_multiplier_constants_;
   bool memexport_multiplier_unknown_ = false;
+  /**
+   * Per instruction address, bit 0 for the vector and bit 1 for the scalar operation, see
+   * IsAluVectorResultRoundingSensitive.
+   */
+  std::vector<u8> alu_rounding_sensitive_results_;
 
   std::unordered_map<u64, std::unique_ptr<Translation>> translations_;
 
@@ -941,6 +969,7 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   bool vfetch_full_fetched_with_vertex_index_ = false;
   u32 vfetch_full_exec_cf_index_ = 0;
   bool vfetch_full_exec_is_unconditional_ = false;
+  void GatherAluRoundingSensitivity();
 };
 
 }  // namespace rex::gpu
