@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <array>
 #include <span>
 #include <string>
 #include <string_view>
@@ -79,6 +80,11 @@ class REX_KERNEL_API GuestModule {
    * @return The guest address, 0 by default.
    */
   virtual u32 GetExportTableAddress() const { return 0; }
+
+  /**
+   * Returns the section digest of the image, all 0 when it has none.
+   */
+  virtual std::array<u8, 0x14> GetSectionDigest() const { return {}; }
 
   /** Returns the RVA of the PDATA table in the exception data directory, 0 by default. */
   virtual u32 GetExceptionDirectoryRVA() const { return 0; }
@@ -223,6 +229,8 @@ class REX_KERNEL_API XEXModule : public GuestModule {
    * @return The guest address, 0 when the image has none.
    */
   u32 GetExportTableAddress() const override;
+
+  std::array<u8, 0x14> GetSectionDigest() const override;
 
   u32 GetExceptionDirectoryRVA() const override;
   u32 GetExceptionDirectorySize() const override;

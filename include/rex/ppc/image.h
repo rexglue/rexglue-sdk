@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <array>
 #include <span>
 #include <cstddef>
 #include <cstdint>
@@ -86,6 +87,9 @@ struct PPCImage {
       nullptr; /**< Set by codegen to the generated recompiled code. */
   /** Set by codegen to the argument registers each function reads, ended by address 0. */
   const PPCCallUsage* call_usage = nullptr;
+  /** Set by codegen to the section digest of the executable it was built from. All 0 when it has
+   * none. */
+  std::array<u8, 0x14> section_digest{};
 };
 
 /** An embedded metadata asset found by path. */

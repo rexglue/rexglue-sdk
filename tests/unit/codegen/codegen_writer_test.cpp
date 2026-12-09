@@ -59,11 +59,13 @@ struct WriterFixture {
   StubModule module;
   std::unique_ptr<CodegenContext> ctx;
 
-  explicit WriterFixture(std::string_view name, u32 function_count = kFunctionCount)
+  explicit WriterFixture(std::string_view name, u32 function_count = kFunctionCount,
+                         const std::array<u8, 0x14>& section_digest = {})
       : folder(std::string("rexglue_writer_") + std::string(name) + "_"),
         root(folder.path),
         data(BuildBlrBinary(function_count)) {
     module.Load(kBaseAddress, data.data(), data.size());
+    module.SetSectionDigest(section_digest);
 
     RecompilerConfig config;
     config.project_name = "testproj";
@@ -154,6 +156,27 @@ REX_TEST_CASE("Second write with unchanged inputs writes nothing", "[codegen][co
   CHECK(second.GetWrittenFiles().empty());
   CHECK(second.GetUnchangedFiles().size() == first.GetWrittenFiles().size());
   CHECK(second.GetDeletedFiles().empty());
+}
+
+REX_TEST_CASE("The init file holds the section digest of the binary", "[codegen]") {
+  std::array<u8, 0x14> digest{};
+  for (size_t i = 0; i < digest.size(); ++i) {
+    digest[i] = static_cast<u8>(i + 1);
+  }
+  WriterFixture with("digest", kFunctionCount, digest);
+  CodegenWriter with_writer(*with.ctx);
+  REQUIRE(with_writer.Write(false));
+  const auto with_init = ReadText(with.GetOutputDir() / "testproj_init.cpp");
+  CHECK(with_init.find(".section_digest = {0x01, 0x02,") != std::string::npos);
+  CHECK(with_init.find("0x13, 0x14},") != std::string::npos);
+
+  WriterFixture without("no_digest");
+  CodegenWriter without_writer(*without.ctx);
+  REQUIRE(without_writer.Write(false));
+  const auto without_init = ReadText(without.GetOutputDir() / "testproj_init.cpp");
+  CHECK(without_init.find(".section_digest = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, "
+                          "0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, "
+                          "0x00},") != std::string::npos);
 }
 
 REX_TEST_CASE("Unchanged files keep their modification time", "[codegen][codegen_writer]") {

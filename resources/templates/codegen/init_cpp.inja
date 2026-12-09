@@ -30,6 +30,7 @@ const rex::ppc::PPCImage kPPCImageConfig = {
     },
     .recompiled_code = [] { return REX_RECOMPILED_CODE(); },
     .call_usage = kPPCCallUsage,
+    .section_digest = {{ section_digest }},
 };
 
 const PPCFuncMapping kPPCFuncMappings[] = {

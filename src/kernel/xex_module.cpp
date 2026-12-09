@@ -79,6 +79,10 @@ u32 XEXModule::GetImageSize() const {
   return total;
 }
 
+std::array<u8, 0x14> XEXModule::GetSectionDigest() const {
+  return GetImage().GetSecurity().section_digest;
+}
+
 u32 XEXModule::GetExportAddress(u16 ordinal) const {
   if (const u32 table_address = image_->GetSecurity().export_table) {
     auto export_table = GetAddressSpace()->TranslateVirtual<const XEXExportTable*>(table_address);

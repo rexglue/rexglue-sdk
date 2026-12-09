@@ -102,6 +102,13 @@ nlohmann::json BuildTemplateData(const rex::codegen::CodegenContext& ctx,
     });
   }
 
+  const auto section_digest = ctx.GetBinary().GetSectionDigest();
+  std::string section_digest_text = "{";
+  for (size_t i = 0; i < section_digest.size(); ++i) {
+    section_digest_text += std::format("{}0x{:02X}", i ? ", " : "", section_digest[i]);
+  }
+  section_digest_text += "}";
+
   nlohmann::json config_flags = {
       {"skip_lr", cfg.skip_lr},
       {"ctr_as_local", cfg.ctr_as_local_variable},
@@ -130,6 +137,7 @@ nlohmann::json BuildTemplateData(const rex::codegen::CodegenContext& ctx,
       {"config_flags", config_flags},
       {"functions", functions_json},
       {"call_usage", call_usage_json},
+      {"section_digest", section_digest_text},
       {"recomp_files", nlohmann::json::array()},
   };
 }
