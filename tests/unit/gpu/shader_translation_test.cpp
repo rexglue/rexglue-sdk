@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -139,6 +140,7 @@ void CheckSameAnalysis(const CountedShader& a, const CountedShader& b) {
   CHECK(a.GetWritesColorTargets() == b.GetWritesColorTargets());
   CHECK(a.HasTextureFetchInstructionResults() == b.HasTextureFetchInstructionResults());
   CHECK(a.GetMemExportStreamConstants() == b.GetMemExportStreamConstants());
+  CHECK(a.HasUnknownMemExportStream() == b.HasUnknownMemExportStream());
   CHECK(a.GetMemExportEMWritten() == b.GetMemExportEMWritten());
   CHECK(a.GetMemExportEMPotentiallyWrittenBeforeEnd() ==
         b.GetMemExportEMPotentiallyWrittenBeforeEnd());
@@ -217,6 +219,10 @@ REX_TEST_CASE("Analysis gives the same results with and without the ucode disass
   const auto fetch = FetchProgram(2);
   programs.push_back(
       {rex::xenos::ShaderType::kPixel, {fetch.begin(), fetch.end()}, std::endian::big});
+  programs.push_back(
+      {rex::xenos::ShaderType::kVertex,
+       rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kAddressRelative),
+       std::endian::native});
   programs.push_back({rex::xenos::ShaderType::kVertex, ControlFlowProgram(), std::endian::native});
 
   rex::string::StringBuffer disasm;
@@ -284,5 +290,32 @@ REX_TEST_CASE("AnalyzeUcode disassembles only for a dump path or the GPU dev log
     shader.AnalyzeUcode(disasm, rex::string::PathToUTF8(dump_folder.path), false);
     REQUIRE(shader.IsUcodeAnalyzed());
     CHECK_FALSE(shader.GetUcodeDisassembly().empty());
+  }
+}
+
+REX_TEST_CASE("An eA write without a c# addend marks the memexport stream unknown",
+              "[gpu][shader][memexport]") {
+  using rex::test::SecondMemExportStream;
+  struct Case {
+    SecondMemExportStream second;
+    std::set<rex::u32> constants;
+    bool unknown;
+  };
+  const Case cases[] = {
+      {SecondMemExportStream::kConstant, {5, 6}, false},
+      {SecondMemExportStream::kAddressRelative, {5}, true},
+      {SecondMemExportStream::kTemp, {5}, true},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(std::to_underlying(c.second));
+    const auto ucode = rex::test::BuildMemExportVertexUcode(c.second);
+    CountedShader shader(rex::xenos::ShaderType::kVertex, 4, ucode.data(), ucode.size(),
+                         std::endian::native);
+    rex::string::StringBuffer disasm;
+    shader.AnalyzeUcode(disasm, {});
+    REQUIRE(shader.IsUcodeAnalyzed());
+    CHECK(shader.GetMemExportEMWritten() == 0b1);
+    CHECK(shader.GetMemExportStreamConstants() == c.constants);
+    CHECK(shader.HasUnknownMemExportStream() == c.unknown);
   }
 }

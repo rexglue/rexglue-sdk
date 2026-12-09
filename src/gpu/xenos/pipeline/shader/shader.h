@@ -734,6 +734,8 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
 
   /** The c# registers used as the addend in MAD operations to eA. */
   const std::set<u32>& GetMemExportStreamConstants() const { return memexport_stream_constants_; }
+  /** Whether an eA write is not a MAD with a c# addend, so its stream is unknown on the CPU. */
+  bool HasUnknownMemExportStream() const { return memexport_stream_unknown_; }
 
   const std::set<u32>& GetLabelAddresses() const { return label_addresses_; }
 
@@ -866,6 +868,7 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
    */
   u8 memexport_em_potentially_written_before_end_ = 0;
   std::set<u32> memexport_stream_constants_;
+  bool memexport_stream_unknown_ = false;
 
   std::unordered_map<u64, std::unique_ptr<Translation>> translations_;
 

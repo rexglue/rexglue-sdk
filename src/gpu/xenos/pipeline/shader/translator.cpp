@@ -484,6 +484,7 @@ void Shader::GatherALUInstructionInformation(const AluInstruction& op, u32 exec_
     if (memexport_stream_constant != UINT32_MAX) {
       memexport_stream_constants_.insert(memexport_stream_constant);
     } else {
+      memexport_stream_unknown_ = true;
       REXGPU_ERROR(
           "ShaderTranslator::GatherALUInstructionInformation: Couldn't extract "
           "memexport stream constant index");
