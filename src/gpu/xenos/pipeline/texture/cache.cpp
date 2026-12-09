@@ -159,10 +159,16 @@ void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled) 
       scaled_resolve_pages_[i] |= add_bits;
       scaled_resolve_pages_l2_[i >> 6] |= UINT64_C(1) << (i & 63);
     }
-    // Shared memory no longer holds an earlier resolve here. A mirrored one is recorded after.
+    // Shared memory no longer holds an earlier resolve here. A mirrored one is recorded after,
+    // and then shared memory holds both, so the dropped extent is kept for it.
+    scaled_resolve_dropped_page_first_ = UINT32_MAX;
+    scaled_resolve_dropped_page_last_ = 0;
     for (auto it = scaled_resolve_extents_.begin();
          it != scaled_resolve_extents_.end() && it->first <= page_last;) {
       if (it->second >= page_first) {
+        scaled_resolve_dropped_page_first_ =
+            std::min(scaled_resolve_dropped_page_first_, it->first);
+        scaled_resolve_dropped_page_last_ = std::max(scaled_resolve_dropped_page_last_, it->second);
         it = scaled_resolve_extents_.erase(it);
       } else {
         ++it;
@@ -183,13 +189,31 @@ void TextureCache::MarkScaledResolveMirrored(u32 start_unscaled, u32 length_unsc
   u32 page_first = start_unscaled >> 12;
   u32 page_last = (start_unscaled + length_unscaled - 1) >> 12;
   auto watch_lock = GetSharedMemory().AcquireLock();
+  // A resolve over part of an earlier mirrored one, like the next level of a downsampling chain,
+  // leaves shared memory holding both, so a CPU write into either unmarks both.
+  if (scaled_resolve_dropped_page_first_ <= page_last &&
+      scaled_resolve_dropped_page_last_ >= page_first) {
+    page_first = std::min(page_first, scaled_resolve_dropped_page_first_);
+    page_last = std::max(page_last, scaled_resolve_dropped_page_last_);
+  }
+  scaled_resolve_dropped_page_first_ = UINT32_MAX;
+  scaled_resolve_dropped_page_last_ = 0;
+  // Records left over the extent are merged into it.
+  for (auto it = scaled_resolve_extents_.begin();
+       it != scaled_resolve_extents_.end() && it->first <= page_last;) {
+    if (it->second >= page_first) {
+      page_first = std::min(page_first, it->first);
+      page_last = std::max(page_last, it->second);
+      it = scaled_resolve_extents_.erase(it);
+    } else {
+      ++it;
+    }
+  }
   // Past the limit, a CPU write unmarks only the pages it writes, as without records.
   if (scaled_resolve_extents_.size() >= kMaxScaledResolveExtents) {
     scaled_resolve_extents_.clear();
   }
-  // Resolves to one address with different sizes, like a downsampling chain, keep the largest.
-  auto extent = scaled_resolve_extents_.try_emplace(page_first, page_last);
-  extent.first->second = std::max(extent.first->second, page_last);
+  scaled_resolve_extents_.emplace(page_first, page_last);
 }
 
 u32 TextureCache::GuestToHostSwizzle(u32 guest_swizzle, u32 host_format_swizzle) {

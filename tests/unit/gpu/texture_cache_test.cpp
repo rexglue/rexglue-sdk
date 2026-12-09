@@ -492,7 +492,49 @@ REX_TEST_CASE_METHOD(Fixture, "A CPU write into part of a scaled resolve only un
   CHECK(cache.IsRangeScaledResolved(rest, texture_bytes - 4096));
 }
 
-REX_TEST_CASE_METHOD(Fixture, "Mirrored resolves at one address keep the largest",
+REX_TEST_CASE_METHOD(
+    Fixture, "A mirrored resolve over part of an earlier mirrored one keeps the whole extent",
+    "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared, 2, 2);
+  const rex::u32 address = TextureAddress(0);
+
+  // In the order of a resolve with a mirror: marked as resolved, then recorded as mirrored.
+  cache.MarkRangeAsResolved(address, 4 * 4096);
+  cache.MarkScaledResolveMirrored(address, 4 * 4096);
+  // A smaller one at the same address, like the next level of a downsampling chain.
+  cache.MarkRangeAsResolved(address, 4096);
+  SECTION("Mirrored") {
+    cache.MarkScaledResolveMirrored(address, 4096);
+    // An unrelated resolve elsewhere stays marked.
+    cache.MarkRangeAsResolved(address + 8 * 4096, 4096);
+
+    WriteFromCpu(shared, address + 3 * 4096, 16);
+    CHECK_FALSE(cache.IsRangeScaledResolved(address, 4 * 4096));
+    CHECK(cache.IsRangeScaledResolved(address + 8 * 4096, 4096));
+    // The record is gone: a new partial write does not reach further.
+    cache.MarkRangeAsResolved(address, 4 * 4096);
+    WriteFromCpu(shared, address, 16);
+    CHECK(cache.IsRangeScaledResolved(address + 4096, 3 * 4096));
+  }
+  SECTION("Not mirrored") {
+    // Shared memory lacks the smaller one, so a write into the rest only unmarks its page.
+    WriteFromCpu(shared, address + 3 * 4096, 16);
+    CHECK(cache.IsRangeScaledResolved(address, 3 * 4096));
+    CHECK_FALSE(cache.IsRangeScaledResolved(address + 3 * 4096, 4096));
+    // The dropped record is not restored by a later mirrored resolve elsewhere.
+    cache.MarkRangeAsResolved(address + 8 * 4096, 4096);
+    cache.MarkScaledResolveMirrored(address + 8 * 4096, 4096);
+    WriteFromCpu(shared, address + 8 * 4096, 16);
+    CHECK(cache.IsRangeScaledResolved(address, 3 * 4096));
+  }
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Mirrored resolves next to each other stay separate",
                      "[gpu][texture_cache][resolution_scale]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
@@ -502,20 +544,14 @@ REX_TEST_CASE_METHOD(Fixture, "Mirrored resolves at one address keep the largest
   TestTextureCache cache(registers, settings, shared, 2, 2);
   const rex::u32 address = TextureAddress(0);
 
-  cache.MarkRangeAsResolved(address, 4 * 4096);
-  cache.MarkScaledResolveMirrored(address, 4 * 4096);
-  // A smaller one at the same address, like the next level of a downsampling chain.
-  cache.MarkScaledResolveMirrored(address, 4096);
-  // An unrelated resolve elsewhere stays marked.
-  cache.MarkRangeAsResolved(address + 8 * 4096, 4096);
-
+  cache.MarkRangeAsResolved(address, 2 * 4096);
+  cache.MarkScaledResolveMirrored(address, 2 * 4096);
+  cache.MarkRangeAsResolved(address + 2 * 4096, 2 * 4096);
+  cache.MarkScaledResolveMirrored(address + 2 * 4096, 2 * 4096);
   WriteFromCpu(shared, address + 3 * 4096, 16);
-  CHECK_FALSE(cache.IsRangeScaledResolved(address, 4 * 4096));
-  CHECK(cache.IsRangeScaledResolved(address + 8 * 4096, 4096));
-  // The record is gone: a new partial write does not reach further.
-  cache.MarkRangeAsResolved(address, 4 * 4096);
-  WriteFromCpu(shared, address, 16);
-  CHECK(cache.IsRangeScaledResolved(address + 4096, 3 * 4096));
+  CHECK_FALSE(cache.IsRangeScaledResolved(address + 2 * 4096, 2 * 4096));
+  CHECK(cache.IsRangeScaledResolved(address, 4096));
+  CHECK(cache.IsRangeScaledResolved(address + 4096, 4096));
 }
 
 REX_TEST_CASE("Scaled mip generation and resolve mirroring are off unless set",

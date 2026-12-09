@@ -83,7 +83,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   /**
    * Records that the shared memory buffer also holds the output of a scaled resolve, scaled down,
    * so a CPU write into any of it unmarks all of it and textures over it load from shared memory.
-   * A later resolve over it drops the record.
+   * A later resolve over it drops the record, unless that resolve is mirrored too: the record then
+   * covers both. Called after MarkRangeAsResolved of the same resolve.
    */
   void MarkScaledResolveMirrored(u32 start_unscaled, u32 length_unscaled);
   /** Allocates the memory backing the range in the scaled resolve address space. */
@@ -566,6 +567,12 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    */
   std::map<u32, u32> scaled_resolve_extents_;
   static constexpr size_t kMaxScaledResolveExtents = 4096;
+  /**
+   * First and last page of the records the latest resolve dropped, first above last for none, for
+   * MarkScaledResolveMirrored of that resolve to restore. Under the watch lock.
+   */
+  u32 scaled_resolve_dropped_page_first_ = UINT32_MAX;
+  u32 scaled_resolve_dropped_page_last_ = 0;
 
   SharedMemory::GlobalWatchHandle scaled_resolve_global_watch_handle_ = nullptr;
 
