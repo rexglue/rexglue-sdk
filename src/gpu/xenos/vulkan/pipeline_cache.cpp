@@ -51,6 +51,7 @@
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/geometry_shader_distances.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
+#include "gpu/xenos/vulkan/rendering_attachments.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/tessellation_glsl.h"
 #include <rex/xenos/format.h>
@@ -3154,7 +3155,8 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
             static_cast<VkColorComponentFlags>(color_rt.color_write_mask);
       }
     }
-    color_blend_state.attachmentCount = 32 - rex::lzcnt(color_rts_used);
+    color_blend_state.attachmentCount =
+        GetRenderingColorAttachmentCount(description.render_pass_key.depth_and_color_used);
     color_blend_state.pAttachments = color_blend_attachments;
   }
 
@@ -3191,15 +3193,14 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
     pipeline_rendering_create_info.pNext = nullptr;
     pipeline_rendering_create_info.viewMask = 0;
 
-    u32 color_attachment_count = 0;
     const auto& key = description.render_pass_key;
+    u32 color_attachment_count = GetRenderingColorAttachmentCount(key.depth_and_color_used);
     xenos::ColorRenderTargetFormat color_formats[] = {
         key.color_0_view_format, key.color_1_view_format, key.color_2_view_format,
         key.color_3_view_format};
-    for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    for (u32 i = 0; i < color_attachment_count; ++i) {
       if (key.depth_and_color_used & (1 << (1 + i))) {
         color_attachment_formats[i] = render_target_cache_.GetColorVulkanFormat(color_formats[i]);
-        color_attachment_count = i + 1;
       }
     }
     pipeline_rendering_create_info.colorAttachmentCount = color_attachment_count;
