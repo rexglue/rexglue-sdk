@@ -6,8 +6,10 @@
  * Released under the BSD license - see LICENSE in the root for more details. *
  ******************************************************************************
  *
- * @modified    Rien Gupta, 2026 - Shader code steps of the console scalar estimates and toward
- *              zero sums and products, shared by the shader translators
+ * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+ *
+ * @modified    Rien Gupta, 2026 - Moved the shader code steps of the console scalar estimates
+ *              and toward zero sums and products out of the shader translators
  */
 
 #pragma once

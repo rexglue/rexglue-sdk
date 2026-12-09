@@ -2,12 +2,14 @@
  ******************************************************************************
  * Xenia : Xbox 360 Emulator Research Project                                 *
  ******************************************************************************
- * Copyright 2020 Ben Vanik. All rights reserved.                             *
+ * Copyright 2022 Ben Vanik. All rights reserved.                             *
  * Released under the BSD license - see LICENSE in the root for more details. *
  ******************************************************************************
  *
- * @modified    Rien Gupta, 2026 - Console scalar estimates and toward zero sums and products of
- *              the shader ALU
+ * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+ *
+ * @modified    Rien Gupta, 2026 - Moved the console scalar estimates and toward zero sums and
+ *              products of the shader ALU out of the shader interpreter
  */
 
 #pragma once
