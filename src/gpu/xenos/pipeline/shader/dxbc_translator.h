@@ -19,6 +19,7 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/format/dxbc.h"
+#include "gpu/xenos/pipeline/shader/alu_precision.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
@@ -1081,6 +1082,25 @@ class DXBCShaderTranslator : public ShaderTranslator {
    * @param mantissa_bits The mantissa bits to keep, 1 to 22.
    */
   void ReduceFloatPrecision(const dxbc::Dest& dest, const dxbc::Src& value, u32 mantissa_bits);
+
+  /** Emits the shared ALU precision code steps into new system temps, see alu_precision_code.h. */
+  class ALUCodeEmitter;
+  /** Whether sums and products of the current ALU operation round toward zero. */
+  bool RoundsTowardZero() const {
+    return alu_precision_.round_toward_zero && IsVertexShader() &&
+           (alu_precision_.all_vertex_results || alu_result_rounding_sensitive_);
+  }
+  /** Writes a guest ALU sum or product to dest, see RoundsTowardZero. */
+  void EmitALUAdd(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
+  void EmitALUMultiply(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
+  /** Writes a - floor(a) to dest, see RoundsTowardZero. */
+  void EmitALUFraction(const dxbc::Dest& dest, const dxbc::Src& a);
+  /**
+   * Writes RCP, RSQ, SQRT, EXP or LOG of a float to ps: the console's estimate with
+   * alu_exact_scalar_estimates for vertex shader results it applies to, otherwise the host result
+   * rounded to 21 mantissa bits.
+   */
+  void EmitScalarEstimate(alu::ScalarEstimateOp op, const dxbc::Src& value);
   void ProcessScalarAluOperation(const ParsedALUInstruction& instr,
                                  u8 memexport_em_potentially_written_before,
                                  bool& predicate_written);
@@ -1203,6 +1223,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   u32 system_temp_count_current_;
   u32 system_temp_count_max_;
+
+  /** Taken from GetAluPrecision when the translation starts. */
+  alu::Precision alu_precision_;
+  /** Whether the result of the ALU operation being translated may reach a sensitive use. */
+  bool alu_result_rounding_sensitive_;
+  /** Whether the immediate constant buffer of the estimate coefficients is declared. */
+  bool estimate_coefficients_used_;
 
   u32 system_temp_position_;
   u32 system_temp_point_size_edge_flag_kill_vertex_;

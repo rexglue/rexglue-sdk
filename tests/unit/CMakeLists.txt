@@ -391,6 +391,7 @@ if (REXGLUE_GPU_D3D12)
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_om.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/render_target/edram_dump_shader_dxbc.cpp
             ${_dxbc_checksum}
+            gpu/alu_precision_dxbc_test.cpp
             gpu/dxbc_translator_test.cpp
             gpu/edram_dump_shader_dxbc_test.cpp
             gpu/dxbc_pwl_gamma_test.cpp

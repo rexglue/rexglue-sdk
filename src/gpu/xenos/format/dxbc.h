@@ -623,6 +623,8 @@ enum class OperandType : u8 {
   kSampler = 6,
   kResource = 7,
   kConstantBuffer = 8,
+  /** Declared with CustomDataClass::kDclImmediateConstantBuffer, 4 dwords per row. */
+  kImmediateConstantBuffer = 9,
   kLabel = 10,
   kInputPrimitiveID = 11,
   kOutputDepth = 12,
@@ -973,6 +975,9 @@ struct Src : OperandAddress {
   }
   static Src CB(DclT, u32 id, u32 lower_bound, u32 upper_bound) {
     return Src(OperandType::kConstantBuffer, kXYZW, id, lower_bound, upper_bound);
+  }
+  static Src ICB(Index row, u32 swizzle = kXYZW) {
+    return Src(OperandType::kImmediateConstantBuffer, swizzle, row);
   }
   static Src Label(u32 index) { return Src(OperandType::kLabel, kXXXX, index); }
   static Src VPrim() { return Src(OperandType::kInputPrimitiveID, kXXXX); }
