@@ -74,6 +74,15 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
                         u32& x_blocks, u32& y_blocks, u32& z_blocks);
 
 /**
+ * Chooses where GetPackedMipOffset places the tail levels of 2x1 textures: along Y like other wide
+ * textures (the default, as XGraphics does), or along X like square textures. Process wide, set
+ * before textures are created.
+ */
+void SetPackedMip2x1AlongX(bool along_x);
+/** Returns whether the tail levels of 2x1 textures are placed along X. */
+bool IsPackedMip2x1AlongX();
+
+/**
  * Memory layout of a texture in guest memory.
  *
  * Array layers and levels are aligned to 4 KB and linear rows to 256 bytes. With packed mips,

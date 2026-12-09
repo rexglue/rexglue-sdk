@@ -273,6 +273,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.direct_host_resolve` | `bool` | `false` |  | Resolve from host render targets to shared memory when possible. |
 | `gpu.xenos.texture_3d_to_2d` | `bool` | `true` |  | Sample 3D textures as 2D textures. |
 | `gpu.xenos.resolution_scale_mips` | `bool` | `false` |  | With draw resolution scaling, generate the mips of a scaled texture from its base level where the title did not resolve into them, instead of loading memory no resolve wrote. Levels the title resolved still load, and each generated level is made from the one above it. A texture that is also fetched signed in a different host format loads its mips instead, as they are made in the unsigned format. Only on hosts whose format supports it (Vulkan blits, D3D12 typed unordered access stores). |
+| `gpu.xenos.texture_packed_mip_2x1_along_x` | `bool` | `false` | requires restart | Place the packed mip tail levels of 2x1 textures along X like square textures, instead of along Y where the XDK's XGraphics library puts them. Off matches XGraphics. |
 
 ### gpu.vulkan
 

@@ -351,3 +351,30 @@ REX_TEST_CASE("An unpacked level 0 strides layers by its own height and depth", 
       DataDimension::k3D, 1, 16, 16, 9, true, TextureFormat::k_8_8_8_8, false, true, 0);
   CHECK(volume.base.array_layer_stride_bytes == 32 * 32 * 4 * 12);
 }
+
+REX_TEST_CASE("The tail levels of a 2x1 texture go along Y unless placed along X",
+              "[gpu][texture]") {
+  using rex::xenos::TextureFormat;
+  rex::u32 x = 0;
+  rex::u32 y = 0;
+  rex::u32 z = 0;
+  REQUIRE_FALSE(rex::xenos::IsPackedMip2x1AlongX());
+  REQUIRE(rex::xenos::GetPackedMipOffset(2, 1, 1, TextureFormat::k_8_8_8_8, 0, x, y, z));
+  CHECK(x == 0);
+  CHECK(y == 16);
+  REQUIRE(rex::xenos::GetPackedMipOffset(4, 1, 1, TextureFormat::k_8_8_8_8, 1, x, y, z));
+  CHECK(x == 0);
+  CHECK(y == 8);
+
+  rex::xenos::SetPackedMip2x1AlongX(true);
+  REQUIRE(rex::xenos::GetPackedMipOffset(2, 1, 1, TextureFormat::k_8_8_8_8, 0, x, y, z));
+  const rex::u32 x_2x1 = x;
+  const rex::u32 y_2x1 = y;
+  // Only 2x1 changes: 4x1 stays along Y.
+  REQUIRE(rex::xenos::GetPackedMipOffset(4, 1, 1, TextureFormat::k_8_8_8_8, 1, x, y, z));
+  const rex::u32 y_4x1 = y;
+  rex::xenos::SetPackedMip2x1AlongX(false);
+  CHECK(x_2x1 == 16);
+  CHECK(y_2x1 == 0);
+  CHECK(y_4x1 == 8);
+}

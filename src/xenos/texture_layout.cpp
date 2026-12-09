@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #include <rex/assert.h>
@@ -112,12 +113,27 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
   }
 }
 
+namespace {
+std::atomic<bool> packed_mip_2x1_along_x{false};
+}  // namespace
+
+void SetPackedMip2x1AlongX(bool along_x) {
+  packed_mip_2x1_along_x.store(along_x, std::memory_order_relaxed);
+}
+
+bool IsPackedMip2x1AlongX() {
+  return packed_mip_2x1_along_x.load(std::memory_order_relaxed);
+}
+
 bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat format, u32 mip,
                         u32& x_blocks, u32& y_blocks, u32& z_blocks) {
   // Levels of 16 texels or less share 1 32x32 tile, placed by their logical size.
 
   u32 log2_width = rex::log2_ceil(width);
   u32 log2_height = rex::log2_ceil(height);
+  // XGraphics packs a 2x1 tail along Y, like other wide tails. The option packs it along X.
+  bool is_wide =
+      log2_width > (IsPackedMip2x1AlongX() ? std::max(log2_height, u32(1)) : log2_height);
   u32 log2_size = std::min(log2_width, log2_height);
   if (log2_size > 4 + mip) {
     x_blocks = 0;
@@ -129,7 +145,7 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
   u32 packed_mip = mip - packed_mip_base;
 
   if (packed_mip < 3) {
-    if (log2_width > log2_height) {
+    if (is_wide) {
       x_blocks = 0;
       y_blocks = 16 >> packed_mip;
     } else {
@@ -139,7 +155,7 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
     z_blocks = 0;
   } else {
     u32 offset;
-    if (log2_width > log2_height) {
+    if (is_wide) {
       offset = (1 << (log2_width - packed_mip_base)) >> (packed_mip - 2);
       x_blocks = offset;
       y_blocks = 0;

@@ -52,6 +52,8 @@ TextureCache::TextureCache(const xenos::RegisterFile& register_file, const Xenos
   REX_ASSERT(draw_resolution_scale_y >= 1);
   REX_ASSERT(draw_resolution_scale_y <= kMaxDrawResolutionScaleAlongAxis);
 
+  xenos::SetPackedMip2x1AlongX(settings_.texture_packed_mip_2x1_along_x.Get());
+
   if (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) {
     constexpr u32 kScaledResolvePageDwordCount = SharedMemory::kBufferSize / 4096 / 32;
     scaled_resolve_pages_ = std::make_unique<u32[]>(kScaledResolvePageDwordCount);
