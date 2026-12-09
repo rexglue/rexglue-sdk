@@ -252,7 +252,9 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
     u32 z_layer_stride_texel_rows_unaligned;
     if (is_base) {
       row_pitch_texels_unaligned = base_pitch_texels_div_32 << 5;
-      z_layer_stride_texel_rows_unaligned = height_texels;
+      // A packed level 0 is stored with power of 2 sizes like the mips.
+      z_layer_stride_texel_rows_unaligned =
+          layout.packed_level == 0 ? rex::next_pow2(height_texels) : height_texels;
     } else {
       row_pitch_texels_unaligned =
           std::max(rex::next_pow2(width_texels) >> level, static_cast<u32>(1));
@@ -278,9 +280,10 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
         level_layout.row_pitch_bytes * level_layout.z_layer_stride_block_rows;
     u32 z_stride_bytes = level_layout.array_layer_stride_bytes;
     if (dimension == xenos::DataDimension::k3D) {
-      level_layout.array_layer_stride_bytes *=
-          rex::RoundUpPow2(is_base ? depth : std::max(rex::next_pow2(depth) >> level, u32(1)),
-                           xenos::kTextureTileDepth);
+      level_layout.array_layer_stride_bytes *= rex::RoundUpPow2(
+          is_base && layout.packed_level != 0 ? depth
+                                              : std::max(rex::next_pow2(depth) >> level, u32(1)),
+          xenos::kTextureTileDepth);
     }
     level_layout.array_layer_stride_bytes = rex::RoundUpPow2(
         level_layout.array_layer_stride_bytes, xenos::kTextureSubresourceAlignmentBytes);

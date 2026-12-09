@@ -326,3 +326,28 @@ REX_TEST_CASE("Packed volume levels below the tail base step along Z by their ow
   CHECK(y == 1);
   CHECK(z == 4);
 }
+
+REX_TEST_CASE("A packed level 0 strides layers by its power of two height and depth",
+              "[gpu][texture]") {
+  using rex::xenos::DataDimension;
+  using rex::xenos::TextureFormat;
+  const rex::xenos::GuestTextureLayout array = rex::xenos::GetGuestTextureLayout(
+      DataDimension::k2DOrStacked, 1, 16, 72, 2, true, TextureFormat::k_8_8_8_8, true, true, 0);
+  REQUIRE(array.packed_level == 0);
+  CHECK(array.base.z_layer_stride_block_rows == 128);
+  const rex::xenos::GuestTextureLayout volume = rex::xenos::GetGuestTextureLayout(
+      DataDimension::k3D, 1, 16, 16, 9, true, TextureFormat::k_8_8_8_8, true, true, 0);
+  REQUIRE(volume.packed_level == 0);
+  CHECK(volume.base.array_layer_stride_bytes == 32 * 32 * 4 * 16);
+}
+
+REX_TEST_CASE("An unpacked level 0 strides layers by its own height and depth", "[gpu][texture]") {
+  using rex::xenos::DataDimension;
+  using rex::xenos::TextureFormat;
+  const rex::xenos::GuestTextureLayout array = rex::xenos::GetGuestTextureLayout(
+      DataDimension::k2DOrStacked, 1, 16, 72, 2, true, TextureFormat::k_8_8_8_8, false, true, 0);
+  CHECK(array.base.z_layer_stride_block_rows == 96);
+  const rex::xenos::GuestTextureLayout volume = rex::xenos::GetGuestTextureLayout(
+      DataDimension::k3D, 1, 16, 16, 9, true, TextureFormat::k_8_8_8_8, false, true, 0);
+  CHECK(volume.base.array_layer_stride_bytes == 32 * 32 * 4 * 12);
+}
