@@ -4108,6 +4108,7 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
   }
 
   shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+  OrderReadbackSlotWrite(readback, write_index);
   SubmitBarriers(true);
 
   u32 readback_offset = 0;
@@ -4336,6 +4337,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
     dfn.vkUpdateDescriptorSets(device, 2, descriptor_writes, 0, nullptr);
 
     texture_cache_->UseScaledResolveBufferForRead();
+    OrderReadbackSlotWrite(readback, write_index);
     SubmitBarriers(true);
 
     VkBufferMemoryBarrier pre_barrier = {};
@@ -4392,6 +4394,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
                                              readback.buffers[write_index], 1, &readback_region);
   } else {
     shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+    OrderReadbackSlotWrite(readback, write_index);
     SubmitBarriers(true);
 
     VkBufferCopy readback_region = {};
@@ -4456,6 +4459,17 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
     }
   }
   return true;
+}
+
+void VulkanCommandProcessor::OrderReadbackSlotWrite(const ReadbackBuffer& readback, u32 index) {
+  // Submissions imply no memory dependency, so an earlier copy into the slot needs a WAW barrier.
+  if (!readback::SlotWriteNeedsOrdering(readback.submission_written[index])) {
+    return;
+  }
+  PushBufferMemoryBarrier(readback.buffers[index], 0, VK_WHOLE_SIZE, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                          VK_ACCESS_TRANSFER_WRITE_BIT, VK_QUEUE_FAMILY_IGNORED,
+                          VK_QUEUE_FAMILY_IGNORED, false);
 }
 
 void VulkanCommandProcessor::RetireReadbackSlot(ReadbackBuffer& readback, u32 index) {
