@@ -493,7 +493,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
 
   /**
    * Decides whether a resolve can go from the host render targets owning its source straight into
-   * shared memory, skipping the EDRAM buffer round trip. See ClassifyDirectResolve.
+   * shared memory, or with resolution scaling and direct_host_resolve_scaled into the scaled
+   * resolve memory, skipping the EDRAM buffer round trip. See ClassifyDirectResolve.
    *
    * @param copy_shader The shader ResolveRequest::GetCopyShader picked.
    * @param rectangles_out Receives the GetResolveCopyRectanglesToDump rectangles of the source

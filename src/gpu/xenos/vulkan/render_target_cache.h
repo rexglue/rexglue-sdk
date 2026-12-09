@@ -702,17 +702,19 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
   /**
    * Writes the host render targets of dump_rectangles_ straight into shared memory in the
-   * destination's guest texture layout, skipping edram_buffer_ and the copy back out of it.
-   * Records nothing and returns false if it cannot, leaving the caller to dump and copy.
+   * destination's guest texture layout, or with resolution scaling into the scaled resolve buffer
+   * in its layout, skipping edram_buffer_ and the copy back out of it. Records nothing and returns
+   * false if it cannot, leaving the caller to dump and copy.
    *
    * @param copy_shader_constants Constants of the fast copy the resolve would have used.
    * @param dump_base Span of the source, from ResolveRequest::GetCopyEDRAMTileSpan.
+   * @param dest_bpe_log2 Destination element size of the fast copy, for the scaled range.
    */
   bool DirectResolveRenderTargets(
       const draw_state::ResolveRequest& resolve_info,
       const draw_state::ResolveCopyShaderConstants& copy_shader_constants, u32 dump_base,
-      u32 dump_row_length_used, u32 dump_pitch, VulkanSharedMemory& shared_memory,
-      VulkanTextureCache& texture_cache);
+      u32 dump_row_length_used, u32 dump_pitch, u32 dest_bpe_log2,
+      VulkanSharedMemory& shared_memory, VulkanTextureCache& texture_cache);
 
   /**
    * Writes the host render target contents inside the dump rectangles to edram_buffer_.

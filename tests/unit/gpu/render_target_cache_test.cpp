@@ -369,6 +369,17 @@ REX_TEST_CASE("Direct host resolve is off unless set", "[gpu][render_target][set
   CHECK_FALSE(settings.direct_host_resolve.Get());
 }
 
+REX_TEST_CASE("Direct host resolve into the scaled layout is off unless set",
+              "[gpu][render_target][settings][resolution_scale]") {
+  XenosOwner settings;
+  CHECK_FALSE(settings.direct_host_resolve_scaled.Get());
+  CHECK(settings.direct_host_resolve_scaled.GetDefaultText() == "false");
+  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.direct_host_resolve_scaled", "true"));
+  CHECK(settings.direct_host_resolve_scaled.Get());
+  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.direct_host_resolve_scaled"));
+  CHECK_FALSE(settings.direct_host_resolve_scaled.Get());
+}
+
 namespace {
 
 /** A color resolve of an 8888 surface with a 16 tile pitch. */
