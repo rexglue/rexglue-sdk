@@ -4084,9 +4084,9 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) 
 
   const u8* readback_bytes = reinterpret_cast<const u8*>(readback_mapping);
   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    if (u8* memexport_destination =
-            GetPhysicalForWrite(physical_memory_, memexport_range.base_address_dwords << 2,
-                                memexport_range.size_bytes)) {
+    if (u8* memexport_destination = GetPhysicalForWriteback(
+            physical_memory_, primitive_processor_.get(), memexport_range.base_address_dwords << 2,
+            memexport_range.size_bytes)) {
       std::memcpy(memexport_destination, readback_bytes, memexport_range.size_bytes);
     }
     readback_bytes += memexport_range.size_bytes;
@@ -4165,9 +4165,9 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
 
   const u8* readback_bytes = reinterpret_cast<const u8*>(readback.mapped_data[read_index]);
   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    if (u8* memexport_destination =
-            GetPhysicalForWrite(physical_memory_, memexport_range.base_address_dwords << 2,
-                                memexport_range.size_bytes)) {
+    if (u8* memexport_destination = GetPhysicalForWriteback(
+            physical_memory_, primitive_processor_.get(), memexport_range.base_address_dwords << 2,
+            memexport_range.size_bytes)) {
       std::memcpy(memexport_destination, readback_bytes, memexport_range.size_bytes);
     }
     readback_bytes += memexport_range.size_bytes;
@@ -4336,7 +4336,8 @@ void VulkanCommandProcessor::WritePendingChangedBytes(size_t count) {
         entry.ranges, entry.total_size, true,
         static_cast<const u8*>(readback.mapped_data[entry.index]),
         [this](u32 address, u32 length) -> u8* {
-          return GetPhysicalForWrite(physical_memory_, address, length);
+          return GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(), address,
+                                         length);
         });
     REX_PERF_ADD("memexport_readback_changed_bytes", written);
   }
@@ -4457,7 +4458,8 @@ void VulkanCommandProcessor::FlushDeferredMemexportReadback() {
     [[maybe_unused]] const u32 written = readback::WriteDeferredReadback(
         entry, static_cast<const u8*>(readback.mapped_data[0]),
         [this](u32 address, u32 length) -> u8* {
-          return GetPhysicalForWrite(physical_memory_, address, length);
+          return GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(), address,
+                                         length);
         });
     if (entry.changed_bytes) {
       REX_PERF_ADD("memexport_readback_changed_bytes", written);
@@ -4790,7 +4792,8 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
     readback_memory_range.size = VK_WHOLE_SIZE;
     dfn.vkInvalidateMappedMemoryRanges(device, 1, &readback_memory_range);
 
-    u8* destination = GetPhysicalForWrite(physical_memory_, written_address, written_length);
+    u8* destination = GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(),
+                                              written_address, written_length);
     if (destination) {
       std::memcpy(destination, readback.mapped_data[read_index], written_length);
     }
