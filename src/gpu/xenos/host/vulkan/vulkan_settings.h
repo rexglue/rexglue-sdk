@@ -77,6 +77,10 @@ class VulkanSettings : public SettingOwner {
               "Interpolate pixel shader inputs from their vertex values with "
               "VK_KHR_fragment_shader_barycentric when the device supports it, so inputs equal "
               "at every vertex of a triangle stay exactly equal");
+  REX_SETTING(bool, device_fault, false,
+              "Enable VK_EXT_device_fault when the device supports it and log the driver's fault "
+              "description, addresses and vendor codes when the device is lost",
+              kInitOnly);
   REX_SETTING(bool, cube_map_edge_filtering_off, false,
               "Sample cube maps without edge filtering across faces");
   REX_SETTING(bool, compute_blit_upload, false,

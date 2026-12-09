@@ -222,6 +222,10 @@ class VulkanDevice : public rex::NonCopyable {
     // VK_KHR_fragment_shader_barycentric (#323)
 
     bool fragmentShaderBarycentric = false;
+
+    // VK_EXT_device_fault (#342)
+
+    bool deviceFault = false;
   };
 
   /**
@@ -262,6 +266,8 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_EXT_sample_locations = false;
     // Optional features need their own flags.
     bool ext_KHR_fragment_shader_barycentric = false;
+    // Requested only with gpu.vulkan.device_fault, usable when Properties::deviceFault is set.
+    bool ext_EXT_device_fault = false;
   };
 
   const Extensions& GetExtensions() const { return extensions_; }
@@ -290,6 +296,7 @@ class VulkanDevice : public rex::NonCopyable {
 #include "gpu/xenos/host/vulkan/functions/device_1_2_ext_host_query_reset.inc"
 #include "gpu/xenos/host/vulkan/functions/device_ext_conditional_rendering.inc"
 #include "gpu/xenos/host/vulkan/functions/device_ext_depth_bias_control.inc"
+#include "gpu/xenos/host/vulkan/functions/device_ext_device_fault.inc"
 #undef REX_VK_FUNCTION_PROMOTED
 #undef REX_VK_FUNCTION
   };

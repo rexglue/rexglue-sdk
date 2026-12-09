@@ -51,6 +51,8 @@ struct DeviceRequestInput {
   bool instance_properties2 = false;
   bool with_gpu_emulation = false;
   bool with_swapchain = false;
+  /** gpu.vulkan.device_fault: request VK_EXT_device_fault for fault reports on device loss. */
+  bool device_fault = false;
 };
 
 /** Extensions only needed while creating the device, true when enabled or core. */
@@ -127,6 +129,10 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
   REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_bind_memory2, 1, 1)
   if (get_physical_device_properties2_supported) {
     REX_VK_STRUCT_EXTENSION(EXT_memory_budget)
+    if (input.device_fault) {
+      // Driver fault description after VK_ERROR_DEVICE_LOST.
+      REX_VK_STRUCT_EXTENSION(EXT_device_fault)
+    }
   }
   if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
     REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_maintenance4, 1, 3)

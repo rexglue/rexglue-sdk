@@ -161,7 +161,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       ResolveDeviceRequest({.api_version = properties.apiVersion,
                             .instance_properties2 = get_physical_device_properties2_supported,
                             .with_gpu_emulation = with_gpu_emulation,
-                            .with_swapchain = with_swapchain},
+                            .with_swapchain = with_swapchain,
+                            .device_fault = settings.device_fault.Get()},
                            supported_extensions);
   device->extensions_ = request.extensions;
   const DeviceCreationExtensions& creation = request.creation;
@@ -248,6 +249,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR>
       features_khr_fragment_shader_barycentric;
+  VulkanFeatures<VkPhysicalDeviceFaultFeaturesEXT,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT>
+      features_ext_device_fault;
 
   if (get_physical_device_properties2_supported) {
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
@@ -308,6 +312,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_KHR_fragment_shader_barycentric) {
       features_khr_fragment_shader_barycentric.Link(supported_features_2, device_create_info);
+    }
+    if (device->extensions_.ext_EXT_device_fault) {
+      features_ext_device_fault.Link(supported_features_2, device_create_info);
     }
     ifn.vkGetPhysicalDeviceProperties2(physical_device, &properties_2);
     ifn.vkGetPhysicalDeviceFeatures2(physical_device, &supported_features_2);
@@ -705,6 +712,11 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
   }
 
+  if (device->extensions_.ext_EXT_device_fault) {
+    // The driver records fault information only with deviceFault enabled at creation.
+    REX_VK_FEATURE_2(features_ext_device_fault, deviceFault)
+  }
+
 #undef REX_VK_LIMIT
 #undef REX_VK_ENUM_LIMIT
 #undef REX_VK_FEATURE
@@ -790,6 +802,16 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   if (!functions_loaded) {
     REXUI_FAIL(nullptr, "Failed to get all Vulkan device function pointers for '{}'",
                std::string_view{properties.deviceName});
+  }
+
+  // Diagnostics only, so a missing function does not fail device creation.
+  if (device->properties_.deviceFault) {
+    dfn.vkGetDeviceFaultInfoEXT = reinterpret_cast<PFN_vkGetDeviceFaultInfoEXT>(
+        ifn.vkGetDeviceProcAddr(device->device_, "vkGetDeviceFaultInfoEXT"));
+    if (!dfn.vkGetDeviceFaultInfoEXT) {
+      REXUI_WARN("Failed to get vkGetDeviceFaultInfoEXT, device faults will not be reported");
+      device->properties_.deviceFault = false;
+    }
   }
 
   for (size_t queue_family_index = 0; queue_family_index < device->queue_families_.size();

@@ -455,3 +455,43 @@ REX_TEST_CASE("Vulkan fragment shader barycentric stays off on MoltenVK", "[gpu]
   }
   CHECK_FALSE(rex::gpu::vulkan::VulkanDevice::Properties().fragmentShaderBarycentric);
 }
+
+REX_TEST_CASE("Vulkan device fault is requested only with its setting and properties2",
+              "[gpu][vulkan]") {
+  constexpr const char* kDeviceFault = "VK_EXT_device_fault";
+  std::vector<std::string> available = AllAvailable();
+  available.emplace_back(kDeviceFault);
+  for (const u32 api : {kApi11, kApi12, kApi13}) {
+    CAPTURE(VK_API_VERSION_MINOR(api));
+    // Off by default, so the request is unchanged.
+    const DeviceRequest off = Resolve(MakeInput(api), available);
+    CHECK(CountEnabled(off, kDeviceFault) == 0);
+    CHECK_FALSE(off.extensions.ext_EXT_device_fault);
+    CHECK(std::count(off.missing_extensions.begin(), off.missing_extensions.end(), kDeviceFault) ==
+          0);
+    CHECK(off.enabled_extensions == Resolve(MakeInput(api), AllAvailable()).enabled_extensions);
+
+    for (const bool with_gpu_emulation : {true, false}) {
+      CAPTURE(with_gpu_emulation);
+      DeviceRequestInput input = MakeInput(api);
+      input.device_fault = true;
+      input.with_gpu_emulation = with_gpu_emulation;
+      const DeviceRequest on = Resolve(input, available);
+      CHECK(CountEnabled(on, kDeviceFault) == 1);
+      CHECK(on.extensions.ext_EXT_device_fault);
+
+      // Its feature is only queried through properties2.
+      DeviceRequestInput no_properties2 = input;
+      no_properties2.instance_properties2 = false;
+      const DeviceRequest no_features_query = Resolve(no_properties2, available);
+      CHECK(CountEnabled(no_features_query, kDeviceFault) == 0);
+      CHECK_FALSE(no_features_query.extensions.ext_EXT_device_fault);
+
+      const DeviceRequest absent = Resolve(input, AllAvailable());
+      CHECK_FALSE(absent.extensions.ext_EXT_device_fault);
+      CHECK(std::count(absent.missing_extensions.begin(), absent.missing_extensions.end(),
+                       kDeviceFault) == 1);
+    }
+  }
+  CHECK_FALSE(rex::gpu::vulkan::VulkanDevice::Properties().deviceFault);
+}
