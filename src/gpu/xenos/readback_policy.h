@@ -216,6 +216,21 @@ struct DeferredRange {
   constexpr bool operator==(const DeferredRange&) const = default;
 };
 
+/** True when two byte ranges share a byte. */
+constexpr bool RangesOverlap(u32 address_a, u32 length_a, u32 address_b, u32 length_b) {
+  return length_a != 0 && length_b != 0 && u64{address_a} < u64{address_b} + length_b &&
+         u64{address_b} < u64{address_a} + length_a;
+}
+
+/** True when a range of one set shares a byte with a range of the other. */
+inline bool RangesOverlap(std::span<const DeferredRange> a, std::span<const DeferredRange> b) {
+  return std::any_of(a.begin(), a.end(), [b](const DeferredRange& range_a) {
+    return std::any_of(b.begin(), b.end(), [&range_a](const DeferredRange& range_b) {
+      return RangesOverlap(range_a.address, range_a.length, range_b.address, range_b.length);
+    });
+  });
+}
+
 /**
  * Key of a slot whose copy out waits for a guest sync point. It covers every range, so two draws
  * with the same first range and total but other ranges get separate slots.
@@ -267,12 +282,20 @@ class DeferredReadbackQueue {
 
   /**
    * True when a draw with these ranges keeps the snapshot already staged under key, so the changes
-   * of every draw since the first staged one are written.
+   * of every draw since the first staged one are written. Not when an entry staged after the key
+   * overlaps the ranges: the key would move behind it, and a byte set back to its snapshot value
+   * would keep that entry's output.
    */
   bool CanReuseSnapshot(u64 key, std::span<const DeferredRange> ranges) const {
-    const DeferredReadback* entry = Find(key);
-    return entry && entry->changed_bytes &&
-           std::equal(entry->ranges.begin(), entry->ranges.end(), ranges.begin(), ranges.end());
+    auto it = std::find_if(entries_.begin(), entries_.end(),
+                           [key](const DeferredReadback& entry) { return entry.key == key; });
+    if (it == entries_.end() || !it->changed_bytes ||
+        !std::equal(it->ranges.begin(), it->ranges.end(), ranges.begin(), ranges.end())) {
+      return false;
+    }
+    return std::none_of(std::next(it), entries_.end(), [ranges](const DeferredReadback& later) {
+      return RangesOverlap(later.ranges, ranges);
+    });
   }
 
   /**

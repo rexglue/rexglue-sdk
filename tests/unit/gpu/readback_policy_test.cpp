@@ -471,6 +471,57 @@ REX_TEST_CASE("Ranges staged again move to the back and stay awaited",
   REQUIRE(queue.empty());
 }
 
+REX_TEST_CASE("A staged snapshot is not kept when a later staged entry overlaps its ranges",
+              "[gpu][readback][memexport]") {
+  const std::vector<DeferredRange> r1 = {{0x0, 8}};
+  const std::vector<DeferredRange> r2 = {{0x4, 8}};
+  const std::vector<DeferredRange> r3 = {{0x8, 8}};
+  const u64 k1 = BuildDeferredReadbackKey(r1, true);
+  const u64 k2 = BuildDeferredReadbackKey(r2, false);
+  const u64 k3 = BuildDeferredReadbackKey(r3, true);
+  DeferredReadbackQueue queue;
+  queue.Stage({k1, 1, 8, true, true, r1});
+  REQUIRE(queue.CanReuseSnapshot(k1, r1));
+  // A later entry that does not overlap keeps the snapshot.
+  queue.Stage({k3, 1, 8, true, true, r3});
+  REQUIRE(queue.CanReuseSnapshot(k1, r1));
+  REQUIRE(queue.CanReuseSnapshot(k3, r3));
+  // A later overlapping entry, whole or changed bytes, does not.
+  queue.Stage({k2, 1, 8, false, true, r2});
+  REQUIRE_FALSE(queue.CanReuseSnapshot(k1, r1));
+  REQUIRE_FALSE(queue.CanReuseSnapshot(k3, r3));
+  // An overlapping entry before the key does not matter.
+  queue.Stage({k3, 2, 8, true, true, r3});
+  REQUIRE(queue.CanReuseSnapshot(k3, r3));
+
+  // A byte set back to its snapshot value after an overlapping entry is still written.
+  std::array<u8, 16> guest{}, gpu{};
+  DeferredReadbackQueue byte_queue;
+  // Draw A, ranges r1, writes byte 5 = 1 over a snapshot of 0.
+  std::vector<u8> slot_a(16, 0);
+  gpu[5] = 1;
+  std::copy_n(gpu.begin(), 8, slot_a.begin() + 8);
+  byte_queue.Stage({k1, 1, 8, true, true, r1});
+  // Draw B, ranges r2, writes byte 5 = 2 as a whole copy.
+  gpu[5] = 2;
+  std::vector<u8> slot_b(gpu.begin() + 4, gpu.begin() + 12);
+  byte_queue.Stage({k2, 1, 8, false, true, r2});
+  // Draw C, ranges r1, sets byte 5 back to 0: the snapshot of A may not be kept.
+  REQUIRE_FALSE(byte_queue.CanReuseSnapshot(k1, r1));
+  gpu[5] = 0;
+  const u64 k1_whole = BuildDeferredReadbackKey(r1, false);
+  std::vector<u8> slot_c(gpu.begin(), gpu.begin() + 8);
+  byte_queue.Stage({k1_whole, 1, 8, false, true, r1});
+  for (const DeferredReadback& entry : byte_queue.Take()) {
+    const u8* slot = entry.key == k1   ? slot_a.data()
+                     : entry.key == k2 ? slot_b.data()
+                                       : slot_c.data();
+    WriteDeferredReadback(entry, slot,
+                          [&guest](u32 address, u32) -> u8* { return guest.data() + address; });
+  }
+  REQUIRE(guest == gpu);
+}
+
 REX_TEST_CASE("Staged readback keys cover every range", "[gpu][readback][memexport]") {
   const DeferredRange a[] = {{0x1000, 0x100}, {0x2000, 0x100}};
   const DeferredRange b[] = {{0x1000, 0x100}, {0x3000, 0x100}};
@@ -520,11 +571,12 @@ REX_TEST_CASE("Staged memexport readback leaves guest memory as the GPU wrote it
   // Three overlapping range sets, two with the same first range and total.
   const std::vector<std::vector<DeferredRange>> layouts = {
       {{0, 16}, {32, 16}}, {{0, 16}, {48, 16}}, {{8, 32}}};
-  for (u32 seed = 1; seed <= 32; ++seed) {
+  for (u32 seed = 1; seed <= 64; ++seed) {
     std::mt19937 random(seed);
     const bool changed_bytes = (seed & 1) != 0;
     std::array<u8, 64> gpu{}, guest{};
-    std::array<bool, 64> covered{}, gpu_written{}, cpu_written{};
+    // whole_staged: a whole copy staged since the last flush covers the byte.
+    std::array<bool, 64> whole_staged{}, cpu_written{};
     DeferredReadbackQueue queue;
     // Slot contents by key, as the GPU copies would leave them.
     std::vector<std::pair<u64, std::vector<u8>>> slots;
@@ -543,14 +595,18 @@ REX_TEST_CASE("Staged memexport readback leaves guest memory as the GPU wrote it
                               [&](u32 address, u32) -> u8* { return guest.data() + address; });
       }
       for (size_t i = 0; i < gpu.size(); ++i) {
-        if (changed_bytes ? gpu_written[i] : covered[i]) {
-          REQUIRE(guest[i] == gpu[i]);
+        // Whole copies write the GPU's bytes over CPU writes.
+        if (whole_staged[i]) {
+          cpu_written[i] = false;
         }
         // CPU writes the exports never touch are kept.
         if (cpu_written[i]) {
           REQUIRE(guest[i] == static_cast<u8>(0xC0 | i));
+        } else {
+          REQUIRE(guest[i] == gpu[i]);
         }
       }
+      whole_staged.fill(false);
     };
     for (int draw = 0; draw < 40; ++draw) {
       const std::vector<DeferredRange>& ranges = layouts[random() % layouts.size()];
@@ -558,30 +614,39 @@ REX_TEST_CASE("Staged memexport readback leaves guest memory as the GPU wrote it
       for (const DeferredRange& range : ranges) {
         total += range.length;
       }
-      const u64 key = BuildDeferredReadbackKey(ranges, changed_bytes);
+      // As the backends: a staged snapshot is kept when it may be, a new one is taken when the
+      // ranges have none staged, and otherwise the draw is staged as a whole copy.
+      bool snapshot = false, reuse = false;
+      if (changed_bytes) {
+        const u64 changed_key = BuildDeferredReadbackKey(ranges, true);
+        reuse = queue.CanReuseSnapshot(changed_key, ranges);
+        snapshot = reuse || !queue.Find(changed_key);
+      }
+      const u64 key = BuildDeferredReadbackKey(ranges, snapshot);
       std::vector<u8>& slot = find_slot(key);
       auto copy_ranges = [&](u32 offset) {
-        slot.resize(changed_bytes ? total * 2 : total);
+        slot.resize(snapshot ? total * 2 : total);
         for (const DeferredRange& range : ranges) {
           std::copy_n(gpu.begin() + range.address, range.length, slot.begin() + offset);
           offset += range.length;
         }
       };
-      if (changed_bytes && !queue.CanReuseSnapshot(key, ranges)) {
+      if (snapshot && !reuse) {
         copy_ranges(0);
       }
-      // The export writes some even bytes of its ranges, never back to an earlier value.
+      // The export writes some even bytes of its ranges, often back to an earlier value.
       for (const DeferredRange& range : ranges) {
         for (u32 i = range.address; i < range.address + range.length; i += 2) {
-          covered[i] = covered[i + 1] = true;
           if (random() % 3 == 0) {
-            gpu[i] = static_cast<u8>(gpu[i] + 2);
-            gpu_written[i] = true;
+            gpu[i] = static_cast<u8>(random() % 3);
+          }
+          if (!snapshot) {
+            whole_staged[i] = whole_staged[i + 1] = true;
           }
         }
       }
-      copy_ranges(changed_bytes ? total : 0);
-      queue.Stage({key, submission, total, changed_bytes, random() % 2 == 0, ranges});
+      copy_ranges(snapshot ? total : 0);
+      queue.Stage({key, submission, total, snapshot, random() % 2 == 0, ranges});
       // With changed bytes the CPU writes odd bytes, which exports never write.
       if (changed_bytes) {
         const u32 cpu_byte = (random() % 32) * 2 + 1;
