@@ -36,11 +36,13 @@ inline bool IsZpdEndReport(const xenos::DepthSampleCounts& counts) {
  * segments. A segment closes at every submission end and the next one opens with the next
  * submission, so a query may span submissions. The END report may be at another address than the
  * BEGIN report: Direct3D gives each its own block. Guest misuse never disables host queries; a
- * host failure disables them for the session.
+ * host failure disables them for the session. A host may also keep segments inside render passes
+ * (OnPassBegin, OnPassEnd); a query that saw no render pass then measured nothing.
  *
  * The host, a backend adapter, provides:
  * - bool BeginSubmission(): opens a submission if none is open.
- * - bool OpenSegment(u32& host_index): begins a host query in the open submission.
+ * - bool OpenSegment(u32& host_index): begins a host query in the open submission. Leaving
+ *   host_index at kNoSegment defers the segment to the next OnPassBegin.
  * - void EndSegment(u32 host_index, bool keep): ends it, and when keep is set copies its result.
  * - bool RetireLater(std::span<const u32> host_indices): takes over the END report, writing it
  *   once the copies complete; false to resolve now.
@@ -51,7 +53,8 @@ inline bool IsZpdEndReport(const xenos::DepthSampleCounts& counts) {
  */
 class ZpdQueryLifecycle {
  public:
-  static constexpr u32 kMaxSegments = 64;
+  // Segments may follow render passes, so a query can need many.
+  static constexpr u32 kMaxSegments = 256;
   static constexpr u32 kNoSegment = std::numeric_limits<u32>::max();
 
   enum class DisableReason : u8 {
@@ -81,6 +84,8 @@ class ZpdQueryLifecycle {
     u64 deferred_ends = 0;
     u64 fallbacks = 0;
     u64 pipeline_awaits = 0;
+    u64 pass_segments = 0;
+    u64 empty_ends = 0;
   };
 
   bool IsActive() const { return active_; }
@@ -141,13 +146,19 @@ class ZpdQueryLifecycle {
       segments_[segment_count_++] = open_segment_;
       open_segment_ = kNoSegment;
     }
-    const bool lossy = lossy_ || segment_count_ == 0;
+    const bool lossy = lossy_;
     std::array<u32, kMaxSegments> segments = segments_;
     const u32 segment_count = segment_count_;
     Finish();
     if (lossy) {
       ++stats_.lossy_ends;
       WriteFallback(host, true);
+      return;
+    }
+    if (!segment_count) {
+      // Every segment was deferred to a render pass that never began.
+      ++stats_.empty_ends;
+      host.WriteResult(0);
       return;
     }
     const std::span<const u32> closed(segments.data(), segment_count);
@@ -186,6 +197,28 @@ class ZpdQueryLifecycle {
     segments_[segment_count_++] = open_segment_;
     open_segment_ = kNoSegment;
     ++stats_.splits;
+    return true;
+  }
+
+  /** Opens a deferred segment of an active query. Call once a render pass has begun. */
+  template <typename Host>
+  void OnPassBegin(Host& host) {
+    OnSubmissionBegin(host);
+  }
+
+  /**
+   * Closes the open segment and keeps its result. Call before a render pass ends, for a segment
+   * that began inside it.
+   */
+  template <typename Host>
+  bool OnPassEnd(Host& host) {
+    if (!HasOpenSegment()) {
+      return false;
+    }
+    host.EndSegment(open_segment_, true);
+    segments_[segment_count_++] = open_segment_;
+    open_segment_ = kNoSegment;
+    ++stats_.pass_segments;
     return true;
   }
 
