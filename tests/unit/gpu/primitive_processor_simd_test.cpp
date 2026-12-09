@@ -299,14 +299,16 @@ struct FanDraws {
   std::vector<u16> first;
   std::vector<u16> second;
   size_t conversions = 0;
+  /** What the processor returned for the fault as needing no watch. */
+  rex::PhysicalRange unwatch{0, UINT32_MAX};
 };
 
 /**
- * Draws a 16 bit DMA fan twice, with its indices from first_index and then second_index. A
+ * Draws a 16 bit DMA fan at base twice, with its indices from first_index and then second_index. A
  * write_address other than UINT32_MAX notifies the listeners of a fault there during the first
  * conversion, before the indices are read.
  */
-FanDraws DrawFanTwice(u16 first_index, u16 second_index, u32 write_address) {
+FanDraws DrawFanTwice(u16 first_index, u16 second_index, u32 write_address, u32 base = kFanBase) {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
@@ -316,7 +318,7 @@ FanDraws DrawFanTwice(u16 first_index, u16 second_index, u32 write_address) {
   REQUIRE(processor.Init(false));
 
   auto write_indices = [&](u16 first) {
-    auto* guest = memory.TranslatePhysical<u16*>(kFanBase);
+    auto* guest = memory.TranslatePhysical<u16*>(base);
     for (u32 i = 0; i < kFanCount; ++i) {
       guest[i] = static_cast<u16>(first + i);
     }
@@ -332,8 +334,9 @@ FanDraws DrawFanTwice(u16 first_index, u16 second_index, u32 write_address) {
   dma_size.num_words = kFanCount;
   dma_size.swap_mode = rex::xenos::Endian::kNone;
   registers[rex::xenos::Register::VGT_DMA_SIZE] = dma_size.value;
-  registers[rex::xenos::Register::VGT_DMA_BASE] = kFanBase;
+  registers[rex::xenos::Register::VGT_DMA_BASE] = base;
 
+  FanDraws draws;
   bool written = write_address == UINT32_MAX;
   processor.on_convert = [&] {
     if (written) {
@@ -341,11 +344,13 @@ FanDraws DrawFanTwice(u16 first_index, u16 second_index, u32 write_address) {
     }
     written = true;
     for (rex::IPhysicalWriteListener* listener : title.listeners) {
-      listener->OnPhysicalWrite({write_address, 0x1000}, false);
+      const rex::PhysicalRange unwatch = listener->OnPhysicalWrite({write_address, 0x1000}, false);
+      if (listener == static_cast<rex::IPhysicalWriteListener*>(&processor)) {
+        draws.unwatch = unwatch;
+      }
     }
   };
 
-  FanDraws draws;
   rex::gpu::PrimitiveProcessor::ProcessingResult result{};
   write_indices(first_index);
   REQUIRE(processor.Process(result));
@@ -383,4 +388,16 @@ REX_TEST_CASE_METHOD(MemoryFixture,
     CHECK(draws.second == FanList(100));
     CHECK(draws.conversions == 1);
   }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture,
+                     "A write in another bucket does not unwatch a pending index conversion",
+                     "[gpu][primitive_processor]") {
+  // The kernel unwatches at most what each listener returns. Shared memory returns its 64 page
+  // block, which is 1 MB on 16 KiB pages, so the processor has to stop at the written bucket.
+  const FanDraws draws = DrawFanTwice(100, 100, 0x1000, 0x41000);
+  CHECK(draws.unwatch.address == 0);
+  CHECK(draws.unwatch.length == 0x40000);
+  CHECK(draws.second == FanList(100));
+  CHECK(draws.conversions == 1);
 }

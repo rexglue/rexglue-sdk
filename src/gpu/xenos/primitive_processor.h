@@ -137,7 +137,7 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
    * Invalidates the cache within the range.
    *
    * @param exact_range True to invalidate only the range, false to invalidate whole buckets.
-   * @return The invalidated range.
+   * @return The invalidated range, which for an inexact range is its whole buckets.
    */
   PhysicalRange OnPhysicalWrite(PhysicalRange range, bool exact_range) override;
 

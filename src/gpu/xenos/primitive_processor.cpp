@@ -1123,7 +1123,8 @@ PhysicalRange PrimitiveProcessor::OnPhysicalWrite(PhysicalRange range, bool exac
       }
     }
   }
-  return any_invalidated
+  // Nothing in the widened buckets needs a watch now, so the kernel must not unwatch past them.
+  return any_invalidated || !exact_range
              ? PhysicalRange{physical_address_start, physical_address_end - physical_address_start}
              : PhysicalRange{0, UINT32_MAX};
 }
