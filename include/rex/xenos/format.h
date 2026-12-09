@@ -185,6 +185,16 @@ f32 PWLGammaToLinear(f32 gamma);
 f32 LinearToPWLGamma(f32 linear);
 
 /**
+ * Converts an 8 bit piecewise linear gamma value to linear like PWLGammaToLinear, raised by 1/8 of
+ * a 10 bit linear step so LinearToPWLGamma still encodes it back to the same value after storage
+ * with less precision than float32, such as UNORM16.
+ *
+ * @param gamma Gamma value in bits 0:7.
+ * @return Value from 0 to 1 on the linear scale.
+ */
+f32 PWLGammaByteToRoundTripLinear(u32 gamma);
+
+/**
  * Converts a Xenos 7e3 color value to an IEEE 754 32 bit number without clamping.
  *
  * @param f10 Value in bits 0:9.

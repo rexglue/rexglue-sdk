@@ -2938,45 +2938,50 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
   spv::Id const_float_minus_1 = builder.makeFloatConstant(-1.0f);
   spv::Id const_float_32767 = builder.makeFloatConstant(32767.0f);
   spv::Id const_float_inv_32767 = builder.makeFloatConstant(1.0f / 32767.0f);
-  auto pwl_gamma_to_linear = [&](spv::Id gamma, bool gamma_pre_saturated) -> spv::Id {
-    if (!gamma_pre_saturated) {
-      gamma = builder.CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450, GLSLstd450NClamp,
-                                           gamma, const_float_0, const_float_1);
-    }
-    spv::Id is_piece_at_least_3 = builder.createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, gamma,
-                                                      builder.makeFloatConstant(192.0f / 255.0f));
-    spv::Id scale_3_or_2 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_3,
-                                               builder.makeFloatConstant(8.0f / 1024.0f),
-                                               builder.makeFloatConstant(4.0f / 1024.0f));
+  // Decodes a gamma byte to linear, raised by 1/8 of a 10 bit step so UNORM16 storage encodes back
+  // to the same byte, as in xenos::PWLGammaByteToRoundTripLinear.
+  auto gamma_byte_to_round_trip_linear = [&](spv::Id gamma_byte) -> spv::Id {
+    spv::Id is_piece_at_least_3 = builder.createBinOp(spv::OpUGreaterThanEqual, type_bool,
+                                                      gamma_byte, builder.makeUintConstant(192));
+    spv::Id scale_3_or_2 =
+        builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_3,
+                            builder.makeFloatConstant(8.0f), builder.makeFloatConstant(4.0f));
     spv::Id offset_3_or_2 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_3,
                                                 builder.makeFloatConstant(-1024.0f),
                                                 builder.makeFloatConstant(-256.0f));
-    spv::Id is_piece_at_least_1 = builder.createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, gamma,
-                                                      builder.makeFloatConstant(64.0f / 255.0f));
+    spv::Id is_piece_at_least_1 = builder.createBinOp(spv::OpUGreaterThanEqual, type_bool,
+                                                      gamma_byte, builder.makeUintConstant(64));
     spv::Id scale_1_or_0 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_1,
-                                               builder.makeFloatConstant(2.0f / 1024.0f),
-                                               builder.makeFloatConstant(1.0f / 1024.0f));
+                                               builder.makeFloatConstant(2.0f), const_float_1);
     spv::Id offset_1_or_0 = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_1,
                                                 builder.makeFloatConstant(-64.0f), const_float_0);
-    spv::Id is_piece_at_least_2 = builder.createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, gamma,
-                                                      builder.makeFloatConstant(96.0f / 255.0f));
+    spv::Id is_piece_at_least_2 = builder.createBinOp(spv::OpUGreaterThanEqual, type_bool,
+                                                      gamma_byte, builder.makeUintConstant(96));
     spv::Id scale = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_2,
                                         scale_3_or_2, scale_1_or_0);
     spv::Id offset = builder.createTriOp(spv::OpSelect, type_float, is_piece_at_least_2,
                                          offset_3_or_2, offset_1_or_0);
+    // Exact in 10 bit units until the final multiplication.
     spv::Id linear = builder.createBinOp(
         spv::OpFAdd, type_float,
         builder.createBinOp(spv::OpFMul, type_float,
-                            builder.createBinOp(spv::OpFMul, type_float, gamma,
-                                                builder.makeFloatConstant(255.0f * 1024.0f)),
+                            builder.createUnaryOp(spv::OpConvertUToF, type_float, gamma_byte),
                             scale),
         offset);
-    linear = builder.createBinOp(spv::OpFAdd, type_float, linear,
-                                 builder.CreateUnaryBuiltinCall(
-                                     type_float, ext_inst_glsl_std_450, GLSLstd450Trunc,
-                                     builder.createBinOp(spv::OpFMul, type_float, linear, scale)));
-    return builder.createBinOp(spv::OpFMul, type_float, linear,
-                               builder.makeFloatConstant(1.0f / 1023.0f));
+    linear = builder.createBinOp(
+        spv::OpFAdd, type_float, linear,
+        builder.CreateUnaryBuiltinCall(
+            type_float, ext_inst_glsl_std_450, GLSLstd450Trunc,
+            builder.createBinOp(spv::OpFMul, type_float,
+                                builder.createBinOp(spv::OpFMul, type_float, linear, scale),
+                                builder.makeFloatConstant(1.0f / 1024.0f))));
+    return builder.CreateBinBuiltinCall(
+        type_float, ext_inst_glsl_std_450, GLSLstd450FMin,
+        builder.createBinOp(
+            spv::OpFMul, type_float,
+            builder.createBinOp(spv::OpFAdd, type_float, linear, builder.makeFloatConstant(0.125f)),
+            builder.makeFloatConstant(1.0f / 1023.0f)),
+        const_float_1);
   };
   auto linear_to_pwl_gamma = [&](spv::Id linear, bool linear_pre_saturated) -> spv::Id {
     if (!linear_pre_saturated) {
@@ -3282,7 +3287,13 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                 }
               } else {
                 for (u32 i = 0; i < 3; ++i) {
-                  source_color[0][i] = pwl_gamma_to_linear(source_color[0][i], true);
+                  source_color[0][i] = gamma_byte_to_round_trip_linear(builder.createUnaryOp(
+                      spv::OpConvertFToU, type_uint,
+                      builder.createBinOp(
+                          spv::OpFAdd, type_float,
+                          builder.createBinOp(spv::OpFMul, type_float, source_color[0][i],
+                                              builder.makeFloatConstant(255.0f)),
+                          builder.makeFloatConstant(0.5f))));
                 }
               }
             }
@@ -3508,21 +3519,21 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
               spv::Id component_width = builder.makeUintConstant(8);
               spv::Id unorm_scale = builder.makeFloatConstant(1.0f / 255.0f);
               id_vector_temp.clear();
+              // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
+              bool dest_is_linear_gamma =
+                  dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
+                  gamma_render_target_as_unorm16_;
               for (u32 i = 0; i < 4; ++i) {
-                id_vector_temp.push_back(builder.createBinOp(
-                    spv::OpFMul, type_float,
-                    builder.createUnaryOp(
-                        spv::OpConvertUToF, type_float,
-                        builder.createTriOp(spv::OpBitFieldUExtract, type_uint, packed,
-                                            builder.makeUintConstant(8 * i), component_width)),
-                    unorm_scale));
-              }
-              if (dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA &&
-                  gamma_render_target_as_unorm16_) {
-                // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
-                for (u32 i = 0; i < 3; ++i) {
-                  id_vector_temp[i] = pwl_gamma_to_linear(id_vector_temp[i], true);
-                }
+                spv::Id component =
+                    builder.createTriOp(spv::OpBitFieldUExtract, type_uint, packed,
+                                        builder.makeUintConstant(8 * i), component_width);
+                id_vector_temp.push_back(
+                    dest_is_linear_gamma && i < 3
+                        ? gamma_byte_to_round_trip_linear(component)
+                        : builder.createBinOp(
+                              spv::OpFMul, type_float,
+                              builder.createUnaryOp(spv::OpConvertUToF, type_float, component),
+                              unorm_scale));
               }
               builder.createStore(
                   builder.createCompositeConstruct(type_fragment_data, id_vector_temp),
@@ -4930,7 +4941,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
               // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
               for (u32 j = 0; j < 3; ++j) {
                 resolve_clear_attachment.clearValue.color.float32[j] =
-                    xenos::PWLGammaToLinear(resolve_clear_attachment.clearValue.color.float32[j]);
+                    xenos::PWLGammaByteToRoundTripLinear(static_cast<u32>(clear_value >> (j * 8)));
               }
             }
           } break;
