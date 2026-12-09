@@ -53,6 +53,15 @@ inline u32 GetPackedMipLevel(u32 width, u32 height) {
 }
 
 /**
+ * Returns the row pitch alignment of linear mips in blocks, max(256 / bytes per block, 32), so
+ * rows of 96 bpp blocks stay whole blocks.
+ */
+constexpr u32 GetTextureLinearRowAlignmentBlocks(u32 bytes_per_block) {
+  return std::max(xenos::kTextureLinearRowAlignmentBytes / std::max(bytes_per_block, u32(1)),
+                  xenos::kTextureTileWidthHeight);
+}
+
+/**
  * Finds the offset of a mip level within the packed mip tail.
  *
  * @param depth Depth in texels, 1 for textures other than 3D.
