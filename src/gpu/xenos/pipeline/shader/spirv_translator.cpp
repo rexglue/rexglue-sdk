@@ -1046,10 +1046,12 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
                 position_synthetic, position_original),
             rectangle_position_ptr);
 
+        // From culling_first, the synthetic vertex is outside only if all 3 others are, as in the
+        // geometry shader, since cull distances written as clip distances do not extrapolate.
         auto write_rectangle_distance_member =
             [this, &select_rectangle_vertex_component, rectangle_host_vertex_is_synthetic,
              &load_rectangle_vertex_value, rectangle_vertex_indices](
-                u32 member_index, u32 component_count,
+                u32 member_index, u32 component_count, u32 culling_first,
                 const std::array<spv::Id, kMaxRectanglePerVertexDistances>& variables) {
               for (u32 i = 0; i < component_count; ++i) {
                 spv::Id value_0 =
@@ -1060,10 +1062,23 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
                     load_rectangle_vertex_value(variables[i], rectangle_vertex_indices[2]);
                 spv::Id value_original =
                     select_rectangle_vertex_component(value_0, value_1, value_2, type_float);
-                spv::Id value_synthetic = builder_->CreateNoContractionBinOp(
-                    spv::OpFAdd, type_float,
-                    builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, value_1, value_0),
-                    value_2);
+                spv::Id value_synthetic;
+                if (i >= culling_first) {
+                  auto is_outside = [this](spv::Id value) {
+                    return builder_->createBinOp(spv::OpFOrdLessThan, type_bool, value,
+                                                 const_float_0);
+                  };
+                  value_synthetic = MakeCullingDistanceAsClip(builder_->createBinOp(
+                      spv::OpLogicalAnd, type_bool,
+                      builder_->createBinOp(spv::OpLogicalAnd, type_bool, is_outside(value_0),
+                                            is_outside(value_1)),
+                      is_outside(value_2)));
+                } else {
+                  value_synthetic = builder_->CreateNoContractionBinOp(
+                      spv::OpFAdd, type_float,
+                      builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, value_1, value_0),
+                      value_2);
+                }
                 id_vector_temp_.clear();
                 id_vector_temp_.push_back(
                     builder_->makeIntConstant(static_cast<int>(member_index)));
@@ -1078,12 +1093,16 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
             };
 
         if (clip_distance_count && output_per_vertex_member_clip_distance_ != UINT32_MAX) {
-          write_rectangle_distance_member(output_per_vertex_member_clip_distance_,
-                                          clip_distance_count, var_main_rectangle_clip_distances_);
+          write_rectangle_distance_member(
+              output_per_vertex_member_clip_distance_, clip_distance_count,
+              shader_modification.vertex.cull_distances_as_clip ? GetOutputCullingDistanceFirst()
+                                                                : clip_distance_count,
+              var_main_rectangle_clip_distances_);
         }
         if (cull_distance_count && output_per_vertex_member_cull_distance_ != UINT32_MAX) {
           write_rectangle_distance_member(output_per_vertex_member_cull_distance_,
-                                          cull_distance_count, var_main_rectangle_cull_distances_);
+                                          cull_distance_count, cull_distance_count,
+                                          var_main_rectangle_cull_distances_);
         }
       }
       if_not_last_guest_vertex.MakeEndIf();
@@ -2263,8 +2282,29 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
   }
 }
 
+spv::Id SPIRVShaderTranslator::MakeCullingDistanceAsClip(spv::Id is_outside) {
+  return builder_->createTriOp(spv::OpSelect, type_float, is_outside,
+                               builder_->makeFloatConstant(kCullAsClipDistanceOutside),
+                               builder_->makeFloatConstant(kCullAsClipDistanceInside));
+}
+
+u32 SPIRVShaderTranslator::GetOutputPerVertexMemberCullingDistance() const {
+  return GetSPIRVShaderModification().vertex.cull_distances_as_clip
+             ? output_per_vertex_member_clip_distance_
+             : output_per_vertex_member_cull_distance_;
+}
+
+u32 SPIRVShaderTranslator::GetOutputCullingDistanceFirst() const {
+  Modification shader_modification = GetSPIRVShaderModification();
+  return shader_modification.vertex.cull_distances_as_clip
+             ? shader_modification.GetVertexClippingDistanceCount()
+             : 0;
+}
+
 void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
   Modification shader_modification = GetSPIRVShaderModification();
+  const bool cull_distances_as_clip = shader_modification.vertex.cull_distances_as_clip != 0;
+  const u32 output_per_vertex_member_culling_distance = GetOutputPerVertexMemberCullingDistance();
 
   id_vector_temp_.clear();
   id_vector_temp_.push_back(builder_->makeIntConstant(kOutputPerVertexMemberPosition));
@@ -2328,10 +2368,10 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
   }
 
   u32 clip_distance_next_component = 0;
-  u32 cull_distance_next_component = 0;
+  u32 cull_distance_next_component = GetOutputCullingDistanceFirst();
   if (shader_modification.vertex.user_clip_plane_count) {
     u32 output_per_vertex_member_clip_or_cull_distance =
-        shader_modification.vertex.user_clip_plane_cull ? output_per_vertex_member_cull_distance_
+        shader_modification.vertex.user_clip_plane_cull ? output_per_vertex_member_culling_distance
                                                         : output_per_vertex_member_clip_distance_;
     REX_ASSERT(output_per_vertex_member_clip_or_cull_distance != UINT32_MAX);
     spv::Id guest_position_formatted;
@@ -2357,6 +2397,10 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
           spv::NoPrecision);
       spv::Id user_clip_distance =
           builder_->createBinOp(spv::OpDot, type_float, guest_position_formatted, user_clip_plane);
+      if (shader_modification.vertex.user_clip_plane_cull && cull_distances_as_clip) {
+        user_clip_distance = MakeCullingDistanceAsClip(builder_->createBinOp(
+            spv::OpFOrdLessThan, type_bool, user_clip_distance, const_float_0));
+      }
       id_vector_temp_.clear();
       id_vector_temp_.push_back(builder_->makeIntConstant(
           static_cast<int>(output_per_vertex_member_clip_or_cull_distance)));
@@ -2406,15 +2450,17 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
         const_uint_0_);
   }
   if (kill_vertex != spv::NoResult && shader_modification.vertex.vertex_kill_and &&
-      output_per_vertex_member_cull_distance_ != UINT32_MAX) {
+      output_per_vertex_member_culling_distance != UINT32_MAX) {
     id_vector_temp_.clear();
     id_vector_temp_.push_back(
-        builder_->makeIntConstant(static_cast<int>(output_per_vertex_member_cull_distance_)));
+        builder_->makeIntConstant(static_cast<int>(output_per_vertex_member_culling_distance)));
     id_vector_temp_.push_back(
         builder_->makeIntConstant(static_cast<int>(cull_distance_next_component)));
     builder_->createStore(
-        builder_->createTriOp(spv::OpSelect, type_float, kill_vertex,
-                              builder_->makeFloatConstant(-1.0f), const_float_0),
+        cull_distances_as_clip
+            ? MakeCullingDistanceAsClip(kill_vertex)
+            : builder_->createTriOp(spv::OpSelect, type_float, kill_vertex,
+                                    builder_->makeFloatConstant(-1.0f), const_float_0),
         builder_->createAccessChain(spv::StorageClassOutput, output_per_vertex_, id_vector_temp_));
     ++cull_distance_next_component;
   } else if (kill_vertex != spv::NoResult) {
@@ -2532,8 +2578,10 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
                                             shader_modification.vertex.point_ps_ucp_mode >= 3;
     if (point_recalculate_clip_distances || point_recalculate_cull_distances) {
       u32 output_per_vertex_member_user_clip_distance =
-          point_recalculate_cull_distances ? output_per_vertex_member_cull_distance_
+          point_recalculate_cull_distances ? output_per_vertex_member_culling_distance
                                            : output_per_vertex_member_clip_distance_;
+      // User clip planes in cull mode have no clip mode ones before them.
+      REX_ASSERT(!point_recalculate_cull_distances || !GetOutputCullingDistanceFirst());
       REX_ASSERT(output_per_vertex_member_user_clip_distance != UINT32_MAX);
 
       spv::Id point_position_xyz;
@@ -2573,6 +2621,10 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
             spv::NoPrecision);
         spv::Id user_clip_distance =
             builder_->createBinOp(spv::OpDot, type_float, point_guest_position, user_clip_plane);
+        if (point_recalculate_cull_distances && cull_distances_as_clip) {
+          user_clip_distance = MakeCullingDistanceAsClip(builder_->createBinOp(
+              spv::OpFOrdLessThan, type_bool, user_clip_distance, const_float_0));
+        }
         id_vector_temp_.clear();
         id_vector_temp_.push_back(builder_->makeIntConstant(
             static_cast<int>(output_per_vertex_member_user_clip_distance)));

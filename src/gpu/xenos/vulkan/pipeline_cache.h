@@ -325,6 +325,8 @@ class VulkanPipelineCache {
       u32 has_point_coordinates : 1;
       /** PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
       u32 point_ps_ucp_mode : 2;
+      /** The culling distances are input after the clip distances in gl_ClipDistance. */
+      u32 cull_distances_as_clip : 1;
     };
 
     GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
