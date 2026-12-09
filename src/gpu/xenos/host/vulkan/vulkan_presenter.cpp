@@ -1017,6 +1017,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
     case VK_SUBOPTIMAL_KHR:
       break;
     case VK_ERROR_DEVICE_LOST:
+      vulkan_device_->LogFaultInfo();
       REXUI_FAIL(PaintResult::kGPULostResponsible,
                  "VulkanPresenter: Failed to acquire the swapchain image as the "
                  "device has been lost");
@@ -1381,6 +1382,9 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
     }
     if (submit_result != VK_SUCCESS) {
       REXUI_ERROR("VulkanPresenter: Failed to submit command buffers");
+      if (submit_result == VK_ERROR_DEVICE_LOST) {
+        vulkan_device_->LogFaultInfo();
+      }
       fence_acquisition.SubmissionFailedOrDiscarded();
       ui_fence_acquisition.SubmissionFailedOrDiscarded();
       if (ui_setup_command_buffer_index != SIZE_MAX) {
@@ -1414,6 +1418,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
     case VK_SUBOPTIMAL_KHR:
       return PaintResult::kPresentedSuboptimal;
     case VK_ERROR_DEVICE_LOST:
+      vulkan_device_->LogFaultInfo();
       REXUI_FAIL(PaintResult::kGPULostResponsible,
                  "VulkanPresenter: Failed to present the swapchain image as the "
                  "device has been lost");

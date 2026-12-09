@@ -19,6 +19,7 @@
 #include <rex/platform.h>
 #include <rex/string/text.h>
 #include "gpu/xenos/host/vulkan/vulkan_device.h"
+#include "gpu/xenos/host/vulkan/vulkan_device_fault.h"
 #include "gpu/xenos/host/vulkan/vulkan_device_request.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 #include "gpu/xenos/host/vulkan/vulkan_to_string.h"
@@ -856,6 +857,20 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 VulkanDevice::~VulkanDevice() {
   if (device_) {
     vulkan_instance_->GetFunctions().vkDestroyDevice(device_, nullptr);
+  }
+}
+
+void VulkanDevice::LogFaultInfo() const {
+  if (!properties_.deviceFault || !functions_.vkGetDeviceFaultInfoEXT) {
+    return;
+  }
+  // Several device loss observers may call this.
+  if (fault_info_logged_.exchange(true, std::memory_order_acq_rel)) {
+    return;
+  }
+  for (const std::string& line :
+       QueryDeviceFaultReport(device_, functions_.vkGetDeviceFaultInfoEXT)) {
+    REXUI_ERROR("{}", line);
   }
 }
 
