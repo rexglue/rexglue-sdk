@@ -243,7 +243,8 @@ REX_TEST_CASE_METHOD(Fixture,
   CHECK_FALSE(cache.IsActiveTextureBindingKeyUpToDate(0, unbound));
   TestTextureCache::ActiveTextureBindingKey unscaled;
   cache.GetActiveTextureBindingKey(0, unscaled);
-  REQUIRE(unscaled.texture == cache.BoundTexture(0));
+  REQUIRE(cache.BoundTexture(0));
+  REQUIRE(unscaled.texture_uid == cache.BoundTexture(0)->GetUid());
   cache.RequestTextures(1);
   CHECK(cache.IsActiveTextureBindingKeyUpToDate(0, unscaled));
 
@@ -252,7 +253,7 @@ REX_TEST_CASE_METHOD(Fixture,
   cache.RequestTextures(1);
   TestTextureCache::ActiveTextureBindingKey scaled;
   cache.GetActiveTextureBindingKey(0, scaled);
-  REQUIRE(scaled.texture != unscaled.texture);
+  REQUIRE(scaled.texture_uid != unscaled.texture_uid);
   CHECK(scaled.key == unscaled.key);
   CHECK(scaled.host_swizzle == unscaled.host_swizzle);
   CHECK(scaled.swizzled_signs == unscaled.swizzled_signs);
@@ -261,9 +262,39 @@ REX_TEST_CASE_METHOD(Fixture,
 
   WriteFromCpu(shared, TextureAddress(0), texture_bytes);
   cache.RequestTextures(1);
-  REQUIRE(cache.BoundTexture(0) == unscaled.texture);
+  REQUIRE(cache.BoundTexture(0)->GetUid() == unscaled.texture_uid);
   CHECK_FALSE(cache.IsActiveTextureBindingKeyUpToDate(0, scaled));
   CHECK(cache.IsActiveTextureBindingKeyUpToDate(0, unscaled));
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "An active binding key goes stale when its texture is destroyed and recreated",
+                     "[gpu][texture_cache]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetches(registers, 1);
+  TestTextureCache cache(registers, settings, shared);
+
+  cache.RequestTextures(1);
+  TestTextureCache::ActiveTextureBindingKey before;
+  cache.GetActiveTextureBindingKey(0, before);
+  REQUIRE(before.texture_uid != 0);
+  CHECK(before.texture_signed_uid == 0);
+
+  // The recreated texture may reuse the destroyed one's address; the key must still go stale.
+  cache.ClearCache();
+  rex::u32 creates_before = cache.creates;
+  cache.RequestTextures(1);
+  REQUIRE(cache.creates == creates_before + 1);
+  TestTextureCache::ActiveTextureBindingKey after;
+  cache.GetActiveTextureBindingKey(0, after);
+  CHECK(after.key == before.key);
+  CHECK(after.texture_uid != before.texture_uid);
+  CHECK_FALSE(cache.IsActiveTextureBindingKeyUpToDate(0, before));
+  CHECK(cache.IsActiveTextureBindingKeyUpToDate(0, after));
 }
 
 REX_TEST_CASE_METHOD(Fixture,

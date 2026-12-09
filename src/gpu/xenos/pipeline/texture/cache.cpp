@@ -522,6 +522,7 @@ void TextureCache::Texture::LogAction(const char* action) const {
 TextureCache::Texture::Texture(TextureCache& texture_cache, const TextureKey& key, bool track_usage)
     : texture_cache_(texture_cache),
       key_(key),
+      uid_(++texture_cache.texture_uid_last_),
       guest_layout_(key.GetGuestLayout()),
       last_usage_submission_index_(texture_cache.current_submission_index_),
       last_usage_time_(texture_cache.current_submission_time_),
@@ -949,15 +950,15 @@ void TextureCache::GetActiveTextureBindingKey(u32 fetch_constant_index,
     key_out.key.Invalidate();
     key_out.host_swizzle = xenos::REXGPU_SWIZZLE_0000;
     key_out.swizzled_signs = kSwizzledSignsUnsigned;
-    key_out.texture = nullptr;
-    key_out.texture_signed = nullptr;
+    key_out.texture_uid = 0;
+    key_out.texture_signed_uid = 0;
     return;
   }
   key_out.key = binding->key;
   key_out.host_swizzle = binding->host_swizzle;
   key_out.swizzled_signs = binding->swizzled_signs;
-  key_out.texture = binding->texture;
-  key_out.texture_signed = binding->texture_signed;
+  key_out.texture_uid = binding->texture ? binding->texture->GetUid() : 0;
+  key_out.texture_signed_uid = binding->texture_signed ? binding->texture_signed->GetUid() : 0;
 }
 
 bool TextureCache::IsActiveTextureBindingKeyUpToDate(u32 fetch_constant_index,
@@ -967,8 +968,10 @@ bool TextureCache::IsActiveTextureBindingKeyUpToDate(u32 fetch_constant_index,
     return !key.key.is_valid;
   }
   return key.key == binding->key && key.host_swizzle == binding->host_swizzle &&
-         key.swizzled_signs == binding->swizzled_signs && key.texture == binding->texture &&
-         key.texture_signed == binding->texture_signed;
+         key.swizzled_signs == binding->swizzled_signs &&
+         key.texture_uid == (binding->texture ? binding->texture->GetUid() : 0) &&
+         key.texture_signed_uid ==
+             (binding->texture_signed ? binding->texture_signed->GetUid() : 0);
 }
 
 bool TextureCache::IsTextureBindingOutdated(const TextureBinding& binding) const {

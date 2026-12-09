@@ -197,6 +197,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     TextureCache& GetTextureCache() const { return texture_cache_; }
 
     const TextureKey& GetKey() const { return key_; }
+    /** Unique within the cache for its lifetime, never 0. */
+    u64 GetUid() const { return uid_; }
 
     const xenos::GuestTextureLayout& GetGuestLayout() const { return guest_layout_; }
     u32 GetGuestBaseSize() const { return GetGuestLayout().base.level_data_extent_bytes; }
@@ -252,6 +254,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     TextureCache& texture_cache_;
 
     TextureKey key_;
+    u64 uid_;
 
     xenos::GuestTextureLayout guest_layout_;
 
@@ -400,15 +403,16 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
  public:
   /**
-   * What a host view of an active binding depends on. The textures are included because a scaled
-   * resolve can switch the texture without changing the guest key.
+   * What a host view of an active binding depends on. The texture uids are included because a
+   * scaled resolve, or destroying and recreating a texture, can switch the texture without changing
+   * the guest key. Uids are never reused, unlike texture addresses. 0 means no texture.
    */
   struct ActiveTextureBindingKey {
     TextureKey key;
     u32 host_swizzle;
     u8 swizzled_signs;
-    const Texture* texture;
-    const Texture* texture_signed;
+    u64 texture_uid;
+    u64 texture_signed_uid;
   };
   void GetActiveTextureBindingKey(u32 fetch_constant_index, ActiveTextureBindingKey& key_out) const;
   bool IsActiveTextureBindingKeyUpToDate(u32 fetch_constant_index,
@@ -598,6 +602,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   u64 current_submission_index_ = 0;
   u64 current_submission_time_ = 0;
+
+  u64 texture_uid_last_ = 0;
 
   std::unordered_map<TextureKey, std::unique_ptr<Texture>, TextureKey::Hasher> textures_;
 
