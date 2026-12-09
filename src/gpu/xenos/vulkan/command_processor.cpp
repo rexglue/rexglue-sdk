@@ -4525,6 +4525,11 @@ bool VulkanCommandProcessor::InitializeOcclusionQueryResources() {
     return false;
   }
 
+  if (!vulkan_device->GetProperties().occlusionQueryPrecise) {
+    REXGPU_WARN(
+        "VulkanCommandProcessor: occlusionQueryPrecise is not supported, occlusion sample counts "
+        "may be inexact");
+  }
   occlusion_query_resources_available_ = true;
   return true;
 }
@@ -4667,7 +4672,10 @@ bool VulkanCommandProcessor::BeginGuestOcclusionQuery(u32 sample_count_address) 
 
   DeferredCommandBuffer& command_buffer = GetDeferredCommandBuffer();
   command_buffer.CmdVkResetQueryPool(occlusion_query_pool_, host_index, 1);
-  command_buffer.CmdVkBeginQuery(occlusion_query_pool_, host_index, 0);
+  // Guests read exact sample counts, which only the precise bit guarantees.
+  command_buffer.CmdVkBeginQuery(
+      occlusion_query_pool_, host_index,
+      GetVulkanDevice()->GetProperties().occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
   active_occlusion_query_.sample_count_address = sample_count_address;
   active_occlusion_query_.host_index = host_index;
   active_occlusion_query_.valid = true;
