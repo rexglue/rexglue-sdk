@@ -118,7 +118,8 @@ class XenosSettings : public SettingOwner {
               "timing, instead of always reading the first blank line");
   REX_SETTING(bool, register_reset_defaults, false,
               "Start the context registers that reset to non-zero values on the console at those "
-              "values when a title attaches, instead of at 0");
+              "values when a title attaches, instead of at 0",
+              kRequiresRestart);
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");
