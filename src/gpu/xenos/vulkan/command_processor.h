@@ -547,7 +547,9 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 current_index = 0;
     u64 last_used_frame = 0;
   };
-  void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map) const;
+  /** Unmaps a slot and destroys its buffer now or after its last write completes. */
+  void RetireReadbackSlot(ReadbackBuffer& readback, u32 index);
+  void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map);
   struct ResolveDownscaleConstants {
     u32 scale_x;
     u32 scale_y;
