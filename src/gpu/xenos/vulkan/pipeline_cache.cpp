@@ -650,6 +650,11 @@ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
   return raw;
 }
 
+draw_state::DrawClippingHost VulkanPipelineCache::GetDrawClippingHost() const {
+  const auto& device_properties = command_processor_.GetVulkanDevice()->GetProperties();
+  return draw_state::DrawClippingHost{device_properties.depthClamp != 0, false, false};
+}
+
 SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderModification(
     const Shader& shader, Shader::HostVertexShaderType host_vertex_shader_type,
     u32 interpolator_mask, bool ps_param_gen_used) const {
@@ -1345,7 +1350,10 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
   description_out.primitive_restart = primitive_processing_result.host_primitive_reset_enabled;
 
   description_out.depth_clamp_enable =
-      device_properties.depthClamp && regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable;
+      device_properties.depthClamp &&
+      draw_state::GetDrawClipping(regs, command_processor_.GetXenosSettings().guard_band.Get(),
+                                  GetDrawClippingHost(), false)
+          .depth_clamped;
 
   // Tessellated patch draws are always polygonal, even when the major mode is not explicit.
   bool primitive_polygonal = tessellated ? true : draw_state::IsPrimitivePolygonal(regs);

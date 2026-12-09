@@ -29,6 +29,7 @@
 #include <rex/assert.h>
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/shader.h"
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/pipeline/shader/translation_claims.h"
 #include "gpu/xenos/pipeline_creation_queue.h"
@@ -77,6 +78,11 @@ class PipelineCache {
   void AnalyzeShaderUCode(Shader& shader);
   /** Whether translated shaders store eA writes without a stream constant addend. */
   bool AreUnknownMemExportStreamsWritten() const { return unknown_memexport_streams_written_; }
+
+  /** Host features the guard band clipping of draws may use, for the viewport and the shaders. */
+  static draw_state::DrawClippingHost GetDrawClippingHost() {
+    return draw_state::DrawClippingHost{true, false, false};
+  }
 
   /**
    * Returns the shader modification for the current state. The shader must have microcode

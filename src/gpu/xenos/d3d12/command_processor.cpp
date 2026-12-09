@@ -2527,11 +2527,11 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   UpdateSamplePositions(sample_positions_msaa);
 
   draw_state::HostViewport viewport_info;
-  if (host_viewport_cache_.Get(GetXenosSettings(), regs, draw_resolution_scale_x,
-                               draw_resolution_scale_y, true, D3D12_VIEWPORT_BOUNDS_MAX,
-                               D3D12_VIEWPORT_BOUNDS_MAX, false, normalized_depth_control,
-                               convert_z_to_float24, host_render_targets_used, ps_writes_depth,
-                               viewport_info, sample_positions_msaa)) {
+  if (host_viewport_cache_.Get(
+          GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, true,
+          D3D12_VIEWPORT_BOUNDS_MAX, D3D12_VIEWPORT_BOUNDS_MAX, false, normalized_depth_control,
+          convert_z_to_float24, host_render_targets_used, ps_writes_depth, viewport_info,
+          sample_positions_msaa, PipelineCache::GetDrawClippingHost())) {
     REX_PERF_INC("host_viewport_recomputed");
   }
 

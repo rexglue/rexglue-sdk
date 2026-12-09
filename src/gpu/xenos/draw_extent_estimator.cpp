@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <bit>
 #include <cfloat>
+#include <cmath>
 #include <cstdint>
 
 #include <rex/bit.h>
@@ -20,10 +21,12 @@
 #include <rex/xenos/ucode.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_extent_estimator.h"
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/physical_memory.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
+#include <rex/math.h>
 #include <rex/memory.h>
 #include "gpu/xenos/host/fixed_point.h"
 
@@ -255,7 +258,9 @@ u32 DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
   scissor_bottom = std::min(scissor_bottom, static_cast<i32>(pa_sc_screen_scissor_br.br_y));
   u32 max_y = static_cast<u32>(std::max(scissor_bottom, static_cast<i32>(0)));
 
-  if (regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().clip_disable) {
+  const bool guard_band = settings_.guard_band.Get();
+  auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
+  if (!draw_state::GetDrawClipping(regs, guard_band, {}, false).primitives_clipped) {
     if (try_to_estimate_vertex_max_y && settings_.execute_unclipped_draw_vs_on_cpu.Get()) {
       bool estimate_vertex_max_y;
       if (settings_.execute_unclipped_draw_vs_on_cpu_with_scissor.Get()) {
@@ -277,8 +282,31 @@ u32 DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
         max_y = std::min(max_y, EstimateVertexMaxY(vertex_shader));
       }
     }
+  } else if (guard_band) {
+    // X and Y are clipped at the guard band, as in draw_state::GetHostViewport. With XY given as
+    // XY/W or W as 1/W the guard band doesn't bound the window position, only the scissor does.
+    if (!pa_cl_vte_cntl.vtx_xy_fmt && pa_cl_vte_cntl.vtx_w0_fmt) {
+      f32 guard_band_bottom = 0.0f;
+      if (regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable) {
+        guard_band_bottom += static_cast<f32>(window_y_offset);
+      }
+      if (regs.Get<xenos::reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero) {
+        guard_band_bottom += 0.5f;
+      }
+      if (pa_cl_vte_cntl.vport_y_offset_ena) {
+        guard_band_bottom += regs.Get<f32>(xenos::Register::PA_CL_VPORT_YOFFSET);
+      }
+      f32 scale_y_abs = pa_cl_vte_cntl.vport_y_scale_ena
+                            ? std::abs(regs.Get<f32>(xenos::Register::PA_CL_VPORT_YSCALE))
+                            : 1.0f;
+      guard_band_bottom +=
+          rex::clamp_float(scale_y_abs * regs.Get<f32>(xenos::Register::PA_CL_GB_VERT_CLIP_ADJ),
+                           0.0f, static_cast<f32>(xenos::kTexture2DCubeMaxWidthHeight));
+      // The rows with their centers above the edge. max drops NaN and values below 0.
+      max_y = static_cast<u32>(
+          std::min(static_cast<f32>(max_y), std::ceil(std::max(0.0f, guard_band_bottom - 0.5f))));
+    }
   } else {
-    auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
     f32 viewport_bottom = 0.0f;
     if (regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable) {
       viewport_bottom += static_cast<f32>(window_y_offset);

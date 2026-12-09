@@ -3863,7 +3863,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
           true, normalized_depth_control,
           host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader(),
           host_render_targets_used, pixel_shader && pixel_shader->IsDepthWritten(), viewport_info,
-          sample_positions_msaa)) {
+          sample_positions_msaa, pipeline_cache_->GetDrawClippingHost())) {
     REX_PERF_INC("host_viewport_recomputed");
   }
 

@@ -726,10 +726,13 @@ bool SameViewport(const draw_state::HostViewport& a, const draw_state::HostViewp
   return std::bit_cast<Bytes>(a) == std::bit_cast<Bytes>(b);
 }
 
-constexpr size_t kKeyWords = 17;
+constexpr size_t kKeyWords = 19;
 static_assert(sizeof(draw_state::HostViewportKey) == kKeyWords * sizeof(rex::u32));
 constexpr rex::u32 kKeyFlagCount = 9;
-constexpr rex::u32 kAllKeyParts = (rex::u32{1} << (kKeyWords - 1 + kKeyFlagCount)) - 1;
+/** The guard band words before the flags, which matter only with the guard band. */
+constexpr rex::u32 kGuardBandKeyWords = rex::u32{0b11} << (kKeyWords - 3);
+constexpr rex::u32 kAllKeyParts =
+    ((rex::u32{1} << (kKeyWords - 1 + kKeyFlagCount)) - 1) & ~kGuardBandKeyWords;
 
 /** One bit for each key word before flags, then one for each flag bit. */
 rex::u32 ChangedKeyParts(const draw_state::HostViewportKey& a,

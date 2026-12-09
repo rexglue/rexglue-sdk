@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/pipeline/shader/translation_claims.h"
 #include "gpu/xenos/pipeline_creation_queue.h"
@@ -91,6 +92,9 @@ class VulkanPipelineCache {
   void AnalyzeShaderUCode(Shader& shader);
   /** Whether translated shaders store eA writes without a stream constant addend. */
   bool AreUnknownMemExportStreamsWritten() const { return unknown_memexport_streams_written_; }
+
+  /** Host features the guard band clipping of draws may use, for the viewport and the shaders. */
+  draw_state::DrawClippingHost GetDrawClippingHost() const;
 
   // The shader must have microcode analyzed.
   SPIRVShaderTranslator::Modification GetCurrentVertexShaderModification(

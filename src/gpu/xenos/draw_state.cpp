@@ -157,7 +157,7 @@ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs
                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                          bool convert_z_to_float24, bool full_float24_in_0_to_1,
                          bool pixel_shader_writes_depth, HostViewport& viewport_info_out,
-                         xenos::MSAASamples sample_positions_msaa) {
+                         xenos::MSAASamples sample_positions_msaa, const DrawClipping& clipping) {
   REX_ASSERT(draw_resolution_scale_x != 0);
   REX_ASSERT(draw_resolution_scale_y != 0);
 
@@ -191,6 +191,8 @@ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs
     offset_add_xy[0] += 0.5f;
     offset_add_xy[1] += 0.5f;
   }
+  // The guard band is around the offset in guest pixels, without the sample correction.
+  const f32 clip_offset_add_xy[] = {offset_add_xy[0], offset_add_xy[1]};
   if (sample_positions_msaa != xenos::MSAASamples::k1X) {
     const f32 offset_xy[2] = {offset_base_xy[0] + offset_add_xy[0],
                               offset_base_xy[1] + offset_add_xy[1]};
@@ -234,11 +236,30 @@ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs
       f32 scale_axis = scale_xy[i];
       f32 scale_axis_abs = std::abs(scale_xy[i]);
       f32 axis_max_unscaled_float = static_cast<f32>(xy_max_unscaled[i]);
-      i32 axis_1_int = static_cast<i32>(std::floor(
-          rex::clamp_float(offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float)));
-      i32 axis_0_int = static_cast<i32>(std::floor(rex::clamp_float(
-          offset_axis - scale_axis_abs, static_cast<f32>(axis_1_int) - axis_max_unscaled_float,
-          axis_max_unscaled_float)));
+      i32 axis_1_int;
+      i32 axis_0_int;
+      if (clipping.xy_unclipped || clipping.guard_band_viewport) {
+        // Keep the guest pixels whose centers are inside the guard band, or 8192 pixels each way.
+        f32 clip_offset_axis = offset_base_xy[i] + clip_offset_add_xy[i];
+        f32 clip_axis_abs = static_cast<f32>(xenos::kTexture2DCubeMaxWidthHeight);
+        if (!clipping.xy_unclipped) {
+          f32 guard_band_axis = regs.Get<f32>(i ? xenos::Register::PA_CL_GB_VERT_CLIP_ADJ
+                                                : xenos::Register::PA_CL_GB_HORZ_CLIP_ADJ);
+          clip_axis_abs = rex::clamp_float(scale_axis_abs * guard_band_axis, 0.0f,
+                                           static_cast<f32>(xenos::kTexture2DCubeMaxWidthHeight));
+        }
+        axis_1_int = static_cast<i32>(std::ceil(rex::clamp_float(
+            clip_offset_axis + clip_axis_abs - 0.5f, 0.0f, axis_max_unscaled_float)));
+        axis_0_int = static_cast<i32>(std::ceil(rex::clamp_float(
+            clip_offset_axis - clip_axis_abs - 0.5f,
+            static_cast<f32>(axis_1_int) - axis_max_unscaled_float, axis_max_unscaled_float)));
+      } else {
+        axis_1_int = static_cast<i32>(std::floor(
+            rex::clamp_float(offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float)));
+        axis_0_int = static_cast<i32>(std::floor(rex::clamp_float(
+            offset_axis - scale_axis_abs, static_cast<f32>(axis_1_int) - axis_max_unscaled_float,
+            axis_max_unscaled_float)));
+      }
       u32 axis_extent_int = axis_1_int > 0 ? static_cast<u32>(axis_1_int - axis_0_int) : 0;
       viewport_info_out.xy_offset[i] = axis_0_int * static_cast<i32>(axis_resolution_scale);
       viewport_info_out.xy_extent[i] = axis_extent_int * axis_resolution_scale;
@@ -258,29 +279,37 @@ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs
       ndc_offset[i] = ndc_offset_axis;
     }
 
-    f32 host_clip_offset_z;
-    f32 host_clip_scale_z;
-    if (pa_cl_clip_cntl.dx_clip_space_def) {
-      host_clip_offset_z = offset_z;
-      host_clip_scale_z = scale_z;
-      ndc_scale[2] = 1.0f;
-      ndc_offset[2] = 0.0f;
-    } else {
-      host_clip_offset_z = offset_z - scale_z;
-      host_clip_scale_z = scale_z * 2.0f;
-      ndc_scale[2] = 0.5f;
-      ndc_offset[2] = 0.5f;
-    }
-    if (pixel_shader_writes_depth) {
+    if (clipping.depth_clamped) {
+      // The depth is clamped to 0...1 after the viewport transform, not to the viewport's Z range.
       z_min = 0.0f;
       z_max = 1.0f;
+      ndc_scale[2] = scale_z;
+      ndc_offset[2] = offset_z;
     } else {
-      z_min = rex::saturate(host_clip_offset_z);
-      z_max = rex::saturate(host_clip_offset_z + host_clip_scale_z);
-      if (!allow_reverse_z && z_min > z_max) {
-        std::swap(z_min, z_max);
-        ndc_scale[2] = -ndc_scale[2];
-        ndc_offset[2] = 1.0f - ndc_offset[2];
+      f32 host_clip_offset_z;
+      f32 host_clip_scale_z;
+      if (pa_cl_clip_cntl.dx_clip_space_def) {
+        host_clip_offset_z = offset_z;
+        host_clip_scale_z = scale_z;
+        ndc_scale[2] = 1.0f;
+        ndc_offset[2] = 0.0f;
+      } else {
+        host_clip_offset_z = offset_z - scale_z;
+        host_clip_scale_z = scale_z * 2.0f;
+        ndc_scale[2] = 0.5f;
+        ndc_offset[2] = 0.5f;
+      }
+      if (pixel_shader_writes_depth) {
+        z_min = 0.0f;
+        z_max = 1.0f;
+      } else {
+        z_min = rex::saturate(host_clip_offset_z);
+        z_max = rex::saturate(host_clip_offset_z + host_clip_scale_z);
+        if (!allow_reverse_z && z_min > z_max) {
+          std::swap(z_min, z_max);
+          ndc_scale[2] = -ndc_scale[2];
+          ndc_offset[2] = 1.0f - ndc_offset[2];
+        }
       }
     }
   }
@@ -317,21 +346,22 @@ void GetHostViewport(const XenosSettings& settings, const xenos::RegisterFile& r
                      xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                      bool convert_z_to_float24, bool full_float24_in_0_to_1,
                      bool pixel_shader_writes_depth, HostViewport& viewport_info_out,
-                     xenos::MSAASamples sample_positions_msaa) {
+                     xenos::MSAASamples sample_positions_msaa, const DrawClippingHost& host) {
   ComputeHostViewport(settings.half_pixel_offset.Get(), regs, draw_resolution_scale_x,
                       draw_resolution_scale_y, origin_bottom_left, x_max, y_max, allow_reverse_z,
                       normalized_depth_control, convert_z_to_float24, full_float24_in_0_to_1,
-                      pixel_shader_writes_depth, viewport_info_out, sample_positions_msaa);
+                      pixel_shader_writes_depth, viewport_info_out, sample_positions_msaa,
+                      GetDrawClipping(regs, settings.guard_band.Get(), host, false));
 }
 
-HostViewportKey MakeHostViewportKey(bool half_pixel_offset, const xenos::RegisterFile& regs,
-                                    u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
-                                    bool origin_bottom_left, u32 x_max, u32 y_max,
-                                    bool allow_reverse_z,
-                                    xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                                    bool convert_z_to_float24, bool full_float24_in_0_to_1,
-                                    bool pixel_shader_writes_depth,
-                                    xenos::MSAASamples sample_positions_msaa) {
+namespace {
+
+HostViewportKey MakeHostViewportKeyWithClipping(
+    bool half_pixel_offset, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
+    u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
+    bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
+    xenos::MSAASamples sample_positions_msaa, bool guard_band, const DrawClipping& clipping) {
   HostViewportKey key{};
   key.pa_cl_clip_cntl = regs[xenos::Register::PA_CL_CLIP_CNTL];
   key.pa_cl_vte_cntl = regs[xenos::Register::PA_CL_VTE_CNTL];
@@ -355,8 +385,34 @@ HostViewportKey MakeHostViewportKey(bool half_pixel_offset, const xenos::Registe
       (sample_positions_msaa == xenos::MSAASamples::k2X ? HostViewportKey::kXenosSamplePositions2x
                                                         : 0) |
       (sample_positions_msaa >= xenos::MSAASamples::k4X ? HostViewportKey::kXenosSamplePositions4x
-                                                        : 0);
+                                                        : 0) |
+      (guard_band ? HostViewportKey::kGuardBand : 0);
+  // Without the guard band PA_CL_CLIP_CNTL alone gives the clipping.
+  if (guard_band) {
+    key.flags |= (clipping.depth_clamped ? HostViewportKey::kDepthClamped : 0) |
+                 (clipping.xy_unclipped ? HostViewportKey::kXYUnclipped : 0) |
+                 (clipping.guard_band_viewport ? HostViewportKey::kGuardBandViewport : 0);
+  }
+  if (clipping.guard_band_viewport) {
+    key.guard_band_clip_adj[0] = regs[xenos::Register::PA_CL_GB_HORZ_CLIP_ADJ];
+    key.guard_band_clip_adj[1] = regs[xenos::Register::PA_CL_GB_VERT_CLIP_ADJ];
+  }
   return key;
+}
+
+}  // namespace
+
+HostViewportKey MakeHostViewportKey(
+    bool half_pixel_offset, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
+    u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
+    bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
+    xenos::MSAASamples sample_positions_msaa, bool guard_band, const DrawClippingHost& host) {
+  return MakeHostViewportKeyWithClipping(
+      half_pixel_offset, regs, draw_resolution_scale_x, draw_resolution_scale_y, origin_bottom_left,
+      x_max, y_max, allow_reverse_z, normalized_depth_control, convert_z_to_float24,
+      full_float24_in_0_to_1, pixel_shader_writes_depth, sample_positions_msaa, guard_band,
+      GetDrawClipping(regs, guard_band, host, false));
 }
 
 bool HostViewportCache::Get(const XenosSettings& settings, const xenos::RegisterFile& regs,
@@ -365,13 +421,17 @@ bool HostViewportCache::Get(const XenosSettings& settings, const xenos::Register
                             xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                             bool convert_z_to_float24, bool full_float24_in_0_to_1,
                             bool pixel_shader_writes_depth, HostViewport& viewport_out,
-                            xenos::MSAASamples sample_positions_msaa) {
-  // One read, so a concurrent write of the setting can't pair a key with another viewport.
+                            xenos::MSAASamples sample_positions_msaa,
+                            const DrawClippingHost& host) {
+  // One read, so a concurrent write of a setting can't pair a key with another viewport.
   const bool half_pixel_offset = settings.half_pixel_offset.Get();
-  const HostViewportKey key = MakeHostViewportKey(
+  const bool guard_band = settings.guard_band.Get();
+  const DrawClipping clipping = GetDrawClipping(regs, guard_band, host, false);
+  const HostViewportKey key = MakeHostViewportKeyWithClipping(
       half_pixel_offset, regs, draw_resolution_scale_x, draw_resolution_scale_y, origin_bottom_left,
       x_max, y_max, allow_reverse_z, normalized_depth_control, convert_z_to_float24,
-      full_float24_in_0_to_1, pixel_shader_writes_depth, sample_positions_msaa);
+      full_float24_in_0_to_1, pixel_shader_writes_depth, sample_positions_msaa, guard_band,
+      clipping);
   if (valid_ && key == key_) {
     viewport_out = viewport_;
     return false;
@@ -379,7 +439,7 @@ bool HostViewportCache::Get(const XenosSettings& settings, const xenos::Register
   ComputeHostViewport(half_pixel_offset, regs, draw_resolution_scale_x, draw_resolution_scale_y,
                       origin_bottom_left, x_max, y_max, allow_reverse_z, normalized_depth_control,
                       convert_z_to_float24, full_float24_in_0_to_1, pixel_shader_writes_depth,
-                      viewport_, sample_positions_msaa);
+                      viewport_, sample_positions_msaa, clipping);
   key_ = key;
   valid_ = true;
   viewport_out = viewport_;

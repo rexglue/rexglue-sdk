@@ -11,13 +11,25 @@
 
 #include "rex_test.h"
 
-#include <bit>
-#include <memory>
+#include <catch2/catch_approx.hpp>
 
+#include <bit>
+#include <cmath>
+#include <memory>
+#include <vector>
+
+#include <rex/settings_registry.h>
+#include <rex/string/text.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
 
+#include "fake_title_context.h"
+#include "gpu/xenos/draw_extent_estimator.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/pipeline/shader/shader.h"
+#include "gpu/xenos/xenos_settings.h"
+#include "test_memory.h"
+#include "ucode_corpus.h"
 
 namespace {
 
@@ -26,6 +38,10 @@ using rex::u32;
 using rex::gpu::draw_state::DrawClipping;
 using rex::gpu::draw_state::DrawClippingHost;
 using rex::gpu::draw_state::GetDrawClipping;
+using rex::gpu::draw_state::HostViewport;
+using rex::gpu::draw_state::HostViewportCache;
+using rex::gpu::draw_state::HostViewportKey;
+using rex::gpu::draw_state::MakeHostViewportKey;
 using rex::xenos::PrimitiveType;
 using rex::xenos::Register;
 using rex::xenos::RegisterFile;
@@ -96,6 +112,38 @@ void SetVertexFormats(RegisterFile& regs, bool xy_divided_by_w, bool z_divided_b
   vte.vtx_z_fmt = z_divided_by_w;
   vte.vtx_w0_fmt = w_not_reciprocal;
   Write(regs, vte);
+}
+
+struct XenosOwner : rex::gpu::XenosSettings {
+  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~XenosOwner() {
+    CHECK(guard_band.Reset());
+    REX_SETTINGS().Unregister(*this);
+  }
+};
+
+constexpr u32 kMaxViewport = 16384;
+
+HostViewport Viewport(const XenosOwner& settings, const RegisterFile& regs,
+                      const DrawClippingHost& host = {}) {
+  HostViewport viewport{};
+  rex::gpu::draw_state::GetHostViewport(settings, regs, 1, 1, false, kMaxViewport, kMaxViewport,
+                                        true, reg::RB_DEPTHCONTROL{}, false, false, false, viewport,
+                                        rex::xenos::MSAASamples::k1X, host);
+  return viewport;
+}
+
+/** The host window position of a clip space position with W = 1 on an axis. */
+f32 HostWindow(const HostViewport& viewport, u32 axis, f32 clip) {
+  f32 ndc = clip * viewport.ndc_scale[axis] + viewport.ndc_offset[axis];
+  return static_cast<f32>(viewport.xy_offset[axis]) +
+         (ndc + 1.0f) * 0.5f * static_cast<f32>(viewport.xy_extent[axis]);
+}
+
+HostViewportKey Key(const RegisterFile& regs, bool guard_band, const DrawClippingHost& host = {}) {
+  return MakeHostViewportKey(true, regs, 1, 1, false, kMaxViewport, kMaxViewport, true,
+                             reg::RB_DEPTHCONTROL{}, false, false, false,
+                             rex::xenos::MSAASamples::k1X, guard_band, host);
 }
 
 }  // namespace
@@ -305,4 +353,184 @@ REX_TEST_CASE("The discard band culls where it doesn't cover the scissor or reac
     SetClip(*regs, true);
     CHECK_FALSE(GetDrawClipping(*regs, true, kFullHost).discard_band_cull_distances);
   }
+}
+
+REX_TEST_CASE("The guard band setting is off by default", "[gpu][draw_state][guard_band]") {
+  XenosOwner settings;
+  CHECK_FALSE(settings.guard_band.Get());
+}
+
+REX_TEST_CASE("The guard band host viewport covers the guard band pixel centers",
+              "[gpu][draw_state][guard_band]") {
+  XenosOwner settings;
+  auto regs = MakeClippedDraw();
+  WriteFloat(*regs, Register::PA_CL_GB_HORZ_CLIP_ADJ, 2.0f);
+  WriteFloat(*regs, Register::PA_CL_GB_VERT_CLIP_ADJ, 3.0f);
+
+  const HostViewport viewport_off = Viewport(settings, *regs);
+  REQUIRE(settings.guard_band.Set(true));
+  const HostViewport viewport = Viewport(settings, *regs);
+
+  // Without the guard band the host viewport is the guest viewport.
+  CHECK(viewport_off.xy_offset[0] == 0);
+  CHECK(viewport_off.xy_extent[0] == 1280);
+  CHECK(viewport_off.xy_offset[1] == 0);
+  CHECK(viewport_off.xy_extent[1] == 720);
+
+  // X: 640.5 +- 1280 is -639.5 to 1920.5, pixels -640 to 1919 have their centers inside.
+  CHECK(viewport.xy_offset[0] == -640);
+  CHECK(viewport.xy_extent[0] == 2560);
+  // Y: 360.5 +- 1080 is -719.5 to 1440.5.
+  CHECK(viewport.xy_offset[1] == -720);
+  CHECK(viewport.xy_extent[1] == 2160);
+
+  // Both map the clip space to the same guest window positions, with the half pixel offset.
+  for (f32 clip : {-3.0f, -2.0f, -1.0f, -0.25f, 0.0f, 1.0f, 2.0f}) {
+    CHECK(HostWindow(viewport, 0, clip) == Catch::Approx(640.5f + 640.0f * clip).margin(1e-3));
+    CHECK(HostWindow(viewport_off, 0, clip) == Catch::Approx(640.5f + 640.0f * clip).margin(1e-3));
+    CHECK(HostWindow(viewport, 1, clip) == Catch::Approx(360.5f - 360.0f * clip).margin(1e-3));
+  }
+  // The guard band edges are within half a pixel of the host viewport edges.
+  CHECK(std::abs(HostWindow(viewport, 0, 2.0f) - 1920.0f) <= 0.5f);
+  CHECK(std::abs(HostWindow(viewport, 0, -2.0f) - -640.0f) <= 0.5f);
+  // The depth is still clipped at the viewport's Z range.
+  CHECK(viewport.z_min == viewport_off.z_min);
+  CHECK(viewport.z_max == viewport_off.z_max);
+  CHECK(viewport.ndc_scale[2] == viewport_off.ndc_scale[2]);
+}
+
+REX_TEST_CASE(
+    "The guard band host viewport is limited to 8192 pixels each way and the host maximum",
+    "[gpu][draw_state][guard_band]") {
+  XenosOwner settings;
+  REQUIRE(settings.guard_band.Set(true));
+  auto regs = MakeClippedDraw();
+  const HostViewport viewport = Viewport(settings, *regs);
+  // GPU_GUARDBANDFACTOR(8192, 640) * 640 is 8832, limited to 8192.
+  CHECK(viewport.xy_offset[0] == 640 - 8192);
+  CHECK(viewport.xy_extent[0] == kMaxViewport);
+  CHECK(HostWindow(viewport, 0, 1.0f) == Catch::Approx(1280.5f).margin(1e-2));
+
+  SECTION("a NaN or negative guard band keeps no pixel") {
+    WriteFloat(*regs, Register::PA_CL_GB_HORZ_CLIP_ADJ, -1.0f);
+    const HostViewport negative = Viewport(settings, *regs);
+    CHECK(negative.xy_extent[0] <= 1);
+  }
+}
+
+REX_TEST_CASE("Rectangle lists get an unclipped host viewport with the depth clamped to 0...1",
+              "[gpu][draw_state][guard_band]") {
+  XenosOwner settings;
+  auto regs = MakeClippedDraw(PrimitiveType::kRectangleList);
+  WriteFloat(*regs, Register::PA_CL_VPORT_ZSCALE, 0.5f);
+  WriteFloat(*regs, Register::PA_CL_VPORT_ZOFFSET, 0.25f);
+  const DrawClippingHost clamp_host{true, false, false};
+  const HostViewport viewport_off = Viewport(settings, *regs, clamp_host);
+  CHECK(viewport_off.xy_extent[0] == 1280);
+  CHECK(viewport_off.z_min == 0.25f);
+  CHECK(viewport_off.z_max == 0.75f);
+
+  REQUIRE(settings.guard_band.Set(true));
+  const HostViewport viewport = Viewport(settings, *regs, clamp_host);
+  CHECK(viewport.xy_offset[0] == 640 - 8192);
+  CHECK(viewport.xy_extent[0] == kMaxViewport);
+  CHECK(viewport.z_min == 0.0f);
+  CHECK(viewport.z_max == 1.0f);
+  CHECK(viewport.ndc_scale[2] == 0.5f);
+  CHECK(viewport.ndc_offset[2] == 0.25f);
+
+  // Without depth clamping the host clips at the viewport's Z range.
+  const HostViewport viewport_no_clamp = Viewport(settings, *regs);
+  CHECK(viewport_no_clamp.z_min == 0.25f);
+  CHECK(viewport_no_clamp.z_max == 0.75f);
+}
+
+REX_TEST_CASE("Raw position clip distances move the clipping out of the host viewport",
+              "[gpu][draw_state][guard_band]") {
+  XenosOwner settings;
+  REQUIRE(settings.guard_band.Set(true));
+  auto regs = MakeClippedDraw();
+  SetVertexFormats(*regs, true, true, true);
+  const DrawClippingHost full_host{true, true, true};
+  const HostViewport viewport = Viewport(settings, *regs, full_host);
+  CHECK(viewport.xy_extent[0] == kMaxViewport);
+  CHECK(viewport.z_min == 0.0f);
+  CHECK(viewport.z_max == 1.0f);
+  // Without clip distances the host viewport clips the converted position at the guard band.
+  const HostViewport viewport_no_distances = Viewport(settings, *regs, {true, false, true});
+  CHECK(viewport_no_distances.xy_extent[0] == kMaxViewport);
+  WriteFloat(*regs, Register::PA_CL_GB_HORZ_CLIP_ADJ, 2.0f);
+  CHECK(Viewport(settings, *regs, {true, false, true}).xy_extent[0] == 2560);
+  CHECK(Viewport(settings, *regs, full_host).xy_extent[0] == kMaxViewport);
+}
+
+REX_TEST_CASE("The host viewport key holds the guard band only where it applies",
+              "[gpu][draw_state][guard_band]") {
+  auto regs = MakeClippedDraw();
+  const HostViewportKey off = Key(*regs, false);
+  const HostViewportKey on = Key(*regs, true);
+  CHECK(off != on);
+  WriteFloat(*regs, Register::PA_CL_GB_HORZ_CLIP_ADJ, 3.0f);
+  CHECK(Key(*regs, false) == off);
+  CHECK(Key(*regs, true) != on);
+  // Rectangle lists ignore the guard band but not the host depth clamping.
+  auto rectangles = MakeClippedDraw(PrimitiveType::kRectangleList);
+  const HostViewportKey rectangles_key = Key(*rectangles, true, {true, false, false});
+  WriteFloat(*rectangles, Register::PA_CL_GB_HORZ_CLIP_ADJ, 3.0f);
+  CHECK(Key(*rectangles, true, {true, false, false}) == rectangles_key);
+  CHECK(Key(*rectangles, true, {false, false, false}) != rectangles_key);
+}
+
+REX_TEST_CASE("The host viewport cache follows the guard band setting",
+              "[gpu][draw_state][guard_band]") {
+  XenosOwner settings;
+  auto regs = MakeClippedDraw();
+  HostViewportCache cache;
+  HostViewport viewport{};
+  const auto get = [&] {
+    return cache.Get(settings, *regs, 1, 1, false, kMaxViewport, kMaxViewport, true,
+                     reg::RB_DEPTHCONTROL{}, false, false, false, viewport);
+  };
+  CHECK(get());
+  CHECK(viewport.xy_extent[0] == 1280);
+  CHECK_FALSE(get());
+  REQUIRE(settings.guard_band.Set(true));
+  CHECK(get());
+  CHECK(viewport.xy_extent[0] == kMaxViewport);
+  CHECK_FALSE(get());
+  WriteFloat(*regs, Register::PA_CL_GB_HORZ_CLIP_ADJ, 2.0f);
+  CHECK(get());
+  CHECK(viewport.xy_extent[0] == 2560);
+}
+
+REX_TEST_CASE("The draw extent estimate follows the guard band", "[gpu][draw_state][guard_band]") {
+  XenosOwner settings;
+  rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
+  auto regs = MakeClippedDraw();
+  WriteFloat(*regs, Register::PA_CL_GB_VERT_CLIP_ADJ, 1.5f);
+  reg::PA_SC_WINDOW_SCISSOR_BR scissor_br{};
+  scissor_br.br_x = 4096;
+  scissor_br.br_y = 4096;
+  Write(*regs, scissor_br);
+  const std::vector<u32> ucode = rex::test::BuildVertexUcode(1, 1);
+  rex::gpu::Shader shader(rex::xenos::ShaderType::kVertex, 1, ucode.data(), ucode.size(),
+                          std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, "");
+  rex::gpu::DrawExtentEstimator estimator(*regs, settings, memory);
+
+  // The viewport bottom, 360.5 + 360.
+  CHECK(estimator.EstimateMaxY(false, shader) == 720);
+  REQUIRE(settings.guard_band.Set(true));
+  // 360.5 + 540 = 900.5, rows 0 to 899 have their centers above it.
+  CHECK(estimator.EstimateMaxY(false, shader) == 900);
+  // XY divided by W isn't bounded by the guard band.
+  SetVertexFormats(*regs, true, false, true);
+  CHECK(estimator.EstimateMaxY(false, shader) == 4096);
+  // Rectangle lists are unclipped, bound by the scissor without the vertex estimate.
+  SetVertexFormats(*regs, false, false, true);
+  reg::VGT_DRAW_INITIATOR initiator{};
+  initiator.prim_type = PrimitiveType::kRectangleList;
+  Write(*regs, initiator);
+  CHECK(estimator.EstimateMaxY(false, shader) == 4096);
 }
