@@ -518,10 +518,17 @@ MinMaxSourceAlphaPremultiply GetMinMaxSourceAlphaPremultiply(const xenos::Regist
 
 namespace {
 
-/** The address validation of the SPIR-V and DXBC memory export, and a nonzero index count. */
+/**
+ * The address validation of the SPIR-V and DXBC memory export, and a nonzero index count. Y is not
+ * checked, as it holds the index the shader adds at run time.
+ */
 bool IsMemExportStreamAddressValid(const xenos::MemExportStream& stream) {
-  return (stream.dword_0 >> 30) == 0x1 && (stream.dword_2 >> 23) == 0x96 &&
-         (stream.dword_3 >> 23) == 0x96 && stream.index_count;
+  using xenos::kMemExportAddressCheckShifts;
+  using xenos::kMemExportAddressCheckValues;
+  return (stream.dword_0 >> kMemExportAddressCheckShifts[0]) == kMemExportAddressCheckValues[0] &&
+         (stream.dword_2 >> kMemExportAddressCheckShifts[2]) == kMemExportAddressCheckValues[2] &&
+         (stream.dword_3 >> kMemExportAddressCheckShifts[3]) == kMemExportAddressCheckValues[3] &&
+         stream.index_count;
 }
 
 }  // namespace

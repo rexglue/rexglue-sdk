@@ -75,14 +75,36 @@ REX_TEST_CASE("A memexport stream is written when the host shader address checks
               "[gpu][memexport]") {
   CHECK(draw_state::IsMemExportStreamWritten(MakeStream(ColorFormat::k_8_8_8_8)));
   CHECK(draw_state::IsMemExportStreamWritten(MakeStream(ColorFormat::k_32_32_32_32_FLOAT)));
-  // The shaders check only the exponent of Z, so the low 3 bits of 0x4B0 do not matter.
-  MemExportStream low_marker_bits = MakeStream(ColorFormat::k_8_8_8_8);
-  low_marker_bits.dword_2 |= u32{0b111} << 20;
-  CHECK(draw_state::IsMemExportStreamWritten(low_marker_bits));
+  // The unused format bits below the Z marker are not checked.
+  MemExportStream unused_bits = MakeStream(ColorFormat::k_8_8_8_8);
+  unused_bits.dword_2 |= (u32{0b11111} << 3) | (u32{0b11} << 14);
+  CHECK(draw_state::IsMemExportStreamWritten(unused_bits));
   // Y holds the index the shader adds at run time, so it is not checked.
   MemExportStream any_y = MakeStream(ColorFormat::k_8_8_8_8);
   any_y.dword_1 = 0;
   CHECK(draw_state::IsMemExportStreamWritten(any_y));
+}
+
+REX_TEST_CASE("The host shader eA checks accept a stream constant plus an index",
+              "[gpu][memexport]") {
+  using rex::xenos::kMemExportAddressCheckShifts;
+  using rex::xenos::kMemExportAddressCheckValues;
+  const MemExportStream stream = MakeStream(ColorFormat::k_32_32_32_32_FLOAT, 0x3FFFFFFF, 0x7FFFFF);
+  auto passes = [](u32 component, u32 value) {
+    return (value >> kMemExportAddressCheckShifts[component]) ==
+           kMemExportAddressCheckValues[component];
+  };
+  CHECK(passes(0, stream.dword_0));
+  CHECK(passes(2, stream.dword_2));
+  CHECK(passes(3, stream.dword_3));
+  // Y is 2^23 plus the element index, valid until the index leaves the mantissa.
+  CHECK(passes(1, stream.dword_1));
+  CHECK(passes(1, stream.dword_1 + 0x7FFFFF));
+  CHECK_FALSE(passes(1, stream.dword_1 + 0x800000));
+  CHECK_FALSE(passes(1, stream.dword_1 | 0x80000000));
+  // The Z marker is the whole 0x4B0 field of the constant.
+  CHECK(stream.const_0x4b0 == kMemExportAddressCheckValues[2]);
+  CHECK(32 - kMemExportAddressCheckShifts[2] == 12);
 }
 
 REX_TEST_CASE("A memexport stream the host shader drops is not written", "[gpu][memexport]") {
@@ -92,6 +114,12 @@ REX_TEST_CASE("A memexport stream the host shader drops is not written", "[gpu][
   MemExportStream bad_z = MakeStream(ColorFormat::k_8_8_8_8);
   bad_z.dword_2 ^= u32{1} << 23;
   CHECK_FALSE(draw_state::IsMemExportStreamWritten(bad_z));
+  // The shaders check all 12 bits of 0x4B0, the low 3 included.
+  for (u32 bit = 20; bit < 23; ++bit) {
+    MemExportStream low_marker_bit = MakeStream(ColorFormat::k_8_8_8_8);
+    low_marker_bit.dword_2 |= u32{1} << bit;
+    CHECK_FALSE(draw_state::IsMemExportStreamWritten(low_marker_bit));
+  }
   MemExportStream bad_w = MakeStream(ColorFormat::k_8_8_8_8);
   bad_w.dword_3 ^= u32{1} << 23;
   CHECK_FALSE(draw_state::IsMemExportStreamWritten(bad_w));
@@ -121,15 +149,15 @@ REX_TEST_CASE("Memexport ranges follow the streams the host shader writes", "[gp
     CHECK(ranges[0].size_bytes == kIndexCount * 4);
   }
 
-  SECTION("low marker bits in Z still add the range") {
+  SECTION("low marker bits in Z add no range") {
     MemExportStream stream = MakeStream(ColorFormat::k_16_16_16_16, kBaseDwords + 0x400);
     stream.dword_2 |= u32{1} << 21;
     WriteStream(*regs, 6, stream);
     std::vector<draw_state::MemExportRange> ranges;
     draw_state::AddMemExportRanges(*regs, *shader, ranges);
-    REQUIRE(ranges.size() == 1);
-    CHECK(ranges[0].base_address_dwords == kBaseDwords + 0x400);
-    CHECK(ranges[0].size_bytes == kIndexCount * 8);
+    CHECK(ranges.empty());
+    // With a zero multiplier the shader sees the same Z and skips the stream too.
+    CHECK(draw_state::AreMemExportRangesComplete(*regs, *shader));
   }
 }
 
