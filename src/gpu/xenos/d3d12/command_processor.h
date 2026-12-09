@@ -417,8 +417,7 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool BeginGuestOcclusionQuery(u32 sample_count_address);
   bool EndGuestOcclusionQuery(xenos::DepthSampleCounts* sample_counts);
   void DisableHostOcclusionQueries();
-  u64 NormalizeOcclusionSamples(u64 samples) const;
-  void WriteGuestOcclusionResult(xenos::DepthSampleCounts* sample_counts, u64 samples);
+  void WriteGuestOcclusionResult(xenos::DepthSampleCounts* sample_counts, u32 samples);
 
   void WriteGammaRampSRV(bool is_pwl, D3D12_CPU_DESCRIPTOR_HANDLE handle) const;
 
