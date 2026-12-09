@@ -1804,6 +1804,7 @@ void D3D12CommandProcessor::ShutdownContext() {
 
   pipeline_cache_.reset();
 
+  zero_copy_pending_writes_.Clear();
   primitive_processor_.reset();
 
   // Root signatures are used by pipelines, so they are freed after the pipelines.
@@ -2809,6 +2810,16 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
                                           memexport_range.size_bytes);
       }
     }
+    if (shared_memory_->IsZeroCopy()) {
+      if (memexport_whole_memory) {
+        NoteZeroCopyGuestWrite(0, SharedMemory::kBufferSize);
+      } else {
+        for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+          NoteZeroCopyGuestWrite(memexport_range.base_address_dwords << 2,
+                                 memexport_range.size_bytes);
+        }
+      }
+    }
     if (memexport_readback_size != 0) {
       // Output staged before the setting changed is older, so it is written first.
       if (!memexport_readback_at_sync && !memexport_deferred_.empty()) {
@@ -3262,6 +3273,16 @@ void D3D12CommandProcessor::AwaitZeroCopyOutput(zero_copy::OutputAwait await) {
   }
 }
 
+void D3D12CommandProcessor::NoteZeroCopyGuestWrite(u32 address, u32 length) {
+  if (!length || !primitive_processor_) {
+    return;
+  }
+  // Conversions made until the commands complete read the old bytes, so they are dropped then too.
+  address &= kPhysicalAddressMask;
+  primitive_processor_->OnPhysicalWrite({address, length}, true);
+  zero_copy_pending_writes_.Add(GetGpuSubmissionOfRecordedWork(), address, length);
+}
+
 bool D3D12CommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
   ReadbackResolveMode readback_mode =
@@ -3277,8 +3298,15 @@ bool D3D12CommandProcessor::IssueCopy() {
   }
   if (readback_mode == ReadbackResolveMode::kDisabled) {
     u32 written_address, written_length;
-    return render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                         written_address, written_length);
+    if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
+                                       written_address, written_length)) {
+      return false;
+    }
+    // Unscaled resolves into imported guest memory change it even without readback.
+    if (shared_memory_->IsZeroCopy() && !texture_cache_->IsDrawResolutionScaled()) {
+      NoteZeroCopyGuestWrite(written_address, written_length);
+    }
+    return true;
   }
   if (shared_memory_->IsZeroCopy()) {
     return IssueCopyZeroCopyPath(readback_mode);
@@ -3301,9 +3329,14 @@ bool D3D12CommandProcessor::IssueCopyZeroCopyPath(ReadbackResolveMode readback_m
     if (!RecordResolveDownscale(written_address, written_length, downscaled_length)) {
       return true;
     }
-    MirrorResolveDownscale(written_address, downscaled_length);
+    const bool mirrored = MirrorResolveDownscale(written_address, downscaled_length);
     EndResolveDownscale();
+    if (!mirrored) {
+      return true;
+    }
+    written_length = downscaled_length;
   }
+  NoteZeroCopyGuestWrite(written_address, written_length);
   AwaitZeroCopyOutput(zero_copy::GetResolveAwait(readback_mode));
   return true;
 }
@@ -3552,15 +3585,16 @@ bool D3D12CommandProcessor::RecordResolveDownscale(u32 written_address, u32 writ
   return true;
 }
 
-void D3D12CommandProcessor::MirrorResolveDownscale(u32 written_address, u32 length) {
+bool D3D12CommandProcessor::MirrorResolveDownscale(u32 written_address, u32 length) {
   if (!length || !shared_memory_->RequestRange(written_address, length)) {
-    return;
+    return false;
   }
   shared_memory_->UseAsCopyDestination();
   SubmitBarriers();
   deferred_command_list_.D3DCopyBufferRegion(shared_memory_->GetBuffer(), written_address,
                                              resolve_downscale_buffer_.Get(), 0, length);
   texture_cache_->MarkScaledResolveMirrored(written_address, length);
+  return true;
 }
 
 void D3D12CommandProcessor::EndResolveDownscale() {
@@ -3660,6 +3694,13 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
     resources_for_deletion_.pop_front();
   }
 
+  if (!zero_copy_pending_writes_.empty()) {
+    zero_copy_pending_writes_.Retire(submission_completed_, [this](u32 address, u32 length) {
+      if (primitive_processor_) {
+        primitive_processor_->OnPhysicalWrite({address, length}, true);
+      }
+    });
+  }
   RetireGpuCompletions(submission_completed_);
 
   shared_memory_->CompletedSubmissionUpdated();

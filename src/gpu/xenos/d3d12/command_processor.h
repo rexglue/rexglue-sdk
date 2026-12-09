@@ -417,14 +417,23 @@ class D3D12CommandProcessor : public CommandProcessor {
   /** Makes GPU output that lands in guest memory placed as the buffer reach it as await says. */
   void AwaitZeroCopyOutput(zero_copy::OutputAwait await);
   /**
+   * Tells the primitive processor that recorded commands write a range of guest memory placed as
+   * the buffer, now and again once they complete, as no write watch sees those writes.
+   */
+  void NoteZeroCopyGuestWrite(u32 address, u32 length);
+  /**
    * Records the downscale of the scaled resolve just done into resolve_downscale_buffer_, left a
    * copy source until EndResolveDownscale.
    *
    * @param downscaled_length_out The bytes of the whole 1x tiles written.
    */
   bool RecordResolveDownscale(u32 written_address, u32 written_length, u32& downscaled_length_out);
-  /** Copies a recorded downscale into shared memory, where an unscaled resolve writes. */
-  void MirrorResolveDownscale(u32 written_address, u32 length);
+  /**
+   * Copies a recorded downscale into shared memory, where an unscaled resolve writes.
+   *
+   * @return Whether the copy was recorded.
+   */
+  bool MirrorResolveDownscale(u32 written_address, u32 length);
   /** Returns the downscale buffer and the scaled resolve range to unordered access. */
   void EndResolveDownscale();
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
@@ -617,6 +626,8 @@ class D3D12CommandProcessor : public CommandProcessor {
   ID3D12RootSignature* root_signature_bindless_ds_ = nullptr;
 
   std::unique_ptr<D3D12PrimitiveProcessor> primitive_processor_;
+  // GPU writes to guest memory placed as the buffer, told to the primitive processor on completion.
+  zero_copy::PendingGuestWrites zero_copy_pending_writes_;
 
   std::unique_ptr<PipelineCache> pipeline_cache_;
 

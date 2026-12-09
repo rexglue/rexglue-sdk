@@ -495,6 +495,11 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
   /** Makes GPU output that lands in imported guest memory reach it as the await says. */
   void AwaitZeroCopyOutput(zero_copy::OutputAwait await);
+  /**
+   * Tells the primitive processor that recorded commands write a range of imported guest memory,
+   * now and again once they complete, as no write watch sees those writes.
+   */
+  void NoteZeroCopyGuestWrite(u32 address, u32 length);
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
   /**
@@ -609,8 +614,12 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool RecordResolveDownscale(u32 written_address, u32 written_length,
                               const ReadbackBuffer* readback_slot, u32 slot_index,
                               u32& downscaled_length_out);
-  /** Copies a recorded downscale into shared memory, where an unscaled resolve writes. */
-  void MirrorResolveDownscale(u32 written_address, u32 length);
+  /**
+   * Copies a recorded downscale into shared memory, where an unscaled resolve writes.
+   *
+   * @return Whether the copy was recorded.
+   */
+  bool MirrorResolveDownscale(u32 written_address, u32 length);
   /** Makes a memexport readback slot mapped and at least size bytes large. */
   bool AcquireMemexportReadbackSlot(ReadbackBuffer& readback, u32 index, u32 size);
   void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map);
@@ -749,6 +758,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::unique_ptr<VulkanSharedMemory> shared_memory_;
 
   std::unique_ptr<VulkanPrimitiveProcessor> primitive_processor_;
+  // GPU writes to imported guest memory that the primitive processor is told of on completion.
+  zero_copy::PendingGuestWrites zero_copy_pending_writes_;
 
   std::unique_ptr<VulkanRenderTargetCache> render_target_cache_;
 

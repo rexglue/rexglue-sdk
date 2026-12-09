@@ -10,8 +10,11 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 
 #include <rex/types.h>
 #include "gpu/xenos/readback_policy.h"
@@ -129,5 +132,60 @@ constexpr bool AwaitsRecordedWorkAtSync(readback::GuestSync sync, bool await_rea
 constexpr bool SubmitsForMemoryWait(bool is_memory, u32 attempt, bool submission_open) {
   return is_memory && attempt == 0 && submission_open;
 }
+
+/**
+ * Guest ranges that recorded GPU commands write through the buffer, kept until their submission
+ * completes. Nothing watches those writes, so data converted from the old bytes in the meantime is
+ * dropped once they land.
+ */
+class PendingGuestWrites {
+ public:
+  bool empty() const { return writes_.empty(); }
+  size_t size() const { return writes_.size(); }
+
+  /** Adds a range, merged into the last one when both are in one submission and touch. */
+  void Add(u64 submission, u32 address, u32 length) {
+    if (!length) {
+      return;
+    }
+    if (!writes_.empty()) {
+      Write& last = writes_.back();
+      // Retirement follows the queue order, as the completion queue does.
+      submission = std::max(submission, last.submission);
+      const u64 end = u64(address) + length;
+      const u64 last_end = u64(last.address) + last.length;
+      if (last.submission == submission && address <= last_end && end >= last.address) {
+        const u32 start = std::min(address, last.address);
+        last.length = static_cast<u32>(std::max(end, last_end) - start);
+        last.address = start;
+        return;
+      }
+    }
+    writes_.push_back({submission, address, length});
+  }
+
+  /** Calls written(address, length) for, and drops, each range whose submission completed. */
+  template <typename Written>
+  size_t Retire(u64 completed_submission, Written&& written) {
+    size_t count = 0;
+    while (!writes_.empty() && writes_.front().submission <= completed_submission) {
+      const Write write = writes_.front();
+      writes_.pop_front();
+      written(write.address, write.length);
+      ++count;
+    }
+    return count;
+  }
+
+  void Clear() { writes_.clear(); }
+
+ private:
+  struct Write {
+    u64 submission;
+    u32 address;
+    u32 length;
+  };
+  std::deque<Write> writes_;
+};
 
 }  // namespace rex::gpu::zero_copy

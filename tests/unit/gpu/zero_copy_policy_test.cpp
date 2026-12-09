@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <rex/guest.h>
@@ -221,4 +222,80 @@ REX_TEST_CASE("Guest memory without a host view cannot be imported", "[gpu][zero
   auto mapping = memory.MapPhysicalHostView();
   REQUIRE_FALSE(mapping.has_value());
   CHECK(mapping.error().category == ErrorCategory::kNotImplemented);
+}
+
+REX_TEST_CASE("Zero copy GPU writes drop conversions of the old bytes when recorded and completed",
+              "[gpu][zero_copy]") {
+  // One converted index range, as the primitive processor caches it.
+  struct Conversion {
+    u32 address;
+    u32 length;
+    bool cached;
+  };
+  Conversion conversion = {0x1000, 0x100, true};
+  auto on_write = [&](u32 address, u32 length) {
+    if (address < conversion.address + conversion.length && address + length > conversion.address) {
+      conversion.cached = false;
+    }
+  };
+  PendingGuestWrites pending;
+  auto note = [&](u64 submission, u32 address, u32 length) {
+    on_write(address, length);
+    pending.Add(submission, address, length);
+  };
+
+  // A conversion of frame 1 is dropped once an export into its indices is recorded.
+  note(5, 0x1080, 0x40);
+  CHECK_FALSE(conversion.cached);
+  // A conversion made before the export runs reads the old bytes.
+  conversion.cached = true;
+  CHECK(pending.Retire(4, on_write) == 0);
+  CHECK(conversion.cached);
+  CHECK(pending.Retire(5, on_write) == 1);
+  CHECK_FALSE(conversion.cached);
+  CHECK(pending.empty());
+
+  // Writes elsewhere leave it.
+  conversion.cached = true;
+  note(6, 0x2000, 0x100);
+  CHECK(pending.Retire(6, on_write) == 1);
+  CHECK(conversion.cached);
+}
+
+REX_TEST_CASE("Zero copy pending GPU writes merge per submission and retire in order",
+              "[gpu][zero_copy]") {
+  PendingGuestWrites pending;
+  std::vector<std::pair<u32, u32>> written;
+  auto record = [&](u32 address, u32 length) { written.emplace_back(address, length); };
+
+  pending.Add(3, 0x100, 0x100);
+  // Touching and overlapping ranges of one submission merge.
+  pending.Add(3, 0x200, 0x80);
+  pending.Add(3, 0xC0, 0x80);
+  pending.Add(3, 0x1000, 0x10);
+  pending.Add(3, 0x1000, 0);
+  CHECK(pending.size() == 2);
+  // Older submissions after newer ones retire with them, keeping the order.
+  pending.Add(2, 0x1010, 0x10);
+  CHECK(pending.size() == 2);
+  pending.Add(4, 0x1020, 0x10);
+  CHECK(pending.size() == 3);
+
+  CHECK(pending.Retire(2, record) == 0);
+  CHECK(pending.Retire(3, record) == 2);
+  REQUIRE(written.size() == 2);
+  CHECK(written[0] == std::make_pair(u32(0xC0), u32(0x1C0)));
+  CHECK(written[1] == std::make_pair(u32(0x1000), u32(0x20)));
+
+  // The whole buffer takes in the ranges it covers without overflowing the length.
+  pending.Add(4, 0, u32(kBufferSize));
+  pending.Add(4, 0x100, 0x100);
+  CHECK(pending.size() == 1);
+  CHECK(pending.Retire(10, record) == 1);
+  REQUIRE(written.size() == 3);
+  CHECK(written[2] == std::make_pair(u32(0), u32(kBufferSize)));
+
+  pending.Add(11, 0, 4);
+  pending.Clear();
+  CHECK(pending.empty());
 }

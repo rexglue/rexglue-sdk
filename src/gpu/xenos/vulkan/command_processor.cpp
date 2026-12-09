@@ -1947,6 +1947,7 @@ void VulkanCommandProcessor::ShutdownContext() {
 
   render_target_cache_.reset();
 
+  zero_copy_pending_writes_.Clear();
   primitive_processor_.reset();
 
   shared_memory_.reset();
@@ -4107,6 +4108,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                         memexport_range.size_bytes);
     }
   }
+  if (memexport_writes_possible && shared_memory_->IsZeroCopy()) {
+    if (memexport_whole_memory) {
+      NoteZeroCopyGuestWrite(0, SharedMemory::kBufferSize);
+    } else {
+      for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+        NoteZeroCopyGuestWrite(memexport_range.base_address_dwords << 2,
+                               memexport_range.size_bytes);
+      }
+    }
+  }
 
   if (memexport_readback_size) {
     // Output staged before the setting changed is older, so it is written first.
@@ -4651,6 +4662,16 @@ void VulkanCommandProcessor::AwaitZeroCopyOutput(zero_copy::OutputAwait await) {
   }
 }
 
+void VulkanCommandProcessor::NoteZeroCopyGuestWrite(u32 address, u32 length) {
+  if (!length || !primitive_processor_) {
+    return;
+  }
+  // Conversions made until the commands complete read the old bytes, so they are dropped then too.
+  address &= kPhysicalAddressMask;
+  primitive_processor_->OnPhysicalWrite({address, length}, true);
+  zero_copy_pending_writes_.Add(GetGpuSubmissionOfRecordedWork(), address, length);
+}
+
 bool VulkanCommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
 
@@ -4669,8 +4690,15 @@ bool VulkanCommandProcessor::IssueCopy() {
 
   if (readback_mode == ReadbackResolveMode::kDisabled) {
     u32 written_address, written_length;
-    return render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                         written_address, written_length);
+    if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
+                                       written_address, written_length)) {
+      return false;
+    }
+    // Unscaled resolves into imported guest memory change it even without readback.
+    if (shared_memory_->IsZeroCopy() && !texture_cache_->IsDrawResolutionScaled()) {
+      NoteZeroCopyGuestWrite(written_address, written_length);
+    }
+    return true;
   }
 
   if (shared_memory_->IsZeroCopy()) {
@@ -4694,8 +4722,12 @@ bool VulkanCommandProcessor::IssueCopyZeroCopyPath(ReadbackResolveMode readback_
     if (!RecordResolveDownscale(written_address, written_length, nullptr, 0, downscaled_length)) {
       return true;
     }
-    MirrorResolveDownscale(written_address, downscaled_length);
+    if (!MirrorResolveDownscale(written_address, downscaled_length)) {
+      return true;
+    }
+    written_length = downscaled_length;
   }
+  NoteZeroCopyGuestWrite(written_address, written_length);
   AwaitZeroCopyOutput(zero_copy::GetResolveAwait(readback_mode));
   return true;
 }
@@ -5004,9 +5036,9 @@ bool VulkanCommandProcessor::RecordResolveDownscale(u32 written_address, u32 wri
   return true;
 }
 
-void VulkanCommandProcessor::MirrorResolveDownscale(u32 written_address, u32 length) {
+bool VulkanCommandProcessor::MirrorResolveDownscale(u32 written_address, u32 length) {
   if (!length || !shared_memory_->RequestRange(written_address, length)) {
-    return;
+    return false;
   }
   shared_memory_->Use(VulkanSharedMemory::Usage::kTransferDestination,
                       std::pair<u32, u32>(written_address, length));
@@ -5018,6 +5050,7 @@ void VulkanCommandProcessor::MirrorResolveDownscale(u32 written_address, u32 len
   deferred_command_buffer_.CmdVkCopyBuffer(resolve_downscale_buffer_, shared_memory_->GetBuffer(),
                                            1, &mirror_region);
   texture_cache_->MarkScaledResolveMirrored(written_address, length);
+  return true;
 }
 
 void VulkanCommandProcessor::OrderReadbackSlotWrite(const ReadbackBuffer& readback, u32 index) {
@@ -6073,6 +6106,13 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     destroy_memory_.pop_front();
   }
 
+  if (!zero_copy_pending_writes_.empty()) {
+    zero_copy_pending_writes_.Retire(submission_completed_, [this](u32 address, u32 length) {
+      if (primitive_processor_) {
+        primitive_processor_->OnPhysicalWrite({address, length}, true);
+      }
+    });
+  }
   RetireGpuCompletions(submission_completed_);
 }
 
