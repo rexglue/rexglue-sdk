@@ -565,8 +565,9 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
 
   /**
    * Writes the host render targets of dump_rectangles_ straight into shared memory in the
-   * destination's guest texture layout, skipping edram_buffer_ and the copy back out of it.
-   * Records nothing and returns false if it cannot, leaving the caller to dump and copy.
+   * destination's guest texture layout, or with resolution scaling into the scaled resolve range
+   * in its layout, skipping edram_buffer_ and the copy back out of it. Records nothing and returns
+   * false if it cannot, leaving the caller to dump and copy.
    *
    * @param copy_shader_constants Constants of the fast copy the resolve would have used.
    * @param dump_base Span of the source, from ResolveRequest::GetCopyEDRAMTileSpan.
@@ -574,7 +575,8 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   bool DirectResolveRenderTargets(
       const draw_state::ResolveRequest& resolve_info,
       const draw_state::ResolveCopyShaderConstants& copy_shader_constants, u32 dump_base,
-      u32 dump_row_length_used, u32 dump_pitch, D3D12SharedMemory& shared_memory);
+      u32 dump_row_length_used, u32 dump_pitch, D3D12SharedMemory& shared_memory,
+      D3D12TextureCache& texture_cache);
 
   /**
    * Writes host render target contents within the rectangles from
