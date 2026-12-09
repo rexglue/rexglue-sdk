@@ -47,11 +47,7 @@ class D3D12TextureCache final : public TextureCache {
                              D3D12CommandProcessor& command_processor,
                              bool bindless_resources_used);
 
-  struct TextureSRVKey {
-    TextureKey key;
-    u32 host_swizzle;
-    u8 swizzled_signs;
-  };
+  using TextureSRVKey = ActiveTextureBindingKey;
 
   union SamplerParameters {
     u32 value;

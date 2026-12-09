@@ -474,16 +474,7 @@ bool D3D12TextureCache::IsActiveTextureSRVKeysUpToDate(
     const TextureSRVKey* keys, const D3D12Shader::TextureBinding* host_shader_bindings,
     size_t host_shader_binding_count) const {
   for (size_t i = 0; i < host_shader_binding_count; ++i) {
-    const TextureSRVKey& key = keys[i];
-    const TextureBinding* binding = GetValidTextureBinding(host_shader_bindings[i].fetch_constant);
-    if (!binding) {
-      if (key.key.is_valid) {
-        return false;
-      }
-      continue;
-    }
-    if (key.key != binding->key || key.host_swizzle != binding->host_swizzle ||
-        key.swizzled_signs != binding->swizzled_signs) {
+    if (!IsActiveTextureBindingKeyUpToDate(host_shader_bindings[i].fetch_constant, keys[i])) {
       return false;
     }
   }
@@ -494,17 +485,7 @@ void D3D12TextureCache::WriteActiveTextureSRVKeys(
     TextureSRVKey* keys, const D3D12Shader::TextureBinding* host_shader_bindings,
     size_t host_shader_binding_count) const {
   for (size_t i = 0; i < host_shader_binding_count; ++i) {
-    TextureSRVKey& key = keys[i];
-    const TextureBinding* binding = GetValidTextureBinding(host_shader_bindings[i].fetch_constant);
-    if (!binding) {
-      key.key.Invalidate();
-      key.host_swizzle = xenos::REXGPU_SWIZZLE_0000;
-      key.swizzled_signs = kSwizzledSignsUnsigned;
-      continue;
-    }
-    key.key = binding->key;
-    key.host_swizzle = binding->host_swizzle;
-    key.swizzled_signs = binding->swizzled_signs;
+    GetActiveTextureBindingKey(host_shader_bindings[i].fetch_constant, keys[i]);
   }
 }
 
