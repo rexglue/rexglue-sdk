@@ -72,7 +72,8 @@ layout(location = 0) out float xe_out_value;
 void main() {
   uint value = xe_endian_swap_32(uint(gl_VertexIndex),
                                  xe_system_cbuffer.xe_vertex_index_endian);
-  float tessellation_factor = float(value) + 1.0;
+  // The guest stores float32 edge factors in a 32 bit index buffer.
+  float tessellation_factor = uintBitsToFloat(value) + 1.0;
   tessellation_factor = max(
       tessellation_factor, xe_system_cbuffer.xe_tessellation_factor_range_min);
   tessellation_factor = min(

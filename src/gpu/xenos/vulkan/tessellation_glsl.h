@@ -71,7 +71,7 @@ std::string GetTessellationSystemConstantsBlockGLSL();
 std::string GetTessellationIndexedVertexShaderGLSL();
 
 /**
- * @return The GLSL source.
+ * Returns the vertex shader that passes the endian swapped float edge factor plus 1, clamped.
  */
 std::string GetTessellationAdaptiveVertexShaderGLSL();
 

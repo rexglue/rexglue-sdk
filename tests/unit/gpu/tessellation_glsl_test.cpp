@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <bit>
 #include <format>
 #include <string>
 
@@ -65,6 +66,19 @@ REX_TEST_CASE("the tessellation endian swap mode 3 swaps the 16 bit halves only"
   CHECK(TessellationEndianSwap32(0x11223344u, 0) == 0x11223344u);
 }
 
+REX_TEST_CASE("a guest float edge factor survives the tessellation endian swap as float bits",
+              "[gpu][tessellation]") {
+  const float factor = 7.5f;
+  const u32 bits = std::bit_cast<u32>(factor);
+  // 8-in-32 stores the factor big endian, 16-in-32 swaps its halves.
+  CHECK(std::bit_cast<float>(TessellationEndianSwap32(
+            rex::xenos::GPUSwap(bits, rex::xenos::Endian::k8in32), 2)) == factor);
+  CHECK(std::bit_cast<float>(TessellationEndianSwap32(
+            rex::xenos::GPUSwap(bits, rex::xenos::Endian::k16in32), 3)) == factor);
+  // An integer conversion of the same bits is not the factor.
+  CHECK(static_cast<float>(bits) != factor);
+}
+
 REX_TEST_CASE("the tessellation endian swap glsl applies 8-in-16 only for modes 1 and 2",
               "[gpu][tessellation]") {
   const std::string swap = GetTessellationEndianSwapGLSL();
@@ -87,4 +101,14 @@ REX_TEST_CASE("both tessellation vertex shaders swap the index through the share
     CHECK(source.find("xe_endian_swap_32(uint(gl_VertexIndex),") != std::string::npos);
     CHECK(source.find("endian == 1u || endian == 2u || endian == 3u") == std::string::npos);
   }
+}
+
+REX_TEST_CASE("the adaptive tessellation vertex shader reads the edge factor as float bits",
+              "[gpu][tessellation]") {
+  const std::string adaptive = GetTessellationAdaptiveVertexShaderGLSL();
+  CHECK(adaptive.find("uintBitsToFloat(value) + 1.0") != std::string::npos);
+  CHECK(adaptive.find("float(value)") == std::string::npos);
+  // The indexed shader still converts an integer control point index.
+  CHECK(GetTessellationIndexedVertexShaderGLSL().find("xe_out_value = float(value);") !=
+        std::string::npos);
 }
