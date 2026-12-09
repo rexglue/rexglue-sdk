@@ -36,6 +36,7 @@
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/zero_copy_policy.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include "gpu/xenos/host/d3d12/d3d12_descriptor_heap_pool.h"
@@ -259,6 +260,7 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   void OnPrimaryBufferEnd() override;
   void OnGuestSync(readback::GuestSync sync) override;
+  void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
 
   Shader* LoadShader(xenos::ShaderType shader_type, u32 guest_address, const u32* host_address,
                      u32 dword_count) override;
@@ -410,6 +412,10 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool UpdateBindings(const D3D12Shader* vertex_shader, const D3D12Shader* pixel_shader,
                       ID3D12RootSignature* root_signature, bool shared_memory_is_uav);
   bool IssueCopyReadbackResolvePath();
+  /** Resolves into guest memory placed as the buffer and awaits it as the readback mode says. */
+  bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
+  /** Makes GPU output that lands in guest memory placed as the buffer reach it as await says. */
+  void AwaitZeroCopyOutput(zero_copy::OutputAwait await);
   /**
    * Records the downscale of the scaled resolve just done into resolve_downscale_buffer_, left a
    * copy source until EndResolveDownscale.

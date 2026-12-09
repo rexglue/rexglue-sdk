@@ -22,6 +22,7 @@
 #include <rex/platform/perf.h>
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/physical_memory.h"
+#include "gpu/xenos/zero_copy_policy.h"
 #include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h"
 #include "gpu/xenos/d3d12/shader.h"
@@ -2627,7 +2628,8 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   }
 
   u32 memexport_readback_size = 0;
-  if (memexport_used && IsReadbackMemexportEnabled()) {
+  // Guest memory placed as the buffer receives the exports by itself, so they are awaited.
+  if (memexport_used && IsReadbackMemexportEnabled() && !shared_memory_->IsZeroCopy()) {
     for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
       memexport_readback_size += memexport_range.size_bytes;
     }
@@ -2826,6 +2828,12 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
       } else {
         IssueDrawMemexportReadbackFullPath(memexport_readback_size);
       }
+    }
+    if (shared_memory_->IsZeroCopy()) {
+      AwaitZeroCopyOutput(zero_copy::GetMemexportAwait(
+          IsReadbackMemexportEnabled(), GetXenosSettings().readback_memexport_await_at_sync.Get(),
+          GetXenosSettings().readback_memexport_fast.Get(), memexport_used_vertex,
+          memexport_used_pixel, GetXenosSettings().readback_memexport_sync_vertex_exports.Get()));
     }
   }
 
@@ -3217,6 +3225,41 @@ void D3D12CommandProcessor::OnGuestSync(readback::GuestSync sync) {
   if (memexport_deferred_.ShouldFlush(sync)) {
     FlushDeferredMemexportReadback();
   }
+  if (shared_memory_ && shared_memory_->IsZeroCopy()) {
+    // Output awaited at sync points is queued completion work; coherency requests do not await
+    // it before this.
+    if (zero_copy::AwaitsCompletionsAtSync(sync)) {
+      AwaitGpuCompletionsBeforeGuestWrite();
+    }
+    if (zero_copy::AwaitsRecordedWorkAtSync(sync,
+                                            GetXenosSettings().zero_copy_await_gpu_reads.Get()) &&
+        GetGpuSubmissionOfRecordedWork() > submission_completed_) {
+      CheckSubmissionFence(GetGpuSubmissionOfRecordedWork());
+    }
+  }
+}
+
+void D3D12CommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 attempt) {
+  CommandProcessor::PrepareForWait(is_memory, address, attempt);
+  // GPU output polled for in guest memory lands only once its submission runs.
+  if (shared_memory_ && shared_memory_->IsZeroCopy() &&
+      zero_copy::SubmitsForMemoryWait(is_memory, attempt, submission_open_)) {
+    EndSubmission(false);
+  }
+}
+
+void D3D12CommandProcessor::AwaitZeroCopyOutput(zero_copy::OutputAwait await) {
+  switch (await) {
+    case zero_copy::OutputAwait::kNone:
+      break;
+    case zero_copy::OutputAwait::kAtSync:
+      // The next guest memory write, fence or interrupt awaits queued completion work.
+      RunOnGpuCompletion([](bool) {});
+      break;
+    case zero_copy::OutputAwait::kNow:
+      CheckSubmissionFence(submission_current_);
+      break;
+  }
 }
 
 bool D3D12CommandProcessor::IssueCopy() {
@@ -3237,7 +3280,32 @@ bool D3D12CommandProcessor::IssueCopy() {
     return render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
                                          written_address, written_length);
   }
+  if (shared_memory_->IsZeroCopy()) {
+    return IssueCopyZeroCopyPath(readback_mode);
+  }
   return IssueCopyReadbackResolvePath();
+}
+
+bool D3D12CommandProcessor::IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode) {
+  u32 written_address, written_length;
+  if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
+                                     written_address, written_length)) {
+    return false;
+  }
+  if (!written_length) {
+    return true;
+  }
+  // A scaled resolve reaches guest memory through its downscale, unscaled ones write it already.
+  if (texture_cache_->IsDrawResolutionScaled()) {
+    u32 downscaled_length;
+    if (!RecordResolveDownscale(written_address, written_length, downscaled_length)) {
+      return true;
+    }
+    MirrorResolveDownscale(written_address, downscaled_length);
+    EndResolveDownscale();
+  }
+  AwaitZeroCopyOutput(zero_copy::GetResolveAwait(readback_mode));
+  return true;
 }
 
 bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {

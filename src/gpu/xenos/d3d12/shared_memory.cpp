@@ -17,6 +17,7 @@
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/d3d12/shared_memory.h"
 #include "gpu/xenos/physical_memory.h"
+#include "gpu/xenos/zero_copy_policy.h"
 #include <rex/logging/log_category.h>
 #include <rex/platform/perf.h>
 #include <rex/math.h>
@@ -43,9 +44,14 @@ bool D3D12SharedMemory::Initialize() {
   gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, kBufferSize,
                                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
-  if (command_processor_.GetD3D12Settings().tiled_shared_memory.Get() &&
-      provider.GetTiledResourcesTier() != D3D12_TILED_RESOURCES_TIER_NOT_SUPPORTED &&
-      !provider.GetGraphicsAnalysis()) {
+  if (command_processor_.GetXenosSettings().zero_copy_shared_memory.Get()) {
+    TryInitializeZeroCopy();
+  }
+  if (zero_copy_) {
+    // The buffer is placed on the heap opened from guest memory.
+  } else if (command_processor_.GetD3D12Settings().tiled_shared_memory.Get() &&
+             provider.GetTiledResourcesTier() != D3D12_TILED_RESOURCES_TIER_NOT_SUPPORTED &&
+             !provider.GetGraphicsAnalysis()) {
     if (FAILED(device->CreateReservedResource(&buffer_desc, buffer_state_, nullptr,
                                               IID_PPV_ARGS(&buffer_)))) {
       REXGPU_ERROR("Shared memory: Failed to create the {} MB tiled buffer", kBufferSize >> 20);
@@ -139,6 +145,78 @@ bool D3D12SharedMemory::Initialize() {
   return true;
 }
 
+bool D3D12SharedMemory::TryInitializeZeroCopy() {
+  const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();
+  ID3D12Device* device = provider.GetDevice();
+
+  Microsoft::WRL::ComPtr<ID3D12Device3> device3;
+  if (FAILED(device->QueryInterface(IID_PPV_ARGS(&device3)))) {
+    REXGPU_INFO("Shared memory: ID3D12Device3 is unavailable, guest memory is copied");
+    return false;
+  }
+  D3D12_FEATURE_DATA_EXISTING_HEAPS existing_heaps = {};
+  if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_EXISTING_HEAPS, &existing_heaps,
+                                         sizeof(existing_heaps))) ||
+      !existing_heaps.Supported) {
+    REXGPU_INFO(
+        "Shared memory: heaps from existing addresses are unsupported, guest memory is "
+        "copied");
+    return false;
+  }
+  auto mapping = GetMemory().MapPhysicalHostView();
+  if (!mapping) {
+    REXGPU_INFO("Shared memory: no host view of guest memory to import: {}",
+                mapping.error().message);
+    return false;
+  }
+  void* const host_pointer = mapping->data.data();
+  if (!zero_copy::CanImportHostRange(reinterpret_cast<uintptr_t>(host_pointer),
+                                     mapping->data.size(),
+                                     D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT, kBufferSize)) {
+    REXGPU_INFO("Shared memory: guest memory at {} cannot be opened as a heap", host_pointer);
+    return false;
+  }
+  // The heap spans the host allocation the view starts, so the buffer goes at offset 0.
+  ID3D12Heap* heap = nullptr;
+  const HRESULT open_result =
+      device3->OpenExistingHeapFromAddress(host_pointer, IID_PPV_ARGS(&heap));
+  if (FAILED(open_result)) {
+    REXGPU_INFO("Shared memory: OpenExistingHeapFromAddress failed (0x{:08X})",
+                static_cast<u32>(open_result));
+    return false;
+  }
+  const D3D12_HEAP_DESC heap_desc = heap->GetDesc();
+  if (heap_desc.SizeInBytes < kBufferSize) {
+    REXGPU_INFO("Shared memory: the heap opened from guest memory has only {} bytes",
+                heap_desc.SizeInBytes);
+    heap->Release();
+    return false;
+  }
+  // Heaps opened from an address are shared across adapters.
+  D3D12_RESOURCE_DESC buffer_desc;
+  gpu::d3d12::objects::FillBufferResourceDesc(
+      buffer_desc, kBufferSize,
+      D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* buffer = nullptr;
+  const HRESULT place_result = device->CreatePlacedResource(
+      heap, 0, &buffer_desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&buffer));
+  if (FAILED(place_result)) {
+    REXGPU_INFO("Shared memory: placing the buffer on guest memory failed (0x{:08X})",
+                static_cast<u32>(place_result));
+    heap->Release();
+    return false;
+  }
+  buffer_ = buffer;
+  buffer_state_ = D3D12_RESOURCE_STATE_COMMON;
+  host_view_heap_ = heap;
+  host_view_ = std::move(*mapping);
+  zero_copy_ = true;
+  REXGPU_INFO("Shared memory: the buffer is guest memory (CPU page property {}, memory pool {})",
+              static_cast<u32>(heap_desc.Properties.CPUPageProperty),
+              static_cast<u32>(heap_desc.Properties.MemoryPoolPreference));
+  return true;
+}
+
 void D3D12SharedMemory::Shutdown(bool from_destructor) {
   upload_buffer_pool_.reset();
 
@@ -151,6 +229,11 @@ void D3D12SharedMemory::Shutdown(bool from_destructor) {
     heap->Release();
   }
   buffer_tiled_heaps_.clear();
+  // The heap is released after the buffer on it, and the view after the heap.
+  gpu::d3d12::objects::ReleaseAndNull(host_view_heap_);
+  host_view_.unmap.Reset();
+  host_view_.data = {};
+  zero_copy_ = false;
 
   // The SharedMemory destructor calls ShutdownCommon.
   if (!from_destructor) {
@@ -298,6 +381,14 @@ bool D3D12SharedMemory::AllocateSparseHostGPUMemoryRange(u32 offset_allocations,
 bool D3D12SharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) {
   REX_PROFILE_SCOPE("gpu");
   if (upload_page_ranges.empty()) {
+    return true;
+  }
+  if (zero_copy_) {
+    // The buffer is guest memory, so the pages only become valid.
+    for (const std::pair<u32, u32>& upload_range : upload_page_ranges) {
+      MarkRangeValid(upload_range.first << GetPageSizeLog2(),
+                     upload_range.second << GetPageSizeLog2(), false);
+    }
     return true;
   }
   CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATE_COPY_DEST);
