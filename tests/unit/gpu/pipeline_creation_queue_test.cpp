@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <mutex>
@@ -138,21 +137,16 @@ TEST_CASE("A draw waits only for the creation thread building its pipeline", "[g
   std::condition_variable created_cond;
   size_t busy = 1;
   std::atomic<bool> pending{true};
-  std::atomic<bool> worker_started{false};
+  // The worker can only lock once the draw releases the mutex inside the wait.
+  std::unique_lock<std::mutex> lock(mutex);
   std::thread worker([&]() {
-    worker_started.store(true);
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    pending.store(false);
     {
       std::lock_guard<std::mutex> guard(mutex);
+      pending.store(false);
       --busy;
     }
     created_cond.notify_all();
   });
-  while (!worker_started.load()) {
-    std::this_thread::yield();
-  }
-  std::unique_lock<std::mutex> lock(mutex);
   Request claimed;
   PipelineExpedite result = ClaimOrAwaitPipelineCreation(
       queue, lock, created_cond, busy, [](const Request& r) { return r.id == 9; },
