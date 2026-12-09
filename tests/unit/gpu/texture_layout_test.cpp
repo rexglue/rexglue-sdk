@@ -278,3 +278,51 @@ REX_TEST_CASE("The tiled 3D lower bound is at or below every block from the regi
   }
   CHECK(violations == 0);
 }
+
+REX_TEST_CASE("Mips of a 2D array advance by a multiple of 4 layers", "[gpu][texture]") {
+  using rex::xenos::DataDimension;
+  using rex::xenos::TextureFormat;
+  constexpr rex::u32 kLevel1LayerBytes = 32 * 32 * 4;
+  const rex::xenos::GuestTextureLayout array3 = rex::xenos::GetGuestTextureLayout(
+      DataDimension::k2DOrStacked, 2, 64, 64, 3, true, TextureFormat::k_8_8_8_8, false, true, 2);
+  CHECK(array3.mips[1].array_layer_stride_bytes == kLevel1LayerBytes);
+  CHECK(array3.mip_offsets_bytes[1] == 0);
+  CHECK(array3.mip_offsets_bytes[2] == 4 * kLevel1LayerBytes);
+  const rex::xenos::GuestTextureLayout single = rex::xenos::GetGuestTextureLayout(
+      DataDimension::k2DOrStacked, 2, 64, 64, 1, true, TextureFormat::k_8_8_8_8, false, true, 2);
+  CHECK(single.mip_offsets_bytes[2] == kLevel1LayerBytes);
+  const rex::xenos::GuestTextureLayout cube = rex::xenos::GetGuestTextureLayout(
+      DataDimension::kCube, 2, 64, 64, 6, true, TextureFormat::k_8_8_8_8, false, true, 2);
+  CHECK(cube.mip_offsets_bytes[2] == 6 * kLevel1LayerBytes);
+}
+
+REX_TEST_CASE("Volume mips halve the power of two depth", "[gpu][texture]") {
+  using rex::xenos::DataDimension;
+  using rex::xenos::TextureFormat;
+  constexpr rex::u32 kLevel1SliceBytes = 32 * 32 * 4;
+  const rex::xenos::GuestTextureLayout deep = rex::xenos::GetGuestTextureLayout(
+      DataDimension::k3D, 2, 64, 64, 16, true, TextureFormat::k_8_8_8_8, false, true, 2);
+  CHECK(deep.mips[1].array_layer_stride_bytes == 8 * kLevel1SliceBytes);
+  CHECK(deep.mip_offsets_bytes[2] == 8 * kLevel1SliceBytes);
+  const rex::xenos::GuestTextureLayout odd = rex::xenos::GetGuestTextureLayout(
+      DataDimension::k3D, 2, 64, 64, 5, true, TextureFormat::k_8_8_8_8, false, true, 2);
+  CHECK(odd.base.array_layer_stride_bytes == 8 * 64 * 64 * 4);
+  CHECK(odd.mips[1].array_layer_stride_bytes == 4 * kLevel1SliceBytes);
+}
+
+REX_TEST_CASE("Packed volume levels below the tail base step along Z by their own level",
+              "[gpu][texture]") {
+  rex::u32 x = 0;
+  rex::u32 y = 0;
+  rex::u32 z = 0;
+  // Tail base 1: the tail is 16x16x128, so level 6 is tail level 5 at Z 8.
+  REQUIRE(rex::xenos::GetPackedMipOffset(32, 32, 256, rex::xenos::TextureFormat::k_8_8_8_8, 6, x, y,
+                                         z));
+  CHECK(x == 0);
+  CHECK(y == 2);
+  CHECK(z == 8);
+  REQUIRE(rex::xenos::GetPackedMipOffset(32, 32, 256, rex::xenos::TextureFormat::k_8_8_8_8, 7, x, y,
+                                         z));
+  CHECK(y == 1);
+  CHECK(z == 4);
+}

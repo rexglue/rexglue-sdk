@@ -149,9 +149,10 @@ bool GetPackedMipOffset(u32 width, u32 height, u32 depth, xenos::TextureFormat f
       y_blocks = offset;
     }
     if (offset < 4) {
+      // The tail depth is the pow2 depth >> packed_mip_base, so the level is log2_depth - mip.
       u32 log2_depth = rex::log2_ceil(depth);
-      if (log2_depth > 1 + packed_mip) {
-        z_blocks = (log2_depth - packed_mip) * 4;
+      if (log2_depth > 1 + mip) {
+        z_blocks = (log2_depth - mip) * 4;
       } else {
         z_blocks = 4;
       }
@@ -196,6 +197,10 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
     layout = {};
     return layout;
   }
+  // Mips of 2D arrays of more than 1 layer advance by a multiple of 4 layers.
+  u32 mip_array_size = dimension == xenos::DataDimension::k2DOrStacked && layout.array_size > 1
+                           ? rex::RoundUpPow2(layout.array_size, xenos::kTextureTileDepth)
+                           : layout.array_size;
 
   u32 max_level_for_dimensions =
       rex::log2_floor(std::max(std::max(width_texels, height_texels), depth));
@@ -274,7 +279,8 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
     u32 z_stride_bytes = level_layout.array_layer_stride_bytes;
     if (dimension == xenos::DataDimension::k3D) {
       level_layout.array_layer_stride_bytes *=
-          rex::RoundUpPow2(depth_or_array_size, xenos::kTextureTileDepth);
+          rex::RoundUpPow2(is_base ? depth : std::max(rex::next_pow2(depth) >> level, u32(1)),
+                           xenos::kTextureTileDepth);
     }
     level_layout.array_layer_stride_bytes = rex::RoundUpPow2(
         level_layout.array_layer_stride_bytes, xenos::kTextureSubresourceAlignmentBytes);
@@ -345,7 +351,7 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
       layout.mip_offsets_bytes[level] = mip_offset_bytes;
       layout.mips_total_extent_bytes = std::max(
           layout.mips_total_extent_bytes, mip_offset_bytes + level_layout.level_data_extent_bytes);
-      mip_offset_bytes += level_layout.array_layer_stride_bytes * layout.array_size;
+      mip_offset_bytes += level_layout.array_layer_stride_bytes * mip_array_size;
     }
   }
 
