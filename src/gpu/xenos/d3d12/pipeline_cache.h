@@ -31,6 +31,7 @@
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/shader.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/pipeline/shader/translation_claims.h"
 #include "gpu/xenos/pipeline_creation_queue.h"
 #include "gpu/xenos/primitive_processor.h"
 #include <rex/xenos/register.h>
@@ -297,6 +298,23 @@ class PipelineCache {
   };
 
   DXBCOptions GetDXBCOptions() const;
+  /** Creates a translator for this device and render target path. */
+  std::unique_ptr<DXBCShaderTranslator> CreateShaderTranslator() const;
+
+  /** DXIL conversion interfaces of one thread, all null unless DXIL disassembly is on. */
+  struct DXILInterfaces {
+    IDxbcConverter* dxbc_converter = nullptr;
+    IDxcUtils* dxc_utils = nullptr;
+    IDxcCompiler* dxc_compiler = nullptr;
+
+    DXILInterfaces() = default;
+    DXILInterfaces(const DXILInterfaces&) = delete;
+    DXILInterfaces& operator=(const DXILInterfaces&) = delete;
+    ~DXILInterfaces() { Release(); }
+    void Release();
+  };
+  /** Creates the interfaces of a thread when the processor thread has them. */
+  void CreateThreadDXILInterfaces(DXILInterfaces& interfaces) const;
 
   D3D12Shader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count,
                           u64 data_hash);
@@ -347,8 +365,21 @@ class PipelineCache {
 
   /** Creates the pipeline state object, or returns null on failure. */
   ID3D12PipelineState* CreateD3D12Pipeline(const PipelineRuntimeDescription& runtime_description);
+  /**
+   * Translates under the claim on its shader, waiting while another thread translates that shader.
+   *
+   * @return True if the translation is translated and valid.
+   */
+  bool TranslateClaimed(DXBCShaderTranslator& translator,
+                        D3D12Shader::D3D12Translation& translation,
+                        const DXILInterfaces& dxil_interfaces);
+  /** Queues the shader ucode for the storage file. Processor thread only. */
+  void QueueShaderForStorage(Shader& shader);
+  /** Translates the pending shaders with translator, which is created when null. */
   bool PrepareRuntimeDescriptionForQueuedCreation(Pipeline* pipeline,
-                                                  PipelineRuntimeDescription& runtime_description);
+                                                  PipelineRuntimeDescription& runtime_description,
+                                                  std::unique_ptr<DXBCShaderTranslator>& translator,
+                                                  DXILInterfaces& dxil_interfaces);
   /** Translates and creates a queued pipeline and stores its state or null. */
   ID3D12PipelineState* CreateQueuedPipeline(Pipeline* pipeline);
   /** Creates a pipeline still queued on this thread, or waits for the creation thread. */
@@ -363,14 +394,13 @@ class PipelineCache {
   bool memexport_console_conversion_;
 
   string::StringBuffer ucode_disasm_buffer_;
-  /** Used on the processor thread and, under translation_request_lock_, the creation threads. */
+  /** Processor thread only; each creation thread has its own. */
   std::unique_ptr<DXBCShaderTranslator> shader_translator_;
-  std::mutex translation_request_lock_;
+  /** Lets one thread at a time translate the modifications of a shader. */
+  ShaderTranslationClaims translation_claims_;
 
-  /** Command processor thread DXIL conversion interfaces, null unless DXIL disassembly is on. */
-  IDxbcConverter* dxbc_converter_ = nullptr;
-  IDxcUtils* dxc_utils_ = nullptr;
-  IDxcCompiler* dxc_compiler_ = nullptr;
+  /** Command processor thread DXIL conversion interfaces. */
+  DXILInterfaces dxil_interfaces_;
 
   /** Keyed by ucode hash. */
   std::unordered_map<u64, std::unique_ptr<D3D12Shader>, rex::IdentityHasher<u64>> shaders_;
