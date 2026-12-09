@@ -615,6 +615,8 @@ bool VulkanCommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuff
   }
   // The ZPD model switches here, on the command processor thread.
   AbandonZpdLifecycleQuery();
+  // Results the lifecycle deferred land before this model writes reports directly.
+  AwaitGpuCompletionsBeforeGuestWrite();
 
   if (!GetXenosSettings().occlusion_query_enable.Get() || !occlusion_query_resources_available_) {
     return CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
