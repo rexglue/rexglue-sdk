@@ -10,15 +10,34 @@ namespace rex {
 
 namespace ui::detail {
 
-bool ResolveConfiguredSize(const UISettings& ui, i32& width_out, i32& height_out) {
-  if (TryParseResolutionPreset(ui.resolution.Get(), width_out, height_out)) {
-    return true;
-  }
+namespace {
+
+bool ReadWindowSizeSetting(const UISettings& ui, i32& width_out, i32& height_out) {
   const i32 window_width = ui.window_width.Get();
   const i32 window_height = ui.window_height.Get();
-  if (window_width > 0 && window_height > 0) {
-    width_out = window_width;
-    height_out = window_height;
+  if (window_width <= 0 || window_height <= 0) {
+    return false;
+  }
+  width_out = window_width;
+  height_out = window_height;
+  return true;
+}
+
+}  // namespace
+
+bool ResolveWindowSize(const UISettings& ui, i32& width_out, i32& height_out) {
+  if (ReadWindowSizeSetting(ui, width_out, height_out) ||
+      TryParseResolutionPreset(ui.resolution.Get(), width_out, height_out)) {
+    return true;
+  }
+  width_out = ui.video_mode_width.Get();
+  height_out = ui.video_mode_height.Get();
+  return width_out > 0 && height_out > 0;
+}
+
+bool ResolveVideoModeSize(const UISettings& ui, i32& width_out, i32& height_out) {
+  if (TryParseResolutionPreset(ui.resolution.Get(), width_out, height_out) ||
+      ReadWindowSizeSetting(ui, width_out, height_out)) {
     return true;
   }
   width_out = ui.video_mode_width.Get();
@@ -69,7 +88,7 @@ VideoMode ui::UISystem::GetVideoMode() const {
   i32 height = settings_.video_mode_height.Get();
   if (settings_.video_mode_width.GetLayer() == SettingLayer::kDefault &&
       settings_.video_mode_height.GetLayer() == SettingLayer::kDefault) {
-    ui::detail::ResolveConfiguredSize(settings_, width, height);
+    ui::detail::ResolveVideoModeSize(settings_, width, height);
   }
   VideoMode mode;
   mode.width = static_cast<u32>(std::clamp(width, 640, 0x0FFF));

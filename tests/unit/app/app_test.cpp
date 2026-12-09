@@ -19,6 +19,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -38,6 +39,7 @@
 #include <rex/ui/ui_system.h>
 
 #include "base/app_harness.h"
+#include "body_failure.h"
 #include "app/lifecycle.h"
 #include "base/timer_queue_state.h"
 #include "temp_folder.h"
@@ -398,7 +400,7 @@ REX_TEST_CASE_METHOD(Fixture, "An OnAction error fails Init before the providers
   ActionApp app;
   app.fail_action = true;
   REQUIRE_FALSE(app.Init(Args({"--repair"})));
-  REQUIRE(app.Shutdown() == 1);
+  REQUIRE(app.Shutdown() == 64);
   REQUIRE(g_events == std::vector<std::string>{"app:configure", "app:action:repair"});
 }
 
@@ -408,7 +410,7 @@ REX_TEST_CASE_METHOD(Fixture, "An action named like a structural flag fails Init
   auto result = app.Init(Args());
   REQUIRE_FALSE(result);
   REQUIRE(result.error().message.find("config_file") != std::string::npos);
-  REQUIRE(app.Shutdown() == 1);
+  REQUIRE(app.Shutdown() == 64);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "An app can defer its action past the config file load",
@@ -453,7 +455,7 @@ REX_TEST_CASE_METHOD(Fixture,
   TestApp app;
   app.lock_name = "rex-app-test";
   REQUIRE_FALSE(app.Init(Args()));
-  REQUIRE(app.Shutdown() == 1);
+  REQUIRE(app.Shutdown() == 75);
   REQUIRE(g_events == std::vector<std::string>{"app:configure"});
 }
 
@@ -466,7 +468,7 @@ REX_TEST_CASE_METHOD(Fixture, "single_instance from the config file holds the lo
     out << "[app]\nsingle_instance = \"rex-app-test-file\"\n";
   }
   REQUIRE_FALSE(app.Init(Args()));
-  REQUIRE(app.Shutdown() == 1);
+  REQUIRE(app.Shutdown() == 75);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "single_instance from the environment holds the lock", "[app][app]") {
@@ -476,6 +478,18 @@ REX_TEST_CASE_METHOD(Fixture, "single_instance from the environment holds the lo
   auto held = rex::platform::InstanceLock::Acquire("rex-app-test-env");
   REQUIRE(held);
   TestApp app;
+  REQUIRE_FALSE(app.Init(Args()));
+  REQUIRE(app.Shutdown() == 75);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A single_instance lock that cannot be taken ends with 1",
+                     "[app][app]") {
+  TestApp app;
+#if defined(_WIN32)
+  app.lock_name = "rex-app-test\\bad";
+#else
+  app.lock_name = "rex-app-test/no/such/folder";
+#endif
   REQUIRE_FALSE(app.Init(Args()));
   REQUIRE(app.Shutdown() == 1);
 }
@@ -528,7 +542,7 @@ REX_TEST_CASE_METHOD(Fixture, "A failed relaunch reaches the log before logging 
   rex::log::LogCaptureSink sink;
   auto sink_guard = logger->AddSink(sink);
   rex::app::RequestRestart();
-  REQUIRE(app.Shutdown() == 0);
+  REQUIRE(app.Shutdown() == 1);
   std::vector<rex::log::CapturedMessage> entries;
   sink.CopySince(0, entries);
   sink_guard.Reset();
@@ -642,7 +656,7 @@ REX_TEST_CASE_METHOD(Fixture, "The logger outlives the timer queue and the relau
   REQUIRE(app.Init(Args()));
   const std::filesystem::path file = LogFile(app.folder.path);
   rex::app::RequestRestart();
-  REQUIRE(app.Shutdown() == 0);
+  REQUIRE(app.Shutdown() == 1);
   std::ifstream in(file);
   const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
   REQUIRE(text.find("relaunch failed") != std::string::npos);
@@ -682,11 +696,11 @@ REX_TEST_CASE_METHOD(Fixture, "The first shutdown request keeps its exit code", 
   rex::app::RequestShutdown(0);
   REQUIRE(rex::app::IsShutdownRequested());
   REQUIRE(rex::app::detail::GetRequestedExitCode() == 7);
-  rex::app::RequestShutdown(-3);
+  rex::app::RequestShutdown(3);
   REQUIRE(rex::app::detail::GetRequestedExitCode() == 7);
   rex::app::detail::ResetAppState();
-  rex::app::RequestShutdown(-3);
-  REQUIRE(rex::app::detail::GetRequestedExitCode() == -3);
+  rex::app::RequestShutdown(3);
+  REQUIRE(rex::app::detail::GetRequestedExitCode() == 3);
   rex::app::detail::ResetAppState();
 }
 
@@ -701,6 +715,59 @@ REX_TEST_CASE_METHOD(Fixture, "A second Init fails the app and Shutdown returns 
   REQUIRE(app.Init(Args()));
   CHECK_FALSE(app.Init(Args()));
   CHECK(app.Shutdown() == 1);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A requested exit code of 0 does not hide a failed step",
+                     "[app][app]") {
+  TestApp app;
+  app.fail_init = true;
+  REQUIRE_FALSE(app.Init(Args()));
+  rex::app::RequestShutdown(0);
+  CHECK(app.Shutdown() == 1);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A requested exit code other than 0 wins over a failed step",
+                     "[app][app]") {
+  TestApp app;
+  app.fail_init = true;
+  REQUIRE_FALSE(app.Init(Args()));
+  rex::app::RequestShutdown(9);
+  CHECK(app.Shutdown() == 9);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Shutdown before Init returns a requested exit code", "[app][app]") {
+  rex::app::detail::ResetAppState();
+  rex::app::RequestShutdown(9);
+  {
+    TestApp app;
+    CHECK(app.Shutdown() == 9);
+  }
+  rex::app::detail::ResetAppState();
+  rex::app::RequestShutdown(0);
+  {
+    EarlyFailApp app;
+    CHECK_FALSE(app.FailBeforeInit());
+    CHECK(app.Shutdown() == 1);
+  }
+  rex::app::detail::ResetAppState();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A requested exit code outside 0 to 255 ends with 1 and one warning",
+                     "[app][app]") {
+  for (const rex::i32 requested : {256, -3}) {
+    rex::log::LogCaptureSink sink;
+    TestApp app;
+    REQUIRE(app.Init(Args()));
+    auto sink_guard = REX_LOGGER().AddSink(sink);
+    rex::app::RequestShutdown(requested);
+    CHECK(app.Shutdown() == 1);
+    sink_guard.Reset();
+    std::vector<rex::log::CapturedMessage> entries;
+    sink.CopySince(0, entries);
+    CHECK(std::ranges::count_if(entries, [](const rex::log::CapturedMessage& entry) {
+            return entry.level == rex::log::Level::kWarn && entry.text.contains("outside 0 to 255");
+          }) == 1);
+  }
 }
 
 REX_TEST_CASE_METHOD(Fixture, "init applies layers in order", "[app][app]") {
@@ -1042,3 +1109,23 @@ REX_TEST_CASE("a second app in one process starts from default systems", "[app][
 }
 
 }  // namespace system_modules_tests
+
+REX_TEST_CASE("app harness: a body that throws system_error fails the test case",
+              "[app][!shouldfail]") {
+  (void)rex::test::RunInInit([] {
+    throw std::system_error(std::make_error_code(std::errc::invalid_argument),
+                            "the harness body failed");
+  });
+}
+
+REX_TEST_CASE("app harness: a body failure keeps the text of a system_error", "[app]") {
+  rex::test::BodyFailure failure;
+  try {
+    throw std::system_error(std::make_error_code(std::errc::invalid_argument),
+                            "the harness body failed");
+  } catch (...) {
+    failure.Capture();
+  }
+  CHECK(static_cast<bool>(failure));
+  CHECK(failure.GetText().find("the harness body failed") != std::string::npos);
+}

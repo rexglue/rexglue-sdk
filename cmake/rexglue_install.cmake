@@ -3,7 +3,44 @@ include(${CMAKE_CURRENT_LIST_DIR}/rexglue_target.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/rexglue_module.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/rexglue_metadata.cmake)
 
-install(CODE "file(REMOVE_RECURSE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/include/rex\")")
+# A file that a project reads gets the time of the install when its content changes, and keeps its
+# time otherwise. These are the headers, the package files and the libraries and tools the project
+# links, stages or runs. Debug symbol files and licenses are left out. The SDL3 library installs
+# after these rules and is left out too.
+include(${CMAKE_CURRENT_LIST_DIR}/rexglue_install_times.cmake)
+set(_timed_replace ${CMAKE_INSTALL_INCLUDEDIR}/rex)
+set(_timed_keep
+    ${CMAKE_INSTALL_INCLUDEDIR}/simde
+    ${CMAKE_INSTALL_INCLUDEDIR}/imgui.h
+    ${CMAKE_INSTALL_INCLUDEDIR}/imconfig.h
+    ${CMAKE_INSTALL_INCLUDEDIR}/imgui_internal.h
+    ${CMAKE_INSTALL_INCLUDEDIR}/imstb_rectpack.h
+    ${CMAKE_INSTALL_INCLUDEDIR}/imstb_textedit.h
+    ${CMAKE_INSTALL_INCLUDEDIR}/imstb_truetype.h
+    ${CMAKE_INSTALL_LIBDIR}/cmake/rexglue
+)
+set(_timed_targets ${REXGLUE_INSTALL_TARGETS} ${REXGLUE_MODULE_TARGETS} rexglue)
+foreach (_timed_target IN LISTS _timed_targets)
+  get_target_property(_timed_type ${_timed_target} TYPE)
+  if (_timed_type STREQUAL "EXECUTABLE")
+    list(APPEND _timed_keep ${CMAKE_INSTALL_BINDIR}/$<TARGET_FILE_NAME:${_timed_target}>)
+  elseif (_timed_type STREQUAL "STATIC_LIBRARY")
+    list(APPEND _timed_keep ${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${_timed_target}>)
+  elseif (_timed_type STREQUAL "MODULE_LIBRARY" OR _timed_type STREQUAL "SHARED_LIBRARY")
+    if (WIN32)
+      list(APPEND _timed_keep ${CMAKE_INSTALL_BINDIR}/$<TARGET_FILE_NAME:${_timed_target}>)
+      if (_timed_type STREQUAL "SHARED_LIBRARY")
+        list(APPEND _timed_keep ${CMAKE_INSTALL_LIBDIR}/$<TARGET_LINKER_FILE_NAME:${_timed_target}>)
+      endif ()
+    else ()
+      list(APPEND _timed_keep ${CMAKE_INSTALL_LIBDIR}/$<TARGET_FILE_NAME:${_timed_target}>)
+      if (_timed_type STREQUAL "SHARED_LIBRARY")
+        list(APPEND _timed_keep ${CMAKE_INSTALL_LIBDIR}/$<TARGET_SONAME_FILE_NAME:${_timed_target}>)
+      endif ()
+    endif ()
+  endif ()
+endforeach ()
+rexglue_install_times_begin(REPLACE ${_timed_replace} KEEP ${_timed_keep})
 
 set(_header_set_targets "")
 set(_plain_targets "")
@@ -274,6 +311,8 @@ install(
   NAMESPACE rex::
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/rexglue
 )
+
+rexglue_install_times_end(REPLACE ${_timed_replace} KEEP ${_timed_keep})
 
 # Register in the CMake User Package Registry after install.
 # This makes find_package(rexglue) work with no REXSDK env var or CMAKE_PREFIX_PATH.

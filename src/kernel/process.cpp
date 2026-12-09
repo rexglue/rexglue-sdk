@@ -13,7 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
-#include <future>
+#include <semaphore>
 #include <type_traits>
 #include <variant>
 #include <vector>
@@ -276,10 +276,9 @@ bool kernel::TitleState::RunTitleTerminateNotifications(std::chrono::millisecond
   });
   struct Progress {
     std::atomic<u32> routine{0};
-    std::promise<void> done;
+    std::binary_semaphore done{0};
   };
   auto progress = std::make_shared<Progress>();
-  std::future<void> done = progress->done.get_future();
   auto run = [memory, functions = function_dispatcher_.get(), registrations, progress] {
     kernel::ThreadState* state = kernel::ThreadState::Get();
     for (const u32 registration : registrations) {
@@ -292,14 +291,14 @@ bool kernel::TitleState::RunTitleTerminateNotifications(std::chrono::millisecond
       functions->ExecuteTrap(state, routine, args, rex::CountOf(args));
     }
     progress->routine = 0;
-    progress->done.set_value();
+    progress->done.release();
   };
   if (dispatcher_->IsDispatchThread()) {
     run();
     return false;
   }
   dispatcher_->Post(std::move(run));
-  if (done.wait_for(timeout) == std::future_status::timeout) {
+  if (!progress->done.try_acquire_for(timeout)) {
     REXSYS_WARN("Title terminate notification {:08X} still running after {} ms",
                 progress->routine.load(), timeout.count());
     dispatcher_->RequestStop();

@@ -8,6 +8,7 @@ A setting has a full name made of a scope and a name, such as `gpu.vsync`. Set i
 
 | Column | Meaning |
 |---|---|
+| Type | In the config file, `bool` is `true` or `false`, `i32`, `u32` and `i64` are whole numbers, `f64` is a number that can have a fraction, and `string` and `path` are quoted text. On the command line the value follows `=`, as in `--ui.window_width=1280`. |
 | Default | A path default can contain another setting in braces, such as `{app.root}`, which takes the current value of that setting. |
 | Restriction | See [Restriction](#restriction). |
 | Meaning | Includes the range or the allowed values. Values outside them are rejected. |
@@ -42,12 +43,12 @@ Every program has these settings. `App` declares `app.name`, `app.root`, `app.lo
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `app.name` | `string` | `""` | init only | Base name of the default config file and the log file. Passed to the `App` constructor and never written to the config file. |
-| `app.root` | `path` | `""` | init only | Base folder that the other default paths start from. Empty means the executable folder. |
+| `app.root` | `path` | `""` | init only | Base folder that the other default paths start from. When empty, it is the [app folder](../filesystem/folders-and-storage.md#app-folder). |
 | `app.config_file` | `path` | `"{app.root}/{app.name}.toml"` | init only | Config file loaded at startup. |
 | `app.log_root` | `path` | `"{app.root}/logs"` | init only | Log folder. |
-| `app.user_root` | `path` | `"{app.root}/user"` | init only | Saves and per player data. |
-| `app.cache_root` | `path` | `"{app.user_root}/cache"` | init only | Shader and pipeline caches. |
-| `app.single_instance` | `string` | `""` | init only | A lock name. A second copy with the same name fails to start. Empty turns the check off. |
+| `app.user_root` | `path` | `"{app.root}/user"` | init only | Saves, content packages and profile data. |
+| `app.cache_root` | `path` | `"{app.user_root}/cache"` | init only | Shader and pipeline caches, and the folder `game_writes` that takes the writes to a package or disc image game until exit. When empty, the SDK keeps neither. |
+| `app.single_instance` | `string` | `""` | init only | A lock name. A second copy with the same name fails to start. When empty, the app takes no lock. |
 
 ### clock
 
@@ -69,10 +70,18 @@ Every program has these settings. Declared by [`Logger`](../app/logging.md). Eac
 | `log.console` | `bool` | `true` | init only | Log to the terminal. |
 | `log.debugger` | `bool` | `true` | init only | Log to an attached debugger, on Windows only. |
 | `log.file` | `bool` | `true` | init only | Log to a file under `app.log_root`. |
-| `log.file_name` | `string` | `""` | init only | Name of the log file. Empty uses the program name. See [Logging](../app/logging.md#settings). |
-| `log.folder_budget` | `i64` | `0` | init only | Bytes of old log files to keep. 0 keeps all. 0 to 9007199254740992. |
+| `log.file_name` | `string` | `""` | init only | Name of the log file. When empty, the file has the name of the program. See [Logging](../app/logging.md#settings). |
+| `log.folder_budget` | `i64` | `0` | init only | Bytes of old log files to keep. When 0, the logger keeps all of them. 0 to 9007199254740992. |
 | `log.pattern` | `string` | `"%^%Y-%m-%d %H:%M:%S.%e %Q %-10n %j %v%$"` | init only | Layout of each line, an spdlog pattern. `%Q` is the level letter and `%j` the thread. |
 | `log.color` | `bool` | `false` | init only | Color the terminal output. |
+
+### log.categories
+
+Each log category adds a string setting named after it, such as `log.categories.gpu` for the `gpu` category, that sets the level of that category. Declared by `Logger`. See [Log Categories](../appendix/log-categories-and-macros.md#built-in-categories) for the categories of the SDK.
+
+- The default is empty. When empty, the category follows `log.level`.
+- Allowed values are `trace`, `dev`, `debug`, `info`, `warn`, `error`, `critical` and `off`.
+- The categories depend on the loaded SDK modules.
 
 ### perf
 
@@ -92,12 +101,12 @@ Every program has these settings. Declared by [`AudioSettings`](../devices/audio
 | `apu.driver` | `string` | `"sdl3"` | init only | Audio driver, `sdl3` or `none`. The driver loads only for an app that requires audio. `none` plays no sound and fails in an app that requires audio, such as a `TitleApp`. |
 | `apu.mute` | `bool` | `false` |  | Mute. |
 | `apu.mute_unfocused` | `bool` | `false` |  | Mute while the window has no focus. |
-| `apu.gain` | `f64` | `1.0` |  | Output gain. 0.0 to 4.0. |
+| `apu.gain` | `f64` | `1.0` |  | Output gain as a factor. 0.0 to 4.0. |
 | `apu.center` | `f64` | `1.0` |  | Center level on a surround device. 0.0 to 2.0. |
 | `apu.surround` | `f64` | `1.0` |  | Surround level on a surround device. 0.0 to 2.0. |
 | `apu.lfe` | `f64` | `1.0` |  | LFE level on a surround device. 0.0 to 2.0. |
 | `apu.force_stereo` | `bool` | `false` | init only | Open the device with 2 channels and fold the mix to stereo, even when the device offers more. |
-| `apu.peak_limit` | `f64` | `0.0` |  | Silences a stream whose peak stays above it. 0 is off. 0.0 to 8.0. |
+| `apu.peak_limit` | `f64` | `0.0` |  | Silences a stream whose peak stays above it. When 0, the limit is off. 0.0 to 8.0. |
 | `apu.max_queued_frames` | `u32` | `8` | locked in game | Frames one stream may queue. 4 to 64. |
 
 ### hid
@@ -113,6 +122,7 @@ Every program has these settings. Declared by [`InputSettings`](../devices/input
 | `hid.shared_pads` | `bool` | `false` | init only | Every input device goes to user 0. |
 | `hid.vibration` | `bool` | `true` |  | Allow vibration. |
 | `hid.guide_button` | `bool` | `false` |  | Pass the guide button to the game. |
+| `hid.background_input` | `bool` | `false` |  | Gamepads deliver input while the window does not have focus. When off, every gamepad reads neutral without focus and its presses are discarded. The keyboard and mouse gamepad reads neutral without focus at either value. |
 | `hid.left_stick_deadzone` | `f64` | `0.0` |  | Stick movement inside this fraction of full travel is ignored. 0.0 to 0.99. |
 | `hid.right_stick_deadzone` | `f64` | `0.0` |  | Stick movement inside this fraction of full travel is ignored. 0.0 to 0.99. |
 | `hid.mnk_mode` | `bool` | `false` |  | Keyboard and mouse act as a gamepad. |
@@ -152,7 +162,6 @@ These settings exist while the SDL3 input driver is selected. Declared by `SDL3I
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `hid.sdl.mappings_file` | `path` | `"{app.root}/gamecontrollerdb.txt"` | init only | SDL gamepad mappings file. |
-| `hid.sdl.background_events` | `bool` | `false` | | Pads keep working while the window does not have focus. |
 
 ### gpu
 
@@ -162,51 +171,74 @@ Every program has these settings. Declared by [`GraphicsSettings`](../devices/gr
 |---|---|---|---|---|
 | `gpu.driver` | `string` | `"any"` | init only | `d3d12`, `vulkan`, `null`, `none` or `any`. `any` is `d3d12` on Windows and `vulkan` elsewhere. `null` runs the graphics commands of the game and shows no picture. `none` fails in an app that requires graphics, such as a `TitleApp`. |
 | `gpu.vsync` | `bool` | `true` |  | Wait for vblank when presenting. Vulkan then presents with mailbox, else immediate, and uses FIFO only when both are disallowed. D3D12 waits for vblank. |
-| `gpu.frame_limit` | `f64` | `0.0` |  | Most presents per second. 0 is no limit. 0.0 to 1000.0. |
-| `gpu.vblank_rate` | `f64` | `0.0` |  | Guest vblank rate in Hz. 0 is the refresh rate of the video mode of the game. It does not change the refresh rate the game reads, so a game that presents on vblank is capped to this rate. Ignored when `gpu.vsync` is off. Values from 1.0 to 1000.0 apply. 0.0 to 1000.0. |
+| `gpu.frame_limit` | `f64` | `0.0` |  | Most presents per second. When 0, there is no limit. 0.0 to 1000.0. |
+| `gpu.vblank_rate` | `f64` | `0.0` |  | Guest vblank rate in Hz. When 0, it is the refresh rate of the video mode. A game that presents on vblank is capped to this rate, and the refresh rate the game reads does not change. Ignored when `gpu.vsync` is off. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. |
 | `gpu.resolution_scale_x` | `i32` | `1` | requires restart | Horizontal draw resolution scale. 1 to 8. |
 | `gpu.resolution_scale_y` | `i32` | `1` | requires restart | Vertical draw resolution scale. 1 to 8. |
-| `gpu.anisotropic_override` | `i32` | `3` |  | -1 keeps the choice of the game, 0 is off, 1 to 5 select 1x to 16x. |
+| `gpu.anisotropic_override` | `i32` | `3` |  | Anisotropic filter. When -1, the game chooses the filter. When 0, the filter is off. Values 1 to 5 select 1x to 16x. |
 
 ### gpu.xenos
 
-These settings exist while a Xenos driver is initialized, with any host API. Declared by `XenosSettings`, a base class of `XenosGraphicsDriverBase`. Most of them are compatibility and debugging switches of the GPU emulation. Leave them at the default unless a game shows a rendering fault.
+These settings exist while a Xenos driver is initialized, with any host API. Declared by `XenosSettings`, a base class of `XenosGraphicsDriverBase`.
+
+#### Presentation
+
+How the finished frame is shown in the window.
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `gpu.xenos.present_letterbox` | `bool` | `true` |  | Keep the aspect ratio of the game with bars. |
-| `gpu.xenos.present_aspect` | `string` | `""` |  | The aspect ratio to present at as `W:H`, such as `16:9`, in place of the aspect ratio of the video mode. Each term is 1 to 4095, and the ratio is 16:1 to 1:16. With `gpu.xenos.present_letterbox` the bars keep this ratio; without it the image fills the window, and the ratio only changes how much `gpu.xenos.present_allow_overscan_cutoff` cuts off. Empty or invalid keeps the ratio of the video mode. A title that renders wider than 16:9 but shows 16:9 content, such as movies, can set it at run time while that content is on screen. Never written to the config file. |
+| `gpu.xenos.present_aspect` | `string` | `""` |  | Aspect ratio of the presented image as `W:H`, such as `16:9`. When empty or invalid, the image has the ratio of the video mode. Each term is 1 to 4095, and the ratio is 16:1 to 1:16. Never written to the config file. See [Picture and Frame Rate](../devices/graphics.md#picture-and-frame-rate). |
 | `gpu.xenos.present_safe_area_x` | `i32` | `90` |  | The horizontal safe area as a percent of the screen. 50 to 100. |
 | `gpu.xenos.present_safe_area_y` | `i32` | `90` |  | The vertical safe area as a percent of the screen. 50 to 100. |
-| `gpu.xenos.present_dither` | `bool` | `false` |  | Dither when presenting to an 8 bit swap chain. |
 | `gpu.xenos.present_allow_overscan_cutoff` | `bool` | `false` |  | Allow the presented image to cut off the overscan area. |
-| `gpu.xenos.readback_resolve` | `string` | `"none"` |  | Copies the result of each render to texture resolve back to guest memory, for games that read it. `none` is off. `fast` and `some` read the result one frame late without waiting for the GPU, and `some` copies less often. `full` waits for the GPU and copies every resolve, which is slow. A value set here, even `none`, overrides `gpu.d3d12.readback_resolve` and `gpu.vulkan.readback_resolve`. |
-| `gpu.xenos.readback_memexport` | `bool` | `true` |  | Copies data that shaders write with memory export back to guest memory, which keeps guest memory coherent and costs GPU and CPU synchronization. `gpu.d3d12.readback_memexport` and `gpu.vulkan.readback_memexport` override it once any source sets them. |
-| `gpu.xenos.query_occlusion_fake_sample_count` | `i32` | `1000` |  | The sample count that the game receives for an occlusion query that the host does not run, such as while `gpu.xenos.occlusion_query_enable` is off. 1 to 100000. |
-| `gpu.xenos.allow_invalid_fetch_constants` | `bool` | `false` |  | Use a texture fetch constant of the invalid type. When off, the fetch is skipped with a warning. |
-| `gpu.xenos.dump_shaders` | `string` | `""` |  | Shader dump folder. Empty dumps nothing. |
+| `gpu.xenos.present_dither` | `bool` | `false` |  | Dither when presenting to an 8 bit swap chain. |
 | `gpu.xenos.swap_post_effect` | `string` | `"none"` | requires restart | Antialiasing filter applied to the final image. `none`, `fxaa` or `fxaa_extreme`. |
+
+#### Readback
+
+Copies of GPU results back to guest memory, for games that read what they rendered. See [Readback Settings](#readback-settings).
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
+| `gpu.xenos.readback_resolve` | `string` | `"none"` |  | Copies the result of each render to texture resolve back to guest memory, for games that read it. `none` is off. `fast` and `some` read the result one frame late without waiting for the GPU, and `some` copies less often. `full` waits for the GPU and copies every resolve, which is slow. See [Readback Settings](#readback-settings). |
+| `gpu.xenos.readback_memexport` | `bool` | `true` |  | Copies data that shaders write with memory export back to guest memory, which keeps guest memory coherent and costs GPU and CPU synchronization. See [Readback Settings](#readback-settings). |
+| `gpu.xenos.readback_memexport_fast` | `bool` | `true` |  | Use the fast double buffered memexport readback when possible. It falls back to the full synchronous readback. |
+| `gpu.xenos.readback_resolve_half_pixel_offset` | `bool` | `false` |  | With draw resolution scaling active, sample from the center of each scaled block when a resolve readback scales down. |
+
+#### Shaders and Caches
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
 | `gpu.xenos.store_shaders` | `bool` | `true` |  | Cache compiled shaders on disk. |
-| `gpu.xenos.mrt_edram_used_range_clamp_to_min` | `bool` | `true` |  | Clamp the used EDRAM range of multiple render targets to the minimum. |
-| `gpu.xenos.execute_unclipped_draw_vs_on_cpu_for_psi_render_backend` | `bool` | `true` |  | Run the vertex shader of an unclipped draw on the CPU when render targets use pixel shader interlock, which is the `rov` path on Direct3D 12 and the `fsi` path on Vulkan. |
+| `gpu.xenos.async_shader_compilation` | `bool` | `true` |  | Compile shaders and pipelines on background threads. Brief artifacts can appear until compilation finishes. |
+| `gpu.xenos.dump_shaders` | `string` | `""` |  | Shader dump folder. When empty, the driver dumps no shaders. |
 | `gpu.xenos.texture_cache_memory_limit_render_to_texture` | `i32` | `24` | requires restart | The texture cache memory limit for render to texture, in MB. 1 to 256. |
 | `gpu.xenos.texture_cache_memory_limit_soft` | `i32` | `384` | requires restart | The soft texture cache memory limit in MB. 64 to 4096. |
 | `gpu.xenos.texture_cache_memory_limit_hard` | `i32` | `768` | requires restart | The hard texture cache memory limit in MB. 128 to 8192. |
 | `gpu.xenos.texture_cache_memory_limit_soft_lifetime` | `i32` | `30` |  | How many seconds a texture may exceed the soft limit before it is removed. 1 to 3600. |
+| `gpu.xenos.primitive_processor_cache_min_indices` | `i32` | `0` |  | The smallest index count for which the primitive processor caches a result. 0 to 1000000. |
+
+#### Compatibility Switches
+
+Leave these at the default. Change one only to test whether it removes a rendering fault in one game.
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
+| `gpu.xenos.query_occlusion_fake_sample_count` | `i32` | `1000` |  | The sample count that the game receives for an occlusion query that the host does not run, such as while `gpu.xenos.occlusion_query_enable` is off. 1 to 100000. |
+| `gpu.xenos.allow_invalid_fetch_constants` | `bool` | `false` |  | Use a texture fetch constant of the invalid type. When off, the fetch is skipped with a warning. |
+| `gpu.xenos.mrt_edram_used_range_clamp_to_min` | `bool` | `true` |  | Clamp the used EDRAM range of multiple render targets to the minimum. |
+| `gpu.xenos.execute_unclipped_draw_vs_on_cpu_for_psi_render_backend` | `bool` | `true` |  | Run the vertex shader of an unclipped draw on the CPU when render targets use pixel shader interlock, which is the `rov` path on Direct3D 12 and the `fsi` path on Vulkan. |
 | `gpu.xenos.pre_mask_resolve_l2_block` | `bool` | `true` |  | Mask scaled resolve L2 blocks to the write range before iterating. |
 | `gpu.xenos.force_convert_line_loops_to_strips` | `bool` | `false` |  | Convert line loops to line strips. |
 | `gpu.xenos.force_convert_quad_lists_to_triangle_lists` | `bool` | `false` |  | Convert quad lists to triangle lists. |
 | `gpu.xenos.force_convert_triangle_fans_to_lists` | `bool` | `false` |  | Convert triangle fans to triangle lists. |
-| `gpu.xenos.primitive_processor_cache_min_indices` | `i32` | `0` |  | The smallest index count for which the primitive processor caches a result. 0 to 1000000. |
 | `gpu.xenos.half_pixel_offset` | `bool` | `true` |  | Apply the half pixel offset. |
 | `gpu.xenos.resolve_resolution_scale_fill_half_pixel_offset` | `bool` | `true` |  | Fill the half pixel offset during a resolve with resolution scaling. |
 | `gpu.xenos.execute_unclipped_draw_vs_on_cpu` | `bool` | `true` |  | Run the vertex shader of an unclipped draw on the CPU. |
 | `gpu.xenos.execute_unclipped_draw_vs_on_cpu_with_scissor` | `bool` | `false` |  | Run the vertex shader of an unclipped draw on the CPU, with the scissor applied. |
-| `gpu.xenos.clear_memory_page_state` | `bool` | `true` |  | Refresh page valid state from GPU written memory each frame. Off can break coherency. |
+| `gpu.xenos.clear_memory_page_state` | `bool` | `true` |  | Refresh page valid state from GPU written memory each frame. Turning it off can break coherency. |
 | `gpu.xenos.occlusion_query_enable` | `bool` | `true` |  | Handle occlusion queries on the host. |
-| `gpu.xenos.readback_resolve_half_pixel_offset` | `bool` | `false` |  | With draw resolution scaling active, sample from the center of each scaled block when a resolve readback scales down. |
-| `gpu.xenos.readback_memexport_fast` | `bool` | `true` |  | Use the fast double buffered memexport readback when possible. It falls back to the full synchronous readback. |
-| `gpu.xenos.async_shader_compilation` | `bool` | `true` |  | Compile shaders and pipelines on background threads. Brief artifacts can appear until compilation finishes. |
 | `gpu.xenos.native_2x_msaa` | `bool` | `true` |  | Use native 2x MSAA. |
 | `gpu.xenos.depth_float24_round` | `bool` | `false` |  | Round float24 depth values. |
 | `gpu.xenos.depth_float24_convert_in_pixel_shader` | `bool` | `false` |  | Convert float24 depth in the pixel shader. |
@@ -218,52 +250,86 @@ These settings exist while a Xenos driver is initialized, with any host API. Dec
 
 ### gpu.vulkan
 
-These settings exist while the Vulkan driver is initialized. Declared by `VulkanSettings`, a member of `VulkanXenosGraphicsDriver`. The two `require_` settings default to `false` on macOS and `true` elsewhere. Most of these settings are compatibility and debugging switches. Leave them at the default unless a game shows a rendering fault.
+These settings exist while the Vulkan driver is initialized. Declared by `VulkanSettings`, a member of `VulkanXenosGraphicsDriver`. The two `require_` settings default to `false` on macOS and `true` elsewhere.
+
+#### Vulkan Device and Presentation
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `gpu.vulkan.device` | `i32` | `-1` | init only | Physical device index. -1 is automatic. -1 to 15. |
-| `gpu.vulkan.readback_resolve` | `bool` | `false` |  | True copies render to texture results back to guest memory as `fast` does for `gpu.xenos.readback_resolve`. Used only while `gpu.xenos.readback_resolve` is `none` and no source set it. |
-| `gpu.vulkan.readback_memexport` | `bool` | `false` |  | Copies data that shaders write with memory export back to guest memory. Overrides `gpu.xenos.readback_memexport` once any source sets it. |
-| `gpu.vulkan.async_skip_incomplete_frames` | `bool` | `true` |  | With async shader compilation, skip frames that used placeholder pipelines. |
-| `gpu.vulkan.submit_on_primary_buffer_end` | `bool` | `true` |  | Submit the command buffer when a PM4 primary buffer ends. |
-| `gpu.vulkan.dynamic_rendering` | `bool` | `true` |  | Use VK_KHR_dynamic_rendering when supported. |
-| `gpu.vulkan.pipeline_creation_threads` | `i32` | `-1` | requires restart | Pipeline creation threads. -1 is automatic. -1 to 32. |
-| `gpu.vulkan.tessellation_wireframe` | `bool` | `false` |  | Render tessellation as wireframe. |
-| `gpu.vulkan.force_expand_point_sprites_in_vs` | `bool` | `false` | init only | Expand point sprites in the vertex shader even when geometry shaders are available. |
-| `gpu.vulkan.force_expand_rectangle_lists_in_vs` | `bool` | `false` | init only | Expand rectangle lists in the vertex shader even when geometry shaders are available. |
-| `gpu.vulkan.force_convert_quad_lists_to_triangle_lists` | `bool` | `false` | init only | Convert quad lists to triangle lists in primitive processing even when geometry shaders are available. |
-| `gpu.vulkan.render_target_path` | `string` | `""` | init only | How render targets are emulated, not a folder. `fsi` uses fragment shader interlock, and `fbo` or empty uses framebuffer objects. Any other value is refused. |
-| `gpu.vulkan.sparse_shared_memory` | `bool` | `true` | requires restart | Use sparse shared memory. |
-| `gpu.vulkan.cube_map_edge_filtering_off` | `bool` | `false` |  | Sample cube maps without filtering across the edges of faces. |
-| `gpu.vulkan.require_geometry_shader` | `bool` | `true` | init only | Require geometryShader support. Turn it off to allow the fallback primitive emulation paths. |
-| `gpu.vulkan.require_fill_mode_non_solid` | `bool` | `true` | init only | Require fillModeNonSolid support. Turn it off to fall back to solid fill for line and point polygon modes. |
-| `gpu.vulkan.log_debug_messages` | `bool` | `true` |  | Log Vulkan debug messages. |
-| `gpu.vulkan.render_pass_clear` | `bool` | `true` |  | Clear the render pass during presentation. |
-| `gpu.vulkan.allow_present_mode_immediate` | `bool` | `true` |  | Allow the immediate present mode, which does not wait for vsync and may tear. With `gpu.vsync` it is used when mailbox is unavailable; disable it and mailbox to present with FIFO. |
-| `gpu.vulkan.allow_present_mode_mailbox` | `bool` | `true` |  | Allow the mailbox present mode, which gives triple buffering. |
-| `gpu.vulkan.allow_present_mode_fifo_relaxed` | `bool` | `true` |  | Allow the FIFO relaxed present mode. |
-| `gpu.vulkan.validation` | `bool` | `false` | init only | Enable the Vulkan validation layers. |
+| `gpu.vulkan.device` | `i32` | `-1` | init only | Physical device index. When -1, the driver chooses the device. -1 to 15. |
 | `gpu.vulkan.prefer_geometry_shader` | `bool` | `true` | init only | When selecting a device automatically, prefer devices that support geometryShader. |
 | `gpu.vulkan.prefer_fragment_stores_and_atomics` | `bool` | `true` | init only | When selecting a device automatically, prefer devices that support fragmentStoresAndAtomics. |
 | `gpu.vulkan.prefer_vertex_pipeline_stores_and_atomics` | `bool` | `true` | init only | When selecting a device automatically, prefer devices that support vertexPipelineStoresAndAtomics. |
 | `gpu.vulkan.prefer_fill_mode_non_solid` | `bool` | `true` | init only | When selecting a device automatically, prefer devices that support fillModeNonSolid. |
+| `gpu.vulkan.require_geometry_shader` | `bool` | `true` | init only | Require geometryShader support. Turn it off to allow the fallback primitive emulation paths. |
+| `gpu.vulkan.require_fill_mode_non_solid` | `bool` | `true` | init only | Require fillModeNonSolid support. Turn it off to fall back to solid fill for line and point polygon modes. |
+| `gpu.vulkan.allow_present_mode_immediate` | `bool` | `true` |  | Allow the immediate present mode, which does not wait for vsync and can tear. With `gpu.vsync` on, it is used when mailbox is unavailable. Turn off this setting and `gpu.vulkan.allow_present_mode_mailbox` to present with FIFO. |
+| `gpu.vulkan.allow_present_mode_mailbox` | `bool` | `true` |  | Allow the mailbox present mode, which gives triple buffering. |
+| `gpu.vulkan.allow_present_mode_fifo_relaxed` | `bool` | `true` |  | Allow the FIFO relaxed present mode. |
+| `gpu.vulkan.pipeline_creation_threads` | `i32` | `-1` | requires restart | Pipeline creation threads. When -1, the driver chooses the count. -1 to 32. |
 
-### gpu.d3d12
+#### Vulkan Readback
 
-These settings exist while the Direct3D 12 driver is initialized, on Windows only. Declared by `D3D12Settings`, a member of `D3D12XenosGraphicsDriver`. Most of these settings are compatibility and debugging switches. Leave them at the default unless a game shows a rendering fault.
+See [Readback Settings](#readback-settings).
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `gpu.d3d12.adapter` | `i32` | `-1` | init only | Adapter index. -1 is the first hardware adapter, -2 is WARP. -2 to 15. |
+| `gpu.vulkan.readback_resolve` | `bool` | `false` |  | When true, the driver copies render to texture results back to guest memory as `fast` does for `gpu.xenos.readback_resolve`. See [Readback Settings](#readback-settings). |
+| `gpu.vulkan.readback_memexport` | `bool` | `false` |  | Copies data that shaders write with memory export back to guest memory. See [Readback Settings](#readback-settings). |
+
+#### Vulkan Switches
+
+Compatibility and debugging switches. Leave these at the default. Change one only to test whether it removes a rendering fault in one game.
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
+| `gpu.vulkan.async_skip_incomplete_frames` | `bool` | `true` |  | With async shader compilation, skip frames that used placeholder pipelines. |
+| `gpu.vulkan.submit_on_primary_buffer_end` | `bool` | `true` |  | Submit the command buffer when a PM4 primary buffer ends. |
+| `gpu.vulkan.dynamic_rendering` | `bool` | `true` |  | Use VK_KHR_dynamic_rendering when supported. |
+| `gpu.vulkan.tessellation_wireframe` | `bool` | `false` |  | Render tessellation as wireframe. |
+| `gpu.vulkan.force_expand_point_sprites_in_vs` | `bool` | `false` | init only | Expand point sprites in the vertex shader even when geometry shaders are available. |
+| `gpu.vulkan.force_expand_rectangle_lists_in_vs` | `bool` | `false` | init only | Expand rectangle lists in the vertex shader even when geometry shaders are available. |
+| `gpu.vulkan.force_convert_quad_lists_to_triangle_lists` | `bool` | `false` | init only | Convert quad lists to triangle lists in primitive processing even when geometry shaders are available. |
+| `gpu.vulkan.render_target_path` | `string` | `""` | init only | How render targets are emulated, not a folder. `fsi` uses fragment shader interlock, and `fbo` uses framebuffer objects. When empty, the driver uses framebuffer objects. Any other value is refused. |
+| `gpu.vulkan.sparse_shared_memory` | `bool` | `true` | requires restart | Use sparse shared memory. |
+| `gpu.vulkan.cube_map_edge_filtering_off` | `bool` | `false` |  | Sample cube maps without filtering across the edges of faces. |
+| `gpu.vulkan.log_debug_messages` | `bool` | `true` |  | Log Vulkan debug messages. |
+| `gpu.vulkan.render_pass_clear` | `bool` | `true` |  | Clear the render pass during presentation. |
+| `gpu.vulkan.validation` | `bool` | `false` | init only | Enable the Vulkan validation layers. |
+
+### gpu.d3d12
+
+These settings exist while the Direct3D 12 driver is initialized, on Windows only. Declared by `D3D12Settings`, a member of `D3D12XenosGraphicsDriver`.
+
+#### Direct3D 12 Adapter and Presentation
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
+| `gpu.d3d12.adapter` | `i32` | `-1` | init only | Adapter index. When -1, the driver uses the first hardware adapter. When -2, it uses WARP. -2 to 15. |
+| `gpu.d3d12.allow_tearing` | `bool` | `true` |  | Allow variable refresh rate and tearing. |
+| `gpu.d3d12.queue_priority` | `i32` | `1` |  | Graphics queue priority. 0 is normal, 1 is high and 2 is realtime. |
+| `gpu.d3d12.pipeline_creation_threads` | `i32` | `-1` | requires restart | Pipeline creation threads. When -1, the driver chooses the count. -1 to 32. |
+
+#### Direct3D 12 Readback
+
+See [Readback Settings](#readback-settings).
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
+| `gpu.d3d12.readback_resolve` | `bool` | `false` |  | When true, the driver copies render to texture results back to guest memory as `fast` does for `gpu.xenos.readback_resolve`. See [Readback Settings](#readback-settings). |
+| `gpu.d3d12.readback_memexport` | `bool` | `false` |  | Copies data that shaders write with memory export back to guest memory. See [Readback Settings](#readback-settings). |
+
+#### Direct3D 12 Switches
+
+Compatibility and debugging switches. Leave these at the default. Change one only to test whether it removes a rendering fault in one game.
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
 | `gpu.d3d12.debug_markers` | `bool` | `false` |  | Debug markers for PIX and RenderDoc. Turns on when RenderDoc is detected. |
 | `gpu.d3d12.bindless` | `bool` | `true` | requires restart | Use bindless resources where available. |
-| `gpu.d3d12.readback_memexport` | `bool` | `false` |  | Copies data that shaders write with memory export back to guest memory. Overrides `gpu.xenos.readback_memexport` once any source sets it. |
-| `gpu.d3d12.readback_resolve` | `bool` | `false` |  | True copies render to texture results back to guest memory as `fast` does for `gpu.xenos.readback_resolve`. Used only while `gpu.xenos.readback_resolve` is `none` and no source set it. |
 | `gpu.d3d12.submit_on_primary_buffer_end` | `bool` | `true` |  | Submit the command list when a PM4 primary buffer ends. |
 | `gpu.d3d12.dxbc_disasm` | `bool` | `false` |  | Dump the DXBC disassembly of shaders. |
 | `gpu.d3d12.dxbc_disasm_dxilconv` | `bool` | `false` |  | Dump the disassembly of the DXIL conversion. |
-| `gpu.d3d12.pipeline_creation_threads` | `i32` | `-1` | requires restart | Pipeline creation threads. -1 is automatic. -1 to 32. |
 | `gpu.d3d12.tessellation_wireframe` | `bool` | `false` |  | Render tessellation as wireframe. |
 | `gpu.d3d12.native_stencil_value_output` | `bool` | `true` |  | Use native stencil value output. |
 | `gpu.d3d12.use_fuzzy_alpha_epsilon` | `bool` | `false` |  | Compare alpha test values approximately, which prevents flickering on NVIDIA graphics cards. |
@@ -271,22 +337,31 @@ These settings exist while the Direct3D 12 driver is initialized, on Windows onl
 | `gpu.d3d12.dxbc_source_map` | `bool` | `false` |  | Generate source maps for DXBC. |
 | `gpu.d3d12.draw_resolution_scaled_texture_offsets` | `bool` | `true` |  | Scale texture offsets with the draw resolution. |
 | `gpu.d3d12.native_stencil_value_output_intel` | `bool` | `false` |  | Use native stencil value output on Intel graphics. |
-| `gpu.d3d12.render_target_path` | `string` | `""` | init only | How render targets are emulated, not a folder. `rtv` uses render target views and `rov` uses rasterizer ordered views. Empty uses rasterizer ordered views on an Intel adapter that supports them, and render target views on any other adapter. Any other value is refused. |
+| `gpu.d3d12.render_target_path` | `string` | `""` | init only | How render targets are emulated, not a folder. `rtv` uses render target views and `rov` uses rasterizer ordered views. When empty, the driver uses rasterizer ordered views on an Intel adapter that supports them, and render target views on any other adapter. Any other value is refused. |
 | `gpu.d3d12.tiled_shared_memory` | `bool` | `true` | requires restart | Use tiled shared memory. |
-| `gpu.d3d12.allow_tearing` | `bool` | `true` |  | Allow variable refresh rate and tearing. |
 | `gpu.d3d12.debug` | `bool` | `false` | init only | Enable the Direct3D 12 and DXGI debug layer. |
 | `gpu.d3d12.break_on_error` | `bool` | `false` |  | Break into the debugger on a Direct3D 12 validation error. |
 | `gpu.d3d12.break_on_warning` | `bool` | `false` |  | Break into the debugger on a Direct3D 12 validation warning. |
-| `gpu.d3d12.queue_priority` | `i32` | `1` |  | Graphics queue priority. 0 normal, 1 high, 2 realtime. |
+
+### Readback Settings
+
+Two features copy GPU results back to guest memory. Each has one setting for all drivers and one setting per driver.
+
+| Feature | Setting for all drivers | Setting per driver | Which one applies |
+|---|---|---|---|
+| Render to texture results | `gpu.xenos.readback_resolve` (`none`, `fast`, `some` or `full`) | `gpu.d3d12.readback_resolve` and `gpu.vulkan.readback_resolve`, where true means `fast` | `gpu.xenos.readback_resolve`, when it is not `none` or any source has set it, even to `none`. Otherwise the setting of the driver. |
+| Memory export data | `gpu.xenos.readback_memexport` | `gpu.d3d12.readback_memexport` and `gpu.vulkan.readback_memexport` | The setting of the driver, once any source has set it. Until then `gpu.xenos.readback_memexport`. |
+
+Set the `gpu.xenos` setting and leave the settings of the drivers unset.
 
 ### runtime
 
-These settings exist while the `rexkernel` module is connected. Declared by `RuntimeSettings`, which `rexkernel` adds to the registry in `Connect`.
+These settings exist while the `rexkernel` SDK module is connected. Declared by `RuntimeSettings`, which `rexkernel` adds to the registry in `Connect`.
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `runtime.heap_size_mb` | `u32` | `256` | locked in game | Size in MiB of the first segment of the heap that the [shims](../runtime/shims.md) allocate from. 4 to 2048. |
-| `runtime.title_memory_mb` | `u32` | `480` | locked in game | Title memory cap in MiB. 0 removes the cap. 0 to 512. |
+| `runtime.title_memory_mb` | `u32` | `480` | locked in game | Title memory cap in MiB. When 0, there is no cap. 0 to 512. |
 | `runtime.writable_code_segments` | `bool` | `false` | locked in game | Load code and read only data as writable memory. |
 | `runtime.protect_zero` | `bool` | `true` | locked in game | Any access to the first 64 KiB of guest memory faults, which catches null pointers. |
 | `runtime.protect_on_release` | `bool` | `false` | locked in game | Released memory faults on access. |
@@ -298,12 +373,12 @@ These settings exist while the `rexkernel` module is connected. Declared by `Run
 
 ### kernel
 
-These settings exist while the `rexkernel` module is connected. Declared by `KernelSettings`, which `rexkernel` adds to the registry in `Connect`.
+These settings exist while the `rexkernel` SDK module is connected. Declared by `KernelSettings`, which `rexkernel` adds to the registry in `Connect`.
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `kernel.headless` | `bool` | `false` |  | System dialogs return immediately without showing. |
-| `kernel.user_language` | `u32` | `1` | locked in game | Language that the game reads, as an XLanguage ID. 0 follows the host language. |
+| `kernel.user_language` | `u32` | `1` | locked in game | Language that the game reads, as an XLanguage ID. When 0, the game reads the language of the host. |
 | `kernel.user_country` | `u32` | `103` | locked in game | Country code that the game reads from the console configuration. |
 | `kernel.license_mask` | `u32` | `0` | locked in game | The license bits that `XamContentGetLicenseMask` returns to the game, combined with OR. |
 | `kernel.command_line` | `string` | `""` | locked in game | Command line arguments that the game sees after `default.xex`. |
@@ -311,15 +386,17 @@ These settings exist while the `rexkernel` module is connected. Declared by `Ker
 
 ### title
 
-These settings exist while the `rexkernel` module is connected. Declared by `TitlePaths`, which `rexkernel` adds to the registry in `Connect`. The [command line options](#command-line-options) `--game_data_root`, `--update_data_root` and `--metadata_root` set the three folders too.
+These settings exist while the `rexkernel` SDK module is connected. Declared by `TitlePaths`, which `rexkernel` adds to the registry in `Connect`. Five of them have an older [command line option](#command-line-options).
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `title.game_root` | `path` | `""` | locked in game | Game files, or a disc image of them, mounted read only as `game:`. |
-| `title.game_writable` | `bool` | `false` | locked in game | Mount `game:` read write. |
-| `title.update_root` | `path` | `""` | locked in game | Title update files. Empty means none. |
-| `title.metadata_root` | `path` | `""` | locked in game | Achievement icons and other metadata. Empty searches near `title.game_root`. |
-| `title.entry` | `string` | `"default.xex"` | locked in game | Executable under `game:` that `TitleRuntime::Load` loads. Empty loads none. |
+| `title.game_root` | `path` | `""` | locked in game | Game files as a folder, an STFS or SVOD package or a GDFX disc image, mounted as `game:`. A folder is read only unless `title.game_writable` is set. |
+| `title.game_vfs_overlay` | `path` | `""` | locked in game | Host folder, package or disc image laid over `game:` as a VFS overlay. Its files win over the game source. When empty, there is no VFS overlay. |
+| `title.game_vfs_write_overlay` | `path` | `""` | locked in game | Host folder that keeps the writes to a package or disc image `game:`. When empty, the writes go to a scratch folder that is emptied at exit. |
+| `title.game_writable` | `bool` | `false` | locked in game | Let a folder `game:` take writes in place instead of being read only. |
+| `title.update_root` | `path` | `""` | locked in game | Title update files as a folder, a package or a disc image. When empty, there is no title update. |
+| `title.metadata_root` | `path` | `""` | locked in game | Achievement icons and other metadata. When empty, the runtime searches near `title.game_root`. |
+| `title.entry` | `string` | `"default.xex"` | locked in game | Executable under `game:` that `TitleRuntime::Load` loads. When empty, `Load` loads no executable. |
 | `title.imports` | `string` | `""` | locked in game | Files under `game:` the executable may import from, separated by `\|`. |
 
 ### ui
@@ -329,36 +406,20 @@ Every program has these settings. Declared by [`UISettings`](../devices/ui.md).
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `ui.driver` | `string` | `"sdl3"` | init only | UI driver, `sdl3` or `none`. The driver loads only for an app that requires a UI. `none` runs headless and fails in an app that requires a UI, such as a `TitleApp`. |
-| `ui.title` | `string` | `""` |  | Empty uses the program name and the build label. |
-| `ui.window_width` | `i32` | `0` |  | 0 uses the video mode width. 0 to 16384. |
-| `ui.window_height` | `i32` | `0` |  | 0 uses the video mode height. 0 to 16384. |
-| `ui.fullscreen` | `bool` | `true` |  | Fullscreen. |
+| `ui.title` | `string` | `""` |  | Window title. When empty, the title is the program name and the build label. |
+| `ui.window_width` | `i32` | `0` |  | Window width. When 0, the window has the width of `ui.resolution`, or the video mode width when that is empty. 0 to 16384. |
+| `ui.window_height` | `i32` | `0` |  | Window height. When 0, the window has the height of `ui.resolution`, or the video mode height when that is empty. 0 to 16384. |
+| `ui.fullscreen` | `bool` | `true` |  | Show the window in fullscreen. |
 | `ui.fullscreen_exclusive` | `bool` | `false` |  | Exclusive instead of borderless fullscreen. |
-| `ui.monitor` | `i32` | `0` |  | Display index. 0 to 16. |
+| `ui.monitor` | `i32` | `0` |  | Index of the display that the window opens on. 0 to 16. |
 | `ui.min_width` | `i32` | `0` |  | Smallest window width. 0 to 16384. |
 | `ui.min_height` | `i32` | `0` |  | Smallest window height. 0 to 16384. |
 | `ui.aspect_ratio` | `string` | `"stretch"` |  | Shape that the window keeps when resized. `stretch` keeps no fixed shape, and the other values are the ratios `4:3`, `5:4`, `3:2`, `16:10`, `16:9`, `21:9` or `32:9`. |
-| `ui.resolution` | `string` | `""` |  | One value for both the window size and the video mode, which is the display mode that the console reports to the game. A preset such as `720p`, `1080p` or `4k`, or `WxH` such as `1920x1080`. Empty uses the `ui.window_*` and `ui.video_mode_*` settings. |
+| `ui.resolution` | `string` | `""` |  | One value for both the window size and the video mode, which is the display mode that the console reports to the game. A preset such as `720p`, `1080p` or `4k`, or `WxH` such as `1920x1080`. The window uses it only while `ui.window_width` or `ui.window_height` is 0. When empty, the `ui.window_*` and `ui.video_mode_*` settings apply. |
 | `ui.video_mode_width` | `i32` | `1280` | requires restart | Width of the video mode that the console reports to the game. 640 to 4095. |
 | `ui.video_mode_height` | `i32` | `720` | requires restart | Height of the video mode that the console reports to the game. 480 to 4095. |
 | `ui.video_mode_refresh_rate` | `f64` | `60.0` | requires restart | Refresh rate of the video mode that the console reports to the game. 24.0 to 240.0. |
-| `ui.cursor_timeout` | `f64` | `0.0` |  | Seconds before an idle cursor hides. 0 never. 0.0 to 3600.0. |
-
-### ui.sdl
-
-This setting exists while the SDL3 UI driver is selected. Declared by `SDL3UIDriver` in `rexui-sdl3`.
-
-| Name | Type | Default | Restriction | Meaning |
-|---|---|---|---|---|
-| `ui.sdl.video_driver` | `string` | `""` | init only | Empty uses the SDL default. `dummy` runs with no display. |
-
-### log.categories
-
-Each log category adds a string setting named after it, such as `log.categories.gpu` for the `gpu` category, that sets the level of that category. Declared by `Logger`. See [Log Categories](../appendix/log-categories-and-macros.md#built-in-categories) for the categories of the SDK.
-
-- The default is empty, which uses `log.level`.
-- Allowed values are `trace`, `dev`, `debug`, `info`, `warn`, `error`, `critical` and `off`.
-- The categories depend on the loaded modules.
+| `ui.cursor_timeout` | `f64` | `0.0` |  | Seconds before an idle cursor hides. When 0, the cursor never hides. 0.0 to 3600.0. |
 
 ### ui.bind
 
@@ -376,7 +437,15 @@ These are the four standard overlays.
 | `ui.bind.settings` | `string` | `"F4"` |  | Toggles the settings overlay. |
 | `ui.bind.achievements` | `string` | `"F7"` |  | Toggles the achievements overlay. |
 
-### console
+### ui.sdl
+
+This setting exists while the SDL3 UI driver is selected. Declared by `SDL3UIDriver` in `rexui-sdl3`.
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
+| `ui.sdl.video_driver` | `string` | `""` | init only | SDL video driver. When empty, SDL chooses its default. With `dummy`, the driver runs with no display. |
+
+## Console Commands
 
 Console commands run from the console overlay. They have dotted names like settings, but hold no value. `help` and `clear` are built into the overlay and are not registered commands. Declared by `ConsoleCommandTable`, which the UI adds to the registry while the window is open.
 
@@ -385,10 +454,25 @@ Console commands run from the console overlay. They have dotted names like setti
 | `console.echo` | Writes its arguments to the log. |
 | `console.find` | Writes the setting and command names that contain a substring to the log. |
 
+## Command Line Options
+
+Every setting is a command line option under its full name, such as `--title.game_root=path`. The options below, from earlier SDK versions, work too. They have no scope. Each takes a value, as in `--game_data_root=path`, and sets the setting in the table.
+
+| Option | Setting |
+|---|---|
+| `--game_data_root` | `title.game_root` |
+| `--user_data_root` | `app.user_root` |
+| `--game_vfs_overlay` | `title.game_vfs_overlay` |
+| `--game_vfs_write_overlay` | `title.game_vfs_write_overlay` |
+| `--update_data_root` | `title.update_root` |
+| `--cache_root` | `app.cache_root` |
+| `--metadata_root` | `title.metadata_root` |
+| `--config_file` | `app.config_file` |
+| `--modules` | None. Logs a warning, because the driver settings choose the drivers. |
+
 ## Old Names
 
-- Each old name sets its new setting from the config file, the command line and `SettingsRegistry::SetText`. The environment is read only under the new names.
-- Each use of an old name logs a warning.
+Earlier SDK versions had these names for the settings. The old names work in the config file, on the command line and in `SettingsRegistry::SetText`, and each use logs a warning that gives the new name. The environment is read under the new names only. Rename the keys in your config file to remove the warnings.
 
 | Old name | Setting |
 |---|---|
@@ -487,6 +571,7 @@ Console commands run from the console overlay. They have dotted names like setti
 | `xenos.vulkan_sparse_shared_memory` | `gpu.vulkan.sparse_shared_memory` |
 | `xenos.vulkan_cube_map_edge_filtering_off` | `gpu.vulkan.cube_map_edge_filtering_off` |
 | `hid.mappings_file` | `hid.sdl.mappings_file` |
+| `hid.sdl.background_events` | `hid.background_input` |
 | `ui.video_driver` | `ui.sdl.video_driver` |
 | `paths.game_data_root` | `title.game_root` |
 | `paths.user_data_root` | `app.user_root` |
@@ -562,51 +647,54 @@ Console commands run from the console overlay. They have dotted names like setti
 
 These names have no setting. The registry ignores a value set under one of them, and each use logs a warning.
 
-| Old name | Effect |
+| Old name | Use in its place |
 |---|---|
-| `xenos.present_from_non_ui_thread` | Ignored. Presentation no longer depends on a setting. |
-| `max_file_size_bytes` | Removed. |
-| `progress_log_frequency` | Removed. |
-| `max_discovery_iterations` | Removed. |
-| `max_vtable_iterations` | Removed. |
-| `max_resolve_iterations` | Removed. |
-| `max_eh_states` | Removed. |
-| `max_eh_try_blocks` | Removed. |
-| `max_eh_ip_map_entries` | Removed. |
-| `max_seh_scope_entries` | Removed. |
-| `backward_scan_limit` | Removed. |
-| `max_jump_table_entries` | Removed. |
-| `max_blocks_per_function` | Removed. |
-| `clock_source_raw` | Removed. |
-| `log_verbose` | Removed. |
-| `log_noisy` | Removed. |
-| `perf_log_csv` | Removed. |
-| `dump_source` | Removed. |
-| `dump_path` | Removed. |
-| `allow_game_relative_writes` | Removed. |
-| `input_backend` | Removed. |
-| `hid_mappings_file` | Removed. |
-| `rexcrt_heap_enable` | Removed. |
-| `rexcrt_heap_size_mb` | Removed. |
-| `license_mask` | Removed. |
-| `user_country` | Removed. |
-| `headless` | Removed. |
-| `user_language` | Removed. |
-| `kernel_pix` | Removed. |
-| `log_high_frequency_kernel_calls` | Removed. |
-| `cl` | Removed. |
-| `kernel_debug_monitor` | Removed. |
-| `kernel_cert_monitor` | Removed. |
-| `game_data_root` | Removed. |
-| `user_data_root` | Removed. |
-| `update_data_root` | Removed. |
-| `cache_root` | Removed. |
-| `metadata_root` | Removed. |
-| `video_driver` | Removed. |
-| `log.timestamps` | Set `log.pattern` to change the line layout. |
-| `log.show_category` | Set `log.pattern` to change the line layout. |
-| `log.show_thread` | Set `log.pattern` to change the line layout. |
-| `filesystem.game_mount_flags` | Set `title.game_writable` to make the game folder writable. |
+| `max_file_size_bytes` | The `rexglue codegen` option `--max_file_size_bytes` (see [Limits](cli.md#limits)) |
+| `max_discovery_iterations` | The `rexglue codegen` option `--max_discovery_iterations` (see [Limits](cli.md#limits)) |
+| `max_vtable_iterations` | The `rexglue codegen` option `--max_vtable_iterations` (see [Limits](cli.md#limits)) |
+| `max_resolve_iterations` | The `rexglue codegen` option `--max_resolve_iterations` (see [Limits](cli.md#limits)) |
+| `max_eh_states` | The `rexglue codegen` option `--max_eh_states` (see [Limits](cli.md#limits)) |
+| `max_eh_try_blocks` | The `rexglue codegen` option `--max_eh_try_blocks` (see [Limits](cli.md#limits)) |
+| `max_eh_ip_map_entries` | The `rexglue codegen` option `--max_eh_ip_map_entries` (see [Limits](cli.md#limits)) |
+| `max_seh_scope_entries` | The `rexglue codegen` option `--max_seh_scope_entries` (see [Limits](cli.md#limits)) |
+| `backward_scan_limit` | The `rexglue codegen` option `--backward_scan_limit` (see [Limits](cli.md#limits)) |
+| `max_jump_table_entries` | The `rexglue codegen` option `--max_jump_table_entries` (see [Limits](cli.md#limits)) |
+| `license_mask` | `kernel.license_mask` |
+| `user_country` | `kernel.user_country` |
+| `user_language` | `kernel.user_language` |
+| `headless` | `kernel.headless` |
+| `hid_mappings_file` | `hid.sdl.mappings_file` |
+| `video_driver` | `ui.sdl.video_driver` |
+| `game_data_root` | `title.game_root` |
+| `user_data_root` | `app.user_root` |
+| `update_data_root` | `title.update_root` |
+| `cache_root` | `app.cache_root` |
+| `metadata_root` | `title.metadata_root` |
+| `log.timestamps` | `log.pattern` |
+| `log.show_category` | `log.pattern` |
+| `log.show_thread` | `log.pattern` |
+| `filesystem.game_mount_flags` | `title.game_writable` |
+| `xenos.present_from_non_ui_thread` | Nothing. Presentation no longer depends on a setting. |
+
+These names were removed with no replacement:
+
+- `progress_log_frequency`
+- `max_blocks_per_function`
+- `clock_source_raw`
+- `log_verbose`
+- `log_noisy`
+- `perf_log_csv`
+- `dump_source`
+- `dump_path`
+- `allow_game_relative_writes`
+- `input_backend`
+- `rexcrt_heap_enable`
+- `rexcrt_heap_size_mb`
+- `kernel_pix`
+- `log_high_frequency_kernel_calls`
+- `cl`
+- `kernel_debug_monitor`
+- `kernel_cert_monitor`
 
 ### log.file
 
@@ -617,17 +705,3 @@ These names have no setting. The registry ignores a value set under one of them,
 - Logs a warning.
 
 An empty value changes nothing.
-
-## Command Line Options
-
-These older options have no scope. Each takes a value, as in `--game_data_root=path`, and sets the setting in the table.
-
-| Option | Setting |
-|---|---|
-| `--game_data_root` | `title.game_root` |
-| `--user_data_root` | `app.user_root` |
-| `--update_data_root` | `title.update_root` |
-| `--cache_root` | `app.cache_root` |
-| `--metadata_root` | `title.metadata_root` |
-| `--config_file` | `app.config_file` |
-| `--modules` | None. Logs a warning, because the driver settings choose the drivers. |

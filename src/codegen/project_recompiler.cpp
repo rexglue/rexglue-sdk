@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -24,6 +25,7 @@
 #include <rex/kernel/types/xex.h>
 #include <rex/module.h>
 #include <rex/platform/file.h>
+#include <rex/string/path.h>
 #include <rex/logging/log_category.h>
 #include "codegen_categories.h"
 #include <rex/kernel/title_runtime.h>
@@ -47,6 +49,11 @@ namespace {
 /** Revision of the emitted code, part of the module fingerprint. */
 constexpr u32 kEmitterRevision = 6;
 
+std::string GuestRelativePath(std::string path) {
+  std::replace(path.begin(), path.end(), '/', '\\');
+  return path;
+}
+
 std::string DeriveTargetNameFromFilePath(const std::string& file_path) {
   std::filesystem::path p(file_path);
   std::string name = p.stem().string();
@@ -57,11 +64,12 @@ std::string DeriveTargetNameFromFilePath(const std::string& file_path) {
 
 std::vector<std::filesystem::path> CollectModuleInputs(const RecompilerConfig& cfg,
                                                        const std::filesystem::path& config_dir,
-                                                       const std::filesystem::path& manifest_path) {
+                                                       const std::filesystem::path& manifest_path,
+                                                       const std::filesystem::path& game_image) {
   namespace fs = std::filesystem;
 
   std::vector<fs::path> inputs;
-  inputs.push_back(config_dir / cfg.file_path);
+  inputs.push_back(game_image.empty() ? config_dir / cfg.file_path : game_image);
   inputs.push_back(manifest_path);
   for (const auto& loaded : cfg.loaded_files) {
     inputs.emplace_back(loaded);
@@ -151,17 +159,20 @@ void ReportBinaryInfo(IProgressReporter* reporter, std::string_view display_name
  * Reads the base address and image size of an XEX from its header without decoding the image.
  *
  * @param files The file system factory that parses the header.
+ * @param name The file named in messages.
+ * @param read Reads bytes of the file at an offset.
  * @return The base address and image size, or the failure.
  */
-Result<std::pair<u32, u32>> ReadImageRange(rex::filesystem::IFileSystemFactory& files,
-                                           const std::filesystem::path& path) {
-  auto prefix = rex::platform::ReadHostFile(path, 0, 16);
+Result<std::pair<u32, u32>> ReadImageRange(
+    rex::filesystem::IFileSystemFactory& files, const std::string& name,
+    const std::function<Result<std::vector<u8>>(u64 offset, size_t length)>& read) {
+  auto prefix = read(0, 16);
   if (!prefix || prefix->size() < 16) {
     return Err<std::pair<u32, u32>>(ErrorCategory::kIO,
-                                    std::format("Cannot read the XEX header of {}", path.string()));
+                                    std::format("Cannot read the XEX header of {}", name));
   }
   const u32 header_size = rex::memory::load_and_swap<u32>(prefix->data() + 8);
-  auto header = rex::platform::ReadHostFile(path, 0, header_size);
+  auto header = read(0, header_size);
   if (!header) {
     return Err<std::pair<u32, u32>>(header.error());
   }
@@ -173,6 +184,29 @@ Result<std::pair<u32, u32>> ReadImageRange(rex::filesystem::IFileSystemFactory& 
                        ->GetOptHeaderValue(rex::kernel::kXEXHeaderImageBaseAddress)
                        .value_or((*image)->GetSecurity().load_address);
   return std::pair<u32, u32>{base, (*image)->GetImageSize()};
+}
+
+/**
+ * Reads bytes of a file of the game mount.
+ *
+ * @param file_system The mount table of the tool runtime.
+ * @param path The guest path of the file.
+ * @param offset The first byte to read.
+ * @param length The count of bytes to read.
+ * @return The bytes read, which are fewer at the end of the file, or the failure.
+ */
+Result<std::vector<u8>> ReadGuestFile(rex::filesystem::IFileSystem& file_system,
+                                      const std::string& path, u64 offset, size_t length) {
+  REX_TRY(rex::filesystem::Opened opened,
+          file_system.Open(path, {.disposition = rex::filesystem::Disposition::kOpen,
+                                  .access = rex::filesystem::Access::kReadAccess}));
+  std::vector<u8> bytes(length);
+  auto count = opened.file->Read(bytes, offset);
+  if (!count) {
+    return Err<std::vector<u8>>(count.error());
+  }
+  bytes.resize(*count);
+  return bytes;
 }
 
 }  // namespace
@@ -301,31 +335,42 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
       manifest_.shared.mid_asm_hooks.emplace(hook.address, ToMidAsmHook(hook));
     }
   }
-  fs::path entry_xex_path = config_dir / entry_config.file_path;
-  if (!fs::exists(entry_xex_path)) {
-    return Err<void>(ErrorCategory::kIO,
-                     std::format("Entrypoint XEX not found: {}", entry_xex_path.string()));
-  }
-  entry_xex_path = fs::canonical(entry_xex_path);
-
   fs::path game_root;
+  bool game_image = false;
   if (manifest_.game_root && !manifest_.game_root->empty()) {
     fs::path resolved = config_dir / *manifest_.game_root;
-    if (!fs::exists(resolved) || !fs::is_directory(resolved)) {
-      return Err<void>(ErrorCategory::kValidation,
-                       std::format("[project].game_root '{}' does not resolve to a directory",
-                                   resolved.string()));
+    std::error_code ec;
+    game_image = fs::is_regular_file(resolved, ec);
+    if (!game_image && !fs::is_directory(resolved, ec)) {
+      return Err<void>(
+          ErrorCategory::kValidation,
+          std::format("[project].game_root '{}' does not resolve to a folder, an STFS or SVOD "
+                      "package or a GDFX disc image",
+                      resolved.string()));
     }
     game_root = fs::canonical(resolved);
-  } else {
-    game_root = fs::canonical(entry_xex_path.parent_path());
   }
 
-  fs::path entry_rel = fs::relative(entry_xex_path, game_root);
-  if (entry_rel.empty() || *entry_rel.begin() == "..") {
-    return Err<void>(ErrorCategory::kValidation,
-                     std::format("Entrypoint XEX '{}' resolves outside game root '{}'",
-                                 entry_xex_path.string(), game_root.string()));
+  std::string entry_rel_str;
+  if (game_image) {
+    entry_rel_str = GuestRelativePath(entry_config.file_path);
+  } else {
+    fs::path entry_xex_path = config_dir / entry_config.file_path;
+    if (!fs::exists(entry_xex_path)) {
+      return Err<void>(ErrorCategory::kIO,
+                       std::format("Entrypoint XEX not found: {}", entry_xex_path.string()));
+    }
+    entry_xex_path = fs::canonical(entry_xex_path);
+    if (game_root.empty()) {
+      game_root = fs::canonical(entry_xex_path.parent_path());
+    }
+    fs::path entry_rel = fs::relative(entry_xex_path, game_root);
+    if (entry_rel.empty() || *entry_rel.begin() == "..") {
+      return Err<void>(ErrorCategory::kValidation,
+                       std::format("Entrypoint XEX '{}' resolves outside game root '{}'",
+                                   entry_xex_path.string(), string::PathToUTF8(game_root)));
+    }
+    entry_rel_str = GuestRelativePath(entry_rel.string());
   }
 
   if (opts.tools == nullptr) {
@@ -333,7 +378,11 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
   }
 
   std::vector<std::string> imports;
-  auto to_vfs_path = [&](const fs::path& file) -> std::optional<std::string> {
+  auto to_vfs_path = [&](const std::string& file_path) -> std::optional<std::string> {
+    if (game_image) {
+      return GuestRelativePath(file_path);
+    }
+    const fs::path file = config_dir / file_path;
     if (!fs::exists(file)) {
       return std::nullopt;
     }
@@ -341,23 +390,19 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
     if (relative.empty() || *relative.begin() == "..") {
       return std::nullopt;
     }
-    std::string text = relative.string();
-    std::replace(text.begin(), text.end(), '/', '\\');
-    return text;
+    return GuestRelativePath(relative.string());
   };
   for (size_t i = 1; i < targeted.size(); ++i) {
-    if (auto relative = to_vfs_path(config_dir / targeted[i].config.file_path)) {
+    if (auto relative = to_vfs_path(targeted[i].config.file_path)) {
       imports.push_back(*relative);
     }
   }
   for (const auto& file : untargeted_files) {
-    if (auto relative = to_vfs_path(config_dir / file)) {
+    if (auto relative = to_vfs_path(file)) {
       imports.push_back(*relative);
     }
   }
 
-  std::string entry_rel_str = entry_rel.string();
-  std::replace(entry_rel_str.begin(), entry_rel_str.end(), '/', '\\');
   auto tool = opts.tools->Open(game_root, entry_rel_str, imports);
   if (!tool) {
     return Err<void>(ErrorCategory::kIO,
@@ -376,23 +421,26 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
   std::vector<BinaryView> dll_views;
   for (size_t i = 1; i < targeted.size(); ++i) {
     const auto& dll_config = targeted[i].config;
-    fs::path dll_xex_path = config_dir / dll_config.file_path;
-    if (!fs::exists(dll_xex_path)) {
-      return Err<void>(ErrorCategory::kIO,
-                       std::format("DLL XEX not found: {}", dll_xex_path.string()));
-    }
-    dll_xex_path = fs::canonical(dll_xex_path);
+    std::string dll_vfs_path;
+    if (game_image) {
+      dll_vfs_path = "game:\\" + GuestRelativePath(dll_config.file_path);
+    } else {
+      fs::path dll_xex_path = config_dir / dll_config.file_path;
+      if (!fs::exists(dll_xex_path)) {
+        return Err<void>(ErrorCategory::kIO,
+                         std::format("DLL XEX not found: {}", dll_xex_path.string()));
+      }
+      dll_xex_path = fs::canonical(dll_xex_path);
 
-    auto rel_path = fs::relative(dll_xex_path, game_root);
-    if (rel_path.empty() || *rel_path.begin() == "..") {
-      return Err<void>(
-          ErrorCategory::kValidation,
-          std::format("DLL '{}' resolves outside game root '{}': {}", targeted[i].target_name,
-                      game_root.string(), dll_xex_path.string()));
+      auto rel_path = fs::relative(dll_xex_path, game_root);
+      if (rel_path.empty() || *rel_path.begin() == "..") {
+        return Err<void>(
+            ErrorCategory::kValidation,
+            std::format("DLL '{}' resolves outside game root '{}': {}", targeted[i].target_name,
+                        string::PathToUTF8(game_root), dll_xex_path.string()));
+      }
+      dll_vfs_path = "game:\\" + GuestRelativePath(rel_path.string());
     }
-    std::string rel_str = rel_path.string();
-    std::replace(rel_str.begin(), rel_str.end(), '/', '\\');
-    auto dll_vfs_path = "game:\\" + rel_str;
     auto loaded = runtime->GetModuleRegistry().LoadUserModule(dll_vfs_path, false);
     {
       auto user_mod = runtime->GetObjectTable().Get<rex::kernel::ModuleObject>(
@@ -421,7 +469,17 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
     return Err<void>(ErrorCategory::kModule, "the file system module is not running");
   }
   for (const auto& file : untargeted_files) {
-    auto range = ReadImageRange(*files, config_dir / file);
+    auto range =
+        game_image
+            ? ReadImageRange(*files, file,
+                             [&](u64 offset, size_t length) {
+                               return ReadGuestFile(runtime->GetFileSystem(),
+                                                    "game:\\" + GuestRelativePath(file), offset,
+                                                    length);
+                             })
+            : ReadImageRange(*files, (config_dir / file).string(), [&](u64 offset, size_t length) {
+                return rex::platform::ReadHostFile(config_dir / file, offset, length);
+              });
     if (!range) {
       return Err<void>(range.error());
     }
@@ -514,7 +572,7 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
     auto& entry = contexts[i];
     auto out_dir = entry.ctx.GetConfigDir() / entry.ctx.GetConfig().out_directory_path;
     auto inputs = CollectModuleInputs(entry.ctx.GetConfig(), entry.ctx.GetConfigDir(),
-                                      manifest_.manifest_path);
+                                      manifest_.manifest_path, game_image ? game_root : fs::path());
     fingerprints[i] =
         FingerprintModule(entry.ctx.GetConfig(), inputs, opts.limits, opts.sdk_version);
     all_inputs.insert(all_inputs.end(), inputs.begin(), inputs.end());

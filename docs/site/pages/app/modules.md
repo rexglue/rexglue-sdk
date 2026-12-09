@@ -8,15 +8,18 @@ A module is an object that implements `rex::IModule` from `rex/module.h`. It has
 
 There are three kinds of module:
 
-- The eight SDK libraries that an `App` loads at every start are the system libraries, and the module in each is a system module. Five of them provide the filesystem and the four systems for input, audio, UI and graphics. The other three, `rexxam`, `rexxbdm` and `rexkernel`, connect the XAM, XBDM and kernel parts of the SDK.
+- A system module is one of the eight modules that an `App` loads at every start. Its library is a system library.
+    - `rexfilesystem` provides the filesystem.
+    - `rexhid`, `rexapu`, `rexui` and `rexgpu` provide the input, audio, UI and graphics systems.
+    - `rexxam`, `rexxbdm` and `rexkernel` provide the XAM, XBDM and kernel parts of the SDK.
 - A driver module is a shared library that provides drivers. A driver is the host implementation that a system runs, such as SDL3 audio or Vulkan graphics. The app loads a driver module only when a setting selects one of its drivers.
 - A code module is a module compiled into your program. The app adds it to the list without loading a library.
 
-The library of a module contains one `REX_DECLARE_MODULE` line. The macro creates the module object and exports three functions from the library: `ReXBuildIdentity`, `ReXEnumerateInterfaces` and `ReXCreateInterface`. The app reads the build identity and writes it to the log, one line for each module. It does not check that the builds match. It then lists the interfaces the module serves and creates the module object through `ReXCreateInterface`.
+The library of a module contains one `REX_DECLARE_MODULE(ModuleClass)` line. The macro exports the functions through which the app creates the module object and lists the interfaces it serves. When a module loads, the app logs one line with its name, its file and its SDK build. The app does not compare builds (see [Versions and Builds](#versions-and-builds)).
 
 ## Interfaces
 
-Modules never call each other's classes. Each module serves interfaces, and other code asks for an interface by its name and version. An interface is an abstract class with only pure virtual calls, so a module can change its implementation without breaking its callers.
+Modules never call each other's classes. Each module serves interfaces, and other code looks up an interface by its name and version. An interface is an abstract class with only pure virtual functions. A module can then change its implementation, and its callers keep working.
 
 ### Declaring an Interface
 
@@ -30,7 +33,7 @@ REX_DECLARE_INTERFACE(IExample, 1)
 }  // namespace rex::example
 ```
 
-The name is the qualified type name, such as `rex::kernel::IObjectTable`, so the class must be in a named namespace. The version is the version of the class layout. A lookup matches both exactly, so a caller built against version 1 never receives a version 2 object.
+The name is the qualified type name, such as `rex::kernel::IObjectTable`, so the class must be in a named namespace. The version is the version of the class layout. A lookup matches both exactly, so a caller built against version 1 never receives a version 2 object. A lookup that finds the name only at other versions stops the program. See [Finding an Interface](#finding-an-interface).
 
 `REX_DECLARE_PRIVATE_INTERFACE(Name, version)` declares an interface that only the app and the kernel can find. The SDK uses private interfaces for calls that code outside the app and the kernel must not make, such as running the frame loop of the UI.
 
@@ -38,19 +41,41 @@ The name is the qualified type name, such as `rex::kernel::IObjectTable`, so the
 
 Any code can call `REX_INTERFACE(T)` from `rex/module.h` to get an interface that a module serves, such as `REX_INTERFACE(IAudioSystem)`. It returns null in these cases:
 
-- No module lists the interface. A module must list every interface it serves, and a lookup asks only the modules that list the name, so an unlisted interface is never found.
+- No module lists the interface. A lookup queries only the modules that list the name with `REX_MODULE_SERVES`, so a module must list every interface it serves.
 - The app has not connected the modules yet. This includes `App::OnConfigure`, where the `App` getters such as `GetAudio` work instead.
 - `rex::Stop` has run.
 
+A lookup that finds the name only at another version stops the program. The log line gives the interface, both versions and the SDK build of the program and of each module:
+
+```
+a lookup asked for rex::ui::IUISystem version 5, which is served only at version 6. Rebuild the program and its modules against the installed SDK. builds: host 0.14.0-dev.g1a2b3c4d, rexui 0.14.0-dev.g1a2b3c4d
+```
+
+The message means that the program or one of its modules was built against SDK headers that differ from the installed SDK. Rebuild it against the installed SDK.
+
+A lookup of a private interface through `REX_INTERFACE` returns null, whatever the version.
+
 The filesystem, the content manager and the achievement manager belong to the loaded game, not to a module, so `REX_INTERFACE` does not return them. Get them from the `TitleRuntime`, through `REX_RUNTIME()` or the runtime your code receives, such as `REX_RUNTIME()->GetFileSystem()`. See [Runtime Lifecycle](../runtime/lifecycle.md) for when the runtime exists.
 
-The kernel module serves five interfaces of the loaded game: `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster` and `IOverlappedDispatcher`. Each resolves to the instance of the game that is being set up, running or being torn down, and returns null at any other time. One game is loaded at a time, so a second game that loads after the first unloads gets its own instances.
+The kernel module serves five interfaces that belong to the loaded game.
 
-`REX_INTERFACE` keeps each interface it finds, so a call after the first returns the kept pointer without asking the module again, and the caller does not need to keep the pointer itself. A lookup that finds nothing is not kept, so a module that starts later is found. The kept pointers are dropped when the app starts or stops its modules, when the game loads or unloads, and when a system module retires. A module whose `QueryInterface` can return a different interface while the app runs calls `rex::detail::ForgetAppInterfaces` after the change.
+- `IObjectTable`
+- `IThreadRegistry`
+- `IModuleRegistry`
+- `INotificationBroadcaster`
+- `IOverlappedDispatcher`
+
+A lookup of one of them returns the object of the loaded game. It returns null before `TitleRuntime::Load` creates the objects and after `TitleRuntime::Unload` destroys them. Each load creates new objects, so do not keep one of these pointers across an unload.
+
+`REX_INTERFACE` caches each interface it finds. Call it at every use and do not keep the pointer yourself.
+
+- A lookup that finds nothing is not cached, so a later call finds a module that started in between.
+- The cache is reset when the app starts or stops its modules and when the game loads or unloads.
+- A module whose `QueryInterface` can return a different object while the app runs calls `rex::detail::ForgetAppInterfaces` after each change.
 
 ### Interfaces a Module Serves
 
-A module lists the interfaces it serves, other than `IModule`, with `REX_MODULE_SERVES`, and returns them from `QueryInterface`. The three exported functions read these two members:
+A module lists the interfaces it serves, other than `IModule`, with `REX_MODULE_SERVES`, and returns them from `QueryInterface`. The functions that `REX_DECLARE_MODULE` exports read these two members:
 
 ```mermaid
 flowchart TB
@@ -74,7 +99,7 @@ flowchart TB
     code["Any code"] -- REX_INTERFACE --> factory
 ```
 
-`IInterfaceFactory` is the lookup that the app builds over every loaded module. A module receives it in `Connect`, and `REX_INTERFACE` uses the same lookup. It serves three interfaces of the SDK itself before it asks the modules: the settings registry (`ISettingsRegistry`), the logger (`ILogger`) and `IDriverContext`.
+`IInterfaceFactory` is the lookup that the app builds over every loaded module. A module receives it in `Connect`, and `REX_INTERFACE` uses the same lookup. Three interfaces come from the SDK itself and need no module. They are `ISettingsRegistry` (the settings registry), `ILogger` (the logger) and `IDriverContext`.
 
 ### Driver Interfaces
 
@@ -82,7 +107,7 @@ A driver module also serves `IDriverModule`. Its `GetDrivers` call returns one `
 
 | Field | Purpose |
 |---|---|
-| `type` | The driver type: `kGraphics`, `kAudio`, `kInput` or `kUI`. |
+| `type` | The driver type, which is `kGraphics`, `kAudio`, `kInput` or `kUI`. |
 | `name` | The name that a setting selects the driver by, such as `sdl3`. |
 | `family` | `kXenos` for a Xenos graphics driver, `kNone` for the other types. |
 | `create` | The function that creates the driver. It runs only for a selected driver. |
@@ -93,7 +118,7 @@ A driver implements `IDriver`. The system of its type calls `IDriver::Initialize
 - `RunOnUIThread` runs a function on the UI thread and waits for it.
 - `PostToUIThread` queues a function for the UI thread and returns immediately.
 
-A graphics driver also receives its window surface through `IGraphicsDriver::SetSurface` and the running game through `AttachTitle`. See [Driver Context](../devices/driver-context.md) for what the driver receives at attach. The other driver types never see the game.
+A graphics driver also receives its window surface through `IGraphicsDriver::SetSurface` and the running game through `AttachTitle`. See [Writing a Driver](../devices/driver-context.md) for what the driver receives at attach. The other driver types never see the game.
 
 ## Lifecycle
 
@@ -128,7 +153,11 @@ sequenceDiagram
 3. `rex::Init` loads the driver modules, and each one connects as it loads.
 4. `rex::Init` calls `Init` on every module in list order. Each system selects and initializes its drivers in its own `Init`.
 
-During `Connect`, a module finds only the interfaces of the SDK and of the modules before it in the list. A module can list the interfaces it cannot connect without in `IModule::GetRequiredInterfaces`. When one of them is served only by a later module, the module fails to connect with an error that gives the module, the interface and its version. From `Init` on, a module finds the interface of every connected module, so a module that needs an interface of a later module looks it up in `Init`.
+Where a module looks up an interface depends on the list order.
+
+- In `Connect`, a lookup finds the interfaces of the SDK and of the modules earlier in the list.
+- From `Init` on, a lookup finds the interfaces of every connected module. Look up an interface of a later module in `Init`.
+- A module can declare the interfaces it cannot run without in `IModule::GetRequiredInterfaces`. The app checks them before `Connect`. If one is missing or served only by a later module, the module fails to connect with an error that gives the module, the interface and its version.
 
 A driver module that fails to load does not stop `rex::Init`, which logs a warning and continues. A system that needed one of its drivers then fails in `Init`, and the error carries the load warning.
 
@@ -181,7 +210,7 @@ See [Binaries and Modules](../appendix/binaries-and-modules.md#system-libraries)
 
 - `rexkernel` must come last. It reads the filesystem, input, audio, UI, graphics and XAM interfaces during `Connect`, and those come only from earlier modules.
 - `rexxam` must come before `rexkernel`. A program that never launches a game can remove it. Without it, `TitleRuntime::Load` fails with "the rexxam module is not loaded, a title cannot launch without it".
-- `rexxbdm` must come before `rexkernel`. A program that never launches a game can remove it. Without it, a call from the game to an XBDM function is logged and returns the same value as with the module.
+- `rexxbdm` is optional. When it is in the list, it must come before `rexkernel`. Without it, a call from the game to an XBDM function is logged and returns the same value as with the module.
 - `rexhid` can be removed when the app needs no input.
 
 ## Selecting Drivers
@@ -193,13 +222,14 @@ Each system has a setting that lists its drivers. The app turns the names into d
 - A setting can hold several names separated by commas. Empty names, repeats and `none` are skipped.
 - When a driver fails, `SelectDrivers` shuts down the drivers that the same call started before it.
 - The input system runs every driver in its list. The audio, UI and graphics systems use the first one.
+- The [Settings Reference](../reference/cvars.md#settings) gives the values and the default of each driver setting.
 
-| Driver type | Setting | Default | On failure |
+| Driver type | Setting | Driver module loads | When no driver starts |
 |---|---|---|---|
-| Graphics | `gpu.driver` | `any`, which is `d3d12` on Windows and `vulkan` elsewhere | `App::Init` fails. |
-| Audio | `apu.driver` | `sdl3` | The driver loads only when the app requires audio. The audio system logs a warning and runs with no driver. `App::Init` fails when the app requires audio. |
-| Input | `hid.drivers` | `sdl3` | The input system tries each name on its own and logs a warning for each one that fails. `App::Init` fails with "no input driver started, and the app needs input" when none started and the app requires input. |
-| UI | `ui.driver` | `sdl3` | The driver loads only when the app requires a UI. The UI system logs a warning. `App::Init` fails when the app requires a UI. |
+| Graphics | `gpu.driver` | When the app requires a graphics family | `App::Init` fails. |
+| Audio | `apu.driver` | When the app requires audio | The audio system logs a warning with the cause, and `App::Init` fails with "no audio driver is available". An app that does not require audio starts no audio driver. |
+| Input | `hid.drivers` | Always, when `rexhid` is in the module list | Each name that fails logs a warning. `App::Init` fails with "no input driver started, and the app needs input" when none started and the app requires input. |
+| UI | `ui.driver` | When the app requires a UI | The UI system logs a warning with the cause, and `App::Init` fails with "no UI driver is available". An app that does not require a UI starts no UI driver. |
 
 ### Requirements
 
@@ -225,12 +255,12 @@ The app finds a driver module from the name of the driver. The module name is th
 1. The folder `rexbase` was loaded from. In an installed SDK this is the folder of the shared libraries.
 2. The folder of the executable. When it is the same folder as the first, the app looks there once.
 
-When neither holds the file, the load fails with an error that names every folder it looked in. No setting or environment variable adds a folder.
+When neither holds the file, the load fails with an error that lists the folders it searched. No setting or environment variable adds a folder.
 
 - The CMake function `rexglue_configure_target` copies the system libraries and every built driver module to the folder of your executable. `EXCLUDE` leaves out the modules it lists, and `NO_COPY` copies nothing.
 - An installed SDK puts its shared libraries, module libraries included, in `lib` on Linux and macOS and in `bin` next to `rexglue` on Windows. The loader finds them through `rexbase`, so the executable can be anywhere.
 
-The file name has a postfix for the build configuration: `d` for Debug, `rd` for RelWithDebInfo and nothing for Release. A Debug build loads `rexapu-sdl3` from these files:
+The file name has a postfix for the build configuration, which is `d` for Debug, `rd` for RelWithDebInfo and nothing for Release. A Debug build loads `rexapu-sdl3` from these files:
 
 | Platform | File |
 |---|---|
@@ -238,23 +268,31 @@ The file name has a postfix for the build configuration: `d` for Debug, `rd` for
 | Linux | `librexapu-sdl3d.so` |
 | macOS | `librexapu-sdl3d.dylib` |
 
-- A missing file fails `rex::Init` with "module 'rexapu-sdl3' not found at" and the path it tried.
+- A missing system library fails `rex::Init` with `module 'rexhid' not found in` and the folders it searched. A missing driver module logs the same text as a warning, and the system that needs the driver then fails in `Init`.
 - The loader accepts a module by the names and versions of the interfaces it serves and requires, not by its SDK build. See [Versions and Builds](#versions-and-builds).
 
 ## Versions and Builds
 
-The app does not check which SDK build a module comes from. A module loads when it serves `IModule` at the version the app knows, and every interface it requires is served at the same name and version. A module that requires a version nobody serves fails with "requires X version N". A module that serves another version of `IModule` fails with a message that names both versions.
+The app does not check which SDK build a module comes from. A module loads when it serves `IModule` at the version the app was built with, and every interface it requires is served at the same name and version. A module that requires a version nobody serves fails with "requires X version N". When the name is served at another version, the error gives that version. A module that serves another version of `IModule` fails with a message that gives both versions.
 
 The build a library reports is logged at info level, one line for each module with its name, its file and the SDK build, or "unknown build" when the library reports none. When loading or starting the modules fails, and the program and the loaded libraries do not all report the same build, the error ends with a line such as `builds: host 0.13.0-dev.g0b78fa33, rexhid 0.13.0-dev.g0b78fa33, rexhid-sdl3 0.13.0-dev.g351bc94d`, where `host` is the program. The error then shows that the install is only partly updated.
 
-A change to an interface needs a new version number when it changes a function, the order of the functions, or a type that crosses the boundary. The loader cannot see these changes, and a module built against the old layout calls the wrong function or reads the wrong bytes. Types of the standard library cross the boundary in most interfaces, such as `std::string`, `std::vector` and `Result`. Modules and the program need the same compiler, the same standard library and the same build configuration, such as `/MD` against `/MDd` on Windows, or their layouts differ without any version number changing. The rule for raising a version is in [Changing an interface](../contributing.md#changing-an-interface).
+Build your modules and your program with the same compiler, the same standard library and the same build configuration, such as `/MD` or `/MDd` for all of them on Windows. Most interfaces pass standard library types such as `std::string`, `std::vector` and `Result`. The layout of these types differs between compilers, standard libraries and build configurations, and no version number detects that.
+
+A change to an interface itself needs a new version number when it changes a function, the order of the functions or a type passed through it. The loader cannot detect such a change, and a module built against the old layout calls the wrong function or reads the wrong bytes. See [Changing an Interface](../contributing.md#changing-an-interface) for the rule.
 
 ## Write a Module
 
 1. Derive a class with a default constructor from `IModule`, and also from `IDriverModule` if it provides drivers.
 2. List the interfaces it serves, other than `IModule`, with `REX_MODULE_SERVES`.
 3. Override `QueryInterface` to return them through `FindModuleInterface`.
-4. Add `REX_DECLARE_MODULE(ModuleClass)` once in the library.
+4. In `Connect`, release what you acquired before you return an error. A module whose `Connect` fails never receives `Disconnect`.
+5. Add `REX_DECLARE_MODULE(ModuleClass)` once in the library.
+6. Build the class into a shared library named after the module. The file name carries the postfix of the SDK build configuration, such as `rexapu-mine` for Release and `rexapu-mined` for Debug (see [Where Modules Load From](#where-modules-load-from)).
+7. Put the library in the folder of your executable.
+8. For a driver module, select the driver with its setting, here `--apu.driver=mine`. The app builds the module name `rexapu-mine` from the system and the driver name (see [Module Names](#module-names)). For any other module, add its name in `App::OnModules`.
+
+The example is a driver module with one audio driver named `mine`.
 
 ```cpp
 std::unique_ptr<rex::IDriver> CreateDriver();
@@ -280,6 +318,8 @@ class MyModule final : public rex::IModule, public rex::IDriverModule {
 REX_DECLARE_MODULE(MyModule)
 ```
 
+`CreateDriver` returns your driver, an object that implements the driver interface of its system, such as `rex::apu::IAudioDriver` for audio. See [Audio](../devices/audio.md), [Input](../devices/input.md), [UI](../devices/ui.md) and [Graphics](../devices/graphics.md) for each driver interface.
+
 To add a code module, add it in `App::OnRegisterModules`. Code modules connect before the libraries, and the app never loads or unloads them.
 
 ```cpp
@@ -287,5 +327,3 @@ void MyApp::OnRegisterModules(std::vector<rex::IModule*>& modules) {
   modules.push_back(&my_module_);
 }
 ```
-
-A module whose `Connect` fails never receives `Disconnect`, so `Connect` must release what it acquired before it returns the error.

@@ -20,8 +20,8 @@ class REX_KERNEL_API RuntimeSettings final : public SettingOwner {
  public:
   REX_SETTING(u32, heap_size_mb, 256, "First shim heap segment in MiB", Range{4, 2048},
               kLockedInGame);
-  REX_SETTING(u32, title_memory_mb, 480, "Title memory in MiB, 0 removes the cap", Range{0, 512},
-              kLockedInGame);
+  REX_SETTING(u32, title_memory_mb, 480, "Title memory cap in MiB. When 0, there is no cap",
+              Range{0, 512}, kLockedInGame);
   REX_SETTING(bool, writable_code_segments, false, "Load code and read only data writable",
               kLockedInGame);
   REX_SETTING(bool, protect_zero, true, "The first 64 KiB fault on any access", kLockedInGame);

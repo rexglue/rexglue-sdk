@@ -9,14 +9,98 @@
 #include <rex/filesystem/file_stat.h>
 #include <rex/filesystem/file_open.h>
 #include <rex/logging/log_category.h>
+#include <rex/math.h>
 #include <rex/result.h>
 #include <rex/string/text.h>
 #include <rex/string/path.h>
 
+#include "filesystem/layer.h"
 #include "filesystem/provider.h"
 #include "filesystem/wildcard.h"
 
 namespace rex::filesystem {
+
+namespace {
+
+void CopySizeAndTimes(const FileStat& from, FileStat& to) {
+  to.size = from.size;
+  to.allocation_size = from.allocation_size;
+  to.create_time = from.create_time;
+  to.access_time = from.access_time;
+  to.write_time = from.write_time;
+}
+
+bool HoldsOutside(const Node& node, u32 layer) {
+  if (std::ranges::any_of(node.GetBackings(),
+                          [&](const Backing& backing) { return backing.layer != layer; })) {
+    return true;
+  }
+  return std::ranges::any_of(node.GetChildren(), [&](const std::unique_ptr<Node>& child) {
+    return HoldsOutside(*child, layer);
+  });
+}
+
+/** Follows a node from the layer it was opened on to the write layer after a copy. */
+class LayeredStream final : public NodeStream {
+ public:
+  LayeredStream(Node& target, Access access, std::unique_ptr<NodeStream> inner, u32 generation)
+      : target_(target), access_(access), inner_(std::move(inner)), generation_(generation) {}
+
+  [[nodiscard]] Result<size_t> Read(std::span<u8> buffer, u64 offset) override {
+    REX_TRY(NodeStream * inner, Follow());
+    return inner->Read(buffer, offset);
+  }
+
+  [[nodiscard]] Result<size_t> Write(std::span<const u8> buffer, u64 offset) override {
+    REX_TRY_VOID(target_.GetProvider().CopyUp(target_));
+    REX_TRY(NodeStream * inner, Follow());
+    REX_TRY(const size_t count, inner->Write(buffer, offset));
+    if (count != 0) {
+      target_.GrowSize(offset + count);
+    }
+    return count;
+  }
+
+  [[nodiscard]] Result<void> SetLength(u64 length) override {
+    REX_TRY_VOID(target_.GetProvider().CopyUp(target_));
+    REX_TRY(NodeStream * inner, Follow());
+    REX_TRY_VOID(inner->SetLength(length));
+    target_.SetSize(length);
+    return Ok();
+  }
+
+  [[nodiscard]] Result<void> Flush() override {
+    REX_TRY(NodeStream * inner, Follow());
+    return inner->Flush();
+  }
+
+  [[nodiscard]] Result<std::span<const u8>> View() override {
+    REX_TRY(NodeStream * inner, Follow());
+    return inner->View();
+  }
+
+ private:
+  [[nodiscard]] Result<NodeStream*> Follow() {
+    std::lock_guard lock(mutex_);
+    if (target_.GetGeneration() != generation_) {
+      u32 generation = 0;
+      REX_TRY(std::unique_ptr<NodeStream> reopened, target_.OpenBacking(access_, &generation));
+      retired_.push_back(std::move(inner_));
+      inner_ = std::move(reopened);
+      generation_ = generation;
+    }
+    return inner_.get();
+  }
+
+  Node& target_;
+  Access access_;
+  std::mutex mutex_;
+  std::unique_ptr<NodeStream> inner_;
+  u32 generation_;
+  std::vector<std::unique_ptr<NodeStream>> retired_;
+};
+
+}  // namespace
 
 bool CanRead(Access access) {
   return (access & (Access::kReadAccess | Access::kReadData)) != Access::kNone;
@@ -31,15 +115,20 @@ bool CanSetLength(Access access) {
   return (access & (Access::kWriteAccess | Access::kWriteData)) != Access::kNone;
 }
 
+bool IsSafeName(std::string_view name) {
+  return !name.empty() && name != "." && name != ".." &&
+         name.find_first_of("\\/:") == std::string_view::npos;
+}
+
 Result<size_t> NodeStream::Write(std::span<const u8> buffer, u64 offset) {
   (void)buffer;
   (void)offset;
-  return Err<size_t>(BuildError(FileSystemError::kAccessDenied, "the provider has no writes"));
+  return Err<size_t>(BuildError(FileSystemError::kAccessDenied, "the layer has no writes"));
 }
 
 Result<void> NodeStream::SetLength(u64 length) {
   (void)length;
-  return Err(BuildError(FileSystemError::kUnsupported, "the provider has no size change"));
+  return Err(BuildError(FileSystemError::kUnsupported, "the layer has no size change"));
 }
 
 Result<void> NodeStream::Flush() {
@@ -48,14 +137,14 @@ Result<void> NodeStream::Flush() {
 
 Result<std::span<const u8>> NodeStream::View() {
   return Err<std::span<const u8>>(
-      BuildError(FileSystemError::kUnsupported, "the provider has no view"));
+      BuildError(FileSystemError::kUnsupported, "the layer has no view"));
 }
 
-Node::Node(Provider& provider, Node* parent, std::string path)
-    : provider_(&provider), parent_(parent) {
+Node::Node(Provider& provider, Node* parent, std::string path, const FileStat& info,
+           std::vector<Backing> backings)
+    : info_(info), backings_(std::move(backings)), provider_(&provider), parent_(parent) {
   info_.path = std::move(path);
   info_.absolute_path = string::utf8_join_guest_paths(provider.GetMountPath(), info_.path);
-  info_.name = std::string(string::utf8_find_name_from_guest_path(info_.path));
 }
 
 Node::~Node() = default;
@@ -152,6 +241,38 @@ void Node::ReleaseOpen() {
   provider.ReleaseDetached();
 }
 
+const Backing* Node::FindBacking(u32 layer) const {
+  const auto it = std::ranges::find_if(
+      backings_, [&](const Backing& backing) { return backing.layer == layer; });
+  return it == backings_.end() ? nullptr : &*it;
+}
+
+Result<Backing> Node::EnsureWriteBacking() {
+  const u32 write = provider_->GetWriteLayer();
+  if (write == Provider::kNoLayer) {
+    return Err<Backing>(
+        BuildError(FileSystemError::kAccessDenied,
+                   std::format("'{}' is on a read only mount", info_.absolute_path)));
+  }
+  if (const Backing* existing = FindBacking(write)) {
+    return *existing;
+  }
+  if (!parent_) {
+    return Err<Backing>(
+        BuildError(FileSystemError::kAccessDenied,
+                   std::format("the root of '{}' has no write layer", info_.absolute_path)));
+  }
+  REX_TRY(Backing parent_backing, parent_->EnsureWriteBacking());
+  const std::string path = string::utf8_join_guest_paths(parent_backing.path, info_.name);
+  auto created = provider_->GetLayer(write).Create(path, FileAttributes::kDirectory);
+  if (!created && CodeOf(created.error()) != FileSystemError::kExists) {
+    return Err<Backing>(created.error());
+  }
+  backings_.insert(backings_.begin(), Backing{write, path});
+  ++generation_;
+  return backings_.front();
+}
+
 Result<Node*> Node::CreateChild(std::string_view name, FileAttributes attributes) {
   std::lock_guard lock(provider_->GetMutex());
   if (IsReadOnly()) {
@@ -162,7 +283,14 @@ Result<Node*> Node::CreateChild(std::string_view name, FileAttributes attributes
     return Err<Node*>(BuildError(FileSystemError::kExists,
                                  std::format("'{}\\{}' exists", info_.absolute_path, name)));
   }
-  REX_TRY(std::unique_ptr<Node> child, CreateChildBacking(name, attributes));
+  REX_TRY(Backing here, EnsureWriteBacking());
+  REX_TRY(LayerEntry entry,
+          provider_->GetLayer(here.layer)
+              .Create(string::utf8_join_guest_paths(here.path, name), attributes));
+  auto child = std::make_unique<Node>(
+      *provider_, this, string::utf8_join_guest_paths(info_.path, entry.info.name), entry.info,
+      std::vector<Backing>{
+          {here.layer, string::utf8_join_guest_paths(here.path, entry.info.name)}});
   return children_.emplace_back(std::move(child)).get();
 }
 
@@ -181,7 +309,13 @@ Result<void> Node::DeleteChild(Node& child) {
     return Err(BuildError(FileSystemError::kAccessDenied,
                           std::format("'{}' is open", child.info_.absolute_path)));
   }
-  REX_TRY_VOID(DeleteChildBacking(child));
+  const u32 write = provider_->GetWriteLayer();
+  if (const Backing* backing = child.FindBacking(write)) {
+    REX_TRY_VOID(provider_->GetLayer(backing->layer).Remove(backing->path));
+  }
+  if (HoldsOutside(child, write)) {
+    provider_->AddWhiteout(child.info_.path);
+  }
   RemoveChild(child);
   return Ok();
 }
@@ -229,7 +363,25 @@ Result<void> Node::MoveTo(Node& new_parent, std::string_view name, bool replace_
                             std::format("'{}' cannot be replaced", existing->info_.absolute_path)));
     }
   }
-  REX_TRY_VOID(MoveBacking(new_parent, name, existing != nullptr));
+  const u32 write = provider_->GetWriteLayer();
+  const bool held_outside = HoldsOutside(*this, write);
+  const bool existing_outside = existing && HoldsOutside(*existing, write);
+  const std::string old_path = info_.path;
+  const std::string existing_path = existing ? existing->info_.path : std::string();
+  REX_TRY(const u64 copied, provider_->CopyUpTree(*this));
+  if (copied != 0) {
+    REXFS_INFO("renaming '{}' copied {} bytes into the write layer", info_.absolute_path, copied);
+  }
+  REX_TRY(Backing from, EnsureWriteBacking());
+  REX_TRY(Backing target_parent, new_parent.EnsureWriteBacking());
+  REX_TRY_VOID(provider_->GetLayer(write).Move(
+      from.path, string::utf8_join_guest_paths(target_parent.path, name), existing != nullptr));
+  if (held_outside) {
+    provider_->AddWhiteout(old_path);
+  }
+  if (existing_outside) {
+    provider_->AddWhiteout(existing_path);
+  }
   if (existing) {
     new_parent.RemoveChild(*existing);
   }
@@ -256,7 +408,10 @@ Result<void> Node::MoveTo(Node& new_parent, std::string_view name, bool replace_
     node->info_.path = string::utf8_join_guest_paths(node->parent_->info_.path, node->info_.name);
     node->info_.absolute_path =
         string::utf8_join_guest_paths(provider_->GetMountPath(), node->info_.path);
-    node->OnMoved();
+    node->backings_ = {Backing{
+        write,
+        string::utf8_join_guest_paths(node->parent_->FindBacking(write)->path, node->info_.name)}};
+    ++node->generation_;
     for (const std::unique_ptr<Node>& child : node->children_) {
       pending.push_back(child.get());
     }
@@ -265,46 +420,148 @@ Result<void> Node::MoveTo(Node& new_parent, std::string_view name, bool replace_
 }
 
 Result<void> Node::Truncate() {
-  return Err(BuildError(FileSystemError::kUnsupported, "the provider cannot truncate"));
+  std::lock_guard lock(provider_->GetMutex());
+  if (IsReadOnly() || IsDirectory()) {
+    return Err(BuildError(FileSystemError::kAccessDenied,
+                          std::format("cannot truncate '{}'", info_.absolute_path)));
+  }
+  const u32 write = provider_->GetWriteLayer();
+  const Backing top = backings_.front();
+  if (top.layer == write) {
+    REX_TRY_VOID(provider_->GetLayer(write).Truncate(top.path));
+  } else {
+    if (FindBacking(write)) {
+      return Err(BuildError(
+          FileSystemError::kAccessDenied,
+          std::format("'{}' is held by a layer above the write layer", info_.absolute_path)));
+    }
+    REX_TRY(Backing parent_backing, parent_->EnsureWriteBacking());
+    const std::string path = string::utf8_join_guest_paths(parent_backing.path, info_.name);
+    REX_TRY(LayerEntry created, provider_->GetLayer(write).Create(path, FileAttributes::kNormal));
+    (void)created;
+    backings_.insert(backings_.begin(), Backing{write, path});
+    info_.attributes &= ~FileAttributes::kReadOnly;
+    ++generation_;
+  }
+  info_.size = 0;
+  info_.allocation_size = 0;
+  return Ok();
 }
 
-void Node::Refresh() {}
+void Node::Refresh() {
+  std::lock_guard lock(provider_->GetMutex());
+  const Backing& top = backings_.front();
+  Layer& layer = provider_->GetLayer(top.layer);
+  if (!layer.CanChange()) {
+    return;
+  }
+  const auto entry = layer.Stat(top.path);
+  if (!entry || HasFlags(entry->info.attributes, FileAttributes::kDirectory)) {
+    return;
+  }
+  info_.size = entry->info.size;
+  info_.allocation_size = entry->info.allocation_size;
+}
 
-bool Node::HasChildVanished(const Node& child) const {
-  (void)child;
+bool Node::HasChildVanished(Node& child) {
+  std::lock_guard lock(provider_->GetMutex());
+  bool top_changed = false;
+  for (size_t index = 0; index < child.backings_.size();) {
+    const Backing& backing = child.backings_[index];
+    Layer& layer = provider_->GetLayer(backing.layer);
+    if (layer.CanChange()) {
+      const auto entry = layer.Stat(backing.path);
+      if (!entry && CodeOf(entry.error()) == FileSystemError::kNotFound) {
+        top_changed = top_changed || index == 0;
+        child.backings_.erase(child.backings_.begin() + static_cast<std::ptrdiff_t>(index));
+        continue;
+      }
+    }
+    ++index;
+  }
+  if (child.backings_.empty()) {
+    return true;
+  }
+  if (top_changed) {
+    ++child.generation_;
+    const Backing& top = child.backings_.front();
+    if (const auto entry = provider_->GetLayer(top.layer).Stat(top.path)) {
+      child.info_.attributes = entry->info.attributes;
+      CopySizeAndTimes(entry->info, child.info_);
+    }
+  }
   return false;
 }
 
+Result<std::unique_ptr<NodeStream>> Node::OpenBacking(Access access, u32* generation) {
+  Backing top;
+  {
+    std::lock_guard lock(provider_->GetMutex());
+    top = backings_.front();
+    if (generation) {
+      *generation = generation_;
+    }
+  }
+  Layer& layer = provider_->GetLayer(top.layer);
+  if (!layer.IsWritable()) {
+    access &=
+        ~(Access::kWriteAccess | Access::kWriteData | Access::kAppendData | Access::kAllAccess);
+  }
+  REX_TRY(std::unique_ptr<NodeStream> stream, layer.Open(top.path, access));
+  if (const std::optional<u64> size = stream->GetSize()) {
+    std::lock_guard lock(provider_->GetMutex());
+    info_.size = *size;
+    info_.allocation_size = RoundUpNonZero(*size, u64{kBytesPerSector});
+  }
+  return stream;
+}
+
+Result<std::unique_ptr<NodeStream>> Node::Open(Access access) {
+  u32 generation = 0;
+  REX_TRY(std::unique_ptr<NodeStream> stream, OpenBacking(access, &generation));
+  if (provider_->HasWriteOverlay()) {
+    return std::unique_ptr<NodeStream>(
+        std::make_unique<LayeredStream>(*this, access, std::move(stream), generation));
+  }
+  stream->SetNode(this);
+  return stream;
+}
+
 Result<void> Node::SetAttributes(FileAttributes attributes) {
-  (void)attributes;
-  return Err(BuildError(FileSystemError::kUnsupported, "the provider has no attribute change"));
+  if (IsReadOnly()) {
+    return Err(BuildError(FileSystemError::kAccessDenied,
+                          std::format("'{}' is on a read only mount", info_.absolute_path)));
+  }
+  std::lock_guard lock(provider_->GetMutex());
+  info_.attributes = attributes;
+  return Ok();
 }
 
 Result<void> Node::SetTimes(const FileTimes& times) {
-  (void)times;
-  return Err(BuildError(FileSystemError::kUnsupported, "the provider has no time change"));
+  if (IsReadOnly()) {
+    return Err(BuildError(FileSystemError::kAccessDenied,
+                          std::format("'{}' is on a read only mount", info_.absolute_path)));
+  }
+  std::lock_guard lock(provider_->GetMutex());
+  info_.create_time = times.create.value_or(info_.create_time);
+  info_.access_time = times.access.value_or(info_.access_time);
+  info_.write_time = times.write.value_or(info_.write_time);
+  return Ok();
 }
 
-Result<std::unique_ptr<Node>> Node::CreateChildBacking(std::string_view name,
-                                                       FileAttributes attributes) {
-  (void)name;
-  (void)attributes;
-  return Err<std::unique_ptr<Node>>(
-      BuildError(FileSystemError::kUnsupported, "the provider cannot create"));
+void Node::SetSize(u64 size) {
+  std::lock_guard lock(provider_->GetMutex());
+  info_.size = size;
+  info_.allocation_size = RoundUpNonZero(size, u64{kBytesPerSector});
 }
 
-Result<void> Node::DeleteChildBacking(Node& child) {
-  (void)child;
-  return Err(BuildError(FileSystemError::kUnsupported, "the provider cannot delete"));
+void Node::GrowSize(u64 size) {
+  std::lock_guard lock(provider_->GetMutex());
+  if (size <= info_.size) {
+    return;
+  }
+  info_.size = size;
+  info_.allocation_size = RoundUpNonZero(size, u64{kBytesPerSector});
 }
-
-Result<void> Node::MoveBacking(Node& new_parent, std::string_view name, bool replace_existing) {
-  (void)new_parent;
-  (void)name;
-  (void)replace_existing;
-  return Err(BuildError(FileSystemError::kUnsupported, "the provider cannot rename"));
-}
-
-void Node::OnMoved() {}
 
 }  // namespace rex::filesystem

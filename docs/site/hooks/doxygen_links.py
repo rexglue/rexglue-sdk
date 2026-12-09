@@ -30,7 +30,7 @@ PAGE_LINKS = {
     "rexglue init achievements": "reference/cli.md#init-achievements",
     "rexglue list shim": "reference/cli.md#list-shim",
     "rexglue vfs dump": "reference/cli.md#vfs-dump",
-    "rexglue recompile-tests": "reference/cli.md#recompile-tests",
+    "rexglue recompile-tests": "contributing.md#recompile-tests",
     "rexglue_setup_target": "reference/cmake.md#rexglue_setup_target",
     "rexglue_configure_target": "reference/cmake.md#rexglue_configure_target",
     "rexglue_get_runtime_files": "reference/cmake.md#rexglue_get_runtime_files",

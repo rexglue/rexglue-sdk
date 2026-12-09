@@ -490,8 +490,10 @@ void SPIRVShaderTranslator::StartTranslation() {
         builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_float3,
                                  "xe_var_tfetch_gradients_v", const_float3_0);
     if (GetRegisterCount()) {
+      u32 register_array_size =
+          GetRegisterCount() + (GetCurrentShader().HasRegisterDynamicAddressing() ? 1 : 0);
       spv::Id type_register_array =
-          builder_->makeArrayType(type_float4, builder_->makeUintConstant(GetRegisterCount()), 1);
+          builder_->makeArrayType(type_float4, builder_->makeUintConstant(register_array_size), 1);
       var_main_registers_ = builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction,
                                                      type_register_array, "xe_var_registers");
     }
@@ -952,10 +954,17 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
         auto select_rectangle_vertex_component =
             [this, rectangle_host_vertex_is_0, rectangle_host_vertex_is_1](
                 spv::Id value_0, spv::Id value_1, spv::Id value_2, spv::Id type) {
+              spv::Id is_0 = rectangle_host_vertex_is_0;
+              spv::Id is_1 = rectangle_host_vertex_is_1;
+              int component_count = builder_->getNumTypeComponents(type);
+              if (component_count > 1) {
+                spv::Id type_condition = type_bool_vectors[component_count - 1];
+                is_0 = builder_->smearScalar(spv::NoPrecision, is_0, type_condition);
+                is_1 = builder_->smearScalar(spv::NoPrecision, is_1, type_condition);
+              }
               return builder_->createTriOp(
-                  spv::OpSelect, type, rectangle_host_vertex_is_0, value_0,
-                  builder_->createTriOp(spv::OpSelect, type, rectangle_host_vertex_is_1, value_1,
-                                        value_2));
+                  spv::OpSelect, type, is_0, value_0,
+                  builder_->createTriOp(spv::OpSelect, type, is_1, value_1, value_2));
             };
 
         interpolators_remaining = GetModificationInterpolatorMask();
@@ -988,8 +997,11 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
                                                  interpolator_0),
               interpolator_2);
           builder_->createStore(
-              builder_->createTriOp(spv::OpSelect, type_float4, rectangle_host_vertex_is_synthetic,
-                                    interpolator_synthetic, interpolator_original),
+              builder_->createTriOp(
+                  spv::OpSelect, type_float4,
+                  builder_->smearScalar(spv::NoPrecision, rectangle_host_vertex_is_synthetic,
+                                        type_bool4),
+                  interpolator_synthetic, interpolator_original),
               input_output_interpolators_[interpolator_index]);
         }
 
@@ -1018,8 +1030,11 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
             builder_->CreateNoContractionBinOp(spv::OpFSub, type_float4, position_1, position_0),
             position_2);
         builder_->createStore(
-            builder_->createTriOp(spv::OpSelect, type_float4, rectangle_host_vertex_is_synthetic,
-                                  position_synthetic, position_original),
+            builder_->createTriOp(
+                spv::OpSelect, type_float4,
+                builder_->smearScalar(spv::NoPrecision, rectangle_host_vertex_is_synthetic,
+                                      type_bool4),
+                position_synthetic, position_original),
             rectangle_position_ptr);
 
         auto write_rectangle_distance_member =
@@ -1275,8 +1290,7 @@ void SPIRVShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartIns
   for (unsigned int i = 0; i < 3; ++i) {
     id_vector_temp_.push_back(builder_->createCompositeExtract(loop_count_stack_old, type_uint, i));
   }
-  builder_->createStore(builder_->createCompositeConstruct(type_uint4, id_vector_temp_),
-                        var_main_loop_count_);
+  spv::Id loop_count_stack_new = builder_->createCompositeConstruct(type_uint4, id_vector_temp_);
 
   spv::Id address_relative_stack_old =
       builder_->createLoad(var_main_loop_address_, spv::NoPrecision);
@@ -1296,8 +1310,8 @@ void SPIRVShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartIns
   if (instr.is_repeat) {
     id_vector_temp_[0] = id_vector_temp_[1];
   }
-  builder_->createStore(builder_->createCompositeConstruct(type_int4, id_vector_temp_),
-                        var_main_loop_address_);
+  spv::Id address_relative_stack_new =
+      builder_->createCompositeConstruct(type_int4, id_vector_temp_);
 
   spv::Block& head_block = *builder_->getBuildPoint();
   spv::Id loop_count_zero =
@@ -1323,6 +1337,8 @@ void SPIRVShaderTranslator::ProcessLoopStartInstruction(const ParsedLoopStartIns
   main_switch_next_pc_phi_operands_.push_back(builder_->getBuildPoint()->getId());
   builder_->createBranch(main_loop_continue_);
   builder_->setBuildPoint(&body_block);
+  builder_->createStore(loop_count_stack_new, var_main_loop_count_);
+  builder_->createStore(address_relative_stack_new, var_main_loop_address_);
 }
 
 void SPIRVShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruction& instr) {
@@ -3172,6 +3188,21 @@ spv::Id SPIRVShaderTranslator::LoadOperandStorage(const InstructionOperand& oper
       GetStorageAddressingIndex(operand.storage_addressing_mode, operand.storage_index,
                                 operand.storage_source == InstructionStorageSource::kConstantFloat);
   StartNewBlockIfTerminated();
+  spv::Id index_in_range = spv::NoResult;
+  if (operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+    u32 index_count;
+    if (operand.storage_source == InstructionStorageSource::kRegister) {
+      index = builder_->createBinOp(spv::OpBitwiseAnd, type_int, index,
+                                    builder_->makeIntConstant(xenos::kMaxShaderTempRegisters - 1));
+      index_count = GetRegisterCount();
+    } else {
+      index_count = GetCurrentShader().GetConstantRegisterMap().float_count;
+    }
+    index_in_range = builder_->createBinOp(
+        spv::OpULessThan, type_bool, builder_->createUnaryOp(spv::OpBitcast, type_uint, index),
+        builder_->makeUintConstant(index_count));
+    index = builder_->createTriOp(spv::OpSelect, type_int, index_in_range, index, const_int_0_);
+  }
   spv::Id vec4_pointer = spv::NoResult;
   switch (operand.storage_source) {
     case InstructionStorageSource::kRegister:
@@ -3193,7 +3224,13 @@ spv::Id SPIRVShaderTranslator::LoadOperandStorage(const InstructionOperand& oper
       REX_UNHANDLED_CASE(operand.storage_source);
   }
   REX_ASSERT(vec4_pointer != spv::NoResult);
-  return builder_->createLoad(vec4_pointer, spv::NoPrecision);
+  spv::Id value = builder_->createLoad(vec4_pointer, spv::NoPrecision);
+  if (index_in_range != spv::NoResult) {
+    value = builder_->createTriOp(
+        spv::OpSelect, type_float4,
+        builder_->smearScalar(spv::NoPrecision, index_in_range, type_bool4), value, const_float4_0);
+  }
+  return value;
 }
 
 spv::Id SPIRVShaderTranslator::ApplyOperandModifiers(spv::Id operand_value,
@@ -3291,6 +3328,18 @@ void SPIRVShaderTranslator::StoreResult(const InstructionResult& result, spv::Id
       // Call GetStorageAddressingIndex first, as it uses id_vector_inner_temp_.
       spv::Id register_index =
           GetStorageAddressingIndex(result.storage_addressing_mode, result.storage_index);
+      if (result.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+        register_index =
+            builder_->createBinOp(spv::OpBitwiseAnd, type_int, register_index,
+                                  builder_->makeIntConstant(xenos::kMaxShaderTempRegisters - 1));
+        register_index = builder_->createTriOp(
+            spv::OpSelect, type_int,
+            builder_->createBinOp(
+                spv::OpULessThan, type_bool,
+                builder_->createUnaryOp(spv::OpBitcast, type_uint, register_index),
+                builder_->makeUintConstant(GetRegisterCount())),
+            register_index, builder_->makeIntConstant(static_cast<int>(GetRegisterCount())));
+      }
       id_vector_inner_temp_.clear();
       id_vector_inner_temp_.push_back(register_index);
       target_pointer = builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
@@ -3635,7 +3684,7 @@ spv::Id SPIRVShaderTranslator::EndianSwap128Uint4(spv::Id value, spv::Id endian)
   uint_vector_temp_.push_back(3);
   uint_vector_temp_.push_back(2);
   value = builder_->createTriOp(
-      spv::OpSelect, type_uint4, is_8in64,
+      spv::OpSelect, type_uint4, builder_->smearScalar(spv::NoPrecision, is_8in64, type_bool4),
       builder_->createRvalueSwizzle(spv::NoPrecision, type_uint4, value, uint_vector_temp_), value);
 
   spv::Id is_8in128 = builder_->createBinOp(
@@ -3647,7 +3696,7 @@ spv::Id SPIRVShaderTranslator::EndianSwap128Uint4(spv::Id value, spv::Id endian)
   uint_vector_temp_.push_back(1);
   uint_vector_temp_.push_back(0);
   value = builder_->createTriOp(
-      spv::OpSelect, type_uint4, is_8in128,
+      spv::OpSelect, type_uint4, builder_->smearScalar(spv::NoPrecision, is_8in128, type_bool4),
       builder_->createRvalueSwizzle(spv::NoPrecision, type_uint4, value, uint_vector_temp_), value);
 
   endian = builder_->createTriOp(

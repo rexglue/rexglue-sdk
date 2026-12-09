@@ -11,6 +11,28 @@
 #include "log_report.h"
 #include "rex_test.h"
 
+#if defined(_WIN32)
+#include <crtdbg.h>
+
+namespace {
+
+/** Prints debug CRT asserts and errors on stderr, where a dialog would stop the run. */
+void SendCRTReportsToStderr() {
+  (void)_CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+  (void)_CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+  (void)_CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+  (void)_CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+}
+
+}  // namespace
+#else
+namespace {
+
+void SendCRTReportsToStderr() {}
+
+}  // namespace
+#endif
+
 namespace {
 
 constexpr const char* kConsoleVariable = "REX_LOG_CONSOLE";
@@ -20,18 +42,20 @@ class TestLoggerListener : public Catch::EventListenerBase {
   using Catch::EventListenerBase::EventListenerBase;
 
   void testRunStarting(const Catch::TestRunInfo&) override {
+    SendCRTReportsToStderr();
     rex::detail::SetMessageBoxForTest([](rex::MessageType, std::string_view) {});
-    rex::Logger& logger = REX_LOGGER();
     if (!rex::platform::GetEnvironmentValue(kConsoleVariable)) {
       rex::platform::SetEnvironmentValue(kConsoleVariable, "0");
-      if (auto set = logger.console.SetText(rex::SettingLayer::kEnvironment, "false"); !set) {
-        std::fprintf(stderr, "log.console stays on, %s\n", set.error().message.c_str());
-      }
+      variable_set_ = true;
     }
+    TurnConsoleOff();
     report_.Attach();
   }
 
-  void testCaseStarting(const Catch::TestCaseInfo&) override { report_.Clear(); }
+  void testCaseStarting(const Catch::TestCaseInfo&) override {
+    TurnConsoleOff();
+    report_.Clear();
+  }
 
   void testCaseEnded(const Catch::TestCaseStats& stats) override {
     report_.EndCase(!stats.totals.assertions.allOk(), std::cout, stats.testInfo->name);
@@ -42,6 +66,16 @@ class TestLoggerListener : public Catch::EventListenerBase {
   }
 
  private:
+  void TurnConsoleOff() const {
+    if (!variable_set_) {
+      return;
+    }
+    if (auto set = REX_LOGGER().console.SetText(rex::SettingLayer::kEnvironment, "false"); !set) {
+      std::fprintf(stderr, "log.console stays on, %s\n", set.error().message.c_str());
+    }
+  }
+
+  bool variable_set_ = false;
   rex::test::LogReport report_;
 };
 

@@ -626,15 +626,15 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
     case xenos::ucode::AluVectorOpcode::kKillGt:
     case xenos::ucode::AluVectorOpcode::kKillGe:
     case xenos::ucode::AluVectorOpcode::kKillNe: {
-      KillPixel(
-          builder_->createUnaryOp(
-              spv::OpAny, type_bool,
-              builder_->createBinOp(
-                  static_cast<spv::Op>(kOps[static_cast<size_t>(instr.vector_opcode)]), type_bool4,
-                  GetOperandComponents(operand_storage[0], instr.vector_operands[0], 0b1111),
-                  GetOperandComponents(operand_storage[1], instr.vector_operands[1], 0b1111))),
-          memexport_em_potentially_written_before);
-      return const_float_0;
+      spv::Id condition = builder_->createUnaryOp(
+          spv::OpAny, type_bool,
+          builder_->createBinOp(
+              static_cast<spv::Op>(kOps[static_cast<size_t>(instr.vector_opcode)]), type_bool4,
+              GetOperandComponents(operand_storage[0], instr.vector_operands[0], 0b1111),
+              GetOperandComponents(operand_storage[1], instr.vector_operands[1], 0b1111)));
+      KillPixel(condition, memexport_em_potentially_written_before);
+      return builder_->createTriOp(spv::OpSelect, type_float, condition, const_float_1,
+                                   const_float_0);
     }
 
     case xenos::ucode::AluVectorOpcode::kDst: {
@@ -1078,14 +1078,14 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
     case xenos::ucode::AluScalarOpcode::kKillsGe:
     case xenos::ucode::AluScalarOpcode::kKillsNe:
     case xenos::ucode::AluScalarOpcode::kKillsOne: {
-      KillPixel(
-          builder_->createBinOp(
-              static_cast<spv::Op>(kOps[static_cast<size_t>(instr.scalar_opcode)]), type_bool,
-              GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001),
-              instr.scalar_opcode == xenos::ucode::AluScalarOpcode::kKillsOne ? const_float_1
-                                                                              : const_float_0),
-          memexport_em_potentially_written_before);
-      return const_float_0;
+      spv::Id condition = builder_->createBinOp(
+          static_cast<spv::Op>(kOps[static_cast<size_t>(instr.scalar_opcode)]), type_bool,
+          GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001),
+          instr.scalar_opcode == xenos::ucode::AluScalarOpcode::kKillsOne ? const_float_1
+                                                                          : const_float_0);
+      KillPixel(condition, memexport_em_potentially_written_before);
+      return builder_->createTriOp(spv::OpSelect, type_float, condition, const_float_1,
+                                   const_float_0);
     }
 
     case xenos::ucode::AluScalarOpcode::kMulsc0:

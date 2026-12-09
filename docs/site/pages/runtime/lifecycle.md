@@ -1,17 +1,22 @@
 # Runtime Lifecycle
 
-`rex::kernel::TitleRuntime`, declared in `rex/kernel/title_runtime.h`, is the object that runs a game. The runtime maps guest memory, creates the kernel services, loads the XEX, connects the game to the systems of the app and starts its main thread. It has three calls: `Load`, `Launch` and `Unload`.
+`rex::kernel::TitleRuntime`, declared in `rex/kernel/title_runtime.h`, is the object that runs a game. The runtime maps guest memory, creates the kernel services, loads the XEX, connects the game to the systems of the app and starts its main thread. It has three calls, `Load`, `Launch` and `Unload`.
 
 A `TitleRuntime` is constructed from the `PPCImage` that codegen writes for the project, the description of the recompiled code. Only one `TitleRuntime` can be loaded at a time. `TitleApp::LaunchTitle` calls `Load` and `Launch`, and `TitleApp::UnloadTitle` calls `Unload`. A tool that only inspects a game calls `Load` and never `Launch`.
 
-`Launch` returns as soon as the main thread of the game runs. It does not wait for the game to exit. The example below runs the game until it exits, then unloads it.
+`Launch` returns as soon as the main thread of the game runs. It does not wait for the game to exit. To learn that the game ended, register a function with `TitleRuntime::OnTitleExit` after `Load`. The function runs on the thread that ended the game. Post the work to your own thread from it. Destroying the returned guard removes the function. Keep the guard until `Unload`.
+
+A program that derives from `TitleApp` writes none of this. `TitleApp::LaunchTitle` makes the calls and passes the exit to `TitleApp::OnTitleExit` on the UI thread (see [App Lifecycle](../app/app-lifecycle.md#launchtitle)). The example shows the calls for a program without `TitleApp`.
 
 ```cpp
 rex::Result<void> RunTitle(const rex::ppc::PPCImage& image) {
   rex::kernel::TitleRuntime title(image);
   REX_TRY_VOID(title.Load());
+  auto exit_guard = title.OnTitleExit([](rex::kernel::TitleExitReason) {
+    // The game ended. Wake the loop below.
+  });
   REX_TRY_VOID(title.Launch());
-  // ... wait until the game exits, for example in the UI loop ...
+  // ... run the UI loop until the exit function ran or the user quits ...
   title.Unload();
   return rex::Ok();
 }
@@ -34,35 +39,45 @@ stateDiagram-v2
 
 `Load` prepares the game without running any of its code. An image with no recompiled code runs in tool mode, which tools such as `rexglue` use to read a XEX. Tool mode skips step 2.
 
-1. `Load` maps guest memory and sets the cap on the memory that the game can commit from `runtime.title_memory_mb`, then creates the kernel services. It creates the kernel modules `xboxkrnl.exe`, `xam.xex` and `xbdm.xex`, the host objects that stand for the system libraries a XEX imports from. It then mounts `title.game_root` as `game:`. If `title.game_root` is empty, `Load` logs a warning and skips the mounts.
+1. `Load` sets up the machine.
+    - It maps guest memory and applies `runtime.title_memory_mb`, the cap on the memory that the game can commit.
+    - It creates the kernel services and the kernel modules `xboxkrnl.exe`, `xam.xex` and `xbdm.xex`. A kernel module is the host object that stands for a library of the console that a XEX imports from.
+    - It mounts the game files as `game:`. They come from the game source set with `TitleRuntime::SetGameSource`, or else from `title.game_root`. The folder of `title.game_vfs_overlay` and the VFS overlays of `TitleRuntime::SetVFSOverlays` go on top (see [Filesystem](../filesystem/filesystem.md#vfs-overlays)).
+    - With no game source and an empty `title.game_root`, `Load` logs a warning and mounts nothing.
 2. `Load` fills the [function table](../codegen/generated-code.md#function-table), which maps each guest function address to its recompiled function.
-3. `Load` registers the [DLL modules](../reference/glossary.md#dll-module) of the image. For each DLL module of the project, the generated `register_modules` function passes the file name of its guest path, the guest path and its host library to `IModuleRegistry::RegisterRecompiledModule`. An empty host library name means that the code is linked into the executable.
-4. `Load` adds each file in `title.imports` as an import candidate, a file that the module registry tries when the XEX imports a library that it finds nowhere else. It then loads the executable at `title.entry`, `game:\default.xex` by default.
+3. `Load` registers the [DLL modules](../reference/glossary.md#dll-module) of the project. Registration stores, for each DLL module, the guest path under which the game loads it and the host library that holds its recompiled code. An empty host library name means that the code is linked into the executable. When the game later calls `XexLoadImage` with that path, the runtime binds that library (see [Module Loading](#module-loading)).
+4. `Load` loads the executable that `title.entry` gives under `game:`, `game:\default.xex` by default. An empty `title.entry` loads no executable.
+
+    When a XEX imports from another XEX of the game, the module registry looks for that library among the loaded binaries, then in the folder of the importing XEX. A library that is in another folder must be listed in `title.imports`. The setting holds paths under `game:`, separated by `|`.
 5. If the image uses the shim heap, `Load` creates it with the size from `runtime.heap_size_mb`. See [Shims](shims.md#shim-heap).
 
-Loading the executable in step 4 maps its data sections and resolves its imports. Code and read only data sections stay read only unless `runtime.writable_code_segments` is set. The step reads the stack size, the TLS layout and the title workspace size from the executable headers, writes the kernel variables `ExLoadedImageName` and `ExLoadedCommandLine`, starts the `Kernel Dispatch` thread and loads the achievements of the game.
+Loading the executable in step 4 does the following:
 
-`title.imports` separates its entries with `|`. An empty `title.entry` loads no executable.
+- It maps the data sections and resolves the imports. Code and read only data sections stay read only unless `runtime.writable_code_segments` is set.
+- It reads the stack size, the TLS layout and the title workspace size from the executable headers.
+- It writes the kernel variables `ExLoadedImageName` and `ExLoadedCommandLine`.
+- It starts the `Kernel Dispatch` thread.
+- It loads the achievements of the game.
 
 A failed `Load` unmaps everything. `Load` fails in these cases:
 
-- Another runtime is loaded, the `rexkernel` module is not running or the `rexxam` module is not loaded.
+- Another runtime is loaded, the `rexkernel` SDK module is not running or the `rexxam` SDK module is not loaded.
 - Guest memory cannot be mapped, or the function table cannot be filled.
 - The executable is missing, with the message "Entrypoint XEX game:\default.xex was not found".
 - The executable fails to load, or the shim heap cannot be created.
 
 ### Module Loading
 
-Loading an image binds its imports from `xboxkrnl`, `xam` and `xbdm` to the kernel exports. An import from another library is bound at its first call, to the export of the loaded module with that name.
+Loading an image binds its imports from `xboxkrnl`, `xam` and `xbdm` to the kernel exports. An import from another library is bound at its first call, to the export of the loaded binary with that name.
 
-- A variable import with no export behind it gets a marker value, and the load logs a warning.
+- A kernel variable import that the SDK does not implement gets the marker value `0xDnnnBEEF`, where `nnn` is the low 12 bits of the ordinal, and the load logs the warning "Variable import ... not implemented". A crash at an address of that form points at a read through such an import.
 - A call through an import that no export table and no registered library implements stops the process with "Unresolved import of ordinal" and the library name.
 
-At runtime, the game loads more modules with `XexLoadImage`. The export calls `IModuleRegistry::LoadUserModule`, which loads a XEX or ELF image and binds the recompiled library that `register_modules` registered for it.
+At runtime, the game loads DLL modules with `XexLoadImage`. The export calls `IModuleRegistry::LoadUserModule`, which loads a XEX or ELF image and binds the recompiled library that `register_modules` registered for it.
 
 ## Launch
 
-`Launch` connects the loaded game to the systems of the app and starts it. It takes no arguments, because `App::Init` handed the system interfaces to the kernel module at startup. `Launch` needs the UI system and the settings of the app. Graphics, input and audio are optional, and the game runs without the ones that are missing.
+`Launch` connects the loaded game to the systems of the app and starts it. It takes no arguments. The `rexkernel` SDK module received the system interfaces when `App::Init` connected the SDK modules. `Launch` fails when the app serves no UI system. Graphics, input and audio are optional, and the game runs without the ones that are missing.
 
 ```mermaid
 sequenceDiagram
@@ -83,10 +98,10 @@ sequenceDiagram
 ```
 
 1. `Launch` gives XAM the UI and input systems and the language of the game.
-2. It starts guest audio. That means the render client slots that the XAudio exports use, the `Audio Worker` thread that calls the audio callbacks of the game, and the XMA decoder. A failure here logs a warning and the game runs without audio.
+2. It starts guest audio, which has three parts. The render client slots serve the XAudio exports, the `Audio Worker` thread calls the audio callbacks of the game, and the XMA decoder decodes compressed audio. A failure here logs a warning and the game runs without audio.
 3. It attaches the game to the graphics system with the interfaces listed in [Title Attach](../devices/driver-context.md#title-attach) and routes the GPU register block to it.
 4. It attaches the game to the UI system with the title information.
-5. It creates `Main XThread` at the entry point of the executable, suspended.
+5. It creates `Main XThread` at the start address of the entrypoint, suspended.
 6. It freezes the [`kLockedInGame`](../app/settings.md#traits) settings, then resumes the thread.
 7. It starts `Title Monitor`, which reports a normal exit when the main thread returns.
 
@@ -117,7 +132,7 @@ sequenceDiagram
 ```
 
 - `Unload` waits for every guest thread to stop. See [Stopping a Thread](kernel.md#stopping-a-thread).
-- After a launch, `Unload` must run on the UI thread.
+- After a launch, `Unload` must run on the UI thread. On another thread, a Debug build stops with the assertion "Unload runs on the UI thread".
 - `Unload` does nothing when no game is loaded, and the destructor of `TitleRuntime` calls it.
 
 ## Settings and Services
@@ -125,5 +140,5 @@ sequenceDiagram
 See `TitleRuntime` in the API reference for every call.
 
 - The service calls such as `GetObjectTable` and `GetFileSystem`, and `FindFunction`, work from `Load` on, without a launch, and stay valid until `Unload`.
-- `REX_RUNTIME()` returns the loaded runtime from any thread. It returns the runtime once the first step of `Load` has created the kernel services, and null again once `Unload` has stopped the guest threads.
+- `REX_RUNTIME()` returns the loaded runtime from any thread, or null. It is non null from the end of the first step of `Load` until `Unload` has stopped the guest threads. Check the pointer in code that can run outside that span, such as a UI callback.
 - `GetTitlePaths`, `GetRuntimeSettings` and `GetKernelSettings` return the settings classes of the `title`, `runtime` and `kernel` scopes.

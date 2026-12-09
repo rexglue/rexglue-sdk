@@ -155,6 +155,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"log_flush_interval", "log.flush_interval"},
     {"guide_button", "hid.guide_button"},
     {"vibration", "hid.vibration"},
+    {"hid.sdl.background_events", "hid.background_input"},
     {"left_stick_deadzone_percentage", "hid.left_stick_deadzone"},
     {"right_stick_deadzone_percentage", "hid.right_stick_deadzone"},
     {"mnk_mode", "hid.mnk_mode"},

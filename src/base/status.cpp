@@ -20,7 +20,8 @@ rex::Error XResultError(X_RESULT result) {
 
 X_STATUS ToXStatus(const rex::Error& error, X_STATUS unsupported) {
   if (error.category == ErrorCategory::kRuntime) {
-    return static_cast<X_STATUS>(error.code);
+    const auto status = static_cast<X_STATUS>(error.code);
+    return static_cast<i32>(status) < 0 ? status : X_STATUS_UNSUCCESSFUL;
   }
   using filesystem::FileSystemError;
   switch (filesystem::CodeOf(error)) {
@@ -43,6 +44,8 @@ X_STATUS ToXStatus(const rex::Error& error, X_STATUS unsupported) {
       return X_STATUS_NOT_SAME_DEVICE;
     case FileSystemError::kEndOfFile:
       return X_STATUS_END_OF_FILE;
+    case FileSystemError::kDiskFull:
+      return X_STATUS_DISK_FULL;
     case FileSystemError::kUnsupported:
       return unsupported;
     case FileSystemError::kInvalidPath:

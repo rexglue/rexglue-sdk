@@ -12,9 +12,16 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <memory>
+#include <string_view>
+#include <utility>
+
+#include <rex/string/text.h>
+#include <rex/xenos/ucode.h>
 
 #include "gpu/xenos/pipeline/shader/shader.h"
+#include "gpu/xenos/pipeline/shader/translator.h"
 
 namespace {
 
@@ -37,6 +44,29 @@ class CountedShader final : public rex::gpu::Shader {
 };
 
 constexpr std::array<rex::u32, 2> kUcode{0, 0};
+
+/** exec_end of one fetch at address 1 with the given fetch opcode, as big-endian guest ucode. */
+std::array<rex::u32, 6> FetchProgram(rex::u32 fetch_opcode) {
+  constexpr rex::u32 kExecEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExecEnd);
+  std::array<rex::u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12) | (0b01 << 16);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = fetch_opcode;
+  for (rex::u32& dword : ucode) {
+    dword = std::byteswap(dword);
+  }
+  return ucode;
+}
+
+class FetchCountingTranslator final : public rex::gpu::ShaderTranslator {
+ public:
+  int texture_fetches = 0;
+
+ protected:
+  void ProcessTextureFetchInstruction(const rex::gpu::ParsedTextureFetchInstruction&) override {
+    ++texture_fetches;
+  }
+};
 
 }  // namespace
 
@@ -64,4 +94,23 @@ REX_TEST_CASE("A shader frees the translations it still holds", "[gpu][shader]")
     CHECK(g_destroyed == 0);
   }
   CHECK(g_destroyed == 3);
+}
+
+REX_TEST_CASE("An undefined fetch opcode makes the ucode invalid", "[gpu]") {
+  // 0 is a vertex fetch; 1, 16 to 19 and 24 to 26 are the defined texture fetch opcodes.
+  for (rex::u32 fetch_opcode : {2u, 15u, 20u, 31u}) {
+    CAPTURE(fetch_opcode);
+    const auto ucode = FetchProgram(fetch_opcode);
+    CountedShader shader(rex::xenos::ShaderType::kPixel, 3, ucode.data(), ucode.size());
+    rex::string::StringBuffer disasm;
+    shader.AnalyzeUcode(disasm, {});
+    CHECK(shader.GetTextureBindings().empty());
+    CHECK(disasm.ToStringView().find("invalid") != std::string_view::npos);
+
+    FetchCountingTranslator translator;
+    auto* translation = shader.GetOrCreateTranslation(0);
+    CHECK_FALSE(translator.TranslateAnalyzedShader(*translation));
+    CHECK_FALSE(translation->IsValid());
+    CHECK(translator.texture_fetches == 0);
+  }
 }

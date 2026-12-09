@@ -16,6 +16,7 @@
 #include <rex/string/text.h>
 
 #include "container_parse.h"
+#include "filesystem/node.h"
 
 namespace rex::filesystem {
 
@@ -60,12 +61,25 @@ std::optional<std::filesystem::path> FindPackageIn(const std::filesystem::path& 
   return std::nullopt;
 }
 
-bool IsSafeName(std::string_view name) {
-  return !name.empty() && name != "." && name != ".." &&
-         name.find_first_of("\\/:") == std::string_view::npos;
-}
-
 }  // namespace
+
+Result<ProviderType> DetectProviderType(const std::filesystem::path& path) {
+  auto map = memory::MappedMemory::Open(path, memory::MappedMemory::Mode::kRead);
+  if (!map) {
+    return Err<ProviderType>(BuildError(FileSystemError::kNotFound,
+                                        std::format("cannot map '{}'", string::PathToUTF8(path))));
+  }
+  const std::span<const u8> bytes = BytesOf(*map);
+  if (IsPackageMagic(bytes)) {
+    return ProviderType::kSTFS;
+  }
+  if (detail::IsGDFX(bytes)) {
+    return ProviderType::kDiscImage;
+  }
+  return Err<ProviderType>(
+      BuildError(FileSystemError::kCorrupt,
+                 std::format("'{}' is not an STFS, SVOD or GDFX image", string::PathToUTF8(path))));
+}
 
 Container::Container() = default;
 Container::Container(Container&& other) noexcept = default;

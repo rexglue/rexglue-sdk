@@ -139,11 +139,17 @@ REX_TEST_CASE_METHOD(Fixture, "Rename to another mount is kNotSameDevice", "[fil
                                  ProviderType::kHostDirectory,
                                  GetTemp() / "one",
                                  MountFlags::kWritable,
+                                 {},
+                                 {},
+                                 {},
                                  {}}));
   REQUIRE(GetFileSystem().Mount({"\\Device\\Two",
                                  ProviderType::kHostDirectory,
                                  GetTemp() / "two",
                                  MountFlags::kWritable,
+                                 {},
+                                 {},
+                                 {},
                                  {}}));
 
   auto renamed = GetFileSystem().Rename("\\Device\\One\\a.txt", "\\Device\\Two\\a.txt", false);

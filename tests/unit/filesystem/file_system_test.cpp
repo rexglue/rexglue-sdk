@@ -8,9 +8,12 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <algorithm>
 #include <array>
+#include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "rex_test.h"
 
@@ -19,9 +22,11 @@
 
 namespace {
 
+using rex::u8;
 using rex::filesystem::Access;
 using rex::filesystem::CodeOf;
 using rex::filesystem::Disposition;
+using rex::filesystem::FileAttributes;
 using rex::filesystem::FileSystemError;
 using rex::filesystem::MountFlags;
 using rex::filesystem::OpenAction;
@@ -33,6 +38,22 @@ using rex::filesystem::test::WriteHost;
 using rex::test::GetFixtureFolder;
 
 constexpr std::string_view kRoot = "\\Device\\Test";
+
+constexpr OpenOptions kReadWrite{.disposition = Disposition::kOpen,
+                                 .access = Access::kReadAccess | Access::kWriteAccess,
+                                 .create_directory = false,
+                                 .require_file = false};
+
+void ConfigureMounts(Fixture& fixture) {
+  std::filesystem::create_directories(fixture.GetTemp() / "game");
+  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts({.game_root = fixture.GetTemp() / "game",
+                                                           .provider = {},
+                                                           .vfs_overlays = {},
+                                                           .vfs_write_overlay = {},
+                                                           .scratch_root = {},
+                                                           .update_root = {},
+                                                           .game_flags = MountFlags::kNone}));
+}
 
 FileSystemError OpenError(Fixture& fixture, std::string_view path, const OpenOptions& options) {
   auto opened = fixture.GetFileSystem().Open(path, options);
@@ -98,26 +119,69 @@ REX_TEST_CASE_METHOD(Fixture, "Links and mounts match whole path components",
   CHECK(CodeOf(again.error()) == FileSystemError::kExists);
 }
 
+REX_TEST_CASE_METHOD(Fixture, "The link with the longest name wins", "[filesystem][links]") {
+  WriteHost(GetTemp() / "outer" / "x.txt", "from outer");
+  WriteHost(GetTemp() / "inner" / "x.txt", "from inner");
+  REQUIRE(GetFileSystem().Mount({"\\Device\\One",
+                                 ProviderType::kHostDirectory,
+                                 GetTemp() / "outer",
+                                 MountFlags::kNone,
+                                 {},
+                                 {},
+                                 {},
+                                 {}}));
+  REQUIRE(GetFileSystem().Mount({"\\Device\\Two",
+                                 ProviderType::kHostDirectory,
+                                 GetTemp() / "inner",
+                                 MountFlags::kNone,
+                                 {},
+                                 {},
+                                 {},
+                                 {}}));
+  REQUIRE(GetFileSystem().Link("a:", "\\Device\\One"));
+  REQUIRE(GetFileSystem().Link("a:\\b", "\\Device\\Two"));
+
+  CHECK(ReadText(*Open("a:\\x.txt").file) == "from outer");
+  CHECK(ReadText(*Open("a:\\b\\x.txt").file) == "from inner");
+  CHECK(GetFileSystem().FindLink("a:\\b\\x.txt") == "\\Device\\Two");
+  CHECK(GetFileSystem().FindLink("a:\\c\\x.txt") == "\\Device\\One");
+}
+
 REX_TEST_CASE_METHOD(Fixture, "A link that never ends is kInvalidPath", "[filesystem][links]") {
   MountTemp(kRoot);
   REQUIRE(GetFileSystem().Link("loop:", "loop:\\again"));
   CHECK(OpenError(*this, "loop:\\a.txt", {}) == FileSystemError::kInvalidPath);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "The first registered mount wins", "[filesystem][mounts]") {
+REX_TEST_CASE_METHOD(Fixture, "The mount with the longest path wins", "[filesystem][mounts]") {
   WriteHost(GetTemp() / "outer" / "B" / "x.txt", "from outer");
   WriteHost(GetTemp() / "inner" / "x.txt", "from inner");
-  REQUIRE(GetFileSystem().Mount(
-      {"\\Device\\A", ProviderType::kHostDirectory, GetTemp() / "outer", MountFlags::kNone, {}}));
+  REQUIRE(GetFileSystem().Mount({"\\Device\\A",
+                                 ProviderType::kHostDirectory,
+                                 GetTemp() / "outer",
+                                 MountFlags::kNone,
+                                 {},
+                                 {},
+                                 {},
+                                 {}}));
   REQUIRE(GetFileSystem().Mount({"\\Device\\A\\B",
                                  ProviderType::kHostDirectory,
                                  GetTemp() / "inner",
                                  MountFlags::kNone,
+                                 {},
+                                 {},
+                                 {},
                                  {}}));
-  CHECK(ReadText(*Open("\\Device\\A\\B\\x.txt").file) == "from outer");
+  CHECK(ReadText(*Open("\\Device\\A\\B\\x.txt").file) == "from inner");
 
-  auto duplicate = GetFileSystem().Mount(
-      {"\\Device\\A", ProviderType::kHostDirectory, GetTemp() / "inner", MountFlags::kNone, {}});
+  auto duplicate = GetFileSystem().Mount({"\\Device\\A",
+                                          ProviderType::kHostDirectory,
+                                          GetTemp() / "inner",
+                                          MountFlags::kNone,
+                                          {},
+                                          {},
+                                          {},
+                                          {}});
   REQUIRE_FALSE(duplicate);
   CHECK(CodeOf(duplicate.error()) == FileSystemError::kMountExists);
 
@@ -137,11 +201,17 @@ REX_TEST_CASE_METHOD(Fixture, "Mount and Unmount compare the mount path without 
                                  ProviderType::kHostDirectory,
                                  GetTemp(),
                                  MountFlags::kNone,
+                                 {},
+                                 {},
+                                 {},
                                  {}}));
   auto duplicate = GetFileSystem().Mount({"\\DEVICE\\HARDDISK0\\PARTITION1",
                                           ProviderType::kHostDirectory,
                                           GetTemp(),
                                           MountFlags::kNone,
+                                          {},
+                                          {},
+                                          {},
                                           {}});
   REQUIRE_FALSE(duplicate);
   CHECK(CodeOf(duplicate.error()) == FileSystemError::kMountExists);
@@ -275,8 +345,14 @@ REX_TEST_CASE_METHOD(Fixture, "require_file refuses a directory", "[filesystem][
 
 REX_TEST_CASE_METHOD(Fixture, "A write on a read only mount opens for read", "[filesystem][open]") {
   WriteHost(GetTemp() / "a.txt", "alpha");
-  REQUIRE(GetFileSystem().Mount(
-      {std::string(kRoot), ProviderType::kHostDirectory, GetTemp(), MountFlags::kNone, {}}));
+  REQUIRE(GetFileSystem().Mount({std::string(kRoot),
+                                 ProviderType::kHostDirectory,
+                                 GetTemp(),
+                                 MountFlags::kNone,
+                                 {},
+                                 {},
+                                 {},
+                                 {}}));
   auto opened = Open("\\Device\\Test\\a.txt", {.access = Access::kAllAccess});
   CHECK_FALSE(rex::HasFlags(opened.file->GetAccess(), Access::kWriteData));
   CHECK(ReadText(*opened.file) == "alpha");
@@ -342,34 +418,47 @@ REX_TEST_CASE_METHOD(Fixture, "Stat, List, CreateDirectories, Rename and Remove"
   CHECK(CodeOf(root.error()) == FileSystemError::kAccessDenied);
 }
 
-REX_TEST_CASE("Standard mounts serve game, d, update and the null paths", "[filesystem][mounts]") {
+REX_TEST_CASE("Standard mounts serve game, d, update and the Harddisk0 mounts",
+              "[filesystem][mounts]") {
   Fixture fixture;
   WriteHost(fixture.GetTemp() / "game" / "default.xex", "xex");
   WriteHost(fixture.GetTemp() / "update" / "patch.bin", "patch");
   const std::filesystem::path game_root = fixture.GetTemp() / "game";
   const std::filesystem::path update_root = fixture.GetTemp() / "update";
-  REQUIRE(
-      fixture.GetFileSystem().ConfigureStandardMounts(game_root, update_root, MountFlags::kNone));
+  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts({.game_root = game_root,
+                                                           .provider = {},
+                                                           .vfs_overlays = {},
+                                                           .vfs_write_overlay = {},
+                                                           .scratch_root = {},
+                                                           .update_root = update_root,
+                                                           .game_flags = MountFlags::kNone}));
 
   CHECK(ReadText(*fixture.Open("game:\\default.xex").file) == "xex");
   CHECK(ReadText(*fixture.Open("d:\\default.xex").file) == "xex");
   CHECK(ReadText(*fixture.Open("update:\\patch.bin").file) == "patch");
-  for (std::string_view path : {"\\Device\\Harddisk0\\Partition0", "\\Device\\Harddisk0\\Cache0",
-                                "\\Device\\Harddisk0\\Cache1"}) {
-    INFO(path);
-    CHECK(fixture.Open(path).file->GetInfo().size == 0);
-  }
-  CHECK(fixture.GetFileSystem().GetMounts().size() == 3);
+  CHECK(fixture.GetFileSystem().GetMounts().size() == 5);
   CHECK(OpenError(fixture, "game:\\new.txt",
                   {.disposition = Disposition::kCreate, .access = Access::kWriteAccess}) ==
         FileSystemError::kAccessDenied);
 
-  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(game_root, {}, MountFlags::kNone));
-  CHECK(fixture.GetFileSystem().GetMounts().size() == 2);
+  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts({.game_root = game_root,
+                                                           .provider = {},
+                                                           .vfs_overlays = {},
+                                                           .vfs_write_overlay = {},
+                                                           .scratch_root = {},
+                                                           .update_root = {},
+                                                           .game_flags = MountFlags::kNone}));
+  CHECK(fixture.GetFileSystem().GetMounts().size() == 4);
   CHECK(fixture.GetFileSystem().FindLink("update:\\patch.bin") == std::nullopt);
 
-  auto missing = fixture.GetFileSystem().ConfigureStandardMounts(fixture.GetTemp() / "missing", {},
-                                                                 MountFlags::kNone);
+  auto missing =
+      fixture.GetFileSystem().ConfigureStandardMounts({.game_root = fixture.GetTemp() / "missing",
+                                                       .provider = {},
+                                                       .vfs_overlays = {},
+                                                       .vfs_write_overlay = {},
+                                                       .scratch_root = {},
+                                                       .update_root = {},
+                                                       .game_flags = MountFlags::kNone});
   REQUIRE_FALSE(missing);
   CHECK(CodeOf(missing.error()) == FileSystemError::kNotFound);
 }
@@ -377,23 +466,151 @@ REX_TEST_CASE("Standard mounts serve game, d, update and the null paths", "[file
 REX_TEST_CASE("the game partition is read only", "[filesystem][mounts]") {
   Fixture fixture;
   std::filesystem::create_directories(fixture.GetTemp() / "game");
-  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(fixture.GetTemp() / "game", {},
-                                                          MountFlags::kNone));
+  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts({.game_root = fixture.GetTemp() / "game",
+                                                           .provider = {},
+                                                           .vfs_overlays = {},
+                                                           .vfs_write_overlay = {},
+                                                           .scratch_root = {},
+                                                           .update_root = {},
+                                                           .game_flags = MountFlags::kNone}));
   auto created = fixture.GetFileSystem().Open(
-      "game:\new.txt", {.disposition = Disposition::kCreate, .access = Access::kWriteAccess});
+      "game:\\new.txt", {.disposition = Disposition::kCreate, .access = Access::kWriteAccess});
   CHECK_FALSE(created);
   CHECK_FALSE(std::filesystem::exists(fixture.GetTemp() / "game" / "new.txt"));
 }
 
+REX_TEST_CASE("Partition0 reads zero bytes and reads back a write at an offset",
+              "[filesystem][mounts]") {
+  Fixture fixture;
+  ConfigureMounts(fixture);
+  auto opened = fixture.Open("\\Device\\Harddisk0\\Partition0", kReadWrite);
+  std::vector<u8> read(0x400, 0xFF);
+  auto count = opened.file->Read(read, 0x800);
+  REQUIRE(count);
+  CHECK(*count == 0x400);
+  CHECK(std::ranges::all_of(read, [](u8 value) { return value == 0; }));
+  const std::vector<u8> written(0x400, 0xA5);
+  auto wrote = opened.file->Write(written, 0x800);
+  REQUIRE(wrote);
+  CHECK(*wrote == 0x400);
+  REQUIRE(opened.file->Read(read, 0x800));
+  CHECK(read == written);
+  CHECK(opened.file->GetInfo().size == 0x80000);
+}
+
+REX_TEST_CASE("A cache partition opens as raw bytes and lists as a folder",
+              "[filesystem][mounts]") {
+  Fixture fixture;
+  ConfigureMounts(fixture);
+  {
+    auto opened = fixture.Open("\\Device\\Harddisk0\\Cache0", kReadWrite);
+    std::vector<u8> written(0x1000);
+    for (size_t i = 0; i < written.size(); ++i) {
+      written[i] = static_cast<u8>(i * 7);
+    }
+    auto wrote = opened.file->Write(written, 0x1000);
+    REQUIRE(wrote);
+    CHECK(*wrote == written.size());
+    std::vector<u8> read(written.size());
+    auto count = opened.file->Read(read, 0x1000);
+    REQUIRE(count);
+    CHECK(*count == read.size());
+    CHECK(read == written);
+  }
+  auto info = fixture.GetFileSystem().Stat("\\Device\\Harddisk0\\Cache0");
+  REQUIRE(info);
+  CHECK(rex::HasFlags(info->attributes, FileAttributes::kDirectory));
+  {
+    auto created = fixture.Open("\\Device\\Harddisk0\\Cache0\\f.bin",
+                                {.disposition = Disposition::kCreate,
+                                 .access = Access::kReadAccess | Access::kWriteAccess,
+                                 .create_directory = false,
+                                 .require_file = true});
+    CHECK(created.action == OpenAction::kCreated);
+  }
+  auto list = fixture.GetFileSystem().List("\\Device\\Harddisk0\\Cache0", "");
+  REQUIRE(list);
+  std::vector<std::string> names;
+  while (auto entry = (*list)->Next()) {
+    names.push_back(entry->name);
+  }
+  CHECK(names == std::vector<std::string>{"f.bin"});
+  CHECK_FALSE(fixture.GetFileSystem().Stat("\\Device\\Harddisk0\\Cache1\\f.bin"));
+}
+
+REX_TEST_CASE("A FATX header in the raw bytes of a cache partition sets its cluster size",
+              "[filesystem][mounts]") {
+  Fixture fixture;
+  ConfigureMounts(fixture);
+  auto before = fixture.GetFileSystem().GetVolume("\\Device\\Harddisk0\\Cache0");
+  REQUIRE(before);
+  CHECK(before->sectors_per_allocation_unit == 0x20);
+  auto opened = fixture.Open("\\Device\\Harddisk0\\Cache0", kReadWrite);
+  const std::array<u8, 12> header{'X', 'T', 'A', 'F', 0x12, 0x34, 0x56, 0x78, 0, 0, 0, 0x80};
+  REQUIRE(opened.file->Write(header, 0));
+  auto after = fixture.GetFileSystem().GetVolume("\\Device\\Harddisk0\\Cache0");
+  REQUIRE(after);
+  CHECK(after->sectors_per_allocation_unit == 0x80);
+  CHECK(after->bytes_per_sector == 0x200);
+  CHECK(after->total_allocation_units == 0x8000);
+}
+
+REX_TEST_CASE("The standard mounts create no cache link", "[filesystem][mounts]") {
+  Fixture fixture;
+  ConfigureMounts(fixture);
+  CHECK(fixture.GetFileSystem().FindLink("cache:\\x") == std::nullopt);
+  auto info = fixture.GetFileSystem().Stat("cache:\\x");
+  REQUIRE_FALSE(info);
+  CHECK(CodeOf(info.error()) == FileSystemError::kNoMount);
+}
+
+REX_TEST_CASE("A raw write past the size of a cache partition returns kDiskFull",
+              "[filesystem][mounts]") {
+  Fixture fixture;
+  ConfigureMounts(fixture);
+  auto opened = fixture.Open("\\Device\\Harddisk0\\Cache0", kReadWrite);
+  const std::array<u8, 1> byte{1};
+  auto wrote = opened.file->Write(byte, 0x80000000);
+  REQUIRE_FALSE(wrote);
+  CHECK(CodeOf(wrote.error()) == FileSystemError::kDiskFull);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "The root of a mount that no other mount covers opens",
+                     "[filesystem]") {
+  REQUIRE(GetFileSystem().Mount(
+      {"\\Device\\Top", ProviderType::kMemory, {}, MountFlags::kWritable, {}, {}, {}, {}}));
+  CHECK(GetFileSystem().Open("\\Device\\Top", {}));
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A memory mount keeps the STFS flag it is given", "[filesystem]") {
+  REQUIRE(GetFileSystem().Mount({"\\Device\\Memory",
+                                 ProviderType::kMemory,
+                                 {},
+                                 MountFlags::kWritable | MountFlags::kSTFS,
+                                 {},
+                                 {},
+                                 {},
+                                 {}}));
+  const auto mounts = GetFileSystem().GetMounts();
+  REQUIRE(mounts.size() == 1);
+  CHECK(mounts.front().flags == (MountFlags::kWritable | MountFlags::kSTFS));
+}
+
 REX_TEST_CASE("Standard mounts serve a disc image as game and d", "[filesystem][mounts]") {
   Fixture fixture;
-  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(GetFixtureFolder() / "gdfx.iso", {},
-                                                          MountFlags::kWritable));
+  REQUIRE(
+      fixture.GetFileSystem().ConfigureStandardMounts({.game_root = GetFixtureFolder() / "gdfx.iso",
+                                                       .provider = {},
+                                                       .vfs_overlays = {},
+                                                       .vfs_write_overlay = {},
+                                                       .scratch_root = {},
+                                                       .update_root = {},
+                                                       .game_flags = MountFlags::kWritable}));
 
   CHECK(ReadText(*fixture.Open("game:\\a.txt").file) == "alpha\n");
   CHECK(ReadText(*fixture.Open("d:\\folder\\c.txt").file) == "charlie in folder\n");
   const auto mounts = fixture.GetFileSystem().GetMounts();
-  REQUIRE(mounts.size() == 2);
+  REQUIRE(mounts.size() == 4);
   CHECK(mounts.front().type == ProviderType::kDiscImage);
   CHECK(mounts.front().flags == MountFlags::kNone);
   CHECK(OpenError(fixture, "game:\\new.txt",
@@ -401,23 +618,78 @@ REX_TEST_CASE("Standard mounts serve a disc image as game and d", "[filesystem][
         FileSystemError::kAccessDenied);
 }
 
-REX_TEST_CASE("Standard mounts refuse a game file that is not a disc image",
+REX_TEST_CASE("Standard mounts serve a package as game and d", "[filesystem][mounts]") {
+  Fixture fixture;
+  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(
+      {.game_root = GetFixtureFolder() / "stfs_con.bin",
+       .provider = {},
+       .vfs_overlays = {},
+       .vfs_write_overlay = {},
+       .scratch_root = {},
+       .update_root = {},
+       .game_flags = MountFlags::kWritable}));
+
+  CHECK(ReadText(*fixture.Open("game:\\a.txt").file) == "alpha\n");
+  CHECK(ReadText(*fixture.Open("d:\\folder\\c.txt").file) == "charlie in folder\n");
+  const auto mounts = fixture.GetFileSystem().GetMounts();
+  REQUIRE(mounts.size() == 4);
+  CHECK(mounts.front().type == ProviderType::kSTFS);
+  CHECK(mounts.front().flags == MountFlags::kSTFS);
+  CHECK(OpenError(fixture, "game:\\new.txt",
+                  {.disposition = Disposition::kCreate, .access = Access::kWriteAccess}) ==
+        FileSystemError::kAccessDenied);
+}
+
+REX_TEST_CASE("Standard mounts serve update from a package or a disc image",
               "[filesystem][mounts]") {
   Fixture fixture;
-  auto mounted = fixture.GetFileSystem().ConfigureStandardMounts(
-      GetFixtureFolder() / "stfs_con.bin", {}, MountFlags::kNone);
-  REQUIRE_FALSE(mounted);
-  CHECK(CodeOf(mounted.error()) == FileSystemError::kCorrupt);
+  WriteHost(fixture.GetTemp() / "game" / "default.xex", "xex");
+  const std::filesystem::path game_root = fixture.GetTemp() / "game";
+  for (const char* image : {"stfs_con.bin", "gdfx.iso"}) {
+    INFO(image);
+    REQUIRE(
+        fixture.GetFileSystem().ConfigureStandardMounts({.game_root = game_root,
+                                                         .provider = {},
+                                                         .vfs_overlays = {},
+                                                         .vfs_write_overlay = {},
+                                                         .scratch_root = {},
+                                                         .update_root = GetFixtureFolder() / image,
+                                                         .game_flags = MountFlags::kNone}));
+    CHECK(ReadText(*fixture.Open("update:\\a.txt").file) == "alpha\n");
+    CHECK(ReadText(*fixture.Open("update:\\folder\\c.txt").file) == "charlie in folder\n");
+    CHECK(OpenError(fixture, "update:\\new.txt",
+                    {.disposition = Disposition::kCreate, .access = Access::kWriteAccess}) ==
+          FileSystemError::kAccessDenied);
+  }
+
+  WriteHost(fixture.GetTemp() / "other.bin", "not an image, but long enough to be mapped");
+  REQUIRE(fixture.GetFileSystem().ConfigureStandardMounts(
+      {.game_root = game_root,
+       .provider = {},
+       .vfs_overlays = {},
+       .vfs_write_overlay = {},
+       .scratch_root = {},
+       .update_root = fixture.GetTemp() / "other.bin",
+       .game_flags = MountFlags::kNone}));
+  CHECK(fixture.GetFileSystem().FindLink("update:\\a.txt") == std::nullopt);
+  CHECK(fixture.GetFileSystem().GetMounts().size() == 4);
 }
 
 REX_TEST_CASE("Standard mounts refuse a game file that is not a container",
               "[filesystem][mounts]") {
   Fixture fixture;
   WriteHost(fixture.GetTemp() / "default.xex", "not a disc image, but long enough to be mapped");
-  auto mounted = fixture.GetFileSystem().ConfigureStandardMounts(fixture.GetTemp() / "default.xex",
-                                                                 {}, MountFlags::kNone);
+  auto mounted = fixture.GetFileSystem().ConfigureStandardMounts(
+      {.game_root = fixture.GetTemp() / "default.xex",
+       .provider = {},
+       .vfs_overlays = {},
+       .vfs_write_overlay = {},
+       .scratch_root = {},
+       .update_root = {},
+       .game_flags = MountFlags::kNone});
   REQUIRE_FALSE(mounted);
   CHECK(CodeOf(mounted.error()) == FileSystemError::kCorrupt);
   CHECK(mounted.error().message.find("game_data_root") != std::string::npos);
+  CHECK(mounted.error().message.find("STFS, SVOD or GDFX") != std::string::npos);
   CHECK(fixture.GetFileSystem().GetMounts().empty());
 }

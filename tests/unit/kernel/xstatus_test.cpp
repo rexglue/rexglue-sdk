@@ -11,6 +11,7 @@
 #include "rex_test.h"
 
 #include <rex/xam/input.h>
+#include <rex/filesystem/file_system_error.h>
 #include <rex/kernel/types/status.h>
 
 namespace rex::kernel {
@@ -32,4 +33,18 @@ TEST_CASE("HID errors map to Win32 codes and back for every kind", "[xstatus]") 
   CHECK(rex::xam::ToHIDError(rex::kernel::X_ERROR_BAD_ARGUMENTS) == HIDError::kBadArguments);
   CHECK(rex::xam::ToHIDError(rex::kernel::X_ERROR_FUNCTION_FAILED) == HIDError::kFailed);
   CHECK(rex::xam::ToHIDError(rex::kernel::X_ERROR_ACCESS_DENIED) == HIDError::kFailed);
+}
+
+TEST_CASE("a file error maps to a failure status", "[xstatus]") {
+  using rex::ErrorCategory;
+  using rex::filesystem::BuildError;
+  using rex::filesystem::FileSystemError;
+  CHECK(rex::kernel::ToXStatus(rex::Error{ErrorCategory::kRuntime, "x", 0}) ==
+        rex::kernel::X_STATUS_UNSUCCESSFUL);
+  CHECK(rex::kernel::ToXStatus(rex::kernel::StatusError(rex::kernel::X_STATUS_NO_MEMORY)) ==
+        rex::kernel::X_STATUS_NO_MEMORY);
+  CHECK(rex::kernel::ToXStatus(BuildError(FileSystemError::kIO, "x")) ==
+        rex::kernel::X_STATUS_UNSUCCESSFUL);
+  CHECK(rex::kernel::ToXStatus(BuildError(FileSystemError::kDiskFull, "x")) ==
+        rex::kernel::X_STATUS_DISK_FULL);
 }

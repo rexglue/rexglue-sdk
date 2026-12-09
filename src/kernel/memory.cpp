@@ -42,6 +42,7 @@
 
 #include <rex/kernel/types/status.h>
 #include <rex/utility.h>
+#include "kernel/physical_heap_observer.h"
 #include "kernel/settings_access.h"
 
 #if REX_PLATFORM_MAC
@@ -72,6 +73,14 @@ struct GuestFault {
 };
 
 thread_local std::optional<GuestFault> t_guest_fault;
+
+std::atomic<PhysicalHeapObserver> g_physical_heap_observer{nullptr};
+
+void ObservePhysicalHeap() {
+  if (const auto observer = g_physical_heap_observer.load(std::memory_order_acquire)) {
+    observer();
+  }
+}
 
 class PendingScribble : public NonCopyable {
  public:
@@ -1846,6 +1855,10 @@ void VirtualHeap::Initialize(kernel::GuestAddressSpace* memory, u8* membase, Hea
   BaseHeap::Initialize(memory, membase, heap_type, heap_base, heap_size, page_size);
 }
 
+void SetPhysicalHeapObserverForTest(PhysicalHeapObserver observer) {
+  g_physical_heap_observer.store(observer, std::memory_order_release);
+}
+
 PhysicalHeap::PhysicalHeap() : parent_heap_(nullptr) {}
 
 PhysicalHeap::~PhysicalHeap() = default;
@@ -2015,13 +2028,15 @@ bool PhysicalHeap::Decommit(u32 address, u32 size) {
   const DeferredLogScope deferred_logs;
   std::lock_guard lock(memory_->watch_mutex_);
 
-  u32 parent_address = GetPhysicalAddress(address);
-  if (!parent_heap_->DecommitLocked(parent_address, size)) {
+  // The callbacks run outside the heap locks, before either heap changes.
+  TriggerCallbacksLocked(address, size, true, true);
+
+  std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
+  if (!parent_heap_->DecommitLocked(GetPhysicalAddress(address), size)) {
     DeferLog(rex::log::Level::kError, "PhysicalHeap::Decommit failed due to parent heap failure");
     return false;
   }
-
-  TriggerCallbacksLocked(address, size, true, true);
+  ObservePhysicalHeap();
 
   return BaseHeap::DecommitLocked(address, size);
 }
@@ -2030,17 +2045,23 @@ bool PhysicalHeap::Release(u32 base_address, u32* out_region_size) {
   const DeferredLogScope deferred_logs;
   std::lock_guard lock(memory_->watch_mutex_);
 
-  u32 parent_base_address = GetPhysicalAddress(base_address);
+  // Invalidate here because Alloc cannot see callbacks enabled in other heaps mapping the memory.
+  // The callbacks run outside the heap locks, before either heap changes.
+  const u32 parent_base_address = GetPhysicalAddress(base_address);
+  HeapAllocation parent_info{};
+  u32 region_size;
+  if (parent_heap_->QueryRegionInfo(parent_base_address, &parent_info) && parent_info.state &&
+      parent_info.allocation_base == (parent_base_address & ~(parent_heap_->GetPageSize() - 1)) &&
+      QuerySize(base_address, &region_size)) {
+    TriggerCallbacksLocked(base_address, region_size, true, true);
+  }
+
+  std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
   if (!parent_heap_->ReleaseLocked(parent_base_address, out_region_size)) {
     DeferLog(rex::log::Level::kError, "PhysicalHeap::Release failed due to parent heap failure");
     return false;
   }
-
-  // Invalidate here because Alloc cannot see callbacks enabled in other heaps mapping the memory.
-  u32 region_size;
-  if (QuerySize(base_address, &region_size)) {
-    TriggerCallbacksLocked(base_address, region_size, true, true);
-  }
+  ObservePhysicalHeap();
 
   return BaseHeap::ReleaseLocked(base_address, out_region_size);
 }
@@ -2049,6 +2070,13 @@ bool PhysicalHeap::Protect(u32 address, u32 size, u32 protect, u32* old_protect)
   const DeferredLogScope deferred_logs;
   std::lock_guard lock(memory_->watch_mutex_);
 
+  // Only invalidate when making writable again, not when marking a range immutable. The callbacks
+  // run outside the heap locks, before either heap changes.
+  if (protect & kernel::kMemoryProtectWrite) {
+    TriggerCallbacksLocked(address, size, true, true, false);
+  }
+
+  std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
   u32 start_page_number;
   u32 end_page_number;
   {
@@ -2058,22 +2086,15 @@ bool PhysicalHeap::Protect(u32 address, u32 size, u32 protect, u32* old_protect)
       return false;
     }
   }
-  {
-    std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
-    if (!CheckProtectRangeLocked(address, size, &start_page_number, &end_page_number)) {
-      return false;
-    }
-  }
-
-  // Only invalidate when making writable again, not when marking a range immutable.
-  if (protect & kernel::kMemoryProtectWrite) {
-    TriggerCallbacksLocked(address, size, true, true, false);
+  if (!CheckProtectRangeLocked(address, size, &start_page_number, &end_page_number)) {
+    return false;
   }
 
   if (!parent_heap_->ProtectLocked(GetPhysicalAddress(address), size, protect, old_protect)) {
     DeferLog(rex::log::Level::kError, "PhysicalHeap::Protect failed due to parent heap failure");
     return false;
   }
+  ObservePhysicalHeap();
 
   return BaseHeap::ProtectLocked(address, size, protect, nullptr);
 }

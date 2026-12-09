@@ -11,11 +11,17 @@
 #include "rex_test.h"
 
 #include <atomic>
+#include <chrono>
+#include <functional>
+#include <future>
 #include <thread>
+#include <utility>
 
 #include <rex/logging/log_category.h>
 #include <rex/kernel/heap.h>
+#include <rex/memory/virtual_memory.h>
 
+#include "kernel/physical_heap_observer.h"
 #include "test_memory.h"
 
 namespace {
@@ -24,6 +30,81 @@ using rex::test::GetTestMemory;
 
 rex::kernel::BaseHeap* MutableHeap(const rex::kernel::BaseHeap* heap) {
   return const_cast<rex::kernel::BaseHeap*>(heap);
+}
+
+constexpr u32 kViewRangeSize = 0x10000;
+constexpr u32 kViewReserveCommit =
+    rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit;
+constexpr u32 kViewReadWrite = rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite;
+constexpr auto kCallTimeout = std::chrono::seconds(10);
+constexpr auto kHeldWindow = std::chrono::milliseconds(200);
+
+struct CompetingCall {
+  explicit CompetingCall(std::move_only_function<bool()> competing) : call(std::move(competing)) {}
+
+  std::move_only_function<bool()> call;
+  std::future<bool> done;
+  u32 starts = 0;
+  bool finished_in_window = false;
+
+  void Start(std::chrono::milliseconds window) {
+    if (starts++ != 0) {
+      return;
+    }
+    done = std::async(std::launch::async, [this] { return call(); });
+    finished_in_window = done.wait_for(window) == std::future_status::ready;
+  }
+
+  bool Finish() {
+    REQUIRE(starts == 1);
+    REQUIRE(done.wait_for(kCallTimeout) == std::future_status::ready);
+    return done.get();
+  }
+};
+
+std::pair<u32, u32> StartFromInvalidation(void* context, u32 physical_address_start, u32 length,
+                                          bool) {
+  static_cast<CompetingCall*>(context)->Start(kCallTimeout);
+  return {physical_address_start, length};
+}
+
+CompetingCall* g_observed_call = nullptr;
+
+void StartFromObserver() {
+  g_observed_call->Start(kHeldWindow);
+}
+
+class ObservedCallScope {
+ public:
+  explicit ObservedCallScope(CompetingCall& call) {
+    g_observed_call = &call;
+    rex::kernel::SetPhysicalHeapObserverForTest(&StartFromObserver);
+  }
+  ~ObservedCallScope() {
+    rex::kernel::SetPhysicalHeapObserverForTest(nullptr);
+    g_observed_call = nullptr;
+  }
+  ObservedCallScope(const ObservedCallScope&) = delete;
+  ObservedCallScope& operator=(const ObservedCallScope&) = delete;
+};
+
+rex::kernel::PhysicalHeap& WriteCombinedView() {
+  auto* view = static_cast<rex::kernel::PhysicalHeap*>(GetTestMemory().LookupHeap(0xE0000000));
+  REQUIRE(view != nullptr);
+  return *view;
+}
+
+u32 AllocViewRange(rex::kernel::PhysicalHeap& view) {
+  u32 address = 0;
+  REQUIRE(view.Alloc(kViewRangeSize, rex::kernel::kPageSize4KiB, kViewReserveCommit, kViewReadWrite,
+                     true, &address));
+  return address;
+}
+
+rex::kernel::HeapAllocation QueryRegion(rex::kernel::BaseHeap& heap, u32 address) {
+  rex::kernel::HeapAllocation info{};
+  REQUIRE(heap.QueryRegionInfo(address, &info));
+  return info;
 }
 
 }  // namespace
@@ -557,6 +638,124 @@ REX_TEST_CASE("Physical heap vE0000000 (4KB pages, write-combine)", "[kernel][ph
   CHECK((addr % 4096) == 0);
 
   heap->Release(addr, nullptr);
+}
+
+REX_TEST_CASE("A physical view allocation made from a release callback stays committed",
+              "[kernel][physical]") {
+  if (rex::memory::GetPageSize() > rex::kernel::kPageSize4KiB) {
+    SKIP("Alloc waits for the watch lock that Release holds during the callbacks");
+  }
+  auto& memory = GetTestMemory();
+  rex::kernel::PhysicalHeap& view = WriteCombinedView();
+  rex::kernel::BaseHeap& parent = *memory.GetPhysicalHeap();
+  const u32 released = AllocViewRange(view);
+
+  u32 allocated = 0;
+  CompetingCall competing([&view, &allocated] {
+    return view.Alloc(kViewRangeSize, rex::kernel::kPageSize4KiB, kViewReserveCommit,
+                      kViewReadWrite, true, &allocated);
+  });
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(StartFromInvalidation, &competing);
+  view.EnableAccessCallbacks(view.GetPhysicalAddress(released), kViewRangeSize, true, false);
+  const bool release_result = view.Release(released);
+  memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+
+  REQUIRE(release_result);
+  REQUIRE(competing.finished_in_window);
+  REQUIRE(competing.Finish());
+  CHECK(allocated != released);
+  const rex::kernel::HeapAllocation view_info = QueryRegion(view, allocated);
+  CHECK((view_info.state & rex::kernel::kMemoryAllocationCommit) != 0);
+  CHECK(view_info.allocation_base == allocated);
+  CHECK(view_info.allocation_size == kViewRangeSize);
+  CHECK((QueryRegion(parent, view.GetPhysicalAddress(allocated)).state &
+         rex::kernel::kMemoryAllocationCommit) != 0);
+  CHECK(view.Release(allocated));
+}
+
+REX_TEST_CASE("A physical view release holds off an allocation until both heaps are released",
+              "[kernel][physical]") {
+  auto& memory = GetTestMemory();
+  rex::kernel::PhysicalHeap& view = WriteCombinedView();
+  rex::kernel::BaseHeap& parent = *memory.GetPhysicalHeap();
+  const u32 released = AllocViewRange(view);
+
+  u32 allocated = 0;
+  CompetingCall competing([&view, &allocated] {
+    return view.Alloc(kViewRangeSize, rex::kernel::kPageSize4KiB, kViewReserveCommit,
+                      kViewReadWrite, true, &allocated);
+  });
+  bool release_result = false;
+  {
+    ObservedCallScope observed(competing);
+    release_result = view.Release(released);
+  }
+
+  REQUIRE(release_result);
+  REQUIRE(competing.Finish());
+  CHECK_FALSE(competing.finished_in_window);
+  const rex::kernel::HeapAllocation view_info = QueryRegion(view, allocated);
+  CHECK((view_info.state & rex::kernel::kMemoryAllocationCommit) != 0);
+  CHECK(view_info.allocation_base == allocated);
+  CHECK(view_info.allocation_size == kViewRangeSize);
+  CHECK((QueryRegion(parent, view.GetPhysicalAddress(allocated)).state &
+         rex::kernel::kMemoryAllocationCommit) != 0);
+  CHECK(view.Release(allocated));
+}
+
+REX_TEST_CASE("A physical view decommit holds off a commit until both heaps are decommitted",
+              "[kernel][physical]") {
+  auto& memory = GetTestMemory();
+  rex::kernel::PhysicalHeap& view = WriteCombinedView();
+  rex::kernel::BaseHeap& parent = *memory.GetPhysicalHeap();
+  const u32 address = AllocViewRange(view);
+
+  CompetingCall competing([&view, address] {
+    return view.AllocFixed(address, kViewRangeSize, rex::kernel::kPageSize4KiB,
+                           rex::kernel::kMemoryAllocationCommit, kViewReadWrite);
+  });
+  bool decommit_result = false;
+  {
+    ObservedCallScope observed(competing);
+    decommit_result = view.Decommit(address, kViewRangeSize);
+  }
+
+  REQUIRE(decommit_result);
+  REQUIRE(competing.Finish());
+  CHECK_FALSE(competing.finished_in_window);
+  CHECK((QueryRegion(view, address).state & rex::kernel::kMemoryAllocationCommit) ==
+        (QueryRegion(parent, view.GetPhysicalAddress(address)).state &
+         rex::kernel::kMemoryAllocationCommit));
+  CHECK(view.Release(address));
+}
+
+REX_TEST_CASE("A physical view protect holds off a commit until both heaps are protected",
+              "[kernel][physical]") {
+  auto& memory = GetTestMemory();
+  rex::kernel::PhysicalHeap& view = WriteCombinedView();
+  rex::kernel::BaseHeap& parent = *memory.GetPhysicalHeap();
+  const u32 address = AllocViewRange(view);
+
+  CompetingCall competing([&view, address] {
+    return view.AllocFixed(address, kViewRangeSize, rex::kernel::kPageSize4KiB,
+                           rex::kernel::kMemoryAllocationCommit, kViewReadWrite);
+  });
+  bool protect_result = false;
+  {
+    ObservedCallScope observed(competing);
+    protect_result = view.Protect(address, kViewRangeSize, rex::kernel::kMemoryProtectRead);
+  }
+
+  REQUIRE(protect_result);
+  REQUIRE(competing.Finish());
+  CHECK_FALSE(competing.finished_in_window);
+  u32 view_protect = 0;
+  u32 parent_protect = 0;
+  REQUIRE(view.QueryProtect(address, &view_protect));
+  REQUIRE(parent.QueryProtect(view.GetPhysicalAddress(address), &parent_protect));
+  CHECK(view_protect == parent_protect);
+  CHECK(view.Release(address));
 }
 
 REX_TEST_CASE("LookupHeapByType selects correct heap", "[kernel][heap]") {

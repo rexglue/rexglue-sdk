@@ -22,9 +22,12 @@
 #include <rex/ppc/hook.h>
 #include <rex/memory/mapped_ptr.h>
 #include <rex/types.h>
+#include <rex/utility.h>
 #include <rex/string/text.h>
 #include <rex/kernel/title_runtime.h>
+#include <rex/kernel/object/event_object.h>
 #include <rex/kernel/object/module_object.h>
+#include <rex/kernel/object/object_table.h>
 #include <rex/kernel/types/io.h>
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/platform/perf.h>
@@ -405,16 +408,51 @@ i32 AddLockCount(X_RTL_CRITICAL_SECTION& cs, i32 delta) {
 
 /** Takes the permit a leaving owner published in signal_state, and returns whether it did. */
 bool TakePermit(X_RTL_CRITICAL_SECTION& cs) {
-  if (cs.header.signal_state.Load(std::memory_order_relaxed) != 1) {
+  if (cs.header.signal_state.Load(std::memory_order_seq_cst) != 1) {
     return false;
   }
   u32 expected = 1;
   return cs.header.signal_state.CompareExchange(expected, 0, std::memory_order_seq_cst);
 }
 
+/** Counts the calling thread as committed to block on the host event of a section. */
+void RegisterSleeper(EventObject& event) {
+  event.sleepers.fetch_add(1, std::memory_order_seq_cst);
+}
+
+/** Removes the calling thread from the threads committed to block on a host event. */
+void UnregisterSleeper(EventObject& event) {
+  event.sleepers.fetch_sub(1, std::memory_order_seq_cst);
+}
+
+/** True when a thread is committed to block on the host event of a section. */
+bool HasSleeper(EventObject& event) {
+  return event.sleepers.load(std::memory_order_seq_cst) != 0;
+}
+
+/**
+ * Blocks on the host event of the section until a leave hands it the release, and returns whether
+ * the calling thread took a release. A permit published after the thread committed to block is
+ * taken instead of blocking.
+ */
+bool SleepForRelease(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
+  auto event = kernel::GetCurrent().GetObjectTable().Resolve<EventObject>(cs.GetGuestAddress());
+  if (!event) {
+    return false;
+  }
+  RegisterSleeper(*event);
+  const ScopeGuard registered([&event] { UnregisterSleeper(*event); });
+  if (TakePermit(*cs)) {
+    return true;
+  }
+  REX_PERF_INC("critical_section_blocks");
+  return KeWaitForSingleObject(cs.GetGuestAddress(), 8, 0, 0, nullptr) == X_STATUS_SUCCESS;
+}
+
 /**
  * Returns once the calling thread owns the section, after a failed enter counted it as a waiter.
- * The event of the section only rings a sleeper, so a ring that finds no permit sleeps again.
+ * A running waiter takes only a published permit, and a sleeping waiter only a signal of the host
+ * event.
  */
 void AcquireContended(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
   const std::chrono::nanoseconds bound = GetWaitSpinBound();
@@ -430,8 +468,18 @@ void AcquireContended(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
         }
       } while (std::chrono::steady_clock::now() < end);
     }
-    REX_PERF_INC("critical_section_blocks");
-    KeWaitForSingleObject(cs.GetGuestAddress(), 8, 0, 0, nullptr);
+    if (SleepForRelease(cs)) {
+      return;
+    }
+  }
+}
+
+/** Clears a release that the host event of a reused section kept from its earlier use. */
+void ResetHostEvent(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
+  if (Pinned<EventObject> event(
+          kernel::GetCurrent().GetObjectTable().GetByAddress(cs.GetGuestAddress()));
+      event) {
+    event->Reset();
   }
 }
 
@@ -452,6 +500,7 @@ void RtlInitializeCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
       "cs={:#x}",
       cs.GetGuestAddress());
   RtlInitializeCriticalSection(cs);
+  ResetHostEvent(cs);
 }
 
 X_STATUS RtlInitializeCriticalSectionAndSpinCount(X_RTL_CRITICAL_SECTION* cs, u32 spin_count) {
@@ -472,7 +521,9 @@ X_STATUS RtlInitializeCriticalSectionAndSpinCount(X_RTL_CRITICAL_SECTION* cs, u3
 
 u32 RtlInitializeCriticalSectionAndSpinCount_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs,
                                                    u32 spin_count) {
-  return RtlInitializeCriticalSectionAndSpinCount(cs, spin_count);
+  const X_STATUS status = RtlInitializeCriticalSectionAndSpinCount(cs, spin_count);
+  ResetHostEvent(cs);
+  return status;
 }
 
 void RtlEnterCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
@@ -545,8 +596,15 @@ void RtlLeaveCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
 
   cs->owning_thread = 0;
   if (AddLockCount(*cs, -1) != -1) {
+    auto event = kernel::GetCurrent().GetObjectTable().Resolve<EventObject>(cs.GetGuestAddress());
+    if (event && HasSleeper(*event)) {
+      event->Set();
+      return;
+    }
     cs->header.signal_state.Store(1, std::memory_order_seq_cst);
-    KeSetEvent(cs.GetGuestAddress(), 1, 0);
+    if (event && HasSleeper(*event) && TakePermit(*cs)) {
+      event->Set();
+    }
   }
 }
 

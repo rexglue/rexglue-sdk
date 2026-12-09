@@ -4,74 +4,93 @@ A program keeps its files in host folders, and a setting chooses each folder. Th
 
 ## App Folders
 
-The `app.*` settings are [`kInitOnly`](../app/settings.md#traits), so they are fixed once the systems start.
+The `app.*` settings choose the folders of the program. They are [`kInitOnly`](../app/settings.md#traits), which fixes them once the systems start. The [Settings Reference](../reference/cvars.md#app) gives the type and default of each.
 
-| Setting | Default | Holds |
-|---|---|---|
-| `app.root` | The [app folder](#app-folder) | The files of the program. |
-| `app.config_file` | `{app.root}/{app.name}.toml` | The config file. |
-| `app.log_root` | `{app.root}/logs` | The log files. |
-| `app.user_root` | `{app.root}/user` | Saves, content packages and profile data. |
-| `app.cache_root` | `{app.user_root}/cache` | The shader and pipeline caches. |
+- `app.root` is the base folder of the program, by default the [app folder](#app-folder).
+- `app.config_file` is the config file.
+- `app.log_root` is the folder of the log files.
+- `app.user_root` is the folder of the saves, content packages and profile data. See [Saves and Content](#saves-and-content).
+- `app.cache_root` is the folder of the shader and pipeline caches and of `game_writes`, which takes the writes to a package or disc image game until exit. See [Shader Cache](#shader-cache) and [Writes to a Package or Disc Image](filesystem.md#writes-to-a-package-or-disc-image).
 
-A default in braces refers to another setting and takes its value. Because the config file, the logs and the user folder default to paths under `{app.root}`, changing `app.root` moves all three. `app.name` holds the name that the program passes to the `App` constructor, and it is never saved to the config file.
+The defaults of the other four start from `app.root`, and a change of `app.root` moves all four. The default config file is named after `app.name`, the name that the program passes to the `App` constructor.
 
-`App` declares `app.root` and `app.log_root`. `PathSettings`, which `REX_PATHS()` returns, declares `app.config_file`, `app.user_root` and `app.cache_root`.
+From code, `app.root` and `app.log_root` are members of your `App`. `app.config_file`, `app.user_root` and `app.cache_root` are members of `REX_PATHS()`. For example, `REX_PATHS().user_root.Get()` returns the user folder.
 
 ### App Folder
 
-The app folder is the folder of the executable. The app uses the user config folder instead when it cannot write to the executable folder, or when it runs as a packaged app. The user config folder is a folder named after the app:
+The app folder is the folder of the executable. In two cases the app uses a folder named after the app in the user config folder of the system:
 
-| Platform | User config folder | Packaged when |
-|---|---|---|
-| Windows | Under `%APPDATA%` | Never |
-| macOS | Under `~/Library/Application Support` | It runs from an app bundle |
-| Linux | Under `$XDG_CONFIG_HOME`, or `~/.config` when that is unset | It runs as an AppImage |
+- The app cannot write to the folder of the executable.
+- The app runs as a packaged app, which is an app bundle on macOS and an AppImage on Linux.
 
-When there is no user config folder, such as with no home folder, the app folder stays the executable folder.
+| Platform | User config folder |
+|---|---|
+| Windows | `%APPDATA%` |
+| macOS | `~/Library/Application Support` |
+| Linux | `$XDG_CONFIG_HOME`, or `~/.config` when that is unset |
+
+When the system has no user config folder, such as with no home folder, the app folder stays the folder of the executable.
 
 ### Single Instance
 
-`app.single_instance` holds the name of a lock that only one running copy of the program can hold. A second copy with the same lock name fails to start. Empty means no lock. The config file and the environment can set the name.
+`app.single_instance` holds the name of a lock that only one running copy of the program can hold. When the setting is empty, the default, the app takes no lock. A second copy with the same name fails in `App::Init` and exits with code 75 (see [Exit Codes](../reference/errors.md#exit-codes)). Set the name in `OnConfigure`, in the config file, in the environment (`REX_APP_SINGLE_INSTANCE`) or on the command line.
 
 ## Game Folders
 
- The `title.*` settings, named for the [title](../reference/glossary.md#title), are [`kLockedInGame`](../app/settings.md#traits), so they are fixed when the game launches.
+The `title.*` settings choose the files of the game. They are [`kLockedInGame`](../app/settings.md#traits), which fixes them from launch until the game unloads. The [Settings Reference](../reference/cvars.md#title) gives the type and default of each, and the older [command line options](../reference/cvars.md#command-line-options) such as `--game_data_root`.
 
-| Setting | Command line option | Default | Holds |
-|---|---|---|---|
-| `title.game_root` | `--game_data_root` | Empty | The game files, mounted as `game:`: a folder, or a disc image (ISO) file. |
-| `title.game_writable` | None | `false` | Whether `game:` is writable. A disc image is always read only. |
-| `title.update_root` | `--update_data_root` | Empty | The title update files, mounted as `update:`. |
-| `title.metadata_root` | `--metadata_root` | Empty, so the runtime searches near `title.game_root` (see [Metadata](#metadata)) | The achievement metadata. |
-| `title.entry` | None | `default.xex` | The executable under `game:` that `TitleRuntime::Load` loads. |
-| `title.imports` | None | Empty | Other files under `game:` that the executable can import from, separated by `\|`. |
+- `title.game_root` is the game, mounted as `game:`. It is a folder, an STFS or SVOD package file, or a GDFX disc image (ISO) file.
+- `title.game_vfs_overlay` is a folder, package or disc image whose files replace those of the game. See [VFS Overlays](filesystem.md#vfs-overlays).
+- `title.game_vfs_write_overlay` is the folder that keeps what the game writes when the game is a package or a disc image. See [Writes to a Package or Disc Image](filesystem.md#writes-to-a-package-or-disc-image).
+- `title.game_writable` lets a game folder take writes in place.
+- `title.update_root` is the title update, mounted as `update:`. It is a folder, a package file or a disc image file.
+- `title.metadata_root` is the folder of the achievement metadata. See [Metadata](#metadata).
+- `title.entry` is the executable under `game:` that `TitleRuntime::Load` loads.
+- `title.imports` lists other files under `game:` that the executable can import from, separated by `|`.
 
-`TitleApp::LaunchTitle` fails when `title.game_root` is empty or does not exist, and the title fails to load when it is neither a folder nor a disc image. A relative `title.game_root` or `title.update_root` is relative to the working directory.
+`TitleApp::LaunchTitle` fails when `title.game_root` is empty or does not exist, and the title fails to load when it is neither a folder nor a readable package or disc image. A relative `title.game_root` or `title.update_root` is relative to the working directory.
 
 ### Metadata
 
-The runtime reads the achievement metadata from a file named `achievements.toml`. When `title.metadata_root` is not empty, the runtime looks for the file only in that folder. While the setting is empty, the runtime tries three places in order:
+The runtime reads the names, descriptions and icons of the achievements from a file named `achievements.toml` and an `icons` folder next to it. [`rexglue init achievements`](../reference/cli.md#init-achievements) writes both from the XEX. The game runs without the file. When `title.metadata_root` is not empty, the runtime looks for the file only in that folder. While the setting is empty, the runtime tries three places in order:
 
 1. The `metadata` folder in `title.game_root`.
 2. A `metadata` folder next to `title.game_root`.
 3. `title.game_root` itself.
 
-With a disc image as `title.game_root`, only the second place can match: the runtime does not read the metadata from inside the image.
+The runtime does not read metadata from inside a package or a disc image. With one of those as `title.game_root`, only the second place can match.
 
 ## Saves and Content
 
-XAM stores the saves, the downloaded content and the profile data of the game under `app.user_root`. See [Storage Paths](../appendix/storage-paths.md) for the path of each item.
+XAM stores the saves, the downloaded content and the profile data of the game under `app.user_root`. A content package is a save or a piece of downloaded content.
 
-A content package is a save or a piece of downloaded content. The path of a package holds three IDs, written in uppercase hexadecimal:
+| Item | Path under `app.user_root` |
+|---|---|
+| Content package | `<XUID>/<TitleID>/<ContentType>/<Name>` |
+| Package header | `<XUID>/<TitleID>/Headers/<ContentType>/<Name>.header` |
+| Package thumbnail | `__thumbnail.png` inside a package folder |
+| Saved game | `<XUID>/<TitleID>/00000001/<Name>` |
+| Marketplace content | `0000000000000000/<TitleID>/00000002/<Name>` |
+| Profile setting | `<TitleID>/profile/<ProfileName>/<SettingID>` |
+| Achievement state | `achievements/<TitleID>.toml` |
+| Console overlay history | `console_history.txt` |
 
-- The XUID, the 16 digit ID of the profile that the package belongs to.
-- The title ID of the game, 8 digits.
-- The content type, 8 digits, such as `00000001` for a saved game.
+The parts in angle brackets are filled in for each item:
 
-The default profile has the name `User` and the XUID `B13EBABEBABEBABE`.
+- `<XUID>` is the ID of the profile that the item belongs to, as 16 uppercase hexadecimal digits.
+- `<TitleID>` is the title ID of the game, as 8 uppercase hexadecimal digits.
+- `<ContentType>` is the content type, as 8 uppercase hexadecimal digits, such as `00000001` for a saved game.
+- `<Name>` is the file name of the content package.
+- `<ProfileName>` is the name of the profile.
+- `<SettingID>` is the ID of the profile setting, as 8 uppercase hexadecimal digits.
 
-When a folder exists whose name differs from a content package or achievement path only in case, the SDK uses that folder. Content packages and profile data resolve a relative `app.user_root` once, against the working directory when the game loads. Achievement state and the console overlay history use the path as written, so the operating system resolves it each time they open a file, and it follows a change of the working directory.
+The default profile has the name `User` and the XUID `B13EBABEBABEBABE`. A saved game named `save0` of that profile, for a game with the title ID `12345678`, is at `B13EBABEBABEBABE/12345678/00000001/save0` under `app.user_root`.
+
+- A content package that the game creates is a folder on the host. The files that the game writes into the package are plain files in that folder.
+- Marketplace content (DLC) belongs to no profile, and its XUID folder is `0000000000000000`.
+- Folder names under `app.user_root` match without regard to case. When a folder exists whose name differs from a content package or achievement path only in case, the SDK uses that folder.
+
+Use an absolute `app.user_root`. With a relative one, content packages and profile data resolve it once, against the working directory when the game loads, and achievement state and the console overlay history resolve it at each file open. A program that changes its working directory then splits its files across two folders.
 
 ### Content Mounts
 
@@ -82,8 +101,21 @@ When the game opens a content package, XAM mounts it in the filesystem and links
 
 ## Shader Cache
 
-The Xenos graphics drivers keep the guest shaders and the pipeline descriptions of a game under `app.cache_root`, one set of files for each title ID, and translate them again when the next run starts. With an empty `app.cache_root`, or with `gpu.xenos.store_shaders` off, they keep none.
+The Xenos graphics drivers store the guest shaders and the pipeline descriptions that a game used under `app.cache_root`, one set of files per title ID. At the next start the driver translates them again from these files. With an empty `app.cache_root`, or with `gpu.xenos.store_shaders` off, nothing is stored.
 
-The pipeline file name holds a variant, which names the method that the driver uses to emulate the render targets of the console. Each method keeps its own file. Direct3D 12 uses `rov` (rasterizer ordered views) or `rtv` (render target views), and Vulkan uses `fsi` (fragment shader interlock) or `fbo` (framebuffer objects). See [Storage Paths](../appendix/storage-paths.md#shader-cache) for the file names.
+| Item | Path under `app.cache_root` |
+|---|---|
+| Direct3D 12 pipeline descriptions | `shaders/shareable/<TitleID>.<variant>.d3d12.xpso` |
+| Vulkan pipeline descriptions | `shaders/shareable/<TitleID>.<variant>.vk.xpso` |
+| Guest shaders | `shaders/shareable/<TitleID>.xsh` |
+
+The variant is the method that the driver uses to emulate the render targets of the console. Each method keeps its own pipeline file.
+
+| Driver | Variants | Setting that chooses one | With the setting empty |
+|---|---|---|---|
+| Direct3D 12 | `rov` (rasterizer ordered views), `rtv` (render target views) | `gpu.d3d12.render_target_path` | `rov` on an Intel adapter that supports it, `rtv` otherwise |
+| Vulkan | `fsi` (fragment shader interlock), `fbo` (framebuffer objects) | `gpu.vulkan.render_target_path` | `fbo` |
+
+A method that the device cannot run falls back to `rtv` or `fbo`.
 
 `gpu.xenos.dump_shaders` sets a separate folder where the driver writes the shaders it translates, for debugging.

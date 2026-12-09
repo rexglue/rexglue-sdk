@@ -2,9 +2,21 @@
 
 This page is for anyone who wants to measure the SDK on their own machine. You need no knowledge of the SDK code. The run builds a test program, runs every benchmark and writes one CSV file.
 
-## What you need
+## What You Need
 
-A checkout of the SDK that builds, with the tools from the [Getting Started](getting-started.md) guide. Configure the build folder with the preset for your system as that guide shows. The benchmarks need a Release build and the `rextest_benchmark_all` target builds it for you.
+- A checkout of the SDK with its submodules.
+- The build tools from [Getting Started](getting-started.md#install-the-tools).
+
+You do not need to build the SDK first. The commands below build a Release configuration and then run the benchmarks.
+
+## Prepare the Machine
+
+Other load on the machine changes the figures. Before the run:
+
+- Close other programs, and stop downloads and updates.
+- Plug in a laptop and select the high performance power mode. A balanced power plan parks idle cores, and a benchmark that wakes a waiting thread then measures the wake of the core.
+- Run without a debugger attached.
+- Leave the machine alone until the run ends.
 
 ## Run
 
@@ -24,21 +36,26 @@ Open the same shell you use to build the SDK, which is the x64 Developer PowerSh
     cmake --build out/build/linux-amd64 --config Release --target rextest_benchmark_all
     ```
 
-On an ARM machine use the `linux-arm64` preset and its folder. The first run builds the SDK and the test programs, then the 24 benchmark cases run. The first run takes about 15 to 25 minutes on a 6 core machine, most of it the build. A later run on the same build folder takes about 2 minutes.
+    On an ARM machine, use the `linux-arm64` preset and its folder.
 
-Before you run, get clean figures with these steps.
+=== "macOS"
 
-- Close other programs, and stop downloads and updates.
-- Plug in a laptop and use the high performance power mode. A balanced power plan parks idle cores, and a benchmark that wakes a waiting thread then measures the wake of the core.
-- Use a Release build only. A Debug build prints a warning and gives figures that say nothing about the speed of the SDK.
-- Run without a debugger attached.
-- Leave the machine alone until the run ends.
+    ```
+    cmake --preset mac-arm64
+    cmake --build out/build/mac-arm64 --config Release --target rextest_benchmark_all
+    ```
 
-## The result
+    On an Intel Mac, use `mac-amd64`.
 
-The target prints the table of Catch2 while it runs. The last two lines name the CSV file and the number of rows. The file is in the `rextest` folder of the build folder, for example `out/build/win-amd64/rextest/rextest-benchmark-3f9a1c2-Release-20261121T180500Z.csv`. Its name holds the commit, the configuration and the time of the run in UTC, so a new run never replaces an earlier file, and files from many machines can sit in one folder. A matching `.xml` file with the full Catch2 results is beside it.
+Keep `--config Release` in the command. A Debug build prints a warning, and its figures do not reflect the speed of the SDK.
 
-The CSV file has one header row and one row for each benchmark. Every row repeats the columns of the machine, so files can be joined as they are. The file holds no host name, user name or folder path.
+The first run builds the SDK and the test programs, then runs every benchmark case. It takes about 15 to 25 minutes on a 6 core machine, most of it the build. A later run on the same build folder skips the build.
+
+## The Result
+
+While it runs, the target prints the Catch2 result table. The last two lines give the path of the CSV file and the number of rows. The file is in the `rextest` folder of the build folder, for example `out/build/win-amd64/rextest/rextest-benchmark-3f9a1c2-Release-20261121T180500Z.csv`. The file name holds the commit, the configuration and the UTC time of the run. A new run never replaces an earlier file. An `.xml` file with the same name holds the full Catch2 results.
+
+The CSV file has one header row and one row for each benchmark.
 
 | Column | Meaning |
 | --- | --- |
@@ -64,3 +81,7 @@ The CSV file has one header row and one row for each benchmark. Every row repeat
 | `run_utc` | Start time of the run in UTC |
 
 A text field that holds a comma or a quote is in double quotes, as spreadsheets expect.
+
+## Send the Result
+
+Send the CSV file to the person who requested the figures. The file holds no host name, user name or folder path. Every row repeats the machine columns, so files from several machines can be appended into one table.

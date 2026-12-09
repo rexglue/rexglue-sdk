@@ -28,7 +28,6 @@
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/object/module_object.h>
 #include <rex/kernel/object/kernel_thread.h>
-#include "xam/stub_log.h"
 
 #if REX_PLATFORM_WIN32
 #include <rex/platform.h>
@@ -55,20 +54,20 @@ REX_STATIC_ASSERT_SIZE(XTASK_MESSAGE, 0x1C);
 
 u32 XamTaskSchedule_entry(MappedVoid callback, GuestPtrT<XTASK_MESSAGE> message,
                           [[maybe_unused]] MappedU32 unknown, MappedU32 handle_ptr) {
-  *handle_ptr = 12345;
-
-  kernel::X_HANDLE task_thread = 0;
   auto launched = CurrentTitle().threads.CreateTaskThread(callback.GetGuestAddress(),
                                                           message.GetGuestAddress());
-  if (launched) {
-    task_thread = *launched;
-  }
-  kernel::X_STATUS result = kernel::ToXStatus(launched);
-
-  if (kernel::XFAILED(result)) {
+  if (!launched) {
+    if (handle_ptr) {
+      *handle_ptr = 0;
+    }
+    const kernel::X_STATUS result = kernel::ToXStatus(launched);
     REXXAM_FAIL(result, "XAM task creation failed: {:08X}", result);
   }
-  kernel::CloseOwned(CurrentTitle().objects, task_thread);
+  if (handle_ptr) {
+    *handle_ptr = *launched;
+  } else {
+    kernel::CloseOwned(CurrentTitle().objects, *launched);
+  }
 
   REXXAM_DEBUG("XAM task ({:08X}) scheduled asynchronously", callback.GetGuestAddress());
 
@@ -80,8 +79,7 @@ u32 XamTaskShouldExit_entry([[maybe_unused]] u32 r3) {
 }
 
 u32 XamTaskCloseHandle_entry(u32 handle) {
-  REX_XAM_STUB("XamTaskCloseHandle({:#x})", static_cast<u32>(handle));
-  return kernel::X_STATUS_SUCCESS;
+  return kernel::ToXStatus(CurrentTitle().objects.Close(handle));
 }
 
 void XRegisterThreadNotifyRoutine_entry(GuestPtrT<kernel::X_THREAD_NOTIFICATION> notification,

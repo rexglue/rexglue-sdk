@@ -39,6 +39,9 @@ class ScopedRoot : public Fixture {
                                    ProviderType::kHostDirectory,
                                    GetTemp(),
                                    MountFlags::kWritable,
+                                   {},
+                                   {},
+                                   {},
                                    {}}));
     REQUIRE(GetFileSystem().Link("test:", kMountPath));
   }

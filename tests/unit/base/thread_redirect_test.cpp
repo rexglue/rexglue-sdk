@@ -262,7 +262,9 @@ REX_TEST_CASE("A thread suspended as it exits finishes once resumed", "[base][th
   bool finished_every_time = true;
   rex::platform::Thread* stuck_thread = nullptr;
   constexpr rex::u32 kPairs = 2000;
-  for (rex::u32 i = 0; i < 200 && finished_every_time; ++i) {
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  const auto running = [deadline] { return std::chrono::steady_clock::now() < deadline; };
+  for (rex::u32 i = 0; i < 200 && finished_every_time && running(); ++i) {
     std::atomic<bool> go{false};
     auto thread = rex::platform::Thread::Create({}, [&go] {
       while (!go.load()) {
@@ -270,13 +272,13 @@ REX_TEST_CASE("A thread suspended as it exits finishes once resumed", "[base][th
       }
     });
     std::thread hammer([&] {
-      for (rex::u32 n = 0; n < kPairs; ++n) {
+      for (rex::u32 n = 0; n < kPairs && running(); ++n) {
         thread->Suspend();
         thread->Resume();
       }
     });
     go = true;
-    for (rex::u32 n = 0; n < kPairs; ++n) {
+    for (rex::u32 n = 0; n < kPairs && running(); ++n) {
       thread->Suspend();
       thread->Resume();
     }

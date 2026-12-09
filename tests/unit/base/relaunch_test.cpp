@@ -41,7 +41,7 @@ REX_TEST_CASE("BuildCommandLine round trips through CommandLineToArgvW", "[base]
                                       R"(tail\)",
                                       R"(a\"b)",
                                       R"(C:\plain)"};
-  const std::wstring command = rex::platform::detail::BuildCommandLine(L"C:\app\app.exe", args);
+  const std::wstring command = rex::platform::detail::BuildCommandLine(L"C:\\app\\app.exe", args);
   int argc = 0;
   LPWSTR* argv = CommandLineToArgvW(command.c_str(), &argc);
   REQUIRE(argv != nullptr);

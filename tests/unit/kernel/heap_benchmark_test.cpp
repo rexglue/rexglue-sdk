@@ -63,6 +63,21 @@ REX_TEST_CASE("heap lock cost", "[kernel][heap][benchmark]") {
           committed_before - kRangeSize / memory.GetPhysicalHeap()->GetPageSize());
     REQUIRE(physical->Release(base));
 
+    const u32 physical_committed = memory.GetPhysicalHeap()->GetCommittedPages();
+    BENCHMARK("PhysicalHeap Alloc and Release of one 64KB range, 10000 pairs") {
+      u32 done = 0;
+      for (u32 i = 0; i < kPairs; ++i) {
+        u32 address = 0;
+        if (physical->Alloc(kRangeSize, kPhysicalPageSize, kReserveCommit, kProtectReadWrite, true,
+                            &address) &&
+            physical->Release(address)) {
+          ++done;
+        }
+      }
+      return done;
+    };
+    CHECK(memory.GetPhysicalHeap()->GetCommittedPages() == physical_committed);
+
     BENCHMARK("BaseHeap Alloc and Release of 4KB, 10000 pairs") {
       u32 done = 0;
       for (u32 i = 0; i < kPairs; ++i) {

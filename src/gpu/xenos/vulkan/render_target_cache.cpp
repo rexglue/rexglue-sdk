@@ -1214,8 +1214,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
                                                  clear_render_targets[1], clear_transfers_[1])) {
           u64 clear_values[2];
           clear_values[0] = resolve_info.rb_depth_clear;
-          clear_values[1] = resolve_info.rb_color_clear |
-                            (static_cast<u64>(resolve_info.rb_color_clear_lo) << 32);
+          clear_values[1] = resolve_info.GetColorClearValue();
           PerformTransfersAndResolveClears(2, clear_render_targets, clear_transfers_, clear_values,
                                            &clear_rectangle);
         }
@@ -3211,7 +3210,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                      (dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
                       dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA)) {
             if (source_color_format != dest_color_format) {
-              if (dest_color_format != xenos::ColorRenderTargetFormat::k_8_8_8_8) {
+              if (dest_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8) {
                 for (u32 i = 0; i < 3; ++i) {
                   source_color[0][i] = linear_to_pwl_gamma(source_color[0][i], true);
                 }

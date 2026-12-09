@@ -40,8 +40,10 @@
 #include <cstring>
 #include <ctime>
 #include <format>
+#include <optional>
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/types/xex.h>
+#include <rex/kernel/object/event_object.h>
 #include <rex/kernel/object/object_table.h>
 #include "xam/xam_bodies.h"
 
@@ -422,9 +424,68 @@ u32 XamLoaderGetDvdTrayState_entry(MappedU32 out_state) {
   return kernel::X_STATUS_SUCCESS;
 }
 
-u32 XamSwapDisc_entry(u32 disc_number) {
-  REX_XAM_STUB("XamSwapDisc({})", static_cast<u32>(disc_number));
-  return kernel::X_STATUS_SUCCESS;
+/**
+ * Asks for a disc of a multi disc title. The disc the title runs from is in the drive, so a request
+ * for it sets the completion event and finishes. A request for another disc cannot complete, so the
+ * swap stays in progress with the event clear until XamSwapCancel.
+ *
+ * @param disc_number The disc the title asks for, from 1.
+ * @param completion_event Guest address of the KEVENT set when the disc is in the drive.
+ * @param error_message Guest address of the message shown with the swap prompt.
+ * @return X_ERROR_INVALID_PARAMETER for a zero disc number, a null pointer or a disc past the disc
+ *         count, X_ERROR_FUNCTION_FAILED while a swap is in progress, X_ERROR_ACCESS_DENIED when
+ *         the title lacks the multi disc swap privilege, otherwise X_ERROR_SUCCESS.
+ */
+u32 XamSwapDisc_entry(u32 disc_number, u32 completion_event, u32 error_message) {
+  if (!disc_number || !completion_event || !error_message) {
+    return kernel::X_ERROR_INVALID_PARAMETER;
+  }
+  XAMState& state = CurrentXAM();
+  if (state.IsDiscSwapInProgress()) {
+    return kernel::X_ERROR_FUNCTION_FAILED;
+  }
+  auto module = CurrentTitle().objects.Get<kernel::ILoadedModule>(
+      CurrentTitle().modules.GetExecutable().value_or(0));
+  u32 flags = 0;
+  if (!module ||
+      module->OptHeader<u32>(kernel::kXEXHeaderSystemFlags, &flags) != kernel::X_STATUS_SUCCESS ||
+      !(flags & kernel::kXEXSystemMultiDiscSwap)) {
+    return kernel::X_ERROR_ACCESS_DENIED;
+  }
+  kernel::XEXOptExecutionInfo* info = nullptr;
+  module->OptHeader(kernel::kXEXHeaderExecutionInfo, &info);
+  const u32 running = info && info->disc_number ? info->disc_number : 1;
+  const u32 count = info && info->disc_count ? info->disc_count : 1;
+  if (disc_number > count) {
+    return kernel::X_ERROR_INVALID_PARAMETER;
+  }
+  if (disc_number == running) {
+    if (auto event = CurrentTitle().objects.Resolve<kernel::IGuestEvent>(completion_event)) {
+      event->Set();
+    }
+    return kernel::X_ERROR_SUCCESS;
+  }
+  if (!state.BeginDiscSwap(completion_event)) {
+    return kernel::X_ERROR_FUNCTION_FAILED;
+  }
+  return kernel::X_ERROR_SUCCESS;
+}
+
+/**
+ * Cancels the disc swap in progress. The swap returns to the disc the title runs from, which is in
+ * the drive, so the completion event of the request is set and the swap ends.
+ *
+ * @return 1 when a swap was in progress, otherwise 0.
+ */
+u32 XamSwapCancel_entry() {
+  const std::optional<u32> completion_event = CurrentXAM().EndDiscSwap();
+  if (!completion_event) {
+    return 0;
+  }
+  if (auto event = CurrentTitle().objects.Resolve<kernel::IGuestEvent>(*completion_event)) {
+    event->Set();
+  }
+  return 1;
 }
 
 }  // namespace xam
@@ -461,3 +522,4 @@ REX_XAM_BODY(__imp__XamFree, rex::xam::XamFree_entry)
 REX_XAM_BODY(__imp__XamQueryLiveHiveW, rex::xam::XamQueryLiveHiveW_entry)
 REX_XAM_BODY(__imp__XamLoaderGetDvdTrayState, rex::xam::XamLoaderGetDvdTrayState_entry)
 REX_XAM_BODY(__imp__XamSwapDisc, rex::xam::XamSwapDisc_entry)
+REX_XAM_BODY(__imp__XamSwapCancel, rex::xam::XamSwapCancel_entry)

@@ -1,0 +1,918 @@
+/**
+ * @file        tests/unit/gpu/spirv_translator_test.cpp
+ * @brief       SPIR-V translations of small ucode shaders built in the test.
+ *
+ * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstring>
+#include <set>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <rex/string/text.h>
+#include <rex/types.h>
+#include <rex/xenos/format.h>
+#include <rex/xenos/ucode.h>
+
+#include "gpu/xenos/pipeline/shader/spirv.h"
+#include "gpu/xenos/pipeline/shader/spirv_translator.h"
+
+namespace {
+
+using rex::u32;
+
+constexpr u32 kExecEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExecEnd);
+
+/**
+ * Translates ucode with the given features. A vertex shader takes the host vertex shader type and
+ * the interpolator mask of its modification.
+ */
+std::vector<u32> Translate(const rex::gpu::SPIRVShaderTranslator::Features& features,
+                           std::span<const u32> ucode, rex::xenos::ShaderType type,
+                           bool edram_fragment_shader_interlock = false,
+                           rex::gpu::Shader::HostVertexShaderType host_vertex_shader_type =
+                               rex::gpu::Shader::HostVertexShaderType::kVertex,
+                           u32 interpolator_mask = 0) {
+  // With the fragment shader interlock, 2x MSAA is emulated as 4x.
+  const bool native_2x = !edram_fragment_shader_interlock;
+  rex::gpu::SPIRVShaderTranslator translator(features, native_2x, native_2x,
+                                             edram_fragment_shader_interlock);
+  rex::gpu::SPIRVShader shader(type, 1, ucode.data(), ucode.size(), std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, "");
+  const u32 register_count = shader.GetDynamicAddressableRegisterCount(2);
+  rex::gpu::SPIRVShaderTranslator::Modification modification(
+      translator.GetDefaultPixelShaderModification(register_count));
+  if (type == rex::xenos::ShaderType::kVertex) {
+    modification.value =
+        translator.GetDefaultVertexShaderModification(register_count, host_vertex_shader_type);
+    modification.vertex.interpolator_mask = interpolator_mask;
+  }
+  rex::gpu::Shader::Translation* translation = shader.GetOrCreateTranslation(modification.value);
+  REQUIRE(translator.TranslateAnalyzedShader(*translation));
+  const std::vector<rex::u8>& binary = translation->GetTranslatedBinary();
+  std::vector<u32> words(binary.size() / sizeof(u32));
+  std::memcpy(words.data(), binary.data(), words.size() * sizeof(u32));
+  return words;
+}
+
+/**
+ * Translates ucode with all features on, as a pixel shader unless told otherwise, optionally
+ * without demote to helper invocation.
+ */
+std::vector<u32> Translate(std::span<const u32> ucode,
+                           rex::xenos::ShaderType type = rex::xenos::ShaderType::kPixel,
+                           bool edram_fragment_shader_interlock = false,
+                           bool demote_to_helper_invocation = true) {
+  rex::gpu::SPIRVShaderTranslator::Features features(true);
+  features.demote_to_helper_invocation = demote_to_helper_invocation;
+  return Translate(features, ucode, type, edram_fragment_shader_interlock);
+}
+
+/** Translates a pixel shader of one exec_end with one ALU instruction. */
+std::vector<u32> TranslatePixelAlu(const std::array<u32, 3>& alu) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  std::copy(alu.begin(), alu.end(), ucode.begin() + 3);
+  return Translate(ucode);
+}
+
+constexpr u32 kLoopStart = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kLoopStart);
+constexpr u32 kLoopEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kLoopEnd);
+constexpr u32 kExec = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExec);
+constexpr u32 kMax = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMax);
+
+/**
+ * Translates a pixel shader of one loop over one ALU instruction, max r0, r0, r0: loop_start,
+ * exec, loop_end, then exec_end.
+ */
+std::vector<u32> TranslatePixelLoop() {
+  std::array<u32, 9> ucode{};
+  // loop_start i0, L3 and exec 2, 1.
+  ucode[0] = 3;
+  ucode[1] = (kLoopStart << 12) | ((2 | (1 << 12)) << 16);
+  ucode[2] = kExec << 28;
+  // loop_end i0, L1 and exec_end 2, 0. An exec address is never below the end of control flow.
+  ucode[3] = 1;
+  ucode[4] = (kLoopEnd << 12) | (2 << 16);
+  ucode[5] = kExecEnd << 28;
+  ucode[6] = 0b1111 << 16;
+  ucode[8] = (kMax << 24) | (u32{0b111} << 29);
+  return Translate(ucode);
+}
+
+/** Translates a vertex shader of one exec_end with vfetch_full r1.xyzw, r0.x, vf0 of 4 floats. */
+std::vector<u32> TranslateVertexFetch() {
+  constexpr u32 k32x4Float = std::to_underlying(rex::xenos::VertexFormat::k_32_32_32_32_FLOAT);
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12) | (0b01 << 16);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 12) | (1 << 19);
+  ucode[4] = 0b011'010'001'000 | (k32x4Float << 16);
+  ucode[5] = 4;
+  return Translate(ucode, rex::xenos::ShaderType::kVertex);
+}
+
+/** Counts the uint selects that keep a value or give 0 on an unsigned less than comparison. */
+u32 CountWordsBoundedTo0(const std::vector<u32>& words) {
+  constexpr u32 kOpTypeInt = 21;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpSelect = 169;
+  constexpr u32 kOpULessThan = 176;
+
+  std::set<u32> uint_types;
+  std::set<u32> uint_zeros;
+  std::set<u32> unsigned_less;
+  u32 bounded = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpTypeInt && words[i + 3] == 0) {
+      uint_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && count == 4 && uint_types.contains(words[i + 1]) &&
+               words[i + 3] == 0) {
+      uint_zeros.insert(words[i + 2]);
+    } else if (opcode == kOpULessThan) {
+      unsigned_less.insert(words[i + 2]);
+    } else if (opcode == kOpSelect && uint_types.contains(words[i + 1]) &&
+               unsigned_less.contains(words[i + 3]) && uint_zeros.contains(words[i + 5])) {
+      ++bounded;
+    }
+    i += count;
+  }
+  return bounded;
+}
+
+/**
+ * Returns the host sample mask bits that a 2x as 4x guest sample mask takes its sample 1 from: the
+ * offsets of the single bit extracts inserted at bit 1 of the mask.
+ */
+std::set<u32> SampleMask2xSample1Sources(const std::vector<u32>& words) {
+  constexpr u32 kOpTypeInt = 21;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpBitFieldInsert = 201;
+  constexpr u32 kOpBitFieldUExtract = 203;
+
+  std::set<u32> uint_types;
+  std::unordered_map<u32, u32> uint_constants;
+  std::unordered_map<u32, std::array<u32, 3>> extracts;
+  std::set<u32> sources;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpTypeInt && words[i + 3] == 0) {
+      uint_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && count == 4 && uint_types.contains(words[i + 1])) {
+      uint_constants[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpBitFieldUExtract) {
+      extracts[words[i + 2]] = {words[i + 3], words[i + 4], words[i + 5]};
+    } else if (opcode == kOpBitFieldInsert) {
+      const u32 base = words[i + 3];
+      const auto extract = extracts.find(words[i + 4]);
+      const auto offset = uint_constants.find(words[i + 5]);
+      const auto bits = uint_constants.find(words[i + 6]);
+      if (extract != extracts.end() && extract->second[0] == base &&
+          offset != uint_constants.end() && offset->second == 1 && bits != uint_constants.end() &&
+          bits->second == 31 && uint_constants.contains(extract->second[1]) &&
+          uint_constants.contains(extract->second[2]) && uint_constants[extract->second[2]] == 1) {
+        sources.insert(uint_constants[extract->second[1]]);
+      }
+    }
+    i += count;
+  }
+  return sources;
+}
+
+/**
+ * Reports whether every path from the start of the function that ends the fragment shader interlock
+ * passes through its begin first.
+ */
+bool InterlockBeginDominatesEnd(const std::vector<u32>& words) {
+  constexpr u32 kOpFunction = 54;
+  constexpr u32 kOpLabel = 248;
+  constexpr u32 kOpBranch = 249;
+  constexpr u32 kOpBranchConditional = 250;
+  constexpr u32 kOpSwitch = 251;
+  constexpr u32 kOpBeginInvocationInterlock = 5364;
+  constexpr u32 kOpEndInvocationInterlock = 5365;
+
+  struct Function {
+    u32 entry = 0;
+    std::unordered_map<u32, std::vector<u32>> successors;
+    u32 begin_block = 0;
+    u32 end_block = 0;
+    bool begin_before_end_in_block = false;
+  };
+  std::vector<Function> functions;
+  u32 label = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpFunction) {
+      functions.emplace_back();
+    } else if (opcode == kOpLabel && !functions.empty()) {
+      label = words[i + 1];
+      if (!functions.back().entry) {
+        functions.back().entry = label;
+      }
+    } else if (opcode == kOpBranch) {
+      functions.back().successors[label].push_back(words[i + 1]);
+    } else if (opcode == kOpBranchConditional) {
+      functions.back().successors[label].push_back(words[i + 2]);
+      functions.back().successors[label].push_back(words[i + 3]);
+    } else if (opcode == kOpSwitch) {
+      functions.back().successors[label].push_back(words[i + 2]);
+      for (u32 j = 4; j < count; j += 2) {
+        functions.back().successors[label].push_back(words[i + j]);
+      }
+    } else if (opcode == kOpBeginInvocationInterlock) {
+      functions.back().begin_block = label;
+    } else if (opcode == kOpEndInvocationInterlock) {
+      functions.back().end_block = label;
+      functions.back().begin_before_end_in_block = functions.back().begin_block == label;
+    }
+    i += count;
+  }
+  for (const Function& function : functions) {
+    if (!function.end_block) {
+      continue;
+    }
+    REQUIRE(function.begin_block);
+    if (function.begin_block == function.end_block) {
+      return function.begin_before_end_in_block;
+    }
+    // Look for the end's block without going through the begin's.
+    std::set<u32> visited{function.entry};
+    std::vector<u32> pending{function.entry};
+    while (!pending.empty()) {
+      const u32 block = pending.back();
+      pending.pop_back();
+      if (block == function.end_block) {
+        return false;
+      }
+      if (block == function.begin_block) {
+        continue;
+      }
+      if (const auto it = function.successors.find(block); it != function.successors.end()) {
+        for (u32 successor : it->second) {
+          if (visited.insert(successor).second) {
+            pending.push_back(successor);
+          }
+        }
+      }
+    }
+    return true;
+  }
+  FAIL("no interlock end");
+  return false;
+}
+
+struct PhiCheck {
+  /** Phi incoming values not defined in a block that dominates their incoming block. */
+  u32 undominated_incoming = 0;
+  /** Phi results nothing uses. */
+  u32 unused = 0;
+};
+
+/** Checks the phis of the module's functions, as spirv-val would for dominance. */
+PhiCheck CheckPhis(const std::vector<u32>& words) {
+  constexpr u32 kOpFunction = 54;
+  constexpr u32 kOpFunctionEnd = 56;
+  constexpr u32 kOpPhi = 245;
+  constexpr u32 kOpLabel = 248;
+  constexpr u32 kOpBranch = 249;
+  constexpr u32 kOpBranchConditional = 250;
+  constexpr u32 kOpSwitch = 251;
+  // Instructions in blocks with no result id.
+  static const std::set<u32> kNoResult = {8,   62,  63,  99,   218,  219,  224, 225,
+                                          228, 246, 247, 249,  250,  251,  252, 253,
+                                          254, 255, 317, 4416, 5364, 5365, 5380};
+
+  PhiCheck check;
+  std::unordered_map<u32, u32> uses;
+  struct Phi {
+    u32 result;
+    std::vector<std::pair<u32, u32>> incoming;
+  };
+  size_t i = 5;
+  while (i < words.size()) {
+    // One function: its blocks, their successors, where each id is defined, and its phis.
+    u32 entry = 0;
+    u32 label = 0;
+    std::vector<u32> blocks;
+    std::unordered_map<u32, std::vector<u32>> successors;
+    std::unordered_map<u32, u32> definition_block;
+    std::vector<Phi> phis;
+    bool in_function = false;
+    for (; i < words.size();) {
+      const u32 opcode = words[i] & 0xFFFF;
+      const u32 count = words[i] >> 16;
+      if (!count) {
+        i = words.size();
+        break;
+      }
+      for (u32 j = 1; j < count; ++j) {
+        ++uses[words[i + j]];
+      }
+      if (opcode == kOpFunction) {
+        in_function = true;
+      } else if (opcode == kOpFunctionEnd) {
+        i += count;
+        break;
+      } else if (in_function && opcode == kOpLabel) {
+        label = words[i + 1];
+        blocks.push_back(label);
+        if (!entry) {
+          entry = label;
+        }
+      } else if (in_function && label) {
+        if (opcode == kOpBranch) {
+          successors[label].push_back(words[i + 1]);
+        } else if (opcode == kOpBranchConditional) {
+          successors[label].push_back(words[i + 2]);
+          successors[label].push_back(words[i + 3]);
+        } else if (opcode == kOpSwitch) {
+          successors[label].push_back(words[i + 2]);
+          for (u32 j = 4; j < count; j += 2) {
+            successors[label].push_back(words[i + j]);
+          }
+        }
+        if (!kNoResult.contains(opcode) && count >= 3) {
+          definition_block.try_emplace(words[i + 2], label);
+        }
+        if (opcode == kOpPhi) {
+          Phi phi{words[i + 2], {}};
+          for (u32 j = 3; j + 1 < count; j += 2) {
+            phi.incoming.emplace_back(words[i + j], words[i + j + 1]);
+          }
+          phis.push_back(std::move(phi));
+        }
+      }
+      i += count;
+    }
+    if (!entry) {
+      continue;
+    }
+    // Iterative dominators: a block is dominated by itself and what dominates all predecessors.
+    std::unordered_map<u32, std::vector<u32>> predecessors;
+    for (const auto& [block, targets] : successors) {
+      for (u32 target : targets) {
+        predecessors[target].push_back(block);
+      }
+    }
+    const std::set<u32> all(blocks.begin(), blocks.end());
+    std::unordered_map<u32, std::set<u32>> dominators;
+    for (u32 block : blocks) {
+      dominators[block] = block == entry ? std::set<u32>{entry} : all;
+    }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (u32 block : blocks) {
+        if (block == entry || !predecessors.contains(block)) {
+          continue;
+        }
+        std::set<u32> common = all;
+        for (u32 predecessor : predecessors[block]) {
+          std::set<u32> kept;
+          for (u32 dominator : dominators[predecessor]) {
+            if (common.contains(dominator)) {
+              kept.insert(dominator);
+            }
+          }
+          common = std::move(kept);
+        }
+        common.insert(block);
+        if (common != dominators[block]) {
+          dominators[block] = std::move(common);
+          changed = true;
+        }
+      }
+    }
+    for (const Phi& phi : phis) {
+      for (const auto& [value, parent] : phi.incoming) {
+        const auto definition = definition_block.find(value);
+        if (definition != definition_block.end() &&
+            !dominators[parent].contains(definition->second)) {
+          ++check.undominated_incoming;
+        }
+      }
+    }
+    for (const Phi& phi : phis) {
+      // Its own result id counted once.
+      if (uses[phi.result] <= 1) {
+        ++check.unused;
+      }
+    }
+  }
+  return check;
+}
+
+/** Translates a pixel shader writing color 0, max oC0, r0, r0, for the interlock. */
+std::vector<u32> TranslateInterlockColor0(bool demote_to_helper_invocation) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 15) | (0b1111 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  return Translate(ucode, rex::xenos::ShaderType::kPixel, true, demote_to_helper_invocation);
+}
+
+/**
+ * Translates the pixel shader writing color 0, max oC0, r0, r0, for host render targets with RT0
+ * multiplied by the source alpha as the modification asks.
+ */
+std::vector<u32> TranslateColor0Premultiplied(bool color, bool alpha) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 15) | (0b1111 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  rex::gpu::SPIRVShaderTranslator::Features features(true);
+  rex::gpu::SPIRVShaderTranslator translator(features, true, true, false);
+  rex::gpu::SPIRVShader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
+                               std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, "");
+  rex::gpu::SPIRVShaderTranslator::Modification modification(
+      translator.GetDefaultPixelShaderModification(shader.GetDynamicAddressableRegisterCount(2)));
+  modification.pixel.rt0_premultiply_color_by_source_alpha = color;
+  modification.pixel.rt0_premultiply_alpha_by_source_alpha = alpha;
+  rex::gpu::Shader::Translation* translation = shader.GetOrCreateTranslation(modification.value);
+  REQUIRE(translator.TranslateAnalyzedShader(*translation));
+  const std::vector<rex::u8>& binary = translation->GetTranslatedBinary();
+  std::vector<u32> words(binary.size() / sizeof(u32));
+  std::memcpy(words.data(), binary.data(), words.size() * sizeof(u32));
+  return words;
+}
+
+u32 CountOpcode(const std::vector<u32>& words, spv::Op opcode) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size(); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == opcode) {
+      ++count;
+    }
+    if (!(words[i] >> 16)) {
+      break;
+    }
+  }
+  return count;
+}
+
+/** Returns the text of an OpName's string operand, which starts at word `first`. */
+std::string NameString(const std::vector<u32>& words, size_t first, size_t end) {
+  std::string name;
+  for (size_t i = first; i < end; ++i) {
+    for (u32 byte = 0; byte < 4; ++byte) {
+      const char c = static_cast<char>((words[i] >> (byte * 8)) & 0xFF);
+      if (!c) {
+        return name;
+      }
+      name.push_back(c);
+    }
+  }
+  return name;
+}
+
+u32 CountUnboundedRelativeAccesses(const std::vector<u32>& words) {
+  constexpr u32 kOpName = 5;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpAccessChain = 65;
+  constexpr u32 kOpSelect = 169;
+  constexpr u32 kOpULessThan = 176;
+
+  u32 registers = 0;
+  u32 float_constants = 0;
+  std::set<u32> constants;
+  std::set<u32> unsigned_less;
+  std::set<u32> bounded;
+  u32 unbounded = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpName) {
+      const std::string name = NameString(words, i + 2, i + count);
+      if (name == "xe_var_registers") {
+        registers = words[i + 1];
+      } else if (name == "xe_uniform_float_constants") {
+        float_constants = words[i + 1];
+      }
+    } else if (opcode == kOpConstant) {
+      constants.insert(words[i + 2]);
+    } else if (opcode == kOpULessThan) {
+      unsigned_less.insert(words[i + 2]);
+    } else if (opcode == kOpSelect && unsigned_less.contains(words[i + 3])) {
+      bounded.insert(words[i + 2]);
+    } else if (opcode == kOpAccessChain && count >= 5) {
+      size_t index_word = 0;
+      if (registers && words[i + 3] == registers) {
+        index_word = i + 4;
+      } else if (float_constants && words[i + 3] == float_constants && count >= 6) {
+        index_word = i + 5;
+      }
+      if (index_word && !constants.contains(words[index_word]) &&
+          !bounded.contains(words[index_word])) {
+        ++unbounded;
+      }
+    }
+    i += count;
+  }
+  return unbounded;
+}
+
+/** Returns max r[1 + aL], c[5 + a0], r[2 + aL] in one exec_end. */
+std::array<u32, 6> RelativeMaxUcode() {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = 1 | (1 << 6) | (0b1111 << 16);
+  ucode[4] = (u32{1} << 29) | (u32{1} << 31);
+  ucode[5] = ((2 | 0x40) << 8) | (5 << 16) | (kMax << 24) | (u32{1} << 29) | (u32{1} << 30);
+  return ucode;
+}
+
+/** Returns max to an export register, r0, r0 in one exec_end. */
+std::array<u32, 6> ExportMaxUcode(rex::xenos::ucode::ExportRegister export_register) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = std::to_underlying(export_register) | (1 << 15) | (0b1111 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  return ucode;
+}
+
+struct VectorSelectCheck {
+  /** Selects with a vector result type. */
+  u32 vector_selects = 0;
+  /** Vector selects whose condition is not a bool vector with the result's component count. */
+  u32 mismatched_conditions = 0;
+};
+
+/**
+ * Checks the condition of every select with a vector result, which before SPIR-V 1.4 must be a
+ * vector with the same component count.
+ */
+VectorSelectCheck CheckVectorSelects(const std::vector<u32>& words) {
+  constexpr u32 kOpTypeBool = 20;
+  constexpr u32 kOpTypeVector = 23;
+  constexpr u32 kOpSelect = 169;
+
+  std::set<u32> bool_types;
+  std::unordered_map<u32, u32> vector_component_counts;
+  std::unordered_map<u32, u32> bool_value_types;
+  VectorSelectCheck check;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpTypeBool) {
+      bool_types.insert(words[i + 1]);
+    } else if (opcode == kOpTypeVector) {
+      vector_component_counts[words[i + 1]] = words[i + 3];
+      if (bool_types.contains(words[i + 2])) {
+        bool_types.insert(words[i + 1]);
+      }
+    } else if (count >= 3 && bool_types.contains(words[i + 1])) {
+      bool_value_types[words[i + 2]] = words[i + 1];
+    }
+    if (opcode == kOpSelect) {
+      const auto result_count = vector_component_counts.find(words[i + 1]);
+      if (result_count != vector_component_counts.end()) {
+        ++check.vector_selects;
+        const auto condition_type = bool_value_types.find(words[i + 3]);
+        const auto condition_count = condition_type != bool_value_types.end()
+                                         ? vector_component_counts.find(condition_type->second)
+                                         : vector_component_counts.end();
+        if (condition_count == vector_component_counts.end() ||
+            condition_count->second != result_count->second) {
+          ++check.mismatched_conditions;
+        }
+      }
+    }
+    i += count;
+  }
+  return check;
+}
+
+/**
+ * Returns the members of the system constants block whose offset breaks the standard uniform
+ * buffer layout: scalars aligned to 4, two-component vectors to 8, three- and four-component
+ * vectors and arrays to 16, and array strides of 16.
+ */
+std::vector<std::string> MisalignedSystemConstants(const std::vector<u32>& words) {
+  constexpr u32 kOpMemberName = 6;
+  constexpr u32 kOpDecorate = 71;
+  constexpr u32 kOpMemberDecorate = 72;
+  constexpr u32 kOpTypeInt = 21;
+  constexpr u32 kOpTypeFloat = 22;
+  constexpr u32 kOpTypeVector = 23;
+  constexpr u32 kOpTypeArray = 28;
+  constexpr u32 kOpTypeStruct = 30;
+  constexpr u32 kDecorationArrayStride = 6;
+  constexpr u32 kDecorationOffset = 35;
+
+  // Base alignment and array stride of each type.
+  std::unordered_map<u32, u32> alignment;
+  std::unordered_map<u32, u32> array_stride;
+  std::unordered_map<u32, std::unordered_map<u32, u32>> member_offsets;
+  std::unordered_map<u32, std::unordered_map<u32, std::string>> member_names;
+  std::unordered_map<u32, std::vector<u32>> struct_members;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpMemberName) {
+      member_names[words[i + 1]][words[i + 2]] = NameString(words, i + 3, i + count);
+    } else if (opcode == kOpDecorate && words[i + 2] == kDecorationArrayStride) {
+      array_stride[words[i + 1]] = words[i + 3];
+    } else if (opcode == kOpMemberDecorate && words[i + 3] == kDecorationOffset) {
+      member_offsets[words[i + 1]][words[i + 2]] = words[i + 4];
+    } else if (opcode == kOpTypeInt || opcode == kOpTypeFloat) {
+      alignment[words[i + 1]] = 4;
+    } else if (opcode == kOpTypeVector) {
+      alignment[words[i + 1]] = words[i + 3] == 2 ? 8 : 16;
+    } else if (opcode == kOpTypeArray) {
+      alignment[words[i + 1]] = 16;
+    } else if (opcode == kOpTypeStruct) {
+      struct_members[words[i + 1]].assign(words.begin() + static_cast<std::ptrdiff_t>(i + 2),
+                                          words.begin() + static_cast<std::ptrdiff_t>(i + count));
+    }
+    i += count;
+  }
+  std::vector<std::string> misaligned;
+  for (const auto& [struct_id, members] : struct_members) {
+    if (!member_names[struct_id].contains(0) || member_names[struct_id][0] != "flags" ||
+        !member_offsets.contains(struct_id)) {
+      continue;
+    }
+    for (u32 member = 0; member < members.size(); ++member) {
+      const u32 type = members[member];
+      const u32 offset = member_offsets[struct_id][member];
+      const bool bad_stride = array_stride.contains(type) && array_stride[type] % 16 != 0;
+      if (offset % alignment[type] != 0 || bad_stride) {
+        misaligned.push_back(member_names[struct_id][member]);
+      }
+    }
+  }
+  return misaligned;
+}
+
+struct LoopStartBranch {
+  bool found = false;
+  bool pushes_before_branch = false;
+  bool pushes_anywhere = false;
+};
+
+/**
+ * Finds the block that branches on whether a loop's count, extracted from its loop constant, is
+ * 0, and whether that block stores to the loop count or aL stack before branching.
+ */
+LoopStartBranch FindLoopStartBranch(const std::vector<u32>& words) {
+  constexpr u32 kOpName = 5;
+  constexpr u32 kOpTypeInt = 21;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpStore = 62;
+  constexpr u32 kOpIEqual = 170;
+  constexpr u32 kOpBitFieldUExtract = 203;
+  constexpr u32 kOpLabel = 248;
+  constexpr u32 kOpBranchConditional = 250;
+
+  std::set<u32> loop_stacks;
+  std::set<u32> uint_types;
+  std::set<u32> uint_zeros;
+  std::set<u32> extracts;
+  std::set<u32> count_is_zero;
+  LoopStartBranch result;
+  bool block_pushes = false;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpName) {
+      const std::string name = NameString(words, i + 2, i + count);
+      if (name == "xe_var_loop_count" || name == "xe_var_loop_address") {
+        loop_stacks.insert(words[i + 1]);
+      }
+    } else if (opcode == kOpTypeInt && words[i + 3] == 0) {
+      uint_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && count == 4 && uint_types.contains(words[i + 1]) &&
+               words[i + 3] == 0) {
+      uint_zeros.insert(words[i + 2]);
+    } else if (opcode == kOpBitFieldUExtract) {
+      extracts.insert(words[i + 2]);
+    } else if (opcode == kOpIEqual && extracts.contains(words[i + 3]) &&
+               uint_zeros.contains(words[i + 4])) {
+      count_is_zero.insert(words[i + 2]);
+    } else if (opcode == kOpLabel) {
+      block_pushes = false;
+    } else if (opcode == kOpStore && loop_stacks.contains(words[i + 1])) {
+      block_pushes = true;
+      result.pushes_anywhere = true;
+    } else if (opcode == kOpBranchConditional && count_is_zero.contains(words[i + 1])) {
+      result.found = true;
+      result.pushes_before_branch |= block_pushes;
+    }
+    i += count;
+  }
+  return result;
+}
+
+/**
+ * Reports whether the module selects 1.0 or 0.0 on the condition of a branch to a demote to
+ * helper invocation, the value a kill writes.
+ */
+bool SelectsKillCondition(const std::vector<u32>& words) {
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpSelect = 169;
+  constexpr u32 kOpLabel = 248;
+  constexpr u32 kOpBranchConditional = 250;
+  constexpr u32 kOpDemoteToHelperInvocation = 5380;
+
+  std::unordered_map<u32, u32> constant_bits;
+  std::unordered_map<u32, u32> branch_condition_by_true_label;
+  std::set<u32> demote_labels;
+  std::vector<std::array<u32, 3>> selects;
+  u32 label = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpConstant && count == 4) {
+      constant_bits[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpLabel) {
+      label = words[i + 1];
+    } else if (opcode == kOpBranchConditional) {
+      branch_condition_by_true_label[words[i + 2]] = words[i + 1];
+    } else if (opcode == kOpDemoteToHelperInvocation) {
+      demote_labels.insert(label);
+    } else if (opcode == kOpSelect) {
+      selects.push_back({words[i + 3], words[i + 4], words[i + 5]});
+    }
+    i += count;
+  }
+
+  std::set<u32> kill_conditions;
+  for (u32 demote_label : demote_labels) {
+    if (auto it = branch_condition_by_true_label.find(demote_label);
+        it != branch_condition_by_true_label.end()) {
+      kill_conditions.insert(it->second);
+    }
+  }
+  REQUIRE_FALSE(kill_conditions.empty());
+  for (const auto& [condition, if_true, if_false] : selects) {
+    if (kill_conditions.contains(condition) && constant_bits.contains(if_true) &&
+        constant_bits.contains(if_false) && constant_bits[if_true] == std::bit_cast<u32>(1.0f) &&
+        constant_bits[if_false] == std::bit_cast<u32>(0.0f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A scalar kill writes 1 when it kills and 0 when it doesn't", "[gpu]") {
+  // kills_eq r1.x, r0.w
+  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
+  CHECK(SelectsKillCondition(
+      TranslatePixelAlu({(1 << 8) | (0b0001 << 20) | (kKillsEq << 26), 0, u32{1} << 29})));
+}
+
+REX_TEST_CASE("A vector kill writes 1 when it kills and 0 when it doesn't", "[gpu]") {
+  // kill_eq r1.x, r0, r1
+  constexpr u32 kKillEq = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kKillEq);
+  CHECK(SelectsKillCondition(TranslatePixelAlu(
+      {1 | (0b0001 << 16), 0, (1 << 8) | (kKillEq << 24) | (u32{1} << 30) | (u32{1} << 31)})));
+}
+
+REX_TEST_CASE("A loop start skips a loop with a count of 0 before it pushes the loop stacks",
+              "[gpu]") {
+  const LoopStartBranch branch = FindLoopStartBranch(TranslatePixelLoop());
+  REQUIRE(branch.found);
+  CHECK(branch.pushes_anywhere);
+  CHECK_FALSE(branch.pushes_before_branch);
+}
+
+REX_TEST_CASE("Vertex fetch words outside the fetch constant's buffer read 0", "[gpu]") {
+  CHECK(CountWordsBoundedTo0(TranslateVertexFetch()) == 4);
+}
+
+REX_TEST_CASE("2x MSAA emulated as 4x takes guest sample 1 from host sample 3", "[gpu]") {
+  // An empty pixel shader, exec_end 1, 0, translated for the fragment shader interlock.
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1;
+  ucode[1] = kExecEnd << 12;
+  CHECK(SampleMask2xSample1Sources(Translate(ucode, rex::xenos::ShaderType::kPixel, true)) ==
+        std::set<u32>{3});
+}
+
+REX_TEST_CASE("A pixel that may be killed begins the interlock before its depth test", "[gpu]") {
+  // Exporting depth moves the depth test after the shader, and kills_eq can kill the pixel:
+  // max oDepth.x, r0, r0 + kills_eq r0.w.
+  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
+  constexpr u32 kDepth = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSDepth);
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = kDepth | (1 << 15) | (0b0001 << 16) | (kKillsEq << 26);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  CHECK(InterlockBeginDominatesEnd(Translate(ucode, rex::xenos::ShaderType::kPixel, true)));
+}
+
+REX_TEST_CASE("The interlock sample mask after alpha to coverage is defined on every path",
+              "[gpu]") {
+  CHECK(CheckPhis(TranslateInterlockColor0(false)).undominated_incoming == 0);
+  CHECK(CheckPhis(TranslateInterlockColor0(true)).undominated_incoming == 0);
+}
+
+REX_TEST_CASE("Alpha to coverage changes the interlock sample mask with demote to helper",
+              "[gpu]") {
+  CHECK(CheckPhis(TranslateInterlockColor0(true)).unused == 0);
+}
+
+REX_TEST_CASE("Relative register and constant indices are bounded before they index", "[gpu]") {
+  for (rex::xenos::ShaderType type :
+       {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
+    CHECK(CountUnboundedRelativeAccesses(Translate(RelativeMaxUcode(), type)) == 0);
+  }
+}
+
+REX_TEST_CASE("Vector selects take a condition with the same component count in SPIR-V 1.0",
+              "[gpu]") {
+  using rex::gpu::Shader;
+  using rex::xenos::ShaderType;
+  using rex::xenos::ucode::ExportRegister;
+  rex::gpu::SPIRVShaderTranslator::Features features(false);
+  features.vertex_pipeline_stores_and_atomics = true;
+  const std::array<std::pair<const char*, std::vector<u32>>, 4> modules = {{
+      {"relative operands in a vertex shader",
+       Translate(features, RelativeMaxUcode(), ShaderType::kVertex)},
+      {"relative operands in a pixel shader",
+       Translate(features, RelativeMaxUcode(), ShaderType::kPixel)},
+      {"rectangle list vertex loop",
+       Translate(features, ExportMaxUcode(ExportRegister::kVSInterpolator0), ShaderType::kVertex,
+                 false, Shader::HostVertexShaderType::kRectangleListAsTriangleStrip, 0b1)},
+      {"memory export",
+       Translate(features, ExportMaxUcode(ExportRegister::kExportData0), ShaderType::kVertex)},
+  }};
+  for (const auto& [name, words] : modules) {
+    INFO(name);
+    const VectorSelectCheck check = CheckVectorSelects(words);
+    CHECK(check.vector_selects != 0);
+    CHECK(check.mismatched_conditions == 0);
+  }
+}
+
+REX_TEST_CASE("The system constants follow the standard uniform buffer layout", "[gpu]") {
+  // exec_end with no instructions, as a vertex and as a pixel shader.
+  std::array<u32, 3> ucode{};
+  ucode[0] = 1;
+  ucode[1] = kExecEnd << 12;
+  for (rex::xenos::ShaderType type :
+       {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
+    const std::vector<std::string> misaligned = MisalignedSystemConstants(Translate(ucode, type));
+    CAPTURE(misaligned);
+    CHECK(misaligned.empty());
+  }
+}
+
+REX_TEST_CASE("RT0 output is multiplied by the source alpha for a MIN or MAX source factor",
+              "[gpu]") {
+  const u32 plain = CountOpcode(TranslateColor0Premultiplied(false, false), spv::OpFMul);
+  CHECK(CountOpcode(TranslateColor0Premultiplied(true, false), spv::OpFMul) == plain + 3);
+  CHECK(CountOpcode(TranslateColor0Premultiplied(false, true), spv::OpFMul) == plain + 1);
+  CHECK(CountOpcode(TranslateColor0Premultiplied(true, true), spv::OpFMul) == plain + 4);
+}

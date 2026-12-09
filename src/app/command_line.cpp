@@ -4,9 +4,13 @@
 #include <array>
 #include <cctype>
 #include <format>
+#include <string>
 #include <string_view>
+#include <tuple>
+#include <vector>
 
 #include <rex/logging/log_category.h>
+#include <rex/platform/process.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
 
@@ -19,10 +23,12 @@ struct Flag {
   std::string_view setting;
 };
 
-constexpr std::array<Flag, 7> kFlags = {{
+constexpr std::array<Flag, 9> kFlags = {{
     {"modules", ""},
     {"game_data_root", "title.game_root"},
     {"user_data_root", "app.user_root"},
+    {"game_vfs_overlay", "title.game_vfs_overlay"},
+    {"game_vfs_write_overlay", "title.game_vfs_write_overlay"},
     {"update_data_root", "title.update_root"},
     {"cache_root", "app.cache_root"},
     {"metadata_root", "title.metadata_root"},
@@ -53,7 +59,43 @@ bool IsSettingName(std::string_view name) {
   return true;
 }
 
+std::string EnvironmentName(std::string_view name) {
+  std::string out = "REX_";
+  for (char c : name) {
+    out += (c == '.') ? '_' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  }
+  return out;
+}
+
 }  // namespace
+
+void ApplyEarlySettings(const CLIArgList& args) {
+  const std::vector<SettingBase*> registered = REX_SETTINGS().Enumerate();
+  for (SettingBase* setting : registered) {
+    if (auto env = platform::GetEnvironmentValue(EnvironmentName(setting->GetName()))) {
+      std::ignore = setting->SetText(SettingLayer::kDefault, *env);
+    }
+  }
+  for (const CLIOption& option : args.GetOptions()) {
+    std::string_view name = option.name;
+    const bool negated = name.starts_with("no-");
+    if (negated) {
+      name.remove_prefix(3);
+    }
+    const auto found = std::ranges::find_if(
+        registered, [name](const SettingBase* setting) { return setting->GetName() == name; });
+    if (found == registered.end()) {
+      continue;
+    }
+    if (negated) {
+      if ((*found)->GetType() == SettingType::kBool) {
+        std::ignore = (*found)->SetText(SettingLayer::kDefault, "false");
+      }
+    } else {
+      std::ignore = (*found)->SetText(SettingLayer::kDefault, option.value.value_or("true"));
+    }
+  }
+}
 
 void ParseCommandLine(const CLIArgList& args, std::span<const CLIAction> actions,
                       std::vector<CLIActionHit>* hits) {

@@ -140,7 +140,8 @@ class REX_UI_API UISettings final : public SettingOwner {
               kRequiresRestart);
   REX_SETTING(f64, video_mode_refresh_rate, 60.0, "Refresh rate the title sees", Range{24.0, 240.0},
               kRequiresRestart);
-  REX_SETTING(f64, cursor_timeout, 0.0, "Seconds before an idle cursor hides, 0 never hides",
+  REX_SETTING(f64, cursor_timeout, 0.0,
+              "Seconds before an idle cursor hides. When 0, the cursor never hides",
               Range{0.0, 3600.0});
 };
 
@@ -152,7 +153,7 @@ class REX_UI_API UISettings final : public SettingOwner {
  * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
  * safe everywhere.
  */
-REX_DECLARE_INTERFACE(IUISystem, 5)
+REX_DECLARE_INTERFACE(IUISystem, 6)
 /** Returns the player's UI settings. */
   virtual UISettings& GetSettings() = 0;
 
@@ -183,6 +184,13 @@ REX_DECLARE_INTERFACE(IUISystem, 5)
   [[nodiscard]] virtual Result<NativeWindow> GetNativeWindow() const = 0;
 
   virtual void RaiseWindow() = 0;
+
+  /**
+   * Sizes the window from the ui.window_*, ui.resolution and ui.video_mode_* settings again,
+   * even when they hold the size the window last took from them. Does nothing without a window.
+   * Any thread.
+   */
+  virtual void ApplyWindowSize() = 0;
 
   /** Reports whether the caller is on the UI thread. Any thread. */
   virtual bool IsUIThread() const = 0;

@@ -9,11 +9,22 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+#include <limits>
+#include <optional>
+#include <string>
+#include <vector>
+
 #include <rex/filesystem/file_system_error.h>
 #include <rex/filesystem/file_stat.h>
 #include <rex/filesystem/file_open.h>
 #include <rex/filesystem/file.h>
 #include <rex/filesystem/file_system.h>
+#include <rex/filesystem/stfs.h>
+#include <rex/string/path.h>
+#include <rex/string/text.h>
 #include <rex/logging/log_category.h>
 #include "kernel/categories.h"
 #include <rex/memory.h>
@@ -88,10 +99,58 @@ static bool IsErrorStatus(X_STATUS status) {
   return (status & 0xC0000000) == 0xC0000000;
 }
 
-static bool QueueCompletionAPC(u32 apc_routine, u32 apc_context, u32 io_status_block,
-                               X_STATUS result) {
+/**
+ * True when an asynchronous read or write that reached the file returns X_STATUS_PENDING, with its
+ * result in the status block and its event set. The STFS driver queues every request, so on an
+ * STFS device each status of the file operation is pending. Elsewhere only an unbuffered request
+ * that succeeds is pending.
+ *
+ * @param file The file the request was made on.
+ * @param result The status the file operation completed with.
+ * @return True when the call returns X_STATUS_PENDING.
+ */
+static bool CompletesPending(const FileObject& file, X_STATUS result) {
+  if (file.is_synchronous) {
+    return false;
+  }
+  if (file.is_stfs) {
+    return true;
+  }
+  return file.is_unbuffered && !IsErrorStatus(result);
+}
+
+/**
+ * True when the handle was opened with one of the data access bits a read or a write needs.
+ *
+ * @param file The file the request was made on.
+ * @param data The data access bits the request needs.
+ * @return True when the access of the handle holds one of the bits in data.
+ */
+static bool GrantsAccess(const FileObject& file, filesystem::Access data) {
+  return (file.file->GetAccess() & data) != filesystem::Access::kNone;
+}
+
+/**
+ * True when a file is on a mount that the console serves through its STFS driver.
+ *
+ * @param file_system The file system that opened the file.
+ * @param file The opened file.
+ * @return True when the mount of the file holds MountFlags::kSTFS.
+ */
+static bool IsOnSTFSDevice(const filesystem::IFileSystem& file_system,
+                           const filesystem::IFile& file) {
+  const filesystem::FileStat info = file.GetInfo();
+  for (const filesystem::MountEntry& mount : file_system.GetMounts()) {
+    if (rex::string::utf8_join_guest_paths(mount.path, info.path) == info.absolute_path) {
+      return HasFlags(mount.flags, filesystem::MountFlags::kSTFS);
+    }
+  }
+  return false;
+}
+
+static bool QueueCompletionAPC(u32 apc_routine, u32 apc_context, u32 io_status_block) {
   const u32 routine = apc_routine & ~3u;
-  if (!routine || IsErrorStatus(result)) {
+  if (!routine) {
     return false;
   }
   KernelThread::GetCallingThread()->EnqueueAPC(routine, apc_context, io_status_block, 0);
@@ -161,6 +220,7 @@ u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
     bool synchronous = (create_options & CreateOptions::kFileSynchronousIOAlert) ||
                        (create_options & CreateOptions::kFileSynchronousIONonAlert);
     const bool unbuffered = (create_options & CreateOptions::kFileNoIntermediateBuffering) != 0;
+    const bool stfs = IsOnSTFSDevice(*kernel::GetCurrentState().GetFileSystem(), *opened->file);
     auto added = kernel::GetCurrent().GetObjectTable().AddFile(std::move(opened->file), synchronous,
                                                                unbuffered);
     if (added) {
@@ -168,6 +228,9 @@ u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
       if (auto file = kernel::GetCurrent().GetObjectTable().Get(handle)) {
         InitializeFileObject(file.GetGuestAddress(), create_options,
                              root_file ? root_file.GetGuestAddress() : 0);
+      }
+      if (auto file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(handle)) {
+        file->is_stfs = stfs;
       }
     }
     result = ToXStatus(added);
@@ -228,6 +291,7 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_p
       byte_offset_ptr ? static_cast<i64>(byte_offset) : -1);
   X_STATUS result = X_STATUS_SUCCESS;
   bool apc_queued = false;
+  bool pending = false;
 
   bool signal_event = false;
   auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(event_handle);
@@ -238,6 +302,8 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_p
   auto file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(file_handle);
   if (!file) {
     result = X_STATUS_INVALID_HANDLE;
+  } else if (!GrantsAccess(*file, filesystem::Access::kReadData)) {
+    result = X_STATUS_ACCESS_DENIED;
   }
 
   if (XSUCCEEDED(result)) {
@@ -245,8 +311,9 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_p
     result = file->Read(kernel::GetCurrent(), buffer.GetGuestAddress(), buffer_length,
                         byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : -1, &bytes_read,
                         apc_context.GetGuestAddress());
+    pending = CompletesPending(*file, result);
 
-    if (!IsErrorStatus(result)) {
+    if (!IsErrorStatus(result) || pending) {
       if (io_status_block) {
         io_status_block->status = result;
         io_status_block->information = bytes_read;
@@ -254,7 +321,7 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_p
 
       apc_queued =
           QueueCompletionAPC(static_cast<u32>(apc_routine_ptr), apc_context.GetGuestAddress(),
-                             io_status_block.GetGuestAddress(), result);
+                             io_status_block.GetGuestAddress());
 
       // Signal the event only after the info is written.
       signal_event = true;
@@ -280,7 +347,7 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_p
         "{:#x} (apc_requested={}, apc_queued={})",
         result, apc_requested, apc_queued);
   }
-  if (signal_event && file->is_unbuffered && !file->is_synchronous) {
+  if (pending) {
     return X_STATUS_PENDING;
   }
   return result;
@@ -290,6 +357,7 @@ u32 NtReadFileScatter_entry(u32 file_handle, u32 event_handle, MappedVoid apc_ro
                             MappedVoid apc_context, GuestPtrT<X_IO_STATUS_BLOCK> io_status_block,
                             MappedU32 segment_array, u32 length, MappedU64 byte_offset_ptr) {
   X_STATUS result = X_STATUS_SUCCESS;
+  bool pending = false;
 
   bool signal_event = false;
   auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(event_handle);
@@ -300,6 +368,8 @@ u32 NtReadFileScatter_entry(u32 file_handle, u32 event_handle, MappedVoid apc_ro
   auto file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(file_handle);
   if (!file) {
     result = X_STATUS_INVALID_HANDLE;
+  } else if (!GrantsAccess(*file, filesystem::Access::kReadData)) {
+    result = X_STATUS_ACCESS_DENIED;
   }
 
   if (XSUCCEEDED(result)) {
@@ -307,15 +377,16 @@ u32 NtReadFileScatter_entry(u32 file_handle, u32 event_handle, MappedVoid apc_ro
     result = file->ReadScatter(kernel::GetCurrent(), segment_array.GetGuestAddress(), length,
                                byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : -1,
                                &bytes_read, apc_context.GetGuestAddress());
+    pending = CompletesPending(*file, result);
 
-    if (!IsErrorStatus(result)) {
+    if (!IsErrorStatus(result) || pending) {
       if (io_status_block) {
         io_status_block->status = result;
         io_status_block->information = bytes_read;
       }
 
       QueueCompletionAPC(static_cast<u32>(apc_routine_ptr), apc_context.GetGuestAddress(),
-                         io_status_block.GetGuestAddress(), result);
+                         io_status_block.GetGuestAddress());
 
       // Signal the event only after the info is written.
       signal_event = true;
@@ -326,7 +397,7 @@ u32 NtReadFileScatter_entry(u32 file_handle, u32 event_handle, MappedVoid apc_ro
     ev->Set();
   }
 
-  if (signal_event && file->is_unbuffered && !file->is_synchronous) {
+  if (pending) {
     return X_STATUS_PENDING;
   }
 
@@ -337,6 +408,7 @@ u32 NtWriteFile_entry(u32 file_handle, u32 event_handle, u32 apc_routine, Mapped
                       GuestPtrT<X_IO_STATUS_BLOCK> io_status_block, MappedVoid buffer,
                       u32 buffer_length, MappedU64 byte_offset_ptr) {
   X_STATUS result = X_STATUS_SUCCESS;
+  bool pending = false;
 
   bool signal_event = false;
   auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(event_handle);
@@ -347,6 +419,9 @@ u32 NtWriteFile_entry(u32 file_handle, u32 event_handle, u32 apc_routine, Mapped
   auto file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(file_handle);
   if (!file) {
     result = X_STATUS_INVALID_HANDLE;
+  } else if (!GrantsAccess(*file,
+                           filesystem::Access::kWriteData | filesystem::Access::kAppendData)) {
+    result = X_STATUS_ACCESS_DENIED;
   }
 
   if (XSUCCEEDED(result)) {
@@ -354,15 +429,16 @@ u32 NtWriteFile_entry(u32 file_handle, u32 event_handle, u32 apc_routine, Mapped
     result = file->Write(kernel::GetCurrent(), buffer.GetGuestAddress(), buffer_length,
                          byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : -1, &bytes_written,
                          apc_context.GetGuestAddress());
+    pending = CompletesPending(*file, result);
 
-    if (!IsErrorStatus(result)) {
+    if (!IsErrorStatus(result) || pending) {
       if (io_status_block) {
         io_status_block->status = result;
         io_status_block->information = bytes_written;
       }
 
       QueueCompletionAPC(apc_routine, apc_context.GetGuestAddress(),
-                         io_status_block.GetGuestAddress(), result);
+                         io_status_block.GetGuestAddress());
 
       // Signal the event only after the info is written.
       signal_event = true;
@@ -373,7 +449,7 @@ u32 NtWriteFile_entry(u32 file_handle, u32 event_handle, u32 apc_routine, Mapped
     ev->Set();
   }
 
-  if (signal_event && file->is_unbuffered && !file->is_synchronous) {
+  if (pending) {
     return X_STATUS_PENDING;
   }
 
@@ -555,7 +631,7 @@ u32 NtQueryDirectoryFile_entry(u32 file_handle, u32 event_handle, u32 apc_routin
       ev->Set();
     }
     QueueCompletionAPC(apc_routine, apc_context.GetGuestAddress(),
-                       io_status_block.GetGuestAddress(), result);
+                       io_status_block.GetGuestAddress());
   }
 
   return result;
@@ -665,9 +741,45 @@ struct X_DISK_CACHE_PARTITION {
 };
 REX_STATIC_ASSERT_SIZE(X_DISK_CACHE_PARTITION, 0x10);
 
+/** Parameter block of StfsCreateDevice. */
+struct X_STFS_CREATE_PARAMETERS {
+  X_ANSI_STRING device_name;                   /**< The device path to create. */
+  be_u64 block_size;                           /**< 0x1000. */
+  be_u64 volume_size;                          /**< Bytes of the backing partition. */
+  be_u32 backing_file;                         /**< Handle of the raw partition. */
+  filesystem::STFSVolumeDescriptor descriptor; /**< All zero for a new volume. */
+  be_u32 cache_buffer;                         /**< Guest address of the block cache. */
+  be_u32 unk_44;
+  be_u32 device_object; /**< Receives the device object. */
+  be_u32 unk_4c;
+  u8 cache_page_count;
+  u8 unk_51;
+  u8 unk_52;
+  u8 pad_53[5];
+};
+REX_STATIC_ASSERT_SIZE(X_STFS_CREATE_PARAMETERS, 0x58);
+static_assert(offsetof(X_STFS_CREATE_PARAMETERS, backing_file) == 0x18);
+static_assert(offsetof(X_STFS_CREATE_PARAMETERS, descriptor) == 0x1C);
+static_assert(offsetof(X_STFS_CREATE_PARAMETERS, cache_buffer) == 0x40);
+static_assert(offsetof(X_STFS_CREATE_PARAMETERS, device_object) == 0x48);
+static_assert(offsetof(X_STFS_CREATE_PARAMETERS, cache_page_count) == 0x50);
+
+// NOLINTNEXTLINE(performance-enum-size): cast from the raw guest code, a u8 base truncates it
+enum class STFSControlCode : u32 {
+  kLock = 0,
+  kUnlock = 1,
+  kFlush = 2,
+  kBuildDescriptor = 3,
+  kCommit = 4,
+  kReserved5 = 5,
+};
+
+constexpr u32 kSTFSDescriptorBlockSize = 0x1000;
+constexpr size_t kSTFSSerialSize = sizeof(be_u64);
+
 /**
- * Answers only the disk geometry and partition requests of XMountUtilityDrive cache mounting, which
- * validates the returned values.
+ * Returns the disk geometry and the partition size of the volume a file handle is on. Every other
+ * control code is unsupported.
  *
  * @param handle The file handle.
  * @param event_handle The event to signal on completion, or 0.
@@ -684,15 +796,19 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
                                 [[maybe_unused]] MappedVoid input_buffer,
                                 [[maybe_unused]] u32 input_buffer_len, MappedVoid output_buffer,
                                 u32 output_buffer_len) {
-  const auto file = kernel::GetCurrent().GetObjectTable().Get(handle);
-  if (!file) {
+  auto& table = kernel::GetCurrent().GetObjectTable();
+  if (!table.Get(handle)) {
     return X_STATUS_INVALID_HANDLE;
   }
-  if (file.GetType() != ObjectType::kFile) {
+  const auto file = table.Get<FileObject>(handle);
+  if (!file) {
     return X_STATUS_OBJECT_TYPE_MISMATCH;
   }
 
-  const u32 cache_size = 0xFF000;
+  const filesystem::VolumeStat volume = file->file->GetVolume();
+  const u32 bytes_per_sector = volume.bytes_per_sector;
+  const u64 volume_bytes =
+      u64{volume.total_allocation_units} * volume.sectors_per_allocation_unit * bytes_per_sector;
 
   constexpr u32 kXIOCTLDiskGetDriveGeometry = 0x70000;
   constexpr u32 kXIOCTLDiskGetPartitionInfo = 0x74004;
@@ -704,8 +820,11 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
       return X_STATUS_BUFFER_TOO_SMALL;
     }
     auto* geometry = output_buffer.As<X_DISK_CACHE_GEOMETRY*>();
-    geometry->sector_count = cache_size / 512;
-    geometry->sector_size = 512;
+    geometry->sector_count = bytes_per_sector
+                                 ? static_cast<u32>(std::min<u64>(volume_bytes / bytes_per_sector,
+                                                                  std::numeric_limits<u32>::max()))
+                                 : 0;
+    geometry->sector_size = bytes_per_sector;
     information = sizeof(X_DISK_CACHE_GEOMETRY);
   } else if (io_control_code == kXIOCTLDiskGetPartitionInfo) {
     if (output_buffer_len < 0x10) {
@@ -714,7 +833,7 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
     }
     auto* partition = output_buffer.As<X_DISK_CACHE_PARTITION*>();
     partition->start_offset = 0;
-    partition->length = cache_size;
+    partition->length = volume_bytes;
     information = sizeof(X_DISK_CACHE_PARTITION);
   } else {
     REX_KERNEL_STUB("NtDeviceIoControlFile(0x{:X})", static_cast<u32>(io_control_code));
@@ -732,7 +851,7 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
   if (auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(event_handle)) {
     ev->Set();
   }
-  QueueCompletionAPC(apc_routine, apc_context, io_status_block, X_STATUS_SUCCESS);
+  QueueCompletionAPC(apc_routine, apc_context, io_status_block);
   return X_STATUS_SUCCESS;
 }
 
@@ -763,8 +882,15 @@ u32 IoCreateDevice_entry([[maybe_unused]] u32 device_struct, [[maybe_unused]] u3
   return X_STATUS_SUCCESS;
 }
 
+/** Checks the file handle. The mounts hold no cached copy of a volume to write back. */
 u32 IoDismountVolumeByFileHandle_entry(u32 handle) {
-  REX_KERNEL_STUB("IoDismountVolumeByFileHandle({:#x})", static_cast<u32>(handle));
+  auto& table = kernel::GetCurrent().GetObjectTable();
+  if (!table.Get(handle)) {
+    return X_STATUS_INVALID_HANDLE;
+  }
+  if (!table.Get<FileObject>(handle)) {
+    return X_STATUS_OBJECT_TYPE_MISMATCH;
+  }
   return X_STATUS_SUCCESS;
 }
 
@@ -784,19 +910,222 @@ u32 IoSynchronousDeviceIoControlRequest_entry(u32 ioctl, [[maybe_unused]] Mapped
   return X_STATUS_SUCCESS;
 }
 
-u32 StfsCreateDevice_entry([[maybe_unused]] MappedVoid device_object, [[maybe_unused]] u32 flags,
-                           [[maybe_unused]] MappedU32 out_device) {
-  REX_KERNEL_STUB("StfsCreateDevice");
+/**
+ * Creates an STFS device over a cache partition. The device name is a memory mount flagged kSTFS,
+ * separate from the files of the partition, and no STFS structure is written to the raw bytes. A
+ * later create for the same partition under another name links that name to the device mount.
+ *
+ * @param parameters The parameter block, an X_STFS_CREATE_PARAMETERS.
+ * @param length The size of the parameter block in bytes.
+ * \return The status. A descriptor that this runtime did not issue fails, and the caller formats
+ *         by calling again with a zero descriptor.
+ */
+u32 StfsCreateDevice_entry(MappedVoid parameters, u32 length, [[maybe_unused]] MappedU32 unused) {
+  if (!parameters || !parameters.GetGuestAddress() || length != sizeof(X_STFS_CREATE_PARAMETERS)) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto* block = parameters.As<X_STFS_CREATE_PARAMETERS*>();
+  auto& table = kernel::GetCurrent().GetObjectTable();
+  filesystem::IFileSystem* file_system = kernel::GetCurrentState().GetFileSystem();
+  STFSDeviceRegistry& devices = kernel::GetCurrentState().GetSTFSDevices();
+
+  std::string volume_path;
+  {
+    const auto backing = table.Get<FileObject>(block->backing_file);
+    if (!backing) {
+      return X_STATUS_INVALID_HANDLE;
+    }
+    const filesystem::FileStat info = backing->file->GetInfo();
+    const std::vector<filesystem::MountEntry> mounts = file_system->GetMounts();
+    const bool memory_volume =
+        info.path.empty() && std::ranges::any_of(mounts, [&](const filesystem::MountEntry& mount) {
+          return mount.type == filesystem::ProviderType::kMemory &&
+                 rex::string::utf8_equal_case(mount.path, info.absolute_path);
+        });
+    if (!memory_volume) {
+      return X_STATUS_INVALID_PARAMETER;
+    }
+    volume_path = info.absolute_path;
+  }
+
+  if (auto locked = file_system->LockMount(volume_path); !locked) {
+    return ToXStatus(locked.error());
+  }
+  const ScopeGuard unlock([file_system, &volume_path] {
+    if (auto unlocked = file_system->UnlockMount(volume_path); !unlocked) {
+      REXKRNL_DEBUG("StfsCreateDevice: the lock of '{}' was not released, {}", volume_path,
+                    unlocked.error().message);
+    }
+  });
+
+  const filesystem::STFSVolumeDescriptor& descriptor = block->descriptor;
+  const auto* descriptor_bytes = reinterpret_cast<const u8*>(&descriptor);
+  const bool zero = std::all_of(descriptor_bytes, descriptor_bytes + sizeof(descriptor),
+                                [](u8 value) { return value == 0; });
+  if (!zero) {
+    be_u64 serial;
+    std::memcpy(&serial, descriptor.top_hash_table_hash, kSTFSSerialSize);
+    const u64 issued = serial;
+    if (!descriptor.IsValid() || issued == 0 || issued != devices.GetSerial(volume_path)) {
+      return X_STATUS_UNSUCCESSFUL;
+    }
+  }
+
+  const std::string name = rex::string::utf8_canonicalize_guest_path(
+      kernel::TranslateAnsiPath(kernel::GetCurrentState().GetAddressSpace(), &block->device_name));
+  if (name.empty()) {
+    return X_STATUS_OBJECT_NAME_INVALID;
+  }
+  std::string device_path = devices.GetDevicePath(volume_path);
+  if (!rex::string::utf8_equal_case(name, device_path)) {
+    if (auto unlinked = file_system->Unlink(name);
+        !unlinked &&
+        filesystem::CodeOf(unlinked.error()) != filesystem::FileSystemError::kNotFound) {
+      REXKRNL_DEBUG("StfsCreateDevice: '{}' was not unlinked, {}", name, unlinked.error().message);
+    }
+    if (device_path.empty()) {
+      auto mounted =
+          file_system->Mount({name,
+                              filesystem::ProviderType::kMemory,
+                              {},
+                              filesystem::MountFlags::kWritable | filesystem::MountFlags::kSTFS,
+                              {},
+                              {},
+                              {},
+                              {}});
+      if (!mounted) {
+        return filesystem::CodeOf(mounted.error()) == filesystem::FileSystemError::kMountExists
+                   ? X_STATUS_OBJECT_NAME_COLLISION
+                   : ToXStatus(mounted.error());
+      }
+      device_path = name;
+      devices.SetDevicePath(volume_path, device_path);
+    } else if (auto linked = file_system->Link(name, device_path); !linked) {
+      return ToXStatus(linked.error());
+    }
+  }
+
+  if (zero) {
+    std::vector<std::string> children;
+    {
+      auto listed = file_system->List(device_path, "");
+      if (!listed) {
+        return ToXStatus(listed.error());
+      }
+      while (auto child = (*listed)->Next()) {
+        children.push_back(rex::string::utf8_join_guest_paths(device_path, child->name));
+      }
+    }
+    for (const std::string& child : children) {
+      if (auto removed = file_system->Remove(child); !removed) {
+        return ToXStatus(removed.error());
+      }
+    }
+    devices.RenewSerial(volume_path);
+  }
+
+  auto opened = file_system->Open(device_path, {});
+  if (!opened) {
+    return ToXStatus(opened.error());
+  }
+  auto added = table.AddFile(std::move(opened->file), true, false);
+  if (!added) {
+    return ToXStatus(added);
+  }
+  const X_HANDLE handle = *added;
+  u32 address = 0;
+  {
+    const ObjectPin pin = table.Get(handle);
+    if (!pin) {
+      CloseOwned(table, handle);
+      return X_STATUS_INVALID_HANDLE;
+    }
+    address = pin.GetGuestAddress();
+    InitializeFileObject(address, 0, 0);
+    if (auto referenced = table.Reference(pin); !referenced) {
+      CloseOwned(table, handle);
+      return ToXStatus(referenced);
+    }
+  }
+  CloseOwned(table, handle);
+
+  block->device_object = address;
+  devices.SetDevice(volume_path, address);
   return X_STATUS_SUCCESS;
 }
 
-u32 StfsControlDevice_entry([[maybe_unused]] MappedVoid device_object, u32 ioctl,
-                            [[maybe_unused]] MappedVoid input_buffer,
-                            [[maybe_unused]] u32 input_length,
-                            [[maybe_unused]] MappedVoid output_buffer,
-                            [[maybe_unused]] u32 output_length) {
-  REX_KERNEL_STUB("StfsControlDevice({:#x})", static_cast<u32>(ioctl));
-  return X_STATUS_SUCCESS;
+/**
+ * Controls an STFS device that StfsCreateDevice returned.
+ *
+ * @param device_object The guest address of the device object.
+ * @param code The control code.
+ * @param buffer Receives the volume descriptor for code 3.
+ * \return 0 for codes 0 to 5, X_STATUS_INVALID_DEVICE_REQUEST above 5, X_STATUS_INVALID_PARAMETER
+ *         for an address that is no such device.
+ */
+u32 StfsControlDevice_entry(MappedVoid device_object, u32 code, MappedVoid buffer,
+                            [[maybe_unused]] u32 unused_length,
+                            [[maybe_unused]] MappedVoid unused_output,
+                            [[maybe_unused]] u32 unused_output_length) {
+  auto& table = kernel::GetCurrent().GetObjectTable();
+  STFSDeviceRegistry& devices = kernel::GetCurrentState().GetSTFSDevices();
+  const u32 address = device_object.GetGuestAddress();
+  const Pinned<FileObject> device(table.GetByAddress(address));
+  if (!device) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  const std::optional<std::string> volume_path = devices.FindVolume(address);
+  if (!volume_path) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  filesystem::IFileSystem* file_system = kernel::GetCurrentState().GetFileSystem();
+  const std::string device_path = devices.GetDevicePath(*volume_path);
+
+  switch (static_cast<STFSControlCode>(code)) {
+    case STFSControlCode::kLock: {
+      if (auto locked = file_system->LockMount(device_path); !locked) {
+        return ToXStatus(locked.error());
+      }
+      devices.AddLock(device_path);
+      return X_STATUS_SUCCESS;
+    }
+    case STFSControlCode::kUnlock: {
+      if (devices.RemoveLock(device_path)) {
+        if (auto unlocked = file_system->UnlockMount(device_path); !unlocked) {
+          return ToXStatus(unlocked.error());
+        }
+      }
+      return X_STATUS_SUCCESS;
+    }
+    case STFSControlCode::kBuildDescriptor: {
+      if (!buffer || !buffer.GetGuestAddress()) {
+        return X_STATUS_INVALID_PARAMETER;
+      }
+      const filesystem::VolumeStat volume = device->file->GetVolume();
+      const u64 unit = u64{volume.sectors_per_allocation_unit} * volume.bytes_per_sector;
+      const u64 used_units =
+          volume.total_allocation_units -
+          std::min(volume.available_allocation_units, volume.total_allocation_units);
+      auto* descriptor = buffer.As<filesystem::STFSVolumeDescriptor*>();
+      std::memset(descriptor, 0, sizeof(*descriptor));
+      descriptor->descriptor_length = sizeof(filesystem::STFSVolumeDescriptor);
+      descriptor->version = 0;
+      descriptor->flags.as_byte = 0;
+      descriptor->file_table_block_count = 0;
+      descriptor->SetFileTableBlockNumber(0);
+      const be_u64 serial = devices.GetSerial(*volume_path);
+      std::memcpy(descriptor->top_hash_table_hash, &serial, kSTFSSerialSize);
+      descriptor->total_block_count = static_cast<u32>(std::min<u64>(
+          used_units * unit / kSTFSDescriptorBlockSize, std::numeric_limits<u32>::max()));
+      descriptor->free_block_count = 0;
+      return X_STATUS_SUCCESS;
+    }
+    case STFSControlCode::kFlush:
+    case STFSControlCode::kCommit:
+    case STFSControlCode::kReserved5:
+      return X_STATUS_SUCCESS;
+  }
+  return X_STATUS_INVALID_DEVICE_REQUEST;
 }
 
 }  // namespace rex::kernel::xboxkrnl

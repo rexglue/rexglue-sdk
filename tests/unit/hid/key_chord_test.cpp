@@ -20,6 +20,7 @@
 
 #include "input_harness.h"
 
+using rex::ChordModifiersMatch;
 using rex::KeyChord;
 using rex::KeyChordToString;
 using rex::KeyModifiers;
@@ -103,15 +104,34 @@ REX_TEST_CASE("Unknown names and malformed shapes are config errors naming the t
   }
 }
 
-REX_TEST_CASE("A bare modifier is an error", "[hid][key_chord]") {
-  constexpr std::array<std::string_view, 6> kBare = {"Shift", "Ctrl",        "Control",
-                                                     "Alt",   "Shift+Shift", "Ctrl+Alt"};
-  for (const auto text : kBare) {
+REX_TEST_CASE("A modifier key alone is a key", "[hid][key_chord]") {
+  CHECK(*ParseKeyChord("Shift") == KeyChord{VirtualKey::kShift, KeyModifiers::kNone});
+  CHECK(*ParseKeyChord("Control") == KeyChord{VirtualKey::kControl, KeyModifiers::kNone});
+  CHECK(*ParseKeyChord("Alt") == KeyChord{VirtualKey::kMenu, KeyModifiers::kNone});
+  CHECK(*ParseKeyChord("Ctrl+Alt") == KeyChord{VirtualKey::kMenu, KeyModifiers::kCtrl});
+  CHECK(*ParseKeyChord("Ctrl") == KeyChord{VirtualKey::kControl, KeyModifiers::kNone});
+  CHECK(KeyChordToString({VirtualKey::kShift, KeyModifiers::kNone}) == "Shift");
+}
+
+REX_TEST_CASE("A modifier named as a prefix and as the key is an error", "[hid][key_chord]") {
+  constexpr std::array<std::string_view, 4> kTwice = {"Shift+Shift", "Ctrl+Control", "Ctrl+Ctrl",
+                                                      "Alt+Alt"};
+  for (const auto text : kTwice) {
     INFO(text);
     auto chord = ParseKeyChord(text);
     REQUIRE_FALSE(chord);
     CHECK(chord.error().category == rex::ErrorCategory::kConfig);
   }
+}
+
+REX_TEST_CASE("A modifier key does not count itself as held", "[hid][key_chord]") {
+  CHECK(ChordModifiersMatch({VirtualKey::kShift, KeyModifiers::kNone}, KeyModifiers::kShift));
+  CHECK(ChordModifiersMatch({VirtualKey::kMenu, KeyModifiers::kCtrl},
+                            KeyModifiers::kCtrl | KeyModifiers::kAlt));
+  CHECK_FALSE(ChordModifiersMatch({VirtualKey::kShift, KeyModifiers::kNone},
+                                  KeyModifiers::kShift | KeyModifiers::kCtrl));
+  CHECK_FALSE(ChordModifiersMatch({VirtualKey::kK, KeyModifiers::kNone}, KeyModifiers::kShift));
+  CHECK(ChordModifiersMatch({VirtualKey::kK, KeyModifiers::kShift}, KeyModifiers::kShift));
 }
 
 REX_TEST_CASE("Chords format with modifiers in the order Shift, Ctrl, Alt", "[hid][key_chord]") {
@@ -168,5 +188,5 @@ REX_TEST_CASE("A bad list item fails the whole list", "[hid][key_chord]") {
   REQUIRE_FALSE(list);
   CHECK(list.error().category == rex::ErrorCategory::kConfig);
   CHECK(list.error().message.find("NoSuchKey") != std::string::npos);
-  CHECK_FALSE(ParseKeyChordList("A,Shift"));
+  CHECK_FALSE(ParseKeyChordList("A,Shift+Shift"));
 }

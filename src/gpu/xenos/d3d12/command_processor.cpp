@@ -2330,7 +2330,8 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   scissor.extent[0] *= draw_resolution_scale_x;
   scissor.extent[1] *= draw_resolution_scale_y;
 
-  UpdateFixedFunctionState(viewport_info, scissor, primitive_polygonal, normalized_depth_control);
+  UpdateFixedFunctionState(viewport_info, scissor, primitive_polygonal, normalized_depth_control,
+                           normalized_color_mask, bound_depth_and_color_render_target_bits);
 
   UpdateSystemConstantValues(memexport_used, primitive_polygonal,
                              primitive_processing_result.line_loop_closing_index,
@@ -3337,7 +3338,8 @@ void D3D12CommandProcessor::ClearCommandAllocatorCache() {
 
 void D3D12CommandProcessor::UpdateFixedFunctionState(
     const draw_state::HostViewport& viewport_info, const draw_state::Scissor& scissor,
-    bool primitive_polygonal, xenos::reg::RB_DEPTHCONTROL normalized_depth_control) {
+    bool primitive_polygonal, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits) {
 #if REXGPU_FINE_GRAINED_DRAW_SCOPES
   REX_PROFILE_SCOPE("gpu");
 #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
@@ -3367,6 +3369,13 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
         regs.Get<f32>(xenos::Register::RB_BLEND_BLUE),
         regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA),
     };
+    if (!GetD3D12Provider().IsAlphaBlendFactorSupported() &&
+        draw_state::IsBlendConstantAlphaReplicated(regs, normalized_color_mask,
+                                                   bound_depth_and_color_render_target_bits)) {
+      blend_factor[0] = blend_factor[3];
+      blend_factor[1] = blend_factor[3];
+      blend_factor[2] = blend_factor[3];
+    }
     // Bit pattern comparison instead of != so NaN does not invalidate it on every draw.
     ff_blend_factor_update_needed_ |= !AreBitsEqual(ff_blend_factor_, blend_factor);
     if (ff_blend_factor_update_needed_) {

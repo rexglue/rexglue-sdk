@@ -9,6 +9,7 @@
  */
 
 #include "rex_test.h"
+#include "body_failure.h"
 #include "object_app.h"
 
 #include <chrono>
@@ -56,15 +57,13 @@ class HeadlessApp final : public rex::test::ObjectApp<rex::app::App> {
 
   std::function<void(HeadlessApp&)> body;
 
-  std::exception_ptr failure;
+  rex::test::BodyFailure failure;
 
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
 
   int Finish() {
     const int code = Shutdown();
-    if (failure) {
-      std::rethrow_exception(failure);
-    }
+    failure.Report();
     return code;
   }
 
@@ -89,7 +88,7 @@ class HeadlessApp final : public rex::test::ObjectApp<rex::app::App> {
         body(*this);
       }
     } catch (...) {
-      failure = std::current_exception();
+      failure.Capture();
       return rex::Err(rex::ErrorCategory::kRuntime, "the test body threw");
     }
     return rex::Ok();
@@ -186,15 +185,13 @@ class NoDriverApp final : public rex::test::ObjectApp<rex::app::App> {
   NoDriverApp() : ObjectApp("no_driver") { rex::test::WriteTitle(folder_.path / "game"); }
 
   std::function<void(NoDriverApp&, rex::kernel::TitleRuntime&)> body;
-  std::exception_ptr failure;
+  rex::test::BodyFailure failure;
 
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
 
   int Finish() {
     const int code = Shutdown();
-    if (failure) {
-      std::rethrow_exception(failure);
-    }
+    failure.Report();
     return code;
   }
 
@@ -215,7 +212,7 @@ class NoDriverApp final : public rex::test::ObjectApp<rex::app::App> {
       body(*this, runtime);
       rex::test::UnloadWithin(runtime, std::chrono::seconds(5));
     } catch (...) {
-      failure = std::current_exception();
+      failure.Capture();
       return rex::Err(rex::ErrorCategory::kRuntime, "the test body threw");
     }
     return rex::Ok();

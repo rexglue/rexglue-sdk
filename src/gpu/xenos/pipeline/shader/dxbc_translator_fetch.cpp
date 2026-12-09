@@ -107,8 +107,6 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
     address_src = address_temp_src;
   }
 
-  // Bounds are not checked, and Adreno 200 returns 0 for words out of bounds.
-
   // Load like FXC, as Load2 plus Load for xyw, which suits both AMD and Nvidia buffers.
 
   // Shared memory is an SRV or, with memexport, a UAV, so the likelier SRV case goes first.
@@ -162,6 +160,26 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
   a_.OpEndIf();
 
   dxbc::Src result_src(dxbc::Src::R(system_temp_result_));
+
+  {
+    u32 buffer_temp = PushSystemTemp();
+    a_.OpAnd(dxbc::Dest::R(buffer_temp, 0b0011), fetch_constant_src,
+             dxbc::Src::LU(~UINT32_C(3), ((UINT32_C(1) << 24) - 1) << 2, 0, 0));
+    u32 bounds_temp = PushSystemTemp();
+    dxbc::Dest bounds_dest(dxbc::Dest::R(bounds_temp, needed_words));
+    dxbc::Src bounds_src(dxbc::Src::R(bounds_temp));
+    i32 word_offsets[4];
+    for (u32 i = 0; i < 4; ++i) {
+      word_offsets[i] =
+          (instr.attributes.offset + static_cast<i32>(i)) * static_cast<i32>(sizeof(u32));
+    }
+    a_.OpIAdd(bounds_dest, dxbc::Src::R(system_temp_grad_v_vfetch_address_, dxbc::Src::kWWWW),
+              dxbc::Src::LP(word_offsets));
+    a_.OpIAdd(bounds_dest, bounds_src, -dxbc::Src::R(buffer_temp, dxbc::Src::kXXXX));
+    a_.OpULT(bounds_dest, bounds_src, dxbc::Src::R(buffer_temp, dxbc::Src::kYYYY));
+    a_.OpAnd(dxbc::Dest::R(system_temp_result_, needed_words), result_src, bounds_src);
+    PopSystemTemp(2);
+  }
 
   {
     u32 swap_temp = PushSystemTemp();

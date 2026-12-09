@@ -14,6 +14,7 @@
 
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,9 +38,13 @@ class FileSystem final : public IFileSystem {
   [[nodiscard]] Result<void> Link(std::string_view link, std::string_view target) override;
   [[nodiscard]] Result<void> Unlink(std::string_view link) override;
   [[nodiscard]] std::optional<std::string> FindLink(std::string_view path) const override;
-  [[nodiscard]] Result<void> ConfigureStandardMounts(const std::filesystem::path& game_root,
-                                                     const std::filesystem::path& update_root,
-                                                     MountFlags game_flags) override;
+  [[nodiscard]] Result<void> ConfigureStandardMounts(const StandardMounts& mounts) override;
+  [[nodiscard]] Result<void> AddVFSOverlay(std::string_view mount_path,
+                                           MountSource source) override;
+  [[nodiscard]] Result<void> RemoveVFSOverlay(std::string_view mount_path,
+                                              const MountSource& source) override;
+  [[nodiscard]] Result<void> LockMount(std::string_view mount_path) override;
+  [[nodiscard]] Result<void> UnlockMount(std::string_view mount_path) override;
   void Clear() override;
   [[nodiscard]] Result<Opened> Open(std::string_view path, const OpenOptions& options) override;
   [[nodiscard]] Result<Opened> OpenRelative(IFile& root, std::string_view path,
@@ -63,9 +68,32 @@ class FileSystem final : public IFileSystem {
     std::string relative;
   };
 
+  /** A file operation in flight on the mount that owns a path. */
+  struct Operation {
+    std::shared_ptr<Provider> provider; /**< Null when no mount covers the path. */
+    std::shared_lock<Provider> lock;
+  };
+
   [[nodiscard]] Result<Resolved> ResolveMount(std::string_view path, bool log_missing = true) const;
+  [[nodiscard]] Result<Provider*> FindMount(std::string_view mount_path) const;
+  [[nodiscard]] Result<void> MountWithScratch(const MountEntry& entry,
+                                              const std::filesystem::path& scratch_root);
+  [[nodiscard]] Result<void> MountLayer(const MountEntry& entry, std::unique_ptr<Layer> layer);
+
+  /**
+   * Starts a file operation on the mount that owns a path. Waits outside the table mutex while
+   * another thread holds the mount lock.
+   */
+  [[nodiscard]] Operation StartOperation(std::string_view path) const;
+
+  /**
+   * Reports whether the mount of an operation is still in the table. Call it under the table mutex.
+   *
+   * @return kNoMount when the mount was removed during the wait.
+   */
+  [[nodiscard]] Result<void> CheckMounted(const Operation& operation, std::string_view path) const;
   [[nodiscard]] Result<Node*> ResolveNode(std::string_view path) const;
-  [[nodiscard]] std::unique_lock<std::recursive_mutex> LockMount(std::string_view path) const;
+  [[nodiscard]] std::unique_lock<std::recursive_mutex> LockTree(std::string_view path) const;
   [[nodiscard]] Result<Node*> CreatePath(Node* root, std::string_view path,
                                          FileAttributes attributes);
   [[nodiscard]] Result<Opened> OpenFrom(Node* root, std::string_view path,

@@ -7,7 +7,10 @@
 #include <filesystem>
 #include <iterator>
 #include <mutex>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -357,9 +360,16 @@ bool CodegenWriter::Write(bool force, u32 threads) {
   GetGraph().SolveNoReturn();
   std::atomic<size_t> next{0};
   std::mutex failure_mutex;
-  std::exception_ptr failure;
+  std::optional<std::string> failure;
+  const auto fail = [&](std::string_view text) {
+    next.store(count);
+    const std::scoped_lock lock(failure_mutex);
+    if (!failure)
+      failure.emplace(text);
+  };
   const auto emit_functions = [&] {
     EmitContext local = emit_ctx;
+    // Only the text crosses threads. Clang on Windows can lose an exception's copy function.
     try {
       for (size_t i = next.fetch_add(1); i < count; i = next.fetch_add(1)) {
         local.referenced = &references[i];
@@ -372,11 +382,10 @@ bool CodegenWriter::Write(bool force, u32 threads) {
         sizes[i] = {functions[i]->GetBase(), code.size()};
         bodies[i] = std::move(code);
       }
+    } catch (const std::exception& error) {
+      fail(error.what());
     } catch (...) {
-      next.store(count);
-      const std::scoped_lock lock(failure_mutex);
-      if (!failure)
-        failure = std::current_exception();
+      fail("unknown exception");
     }
   };
   {
@@ -387,7 +396,7 @@ bool CodegenWriter::Write(bool force, u32 threads) {
     emit_functions();
   }
   if (failure)
-    std::rethrow_exception(failure);
+    throw std::runtime_error(*failure);
 
   std::vector<MMIOReportSite> mmio_sites;
   for (auto& sites : function_sites)

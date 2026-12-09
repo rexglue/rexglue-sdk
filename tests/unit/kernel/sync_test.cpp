@@ -10,12 +10,15 @@
 
 #include "rex_test.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <memory>
 #include <thread>
 
+#include <rex/platform.h>
 #include <rex/kernel/types/thread.h>
 #include <rex/kernel/xboxkrnl.h>
 #include <rex/kernel/function_dispatcher.h>
@@ -23,6 +26,7 @@
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/platform/sync.h>
+#include <rex/platform/thread.h>
 #include <rex/kernel/types/status.h>
 #include <rex/kernel/object/object_table.h>
 
@@ -30,6 +34,7 @@
 #include "kernel/title_state.h"
 #include "kernel/kernel_fixture.h"
 #include "elapsed.h"
+#include "thread_wait_state.h"
 
 using rex::kernel::X_STATUS;
 
@@ -298,32 +303,6 @@ REX_TEST_CASE("mutants: a wait all takes the Ke mutant only when every object is
     });
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {thread, 1, 0, c.AllocQuad(-50000000)}) == 0);
     c.Kernel("NtClose", {thread});
-  });
-}
-
-REX_TEST_CASE("mutants: a Ke mutant release hands ownership to 1 waiter", "[kernel][mutants]") {
-  KernelFixture fixture;
-  fixture.RunOnGuestThread([](Caller& c) {
-    const u32 mutant = c.Alloc(0x20);
-    c.Kernel("KeInitializeMutant", {mutant, 1});
-    auto acquired = std::make_shared<std::atomic<int>>(0);
-    auto waiter = [mutant, acquired](Caller& o) {
-      CHECK(WaitObject(o, mutant, -50000000) == 0);
-      ++*acquired;
-      std::this_thread::sleep_for(std::chrono::milliseconds(200));
-      CHECK(o.Kernel("KeReleaseMutant", {mutant, 0, 0, 0}) == 0);
-    };
-    const u32 first = c.Spawn(waiter);
-    const u32 second = c.Spawn(waiter);
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    CHECK(c.Kernel("KeReleaseMutant", {mutant, 0, 0, 0}) == 0);
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK(acquired->load() == 1);
-    CHECK(c.Kernel("NtWaitForSingleObjectEx", {first, 1, 0, c.AllocQuad(-50000000)}) == 0);
-    CHECK(c.Kernel("NtWaitForSingleObjectEx", {second, 1, 0, c.AllocQuad(-50000000)}) == 0);
-    CHECK(acquired->load() == 2);
-    c.Kernel("NtClose", {first});
-    c.Kernel("NtClose", {second});
   });
 }
 
@@ -1263,3 +1242,245 @@ REX_TEST_CASE("KeSetEvent and NtSetEvent from other threads run safely during a 
 }
 
 }  // namespace reinit_tests
+
+namespace handoff_tests {
+
+using rex::test::Caller;
+using rex::test::KernelFixture;
+
+namespace {
+
+constexpr u32 kLockCount = 16;
+constexpr u32 kSynchronizationEvent = 1;
+constexpr i64 kFiveSeconds = -50000000;
+
+/** Waits until the predicate holds or 5 seconds pass, and returns the predicate. */
+template <typename Predicate>
+bool WaitUntil(Predicate predicate) {
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!predicate()) {
+    if (std::chrono::steady_clock::now() >= until) {
+      return false;
+    }
+    std::this_thread::yield();
+  }
+  return true;
+}
+
+/** True when the thread published its id and sleeps in a wait on a sync object. */
+bool Asleep(const std::atomic<u32>& system_thread_id) {
+  const u32 id = system_thread_id.load();
+  return id != 0 && rex::test::IsThreadWaitingOnObject(id);
+}
+
+/** Spawns a thread that publishes its system thread id and then waits on the event forever. */
+u32 SpawnEventWaiter(Caller& c, u32 event, const std::shared_ptr<std::atomic<u32>>& id,
+                     const std::function<void(Caller&)>& after) {
+  return c.Spawn([event, id, after](Caller& t) {
+    id->store(rex::platform::GetCallerSystemThreadID());
+    CHECK(t.Kernel("KeWaitForSingleObject", {event, 0, 0, 0, 0}) == 0);
+    after(t);
+  });
+}
+
+}  // namespace
+
+REX_TEST_CASE("A released critical section goes to a queued waiter before its owner enters again",
+              "[kernel][interlocked]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr int kRounds = 10;
+    constexpr int kOwnerIterations = 100;
+    const auto enter = Caller::Resolve("RtlEnterCriticalSection");
+    const auto leave = Caller::Resolve("RtlLeaveCriticalSection");
+    for (int round = 0; round < kRounds; ++round) {
+      CAPTURE(round);
+      const u32 section = c.Alloc(28);
+      c.Kernel("RtlInitializeCriticalSection", {section});
+      enter(c, {section});
+      auto iterations = std::make_shared<std::atomic<int>>(0);
+      auto entered_at = std::make_shared<std::array<std::atomic<int>, 2>>();
+      auto ids = std::make_shared<std::array<std::atomic<u32>, 2>>();
+      std::array<u32, 2> waiters{};
+      for (size_t i = 0; i < waiters.size(); ++i) {
+        (*entered_at)[i] = -1;
+        waiters[i] = c.Spawn([i, section, iterations, entered_at, ids](Caller& t) {
+          (*ids)[i].store(rex::platform::GetCallerSystemThreadID());
+          t.Kernel("RtlEnterCriticalSection", {section});
+          (*entered_at)[i].store(iterations->load());
+          t.Kernel("RtlLeaveCriticalSection", {section});
+        });
+        REQUIRE(WaitUntil([&] {
+          return static_cast<i32>(c.LoadAcquire32(section + kLockCount)) ==
+                     static_cast<i32>(i + 1) &&
+                 Asleep((*ids)[i]);
+        }));
+      }
+      for (int n = 0; n < kOwnerIterations && ((*entered_at)[0] < 0 || (*entered_at)[1] < 0); ++n) {
+        leave(c, {section});
+        enter(c, {section});
+        iterations->fetch_add(1);
+      }
+      leave(c, {section});
+      for (const u32 waiter : waiters) {
+        Join(c, waiter);
+      }
+      CHECK((*entered_at)[0].load() == 0);
+      CHECK((*entered_at)[1].load() == 0);
+      CHECK(static_cast<i32>(c.Load32(section + kLockCount)) == -1);
+    }
+  });
+}
+
+REX_TEST_CASE("An auto-reset event set with a queued waiter wakes it before the setter waits",
+              "[kernel][events]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr int kRounds = 20;
+    const auto set = Caller::Resolve("KeSetEvent");
+    const auto wait = Caller::Resolve("KeWaitForSingleObject");
+    const u32 timeout = c.AllocQuad(kFiveSeconds);
+    for (int round = 0; round < kRounds; ++round) {
+      CAPTURE(round);
+      const u32 event = c.Alloc(0x10);
+      c.Kernel("KeInitializeEvent", {event, kSynchronizationEvent, 0});
+      auto sequence = std::make_shared<std::atomic<int>>(0);
+      auto waiter_rank = std::make_shared<std::atomic<int>>(-1);
+      auto id = std::make_shared<std::atomic<u32>>(0);
+      const u32 waiter = SpawnEventWaiter(c, event, id, [event, sequence, waiter_rank](Caller& t) {
+        waiter_rank->store(sequence->fetch_add(1));
+        t.Kernel("KeSetEvent", {event, 0, 0});
+      });
+      REQUIRE(WaitUntil([&] { return Asleep(*id); }));
+      set(c, {event, 0, 0});
+      const u32 status = wait(c, {event, 0, 0, 0, timeout});
+      const int setter_rank = sequence->fetch_add(1);
+      set(c, {event, 0, 0});
+      Join(c, waiter);
+      CHECK(status == 0);
+      CHECK(waiter_rank->load() == 0);
+      CHECK(setter_rank == 1);
+    }
+  });
+}
+
+REX_TEST_CASE("2 sets of an auto-reset event with 2 queued waiters wake both", "[kernel][events]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const auto set = Caller::Resolve("KeSetEvent");
+    const u32 event = c.Alloc(0x10);
+    c.Kernel("KeInitializeEvent", {event, kSynchronizationEvent, 0});
+    std::array<u32, 2> waiters{};
+    for (u32& waiter : waiters) {
+      auto id = std::make_shared<std::atomic<u32>>(0);
+      waiter = SpawnEventWaiter(c, event, id, [](Caller&) {});
+      REQUIRE(WaitUntil([&] { return Asleep(*id); }));
+    }
+    set(c, {event, 0, 0});
+    set(c, {event, 0, 0});
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {waiters[0], 1, 0, c.AllocQuad(kFiveSeconds)}) == 0);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {waiters[1], 1, 0, c.AllocQuad(kFiveSeconds)}) == 0);
+    set(c, {event, 0, 0});
+    set(c, {event, 0, 0});
+    for (const u32 waiter : waiters) {
+      Join(c, waiter);
+    }
+  });
+}
+
+REX_TEST_CASE("A reset after a set of an auto-reset event wakes the queued waiter",
+              "[kernel][events]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const auto set = Caller::Resolve("KeSetEvent");
+    const auto reset = Caller::Resolve("KeResetEvent");
+    const u32 event = c.Alloc(0x10);
+    c.Kernel("KeInitializeEvent", {event, kSynchronizationEvent, 0});
+    auto id = std::make_shared<std::atomic<u32>>(0);
+    const u32 waiter = SpawnEventWaiter(c, event, id, [](Caller&) {});
+    REQUIRE(WaitUntil([&] { return Asleep(*id); }));
+    set(c, {event, 0, 0});
+    reset(c, {event});
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {waiter, 1, 0, c.AllocQuad(kFiveSeconds)}) == 0);
+    CHECK(c.Kernel("KeWaitForSingleObject", {event, 0, 0, 0, c.AllocQuad(0)}) ==
+          rex::kernel::X_STATUS_TIMEOUT);
+    set(c, {event, 0, 0});
+    Join(c, waiter);
+  });
+}
+
+REX_TEST_CASE("mutants: a Ke mutant release hands ownership to 1 waiter", "[kernel][mutants]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 mutant = c.Alloc(0x20);
+    c.Kernel("KeInitializeMutant", {mutant, 1});
+    constexpr size_t kNoOwner = 2;
+    auto acquired = std::make_shared<std::atomic<int>>(0);
+    auto first = std::make_shared<std::atomic<size_t>>(kNoOwner);
+    auto held = std::make_shared<std::atomic<bool>>(false);
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    auto ids = std::make_shared<std::array<std::atomic<u32>, 2>>();
+    std::array<u32, 2> waiters{};
+    for (size_t i = 0; i < waiters.size(); ++i) {
+      waiters[i] = c.Spawn([i, mutant, acquired, first, held, release, ids](Caller& t) {
+        (*ids)[i].store(rex::platform::GetCallerSystemThreadID());
+        CHECK(WaitObject(t, mutant, kFiveSeconds) == 0);
+        CHECK_FALSE(held->exchange(true));
+        if (acquired->fetch_add(1) == 0) {
+          first->store(i);
+        }
+        while (!release->load()) {
+          std::this_thread::yield();
+        }
+        held->store(false);
+        CHECK(t.Kernel("KeReleaseMutant", {mutant, 0, 0, 0}) == 0);
+      });
+    }
+    CHECK(WaitUntil([&] { return Asleep((*ids)[0]) && Asleep((*ids)[1]); }));
+    CHECK(c.Kernel("KeReleaseMutant", {mutant, 0, 0, 0}) == 0);
+    const bool handed = WaitUntil([&] { return first->load() != kNoOwner; });
+    CHECK(handed);
+    if (handed) {
+      CHECK(WaitUntil([&] { return Asleep((*ids)[1 - first->load()]); }));
+      CHECK(acquired->load() == 1);
+    }
+    release->store(true);
+    for (const u32 waiter : waiters) {
+      Join(c, waiter);
+    }
+    CHECK(acquired->load() == 2);
+  });
+}
+
+#if !REX_PLATFORM_WIN32
+REX_TEST_CASE("A set of an auto-reset event whose waiter is stopping leaves the event signaled",
+              "[kernel][events][threads]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 event = c.Alloc(0x10);
+    c.Kernel("KeInitializeEvent", {event, kSynchronizationEvent, 0});
+    auto id = std::make_shared<std::atomic<u32>>(0);
+    auto returned = std::make_shared<std::atomic<bool>>(false);
+    const u32 waiter = c.Spawn([event, id, returned](Caller& t) {
+      id->store(rex::platform::GetCallerSystemThreadID());
+      t.Kernel("KeWaitForSingleObject", {event, 0, 0, 0, 0});
+      returned->store(true);
+    });
+    REQUIRE(WaitUntil([&] { return Asleep(*id); }));
+    {
+      auto pin = c.GetRuntime().GetThreadRegistry().FindByHandle(waiter);
+      REQUIRE(pin);
+      rex::platform::Thread* host = pin->GetThread();
+      REQUIRE(host->Suspend());
+      pin->RequestStop(9);
+      c.Kernel("KeSetEvent", {event, 0, 0});
+      REQUIRE(host->Resume());
+    }
+    Join(c, waiter);
+    CHECK_FALSE(returned->load());
+    CHECK(c.Kernel("KeWaitForSingleObject", {event, 0, 0, 0, c.AllocQuad(0)}) == 0);
+  });
+}
+#endif
+
+}  // namespace handoff_tests

@@ -1,0 +1,73 @@
+name: Release rexglue-sdk
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Tag or commit to build, empty for the selected branch"
+        required: false
+        type: string
+      platform:
+        description: "Platform to build"
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - win-amd64
+          - mac-amd64
+          - mac-arm64
+          - linux-amd64
+          - linux-arm64
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Read the release notes from the release pull request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha="${{ github.sha }}"
+          gh api "repos/${{ github.repository }}/commits/${sha}/pulls" \
+            --jq '[.[] | select(.head.ref == "release/${{ github.ref_name }}")] | first | .body // empty' \
+            > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "error: no pull request from release/${{ github.ref_name }} contains ${sha}" >&2
+            exit 1
+          fi
+
+      - name: Create the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "${{ github.ref_name }}" --verify-tag --title "${{ github.ref_name }}" --notes-file release-notes.md
+
+  build:
+    needs: release
+    if: ${{ !cancelled() && (needs.release.result == 'success' || needs.release.result == 'skipped') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platform && inputs.platform != 'all' && format('["{0}"]', inputs.platform) || '["win-amd64","mac-amd64","mac-arm64","linux-amd64","linux-arm64"]') }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/_build-platform.yaml
+    with:
+      platform: ${{ matrix.platform }}
+      ref: ${{ inputs.ref || github.ref }}
+      artifact_name: ${{ matrix.platform }}
+      release_tag: ${{ github.ref_type == 'tag' && github.ref_name || '' }}

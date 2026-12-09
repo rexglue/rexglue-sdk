@@ -4,6 +4,8 @@
 #include <atomic>
 #include <exception>
 #include <format>
+#include <optional>
+#include <utility>
 
 #include <rex/apu/audio_system.h>
 #include <rex/path_settings.h>
@@ -95,6 +97,17 @@ void UISystem::RaiseWindow() {
   PostTask([this] {
     if (state_->window_open.load()) {
       state_->driver->RaiseWindow();
+    }
+  });
+}
+
+void UISystem::ApplyWindowSize() {
+  PostTask([this] {
+    if (!state_->window_open.load()) {
+      return;
+    }
+    if (const std::optional<std::pair<u32, u32>> size = state_->ResolveSize()) {
+      state_->ApplySize(*size);
     }
   });
 }
@@ -273,7 +286,7 @@ void UISystem::State::OpenWindow() {
   config.title = window_title.empty() ? std::string("ReXGlue") : window_title;
   i32 width = 1280;
   i32 height = 720;
-  const bool sized = ui::detail::ResolveConfiguredSize(owner.GetSettings(), width, height);
+  const bool sized = ui::detail::ResolveWindowSize(owner.GetSettings(), width, height);
   config.width = static_cast<u32>(std::max(width, 1));
   config.height = static_cast<u32>(std::max(height, 1));
   const AppliedLimits limits = ResolveLimits();

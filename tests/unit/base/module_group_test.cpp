@@ -26,6 +26,7 @@
 
 #include "base/library_name.h"
 #include "base/module_group.h"
+#include "crash_child_runner.h"
 #include "modules/test_service.h"
 
 namespace rex::test::module_group_test {
@@ -219,6 +220,24 @@ REX_TEST_CASE("a required interface served by an earlier module connects", "[bas
   CHECK(user.seen->GetValue() == 9);
 }
 
+REX_TEST_CASE("a required interface served only at another version fails connect naming both",
+              "[base][module]") {
+  Events events;
+  FakeModule provider("provider", events, 9);
+  provider.serves = true;
+  FakeModule user("user", events);
+  user.required.push_back({IExample::kInterface.name, IExample::kInterface.version + 1});
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(provider));
+  REQUIRE(group.Add(user));
+  auto connected = group.Connect();
+  REQUIRE_FALSE(connected);
+  CHECK(connected.error().message ==
+        std::format("module 'user' requires {} version 4, and the host and the earlier modules "
+                    "serve it only at version 3",
+                    IExample::kInterface.name));
+}
+
 REX_TEST_CASE("a required interface served only by a later module fails connect",
               "[base][module]") {
   Events events;
@@ -232,16 +251,49 @@ REX_TEST_CASE("a required interface served only by a later module fails connect"
   CHECK_FALSE(group.Connect());
 }
 
-REX_TEST_CASE("find matches the version exactly", "[base][module]") {
+REX_TEST_CASE("find returns the served version and null for a name nothing serves",
+              "[base][module]") {
   Events events;
   FakeModule provider("provider", events, 5);
   provider.serves = true;
   rex::ModuleGroup group;
   REQUIRE(group.Add(provider));
   CHECK(group.Find(IExample::kInterface.name, IExample::kInterface.version) != nullptr);
-  CHECK(group.Find(IExample::kInterface.name, IExample::kInterface.version + 1) == nullptr);
   CHECK(group.Find("rex::test::module_group_test::IMissing", IExample::kInterface.version) ==
         nullptr);
+  CHECK(group.FindAll("rex::test::module_group_test::IMissing", IExample::kInterface.version)
+            .empty());
+}
+
+REX_TEST_CASE("a lookup of a name served only at another version stops the program",
+              "[base][module][crash_report]") {
+  const auto result = rex::test::RunChild("interface-version-miss");
+  CHECK(result.status != 0);
+  CHECK_FALSE(result.Has("lookup returned null"));
+  CHECK(
+      result.Has("a lookup asked for rex::test::crash_child::IVersioned version 2, which is "
+                 "served only at version 1. Rebuild the program and its modules against the "
+                 "installed SDK. builds: host " REXGLUE_BUILD_IDENTITY));
+}
+
+REX_TEST_CASE("a module's lookup of a name served only at another version stops the program",
+              "[base][module][crash_report]") {
+  const auto result = rex::test::RunChild("interface-version-miss-module");
+  CHECK(result.status != 0);
+  CHECK_FALSE(result.Has("module lookup returned null"));
+  CHECK(
+      result.Has("module 'newer_user' asked for rex::test::crash_child::IVersioned version 2, "
+                 "which is served only at version 1."));
+}
+
+REX_TEST_CASE("find all of a name served only at another version stops the program",
+              "[base][module][crash_report]") {
+  const auto result = rex::test::RunChild("interface-version-miss-all");
+  CHECK(result.status != 0);
+  CHECK_FALSE(result.Has("lookup returned nothing"));
+  CHECK(
+      result.Has("a lookup asked for rex::test::crash_child::IVersioned version 2, which is "
+                 "served only at version 1."));
 }
 
 REX_TEST_CASE("host served interfaces win over module interfaces", "[base][module]") {
@@ -399,6 +451,8 @@ REX_TEST_CASE("a failure names the builds when the host and the modules differ",
   CHECK(builds.find("rexmodule-test-otherbuild 0.0.0-other") != std::string::npos);
   CHECK(builds.find("rexmodule-test-unknownbuild unknown") != std::string::npos);
   CHECK(builds.find("rexmodule-test-needsnewer " REXGLUE_BUILD_IDENTITY) != std::string::npos);
+  CHECK(message.find("requires rex::test::ITestService version 2, and the host and the earlier "
+                     "modules serve it only at version 1") != std::string::npos);
   // The line ends the message.
   CHECK(builds.find('\n') == std::string::npos);
 
@@ -528,6 +582,73 @@ REX_TEST_CASE("the private factory finds a private interface a module serves", "
   IHidden* found = group.GetPrivateFactory().Get<IHidden>();
   REQUIRE(found != nullptr);
   CHECK(found->GetValue() == 9);
+}
+
+REX_TEST_CASE("a private interface asked at another version through the public factory is null",
+              "[base][module]") {
+  HiddenModule module;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(module));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  CHECK(group.Find(IHidden::kInterface.name, IHidden::kInterface.version + 1) == nullptr);
+  CHECK(group.FindAll(IHidden::kInterface.name, IHidden::kInterface.version + 1).empty());
+  group.Disconnect();
+}
+
+class TwoVersionModule final : public rex::IModule {
+ public:
+  static constexpr rex::InterfaceType kNewer{IExample::kInterface.name,
+                                             IExample::kInterface.version + 1};
+
+  std::string_view GetName() const override { return "two_versions"; }
+  std::span<const rex::InterfaceType> GetServedInterfaces() const override {
+    static constexpr rex::InterfaceType kServed[] = {IExample::kInterface, kNewer};
+    return kServed;
+  }
+  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
+  void Disconnect() override {}
+  rex::Result<void> Init() override { return {}; }
+  void Shutdown() override {}
+  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
+    if (name != IExample::kInterface.name) {
+      return nullptr;
+    }
+    if (version == IExample::kInterface.version) {
+      return &older_;
+    }
+    return version == kNewer.version ? &newer_ : nullptr;
+  }
+
+ private:
+  class Value final : public IExample {
+   public:
+    explicit Value(int value) : value_(value) {}
+    int GetValue() const override { return value_; }
+
+   private:
+    int value_;
+  };
+
+  Value older_{3};
+  Value newer_{4};
+};
+
+REX_TEST_CASE("a name served at two versions is found at each", "[base][module]") {
+  TwoVersionModule module;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(module));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  for (const rex::u32 version : {IExample::kInterface.version, TwoVersionModule::kNewer.version}) {
+    auto* found = static_cast<IExample*>(group.Find(IExample::kInterface.name, version));
+    REQUIRE(found != nullptr);
+    CHECK(found->GetValue() == static_cast<int>(version));
+    const auto all = group.FindAll(IExample::kInterface.name, version);
+    REQUIRE(all.size() == 1);
+    CHECK(all[0] == found);
+  }
+  group.Disconnect();
 }
 
 class UnlistedModule final : public rex::IModule, public IExample {

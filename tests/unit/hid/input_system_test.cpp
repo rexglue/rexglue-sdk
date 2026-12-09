@@ -21,6 +21,7 @@
 #include <rex/input_keys.h>
 #include <rex/hid/binding.h>
 #include <rex/logging/logger.h>
+#include <rex/settings_registry.h>
 
 using namespace rex::test_input;
 
@@ -298,18 +299,90 @@ REX_TEST_CASE("keyboard and mouse feed a pad when enabled", "[hid]") {
   app.Shutdown();
 }
 
-REX_TEST_CASE("an unfocused window keeps the controller and drops the keyboard", "[hid]") {
+REX_TEST_CASE("an unfocused window makes a pad neutral and drops its presses by default", "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  CHECK_FALSE(input.GetSettings().background_input.Get());
+  g_fake[0].devices = {MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+  CHECK(*input.TakePadPresses(0) == rex::hid::kPadA);
+
+  rex::test_ui::DeliverFocus(false);
+  app.Pump();
+  CHECK(input.GetState(0)->state.buttons == 0);
+  g_fake[0].presses[1] = rex::hid::kPadB;
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA | rex::hid::kPadX);
+  CHECK(*input.TakePadPresses(0) == 0);
+  CHECK(input.GetState(0)->state.buttons == 0);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("an unfocused window keeps a pad while background_input is on", "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "fake_a";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().background_input.Set(true));
+  g_fake[0].devices = {MakePad(1, 0)};
+  g_fake[0].states[1] = Buttons(0);
+  REQUIRE(input.TakePadPresses(0).has_value());
+
+  rex::test_ui::DeliverFocus(false);
+  app.Pump();
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+  g_fake[0].presses[1] = rex::hid::kPadB;
+  CHECK(*input.TakePadPresses(0) == (rex::hid::kPadA | rex::hid::kPadB));
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a pad button held through a focus return reads held immediately", "[hid]") {
   rex::test_ui::UIApp app;
   app.input_drivers = "fake_a";
   REQUIRE(app.Start());
   rex::hid::IInputSystem& input = app.GetInput();
   g_fake[0].devices = {MakePad(1, 0)};
-  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
-  CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
+  g_fake[0].states[1] = Buttons(0);
+  REQUIRE(input.GetState(0).has_value());
+
   rex::test_ui::DeliverFocus(false);
+  app.Pump();
+  g_fake[0].states[1] = Buttons(rex::hid::kPadA);
+  CHECK(input.GetState(0)->state.buttons == 0);
+
+  rex::test_ui::DeliverFocus(true);
   app.Pump();
   CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
   app.Shutdown();
+}
+
+REX_TEST_CASE("an unfocused window drops the keyboard while background_input is on", "[hid]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "none";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+  REQUIRE(input.GetSettings().background_input.Set(true));
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kW);
+  app.Pump();
+  CHECK(input.GetState(0)->state.thumb_ly == INT16_MAX);
+
+  rex::test_ui::DeliverFocus(false);
+  app.Pump();
+  CHECK(input.GetState(0)->state.thumb_ly == 0);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("hid.sdl.background_events writes hid.background_input", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    REQUIRE(REX_SETTINGS().SetText("hid.sdl.background_events", "true").has_value());
+    CHECK(input.GetSettings().background_input.Get());
+    REQUIRE(REX_SETTINGS().SetText("hid.sdl.background_events", "false").has_value());
+    CHECK_FALSE(input.GetSettings().background_input.Get());
+  });
 }
 
 REX_TEST_CASE("an overlay that asks for exclusive input blocks the pad before any event", "[hid]") {
@@ -342,6 +415,52 @@ REX_TEST_CASE("a passive overlay leaves the pad to the title", "[hid]") {
   CHECK(input.GetState(0)->state.buttons == rex::hid::kPadA);
   app.GetUI().ShowOverlay("debug", false);
   app.Shutdown();
+}
+
+REX_TEST_CASE("a pointer move without focus keeps the position and the moved flag", "[hid]") {
+  Run("none", [](rex::hid::IInputSystem& input) {
+    using Type = rex::InputEvent::Type;
+    rex::InputEvent first{.type = Type::kMotion, .x = 10.0f, .y = 20.0f};
+    input.OnInputEvent(first);
+    CHECK(input.TakePointerMoved());
+    rex::InputEvent lost{.type = Type::kFocusLost};
+    input.OnInputEvent(lost);
+
+    rex::InputEvent away{.type = Type::kMotion, .x = 50.0f, .y = 60.0f, .dx = 40.0f, .dy = 40.0f};
+    input.OnInputEvent(away);
+    rex::PointerState pointer = input.GetPointer();
+    CHECK(pointer.x == 10.0f);
+    CHECK(pointer.y == 20.0f);
+    CHECK_FALSE(pointer.has_position);
+    CHECK_FALSE(input.TakePointerMoved());
+
+    rex::InputEvent gained{.type = Type::kFocusGained};
+    input.OnInputEvent(gained);
+    rex::InputEvent back{.type = Type::kMotion, .x = 70.0f, .y = 80.0f, .dx = 20.0f, .dy = 20.0f};
+    input.OnInputEvent(back);
+    pointer = input.GetPointer();
+    CHECK(pointer.x == 70.0f);
+    CHECK(pointer.y == 80.0f);
+    CHECK(pointer.has_position);
+    CHECK(input.TakePointerMoved());
+  });
+}
+
+REX_TEST_CASE("a wheel turn without focus is not counted", "[hid]") {
+  Run("none", [](rex::hid::IInputSystem& input) {
+    using Type = rex::InputEvent::Type;
+    rex::InputEvent lost{.type = Type::kFocusLost};
+    input.OnInputEvent(lost);
+    rex::InputEvent turn{.type = Type::kWheel, .scroll_y = 2.0f};
+    input.OnInputEvent(turn);
+    CHECK(input.TakeWheel() == 0);
+
+    rex::InputEvent gained{.type = Type::kFocusGained};
+    input.OnInputEvent(gained);
+    turn.scroll_y = 1.0f;
+    input.OnInputEvent(turn);
+    CHECK(input.TakeWheel() == 1);
+  });
 }
 
 REX_TEST_CASE("dropping the guard removes the pointer mode listener", "[hid]") {
@@ -440,6 +559,45 @@ REX_TEST_CASE("a key binding written at run time moves the pad stick", "[hid][ke
   rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kG);
   app.Pump();
   CHECK(input.GetState(0)->state.thumb_ly == INT16_MAX);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a modifier bound alone presses its button and leaves other keys plain",
+              "[hid][keybind]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "none";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_x", "Shift"));
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kShift);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kW);
+  app.Pump();
+  auto reading = input.GetState(0);
+  REQUIRE(reading.has_value());
+  CHECK((reading->state.buttons & rex::hid::kPadX) != 0);
+  CHECK(reading->state.thumb_ly == INT16_MAX);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("a modifier bound alone leaves the chords that name it to their own buttons",
+              "[hid][keybind]") {
+  rex::test_ui::UIApp app;
+  app.input_drivers = "none";
+  REQUIRE(app.Start());
+  rex::hid::IInputSystem& input = app.GetInput();
+  REQUIRE(input.GetSettings().mnk_mode.Set(true));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_x", "Shift"));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_dpad_up", "Shift+Up"));
+  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "hid.keybind_rstick_up", "Up"));
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kShift);
+  rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kUp);
+  app.Pump();
+  auto reading = input.GetState(0);
+  REQUIRE(reading.has_value());
+  CHECK((reading->state.buttons & rex::hid::kPadDPadUp) != 0);
+  CHECK((reading->state.buttons & rex::hid::kPadX) != 0);
+  CHECK(reading->state.thumb_ry == 0);
   app.Shutdown();
 }
 

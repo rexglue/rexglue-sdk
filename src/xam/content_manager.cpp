@@ -61,7 +61,8 @@ ContentPackage::ContentPackage(filesystem::IFileSystem& file_system, u32 device_
   entry.path = device_path_;
   entry.type = folder ? filesystem::ProviderType::kHostDirectory : filesystem::ProviderType::kSTFS;
   entry.source = package_path;
-  entry.flags = folder ? filesystem::MountFlags::kWritable : filesystem::MountFlags::kNone;
+  entry.flags = filesystem::MountFlags::kSTFS |
+                (folder ? filesystem::MountFlags::kWritable : filesystem::MountFlags::kNone);
   if (auto mounted = fs->Mount(entry); !mounted) {
     REXSYS_WARN("content package '{}' is not mounted, {}", rex::string::PathToUTF8(package_path),
                 mounted.error().message);

@@ -37,6 +37,8 @@ class REX_HID_API InputSettings final : public SettingOwner {
   REX_SETTING(bool, shared_pads, false, "Every pad feeds user 0", kInitOnly);
   REX_SETTING(bool, vibration, true, "Allow vibration");
   REX_SETTING(bool, guide_button, false, "Pass the guide button to the title");
+  REX_SETTING(bool, background_input, false,
+              "Pads deliver input while the window does not have focus");
   REX_SETTING(f64, left_stick_deadzone, 0.0, "Left stick deadzone", Range{0.0, 0.99});
   REX_SETTING(f64, right_stick_deadzone, 0.0, "Right stick deadzone", Range{0.0, 0.99});
   REX_SETTING(bool, mnk_mode, false, "Keyboard and mouse act as a pad");
@@ -48,10 +50,11 @@ class REX_HID_API InputSettings final : public SettingOwner {
 /**
  * Merges the selected drivers into four users. A pad seen by two drivers
  * counts once, from the driver listed first in hid.drivers. User 0 always has a pad, a neutral
- * one when nothing else is present. Without input capture only the keyboard and mouse source reads
- * neutral, and AcquireUIBlock makes every user neutral. Any thread.
+ * one when nothing else is present. Without focus or input capture the keyboard and mouse source
+ * reads neutral. Without focus the pads read neutral unless background_input is on.
+ * AcquireUIBlock makes every user neutral. Any thread.
  */
-REX_DECLARE_INTERFACE(IInputSystem, 8)
+REX_DECLARE_INTERFACE(IInputSystem, 9)
   static constexpr u32 kMaxUsers = 4;
 
   /** The user value for GetKeystroke that takes a keystroke from any user. */
@@ -59,7 +62,11 @@ REX_DECLARE_INTERFACE(IInputSystem, 8)
 
   struct PadReading {
     u32 packet = 0; /**< Increases whenever the state changes. */
-    PadState state; /**< After deadzone and guide masking, neutral while blocked or not captured. */
+    /**
+     * After deadzone and guide masking. Neutral during a UI block, for a pad without focus unless
+     * background_input is on, and for the keyboard and mouse source without focus or capture.
+     */
+    PadState state;
   };
 
   virtual InputSettings& GetSettings() = 0;
@@ -250,8 +257,7 @@ REX_DECLARE_INTERFACE(IInputSystem, 8)
    * Parses one input such as "Shift+W", "LMB", "WheelUp", "PadA" or "LStick". Key text follows
    * ParseKeyChord and pad names take no modifiers. Names are case sensitive.
    *
-   * @return The source, or ErrorCategory::kConfig naming text when it is empty, a bare modifier or
-   *         names nothing.
+   * @return The source, or ErrorCategory::kConfig naming text when it is empty or names nothing.
    */
   [[nodiscard]] virtual Result<InputSource> ParseInputSource(std::string_view text) const = 0;
 

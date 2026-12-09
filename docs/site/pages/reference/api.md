@@ -1,29 +1,25 @@
 # API Reference
 
-[The API pages](../../api/) document the public C++ interface of the SDK, the classes, functions and macros declared in the headers under `include/rex`. Doxygen generates them from those headers and their documentation comments. These guide pages explain how the parts fit together and link a class or macro to its API page on its first mention.
+The [API pages](../../api/) document the public C++ interface of the SDK, which is every class, function and macro declared in the headers under `include/rex`. Doxygen generates them from the headers and their comments.
 
-The API pages cover the macros that `rexglue codegen` writes into the precompiled header of a project, such as `DEFINE_REX_FUNC` and the load and store macros `REX_LOAD_U32` and `REX_STORE_U32`. Names in a `detail` namespace and macros that start with `REX_DETAIL_` are internal and are left out.
+The guide pages on this site explain how the parts fit together. The first mention of a class or macro on a guide page links to its API page.
+
+The API pages cover the macros that generated code uses, such as `DEFINE_REX_FUNC` and the load and store macros `REX_LOAD_U32` and `REX_STORE_U32`. Names in a `detail` namespace and macros that start with `REX_DETAIL_` are internal and are not listed.
 
 ## Where to Start
 
-A program is a subclass of one of two classes from `rexapp`:
-
-- `rex::app::TitleApp` in `rex/app/title_app.h` runs a game. `rexglue init` writes a `TitleApp` subclass into `src/main.cpp`.
-- `rex::app::App` in `rex/app/app.h` is the base class, for a tool that runs no game.
-
-See [App Lifecycle](../app/app-lifecycle.md) for the steps and hooks of both classes.
-
-Code that is not part of the app class, such as a hook or an [SDK module](glossary.md#sdk-module), reaches the running program through the global access macros:
-
-- `REX_INTERFACE(T)` from `rex/module.h` returns the interface `T` of a loaded SDK module, or null. See [Finding an Interface](../app/modules.md#finding-an-interface).
-- `REX_RUNTIME()` from `rex/kernel/title_runtime.h` returns the `TitleRuntime` of the loaded game, or null when no game is loaded.
-- `REX_GUEST_MEMORY()` from the same header returns its guest memory, or null.
-- `REX_SETTINGS()` from `rex/settings_registry.h` returns the settings registry.
-- `REX_LOGGER()` from `rex/logging/logger.h` returns the logger.
-- `REX_PATHS()` from `rex/path_settings.h` returns the `PathSettings`.
-
-A source file that defines hooks must `#include <rex/ppc/hook.h>`. See [Hooks](../codegen/hooks.md) for function hooks and detours.
+| To do this | Start at |
+|---|---|
+| Write the app class of a game | `rex::app::TitleApp` in `rex/app/title_app.h`. `rexglue init` writes a `TitleApp` subclass into `src/main.cpp`. See [App Lifecycle](../app/app-lifecycle.md). |
+| Write a tool that runs no game | `rex::app::App` in `rex/app/app.h`, the base class of `TitleApp` |
+| Write a hook | `rex/ppc/hook.h`, which every source file that defines hooks includes. See [Hooks](../codegen/hooks.md). |
+| Reach the loaded game from a hook or an [SDK module](glossary.md#sdk-module) | `REX_RUNTIME()` in `rex/kernel/title_runtime.h`. It returns the `TitleRuntime`, or null when no game is loaded. See [Runtime Lifecycle](../runtime/lifecycle.md). |
+| Read or write guest memory | `REX_GUEST_MEMORY()` in the same header. It returns the guest memory of the loaded game, or null. See [Guest Memory](../runtime/memory.md). |
+| Use a system such as input or the UI from any code | `REX_INTERFACE(T)` in `rex/module.h`. It returns the interface `T` of a loaded SDK module, or null. See [Finding an Interface](../app/modules.md#finding-an-interface). |
+| Read or write a setting | `REX_SETTINGS()` in `rex/settings_registry.h`, which returns the settings registry. See [Settings](../app/settings.md). |
+| Read the folders of the program | `REX_PATHS()` in `rex/path_settings.h`, which returns the `PathSettings` |
+| Write to the log | The log macros in `rex/logging/log_category.h`. `REX_LOGGER()` in `rex/logging/logger.h` returns the logger. See [Logging](../app/logging.md). |
 
 ## Kernel Services
 
-`TitleRuntime` gives access to the kernel services of the loaded game, such as the filesystem, the object table and the content manager. Each accessor returns a reference that stays valid from `Load` until `Unload`. See `TitleRuntime` in the API pages for every accessor, [Runtime Lifecycle](../runtime/lifecycle.md) for `Load` and `Unload`, and [Kernel Services](../runtime/kernel.md) for what the services do.
+`TitleRuntime` gives access to the kernel services of the loaded game, such as the filesystem, the object table and the content manager. Each accessor returns a reference that is valid from `Load` until `Unload`. Do not keep one in a variable that outlives the game. Call the accessor again after the next `Load`. See `TitleRuntime` in the API pages for every accessor, [Runtime Lifecycle](../runtime/lifecycle.md) for `Load` and `Unload`, and [Kernel Services](../runtime/kernel.md) for what the services do.

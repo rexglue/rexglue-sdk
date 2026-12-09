@@ -76,9 +76,10 @@ class ToolApp : public rex::app::App {
   [[nodiscard]] Result<void> Start();
 
   /**
-   * Loads a title from a game folder without running it.
+   * Loads a title from a game source without running it.
    *
-   * @param game_root The host folder mapped to the game device.
+   * @param game_root The host folder, STFS or SVOD package or GDFX disc image mapped to the game
+   *        device.
    * @param entry The executable on the game device that Load runs, empty loads none.
    * @param imports Guest paths the executable may import from, with backslashes.
    * @return The loaded runtime, or the error that stopped the start or the load.

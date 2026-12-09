@@ -21,19 +21,30 @@ namespace rex::kernel {
 class REX_KERNEL_API TitlePaths final : public SettingOwner {
  public:
   REX_SETTING(std::filesystem::path, game_root, "",
-              "Game files folder or disc image, mounted as game:. A folder is read only unless "
+              "Game folder, package or disc image, mounted as game:. A folder is read only unless "
               "game_writable is set",
               kLockedInGame);
-  REX_SETTING(bool, game_writable, false, "Mount game: read write instead of read only",
+  REX_SETTING(std::filesystem::path, game_vfs_overlay, "",
+              "Host folder, package or disc image laid over game: as a VFS overlay. Its files win "
+              "over the game source, empty for none",
               kLockedInGame);
-  REX_SETTING(std::filesystem::path, update_root, "", "Title update files, empty for none",
+  REX_SETTING(std::filesystem::path, game_vfs_write_overlay, "",
+              "Host folder that keeps the writes to a package or disc image game:. When empty, the "
+              "writes go to a scratch folder that is emptied at exit",
+              kLockedInGame);
+  REX_SETTING(bool, game_writable, false,
+              "Let a folder game: take writes in place instead of being read only", kLockedInGame);
+  REX_SETTING(std::filesystem::path, update_root, "",
+              "Title update files as a folder, package or disc image, empty for none",
               kLockedInGame);
   REX_SETTING(std::filesystem::path, metadata_root, "",
-              "Achievement icons and other title metadata, empty searches near title.game_root",
+              "Achievement icons and other title metadata. When empty, the runtime searches near "
+              "title.game_root",
               kLockedInGame);
-  REX_SETTING(std::string, entry, "default.xex",
-              "Executable under game: that TitleRuntime::Load loads, empty loads none",
-              kLockedInGame);
+  REX_SETTING(
+      std::string, entry, "default.xex",
+      "Executable under game: that TitleRuntime::Load loads. When empty, Load loads no executable",
+      kLockedInGame);
   REX_SETTING(std::string, imports, "",
               "Files under game: the executable may import from, separated by |", kLockedInGame);
 

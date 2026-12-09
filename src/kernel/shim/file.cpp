@@ -25,6 +25,7 @@
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/object/file_object.h>
 #include <rex/kernel/types/status.h>
+#include <rex/kernel/object/kernel_thread.h>
 #include <rex/kernel/object/object_table.h>
 #include "kernel/title_state.h"
 #include "kernel/kernel.h"
@@ -32,6 +33,15 @@
 using rex::kernel::X_STATUS;
 
 namespace rex::kernel::shim {
+
+namespace {
+
+void SetLastErrorFrom(const rex::Error& error) {
+  KernelThread::GetCallingThread()->SetLastError(
+      xboxkrnl::RtlNtStatusToDosError(ToXStatus(error, X_STATUS_NOT_SUPPORTED)));
+}
+
+}  // namespace
 
 REX_SHIM_FN(FindClose, u32, u32 hFindFile) {
   if (hFindFile == kXInvalidHandleValue || hFindFile == 0)
@@ -50,6 +60,7 @@ REX_SHIM_FN(MoveFileA, u32, MappedString lpExistingFileName, MappedString lpNewF
   if (auto renamed = kernel::GetCurrentState().GetFileSystem()->Rename(src, dst, false); !renamed) {
     REXKRNL_DEBUG("rexshim_MoveFileA: rename failed '{}' -> '{}': {:#x}", src, dst,
                   rex::kernel::ToXStatus(renamed.error(), X_STATUS_NOT_SUPPORTED));
+    SetLastErrorFrom(renamed.error());
     return 0;
   }
   REXKRNL_TRACE("rexshim_MoveFileA: '{}' -> '{}'", src, dst);
@@ -64,10 +75,12 @@ REX_SHIM_FN(SetFileAttributesA, u32, MappedString lpFileName, u32 dwFileAttribut
 
 REX_SHIM_FN(RemoveDirectoryA, u32, MappedString lpPathName) {
   const char* path = static_cast<const char*>(lpPathName);
-  bool ok = kernel::GetCurrentState().GetFileSystem()->Remove(path).has_value();
-  if (!ok)
+  if (auto removed = kernel::GetCurrentState().GetFileSystem()->Remove(path); !removed) {
     REXKRNL_DEBUG("rexshim_RemoveDirectoryA: FAILED '{}'", path);
-  return ok ? 1u : 0u;
+    SetLastErrorFrom(removed.error());
+    return 0;
+  }
+  return 1;
 }
 
 REX_SHIM_FN(GetFileType, u32, u32 hFile) {

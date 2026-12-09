@@ -16,7 +16,7 @@ A guest address `A` maps to the host address `base + A`. `rex::memory::GuestPtr`
 !!! note "The range from 0xE0000000"
     The range from `0xE0000000` to `0xFFFFFFFF` shows physical memory starting at its second 4 KiB page, so guest address `0xE0000000` is physical address `0x1000`. The SDK maps this range as a view of the physical memory at offset `0x1000`.
 
-    A host can only map a view at a multiple of its MMU page size. Windows, Linux on x86_64 and macOS on x86_64 have 4 KiB pages, so the SDK maps the view at offset `0x1000` and recompiled code adds nothing. Windows can do this because the SDK maps its views through placeholders, which need a 4 KiB aligned offset instead of the 64 KiB allocation granularity.
+    A host can only map a view at a multiple of its MMU page size. Windows, Linux on x86_64 and macOS on x86_64 have 4 KiB pages, so the SDK maps the view at offset `0x1000` and recompiled code adds nothing. On Windows the SDK maps its views through placeholders, which accept an offset aligned to 4 KiB. A plain mapping there needs an offset aligned to 64 KiB.
 
     A host with larger pages cannot start a view at offset `0x1000`. macOS on arm64 has 16 KiB pages. On those hosts the view starts at offset 0, and recompiled code adds `0x1000` to every address at or above `0xE0000000` through the `REX_PHYS_HOST_OFFSET` macro. Linux on aarch64 depends on the kernel page size, so the CMake option `REX_PHYSICAL_OFFSET_IN_CODE` selects it. The option defaults to `ON` when the page size of the build host is above 4 KiB, and to `OFF` when cross compiling.
 
@@ -24,13 +24,13 @@ A guest address `A` maps to the host address `base + A`. `rex::memory::GuestPtr`
 
 ## Address Map
 
-The runtime divides the address space into heaps. A heap manages one address range in pages of one size, and tracks which pages are reserved, committed and with what protection. The address of an allocation selects its heap.
+The runtime divides the address space into heaps. A heap manages one address range in pages of one size. For each page it tracks the state (free, reserved or committed) and the protection. The address of an allocation selects its heap.
 
 | Heap | Start | Size | Page size | Purpose |
 |---|---|---|---|---|
 | `v00000000` | `0x00000000` | 1 GiB | 4 KiB | Provides virtual memory. |
 | `v40000000` | `0x40000000` | 1008 MiB | 64 KiB | Provides virtual memory. |
-| None | `0x7F000000` | 16 MiB | None | Contains the MMIO register blocks: the GPU at `0x7FC80000` and the APU at `0x7FEA0000`. |
+| None | `0x7F000000` | 16 MiB | None | Contains the MMIO register blocks, the GPU at `0x7FC80000` and the APU at `0x7FEA0000`. |
 | `v80000000` | `0x80000000` | 256 MiB | 64 KiB | Contains the image area. |
 | `v90000000` | `0x90000000` | 256 MiB | 4 KiB | Mirrors the image area at `0x80000000`. |
 | `va0000000` | `0xA0000000` | 512 MiB | 64 KiB | Maps physical RAM. |
@@ -52,13 +52,16 @@ The two virtual heaps keep their top range for system allocations, which the sys
 | `v00000000` | Below `0x30000000` | `0x30000000` to `0x3FFFFFFF` |
 | `v40000000` | Below `0x70000000` | `0x70000000` to `0x7EFFFFFF` |
 
-`GuestAddressSpace::SystemHeapAlloc` allocates zeroed memory in the system range of `v00000000`. When the caller passes the physical flag it allocates from `ve0000000`, which has no system range. The heap commits whole 4 KiB pages, and the call counts them against the [title budget](#title-budget) only when the caller passes `kSystemHeapTitle`.
+`GuestAddressSpace::SystemHeapAlloc` allocates zeroed memory in the system range of `v00000000`, in whole 4 KiB pages.
+
+- With the flag `kSystemHeapPhysical` it allocates from `ve0000000`, which has no system range.
+- The pages count against the [title budget](#title-budget) only with the flag `kSystemHeapTitle`.
 
 Guest thread stacks are in `0x70000000` to `0x7F000000`, each with a no access guard page at its low end.
 
 ## MMIO Blocks
 
-On the Xbox 360, the `0x7F000000` range holds two 64 KiB register blocks, the only addresses where an access reaches a device:
+On the Xbox 360, the `0x7F000000` range holds two register blocks of 64 KiB each. An access to one of them reaches a device, and no other address does.
 
 - `MMIOBlock::kGPU` at `0x7FC80000`, the registers of the Xenos GPU
 - `MMIOBlock::kAPU` at `0x7FEA0000`, the registers of the XMA audio decoder
@@ -76,14 +79,14 @@ An `MMIORecipient` from `rex/ppc/mmio.h` is a context pointer with a read functi
 
 ### Blocks Without a Recipient and Narrow Writes {#misses}
 
-These two cases are different from an MMIO miss, which is a fault on a register block that codegen did not recognize.
+Two cases are handled without a fault. Neither is an MMIO miss, which is a fault on a register block access that codegen did not recognize (see [Access Violation Handler](#access-violation-handler)).
 
-- A block with no recipient returns 0 for a read and discards a write, and logs a warning on the first access.
-- A write narrower than 32 bits to a block is fatal.
+- A read from a block with no recipient returns 0, and a write to it is discarded. The first access logs a warning.
+- A write narrower than 32 bits to a block ends the process.
 
 ## Reserved Pages
 
-The first 64 KiB at `0x00000000` has no access while `runtime.protect_zero` is true, the default, so a null pointer dereference faults. With the setting false it has read and write access.
+The first 64 KiB at `0x00000000` allows no access while `runtime.protect_zero` is true, the default. A null pointer dereference in the game then faults. Set it to false only for a game that reads or writes near address 0 on purpose. The range is then readable and writable.
 
 The runtime commits the first 256 KiB of `v80000000` and writes the value `0x2A6E3F38` at `0x8000001C`, because games read a constant at that address.
 
@@ -91,11 +94,10 @@ The runtime commits the first 256 KiB of `v80000000` and writes the value `0x2A6
 
 `runtime.title_memory_mb` caps the memory that a game can commit, in MiB.
 
-- It defaults to 480 and refuses a value above 512.
-- 0 removes the cap.
+- When 0, there is no cap.
+- See [runtime](../reference/cvars.md#runtime) in the Settings Reference for the default and the range.
 - Allocations with the flag `kMemoryAllocationTitle` count against it.
-- The kernel pool, which `ExAllocatePoolTypeWithTag`, `ExAllocatePoolWithTag`, `ExAllocatePool` and the kernel object blocks take memory from, has a title and a system descriptor like the console. A block of up to `0xFD8` bytes comes from a 4 KiB pool page that holds blocks of 32 byte units, and the title descriptor counts one page against the budget when it takes a page and returns it when every block of the page is free. A larger block takes whole pages. Pool type 0 takes the title descriptor when the calling thread belongs to the title process and the system descriptor otherwise, 1 takes the title descriptor and 2 the system descriptor, and every other type returns 0.
-- A kernel object takes its block from the pool by the pool rule, following the calling thread. A thread object and its kernel stack follow the creation flag instead: the system descriptor with flag 2, the title descriptor without it. The block of an unnamed object is the body plus 16 bytes, a named object adds the last component of its name and 16 more bytes, and a thread object adds the TLS size of the title process. The block of an object that the console has no type for, the per thread PCR and scratch block and the internal APCs stay in the uncounted system heap.
+- Kernel pool memory counts when it comes from the title descriptor of the pool. That covers pool allocations from a thread of the game and the kernel objects those threads create. Pool memory of system threads does not count. See [Kernel Pool](kernel.md#kernel-pool).
 - `GuestMemory::Allocate` counts `GuestHeap::kTitle` and `GuestHeap::kPhysical`, so memory that host code such as a hook allocates for the game counts like memory that the game commits. It does not count `GuestHeap::kSystem`.
 
 ## Access Violation Handler
@@ -110,13 +112,36 @@ Any other fault is unhandled, and the crash text gives the guest address. For a 
 
 ## Checked Access
 
-Host code reaches guest memory through `GuestMemory` from `rex/kernel/guest_memory.h`, which `TitleRuntime::GetGuestMemory` and `REX_GUEST_MEMORY()` return. Unlike a raw pointer, each call checks the range first. A call returns a `kMemory` error and leaves guest memory unchanged when any page of the range lacks the access it needs or the range is outside a heap.
+Host code reads and writes guest memory through `GuestMemory` from `rex/kernel/guest_memory.h`. `TitleRuntime::GetGuestMemory` returns it as a reference. `REX_GUEST_MEMORY()` from `rex/kernel/title_runtime.h` returns it as a pointer, which is null when no game is loaded. Unlike an access through a raw pointer, each call checks the range first. When a page of the range lacks the needed access or the range is outside a heap, the call returns a `kMemory` error and changes nothing.
+
+The example reads a structure of the game and the string that it points to. The fields are `be_` types, which convert to host byte order when read (see [Pointers and Byte Order](#pointers-and-byte-order)).
 
 ```cpp
-REX_TRY(std::string name, memory.ReadString(name_ptr));
+struct GuestItem {
+  be_u32 id;
+  be_u32 name_address;
+};
+
+rex::Result<std::string> ReadItemName(rex::u32 item_address) {
+  auto* memory = REX_GUEST_MEMORY();
+  if (!memory) {
+    return rex::Err<std::string>(rex::ErrorCategory::kRuntime, "no game is loaded");
+  }
+  REX_TRY(GuestItem item, memory->Load<GuestItem>(item_address));
+  return memory->ReadString(item.name_address);
+}
 ```
 
-See `GuestMemory` in the API reference for the calls.
+| Call | Use |
+|---|---|
+| `Load<T>`, `Store<T>` | Read or write one value or structure. |
+| `ReadString`, `ReadString16` | Read a zero terminated string of at most `max_length` characters, 4096 by default. |
+| `CopyFrom`, `CopyTo` | Copy a range of bytes out of or into guest memory. |
+| `GetReadOnlySpan`, `GetWritableSpan` | Get a host span over a range. |
+| `Allocate`, `Free`, `Protect` | Manage guest memory for the game. |
+| `HostToGuest` | Get the guest address of a host pointer into guest memory. |
+
+See `GuestMemory` in the API reference for the signatures.
 
 - One call cannot cross from one heap into the next. See [Address Map](#address-map).
 - The access of a span is checked when the call returns the span, not when you use it. Spans and views are valid until `TitleRuntime::Unload`.
@@ -137,7 +162,7 @@ See `GuestMemory` in the API reference for the calls.
 
 ## Heap Calls
 
-The heaps themselves are declared in `rex/kernel/heap.h`. Their calls do fewer checks than `GuestMemory` and are meant for code that manages memory for the game.
+Use `GuestMemory` in project code. The heap classes in `rex/kernel/heap.h` and `GuestAddressSpace` are the layer below it, and their calls check less. The facts below are for code that manages memory for the game, such as a replacement for a memory export of the kernel.
 
 - The allocation flags are `kMemoryAllocationReserve`, `kMemoryAllocationCommit` and `kMemoryAllocationTitle`.
 - `BaseHeap::AllocFixed` fails a reserve when any page of the range is reserved.
@@ -160,32 +185,22 @@ Physical memory is the 512 MiB of RAM of the console. The runtime maps it at hos
 - An allocation in a view rounds its size and alignment up to the page size of the view. `Alloc` takes the highest free range of `physical` that the view covers.
 - Each view has its own page table, so the same physical page can have a different protection in each view.
 
-Systems and drivers read and write physical memory through `IPhysicalMemory` from `rex/guest.h`, which takes physical addresses from `0` to `0x1FFFFFFF`. Its calls ignore guest allocation and page protection, because they go through the host mapping at `base + 0x100000000`, which is committed read write for all 512 MiB. See [Driver Context](../devices/driver-context.md#physical-memory) for the calls.
+Systems and drivers read and write physical memory through `IPhysicalMemory` from `rex/guest.h`, which takes physical addresses from `0` to `0x1FFFFFFF`. Its calls ignore guest allocation and page protection, because they go through the host mapping at `base + 0x100000000`, which is committed read write for all 512 MiB. See [Writing a Driver](../devices/driver-context.md#physical-memory) for the calls.
 
 ## Write Watches
 
-A write watch makes the next write to a physical page call the write listeners. `IPhysicalWriteWatch` from `rex/guest.h` sets watches. See [Driver Context](../devices/driver-context.md#write-watches) for its calls and the listener rules.
-
-Watches are kept per host page, the size `rex::memory::GetPageSize` returns, and per physical view:
-
-- `WatchPhysicalWrites` watches the host pages that cover the range in each of the three views.
-- In each view, it watches only the pages whose protection there is read write, and sets their host protection to read only.
-- When a host page holds several guest pages, as on macOS arm64, its protection is the combined protection of all the guest pages in it. A host page with any writable guest page is watched, and when its watch fires the page becomes writable again by the same rule.
-
-These writes call the listeners:
-
-- A write through a view address to a watched page faults. The [access violation handler](#access-violation-handler) calls every listener on the writing thread with the physical range of that host page and `exact` false. This covers game code and host writes through `GuestMemory`.
-- After the listeners return, the handler unwatches a range in the view that was written, restores write access to it, and resumes the write. The range is the overlap of the ranges the listeners return, extended to cover the written page and limited to the 4 MiB aligned block that holds it.
-- `CopyToPhysical` writes the bytes, then calls the listeners once for each view that has a watched page in the range. It passes the host pages that cover the range and `exact` true, and unwatches exactly those pages in that view.
-- Releasing or decommitting pages in a view, and setting them read write, calls the listeners for the watched pages of that view with `exact` true.
-- Writes through `GetWritablePhysicalSpan`, `StoreRelease32` and other writes through the host mapping at `base + 0x100000000` call no listener.
-
-A watch fires once. After it fires, the page stays unwatched in that view until `WatchPhysicalWrites` covers it again. A page watched in two views fires again on a write through the other view.
+A write watch makes the next write to a physical page call the write listeners. Graphics drivers use it to detect when the game changes memory that they copied to the GPU. `IPhysicalWriteWatch` from `rex/guest.h` sets watches. See [Writing a Driver](../devices/driver-context.md#write-watches) for its calls, the listener rules and the writes that call the listeners.
 
 ## Pointers and Byte Order
 
-- `be_u16`, `be_u32`, `be_u64`, `be_f32`, `be_f64` and their signed forms swap on access.
-- `be_u8` is `u8`.
+Guest memory is big endian. Two families of types make it safe to use from host code.
+
+The `be_` types from `rex/types.h` hold a value in guest byte order. Reading one returns the host value, and assigning to one stores the swapped bytes. Declare every field of a guest structure with them.
+
+- The types are `be_u16`, `be_u32`, `be_u64`, `be_i16`, `be_i32`, `be_i64`, `be_f32` and `be_f64`.
+- `be_u8` is `u8` and `be_i8` is `i8`.
+
+The mapped types from `rex/memory/mapped_ptr.h` hold a host pointer together with the guest address that it maps. A hook that declares a pointer argument as a mapped type can read through it and pass the guest address on to the game.
 
 | Type | Meaning |
 |---|---|

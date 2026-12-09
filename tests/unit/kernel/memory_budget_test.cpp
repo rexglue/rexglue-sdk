@@ -393,7 +393,7 @@ REX_TEST_CASE("Loading an XEX keeps the other allocations in its heap", "[kernel
   const auto file = rex::test::BuildXEX(spec);
   const u32 before = memory.GetTitlePages();
   rex::kernel::XEXModule module(StateOf(runtime).GetFunctionDispatcher(), runtime);
-  REQUIRE(module.Load("budget", "game:\budget.xex", file.data(), file.size()));
+  REQUIRE(module.Load("budget", "game:\\budget.xex", file.data(), file.size()));
 
   HeapAllocation info{};
   REQUIRE(heap->QueryRegionInfo(0x80000000, &info));

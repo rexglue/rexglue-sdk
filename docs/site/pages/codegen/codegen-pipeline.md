@@ -7,9 +7,9 @@
 The manifest lists the entrypoint (the XEX that runs first) and any [DLL modules](../reference/glossary.md#dll-module) (other XEX files that the game loads while it runs). Codegen handles each of them as a separate binary, with its own analysis and its own output folder.
 
 - A DLL module is named by the file name of its XEX without the extension, with each `.` and space replaced by `_`.
-- `--target` limits a run to the DLL modules you name. Codegen always processes the entrypoint.
+- `--target` limits a run to the DLL modules you list. Codegen always processes the entrypoint.
 
-For the files that `[[modules]]` adds to the entrypoint folder, see [Output Files](generated-code.md#output-files).
+Each DLL module is a `[[modules]]` table in the manifest. When the manifest has one or more, codegen writes two additional files into the entrypoint folder (see [Output Files](generated-code.md#output-files)).
 
 ## Steps
 
@@ -35,7 +35,7 @@ flowchart TD
     more -->|no| write["Write files"]
 ```
 
-A validation error in any binary stops the run before codegen writes anything. With `--force`, the errors become warnings and the run continues.
+A validation error in any binary stops the run before codegen writes any file. With `--force`, codegen logs the errors as warnings and writes the files anyway. In those files, a call or branch to an address inside no function is a `REXCPU_FATAL` line, which ends the program when the game reaches it. Use `--force` to read the generated code around a failed branch, and fix the errors before you run the program.
 
 ### Load
 
@@ -43,7 +43,7 @@ Codegen parses the manifest and the TOML files it includes. Keys at the top leve
 
 Next, codegen reads the folders in `[project].hook_sources` for mid function hooks declared in C++ (see [Hook Sources](hooks.md#hook-sources)).
 
-Then codegen loads the binaries with the XEX loader of the SDK runtime, the same loader that a built program uses. The loader reads files from the game root, the folder that holds the game files. The game root is `[project].game_root`, or by default the folder of the entrypoint, and the entrypoint and every DLL module must be inside it.
+Then codegen loads the binaries with the XEX loader of the SDK runtime, the same loader that a built program uses. The loader reads files from the game root, the folder that holds the game files. The game root is `[project].game_root`, or by default the folder of the entrypoint, and the entrypoint and every DLL module must be inside it. The game root can be a folder, a package or a disc image file. For a package or an image, codegen mounts it as a built program does and reads each `file_path` as a path inside it.
 
 ### Incremental Output
 
@@ -68,17 +68,17 @@ Analysis builds the list of functions in a binary, with the start, the end and t
 
 Analysis starts from the functions that the binary and the manifest list:
 
-- Import thunks. An import thunk is a short stub through which guest code calls a function of another module. A thunk for an xboxkrnl, XAM or XBDM function becomes `__imp__` and the export name, and a thunk for any other module becomes `sub_` and its address.
+- Import thunks. An import thunk is a short stub through which guest code calls a function that the binary imports. A thunk for an xboxkrnl, XAM or XBDM function becomes `__imp__` and the export name, and a thunk for a function of another binary of the game becomes `sub_` and its address.
 - Millicode. The compiler that built the XEX saves and restores the non volatile registers through shared helper routines, such as `__savegprlr_14` and `__restgprlr_14`, called millicode. Analysis finds them by their instruction patterns.
 - The `[functions]` entries of the manifest.
 - The `.pdata` entries. `.pdata` is the section in which the compiler writes the start and length of most functions, for exception unwinding.
 - The handlers, filters and unwind actions that the C++ exception tables and the SEH tables of the binary list.
 
-When the manifest sets [`longjmp_address`](../reference/manifest.md#setjmp-and-longjmp), the guest address of the `longjmp` function of the game, codegen writes each call to it as a call to the SDK function `ppc_longjmp`, and analysis treats the call as one that does not return.
+The manifest can give the guest address of the game's `longjmp` function in [`longjmp_address`](../reference/manifest.md#setjmp-and-longjmp). Analysis then treats every call to that address as a call that does not return, and codegen writes it as a call to the SDK function `ppc_longjmp`.
 
 ### Scan
 
-Scan splits each executable section into code regions, the stretches of instructions between padding, which is 32 bit words of value 0.
+Scan splits each executable section into code regions. A code region is a run of instructions between padding, and padding is one or more 32 bit words of value 0. Discover uses the regions as the outer limit of a function whose size is unknown.
 
 ### Discover
 
@@ -99,37 +99,45 @@ See [Limits](../reference/cli.md#limits) for the limits on passes and jump table
 
 ### Gap Fill
 
-Gap fill adds a function for code that no function covers, when that code reaches a return or a branch.
+After Discover, some code inside a code region belongs to no function, for example a function that the game reaches only through a pointer. Gap fill makes a function of each such run of instructions that reaches a return or a branch. These functions get the default `sub_` name, and an indirect call can reach them at runtime.
 
 ### Merge
 
 Merge resolves each pending jump. A target inside the function is a label, and a target at the start of another function or an import is a tail call.
 
-Merge marks register sharing functions. Such a function continues the work of its caller and must see the register values of its caller, so codegen keeps its non volatile registers in `ctx` (see [Registers in Locals](#registers-in-locals)). A call to it first writes the locals of the caller back to `ctx`. Merge marks these functions.
+Merge marks the register sharing functions. Such a function continues the work of its caller and reads the register values the caller left. Codegen keeps its non volatile registers in `ctx` (see [Registers in Locals](#registers-in-locals)), and a call to it first writes the locals of the caller back to `ctx`. Two kinds of function are marked:
 
-- the funclets that the exception tables list, the small functions that the compiler makes from `__finally` and `__except` blocks and from C++ `catch` blocks and unwind actions
+- the funclets that the exception tables list. A funclet is a small function that the compiler makes from a `__finally` or `__except` block, a C++ `catch` block or an unwind action.
 - every `[functions]` entry with `share_registers = true`
 
 ### Validate
 
-Validate checks every direct `b` and `bl`. A branch fails in two cases. Its target is outside the current function and inside no function that codegen knows, or its target is inside a block of millicode helpers but is not the start of one of the helpers. Each failure is an analysis error, and any error stops the run unless `--force` is passed. [Getting Started](../getting-started.md#fix-analysis-errors) shows how to fix one.
+Validate checks every direct `b` and `bl`. A branch fails in two cases. Its target is outside the current function and inside no function that codegen has found, or its target is inside a block of millicode helpers but is not the start of one of the helpers. Each failure is an analysis error, and any error stops the run unless `--force` is passed. [Getting Started](../getting-started.md#fix-analysis-errors) shows how to fix one.
 
 ## Writing the Files
 
-Each function becomes a `DEFINE_REX_FUNC` body, the form shown in [A Generated Function](generated-code.md#a-generated-function). The body of a function with SEH scopes gets exception wrappers only when `generate_exception_handlers` is true.
+Each function becomes a `DEFINE_REX_FUNC` body, the form shown in [A Generated Function](generated-code.md#a-generated-function). A function with SEH scopes (`__try` blocks) gets exception wrappers only when the manifest sets `generate_exception_handlers = true`. Without the key, a hardware fault inside such a function runs none of its `__finally` handlers. Set it for a game that relies on these handlers (see [Exception Scopes](generated-code.md#exception-scopes)).
 
 ### Partitioning
 
-Codegen splits the functions of a binary across numbered source files of about `--max_file_size_bytes` each, 1 MiB by default. It keeps each function in the same file from one run to the next, and keeps the placements in `codegen.partition.json`. Removing that file or changing `--max_file_size_bytes` places all functions again.
+Codegen splits the functions of a binary across numbered source files of about `--max_file_size_bytes` each, 1 MiB by default. A function stays in the same file from one run to the next, to limit how many files a small change recompiles. The placements are in `codegen.partition.json` in the output folder. If you remove that file or change `--max_file_size_bytes`, codegen places every function again.
 
 - Codegen rewrites only the files whose content changed.
 - Codegen removes the generated files that this run did not write, including the files named with the earlier file name prefix after a change to `[project].name` (see [Output Files](generated-code.md#output-files)).
 
 ## Optimizations
 
-The flags below are [manifest settings](../reference/manifest.md#register-and-codegen-flags). Each defaults to false, and `rexglue init` writes none of them. `[vector_math]` defaults to fast.
+Codegen always applies tail calls and the memory access classes below. The rest are flags in the manifest (see [Register and Codegen Flags](../reference/manifest.md#register-and-codegen-flags)). Each flag defaults to false, and `rexglue init` writes none of them.
 
-`skip_lr`, `skip_msr` and fast vector math can make the game behave differently than on the console.
+| Flag | Effect | Caution |
+|---|---|---|
+| `ctr_as_local`, `xer_as_local`, `reserved_as_local`, `cr_as_local`, `non_argument_as_local` | Moves registers into C++ locals. See [Registers in Locals](#registers-in-locals). | |
+| `non_volatile_as_local` | Moves the non volatile registers into locals and removes the save and restore helper calls. | Some functions read zero. See [Non Volatile Live Ins](#non-volatile-live-ins). |
+| `forward_stack_stores` | Reuses a value stored on the stack without a memory read. See [Stack Slot Forwarding](#stack-slot-forwarding). | |
+| `skip_lr` | Removes link register reads and writes. | Breaks a game that reads the link register as data. |
+| `skip_msr` | Removes machine state register reads and updates. | Breaks a game that reads the interrupt enable bit. |
+
+`[vector_math]` defaults to fast, which differs from the console in rounding. See [Vector Math](#vector-math).
 
 ### Tail Calls
 
@@ -162,28 +170,45 @@ A generated function keeps the guest registers in `PPCContext`, the register sta
 
 ### Non Volatile Live Ins
 
-`non_volatile_as_local` gives each function its own copy of the non volatile registers, set to zero, on the ABI's word that a function never takes them from its caller. Code from the Xbox 360 compiler does not always keep it: some of its internal helpers, and functions split from the one they belong to, read non volatile registers their caller set. With their own copy they read zero.
+`non_volatile_as_local` gives each function its own copy of the non volatile registers, set to zero. That is correct for a function that follows the calling convention, which never reads a non volatile register before it writes it. Some code from the Xbox 360 compiler breaks the convention. Internal helpers, and functions that the compiler split from a larger one, read non volatile registers that their caller set. With their own copy they read zero.
 
-With `non_volatile_as_local`, codegen finds these functions after analysis, by a liveness analysis of `r14` to `r31`, `f14` to `f31`, `v14` to `v31` and `v64` to `v127`:
+With `non_volatile_as_local`, codegen looks for these functions after analysis and logs one warning for each, then a summary.
 
-- A function that reads one of them on some path before it writes it takes it from its caller.
-- A direct call or tail branch reads what its target reads, so a caller that passes such a register on without writing it is found too.
-- A store through `r1` saves a register in the frame, as a prologue does, and is not a read.
-- Clearing a register from itself, such as `xor r30,r30,r30` or `vxor128 v96,v96,v96`, is not a read.
-- A register the function writes itself, other than an epilogue's reload through `r1`, is not reported. The function sets it, and a path that reads it first is one the code does not take.
-- A call to a register save or restore helper, to `setjmp_address` or to `longjmp_address` reads nothing, and the functions at those addresses are not reported.
+```
+0x82345678 reads r30-r31 before it writes them
+0x8234ABCD reads r31 before it writes them
+2 functions read non volatile registers before they write them. These are values their caller set, but with non_volatile_as_local each function has its own copy, so they read zero. Give them share_registers = true in [functions]
+```
 
-Codegen logs one warning for each function that names its registers, then a summary line with the count. It does not change the generated code. Give each function `share_registers = true` in `[functions]` to keep its registers in `ctx`, so that its callers copy their locals to `ctx` around the call.
+Codegen does not change the generated code for them. For each address in a warning, add an entry to `[functions]`:
+
+```toml
+[entrypoint.functions]
+0x82345678 = { share_registers = true }
+0x8234ABCD = { share_registers = true }
+```
+
+The function then keeps its registers in `ctx`, and its callers copy their locals to `ctx` around the call.
+
+The check covers `r14` to `r31`, `f14` to `f31`, `v14` to `v31` and `v64` to `v127`. It reports a function that reads one of them on some path before it writes it. A direct call or tail branch reads what its target reads, and the check reports a caller that passes such a register on without writing it. These cases are not reads:
+
+- A store through `r1`, which saves a register in the frame as a prologue does.
+- An instruction that clears a register from itself, such as `xor r30,r30,r30` or `vxor128 v96,v96,v96`.
+- A call to a register save or restore helper, to `setjmp_address` or to `longjmp_address`. The functions at those addresses are not reported.
+
+The check does not report a register that the function writes itself, other than the reload through `r1` in an epilogue.
 
 ### Link and Machine State Registers
 
 `skip_lr` removes the `mflr` read (which copies the link register to a general register) and the writes to the link register, except the write of a `bl` to an import. Use it only for a game that never reads the link register as data.
 
-Guest code turns interrupts off and on by writing the machine state register (MSR) with `mtmsrd`. Generated code keeps the MSR in `ctx.msr`. A `mtmsrd` from `r13` clears the interrupt enable bit, which is bit `0x8000` of `ctx.msr`, and `mfmsr` reads the MSR. The generated code names this bit with the macros `REX_CHECK_GLOBAL_LOCK`, `REX_ENTER_GLOBAL_LOCK` and `REX_LEAVE_GLOBAL_LOCK`, but no lock exists. `skip_msr` removes the `mfmsr` read and the MSR update at `mtmsrd`. Use it only for a game that does not read the interrupt enable bit.
+Guest code turns interrupts off and on by writing the machine state register (MSR) with `mtmsrd`, and reads it with `mfmsr`. Generated code keeps the MSR in `ctx.msr`. The interrupt enable bit is bit `0x8000`, and a `mtmsrd` from `r13` clears it. The macros `REX_CHECK_GLOBAL_LOCK`, `REX_ENTER_GLOBAL_LOCK` and `REX_LEAVE_GLOBAL_LOCK` in the generated code read and write this bit. They take no lock.
+
+`skip_msr` removes the `mfmsr` read and the MSR update at `mtmsrd`. Use it only for a game that does not read the interrupt enable bit.
 
 ### Stack Slot Forwarding
 
-With `forward_stack_stores`, a load through `r1` reuses a value written through `r1` at the same offset and width in the same basic block, without reading guest memory.
+With `forward_stack_stores`, a load through `r1` reuses a value written through `r1` at the same offset and width in the same basic block, without reading guest memory. The reuse ends at a store through any other register, at a call and at an instruction that writes `r1`.
 
 ```cpp
 fwd0.u32 = ctx.r11.u32;
@@ -196,10 +221,10 @@ ctx.r3.u64 = fwd0.u32;
 
 The GPU and APU registers are memory mapped (MMIO). Guest code reads and writes them as memory at fixed guest addresses, in two register blocks. Codegen classifies every load and store by its address.
 
-- A 32 bit access whose address codegen can prove is in a register block calls the recipient of that block, the host object that implements its registers (see [Attaching a Recipient](../runtime/memory.md#attaching-a-recipient)).
+- When codegen can prove that the address of a 32 bit access is in a register block, the access is a direct call to the recipient of that block. The recipient is the host object that implements the registers (see [Attaching a Recipient](../runtime/memory.md#attaching-a-recipient)).
 - An `[mmio.gpu]` or `[mmio.apu]` entry declares an access whose address the analysis cannot prove.
 - An access of another width to a block, and any access that might reach a block, tests the address at runtime.
-- An access through `r1` skips the offset that addresses from `0xE0000000` take (see [Memory](generated-code.md#memory)), because every guest stack lies below `0xE0000000`. Debug builds assert it.
+- On some hosts, a generated access to a guest address of `0xE0000000` or above adds `0x1000` to the address (see [Memory](generated-code.md#memory)). An access through `r1` never adds it, because every guest stack is below `0xE0000000`. A Debug build asserts that.
 
 See [Memory](generated-code.md#memory) for the macros and [MMIO Blocks](../runtime/memory.md#mmio-blocks) for the blocks.
 

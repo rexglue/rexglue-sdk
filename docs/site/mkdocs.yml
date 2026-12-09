@@ -92,12 +92,12 @@ nav:
       - Folders and Storage: filesystem/folders-and-storage.md
   - Devices:
       - Graphics: devices/graphics.md
-      - Driver Context: devices/driver-context.md
       - Audio: devices/audio.md
       - Input: devices/input.md
       - UI: devices/ui.md
+      - Writing a Driver: devices/driver-context.md
   - Reference:
-      - CLI: reference/cli.md
+      - Command Line: reference/cli.md
       - Project Manifest: reference/manifest.md
       - CMake: reference/cmake.md
       - Settings Reference: reference/cvars.md
@@ -106,11 +106,9 @@ nav:
       - API Reference: reference/api.md
   - Appendix:
       - Binaries and Modules: appendix/binaries-and-modules.md
-      - Generated Files: appendix/generated-files.md
       - Log Categories and Macros: appendix/log-categories-and-macros.md
       - Shim List: appendix/shim-list.md
       - Thread List: appendix/thread-list.md
       - Third Party: appendix/third-party.md
-      - Storage Paths: appendix/storage-paths.md
-      - File Exports: appendix/file-exports.md
+      - File Export Status Codes: appendix/file-exports.md
       - XAM Input Exports: appendix/xam-input-exports.md

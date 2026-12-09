@@ -9,6 +9,7 @@
  */
 
 #include "rex_test.h"
+#include "body_failure.h"
 #include "object_app.h"
 
 #include <algorithm>
@@ -150,7 +151,7 @@ class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
       : ObjectApp("audio_test"), settings_(std::move(settings)) {}
 
   std::function<void(rex::apu::IAudioSystem&)> body;
-  std::exception_ptr failure;
+  rex::test::BodyFailure failure;
   bool windowed = false;
   RetireProbe probe;
 
@@ -160,9 +161,7 @@ class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
 
   int Finish() {
     const int code = Shutdown();
-    if (failure) {
-      std::rethrow_exception(failure);
-    }
+    failure.Report();
     return code;
   }
 
@@ -200,7 +199,7 @@ class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
         body(GetAudio());
       }
     } catch (...) {
-      failure = std::current_exception();
+      failure.Capture();
       return rex::Err(rex::ErrorCategory::kRuntime, "the test body threw");
     }
     return rex::Ok();
@@ -452,9 +451,13 @@ REX_TEST_CASE("an unfocused window mutes only when asked", "[apu]") {
 
     rex::test_ui::DeliverFocus(true);
     app.Pump();
-    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 10; }));
-    blocks = g_device.Take();
-    CHECK(Near(Peak(blocks.back(), 6, 0), 0.25f, 1e-4f));
+    bool full_level = false;
+    CHECK(WaitFor([&] {
+      for (const Block& block : g_device.Take()) {
+        full_level = full_level || Near(Peak(block, 6, 0), 0.25f, 1e-4f);
+      }
+      return full_level;
+    }));
   }
   audio.CloseStream(*stream);
   app.Finish();

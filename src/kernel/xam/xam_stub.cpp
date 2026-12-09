@@ -727,7 +727,6 @@ REX_EXPORT_STUB(__imp__XamSetupCameraPreviewStuff);
 REX_EXPORT_STUB(__imp__XamSetupTexture);
 REX_EXPORT_STUB(__imp__XamShouldThrottleAccountInfoCall);
 REX_EXPORT_STUB(__imp__XamShutdown);
-REX_EXPORT_STUB(__imp__XamSwapCancel);
 REX_EXPORT_STUB(__imp__XamSystemUpdateInstallLocal);
 REX_EXPORT_STUB(__imp__XamSystemUpdaterLogon);
 REX_EXPORT_STUB(__imp__XamTerminateTitleForUpdate);

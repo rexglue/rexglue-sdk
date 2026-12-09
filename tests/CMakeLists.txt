@@ -50,6 +50,43 @@ add_configure_target_args_test(
   "EXCLUDE[ \n]+needs[ \n]+at[ \n]+least[ \n]+one[ \n]+name"
 )
 
+# The rexglue tool ends with 0, 1 or 64
+function (add_rexglue_exit_code_test name expected)
+  string(JOIN "$<SEMICOLON>" arguments ${ARGN})
+  add_test(
+    NAME ${name}
+    COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:rexglue> "-DARGS=${arguments}"
+            -DEXPECTED=${expected} -P ${CMAKE_CURRENT_SOURCE_DIR}/rexglue_exit_code/exit_code.cmake
+  )
+endfunction ()
+
+add_rexglue_exit_code_test(rexglue_exit_code_unknown_option 64 --bogus)
+add_rexglue_exit_code_test(rexglue_exit_code_help 0 --help)
+add_rexglue_exit_code_test(rexglue_exit_code_version 0 --version)
+add_rexglue_exit_code_test(rexglue_exit_code_bad_log_level 64 --log-level=nope list shim)
+add_rexglue_exit_code_test(rexglue_exit_code_failed_command 1 codegen no_such_manifest.toml)
+
+# A changed header gets the time of the install and an unchanged one keeps its time
+add_test(
+  NAME install_header_times
+  COMMAND
+    ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR}
+    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/install_times -DGENERATOR=${CMAKE_GENERATOR}
+    -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/install_times/install_times.cmake
+)
+
+# The SDK install twice into one folder moves no file time, and equals a plain install. It needs
+# every target built, so quick runs leave it out by the install label
+add_test(
+  NAME install_sdk_times
+  COMMAND
+    ${CMAKE_COMMAND} -DBUILD_DIR=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG>
+    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/install_sdk -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/install_times/install_sdk.cmake
+)
+set_tests_properties(install_sdk_times PROPERTIES LABELS install)
+
 # Compile and run checks for the entry point macros
 add_subdirectory(samples)
 
@@ -125,7 +162,7 @@ option(REXTEST_BENCHMARK_HIGH_PRIORITY
        "Run the rextest_benchmark_all target in the high priority class on Windows" ON
 )
 
-# Runs every benchmark with full sampling and writes the CSV file the contributing page describes
+# Runs every benchmark with full sampling and writes the CSV file the benchmarks page lists
 add_custom_target(
   rextest_benchmark_all
   COMMAND

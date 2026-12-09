@@ -39,7 +39,8 @@ Result<InstanceLock> InstanceLock::Acquire(std::string_view name) {
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
     CloseHandle(mutex);
     return Err<InstanceLock>(ErrorCategory::kPlatform,
-                             std::format("another instance holds '{}'", name));
+                             std::format("another instance holds '{}'", name),
+                             ERROR_ALREADY_EXISTS);
   }
   auto handle = std::make_unique<detail::LockHandle>();
   handle->mutex = mutex;

@@ -11,9 +11,44 @@ This page lists every section and key. See [Codegen Pipeline](../codegen/codegen
 | `[project]` | Required. Holds the keys for the whole project. |
 | `[entrypoint]` | Required. Holds the keys of the entrypoint XEX. |
 | `[[modules]]` | Optional. Holds the keys of one DLL module per entry. |
-| Any other top level key or table | Applies to every binary. These top level keys are called the shared layer, and they take the same keys as `[entrypoint]` (see [Binary Tables](#binary-tables)). See also [Includes](#includes). |
+| Any other top level key or table | The shared layer. |
+
+The shared layer is every key and table at the top level outside the three sections above. It takes the same keys as `[entrypoint]` (see [Binary Tables](#binary-tables)) and applies to every binary. See [Merge Order](#merge-order) for how it combines with the keys of a binary.
+
+An address entry in the shared layer, such as a `[functions]` or `[shim]` entry, goes to the binary whose image contains the address. The image of a binary is its loaded address range. An entry whose address is in no image fails with `Manifest entries are in no binary image`.
 
 Relative paths in `file_path`, `out_directory_path`, `template_dir`, `game_root` and `hook_sources` resolve against the folder of the manifest.
+
+### Example
+
+```toml
+# Shared layer. Applies to the entrypoint and to every DLL module.
+skip_lr = true
+
+[project]
+name = "foobar"
+game_root = "assets"
+hook_sources = ["src"]
+
+[vector_math]
+vmaddfp = "exact"
+
+[entrypoint]
+file_path = "assets/default.xex"
+out_directory_path = "generated/default"
+includes = ["config/functions.toml"]
+
+[entrypoint.functions]
+0x82001234 = { size = 0x240, name = "LoadConfig" }
+
+[[modules]]
+file_path = "assets/plugins/foo.xex"
+guest_path = 'game:\plugins\foo.xex'
+out_directory_path = "generated/foo"
+```
+
+- A sub table of a binary, such as `[functions]`, is written under the name of the binary, as `[entrypoint.functions]`. After a `[[modules]]` entry it is `[modules.functions]`, which belongs to that entry. Written at the top level, as `[functions]`, it is part of the shared layer.
+- A shared key outside a table, such as `skip_lr`, goes above `[project]`. TOML reads a key below a table header as part of that table.
 
 ## `[project]`
 
@@ -21,8 +56,11 @@ Relative paths in `file_path`, `out_directory_path`, `template_dir`, `game_root`
 |---|---|---|
 | `name` | string | Required. Sets the prefix of every generated C++ file. It starts with a letter or `_` and contains only letters, digits and `_`. `rexglue init` accepts only a leading letter. |
 | `sdk_version` | string | The SDK version that last ran codegen on the project. Codegen writes it. See [SDK Version Stamp](#sdk-version-stamp). |
-| `game_root` | string | Sets the folder that holds the game files. The entrypoint and every DLL module that codegen processes must be inside it. The default is the folder of the entrypoint. |
+| `game_root` | string | The folder that holds the game files, or an STFS or SVOD package file or a GDFX disc image file. The default is the folder of the entrypoint. |
 | `hook_sources` | array of strings | Lists the folders that codegen scans for mid function hooks declared in C++. See [Hook Sources](../codegen/hooks.md#hook-sources). |
+
+- With a folder as `game_root`, the entrypoint and every DLL module that codegen processes must be inside it.
+- With a package or a disc image as `game_root`, the `file_path` of the entrypoint and of each DLL module is a path inside the image, such as `default.xex`. Codegen reads the binaries from the image, and nothing needs to be extracted.
 
 ## Binary Tables
 
@@ -33,14 +71,22 @@ Relative paths in `file_path`, `out_directory_path`, `template_dir`, `game_root`
 | Key | Type | Meaning |
 |---|---|---|
 | `file_path` | string | Required. Points to the XEX file. |
-| `guest_path` | string | Required for modules. Sets the path that the game uses to load the module, such as `game:\plugins\foo.xex`. Two modules cannot have the same path. Paths are compared without the device prefix (`game:`) or the game partition it links to (`\Device\Harddisk0\Partition1`), without regard to case or slash direction, and with a leading `<project name>/assets/` removed. |
+| `guest_path` | string | Required for DLL modules. The path that the game passes when it loads the DLL module, such as `game:\plugins\foo.xex`. Two DLL modules cannot have the same path. See the rules below the table. |
 | `out_directory_path` | string | Sets the output folder. Each binary that one codegen run processes (see [`--target`](cli.md#targets)) needs its own. |
 | `project_name` | string | Sets the file prefix for this binary. The default is `[project].name`. |
 | `template_dir` | string | Points to a folder of `.inja` template files that replace the built in templates of the same path, for the files that codegen writes. |
 | `includes` | array of strings | Lists TOML files to merge into the table. See [Includes](#includes). |
-| `is_dll` | boolean | Marks the binary as a DLL. The default is `false` for the entrypoint and `true` for modules. |
+| `is_dll` | boolean | Marks the binary as a DLL. The default is `false` for the entrypoint and `true` for DLL modules. |
+
+Two `guest_path` values are the same path when they differ only in:
+
+- the device prefix (`game:`) or the game partition it links to (`\Device\Harddisk0\Partition1`)
+- a leading `<project name>/assets/`
+- letter case or slash direction
 
 ### Setjmp and Longjmp
+
+Set both keys for a game that calls `setjmp` and `longjmp`. Codegen then writes every call to the two functions as a call to `ppc_setjmp` or `ppc_longjmp`, which use the `setjmp` and `longjmp` of the host. Find the two functions of the game in a disassembler.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -51,12 +97,11 @@ Relative paths in `file_path`, `out_directory_path`, `template_dir`, `game_root`
 
 | Key | Type | Meaning |
 |---|---|---|
-| `function_table_base` | integer | Places the [function table](../codegen/generated-code.md#function-table) of the binary at this guest address, 64 KB aligned, in `0x80000000` to `0x8FFFFFFF`. The default, `0`, places it right after the image, at `image_base + image_size`. Set it when another module's image starts before the end of the table there. |
+| `function_table_base` | integer | Places the [function table](../codegen/generated-code.md#function-table) of the binary at this guest address, 64 KB aligned, in `0x80000000` to `0x8FFFFFFF`. The default, `0`, places it right after the image, at `image_base + image_size`. Set it when the image of another binary starts before the end of the table there. |
 
 ### Addresses
 
-- Addresses in `longjmp_address`, `setjmp_address`, `[mmio]`, `[shim]` and `[functions]` must be 4 byte aligned.
-- An address entry in the shared layer goes to the binary whose image contains the address. The image of a binary is its loaded address range. An entry in no image fails with `Manifest entries are in no binary image`.
+Addresses in `longjmp_address`, `setjmp_address`, `[mmio]`, `[shim]` and `[functions]` must be 4 byte aligned.
 
 ### Register and Codegen Flags
 
@@ -66,8 +111,8 @@ Each flag is a boolean and defaults to `false`. See [Optimizations](../codegen/c
 
 | Key | Meaning |
 |---|---|
-| `skip_lr` | Removes every `ctx.lr` write and the `mflr` read. The writes are the `bl` to a guest function, `blrl`, `bctrl` and `mtlr`. A `bl` to an import always writes `ctx.lr`. |
-| `skip_msr` | Removes the MSR read at `mfmsr`, and the MSR update and the interrupt enable bit change at `mtmsrd`. The interrupt enable bit is bit `0x8000` of the MSR, which a `mtmsrd` from `r13` clears. See [Link and Machine State Registers](../codegen/codegen-pipeline.md#link-and-machine-state-registers). |
+| `skip_lr` | Removes the link register writes and the `mflr` read. See [Link and Machine State Registers](../codegen/codegen-pipeline.md#link-and-machine-state-registers). |
+| `skip_msr` | Removes the machine state register read at `mfmsr` and the update at `mtmsrd`. See [Link and Machine State Registers](../codegen/codegen-pipeline.md#link-and-machine-state-registers). |
 | `ctr_as_local` | Keeps CTR in a local instead of `ctx.ctr`. |
 | `xer_as_local` | Keeps XER in a local instead of `ctx.xer`. |
 | `reserved_as_local` | Keeps the reservation register in a local instead of `ctx.reserved`. |
@@ -97,20 +142,26 @@ Declares functions that analysis does not find by itself, or gives their size or
 | `name` | string | Sets the function name. The default is `sub_` and the address. |
 | `size` | integer | Sets the size in bytes. Cannot be combined with `end`. |
 | `end` | integer | Sets the end address, one past the last byte. Cannot be combined with `size`. |
-| `parent` | integer | When not zero, marks the entry as a separate piece of code that belongs to the function at this address, such as a block that the compiler placed away from the function body. This piece is a chunk. |
+| `parent` | integer | When not zero, makes the entry a chunk of the function at this address. A chunk is a piece of a function that the compiler placed away from the function body. |
 | `share_registers` | boolean | Makes the function use the registers of its caller, for an SEH funclet. |
 
-- An entry is logged and skipped when its key is not a hex address, its value is not a table, it has both `size` and `end`, or its `end` is not above the address.
-- An address that is not 4 byte aligned and overlapping entries that are not chunks fail validation.
+- Codegen logs and skips an entry whose key is not a hex address, whose value is not a table, that has both `size` and `end`, or whose `end` is not above the address.
+- Validation fails for an address that is not 4 byte aligned, and for two entries that overlap when neither is a chunk.
 
 ### `[[invalid_instructions]]`
 
-Marks a range of data inside code that codegen does not translate.
+Marks a range inside a code section that holds data. Codegen does not translate it.
+
+```toml
+[[entrypoint.invalid_instructions]]
+data = 0x82105A00
+size = 0x40
+```
 
 | Key | Type | Meaning |
 |---|---|---|
-| `data` | integer | Sets the start address. |
-| `size` | integer | Sets the size in bytes. |
+| `data` | integer | The start address of the range. |
+| `size` | integer | The size of the range in bytes. |
 
 ### `[[switch_tables]]`
 
@@ -206,7 +257,7 @@ Declares memory accesses to the GPU and APU registers that codegen cannot find b
 
 ### Merge Order
 
-Each binary table is built in four steps. A later step overrides an earlier one, except that step 4 never overrides an entry that the binary table already has for the same address:
+Each binary table is built in four steps. A later step overrides an earlier one, except that step 4 never overrides an entry that the binary table has for the same address:
 
 1. The scalar keys and flags of the shared layer, without its address entries.
 2. The included files, in array order.
@@ -238,14 +289,11 @@ After a successful run, codegen writes its SDK version into `[project].sdk_versi
 
 ## Written by `rexglue init`
 
-- A `[project]` table with `name`, `sdk_version`, `game_root` and `hook_sources = ["src"]`.
-- An `[entrypoint]` table with `file_path`, `out_directory_path` and an empty `includes`. The output folder is `generated/` and the XEX file name without its extension, in lower case, such as `generated/default`.
-- With `--scan-dll`, one `[[modules]]` entry per DLL.
+`rexglue init` writes a manifest of the form in the [example](#example), with a `[project]` table, an `[entrypoint]` table with an empty `includes` and, with `--scan-dll`, one `[[modules]]` entry per DLL. The output folder of the entrypoint is `generated/` and the XEX file name without its extension, in lower case, such as `generated/default`. See [`init`](cli.md#init) and [`init module`](cli.md#init-module).
 
-See [`init`](cli.md#init) and [`init module`](cli.md#init-module).
+## Load Errors
 
-## Errors
+A key that seems to have no effect is often misspelled. Codegen logs a warning for an unknown key, or a key with the wrong TOML type, and ignores it. Run codegen and read the warnings.
 
-- An unknown key, or a key with the wrong TOML type, logs a warning and has no effect.
 - A missing or invalid `[project].name`, an invalid `[project].hook_sources`, or a `[mmio]` entry that is not an integer fails the load.
 - The old `[rexcrt]` table fails the load, and the error prints the matching `[shim]` text.

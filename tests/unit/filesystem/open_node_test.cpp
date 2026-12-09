@@ -41,6 +41,9 @@ class OpenRoot : public Fixture {
                                    ProviderType::kHostDirectory,
                                    GetTemp(),
                                    MountFlags::kWritable,
+                                   {},
+                                   {},
+                                   {},
                                    {}}));
   }
 

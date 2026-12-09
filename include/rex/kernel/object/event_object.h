@@ -73,6 +73,8 @@ struct EventObject : IGuestEvent {
   std::atomic<bool> manual_reset{false};
   /** Host event that carries the signal state and wakes waiters. */
   PublishedPtr<rex::platform::Event> event;
+  /** Count of threads committed to block on this event in a critical section wait. */
+  std::atomic<i32> sleepers{0};
 
   /**
    * Reads the type and the live state of an event.

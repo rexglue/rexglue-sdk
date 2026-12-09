@@ -64,6 +64,8 @@ rex_add_test_module(rexmod-test-nomodule FOREIGN SOURCES foreign.cpp)
 
 rex_add_test_module(rexmod-test-alloc SOURCES alloc/alloc_module.cpp LIBS rexbase)
 
+rex_add_test_module(rexmod-test-unwind SOURCES unwind/unwind_module.cpp LIBS rexbase)
+
 rex_add_test_module(rexmodule-test-good SOURCES good_module.cpp LIBS rexbase)
 rex_add_test_module(rexmodule-test-dyninit SOURCES dyninit_module.cpp LIBS rexbase)
 

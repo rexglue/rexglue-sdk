@@ -1,7 +1,10 @@
 #include <rex/app/app.h>
+#include <rex/exit_code.h>
 #include <rex/path_settings.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <format>
@@ -9,7 +12,9 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
+#include <string>
 #include <thread>
 
 #include "gpu/graphics_control.h"
@@ -49,6 +54,12 @@ namespace {
 
 constexpr u32 kFrameWaitMs = 16;
 
+#if REX_PLATFORM_WIN32
+constexpr int kLockHeldCode = ERROR_ALREADY_EXISTS;
+#else
+constexpr int kLockHeldCode = EWOULDBLOCK;
+#endif
+
 std::string DescribeLimit(u64 value) {
   return value == std::numeric_limits<u64>::max() ? "unlimited" : std::to_string(value);
 }
@@ -70,6 +81,35 @@ void LogOpenFileLimit() {
     REXLOG_INFO("open file limit is {}, hard limit {}", DescribeLimit(raised->after),
                 DescribeLimit(raised->hard));
   }
+}
+
+/** Writes the lines at warn and above to stderr, for a tool run with the console log off. */
+class StderrSink final : public log::ILogSink {
+ public:
+  void Write(const log::Message& message) override {
+    if (message.level < log::Level::kWarn) {
+      return;
+    }
+    const std::string line = log::FormatLine(message, {.color = false});
+    std::fwrite(line.data(), 1, line.size(), stderr);
+    std::fputc('\n', stderr);
+  }
+
+  void Flush() override { std::fflush(stderr); }
+};
+
+/**
+ * Returns the tool actions given on the command line, in command line order.
+ */
+std::vector<CLIActionHit> FindToolHits(const CLIArgList& args, std::span<const CLIAction> actions) {
+  std::vector<CLIActionHit> hits;
+  for (const CLIOption& option : args.GetOptions()) {
+    if (auto action = std::ranges::find(actions, option.name, &CLIAction::name);
+        action != actions.end() && action->tool) {
+      hits.push_back({*action, option});
+    }
+  }
+  return hits;
 }
 
 }  // namespace
@@ -94,7 +134,7 @@ CLIArgList GetWindowsCommandLine() {
 
 int ReportEntryFailure(const char* what) noexcept {
   std::fprintf(stderr, "unhandled exception, %s\n", what);
-  return 1;
+  return static_cast<int>(ExitCode::kFailure);
 }
 
 }  // namespace detail
@@ -128,15 +168,20 @@ struct App::State final : IAppInfo {
   std::optional<platform::InstanceLock> lock;
   Stage stage = Stage::kNone;
   bool failed = false;
+  ExitCode failure_code = ExitCode::kFailure;
   bool error_reported = false;
   bool registered = false;
   bool signals = false;
   bool init_done = false;
   bool headless = false;
   bool on_init_done = false;
+  std::set<std::string> reported_unknown;
   bool ended_early = false;
   i32 final_code = 0;
   AppSysRequirements needs;
+  std::optional<CLIActionHit> tool;
+  StderrSink stderr_sink;
+  ScopeGuard stderr_guard;
   IInterfaceFactory* private_host = nullptr;
   ILogger* logger = nullptr;
   rex::apu::IAudioSystem* audio = nullptr;
@@ -163,6 +208,19 @@ struct App::State final : IAppInfo {
         headless = true;
       }
     }
+  }
+
+  i32 ResolveExitCode() const {
+    const std::optional<i32> requested = detail::GetRequestedExitCode();
+    if (requested && *requested != 0) {
+      if (*requested < 0 || *requested > 255) {
+        REXLOG_WARN("exit code {} is outside 0 to 255, ending with {}", *requested,
+                    static_cast<i32>(ExitCode::kFailure));
+        return static_cast<i32>(ExitCode::kFailure);
+      }
+      return *requested;
+    }
+    return failed ? static_cast<i32>(failure_code) : 0;
   }
 
   void ForgetSystems() {
@@ -232,6 +290,10 @@ const CLIArgList& App::GetCommandLine() const {
   return state_->args;
 }
 
+const CLIActionHit* App::FindToolAction() const {
+  return state_->tool ? &*state_->tool : nullptr;
+}
+
 void App::RequestShutdown() {
   rex::app::RequestShutdown(0);
 }
@@ -254,6 +316,12 @@ std::span<const CLIAction> App::GetActions() const {
 
 Result<void> App::OnAction(const CLIActionHit&) {
   return Ok();
+}
+
+Result<i32> App::OnToolAction(const CLIActionHit& hit) {
+  return Err<i32>(
+      ErrorCategory::kNotImplemented,
+      std::format("the app declares the tool action '{}' and does not handle it", hit.action.name));
 }
 
 void App::OnModules(std::vector<std::string>&) {}
@@ -320,6 +388,31 @@ Result<void> App::Init(const CLIArgList& args) {
     return Fail("settings", registered.error());
   }
   state.registered = true;
+  (void)REX_LOGGER();
+  rex::app::detail::ApplyEarlySettings(state.args);
+
+  std::optional<Error> tool_error;
+  if (std::vector<CLIActionHit> tools = FindToolHits(state.args, GetActions()); !tools.empty()) {
+    state.headless = true;
+    Logger& logger = REX_LOGGER();
+    state.stderr_guard = logger.AddSink(state.stderr_sink);
+    if (auto off = logger.console.SetText(SettingLayer::kLock, "false"); !off) {
+      return Fail("tool run", off.error());
+    }
+    if (tools.size() > 1) {
+      tool_error =
+          Error(ErrorCategory::kConfig,
+                std::format("the command line gives more than one tool action, --{} and --{}",
+                            tools[0].action.name, tools[1].action.name));
+    } else {
+      if (!tools.front().action.tool_options.Has(CLIToolOption::kLogFile)) {
+        if (auto off = logger.file.SetText(SettingLayer::kLock, "false"); !off) {
+          return Fail("tool run", off.error());
+        }
+      }
+      state.tool = std::move(tools.front());
+    }
+  }
 
   rex::Config config;
   config.modules = {"rexfilesystem", "rexhid", "rexapu",  "rexui",
@@ -330,7 +423,7 @@ Result<void> App::Init(const CLIArgList& args) {
   config.code_modules.insert(config.code_modules.end(), state.code_modules.begin(),
                              state.code_modules.end());
   config.select_plugins =
-      [this, &state, &settings](
+      [this, &state, &settings, &tool_error](
           IInterfaceFactory& factory,
           IInterfaceFactory& private_factory) -> Result<std::vector<std::string>> {
     state.private_host = &private_factory;
@@ -339,7 +432,25 @@ Result<void> App::Init(const CLIArgList& args) {
       Result<void> reported = Fail(step, std::move(error));
       return Result<std::vector<std::string>>(std::unexpected(reported.error()));
     };
+    const auto rejected = [&](Error error) {
+      state.error_reported = true;
+      state.failed = true;
+      state.failure_code = ExitCode::kUsage;
+      const std::string line =
+          std::format("command line action failed: {}\n", error.GetDescription());
+      std::fwrite(line.data(), 1, line.size(), stderr);
+      std::fflush(stderr);
+      return Result<std::vector<std::string>>(std::unexpected(std::move(error)));
+    };
+    if (tool_error) {
+      return rejected(*tool_error);
+    }
     state.input = factory.Get<rex::hid::IInputSystem>();
+    if (state.tool && state.input) {
+      if (auto none = state.input->GetSettings().drivers.SetText(SettingLayer::kLock, ""); !none) {
+        return failed("tool run", none.error());
+      }
+    }
     state.audio = factory.Get<rex::apu::IAudioSystem>();
     state.graphics = factory.Get<rex::gpu::IGraphicsSystem>();
     state.graphics_control = private_factory.Get<gpu::IGraphicsControl>();
@@ -349,7 +460,7 @@ Result<void> App::Init(const CLIArgList& args) {
         !state.ui_control) {
       return failed("systems", Error(ErrorCategory::kModule, "a system module serves no system"));
     }
-    if (!state.input && GetRequirements().input) {
+    if (!state.input && !state.tool && GetRequirements().input) {
       return failed("systems", Error(ErrorCategory::kModule,
                                      "the program needs input and no input module is listed"));
     }
@@ -381,7 +492,7 @@ Result<void> App::Init(const CLIArgList& args) {
     }
     const std::span<const CLIAction> actions = GetActions();
     if (auto valid = rex::app::detail::ValidateCLIActions(actions); !valid) {
-      return failed("command line action", valid.error());
+      return rejected(valid.error());
     }
     std::vector<CLIActionHit> hits;
     rex::app::detail::ParseCommandLine(state.args, actions, &hits);
@@ -389,8 +500,11 @@ Result<void> App::Init(const CLIArgList& args) {
       state.positionals.push_back(positional);
     }
     for (const CLIActionHit& hit : hits) {
+      if (hit.action.tool) {
+        continue;
+      }
       if (auto handled = OnAction(hit); !handled) {
-        return failed("command line action", handled.error());
+        return rejected(handled.error());
       }
     }
     if (const std::filesystem::path file = REX_PATHS().config_file.Get(); !file.empty()) {
@@ -405,10 +519,17 @@ Result<void> App::Init(const CLIArgList& args) {
       }
     }
     settings_control.ApplyEnvironment();
-    if (!single_instance.Get().empty()) {
+    const bool takes_lock =
+        !state.tool || state.tool->action.tool_options.Has(CLIToolOption::kInstanceLock);
+    if (takes_lock && !single_instance.Get().empty()) {
       auto lock = platform::InstanceLock::Acquire(single_instance.Get());
       if (!lock) {
-        return failed("instance lock", lock.error());
+        const bool held = lock.error().code == kLockHeldCode;
+        auto result = failed("instance lock", lock.error());
+        if (held) {
+          state.failure_code = ExitCode::kTempFail;
+        }
+        return result;
       }
       state.lock.emplace(std::move(*lock));
     }
@@ -425,10 +546,17 @@ Result<void> App::Init(const CLIArgList& args) {
       return Result<std::vector<std::string>>(
           std::unexpected(Error(ErrorCategory::kRuntime, "startup ended by a shutdown request")));
     }
-    if (auto crash = platform::InstallCrashReporter(GetCrashOptions()); !crash) {
+    platform::CrashReporterOptions crash_options = GetCrashOptions();
+    if (state.tool) {
+      crash_options.show_dialog = false;
+    }
+    if (auto crash = platform::InstallCrashReporter(crash_options); !crash) {
       return failed("crash reporter", crash.error());
     }
     state.phase = AppPhase::kProviders;
+    if (state.tool) {
+      return std::vector<std::string>{};
+    }
     state.needs = GetRequirements();
     std::vector<std::string> plugins;
     const auto add_plugins = [&plugins](std::vector<std::string> modules) {
@@ -474,6 +602,19 @@ Result<void> App::Init(const CLIArgList& args) {
 
   settings_control.Freeze(SettingMode::kInitOnly);
   state.phase = AppPhase::kRunning;
+  if (state.tool) {
+    ReportUnknownSettings();
+    auto code = OnToolAction(*state.tool);
+    if (!code) {
+      return Fail("OnToolAction", code.error());
+    }
+    state.on_init_done = true;
+    if (*code == 0) {
+      ReportUnknownSettings();
+    }
+    rex::app::RequestShutdown(*code);
+    return Ok();
+  }
   if (auto initialized = OnInit(); !initialized) {
     return Fail("OnInit", initialized.error());
   }
@@ -488,6 +629,9 @@ void App::ReportUnknownSettings() {
        state_->private_host->Get<ISettingsRegistryControl>()->TakeUnknown()) {
     if (unknown.layer == SettingLayer::kCommandLine || unknown.layer == SettingLayer::kFile ||
         unknown.layer == SettingLayer::kEnvironment) {
+      if (!state_->reported_unknown.insert(unknown.name).second) {
+        continue;
+      }
       REXLOG_WARN("unknown setting '{}' from {}", unknown.name,
                   unknown.layer == SettingLayer::kCommandLine ? "CommandLine"
                   : unknown.layer == SettingLayer::kFile      ? "Config"
@@ -536,7 +680,7 @@ int App::Shutdown() {
   if (state.stage == State::Stage::kNone) {
     state.stage = State::Stage::kShutdown;
     state.phase = AppPhase::kShutdown;
-    state.final_code = state.failed ? 1 : 0;
+    state.final_code = state.ResolveExitCode();
     return state.final_code;
   }
   state.phase = AppPhase::kShutdown;
@@ -558,13 +702,7 @@ int App::Shutdown() {
   state.lock.reset();
   rex::Stop();
 
-  if (auto requested = detail::GetRequestedExitCode()) {
-    state.final_code = *requested;
-  } else if (state.failed) {
-    state.final_code = 1;
-  } else {
-    state.final_code = 0;
-  }
+  state.final_code = state.ResolveExitCode();
   if (auto restart = detail::TakeRestartArgs(); restart && detail::CanRelaunchProcess()) {
     std::vector<std::string> relaunch_args = *restart;
     if (relaunch_args.empty()) {
@@ -572,6 +710,7 @@ int App::Shutdown() {
     }
     if (auto relaunched = detail::RelaunchProcess(relaunch_args); !relaunched) {
       REXLOG_ERROR("relaunch failed: {}", relaunched.error().GetDescription());
+      state.final_code = static_cast<i32>(ExitCode::kFailure);
     }
   }
   if (state.logger) {

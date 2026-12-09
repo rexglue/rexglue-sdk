@@ -29,7 +29,7 @@ endif ()
 
 project(
   ReXGlue
-  VERSION 0.13.0
+  VERSION 0.14.0
   LANGUAGES ${REXGLUE_LANGUAGES}
   DESCRIPTION "Xbox 360 Recompilation SDK"
 )
@@ -112,8 +112,17 @@ if (NOT CMAKE_CXX_COMPILER_ID MATCHES "^(Apple)?Clang$")
 endif ()
 
 if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-  if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS "20.0")
-    message(FATAL_ERROR "ReXGlue requires Clang 20 or newer (found ${CMAKE_CXX_COMPILER_VERSION})")
+  if (WIN32)
+    set(_min_clang 22)
+    set(_min_clang_system " on Windows")
+  else ()
+    set(_min_clang 20)
+    set(_min_clang_system "")
+  endif ()
+  if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS "${_min_clang}.0")
+    message(FATAL_ERROR "ReXGlue requires Clang ${_min_clang} or newer${_min_clang_system} "
+                        "(found ${CMAKE_CXX_COMPILER_VERSION})"
+    )
   endif ()
 elseif (CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
   if (CMAKE_CXX_COMPILER_VERSION VERSION_LESS "17.0")
@@ -347,7 +356,6 @@ include(cmake/rexglue_export_targets.cmake)
 
 # SDK install/export rules (skipped when consumed as a subdirectory)
 if (PROJECT_IS_TOP_LEVEL)
-  include(cmake/rexglue_devenv.cmake)
   include(cmake/rexglue_install.cmake)
 else ()
   # When consumed via add_subdirectory(), provide the same interface as find_package().

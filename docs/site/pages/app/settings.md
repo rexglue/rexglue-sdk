@@ -17,7 +17,7 @@ class MixerSettings : public rex::SettingOwner {
 };
 ```
 
-The arguments of `REX_SETTING` are the type, the member name, the default, the help text and any traits. A setting has the type `bool`, `i32`, `i64`, `u32`, `u64`, `f64`, `std::string` or `std::filesystem::path`.
+`REX_SETTING` is in `rex/setting.h`. `f64` is the SDK alias for `double` from `rex/types.h`, which needs no `rex::` prefix. The arguments of `REX_SETTING` are the type, the member name, the default, the help text and any traits. A setting has the type `bool`, `i32`, `i64`, `u32`, `u64`, `f64`, `std::string` or `std::filesystem::path`.
 
 A setting exists in the registry only while its class is registered. Register your settings classes in `App::OnConfigure`, which runs before the command line and the config file are read:
 
@@ -27,9 +27,9 @@ rex::Result<void> MyApp::OnConfigure(rex::SettingsRegistry& settings) {
 }
 ```
 
-`SettingsRegistry::Register` fails when one of its full names is already registered or is an [old name](#old-names). Destroying a settings class removes its settings from the registry.
+`SettingsRegistry::Register` fails when one of its full names is registered or is an [old name](#old-names). Destroying a settings class removes its settings from the registry.
 
-A path setting can refer to another setting by writing its name in braces, such as `{app.root}`. `Get()` replaces the reference with the current value of that setting. When a name in braces is not a setting, `Get()` stops replacing there, and that name and every reference after it in the value stay as written. For example, `app.log_root` defaults to `{app.root}/logs`, so a player who moves `app.root` also moves the log folder.
+A path setting can refer to another setting by its name in braces, such as `{app.root}`. `Get()` replaces the reference with the current value of that setting. For example, `app.log_root` defaults to `{app.root}/logs`, and a user who changes `app.root` moves the log folder with it. When a name in braces is not a setting, `Get()` stops there. That name and every reference after it stay as written.
 
 ### Traits
 
@@ -50,7 +50,7 @@ See [When a Setting Can Change](#when-a-setting-can-change) for the exact points
 
 ## Layers
 
-Each value carries the layer that wrote it. A layer is a rank for the source of a value, and only a write from the same or a higher layer can replace the value. From lowest to highest:
+A layer is the rank of the source that wrote a value. A write replaces the value only when it comes from the same layer or a higher one. The table lists the layers from lowest to highest.
 
 | Layer | `SettingLayer` | Source |
 |---|---|---|
@@ -62,9 +62,12 @@ Each value carries the layer that wrote it. A layer is a rank for the source of 
 | runtime | `kRuntime` | The console overlay, the settings overlay, and your code while a game runs. |
 | lock | `kLock` | A value locked by your code. No later write replaces it. |
 
-The order lets your program change a default without taking the choice from the player. A value that your code sets in `OnConfigure` is lower than the config file, the environment and the command line of the player. A change in an overlay while the program runs is higher than all three. For example, a program that sets `ui.video_mode_width` to 1920 in `OnConfigure` starts at 1920, and `--ui.video_mode_width=1280` on the command line starts it at 1280.
+The order lets your program change a default and leaves the final choice to the user. A value that your code sets in `OnConfigure` ranks below the config file, the environment and the command line. A change in an overlay while the program runs ranks above all three. For example, a program that sets `ui.video_mode_width` to 1920 in `OnConfigure` starts at 1920, and with `--ui.video_mode_width=1280` on the command line it starts at 1280.
 
-A source that the registry applies, such as the config file, loses to a higher layer without an error. A write from your code that loses returns an error, for example a `Set()` in `OnInit` on a setting that the player gave on the command line.
+A write that loses to a higher layer has one of two results:
+
+- From the config file, the environment or the command line, the value is skipped without an error.
+- From your code, the call returns an error. An example is a `Set()` in `OnInit` on a setting that the user gave on the command line.
 
 ## Reading and Writing
 
@@ -72,7 +75,7 @@ A `Setting` member has these calls:
 
 - `Get()` returns the value.
 - `Set(value)` writes at the runtime layer while a game runs, and at the title layer at any other time, including in an app that never launches a game. It returns an error when the setting is [frozen](#when-a-setting-can-change) or locked, when a higher layer holds the value, or when the value is refused.
-- `Set(layer, value)` writes at the layer you name, with the same refusals as `Set(value)`. For example, `count.Set(rex::SettingLayer::kRuntime, 7)` replaces a value that the config file gave.
+- `Set(layer, value)` writes at the layer you pass, with the same refusals as `Set(value)`. For example, `count.Set(rex::SettingLayer::kRuntime, 7)` replaces a value that the config file gave.
 - `Lock(value)` writes at the lock layer. It returns an error when the setting is frozen or locked, or when the value is refused.
 - `Reset()` returns the setting and its layer to the default, whichever layer below the lock layer held the value. It returns an error when the setting is frozen or locked.
 
@@ -80,7 +83,7 @@ A `Setting` member has these calls:
 
 ### Locking a Value
 
-Use `Lock()` for a value that your program depends on and that the player must not change. Call it in `OnConfigure`, before the config file and the command line are read. The config file, the environment and the command line then skip the setting, and a later `Set()` or overlay write returns an error. For example, a program that renders correctly only at 1280 by 720 locks the video mode:
+Use `Lock()` for a value that your program depends on and that the user must not change. Call it in `OnConfigure`, which runs before the config file and the command line are read. The config file, the environment and the command line then skip the setting, and a later `Set()` or a write from an overlay returns an error. For example, a program that renders correctly only at 1280 by 720 locks the video mode.
 
 ```cpp
 rex::Result<void> MyApp::OnConfigure(rex::SettingsRegistry& settings) {
@@ -95,11 +98,35 @@ rex::Result<void> MyApp::OnConfigure(rex::SettingsRegistry& settings) {
 
 Code that keeps its own copy of a value, instead of calling `Get()` on each use, needs to know when the value changes. The logger, for example, applies a new `log.level` to its output, and the UI resizes the window when `ui.window_width` changes.
 
-`Bind(fn)` calls the function with the current value before `Bind` returns, and again after each change. `OnChange(fn)` calls the function only after a change, never when `OnChange` is called. The callback is added under the lock of the setting, so a write that stores after that reaches the function as a change, and none is missed. Use `Bind` where the code needs the current value from the start, and `OnChange` where it runs only on a change. A call after a change runs on the thread that made the change, before that write returns. That can be the thread of the console overlay or the settings overlay, so the window settings post their work to the UI thread. The functions of a setting run in the order they were added, and one function never runs on two threads at the same time.
+Two calls register a change function on a setting.
 
-A change function may write settings. Those writes store immediately, and their change calls run after the current function returns. A cycle of change calls, where each call changes a setting that calls the other again, is stopped after 16 calls of one function from a single write, and the SDK logs an error that names the settings. A change function must not wait for another thread, because that thread may be writing a setting the function watches. It posts work to reach another thread, and `RunSynchronous` called from a change function returns false without running.
+| Call | Calls the function |
+|---|---|
+| `Bind(fn)` | Once with the current value before `Bind` returns, then after each change. Use it when the code needs the value from the start. |
+| `OnChange(fn)` | After each change only. |
 
-`rex::Bind(fn, a, b)` watches several settings as one function, called with all their current values, once for changes to several of them in one batch, or made by the change calls of one write while the function waits to be called. The form that takes a `std::span` of settings passes the values as a `std::span`. A `rex::SettingsBatch` holds back the change calls of its thread until the outermost batch ends, so a group of writes makes one call per function.
+A change function follows these rules:
+
+- It runs on the thread that wrote the setting, before that write returns. That can be the thread of the console overlay or the settings overlay. To do work on another thread, post it there. `RunSynchronous` called from a change function returns false and runs nothing.
+- It must not wait for another thread. That thread can be inside a write to a setting the function watches.
+- It may write settings. Those writes store immediately, and their change functions run after the current function returns.
+- The functions of one setting run in the order they were added, and one function never runs on two threads at the same time.
+- No change is missed between the registration and the first call.
+
+If change functions write each other's settings in a cycle, the SDK stops the cycle after 16 calls of one function from a single write and logs an error with the setting names.
+
+To watch several settings with one function, use `rex::Bind(fn, a, b)`. The function receives the current value of each setting, in the order given. A second form takes a `std::span` of settings and passes the values as a `std::span`.
+
+To change several settings and get one call per function, create a `rex::SettingsBatch` before the writes. Each write stores immediately, and the change functions run once when the batch is destroyed. A batch inside another batch joins the outer one.
+
+```cpp
+rex::Result<void> Mixer::ApplyPreset(MixerSettings& settings) {
+  rex::SettingsBatch batch;
+  REX_TRY_VOID(settings.volume.Set(0.5));
+  REX_TRY_VOID(settings.mute.Set(false));
+  return rex::Ok();
+}  // The change functions run here, once each.
+```
 
 `Bind` and `OnChange` return a `rex::ScopeGuard` from `rex/utility.h`. A `ScopeGuard` holds one function and runs it once, when the guard is destroyed, reset or assigned over. Here the function removes the callback, so the callback stays registered exactly as long as you keep the guard. Store it as a member of the object that the callback uses, so the callback stops before the object is destroyed:
 
@@ -145,7 +172,7 @@ sequenceDiagram
     A->>S: Report unknown names
 ```
 
-The app takes the instance lock and reads `app.config_file` before it applies the environment, so `REX_APP_SINGLE_INSTANCE` and `REX_APP_CONFIG_FILE` have no effect. Set these two on the command line or in `OnConfigure`.
+The app reads `app.config_file` before it applies the environment, so `REX_APP_CONFIG_FILE` does not select the config file. Set that path on the command line or in `OnConfigure`.
 
 A program with no `App` registers its settings classes with `REX_SETTINGS()` and calls `SettingsRegistry::Load` itself. `Load` writes at the runtime layer unless you pass another layer.
 
@@ -160,9 +187,9 @@ A program with no `App` registers its settings classes with `REX_SETTINGS()` and
 
 Put positional arguments before the options, or write each option as `--name=value`, because a positional argument after `--scope.name` is read as its value.
 
-Seven older options without a scope are accepted. Six of them, such as `--game_data_root` and `--config_file`, each set one setting. `--modules` sets no setting and logs a warning. Each logs an "unknown option" warning and is skipped when it has no value. See [Command Line Options](../reference/cvars.md#command-line-options) for the list.
+Nine older options without a scope are accepted. Eight of them, such as `--game_data_root` and `--config_file`, each set one setting. `--modules` sets no setting and logs a warning. An older option given without a value logs an "unknown option" warning and is skipped. See [Command Line Options](../reference/cvars.md#command-line-options) for the list.
 
-An action that your program declares in `GetActions`, such as `--version`, is not a setting. The app passes it to `OnAction`.
+An action that your program declares in `GetActions`, such as `--version`, is not a setting. The app passes it to `OnAction`. A tool action declared with `REX_CLI_TOOL_ACTION` goes to `OnToolAction` instead. See [Tool Runs](app-lifecycle.md#tool-runs).
 
 ### Config File
 
@@ -183,7 +210,7 @@ resolution_scale_x = 2
 - The table `[gpu.xenos]` holds the `gpu.xenos` settings.
 - An array is an error.
 - A date, time or date time value is ignored with a notice.
-- `app.config_file` in the file is ignored with a notice, because the file is already chosen.
+- `app.config_file` in the file is ignored with a notice, because the file is chosen by then.
 
 ### Environment
 
@@ -203,12 +230,24 @@ The console overlay is the in app console that opens with `ui.bind.console`. It 
 
 ## When a Setting Can Change
 
-A setting with none of the traits below accepts writes at any time. The Settings Reference shows these traits in its Restriction column as requires restart, init only and locked in game. These traits close or delay writes at fixed points:
+Three traits limit when a write takes effect. A setting with none of them accepts writes at any time. The [Settings Reference](../reference/cvars.md) shows the trait in its Restriction column.
 
-- A `kInitOnly` setting (init only) is frozen once the systems have started, right before `OnInit`. Set it in the config file, the environment, the command line or `OnConfigure`. The `app` path settings, `hid.drivers`, `apu.driver`, `ui.driver` and `gpu.driver` are `kInitOnly`.
-- A `kLockedInGame` setting (locked in game) is frozen when `TitleRuntime::Launch` starts the game, and writable again once the game unloads.
-- A `kRequiresRestart` setting (requires restart) accepts writes at any time. Once the startup settings are frozen, a new value is pending. `Get()` keeps returning the old value until the next start of the program. Writing the value that `Get()` returns again clears the pending state. `Reset()` of such a setting makes the default pending in the same way.
-- A locked setting refuses every later write.
+| Trait | Restriction column | Rule |
+|---|---|---|
+| `kInitOnly` | init only | Frozen once the systems have started, immediately before `OnInit`. Set it in the config file, the environment, the command line or `OnConfigure`. |
+| `kLockedInGame` | locked in game | Frozen when `TitleRuntime::Launch` starts the game, and writable again once the game unloads. |
+| `kRequiresRestart` | requires restart | Accepts writes at any time. Once the startup settings are frozen, a new value is pending and applies at the next start of the program. |
+
+The `app` path settings, `hid.drivers`, `apu.driver`, `ui.driver` and `gpu.driver` are `kInitOnly`.
+
+A pending value follows these rules:
+
+- `Get()` returns the old value until the next start. `GetPending()` returns the value the next start uses, or the same as `Get()` when nothing is pending.
+- Writing the value that `Get()` returns clears the pending state.
+- `Reset()` makes the default pending.
+- `Setting::IsRestartPending` reports a pending value, and `SettingsRegistry::GetRestartPending` lists the settings that have one.
+
+A setting locked with `Lock()` refuses every later write.
 
 ```mermaid
 stateDiagram-v2
@@ -225,9 +264,7 @@ stateDiagram-v2
 
 A write to a frozen setting returns an error with "can no longer change". A write to a locked setting returns an error with "is locked".
 
-- `Setting::IsRestartPending` reports a pending value.
-- `SettingsRegistry::GetRestartPending` lists the settings with a pending value.
-- `App::RequestRestart` shuts the app down and starts the process again with the same arguments. The new process reads its values from the sources again, so a value set in an overlay or from code applies at that start only after `SettingsRegistry::Save` writes it to the config file.
+To apply pending values, save and restart. Call `SettingsRegistry::Save` to write the values to the config file, then `App::RequestRestart`, which shuts the app down and starts the process again with the same arguments. Without the save, the new process reads the old values from the config file.
 
 `rex::Shutdown` resets the settings. It returns every setting to its default and clears every lock and freeze.
 
@@ -239,7 +276,7 @@ A write to a frozen setting returns an error with "can no longer change". A writ
 - A value outside the range or the allowed list is refused, never clamped. Only the settings overlay clamps a number typed into it.
 - The settings overlay shows a setting that has an allowed list, other than a bool, as a list of those values.
 
-A mistake in a setting from the player logs one warning, and the setting keeps the value it had from the lower layers. Startup continues.
+A wrong value from the user logs one warning, and the setting keeps the value it had from the lower layers. Startup continues.
 
 - A refused value on the command line, `--no-scope.name` on a setting that is not a bool and an unknown option each log a warning and are skipped.
 - A refused value in the config file logs a warning with the file name, the setting, the text and the reason. The rest of the file still applies.
@@ -274,41 +311,57 @@ A source can refer to a setting before its class is registered. Driver modules l
 - An alias to an empty name marks a removed setting. Its values are ignored with a warning.
 - The SDK's own old names work before the class that declares the new name registers. For example, `bind.console` applies to `ui.bind.console`.
 
-See [Old Names](../reference/cvars.md#old-names) for the SDK list.
-
-A `log.file` value that is a path is an old form. It sets `log.file` to true, `log.file_name` to the file name and, when the path has a folder, `app.log_root` to that folder.
+See [Old Names](../reference/cvars.md#old-names) for the SDK list. `log.file` accepts an old form too (see [Logging](logging.md#settings)).
 
 ## Saving
 
-`SettingsRegistry::Save` merges the choices of the player into a TOML file, under the current name of each setting, with one table per scope. The player chooses through the console overlay, the settings overlay and code that writes after the game launches. These writes are at the runtime layer.
+`SettingsRegistry::Save(file)` writes the user's choices to a TOML file. The user chooses through the console overlay, the settings overlay and code that writes after the game launches. These writes are at the runtime layer.
 
-- A setting at the file or runtime layer writes its entry, including a value equal to its default.
-- A setting at the default or title layer removes its entry. A value that your code set before launch is never saved.
-- A setting at the environment, command line or lock layer leaves the entry of the file as it is. A player who starts with `--gpu.vsync=false` keeps the `gpu.vsync` entry of the file.
-- A `kNoSave` setting removes its entry.
+The SDK calls `Save` only from the **Save to config** button of the settings overlay, which writes to the config file that the app loaded. Call it yourself to save at other times, for example in `OnShutdown`.
+
+`Save` merges into the existing file and removes its comments. It writes each setting under its current name, with one table per scope. What it writes for a setting depends on the layer of the value.
+
+| Layer of the value | Entry in the file |
+|---|---|
+| file or runtime | Written, including a value equal to the default. |
+| default or title | Removed. A value that your code set before launch is never saved. |
+| environment, command line or lock | Left as it is. A user who starts with `--gpu.vsync=false` keeps the `gpu.vsync` entry of the file. |
+| any layer, on a `kNoSave` setting | Removed. |
+
 - A key that no registered setting holds stays as it is, including an old name.
 - A file that fails to parse is left untouched, and `Save` returns the error with the line and column.
-- It rewrites the file without its comments.
 - Two saves to one file, in one process or two, run one after the other.
-- The **Save to config** button of the settings overlay writes to the config file that the app loaded.
 
-`Reset()` returns a setting to its default at any layer below the lock layer, so it also clears a value from the command line or the environment. The next `Save` removes the entry. A locked setting cannot be reset.
+`Reset()` returns a setting to its default from any layer below the lock layer, including a value from the command line or the environment. The next `Save` removes its entry from the file. A locked setting cannot be reset.
 
 A saved pending `kRequiresRestart` value applies at the next start unless the environment or the command line sets another.
 
 ## Commands
 
-A command is an action that the console overlay runs by name, such as `console.find`. It has no value.
+A command is an action that the console overlay runs by name, such as `console.find`. It has no value. Declare one in a settings class with `REX_COMMAND` from `rex/console_command.h`. The arguments are the member name, the help text and a function that receives the text typed after the name and returns `Result<void>`. The full name is the scope, a dot and the member name.
 
-- `REX_COMMAND` from `rex/console_command.h` declares a command in a settings class. Its full name follows the same rule as a setting.
+```cpp
+class MixerSettings : public rex::SettingOwner {
+ public:
+  MixerSettings() : SettingOwner("mixer") {}
+
+  REX_COMMAND(reset, "Restores the mixer defaults", [this](std::string_view) {
+    return volume.Reset();
+  });
+  REX_SETTING(f64, volume, 1.0, "Output volume", rex::Range{0.0, 1.0});
+};
+```
+
+Typing `mixer.reset` in the console overlay runs the function.
+
 - `SettingsRegistry::Run(name, args)` runs a command on the calling thread.
 - `SettingsRegistry::EnumerateCommands` lists the registered commands.
 
 ## Settings Classes
 
-A program reaches the SDK settings classes in this table from code. [Settings Reference](../reference/cvars.md) lists every scope.
+To read or write an SDK setting from code, get its settings class through the accessor in this table. [Settings Reference](../reference/cvars.md) lists every setting of each scope.
 
-| Class | Scope | How to reach it |
+| Class | Scope | Accessor |
 |---|---|---|
 | `App` | `app` | The settings are members of the app. |
 | `PathSettings` | `app` | `REX_PATHS()` |

@@ -105,7 +105,8 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
   uint_vector_temp_.push_back(3);
   for_each_em([&](u32 em_index) {
     em_swapped[em_index] = builder_->createTriOp(
-        spv::OpSelect, type_float4, swap_red_blue,
+        spv::OpSelect, type_float4,
+        builder_->smearScalar(spv::NoPrecision, swap_red_blue, type_bool4),
         builder_->createRvalueSwizzle(spv::NoPrecision, type_float4, em_original[em_index],
                                       uint_vector_temp_),
         em_original[em_index]);

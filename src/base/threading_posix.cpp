@@ -416,8 +416,19 @@ class PosixConditionBase;
 /** Registers a waiter on a set of objects for the lifetime of the scope. */
 class WaitRegistration : public NonCopyable {
  public:
-  WaitRegistration(Waiter& waiter, std::span<PosixConditionBase* const> conditions);
+  /**
+   * Registers the waiter on every object.
+   *
+   * @param waiter The waiter of the calling thread.
+   * @param conditions The objects, each listed once.
+   * @param grantable True when a set of an auto reset event satisfies the wait alone, so the event
+   *        may hand its signal to the waiter.
+   */
+  WaitRegistration(Waiter& waiter, std::span<PosixConditionBase* const> conditions, bool grantable);
   ~WaitRegistration() { Release(); }
+
+  /** Returns the waiter of the calling thread. */
+  Waiter& GetWaiter() const { return waiter_; }
 
   /** Removes the waiter from every object. Safe to call again. */
   void Release();
@@ -463,23 +474,31 @@ class PosixConditionBase {
     }
     std::unique_lock<std::mutex> lock(mutex_, std::adopt_lock);
     const u64 seen = set_count_;
-    auto predicate = [this, seen] { return CanAcquire() || set_count_ != seen; };
-    if (predicate()) {
+    if (CanAcquire()) {
+      PostExecution();
+      return TakeAbandoned() ? WaitResult::kAbandoned : WaitResult::kSuccess;
+    }
+    Waiter& waiter = CurrentWaiter(false);
+    grantable_.push_back(&waiter);
+    auto predicate = [this, seen, &waiter] {
+      return HasGrant(waiter) || CanAcquire() || set_count_ != seen;
+    };
+    if (timeout == std::chrono::milliseconds::max()) {
+      cond_.wait(lock, predicate);
       executed = true;
     } else {
-      if (timeout == std::chrono::milliseconds::max()) {
-        cond_.wait(lock, predicate);
-        executed = true;
-      } else {
-        executed = cond_.wait_for(lock, timeout, predicate);
-      }
+      executed = cond_.wait_for(lock, timeout, predicate);
+    }
+    const bool granted = TakeGrant(waiter);
+    RemoveWaiter(waiter);
+    if (granted) {
+      return WaitResult::kSuccess;
     }
     if (executed) {
       PostExecution();
       return TakeAbandoned() ? WaitResult::kAbandoned : WaitResult::kSuccess;
-    } else {
-      return WaitResult::kTimeout;
     }
+    return WaitResult::kTimeout;
   }
 
   /**
@@ -500,7 +519,7 @@ class PosixConditionBase {
     std::vector<PosixConditionBase*> order(handles.begin(), handles.end());
     std::ranges::sort(order, std::less<>{});
     order.erase(std::ranges::unique(order).begin(), order.end());
-    WaitRegistration registration(waiter, order);
+    WaitRegistration registration(waiter, order, !wait_all || order.size() == 1);
     while (true) {
       const u64 seen = waiter.GetSequence();
       if (alertable && CurrentThreadHasUserCallback()) {
@@ -522,11 +541,15 @@ class PosixConditionBase {
    * Adds a waiter that every state change of this object wakes.
    *
    * @param waiter The waiter, which must stay alive until Unregister.
+   * @param grantable True when a set of an auto reset event may hand its signal to the waiter.
    * @return The set count of the object at registration.
    */
-  u64 Register(Waiter& waiter) {
+  u64 Register(Waiter& waiter, bool grantable) {
     std::lock_guard<std::mutex> lock(mutex_);
     waiters_.push_back(&waiter);
+    if (grantable) {
+      grantable_.push_back(&waiter);
+    }
     return set_count_;
   }
 
@@ -549,11 +572,13 @@ class PosixConditionBase {
   /** Returns the number of times a manual reset event was set. Callers hold mutex_. */
   u64 GetSetCount() const { return set_count_; }
 
+  /** Removes the waiter, and passes on a signal handed to it that it did not take. */
   void Unregister(Waiter& waiter) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (auto it = std::ranges::find(waiters_, &waiter); it != waiters_.end()) {
       waiters_.erase(it);
     }
+    RemoveWaiter(waiter);
   }
 
   virtual void* GetNativeHandle() const {
@@ -564,6 +589,53 @@ class PosixConditionBase {
   inline virtual bool GetSignaled() const = 0;
   inline virtual void PostExecution() = 0;
   virtual bool TakeAbandoned() { return false; }
+
+  /** Passes on a signal that a waiter left without taking. Callers hold mutex_. */
+  virtual void ReturnGrant() {}
+
+  /**
+   * Hands the signal to the oldest grantable waiter that holds none. Callers hold mutex_.
+   *
+   * @return True when a waiter received the signal.
+   */
+  bool Grant() {
+    for (Waiter* waiter : grantable_) {
+      if (!HasGrant(*waiter)) {
+        grants_.push_back(waiter);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** True when the object handed a signal to the waiter. Callers hold mutex_. */
+  bool HasGrant(const Waiter& waiter) const {
+    return std::ranges::find(grants_, &waiter) != grants_.end();
+  }
+
+  /**
+   * Takes the signal handed to the waiter. Callers hold mutex_.
+   *
+   * @return True when the waiter held one.
+   */
+  bool TakeGrant(const Waiter& waiter) {
+    if (auto it = std::ranges::find(grants_, &waiter); it != grants_.end()) {
+      grants_.erase(it);
+      return true;
+    }
+    return false;
+  }
+
+  /** Removes a grantable waiter, and passes on its signal when it holds one. Callers hold mutex_.
+   */
+  void RemoveWaiter(Waiter& waiter) {
+    if (auto it = std::ranges::find(grantable_, &waiter); it != grantable_.end()) {
+      grantable_.erase(it);
+    }
+    if (TakeGrant(waiter)) {
+      ReturnGrant();
+    }
+  }
 
   /**
    * True when a wait by the thread would succeed. Callers hold mutex_.
@@ -603,6 +675,8 @@ class PosixConditionBase {
   std::condition_variable cond_;
   std::mutex mutex_;
   std::vector<Waiter*> waiters_;   /**< Protected by mutex_. */
+  std::vector<Waiter*> grantable_; /**< In registration order. Protected by mutex_. */
+  std::vector<Waiter*> grants_;    /**< Protected by mutex_. */
   std::vector<pthread_t> tickets_; /**< Protected by mutex_. */
   u64 set_count_ = 0;              /**< Protected by mutex_. */
 
@@ -639,6 +713,12 @@ class PosixConditionBase {
         return std::make_pair(WaitResult::kFailed, size_t{0});
       }
       ++locked;
+    }
+    for (size_t i = 0; i < handles.size(); ++i) {
+      if (handles[i]->TakeGrant(registration.GetWaiter())) {
+        unlock();
+        return std::make_pair(WaitResult::kSuccess, i);
+      }
     }
     size_t first_signaled = std::numeric_limits<size_t>::max();
     bool condition_met = false;
@@ -707,9 +787,11 @@ class PosixCondition<Event> : public PosixConditionBase {
   bool Set() {
     auto lock = std::unique_lock<std::mutex>(mutex_);
     const bool was_signaled = signal_;
-    Raise();
     if (manual_reset_) {
+      Raise();
       ++set_count_;
+    } else if (signal_ || !Grant()) {
+      Raise();
     }
     NotifyWaiters();
     return was_signaled;
@@ -767,6 +849,12 @@ class PosixCondition<Event> : public PosixConditionBase {
     if (!manual_reset_) {
       Lower();
     }
+  }
+  void ReturnGrant() override {
+    if (!Grant()) {
+      Raise();
+    }
+    NotifyWaiters();
   }
   void Raise() {
     if (!signal_) {
@@ -1377,12 +1465,15 @@ class PosixCondition<Thread> : public PosixConditionBase {
       *out_previous_suspend_count = suspend_count_;
     }
     --suspend_count_;
-    if (suspend_count_ == 0 && (state_ == State::kSuspended || state_ == State::kFinished)) {
+    if (suspend_count_ == 0) {
       if (state_ == State::kSuspended) {
         state_ = State::kRunning;
       }
-      // Async signal safe wakeup for WaitSuspended().
-      sem_post(GetSuspendSemPtr());
+      if (token_owed_) {
+        token_owed_ = false;
+        // Async signal safe wakeup for WaitSuspended().
+        sem_post(GetSuspendSemPtr());
+      }
     }
     state_signal_.notify_all();
     return true;
@@ -1401,18 +1492,29 @@ class PosixCondition<Thread> : public PosixConditionBase {
     if (out_previous_suspend_count) {
       *out_previous_suspend_count = suspend_count_;
     }
+    const State prev_state = state_;
     state_ = State::kSuspended;
     const bool already_suspended = suspend_count_++ > 0;
     if (is_current_thread) {
-      lock.unlock();
-      WaitSuspended();
+      if (!already_suspended) {
+        token_owed_ = true;
+        lock.unlock();
+        WaitSuspended();
+      }
       return true;
     }
     if (already_suspended) {
       return true;
     }
     park_requests_.fetch_add(1, std::memory_order_acq_rel);
-    return pthread_kill(thread_, GetSystemSignal(SignalType::kThreadSuspend)) == 0;
+    if (pthread_kill(thread_, GetSystemSignal(SignalType::kThreadSuspend)) != 0) {
+      park_requests_.fetch_sub(1, std::memory_order_acq_rel);
+      --suspend_count_;
+      state_ = prev_state;
+      return false;
+    }
+    token_owed_ = true;
+    return true;
   }
 
   bool SuspendIf(Thread::RedirectFilter filter, void* context) {
@@ -1432,6 +1534,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
       }
       suspend_count_ = 1;
       state_ = State::kSuspended;
+      token_owed_ = true;
       suspend_filter_ = filter;
       suspend_filter_context_ = context;
       suspend_result_.store(kRedirectWaiting, std::memory_order_relaxed);
@@ -1439,6 +1542,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
       if (pthread_kill(thread_, GetSystemSignal(SignalType::kThreadSuspend)) != 0) {
         suspend_pending_.store(false, std::memory_order_relaxed);
         suspend_count_ = 0;
+        token_owed_ = false;
         state_ = State::kRunning;
         return false;
       }
@@ -1456,6 +1560,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
     }
     std::unique_lock lock(state_mutex_);
     suspend_count_ = 0;
+    token_owed_ = false;
     state_ = State::kRunning;
     return false;
   }
@@ -1588,6 +1693,8 @@ class PosixCondition<Thread> : public PosixConditionBase {
   int exit_code_;
   State state_;       /**< Protected by state_mutex_. */
   u32 suspend_count_; /**< Protected by state_mutex_. */
+  /** True when a WaitSuspended() consumer will drain one suspend_sem_ token on 1 -> 0 Resume. */
+  bool token_owed_ = false;
 #if defined(__APPLE__)
   sem_t* suspend_sem_ = SEM_FAILED;
   sem_t* GetSuspendSemPtr() { return suspend_sem_; }
@@ -1677,11 +1784,12 @@ Waiter& CurrentWaiter(bool alertable) {
   return plain_thread_waiter;
 }
 
-WaitRegistration::WaitRegistration(Waiter& waiter, std::span<PosixConditionBase* const> conditions)
+WaitRegistration::WaitRegistration(Waiter& waiter, std::span<PosixConditionBase* const> conditions,
+                                   bool grantable)
     : waiter_(waiter), conditions_(conditions.begin(), conditions.end()) {
   set_counts_.reserve(conditions_.size());
   for (PosixConditionBase* condition : conditions_) {
-    set_counts_.push_back(condition->Register(waiter_));
+    set_counts_.push_back(condition->Register(waiter_, grantable));
   }
 }
 

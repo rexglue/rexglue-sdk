@@ -5,6 +5,7 @@ add_executable(
   test_memory.cpp
   test_logger.cpp
   benchmark_pool.cpp
+  thread_wait_state.cpp
   crash_child_runner.cpp
   hid/xam_input_error_test.cpp
   apu/audio_system_test.cpp
@@ -41,6 +42,7 @@ add_executable(
   gpu/vblank_pacing_test.cpp
   gpu/shader_interpreter_test.cpp
   gpu/shader_translation_test.cpp
+  gpu/spirv_translator_test.cpp
   gpu/draw_path_benchmark_test.cpp
   gpu/tessellation_glsl_test.cpp
   kernel/be_ptr_test.cpp
@@ -67,12 +69,14 @@ add_executable(
   kernel/format_test.cpp
   kernel/rtl_string_test.cpp
   kernel/strings_test.cpp
+  kernel/stfs_device_registry_test.cpp
   kernel/varargs_test.cpp
   kernel/shutdown_test.cpp
   kernel/zero_delay_priority_benchmark_test.cpp
   kernel/threads_test.cpp
   kernel/wait_spin_test.cpp
   kernel/critical_section_benchmark_test.cpp
+  kernel/handoff_benchmark_test.cpp
   kernel/read_write_lock_benchmark_test.cpp
   kernel/files_test.cpp
   kernel/memory_test.cpp
@@ -111,6 +115,7 @@ add_executable(
   base/host_alloc_test.cpp
   base/counter_test.cpp
   base/host_alloc_module_test.cpp
+  base/unwind_module_test.cpp
   base/host_alloc_forms_test.cpp
   base/interface_test.cpp
   base/module_test.cpp
@@ -132,14 +137,18 @@ add_executable(
   base/utf8_test.cpp
   base/trim_test.cpp
   base/xex_test.cpp
+  filesystem/file_system_provider_test.cpp
   filesystem/file_system_test.cpp
   filesystem/filesystem_module_test.cpp
   filesystem/host_file_test.cpp
+  filesystem/memory_layer_test.cpp
   filesystem/open_node_test.cpp
+  filesystem/overlay_test.cpp
   filesystem/overwrite_test.cpp
   filesystem/providers_test.cpp
   filesystem/rename_test.cpp
   filesystem/wildcard_test.cpp
+  filesystem/write_overlay_test.cpp
   app/app_test.cpp
   base/fat_timestamp_test.cpp
   base/storage_file_test.cpp
@@ -149,6 +158,8 @@ add_executable(
   base/process_resources_test.cpp
   base/host_file_io_test.cpp
   app/cli_action_test.cpp
+  app/early_settings_test.cpp
+  app/tool_action_test.cpp
   base/cli_arg_list_test.cpp
   base/settings_test.cpp
   base/aliases_test.cpp
@@ -210,6 +221,7 @@ add_executable(
   kernel/function_dispatcher_test.cpp
   kernel/call_test.cpp
   xam/language_test.cpp
+  xam/xam_info_test.cpp
   kernel/thread_wait_test.cpp
   kernel/runtime_error_test.cpp
   kernel/runtime_interfaces_test.cpp
@@ -280,6 +292,13 @@ target_sources(
           ${PROJECT_SOURCE_DIR}/tests/object_app.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/null/null_xenos_graphics_driver.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/vulkan/tessellation_glsl.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_builder.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator_memexport.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
           $<TARGET_OBJECTS:rexglue-objects>
           $<TARGET_OBJECTS:rexcodegen-objects>
           $<TARGET_OBJECTS:rexkernel-objects>
@@ -314,6 +333,7 @@ target_include_directories(unit_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third
 target_link_libraries(
   unit_tests
   PRIVATE rexgpu-xenos-base
+          glslang::SPIRV
           rexppc
           excrypt
           mspack
@@ -423,6 +443,7 @@ else ()
   )
 endif ()
 target_link_libraries(rex-crash-test PRIVATE rexkernel)
+target_include_directories(rex-crash-test PRIVATE ${PROJECT_SOURCE_DIR}/src)
 set_target_properties(
   rex-crash-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexkernel>
 )
@@ -456,6 +477,7 @@ add_dependencies(
   unit_tests
   rexmod-test-nomodule
   rexmod-test-alloc
+  rexmod-test-unwind
   rexapu-sdl3
   rexhid-sdl3
   rexui-sdl3

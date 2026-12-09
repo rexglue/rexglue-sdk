@@ -65,7 +65,7 @@ class Fixture : public NonCopyable {
 
   void MountTemp(std::string_view path, MountFlags flags = MountFlags::kWritable) {
     REQUIRE(GetFileSystem().Mount(
-        {std::string(path), ProviderType::kHostDirectory, GetTemp(), flags, {}}));
+        {std::string(path), ProviderType::kHostDirectory, GetTemp(), flags, {}, {}, {}, {}}));
   }
 
   /** Opens a guest path and requires success. */

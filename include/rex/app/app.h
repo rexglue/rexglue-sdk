@@ -57,8 +57,8 @@ namespace rex::app {
  * TitleApp.
  */
 enum class AppPhase : u8 {
-  kStart,       /**< Init. Logging, settings and paths come up and the layers apply. */
-  kProviders,   /**< Modules load and connect and drivers initialize. */
+  kStart,       /**< Init. Modules load and connect, and the settings layers apply. */
+  kProviders,   /**< Driver modules load, every module inits and the drivers start. */
   kRunning,     /**< Window, input, audio, UI and overlays work, with no title. */
   kTitleLaunch, /**< rex::kernel::TitleRuntime loads and launches and drivers attach. */
   kTitleRunning,
@@ -101,10 +101,18 @@ class REX_APP_API App : public SettingOwner {
   /**
    * Returns the command line that Init received, with every option and positional argument.
    *
-   * @return The list, valid from the start of Init, so in OnConfigure, until the app is destroyed.
-   *         Before Init it fails a check.
+   * @return The list, valid from the start of Init, including OnConfigure, until the app is
+   *         destroyed. Before Init it fails a check.
    */
   [[nodiscard]] const CLIArgList& GetCommandLine() const;
+
+  /**
+   * Returns the tool action given on the command line, or null in a game run.
+   *
+   * @return The action and the text given with it, valid from the start of OnConfigure until the
+   *         app is destroyed, including OnShutdown.
+   */
+  const CLIActionHit* FindToolAction() const;
 
   /** Returns the input system. Its settings register in Init and it starts with the modules. */
   rex::hid::IInputSystem& GetInput();
@@ -129,13 +137,23 @@ class REX_APP_API App : public SettingOwner {
   /**
    * The start and modules phases. Ends with OnInit.
    *
+   * Before the modules load, Init applies the environment and the command line to the settings
+   * registered then, such as log.console, and reads both again after OnConfigure. Until that later
+   * read, a setting the user gave reports the default layer.
+   *
    * A shutdown or restart requested in OnConfigure or in OnAction ends startup once the
    * log file is open, before the crash reporter and before any driver module loads. OnInit does not
    * run, Init returns Ok and logs no error, and the caller goes on to Shutdown. A caller that runs
-   * Init itself tells the two outcomes apart with rex::app::IsShutdownRequested.
+   * Init itself checks rex::app::IsShutdownRequested to know which of the two happened.
    *
-   * @return Ok after OnInit, or Ok with startup ended early because a shutdown or restart was
-   *         requested, or an error, which the app logged and showed.
+   * A command line with a tool action starts a tool run. Lines at warn and above go to stderr, no
+   * driver loads and no dialog shows. log.console is locked off, and log.file too unless the action
+   * declares kLogFile. A title layer write to either in OnConfigure returns an error. The
+   * instance lock is taken only when the action declares kInstanceLock. OnToolAction runs in place
+   * of OnInit. Its exit code is requested as the shutdown, and Run returns immediately.
+   *
+   * @return Ok after OnInit or OnToolAction, or Ok with startup ended early because a shutdown or
+   *         restart was requested, or an error, which the app logged and showed.
    */
   [[nodiscard]] Result<void> Init(const CLIArgList& args);
 
@@ -153,8 +171,10 @@ class REX_APP_API App : public SettingOwner {
   /**
    * The shutdown phase. Safe after a failed Init.
    *
-   * @return The exit code passed to rex::app::RequestShutdown if there was one, else 1 when a
-   *         step failed, else 0.
+   * @return The exit code passed to rex::app::RequestShutdown when it is not 0. Otherwise
+   *         rex::ExitCode::kUsage for a command line error, rex::ExitCode::kTempFail for an
+   *         instance lock held by another instance, rex::ExitCode::kFailure for any other failed
+   *         step, or 0. A requested code outside 0 to 255 gives 1.
    */
   int Shutdown();
 
@@ -187,6 +207,22 @@ class REX_APP_API App : public SettingOwner {
    * @return Ok, or an error that fails Init.
    */
   [[nodiscard]] virtual Result<void> OnAction(const CLIActionHit& hit);
+
+  /**
+   * Init, in place of OnInit in a tool run, once the modules start. No driver is loaded and no
+   * window is open. Interfaces such as the file system factory answer through REX_INTERFACE. The
+   * default returns an error that states the app declares a tool action and does not handle it.
+   *
+   * Init logs a warning for each unknown setting name before this runs, and again after it for the
+   * names that became unknown during it, only when it returns exit code 0. A name logs once. An
+   * owner registered here can get the early warning for its names. A tool registers its owners in
+   * OnConfigure.
+   *
+   * @param hit The tool action and the text given with it.
+   * @return The exit code, which Shutdown returns, or an error, which fails Init and makes
+   *         Shutdown return rex::ExitCode::kFailure.
+   */
+  [[nodiscard]] virtual Result<i32> OnToolAction(const CLIActionHit& hit);
 
   /**
    * Init, before any module loads. Edits the module libraries rex::Init loads, in order. The
@@ -235,7 +271,7 @@ class REX_APP_API App : public SettingOwner {
   bool IsHeadlessRequested() const;
 
   /**
-   * Marks a failed lifecycle step so Shutdown returns 1, and reports it.
+   * Marks a failed lifecycle step so Shutdown returns rex::ExitCode::kFailure, and reports it.
    *
    * @param step Name of the step, used in the report.
    * @return The error, for the step to return.
@@ -266,7 +302,8 @@ class REX_APP_API App : public SettingOwner {
 /**
  * Requests shutdown of the running app. Any thread. Later requests do not change the exit code.
  *
- * @param exit_code The exit code Shutdown returns.
+ * @param exit_code The exit code Shutdown returns. 0 gives the code of a failed step. A value
+ *                  outside 0 to 255 gives 1.
  */
 REX_APP_API void RequestShutdown(i32 exit_code);
 
@@ -289,7 +326,7 @@ REX_APP_API bool IsShutdownRequested();
 
 /**
  * Defines the entry point for a console app. An exception that escapes is printed to stderr and the
- * exit code is 1.
+ * exit code is rex::ExitCode::kFailure.
  *
  * @param AppClass A class deriving from rex::app::App with a default constructor.
  *
@@ -341,7 +378,7 @@ namespace detail {
 /**
  * Prints an exception that escaped an entry point to stderr.
  *
- * @return 1, the exit code of a failed run.
+ * @return rex::ExitCode::kFailure.
  */
 REX_APP_API int ReportEntryFailure(const char* what) noexcept;
 
@@ -349,7 +386,7 @@ REX_APP_API int ReportEntryFailure(const char* what) noexcept;
  * Runs the body of an entry point and turns an escaping exception into a message on stderr.
  *
  * @tparam Fn Callable that takes no arguments and returns the exit code.
- * @return What fn returns, or 1 when it throws.
+ * @return What fn returns, or rex::ExitCode::kFailure when it throws.
  */
 template <typename Fn>
 int RunGuarded(Fn&& fn) noexcept {

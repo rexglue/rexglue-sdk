@@ -58,7 +58,8 @@ class IUIDriver : public IDriver {
   virtual void SetTitle(std::string_view title) = 0;
 
   /**
-   * Sets the client size of a window not in fullscreen.
+   * Sets the client size of the window. A maximized window is restored first. A window in
+   * fullscreen or minimized keeps the size and takes it when it returns to its normal state.
    */
   virtual void SetSize(u32 width, u32 height) = 0;
 

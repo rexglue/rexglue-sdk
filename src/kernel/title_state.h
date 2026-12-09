@@ -51,6 +51,7 @@
 #include <rex/types.h>
 
 #include "kernel/shim/heap.h"
+#include "kernel/stfs_device_registry.h"
 
 struct PPCFuncMapping;
 
@@ -149,6 +150,20 @@ class TitleState : public ITitleExit,
   /** Returns whether the title is loaded. It is true between Load and Unload. */
   bool IsLoaded() const;
 
+  /**
+   * Sets the file tree that Load mounts as the game.
+   *
+   * @return Ok, or kRuntime while a title is loaded.
+   */
+  [[nodiscard]] Result<void> SetGameSource(std::shared_ptr<filesystem::IFileSystemProvider> source);
+
+  /**
+   * Sets the VFS overlays that Load lays over the game.
+   *
+   * @return Ok, or kRuntime while a title is loaded.
+   */
+  [[nodiscard]] Result<void> SetVFSOverlays(std::vector<filesystem::MountSource> overlays);
+
   /** Returns whether the title is running. It is true between Launch and Unload. */
   bool IsRunning() const;
 
@@ -176,6 +191,9 @@ class TitleState : public ITitleExit,
    * @return The file system, null before Load.
    */
   filesystem::IFileSystem* GetFileSystem() const;
+
+  /** Returns the STFS devices the title created over cache partitions. */
+  STFSDeviceRegistry& GetSTFSDevices() { return stfs_devices_; }
 
   /** Returns the runtime that is loaded in the process, null when none is loaded. */
   [[nodiscard]] static TitleRuntime* GetActive();
@@ -434,6 +452,10 @@ class TitleState : public ITitleExit,
   rex::ui::IUISystem* attached_ui_ = nullptr;
   std::filesystem::path game_data_root_;
   filesystem::MountFlags game_flags_ = filesystem::MountFlags::kNone;
+  std::filesystem::path game_vfs_overlay_root_;
+  std::filesystem::path game_vfs_write_overlay_root_;
+  std::shared_ptr<filesystem::IFileSystemProvider> game_source_;
+  std::vector<filesystem::MountSource> vfs_overlays_;
   std::filesystem::path user_data_root_;
   std::filesystem::path update_data_root_;
   std::filesystem::path metadata_root_;
@@ -453,6 +475,7 @@ class TitleState : public ITitleExit,
   GuestMemory* guest_memory_ = nullptr;
   std::unique_ptr<kernel::FunctionDispatcher> function_dispatcher_;
   std::unique_ptr<filesystem::IFileSystem> file_system_;
+  STFSDeviceRegistry stfs_devices_;
   ISettingsRegistryControl* settings_control_ = nullptr;
   std::unique_ptr<kernel::ObjectTable> object_table_;
   std::unique_ptr<kernel::ThreadRegistry> thread_registry_;

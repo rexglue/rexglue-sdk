@@ -8,16 +8,18 @@ A hook is host C++ code that takes the place of, or runs inside, a recompiled gu
 
 `rexglue init` creates a source file for your hooks, named after the project. For the project `foobar` from [Getting Started](../getting-started.md), it is `src/foobar_hooks.cpp`.
 
+A hook reaches the loaded game through two macros from `rex/kernel/title_runtime.h`. `REX_RUNTIME()` returns the `TitleRuntime` (see [Reaching the Runtime](../runtime/kernel.md#reaching-the-runtime)), and `REX_GUEST_MEMORY()` returns its guest memory (see [Checked Access](../runtime/memory.md#checked-access)). Each returns null when no game is loaded.
+
 ## Function Hooks
 
 ### Weak Symbols
 
 Every generated function has two symbols. The body is `__imp__name`, and `name` is a weak symbol that runs the body. On Windows and Linux, `name` is a weak alias of `__imp__name`. On macOS, `name` is a separate weak function that tail calls `__imp__name`, because Mach-O has no alias that another definition can replace.
 
-All guest calls go to `name`, both direct calls and indirect calls through the [function table](generated-code.md#function-table). A strong definition of `name` in your code replaces the weak one, so every call reaches your hook, and the original stays callable as `__imp__name`.
+Guest code calls `name`, in direct calls and in indirect calls through the [function table](generated-code.md#function-table). When your code defines `name`, the linker uses your definition in place of the weak one. Every call then reaches your hook, and your hook can call the original as `__imp__name`.
 
 !!! note "Hooks go in an object library"
-    The linker takes an object file out of a static library only to resolve a symbol that is still undefined. The weak `name` from the generated code has defined the symbol, so the linker never takes a hook out of a static library and the hook has no effect. Build hook sources as an `OBJECT` library. The `CMakeLists.txt` that `rexglue init` writes builds `src/foobar_hooks.cpp` into the object library `foobar_common`.
+    A hook built into a static library is never called, and the build gives no error. The linker takes an object file out of a static library only to resolve an undefined symbol, and the weak `name` from the generated code has defined it. Build hook sources as an `OBJECT` library. The `CMakeLists.txt` that `rexglue init` writes builds `src/foobar_hooks.cpp` into the object library `foobar_common`.
 
 ### Function Hook Macros
 
@@ -43,24 +45,59 @@ static u32 AddOne(u32 value) {
 REX_HOOK(sub_82010000, AddOne);
 ```
 
-A stub logs a warning on its first call and a Dev level message on every later call.
+A stub logs a warning on its first call. Later calls log at the `dev` level, which is below `debug` (see [Levels](../app/logging.md#levels)).
 
-When the runtime stops a guest thread, such as at shutdown, it sets a stop request for it. `REX_HOOK` and `REX_DETOUR` check for a stop request before and after the host function runs, and unwind the guest thread when they find one. `REX_HOOK_RAW` does not check.
+When the runtime stops a guest thread, such as at shutdown, it sets a stop request for it. `REX_HOOK` and `REX_DETOUR` check for the request before and after the host function runs, and unwind the guest thread when it is set. `REX_HOOK_RAW` does not check. A hook that waits or loops for a long time delays the stop until it returns.
+
+### Calling a Guest Function
+
+`REX_IMPORT` declares a host callable for a guest function. It takes the symbol, a name for the callable and the signature. Arguments and the result are translated as for `REX_HOOK` (see [Argument Translation](#argument-translation)).
+
+```cpp
+#include <rex/ppc/hook.h>
+
+REX_IMPORT(ExampleFunction, example_function, u32(u32, u32));
+
+static u32 AddTwice(u32 value) {
+  return example_function(value, value);
+}
+
+REX_HOOK(sub_82010000, AddTwice);
+```
+
+- To call the original body of a function that you hooked, import its `__imp__` symbol.
+- `REX_EXTERN(__imp__name);` declares the raw function for a `REX_HOOK_RAW` body, which calls it as `__imp__name(ctx, base)`.
+- The callable saves every register before the call and restores it after, except the floating point mode, which stays as the callee left it.
+
+A guest function that takes a pointer needs memory at a guest address. `rex::ppc::StackFrame` in `rex/ppc/stack.h` pushes space on the guest stack of the calling thread and releases it at the end of the C++ scope.
+
+- `Push<T>()` pushes zeroed storage for a `T`, and `Push(value)` pushes a value. Integers, floats and enums are stored big endian.
+- `PushString` and `PushWideString` push a terminated string.
+- Each call returns a `MappedPtr` that holds the host pointer and the guest address.
+- A pushed type cannot hold a host pointer or a `MappedPtr`.
+- Frames close in reverse order, and none may stay open across a guest `SwitchToFiber`.
 
 ### Export Macros
 
-The SDK implements each kernel export as a function named `__imp__` plus the export name, such as `__imp__NtCreateFile`. To replace or stub a kernel export in your project, define that symbol with one of the export macros.
+The SDK implements each kernel export as a function named `__imp__` plus the export name, such as `__imp__NtCreateFile`. A project replaces an export when the game needs another result than the SDK gives, for example a fixed language. To replace or stub one, define its `__imp__` symbol with one of the export macros.
 
-The export macros `REX_EXPORT`, `REX_EXPORT_STUB` and `REX_EXPORT_STUB_RETURN` work like `REX_HOOK`, `REX_STUB` and `REX_STUB_RETURN`, and take the `__imp__` symbol of the export:
+| Macro | Arguments | Works like |
+|---|---|---|
+| `REX_EXPORT` | The `__imp__` symbol and the host function to call | `REX_HOOK` |
+| `REX_EXPORT_STUB` | The `__imp__` symbol | `REX_STUB` |
+| `REX_EXPORT_STUB_RETURN` | The `__imp__` symbol and the value to return in `r3` | `REX_STUB_RETURN` |
 
-| Macro | Arguments |
-|---|---|
-| `REX_EXPORT` | Takes the symbol and the host function it wraps. |
-| `REX_EXPORT_STUB` | Takes the symbol. |
-| `REX_EXPORT_STUB_RETURN` | Takes the symbol and the value to return in `r3`. |
+This example makes `XGetLanguage` return English to the game:
 
 ```cpp
-REX_EXPORT(__imp__NtCreateFile, rex::kernel::xboxkrnl::NtCreateFile_entry)
+#include <rex/kernel/types/content.h>
+#include <rex/ppc/hook.h>
+
+static u32 GetEnglish() {
+  return static_cast<u32>(rex::kernel::XLanguage::kEnglish);
+}
+
+REX_EXPORT(__imp__XGetLanguage, GetEnglish)
 ```
 
 ### Argument Translation
@@ -68,7 +105,7 @@ REX_EXPORT(__imp__NtCreateFile, rex::kernel::xboxkrnl::NtCreateFile_entry)
 `REX_HOOK` reads the arguments of the host function from the guest registers by the PowerPC calling convention:
 
 - An integer, a pointer, a `be_` value and a `MappedPtr` take the next of `r3` to `r10`, then 8 byte guest stack slots from `r1 + 0x50`.
-- A float goes in the next of `f1` to `f13`, and also uses up the next of `r3` to `r10`.
+- A float goes in the next of `f1` to `f13`, and uses up the next of `r3` to `r10`.
 - A `PPCVRegister` goes in the next of `v1` to `v13`, and uses no integer slot.
 
 Three SDK types appear in hook signatures:
@@ -109,28 +146,37 @@ REX_DETOUR(ExampleFunction, u32, (u32 count)) {
 - A detour that returns `void` leaves the registers as the original left them.
 - A detour cannot return a structure over 8 bytes by value.
 - To replace a function without calling the original, use `REX_HOOK`.
-- Do not detour a function that can switch fibers with `SwitchToFiber` before it returns. The SDK tracks the running detours for each host thread, and a fiber switch inside one breaks that tracking.
+- Do not detour a function that can switch fibers with `SwitchToFiber` before it returns. The SDK tracks the running detours per host thread, and a fiber switch inside one breaks the tracking.
 
 ### Context Form
 
-If the parameter list starts with `PPCContext& ctx`, the body can read and write every register, and calls the original as `original(ctx, args...)`.
+If the parameter list starts with `PPCContext& ctx`, the body can read and write every register, and calls the original as `original(ctx, args...)`. Use it when the hook needs a register that is not an argument, such as `ctx.lr` to find the caller.
+
+```cpp
+REX_DETOUR(ExampleFunction, u32, (PPCContext& ctx, u32 count)) {
+    if (ctx.lr == 0x82001234) {
+        count = 0;
+    }
+    return original(ctx, count);
+}
+```
 
 ### Debug Checks
 
-A `rex::ppc::StackFrame` pushes space on the guest stack for the length of a C++ scope. In a debug build, a detour logs an error and asserts when:
+In a Debug build, a detour logs an error and asserts when:
 
-- the body returns without running the original
-- a `StackFrame` opened in the body is still open
+- the body returns without calling `original`
+- a [`StackFrame`](#calling-a-guest-function) opened in the body has not closed
 - `r2` or `r13` changed
 
-It warns once when:
+It logs one warning when:
 
-- the parameters leave out an argument register that the function reads
-- the body writes through `ctx` to a register that the generated code keeps in a local (see [Registers in Locals](codegen-pipeline.md#registers-in-locals)), so the generated code can miss the write
+- the parameter list leaves out an argument register that the function reads
+- the body writes through `ctx` to a register that the generated code keeps in a local (see [Registers in Locals](codegen-pipeline.md#registers-in-locals)). The generated code can miss such a write.
 
 ## Logging a printf Style Function
 
-`rex/kernel/title_debug_output.h` declares `PrintfCall`, which formats a printf style call from the register file of a hook, and `ITitleDebugOutput`, which logs text as lines. See [Debug Text of the Title](../runtime/kernel.md#debug-text-of-the-title) for how the lines are logged.
+`rex/kernel/title_debug_output.h` declares `PrintfCall`, which formats a printf style call from the registers of a hook, and `ITitleDebugOutput`, which logs text as lines. See [Debug Text of the Title](../runtime/kernel.md#debug-text-of-the-title) for how the lines are logged.
 
 This hook logs a variadic function whose format is its second argument, as one line per call, and then runs the original:
 
@@ -167,15 +213,28 @@ REX_DETOUR(ExamplePrint, u32, (PPCContext& ctx, u32 color, u32 format)) {
 }
 ```
 
-- `PrintfCall::FromVarArgs(ctx, index)` reads the format pointer from argument `index` and the values after it from `r3` to `r10`, then from the stack slots.
+`PrintfCall` reads the call:
+
+- `PrintfCall::FromVarArgs(ctx, index)` reads the format pointer from argument `index` and the values after it, first from `r3` to `r10` and then from the stack slots.
 - `PrintfCall::FromVaList(ctx, format_index, list_index)` reads the values from the guest `va_list` in argument `list_index`.
-- `Format` reads guest memory only where the title could read it and writes none, so a `%n` conversion stores no count. It leaves the registers unchanged.
-- `Format` cuts the text at `max_length` bytes, 4096 by default, and returns it in the encoding of the title.
-- On failure the error code is a `PrintfError`. `kUnreadableFormat` is a null or unreadable format, `kUnterminatedFormat` a format with no terminator in 4096 bytes, `kUnreadableArgument` a string or stack argument that is not readable, and `kInvalidFormat` a format the engine refused. `kNoMemory` means the context has no guest memory.
-- `Write` adds text to the line of the calling thread and logs each line it completes. `Flush` logs the rest of the line, so `Write` followed by `Flush` logs one call as one line.
-- Check `IsEnabled` first. It returns false when the category of the output, `kernel` unless `SetCategory` chose another, is above info, and the hook then reads no guest memory.
-- A `REX_DETOUR` of a variadic function warns once in a debug build that the parameters leave out argument registers the function reads (see [Debug Checks](#debug-checks)). Use `REX_HOOK_RAW` for a variadic function.
-- A condition of your own, such as a developer mode of the title or a check of `ctx.lr` to skip some callers, goes in the hook in front of `IsEnabled`.
+- `Format` returns the text in the encoding of the game, cut at `max_length` bytes (4096 by default). It reads guest memory only where the game could read it and writes none, and a `%n` conversion stores no count. It leaves the registers unchanged.
+
+When `Format` fails, the error code is a `PrintfError`.
+
+| `PrintfError` | Cause |
+|---|---|
+| `kNoMemory` | The context has no guest memory. |
+| `kUnreadableFormat` | The format pointer is 0 or not readable. |
+| `kUnterminatedFormat` | The format has no terminator in 4096 bytes. |
+| `kUnreadableArgument` | A string or stack argument is not readable. |
+| `kInvalidFormat` | The formatting engine rejected the format. |
+
+`ITitleDebugOutput` writes the line:
+
+- `Write` adds text to the line of the calling thread and logs each line it completes. `Flush` logs the rest. `Write` followed by `Flush` logs one call as one line.
+- Call `IsEnabled` first. It returns false when the level of the output category hides info messages, and the hook then skips the read of guest memory. The category is `kernel` unless `SetCategory` selected another.
+- Put a condition of your own, such as a check of `ctx.lr` to skip some callers, before the `IsEnabled` check.
+- Use `REX_HOOK_RAW` for a variadic function. A `REX_DETOUR` of one logs a warning in a Debug build, because its parameter list cannot cover the argument registers the function reads (see [Debug Checks](#debug-checks)).
 
 ## Mid Function Hooks
 
@@ -205,13 +264,13 @@ REX_MIDASM_AT(BumpCount, 0x82000100, before, r3, r4);
 
 Registers map to parameters by position. Here `count` receives the low 32 bits of `r3`, and `result` is a reference to `r4`.
 
-### Calling Title Code
+### Calling Guest Code
 
-A body may call title code through a typed `REX_IMPORT`. `rex::ppc::Call` saves the register file before the call and restores it after, and keeps the FP mode the callee left.
+A body can call a guest function through a `REX_IMPORT` callable (see [Calling a Guest Function](#calling-a-guest-function)).
 
-- Codegen moves `r1` down by `rex::ppc::kRedZone` (1344 bytes) around every mid function hook call, so the callee's frame does not overwrite the red zone of the hooked function.
+- Codegen lowers `r1` by `rex::ppc::kRedZone` (1344 bytes) around every mid function hook call. The frame of the callee then does not overwrite the red zone of the hooked function.
 - Inside the body, `ctx.r1` is the `r1` of the hooked function minus `rex::ppc::kRedZone`. A stack slot at offset N in the frame of the hooked function is at `ctx.r1 + rex::ppc::kRedZone + N`.
-- After the hook returns, generated code does not assume the FP mode, so a callee that changed it is handled.
+- After the hook returns, the generated code makes no assumption about the floating point mode.
 
 ### Parameters
 
@@ -242,32 +301,28 @@ Each register token allows these parameter types:
 
 ## Hook Sources
 
-`[project].hook_sources` lists the folders, relative to the manifest, that codegen scans for `REX_MIDASM_` declarations. `rexglue init` sets it to `["src"]`.
+A source hook is a mid function hook declared in C++ with `REX_MIDASM_AT`. Codegen finds source hooks by reading your source files. `[project].hook_sources` lists the folders to read, relative to the manifest, and `rexglue init` sets it to `["src"]`.
 
-- Codegen reads every `.cpp`, `.cc`, `.h` and `.hpp` file below those folders, without expanding macros.
+- Codegen reads every `.cpp`, `.cc`, `.h` and `.hpp` file below those folders.
 - A body and its `REX_MIDASM_AT` can be in different files.
+- Each body name must be unique in the program, because source hooks use C linkage.
+- An address takes one source hook. A second one at the same address is an error, even when one is `before` and the other `after`. A source hook and a `[[midasm_hook]]` entry at one address is an error too.
+- Every source hook error gives the file and line of the macro.
 
-Because codegen reads the text without a preprocessor, it accepts these forms:
+Codegen reads the text and runs no preprocessor. Do not put a `REX_MIDASM_` macro inside a preprocessor conditional such as `#if` or `#ifdef`. A header guard around the whole file is allowed. To make a hook conditional, put the condition inside the body.
+
+Codegen accepts these forms in the macros:
 
 - address and target literals in hexadecimal, binary, octal or decimal, with digit separators and `u` and `l` suffixes
 - parameter types with or without `rex::`, `std::` and a leading `const`
 - `uint32_t`, `uint64_t` and `double` for `u32`, `u64` and `f64`
 - the mapped aliases, such as `MappedU32` and `GuestPtrT`
 
-For the same reason, do not put the `REX_MIDASM_` macros inside a preprocessor conditional. A header guard around the whole file is allowed. To make a hook conditional, put the condition inside the body.
-
-A source hook is a mid function hook declared in C++ with `REX_MIDASM_AT`.
-
-- An address can have one source hook.
-- Codegen fails when two source hooks use the same address, even when one is `before` and the other `after`. It fails the same way for a source hook and a `[[midasm_hook]]` entry at one address.
-- Of two `[[midasm_hook]]` entries at one address, the later one replaces the earlier one.
-- Every source hook error gives the file and line of the macro.
-
-Source hooks use C linkage, so each body name must be unique across the program.
-
 ## Manifest Hooks
 
-A `[[midasm_hook]]` entry in the manifest declares a mid function hook with `address`, `name`, `registers`, and the return and jump keys. It needs no `hook_sources`. See [`[[midasm_hook]]`](../reference/manifest.md#midasm_hook) for the keys.
+A `[[midasm_hook]]` entry in the manifest declares a mid function hook without a macro. It needs no `hook_sources`, and it can come from an [included TOML file](../reference/manifest.md#includes). A source hook has its address next to its body, and the compiler checks its parameter types against the registers.
+
+The entry gives `address`, `name` and `registers`, and optionally a return or jump key. See [`[[midasm_hook]]`](../reference/manifest.md#midasm_hook) for the keys. Codegen declares the function in the generated header (see [Declaration](#declaration)). Define it in one of your source files, with the same name and one reference parameter per register.
 
 ```toml
 [[midasm_hook]]
@@ -282,11 +337,13 @@ void BumpCount(PPCRegister& r3, PPCRegister& r4) {
 }
 ```
 
-These entries are errors:
+Codegen rejects an entry that has:
 
 - a return and a jump on the same condition, such as `return_on_true` with `jump_address_on_true`
 - the direct form (`return`, `jump_address`) mixed with the conditional form
 - `r1` in `registers`
+
+Of two `[[midasm_hook]]` entries at one address, the later one replaces the earlier one.
 
 ### Declaration
 

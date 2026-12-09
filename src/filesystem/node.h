@@ -12,7 +12,9 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -26,6 +28,8 @@
 
 namespace rex::filesystem {
 
+class Layer;
+class Node;
 class Provider;
 class WildcardMatcher;
 
@@ -50,7 +54,14 @@ class WildcardMatcher;
  */
 [[nodiscard]] bool CanSetLength(Access access);
 
-/** Byte access of an open node, served by its provider. */
+/**
+ * Reports whether a name is one path component that a tree can hold.
+ *
+ * @return False for an empty name, a dot, a dot dot or a name with a separator or a colon.
+ */
+[[nodiscard]] bool IsSafeName(std::string_view name);
+
+/** Byte access of an open node, served by its layer. */
 class NodeStream {
  public:
   virtual ~NodeStream() = default;
@@ -63,33 +74,61 @@ class NodeStream {
 
   /**
    * @param buffer Source bytes.
-   * @return The bytes written, or kAccessDenied when the provider has no writes.
+   * @return The bytes written, or kAccessDenied when the layer has no writes.
    */
   [[nodiscard]] virtual Result<size_t> Write(std::span<const u8> buffer, u64 offset);
 
   /**
-   * @return kUnsupported when the provider has no size change.
+   * @return kUnsupported when the layer has no size change.
    */
   [[nodiscard]] virtual Result<void> SetLength(u64 length);
 
   /**
    * Writes buffered data of the node to its device.
    *
-   * @return Ok when the provider has nothing to write, or the error.
+   * @return Ok when the layer has nothing to write, or the error.
    */
   [[nodiscard]] virtual Result<void> Flush();
 
   /** Returns the whole node as read only bytes, or kUnsupported. */
   [[nodiscard]] virtual Result<std::span<const u8>> View();
+
+  /** Returns the size the layer reports when the stream is opened, or empty when the node has it.
+   */
+  [[nodiscard]] virtual std::optional<u64> GetSize() const { return std::nullopt; }
+
+  /** Sets the node whose size follows the writes of this stream. Null for none. */
+  void SetNode(Node* node) { node_ = node; }
+
+ protected:
+  Node* node_ = nullptr;
+};
+
+/** A layer that holds the path of a node. */
+struct Backing {
+  u32 layer = 0;    /**< Index into the layers of the provider. */
+  std::string path; /**< The path in that layer, in the letter case of the layer. */
 };
 
 /**
  * A file or directory of a mount. Every open handle on the path shares the node. Tree changes take
  * the provider mutex.
  */
-class Node : public NonCopyable {
+class Node final : public NonCopyable {
+  friend class Provider;
+
  public:
-  virtual ~Node();
+  /**
+   * @param provider The provider that owns the node.
+   * @param parent The parent, or null for the root.
+   * @param path The path relative to the mount.
+   * @param info The name, attributes, sizes and times.
+   * @param backings The layers that hold the path, top first.
+   */
+  Node(Provider& provider, Node* parent, std::string path, const FileStat& info,
+       std::vector<Backing> backings);
+
+  ~Node();
 
   [[nodiscard]] Provider& GetProvider() const { return *provider_; }
 
@@ -129,6 +168,12 @@ class Node : public NonCopyable {
 
   [[nodiscard]] FileStat GetInfo() const;
 
+  /** Returns the layers that hold the node, top first. */
+  [[nodiscard]] const std::vector<Backing>& GetBackings() const { return backings_; }
+
+  /** Returns the count of changes to the top backing. */
+  [[nodiscard]] u32 GetGeneration() const { return generation_; }
+
   /** Returns the children in insertion order. */
   [[nodiscard]] const std::vector<std::unique_ptr<Node>>& GetChildren() const { return children_; }
 
@@ -150,28 +195,28 @@ class Node : public NonCopyable {
    */
   [[nodiscard]] Node* IterateChildren(const WildcardMatcher& matcher, size_t* index);
 
-  /** Adds a child a provider built. No host change is made. */
+  /** Adds a child the provider built. No layer change is made. */
   Node* AddChild(std::unique_ptr<Node> child);
 
   /**
-   * Removes a child from the tree without a host change, for a child whose backing is gone. A child
-   * with open files moves to the detached list of the provider until its last close.
+   * Removes a child from the tree without a layer change, for a child whose backing is gone. A
+   * child with open files moves to the detached list of the provider until its last close.
    */
   void RemoveChild(Node& child);
 
   /**
-   * Creates a child through the provider.
+   * Creates a child in the write layer.
    *
    * @param attributes kDirectory for a directory, kNormal for a file.
-   * @return The child, kAccessDenied on a read only mount or when the provider refuses, kExists.
+   * @return The child, kAccessDenied on a read only mount or when the layer refuses, kExists.
    */
   [[nodiscard]] Result<Node*> CreateChild(std::string_view name, FileAttributes attributes);
 
   /**
-   * Deletes a child through the provider.
+   * Deletes a child from the write layer.
    *
    * @return kAccessDenied on a read only mount, when the child or a descendant is open, or when the
-   *         provider refuses.
+   *         layer refuses.
    */
   [[nodiscard]] Result<void> DeleteChild(Node& child);
 
@@ -190,86 +235,89 @@ class Node : public NonCopyable {
    * @param replace_existing True to replace a closed file with that name.
    * @return kAccessDenied on a read only mount, for the root, for a folder with an open file below
    *         it, or for an open or directory target, kInvalidPath when new_parent is the node or
-   *         below it, kExists, or the provider error.
+   *         below it, kExists, or the layer error.
    */
   [[nodiscard]] Result<void> MoveTo(Node& new_parent, std::string_view name, bool replace_existing);
 
   /**
    * Cuts the file to zero bytes.
    *
-   * @return kUnsupported when the provider cannot truncate.
+   * @return kAccessDenied for a folder or on a read only mount, kUnsupported when the layer cannot
+   *         truncate.
    */
-  [[nodiscard]] virtual Result<void> Truncate();
+  [[nodiscard]] Result<void> Truncate();
 
-  /** Reads the size again from the provider. */
-  virtual void Refresh();
+  /** Reads the size again from the top backing when its layer can change. */
+  void Refresh();
 
   /**
-   * Reports whether the provider lost a cached child.
+   * Reports whether the layers lost a cached child. A backing that is gone leaves the child. A game
+   * file whose overlay copy is gone on the host is served from the layer below.
    *
-   * @return True when the backing file of child is gone.
+   * @return True when no backing of child is left.
    */
-  [[nodiscard]] virtual bool HasChildVanished(const Node& child) const;
+  [[nodiscard]] bool HasChildVanished(Node& child);
 
   /**
-   * @return The stream, or the provider error.
-   */
-  [[nodiscard]] virtual Result<std::unique_ptr<NodeStream>> Open(Access access) = 0;
-
-  /**
-   * Replaces the attribute bits.
+   * Opens the top backing. Write access is cleared when its layer is not writable. When writes go
+   * to a layer that is not the base, the stream follows the node to the write layer once a write
+   * copies the file there.
    *
-   * @return kUnsupported when the provider has no attribute change.
+   * @return The stream, or the layer error.
    */
-  [[nodiscard]] virtual Result<void> SetAttributes(FileAttributes attributes);
+  [[nodiscard]] Result<std::unique_ptr<NodeStream>> Open(Access access);
 
   /**
-   * Changes the times. An empty field keeps its time.
+   * Opens the top backing without the wrapper that follows a copy into the write layer. Write
+   * access is cleared when its layer is not writable.
    *
-   * @return kUnsupported when the provider has no time change.
+   * @param generation Receives the generation of the backing that was opened, may be null.
+   * @return The stream, or the layer error.
    */
-  [[nodiscard]] virtual Result<void> SetTimes(const FileTimes& times);
-
- protected:
-  /**
-   * @param provider The provider that owns the node.
-   * @param parent The parent, or null for the root.
-   */
-  Node(Provider& provider, Node* parent, std::string path);
+  [[nodiscard]] Result<std::unique_ptr<NodeStream>> OpenBacking(Access access, u32* generation);
 
   /**
-   * Creates the backing of a child.
+   * Replaces the attribute bits. The layers keep no attributes.
    *
-   * @param attributes kDirectory for a directory, kNormal for a file.
-   * @return The child, or kUnsupported.
+   * @return kAccessDenied on a read only mount.
    */
-  [[nodiscard]] virtual Result<std::unique_ptr<Node>> CreateChildBacking(std::string_view name,
-                                                                         FileAttributes attributes);
+  [[nodiscard]] Result<void> SetAttributes(FileAttributes attributes);
 
   /**
-   * Deletes the backing of a child.
+   * Changes the times. An empty field keeps its time. The layers keep no times.
    *
-   * @return Ok, or kUnsupported.
+   * @return kAccessDenied on a read only mount.
    */
-  [[nodiscard]] virtual Result<void> DeleteChildBacking(Node& child);
+  [[nodiscard]] Result<void> SetTimes(const FileTimes& times);
 
   /**
-   * Moves the backing of this node.
+   * Sets the size and allocation size after a length change.
    *
-   * @param name The new last path component.
-   * @param replace_existing True when a backing with that name may be replaced.
-   * @return Ok, kExists, or kUnsupported.
+   * @param size The new size in bytes.
    */
-  [[nodiscard]] virtual Result<void> MoveBacking(Node& new_parent, std::string_view name,
-                                                 bool replace_existing);
+  void SetSize(u64 size);
 
-  /** Updates provider state that follows the path, after the node or an ancestor moved. */
-  virtual void OnMoved();
+  /**
+   * Raises the size and allocation size after a write. A size at or below the size changes nothing.
+   *
+   * @param size The end of the write in bytes.
+   */
+  void GrowSize(u64 size);
+
+ private:
+  /** Returns the backing in a layer, or null. */
+  [[nodiscard]] const Backing* FindBacking(u32 layer) const;
+
+  /**
+   * Returns the backing in the write layer. A folder without one is created there with its missing
+   * parents.
+   */
+  [[nodiscard]] Result<Backing> EnsureWriteBacking();
 
   FileStat info_;                               /**< Name, paths, attributes, sizes and times. */
   std::vector<std::unique_ptr<Node>> children_; /**< Children in insertion order. */
-
- private:
+  std::vector<Backing> backings_;  /**< Top first. Never empty for a node in the tree. */
+  std::atomic<u32> generation_{0}; /**< Raised when the top backing changes. */
   Provider* provider_;
   Node* parent_;
   u32 open_count_ = 0;

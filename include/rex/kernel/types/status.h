@@ -55,6 +55,8 @@ inline constexpr X_STATUS X_STATUS_ACCESS_VIOLATION = 0xC0000005;
 inline constexpr X_STATUS X_STATUS_INVALID_HANDLE = 0xC0000008;
 inline constexpr X_STATUS X_STATUS_INVALID_PARAMETER = 0xC000000D;
 inline constexpr X_STATUS X_STATUS_NO_SUCH_FILE = 0xC000000F;
+/** The device does not support the control code of the request. */
+inline constexpr X_STATUS X_STATUS_INVALID_DEVICE_REQUEST = 0xC0000010;
 inline constexpr X_STATUS X_STATUS_END_OF_FILE = 0xC0000011;
 inline constexpr X_STATUS X_STATUS_NO_MEMORY = 0xC0000017;
 inline constexpr X_STATUS X_STATUS_ALREADY_COMMITTED = 0xC0000021;
@@ -73,6 +75,7 @@ inline constexpr X_STATUS X_STATUS_SUSPEND_COUNT_EXCEEDED = 0xC000004A;
 inline constexpr X_STATUS X_STATUS_THREAD_IS_TERMINATING = 0xC000004B;
 inline constexpr X_STATUS X_STATUS_PROCESS_IS_TERMINATING = 0xC000010A;
 inline constexpr X_STATUS X_STATUS_PROCEDURE_NOT_FOUND = 0xC000007A;
+inline constexpr X_STATUS X_STATUS_DISK_FULL = 0xC000007F;
 inline constexpr X_STATUS X_STATUS_INSUFFICIENT_RESOURCES = 0xC000009A;
 inline constexpr X_STATUS X_STATUS_NOT_SAME_DEVICE = 0xC00000D4;
 inline constexpr X_STATUS X_STATUS_MEMORY_NOT_ALLOCATED = 0xC00000A0;
@@ -168,7 +171,8 @@ namespace rex::kernel {
  *
  * @param error An error built by StatusError or by filesystem::BuildError.
  * @param unsupported The status for the filesystem code kUnsupported.
- * @return The code of a TitleRuntime error, otherwise the status of the filesystem code.
+ * @return The code of a TitleRuntime error, otherwise the status of the filesystem code. A runtime
+ *         error whose code is a success or information status returns X_STATUS_UNSUCCESSFUL.
  */
 [[nodiscard]] REX_API X_STATUS ToXStatus(const rex::Error& error,
                                          X_STATUS unsupported = X_STATUS_NOT_IMPLEMENTED);

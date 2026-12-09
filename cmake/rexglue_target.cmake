@@ -78,13 +78,13 @@ function (_rexglue_stage_macos_vulkan_runtime out_var target_name)
   )
 endfunction ()
 
-# rexglue_uses_large_code_model(<out_var>)
-# Sets <out_var> to ON where ReXGlue binaries use the large code model, which is Linux x86_64. The
-# object files of that model put each COMDAT function in its own .ltext.* section, and GNU ld keeps
-# each one as an output section. Past 65,280 sections GNU ld cannot write the dynamic symbol table
-# of a binary that exports symbols, and lld can, so the binaries link with lld (see
-# rexglue_link_flags).
-function (rexglue_uses_large_code_model out_var)
+# rexglue_uses_lld(<out_var>)
+# Sets <out_var> to ON on Linux x86_64, where ReXGlue binaries use the medium code model and link
+# with lld. Code stays under 2 GB, far above a recompiled title, and data above the large data
+# threshold goes to .ldata and .lbss. The large model is not used because clang then places
+# functions in .ltext.* sections, and the unwinder of libgcc 16 finds no FDE for them, so a C++
+# throw through such a frame terminates the process.
+function (rexglue_uses_lld out_var)
   if (UNIX
       AND NOT APPLE
       AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64"
@@ -101,18 +101,27 @@ function (rexglue_uses_large_code_model out_var)
   endif ()
 endfunction ()
 
+# Old name of rexglue_uses_lld, kept for projects that call it.
+function (rexglue_uses_large_code_model out_var)
+  rexglue_uses_lld(result)
+  set(${out_var}
+      ${result}
+      PARENT_SCOPE
+  )
+endfunction ()
+
 # rexglue_cpu_flags(<out_var>)
 # The CPU floor flags of every ReXGlue binary, the only place they are defined. The SDK applies
 # them to its own targets with add_compile_options. Projects that use the SDK get them through
 # rexglue_apply_target_settings, since their presets carry no -march.
-# Large code model on Linux x86_64 for linking with large recompiled executables (35MB+). macOS
+# Medium code model on Linux x86_64 for linking with large recompiled executables (35MB+). macOS
 # uses the small model because the ld64 linker on macOS 15+ rejects text relocations produced by
-# -mcmodel=large, and macOS maps binaries in the low address space so +/-2GB is sufficient.
+# the large model, and macOS maps binaries in the low address space so +/-2GB is sufficient.
 function (rexglue_cpu_flags out_var)
   set(flags "")
-  rexglue_uses_large_code_model(large_model)
-  if (large_model)
-    list(APPEND flags -mcmodel=large)
+  rexglue_uses_lld(use_lld)
+  if (use_lld)
+    list(APPEND flags -mcmodel=medium)
   elseif (
     UNIX
     AND NOT APPLE
@@ -132,16 +141,16 @@ endfunction ()
 # rexglue_link_flags(<out_var>)
 # The link flags of every ReXGlue binary, the only place they are defined. The SDK applies them to
 # its own targets with add_link_options, and rexglue_apply_target_settings applies them to the
-# targets of projects. Where the large code model applies, the binaries link with lld, and the
+# targets of projects. Where the medium code model applies, the binaries link with lld, and the
 # configure step fails when lld is missing. Clang takes the full path of the linker it found, so
 # a versioned install such as ld.lld-20 works without an unversioned ld.lld.
 function (rexglue_link_flags out_var)
   set(flags "")
-  rexglue_uses_large_code_model(large_model)
-  if (large_model)
+  rexglue_uses_lld(use_lld)
+  if (use_lld)
     find_program(REXGLUE_LLD NAMES ld.lld-20 ld.lld)
     if (NOT REXGLUE_LLD)
-      message(FATAL_ERROR "ReXGlue links with lld on Linux x86_64 because of the large code model. "
+      message(FATAL_ERROR "ReXGlue links with lld on Linux x86_64. "
                           "Install lld-20 (sudo apt install lld-20) and configure again."
       )
     endif ()

@@ -91,6 +91,7 @@ set(REXKERNEL_SOURCES
     object/object.cpp
     test_access.cpp
     title_debug_output.cpp
+    stfs_device_registry.cpp
     title_state.cpp
     thread_state.cpp
     kernel_thread.cpp

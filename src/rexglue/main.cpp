@@ -28,6 +28,7 @@
 
 #include <rex/app/app.h>
 #include <rex/cli.h>
+#include <rex/exit_code.h>
 #include <rex/logging/logger.h>
 #include <rex/logging/log_category.h>
 #include <rex/platform/process.h>
@@ -56,18 +57,9 @@ std::unique_ptr<rex::log::LogFileSink> g_file_sink;
 rex::ScopeGuard g_file_sink_guard;
 rex::ScopeGuard g_ui_sink_guard;
 
-[[nodiscard]] rex::Result<void> StartLogging(const std::string& level, const std::string& log_file,
-                                             bool verbose) {
+[[nodiscard]] rex::Result<void> StartLogging(rex::log::Level parsed_level,
+                                             const std::string& log_file) {
   rex::Logger& logger = REX_LOGGER();
-  const rex::log::Level parsed_level = verbose ? rex::log::Level::kTrace : [&] {
-    auto parsed = rex::log::ParseLevel(level);
-    return parsed ? *parsed : rex::log::Level::kInfo;
-  }();
-  if (!verbose) {
-    if (auto parsed = rex::log::ParseLevel(level); !parsed) {
-      return std::unexpected(parsed.error());
-    }
-  }
   REX_TRY_VOID(logger.level.Set(std::string(rex::log::LevelName(parsed_level))));
   REX_TRY_VOID(logger.console.Set(false));
   REX_TRY_VOID(logger.debugger.Set(false));
@@ -128,7 +120,8 @@ int RunCLI(rex::codegen::ToolApp& tools, const rex::CLIArgList& args) {
   try {
     app.parse(std::move(reversed));
   } catch (const CLI::ParseError& error) {
-    return app.exit(error);
+    const int library_code = app.exit(error);
+    return static_cast<int>(library_code == 0 ? rex::ExitCode::kSuccess : rex::ExitCode::kUsage);
   }
 
   ctx.verbose = verbose;
@@ -139,10 +132,20 @@ int RunCLI(rex::codegen::ToolApp& tools, const rex::CLIArgList& args) {
   const bool sdk_warnings_only = !verbose && app.get_option("--log-level")->count() == 0;
   rexglue::ui::Init(
       {.tty = tty, .color = ColorEnabled(tty), .sdk_warnings_only = sdk_warnings_only});
-  if (auto started = StartLogging(log_level, log_file, verbose); !started) {
+  rex::log::Level level = rex::log::Level::kTrace;
+  if (!verbose) {
+    auto parsed = rex::log::ParseLevel(log_level);
+    if (!parsed) {
+      rexglue::ui::FailureSummary(parsed.error().GetDescription(), std::chrono::milliseconds(0));
+      rexglue::ui::Shutdown();
+      return static_cast<int>(rex::ExitCode::kUsage);
+    }
+    level = *parsed;
+  }
+  if (auto started = StartLogging(level, log_file); !started) {
     rexglue::ui::FailureSummary(started.error().GetDescription(), std::chrono::milliseconds(0));
     rexglue::ui::Shutdown();
-    return 1;
+    return static_cast<int>(rex::ExitCode::kFailure);
   }
   rexglue::ui::Banner(BannerString());
 
@@ -151,10 +154,10 @@ int RunCLI(rex::codegen::ToolApp& tools, const rex::CLIArgList& args) {
   auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now() - start);
 
-  int exit_code = 0;
+  int exit_code = static_cast<int>(rex::ExitCode::kSuccess);
   if (!result) {
     rexglue::ui::FailureSummary(result.error().GetDescription(), elapsed);
-    exit_code = 1;
+    exit_code = static_cast<int>(rex::ExitCode::kFailure);
   } else {
     rexglue::ui::DoneSummary(elapsed);
   }

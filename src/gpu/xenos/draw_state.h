@@ -178,9 +178,10 @@ REX_GPU_XENOS_API bool IsPixelShaderNeededWithRasterization(const Shader& shader
 
 struct REX_GPU_XENOS_API HostViewport {
   /**
-   * Offset of the viewport from the render target origin in pixels.
+   * Offset of the viewport from the render target origin in pixels, which can be negative, down to
+   * the negative of the maximum viewport size.
    */
-  u32 xy_offset[2];
+  i32 xy_offset[2];
   /** Extent can be 0 for an empty viewport, which hosts without empty viewports scissor out. */
   u32 xy_extent[2];
   f32 z_min;
@@ -239,6 +240,31 @@ REX_GPU_XENOS_API void GetScissor(const xenos::RegisterFile& regs, Scissor& scis
  */
 REX_GPU_XENOS_API u32 GetNormalizedColorMask(const xenos::RegisterFile& regs,
                                              u32 pixel_shader_writes_color_targets);
+
+/** RT0 color and alpha that a host render target pixel shader multiplies by the source alpha. */
+struct MinMaxSourceAlphaPremultiply {
+  bool color = false;
+  bool alpha = false;
+};
+
+/**
+ * Returns what RT0's pixel shader output must be multiplied by the source alpha for, so that a MIN
+ * or MAX blend with a SRC_ALPHA source and a ONE destination factor applies its source factor on
+ * hosts whose MIN and MAX ignore the factors.
+ */
+REX_GPU_XENOS_API MinMaxSourceAlphaPremultiply
+GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs);
+
+/**
+ * Returns whether the host constant blend color should be the guest's constant alpha in all four
+ * channels, for hosts whose only constant factor is the four-component blend constant.
+ *
+ * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
+ * @param bound_depth_and_color_render_target_bits Bound render targets, depth in bit 0.
+ */
+REX_GPU_XENOS_API bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile& regs,
+                                                      u32 normalized_color_mask,
+                                                      u32 bound_depth_and_color_render_target_bits);
 
 /**
  * Converts a title 2x MSAA sample index to a host sample index.
@@ -495,6 +521,16 @@ struct REX_GPU_XENOS_API ResolveRequest {
     return !IsCopyingDepth() && rb_copy_control.color_clear_enable != 0;
   }
 
+  /**
+   * @return The packed color clear value. For a 64bpp format, RB_COLOR_CLEAR_LO holds its low 32
+   *         bits and RB_COLOR_CLEAR its high 32 bits. A 32bpp value is RB_COLOR_CLEAR alone.
+   */
+  u64 GetColorClearValue() const {
+    return color_edram_info.format_is_64bpp
+               ? rb_color_clear_lo | (static_cast<u64>(rb_color_clear) << 32)
+               : rb_color_clear;
+  }
+
   void GetDepthClearShaderConstants(ResolveClearShaderConstants& constants_out) const {
     REX_ASSERT(IsClearingDepth());
     constants_out.rt_specific.clear_value[0] = rb_depth_clear;
@@ -513,8 +549,16 @@ struct REX_GPU_XENOS_API ResolveRequest {
    */
   void GetColorClearShaderConstants(ResolveClearShaderConstants& constants_out) const {
     REX_ASSERT(IsClearingColor());
-    constants_out.rt_specific.clear_value[0] = rb_color_clear;
-    constants_out.rt_specific.clear_value[1] = rb_color_clear_lo;
+    if (color_edram_info.format_is_64bpp) {
+      // D3D writes the low 32 bits of a 64bpp clear value (R | G << 16 for 16_16_16_16, R for
+      // 32_32_FLOAT) to RB_COLOR_CLEAR_LO and the high 32 bits to RB_COLOR_CLEAR.
+      constants_out.rt_specific.clear_value[0] = rb_color_clear_lo;
+      constants_out.rt_specific.clear_value[1] = rb_color_clear;
+    } else {
+      // A 32bpp clear value is RB_COLOR_CLEAR alone.
+      constants_out.rt_specific.clear_value[0] = rb_color_clear;
+      constants_out.rt_specific.clear_value[1] = rb_color_clear;
+    }
     constants_out.rt_specific.edram_info = color_edram_info;
     constants_out.coordinate_info = coordinate_info;
   }

@@ -46,6 +46,14 @@ std::vector<Monitor> GetSDLDisplays() {
       info.width = static_cast<u32>(bounds.w);
       info.height = static_cast<u32>(bounds.h);
     }
+    SDL_Rect usable{};
+    if (!SDL_GetDisplayUsableBounds(id, &usable)) {
+      usable = bounds;
+    }
+    info.usable_x = usable.x;
+    info.usable_y = usable.y;
+    info.usable_width = static_cast<u32>(usable.w);
+    info.usable_height = static_cast<u32>(usable.h);
     if (const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(id)) {
       info.refresh_rate = mode->refresh_rate;
     }
