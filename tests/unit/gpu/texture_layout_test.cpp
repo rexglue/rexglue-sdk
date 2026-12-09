@@ -47,3 +47,70 @@ REX_TEST_CASE("The 3D lower bound moves to the next tile at the tile depth", "[g
   CHECK(first == 0);
   CHECK(next == kSlabBytes + kBankSwizzleBytes);
 }
+
+namespace {
+
+// 2D tiled fetch, D3D packs level 0 when the shorter side is 16 or less.
+rex::xenos::TextureFetch MakePackedFetch(rex::u32 width, rex::u32 height, rex::u32 base_page,
+                                         rex::u32 mip_page, bool packed_mips) {
+  rex::xenos::TextureFetch fetch = {};
+  fetch.dimension = rex::xenos::DataDimension::k2DOrStacked;
+  fetch.format = rex::xenos::TextureFormat::k_8_8_8_8;
+  fetch.tiled = 1;
+  fetch.pitch = (width + 31) >> 5;
+  fetch.size_2d.width = width - 1;
+  fetch.size_2d.height = height - 1;
+  fetch.base_address = base_page;
+  fetch.mip_address = mip_page;
+  fetch.packed_mips = packed_mips ? 1 : 0;
+  fetch.mip_min_level = 0;
+  fetch.mip_max_level = 15;
+  return fetch;
+}
+
+struct FetchSubresources {
+  rex::u32 base_page;
+  rex::u32 mip_page;
+  rex::u32 mip_min_level;
+  rex::u32 mip_max_level;
+};
+
+FetchSubresources GetFetchSubresources(const rex::xenos::TextureFetch& fetch) {
+  FetchSubresources result;
+  rex::xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, &result.base_page,
+                                               &result.mip_page, &result.mip_min_level,
+                                               &result.mip_max_level);
+  return result;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A packed level 0 takes its mips from the base address without a mip address",
+              "[gpu][texture]") {
+  const FetchSubresources sub = GetFetchSubresources(MakePackedFetch(16, 16, 0x10, 0, true));
+  CHECK(sub.base_page == 0x10);
+  CHECK(sub.mip_page == 0x10);
+  CHECK(sub.mip_min_level == 0);
+  CHECK(sub.mip_max_level == 4);
+}
+
+REX_TEST_CASE("A packed level 0 takes its mips from the base address over a mip address",
+              "[gpu][texture]") {
+  const FetchSubresources sub = GetFetchSubresources(MakePackedFetch(32, 8, 0x10, 0x20, true));
+  CHECK(sub.base_page == 0x10);
+  CHECK(sub.mip_page == 0x10);
+  CHECK(sub.mip_max_level == 5);
+}
+
+REX_TEST_CASE("Mips of a texture without a packed level 0 stay at the mip address",
+              "[gpu][texture]") {
+  const FetchSubresources packed_later =
+      GetFetchSubresources(MakePackedFetch(64, 64, 0x10, 0x20, true));
+  CHECK(packed_later.mip_page == 0x20);
+  const FetchSubresources unpacked = GetFetchSubresources(MakePackedFetch(16, 16, 0x10, 0, false));
+  CHECK(unpacked.mip_page == 0);
+  CHECK(unpacked.mip_max_level == 0);
+  const FetchSubresources no_base = GetFetchSubresources(MakePackedFetch(16, 16, 0, 0x20, true));
+  CHECK(no_base.base_page == 0);
+  CHECK(no_base.mip_page == 0x20);
+}

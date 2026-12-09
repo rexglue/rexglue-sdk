@@ -71,6 +71,12 @@ void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* wid
   u32 base_page = fetch.base_address & 0x1FFFF;
   u32 mip_page = fetch.mip_address & 0x1FFFF;
 
+  // A packed level 0 holds the whole tail at the base address, whatever mip_address says.
+  if (base_page != 0 && fetch.packed_mips && fetch.dimension != xenos::DataDimension::k1D &&
+      GetPackedMipLevel(width_minus_1 + 1, height_minus_1 + 1) == 0) {
+    mip_page = base_page;
+  }
+
   u32 mip_min_level, mip_max_level;
   // Shader fetches may override mip_filter, so kBaseMap does not limit mip_max_level.
   if (mip_page == 0) {
