@@ -438,3 +438,14 @@ REX_TEST_CASE("A jump table with no bounds check ends at the next function", "[c
              kSlwiR10R3By2, kLwzxR10R11R10, kMtctrR10, kBctr, At(1), At(3), At(1), kBlr},
             {kBase, At(13)}) == 2);
 }
+
+REX_TEST_CASE("A shifted halfword jump table is read two bytes per entry", "[codegen]") {
+  constexpr u32 kSlwiR0R3By1 = 0x5460083C;
+  constexpr u32 kLhzxR10R11R0 = 0x7D4B022E;
+  ScannerFixture fixture({kSlwiR0R3By1, LisR11(At(10)), AddiR11(At(10)), kLhzxR10R11R0,
+                          kSlwiR10R10By2, LisR12(At(11)), AddiR12(At(11)), kAddR9R10R12, kMtctrR9,
+                          kBctr, 0x00000002, kLiR3One, kBlr, kLiR3Two, kBlr});
+  const BlockDiscoveryResult result = fixture.Discover({kBase});
+  REQUIRE(result.jump_tables.size() == 1);
+  CHECK(result.jump_tables[0].targets == std::vector<u32>{At(11), At(13)});
+}

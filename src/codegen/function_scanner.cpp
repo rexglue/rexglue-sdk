@@ -449,6 +449,7 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
   u8 index_reg = 0xFF;
   u8 final_index_reg = 0xFF;
   int shift_amount = 0;
+  u32 entry_size = 4;
 
   u32 scan_addr = bctr_addr;
   bool found_mtctr = false;
@@ -476,6 +477,7 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
         table_type = JumpTableType::kAbsolute;
         index_reg = insn->X.RB;
         final_index_reg = index_reg;
+        entry_size = 4;
         found_load = true;
         REXCG_TRACE("detectJumpTable: bctr=0x{:08X} found lwzx at 0x{:08X}", bctr_addr, scan_addr);
         continue;
@@ -487,6 +489,7 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
         }
         index_reg = insn->X.RB;
         final_index_reg = index_reg;
+        entry_size = 1;
         found_load = true;
         REXCG_TRACE("detectJumpTable: bctr=0x{:08X} found lbzx at 0x{:08X}", bctr_addr, scan_addr);
         continue;
@@ -498,6 +501,7 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
         }
         index_reg = insn->X.RB;
         final_index_reg = index_reg;
+        entry_size = 2;
         found_load = true;
         REXCG_TRACE("detectJumpTable: bctr=0x{:08X} found lhzx at 0x{:08X}", bctr_addr, scan_addr);
         continue;
@@ -679,9 +683,6 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
       "detectJumpTable: bctr=0x{:08X} reading {} entries from table=0x{:08X} base=0x{:08X} type={}",
       bctr_addr, entry_count, table_addr, base_addr, static_cast<int>(table_type));
 
-  const u32 entry_size = table_type == JumpTableType::kAbsolute      ? 4
-                         : table_type == JumpTableType::kShortOffset ? 2
-                                                                     : 1;
   u32 lowest_target = std::numeric_limits<u32>::max();
   std::string_view stop_reason = bounds.found ? "bound" : "entry limit";
 
@@ -721,12 +722,14 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
         break;
       }
       case JumpTableType::kComputed: {
-        auto val = decoded.Read<u8>(entry_addr);
+        const std::optional<u32> val = entry_size == 2
+                                           ? std::optional<u32>(decoded.Read<u16>(entry_addr))
+                                           : std::optional<u32>(decoded.Read<u8>(entry_addr));
         if (!val) {
           read_failed = true;
           break;
         }
-        target = base_addr + (static_cast<u32>(*val) << shift_amount);
+        target = base_addr + (*val << shift_amount);
         break;
       }
       case JumpTableType::kShortOffset: {

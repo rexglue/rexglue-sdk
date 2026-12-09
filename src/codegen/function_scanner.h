@@ -87,8 +87,8 @@ std::optional<u32> FindReturnCut(const BlockDiscoveryResult& result, u32 entry_p
 
 /**
  * Detects the jump table at a bctr instruction. The patterns are ABSOLUTE (lwzx loads full 32 bit
- * addresses), COMPUTED (lbzx and rlwinm, a byte offset with shift), BYTEOFFSET (lbzx and add) and
- * SHORTOFFSET (lhzx and add, a 16 bit offset).
+ * addresses), COMPUTED (lbzx or lhzx and rlwinm, a byte or 16 bit offset with shift), BYTEOFFSET
+ * (lbzx and add) and SHORTOFFSET (lhzx and add, a 16 bit offset).
  *
  * An unsigned compare of the index register with an immediate gives the entry count when the
  * nearest conditional branch before the bctr tests it as an upper limit. Any other table is read
