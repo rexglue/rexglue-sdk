@@ -185,14 +185,37 @@ The project root must contain a manifest. The command appends a `[[modules]]` en
 Reads the achievements that a XEX holds in its resources, and writes them with their icons.
 
 ```
-rexglue init achievements <xex_path> [output_dir] [--language ID]
+rexglue init achievements [xex_path] [output_dir] [--output-dir PATH] [--language ID]
 ```
 
 | Argument | Meaning |
 |---|---|
-| `xex_path` | Points to the XEX to read. |
-| `output_dir` | Sets the output folder. The default is the XEX folder. |
+| `xex_path` | Points to the XEX to read. If omitted, search the current directory and its parents for a project manifest and use its `[entrypoint].file_path`. |
+| `output_dir`, `--output-dir PATH` | Sets the [output folder](#achievement-output). Use `--output-dir` when taking the XEX path from the manifest. |
 | `--language ID` | Selects the language of the strings. The default is `1`. |
+
+Without a manifest, pass the XEX path explicitly. If the manifest points to a game image, the entrypoint path is relative to that image.
+
+### Achievement Output
+
+By default, the command creates a `metadata/` folder beside the XEX. With the
+standard project entrypoint `assets/default.xex`, the output is
+`assets/metadata/achievements.toml` and `assets/metadata/icons/`.
+If the XEX is inside a package or disc image, the command creates `metadata/`
+beside that package or image.
+
+To export to a different folder, run this from the project root.
+
+```
+rexglue init achievements --output-dir exports/achievements
+```
+
+This writes `exports/achievements/achievements.toml` and `exports/achievements/icons/`. A relative
+`--output-dir` is resolved from the directory where you run the command.
+The exporter saves available achievement icons as `icons/<image_id>.png` and
+the game icon as `icons/title.png` when present. Existing output files with the same names are overwritten.
+
+### Achievement Languages
 
 For an ID outside the table (10 is unused), or a language without strings in the XEX, the command uses the default language of the XEX.
 
@@ -215,6 +238,8 @@ For an ID outside the table (10 is unused), or a language without strings in the
 | 16 | Dutch |
 | 17 | Simplified Chinese |
 
+### Achievement File Format
+
 The command writes `achievements.toml` with one `[[achievements]]` table per achievement.
 
 | Key | Value |
@@ -227,8 +252,6 @@ The command writes `achievements.toml` with one `[[achievements]]` table per ach
 | `image_id` | The icon ID |
 | `icon_path` | The icon file path, `icons/<image_id>.png` |
 | `flags` | The raw flag value of the achievement entry in the XEX |
-
-The icons go to `icons/`, with the game icon as `icons/title.png`. Existing files are overwritten.
 
 ## `list shim`
 

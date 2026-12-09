@@ -83,6 +83,38 @@ REX_TEST_CASE("init module appends a module to an existing manifest", "[rexglue]
   CHECK(text.find("a.xex") != std::string::npos);
 }
 
+REX_TEST_CASE("init subcommands find a project manifest from a subdirectory", "[rexglue][init]") {
+  rex::test::TempFolder root("rexglue_init_discovery_");
+  const auto manifest = root.path / "demo_manifest.toml";
+  WriteText(manifest,
+            "[project]\nname = \"demo\"\n[entrypoint]\nfile_path = \"assets/campaign.xex\"\n"
+            "out_directory_path = \"generated\"\n");
+  const auto subdirectory = root.path / "src";
+  std::filesystem::create_directory(subdirectory);
+  const auto original = std::filesystem::current_path();
+  rex::ScopeGuard restore_directory([&] {
+    std::error_code ec;
+    std::filesystem::current_path(original, ec);
+  });
+  std::filesystem::current_path(subdirectory);
+
+  CLI::App app;
+  app.require_subcommand(1);
+  const rexglue::cli::CLIContext ctx;
+  rexglue::cli::DeferredAction pending;
+  rexglue::cli::RegisterInit(app, ctx, pending);
+
+  SECTION("achievements resolves the entrypoint relative to the manifest") {
+    Parse(app, {"init", "achievements", "--output-dir", "metadata"});
+    REQUIRE(pending);
+    const auto result = pending();
+    REQUIRE_FALSE(result);
+    const auto expected = std::filesystem::current_path().parent_path() / "assets" / "campaign.xex";
+    CHECK(result.error().message == "XEX not found: " + expected.string());
+    CHECK_FALSE(std::filesystem::exists(subdirectory / "metadata"));
+  }
+}
+
 REX_TEST_CASE("init keeps the case of the host file paths in the manifest", "[rexglue][init]") {
   rex::test::TempFolder root("rexglue_init_case_");
   WriteText(root.path / "Game" / "Default.XEX", "");

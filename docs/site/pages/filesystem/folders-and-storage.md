@@ -52,7 +52,9 @@ The `title.*` settings choose the files of the game. They are [`kLockedInGame`](
 
 ### Metadata
 
-The runtime reads the names, descriptions and icons of the achievements from a file named `achievements.toml` and an `icons` folder next to it. [`rexglue init achievements`](../reference/cli.md#init-achievements) writes both from the XEX. The game runs without the file. When `title.metadata_root` is not empty, the runtime looks for the file only in that folder. While the setting is empty, the runtime tries three places in order:
+The runtime reads the names, descriptions and icons of the achievements from a file named `achievements.toml` and an `icons` folder next to it. By default, `rexglue init achievements` writes both into a `metadata/` folder beside the XEX or game image. For a project with `assets/default.xex`, that folder is `assets/metadata/`. Use `--output-dir PATH` to choose a different folder. See [Achievement Output](../reference/cli.md#achievement-output).
+
+The game runs without the file. When `title.metadata_root` is not empty, the runtime looks for the file only in that folder. While the setting is empty, the runtime tries three places in order:
 
 1. The `metadata` folder in `title.game_root`.
 2. A `metadata` folder next to `title.game_root`.
