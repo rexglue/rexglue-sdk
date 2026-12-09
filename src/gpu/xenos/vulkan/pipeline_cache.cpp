@@ -1528,7 +1528,7 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
       key.type == PipelineGeometryShader::kPointList, key.user_clip_plane_count,
       key.user_clip_plane_cull != 0, key.has_vertex_kill_and != 0, key.point_ps_ucp_mode);
   u32 clip_distance_count = distance_counts.clip_distance_count;
-  u32 point_user_cull_distance_count = distance_counts.user_cull_distance_count;
+  u32 user_cull_distance_count = distance_counts.user_cull_distance_count;
   u32 cull_distance_count = distance_counts.cull_distance_count;
   bool point_recalculate_clip_distances = distance_counts.point_recalculate_clip_distances;
   bool point_recalculate_cull_distances = distance_counts.point_recalculate_cull_distances;
@@ -1847,7 +1847,7 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
         builder.makeIntConstant(member_in_gl_per_vertex_cull_distance);
     spv::Id const_float_0 = builder.makeFloatConstant(0.0f);
     spv::Id cull_condition = spv::NoResult;
-    u32 cull_distance_start = point_recalculate_cull_distances ? point_user_cull_distance_count : 0;
+    u32 cull_distance_start = point_recalculate_cull_distances ? user_cull_distance_count : 0;
     if (cull_distance_start < cull_distance_count) {
       cull_condition = BuildPrimitiveCullCondition(
           builder, cull_distance_start, cull_distance_count, input_primitive_vertex_count,
@@ -2019,7 +2019,7 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
                                                          uniform_system_constants, id_vector_temp),
                                spv::NoPrecision);
         u32 point_user_clip_plane_count =
-            point_recalculate_cull_distances ? point_user_cull_distance_count : clip_distance_count;
+            point_recalculate_cull_distances ? user_cull_distance_count : clip_distance_count;
         for (u32 i = 0; i < point_user_clip_plane_count; ++i) {
           id_vector_temp.clear();
           id_vector_temp.push_back(
@@ -2077,7 +2077,7 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
           point_guest_positions[i] = builder.createCompositeConstruct(type_float4, id_vector_temp);
         }
         spv::Id point_cull_condition = spv::NoResult;
-        for (u32 i = 0; i < point_user_cull_distance_count; ++i) {
+        for (u32 i = 0; i < user_cull_distance_count; ++i) {
           spv::Id point_plane_cull_condition = spv::NoResult;
           for (u32 j = 0; j < 4; ++j) {
             spv::Id point_distance_is_negative = builder.createBinOp(
