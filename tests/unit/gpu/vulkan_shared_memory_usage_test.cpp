@@ -69,3 +69,30 @@ REX_TEST_CASE("The other shared memory usages keep their masks", "[gpu][vulkan]"
   CHECK(upload.stage_mask == VK_PIPELINE_STAGE_TRANSFER_BIT);
   CHECK(upload.access_mask == VK_ACCESS_TRANSFER_WRITE_BIT);
 }
+
+REX_TEST_CASE("A memexporting draw orders earlier guest draw reads before its writes",
+              "[gpu][vulkan][memexport]") {
+  using rex::gpu::vulkan::GetSharedMemoryUsageBarrier;
+  using rex::gpu::vulkan::SharedMemoryUsageBarrier;
+  constexpr SharedMemoryUsage kDraw = SharedMemoryUsage::kGuestDrawReadWrite;
+  // An earlier draw that wrote nothing still read its indices and vertices from the buffer.
+  CHECK(GetSharedMemoryUsageBarrier(kDraw, 0, kDraw, 0x200) ==
+        SharedMemoryUsageBarrier::kWrittenRange);
+  CHECK(GetSharedMemoryUsageBarrier(kDraw, 0, kDraw, 0) == SharedMemoryUsageBarrier::kNone);
+  CHECK(GetSharedMemoryUsageBarrier(kDraw, 0x100, kDraw, 0x200) ==
+        SharedMemoryUsageBarrier::kLastWrittenRange);
+  CHECK(GetSharedMemoryUsageBarrier(kDraw, 0x100, kDraw, 0) ==
+        SharedMemoryUsageBarrier::kLastWrittenRange);
+  CHECK(GetSharedMemoryUsageBarrier(SharedMemoryUsage::kRead, 0, kDraw, 0) ==
+        SharedMemoryUsageBarrier::kWholeBuffer);
+  CHECK(GetSharedMemoryUsageBarrier(kDraw, 0, SharedMemoryUsage::kRead, 0) ==
+        SharedMemoryUsageBarrier::kWholeBuffer);
+  // Other usages never read what they may overwrite in the same usage.
+  for (SharedMemoryUsage usage : {SharedMemoryUsage::kRead, SharedMemoryUsage::kComputeWrite,
+                                  SharedMemoryUsage::kTransferDestination}) {
+    CAPTURE(static_cast<int>(usage));
+    CHECK(GetSharedMemoryUsageBarrier(usage, 0, usage,
+                                      usage == SharedMemoryUsage::kRead ? 0 : 0x200) ==
+          SharedMemoryUsageBarrier::kNone);
+  }
+}

@@ -192,19 +192,27 @@ void VulkanSharedMemory::Use(Usage usage, std::pair<u32, u32> written_range) {
   written_range.first = std::min(written_range.first, kBufferSize);
   written_range.second = std::min(written_range.second, kBufferSize - written_range.first);
   REX_ASSERT(usage != Usage::kRead || !written_range.second);
-  if (last_usage_ != usage || last_written_range_.second) {
+  SharedMemoryUsageBarrier barrier = GetSharedMemoryUsageBarrier(
+      last_usage_, last_written_range_.second, usage, written_range.second);
+  if (barrier != SharedMemoryUsageBarrier::kNone) {
     SharedMemoryUsageMasks src =
         GetSharedMemoryUsageMasks(last_usage_, guest_shader_pipeline_stages_);
     SharedMemoryUsageMasks dst = GetSharedMemoryUsageMasks(usage, guest_shader_pipeline_stages_);
     VkDeviceSize offset, size;
-    if (last_usage_ == usage) {
-      offset = static_cast<VkDeviceSize>(last_written_range_.first);
-      size = static_cast<VkDeviceSize>(last_written_range_.second);
-    } else {
-      // A usage change covers all earlier writes.
-      offset = 0;
-      size = VK_WHOLE_SIZE;
-      last_usage_ = usage;
+    switch (barrier) {
+      case SharedMemoryUsageBarrier::kLastWrittenRange:
+        offset = static_cast<VkDeviceSize>(last_written_range_.first);
+        size = static_cast<VkDeviceSize>(last_written_range_.second);
+        break;
+      case SharedMemoryUsageBarrier::kWrittenRange:
+        offset = static_cast<VkDeviceSize>(written_range.first);
+        size = static_cast<VkDeviceSize>(written_range.second);
+        break;
+      default:
+        offset = 0;
+        size = VK_WHOLE_SIZE;
+        last_usage_ = usage;
+        break;
     }
     command_processor_.PushBufferMemoryBarrier(
         buffer_, offset, size, src.stage_mask, dst.stage_mask, src.access_mask, dst.access_mask,
