@@ -45,7 +45,8 @@ class REX_GPU_XENOS_API ShaderTranslator : public rex::NonCopyable {
   /**
    * Translates an analyzed shader.
    *
-   * AnalyzeUcode must be done on the shader before translating.
+   * AnalyzeUcode must be done on the shader before translating. The translation is not
+   * published: the caller calls MarkTranslated once it has stored its own results.
    *
    * @param translation Translation to fill.
    */

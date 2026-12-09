@@ -668,6 +668,7 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
     Shader& shader_;
     u64 modification_;
 
+    // Written before MarkTranslated; read off-thread only after IsTranslated or under a lock.
     bool is_valid_ = false;
     std::atomic<bool> is_translated_{false};
     std::vector<Error> errors_;
