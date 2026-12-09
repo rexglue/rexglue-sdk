@@ -1465,6 +1465,16 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
     return false;
   }
 
+  // Stored pipelines may come from another device.
+  const SPIRVShaderTranslator::Modification vertex_shader_modification(
+      description.vertex_shader_modification);
+  if ((!device_properties.shaderClipDistance &&
+       vertex_shader_modification.GetVertexClipDistanceCount()) ||
+      (!device_properties.shaderCullDistance &&
+       vertex_shader_modification.GetVertexCullDistanceCount())) {
+    return false;
+  }
+
   if (description.primitive_topology == PipelinePrimitiveTopology::kTriangleFan) {
     return false;
   }
