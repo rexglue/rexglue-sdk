@@ -604,6 +604,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                       shaderSignedZeroInfNanPreserveFloat32);
     REX_VK_PROPERTY_2(properties_1_2_khr_shader_float_controls, shaderDenormFlushToZeroFloat32);
     REX_VK_PROPERTY_2(properties_1_2_khr_shader_float_controls, shaderRoundingModeRTEFloat32);
+    REX_VK_PROPERTY_2(properties_1_2_khr_shader_float_controls, shaderRoundingModeRTZFloat32);
   }
 
   if (creation.ext_EXT_fragment_shader_interlock) {

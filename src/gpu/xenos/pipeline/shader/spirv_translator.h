@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "gpu/xenos/pipeline/shader/alu_precision.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/translator.h"
 #include <rex/xenos/fetch.h>
@@ -393,6 +394,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     bool signed_zero_inf_nan_preserve_float32;
     bool denorm_flush_to_zero_float32;
     bool rounding_mode_rte_float32;
+    bool rounding_mode_rtz_float32;
 
     bool fragment_shader_sample_interlock;
 
@@ -834,6 +836,29 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @return The rounded result. Infinity, NaN and signed zero are unchanged.
    */
   spv::Id ReduceFloatPrecision(spv::Id value, u32 mantissa_bits);
+
+  /** Emits the shared ALU precision code steps, see alu_precision_code.h. */
+  class ALUCodeEmitter;
+  /** Whether alu_round_toward_zero applies, to vertex shaders only. */
+  bool RoundsTowardZero() const { return alu_precision_.round_toward_zero && IsVertexShader(); }
+  /** Whether the shader's rounding mode rounds toward zero, with no extra instructions. */
+  bool RoundsTowardZeroInHardware() const {
+    return RoundsTowardZero() && features_.rounding_mode_rtz_float32;
+  }
+  /** Whether sums and products of the current ALU operation are stepped toward zero. */
+  bool RoundsTowardZeroInSoftware() const {
+    return RoundsTowardZero() && !features_.rounding_mode_rtz_float32 &&
+           (alu_precision_.all_vertex_results || alu_result_rounding_sensitive_);
+  }
+  /** Guest ALU sums and products of floats or float vectors, see RoundsTowardZero. */
+  spv::Id ALUAdd(spv::Id a, spv::Id b);
+  spv::Id ALUSubtract(spv::Id a, spv::Id b);
+  spv::Id ALUMultiply(spv::Id a, spv::Id b);
+  /**
+   * RCP, RSQ, SQRT, EXP or LOG of a float: the console's estimate with alu_exact_scalar_estimates
+   * for vertex shader results it applies to, otherwise the host result rounded to 21 mantissa bits.
+   */
+  spv::Id ScalarEstimate(alu::ScalarEstimateOp op, spv::Id value);
   /**
    * Returns the float to write to the previous scalar register and the destination, or
    * spv::NoResult when it is ps itself in the retain_prev case. The result is a SPIR-V ID.
@@ -1318,6 +1343,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_tfetch_gradients_h_;
   spv::Id var_main_tfetch_gradients_v_;
   spv::Id var_main_registers_;
+  /** uint4[32] coefficients of the console's estimates, created on first use. */
+  std::array<spv::Id, alu::kScalarEstimateOpCount> var_main_estimate_coefficients_;
+  /** Taken from GetAluPrecision when the translation starts. */
+  alu::Precision alu_precision_;
+  /** Whether the result of the ALU operation being translated may reach a sensitive use. */
+  bool alu_result_rounding_sensitive_ = false;
   spv::Id var_main_memexport_address_;
   spv::Id var_main_memexport_data_[xenos::ucode::kMaxMemExportElementCount];
   /** uint bit field of the eM# elements written by the invocation since the last memory write. */

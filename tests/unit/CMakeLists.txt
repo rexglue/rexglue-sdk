@@ -51,6 +51,7 @@ add_executable(
   gpu/present_policy_test.cpp
   gpu/vblank_pacing_test.cpp
   gpu/alu_precision_test.cpp
+  gpu/alu_precision_translation_test.cpp
   gpu/shader_interpreter_test.cpp
   gpu/shader_translation_test.cpp
   gpu/spirv_translator_test.cpp
