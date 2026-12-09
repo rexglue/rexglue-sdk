@@ -4746,6 +4746,7 @@ void VulkanCommandProcessor::WriteGuestOcclusionResult(u32 sample_count_address,
     return;
   }
   WriteSampleCounts(*sample_counts, samples);
+  REX_PERF_INC("zpd_host_results");
 }
 
 void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submission) {
