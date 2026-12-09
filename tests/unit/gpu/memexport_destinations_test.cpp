@@ -295,3 +295,53 @@ REX_TEST_CASE("A scalar eA write is an unknown stream stored with the setting",
   CHECK(count_stores(SecondMemExportStream::kScalarW, false) ==
         count_stores(SecondMemExportStream::kVectorXYZ, false));
 }
+
+REX_TEST_CASE("Byte ranges overlap with addresses wrapping at the buffer size",
+              "[gpu][memexport]") {
+  constexpr u32 kSize = 0x1000;
+  CHECK(draw_state::DoWrappedByteRangesOverlap(0x100, 0x10, 0x108, 0x10, kSize));
+  CHECK(draw_state::DoWrappedByteRangesOverlap(0x108, 0x10, 0x100, 0x10, kSize));
+  CHECK(draw_state::DoWrappedByteRangesOverlap(0x100, 0x100, 0x140, 0x10, kSize));
+  // Adjacent ranges do not overlap.
+  CHECK_FALSE(draw_state::DoWrappedByteRangesOverlap(0x100, 0x10, 0x110, 0x10, kSize));
+  CHECK_FALSE(draw_state::DoWrappedByteRangesOverlap(0x110, 0x10, 0x100, 0x10, kSize));
+  // Empty ranges overlap nothing.
+  CHECK_FALSE(draw_state::DoWrappedByteRangesOverlap(0x100, 0, 0x100, 0x10, kSize));
+  CHECK_FALSE(draw_state::DoWrappedByteRangesOverlap(0x100, 0x10, 0x100, 0, kSize));
+  // A range past the end wraps to the start, from either side.
+  CHECK(draw_state::DoWrappedByteRangesOverlap(0xFF0, 0x20, 0x8, 0x4, kSize));
+  CHECK(draw_state::DoWrappedByteRangesOverlap(0x8, 0x4, 0xFF0, 0x20, kSize));
+  CHECK_FALSE(draw_state::DoWrappedByteRangesOverlap(0xFF0, 0x20, 0x10, 0x4, kSize));
+  // Addresses above the buffer size are taken modulo it.
+  CHECK(draw_state::DoWrappedByteRangesOverlap(0x3100, 0x10, 0x100, 0x10, kSize));
+  CHECK_FALSE(draw_state::DoWrappedByteRangesOverlap(0x3100, 0x10, 0x200, 0x10, kSize));
+  // A range as large as the buffer covers all of it.
+  CHECK(draw_state::DoWrappedByteRangesOverlap(0x0, kSize, 0x800, 0x4, kSize));
+  CHECK(draw_state::DoWrappedByteRangesOverlap(0x800, 0x4, 0x10, kSize, kSize));
+}
+
+REX_TEST_CASE("Memexporting draws copy guest indices only when an export may write them",
+              "[gpu][memexport]") {
+  constexpr u32 kSize = u32{1} << 29;
+  const std::vector<draw_state::MemExportRange> ranges = {
+      draw_state::MemExportRange(0x1000, 0x400), draw_state::MemExportRange(0x2000, 0x100)};
+  // The export ranges are 0x4000 to 0x4400 and 0x8000 to 0x8100 in bytes.
+  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x5000, 0x200, false, ranges, kSize));
+  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x4400, 0x200, false, ranges, kSize));
+  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x3E00, 0x200, false, ranges, kSize));
+  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x3E00, 0x202, false, ranges, kSize));
+  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x43FE, 0x2, false, ranges, kSize));
+  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x80F0, 0x20, false, ranges, kSize));
+  // An index range spanning a whole export range overlaps it.
+  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x7000, 0x2000, false, ranges, kSize));
+  // Exports that may write anywhere need the copy, and no indices need none.
+  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x5000, 0x200, true, ranges, kSize));
+  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x5000, 0x200, true, {}, kSize));
+  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x4000, 0, true, ranges, kSize));
+  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x4000, 0x200, false, {}, kSize));
+  // An export base in a mirror of physical memory still aliases the indices.
+  const std::vector<draw_state::MemExportRange> mirrored = {
+      draw_state::MemExportRange((u32{0xA0000000} >> 2) | 0x1000, 0x400)};
+  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x4100, 0x20, false, mirrored, kSize));
+  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x5000, 0x20, false, mirrored, kSize));
+}

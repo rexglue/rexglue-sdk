@@ -471,6 +471,56 @@ inline bool IsMemExportWholeMemory(MemExportDestinations destinations) {
 }
 
 /**
+ * Whether two byte ranges of a buffer may overlap, with addresses wrapping at the buffer size.
+ *
+ * @param buffer_size Power of two size the addresses wrap at.
+ */
+constexpr bool DoWrappedByteRangesOverlap(u32 a_base, u32 a_size, u32 b_base, u32 b_size,
+                                          u32 buffer_size) {
+  if (!a_size || !b_size) {
+    return false;
+  }
+  if (a_size >= buffer_size || b_size >= buffer_size) {
+    return true;
+  }
+  const u32 mask = buffer_size - 1;
+  const u64 a_start = a_base & mask, a_end = a_start + a_size;
+  const u64 b_start = b_base & mask, b_end = b_start + b_size;
+  // A range may wrap once, so the other is also checked shifted up by the buffer size.
+  const auto intersect = [](u64 start_0, u64 end_0, u64 start_1, u64 end_1) {
+    return start_0 < end_1 && start_1 < end_0;
+  };
+  return intersect(a_start, a_end, b_start, b_end) ||
+         intersect(a_start + buffer_size, a_end + buffer_size, b_start, b_end) ||
+         intersect(a_start, a_end, b_start + buffer_size, b_end + buffer_size);
+}
+
+/**
+ * Whether a memexporting draw that reads its guest DMA indices from shared memory must read a
+ * copy of them instead, because an export of the draw may write the indices while they are read.
+ *
+ * @param whole_memory Whether the exports may write anywhere (IsMemExportWholeMemory).
+ * @param ranges The ranges from AddMemExportRanges of the memexporting shaders.
+ * @param buffer_size Shared memory size, which the export and index addresses wrap at.
+ */
+inline bool IsMemExportIndexSnapshotNeeded(u32 index_base_bytes, u32 index_size_bytes,
+                                           bool whole_memory,
+                                           std::span<const MemExportRange> ranges,
+                                           u32 buffer_size) {
+  if (!index_size_bytes) {
+    return false;
+  }
+  if (whole_memory) {
+    return true;
+  }
+  return std::ranges::any_of(ranges, [&](const MemExportRange& range) {
+    return DoWrappedByteRangesOverlap(index_base_bytes, index_size_bytes,
+                                      range.base_address_dwords << 2, range.size_bytes,
+                                      buffer_size);
+  });
+}
+
+/**
  * Clamps a copy sample selection to values the shader understands, even though Direct3D 9 should
  * not pass others.
  *
