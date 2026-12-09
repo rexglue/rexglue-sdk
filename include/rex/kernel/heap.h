@@ -797,7 +797,10 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
    */
   PhysicalHostView MapPhysicalHostView() const;
 
-  /** Unmaps a view MapPhysicalHostView returned and clears it. */
+  /**
+   * Unmaps a view MapPhysicalHostView returned and clears it. The view GetPhysicalHostView returns
+   * is only cleared, since the guest's own physical view backs it.
+   */
   void UnmapPhysicalHostView(PhysicalHostView& view) const;
 
   /**

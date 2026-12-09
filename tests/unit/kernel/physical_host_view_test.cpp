@@ -158,3 +158,27 @@ REX_TEST_CASE("A commit over the raw physical heap keeps the bytes the host view
 
   memory.UnmapPhysicalHostView(mapped);
 }
+
+REX_TEST_CASE("Unmapping the raw physical host view only clears it",
+              "[kernel][physical_host_view]") {
+  rex::test::KernelFixture fixture;
+  GuestAddressSpace& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  GuestAddressSpace::PhysicalHostView raw = memory.GetPhysicalHostView();
+  REQUIRE(raw.data != nullptr);
+  memory.UnmapPhysicalHostView(raw);
+  CHECK(raw.data == nullptr);
+  CHECK(raw.size == 0);
+
+  rex::kernel::BaseHeap* heap = memory.LookupHeapByType(true, 4096);
+  REQUIRE(heap != nullptr);
+  u32 address = 0;
+  REQUIRE(heap->Alloc(0x1000, 0x1000, kReserveCommit, kReadWrite, false, &address));
+  const u32 physical = memory.GetPhysicalAddress(address);
+  REQUIRE(physical != UINT32_MAX);
+  CheckShared(memory.TranslatePhysical(physical), memory.TranslateVirtual(address), 0x66);
+  u8* const first = memory.TranslatePhysical(0);
+  *first = 0x77;
+  CHECK(*first == 0x77);
+  CHECK(memory.GetPhysicalHostView().data == memory.GetPhysicalMembase());
+  CHECK(heap->Release(address));
+}

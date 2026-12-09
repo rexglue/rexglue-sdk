@@ -537,7 +537,8 @@ GuestAddressSpace::PhysicalHostView GuestAddressSpace::MapPhysicalHostView() con
 }
 
 void GuestAddressSpace::UnmapPhysicalHostView(PhysicalHostView& view) const {
-  if (view.data) {
+  // The raw view is the guest's own physical view; only clear it.
+  if (view.data && view.data != physical_membase_) {
     rex::memory::UnmapFileView(mapping_, view.data, view.size);
   }
   view = {};
