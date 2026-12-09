@@ -757,6 +757,13 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
             regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()));
     modification.pixel.premultiply_color_by_source_alpha = premultiply.color;
     modification.pixel.premultiply_alpha_by_source_alpha = premultiply.alpha;
+    modification.pixel.rt0_dual_source_blend = static_cast<u32>(
+        command_processor_.GetVulkanSettings().dual_source_blend.Get() &&
+        command_processor_.GetVulkanDevice()->GetProperties().SupportsDualSourceBlend() &&
+        draw_state::IsRT0DualSourceBlendNeeded(
+            regs, shader.GetWritesColorTargets(),
+            !render_target_cache_.IsFixedRG16TruncatedToMinus1To1(),
+            !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1()));
   } else {
     SPIRVShaderTranslator::SetInterlockPixelModification(
         modification,
@@ -1475,6 +1482,13 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
   }
 
   REX_ASSERT(device_properties.independentBlend);
+
+  if (!device_properties.SupportsDualSourceBlend() && description.pixel_shader_hash &&
+      render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
+      SPIRVShaderTranslator::Modification(description.pixel_shader_modification)
+          .pixel.rt0_dual_source_blend) {
+    return false;
+  }
 
   if (!device_properties.constantAlphaColorBlendFactors) {
     u32 color_rts_remaining = description.render_pass_key.depth_and_color_used >> 1;
@@ -3139,6 +3153,12 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
                                               VK_BLEND_OP_ADD,
                                               VK_BLEND_OP_ADD};
       REX_ASSERT(vulkan_device->GetProperties().independentBlend);
+      // RT0's source factors read the pixel shader's second output, then RT0 is the only target.
+      const bool rt0_dual_source_blend =
+          description.pixel_shader_hash &&
+          SPIRVShaderTranslator::Modification(description.pixel_shader_modification)
+              .pixel.rt0_dual_source_blend;
+      REX_ASSERT(!rt0_dual_source_blend || color_rts_used <= 0b1);
       u32 color_rts_remaining = color_rts_used;
       u32 color_rt_index;
       while (rex::bit_scan_forward(color_rts_remaining, &color_rt_index)) {
@@ -3165,6 +3185,14 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
               kBlendFactorMap[static_cast<u32>(color_rt.dst_alpha_blend_factor)];
           color_blend_attachment.alphaBlendOp =
               kBlendOpMap[static_cast<u32>(color_rt.alpha_blend_op)];
+          if (color_rt_index == 0 && rt0_dual_source_blend) {
+            for (VkBlendFactor* factor : {&color_blend_attachment.srcColorBlendFactor,
+                                          &color_blend_attachment.dstColorBlendFactor,
+                                          &color_blend_attachment.srcAlphaBlendFactor,
+                                          &color_blend_attachment.dstAlphaBlendFactor}) {
+              *factor = GetDualSourceBlendFactor(*factor);
+            }
+          }
         }
         color_blend_attachment.colorWriteMask =
             static_cast<VkColorComponentFlags>(color_rt.color_write_mask);

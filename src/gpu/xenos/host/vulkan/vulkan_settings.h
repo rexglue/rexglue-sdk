@@ -69,6 +69,10 @@ class VulkanSettings : public SettingOwner {
               "Rasterize 2x and 4x MSAA host render targets at the Xenos sample positions with "
               "VK_EXT_sample_locations when the device supports it",
               kInitOnly);
+  REX_SETTING(bool, dual_source_blend, false,
+              "Blend a single 16-bit fixed RT0 with source factors from a second pixel shader "
+              "output, undoing the divide by 32 of the -32 to 32 range, when the device supports "
+              "dual-source blending");
   REX_SETTING(bool, cube_map_edge_filtering_off, false,
               "Sample cube maps without edge filtering across faces");
   REX_SETTING(bool, compute_blit_upload, false,
