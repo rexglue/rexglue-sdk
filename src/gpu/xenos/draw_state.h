@@ -395,6 +395,13 @@ struct REX_GPU_XENOS_API MemExportRange {
 };
 
 /**
+ * Whether the host shaders write through a memory export stream constant. They check the marker
+ * bits of X, Z and W (Y holds the run time index), and write nothing for a zero index count or a
+ * format that is not resolvable.
+ */
+REX_GPU_XENOS_API bool IsMemExportStreamWritten(const xenos::MemExportStream& stream);
+
+/**
  * Gathers the memory ranges involved in memexports of the shader using the float constants from
  * the registers.
  *

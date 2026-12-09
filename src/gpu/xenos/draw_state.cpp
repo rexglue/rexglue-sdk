@@ -516,6 +516,22 @@ MinMaxSourceAlphaPremultiply GetMinMaxSourceAlphaPremultiply(const xenos::Regist
   return premultiply;
 }
 
+namespace {
+
+/** The address validation of the SPIR-V and DXBC memory export, and a nonzero index count. */
+bool IsMemExportStreamAddressValid(const xenos::MemExportStream& stream) {
+  return (stream.dword_0 >> 30) == 0x1 && (stream.dword_2 >> 23) == 0x96 &&
+         (stream.dword_3 >> 23) == 0x96 && stream.index_count;
+}
+
+}  // namespace
+
+bool IsMemExportStreamWritten(const xenos::MemExportStream& stream) {
+  return IsMemExportStreamAddressValid(stream) &&
+         xenos::FormatInfo::Get(static_cast<xenos::TextureFormat>(stream.format))->type ==
+             xenos::FormatType::kResolvable;
+}
+
 void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
                         std::vector<MemExportRange>& ranges_out) {
   if (!shader.GetMemExportEMWritten()) {
@@ -526,8 +542,7 @@ void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
                                  : regs.Get<xenos::reg::SQ_PS_CONST>().base;
   for (u32 constant_index : shader.GetMemExportStreamConstants()) {
     xenos::MemExportStream stream = regs.GetMemExportStream(float_constants_base + constant_index);
-    if (stream.const_0x1 != 0x1 || stream.const_0x4b0 != 0x4B0 || stream.const_0x96 != 0x96 ||
-        !stream.index_count) {
+    if (!IsMemExportStreamAddressValid(stream)) {
       continue;
     }
     const xenos::FormatInfo& format_info =
