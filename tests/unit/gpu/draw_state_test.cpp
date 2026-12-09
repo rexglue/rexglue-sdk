@@ -10,6 +10,8 @@
 
 #include "rex_test.h"
 
+#include <catch2/catch_approx.hpp>
+
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -581,6 +583,7 @@ struct ViewportArgs {
   bool convert_z_to_float24 = false;
   bool full_float24_in_0_to_1 = false;
   bool pixel_shader_writes_depth = false;
+  rex::xenos::MSAASamples sample_positions = rex::xenos::MSAASamples::k1X;
 };
 
 struct ViewportBase {
@@ -631,7 +634,7 @@ std::unique_ptr<RegisterFile> MakeViewportRegisters(DepthRenderTargetFormat dept
 
 /**
  * A: D24S8. B: D24FS8 with depth bounds that float24 rounds. C: a reversed depth range that the
- * host does not allow.
+ * host does not allow. D: 2x scaled 4x MSAA at Xenos positions, shifted onto sample 0.
  */
 std::vector<ViewportBase> MakeViewportBases() {
   std::vector<ViewportBase> bases;
@@ -647,6 +650,14 @@ std::vector<ViewportBase> MakeViewportBases() {
   reversed_args.allow_reverse_z = false;
   bases.push_back(
       {"C", MakeViewportRegisters(DepthRenderTargetFormat::kD24S8, -1.0f, 1.0f), reversed_args});
+  ViewportArgs xenos_samples_args = args;
+  xenos_samples_args.scale_x = 2;
+  xenos_samples_args.scale_y = 2;
+  xenos_samples_args.sample_positions = rex::xenos::MSAASamples::k4X;
+  auto xenos_samples_regs = MakeViewportRegisters(DepthRenderTargetFormat::kD24S8, 0.5f, 0.5f);
+  SetFloat(*xenos_samples_regs, Register::PA_CL_VPORT_XOFFSET, 640.0f - 0.125f);
+  SetFloat(*xenos_samples_regs, Register::PA_CL_VPORT_YOFFSET, 360.0f - 0.125f);
+  bases.push_back({"D", std::move(xenos_samples_regs), xenos_samples_args});
   return bases;
 }
 
@@ -659,7 +670,7 @@ draw_state::HostViewport ComputeViewport(rex::gpu::XenosSettings& settings,
   draw_state::GetHostViewport(settings, regs, args.scale_x, args.scale_y, args.origin_bottom_left,
                               args.x_max, args.y_max, args.allow_reverse_z, args.depth_control,
                               args.convert_z_to_float24, args.full_float24_in_0_to_1,
-                              args.pixel_shader_writes_depth, viewport);
+                              args.pixel_shader_writes_depth, viewport, args.sample_positions);
   if (!args.half_pixel_offset) {
     REQUIRE(settings.half_pixel_offset.Reset());
   }
@@ -670,7 +681,7 @@ draw_state::HostViewportKey KeyOf(const RegisterFile& regs, const ViewportArgs& 
   return draw_state::MakeHostViewportKey(
       args.half_pixel_offset, regs, args.scale_x, args.scale_y, args.origin_bottom_left, args.x_max,
       args.y_max, args.allow_reverse_z, args.depth_control, args.convert_z_to_float24,
-      args.full_float24_in_0_to_1, args.pixel_shader_writes_depth);
+      args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, args.sample_positions);
 }
 
 bool SameViewport(const draw_state::HostViewport& a, const draw_state::HostViewport& b) {
@@ -680,7 +691,7 @@ bool SameViewport(const draw_state::HostViewport& a, const draw_state::HostViewp
 
 constexpr size_t kKeyWords = 17;
 static_assert(sizeof(draw_state::HostViewportKey) == kKeyWords * sizeof(rex::u32));
-constexpr rex::u32 kKeyFlagCount = 7;
+constexpr rex::u32 kKeyFlagCount = 9;
 constexpr rex::u32 kAllKeyParts = (rex::u32{1} << (kKeyWords - 1 + kKeyFlagCount)) - 1;
 
 /** One bit for each key word before flags, then one for each flag bit. */
@@ -745,6 +756,12 @@ std::vector<Perturbation> ViewportPerturbations() {
        [](ViewportArgs& a) { a.full_float24_in_0_to_1 = !a.full_float24_in_0_to_1; }},
       {"pixel_shader_writes_depth",
        [](ViewportArgs& a) { a.pixel_shader_writes_depth = !a.pixel_shader_writes_depth; }},
+      {"sample positions off",
+       [](ViewportArgs& a) { a.sample_positions = rex::xenos::MSAASamples::k1X; }},
+      {"sample positions 2x",
+       [](ViewportArgs& a) { a.sample_positions = rex::xenos::MSAASamples::k2X; }},
+      {"sample positions 4x",
+       [](ViewportArgs& a) { a.sample_positions = rex::xenos::MSAASamples::k4X; }},
   };
   for (const auto& [name, change] : arguments) {
     perturbations.push_back({name, [change](RegisterFile&, ViewportArgs& args) { change(args); }});
@@ -1074,6 +1091,9 @@ REX_TEST_CASE("A host viewport cache hit is bit-identical to a recomputation",
       case 11:
         args.pixel_shader_writes_depth = pick(2) != 0;
         break;
+      case 12:
+        args.sample_positions = static_cast<rex::xenos::MSAASamples>(pick(3));
+        break;
       default:
         break;
     }
@@ -1081,15 +1101,16 @@ REX_TEST_CASE("A host viewport cache hit is bit-identical to a recomputation",
     draw_state::HostViewport cached{};
     if (cache.Get(settings, *regs, args.scale_x, args.scale_y, args.origin_bottom_left, args.x_max,
                   args.y_max, args.allow_reverse_z, args.depth_control, args.convert_z_to_float24,
-                  args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, cached)) {
+                  args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, cached,
+                  args.sample_positions)) {
       ++recomputes;
     }
     // The setting holds args.half_pixel_offset already.
     draw_state::HostViewport fresh{};
-    draw_state::GetHostViewport(settings, *regs, args.scale_x, args.scale_y,
-                                args.origin_bottom_left, args.x_max, args.y_max,
-                                args.allow_reverse_z, args.depth_control, args.convert_z_to_float24,
-                                args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, fresh);
+    draw_state::GetHostViewport(
+        settings, *regs, args.scale_x, args.scale_y, args.origin_bottom_left, args.x_max,
+        args.y_max, args.allow_reverse_z, args.depth_control, args.convert_z_to_float24,
+        args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, fresh, args.sample_positions);
     CHECK(SameViewport(cached, fresh));
     const auto key = KeyOf(*regs, args);
     if (i != 0 && !(key == previous_key)) {
@@ -1201,4 +1222,48 @@ REX_TEST_CASE("Interlock blending treats the invalid blend operations as ADD",
   // An invalid operation with ONE and ZERO becomes no blending.
   CHECK(GetInterlockBlendFactorsOps(0x00010001 | (6 << 5) | (7 << 21)) ==
         rex::gpu::draw_state::kBlendControlNoBlend);
+}
+
+REX_TEST_CASE("Xenos sample positions change only a scaled viewport shifted onto a sample",
+              "[gpu][draw_state][sample_positions]") {
+  XenosOwner settings;
+  const auto bases = MakeViewportBases();
+  const ViewportBase& shifted = bases[3];
+  REQUIRE(shifted.name == "D");
+  ViewportArgs standard_args = shifted.args;
+  standard_args.sample_positions = rex::xenos::MSAASamples::k1X;
+  const auto standard = ComputeViewport(settings, *shifted.regs, standard_args);
+  const auto xenos = ComputeViewport(settings, *shifted.regs, shifted.args);
+  // The rectangle is the same, only the sub-pixel offset differs.
+  for (rex::u32 i = 0; i < 2; ++i) {
+    CAPTURE(i);
+    CHECK(xenos.xy_offset[i] == standard.xy_offset[i]);
+    CHECK(xenos.xy_extent[i] == standard.xy_extent[i]);
+    CHECK(xenos.ndc_scale[i] == standard.ndc_scale[i]);
+    // 1/16 of a guest pixel back, half of the -1/8 shift at 2x scale, in NDC of the unscaled
+    // extent.
+    const float unscaled_extent = static_cast<float>(xenos.xy_extent[i]) / 2.0f;
+    CHECK(xenos.ndc_offset[i] - standard.ndc_offset[i] ==
+          Catch::Approx(0.0625f * 2.0f / unscaled_extent).margin(1e-6));
+  }
+  CHECK_FALSE(KeyOf(*shifted.regs, shifted.args) == KeyOf(*shifted.regs, standard_args));
+
+  // Unscaled, or without the shift, the Xenos positions leave the viewport as is.
+  for (const auto& base : bases) {
+    if (base.name == "D") {
+      continue;
+    }
+    CAPTURE(base.name);
+    ViewportArgs args = base.args;
+    args.sample_positions = rex::xenos::MSAASamples::k4X;
+    CHECK(SameViewport(ComputeViewport(settings, *base.regs, base.args),
+                       ComputeViewport(settings, *base.regs, args)));
+    args.scale_x = 2;
+    args.scale_y = 2;
+    ViewportArgs scaled_standard = base.args;
+    scaled_standard.scale_x = 2;
+    scaled_standard.scale_y = 2;
+    CHECK(SameViewport(ComputeViewport(settings, *base.regs, scaled_standard),
+                       ComputeViewport(settings, *base.regs, args)));
+  }
 }
