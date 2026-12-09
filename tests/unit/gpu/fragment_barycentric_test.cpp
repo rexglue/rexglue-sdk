@@ -13,12 +13,16 @@
 
 #include <cstring>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
 #include <rex/types.h>
+#include <rex/xenos/register.h>
+#include <rex/xenos/state.h>
 
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/spirv.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "shader_translate_helpers.h"
@@ -28,11 +32,47 @@ namespace {
 
 using rex::u32;
 using rex::gpu::SPIRVShaderTranslator;
+using rex::xenos::PolygonModeEnable;
+using rex::xenos::PolygonType;
+using rex::xenos::PrimitiveType;
+using rex::xenos::RegisterFile;
+namespace reg = rex::xenos::reg;
 
 // KHR enumerants, equal to the NV ones.
 constexpr u32 kCapabilityFragmentBarycentric = 5284;
 constexpr u32 kDecorationPerVertex = 5285;
 constexpr u32 kBuiltInBaryCoord = 5286;
+
+struct Draw {
+  PrimitiveType type = PrimitiveType::kTriangleList;
+  bool tessellation = false;
+  bool dual_mode = false;
+  PolygonType front = PolygonType::kTriangles;
+  PolygonType back = PolygonType::kTriangles;
+  bool cull_front = false;
+  bool cull_back = false;
+};
+
+bool Filled(const Draw& draw, bool fill_mode_non_solid = true,
+            bool tessellation_wireframe = false) {
+  auto regs = std::make_unique<RegisterFile>();
+  reg::VGT_DRAW_INITIATOR initiator{};
+  initiator.prim_type = draw.type;
+  (*regs)[reg::VGT_DRAW_INITIATOR::kRegisterIndex] = initiator.value;
+  reg::VGT_OUTPUT_PATH_CNTL path{};
+  path.path_select = draw.tessellation ? rex::xenos::VGTOutputPath::kTessellationEnable
+                                       : rex::xenos::VGTOutputPath::kVertexReuse;
+  (*regs)[reg::VGT_OUTPUT_PATH_CNTL::kRegisterIndex] = path.value;
+  reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.poly_mode = draw.dual_mode ? PolygonModeEnable::kDualMode : PolygonModeEnable::kDisabled;
+  mode.polymode_front_ptype = draw.front;
+  mode.polymode_back_ptype = draw.back;
+  mode.cull_front = draw.cull_front;
+  mode.cull_back = draw.cull_back;
+  (*regs)[reg::PA_SU_SC_MODE_CNTL::kRegisterIndex] = mode.value;
+  return rex::gpu::draw_state::IsRasterizedAsFilledTriangles(*regs, fill_mode_non_solid,
+                                                             tessellation_wireframe);
+}
 
 /** What a translated pixel shader declares for barycentric interpolation. */
 struct Interface {
@@ -128,6 +168,55 @@ std::vector<u32> Translate(bool precise, bool fsi, bool feature = true) {
 }
 
 }  // namespace
+
+REX_TEST_CASE("Barycentric interpolation is used only for filled host triangles",
+              "[gpu][vulkan][barycentric]") {
+  for (const PrimitiveType type :
+       {PrimitiveType::kTriangleList, PrimitiveType::kTriangleStrip, PrimitiveType::kTriangleFan,
+        PrimitiveType::kQuadList, PrimitiveType::kRectangleList, PrimitiveType::kPolygon}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK(Filled({.type = type}));
+  }
+  for (const PrimitiveType type :
+       {PrimitiveType::kPointList, PrimitiveType::kLineList, PrimitiveType::kLineStrip,
+        PrimitiveType::kLineLoop, PrimitiveType::k2DLineStrip}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK_FALSE(Filled({.type = type}));
+    CHECK_FALSE(Filled({.type = type}, false));
+  }
+}
+
+REX_TEST_CASE("Barycentric interpolation follows the polygon mode of the unculled faces",
+              "[gpu][vulkan][barycentric]") {
+  for (const PolygonType type : {PolygonType::kPoints, PolygonType::kLines}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK_FALSE(Filled({.dual_mode = true, .front = type}));
+    CHECK_FALSE(Filled({.dual_mode = true, .back = type}));
+    // The culled face does not decide the mode.
+    CHECK(Filled({.dual_mode = true, .front = type, .cull_front = true}));
+    CHECK(Filled({.dual_mode = true, .back = type, .cull_back = true}));
+    // Without the dual mode, and when the host fills every polygon.
+    CHECK(Filled({.dual_mode = false, .front = type, .back = type}));
+    CHECK(Filled({.dual_mode = true, .front = type, .back = type}, false));
+    // Rectangles are not polygonal and ignore the polygon mode.
+    CHECK(Filled({.type = PrimitiveType::kRectangleList, .dual_mode = true, .front = type}));
+  }
+  CHECK(Filled({.dual_mode = true}));
+}
+
+REX_TEST_CASE("Barycentric interpolation of tessellated draws", "[gpu][vulkan][barycentric]") {
+  CHECK(Filled({.type = PrimitiveType::kTrianglePatch, .tessellation = true}));
+  CHECK(Filled({.type = PrimitiveType::kQuadPatch, .tessellation = true}));
+  CHECK_FALSE(Filled({.type = PrimitiveType::kLinePatch, .tessellation = true}));
+  CHECK_FALSE(Filled({.type = PrimitiveType::kTrianglePatch, .tessellation = true}, true, true));
+  // The wireframe needs fillModeNonSolid, and applies to tessellated draws only.
+  CHECK(Filled({.type = PrimitiveType::kTrianglePatch, .tessellation = true}, false, true));
+  CHECK(Filled({}, true, true));
+  CHECK_FALSE(Filled({.type = PrimitiveType::kTrianglePatch,
+                      .tessellation = true,
+                      .dual_mode = true,
+                      .front = PolygonType::kLines}));
+}
 
 REX_TEST_CASE("The precise interpolation bit is shared by both pixel modifications",
               "[gpu][vulkan][barycentric]") {
