@@ -228,3 +228,24 @@ REX_TEST_CASE("The Vulkan device API version is clamped to the highest used vers
   CHECK(VK_API_VERSION_MINOR(ResolveDeviceApiVersion(kApi14, VK_MAKE_API_VERSION(0, 1, 9, 0))) <=
         4);
 }
+
+REX_TEST_CASE("Missing optional Vulkan device extensions are listed", "[gpu][vulkan]") {
+  const auto listed = [](const DeviceRequest& request, const char* name) {
+    return std::count(request.missing_extensions.begin(), request.missing_extensions.end(), name);
+  };
+
+  const DeviceRequest none_12 = Resolve(MakeInput(kApi12), {});
+  CHECK(listed(none_12, "VK_EXT_fragment_shader_interlock") == 1);
+  CHECK(listed(none_12, kDynamicRendering) == 1);
+  CHECK(listed(none_12, "VK_KHR_portability_subset") == 0);
+  CHECK(std::is_sorted(none_12.missing_extensions.begin(), none_12.missing_extensions.end()));
+  CHECK(std::adjacent_find(none_12.missing_extensions.begin(), none_12.missing_extensions.end()) ==
+        none_12.missing_extensions.end());
+
+  const DeviceRequest none_13 = Resolve(MakeInput(kApi13), {});
+  CHECK(listed(none_13, "VK_EXT_fragment_shader_interlock") == 1);
+  CHECK(listed(none_13, "VK_KHR_maintenance4") == 0);
+  CHECK(listed(none_13, kDynamicRendering) == 0);
+
+  CHECK(Resolve(MakeInput(kApi12), AllAvailable()).missing_extensions.empty());
+}

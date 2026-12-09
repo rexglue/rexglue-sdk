@@ -71,6 +71,8 @@ struct DeviceRequest {
   DeviceCreationExtensions creation;
   /** Names for VkDeviceCreateInfo, in the order the device lists them. */
   std::vector<std::string> enabled_extensions;
+  /** Requested names the device lacks, sorted, without VK_KHR_portability_subset. */
+  std::vector<std::string> missing_extensions;
 
   /** Whether VkPhysicalDeviceDynamicRenderingFeatures is chained instead of the 1.3 features. */
   bool ChainsDynamicRenderingFeatures() const {
@@ -178,6 +180,14 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
       *requested_extension_it->second = true;
     }
   }
+
+  for (const auto& [name, enabled] : requested_extensions) {
+    // Only present on portability devices.
+    if (!*enabled && name != "VK_KHR_portability_subset") {
+      request.missing_extensions.push_back(name);
+    }
+  }
+  std::sort(request.missing_extensions.begin(), request.missing_extensions.end());
 
   return request;
 }

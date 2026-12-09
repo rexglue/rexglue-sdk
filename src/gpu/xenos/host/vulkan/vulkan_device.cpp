@@ -411,6 +411,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       VK_VERSION_MINOR(unclamped_api_version), VK_VERSION_PATCH(unclamped_api_version),
       VK_VERSION_MAJOR(properties.apiVersion), VK_VERSION_MINOR(properties.apiVersion),
       properties.vendorID, properties.deviceID, properties.driverVersion);
+  for (const std::string& missing_extension : request.missing_extensions) {
+    REXUI_INFO("Vulkan device '{}' lacks extension {}", std::string_view{properties.deviceName},
+               missing_extension);
+  }
 
   REXUI_DEBUG("Enabled Vulkan device extensions:");
   for (u32 enabled_extension_index = 0;
