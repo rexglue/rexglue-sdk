@@ -3084,6 +3084,8 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
     deferred_command_list_.D3DCopyBufferRegion(rb.buffers[write_index], 0, shared_memory_buffer,
                                                written_address, written_length);
   }
+  rb.submission_written[write_index] = submission_current_;
+  rb.written_size[write_index] = written_length;
 
   ReadbackResolveMode readback_mode =
       GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
@@ -4717,36 +4719,44 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
   return true;
 }
 
+void D3D12CommandProcessor::RetireReadbackSlot(ReadbackBuffer& readback, u32 index) {
+  if (readback.buffers[index]) {
+    if (readback.mapped_data[index]) {
+      readback.buffers[index]->Unmap(0, nullptr);
+    }
+    // A copy into the slot may still be in flight.
+    const u64 retire_submission = readback::GetSlotRetireSubmission(
+        readback.submission_written[index], submission_completed_);
+    if (retire_submission) {
+      resources_for_deletion_.emplace_back(retire_submission, readback.buffers[index]);
+    } else {
+      readback.buffers[index]->Release();
+    }
+  }
+  readback.buffers[index] = nullptr;
+  readback.mapped_data[index] = nullptr;
+  readback.sizes[index] = 0;
+  readback.submission_written[index] = 0;
+  readback.written_size[index] = 0;
+}
+
 void D3D12CommandProcessor::EvictOldReadbackBuffers(
-    std::unordered_map<u64, ReadbackBuffer>& buffer_map) const {
+    std::unordered_map<u64, ReadbackBuffer>& buffer_map) {
   if (buffer_map.empty()) {
     return;
   }
-  const u64 eviction_frame_floor = (frame_current_ > kReadbackBufferEvictionAgeFrames)
-                                       ? (frame_current_ - kReadbackBufferEvictionAgeFrames)
-                                       : 0;
-  for (auto it = buffer_map.begin(); it != buffer_map.end();) {
-    ReadbackBuffer& readback = it->second;
-    bool evict =
-        buffer_map.size() > kMaxReadbackBuffers || readback.last_used_frame < eviction_frame_floor;
-    if (!evict) {
-      ++it;
-      continue;
-    }
+  std::vector<readback::EvictionCandidate> candidates;
+  candidates.reserve(buffer_map.size());
+  for (const auto& [key, readback] : buffer_map) {
+    candidates.push_back({key, readback.last_used_frame});
+  }
+  for (u64 key : readback::SelectEvictions(candidates, frame_current_, kMaxReadbackBuffers,
+                                           kReadbackBufferEvictionAgeFrames)) {
+    auto it = buffer_map.find(key);
     for (u32 i = 0; i < 2; ++i) {
-      if (readback.buffers[i]) {
-        if (readback.mapped_data[i]) {
-          readback.buffers[i]->Unmap(0, nullptr);
-        }
-        readback.buffers[i]->Release();
-      }
-      readback.buffers[i] = nullptr;
-      readback.mapped_data[i] = nullptr;
-      readback.sizes[i] = 0;
-      readback.submission_written[i] = 0;
-      readback.written_size[i] = 0;
+      RetireReadbackSlot(it->second, i);
     }
-    it = buffer_map.erase(it);
+    buffer_map.erase(it);
   }
 }
 
