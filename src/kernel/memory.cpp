@@ -520,6 +520,29 @@ void GuestAddressSpace::UnmapViews() {
   }
 }
 
+GuestAddressSpace::PhysicalHostView GuestAddressSpace::MapPhysicalHostView() const {
+  if (mapping_ == rex::memory::kFileMappingHandleInvalid) {
+    return {};
+  }
+  // Guest physical memory starts at the raw view's offset in the mapping.
+  constexpr size_t kPhysicalFileOffset = static_cast<size_t>(0x100000000ull);
+  void* const data =
+      rex::memory::MapFileView(mapping_, nullptr, kPhysicalHostViewSize,
+                               rex::memory::PageAccess::kReadWrite, kPhysicalFileOffset);
+  if (!data) {
+    REXSYS_ERROR("Unable to map a host view of guest physical memory");
+    return {};
+  }
+  return {static_cast<u8*>(data), kPhysicalHostViewSize};
+}
+
+void GuestAddressSpace::UnmapPhysicalHostView(PhysicalHostView& view) const {
+  if (view.data) {
+    rex::memory::UnmapFileView(mapping_, view.data, view.size);
+  }
+  view = {};
+}
+
 const BaseHeap* GuestAddressSpace::LookupHeap(u32 address) const {
   if (address < 0x40000000) {
     return &heaps_.v00000000;
