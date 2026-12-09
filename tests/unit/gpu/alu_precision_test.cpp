@@ -203,6 +203,11 @@ REX_TEST_CASE("Sums and products toward zero saturate overflow and keep exact re
   CHECK(alu::AddTowardZero(FLT_MAX, FLT_MAX) == FLT_MAX);
   CHECK(alu::SubtractTowardZero(-FLT_MAX, FLT_MAX) == -FLT_MAX);
   CHECK(alu::AddTowardZero(INFINITY, 1.0f) == INFINITY);
+  CHECK(alu::AddTowardZero(-INFINITY, 1.0f) == -INFINITY);
+  CHECK(alu::AddTowardZero(1.0f, -INFINITY) == -INFINITY);
+  CHECK(alu::AddTowardZero(-INFINITY, -INFINITY) == -INFINITY);
+  CHECK(alu::SubtractTowardZero(-INFINITY, 1.0f) == -INFINITY);
+  CHECK(std::isnan(alu::AddTowardZero(INFINITY, -INFINITY)));
   CHECK(alu::MultiplyTowardZero(-FLT_MAX, 2.0f) == -FLT_MAX);
   CHECK(alu::MultiplyTowardZero(INFINITY, 2.0f) == INFINITY);
   CHECK(alu::MultiplyTowardZero(3.0f, 0.5f) == 1.5f);
@@ -404,6 +409,25 @@ REX_TEST_CASE("The shader code steps of toward zero sums and products give the C
   CHECK(std::isnan(std::bit_cast<f32>(alu::EmitAddTowardZero(emitter, Bits(NAN), Bits(1.0f)))));
   CHECK(alu::EmitAddTowardZero(emitter, Bits(1.0f), Bits(-1.0f)) == 0u);
   CHECK(alu::EmitAddTowardZero(emitter, Bits(1.0f), Bits(0x1.8p-24f)) == Bits(1.0f));
+
+  // Every pair of special and extreme operands.
+  const u32 special[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x807FFFFFu, 0x00800000u,
+                         0x80800000u, 0x3F800000u, 0xBF800000u, 0x3F800001u, 0x7F7FFFFFu,
+                         0xFF7FFFFFu, 0x7F000001u, 0xFEFFFFFFu, 0x7F800000u, 0xFF800000u,
+                         0x7FC00000u, 0xFFC12345u, 0x0D000001u, 0x8C7FFFFFu};
+  u32 special_mismatches = 0;
+  for (u32 a : special) {
+    for (u32 b : special) {
+      const u32 sum = alu::EmitAddTowardZero(emitter, a, b);
+      const u32 expected = Bits(alu::AddTowardZero(std::bit_cast<f32>(a), std::bit_cast<f32>(b)));
+      if (sum != expected &&
+          !(std::isnan(std::bit_cast<f32>(sum)) && std::isnan(std::bit_cast<f32>(expected)))) {
+        ++special_mismatches;
+        UNSCOPED_INFO("sum " << std::hex << a << " " << b);
+      }
+    }
+  }
+  CHECK(special_mismatches == 0);
 }
 
 /** Runs one scalar operation on r0.w, or r0.wx for two operands, its result written to r1.x. */

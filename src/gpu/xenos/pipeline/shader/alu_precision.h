@@ -484,7 +484,9 @@ inline f32 AddTowardZero(f32 a, f32 b) {
   // Two-sum error of the rounded sum, exact unless it overflowed.
   const f32 b_rounded = sum - a;
   const f32 error = (a - (sum - b_rounded)) + (b - b_rounded);
-  return RoundTowardZero(sum, sum != 0.0f && error != 0.0f && (error < 0.0f) != (sum < 0.0f), a, b);
+  // Ordered, as the shader code compares: a NaN error from an infinite operand doesn't step.
+  return RoundTowardZero(
+      sum, sum != 0.0f && std::islessgreater(error, 0.0f) && (error < 0.0f) != (sum < 0.0f), a, b);
 }
 
 inline f32 SubtractTowardZero(f32 a, f32 b) {
