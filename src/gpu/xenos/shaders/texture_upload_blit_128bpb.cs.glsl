@@ -1,0 +1,51 @@
+/**
+ * @file        gpu/xenos/shaders/texture_upload_blit_128bpb.cs.glsl
+ * @brief       Moves 16-byte host blocks of loaded texture levels into a staging image.
+ *
+ * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+// vulkan_spirv/texture_upload_blit_128bpb_cs.h is built with
+// glslangValidator <this file> -DXESL_LANGUAGE_GLSL=1 -S comp -o a.spv -V
+// spirv-opt -O a.spv -o b.spv
+// spirv-remap --do-everything -i b.spv -o <dir>
+
+// One texel per host block, so colour and block-compressed textures share it. An image copy then
+// moves the staging image into the texture. Levels are stacked down the staging image, and Z is
+// the array layer.
+
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// UploadBlitConstants in pipeline/texture/upload_blit.h.
+layout(push_constant) uniform XeUploadBlitConstants {
+  uint xe_upload_blit_offset_blocks;
+  uint xe_upload_blit_pitch_blocks;
+  uint xe_upload_blit_slice_blocks;
+  uint xe_upload_blit_dest_offset_y;
+  uvec2 xe_upload_blit_size_blocks;
+};
+
+layout(set = 0, binding = 0, std430) readonly buffer XeUploadBlitSource {
+  uvec4 xe_upload_blit_source[];
+};
+
+layout(set = 0, binding = 1, rgba32ui) uniform writeonly uimage2DArray xe_upload_blit_dest;
+
+void main() {
+  uvec3 block = gl_GlobalInvocationID;
+  if (any(greaterThanEqual(block.xy, xe_upload_blit_size_blocks))) {
+    return;
+  }
+  uvec4 value = xe_upload_blit_source[xe_upload_blit_offset_blocks +
+                                     xe_upload_blit_slice_blocks * block.z +
+                                     xe_upload_blit_pitch_blocks * block.y + block.x];
+  imageStore(xe_upload_blit_dest,
+             ivec3(block.x, xe_upload_blit_dest_offset_y + block.y, block.z),
+             value);
+}
