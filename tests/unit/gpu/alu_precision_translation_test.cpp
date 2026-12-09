@@ -107,13 +107,11 @@ struct Instructions {
 };
 
 Instructions Translate(const std::vector<u32>& ucode, rex::xenos::ShaderType type,
-                       const alu::Precision& precision, bool hardware_rtz) {
+                       const alu::Precision& precision) {
   rex::test::ScopedAluPrecision scope(precision);
   rex::test::SPIRVTranslateOptions options;
   options.type = type;
-  rex::gpu::SPIRVShaderTranslator::Features features(true);
-  features.rounding_mode_rtz_float32 = hardware_rtz;
-  options.features = features;
+  options.features = rex::gpu::SPIRVShaderTranslator::Features(true);
   return {rex::test::TranslateSPIRV(ucode, options)};
 }
 
@@ -124,59 +122,53 @@ constexpr alu::Precision kAll{true, true, true};
 constexpr auto kVertex = rex::xenos::ShaderType::kVertex;
 constexpr auto kPixel = rex::xenos::ShaderType::kPixel;
 
-REX_TEST_CASE("Vertex shaders round toward zero in the SPIR-V rounding mode when the host can",
+REX_TEST_CASE("Vertex shaders round toward zero without the SPIR-V rounding mode",
               "[gpu][shader][alu_precision]") {
-  const std::vector<u32> ucode = InsensitiveVertexUcode();
-  const Instructions off = Translate(ucode, kVertex, kOff, true);
-  CHECK(off.HasExecutionMode(spv::ExecutionModeRoundingModeRTE));
-  CHECK_FALSE(off.HasExecutionMode(spv::ExecutionModeRoundingModeRTZ));
-
-  const Instructions on = Translate(ucode, kVertex, kTowardZero, true);
-  CHECK(on.HasExecutionMode(spv::ExecutionModeRoundingModeRTZ));
-  CHECK_FALSE(on.HasExecutionMode(spv::ExecutionModeRoundingModeRTE));
-  // No stepping code with the rounding mode.
-  CHECK(on.Count(spv::OpFMul) == off.Count(spv::OpFMul));
-
-  const Instructions pixel = Translate(PixelUcode(), kPixel, kAll, true);
+  // The rounding mode would also round fetch normalization and the viewport transform.
+  for (const alu::Precision& precision : {kOff, kTowardZero, kAll}) {
+    const Instructions vertex = Translate(InsensitiveVertexUcode(), kVertex, precision);
+    CHECK(vertex.HasExecutionMode(spv::ExecutionModeRoundingModeRTE));
+    CHECK_FALSE(vertex.HasExecutionMode(spv::ExecutionModeRoundingModeRTZ));
+    const Instructions sensitive = Translate(SensitiveVertexUcode(), kVertex, precision);
+    CHECK(sensitive.HasExecutionMode(spv::ExecutionModeRoundingModeRTE));
+    CHECK_FALSE(sensitive.HasExecutionMode(spv::ExecutionModeRoundingModeRTZ));
+  }
+  const Instructions pixel = Translate(PixelUcode(), kPixel, kAll);
   CHECK(pixel.HasExecutionMode(spv::ExecutionModeRoundingModeRTE));
   CHECK_FALSE(pixel.HasExecutionMode(spv::ExecutionModeRoundingModeRTZ));
 }
 
-REX_TEST_CASE("Without the rounding mode, only rounding-sensitive vertex results step to zero",
+REX_TEST_CASE("Only rounding-sensitive vertex results step to zero by default",
               "[gpu][shader][alu_precision]") {
   const std::vector<u32> insensitive = InsensitiveVertexUcode();
-  const u32 insensitive_multiplies =
-      Translate(insensitive, kVertex, kOff, false).Count(spv::OpFMul);
-  const Instructions insensitive_on = Translate(insensitive, kVertex, kTowardZero, false);
-  CHECK_FALSE(insensitive_on.HasExecutionMode(spv::ExecutionModeRoundingModeRTZ));
-  CHECK(insensitive_on.Count(spv::OpFMul) == insensitive_multiplies);
+  const u32 insensitive_multiplies = Translate(insensitive, kVertex, kOff).Count(spv::OpFMul);
+  CHECK(Translate(insensitive, kVertex, kTowardZero).Count(spv::OpFMul) == insensitive_multiplies);
   // Every result with alu_precision_all_vertex_results: the product split and its error terms.
-  CHECK(
-      Translate(insensitive, kVertex, alu::Precision{false, true, true}, false).Count(spv::OpFMul) >
-      insensitive_multiplies + 4);
+  CHECK(Translate(insensitive, kVertex, alu::Precision{false, true, true}).Count(spv::OpFMul) >
+        insensitive_multiplies + 4);
 
   const std::vector<u32> sensitive = SensitiveVertexUcode();
-  CHECK(Translate(sensitive, kVertex, kTowardZero, false).Count(spv::OpFMul) >
-        Translate(sensitive, kVertex, kOff, false).Count(spv::OpFMul) + 4);
-  CHECK(Translate(PixelUcode(), kPixel, alu::Precision{false, true, true}, false)
-            .Count(spv::OpFMul) == Translate(PixelUcode(), kPixel, kOff, false).Count(spv::OpFMul));
+  CHECK(Translate(sensitive, kVertex, kTowardZero).Count(spv::OpFMul) >
+        Translate(sensitive, kVertex, kOff).Count(spv::OpFMul) + 4);
+  CHECK(Translate(PixelUcode(), kPixel, alu::Precision{false, true, true}).Count(spv::OpFMul) ==
+        Translate(PixelUcode(), kPixel, kOff).Count(spv::OpFMul));
 }
 
 REX_TEST_CASE("The console's estimates are emitted for rounding-sensitive vertex results only",
               "[gpu][shader][alu_precision]") {
   const std::string rcp_coefficients = "xe_var_rcp_coefficients";
-  CHECK_FALSE(Translate(SensitiveVertexUcode(), kVertex, kOff, true).HasName(rcp_coefficients));
-  const Instructions sensitive = Translate(SensitiveVertexUcode(), kVertex, kExact, true);
+  CHECK_FALSE(Translate(SensitiveVertexUcode(), kVertex, kOff).HasName(rcp_coefficients));
+  const Instructions sensitive = Translate(SensitiveVertexUcode(), kVertex, kExact);
   CHECK(sensitive.HasName(rcp_coefficients));
   CHECK(sensitive.Count(spv::OpIMul) >= 4);
   // The host division is replaced.
   CHECK(sensitive.Count(spv::OpFDiv) <
-        Translate(SensitiveVertexUcode(), kVertex, kOff, true).Count(spv::OpFDiv));
+        Translate(SensitiveVertexUcode(), kVertex, kOff).Count(spv::OpFDiv));
 
-  CHECK_FALSE(Translate(InsensitiveVertexUcode(), kVertex, kExact, true).HasName(rcp_coefficients));
-  CHECK(Translate(InsensitiveVertexUcode(), kVertex, alu::Precision{true, false, true}, true)
+  CHECK_FALSE(Translate(InsensitiveVertexUcode(), kVertex, kExact).HasName(rcp_coefficients));
+  CHECK(Translate(InsensitiveVertexUcode(), kVertex, alu::Precision{true, false, true})
             .HasName(rcp_coefficients));
-  CHECK_FALSE(Translate(PixelUcode(), kPixel, kAll, true).HasName(rcp_coefficients));
+  CHECK_FALSE(Translate(PixelUcode(), kPixel, kAll).HasName(rcp_coefficients));
 }
 
 }  // namespace

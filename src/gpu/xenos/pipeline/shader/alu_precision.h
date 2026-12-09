@@ -34,7 +34,7 @@ struct Precision {
   /**
    * The two above apply to every vertex shader result instead of only the results that may reach a
    * vertex fetch index, the address register, a memory export, a floor, trunc or frc operand, or
-   * the position's Z or W. Hosts with the toward zero rounding mode round every result anyway.
+   * the position's Z or W.
    */
   bool all_vertex_results = false;
 

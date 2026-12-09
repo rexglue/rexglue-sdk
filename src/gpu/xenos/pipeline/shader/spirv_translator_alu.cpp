@@ -209,7 +209,7 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
 };
 
 spv::Id SPIRVShaderTranslator::ALUAdd(spv::Id a, spv::Id b) {
-  if (!RoundsTowardZeroInSoftware()) {
+  if (!StepsTowardZero()) {
     return builder_->CreateNoContractionBinOp(spv::OpFAdd, builder_->getTypeId(a), a, b);
   }
   ALUCodeEmitter emitter(*this, static_cast<u32>(builder_->getNumComponents(a)));
@@ -217,14 +217,14 @@ spv::Id SPIRVShaderTranslator::ALUAdd(spv::Id a, spv::Id b) {
 }
 
 spv::Id SPIRVShaderTranslator::ALUSubtract(spv::Id a, spv::Id b) {
-  if (!RoundsTowardZeroInSoftware()) {
+  if (!StepsTowardZero()) {
     return builder_->CreateNoContractionBinOp(spv::OpFSub, builder_->getTypeId(a), a, b);
   }
   return ALUAdd(a, builder_->CreateNoContractionUnaryOp(spv::OpFNegate, builder_->getTypeId(b), b));
 }
 
 spv::Id SPIRVShaderTranslator::ALUMultiply(spv::Id a, spv::Id b) {
-  if (!RoundsTowardZeroInSoftware()) {
+  if (!StepsTowardZero()) {
     return builder_->CreateNoContractionBinOp(spv::OpFMul, builder_->getTypeId(a), a, b);
   }
   ALUCodeEmitter emitter(*this, static_cast<u32>(builder_->getNumComponents(a)));
@@ -591,7 +591,7 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
     case xenos::ucode::AluVectorOpcode::kFloor: {
       spv::Id operand = GetOperandComponents(operand_storage[0], instr.vector_operands[0],
                                              used_result_components);
-      // Fract is not defined to follow the rounding mode.
+      // x - floor(x) as a guest subtraction, to round toward zero.
       if (instr.vector_opcode == xenos::ucode::AluVectorOpcode::kFrc && RoundsTowardZero()) {
         return ALUSubtract(operand,
                            builder_->CreateUnaryBuiltinCall(result_type, ext_inst_glsl_std_450_,

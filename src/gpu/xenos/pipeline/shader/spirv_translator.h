@@ -394,7 +394,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     bool signed_zero_inf_nan_preserve_float32;
     bool denorm_flush_to_zero_float32;
     bool rounding_mode_rte_float32;
-    bool rounding_mode_rtz_float32;
 
     bool fragment_shader_sample_interlock;
 
@@ -862,13 +861,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   class ALUCodeEmitter;
   /** Whether alu_round_toward_zero applies, to vertex shaders only. */
   bool RoundsTowardZero() const { return alu_precision_.round_toward_zero && IsVertexShader(); }
-  /** Whether the shader's rounding mode rounds toward zero, with no extra instructions. */
-  bool RoundsTowardZeroInHardware() const {
-    return RoundsTowardZero() && features_.rounding_mode_rtz_float32;
-  }
-  /** Whether sums and products of the current ALU operation are stepped toward zero. */
-  bool RoundsTowardZeroInSoftware() const {
-    return RoundsTowardZero() && !features_.rounding_mode_rtz_float32 &&
+  /**
+   * Whether sums and products of the current ALU operation are stepped toward zero. Not the
+   * toward zero rounding mode, which would also round the host's own math such as fetch
+   * normalization and the viewport transform.
+   */
+  bool StepsTowardZero() const {
+    return RoundsTowardZero() &&
            (alu_precision_.all_vertex_results || alu_result_rounding_sensitive_);
   }
   /** Guest ALU sums and products of floats or float vectors, see RoundsTowardZero. */
