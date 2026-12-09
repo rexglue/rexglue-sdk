@@ -93,6 +93,8 @@ class VulkanInstance : public rex::NonCopyable {
 #include "gpu/xenos/host/vulkan/functions/instance_ext_metal_surface.inc"
 #endif
 #include "gpu/xenos/host/vulkan/functions/instance_1_1_khr_get_physical_device_properties2.inc"
+// Null below Vulkan 1.1, where the extension is not enabled.
+#include "gpu/xenos/host/vulkan/functions/instance_1_1_khr_external_memory_capabilities.inc"
 #include "gpu/xenos/host/vulkan/functions/instance_ext_debug_utils.inc"
 #undef REX_VK_FUNCTION_PROMOTED
 #undef REX_VK_FUNCTION

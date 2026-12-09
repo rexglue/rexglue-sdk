@@ -201,6 +201,44 @@ bool VulkanSharedMemory::TryInitializeZeroCopy() {
     return false;
   }
 
+  const VkBufferUsageFlags buffer_usage =
+      VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+  // The handle type must be importable for this usage (VUID-VkBufferCreateInfo-pNext-00920).
+  const gpu::vulkan::VulkanInstance::Functions& ifn =
+      vulkan_device->GetVulkanInstance()->GetFunctions();
+  if (!ifn.vkGetPhysicalDeviceExternalBufferProperties) {
+    REXGPU_INFO(
+        "Shared memory: external buffer properties are unavailable, guest memory is copied");
+    return false;
+  }
+  // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): set before use
+  VkPhysicalDeviceExternalBufferInfo external_buffer_info = {};
+  external_buffer_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO;
+  external_buffer_info.usage = buffer_usage;
+  external_buffer_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+  VkExternalBufferProperties external_buffer_properties = {};
+  external_buffer_properties.sType = VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES;
+  ifn.vkGetPhysicalDeviceExternalBufferProperties(
+      vulkan_device->GetPhysicalDevice(), &external_buffer_info, &external_buffer_properties);
+  const VkExternalMemoryProperties& external_memory_properties =
+      external_buffer_properties.externalMemoryProperties;
+  const bool importable = (external_memory_properties.externalMemoryFeatures &
+                           VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
+  const bool handle_type_compatible = (external_memory_properties.compatibleHandleTypes &
+                                       VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT) != 0;
+  const bool dedicated_only = (external_memory_properties.externalMemoryFeatures &
+                               VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT) != 0;
+  const gpu::vulkan::VulkanDevice::Extensions& device_extensions = vulkan_device->GetExtensions();
+  const bool dedicated_available = device_extensions.ext_1_1_KHR_dedicated_allocation;
+  if (zero_copy::GetHostImportBinding(importable, handle_type_compatible, dedicated_only,
+                                      dedicated_available) ==
+      zero_copy::HostImportBinding::kUnavailable) {
+    REXGPU_INFO("Shared memory: the buffer cannot import host memory (features {:#x})",
+                u32(external_memory_properties.externalMemoryFeatures));
+    return false;
+  }
+
   // Binding imported memory needs the handle type on the buffer
   // (VUID-vkBindBufferMemory-memory-02985).
   VkExternalMemoryBufferCreateInfo external_memory_buffer_create_info = {};
@@ -211,8 +249,7 @@ bool VulkanSharedMemory::TryInitializeZeroCopy() {
   buffer_create_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
   buffer_create_info.pNext = &external_memory_buffer_create_info;
   buffer_create_info.size = kBufferSize;
-  buffer_create_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+  buffer_create_info.usage = buffer_usage;
   buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   VkBuffer buffer;
   if (dfn.vkCreateBuffer(device, &buffer_create_info, nullptr, &buffer) != VK_SUCCESS) {
@@ -221,7 +258,31 @@ bool VulkanSharedMemory::TryInitializeZeroCopy() {
     return false;
   }
   VkMemoryRequirements buffer_memory_requirements;
-  dfn.vkGetBufferMemoryRequirements(device, buffer, &buffer_memory_requirements);
+  bool dedicated_required = dedicated_only;
+  if (device_extensions.ext_1_1_KHR_get_memory_requirements2 && dedicated_available) {
+    // The buffer may require dedicated memory too (VUID-vkBindBufferMemory-buffer-01444).
+    VkMemoryDedicatedRequirements dedicated_requirements = {};
+    dedicated_requirements.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS;
+    VkMemoryRequirements2 buffer_memory_requirements2 = {};
+    buffer_memory_requirements2.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2;
+    buffer_memory_requirements2.pNext = &dedicated_requirements;
+    VkBufferMemoryRequirementsInfo2 buffer_memory_requirements_info = {};
+    buffer_memory_requirements_info.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2;
+    buffer_memory_requirements_info.buffer = buffer;
+    dfn.vkGetBufferMemoryRequirements2(device, &buffer_memory_requirements_info,
+                                       &buffer_memory_requirements2);
+    buffer_memory_requirements = buffer_memory_requirements2.memoryRequirements;
+    dedicated_required |= dedicated_requirements.requiresDedicatedAllocation != VK_FALSE;
+  } else {
+    dfn.vkGetBufferMemoryRequirements(device, buffer, &buffer_memory_requirements);
+  }
+  const zero_copy::HostImportBinding binding = zero_copy::GetHostImportBinding(
+      importable, handle_type_compatible, dedicated_required, dedicated_available);
+  if (binding == zero_copy::HostImportBinding::kUnavailable) {
+    REXGPU_INFO("Shared memory: the buffer requires dedicated memory, guest memory is copied");
+    dfn.vkDestroyBuffer(device, buffer, nullptr);
+    return false;
+  }
   const gpu::vulkan::VulkanDevice::MemoryTypes& memory_types = vulkan_device->GetMemoryTypes();
   const u32 memory_type = zero_copy::SelectImportMemoryType(
       buffer_memory_requirements.memoryTypeBits, host_pointer_properties.memoryTypeBits,
@@ -238,6 +299,12 @@ bool VulkanSharedMemory::TryInitializeZeroCopy() {
   import_info.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
   import_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
   import_info.pHostPointer = host_pointer;
+  VkMemoryDedicatedAllocateInfo dedicated_allocate_info = {};
+  if (binding == zero_copy::HostImportBinding::kDedicated) {
+    dedicated_allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+    dedicated_allocate_info.buffer = buffer;
+    import_info.pNext = &dedicated_allocate_info;
+  }
   VkMemoryAllocateInfo memory_allocate_info = {};
   memory_allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
   memory_allocate_info.pNext = &import_info;

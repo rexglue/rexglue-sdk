@@ -358,6 +358,7 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
            ifn.vkGetInstanceProcAddr(vulkan_instance->instance_, #core_name))) != nullptr;
   if (vulkan_instance->api_version_ >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
 #include "gpu/xenos/host/vulkan/functions/instance_1_1_khr_get_physical_device_properties2.inc"
+#include "gpu/xenos/host/vulkan/functions/instance_1_1_khr_external_memory_capabilities.inc"
   }
 #undef REX_VK_FUNCTION_PROMOTED
 

@@ -146,6 +146,18 @@ REX_TEST_CASE("Zero copy picks a coherent host visible memory type, device local
         kNoMemoryType);
 }
 
+REX_TEST_CASE("Zero copy imports host memory only where the buffer usage allows it",
+              "[gpu][zero_copy]") {
+  // importable, handle type compatible, dedicated required, dedicated available
+  CHECK(GetHostImportBinding(true, true, false, false) == HostImportBinding::kShared);
+  CHECK(GetHostImportBinding(true, true, false, true) == HostImportBinding::kShared);
+  CHECK(GetHostImportBinding(true, true, true, true) == HostImportBinding::kDedicated);
+  CHECK(GetHostImportBinding(true, true, true, false) == HostImportBinding::kUnavailable);
+  CHECK(GetHostImportBinding(false, true, false, true) == HostImportBinding::kUnavailable);
+  CHECK(GetHostImportBinding(true, false, false, true) == HostImportBinding::kUnavailable);
+  CHECK(GetHostImportBinding(false, false, true, true) == HostImportBinding::kUnavailable);
+}
+
 REX_TEST_CASE("Zero copy turns resolve readback modes into awaits", "[gpu][zero_copy]") {
   CHECK(GetResolveAwait(ReadbackResolveMode::kDisabled) == OutputAwait::kNone);
   CHECK(GetResolveAwait(ReadbackResolveMode::kFast) == OutputAwait::kNone);

@@ -52,6 +52,34 @@ constexpr u32 SelectImportMemoryType(u32 buffer_types, u32 host_pointer_types, u
   return types ? static_cast<u32>(std::countr_zero(types)) : kNoMemoryType;
 }
 
+/** How imported host memory is bound to the buffer. */
+enum class HostImportBinding : u8 {
+  /** The import cannot back this buffer, so guest memory is copied. */
+  kUnavailable,
+  kShared,
+  /** The import must be a dedicated allocation of the buffer. */
+  kDedicated,
+};
+
+/**
+ * The binding of a host allocation import from the external buffer properties of the buffer's
+ * usage: the handle type must be importable and compatible with itself.
+ *
+ * @param dedicated_required The import is dedicated only, or the buffer requires dedicated memory.
+ * @param dedicated_available A dedicated allocation can be requested.
+ */
+constexpr HostImportBinding GetHostImportBinding(bool importable, bool handle_type_compatible,
+                                                 bool dedicated_required,
+                                                 bool dedicated_available) {
+  if (!importable || !handle_type_compatible) {
+    return HostImportBinding::kUnavailable;
+  }
+  if (dedicated_required) {
+    return dedicated_available ? HostImportBinding::kDedicated : HostImportBinding::kUnavailable;
+  }
+  return HostImportBinding::kShared;
+}
+
 /** When GPU output, which lands in guest memory by itself, must be there for the guest. */
 enum class OutputAwait : u8 {
   /** Whenever the GPU gets there. */
