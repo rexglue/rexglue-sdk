@@ -400,6 +400,34 @@ REX_TEST_CASE("The shader code steps of toward zero sums and products give the C
   CHECK(sum_mismatches == 0);
   CHECK(product_mismatches == 0);
 
+  // Every normal exponent, skipping products below the normal range.
+  std::uniform_int_distribution<u32> any_exponent(1, 254);
+  u32 wide_sum_mismatches = 0, wide_product_mismatches = 0, wide_products_rounded_away = 0;
+  for (u32 i = 0; i < 50000; ++i) {
+    const u32 a = (sign(random) << 31) | (any_exponent(random) << 23) | mantissa(random);
+    const u32 b = (sign(random) << 31) | (any_exponent(random) << 23) | mantissa(random);
+    const f32 a_float = std::bit_cast<f32>(a), b_float = std::bit_cast<f32>(b);
+    CPUCodeEmitter emitter;
+    if (alu::EmitAddTowardZero(emitter, a, b) != Bits(alu::AddTowardZero(a_float, b_float))) {
+      ++wide_sum_mismatches;
+    }
+    const f64 exact = f64{a_float} * f64{b_float};
+    if (std::abs(exact) < 0x1p-126) {
+      continue;
+    }
+    if (alu::EmitMultiplyTowardZero(emitter, a, b) !=
+        Bits(alu::MultiplyTowardZero(a_float, b_float))) {
+      if (++wide_product_mismatches <= 4) {
+        UNSCOPED_INFO("product " << std::hex << a << " " << b);
+      }
+    }
+    wide_products_rounded_away += static_cast<u32>(
+        std::abs(f64{a_float * b_float}) > std::abs(exact) && std::abs(exact) > 0x1p100);
+  }
+  CHECK(wide_sum_mismatches == 0);
+  CHECK(wide_product_mismatches == 0);
+  CHECK(wide_products_rounded_away > 100);
+
   // Overflow saturates, infinity and NaN operands pass through.
   CPUCodeEmitter emitter;
   CHECK(alu::EmitMultiplyTowardZero(emitter, Bits(0x1p100f), Bits(-0x1p100f)) == Bits(-FLT_MAX));
@@ -425,9 +453,32 @@ REX_TEST_CASE("The shader code steps of toward zero sums and products give the C
         ++special_mismatches;
         UNSCOPED_INFO("sum " << std::hex << a << " " << b);
       }
+      const f64 exact = f64{std::bit_cast<f32>(a)} * f64{std::bit_cast<f32>(b)};
+      if (exact != 0.0 && std::abs(exact) < 0x1p-126) {
+        continue;
+      }
+      const u32 product = alu::EmitMultiplyTowardZero(emitter, a, b);
+      const u32 expected_product =
+          Bits(alu::MultiplyTowardZero(std::bit_cast<f32>(a), std::bit_cast<f32>(b)));
+      if (product != expected_product && !(std::isnan(std::bit_cast<f32>(product)) &&
+                                           std::isnan(std::bit_cast<f32>(expected_product)))) {
+        ++special_mismatches;
+        UNSCOPED_INFO("product " << std::hex << a << " " << b);
+      }
     }
   }
   CHECK(special_mismatches == 0);
+
+  // A large operand still steps a product that rounded away from zero.
+  const f32 large = 0x1.8p120f;
+  f32 multiplier = 1.0f;
+  while (std::abs(f64{large * multiplier}) <= std::abs(f64{large} * f64{multiplier})) {
+    multiplier = std::nextafter(multiplier, 2.0f);
+  }
+  CHECK(alu::EmitMultiplyTowardZero(emitter, Bits(large), Bits(multiplier)) ==
+        Bits(std::nextafter(large * multiplier, 0.0f)));
+  CHECK(alu::EmitMultiplyTowardZero(emitter, Bits(-large), Bits(multiplier)) ==
+        Bits(std::nextafter(-large * multiplier, 0.0f)));
 }
 
 /** Runs one scalar operation on r0.w, or r0.wx for two operands, its result written to r1.x. */

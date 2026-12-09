@@ -380,24 +380,39 @@ Emitter::Value EmitAddTowardZero(Emitter& e, typename Emitter::Value a, typename
 
 /**
  * a * b rounded toward zero, see EmitRoundTowardZero. A fused multiply-add is not guaranteed to be
- * fused on every host, so the error comes from a Veltkamp split and a Dekker sum, exact unless an
- * operand is above 2^115 or the error is below the normal range.
+ * fused on every host, so the error comes from a Veltkamp split and a Dekker sum. The operands are
+ * first scaled by powers of two, normal ones into [2^-32, 2^32), so no step overflows or loses bits
+ * below the normal range, and the error is exact whenever the product is normal or overflows.
  */
 template <typename Emitter>
 Emitter::Value EmitMultiplyTowardZero(Emitter& e, typename Emitter::Value a,
                                       typename Emitter::Value b) {
   using Value = Emitter::Value;
   const Value product = e.Float(FloatOp::kMultiply, a, b);
+  const Value one = e.FloatConstant(1.0f);
+  auto scale = [&](Value value) {
+    // Exact: [1, 2^128) by 2^-64 and [2^-149, 1) by 2^64, then halfway again by 2^32.
+    for (f32 factor : {0x1p64f, 0x1p32f}) {
+      value = e.Float(FloatOp::kMultiply, value,
+                      e.Select(e.Compare(FloatCompare::kLess, e.Absolute(value), one),
+                               e.FloatConstant(factor), e.FloatConstant(1.0f / factor)));
+    }
+    return value;
+  };
+  const Value a_scaled = scale(a), b_scaled = scale(b);
+  const Value product_scaled = e.Float(FloatOp::kMultiply, a_scaled, b_scaled);
   const Value split_factor = e.FloatConstant(4097.0f);
   auto split = [&](Value value, Value& high, Value& low) {
     const Value scaled = e.Float(FloatOp::kMultiply, value, split_factor);
     high = e.Float(FloatOp::kSubtract, scaled, e.Float(FloatOp::kSubtract, scaled, value));
     low = e.Float(FloatOp::kSubtract, value, high);
   };
-  Value a_high = a, a_low = a, b_high = b, b_low = b;
-  split(a, a_high, a_low);
-  split(b, b_high, b_low);
-  Value error = e.Float(FloatOp::kSubtract, e.Float(FloatOp::kMultiply, a_high, b_high), product);
+  Value a_high = a_scaled, a_low = a_scaled, b_high = b_scaled, b_low = b_scaled;
+  split(a_scaled, a_high, a_low);
+  split(b_scaled, b_high, b_low);
+  // The scaled product rounded the same way as the product.
+  Value error =
+      e.Float(FloatOp::kSubtract, e.Float(FloatOp::kMultiply, a_high, b_high), product_scaled);
   error = e.Float(FloatOp::kAdd, error, e.Float(FloatOp::kMultiply, a_high, b_low));
   error = e.Float(FloatOp::kAdd, error, e.Float(FloatOp::kMultiply, a_low, b_high));
   error = e.Float(FloatOp::kAdd, error, e.Float(FloatOp::kMultiply, a_low, b_low));
