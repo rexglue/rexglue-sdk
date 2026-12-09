@@ -267,6 +267,8 @@ void XenosGraphicsDriverBase::WriteRegister(u32 r, u32 value) {
       }
       break;
     case static_cast<u32>(xenos::Register::D1GRPH_PRIMARY_SURFACE_ADDRESS):
+    case static_cast<u32>(xenos::Register::RB_BC_CONTROL):
+    case static_cast<u32>(xenos::Register::RB_HSIO_INTERFACE_ALIGNER_VALUE):
       break;
     default:
       REXGPU_WARN_ONCE(unknown_write_once_, r, "Unknown GPU register {:04X} write: {:08X}", r,

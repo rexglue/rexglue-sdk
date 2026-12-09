@@ -880,15 +880,37 @@ class RegisterFile {
 inline constexpr u32 kViewportLimit = 0x0FFF;
 
 /**
- * Returns the value a title reads from a register that reports the display mode or a fixed value,
- * or empty when the register is not one of these.
+ * RB_HSIO_INTERFACE_ALIGNER_VALUE after HSIO training: six 4-bit mux selects, each with its
+ * override bit (3) set and value 3 in bits 0-1.
  */
-inline std::optional<u32> ReadFixedRegister(u32 index, const VideoMode& mode) {
+inline constexpr u32 kHsioInterfaceAlignerValue = 0x00BBBBBB;
+
+/**
+ * Returns the value a title reads from a register that always reads the same value, whatever was
+ * written, or empty when the register is not one of these.
+ */
+inline std::optional<u32> ReadConstantRegister(u32 index) {
   switch (index) {
     case static_cast<u32>(Register::RB_EDRAM_TIMING):
       return 0x08100748;
     case static_cast<u32>(Register::RB_BC_CONTROL):
       return 0x0000200E;
+    case static_cast<u32>(Register::RB_HSIO_INTERFACE_ALIGNER_VALUE):
+      return kHsioInterfaceAlignerValue;
+    default:
+      return std::nullopt;
+  }
+}
+
+/**
+ * Returns the value a title reads from a register that reports the display mode or a fixed value,
+ * or empty when the register is not one of these.
+ */
+inline std::optional<u32> ReadFixedRegister(u32 index, const VideoMode& mode) {
+  if (const auto constant = ReadConstantRegister(index)) {
+    return constant;
+  }
+  switch (index) {
     case static_cast<u32>(Register::D1MODE_V_COUNTER):
       return std::min(mode.height, kViewportLimit);
     case static_cast<u32>(Register::D1MODE_VBLANK_VLINE_STATUS):
