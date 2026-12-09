@@ -241,3 +241,91 @@ REX_TEST_CASE("The DXBC memexport masks the stream base to physical memory",
   REQUIRE(stats.found);
   CHECK(rex::test::CountOpcodeWithImmediate(stats, rex::gpu::dxbc::Opcode::kAnd, 0x1FFFFFFF) >= 1);
 }
+
+namespace {
+
+/** A decoded operand of a DXBC instruction. */
+struct DXBCOperand {
+  u32 type = 0;
+  /** The write mask of a destination, or 0. */
+  u32 mask = 0;
+  /** The register index of a temp. */
+  u32 index = 0;
+  std::vector<u32> immediate;
+};
+
+/** The operands of the instruction at the sequence index. */
+std::vector<DXBCOperand> DecodeDXBCOperands(const rex::test::DXBCShaderStats& stats, size_t i) {
+  const std::span<const u32> dwords = rex::test::InstructionDwords(stats, i);
+  std::vector<DXBCOperand> operands;
+  size_t at = 1 + (dwords[0] >> 31);
+  while (at < dwords.size()) {
+    const u32 length = rex::test::DXBCOperandDwords(dwords, at);
+    if (!length) {
+      break;
+    }
+    const u32 token = dwords[at];
+    DXBCOperand& operand = operands.emplace_back();
+    operand.type = (token >> 12) & 0xFF;
+    if (operand.type == std::to_underlying(rex::gpu::dxbc::OperandType::kImmediate32)) {
+      operand.immediate.assign(dwords.begin() + static_cast<std::ptrdiff_t>(at + 1),
+                               dwords.begin() + static_cast<std::ptrdiff_t>(at + length));
+    } else {
+      if ((token & 3) == 2 && ((token >> 2) & 3) == 0) {
+        operand.mask = (token >> 4) & 0xF;
+      }
+      operand.index = dwords[at + 1 + (token >> 31)];
+    }
+    at += length;
+  }
+  return operands;
+}
+
+bool IsTemp(const DXBCOperand& operand) {
+  return operand.type == std::to_underlying(rex::gpu::dxbc::OperandType::kTemp);
+}
+
+bool IsImmediate(const DXBCOperand& operand, u32 value) {
+  return !operand.immediate.empty() &&
+         std::ranges::all_of(operand.immediate, [value](u32 v) { return v == value; });
+}
+
+rex::test::DXBCShaderStats TranslateMemExport(const XenosOwner& settings) {
+  rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(rex::test::TranslateDXBC(
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant),
+      rex::xenos::ShaderType::kVertex, false, settings));
+  REQUIRE(stats.found);
+  return stats;
+}
+
+}  // namespace
+
+REX_TEST_CASE("The DXBC memexport adds the signed round bias to the value",
+              "[gpu][shader][dxbc][memexport]") {
+  XenosOwner settings;
+  const rex::test::DXBCShaderStats stats = TranslateMemExport(settings);
+  constexpr u32 kBFI = std::to_underlying(rex::gpu::dxbc::Opcode::kBFI);
+  constexpr u32 kAdd = std::to_underlying(rex::gpu::dxbc::Opcode::kAdd);
+  u32 round_biases = 0;
+  for (size_t i = 0; i + 1 < stats.sequence.size(); ++i) {
+    if (stats.sequence[i] != kBFI) {
+      continue;
+    }
+    const std::vector<DXBCOperand> bfi = DecodeDXBCOperands(stats, i);
+    // bfi bias, 31, 0, 0.5, value: copysign(0.5, value).
+    if (bfi.size() != 5 || !IsImmediate(bfi[1], 31) || !IsImmediate(bfi[2], 0) ||
+        !IsImmediate(bfi[3], 0x3F000000) || !IsTemp(bfi[0]) || !IsTemp(bfi[4])) {
+      continue;
+    }
+    ++round_biases;
+    CHECK(bfi[0].index != bfi[4].index);
+    REQUIRE(stats.sequence[i + 1] == kAdd);
+    const std::vector<DXBCOperand> add = DecodeDXBCOperands(stats, i + 1);
+    REQUIRE(add.size() == 3);
+    CHECK(add[0].index == bfi[4].index);
+    CHECK(add[1].index == bfi[4].index);
+    CHECK(add[2].index == bfi[0].index);
+  }
+  // The packed 8, 16 and 32 bpp formats and 16_16_16_16.
+  CHECK(round_biases >= 2);
+}

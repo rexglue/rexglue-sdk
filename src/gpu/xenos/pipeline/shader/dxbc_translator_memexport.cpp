@@ -168,7 +168,7 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
         while (rex::bit_scan_forward(em_remaining, &em_index)) {
           em_remaining &= ~(static_cast<u8>(1) << em_index);
           u32 em = system_temps_memexport_data_[em_index];
-          a_.OpBFI(dxbc::Dest::R(em, components), dxbc::Src::LU(31), dxbc::Src::LU(0),
+          a_.OpBFI(dxbc::Dest::R(round_bias_temp, components), dxbc::Src::LU(31), dxbc::Src::LU(0),
                    dxbc::Src::LF(0.5f), dxbc::Src::R(em));
           a_.OpAdd(dxbc::Dest::R(em, components), dxbc::Src::R(em), dxbc::Src::R(round_bias_temp));
           a_.OpFToI(dxbc::Dest::R(em, components), dxbc::Src::R(em));
@@ -369,8 +369,8 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
         while (rex::bit_scan_forward(em_remaining, &em_index)) {
           em_remaining &= ~(static_cast<u8>(1) << em_index);
           u32 em = system_temps_memexport_data_[em_index];
-          a_.OpBFI(dxbc::Dest::R(em), dxbc::Src::LU(31), dxbc::Src::LU(0), dxbc::Src::LF(0.5f),
-                   dxbc::Src::R(em));
+          a_.OpBFI(dxbc::Dest::R(round_bias_temp), dxbc::Src::LU(31), dxbc::Src::LU(0),
+                   dxbc::Src::LF(0.5f), dxbc::Src::R(em));
           a_.OpAdd(dxbc::Dest::R(em), dxbc::Src::R(em), dxbc::Src::R(round_bias_temp));
           a_.OpFToI(dxbc::Dest::R(em), dxbc::Src::R(em));
         }
