@@ -472,8 +472,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool BeginGuestOcclusionQuery(u32 sample_count_address);
   bool EndGuestOcclusionQuery(u32 sample_count_address);
   void DisableHostOcclusionQueries();
-  u64 NormalizeOcclusionSamples(u64 samples) const;
-  void WriteGuestOcclusionResult(u32 sample_count_address, u64 samples);
+  void WriteGuestOcclusionResult(u32 sample_count_address, u32 samples);
   struct ReadbackBuffer {
     VkBuffer buffers[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDeviceMemory memories[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};

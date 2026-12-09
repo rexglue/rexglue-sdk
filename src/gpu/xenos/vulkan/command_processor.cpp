@@ -33,6 +33,7 @@
 #include <rex/math.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/occlusion_samples.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/title.h>
@@ -4731,32 +4732,20 @@ bool VulkanCommandProcessor::EndGuestOcclusionQuery(u32 sample_count_address) {
   }
 
   const u64* results = reinterpret_cast<const u64*>(occlusion_query_readback_mapping_);
-  u64 samples = NormalizeOcclusionSamples(results[host_index]);
+  u32 scale_x = texture_cache_ ? texture_cache_->GetDrawResolutionScaleX() : 1;
+  u32 scale_y = texture_cache_ ? texture_cache_->GetDrawResolutionScaleY() : 1;
+  u32 samples = NormalizeOcclusionSamples(results[host_index], scale_x, scale_y);
   WriteGuestOcclusionResult(sample_count_address, samples);
   return true;
 }
 
-u64 VulkanCommandProcessor::NormalizeOcclusionSamples(u64 samples) const {
-  if (samples == 0 || !texture_cache_) {
-    return samples;
-  }
-  u64 scale_x = texture_cache_->GetDrawResolutionScaleX();
-  u64 scale_y = texture_cache_->GetDrawResolutionScaleY();
-  u64 scale = scale_x * scale_y;
-  if (scale <= 1) {
-    return samples;
-  }
-  return (samples + (scale >> 1)) / scale;
-}
-
-void VulkanCommandProcessor::WriteGuestOcclusionResult(u32 sample_count_address, u64 samples) {
+void VulkanCommandProcessor::WriteGuestOcclusionResult(u32 sample_count_address, u32 samples) {
   auto* sample_counts = GetPhysicalForWrite<xenos::DepthSampleCounts>(
       physical_memory_, sample_count_address, sizeof(xenos::DepthSampleCounts));
   if (!sample_counts) {
     return;
   }
-  u32 clamped = samples > static_cast<u64>(UINT32_MAX) ? UINT32_MAX : static_cast<u32>(samples);
-  WriteSampleCounts(*sample_counts, clamped);
+  WriteSampleCounts(*sample_counts, samples);
 }
 
 void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submission) {

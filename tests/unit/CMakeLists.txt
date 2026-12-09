@@ -67,6 +67,7 @@ add_executable(
   gpu/pipeline_storage_test.cpp
   gpu/render_target_cache_test.cpp
   gpu/register_run_test.cpp
+  gpu/occlusion_samples_test.cpp
   kernel/be_ptr_test.cpp
   kernel/exit_title_test.cpp
   kernel/xam_input_test.cpp
