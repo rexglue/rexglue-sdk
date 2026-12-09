@@ -9,7 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  *
  * @modified    Rien Gupta, 2026 - Moved the EDRAM dump shader key, constants and SPIR-V emitter
- *              out of the Vulkan render target cache
+ *              out of the Vulkan render target cache, added the direct resolve variant
  */
 
 #pragma once
@@ -34,10 +34,15 @@ union EDRAMDumpShaderKey {
     xenos::MSAASamples msaa_samples : 2;
     u32 resource_format : 4;
     /**
-     * Last bit because this affects the pipeline layout, so after sorting it changes at most
-     * once. Depth buffers have an additional stencil source.
+     * Above the format because this affects the pipeline layout, so after sorting it changes at
+     * most once. Depth buffers have an additional stencil source.
      */
     u32 is_depth : 1;
+    /**
+     * Store into the resolve destination in the guest texture layout instead of the EDRAM buffer.
+     * Only for resolves the copy would do bitwise, without resolution scaling.
+     */
+    u32 direct_resolve : 1;
   };
 
   EDRAMDumpShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
@@ -103,6 +108,22 @@ union EDRAMDumpOffsets {
 inline constexpr u32 kEDRAMDumpShaderSamplesPerGroupX = 8;
 inline constexpr u32 kEDRAMDumpShaderSamplesPerGroupY = 16;
 
+/**
+ * A direct resolve dispatches over destination pixels rather than EDRAM samples, so that the runs
+ * the guest texture layout stores contiguously are whole 16-byte stores. Four 32bpp pixels (or two
+ * 64bpp ones) are 16 adjacent bytes, the next four are elsewhere in the tile, so a thread does two.
+ */
+inline constexpr u32 kEDRAMDumpShaderResolvePixelsPerStore = 4;
+inline constexpr u32 kEDRAMDumpShaderResolvePixelsPerThreadAt32bpp =
+    kEDRAMDumpShaderResolvePixelsPerStore * 2;
+/** Pixels per direct resolve thread, halved for 64bpp. */
+constexpr u32 GetEDRAMDumpShaderResolvePixelsPerThread(bool is_64bpp) {
+  return kEDRAMDumpShaderResolvePixelsPerThreadAt32bpp >> static_cast<u32>(is_64bpp);
+}
+/** 64 threads per direct resolve group, like the resolve copy shaders. */
+inline constexpr u32 kEDRAMDumpShaderResolveThreadsPerGroupX = 8;
+inline constexpr u32 kEDRAMDumpShaderResolveThreadsPerGroupY = 8;
+
 /** Push constants of the SPIR-V dump shader, one u32 each, in declaration order. */
 // NOLINTNEXTLINE(performance-enum-size): indexes 32-bit shader constants
 enum EDRAMDumpShaderPushConstant : u32 {
@@ -111,16 +132,46 @@ enum EDRAMDumpShaderPushConstant : u32 {
   /** EDRAMDumpOffsets. May be changed multiple times for the same source. */
   kEDRAMDumpShaderPushConstantOffsets,
 
+  /**
+   * Direct resolve only, constant across a resolve: draw_state::ResolveCopyShaderConstants, plus
+   * the resolve height, as the dispatch covers whole tiles rather than the resolve rectangle.
+   */
+  kEDRAMDumpShaderPushConstantResolveEDRAMInfo,
+  kEDRAMDumpShaderPushConstantResolveCoordinateInfo,
+  kEDRAMDumpShaderPushConstantResolveDestInfo,
+  kEDRAMDumpShaderPushConstantResolveDestCoordinateInfo,
+  kEDRAMDumpShaderPushConstantResolveDestBase,
+  kEDRAMDumpShaderPushConstantResolveHeightDiv8,
+  /** Direct resolve only: EDRAMDumpShaderResolveDispatchTile of the dispatch. */
+  kEDRAMDumpShaderPushConstantResolveDispatchTile,
+
   kEDRAMDumpShaderPushConstantCount,
+};
+
+/**
+ * Where a direct resolve dispatch's first tile is in the resolve's tile grid, and how many tiles
+ * wide it is, so the threads rounding the dispatch up to whole groups store nothing.
+ */
+union EDRAMDumpShaderResolveDispatchTile {
+  u32 packed;
+  struct {
+    u32 tile_x : xenos::kEDRAMPitchTilesBits;
+    u32 tile_y : xenos::kEDRAMPitchTilesBits;
+    u32 width_tiles : xenos::kEDRAMPitchTilesBits;
+  };
+  EDRAMDumpShaderResolveDispatchTile() : packed(0) {
+    REX_STATIC_ASSERT_SIZE(*this, sizeof(packed));
+  }
 };
 
 /** What the emitter cannot derive from the key: bindings and the backend's format policy. */
 struct EDRAMDumpShaderOptions {
   /**
-   * Descriptor sets of the destination EDRAM buffer (binding 0) and of the source (binding 0,
-   * plus the stencil at binding 1 for depth).
+   * Descriptor sets of the destination (binding 0) and of the source (binding 0, plus the stencil
+   * at binding 1 for depth). The destination is the EDRAM buffer, or with direct_resolve the
+   * resolve destination as 16-byte elements.
    */
-  u32 descriptor_set_edram = 0;
+  u32 descriptor_set_dest = 0;
   u32 descriptor_set_source = 1;
 
   /** Guest to host resolution scale that the tile addressing is computed against. */
@@ -143,7 +194,7 @@ struct EDRAMDumpShaderOptions {
 
 /**
  * Builds the SPIR-V 1.0 compute shader dumping one host render target format to the EDRAM
- * buffer.
+ * buffer, or with direct_resolve, resolving it straight into the destination.
  *
  * @return SPIR-V words, or empty if the key's format is not dumpable.
  */

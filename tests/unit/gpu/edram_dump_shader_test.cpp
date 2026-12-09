@@ -130,7 +130,11 @@ constexpr xenos::MSAASamples kSampleCounts[] = {
     xenos::MSAASamples::k4X,
 };
 
-void CheckComputeModule(const std::vector<u32>& words) {
+void CheckComputeModule(const std::vector<u32>& words, u32 group_x = 0, u32 group_y = 0) {
+  if (!group_x) {
+    group_x = rex::gpu::kEDRAMDumpShaderSamplesPerGroupX;
+    group_y = rex::gpu::kEDRAMDumpShaderSamplesPerGroupY;
+  }
   REQUIRE(words.size() > 5);
   CHECK(words[0] == spv::MagicNumber);
   CHECK(words[1] == 0x00010000);
@@ -143,8 +147,8 @@ void CheckComputeModule(const std::vector<u32>& words) {
                instruction.operands[1] == static_cast<u32>(spv::ExecutionModeLocalSize)) {
       ++local_sizes;
       REQUIRE(instruction.operands.size() == 5);
-      CHECK(instruction.operands[2] == rex::gpu::kEDRAMDumpShaderSamplesPerGroupX);
-      CHECK(instruction.operands[3] == rex::gpu::kEDRAMDumpShaderSamplesPerGroupY);
+      CHECK(instruction.operands[2] == group_x);
+      CHECK(instruction.operands[3] == group_y);
       CHECK(instruction.operands[4] == 1);
     }
   }
@@ -190,7 +194,7 @@ TEST_CASE("EDRAM dump shader is empty for formats it cannot pack", "[gpu][edram_
 
 TEST_CASE("EDRAM dump shader binds the descriptor sets it is given", "[gpu][edram_dump]") {
   EDRAMDumpShaderOptions options;
-  options.descriptor_set_edram = 3;
+  options.descriptor_set_dest = 3;
   options.descriptor_set_source = 5;
 
   std::vector<u32> color =
@@ -358,4 +362,89 @@ TEST_CASE("EDRAM dump pitches and offsets pack where the shader extracts them",
       DepthKey(xenos::DepthRenderTargetFormat::kD24FS8, xenos::MSAASamples::k4X);
   // Depth sorts after every color key with the same low bits.
   CHECK(ColorKey(xenos::ColorRenderTargetFormat::k_32_32_FLOAT, xenos::MSAASamples::k4X) < key);
+}
+
+namespace {
+
+EDRAMDumpShaderKey Direct(EDRAMDumpShaderKey key) {
+  key.direct_resolve = 1;
+  return key;
+}
+
+}  // namespace
+
+TEST_CASE("EDRAM direct resolve shader is a compute module for every dumpable key",
+          "[gpu][edram_dump][direct_resolve]") {
+  EDRAMDumpShaderOptions options;
+  for (xenos::MSAASamples msaa : kSampleCounts) {
+    for (xenos::ColorRenderTargetFormat format : kColorFormats) {
+      INFO("color format " << static_cast<u32>(format) << " msaa " << static_cast<u32>(msaa));
+      std::vector<u32> words = BuildEDRAMDumpShaderSPIRV(Direct(ColorKey(format, msaa)), options);
+      CheckComputeModule(words, rex::gpu::kEDRAMDumpShaderResolveThreadsPerGroupX,
+                         rex::gpu::kEDRAMDumpShaderResolveThreadsPerGroupY);
+      CHECK(words != BuildEDRAMDumpShaderSPIRV(ColorKey(format, msaa), options));
+    }
+    for (u32 format = 0; format <= 1; ++format) {
+      INFO("depth format " << format << " msaa " << static_cast<u32>(msaa));
+      CheckComputeModule(
+          BuildEDRAMDumpShaderSPIRV(
+              Direct(DepthKey(static_cast<xenos::DepthRenderTargetFormat>(format), msaa)), options),
+          rex::gpu::kEDRAMDumpShaderResolveThreadsPerGroupX,
+          rex::gpu::kEDRAMDumpShaderResolveThreadsPerGroupY);
+    }
+  }
+}
+
+TEST_CASE("EDRAM direct resolve shader stores 16-byte blocks to the destination set",
+          "[gpu][edram_dump][direct_resolve]") {
+  EDRAMDumpShaderOptions options;
+  options.descriptor_set_dest = 2;
+  options.descriptor_set_source = 4;
+  for (EDRAMDumpShaderKey key : {ColorKey(xenos::ColorRenderTargetFormat::k_8_8_8_8),
+                                 ColorKey(xenos::ColorRenderTargetFormat::k_32_32_FLOAT),
+                                 DepthKey(xenos::DepthRenderTargetFormat::kD24FS8)}) {
+    std::vector<u32> words = BuildEDRAMDumpShaderSPIRV(Direct(key), options);
+    CHECK(Decorations(words, spv::DecorationArrayStride) == std::multiset<u32>{16});
+    std::multiset<u32> sets = Decorations(words, spv::DecorationDescriptorSet);
+    CHECK(sets.count(2) == 1);
+    CHECK(sets.count(4) == (key.is_depth ? 2u : 1u));
+  }
+}
+
+TEST_CASE("EDRAM direct resolve shader is empty with resolution scaling",
+          "[gpu][edram_dump][direct_resolve]") {
+  EDRAMDumpShaderOptions scaled;
+  scaled.resolution_scale_x = 2;
+  EDRAMDumpShaderKey key = ColorKey(xenos::ColorRenderTargetFormat::k_8_8_8_8);
+  CHECK(BuildEDRAMDumpShaderSPIRV(Direct(key), scaled).empty());
+  // The dump still supports it.
+  CHECK_FALSE(BuildEDRAMDumpShaderSPIRV(key, scaled).empty());
+}
+
+TEST_CASE("EDRAM dump and direct resolve shaders share every push constant offset",
+          "[gpu][edram_dump][direct_resolve]") {
+  for (bool direct : {false, true}) {
+    EDRAMDumpShaderKey key = ColorKey(xenos::ColorRenderTargetFormat::k_16_16_16_16);
+    key.direct_resolve = direct;
+    std::vector<u32> words = BuildEDRAMDumpShaderSPIRV(key, EDRAMDumpShaderOptions());
+    std::map<u32, std::map<u32, u32>> member_offsets;
+    for (const Instruction& instruction : Parse(words)) {
+      if (instruction.op == spv::OpMemberDecorate && instruction.operands.size() == 4 &&
+          instruction.operands[2] == static_cast<u32>(spv::DecorationOffset)) {
+        member_offsets[instruction.operands[0]][instruction.operands[1]] = instruction.operands[3];
+      }
+    }
+    bool found = false;
+    for (const auto& [type, offsets] : member_offsets) {
+      if (offsets.size() == rex::gpu::kEDRAMDumpShaderPushConstantCount) {
+        found = true;
+        for (const auto& [member, offset] : offsets) {
+          CHECK(offset == sizeof(u32) * member);
+        }
+      }
+    }
+    CHECK(found);
+  }
+  // Below the 128 bytes Vulkan guarantees.
+  CHECK(sizeof(u32) * rex::gpu::kEDRAMDumpShaderPushConstantCount <= 128);
 }

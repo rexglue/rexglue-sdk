@@ -771,6 +771,38 @@ void RenderTargetCache::GetResolveCopyDispatchesToDump(
   }
 }
 
+DirectResolveEligibility RenderTargetCache::GetDirectResolveEligibility(
+    const draw_state::ResolveRequest& resolve_info, draw_state::ResolveCopyShaderIndex copy_shader,
+    std::vector<ResolveCopyDumpRectangle>& rectangles_out) const {
+  rectangles_out.clear();
+  bool host_render_targets = GetPath() == Path::kHostRenderTargets;
+  bool resolution_scaled = IsDrawResolutionScaled();
+  bool is_depth = resolve_info.IsCopyingDepth();
+  draw_state::ResolveEDRAMLayout edram_info =
+      is_depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
+  DirectResolveEligibility eligibility = ClassifyDirectResolve(
+      host_render_targets, copy_shader, resolution_scaled, is_depth, edram_info, 0, {});
+  if (eligibility != DirectResolveEligibility::kNoOwnership) {
+    return eligibility;
+  }
+  u32 base, row_length_used, rows, pitch;
+  resolve_info.GetCopyEDRAMTileSpan(base, row_length_used, rows, pitch);
+  GetResolveCopyRectanglesToDump(base, row_length_used, rows, pitch, rectangles_out);
+  std::vector<DirectResolveSource> sources;
+  sources.reserve(rectangles_out.size());
+  for (const ResolveCopyDumpRectangle& rectangle : rectangles_out) {
+    REX_ASSERT(rectangle.render_target != nullptr);
+    RenderTargetKey rt_key = rectangle.render_target->GetKey();
+    DirectResolveSource& source = sources.emplace_back();
+    source.is_depth = rt_key.is_depth != 0;
+    source.msaa_samples = rt_key.msaa_samples;
+    source.is_64bpp = rt_key.Is64bpp();
+    source.tile_count = rectangle.GetTileCount(row_length_used);
+  }
+  return ClassifyDirectResolve(host_render_targets, copy_shader, resolution_scaled, is_depth,
+                               edram_info, static_cast<u64>(row_length_used) * rows, sources);
+}
+
 bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
     const draw_state::ResolveRequest& resolve_info, Transfer::Rectangle& clear_rectangle_out,
     RenderTarget*& depth_render_target_out, std::vector<Transfer>& depth_transfers_out,

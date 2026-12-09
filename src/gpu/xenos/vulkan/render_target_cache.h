@@ -654,32 +654,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     }
   };
 
-  struct DirectResolvePushConstants {
-    draw_state::ResolveCopyShaderConstants resolve;
-    u32 source_base_tiles;
-    u32 source_pitch_tiles;
-    u32 dispatch_first_tile;
-  };
-
-  struct DirectResolvePipelineKey {
-    EDRAMDumpShaderKey dump_pipeline_key;
-    draw_state::ResolveCopyShaderIndex copy_shader;
-    bool draw_resolution_scaled;
-    u64 GetPacked() const {
-      return static_cast<u64>(dump_pipeline_key.key) |
-             (static_cast<u64>(static_cast<size_t>(copy_shader)) << 32) |
-             (static_cast<u64>(draw_resolution_scaled ? 1 : 0) << 40);
-    }
-    struct Hasher {
-      size_t operator()(const DirectResolvePipelineKey& key) const {
-        return std::hash<u64>{}(key.GetPacked());
-      }
-    };
-    bool operator==(const DirectResolvePipelineKey& other_key) const {
-      return GetPacked() == other_key.GetPacked();
-    }
-  };
-
   /**
    * Returns the framebuffer for the render pass, or null if failed to create, or null if failed to
    * create.
@@ -725,10 +699,20 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    * @param key Selects the sample count, format and depth flag of the dumped render target.
    */
   VkPipeline GetDumpPipeline(EDRAMDumpShaderKey key);
-  VkPipeline GetDirectResolvePipeline(DirectResolvePipelineKey key);
-  bool TryDirectResolve(const draw_state::ResolveRequest& resolve_info,
-                        draw_state::ResolveCopyShaderIndex copy_shader,
-                        bool draw_resolution_scaled);
+
+  /**
+   * Writes the host render targets of dump_rectangles_ straight into shared memory in the
+   * destination's guest texture layout, skipping edram_buffer_ and the copy back out of it.
+   * Records nothing and returns false if it cannot, leaving the caller to dump and copy.
+   *
+   * @param copy_shader_constants Constants of the fast copy the resolve would have used.
+   * @param dump_base Span of the source, from ResolveRequest::GetCopyEDRAMTileSpan.
+   */
+  bool DirectResolveRenderTargets(
+      const draw_state::ResolveRequest& resolve_info,
+      const draw_state::ResolveCopyShaderConstants& copy_shader_constants, u32 dump_base,
+      u32 dump_row_length_used, u32 dump_pitch, VulkanSharedMemory& shared_memory,
+      VulkanTextureCache& texture_cache);
 
   /**
    * Writes the host render target contents inside the dump rectangles to edram_buffer_.
@@ -785,12 +769,14 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
   VkPipelineLayout dump_pipeline_layout_color_ = VK_NULL_HANDLE;
   VkPipelineLayout dump_pipeline_layout_depth_ = VK_NULL_HANDLE;
-  /** Compute pipelines copying host render targets to EDRAM. VK_NULL_HANDLE if failed. */
+  /**
+   * Compute pipelines copying host render targets to EDRAM, or with direct_resolve in the key, to
+   * shared memory. VK_NULL_HANDLE if failed.
+   */
   std::unordered_map<EDRAMDumpShaderKey, VkPipeline, EDRAMDumpShaderKey::Hasher> dump_pipelines_;
+  /** Like the dump layouts, but with the compute-only storage buffer of shared memory in set 0. */
   VkPipelineLayout direct_resolve_pipeline_layout_color_ = VK_NULL_HANDLE;
   VkPipelineLayout direct_resolve_pipeline_layout_depth_ = VK_NULL_HANDLE;
-  std::unordered_map<DirectResolvePipelineKey, VkPipeline, DirectResolvePipelineKey::Hasher>
-      direct_resolve_pipelines_;
 
   /** Temporary storage for Resolve. */
   std::vector<Transfer> clear_transfers_[2];
@@ -801,7 +787,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   /** Temporary storage for DumpRenderTargets. */
   std::vector<ResolveCopyDumpRectangle> dump_rectangles_;
   std::vector<DumpInvocation> dump_invocations_;
-  std::vector<ResolveCopyDispatch> direct_resolve_dispatches_;
   u64 direct_resolve_attempt_count_ = 0;
   u64 direct_resolve_success_count_ = 0;
   u64 direct_resolve_fallback_count_ = 0;

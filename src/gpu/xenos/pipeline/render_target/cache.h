@@ -29,6 +29,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/draw_extent_estimator.h"
+#include "gpu/xenos/pipeline/render_target/direct_resolve.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include <rex/types.h>
@@ -403,6 +404,16 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
       }
       return dispatch_count;
     }
+    /** Tiles of the span the rectangle covers. */
+    u32 GetTileCount(u32 row_length_used) const {
+      if (!rows) {
+        return 0;
+      }
+      if (rows == 1) {
+        return row_last_end - row_first_start;
+      }
+      return (row_length_used - row_first_start) + (rows - 2) * row_length_used + row_last_end;
+    }
   };
 
   /** Flattened dispatch extracted from a ResolveCopyDumpRectangle. */
@@ -490,6 +501,19 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   void GetResolveCopyDispatchesToDump(u32 base, u32 row_length, u32 rows, u32 pitch,
                                       std::vector<ResolveCopyDumpRectangle>& rectangles_out,
                                       std::vector<ResolveCopyDispatch>& dispatches_out) const;
+
+  /**
+   * Decides whether a resolve can go from the host render targets owning its source straight into
+   * shared memory, skipping the EDRAM buffer round trip. See ClassifyDirectResolve.
+   *
+   * @param copy_shader The shader ResolveRequest::GetCopyShader picked.
+   * @param rectangles_out Receives the GetResolveCopyRectanglesToDump rectangles of the source
+   *        span, or nothing if the path, shader or scale already rule the resolve out.
+   */
+  DirectResolveEligibility GetDirectResolveEligibility(
+      const draw_state::ResolveRequest& resolve_info,
+      draw_state::ResolveCopyShaderIndex copy_shader,
+      std::vector<ResolveCopyDumpRectangle>& rectangles_out) const;
 
   /**
    * Prepares the render targets and transfers for clearing in a resolve. resolve_info comes from
