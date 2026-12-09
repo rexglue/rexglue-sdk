@@ -658,7 +658,7 @@ bool D3D12RenderTargetCache::Initialize() {
       dump_root_offsets.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
       dump_root_offsets.Constants.ShaderRegister = kDumpCbufferOffsets;
       dump_root_offsets.Constants.RegisterSpace = 0;
-      dump_root_offsets.Constants.Num32BitValues = sizeof(DumpOffsets) / sizeof(u32);
+      dump_root_offsets.Constants.Num32BitValues = sizeof(EDRAMDumpOffsets) / sizeof(u32);
       dump_root_offsets.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
       D3D12_ROOT_PARAMETER& dump_root_source =
           i ? dump_root_depth_parameters[kDumpRootParameterSource]
@@ -681,7 +681,7 @@ bool D3D12RenderTargetCache::Initialize() {
       dump_root_pitches.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
       dump_root_pitches.Constants.ShaderRegister = kDumpCbufferPitches;
       dump_root_pitches.Constants.RegisterSpace = 0;
-      dump_root_pitches.Constants.Num32BitValues = sizeof(DumpPitches) / sizeof(u32);
+      dump_root_pitches.Constants.Num32BitValues = sizeof(EDRAMDumpPitches) / sizeof(u32);
       dump_root_pitches.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
       D3D12_ROOT_PARAMETER& dump_root_edram =
           i ? dump_root_depth_parameters[kDumpRootParameterDepthEDRAM]
@@ -4236,7 +4236,7 @@ void D3D12RenderTargetCache::SetCommandListRenderTargets(
   }
 }
 
-ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(DumpPipelineKey key) {
+ID3D12PipelineState* D3D12RenderTargetCache::GetOrCreateDumpPipeline(EDRAMDumpShaderKey key) {
   auto pipeline_it = dump_pipelines_.find(key);
   if (pipeline_it != dump_pipelines_.end()) {
     return pipeline_it->second;
@@ -4795,7 +4795,7 @@ bool D3D12RenderTargetCache::TryResolveCopyDirectly(const draw_state::ResolveReq
     if (render_target == nullptr) {
       return false;
     }
-    DumpPipelineKey dump_pipeline_key;
+    EDRAMDumpShaderKey dump_pipeline_key;
     dump_pipeline_key.msaa_samples = render_target->GetKey().msaa_samples;
     dump_pipeline_key.resource_format = render_target->GetKey().resource_format;
     dump_pipeline_key.is_depth = render_target->GetKey().is_depth;
@@ -4859,7 +4859,7 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
       current_temporary_descriptors_cpu_.push_back(d3d12_rt.GetDescriptorSRVStencil().GetHandle());
     }
     any_sources_32bpp_64bpp[static_cast<size_t>(rt_key.Is64bpp())] = true;
-    DumpPipelineKey pipeline_key;
+    EDRAMDumpShaderKey pipeline_key;
     pipeline_key.msaa_samples = rt_key.msaa_samples;
     pipeline_key.resource_format = rt_key.resource_format;
     pipeline_key.is_depth = rt_key.is_depth;
@@ -4903,14 +4903,14 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
   u32 last_descriptor_index_source = UINT32_MAX;
   u32 last_descriptor_index_stencil = UINT32_MAX;
   bool last_edram_uav_is_64bpp = false;
-  DumpOffsets last_offsets;
-  DumpPitches last_pitches;
+  EDRAMDumpOffsets last_offsets;
+  EDRAMDumpPitches last_pitches;
   bool all_pipelines_available = true;
   for (const DumpInvocation& invocation : dump_invocations_) {
     const ResolveCopyDumpRectangle& rectangle = invocation.rectangle;
     auto& d3d12_rt = *static_cast<D3D12RenderTarget*>(rectangle.render_target);
     RenderTargetKey rt_key = d3d12_rt.GetKey();
-    DumpPipelineKey pipeline_key = invocation.pipeline_key;
+    EDRAMDumpShaderKey pipeline_key = invocation.pipeline_key;
     ID3D12PipelineState* pipeline = GetOrCreateDumpPipeline(pipeline_key);
     if (!pipeline) {
       all_pipelines_available = false;
@@ -4955,7 +4955,7 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
     DumpRootParameter root_parameter_pitches =
         pipeline_key.is_depth ? kDumpRootParameterDepthPitches : kDumpRootParameterColorPitches;
     u32 root_parameter_pitches_bit = static_cast<u32>(1) << root_parameter_pitches;
-    DumpPitches pitches;
+    EDRAMDumpPitches pitches;
     pitches.dest_pitch = dump_pitch;
     pitches.source_pitch = rt_key.GetPitchTiles();
     if (last_pitches != pitches) {
@@ -5000,7 +5000,7 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
     }
 
     constexpr u32 kDumpRootParameterOffsetsBit = static_cast<u32>(1) << kDumpRootParameterOffsets;
-    DumpOffsets offsets;
+    EDRAMDumpOffsets offsets;
     offsets.source_base_tiles = rt_key.base_tiles;
     ResolveCopyDumpRectangle::Dispatch dispatches[ResolveCopyDumpRectangle::kMaxDispatches];
     u32 dispatch_count = rectangle.GetDispatches(dump_pitch, dump_row_length_used, dispatches);

@@ -27,6 +27,7 @@
 #include "gpu/xenos/d3d12/shared_memory.h"
 #include "gpu/xenos/d3d12/texture_cache.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
 #include "gpu/xenos/draw_state.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -458,60 +459,6 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     kHostDepthStoreRootParameterCount,
   };
 
-  union DumpPipelineKey {
-    u32 key;
-    struct {
-      xenos::MSAASamples msaa_samples : 2;
-      u32 resource_format : 4;
-      // Last because it affects the root signature, extended by a stencil SRV for depth.
-      u32 is_depth : 1;
-    };
-
-    DumpPipelineKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
-
-    using Hasher = rex::KeyHasher<DumpPipelineKey>;
-    bool operator==(const DumpPipelineKey& other_key) const { return key == other_key.key; }
-    bool operator!=(const DumpPipelineKey& other_key) const { return !(*this == other_key); }
-    bool operator<(const DumpPipelineKey& other_key) const { return key < other_key.key; }
-
-    xenos::ColorRenderTargetFormat GetColorFormat() const {
-      REX_ASSERT(!is_depth);
-      return xenos::ColorRenderTargetFormat(resource_format);
-    }
-    xenos::DepthRenderTargetFormat GetDepthFormat() const {
-      REX_ASSERT(is_depth);
-      return xenos::DepthRenderTargetFormat(resource_format);
-    }
-  };
-
-  union DumpOffsets {
-    u32 offsets;
-    struct {
-      /** May exceed the EDRAM tile count when EDRAM addressing wraps, hence 1 extra bit. */
-      u32 dispatch_first_tile : xenos::kEDRAMBaseTilesBits + 1;
-      u32 source_base_tiles : xenos::kEDRAMBaseTilesBits;
-    };
-    DumpOffsets() : offsets(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(offsets)); }
-    bool operator==(const DumpOffsets& other_offsets) const {
-      return offsets == other_offsets.offsets;
-    }
-    bool operator!=(const DumpOffsets& other_offsets) const { return !(*this == other_offsets); }
-  };
-
-  union DumpPitches {
-    u32 pitches;
-    struct {
-      // Both in tiles.
-      u32 dest_pitch : xenos::kEDRAMPitchTilesBits;
-      u32 source_pitch : xenos::kEDRAMPitchTilesBits;
-    };
-    DumpPitches() : pitches(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(pitches)); }
-    bool operator==(const DumpPitches& other_pitches) const {
-      return pitches == other_pitches.pitches;
-    }
-    bool operator!=(const DumpPitches& other_pitches) const { return !(*this == other_pitches); }
-  };
-
   enum DumpCbuffer : u8 {
     kDumpCbufferOffsets,
     kDumpCbufferPitches,
@@ -544,8 +491,9 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
 
   struct DumpInvocation {
     ResolveCopyDumpRectangle rectangle;
-    DumpPipelineKey pipeline_key;
-    DumpInvocation(const ResolveCopyDumpRectangle& rectangle, const DumpPipelineKey& pipeline_key)
+    EDRAMDumpShaderKey pipeline_key;
+    DumpInvocation(const ResolveCopyDumpRectangle& rectangle,
+                   const EDRAMDumpShaderKey& pipeline_key)
         : rectangle(rectangle), pipeline_key(pipeline_key) {}
     /** Sorts by pipeline key first to reduce state switches, then by render target and rows. */
     bool operator<(const DumpInvocation& other_invocation) const {
@@ -577,7 +525,7 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   };
 
   struct DirectResolvePipelineKey {
-    DumpPipelineKey dump_pipeline_key;
+    EDRAMDumpShaderKey dump_pipeline_key;
     draw_state::ResolveCopyShaderIndex copy_shader;
     bool draw_resolution_scaled;
 
@@ -627,7 +575,7 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
    * Returns the compute pipeline dumping a host render target to the EDRAM buffer, creating it
    * on first use, or null if creation failed.
    */
-  ID3D12PipelineState* GetOrCreateDumpPipeline(DumpPipelineKey key);
+  ID3D12PipelineState* GetOrCreateDumpPipeline(EDRAMDumpShaderKey key);
   ID3D12PipelineState* GetOrCreateDirectResolvePipeline(DirectResolvePipelineKey key);
   bool TryResolveCopyDirectly(const draw_state::ResolveRequest& resolve_info,
                               draw_state::ResolveCopyShaderIndex copy_shader,
@@ -688,7 +636,7 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   ID3D12RootSignature* dump_root_signature_color_ = nullptr;
   ID3D12RootSignature* dump_root_signature_depth_ = nullptr;
   /** Null if creation failed. */
-  std::unordered_map<DumpPipelineKey, ID3D12PipelineState*, DumpPipelineKey::Hasher>
+  std::unordered_map<EDRAMDumpShaderKey, ID3D12PipelineState*, EDRAMDumpShaderKey::Hasher>
       dump_pipelines_;
   ID3D12RootSignature* direct_resolve_root_signature_color_ = nullptr;
   ID3D12RootSignature* direct_resolve_root_signature_depth_ = nullptr;
