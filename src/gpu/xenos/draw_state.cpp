@@ -537,9 +537,7 @@ void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
   if (!shader.GetMemExportEMWritten()) {
     return;
   }
-  u32 float_constants_base = shader.GetType() == xenos::ShaderType::kVertex
-                                 ? regs.Get<xenos::reg::SQ_VS_CONST>().base
-                                 : regs.Get<xenos::reg::SQ_PS_CONST>().base;
+  const u32 float_constants_base = GetHostFloatConstantBase(shader.GetType());
   for (u32 constant_index : shader.GetMemExportStreamConstants()) {
     xenos::MemExportStream stream = regs.GetMemExportStream(float_constants_base + constant_index);
     if (!IsMemExportStreamAddressValid(stream)) {

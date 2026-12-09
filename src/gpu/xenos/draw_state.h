@@ -396,6 +396,14 @@ struct REX_GPU_XENOS_API MemExportRange {
 };
 
 /**
+ * The first float constant the host shaders of the stage read: both drivers upload vertex
+ * constants from c0 and pixel constants from c256 whatever SQ_VS_CONST and SQ_PS_CONST say.
+ */
+constexpr u32 GetHostFloatConstantBase(xenos::ShaderType type) {
+  return type == xenos::ShaderType::kVertex ? 0 : 256;
+}
+
+/**
  * Whether the host shaders write through a memory export stream constant. They check the marker
  * bits of X, Z and W (Y holds the run time index), and write nothing for a zero index count or a
  * format that is not resolvable.
@@ -404,7 +412,7 @@ REX_GPU_XENOS_API bool IsMemExportStreamWritten(const xenos::MemExportStream& st
 
 /**
  * Gathers the memory ranges involved in memexports of the shader using the float constants from
- * the registers.
+ * the registers, in the bank the host shaders read (GetHostFloatConstantBase).
  *
  * Stream constants that are not set up are skipped, as the export may not be on the control flow
  * path taken by the shader.

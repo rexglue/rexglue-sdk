@@ -58,10 +58,12 @@ void WriteStream(RegisterFile& regs, u32 float_constant, const MemExportStream& 
   regs[first + 3] = stream.dword_3;
 }
 
-std::unique_ptr<rex::gpu::Shader> AnalyzedMemExportShader(rex::test::SecondMemExportStream second) {
-  const std::vector<u32> ucode = rex::test::BuildMemExportVertexUcode(second);
-  auto shader = std::make_unique<rex::gpu::Shader>(rex::xenos::ShaderType::kVertex, 1, ucode.data(),
-                                                   ucode.size(), std::endian::native);
+std::unique_ptr<rex::gpu::Shader> AnalyzedMemExportShader(rex::test::SecondMemExportStream second,
+                                                          bool pixel = false) {
+  const std::vector<u32> ucode = rex::test::BuildMemExportVertexUcode(second, pixel);
+  auto shader = std::make_unique<rex::gpu::Shader>(
+      pixel ? rex::xenos::ShaderType::kPixel : rex::xenos::ShaderType::kVertex, 1, ucode.data(),
+      ucode.size(), std::endian::native);
   rex::string::StringBuffer disasm;
   shader->AnalyzeUcode(disasm, {});
   return shader;
@@ -128,6 +130,34 @@ REX_TEST_CASE("Memexport ranges follow the streams the host shader writes", "[gp
     REQUIRE(ranges.size() == 1);
     CHECK(ranges[0].base_address_dwords == kBaseDwords + 0x400);
     CHECK(ranges[0].size_bytes == kIndexCount * 8);
+  }
+}
+
+REX_TEST_CASE("Memexport ranges read the float constant bank the host shaders use",
+              "[gpu][memexport]") {
+  auto regs = std::make_unique<RegisterFile>();
+  // SQ_PS_CONST of 0, which the drivers accept, still uploads pixel constants from c256.
+  (*regs)[std::to_underlying(rex::xenos::Register::SQ_VS_CONST)] = 0;
+  (*regs)[std::to_underlying(rex::xenos::Register::SQ_PS_CONST)] = 0;
+  WriteStream(*regs, 5, MakeStream(ColorFormat::k_8_8_8_8));
+  WriteStream(*regs, 256 + 6, MakeStream(ColorFormat::k_8_8_8_8, kBaseDwords + 0x400));
+
+  SECTION("a pixel shader reads c256 up") {
+    const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kConstant, true);
+    REQUIRE(shader->GetType() == rex::xenos::ShaderType::kPixel);
+    std::vector<draw_state::MemExportRange> ranges;
+    draw_state::AddMemExportRanges(*regs, *shader, ranges);
+    REQUIRE(ranges.size() == 1);
+    CHECK(ranges[0].base_address_dwords == kBaseDwords + 0x400);
+  }
+
+  SECTION("a vertex shader reads c0 up") {
+    (*regs)[std::to_underlying(rex::xenos::Register::SQ_VS_CONST)] = 0x000FF100;
+    const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kConstant);
+    std::vector<draw_state::MemExportRange> ranges;
+    draw_state::AddMemExportRanges(*regs, *shader, ranges);
+    REQUIRE(ranges.size() == 1);
+    CHECK(ranges[0].base_address_dwords == kBaseDwords);
   }
 }
 

@@ -262,18 +262,24 @@ enum class SecondMemExportStream : rex::u8 {
   kConstant,        /**< mad eA, r0, c0, c6. */
   kAddressRelative, /**< mad eA, r0, c0, c[6+a0]. */
   kTemp,            /**< mad eA, r0, c0, r2. */
+  kTempMultiplier,  /**< mad eA, r0, r3, c6. */
+  kVectorXYZ,       /**< mad eA.xyz, r0, c0, c6, leaving W. */
+  kScalarW,         /**< mad eA.xyz, r0, c0, c6 with retain_prev eA.w. */
 };
 
 /**
  * Builds a vertex shader of two memory exports of r1 to eM0, the first through
- * mad eA, r0, c0, c5 and the second as second says, then a position export of r0.
+ * mad eA, r0, c0, c5 and the second as second says, then a position export of r0, or with pixel
+ * a pixel shader ending with an oC0 export of r0.
  */
-inline std::vector<rex::u32> BuildMemExportVertexUcode(SecondMemExportStream second) {
+inline std::vector<rex::u32> BuildMemExportVertexUcode(SecondMemExportStream second,
+                                                       bool pixel = false) {
   namespace detail = ucode_corpus_detail;
   using rex::u32;
   using Opcode = rex::xenos::ucode::ControlFlowOpcode;
   using Vector = rex::xenos::ucode::AluVectorOpcode;
   using Export = rex::xenos::ucode::ExportRegister;
+  using Scalar = rex::xenos::ucode::AluScalarOpcode;
   constexpr u32 kAlloc = std::to_underlying(Opcode::kAlloc) << 12;
   constexpr u32 kAllocPosition = 1 << 9;
   constexpr u32 kAllocMemory = 3 << 9;
@@ -289,9 +295,24 @@ inline std::vector<rex::u32> BuildMemExportVertexUcode(SecondMemExportStream sec
   detail::WriteControlFlow(ucode, 4, 0, kAllocPosition | kAlloc);
   detail::WriteExec(ucode, 5, true, kFirst + 4, 1, 0);
   detail::Instruction second_ea =
-      second == SecondMemExportStream::kTemp
-          ? detail::Alu(Vector::kMad, kEA, true, 0b1111, {0, true}, {0, false}, {2, true})
-          : detail::Alu(Vector::kMad, kEA, true, 0b1111, {0, true}, {0, false}, {6, false});
+      detail::Alu(Vector::kMad, kEA, true, 0b1111, {0, true}, {0, false}, {6, false});
+  switch (second) {
+    case SecondMemExportStream::kTemp:
+      second_ea = detail::Alu(Vector::kMad, kEA, true, 0b1111, {0, true}, {0, false}, {2, true});
+      break;
+    case SecondMemExportStream::kTempMultiplier:
+      second_ea = detail::Alu(Vector::kMad, kEA, true, 0b1111, {0, true}, {3, true}, {6, false});
+      break;
+    case SecondMemExportStream::kVectorXYZ:
+      second_ea = detail::Alu(Vector::kMad, kEA, true, 0b0111, {0, true}, {0, false}, {6, false});
+      break;
+    case SecondMemExportStream::kScalarW:
+      second_ea = detail::Alu(Vector::kMad, kEA, true, 0b0111, {0, true}, {0, false}, {6, false},
+                              Scalar::kRetainPrev, 0, 0b1000);
+      break;
+    default:
+      break;
+  }
   if (second == SecondMemExportStream::kAddressRelative) {
     // const_1_rel_abs and const_address_register_relative: the second constant is c[6+a0].
     second_ea.words[1] |= (u32{1} << 30) | (u32{1} << 29);
@@ -301,7 +322,7 @@ inline std::vector<rex::u32> BuildMemExportVertexUcode(SecondMemExportStream sec
       detail::Export(kEM0, 1),
       second_ea,
       detail::Export(kEM0, 1),
-      detail::Export(std::to_underlying(Export::kVSPosition), 0),
+      detail::Export(std::to_underlying(pixel ? Export::kPSColor0 : Export::kVSPosition), 0),
   };
   for (size_t i = 0; i < std::size(instructions); ++i) {
     std::copy(instructions[i].words.begin(), instructions[i].words.end(),
