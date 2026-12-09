@@ -120,6 +120,9 @@ class XenosSettings : public SettingOwner {
               "Start the context registers that reset to non-zero values on the console at those "
               "values when a title attaches, instead of at 0",
               kRequiresRestart);
+  REX_SETTING(bool, readback_resolve_mirror, false,
+              "With draw resolution scaling and resolve readback, also write the scaled down "
+              "resolve to GPU shared memory, so a CPU write into part of it reloads all of it");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");

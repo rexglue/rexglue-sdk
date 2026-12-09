@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <type_traits>
 #include <unordered_map>
@@ -79,6 +80,12 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   virtual void BeginFrame();
 
   void MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled);
+  /**
+   * Records that the shared memory buffer also holds the output of a scaled resolve, scaled down,
+   * so a CPU write into any of it unmarks all of it and textures over it load from shared memory.
+   * A later resolve over it drops the record.
+   */
+  void MarkScaledResolveMirrored(u32 start_unscaled, u32 length_unscaled);
   /** Allocates the memory backing the range in the scaled resolve address space. */
   virtual bool CommitScaledResolveMemory(u32 /*start_unscaled*/, u32 /*length_unscaled*/,
                                          u32 /*length_scaled_alignment_log2*/ = 0) {
@@ -517,6 +524,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
                                                     u32 address_last, bool invalidated_by_gpu);
   void ScaledResolveGlobalWatchCallback(u32 address_first, u32 address_last,
                                         bool invalidated_by_gpu);
+  /** Clears the scaled marks of the pages under the watch lock, returning whether any was set. */
+  bool UnmarkScaledResolvePages(u32 page_first, u32 page_last);
 
   const xenos::RegisterFile& register_file_;
   const XenosSettings& settings_;
@@ -536,6 +545,12 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * words and 6 for level 2 words.
    */
   u64 scaled_resolve_pages_l2_[SharedMemory::kBufferSize >> (12 + 5 + 6)];
+  /**
+   * First to last page of each scaled resolve the shared memory buffer also holds, by first page.
+   * Under the watch lock.
+   */
+  std::map<u32, u32> scaled_resolve_extents_;
+  static constexpr size_t kMaxScaledResolveExtents = 4096;
 
   SharedMemory::GlobalWatchHandle scaled_resolve_global_watch_handle_ = nullptr;
 

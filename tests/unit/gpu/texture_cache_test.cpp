@@ -319,6 +319,99 @@ REX_TEST_CASE_METHOD(Fixture, "A scaled texture without a base generates no mips
   REQUIRE(REX_SETTINGS().Reset("gpu.xenos.resolution_scale_mips"));
 }
 
+REX_TEST_CASE_METHOD(Fixture,
+                     "A CPU write into part of a mirrored scaled resolve unmarks all of it",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetches(registers, 1);
+  TestTextureCache cache(registers, settings, shared, 2, 2);
+  cache.scaled_resolve_supported = true;
+  const rex::u32 texture_bytes = TextureBytes(cache, registers);
+  REQUIRE(texture_bytes > 4096);
+  const rex::u32 rest = TextureAddress(0) + 4096;
+
+  cache.MarkRangeAsResolved(TextureAddress(0), texture_bytes);
+  cache.MarkScaledResolveMirrored(TextureAddress(0), texture_bytes);
+  cache.RequestTextures(1);
+  REQUIRE(cache.BoundTexture(0) != nullptr);
+  REQUIRE(cache.BoundTexture(0)->GetKey().scaled_resolve == 1);
+
+  WriteFromCpu(shared, TextureAddress(0), 4096);
+  CHECK_FALSE(cache.IsRangeScaledResolved(rest, texture_bytes - 4096));
+  cache.RequestTextures(1);
+  REQUIRE(cache.BoundTexture(0) != nullptr);
+  CHECK(cache.BoundTexture(0)->GetKey().scaled_resolve == 0);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A CPU write into part of a scaled resolve only unmarks its pages",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetches(registers, 1);
+  TestTextureCache cache(registers, settings, shared, 2, 2);
+  cache.scaled_resolve_supported = true;
+  const rex::u32 texture_bytes = TextureBytes(cache, registers);
+  const rex::u32 rest = TextureAddress(0) + 4096;
+
+  SECTION("Not mirrored") {
+    cache.MarkRangeAsResolved(TextureAddress(0), texture_bytes);
+  }
+  SECTION("Mirrored, then resolved over without a mirror") {
+    cache.MarkRangeAsResolved(TextureAddress(0), texture_bytes);
+    cache.MarkScaledResolveMirrored(TextureAddress(0), texture_bytes);
+    cache.MarkRangeAsResolved(TextureAddress(0), texture_bytes);
+  }
+  WriteFromCpu(shared, TextureAddress(0), 4096);
+  CHECK_FALSE(cache.IsRangeScaledResolved(TextureAddress(0), 4096));
+  CHECK(cache.IsRangeScaledResolved(rest, texture_bytes - 4096));
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Mirrored resolves at one address keep the largest",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared, 2, 2);
+  const rex::u32 address = TextureAddress(0);
+
+  cache.MarkRangeAsResolved(address, 4 * 4096);
+  cache.MarkScaledResolveMirrored(address, 4 * 4096);
+  // A smaller one at the same address, like the next level of a downsampling chain.
+  cache.MarkScaledResolveMirrored(address, 4096);
+  // An unrelated resolve elsewhere stays marked.
+  cache.MarkRangeAsResolved(address + 8 * 4096, 4096);
+
+  WriteFromCpu(shared, address + 3 * 4096, 16);
+  CHECK_FALSE(cache.IsRangeScaledResolved(address, 4 * 4096));
+  CHECK(cache.IsRangeScaledResolved(address + 8 * 4096, 4096));
+  // The record is gone: a new partial write does not reach further.
+  cache.MarkRangeAsResolved(address, 4 * 4096);
+  WriteFromCpu(shared, address, 16);
+  CHECK(cache.IsRangeScaledResolved(address + 4096, 3 * 4096));
+}
+
+REX_TEST_CASE("Scaled mip generation and resolve mirroring are off unless set",
+              "[gpu][texture_cache][resolution_scale][settings]") {
+  XenosOwner settings;
+  CHECK_FALSE(settings.resolution_scale_mips.Get());
+  CHECK(settings.resolution_scale_mips.GetDefaultText() == "false");
+  CHECK_FALSE(settings.readback_resolve_mirror.Get());
+  CHECK(settings.readback_resolve_mirror.GetDefaultText() == "false");
+  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.readback_resolve_mirror", "true"));
+  CHECK(settings.readback_resolve_mirror.Get());
+  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.readback_resolve_mirror"));
+  CHECK_FALSE(settings.readback_resolve_mirror.Get());
+}
+
 REX_TEST_CASE_METHOD(Fixture, "Two bindings of one texture load it once", "[gpu][texture_cache]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();

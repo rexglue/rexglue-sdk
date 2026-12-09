@@ -159,10 +159,37 @@ void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled) 
       scaled_resolve_pages_[i] |= add_bits;
       scaled_resolve_pages_l2_[i >> 6] |= UINT64_C(1) << (i & 63);
     }
+    // Shared memory no longer holds an earlier resolve here. A mirrored one is recorded after.
+    for (auto it = scaled_resolve_extents_.begin();
+         it != scaled_resolve_extents_.end() && it->first <= page_last;) {
+      if (it->second >= page_first) {
+        it = scaled_resolve_extents_.erase(it);
+      } else {
+        ++it;
+      }
+    }
   }
 
   // Toggling a texture between scaled and unscaled relies on this invalidation.
   GetSharedMemory().RangeWrittenByGPU(start_unscaled, length_unscaled);
+}
+
+void TextureCache::MarkScaledResolveMirrored(u32 start_unscaled, u32 length_unscaled) {
+  if (!IsDrawResolutionScaled() || !length_unscaled) {
+    return;
+  }
+  start_unscaled &= 0x1FFFFFFF;
+  length_unscaled = std::min(length_unscaled, 0x20000000 - start_unscaled);
+  u32 page_first = start_unscaled >> 12;
+  u32 page_last = (start_unscaled + length_unscaled - 1) >> 12;
+  auto watch_lock = GetSharedMemory().AcquireLock();
+  // Past the limit, a CPU write unmarks only the pages it writes, as without records.
+  if (scaled_resolve_extents_.size() >= kMaxScaledResolveExtents) {
+    scaled_resolve_extents_.clear();
+  }
+  // Resolves to one address with different sizes, like a downsampling chain, keep the largest.
+  auto extent = scaled_resolve_extents_.try_emplace(page_first, page_last);
+  extent.first->second = std::max(extent.first->second, page_last);
 }
 
 u32 TextureCache::GuestToHostSwizzle(u32 guest_swizzle, u32 host_format_swizzle) {
@@ -961,8 +988,26 @@ void TextureCache::ScaledResolveGlobalWatchCallback(u32 address_first, u32 addre
     // Resolves set these bits themselves, so invalidations by the GPU are ignored.
     return;
   }
-  u32 resolve_page_first = address_first >> 12;
-  u32 resolve_page_last = address_last >> 12;
+  u32 page_first = address_first >> 12;
+  u32 page_last = address_last >> 12;
+  if (!UnmarkScaledResolvePages(page_first, page_last)) {
+    return;
+  }
+  // A texture over the rest of a mirrored resolve the write lands in would still load the scaled
+  // data, as a range is scaled if any page is, and miss the write. Shared memory holds it all.
+  for (auto it = scaled_resolve_extents_.begin();
+       it != scaled_resolve_extents_.end() && it->first <= page_last;) {
+    if (it->second < page_first) {
+      ++it;
+      continue;
+    }
+    UnmarkScaledResolvePages(it->first, it->second);
+    it = scaled_resolve_extents_.erase(it);
+  }
+}
+
+bool TextureCache::UnmarkScaledResolvePages(u32 resolve_page_first, u32 resolve_page_last) {
+  bool unmarked = false;
   u32 resolve_block_first = resolve_page_first >> 5;
   u32 resolve_block_last = resolve_page_last >> 5;
   u32 resolve_l2_block_first = resolve_block_first >> 6;
@@ -988,12 +1033,16 @@ void TextureCache::ScaledResolveGlobalWatchCallback(u32 address_first, u32 addre
       if (resolve_block_index == resolve_block_last && (resolve_page_last & 31) != 31) {
         resolve_keep_bits |= ~((UINT32_C(1) << ((resolve_page_last & 31) + 1)) - 1);
       }
+      if (scaled_resolve_pages_[resolve_block_index] & ~resolve_keep_bits) {
+        unmarked = true;
+      }
       scaled_resolve_pages_[resolve_block_index] &= resolve_keep_bits;
       if (scaled_resolve_pages_[resolve_block_index] == 0) {
         scaled_resolve_pages_l2_[i] &= ~(UINT64_C(1) << resolve_block_relative_index);
       }
     }
   }
+  return unmarked;
 }
 
 }  // namespace rex::gpu
