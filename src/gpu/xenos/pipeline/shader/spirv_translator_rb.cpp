@@ -2451,7 +2451,7 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
 
   auto pack_16_float = [&]() -> std::array<spv::Id, 2> {
     std::array<spv::Id, 2> packed;
-    if (float16_extended_range_) {
+    if (float16_extended_range_render_targets_) {
       // The conversion flushes NaN to 0 and clamps.
       for (u32 i = 0; i < 2; ++i) {
         uint_vector_temp_.clear();
@@ -2746,7 +2746,7 @@ std::array<spv::Id, 4> SPIRVShaderTranslator::FSIUnpackColor(
     std::array<spv::Id, 4> unpacked = {const_float_0, const_float_0, const_float_0, const_float_1};
     for (u32 j = 0; j <= static_cast<u32>(is_64bpp); ++j) {
       spv::Id components_float2 =
-          float16_extended_range_
+          float16_extended_range_render_targets_
               ? Float16x2ExtendedRangeToFloat32x2(*builder_, color_packed[j],
                                                   ext_inst_glsl_std_450_)
               : builder_->CreateUnaryBuiltinCall(type_float2, ext_inst_glsl_std_450_,

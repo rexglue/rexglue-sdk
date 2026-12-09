@@ -1084,7 +1084,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void FSILoadLateDepthAndSlope();
   /**
    * Returns the first and second 32 bits as two uints. NaN is flushed to 0 rather than the minimum
-   * value. Float16 uses the Xenos extended range only with float16_extended_range.
+   * value. Float16 uses the Xenos extended range only with float16_extended_range_render_targets.
    *
    * @param format_with_flags Uint ID of the color format with flags.
    * @param format The known format, to emit only its code, or empty to switch on the flags.
@@ -1370,6 +1370,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   alu::Precision alu_precision_;
   /** Taken from IsFloat16ExtendedRange when the translation starts. */
   bool float16_extended_range_ = false;
+  /** Taken from IsFloat16ExtendedRangeRenderTargets when the translation starts. */
+  bool float16_extended_range_render_targets_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */
   bool alu_result_rounding_sensitive_ = false;
   spv::Id var_main_memexport_address_;

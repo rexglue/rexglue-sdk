@@ -101,7 +101,8 @@ void RenderTargetCache::GetPSIColorClampsAndKeepMasks(xenos::ColorRenderTargetFo
     case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT: {
       // No NaNs on the Xbox 360 GPU. Exponent 31 holds finite values when the interlock pack and
       // unpack emulate the extended range.
-      const f32 float16_max = IsFloat16ExtendedRange() ? float16::kExtendedMax : float16::kIeeeMax;
+      const f32 float16_max =
+          IsFloat16ExtendedRangeRenderTargets() ? float16::kExtendedMax : float16::kIeeeMax;
       clamp_rgb_low = clamp_alpha_low = -float16_max;
       clamp_rgb_high = clamp_alpha_high = float16_max;
       if (!(write_mask & 0b0001)) {

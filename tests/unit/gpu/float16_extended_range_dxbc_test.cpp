@@ -71,9 +71,9 @@ std::vector<u32> ColorPixelUcode() {
 }
 
 rex::test::DXBCShaderStats Translate(const std::vector<u32>& ucode, rex::xenos::ShaderType type,
-                                     bool rov, bool extended_range) {
+                                     bool rov, bool extended_range, bool render_targets = false) {
   XenosOwner settings;
-  rex::test::ScopedFloat16ExtendedRange scope(extended_range);
+  rex::test::ScopedFloat16ExtendedRange scope(extended_range, render_targets);
   const std::vector<rex::u8> bytes = rex::test::TranslateDXBC(ucode, type, rov, settings);
   rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(bytes);
   REQUIRE(stats.found);
@@ -108,11 +108,14 @@ REX_TEST_CASE("DXBC float16 vertex fetches read exponent 31 as finite only with 
   CHECK(HasDword(on, 0x7C00));
 }
 
-REX_TEST_CASE("DXBC ROV float16 render targets use the extended range with the setting",
+REX_TEST_CASE("DXBC ROV float16 render targets use the extended range with both settings",
               "[gpu][shader][dxbc][float16_extended_range]") {
   const std::vector<u32> ucode = ColorPixelUcode();
   const rex::test::DXBCShaderStats off = Translate(ucode, kPixel, true, false);
-  const rex::test::DXBCShaderStats on = Translate(ucode, kPixel, true, true);
+  // The main setting alone keeps the IEEE range in render targets.
+  CHECK(Translate(ucode, kPixel, true, true).code == off.code);
+  CHECK(Translate(ucode, kPixel, true, false, true).code == off.code);
+  const rex::test::DXBCShaderStats on = Translate(ucode, kPixel, true, true, true);
   const u32 off_packs = rex::test::CountOpcode(off, dxbc::Opcode::kF32ToF16);
   REQUIRE(off_packs > 0);
   REQUIRE(rex::test::CountOpcode(off, dxbc::Opcode::kF16ToF32) > 0);

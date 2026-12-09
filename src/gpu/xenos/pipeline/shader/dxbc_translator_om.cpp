@@ -654,7 +654,7 @@ void DXBCShaderTranslator::ROVUnpackColor(u32 rt_index, u32 packed_temp, u32 pac
         dxbc::Dest color_components_dest(dxbc::Dest::R(color_temp, color_components));
         a_.OpUBFE(color_components_dest, dxbc::Src::LU(16), dxbc::Src::LU(0, 16, 0, 16),
                   dxbc::Src::R(packed_temp, 0b01010000 + packed_temp_components * 0b01010101));
-        if (float16_extended_range_) {
+        if (float16_extended_range_render_targets_) {
           F16ExtendedRangeToFloat32(color_temp, color_temp, color_components);
         } else {
           a_.OpF16ToF32(color_components_dest, dxbc::Src::R(color_temp));
@@ -767,7 +767,7 @@ void DXBCShaderTranslator::ROVPackPreClampedColor(u32 rt_index, u32 color_temp, 
       case Format::k_16_16_FLOAT:
       case Format::k_16_16_16_16_FLOAT: {
         const u32 component_count = format == Format::k_16_16_16_16_FLOAT ? 4 : 2;
-        if (float16_extended_range_) {
+        if (float16_extended_range_render_targets_) {
           // The conversion flushes NaN to 0 and clamps.
           u32 f16_temp = PushSystemTemp();
           Float32ToF16ExtendedRange(f16_temp, color_temp, (1 << component_count) - 1);

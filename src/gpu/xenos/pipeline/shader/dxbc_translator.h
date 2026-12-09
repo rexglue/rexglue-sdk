@@ -1248,6 +1248,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
   alu::Precision alu_precision_;
   /** Taken from IsFloat16ExtendedRange when the translation starts. */
   bool float16_extended_range_ = false;
+  /** Taken from IsFloat16ExtendedRangeRenderTargets when the translation starts. */
+  bool float16_extended_range_render_targets_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */
   bool alu_result_rounding_sensitive_;
   /** Whether the immediate constant buffer of the estimate coefficients is declared. */

@@ -1544,6 +1544,7 @@ alu::Precision GetAluPrecision() {
 
 namespace {
 std::atomic<bool> float16_extended_range{false};
+std::atomic<bool> float16_extended_range_render_targets{false};
 }  // namespace
 
 void SetFloat16ExtendedRange(bool enabled) {
@@ -1552,6 +1553,15 @@ void SetFloat16ExtendedRange(bool enabled) {
 
 bool IsFloat16ExtendedRange() {
   return float16_extended_range.load(std::memory_order_relaxed);
+}
+
+void SetFloat16ExtendedRangeRenderTargets(bool enabled) {
+  float16_extended_range_render_targets.store(enabled, std::memory_order_relaxed);
+}
+
+bool IsFloat16ExtendedRangeRenderTargets() {
+  return IsFloat16ExtendedRange() &&
+         float16_extended_range_render_targets.load(std::memory_order_relaxed);
 }
 
 static void ParseAluInstructionOperand(const AluInstruction& op, u32 i, u32 swizzle_component_count,

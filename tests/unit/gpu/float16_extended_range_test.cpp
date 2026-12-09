@@ -157,7 +157,7 @@ REX_TEST_CASE("Float16 extended range unpacking reads exponent 31 as finite",
   CHECK(round_trip_mismatches == 0);
 }
 
-REX_TEST_CASE("Float16 interlock render targets clamp to the extended range with the setting",
+REX_TEST_CASE("Float16 interlock render targets clamp to the extended range with both settings",
               "[gpu][float16_extended_range]") {
   const auto clamps = [](ColorRenderTargetFormat format) {
     f32 rgb_low, alpha_low, rgb_high, alpha_high;
@@ -173,11 +173,20 @@ REX_TEST_CASE("Float16 interlock render targets clamp to the extended range with
       CHECK(clamps(format) == std::vector<f32>{-65504.0f, -65504.0f, 65504.0f, 65504.0f});
     }
     {
+      // Resolves read exponent 31 as infinity or NaN, so render targets keep the IEEE range.
       rex::test::ScopedFloat16ExtendedRange scope(true);
+      CHECK(clamps(format) == std::vector<f32>{-65504.0f, -65504.0f, 65504.0f, 65504.0f});
+    }
+    {
+      rex::test::ScopedFloat16ExtendedRange scope(false, true);
+      CHECK(clamps(format) == std::vector<f32>{-65504.0f, -65504.0f, 65504.0f, 65504.0f});
+    }
+    {
+      rex::test::ScopedFloat16ExtendedRange scope(true, true);
       CHECK(clamps(format) == std::vector<f32>{-131008.0f, -131008.0f, 131008.0f, 131008.0f});
     }
   }
-  rex::test::ScopedFloat16ExtendedRange scope(true);
+  rex::test::ScopedFloat16ExtendedRange scope(true, true);
   CHECK(clamps(ColorRenderTargetFormat::k_16_16) == std::vector<f32>{-32.0f, -32.0f, 32.0f, 32.0f});
 }
 
@@ -231,8 +240,8 @@ u32 CountExtInst(const std::vector<u32>& words, u32 instruction) {
 }
 
 std::vector<u32> TranslateSPIRV(const std::vector<u32>& ucode, rex::xenos::ShaderType type,
-                                bool fsi, bool extended_range) {
-  rex::test::ScopedFloat16ExtendedRange scope(extended_range);
+                                bool fsi, bool extended_range, bool render_targets = false) {
+  rex::test::ScopedFloat16ExtendedRange scope(extended_range, render_targets);
   rex::test::SPIRVTranslateOptions options;
   options.type = type;
   options.fsi = fsi;
@@ -269,11 +278,15 @@ REX_TEST_CASE("SPIR-V float16 vertex fetches read exponent 31 as finite only wit
   CHECK(CountConstants(on, 0x7C000000) == 1);
 }
 
-REX_TEST_CASE("SPIR-V interlock float16 render targets use the extended range with the setting",
+REX_TEST_CASE("SPIR-V interlock float16 render targets use the extended range with both settings",
               "[gpu][shader][float16_extended_range]") {
   const std::vector<u32> ucode = ColorPixelUcode();
   const std::vector<u32> off = TranslateSPIRV(ucode, rex::xenos::ShaderType::kPixel, true, false);
-  const std::vector<u32> on = TranslateSPIRV(ucode, rex::xenos::ShaderType::kPixel, true, true);
+  // The main setting alone keeps the IEEE range in render targets.
+  CHECK(TranslateSPIRV(ucode, rex::xenos::ShaderType::kPixel, true, true) == off);
+  CHECK(TranslateSPIRV(ucode, rex::xenos::ShaderType::kPixel, true, false, true) == off);
+  const std::vector<u32> on =
+      TranslateSPIRV(ucode, rex::xenos::ShaderType::kPixel, true, true, true);
   REQUIRE(CountExtInst(off, kPackHalf2x16) > 0);
   CHECK(CountConstants(off, kExtendedMaxBits) == 0);
   CHECK(CountConstants(on, kExtendedMaxBits) == 1);
