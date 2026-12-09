@@ -3850,12 +3850,15 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   if (primitive_processing_result.index_buffer_type ==
           PrimitiveProcessor::ProcessedIndexBufferType::kGuestDMA &&
       !shader_32bit_index_dma && memexport_writes_possible) {
-    // Memexporting draws with guest DMA indices read an index snapshot to avoid aliasing.
+    // Memexporting draws read a snapshot of guest DMA indices that an export may write.
     VkDeviceSize guest_dma_index_size =
         static_cast<VkDeviceSize>(primitive_processing_result.host_draw_vertex_count) *
         (primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16 ? sizeof(u16)
                                                                                      : sizeof(u32));
-    if (guest_dma_index_size) {
+    if (draw_state::IsMemExportIndexSnapshotNeeded(
+            primitive_processing_result.guest_index_base, static_cast<u32>(guest_dma_index_size),
+            memexport_whole_memory, memexport_ranges_, SharedMemory::kBufferSize)) {
+      REX_PERF_INC("memexport_index_snapshots");
       guest_dma_index_scratch_buffer = AcquireScratchGPUBuffer(
           guest_dma_index_size, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
       if (guest_dma_index_scratch_buffer.GetBuffer() == VK_NULL_HANDLE) {

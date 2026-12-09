@@ -55,6 +55,12 @@ REX_TEST_CASE("The Xenos counter table counts memexport readback changed bytes",
   }));
 }
 
+REX_TEST_CASE("The Xenos counter table counts memexport index snapshots", "[gpu]") {
+  CHECK(std::ranges::any_of(kXenosCounters, [](const XenosCounter& counter) {
+    return std::string_view(counter.name) == "memexport_index_snapshots";
+  }));
+}
+
 REX_TEST_CASE("Each Xenos counter keeps or resets its value by its type", "[gpu]") {
   rex::gpu::RegisterXenosCounters();
   for (const XenosCounter& counter : kXenosCounters) {
