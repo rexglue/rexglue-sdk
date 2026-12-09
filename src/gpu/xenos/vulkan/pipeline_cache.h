@@ -36,6 +36,7 @@
 
 #include "gpu/xenos/async_pipeline_creation.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "gpu/xenos/pipeline_creation_queue.h"
 #include <rex/hash.h>
 #include <rex/platform.h>
 #include "gpu/xenos/host/shader_storage.h"
@@ -414,8 +415,7 @@ class VulkanPipelineCache {
 
   mutable std::mutex creation_request_lock_;
   std::condition_variable creation_request_cond_;
-  std::priority_queue<PipelineCreationArguments, std::vector<PipelineCreationArguments>,
-                      PipelineCreationArgumentsPriorityComparator>
+  PipelineCreationQueue<PipelineCreationArguments, PipelineCreationArgumentsPriorityComparator>
       creation_queue_;
   size_t creation_threads_busy_ = 0;
   /** Notified with creation_request_lock_ when a pipeline's creation is done. */

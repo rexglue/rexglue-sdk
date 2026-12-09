@@ -867,9 +867,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
       xenos_settings.async_memexport_sync.Get());
   // A pipeline queued before must not skip a draw that needs it now.
   auto await_if_queued = [&](const std::pair<const PipelineDescription, Pipeline>& queued) {
-    if (!skip_allowed) {
+    if (!skip_allowed || (!async_allowed && xenos_settings.async_expedite.Get())) {
       AwaitPendingPipeline(const_cast<std::pair<const PipelineDescription, Pipeline>&>(queued));
-    } else if (!async_allowed && queued.second.is_placeholder.load(std::memory_order_acquire)) {
+    } else if (!async_allowed && queued.second.creation.IsPending()) {
       AwaitPipelineCreation();
     }
   };
