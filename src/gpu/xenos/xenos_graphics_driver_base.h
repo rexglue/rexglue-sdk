@@ -105,6 +105,9 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
 
   void DispatchInterruptCallback(u32 source, u32 cpu);
 
+  /** Returns D1MODE_V_COUNTER from the vblank timing, or the blank line before the first one. */
+  u32 ReadVCounter() const;
+
   /**
    * Reads gpu.vsync.
    *
@@ -159,9 +162,6 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   virtual std::unique_ptr<CommandProcessor> CreateCommandProcessor() = 0;
 
   void MarkVblank();
-
-  /** Returns D1MODE_V_COUNTER from the vblank timing, or the blank line before the first one. */
-  u32 ReadVCounter() const;
 
   TitleInfo title_info_;
   IPhysicalMemory* physical_memory_ = nullptr;

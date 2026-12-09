@@ -441,6 +441,11 @@ void CommandProcessor::UpdateWritePointer(u32 value) {
 }
 
 u32 CommandProcessor::ReadRegisterValue(u32 index) const {
+  // Register waits and copies see the same moving line counter as CPU reads.
+  if (index == std::to_underlying(xenos::Register::D1MODE_V_COUNTER) &&
+      GetXenosSettings().v_counter_scanout.Get()) {
+    return graphics_system_->ReadVCounter();
+  }
   if (index < xenos::RegisterFile::kRegisterCount) {
     return register_file_->values[index];
   }

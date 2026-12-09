@@ -1249,3 +1249,47 @@ REX_TEST_CASE_METHOD(Fixture, "D1MODE_V_COUNTER runs through the frame with scan
   CHECK(values.size() > 20);
   CHECK(std::any_of(values.begin(), values.end(), [](rex::u32 v) { return v < 576; }));
 }
+
+REX_TEST_CASE_METHOD(Fixture, "a register WAIT_REG_MEM sees D1MODE_V_COUNTER run with scanout",
+                     "[gpu][xenos][vblank]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.v_counter_scanout.Set(true));
+  rex::TitleInfo info;
+  info.video_mode = rex::VideoMode{720, 576, 50.0f};
+  REQUIRE(driver.AttachTitle(info, title, title, title));
+
+  // Wait for a blank line, then for an early active line, then store the marker.
+  const WaitRings rings = BuildWaitRings(memory);
+  const auto swap = std::to_underlying(rex::xenos::Endian::k8in32);
+  const rex::u32 packets[] = {
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_WAIT_REG_MEM, 5),
+      0x05,
+      kVCounterRegister,
+      600,
+      0xFFF,
+      0x0A,
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_WAIT_REG_MEM, 5),
+      0x01,
+      kVCounterRegister,
+      100,
+      0xFFF,
+      0x0A,
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
+      rings.first_marker | swap,
+      0x11111111,
+  };
+  for (rex::u32 i = 0; i < std::size(packets); ++i) {
+    Put(memory, rings.first + i * 4, packets[i]);
+  }
+  driver.InitializeRingBuffer(rings.first, 9);
+  driver.WriteRegister(kWritePointerRegister, static_cast<rex::u32>(std::size(packets)));
+
+  CHECK(WaitFor([&] { return Get(memory, rings.first_marker) == 0x11111111; }));
+
+  driver.DetachTitle();
+  driver.Shutdown();
+}
