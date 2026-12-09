@@ -59,7 +59,10 @@ inline bool IsZpdEndReport(const xenos::DepthSampleCounts& counts) {
  * while any guest query is open, and writes every report with a running sum of the intervals,
  * in event order, so overlapping queries each get their own End - Begin. The sum restarts at 0
  * once no query is open, so a query that overlaps none gets 0 at BEGIN and its count at END.
- * It also needs:
+ * ENDs carry no query identity, so only a count of open queries is kept. An interval that is not
+ * measured (lossy, cancelled, or with host queries off) adds FakeSamples, and so does each END
+ * while host queries are off, so End - Begin stays a count. Turning the counter off waits for
+ * the open queries' ENDs, or the next BEGIN. It also needs:
  * - bool ResolveLater(std::span<const u32> host_indices, u64 ticket): calls OnIntervalResolved
  *   once the copies complete; false to resolve now.
  * - u32 NormalizeSamples(u64 host_samples), u32 FakeSamples().
@@ -74,8 +77,6 @@ class ZpdQueryLifecycle {
   // In-pass segments a query may use, leaving kMaxSegments for segments that span passes.
   static constexpr u32 kPassSegmentBudget = kMaxPassSegments - kMaxSegments;
   static constexpr u32 kNoSegment = std::numeric_limits<u32>::max();
-  // Running counter: guest queries tracked as open at once.
-  static constexpr u32 kMaxOpenQueries = 64;
 
   enum class DisableReason : u8 {
     kNone,
@@ -126,22 +127,27 @@ class ZpdQueryLifecycle {
   u32 GetOpenSegment() const { return open_segment_; }
   std::span<const u32> GetClosedSegments() const { return {segments_.data(), segment_count_}; }
   const Stats& GetStats() const { return stats_; }
+  /** Whether events go to OnRunningEvent. */
   bool IsRunning() const { return running_; }
+  /** The mode SetRunning last asked for. */
+  bool IsRunningRequested() const { return running_requested_; }
+  /** The running counter was turned off and waits for the open queries' ENDs. */
+  bool IsStopPending() const { return running_ && !running_requested_; }
   /** Running counter: guest queries open now. */
-  u32 GetOpenQueries() const { return static_cast<u32>(open_.size()); }
+  u32 GetOpenQueries() const { return open_count_; }
   /** Running counter: reports not written yet. */
   size_t GetQueuedReports() const { return reports_.size(); }
   /** Running counter: the sum the next report starts from. */
   u32 GetRunningSamples() const { return counter_; }
-  /** Whether an interval is measured or a query is open, so Abandon has something to drop. */
-  bool IsTracking() const { return active_ || !open_.empty(); }
+  /** Whether an interval is measured, a query is open or a report is queued. */
+  bool IsTracking() const { return active_ || open_count_ || !reports_.empty(); }
 
   /**
    * Whether an END marker at the address may be stale: no query is open, and an END report there
    * is not written yet, so the marker is the one that report still holds.
    */
   bool MayHoldStaleEndMarker(u32 address) const {
-    if (!open_.empty()) {
+    if (open_count_) {
       return false;
     }
     for (const RunningReport& report : reports_) {
@@ -234,17 +240,23 @@ class ZpdQueryLifecycle {
   }
 
   /**
-   * Switches between OnEvent and OnRunningEvent. Drops the measured interval and the open
-   * queries; reports not written yet get the fallback.
+   * Switches between OnEvent and OnRunningEvent. Turning the running counter off while queries
+   * are open keeps it until their ENDs, or the next BEGIN, so their End - Begin stays a count.
    */
   template <typename Host>
   void SetRunning(Host& host, bool running) {
-    if (running == running_) {
+    if (running == running_requested_) {
       return;
     }
-    Abandon(host);
-    FlushReports(host);
-    running_ = running;
+    running_requested_ = running;
+    if (running) {
+      if (!running_) {
+        Abandon(host);
+        running_ = true;
+      }
+    } else if (!open_count_) {
+      StopRunning(host);
+    }
   }
 
   /**
@@ -253,11 +265,15 @@ class ZpdQueryLifecycle {
    */
   template <typename Host>
   void OnRunningEvent(Host& host, bool is_end, u32 address, bool host_queries) {
-    if (!host_queries || IsDisabled()) {
-      Abandon(host);
-      FlushReports(host);
-      WriteFallback(host, is_end);
+    if (IsStopPending() && !is_end) {
+      // Queries still open now get the fallback in OnEvent.
+      StopRunning(host);
+      OnEvent(host, is_end, address, host_queries);
       return;
+    }
+    const bool fallback = !host_queries || IsDisabled();
+    if (fallback) {
+      Abandon(host);
     }
     if (is_end) {
       ++stats_.ends;
@@ -268,33 +284,17 @@ class ZpdQueryLifecycle {
     report.address = address;
     report.ticket = ++ticket_;
     report.is_end = is_end;
-    if (!is_end) {
-      bool reopened = false;
-      for (u32 open_address : open_) {
-        reopened |= open_address == address;
-      }
-      if (reopened) {
-        // Issued again before its END, the query restarts from this report.
-        ++stats_.restarts;
-      } else {
-        if (!open_.empty()) {
-          ++stats_.overlaps;
-        }
-        if (open_.size() >= kMaxOpenQueries) {
-          open_.pop_front();
-        }
-        open_.push_back(address);
-      }
-    } else if (open_.empty()) {
-      // An END without a BEGIN: nothing was measured.
-      ++stats_.unpaired_ends;
+    TrackOpenQuery(report);
+    if (fallback && !report.fallback) {
       ++stats_.fallbacks;
-      report.fallback = true;
-    } else {
-      open_.pop_front();
     }
-    report.rebase = open_.empty();
+    report.rebase = !open_count_;
     if (!active_) {
+      // Nothing measured: a dropped interval, or an END without host queries, adds the fake count.
+      if (!report.fallback && (cancelled_ || (fallback && is_end))) {
+        report.delta = host.FakeSamples();
+      }
+      cancelled_ = false;
       reports_.push_back(report);
     } else {
       if (HasOpenSegment()) {
@@ -319,16 +319,18 @@ class ZpdQueryLifecycle {
         report.resolved = false;
         reports_.push_back(report);
         const std::span<const u32> closed(segments.data(), segment_count);
-        if (host.ResolveLater(closed, report.ticket)) {
+        // A pending stop resolves now, so stopping cancels nothing.
+        if (!IsStopPending() && host.ResolveLater(closed, report.ticket)) {
           ++stats_.deferred_ends;
         } else {
           u64 host_samples = 0;
-          if (!host.Resolve(closed, host_samples)) {
+          if (host.Resolve(closed, host_samples)) {
+            OnIntervalResolved(host, report.ticket, true, host.NormalizeSamples(host_samples));
+          } else {
             Disable(host, DisableReason::kReadback);
-            FlushReports(host);
-            return;
+            ++stats_.fallbacks;
+            OnIntervalResolved(host, report.ticket, false, 0);
           }
-          OnIntervalResolved(host, report.ticket, true, host.NormalizeSamples(host_samples));
         }
       }
     }
@@ -336,16 +338,22 @@ class ZpdQueryLifecycle {
     if (!reports_.empty() && reports_.back().ticket == report.ticket) {
       ++stats_.queued_reports;
     }
-    if (open_.empty()) {
+    if (!open_count_) {
+      if (IsStopPending()) {
+        StopRunning(host);
+      }
+      return;
+    }
+    if (IsDisabled() || fallback) {
       return;
     }
     if (!host.BeginSubmission()) {
       Disable(host, DisableReason::kSubmission);
-      FlushReports(host);
+      cancelled_ = true;
       return;
     }
     active_ = true;
-    begin_address_ = open_.front();
+    begin_address_ = address;
     OpenSegmentNow(host);
   }
 
@@ -435,14 +443,33 @@ class ZpdQueryLifecycle {
   /** A draw in the query waited for its pipeline instead of being skipped. */
   void CountPipelineAwait() { ++stats_.pipeline_awaits; }
 
-  /** Drops the active query, ending its open segment without a result, and the open queries. */
+  /**
+   * Drops the active query, ending its open segment without a result. The running counter keeps
+   * its open queries, and the next report adds the fake count for the dropped interval.
+   */
   template <typename Host>
   void Abandon(Host& host) {
     if (HasOpenSegment()) {
       host.EndSegment(open_segment_, false);
     }
+    if (running_ && active_) {
+      cancelled_ = true;
+    }
     Finish();
-    open_.clear();
+  }
+
+  /**
+   * Abandon, then writes the queued reports and forgets the open queries. For a switch to another
+   * ZPD model.
+   */
+  template <typename Host>
+  void Drop(Host& host) {
+    Abandon(host);
+    FlushReports(host);
+    open_count_ = 0;
+    sole_open_ = false;
+    cancelled_ = false;
+    counter_ = 0;
   }
 
   /** Drops the active query and falls back for the rest of the session. */
@@ -498,6 +525,40 @@ class ZpdQueryLifecycle {
     bool rebase = false;
   };
 
+  template <typename Host>
+  void StopRunning(Host& host) {
+    Drop(host);
+    running_ = false;
+  }
+
+  /** Counts a BEGIN or END against the open queries. */
+  void TrackOpenQuery(RunningReport& report) {
+    if (!report.is_end) {
+      // Only the one open query is known by address: an END does not say which query it ends.
+      if (open_count_ == 1 && sole_open_ && sole_open_address_ == report.address) {
+        // Issued again before its END, the query restarts from this report.
+        ++stats_.restarts;
+        return;
+      }
+      if (open_count_) {
+        ++stats_.overlaps;
+      }
+      ++open_count_;
+      sole_open_ = open_count_ == 1;
+      sole_open_address_ = report.address;
+      return;
+    }
+    if (!open_count_) {
+      // An END without a BEGIN: nothing was measured.
+      ++stats_.unpaired_ends;
+      ++stats_.fallbacks;
+      report.fallback = true;
+      return;
+    }
+    --open_count_;
+    sole_open_ = false;
+  }
+
   /** Writes the reports whose intervals and all earlier ones are known, in event order. */
   template <typename Host>
   void RetireReports(Host& host) {
@@ -516,23 +577,30 @@ class ZpdQueryLifecycle {
     }
   }
 
-  /** Writes every queued report now; an unresolved interval makes the rest fall back. */
+  /** Writes every queued report now; an unresolved interval adds the fake count. */
   template <typename Host>
   void FlushReports(Host& host) {
-    RetireReports(host);
-    for (const RunningReport& report : reports_) {
-      ++stats_.fallbacks;
-      host.WriteReportFallback(report.address, report.is_end);
+    for (RunningReport& report : reports_) {
+      if (!report.resolved) {
+        ++stats_.fallbacks;
+        report.delta = host.FakeSamples();
+        report.resolved = true;
+      }
     }
-    reports_.clear();
-    counter_ = 0;
+    RetireReports(host);
   }
 
   std::deque<RunningReport> reports_;
-  std::deque<u32> open_;
   u64 ticket_ = 0;
   u32 counter_ = 0;
+  u32 open_count_ = 0;
+  // The address of the one open query, while exactly one is open and known.
+  u32 sole_open_address_ = 0;
+  bool sole_open_ = false;
+  // An interval was dropped since the last report.
+  bool cancelled_ = false;
   bool running_ = false;
+  bool running_requested_ = false;
   std::array<u32, kMaxPassSegments> segments_{};
   u32 segment_count_ = 0;
   u32 segment_limit_ = kMaxSegments;

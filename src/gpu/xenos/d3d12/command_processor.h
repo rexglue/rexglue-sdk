@@ -239,7 +239,7 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool OpenVizSurvey(u32 id) override;
   bool CloseVizSurvey(u32 id, bool keep) override;
   bool IsZpdHostQueryOpen() const override {
-    return active_occlusion_query_.valid || zpd_lifecycle_.IsTracking();
+    return active_occlusion_query_.valid || zpd_lifecycle_.IsActive();
   }
 
   void OnGammaRamp256EntryTableValueWritten() override;
@@ -442,8 +442,11 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool ExecuteZpdLifecycleEvent(memory::RingBuffer* reader, u32 count);
   /** Ends the per-address query without a result, when the ZPD model switches. */
   void AbandonGuestOcclusionQuery();
-  /** Ends the lifecycle query without a result. */
-  void AbandonZpdLifecycleQuery();
+  /**
+   * Ends the lifecycle query without a result. With drop, for a switch to the per-address model,
+   * also writes its queued reports and forgets its open queries.
+   */
+  void AbandonZpdLifecycleQuery(bool drop = false);
   /**
    * Takes a host occlusion query slot, waiting for a deferred retire that still reads it.
    *

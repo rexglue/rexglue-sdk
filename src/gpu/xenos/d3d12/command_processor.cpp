@@ -298,7 +298,7 @@ bool D3D12CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffe
     return ExecuteZpdLifecycleEvent(reader, count);
   }
   // The ZPD model switches here, on the command processor thread.
-  AbandonZpdLifecycleQuery();
+  AbandonZpdLifecycleQuery(true);
   // Results the lifecycle deferred land before this model writes reports directly.
   AwaitGpuCompletionsBeforeGuestWrite();
 
@@ -5089,12 +5089,13 @@ bool D3D12CommandProcessor::ExecuteZpdLifecycleEvent(memory::RingBuffer* reader,
                             occlusion_query_resources_available_ && occlusion_query_heap_ &&
                             occlusion_query_readback_mapping_ != nullptr;
   ZpdHost host(*this, sample_counts, address);
-  const bool running = GetXenosSettings().zpd_running_counter.Get();
-  if (running != zpd_lifecycle_.IsRunning()) {
+  const bool running_requested = GetXenosSettings().zpd_running_counter.Get();
+  if (running_requested != zpd_lifecycle_.IsRunningRequested() || zpd_lifecycle_.IsStopPending()) {
     // Reports the other mode deferred land first.
     AwaitGpuCompletionsBeforeGuestWrite();
-    zpd_lifecycle_.SetRunning(host, running);
+    zpd_lifecycle_.SetRunning(host, running_requested);
   }
+  const bool running = zpd_lifecycle_.IsRunning();
   bool is_end = IsZpdEndReport(*sample_counts);
   // With no query to end, a marker whose result is pending is stale: the GPU wrote that result
   // before this event, so this is a BEGIN reusing the report.
@@ -5125,12 +5126,16 @@ void D3D12CommandProcessor::AbandonGuestOcclusionQuery() {
   }
 }
 
-void D3D12CommandProcessor::AbandonZpdLifecycleQuery() {
+void D3D12CommandProcessor::AbandonZpdLifecycleQuery(bool drop) {
   if (!zpd_lifecycle_.IsTracking()) {
     return;
   }
   ZpdHost host(*this);
-  zpd_lifecycle_.Abandon(host);
+  if (drop) {
+    zpd_lifecycle_.Drop(host);
+  } else {
+    zpd_lifecycle_.Abandon(host);
+  }
 }
 
 bool D3D12CommandProcessor::AcquireHostOcclusionQuery(u32& host_index) {

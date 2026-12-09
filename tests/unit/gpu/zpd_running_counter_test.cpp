@@ -66,6 +66,8 @@ struct RunningHost {
   int disabled_calls = 0;
   DisableReason last_reason = DisableReason::kNone;
   bool misuse = false;
+  // What Event asks SetRunning for.
+  bool want_running = true;
 
   explicit RunningHost(ZpdQueryLifecycle& l) : lifecycle(l) {}
 
@@ -127,7 +129,14 @@ struct RunningHost {
   }
   void WriteZero() { writes.push_back({event_address, 0, true}); }
   void WriteFake() { writes.push_back({event_address, kFake, true}); }
-  void WriteResult(u64) { misuse = true; }
+  bool RetireLater(std::span<const u32>) {
+    misuse |= lifecycle.IsRunning();
+    return false;
+  }
+  void WriteResult(u64 host_samples) {
+    misuse |= lifecycle.IsRunning();
+    writes.push_back({event_address, NormalizeSamples(host_samples), false});
+  }
   void OnDisabled(DisableReason reason) {
     ++disabled_calls;
     last_reason = reason;
@@ -159,8 +168,12 @@ struct RunningHost {
   }
   void Event(bool is_end, u32 address, bool host_queries = true) {
     event_address = address;
-    lifecycle.SetRunning(*this, true);
-    lifecycle.OnRunningEvent(*this, is_end, address, host_queries);
+    lifecycle.SetRunning(*this, want_running);
+    if (lifecycle.IsRunning()) {
+      lifecycle.OnRunningEvent(*this, is_end, address, host_queries);
+    } else {
+      lifecycle.OnEvent(*this, is_end, address, host_queries);
+    }
   }
   /** The last value written to the address. */
   u32 Value(u32 address) const {
@@ -345,7 +358,7 @@ REX_TEST_CASE("A lossy running ZPD interval adds the fake count", "[gpu][occlusi
   CHECK_FALSE(lifecycle.IsDisabled());
 }
 
-REX_TEST_CASE("A running ZPD readback failure disables host queries and flushes reports",
+REX_TEST_CASE("A running ZPD readback failure disables host queries and keeps the running sum",
               "[gpu][occlusion]") {
   ZpdQueryLifecycle lifecycle;
   RunningHost host(lifecycle);
@@ -356,20 +369,99 @@ REX_TEST_CASE("A running ZPD readback failure disables host queries and flushes 
   CHECK(lifecycle.IsDisabled());
   CHECK(host.last_reason == DisableReason::kReadback);
   CHECK(host.disabled_calls == 1);
-  CHECK(lifecycle.GetOpenQueries() == 0);
+  CHECK_FALSE(lifecycle.IsActive());
+  CHECK(lifecycle.GetOpenQueries() == 2);
   CHECK(host.running.empty());
-  // Later events fall back without the host.
+  // The lost interval adds the fake count.
+  CHECK(host.Value(kBeginB) == kFake);
+  // Later events fall back without the host, in running terms while queries are open.
   const u32 index = host.next_index;
   host.Event(true, kEndA);
+  host.Event(true, kEndB);
+  CHECK(host.Value(kEndA) - host.Value(kBeginA) == 2 * kFake);
+  CHECK(host.Value(kEndB) - host.Value(kBeginB) == 2 * kFake);
+  CHECK(lifecycle.GetOpenQueries() == 0);
   host.Event(false, kBeginA);
+  host.Event(true, kEndA);
+  CHECK(host.Value(kBeginA) == 0);
+  CHECK(host.Value(kEndA) == kFake);
   CHECK(host.next_index == index);
   CHECK(host.disabled_calls == 1);
   CHECK(lifecycle.GetQueuedReports() == 0);
+  CHECK_FALSE(host.misuse);
   lifecycle.Reset();
   CHECK_FALSE(lifecycle.IsDisabled());
 }
 
-REX_TEST_CASE("Turning host queries off flushes queued running ZPD reports", "[gpu][occlusion]") {
+REX_TEST_CASE("A running ZPD query that ends after host queries stop keeps a sane count",
+              "[gpu][occlusion]") {
+  ZpdQueryLifecycle lifecycle;
+  RunningHost host(lifecycle);
+  host.Event(false, kBeginA);
+  host.Draw(5000);
+  host.Event(false, kBeginB);
+  CHECK(host.Value(kBeginB) == 5000);
+  host.Draw(7);
+  host.Event(true, kEndB, false);
+  // The dropped interval adds the fake count instead of writing it as an absolute value.
+  CHECK(host.Value(kEndB) - host.Value(kBeginB) == kFake);
+  host.Event(true, kEndA, false);
+  CHECK(host.Value(kEndA) - host.Value(kBeginA) == 5000 + 2 * kFake);
+  CHECK(lifecycle.GetOpenQueries() == 0);
+  CHECK(lifecycle.GetRunningSamples() == 0);
+  CHECK_FALSE(lifecycle.IsDisabled());
+  CHECK(host.running.empty());
+  CHECK_FALSE(host.misuse);
+}
+
+REX_TEST_CASE("A running ZPD submission failure keeps the running sum", "[gpu][occlusion]") {
+  ZpdQueryLifecycle lifecycle;
+  RunningHost host(lifecycle);
+  host.Event(false, kBeginA);
+  host.Draw(10);
+  host.fail_begin_submission = true;
+  host.Event(false, kBeginB);
+  CHECK(lifecycle.IsDisabled());
+  CHECK(host.last_reason == DisableReason::kSubmission);
+  CHECK(host.Value(kBeginB) == 10);
+  host.Event(true, kEndB);
+  host.Event(true, kEndA);
+  // The interval that never began and END B's own fallback add the fake count once.
+  CHECK(host.Value(kEndB) - host.Value(kBeginB) == kFake);
+  CHECK(host.Value(kEndA) - host.Value(kBeginA) == 10 + 2 * kFake);
+  CHECK(lifecycle.GetOpenQueries() == 0);
+  CHECK_FALSE(host.misuse);
+}
+
+REX_TEST_CASE("A running ZPD query reused inside an open query keeps the outer count",
+              "[gpu][occlusion]") {
+  ZpdQueryLifecycle lifecycle;
+  RunningHost host(lifecycle);
+  host.Event(false, kBeginA);
+  host.Draw(1);
+  host.Event(false, kBeginB);
+  host.Draw(2);
+  host.Event(true, kEndB);
+  const u32 first_b = host.Value(kEndB) - host.Value(kBeginB);
+  host.Draw(4);
+  host.Event(false, kBeginB);
+  host.Draw(8);
+  host.Event(true, kEndB);
+  host.Draw(16);
+  host.Event(true, kEndA);
+  CHECK(first_b == 2);
+  CHECK(host.Value(kEndB) - host.Value(kBeginB) == 8);
+  CHECK(host.Value(kEndA) - host.Value(kBeginA) == 31);
+  CHECK(lifecycle.GetStats().restarts == 0);
+  CHECK(lifecycle.GetStats().unpaired_ends == 0);
+  CHECK(lifecycle.GetStats().fallbacks == 0);
+  CHECK(lifecycle.GetOpenQueries() == 0);
+  CHECK(lifecycle.GetRunningSamples() == 0);
+  CHECK(host.running.empty());
+  CHECK_FALSE(host.misuse);
+}
+
+REX_TEST_CASE("Host queries off keeps queued running ZPD reports in order", "[gpu][occlusion]") {
   ZpdQueryLifecycle lifecycle;
   RunningHost host(lifecycle);
   host.defer = true;
@@ -381,48 +473,113 @@ REX_TEST_CASE("Turning host queries off flushes queued running ZPD reports", "[g
   REQUIRE(host.deferred.size() == 2);
   host.writes.clear();
   host.Event(true, kEndB, false);
-  const std::vector<ReportWrite> expected = {
-      {kBeginB, 0, true}, {kEndA, kFake, true}, {kEndB, kFake, true}};
-  CHECK(host.writes == expected);
+  // END B waits behind the unresolved intervals.
+  CHECK(host.writes.empty());
+  CHECK(lifecycle.GetQueuedReports() == 3);
   CHECK(lifecycle.GetOpenQueries() == 0);
-  CHECK(lifecycle.GetQueuedReports() == 0);
-  CHECK_FALSE(lifecycle.IsDisabled());
-  // Results that complete later no longer write.
   host.Complete(0);
   host.Complete(1);
-  CHECK(host.writes.size() == 3);
+  const std::vector<ReportWrite> expected = {{kBeginB, 10}, {kEndA, 15}, {kEndB, 15 + kFake}};
+  CHECK(host.writes == expected);
+  CHECK(lifecycle.GetQueuedReports() == 0);
+  CHECK_FALSE(lifecycle.IsDisabled());
   CHECK(host.running.empty());
 }
 
-REX_TEST_CASE("Switching the running ZPD counter off drops its state", "[gpu][occlusion]") {
+REX_TEST_CASE("Turning the running ZPD counter off waits for the open queries",
+              "[gpu][occlusion]") {
   ZpdQueryLifecycle lifecycle;
   RunningHost host(lifecycle);
   host.defer = true;
   host.Event(false, kBeginA);
   host.Draw(10);
   host.Event(false, kBeginB);
+  host.want_running = false;
+  host.Draw(5);
+  host.Event(true, kEndA);
   CHECK(lifecycle.IsRunning());
-  CHECK(lifecycle.IsTracking());
-  lifecycle.SetRunning(host, false);
+  CHECK(lifecycle.IsStopPending());
+  CHECK_FALSE(lifecycle.IsRunningRequested());
+  // The backend lands pending results before each event while a stop is pending.
+  host.Complete(0);
+  host.Draw(7);
+  host.Event(true, kEndB);
   CHECK_FALSE(lifecycle.IsRunning());
+  CHECK_FALSE(lifecycle.IsStopPending());
   CHECK_FALSE(lifecycle.IsTracking());
-  CHECK(lifecycle.GetQueuedReports() == 0);
-  CHECK(host.Value(kBeginB) == 0);
-  CHECK(host.writes.back().fallback);
+  // The pending stop resolved its intervals now, so only BEGIN B's was deferred.
+  REQUIRE(host.deferred.size() == 1);
+  host.Complete(0);
+  CHECK(host.Value(kEndA) - host.Value(kBeginA) == 15);
+  CHECK(host.Value(kEndB) - host.Value(kBeginB) == 12);
+  // Later events use the per-address model.
+  host.Event(false, kBeginA);
+  host.Draw(3);
+  host.Event(true, kEndA);
+  CHECK(host.Value(kEndA) == 3);
+  CHECK(lifecycle.GetStats().overlaps == 1);
   CHECK(host.running.empty());
+  CHECK_FALSE(host.misuse);
 }
 
-REX_TEST_CASE("A running ZPD counter tracks a bounded number of open queries", "[gpu][occlusion]") {
+REX_TEST_CASE("A BEGIN finishes a pending running ZPD counter stop", "[gpu][occlusion]") {
   ZpdQueryLifecycle lifecycle;
   RunningHost host(lifecycle);
-  for (u32 i = 0; i < ZpdQueryLifecycle::kMaxOpenQueries + 8; ++i) {
+  host.Event(false, kBeginA);
+  host.Draw(10);
+  host.want_running = false;
+  host.Event(false, kBeginB);
+  CHECK_FALSE(lifecycle.IsRunning());
+  CHECK(lifecycle.GetOpenQueries() == 0);
+  CHECK(lifecycle.IsActive());
+  CHECK(host.Value(kBeginB) == 0);
+  host.Draw(4);
+  host.Event(true, kEndB);
+  CHECK(host.Value(kEndB) == 4);
+  CHECK(host.running.empty());
+  CHECK_FALSE(host.misuse);
+}
+
+REX_TEST_CASE("Dropping the running ZPD counter writes its reports and forgets its queries",
+              "[gpu][occlusion]") {
+  ZpdQueryLifecycle lifecycle;
+  RunningHost host(lifecycle);
+  host.defer = true;
+  host.Event(false, kBeginA);
+  host.Draw(10);
+  host.Event(false, kBeginB);
+  CHECK(lifecycle.IsTracking());
+  lifecycle.Drop(host);
+  CHECK(lifecycle.IsRunning());
+  CHECK_FALSE(lifecycle.IsTracking());
+  CHECK(lifecycle.GetQueuedReports() == 0);
+  CHECK(lifecycle.GetRunningSamples() == 0);
+  // The unresolved interval adds the fake count.
+  CHECK(host.Value(kBeginB) == kFake);
+  CHECK(host.running.empty());
+  // A result that completes later no longer writes.
+  const size_t writes = host.writes.size();
+  host.Complete(0);
+  CHECK(host.writes.size() == writes);
+}
+
+REX_TEST_CASE("A running ZPD counter pairs any number of open queries", "[gpu][occlusion]") {
+  ZpdQueryLifecycle lifecycle;
+  RunningHost host(lifecycle);
+  constexpr u32 kQueries = 72;
+  for (u32 i = 0; i < kQueries; ++i) {
     host.Event(false, 0x10000 + i * 0x40);
+    host.Draw(1);
   }
-  CHECK(lifecycle.GetOpenQueries() == ZpdQueryLifecycle::kMaxOpenQueries);
-  for (u32 i = 0; i < ZpdQueryLifecycle::kMaxOpenQueries; ++i) {
+  CHECK(lifecycle.GetOpenQueries() == kQueries);
+  for (u32 i = 0; i < kQueries; ++i) {
     host.Event(true, 0x80000 + i * 0x40);
   }
   CHECK(lifecycle.GetOpenQueries() == 0);
+  CHECK(lifecycle.GetStats().unpaired_ends == 0);
+  // The last query begun ended after one draw.
+  CHECK(host.Value(0x80000 + (kQueries - 1) * 0x40) - host.Value(0x10000 + (kQueries - 1) * 0x40) ==
+        1);
   CHECK_FALSE(lifecycle.IsActive());
   CHECK(host.running.empty());
   CHECK_FALSE(host.misuse);
