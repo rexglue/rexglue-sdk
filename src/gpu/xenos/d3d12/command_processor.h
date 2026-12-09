@@ -370,6 +370,8 @@ class D3D12CommandProcessor : public CommandProcessor {
     CheckSubmissionFence(submission_current_);
     return submission_completed_ + 1 >= submission_current_;
   }
+  // Marks the device removed once, logging why and reporting the loss to the host.
+  void OnDeviceRemoved(ID3D12Device* device);
   void LogDeviceRemovalDiagnostics(ID3D12Device* device, HRESULT reason);
 
   void UpdateDebugMarkersEnabled();

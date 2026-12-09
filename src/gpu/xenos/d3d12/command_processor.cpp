@@ -3626,6 +3626,12 @@ void D3D12CommandProcessor::EndResolveDownscale() {
 }
 
 void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
+  // Nothing completes after a removal, so queued work is never known to have completed.
+  if (device_removed_) {
+    gpu_completion_queue_.Cancel();
+    return;
+  }
+
   auto wait_for_fence_event = [this]() {
     REX_PROFILE_SCOPE("gpu");
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
@@ -3669,6 +3675,13 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
       wait_for_fence_event();
       submission_completed_ = submission_fence_->GetCompletedValue();
     }
+  }
+  if (submission_completed_ == UINT64_MAX) {
+    // A removed device reports UINT64_MAX as completed, though the GPU never ran the rest.
+    submission_completed_ = submission_completed_before;
+    OnDeviceRemoved(GetD3D12Provider().GetDevice());
+    gpu_completion_queue_.Cancel();
+    return;
   }
   if (submission_completed_ < await_submission) {
     REXGPU_ERROR("Failed to await a submission completion Direct3D 12 fence");
@@ -3731,6 +3744,22 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
   primitive_processor_->CompletedSubmissionUpdated();
 
   texture_cache_->CompletedSubmissionUpdated(submission_completed_);
+}
+
+void D3D12CommandProcessor::OnDeviceRemoved(ID3D12Device* device) {
+  if (device_removed_) {
+    return;
+  }
+  device_removed_ = true;
+  HRESULT device_removed_reason = device->GetDeviceRemovedReason();
+  if (SUCCEEDED(device_removed_reason)) {
+    device_removed_reason = DXGI_ERROR_DEVICE_REMOVED;
+  }
+  LogDeviceRemovalDiagnostics(device, device_removed_reason);
+  if (graphics_system_) {
+    graphics_system_->OnHostGPULossFromAnyThread(device_removed_reason !=
+                                                 DXGI_ERROR_DEVICE_REMOVED);
+  }
 }
 
 void D3D12CommandProcessor::LogDeviceRemovalDiagnostics(ID3D12Device* device, HRESULT reason) {
@@ -3801,14 +3830,8 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
   }
 
   ID3D12Device* device = GetD3D12Provider().GetDevice();
-  HRESULT device_removed_reason = device->GetDeviceRemovedReason();
-  if (FAILED(device_removed_reason)) {
-    device_removed_ = true;
-    LogDeviceRemovalDiagnostics(device, device_removed_reason);
-    if (graphics_system_) {
-      graphics_system_->OnHostGPULossFromAnyThread(device_removed_reason !=
-                                                   DXGI_ERROR_DEVICE_REMOVED);
-    }
+  if (FAILED(device->GetDeviceRemovedReason())) {
+    OnDeviceRemoved(device);
     return false;
   }
 
