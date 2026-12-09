@@ -511,13 +511,14 @@ void SPIRVShaderTranslator::StartTranslation() {
           builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_uint,
                                    "xe_var_rectangle_guest_vertex_index", const_uint_0_);
       // BuiltIn and ArrayStride are valid only in Input and Output storage, so use local arrays.
+      // A nonzero stride gives each array type of its own, not one with an ArrayStride decoration.
       spv::Id type_rectangle_per_vertex_array =
-          builder_->makeArrayType(type_float4, builder_->makeUintConstant(3), 0);
+          builder_->makeArrayType(type_float4, builder_->makeUintConstant(3), sizeof(f32) * 4);
       var_main_rectangle_per_vertex_ =
           builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction,
                                    type_rectangle_per_vertex_array, "xe_var_rectangle_per_vertex");
       spv::Id type_rectangle_distance_array =
-          builder_->makeArrayType(type_float, builder_->makeUintConstant(3), 0);
+          builder_->makeArrayType(type_float, builder_->makeUintConstant(3), sizeof(f32));
       u32 clip_distance_count = shader_modification.GetVertexClipDistanceCount();
       REX_ASSERT(clip_distance_count <= kMaxRectanglePerVertexDistances);
       for (u32 i = 0; i < clip_distance_count; ++i) {
@@ -537,7 +538,7 @@ void SPIRVShaderTranslator::StartTranslation() {
       while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
         interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
         spv::Id type_rectangle_interpolator_array =
-            builder_->makeArrayType(type_float4, builder_->makeUintConstant(3), 0);
+            builder_->makeArrayType(type_float4, builder_->makeUintConstant(3), sizeof(f32) * 4);
         var_main_rectangle_interpolators_[interpolator_index] = builder_->createVariable(
             spv::NoPrecision, spv::StorageClassFunction, type_rectangle_interpolator_array,
             std::format("xe_var_rectangle_interpolator_{}", interpolator_index).c_str());
@@ -1614,8 +1615,8 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
   if (clip_distance_count) {
     REX_ASSERT(features_.clip_distance);
     builder_->addCapability(spv::CapabilityClipDistance);
-    spv::Id type_clip_distance =
-        builder_->makeArrayType(type_float, builder_->makeUintConstant(clip_distance_count), 0);
+    spv::Id type_clip_distance = builder_->makeArrayType(
+        type_float, builder_->makeUintConstant(clip_distance_count), sizeof(f32));
     builder_->addDecoration(type_clip_distance, spv::DecorationArrayStride, sizeof(f32));
     output_per_vertex_member_clip_distance_ = static_cast<u32>(struct_per_vertex_members.size());
     struct_per_vertex_members.push_back(type_clip_distance);
@@ -1624,8 +1625,8 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
   if (cull_distance_count) {
     REX_ASSERT(features_.cull_distance);
     builder_->addCapability(spv::CapabilityCullDistance);
-    spv::Id type_cull_distance =
-        builder_->makeArrayType(type_float, builder_->makeUintConstant(cull_distance_count), 0);
+    spv::Id type_cull_distance = builder_->makeArrayType(
+        type_float, builder_->makeUintConstant(cull_distance_count), sizeof(f32));
     builder_->addDecoration(type_cull_distance, spv::DecorationArrayStride, sizeof(f32));
     output_per_vertex_member_cull_distance_ = static_cast<u32>(struct_per_vertex_members.size());
     struct_per_vertex_members.push_back(type_cull_distance);
