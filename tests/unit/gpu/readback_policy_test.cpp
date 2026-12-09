@@ -522,6 +522,35 @@ REX_TEST_CASE("A staged snapshot is not kept when a later staged entry overlaps 
   REQUIRE(guest == gpu);
 }
 
+REX_TEST_CASE("Staged readback is written before a draw reads its ranges from guest memory",
+              "[gpu][readback][memexport]") {
+  REQUIRE(RangesOverlap(0x10, 0x10, 0x1F, 1));
+  REQUIRE_FALSE(RangesOverlap(0x10, 0x10, 0x20, 1));
+  REQUIRE_FALSE(RangesOverlap(0x10, 0x10, 0x0, 0x10));
+  REQUIRE_FALSE(RangesOverlap(0x10, 0x10, 0x18, 0));
+  REQUIRE(RangesOverlap(0xFFFFFFF0u, 0x10, 0xFFFFFFFFu, 1));
+
+  auto all_valid = [](u32, u32) { return true; };
+  DeferredReadbackQueue queue;
+  REQUIRE_FALSE(queue.MustFlushBeforeGuestRead(0x1000, 0x100, [](u32, u32) { return false; }));
+
+  queue.Stage({1, 1, 0x20, false, true, {{0x1000, 0x10}, {0x3000, 0x10}}});
+  REQUIRE(queue.Overlaps(0x300F, 4));
+  REQUIRE_FALSE(queue.Overlaps(0x2000, 0x1000));
+  // Indices the CPU may read from a staged range.
+  REQUIRE(queue.MustFlushBeforeGuestRead(0x1008, 0x100, all_valid));
+  REQUIRE_FALSE(queue.MustFlushBeforeGuestRead(0x2000, 0x100, all_valid));
+  REQUIRE_FALSE(queue.MustFlushBeforeGuestRead(0, 0, all_valid));
+  // A staged range a CPU write invalidated in GPU memory.
+  std::vector<DeferredRange> checked;
+  REQUIRE(queue.MustFlushBeforeGuestRead(0, 0, [&checked](u32 address, u32 length) {
+    checked.push_back({address, length});
+    return address != 0x3000;
+  }));
+  REQUIRE(checked.size() == 2);
+  REQUIRE(checked[1] == DeferredRange{0x3000, 0x10});
+}
+
 REX_TEST_CASE("Staged readback keys cover every range", "[gpu][readback][memexport]") {
   const DeferredRange a[] = {{0x1000, 0x100}, {0x2000, 0x100}};
   const DeferredRange b[] = {{0x1000, 0x100}, {0x3000, 0x100}};

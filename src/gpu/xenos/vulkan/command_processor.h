@@ -490,6 +490,11 @@ class VulkanCommandProcessor : public CommandProcessor {
   void StageMemexportReadback(u32 total_size, bool changed_bytes, bool awaited);
   /** Awaits the newest staged copy and writes every staged slot to guest memory. */
   void FlushDeferredMemexportReadback();
+  /**
+   * Before a draw or copy, writes the staged output if the draw's indices overlap it or a CPU write
+   * invalidated a staged range, which a request would upload from guest memory.
+   */
+  void FlushDeferredMemexportBeforeGuestRead(const IndexBuffer* index_buffer_info);
 
   void SplitPendingBarrier();
 

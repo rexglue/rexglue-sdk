@@ -298,6 +298,37 @@ class DeferredReadbackQueue {
     });
   }
 
+  /** True when a staged range shares a byte with the range. */
+  bool Overlaps(u32 address, u32 length) const {
+    return std::any_of(entries_.begin(), entries_.end(), [=](const DeferredReadback& entry) {
+      return std::any_of(entry.ranges.begin(), entry.ranges.end(), [=](const DeferredRange& range) {
+        return RangesOverlap(range.address, range.length, address, length);
+      });
+    });
+  }
+
+  /**
+   * True when staged output must reach guest memory before a draw or copy: its indices, which the
+   * CPU may read, overlap a staged range, or is_range_valid(address, length) says a CPU write
+   * invalidated a staged range in GPU memory, so the next request would upload it from guest
+   * memory without the output.
+   */
+  template <typename IsRangeValid>
+  bool MustFlushBeforeGuestRead(u32 index_address, u32 index_length,
+                                IsRangeValid&& is_range_valid) const {
+    if (entries_.empty()) {
+      return false;
+    }
+    if (Overlaps(index_address, index_length)) {
+      return true;
+    }
+    return std::any_of(entries_.begin(), entries_.end(), [&](const DeferredReadback& entry) {
+      return std::any_of(entry.ranges.begin(), entry.ranges.end(), [&](const DeferredRange& range) {
+        return !is_range_valid(range.address, range.length);
+      });
+    });
+  }
+
   /**
    * Stages a slot copy. A key staged again moves to the back, as its slot now holds the newest
    * output, which must win where ranges overlap. It stays awaited if it was.
