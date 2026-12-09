@@ -230,13 +230,13 @@ enum class TextureFormat : u32 {
   k_6_5_5 = 5,
   k_8_8_8_8 = 6,
   k_2_10_10_10 = 7,
-  k_8_A = 8, /**< Sampled as k_8, may hold alpha in resolves. */
-  k_8_B = 9, /**< Sampled as k_8, may hold blue in resolves. */
+  k_8_A = 8, /**< Alias of k_8. */
+  k_8_B = 9, /**< Alias of k_8. */
   k_8_8 = 10,
   k_Cr_Y1_Cb_Y0_REP = 11, /**< Packed unorm YCbCr, Cr Y1 Cb Y0 order. */
   k_Y1_Cr_Y0_Cb_REP = 12, /**< Packed unorm YCbCr, Y1 Cr Y0 Cb order. */
   k_16_16_EDRAM = 13,
-  k_8_8_8_8_A = 14, /**< Resolved and memexported as k_8_8_8_8. */
+  k_8_8_8_8_A = 14, /**< Alias of k_8_8_8_8. */
   k_4_4_4_4 = 15,
   k_10_11_11 = 16,
   k_11_11_10 = 17,
