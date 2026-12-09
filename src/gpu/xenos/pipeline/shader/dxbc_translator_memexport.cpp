@@ -14,6 +14,7 @@
 #include <functional>
 
 #include <rex/assert.h>
+#include <rex/xenos/fetch.h>
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/bit.h>
 
@@ -30,11 +31,16 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
   a_.OpIf(true, dxbc::Src::R(system_temp_memexport_enabled_and_em_written_, dxbc::Src::kXXXX));
 
   {
+    // Z takes all 12 bits of 0x4B0, as draw_state::AddMemExportRanges does.
+    using xenos::kMemExportAddressCheckShifts;
+    using xenos::kMemExportAddressCheckValues;
     u32 address_check_temp = PushSystemTemp();
     a_.OpUShR(dxbc::Dest::R(address_check_temp), dxbc::Src::R(system_temp_memexport_address_),
-              dxbc::Src::LU(30, 23, 23, 23));
+              dxbc::Src::LU(kMemExportAddressCheckShifts[0], kMemExportAddressCheckShifts[1],
+                            kMemExportAddressCheckShifts[2], kMemExportAddressCheckShifts[3]));
     a_.OpIEq(dxbc::Dest::R(address_check_temp), dxbc::Src::R(address_check_temp),
-             dxbc::Src::LU(0x1, 0x96, 0x96, 0x96));
+             dxbc::Src::LU(kMemExportAddressCheckValues[0], kMemExportAddressCheckValues[1],
+                           kMemExportAddressCheckValues[2], kMemExportAddressCheckValues[3]));
     a_.OpAnd(dxbc::Dest::R(address_check_temp, 0b0011), dxbc::Src::R(address_check_temp),
              dxbc::Src::R(address_check_temp, 0b1110));
     a_.OpAnd(dxbc::Dest::R(address_check_temp, 0b0001),

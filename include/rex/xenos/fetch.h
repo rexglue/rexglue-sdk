@@ -382,4 +382,13 @@ union alignas(u32) MemExportStream {
 };
 REX_STATIC_ASSERT_SIZE(MemExportStream, sizeof(u32) * 4);
 
+/**
+ * The eA checks the host shaders make before a memory export: each component shifted right by
+ * the shift must equal the value. X, Z and W are the markers of GPU_MEMEXPORT_STREAM_CONSTANT (Z
+ * takes all 12 bits of 0x4B0, which the XDK says must be 0x4B0), and Y with the index the shader
+ * adds must keep the sign and the exponent of 2^23.
+ */
+inline constexpr u32 kMemExportAddressCheckShifts[4] = {30, 23, 20, 23};
+inline constexpr u32 kMemExportAddressCheckValues[4] = {0x1, 0x96, 0x4B0, 0x96};
+
 }  // namespace rex::xenos

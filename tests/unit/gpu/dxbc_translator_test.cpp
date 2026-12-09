@@ -11,13 +11,16 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <utility>
 #include <vector>
 
 #include <rex/settings_registry.h>
 #include <rex/types.h>
+#include <rex/xenos/fetch.h>
 #include <rex/xenos/state.h>
 
 #include "dxbc_translate_fixture.h"
@@ -191,4 +194,28 @@ REX_TEST_CASE("The DXBC translator stores an unknown eA only when asked",
         translate(SecondMemExportStream::kVectorXYZ, true).size());
   CHECK(translate(SecondMemExportStream::kScalarW, false).size() ==
         translate(SecondMemExportStream::kVectorXYZ, false).size());
+}
+
+REX_TEST_CASE("The DXBC memexport checks all 12 bits of the Z marker of eA",
+              "[gpu][shader][dxbc][memexport]") {
+  XenosOwner settings;
+  const std::vector<u32> ucode =
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant);
+  const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(
+      rex::test::TranslateDXBC(ucode, rex::xenos::ShaderType::kVertex, false, settings));
+  REQUIRE(stats.found);
+  auto has_immediate = [&](std::initializer_list<u32> immediate) {
+    return !std::ranges::search(stats.code, immediate).empty();
+  };
+  CHECK(has_immediate(
+      {rex::xenos::kMemExportAddressCheckShifts[0], rex::xenos::kMemExportAddressCheckShifts[1],
+       rex::xenos::kMemExportAddressCheckShifts[2], rex::xenos::kMemExportAddressCheckShifts[3]}));
+  CHECK(has_immediate(
+      {rex::xenos::kMemExportAddressCheckValues[0], rex::xenos::kMemExportAddressCheckValues[1],
+       rex::xenos::kMemExportAddressCheckValues[2], rex::xenos::kMemExportAddressCheckValues[3]}));
+  CHECK(has_immediate({30, 23, 20, 23}));
+  CHECK(has_immediate({0x1, 0x96, 0x4B0, 0x96}));
+  // The exponent only check of Z.
+  CHECK_FALSE(has_immediate({30, 23, 23, 23}));
+  CHECK_FALSE(has_immediate({0x1, 0x96, 0x96, 0x96}));
 }
