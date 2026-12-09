@@ -94,7 +94,9 @@ PipelineCache::PipelineCache(D3D12CommandProcessor& command_processor,
       render_target_cache_(render_target_cache),
       bindless_resources_used_(bindless_resources_used),
       unknown_memexport_streams_written_(
-          command_processor.GetXenosSettings().memexport_unknown_streams.Get()) {
+          command_processor.GetXenosSettings().memexport_unknown_streams.Get()),
+      memexport_console_conversion_(
+          command_processor.GetXenosSettings().memexport_console_conversion.Get()) {
   const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();
 
   bool edram_rov_used =
@@ -107,6 +109,7 @@ PipelineCache::PipelineCache(D3D12CommandProcessor& command_processor,
       render_target_cache_.IsMSAA2xSupported(), render_target_cache_.GetDrawResolutionScaleX(),
       render_target_cache_.GetDrawResolutionScaleY(), provider.GetGraphicsAnalysis() != nullptr);
   shader_translator_->SetUnknownMemExportStreamsWritten(unknown_memexport_streams_written_);
+  shader_translator_->SetMemExportConsoleConversion(memexport_console_conversion_);
 
   if (edram_rov_used) {
     depth_only_pixel_shader_ = shader_translator_->CreateDepthOnlyPixelShader();
@@ -366,6 +369,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
           render_target_cache_.GetDrawResolutionScaleY(),
           provider.GetGraphicsAnalysis() != nullptr);
       translator.SetUnknownMemExportStreamsWritten(unknown_memexport_streams_written_);
+      translator.SetMemExportConsoleConversion(memexport_console_conversion_);
       IDxbcConverter* dxbc_converter = nullptr;
       IDxcUtils* dxc_utils = nullptr;
       IDxcCompiler* dxc_compiler = nullptr;
