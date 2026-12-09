@@ -630,7 +630,6 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
       REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
       if (!creation_threads_.empty()) {
         new_pipeline->creation.MarkQueued();
-        new_pipeline->creation_pending.store(true, std::memory_order_relaxed);
         {
           std::lock_guard<std::mutex> lock(creation_request_lock_);
           creation_queue_.push(new_pipeline);
@@ -987,15 +986,14 @@ bool PipelineCache::ConfigurePipeline(
   PipelineDescription& description = runtime_description.description;
 
   // A pipeline queued before must not skip a draw that needs it now.
-  auto await_if_queued = [&](const Pipeline& queued) {
-    if (!async_allowed && queued.creation_pending.load(std::memory_order_acquire)) {
+  auto await_if_queued = [&](Pipeline& queued) {
+    if (!skip_allowed || (!async_allowed && xenos_settings.async_expedite.Get())) {
+      AwaitPendingPipeline(&queued);
+    } else if (!async_allowed && queued.creation.IsPending()) {
       AwaitPipelineCreation();
     }
   };
   if (current_pipeline_ != nullptr && current_pipeline_->description.description == description) {
-    if (!skip_allowed) {
-      AwaitPendingPipeline(current_pipeline_);
-    }
     await_if_queued(*current_pipeline_);
     *pipeline_handle_out = current_pipeline_;
     *root_signature_out = current_pipeline_->root_signature.load(std::memory_order_acquire);
@@ -1008,9 +1006,6 @@ bool PipelineCache::ConfigurePipeline(
     Pipeline* found_pipeline = it->second.get();
     if (found_pipeline->description.description == description) {
       REX_PERF_INC("pipeline_cache_hits");
-      if (!skip_allowed) {
-        AwaitPendingPipeline(found_pipeline);
-      }
       await_if_queued(*found_pipeline);
       current_pipeline_ = found_pipeline;
       *pipeline_handle_out = found_pipeline;
@@ -1038,7 +1033,6 @@ bool PipelineCache::ConfigurePipeline(
     new_pipeline->pending_vertex_shader = vertex_shader;
     new_pipeline->pending_pixel_shader = pixel_shader;
     new_pipeline->creation.MarkQueued();
-    new_pipeline->creation_pending.store(true, std::memory_order_relaxed);
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
       creation_queue_.push(new_pipeline);
@@ -2995,7 +2989,6 @@ void PipelineCache::CreationThread(size_t thread_index) {
     }
 
     CreateQueuedPipeline(pipeline_to_create);
-    pipeline_to_create->creation_pending.store(false, std::memory_order_release);
 
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
@@ -3048,7 +3041,6 @@ size_t PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
     }
     FinishAsyncPipelineCreation(pipeline_to_create->creation, creation_request_lock_,
                                 creation_done_cond_);
-    pipeline_to_create->creation_pending.store(false, std::memory_order_release);
   }
   return created_count;
 }

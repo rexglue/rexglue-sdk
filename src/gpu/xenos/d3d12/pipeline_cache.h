@@ -31,6 +31,7 @@
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/shader.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/pipeline_creation_queue.h"
 #include "gpu/xenos/primitive_processor.h"
 #include <rex/xenos/register.h>
 #include <rex/xenos/format.h>
@@ -395,8 +396,6 @@ class PipelineCache {
     PipelineRuntimeDescription description;
     D3D12Shader::D3D12Translation* pending_vertex_shader = nullptr;
     D3D12Shader::D3D12Translation* pending_pixel_shader = nullptr;
-    /** Queued or being created, cleared once the result, even a failure, is stored. */
-    std::atomic<bool> creation_pending{false};
     u8 priority = 0;
     AsyncPipelineCreation creation;
   };
@@ -426,8 +425,7 @@ class PipelineCache {
   std::mutex creation_request_lock_;
   std::condition_variable creation_request_cond_;
   /** Protected with creation_request_lock_, notify_one creation_request_cond_ when set. */
-  std::priority_queue<Pipeline*, std::vector<Pipeline*>, PipelineCreationPriorityComparator>
-      creation_queue_;
+  PipelineCreationQueue<Pipeline*, PipelineCreationPriorityComparator> creation_queue_;
   /**
    * Number of threads creating a pipeline, incremented on dequeue as the completion event must
    * not trigger before this is 0. Protected with creation_request_lock_.
