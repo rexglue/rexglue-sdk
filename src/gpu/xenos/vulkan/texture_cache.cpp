@@ -1657,6 +1657,15 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
         vulkan_texture.GetImage(), gpu::vulkan::objects::BuildSubresourceRange(),
         texture_src_stage_mask, texture_dst_stage_mask, texture_src_access_mask,
         texture_dst_access_mask, texture_old_layout, texture_new_layout);
+  } else {
+    // Orders this copy after an earlier upload to the image in the same submission. The masks
+    // match on both sides, so the barrier must not be skipped as a no-op.
+    command_processor_.PushImageMemoryBarrier(
+        vulkan_texture.GetImage(), gpu::vulkan::objects::BuildSubresourceRange(),
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
   }
   command_processor_.SubmitBarriers(true);
   VkBufferImageCopy* copy_regions = command_buffer.CmdVkCopyBufferToImageEmplace(
