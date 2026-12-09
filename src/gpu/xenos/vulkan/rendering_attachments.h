@@ -55,8 +55,10 @@ inline VkRenderingAttachmentInfo MakeRenderingAttachment(VkImageView view, VkIma
 }
 
 /**
- * Dynamic rendering attachments for a render pass key's depth_and_color_used. Returns the color
- * attachment count; a depth or stencil attachment left zeroed (sType 0) is not used.
+ * Dynamic rendering attachments for a render pass key's depth_and_color_used. The slots match what
+ * the pipelines declare for the key: every color slot below the returned count, and depth and
+ * stencil if bit 0 is set, is a valid attachment, with VK_NULL_HANDLE where no view is bound.
+ * A depth or stencil attachment left zeroed (sType 0) is not used.
  */
 inline u32 BuildRenderingAttachments(u32 depth_and_color_used,
                                      const RenderingAttachmentViews& views,
@@ -66,17 +68,19 @@ inline u32 BuildRenderingAttachments(u32 depth_and_color_used,
                                      VkRenderingAttachmentInfo* stencil_attachment) {
   *depth_attachment = {};
   *stencil_attachment = {};
-  if ((depth_and_color_used & 0b1) && views.depth_stencil != VK_NULL_HANDLE) {
+  if (depth_and_color_used & 0b1) {
     *depth_attachment = MakeRenderingAttachment(views.depth_stencil, depth_layout);
     *stencil_attachment = *depth_attachment;
   }
-  u32 color_attachment_count = 0;
+  u32 color_attachment_count = GetRenderingColorAttachmentCount(depth_and_color_used);
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     color_attachments[i] = {};
-    if ((depth_and_color_used & (1u << (1 + i))) && views.color[i] != VK_NULL_HANDLE) {
-      color_attachments[i] = MakeRenderingAttachment(views.color[i], color_layout);
-      color_attachment_count = i + 1;
+    if (i >= color_attachment_count) {
+      continue;
     }
+    // Unused slots below the count still need a valid structure, with no view.
+    color_attachments[i] = MakeRenderingAttachment(
+        (depth_and_color_used & (1u << (1 + i))) ? views.color[i] : VK_NULL_HANDLE, color_layout);
   }
   return color_attachment_count;
 }

@@ -74,6 +74,7 @@ add_executable(
   gpu/vulkan_shared_memory_usage_test.cpp
   gpu/vulkan_sampler_memo_test.cpp
   gpu/vulkan_device_request_test.cpp
+  gpu/vulkan_rendering_attachments_test.cpp
   gpu/vulkan_binding_benchmark_test.cpp
   gpu/geometry_shader_distances_test.cpp
   gpu/pipeline_storage_test.cpp
