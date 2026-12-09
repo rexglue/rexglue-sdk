@@ -99,6 +99,28 @@ f32 PWLGammaByteToRoundTripLinear(u32 gamma) {
   return std::min((linear + 0.125f) * (1.0f / 1023.0f), 1.0f);
 }
 
+u32 PWLGammaByteToLinearCode(u32 gamma) {
+  gamma &= 0xFF;
+  u32 scale, offset;
+  if (gamma >= 96) {
+    scale = gamma >= 192 ? 8 : 4;
+    offset = gamma >= 192 ? 1024 : 256;
+  } else {
+    scale = gamma >= 64 ? 2 : 1;
+    offset = gamma >= 64 ? 64 : 0;
+  }
+  u32 linear = gamma * scale - offset;
+  return linear + ((linear * scale) >> 10);
+}
+
+u32 LinearCodeToPWLGammaByte(u32 linear) {
+  linear = std::min(linear, u32(1023));
+  if (linear < 128) {
+    return linear < 64 ? linear : (linear + 64) >> 1;
+  }
+  return linear < 512 ? (linear + 256) >> 2 : (linear + 1024) >> 3;
+}
+
 f32 Float7e3To32(u32 f10) {
   f10 &= 0x3FF;
   if (!f10) {
