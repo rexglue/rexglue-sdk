@@ -592,6 +592,19 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OrderReadbackSlotWrite(const ReadbackBuffer& readback, u32 index);
   /** Unmaps a slot and destroys its buffer now or after its last write completes. */
   void RetireReadbackSlot(ReadbackBuffer& readback, u32 index);
+  /**
+   * Records the downscale of the scaled resolve just done into resolve_downscale_buffer_, ready
+   * for transfer reads.
+   *
+   * @param readback_slot The slot the downscale is copied into next, ordered after its last copy,
+   *                      or null.
+   * @param downscaled_length_out The bytes of the whole 1x tiles written.
+   */
+  bool RecordResolveDownscale(u32 written_address, u32 written_length,
+                              const ReadbackBuffer* readback_slot, u32 slot_index,
+                              u32& downscaled_length_out);
+  /** Copies a recorded downscale into shared memory, where an unscaled resolve writes. */
+  void MirrorResolveDownscale(u32 written_address, u32 length);
   /** Makes a memexport readback slot mapped and at least size bytes large. */
   bool AcquireMemexportReadbackSlot(ReadbackBuffer& readback, u32 index, u32 size);
   void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map);
