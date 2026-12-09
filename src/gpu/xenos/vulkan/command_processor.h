@@ -878,6 +878,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkRect2D dynamic_scissor_;
   f32 dynamic_depth_bias_constant_factor_;
   f32 dynamic_depth_bias_slope_factor_;
+  /** Whether the last depth bias used vkCmdSetDepthBias2EXT with force UNORM. */
+  bool dynamic_depth_bias_force_unorm_ = false;
   f32 dynamic_blend_constants_[4];
   /**
    * Front and back stencil values start equal, for portability subset hosts.

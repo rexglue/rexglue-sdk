@@ -130,6 +130,25 @@ constexpr f32 kD3D10PolygonOffsetFactorUnorm24 = static_cast<f32>((UINT32_C(1) <
 constexpr f32 kD3D10PolygonOffsetFactorFloat24 = static_cast<f32>(UINT32_C(1) << (21 + 3));
 
 /**
+ * Returns the factor converting the guest absolute polygon offset to the host constant factor.
+ *
+ * The float24 factor assumes the float32 bias unit of [0.5, 1), which shrinks at lower depths, and
+ * there the [0, 0.5] host range for guest [0, 1] lowers the exponent by itself. With a constant
+ * 2^-24 unit (VK_EXT_depth_bias_control force UNORM, exact), that halving must be applied here.
+ *
+ * @param constant_unit True when the host bias unit is 2^-24 at every depth.
+ * @param full_float24_in_0_to_1 True when host depth stores guest float24 [0, 1] as [0, 0.5].
+ */
+constexpr f32 GetD3D10PolygonOffsetFactor(xenos::DepthRenderTargetFormat depth_format,
+                                          bool constant_unit, bool full_float24_in_0_to_1) {
+  if (depth_format != xenos::DepthRenderTargetFormat::kD24FS8) {
+    return kD3D10PolygonOffsetFactorUnorm24;
+  }
+  return constant_unit && full_float24_in_0_to_1 ? kD3D10PolygonOffsetFactorFloat24 * 0.5f
+                                                 : kD3D10PolygonOffsetFactorFloat24;
+}
+
+/**
  * Converts the guest absolute polygon offset to the host integer polygon offset.
  *
  * The result rounds up, since any used offset must separate primitives in the depth buffer. For

@@ -6593,13 +6593,16 @@ void VulkanCommandProcessor::UpdateDynamicState(
   SetScissor(scissor_rect);
 
   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
+    // Constant 2^-24 bias units keep the guest absolute offset at every float depth.
+    const bool depth_bias_force_unorm =
+        GetVulkanSettings().depth_bias_control.Get() &&
+        GetVulkanDevice()->GetProperties().SupportsExactForceUnormDepthBias();
     f32 depth_bias_constant_factor, depth_bias_slope_factor;
     draw_state::GetPreferredFacePolygonOffset(regs, primitive_polygonal, depth_bias_slope_factor,
                                               depth_bias_constant_factor);
-    depth_bias_constant_factor *=
-        regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format == xenos::DepthRenderTargetFormat::kD24S8
-            ? draw_state::kD3D10PolygonOffsetFactorUnorm24
-            : draw_state::kD3D10PolygonOffsetFactorFloat24;
+    // Host render targets always store guest float24 [0, 1] as [0, 0.5].
+    depth_bias_constant_factor *= draw_state::GetD3D10PolygonOffsetFactor(
+        regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format, depth_bias_force_unorm, true);
     // Non square resolution scaling takes the max scale, as extra bias beats Z fighting.
     depth_bias_slope_factor *=
         xenos::kPolygonOffsetScaleSubpixelUnit *
@@ -6609,11 +6612,19 @@ void VulkanCommandProcessor::UpdateDynamicState(
                                          std::bit_cast<u32>(depth_bias_constant_factor);
     dynamic_depth_bias_update_needed_ |= std::bit_cast<u32>(dynamic_depth_bias_slope_factor_) !=
                                          std::bit_cast<u32>(depth_bias_slope_factor);
+    dynamic_depth_bias_update_needed_ |= dynamic_depth_bias_force_unorm_ != depth_bias_force_unorm;
     if (dynamic_depth_bias_update_needed_) {
       dynamic_depth_bias_constant_factor_ = depth_bias_constant_factor;
       dynamic_depth_bias_slope_factor_ = depth_bias_slope_factor;
-      deferred_command_buffer_.CmdVkSetDepthBias(dynamic_depth_bias_constant_factor_, 0.0f,
-                                                 dynamic_depth_bias_slope_factor_);
+      dynamic_depth_bias_force_unorm_ = depth_bias_force_unorm;
+      if (depth_bias_force_unorm) {
+        deferred_command_buffer_.CmdVkSetDepthBias2EXT(
+            dynamic_depth_bias_constant_factor_, 0.0f, dynamic_depth_bias_slope_factor_,
+            VK_DEPTH_BIAS_REPRESENTATION_LEAST_REPRESENTABLE_VALUE_FORCE_UNORM_EXT, true);
+      } else {
+        deferred_command_buffer_.CmdVkSetDepthBias(dynamic_depth_bias_constant_factor_, 0.0f,
+                                                   dynamic_depth_bias_slope_factor_);
+      }
       dynamic_depth_bias_update_needed_ = false;
     }
 
