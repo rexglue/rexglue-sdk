@@ -18,6 +18,7 @@
 using rex::u32;
 using rex::gpu::SPIRVBuilder;
 using rex::gpu::vulkan::BuildPrimitiveCullCondition;
+using rex::gpu::vulkan::GetGeometryShaderDistanceCounts;
 
 namespace {
 
@@ -77,4 +78,37 @@ REX_TEST_CASE(
   // Single distance: negative at every vertex, and not.
   CHECK(IsCulled({{true, true, true, true}}));
   CHECK_FALSE(IsCulled({{true, false, true, true}}));
+}
+
+REX_TEST_CASE("Vulkan point list geometry shaders recalculate user plane distances by ps_ucp_mode",
+              "[gpu][vulkan]") {
+  // Cull mode with the vertex kill distance after the 3 user planes.
+  auto counts = GetGeometryShaderDistanceCounts(true, 3, true, true, 3);
+  CHECK(counts.clip_distance_count == 0);
+  CHECK(counts.user_cull_distance_count == 3);
+  CHECK(counts.cull_distance_count == 4);
+  CHECK(counts.point_recalculate_cull_distances);
+  CHECK_FALSE(counts.point_recalculate_clip_distances);
+  CHECK_FALSE(
+      GetGeometryShaderDistanceCounts(true, 3, true, true, 2).point_recalculate_cull_distances);
+
+  // Clip mode: only the vertex kill distance is a cull distance.
+  counts = GetGeometryShaderDistanceCounts(true, 2, false, true, 2);
+  CHECK(counts.clip_distance_count == 2);
+  CHECK(counts.user_cull_distance_count == 0);
+  CHECK(counts.cull_distance_count == 1);
+  CHECK(counts.point_recalculate_clip_distances);
+  CHECK_FALSE(counts.point_recalculate_cull_distances);
+  CHECK_FALSE(
+      GetGeometryShaderDistanceCounts(true, 2, false, true, 1).point_recalculate_clip_distances);
+
+  // No vertex kill distance.
+  CHECK(GetGeometryShaderDistanceCounts(true, 2, false, false, 0).cull_distance_count == 0);
+
+  // Rectangle lists in clip mode never recalculate.
+  counts = GetGeometryShaderDistanceCounts(false, 2, false, true, 3);
+  CHECK(counts.clip_distance_count == 2);
+  CHECK(counts.cull_distance_count == 1);
+  CHECK_FALSE(counts.point_recalculate_clip_distances);
+  CHECK_FALSE(counts.point_recalculate_cull_distances);
 }

@@ -1524,17 +1524,14 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
       REX_UNHANDLED_CASE(key.type);
   }
 
-  u32 clip_distance_count = key.user_clip_plane_cull ? 0 : key.user_clip_plane_count;
-  u32 point_user_cull_distance_count =
-      key.type == PipelineGeometryShader::kPointList && key.user_clip_plane_cull
-          ? key.user_clip_plane_count
-          : 0;
-  u32 cull_distance_count = point_user_cull_distance_count + key.has_vertex_kill_and;
-  bool point_recalculate_clip_distances = key.type == PipelineGeometryShader::kPointList &&
-                                          clip_distance_count && key.point_ps_ucp_mode >= 2;
-  bool point_recalculate_cull_distances = key.type == PipelineGeometryShader::kPointList &&
-                                          point_user_cull_distance_count &&
-                                          key.point_ps_ucp_mode >= 3;
+  const GeometryShaderDistanceCounts distance_counts = GetGeometryShaderDistanceCounts(
+      key.type == PipelineGeometryShader::kPointList, key.user_clip_plane_count,
+      key.user_clip_plane_cull != 0, key.has_vertex_kill_and != 0, key.point_ps_ucp_mode);
+  u32 clip_distance_count = distance_counts.clip_distance_count;
+  u32 point_user_cull_distance_count = distance_counts.user_cull_distance_count;
+  u32 cull_distance_count = distance_counts.cull_distance_count;
+  bool point_recalculate_clip_distances = distance_counts.point_recalculate_clip_distances;
+  bool point_recalculate_cull_distances = distance_counts.point_recalculate_cull_distances;
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Properties& device_properties = vulkan_device->GetProperties();

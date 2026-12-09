@@ -15,6 +15,33 @@
 
 namespace rex::gpu::vulkan {
 
+/** Clip and cull distances of a built-in geometry shader, matching the vertex shader output. */
+struct GeometryShaderDistanceCounts {
+  u32 clip_distance_count;
+  /** User clip plane cull distances, which come first in the cull distance array. */
+  u32 user_cull_distance_count;
+  u32 cull_distance_count;
+  /** Point lists that compute the user plane distances per expanded vertex (ps_ucp_mode). */
+  bool point_recalculate_clip_distances;
+  bool point_recalculate_cull_distances;
+};
+
+constexpr GeometryShaderDistanceCounts GetGeometryShaderDistanceCounts(bool point_list,
+                                                                       u32 user_clip_plane_count,
+                                                                       bool user_clip_plane_cull,
+                                                                       bool vertex_kill_and,
+                                                                       u32 point_ps_ucp_mode) {
+  GeometryShaderDistanceCounts counts = {};
+  counts.clip_distance_count = user_clip_plane_cull ? 0 : user_clip_plane_count;
+  counts.user_cull_distance_count = point_list && user_clip_plane_cull ? user_clip_plane_count : 0;
+  counts.cull_distance_count = counts.user_cull_distance_count + u32(vertex_kill_and);
+  counts.point_recalculate_clip_distances =
+      point_list && counts.clip_distance_count && point_ps_ucp_mode >= 2;
+  counts.point_recalculate_cull_distances =
+      point_list && counts.user_cull_distance_count && point_ps_ucp_mode >= 3;
+  return counts;
+}
+
 /**
  * Builds the bool condition for culling a primitive by its input cull distances
  * [distance_first, distance_end) over vertex_count vertices: any one distance negative at every
