@@ -944,11 +944,13 @@ void PrimitiveProcessor::CacheTransaction::Commit() {
 
   std::lock_guard<std::mutex> cache_lock(processor_.cache_mutex_);
 
+  // A write during the conversion zeroed the pending size, so the result is not stored.
+  const bool written = !processor_.cache_pending_size_bytes_;
   processor_.cache_pending_base_ = 0;
   processor_.cache_pending_size_bytes_ = 0;
   committed_ = true;
 
-  if (result_type_ == ResultType::kNewSet) {
+  if (result_type_ == ResultType::kNewSet && !written) {
     const bool from_free_list = processor_.cache_bucket_free_first_entry_ != SIZE_MAX;
     size_t new_entry_index;
     if (from_free_list) {
@@ -1022,6 +1024,10 @@ PhysicalRange PrimitiveProcessor::OnPhysicalWrite(PhysicalRange range, bool exac
   u32 bucket_l2_bits_index_first = bucket_index_first >> 12;
   u32 bucket_l2_bits_index_last = bucket_index_last >> 12;
   std::lock_guard<std::mutex> cache_lock(cache_mutex_);
+  if (cache_pending_size_bytes_ && cache_pending_base_ < physical_address_end &&
+      cache_pending_base_ + cache_pending_size_bytes_ > physical_address_start) {
+    cache_pending_size_bytes_ = 0;
+  }
   for (u32 bucket_l2_bits_index = bucket_l2_bits_index_first;
        bucket_l2_bits_index <= bucket_l2_bits_index_last; ++bucket_l2_bits_index) {
     u64 bucket_l2_bits_mask = UINT64_MAX;

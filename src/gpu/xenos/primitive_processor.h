@@ -589,7 +589,10 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
    * processor, read by the invalidation callback.
    */
   u32 cache_pending_base_ = 0;
-  /** 0 outside a cache transaction, or while the transaction has an existing entry. */
+  /**
+   * 0 outside a cache transaction, while the transaction has an existing entry, or after a write
+   * overlapped it.
+   */
   u32 cache_pending_size_bytes_ = 0;
   // Modified by both the processor and the invalidation callback.
   size_t cache_bucket_free_first_entry_ = SIZE_MAX;
