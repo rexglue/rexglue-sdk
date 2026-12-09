@@ -400,6 +400,14 @@ REX_TEST_CASE("A mask of the index register bounds a jump table", "[codegen]") {
                            kLiR3One, kBlr, kLiR3Two, kBlr}) == 4);
 }
 
+REX_TEST_CASE("The index register of a jump table is not traced past a write to it", "[codegen]") {
+  constexpr u32 kSlwiR3R4By2 = 0x5483103A;
+  constexpr u32 kOriR3R5One = 0x60A30001;
+  CHECK(CountTableTargets({kSlwiR3R4By2, kOriR3R5One, LisR11(At(8)), AddiR11(At(8)), kSlwiR10R3By2,
+                           kLwzxR10R11R10, kMtctrR10, kBctr, At(10), At(12), kLiR3One, kBlr,
+                           kLiR3Two, kBlr}) == 2);
+}
+
 REX_TEST_CASE("A compare used by an equality branch does not bound a jump table", "[codegen]") {
   CHECK(CountTableTargets({kCmplwiCR6R3, kBeqCR6 | 56, LisR11(At(8)), AddiR11(At(8)), kSlwiR10R3By2,
                            kLwzxR10R11R10, kMtctrR10, kBctr, At(11), At(13), At(15), kLiR3One, kBlr,

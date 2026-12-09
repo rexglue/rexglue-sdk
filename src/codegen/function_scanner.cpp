@@ -536,27 +536,7 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
     }
 
     if (found_load && index_reg != 0xFF) {
-      u8 dest_reg = 0xFF;
-
-      if (insn->opcode == Opcode::rlwinm) {
-        dest_reg = insn->M.RA;
-      } else if (insn->opcode == Opcode::srawi || insn->opcode == Opcode::sraw ||
-                 insn->opcode == Opcode::srw || insn->opcode == Opcode::slw ||
-                 insn->opcode == Opcode::or_ || insn->opcode == Opcode::and_ ||
-                 insn->opcode == Opcode::xor_ || insn->opcode == Opcode::mr) {
-        dest_reg = insn->X.RA;
-      } else if (insn->opcode == Opcode::lbz || insn->opcode == Opcode::lhz ||
-                 insn->opcode == Opcode::lwz || insn->opcode == Opcode::li ||
-                 insn->opcode == Opcode::lis || insn->opcode == Opcode::addi) {
-        dest_reg = insn->D.RT;
-      } else if (insn->opcode == Opcode::lbzx || insn->opcode == Opcode::lhzx ||
-                 insn->opcode == Opcode::lwzx) {
-        dest_reg = insn->X.RT;
-      } else if (insn->opcode == Opcode::add || insn->opcode == Opcode::subf) {
-        dest_reg = insn->XO.RT;
-      }
-
-      if (dest_reg == index_reg) {
+      if (GetRegisterEffects(*insn).gpr_def & (1u << index_reg)) {
         if (insn->opcode == Opcode::rlwinm) {
           u8 sh = insn->M.SH;
           u8 mb = insn->M.MB;
