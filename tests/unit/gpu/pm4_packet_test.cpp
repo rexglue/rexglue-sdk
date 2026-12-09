@@ -12,6 +12,7 @@
 #include "rex_test.h"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <thread>
 #include <utility>
@@ -39,6 +40,12 @@ rex::u32 GetNative(rex::kernel::GuestAddressSpace& memory, rex::u32 physical) {
   return *memory.TranslatePhysical<const volatile rex::u32*>(physical);
 }
 
+// Pairs with the CP thread's release store so later plain reads see its writes.
+rex::u32 GetNativeAcquire(rex::kernel::GuestAddressSpace& memory, rex::u32 physical) {
+  return std::atomic_ref<rex::u32>(*memory.TranslatePhysical<rex::u32*>(physical))
+      .load(std::memory_order_acquire);
+}
+
 // Runs the packets from the primary ring, then a MEM_WRITE of kDoneMarker to
 // done_address. Returns whether the marker landed, which needs every packet
 // before it to be handled.
@@ -54,11 +61,11 @@ bool RunRing(rex::gpu::null::NullXenosGraphicsDriver& driver,
   driver.WriteRegister(kWritePointerRegister, static_cast<rex::u32>(packets.size()));
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  while (GetNative(memory, done_address) != kDoneMarker &&
+  while (GetNativeAcquire(memory, done_address) != kDoneMarker &&
          std::chrono::steady_clock::now() < deadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-  return GetNative(memory, done_address) == kDoneMarker;
+  return GetNativeAcquire(memory, done_address) == kDoneMarker;
 }
 
 }  // namespace
