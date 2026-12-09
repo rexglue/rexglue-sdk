@@ -546,13 +546,23 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
     }
     a_.OpBreak();
 
+    // Xenos float16 has the extended range only with float16_extended_range.
+    auto f32_to_f16 = [&](u32 em, u32 components) {
+      if (float16_extended_range_) {
+        Float32ToF16ExtendedRange(em, em, components);
+      } else {
+        a_.OpF32ToF16(dxbc::Dest::R(em, components),
+                      dxbc::Src::R(em, components == 0b0001 ? dxbc::Src::kXXXX : dxbc::Src::kXYZW));
+      }
+    };
+
     a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::ColorFormat::k_16_FLOAT)));
     {
       em_remaining = export_em;
       while (rex::bit_scan_forward(em_remaining, &em_index)) {
         em_remaining &= ~(static_cast<u8>(1) << em_index);
         u32 em = system_temps_memexport_data_[em_index];
-        a_.OpF32ToF16(dxbc::Dest::R(em, 0b0001), dxbc::Src::R(em, dxbc::Src::kXXXX));
+        f32_to_f16(em, 0b0001);
       }
       a_.OpMov(element_size_dest, dxbc::Src::LU(1));
     }
@@ -564,7 +574,7 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
       while (rex::bit_scan_forward(em_remaining, &em_index)) {
         em_remaining &= ~(static_cast<u8>(1) << em_index);
         u32 em = system_temps_memexport_data_[em_index];
-        a_.OpF32ToF16(dxbc::Dest::R(em, 0b0011), dxbc::Src::R(em));
+        f32_to_f16(em, 0b0011);
         a_.OpBFI(dxbc::Dest::R(em, 0b0001), dxbc::Src::LU(16), dxbc::Src::LU(16),
                  dxbc::Src::R(em, dxbc::Src::kYYYY), dxbc::Src::R(em, dxbc::Src::kXXXX));
       }
@@ -578,7 +588,7 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
       while (rex::bit_scan_forward(em_remaining, &em_index)) {
         em_remaining &= ~(static_cast<u8>(1) << em_index);
         u32 em = system_temps_memexport_data_[em_index];
-        a_.OpF32ToF16(dxbc::Dest::R(em), dxbc::Src::R(em));
+        f32_to_f16(em, 0b1111);
         a_.OpBFI(dxbc::Dest::R(em, 0b0011), dxbc::Src::LU(16), dxbc::Src::LU(16),
                  dxbc::Src::R(em, 0b1101), dxbc::Src::R(em, 0b1000));
       }
