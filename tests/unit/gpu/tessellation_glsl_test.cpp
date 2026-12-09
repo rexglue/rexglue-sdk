@@ -13,10 +13,14 @@
 #include <bit>
 #include <format>
 #include <string>
+#include <vector>
 
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/vulkan/tessellation_glsl.h"
 #include <rex/xenos/format.h>
+
+#include "shader_translate_helpers.h"
+#include "ucode_corpus.h"
 
 using rex::gpu::Shader;
 using rex::gpu::SPIRVShaderTranslator;
@@ -111,4 +115,80 @@ REX_TEST_CASE("the adaptive tessellation vertex shader reads the edge factor as 
   // The indexed shader still converts an integer control point index.
   CHECK(GetTessellationIndexedVertexShaderGLSL().find("xe_out_value = float(value);") !=
         std::string::npos);
+}
+
+namespace {
+
+// The spacing execution modes (SpacingEqual 1 to SpacingFractionalOdd 3) of a SPIR-V module.
+std::vector<u32> GetSpirvSpacingModes(const std::vector<u32>& words) {
+  std::vector<u32> modes;
+  for (size_t i = 5; i < words.size();) {
+    const u32 word_count = words[i] >> 16;
+    if (!word_count) {
+      break;
+    }
+    // OpExecutionMode.
+    if ((words[i] & 0xFFFFu) == 16 && word_count >= 3 && words[i + 2] >= 1 && words[i + 2] <= 3) {
+      modes.push_back(words[i + 2]);
+    }
+    i += word_count;
+  }
+  return modes;
+}
+
+std::vector<u32> TranslateDomainShaderSpacing(Shader::HostVertexShaderType host_vertex_shader_type,
+                                              rex::xenos::TessellationMode tessellation_mode) {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  options.edit_modification = [&](SPIRVShaderTranslator::Modification& modification) {
+    modification.vertex.host_vertex_shader_type = host_vertex_shader_type;
+    modification.vertex.tessellation_mode = static_cast<u32>(tessellation_mode);
+  };
+  return GetSpirvSpacingModes(
+      rex::test::TranslateSPIRV(rex::test::BuildVertexUcode(4, 1), options));
+}
+
+}  // namespace
+
+REX_TEST_CASE("the vulkan domain shader spacing follows the guest tessellation mode",
+              "[gpu][tessellation]") {
+  using HostType = Shader::HostVertexShaderType;
+  using rex::xenos::TessellationMode;
+  constexpr u32 kSpacingEqual = 1;
+  constexpr u32 kSpacingFractionalEven = 2;
+  for (HostType type : {HostType::kTriangleDomainCPIndexed, HostType::kTriangleDomainPatchIndexed,
+                        HostType::kQuadDomainCPIndexed, HostType::kQuadDomainPatchIndexed}) {
+    CAPTURE(static_cast<int>(type));
+    // Discrete is integer spacing of a whole factor, continuous adds segments in even pairs.
+    CHECK(TranslateDomainShaderSpacing(type, TessellationMode::kDiscrete) ==
+          std::vector<u32>{kSpacingEqual});
+    CHECK(TranslateDomainShaderSpacing(type, TessellationMode::kContinuous) ==
+          std::vector<u32>{kSpacingFractionalEven});
+  }
+  for (HostType type : {HostType::kTriangleDomainPatchIndexed, HostType::kQuadDomainPatchIndexed}) {
+    CAPTURE(static_cast<int>(type));
+    CHECK(TranslateDomainShaderSpacing(type, TessellationMode::kAdaptive) ==
+          std::vector<u32>{kSpacingFractionalEven});
+  }
+}
+
+REX_TEST_CASE("the discrete and continuous control shaders use the factor range maximum",
+              "[gpu][tessellation]") {
+  using rex::xenos::TessellationMode;
+  for (TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
+    CAPTURE(static_cast<int>(mode));
+    const std::string triangle = GetTessellationControlShaderGLSL(
+        Shader::HostVertexShaderType::kTriangleDomainCPIndexed, mode, 3, 3);
+    CHECK(triangle.find("float tessellation_factor = "
+                        "xe_system_cbuffer.xe_tessellation_factor_range_max;") !=
+          std::string::npos);
+    CHECK(triangle.find("gl_TessLevelInner[0] = tessellation_factor;") != std::string::npos);
+    const std::string quad = GetTessellationControlShaderGLSL(
+        Shader::HostVertexShaderType::kQuadDomainCPIndexed, mode, 4, 4);
+    CHECK(quad.find("gl_TessLevelOuter[3] = tessellation_factor;") != std::string::npos);
+    CHECK(quad.find("gl_TessLevelInner[1] = tessellation_factor;") != std::string::npos);
+    // Spacing is declared by the domain shader only.
+    CHECK(triangle.find("equal_spacing") == std::string::npos);
+    CHECK(triangle.find("fractional_even_spacing") == std::string::npos);
+  }
 }
