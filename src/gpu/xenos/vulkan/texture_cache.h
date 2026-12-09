@@ -170,6 +170,13 @@ class VulkanTextureCache final : public TextureCache {
   void UpdateHostTextureBindings(u32 fetch_constant_mask) override;
 
  private:
+  class VulkanTexture;
+  /** Loads levels level_first to level_last, 0 being the base. */
+  bool LoadHostTextureLevelsFromResidentMemory(VulkanTexture& texture, u32 level_first,
+                                               u32 level_last);
+  /** Blits mips level_first to the last from the levels above them, leaving a transfer target. */
+  void GenerateScaledMips(VulkanTexture& texture, u32 level_first);
+
   enum LoadDescriptorSetIndex : u8 {
     kLoadDescriptorSetIndexDestination,
     kLoadDescriptorSetIndexSource,
@@ -223,6 +230,14 @@ class VulkanTextureCache final : public TextureCache {
       Usage old_usage = usage_;
       usage_ = new_usage;
       return old_usage;
+    }
+
+    /** Whether the image can blit its mips from the base, and the filter for it. */
+    bool CanGenerateScaledMips() const { return can_generate_scaled_mips_; }
+    VkFilter GetScaledMipFilter() const { return scaled_mip_filter_; }
+    void SetScaledMipGeneration(VkFilter filter) {
+      can_generate_scaled_mips_ = true;
+      scaled_mip_filter_ = filter;
     }
 
     VkImageView GetView(bool is_signed, u32 host_swizzle, bool is_array = true);
@@ -279,6 +294,8 @@ class VulkanTextureCache final : public TextureCache {
     VmaAllocation allocation_;
 
     Usage usage_ = Usage::kUndefined;
+    bool can_generate_scaled_mips_ = false;
+    VkFilter scaled_mip_filter_ = VK_FILTER_NEAREST;
 
     std::unordered_map<ViewKey, VkImageView, ViewKey::Hasher> views_;
     std::unique_ptr<VulkanTexture> texture_3d_as_2d_;
