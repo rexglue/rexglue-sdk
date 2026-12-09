@@ -5,7 +5,14 @@
  * Copyright 2025 Ben Vanik. All rights reserved.                             *
  * Released under the BSD license - see LICENSE in the root for more details. *
  ******************************************************************************
+ *
+ * @modified    Rien Gupta, 2026 - Read the group-packed resolution-scaled layout
  */
+
+// vulkan_spirv/resolve_downscale_cs.h is built with
+// glslangValidator <this file> -DXESL_LANGUAGE_GLSL=1 -S comp -o a.spv -V
+// spirv-opt -O a.spv -o b.spv
+// spirv-remap --do-everything -i b.spv -o <dir>
 
 #version 460
 
@@ -17,6 +24,57 @@
 // When xe_downscale_half_pixel_offset is set, samples from (scale/2, scale/2)
 // within each block to compensate for the half-pixel offset becoming a
 // full-pixel offset at higher resolutions.
+//
+// The scaled data is not a flat scale_x * scale_y expansion of each texel. Each
+// guest group (the low 7 bits of a tiled address, 6 for 64bpp) holds
+// scale_x * scale_y host groups, column-major, with row-major blocks in each.
+// GetResolveDownscaleSourceOffset in pipeline/texture/resolve_downscale.h is
+// the same calculation.
+
+// Offset in the scaled data of a tile of the kept sample of the 1x block at
+// tile-relative byte tile_rel_bytes.
+uint XeDownscaleSourceOffset(uint tile_rel_bytes, uint pixel_size_log2,
+                             uint scale_x, uint scale_y, uint sample_x,
+                             uint sample_y) {
+  uint group_size_log2 = pixel_size_log2 <= 2u ? 7u : 6u;
+  uint group_index = tile_rel_bytes >> group_size_log2;
+  uint block_index =
+      (tile_rel_bytes & ((1u << group_size_log2) - 1u)) >> pixel_size_log2;
+  uint px;
+  uint py;
+  if (pixel_size_log2 == 0u) {
+    // X0 X1 X2 Y1 Y0 Y2 X3.
+    px = (block_index & 7u) | (((block_index >> 6u) & 1u) << 3u);
+    py = ((block_index >> 4u) & 1u) | (((block_index >> 3u) & 1u) << 1u) |
+         (((block_index >> 5u) & 1u) << 2u);
+  } else if (pixel_size_log2 == 1u) {
+    // X0 X1 X2 Y0 Y1 X3.
+    px = (block_index & 7u) | (((block_index >> 5u) & 1u) << 3u);
+    py = (block_index >> 3u) & 3u;
+  } else if (pixel_size_log2 == 2u) {
+    // X0 X1 Y0 X2 X3.
+    px = (block_index & 3u) | (((block_index >> 3u) & 3u) << 2u);
+    py = (block_index >> 2u) & 1u;
+  } else {
+    // X0 Y0 X1.
+    px = (block_index & 1u) | (((block_index >> 2u) & 1u) << 1u);
+    py = (block_index >> 1u) & 1u;
+  }
+  uint group_blocks_x_log2 =
+      pixel_size_log2 >= 3u ? 5u - pixel_size_log2 : 4u;
+  uint group_blocks_y_log2 = 3u - min(pixel_size_log2, 2u);
+  uint host_x = px * scale_x + sample_x;
+  uint host_y = py * scale_y + sample_y;
+  uint host_group_index = (host_x >> group_blocks_x_log2) * scale_y +
+                          (host_y >> group_blocks_y_log2);
+  uint group_width_bytes_log2 = group_blocks_x_log2 + pixel_size_log2;
+  uint offset_in_group =
+      (host_group_index << (group_width_bytes_log2 + group_blocks_y_log2)) |
+      ((host_y & ((1u << group_blocks_y_log2) - 1u)) << group_width_bytes_log2) |
+      ((host_x & ((1u << group_blocks_x_log2) - 1u)) << pixel_size_log2);
+  return ((group_index * scale_x * scale_y) << group_size_log2) +
+         offset_in_group;
+}
 
 layout(local_size_x = 32, local_size_y = 32, local_size_z = 1) in;
 
@@ -64,25 +122,24 @@ void main() {
   uint scale_xy = xe_downscale_scale_x * xe_downscale_scale_y;
   uint tile_size_scaled = tile_size_1x * scale_xy;
 
-  // Compute offset within each scaled block to sample from.
-  // Without half-pixel correction: sample from (0, 0) = linear offset 0.
-  // With half-pixel correction: sample from (scale/2, scale/2) to compensate
-  // for the D3D9-style half-pixel offset shifting content by (N/2, N/2) pixels
-  // at Nx resolution.
-  uint block_sample_offset = 0u;
+  // Sample to keep in each scaled block: (0, 0), or (scale/2, scale/2) to
+  // compensate for the D3D9-style half-pixel offset shifting content by
+  // (N/2, N/2) pixels at Nx resolution.
+  uint sample_x = 0u;
+  uint sample_y = 0u;
   if (xe_downscale_half_pixel_offset != 0u && scale_xy > 1u) {
-    uint offset_x = xe_downscale_scale_x >> 1u;
-    uint offset_y = xe_downscale_scale_y >> 1u;
-    block_sample_offset = offset_x + offset_y * xe_downscale_scale_x;
+    sample_x = xe_downscale_scale_x >> 1u;
+    sample_y = xe_downscale_scale_y >> 1u;
   }
 
-  // Source offset: base of the scaled block plus offset within block
-  // Add source_offset_bytes to handle buffer-relative addressing
-  // This must be done before division to preserve sub-dword byte position
-  uint src_byte_offset = xe_downscale_source_offset_bytes +
-                         tile_index * tile_size_scaled +
-                         pixel_index * pixel_size * scale_xy +
-                         block_sample_offset * pixel_size;
+  // Add source_offset_bytes to handle buffer-relative addressing. This must be
+  // done before division to preserve sub-dword byte position.
+  uint src_byte_offset =
+      xe_downscale_source_offset_bytes + tile_index * tile_size_scaled +
+      XeDownscaleSourceOffset(pixel_index * pixel_size,
+                              xe_downscale_pixel_size_log2,
+                              xe_downscale_scale_x, xe_downscale_scale_y,
+                              sample_x, sample_y);
   uint src_offset = src_byte_offset >> 2u;
 
   // Destination offset in 1x buffer
