@@ -410,6 +410,17 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool UpdateBindings(const D3D12Shader* vertex_shader, const D3D12Shader* pixel_shader,
                       ID3D12RootSignature* root_signature, bool shared_memory_is_uav);
   bool IssueCopyReadbackResolvePath();
+  /**
+   * Records the downscale of the scaled resolve just done into resolve_downscale_buffer_, left a
+   * copy source until EndResolveDownscale.
+   *
+   * @param downscaled_length_out The bytes of the whole 1x tiles written.
+   */
+  bool RecordResolveDownscale(u32 written_address, u32 written_length, u32& downscaled_length_out);
+  /** Copies a recorded downscale into shared memory, where an unscaled resolve writes. */
+  void MirrorResolveDownscale(u32 written_address, u32 length);
+  /** Returns the downscale buffer and the scaled resolve range to unordered access. */
+  void EndResolveDownscale();
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
   /**
