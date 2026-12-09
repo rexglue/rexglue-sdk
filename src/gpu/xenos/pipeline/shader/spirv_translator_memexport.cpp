@@ -20,6 +20,7 @@
 
 #include <rex/assert.h>
 #include <rex/xenos/ucode.h>
+#include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/bit.h>
 
@@ -625,11 +626,15 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
               const_int_0_, builder_->makeIntConstant(xenos::ucode::kMaxMemExportElementCount))));
 
   spv::Id const_uint_2 = builder_->makeUintConstant(2);
+  // The base is masked to physical memory, which the mirrors above 512 MB map to.
   spv::Id em0_address_bytes = builder_->createBinOp(
       spv::OpIAdd, type_uint,
-      builder_->createBinOp(spv::OpShiftLeftLogical, type_uint,
-                            builder_->createCompositeExtract(ea_vector, type_uint, 0),
-                            const_uint_2),
+      builder_->createBinOp(
+          spv::OpBitwiseAnd, type_uint,
+          builder_->createBinOp(spv::OpShiftLeftLogical, type_uint,
+                                builder_->createCompositeExtract(ea_vector, type_uint, 0),
+                                const_uint_2),
+          builder_->makeUintConstant(kPhysicalAddressMask)),
       builder_->createBinOp(spv::OpShiftLeftLogical, type_uint, em0_index, element_bytes_log2));
 
   auto store_needed_em = [&]<std::invocable<u32> F>(F&& fn) {

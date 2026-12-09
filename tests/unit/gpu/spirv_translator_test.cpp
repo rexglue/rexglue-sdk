@@ -1626,3 +1626,55 @@ REX_TEST_CASE("The SPIR-V memexport checks all 12 bits of the Z marker of eA",
   CHECK_FALSE(uint4_constants.contains({30, 23, 23, 23}));
   CHECK_FALSE(uint4_constants.contains({0x1, 0x96, 0x96, 0x96}));
 }
+
+namespace {
+
+/** The uint constants that are an operand of an OpBitwiseAnd in the module. */
+std::set<u32> SPIRVAndMasks(const std::vector<u32>& words) {
+  constexpr u32 kOpTypeInt = 21;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpBitwiseAnd = 199;
+  std::set<u32> uint_types;
+  std::unordered_map<u32, u32> uint_constants;
+  std::set<u32> masks;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpTypeInt && words[i + 2] == 32 && words[i + 3] == 0) {
+      uint_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && count == 4 && uint_types.contains(words[i + 1])) {
+      uint_constants[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpBitwiseAnd && count == 5) {
+      for (u32 operand = 3; operand < 5; ++operand) {
+        const auto constant = uint_constants.find(words[i + operand]);
+        if (constant != uint_constants.end()) {
+          masks.insert(constant->second);
+        }
+      }
+    }
+    i += count;
+  }
+  return masks;
+}
+
+}  // namespace
+
+REX_TEST_CASE("The SPIR-V vertex fetch masks the buffer base to physical memory", "[gpu][shader]") {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  const std::set<u32> masks =
+      SPIRVAndMasks(rex::test::TranslateSPIRV(rex::test::BuildVertexUcode(1, 0), options));
+  CHECK(masks.contains(0x1FFFFFFFu >> 2));
+}
+
+REX_TEST_CASE("The SPIR-V memexport masks the stream base to physical memory",
+              "[gpu][shader][memexport]") {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  const std::set<u32> masks = SPIRVAndMasks(rex::test::TranslateSPIRV(
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant), options));
+  CHECK(masks.contains(0x1FFFFFFFu));
+}
