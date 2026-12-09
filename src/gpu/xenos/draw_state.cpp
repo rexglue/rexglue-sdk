@@ -788,7 +788,8 @@ bool IsMemExportStreamWritten(const xenos::MemExportStream& stream) {
 }
 
 MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
-    const xenos::RegisterFile& regs, u32 normalized_color_mask) {
+    const xenos::RegisterFile& regs, u32 normalized_color_mask, bool rg16_remapped,
+    bool rgba16_remapped) {
   MinMaxSourceAlphaPremultiplyMasks masks;
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     const u32 rt_write_mask = (normalized_color_mask >> (4 * i)) & 0b1111;
@@ -797,8 +798,19 @@ MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
     }
     const MinMaxSourceAlphaPremultiply premultiply = GetMinMaxSourceAlphaPremultiply(regs, i);
     // Only the written components need the factor.
-    masks.color |= u32{premultiply.color && (rt_write_mask & 0b0111) != 0} << i;
-    masks.alpha |= u32{premultiply.alpha && (rt_write_mask & 0b1000) != 0} << i;
+    const bool color = premultiply.color && (rt_write_mask & 0b0111) != 0;
+    const bool alpha = premultiply.alpha && (rt_write_mask & 0b1000) != 0;
+    masks.color |= u32{color} << i;
+    masks.alpha |= u32{alpha} << i;
+    if (color || alpha) {
+      const xenos::ColorRenderTargetFormat format =
+          regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i])
+              .color_format;
+      const bool fixed16_scaled =
+          (format == xenos::ColorRenderTargetFormat::k_16_16 && rg16_remapped) ||
+          (format == xenos::ColorRenderTargetFormat::k_16_16_16_16 && rgba16_remapped);
+      masks.fixed16_scaled |= u32{fixed16_scaled} << i;
+    }
   }
   return masks;
 }

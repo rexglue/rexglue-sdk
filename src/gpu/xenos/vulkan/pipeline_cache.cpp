@@ -901,11 +901,15 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
       }
     }
+    // The command processor divides 16-bit fixed colors by 32 under the same condition.
     const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
         draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
-            regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()));
+            regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()),
+            !render_target_cache_.IsFixedRG16TruncatedToMinus1To1(),
+            !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1());
     modification.pixel.premultiply_color_by_source_alpha = premultiply.color;
     modification.pixel.premultiply_alpha_by_source_alpha = premultiply.alpha;
+    modification.pixel.premultiply_source_alpha_fixed16_scaled = premultiply.fixed16_scaled;
     modification.pixel.rt0_dual_source_blend = static_cast<u32>(
         command_processor_.GetVulkanSettings().dual_source_blend.Get() &&
         command_processor_.GetVulkanDevice()->GetProperties().SupportsDualSourceBlend() &&

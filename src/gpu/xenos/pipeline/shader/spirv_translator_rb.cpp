@@ -1381,6 +1381,12 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
             (pixel_modification.premultiply_alpha_by_source_alpha >> color_target_index) & 1;
         if (premultiply_color || premultiply_alpha) {
           spv::Id source_alpha = builder_->createCompositeExtract(color, type_float, 3);
+          if ((pixel_modification.premultiply_source_alpha_fixed16_scaled >> color_target_index) &
+              1) {
+            // The guest factor is the alpha before the 16-bit fixed divide by 32.
+            source_alpha = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, source_alpha,
+                                                              builder_->makeFloatConstant(32.0f));
+          }
           if (premultiply_color) {
             color = builder_->createCompositeInsert(
                 builder_->CreateNoContractionBinOp(
@@ -1400,8 +1406,9 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
           }
           if (premultiply_alpha) {
             color = builder_->createCompositeInsert(
-                builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, source_alpha,
-                                                   source_alpha),
+                builder_->CreateNoContractionBinOp(
+                    spv::OpFMul, type_float, builder_->createCompositeExtract(color, type_float, 3),
+                    source_alpha),
                 color, type_float4, 3);
           }
         }

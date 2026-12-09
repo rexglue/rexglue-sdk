@@ -544,6 +544,52 @@ REX_TEST_CASE("MIN and MAX pre-multiply only render targets the color mask leave
   CHECK(masks.alpha == 0);
 }
 
+REX_TEST_CASE("MIN and MAX pre-multiply undoes the 16-bit fixed divide by 32 on its alpha",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  using rex::xenos::ColorRenderTargetFormat;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  const ColorRenderTargetFormat formats[] = {
+      ColorRenderTargetFormat::k_16_16_16_16, ColorRenderTargetFormat::k_16_16,
+      ColorRenderTargetFormat::k_8_8_8_8, ColorRenderTargetFormat::k_16_16_16_16};
+  for (u32 i = 0; i < 4; ++i) {
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = formats[i];
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[i]] = color_info.value;
+  }
+  // RT0 to RT2 pre-multiply, RT3 does not.
+  for (u32 i = 0; i < 3; ++i) {
+    (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[i]] =
+        MinMaxBlendControl(BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kMax,
+                           BlendFactor::kSrcAlpha, BlendFactor::kOne);
+  }
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[3]] =
+      MinMaxBlendControl(BlendOp::kMax, BlendFactor::kOne, BlendFactor::kOne, BlendOp::kMax,
+                         BlendFactor::kOne, BlendFactor::kOne);
+  CHECK(
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF, true, true).fixed16_scaled ==
+      0b0011);
+  CHECK(
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF, true, false).fixed16_scaled ==
+      0b0010);
+  CHECK(
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF, false, true).fixed16_scaled ==
+      0b0001);
+  CHECK(draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF).fixed16_scaled == 0);
+  // Unwritten render targets stay clear.
+  CHECK(
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFF00, true, true).fixed16_scaled ==
+      0);
+
+  // MAX(SRC_ALPHA * src, ONE * dst) with rgb 0.8, alpha 0.5, dst 0.1 is 0.4 on the guest. The host
+  // target holds everything divided by 32, so the shader must use alpha * 32 for the factor.
+  const float host_alpha = 0.5f / 32.0f;
+  const float host_source = 0.8f / 32.0f * (host_alpha * 32.0f);
+  CHECK(std::max(host_source, 0.1f / 32.0f) * 32.0f == Catch::Approx(0.4f));
+}
+
 REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",
               "[gpu][draw_state]") {
   using rex::xenos::DepthRenderTargetFormat;

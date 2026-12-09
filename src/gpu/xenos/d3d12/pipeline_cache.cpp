@@ -914,13 +914,15 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
       }
     }
-    const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
-        draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
-            regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()));
-    modification.pixel_rtv.premultiply_color_by_source_alpha = premultiply.color;
-    modification.pixel_rtv.premultiply_alpha_by_source_alpha = premultiply.alpha;
     // The command processor divides 16-bit fixed colors by 32 under the same condition.
     const bool fixed16_remapped = !render_target_cache_.IsFixed16TruncatedToMinus1To1();
+    const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
+        draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
+            regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()),
+            fixed16_remapped, fixed16_remapped);
+    modification.pixel_rtv.premultiply_color_by_source_alpha = premultiply.color;
+    modification.pixel_rtv.premultiply_alpha_by_source_alpha = premultiply.alpha;
+    modification.pixel_rtv.premultiply_source_alpha_fixed16_scaled = premultiply.fixed16_scaled;
     modification.pixel_rtv.rt0_dual_source_blend = static_cast<u32>(
         command_processor_.GetD3D12Settings().dual_source_blend.Get() &&
         draw_state::IsRT0DualSourceBlendNeeded(regs, shader.GetWritesColorTargets(),

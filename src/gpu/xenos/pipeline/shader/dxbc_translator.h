@@ -161,6 +161,11 @@ class DXBCShaderTranslator : public ShaderTranslator {
        * 16-bit fixed divide by 32 to o1 for SRC1 blend factors.
        */
       u32 rt0_dual_source_blend : 1;
+      /**
+       * A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. The
+       * pre-multiply takes the source alpha * 32, undoing the 16-bit fixed divide by 32.
+       */
+      u32 premultiply_source_alpha_fixed16_scaled : xenos::kMaxColorRenderTargets;
     } pixel_rtv;
 
     /** Render targets 0 to this count - 1 can have a ROV format fixed at translation. */

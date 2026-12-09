@@ -984,14 +984,22 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
     }
     const Modification::PixelShaderRTVModification pixel_modification =
         GetDXBCShaderModification().pixel_rtv;
-    if ((pixel_modification.premultiply_color_by_source_alpha >> i) & 1) {
-      a_.OpMul(dxbc::Dest::R(system_temp_color, 0b0111), dxbc::Src::R(system_temp_color),
-               dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW));
+    const bool premultiply_color = (pixel_modification.premultiply_color_by_source_alpha >> i) & 1;
+    const bool premultiply_alpha = (pixel_modification.premultiply_alpha_by_source_alpha >> i) & 1;
+    dxbc::Src source_alpha = dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW);
+    if ((premultiply_color || premultiply_alpha) &&
+        ((pixel_modification.premultiply_source_alpha_fixed16_scaled >> i) & 1)) {
+      // The guest factor is the alpha before the 16-bit fixed divide by 32.
+      a_.OpMul(dxbc::Dest::R(gamma_temp, 0b0001), source_alpha, dxbc::Src::LF(32.0f));
+      source_alpha = dxbc::Src::R(gamma_temp, dxbc::Src::kXXXX);
     }
-    if ((pixel_modification.premultiply_alpha_by_source_alpha >> i) & 1) {
+    if (premultiply_color) {
+      a_.OpMul(dxbc::Dest::R(system_temp_color, 0b0111), dxbc::Src::R(system_temp_color),
+               source_alpha);
+    }
+    if (premultiply_alpha) {
       a_.OpMul(dxbc::Dest::R(system_temp_color, 0b1000),
-               dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW),
-               dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW));
+               dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW), source_alpha);
     }
     a_.OpMov(dxbc::Dest::O(i), dxbc::Src::R(system_temp_color));
   }

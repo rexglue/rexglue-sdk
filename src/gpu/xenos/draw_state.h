@@ -552,6 +552,11 @@ GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs, u32 rt_index);
 struct MinMaxSourceAlphaPremultiplyMasks {
   u32 color = 0;
   u32 alpha = 0;
+  /**
+   * Render targets of color or alpha whose source alpha reaches the pre-multiply divided by 32,
+   * as a 16-bit fixed host render target stores it, so it is multiplied by alpha * 32.
+   */
+  u32 fixed16_scaled = 0;
 };
 
 /**
@@ -559,9 +564,12 @@ struct MinMaxSourceAlphaPremultiplyMasks {
  * where the color or the alpha is written.
  *
  * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
+ * @param rg16_remapped Whether k_16_16 host render targets take the divide by 32.
+ * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the divide by 32.
  */
 REX_GPU_XENOS_API MinMaxSourceAlphaPremultiplyMasks
-GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 normalized_color_mask);
+GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 normalized_color_mask,
+                                     bool rg16_remapped = false, bool rgba16_remapped = false);
 
 /** Whether a blend factor reads the source color or alpha, which has a dual-source variant. */
 constexpr bool IsSourceBlendFactor(xenos::BlendFactor factor) {
