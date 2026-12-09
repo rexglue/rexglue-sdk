@@ -9,10 +9,14 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+// For spv::HasResultAndType.
+#define SPV_ENABLE_UTILITY_CODE
+
 #include "rex_test.h"
 
 #include <array>
 #include <cstddef>
+#include <map>
 #include <set>
 #include <utility>
 #include <vector>
@@ -80,6 +84,53 @@ bool HasForceBCWToMaxTest(const std::vector<u32>& words) {
   return false;
 }
 
+/**
+ * Counts the vector OpCompositeConstructs with a constituent whose type is neither the vector's
+ * component type nor a vector of it.
+ */
+size_t CountMistypedVectorConstructs(const std::vector<u32>& words) {
+  std::map<u32, u32> vector_component_types;
+  std::map<u32, u32> value_types;
+  size_t mistyped = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
+    const size_t word_count = words[i] >> 16;
+    if (op == spv::OpTypeVector) {
+      vector_component_types[words[i + 1]] = words[i + 2];
+      continue;
+    }
+    bool has_result = false, has_result_type = false;
+    spv::HasResultAndType(op, &has_result, &has_result_type);
+    if (!has_result || !has_result_type) {
+      continue;
+    }
+    value_types[words[i + 2]] = words[i + 1];
+    if (op != spv::OpCompositeConstruct) {
+      continue;
+    }
+    const auto vector_it = vector_component_types.find(words[i + 1]);
+    if (vector_it == vector_component_types.end()) {
+      continue;
+    }
+    for (size_t j = 3; j < word_count; ++j) {
+      const auto type_it = value_types.find(words[i + j]);
+      if (type_it == value_types.end()) {
+        continue;
+      }
+      u32 type = type_it->second;
+      const auto constituent_vector_it = vector_component_types.find(type);
+      if (constituent_vector_it != vector_component_types.end()) {
+        type = constituent_vector_it->second;
+      }
+      if (type != vector_it->second) {
+        ++mistyped;
+        break;
+      }
+    }
+  }
+  return mistyped;
+}
+
 }  // namespace
 
 REX_TEST_CASE("Border colors without ForceBCWToMax keep their own W", "[gpu][texture]") {
@@ -129,4 +180,10 @@ REX_TEST_CASE("The stacked texture layer border in SPIR-V honors ForceBCWToMax",
   CHECK(HasForceBCWToMaxTest(TranslateTextureFetch3D()));
   // 2D fetches have no layer border emulation.
   CHECK_FALSE(HasForceBCWToMaxTest(rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 0))));
+}
+
+REX_TEST_CASE("The stacked texture layer border is built from float components", "[gpu][texture]") {
+  CHECK(CountMistypedVectorConstructs(TranslateTextureFetch3D()) == 0);
+  CHECK(CountMistypedVectorConstructs(
+            rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 0))) == 0);
 }

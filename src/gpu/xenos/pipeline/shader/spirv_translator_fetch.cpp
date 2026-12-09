@@ -1534,9 +1534,16 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                                             builder_->makeUintConstant(26),
                                                             builder_->makeUintConstant(6)),
                                       builder_->makeUintConstant(1)));
+            spv::Id layer_fetch_constant_word_5 = load_fetch_constant_word(5);
             spv::Id layer_border_color_index = builder_->createTriOp(
-                spv::OpBitFieldUExtract, type_uint, load_fetch_constant_word(5), const_uint_0_,
+                spv::OpBitFieldUExtract, type_uint, layer_fetch_constant_word_5, const_uint_0_,
                 builder_->makeUintConstant(2));
+            // ForceBCWToMax makes W white.
+            spv::Id layer_border_w_is_max = builder_->createBinOp(
+                spv::OpINotEqual, type_bool,
+                builder_->createBinOp(spv::OpBitwiseAnd, type_uint, layer_fetch_constant_word_5,
+                                      builder_->makeUintConstant(UINT32_C(1) << 2)),
+                const_uint_0_);
             spv::Id layer_border_is_white = builder_->createBinOp(
                 spv::OpIEqual, type_bool, layer_border_color_index, builder_->makeUintConstant(1));
             spv::Id layer_border_is_ycbcr_0 = builder_->createBinOp(
@@ -1562,17 +1569,11 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                     builder_->createBinOp(spv::OpLogicalOr, type_bool, layer_border_is_ycbcr_0,
                                           layer_border_is_ycbcr_1),
                     const_float_half, const_float_zero)));
-            // ForceBCWToMax makes W white.
-            spv::Id layer_border_w_is_max = builder_->createBinOp(
-                spv::OpLogicalOr, type_bool, layer_border_is_white,
-                builder_->createBinOp(
-                    spv::OpINotEqual, type_bool,
-                    builder_->createBinOp(spv::OpBitwiseAnd, type_uint, load_fetch_constant_word(5),
-                                          builder_->makeUintConstant(UINT32_C(1) << 2)),
-                    const_uint_0_));
-            id_vector_temp_.push_back(builder_->createTriOp(spv::OpSelect, type_float,
-                                                            layer_border_w_is_max, const_float_one,
-                                                            const_float_zero));
+            id_vector_temp_.push_back(builder_->createTriOp(
+                spv::OpSelect, type_float,
+                builder_->createBinOp(spv::OpLogicalOr, type_bool, layer_border_is_white,
+                                      layer_border_w_is_max),
+                const_float_one, const_float_zero));
             spv::Id layer_border_color =
                 builder_->createCompositeConstruct(type_float4, id_vector_temp_);
             auto apply_layer_border = [&](spv::Id layer_index, spv::Id sample_result) {
