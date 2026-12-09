@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -52,25 +53,29 @@ inline std::vector<u8> BuildTitleImage() {
   return image;
 }
 
-inline void WriteTitle(const std::filesystem::path& game_root) {
+inline void WriteTitle(const std::filesystem::path& game_root,
+                       const std::array<u8, 0x14>& section_digest = {}) {
   XEXSpec spec;
   spec.load_address = kTitleImageBase;
   spec.entry_point = kTitleEntry;
   spec.title_id = kTitleId;
   spec.image = BuildTitleImage();
+  spec.section_digest = section_digest;
   const auto file = BuildXEX(spec);
   std::filesystem::create_directories(game_root);
   std::ofstream(game_root / "default.xex", std::ios::binary)
       .write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
 }
 
-inline ppc::PPCImage MakeTitleImage(const PPCFuncMapping* mappings = nullptr) {
+inline ppc::PPCImage MakeTitleImage(const PPCFuncMapping* mappings = nullptr,
+                                    const std::array<u8, 0x14>& section_digest = {}) {
   ppc::PPCImage image{};
   image.code_base = kTitleEntry;
   image.code_size = 0x1000;
   image.image_base = kTitleImageBase;
   image.image_size = 0x10000;
   image.func_mappings = mappings;
+  image.section_digest = section_digest;
   return image;
 }
 

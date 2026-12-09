@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <format>
 #include <system_error>
 
+#include "kernel/section_digest.h"
 #include <rex/chrono.h>
 #include <rex/filesystem/mount.h>
 #include <rex/filesystem/file_system.h>
@@ -681,6 +683,24 @@ Result<void> TitleState::Load() {
   tool_mode_ = image_.code_size == 0;
   if (auto loaded = LoadKernel(); !loaded) {
     return fail(std::format("runtime load failed, {}", loaded.error().message));
+  }
+  if (const std::string entry = GetTitlePaths().entry.Get();
+      !tool_mode_ && !entry.empty() &&
+      std::ranges::any_of(image_.section_digest, [](u8 byte) { return byte != 0; })) {
+    const std::string path = std::format("game:\\{}", entry);
+    if (GetFileSystem()->Stat(path)) {
+      auto found = GetKernelServices()->file_system->ReadImageDigest(*file_system_, path);
+      if (!found) {
+        return fail(std::format("the section digest of {} cannot be read, {}", path,
+                                found.error().message));
+      }
+      if (*found != image_.section_digest) {
+        return fail(std::format(
+            "the game executable {} does not match the recompiled code, its section digest is {} "
+            "and the code was built from {}",
+            path, FormatSectionDigest(*found), FormatSectionDigest(image_.section_digest)));
+      }
+    }
   }
   if (!tool_mode_) {
     if (auto installed = InstallImage(); !installed) {

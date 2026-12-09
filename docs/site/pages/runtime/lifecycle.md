@@ -37,21 +37,22 @@ stateDiagram-v2
 
 ## Load
 
-`Load` prepares the game without running any of its code. An image with no recompiled code runs in tool mode, which tools such as `rexglue` use to read a XEX. Tool mode skips step 2.
+`Load` prepares the game without running any of its code. An image with no recompiled code runs in tool mode, which tools such as `rexglue` use to read a XEX. Tool mode skips steps 2 and 3.
 
 1. `Load` sets up the machine.
     - It maps guest memory and applies `runtime.title_memory_mb`, the cap on the memory that the game can commit.
     - It creates the kernel services and the kernel modules `xboxkrnl.exe`, `xam.xex` and `xbdm.xex`. A kernel module is the host object that stands for a library of the console that a XEX imports from.
     - It mounts the game files as `game:`. They come from the game source set with `TitleRuntime::SetGameSource`, or else from `title.game_root`. The folder of `title.game_vfs_overlay` and the VFS overlays of `TitleRuntime::SetVFSOverlays` go on top (see [Filesystem](../filesystem/filesystem.md#vfs-overlays)).
     - With no game source and an empty `title.game_root`, `Load` logs a warning and mounts nothing.
-2. `Load` fills the [function table](../codegen/generated-code.md#function-table), which maps each guest function address to its recompiled function.
-3. `Load` registers the [DLL modules](../reference/glossary.md#dll-module) of the project. Registration stores, for each DLL module, the guest path under which the game loads it and the host library that holds its recompiled code. An empty host library name means that the code is linked into the executable. When the game later calls `XexLoadImage` with that path, the runtime binds that library (see [Module Loading](#module-loading)).
-4. `Load` loads the executable that `title.entry` gives under `game:`, `game:\default.xex` by default. An empty `title.entry` loads no executable.
+2. `Load` checks that the game executable is the one the code was recompiled from. It reads the section digest, a hash of the image sections that the XEX security header holds, from the executable that `title.entry` gives under `game:`. When the patch file beside it exists, the digest is that of the executable with the title update applied. `Load` compares it with the digest codegen wrote into the `PPCImage`, and a different digest fails `Load` before step 3. For code with no digest, such as code recompiled from an ELF file or with an earlier SDK, `Load` compares nothing.
+3. `Load` fills the [function table](../codegen/generated-code.md#function-table), which maps each guest function address to its recompiled function.
+4. `Load` registers the [DLL modules](../reference/glossary.md#dll-module) of the project. Registration stores, for each DLL module, the guest path under which the game loads it and the host library that holds its recompiled code. An empty host library name means that the code is linked into the executable. When the game later calls `XexLoadImage` with that path, the runtime binds that library (see [Module Loading](#module-loading)).
+5. `Load` loads the executable that `title.entry` gives under `game:`, `game:\default.xex` by default. An empty `title.entry` loads no executable.
 
     When a XEX imports from another XEX of the game, the module registry looks for that library among the loaded binaries, then in the folder of the importing XEX. A library that is in another folder must be listed in `title.imports`. The setting holds paths under `game:`, separated by `|`.
-5. If the image uses the shim heap, `Load` creates it with the size from `runtime.heap_size_mb`. See [Shims](shims.md#shim-heap).
+6. If the image uses the shim heap, `Load` creates it with the size from `runtime.heap_size_mb`. See [Shims](shims.md#shim-heap).
 
-Loading the executable in step 4 does the following:
+Loading the executable in step 5 does the following:
 
 - It maps the data sections and resolves the imports. Code and read only data sections stay read only unless `runtime.writable_code_segments` is set.
 - It reads the stack size, the TLS layout and the title workspace size from the executable headers.
@@ -64,6 +65,7 @@ A failed `Load` unmaps everything. `Load` fails in these cases:
 - Another runtime is loaded, the `rexkernel` SDK module is not running or the `rexxam` SDK module is not loaded.
 - Guest memory cannot be mapped, or the function table cannot be filled.
 - The executable is missing, with the message "Entrypoint XEX game:\default.xex was not found".
+- The game executable has another section digest than the recompiled code, with the message "the game executable game:\default.xex does not match the recompiled code" followed by both digests.
 - The executable fails to load, or the shim heap cannot be created.
 
 ### Module Loading
@@ -73,7 +75,7 @@ Loading an image binds its imports from `xboxkrnl`, `xam` and `xbdm` to the kern
 - A kernel variable import that the SDK does not implement gets the marker value `0xDnnnBEEF`, where `nnn` is the low 12 bits of the ordinal, and the load logs the warning "Variable import ... not implemented". A crash at an address of that form points at a read through such an import.
 - A call through an import that no export table and no registered library implements stops the process with "Unresolved import of ordinal" and the library name.
 
-At runtime, the game loads DLL modules with `XexLoadImage`. The export calls `IModuleRegistry::LoadUserModule`, which loads a XEX or ELF image and binds the recompiled library that `register_modules` registered for it.
+At runtime, the game loads DLL modules with `XexLoadImage`. The export calls `IModuleRegistry::LoadUserModule`, which loads a XEX or ELF image and binds the recompiled library that `register_modules` registered for it. The binding fails when the base address or image size of the XEX differs from the `PPCImage` of the library, or when the library holds a section digest and the XEX has another one.
 
 ## Launch
 

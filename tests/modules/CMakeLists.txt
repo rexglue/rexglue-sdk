@@ -42,6 +42,7 @@ foreach (variant a b)
     DEFS
     REX_TEST_IMAGE_BASE=0x8E000000
     $<IF:$<STREQUAL:${variant},a>,REX_TEST_RESULT=0xA1,REX_TEST_RESULT=0xB2>
+    $<IF:$<STREQUAL:${variant},a>,REX_TEST_DIGEST_FIRST=0x21,REX_TEST_DIGEST_FIRST=0>
   )
 endforeach ()
 

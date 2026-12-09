@@ -11,6 +11,7 @@
 
 #include "kernel/module_registry.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <mutex>
 #include <ranges>
@@ -28,6 +29,7 @@
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/string/text.h>
 #include <rex/string/path.h>
+#include "kernel/section_digest.h"
 #include "kernel/title_state.h"
 
 namespace rex::kernel {
@@ -484,6 +486,14 @@ Result<X_HANDLE> ModuleRegistry::LoadUserModule(std::string_view raw_name, bool 
               recomp->pe_name, image_info->image_base,
               image_info->image_base + image_info->image_size, xex->GetBaseAddress(),
               xex->GetBaseAddress() + xex->GetImageSize());
+        } else if (std::ranges::any_of(image_info->section_digest,
+                                       [](u8 byte) { return byte != 0; }) &&
+                   image_info->section_digest != xex->GetSectionDigest()) {
+          REXSYS_ERROR(
+              "Recompiled module '{}' was built from another executable, section digest {}, "
+              "XEX {}",
+              recomp->pe_name, FormatSectionDigest(image_info->section_digest),
+              FormatSectionDigest(xex->GetSectionDigest()));
         } else if (!StateOf(runtime_).GetFunctionDispatcher()->InitializeFunctionTable(
                        image_info->code_base, image_info->code_size, image_info->image_base,
                        image_info->image_size, /*is_entrypoint=*/false,

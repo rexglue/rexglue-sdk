@@ -229,6 +229,7 @@ add_executable(
   kernel/setting_keys_test.cpp
   kernel/title_launch_test.cpp
   kernel/title_runtime_test.cpp
+  kernel/image_digest_test.cpp
   kernel/guest_global_test.cpp
   kernel/apu_test.cpp
   kernel/xma_decoder_test.cpp
