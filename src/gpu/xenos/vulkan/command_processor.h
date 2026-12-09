@@ -143,6 +143,12 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   const VulkanSettings& GetVulkanSettings() const;
 
+  /**
+   * Whether render target cache passes use dynamic rendering rather than render passes. Render
+   * passes are kept for sample locations that need VkRenderPassSampleLocationsBeginInfoEXT.
+   */
+  bool IsDynamicRenderingUsed() const;
+
   gpu::vulkan::VulkanDevice* GetVulkanDevice() const {
     return static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system_->GetProvider())
         ->GetVulkanDevice();
@@ -198,6 +204,8 @@ class VulkanCommandProcessor : public CommandProcessor {
    * @param old_layout Layout before the barrier.
    * @param new_layout Layout after the barrier.
    * @param skip_if_equal Whether to skip the barrier when source and destination are equal.
+   * @param sample_locations Sample locations of a depth image, valid until the barriers are
+   *                         submitted.
    * @return True when the barrier was inserted and not skipped.
    */
   bool PushImageMemoryBarrier(VkImage image, const VkImageSubresourceRange& subresource_range,
@@ -207,7 +215,8 @@ class VulkanCommandProcessor : public CommandProcessor {
                               VkImageLayout new_layout,
                               u32 src_queue_family_index = VK_QUEUE_FAMILY_IGNORED,
                               u32 dst_queue_family_index = VK_QUEUE_FAMILY_IGNORED,
-                              bool skip_if_equal = true);
+                              bool skip_if_equal = true,
+                              const VkSampleLocationsInfoEXT* sample_locations = nullptr);
   /**
    * @param force_end_render_pass Whether to end the render pass even without barriers.
    * @return True when barriers were submitted, which closes the render pass.

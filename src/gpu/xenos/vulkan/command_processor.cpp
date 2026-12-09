@@ -601,6 +601,12 @@ const VulkanSettings& VulkanCommandProcessor::GetVulkanSettings() const {
   return static_cast<const VulkanXenosGraphicsDriver*>(graphics_system_)->GetVulkanSettings();
 }
 
+bool VulkanCommandProcessor::IsDynamicRenderingUsed() const {
+  return GetVulkanSettings().dynamic_rendering.Get() &&
+         GetVulkanDevice()->GetProperties().dynamicRendering &&
+         !(render_target_cache_ && render_target_cache_->AreSampleLocationsRenderPassOnly());
+}
+
 void VulkanCommandProcessor::ClearCaches() {
   CommandProcessor::ClearCaches();
   InvalidateAllVertexBufferResidency();
@@ -2869,7 +2875,7 @@ bool VulkanCommandProcessor::PushImageMemoryBarrier(
     VkPipelineStageFlags src_stage_mask, VkPipelineStageFlags dst_stage_mask,
     VkAccessFlags src_access_mask, VkAccessFlags dst_access_mask, VkImageLayout old_layout,
     VkImageLayout new_layout, u32 src_queue_family_index, u32 dst_queue_family_index,
-    bool skip_if_equal) {
+    bool skip_if_equal, const VkSampleLocationsInfoEXT* sample_locations) {
   if (skip_if_equal && src_stage_mask == dst_stage_mask && src_access_mask == dst_access_mask &&
       old_layout == new_layout && src_queue_family_index == dst_queue_family_index) {
     return false;
@@ -2896,7 +2902,8 @@ bool VulkanCommandProcessor::PushImageMemoryBarrier(
              subresource_range.baseArrayLayer)) {
       continue;
     }
-    if (other_image_memory_barrier.subresourceRange.aspectMask == subresource_range.aspectMask &&
+    if (other_image_memory_barrier.pNext == sample_locations &&
+        other_image_memory_barrier.subresourceRange.aspectMask == subresource_range.aspectMask &&
         other_image_memory_barrier.subresourceRange.baseMipLevel ==
             subresource_range.baseMipLevel &&
         other_image_memory_barrier.subresourceRange.levelCount == subresource_range.levelCount &&
@@ -2922,7 +2929,7 @@ bool VulkanCommandProcessor::PushImageMemoryBarrier(
   VkImageMemoryBarrier& image_memory_barrier =
       pending_barriers_image_memory_barriers_.emplace_back();
   image_memory_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-  image_memory_barrier.pNext = nullptr;
+  image_memory_barrier.pNext = sample_locations;
   image_memory_barrier.srcAccessMask = src_access_mask;
   image_memory_barrier.dstAccessMask = dst_access_mask;
   image_memory_barrier.oldLayout = old_layout;
@@ -2973,9 +2980,7 @@ bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
 void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer) {
   SubmitBarriers(false);
-  const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
-  bool use_dynamic_rendering = GetVulkanSettings().dynamic_rendering.Get() &&
-                               vulkan_device->GetProperties().dynamicRendering;
+  bool use_dynamic_rendering = IsDynamicRenderingUsed();
 
   if (use_dynamic_rendering) {
     if (in_render_pass_ && current_framebuffer_ == framebuffer &&
@@ -3035,8 +3040,13 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     render_pass_begin_info.renderArea.extent = framebuffer->host_extent;
     render_pass_begin_info.clearValueCount = 0;
     render_pass_begin_info.pClearValues = nullptr;
-    deferred_command_buffer_.CmdVkBeginRenderPass(&render_pass_begin_info,
-                                                  VK_SUBPASS_CONTENTS_INLINE);
+    // For the subpass and for any depth layout transition at the beginning.
+    const VulkanRenderTargetCache::RenderPassKey render_pass_key = framebuffer->render_pass_key;
+    deferred_command_buffer_.CmdVkBeginRenderPass(
+        &render_pass_begin_info, VK_SUBPASS_CONTENTS_INLINE,
+        render_target_cache_->GetSampleLocationsInfo(render_pass_key.msaa_samples,
+                                                     render_pass_key.depth_and_color_used != 0),
+        (render_pass_key.depth_and_color_used & 0b1) != 0);
   }
   REX_PERF_INC("render_passes_begun");
   in_render_pass_ = true;
@@ -3050,9 +3060,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
     VkImageView transfer_dest_view, bool transfer_dest_is_depth) {
   SubmitBarriers(false);
-  const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
-  bool use_dynamic_rendering = GetVulkanSettings().dynamic_rendering.Get() &&
-                               vulkan_device->GetProperties().dynamicRendering;
+  bool use_dynamic_rendering = IsDynamicRenderingUsed();
 
   if (use_dynamic_rendering) {
     if (in_render_pass_ && current_framebuffer_ == framebuffer &&
@@ -3129,8 +3137,13 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     render_pass_begin_info.renderArea.extent = framebuffer->host_extent;
     render_pass_begin_info.clearValueCount = 0;
     render_pass_begin_info.pClearValues = nullptr;
-    deferred_command_buffer_.CmdVkBeginRenderPass(&render_pass_begin_info,
-                                                  VK_SUBPASS_CONTENTS_INLINE);
+    // For the subpass and for any depth layout transition at the beginning.
+    const VulkanRenderTargetCache::RenderPassKey render_pass_key = framebuffer->render_pass_key;
+    deferred_command_buffer_.CmdVkBeginRenderPass(
+        &render_pass_begin_info, VK_SUBPASS_CONTENTS_INLINE,
+        render_target_cache_->GetSampleLocationsInfo(render_pass_key.msaa_samples,
+                                                     render_pass_key.depth_and_color_used != 0),
+        (render_pass_key.depth_and_color_used & 0b1) != 0);
   }
   REX_PERF_INC("render_passes_begun");
   in_render_pass_ = true;
@@ -3828,6 +3841,15 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
   u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
 
+  // Host samples at Xenos locations keep a sub-pixel viewport shift onto them unscaled.
+  const VulkanRenderTargetCache::RenderPassKey draw_render_pass_key =
+      render_target_cache_->GetLastUpdateRenderPassKey();
+  const xenos::MSAASamples sample_positions_msaa =
+      render_target_cache_->GetSampleLocationsInfo(draw_render_pass_key.msaa_samples,
+                                                   draw_render_pass_key.depth_and_color_used != 0)
+          ? draw_render_pass_key.msaa_samples
+          : xenos::MSAASamples::k1X;
+
   draw_state::HostViewport viewport_info;
   // maxViewportDimensions alone suffices since viewportBoundsRange[1] is at least twice as large.
   if (host_viewport_cache_.Get(
@@ -3835,8 +3857,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
           device_properties.maxViewportDimensions[0], device_properties.maxViewportDimensions[1],
           true, normalized_depth_control,
           host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader(),
-          host_render_targets_used, pixel_shader && pixel_shader->IsDepthWritten(),
-          viewport_info)) {
+          host_render_targets_used, pixel_shader && pixel_shader->IsDepthWritten(), viewport_info,
+          sample_positions_msaa)) {
     REX_PERF_INC("host_viewport_recomputed");
   }
 
