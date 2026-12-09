@@ -15,6 +15,7 @@
 #include <cstring>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <rex/types.h>
@@ -207,6 +208,159 @@ constexpr ChangedBytesReadPlan PlanChangedBytesRead(bool fast, const SlotView& p
     return {previous_unapplied, false};
   }
   return {previous_unapplied, true};
+}
+
+/** Points where the guest may next read memory the GPU wrote. */
+enum class GuestSync : u8 {
+  /** EVENT_WRITE_SHD stores a value the guest polls. */
+  kFence,
+  /** An INTERRUPT packet calls a guest handler. */
+  kInterrupt,
+  /** The guest asks for a range to be made coherent through COHER_STATUS_HOST. */
+  kCoherency,
+  /** The frame closes, so nothing stays staged longer. */
+  kFrameEnd,
+};
+
+/**
+ * True when output staged from these shader stages is written at fences, interrupts and coherency
+ * requests. Otherwise it waits for the frame end.
+ */
+constexpr bool IsDeferredExportAwaited(bool used_vertex, bool used_pixel, bool await_vertex) {
+  return used_pixel || (used_vertex && await_vertex);
+}
+
+/** A guest range whose bytes follow the previous range's in a staged slot. */
+struct DeferredRange {
+  u32 address = 0;
+  u32 length = 0;
+
+  constexpr bool operator==(const DeferredRange&) const = default;
+};
+
+/**
+ * Key of a slot whose copy out waits for a guest sync point. It covers every range, so two draws
+ * with the same first range and total but other ranges get separate slots.
+ */
+inline u64 BuildDeferredReadbackKey(std::span<const DeferredRange> ranges, bool changed_bytes) {
+  u64 hash = 0xCBF29CE484222325ull;
+  auto mix = [&hash](u32 value) {
+    for (u32 i = 0; i < 4; ++i) {
+      hash ^= (value >> (i * 8)) & 0xFF;
+      hash *= 0x100000001B3ull;
+    }
+  };
+  for (const DeferredRange& range : ranges) {
+    mix(range.address);
+    mix(range.length);
+  }
+  const u64 key = (hash & ((u64{1} << 62) - 1)) | (u64{1} << 62);
+  return changed_bytes ? GetChangedBytesReadbackKey(key) : key;
+}
+
+/** A slot copy recorded at a draw and written to guest memory at a guest sync point. */
+struct DeferredReadback {
+  u64 key = 0;
+  /** Submission of the newest copy into the slot. */
+  u64 submission = 0;
+  u32 total_size = 0;
+  /** The slot holds a snapshot from before the first draw, then the output at total_size. */
+  bool changed_bytes = false;
+  /** Written at fences, interrupts and coherency requests, not only at the frame end. */
+  bool awaited = true;
+  std::vector<DeferredRange> ranges;
+};
+
+/** Staged memexport readback, written to guest memory in the order of the newest copies. */
+class DeferredReadbackQueue {
+ public:
+  bool empty() const { return entries_.empty(); }
+  size_t size() const { return entries_.size(); }
+  const std::vector<DeferredReadback>& GetEntries() const { return entries_; }
+
+  const DeferredReadback* Find(u64 key) const {
+    for (const DeferredReadback& entry : entries_) {
+      if (entry.key == key) {
+        return &entry;
+      }
+    }
+    return nullptr;
+  }
+
+  /**
+   * True when a draw with these ranges keeps the snapshot already staged under key, so the changes
+   * of every draw since the first staged one are written.
+   */
+  bool CanReuseSnapshot(u64 key, std::span<const DeferredRange> ranges) const {
+    const DeferredReadback* entry = Find(key);
+    return entry && entry->changed_bytes &&
+           std::equal(entry->ranges.begin(), entry->ranges.end(), ranges.begin(), ranges.end());
+  }
+
+  /**
+   * Stages a slot copy. A key staged again moves to the back, as its slot now holds the newest
+   * output, which must win where ranges overlap. It stays awaited if it was.
+   */
+  void Stage(DeferredReadback entry) {
+    for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+      if (it->key == entry.key) {
+        entry.awaited = entry.awaited || it->awaited;
+        entries_.erase(it);
+        break;
+      }
+    }
+    entries_.push_back(std::move(entry));
+  }
+
+  /** Whether a guest sync point waits for the GPU and writes the staged output. */
+  bool ShouldFlush(GuestSync sync) const {
+    if (sync == GuestSync::kFrameEnd) {
+      return !entries_.empty();
+    }
+    return std::any_of(entries_.begin(), entries_.end(),
+                       [](const DeferredReadback& entry) { return entry.awaited; });
+  }
+
+  /** The submission a flush awaits: the newest staged copy. */
+  u64 GetFlushSubmission() const {
+    u64 submission = 0;
+    for (const DeferredReadback& entry : entries_) {
+      submission = std::max(submission, entry.submission);
+    }
+    return submission;
+  }
+
+  /** Removes every entry, oldest copy first. */
+  std::vector<DeferredReadback> Take() { return std::exchange(entries_, {}); }
+
+  void Clear() { entries_.clear(); }
+
+ private:
+  std::vector<DeferredReadback> entries_;
+};
+
+/**
+ * Writes a staged slot to guest memory. get_destination(address, length) returns the guest bytes
+ * or nullptr to skip a range. Returns the bytes written.
+ */
+template <typename GetDestination>
+u32 WriteDeferredReadback(const DeferredReadback& entry, const u8* slot_data,
+                          GetDestination&& get_destination) {
+  u32 written = 0;
+  u32 offset = 0;
+  for (const DeferredRange& range : entry.ranges) {
+    if (u8* dest = get_destination(range.address, range.length)) {
+      if (entry.changed_bytes) {
+        written += CopyChangedBytes(dest, slot_data + offset, slot_data + entry.total_size + offset,
+                                    range.length);
+      } else {
+        std::memcpy(dest, slot_data + offset, range.length);
+        written += range.length;
+      }
+    }
+    offset += range.length;
+  }
+  return written;
 }
 
 struct EvictionCandidate {

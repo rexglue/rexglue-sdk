@@ -342,3 +342,208 @@ REX_TEST_CASE("Changed bytes readback writes every draw once and in order",
     }
   }
 }
+
+REX_TEST_CASE("Staged memexport readback is written at the sync points its stages ask for",
+              "[gpu][readback][memexport]") {
+  REQUIRE(IsDeferredExportAwaited(false, true, false));
+  REQUIRE(IsDeferredExportAwaited(true, true, false));
+  REQUIRE(IsDeferredExportAwaited(true, false, true));
+  REQUIRE_FALSE(IsDeferredExportAwaited(true, false, false));
+  REQUIRE_FALSE(IsDeferredExportAwaited(false, false, true));
+
+  const GuestSync syncs[] = {GuestSync::kFence, GuestSync::kInterrupt, GuestSync::kCoherency,
+                             GuestSync::kFrameEnd};
+  DeferredReadbackQueue queue;
+  for (GuestSync sync : syncs) {
+    REQUIRE_FALSE(queue.ShouldFlush(sync));
+  }
+
+  // Output only the frame end writes.
+  queue.Stage({1, 5, 4, false, false, {{0x100, 4}}});
+  REQUIRE_FALSE(queue.ShouldFlush(GuestSync::kFence));
+  REQUIRE_FALSE(queue.ShouldFlush(GuestSync::kInterrupt));
+  REQUIRE_FALSE(queue.ShouldFlush(GuestSync::kCoherency));
+  REQUIRE(queue.ShouldFlush(GuestSync::kFrameEnd));
+
+  // One awaited entry makes every sync point write.
+  queue.Stage({2, 6, 4, false, true, {{0x200, 4}}});
+  for (GuestSync sync : syncs) {
+    REQUIRE(queue.ShouldFlush(sync));
+  }
+  REQUIRE(queue.GetFlushSubmission() == 6);
+  const std::vector<DeferredReadback> taken = queue.Take();
+  REQUIRE(taken.size() == 2);
+  REQUIRE(queue.empty());
+  REQUIRE(queue.GetFlushSubmission() == 0);
+}
+
+REX_TEST_CASE("Ranges staged again move to the back and stay awaited",
+              "[gpu][readback][memexport]") {
+  DeferredReadbackQueue queue;
+  queue.Stage({10, 3, 8, true, true, {{0x0, 8}}});
+  queue.Stage({20, 4, 8, false, false, {{0x4, 8}}});
+  // Staged again, newer and not awaited by itself.
+  queue.Stage({10, 5, 8, true, false, {{0x0, 8}}});
+  REQUIRE(queue.size() == 2);
+  REQUIRE(queue.GetEntries()[0].key == 20);
+  REQUIRE(queue.GetEntries()[1].key == 10);
+  REQUIRE(queue.GetEntries()[1].submission == 5);
+  REQUIRE(queue.GetEntries()[1].awaited);
+  REQUIRE(queue.ShouldFlush(GuestSync::kFence));
+  REQUIRE(queue.GetFlushSubmission() == 5);
+
+  // Only a changed bytes entry with the same ranges keeps its snapshot.
+  const DeferredRange same[] = {{0x0, 8}};
+  const DeferredRange other[] = {{0x0, 4}, {0x4, 4}};
+  REQUIRE(queue.CanReuseSnapshot(10, same));
+  REQUIRE_FALSE(queue.CanReuseSnapshot(10, other));
+  const DeferredRange whole_copy[] = {{0x4, 8}};
+  REQUIRE_FALSE(queue.CanReuseSnapshot(20, whole_copy));
+  REQUIRE_FALSE(queue.CanReuseSnapshot(30, same));
+  queue.Clear();
+  REQUIRE(queue.empty());
+}
+
+REX_TEST_CASE("Staged readback keys cover every range", "[gpu][readback][memexport]") {
+  const DeferredRange a[] = {{0x1000, 0x100}, {0x2000, 0x100}};
+  const DeferredRange b[] = {{0x1000, 0x100}, {0x3000, 0x100}};
+  const DeferredRange c[] = {{0x1000, 0x80}, {0x2000, 0x180}};
+  const u64 key_a = BuildDeferredReadbackKey(a, false);
+  REQUIRE(key_a == BuildDeferredReadbackKey(a, false));
+  // The same first range and total as a, with other ranges.
+  REQUIRE(key_a != BuildDeferredReadbackKey(b, false));
+  REQUIRE(key_a != BuildDeferredReadbackKey(c, false));
+  // Apart from the slots read at the draw (bit 62 clear) and from changed bytes slots.
+  REQUIRE((key_a >> 62) == 1);
+  REQUIRE(BuildDeferredReadbackKey(a, true) == GetChangedBytesReadbackKey(key_a));
+  REQUIRE((BuildDeferredReadbackKey(a, true) >> 62) == 3);
+  // Keys read at the draw never set bit 62: dword bases are 30 bits.
+  REQUIRE((((u64{0x3FFFFFFF} << 32) | 0xFFFFFFFFu) >> 62) == 0);
+}
+
+REX_TEST_CASE("A staged slot writes whole ranges or only the changed bytes",
+              "[gpu][readback][memexport]") {
+  std::array<u8, 32> guest{};
+  guest.fill(0xEE);
+  auto destination = [&guest](u32 address, u32 length) -> u8* {
+    // The second range is not writable guest memory.
+    return address + length <= guest.size() ? guest.data() + address : nullptr;
+  };
+
+  DeferredReadback whole{1, 1, 6, false, true, {{2, 4}, {100, 2}}};
+  const u8 whole_slot[] = {1, 2, 3, 4, 5, 6};
+  REQUIRE(WriteDeferredReadback(whole, whole_slot, destination) == 4);
+  REQUIRE(guest[1] == 0xEE);
+  REQUIRE(guest[2] == 1);
+  REQUIRE(guest[5] == 4);
+  REQUIRE(guest[6] == 0xEE);
+
+  // The skipped first range still advances the slot offset.
+  DeferredReadback changed{2, 1, 6, true, true, {{100, 2}, {10, 4}}};
+  const u8 changed_slot[] = {0, 0, 7, 7, 7, 7, 9, 9, 7, 8, 7, 1};
+  REQUIRE(WriteDeferredReadback(changed, changed_slot, destination) == 2);
+  REQUIRE(guest[10] == 0xEE);
+  REQUIRE(guest[11] == 8);
+  REQUIRE(guest[12] == 0xEE);
+  REQUIRE(guest[13] == 1);
+}
+
+REX_TEST_CASE("Staged memexport readback leaves guest memory as the GPU wrote it at every flush",
+              "[gpu][readback][memexport]") {
+  // Three overlapping range sets, two with the same first range and total.
+  const std::vector<std::vector<DeferredRange>> layouts = {
+      {{0, 16}, {32, 16}}, {{0, 16}, {48, 16}}, {{8, 32}}};
+  for (u32 seed = 1; seed <= 32; ++seed) {
+    std::mt19937 random(seed);
+    const bool changed_bytes = (seed & 1) != 0;
+    std::array<u8, 64> gpu{}, guest{};
+    std::array<bool, 64> covered{}, gpu_written{}, cpu_written{};
+    DeferredReadbackQueue queue;
+    // Slot contents by key, as the GPU copies would leave them.
+    std::vector<std::pair<u64, std::vector<u8>>> slots;
+    auto find_slot = [&slots](u64 key) -> std::vector<u8>& {
+      for (auto& slot : slots) {
+        if (slot.first == key) {
+          return slot.second;
+        }
+      }
+      return slots.emplace_back(key, std::vector<u8>()).second;
+    };
+    u64 submission = 1;
+    auto flush = [&]() {
+      for (const DeferredReadback& entry : queue.Take()) {
+        WriteDeferredReadback(entry, find_slot(entry.key).data(),
+                              [&](u32 address, u32) -> u8* { return guest.data() + address; });
+      }
+      for (size_t i = 0; i < gpu.size(); ++i) {
+        if (changed_bytes ? gpu_written[i] : covered[i]) {
+          REQUIRE(guest[i] == gpu[i]);
+        }
+        // CPU writes the exports never touch are kept.
+        if (cpu_written[i]) {
+          REQUIRE(guest[i] == static_cast<u8>(0xC0 | i));
+        }
+      }
+    };
+    for (int draw = 0; draw < 40; ++draw) {
+      const std::vector<DeferredRange>& ranges = layouts[random() % layouts.size()];
+      u32 total = 0;
+      for (const DeferredRange& range : ranges) {
+        total += range.length;
+      }
+      const u64 key = BuildDeferredReadbackKey(ranges, changed_bytes);
+      std::vector<u8>& slot = find_slot(key);
+      auto copy_ranges = [&](u32 offset) {
+        slot.resize(changed_bytes ? total * 2 : total);
+        for (const DeferredRange& range : ranges) {
+          std::copy_n(gpu.begin() + range.address, range.length, slot.begin() + offset);
+          offset += range.length;
+        }
+      };
+      if (changed_bytes && !queue.CanReuseSnapshot(key, ranges)) {
+        copy_ranges(0);
+      }
+      // The export writes some even bytes of its ranges, never back to an earlier value.
+      for (const DeferredRange& range : ranges) {
+        for (u32 i = range.address; i < range.address + range.length; i += 2) {
+          covered[i] = covered[i + 1] = true;
+          if (random() % 3 == 0) {
+            gpu[i] = static_cast<u8>(gpu[i] + 2);
+            gpu_written[i] = true;
+          }
+        }
+      }
+      copy_ranges(changed_bytes ? total : 0);
+      queue.Stage({key, submission, total, changed_bytes, random() % 2 == 0, ranges});
+      // With changed bytes the CPU writes odd bytes, which exports never write.
+      if (changed_bytes) {
+        const u32 cpu_byte = (random() % 32) * 2 + 1;
+        guest[cpu_byte] = static_cast<u8>(0xC0 | cpu_byte);
+        cpu_written[cpu_byte] = true;
+      }
+      if (random() % 3 == 0) {
+        ++submission;
+      }
+      switch (random() % 4) {
+        case 0:
+          if (queue.ShouldFlush(GuestSync::kFence)) {
+            flush();
+          } else {
+            for (const DeferredReadback& entry : queue.GetEntries()) {
+              REQUIRE_FALSE(entry.awaited);
+            }
+          }
+          break;
+        case 1:
+          if (queue.ShouldFlush(GuestSync::kFrameEnd)) {
+            flush();
+          }
+          REQUIRE(queue.empty());
+          break;
+        default:
+          break;
+      }
+    }
+    flush();
+  }
+}
