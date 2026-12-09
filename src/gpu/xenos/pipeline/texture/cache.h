@@ -470,6 +470,20 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   /** Called when a texture binding changes, for the implementation to update dependent state. */
   virtual void UpdateHostTextureBindings(u32 /*fetch_constant_mask*/) {}
 
+  /**
+   * Reports whether any page in the range contains scaled resolve data.
+   *
+   * @param start_unscaled Start address, unscaled.
+   * @param length_unscaled Length in bytes, unscaled.
+   */
+  bool IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled);
+  /**
+   * The first mip of a scaled resolve texture to generate on the host from the level above it, as
+   * no resolve wrote it, or mip_max_level + 1 when every mip loads. Always mip_max_level + 1 with
+   * gpu.xenos.resolution_scale_mips off.
+   */
+  u32 GetScaledResolveMipGenerationFirstLevel(const Texture& texture);
+
  private:
   // Trivial, so the request arrays are not cleared on each call.
   struct PendingTextureLoad {
@@ -492,13 +506,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   static void WatchCallback(void* context, void* data, u64 argument, bool invalidated_by_gpu);
 
-  /**
-   * Reports whether any page in the range contains scaled resolve data.
-   *
-   * @param start_unscaled Start address, unscaled.
-   * @param length_unscaled Length in bytes, unscaled.
-   */
-  bool IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled);
   /**
    * Global shared memory invalidation callback that unmarks scaled resolved texture data.
    *

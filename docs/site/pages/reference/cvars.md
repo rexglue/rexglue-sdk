@@ -271,6 +271,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.snorm16_render_target_full_range` | `bool` | `true` |  | Use the full range for SNORM16 render targets. |
 | `gpu.xenos.direct_host_resolve` | `bool` | `false` |  | Resolve from host render targets to shared memory when possible. |
 | `gpu.xenos.texture_3d_to_2d` | `bool` | `true` |  | Sample 3D textures as 2D textures. |
+| `gpu.xenos.resolution_scale_mips` | `bool` | `false` |  | With draw resolution scaling, generate the mips of a scaled texture from its base level where the title did not resolve into them, instead of loading memory no resolve wrote. Levels the title resolved still load. Only on hosts whose format supports it (Vulkan blits, D3D12 typed unordered access stores). |
 
 ### gpu.vulkan
 
