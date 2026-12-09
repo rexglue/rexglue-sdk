@@ -116,6 +116,14 @@ class PipelineCache {
   ID3D12PipelineState* GetD3D12PipelineByHandle(void* handle) const {
     return reinterpret_cast<const Pipeline*>(handle)->state.load(std::memory_order_acquire);
   }
+  /**
+   * The root signature of the pipeline. Async creation replaces it before publishing the state, so
+   * read it again after GetD3D12PipelineByHandle returns non-null.
+   */
+  ID3D12RootSignature* GetRootSignatureByHandle(void* handle) const {
+    return reinterpret_cast<const Pipeline*>(handle)->root_signature.load(
+        std::memory_order_acquire);
+  }
 
  private:
   REX_PACKED_STRUCT(ShaderStoredHeader, {
