@@ -75,6 +75,26 @@ namespace shaders {
 #include "../shaders/bytecode/d3d12_5_1/tessellation_indexed_vs.h"
 }  // namespace shaders
 
+namespace {
+
+/** Blend reading the pixel shader's o1 in place of one reading the source color or alpha. */
+D3D12_BLEND GetDualSourceBlend(D3D12_BLEND blend) {
+  switch (blend) {
+    case D3D12_BLEND_SRC_COLOR:
+      return D3D12_BLEND_SRC1_COLOR;
+    case D3D12_BLEND_INV_SRC_COLOR:
+      return D3D12_BLEND_INV_SRC1_COLOR;
+    case D3D12_BLEND_SRC_ALPHA:
+      return D3D12_BLEND_SRC1_ALPHA;
+    case D3D12_BLEND_INV_SRC_ALPHA:
+      return D3D12_BLEND_INV_SRC1_ALPHA;
+    default:
+      return blend;
+  }
+}
+
+}  // namespace
+
 DXBCOptions PipelineCache::GetDXBCOptions() const {
   const D3D12Settings& settings = command_processor_.GetD3D12Settings();
   DXBCOptions options;
@@ -889,6 +909,12 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
             regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()));
     modification.pixel_rtv.premultiply_color_by_source_alpha = premultiply.color;
     modification.pixel_rtv.premultiply_alpha_by_source_alpha = premultiply.alpha;
+    // The command processor divides 16-bit fixed colors by 32 under the same condition.
+    const bool fixed16_remapped = !render_target_cache_.IsFixed16TruncatedToMinus1To1();
+    modification.pixel_rtv.rt0_dual_source_blend = static_cast<u32>(
+        command_processor_.GetD3D12Settings().dual_source_blend.Get() &&
+        draw_state::IsRT0DualSourceBlendNeeded(regs, shader.GetWritesColorTargets(),
+                                               fixed16_remapped, fixed16_remapped));
   } else if (render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
     // The command processor computes the same mask after the modification.
     const draw_state::InterlockPixelShaderSpecialization specialization =
@@ -2804,6 +2830,15 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
         D3D12_BLEND_OP_ADD, D3D12_BLEND_OP_SUBTRACT,     D3D12_BLEND_OP_MIN,
         D3D12_BLEND_OP_MAX, D3D12_BLEND_OP_REV_SUBTRACT, D3D12_BLEND_OP_ADD,
         D3D12_BLEND_OP_ADD, D3D12_BLEND_OP_ADD};
+    // RT0's source factors read the pixel shader's o1, then RT0 is the only target.
+    const bool rt0_dual_source_blend =
+        runtime_description.pixel_shader != nullptr &&
+        description.cull_mode != PipelineCullMode::kDisableRasterization &&
+        DXBCShaderTranslator::Modification(description.pixel_shader_modification)
+            .pixel_rtv.rt0_dual_source_blend;
+    REX_ASSERT(!rt0_dual_source_blend ||
+               (!description.render_targets[1].used && !description.render_targets[2].used &&
+                !description.render_targets[3].used));
     for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
       const PipelineRenderTarget& rt = description.render_targets[i];
       if (!rt.used) {
@@ -2830,6 +2865,12 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
         blend_desc.SrcBlendAlpha = kBlendFactorMap[static_cast<u32>(rt.src_blend_alpha)];
         blend_desc.DestBlendAlpha = kBlendFactorMap[static_cast<u32>(rt.dest_blend_alpha)];
         blend_desc.BlendOpAlpha = kBlendOpMap[static_cast<u32>(rt.blend_op_alpha)];
+        if (i == 0 && rt0_dual_source_blend) {
+          for (D3D12_BLEND* blend : {&blend_desc.SrcBlend, &blend_desc.DestBlend,
+                                     &blend_desc.SrcBlendAlpha, &blend_desc.DestBlendAlpha}) {
+            *blend = GetDualSourceBlend(*blend);
+          }
+        }
       }
       blend_desc.RenderTargetWriteMask = rt.write_mask;
     }

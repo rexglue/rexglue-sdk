@@ -57,6 +57,9 @@ class D3D12Settings : public SettingOwner {
               "Rasterize 2x and 4x MSAA render target views at the Xenos sample positions with "
               "programmable sample positions when the device supports them",
               kInitOnly);
+  REX_SETTING(bool, dual_source_blend, false,
+              "Blend a single 16-bit fixed RT0 with source factors from a second pixel shader "
+              "output, undoing the divide by 32 of the -32 to 32 range");
   REX_SETTING(bool, allow_tearing, true, "Allow variable refresh rate and tearing");
   REX_SETTING(bool, debug, false, "Enable Direct3D 12 and DXGI debug layer", kInitOnly);
   REX_SETTING(bool, break_on_error, false, "Break on Direct3D 12 validation errors");
