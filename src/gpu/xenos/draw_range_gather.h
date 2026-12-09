@@ -90,4 +90,25 @@ VertexFetchGatherResult GatherVertexFetchRanges(const u32 (&bitmap)[3], const u6
   return {};
 }
 
+/**
+ * Clears the in sync bits when guest memory was invalidated since they were set, so the next gather
+ * requests the ranges again. A CPU write under a vertex buffer whose fetch constant is not
+ * rewritten otherwise leaves stale data on the host until the frame ends.
+ *
+ * @param in_sync The constants whose ranges are already requested, 64 per word.
+ * @param synced_generation The invalidation generation the bits were set under, updated.
+ * @param generation The current invalidation generation of the shared memory, read before the
+ *     ranges of the draw are requested.
+ * @return True when the bits were cleared.
+ */
+inline bool RevalidateVertexFetchSync(u64 (&in_sync)[2], u64& synced_generation, u64 generation) {
+  if (synced_generation == generation) {
+    return false;
+  }
+  synced_generation = generation;
+  in_sync[0] = 0;
+  in_sync[1] = 0;
+  return true;
+}
+
 }  // namespace rex::gpu

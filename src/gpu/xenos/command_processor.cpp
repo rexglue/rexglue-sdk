@@ -26,6 +26,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/chrono.h>
 #include "gpu/xenos/command_processor.h"
+#include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/xenos_graphics_driver_base.h"
 #include "gpu/xenos/guest_endian.h"
 #include "gpu/xenos/physical_memory.h"
@@ -228,6 +229,14 @@ void CommandProcessor::InvalidateVertexBufferResidencyRange(u32 first_vfetch, u3
   for (u32 vfetch_index = first_vfetch; vfetch_index <= last_vfetch; ++vfetch_index) {
     InvalidateVertexBufferResidency(vfetch_index);
   }
+}
+
+void CommandProcessor::RevalidateVertexBufferResidency(u64 memory_generation) {
+  if (!GetXenosSettings().vertex_buffer_cpu_write_sync.Get()) {
+    return;
+  }
+  RevalidateVertexFetchSync(vertex_buffers_in_sync_, vertex_buffers_sync_generation_,
+                            memory_generation);
 }
 
 bool CommandProcessor::IsWorkerThread() {
