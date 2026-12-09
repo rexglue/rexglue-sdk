@@ -495,6 +495,58 @@ REX_TEST_CASE("Raw position clip distances move the clipping out of the host vie
   CHECK(Viewport(settings, *regs, full_host).xy_extent[0] == kMaxViewport);
 }
 
+REX_TEST_CASE("Point user planes keep a zero viewport scale out of the host NDC scale",
+              "[gpu][draw_state][guard_band]") {
+  XenosOwner settings;
+  REQUIRE(settings.guard_band.Set(true));
+  auto regs = MakeClippedDraw(PrimitiveType::kPointList);
+  SetClip(*regs, false, 0b1);
+  auto clip = regs->Get<reg::PA_CL_CLIP_CNTL>();
+  clip.ps_ucp_mode = 2;
+  Write(*regs, clip);
+  SetVertexFormats(*regs, true, true, true);
+
+  // A nonzero scale still uses the raw distances.
+  DrawClipping clipping = GetDrawClipping(*regs, true, kFullHost);
+  CHECK(clipping.z_clip_distances);
+  CHECK(clipping.guard_band_clip_distances);
+
+  // Z: the host clips the converted Z as without the guard band.
+  WriteFloat(*regs, Register::PA_CL_VPORT_ZSCALE, 0.0f);
+  clipping = GetDrawClipping(*regs, true, kFullHost);
+  CHECK_FALSE(clipping.z_clip_distances);
+  CHECK_FALSE(clipping.depth_clamped);
+  CHECK(clipping.guard_band_clip_distances);
+  CHECK(Viewport(settings, *regs, kFullHost).ndc_scale[2] != 0.0f);
+
+  // X and Y: the host viewport clips at the guard band.
+  WriteFloat(*regs, Register::PA_CL_VPORT_ZSCALE, 1.0f);
+  for (Register scale : {Register::PA_CL_VPORT_XSCALE, Register::PA_CL_VPORT_YSCALE}) {
+    auto zero_scale = std::make_unique<RegisterFile>(*regs);
+    WriteFloat(*zero_scale, scale, 0.0f);
+    clipping = GetDrawClipping(*zero_scale, true, kFullHost);
+    CHECK(clipping.z_clip_distances);
+    CHECK_FALSE(clipping.guard_band_clip_distances);
+    CHECK(clipping.guard_band_viewport);
+    const HostViewport viewport = Viewport(settings, *zero_scale, kFullHost);
+    CHECK(viewport.ndc_scale[0] != 0.0f);
+    CHECK(viewport.ndc_scale[1] != 0.0f);
+  }
+
+  // Without the per corner planes, or for other primitives, the zero scale is kept.
+  WriteFloat(*regs, Register::PA_CL_VPORT_ZSCALE, 0.0f);
+  clip.ps_ucp_mode = 1;
+  Write(*regs, clip);
+  CHECK(GetDrawClipping(*regs, true, kFullHost).z_clip_distances);
+  CHECK(Viewport(settings, *regs, kFullHost).ndc_scale[2] == 0.0f);
+  clip.ps_ucp_mode = 2;
+  Write(*regs, clip);
+  reg::VGT_DRAW_INITIATOR initiator{};
+  initiator.prim_type = PrimitiveType::kTriangleList;
+  Write(*regs, initiator);
+  CHECK(GetDrawClipping(*regs, true, kFullHost).z_clip_distances);
+}
+
 REX_TEST_CASE("The host viewport key holds the guard band only where it applies",
               "[gpu][draw_state][guard_band]") {
   auto regs = MakeClippedDraw();

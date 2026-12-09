@@ -171,7 +171,9 @@ struct DrawClipping {
  * the viewport, primitives wholly past PA_CL_GB_HORZ/VERT_DISC_ADJ times W are culled, Z is clipped
  * before PA_CL_VTE_CNTL converts the position, and rectangle lists are not clipped, with their
  * depth clamped. The raw position needs clip distances, which come after the user clip planes and
- * one vertex kill cull distance in the 8 host clip and cull distances.
+ * one vertex kill cull distance in the 8 host clip and cull distances. Point lists that compute the
+ * user clip planes per sprite corner skip the raw distances of an axis whose viewport scale is 0,
+ * since the corners divide by the host NDC scale.
  *
  * @param guard_band The value of the guard_band setting.
  * @param discard_band False to skip the discard band, which only shaders need.

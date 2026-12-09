@@ -530,6 +530,17 @@ bool IsDiscardBandNeeded(const xenos::RegisterFile& regs) {
   return false;
 }
 
+/** Point sprite corners divide by the host NDC scale to get their user clip plane distances. */
+bool ArePointUserPlanesFromNdc(const xenos::RegisterFile& regs,
+                               xenos::reg::PA_CL_CLIP_CNTL pa_cl_clip_cntl) {
+  return pa_cl_clip_cntl.ucp_ena && pa_cl_clip_cntl.ps_ucp_mode >= 2 &&
+         regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList;
+}
+
+bool IsViewportScaleZero(const xenos::RegisterFile& regs, bool enabled, xenos::Register scale) {
+  return enabled && regs.Get<f32>(scale) == 0.0f;
+}
+
 }  // namespace
 
 DrawClipping GetDrawClipping(const xenos::RegisterFile& regs, bool guard_band,
@@ -555,14 +566,25 @@ DrawClipping GetDrawClipping(const xenos::RegisterFile& regs, bool guard_band,
   // The user clip planes and the vertex kill cull distance come first.
   u32 distances_used = rex::BitCount(static_cast<u32>(pa_cl_clip_cntl.ucp_ena)) + 1;
   bool raw_clipping = host.clip_distances && host.depth_clamp;
-  if (raw_clipping && (pa_cl_vte_cntl.vtx_z_fmt || !pa_cl_vte_cntl.vtx_w0_fmt) &&
+  // Raw distances move the viewport scale into the NDC scale; keep a zero one out for the points.
+  bool point_planes_from_ndc = ArePointUserPlanesFromNdc(regs, pa_cl_clip_cntl);
+  bool z_scale_zero =
+      point_planes_from_ndc && IsViewportScaleZero(regs, pa_cl_vte_cntl.vport_z_scale_ena,
+                                                   xenos::Register::PA_CL_VPORT_ZSCALE);
+  bool xy_scale_zero =
+      point_planes_from_ndc && (IsViewportScaleZero(regs, pa_cl_vte_cntl.vport_x_scale_ena,
+                                                    xenos::Register::PA_CL_VPORT_XSCALE) ||
+                                IsViewportScaleZero(regs, pa_cl_vte_cntl.vport_y_scale_ena,
+                                                    xenos::Register::PA_CL_VPORT_YSCALE));
+  if (raw_clipping && !z_scale_zero && (pa_cl_vte_cntl.vtx_z_fmt || !pa_cl_vte_cntl.vtx_w0_fmt) &&
       distances_used + 2 <= kMaxHostClipAndCullDistances) {
     clipping.z_clip_distances = true;
     clipping.z_clip_near_at_minus_w = !pa_cl_clip_cntl.dx_clip_space_def;
     distances_used += 2;
   }
   bool xy_raw = pa_cl_vte_cntl.vtx_xy_fmt || !pa_cl_vte_cntl.vtx_w0_fmt;
-  if (raw_clipping && xy_raw && distances_used + 4 <= kMaxHostClipAndCullDistances) {
+  if (raw_clipping && !xy_scale_zero && xy_raw &&
+      distances_used + 4 <= kMaxHostClipAndCullDistances) {
     clipping.guard_band_clip_distances = true;
     distances_used += 4;
   }
