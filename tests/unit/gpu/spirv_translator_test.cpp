@@ -369,6 +369,97 @@ bool InterlockBeginDominatesImageSample(const std::vector<u32>& words) {
   });
 }
 
+/**
+ * Reports whether every derivative instruction is in a block that every path from the start of its
+ * function to a return passes through, so outside any branch.
+ */
+bool DerivativesOutsideBranches(const std::vector<u32>& words) {
+  constexpr u32 kOpFunction = 54;
+  constexpr u32 kOpFunctionEnd = 56;
+  constexpr u32 kOpLabel = 248;
+  constexpr u32 kOpBranch = 249;
+  constexpr u32 kOpBranchConditional = 250;
+  constexpr u32 kOpSwitch = 251;
+  constexpr u32 kOpReturn = 253;
+  constexpr u32 kOpReturnValue = 254;
+
+  struct Function {
+    u32 entry = 0;
+    std::unordered_map<u32, std::vector<u32>> successors;
+    std::set<u32> returns;
+    std::set<u32> derivative_blocks;
+  };
+  std::vector<Function> functions;
+  u32 label = 0;
+  bool in_function = false;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpFunction) {
+      functions.emplace_back();
+      in_function = true;
+    } else if (opcode == kOpFunctionEnd) {
+      in_function = false;
+    } else if (in_function) {
+      Function& function = functions.back();
+      if (opcode == kOpLabel) {
+        label = words[i + 1];
+        if (!function.entry) {
+          function.entry = label;
+        }
+      } else if (opcode == kOpBranch) {
+        function.successors[label].push_back(words[i + 1]);
+      } else if (opcode == kOpBranchConditional) {
+        function.successors[label].push_back(words[i + 2]);
+        function.successors[label].push_back(words[i + 3]);
+      } else if (opcode == kOpSwitch) {
+        function.successors[label].push_back(words[i + 2]);
+        for (u32 j = 4; j < count; j += 2) {
+          function.successors[label].push_back(words[i + j]);
+        }
+      } else if (opcode == kOpReturn || opcode == kOpReturnValue) {
+        function.returns.insert(label);
+      } else if (opcode >= spv::OpDPdx && opcode <= spv::OpFwidthCoarse) {
+        function.derivative_blocks.insert(label);
+      }
+    }
+    i += count;
+  }
+  bool any_derivative = false;
+  for (const Function& function : functions) {
+    for (u32 derivative_block : function.derivative_blocks) {
+      any_derivative = true;
+      if (derivative_block == function.entry) {
+        continue;
+      }
+      // Look for a return without going through the derivative's block.
+      std::set<u32> visited{function.entry};
+      std::vector<u32> pending{function.entry};
+      while (!pending.empty()) {
+        const u32 block = pending.back();
+        pending.pop_back();
+        if (function.returns.contains(block)) {
+          return false;
+        }
+        if (const auto it = function.successors.find(block); it != function.successors.end()) {
+          for (u32 successor : it->second) {
+            if (successor != derivative_block && visited.insert(successor).second) {
+              pending.push_back(successor);
+            }
+          }
+        }
+      }
+    }
+  }
+  if (!any_derivative) {
+    FAIL("no derivative instruction");
+  }
+  return true;
+}
+
 struct PhiCheck {
   /** Phi incoming values not defined in a block that dominates their incoming block. */
   u32 undominated_incoming = 0;
@@ -1087,6 +1178,24 @@ REX_TEST_CASE("A pixel that may be killed begins the interlock before its depth 
   ucode[3] = kDepth | (1 << 15) | (0b0001 << 16) | (kKillsEq << 26);
   ucode[5] = (kMax << 24) | (u32{0b111} << 29);
   CHECK(InterlockBeginDominatesEnd(Translate(ucode, rex::xenos::ShaderType::kPixel, true)));
+}
+
+REX_TEST_CASE("The late interlock depth test takes the depth derivatives before any branch",
+              "[gpu]") {
+  // Exporting memory moves the depth test after the shader, and kills_eq can kill the pixel, so the
+  // test runs in the branch on a pixel not killed: max eM0, r0, r0 + kills_eq r0.w.
+  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
+  constexpr u32 kExportData0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kExportData0);
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = kExportData0 | (1 << 15) | (0b1111 << 16) | (kKillsEq << 26);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  for (bool demote_to_helper_invocation : {false, true}) {
+    CAPTURE(demote_to_helper_invocation);
+    CHECK(DerivativesOutsideBranches(
+        Translate(ucode, rex::xenos::ShaderType::kPixel, true, demote_to_helper_invocation)));
+  }
 }
 
 REX_TEST_CASE("The interlock sample mask after alpha to coverage is defined on every path",

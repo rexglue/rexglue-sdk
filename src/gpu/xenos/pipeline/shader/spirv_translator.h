@@ -1013,8 +1013,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id FSIAddSampleOffset(spv::Id sample_0_address, u32 sample_index,
                              spv::Id is_64bpp = spv::NoResult);
   /**
-   * Updates main_fsi_sample_mask_. Takes derivatives of the fragment depth, so it needs uniform
-   * control flow.
+   * Updates main_fsi_sample_mask_. The early test takes the derivatives of the fragment depth
+   * itself, so it needs uniform control flow. The late test may run in non-uniform control flow
+   * and uses the depth and derivatives taken by FSILoadLateDepthAndSlope.
    *
    * Per sample depths are computed manually since interpolateAtSample(gl_FragCoord) is invalid in
    * GLSL. The polygon offset is applied at the center without clamping so that derivatives scaled
@@ -1027,6 +1028,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @param sample_mask_potentially_narrowed_previously True when the sample mask may be narrowed.
    */
   void FSIDepthStencilTest(spv::Id msaa_samples, bool sample_mask_potentially_narrowed_previously);
+  /**
+   * For a late depth and stencil test of the raster depth, takes the depth and its derivatives at
+   * the start of the shader, before the branches on kill and the sample mask.
+   */
+  void FSILoadLateDepthAndSlope();
   /**
    * Returns the first and second 32 bits as two uints. NaN is flushed to 0 rather than the minimum
    * value, and the extended range Xenos float16 is unsupported.
@@ -1366,6 +1372,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * the shader for samples in main_fsi_sample_mask_ not discarded after the early test.
    */
   std::array<spv::Id, 4> main_fsi_late_write_depth_stencil_;
+  /**
+   * Float raster depth and its coarse x and y derivatives for the late depth and stencil test,
+   * taken at the start of the shader in uniform control flow, or spv::NoResult when unused.
+   */
+  spv::Id main_fsi_late_depth_unbiased_;
+  std::array<spv::Id, 2> main_fsi_late_depth_dxy_;
   spv::Block* main_fsi_early_depth_stencil_execute_quad_merge_;
   spv::Block* main_loop_header_;
   spv::Block* main_loop_continue_;

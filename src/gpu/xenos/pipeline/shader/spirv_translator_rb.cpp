@@ -1628,6 +1628,24 @@ spv::Id SPIRVShaderTranslator::FSIAddSampleOffset(spv::Id sample_0_address, u32 
   return builder_->createBinOp(spv::OpIAdd, type_int, sample_0_address, sample_offset);
 }
 
+void SPIRVShaderTranslator::FSILoadLateDepthAndSlope() {
+  if (FSIIsDepthStencilEarly() || FSIIsDepthStencilOff() || GetCurrentShader().IsDepthWritten()) {
+    return;
+  }
+  REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
+  id_vector_temp_.clear();
+  id_vector_temp_.push_back(builder_->makeIntConstant(2));
+  main_fsi_late_depth_unbiased_ = builder_->createLoad(
+      builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
+                                  id_vector_temp_),
+      spv::NoPrecision);
+  builder_->addCapability(spv::CapabilityDerivativeControl);
+  main_fsi_late_depth_dxy_[0] =
+      builder_->createUnaryOp(spv::OpDPdxCoarse, type_float, main_fsi_late_depth_unbiased_);
+  main_fsi_late_depth_dxy_[1] =
+      builder_->createUnaryOp(spv::OpDPdyCoarse, type_float, main_fsi_late_depth_unbiased_);
+}
+
 void SPIRVShaderTranslator::FSIDepthStencilTest(spv::Id msaa_samples,
                                                 bool sample_mask_potentially_narrowed_previously) {
   bool is_early = FSIIsDepthStencilEarly();
@@ -1649,6 +1667,11 @@ void SPIRVShaderTranslator::FSIDepthStencilTest(spv::Id msaa_samples,
   if (shader_writes_depth) {
     REX_ASSERT(var_main_fragment_depth_ != spv::NoResult);
     center_depth32_unbiased = builder_->createLoad(var_main_fragment_depth_, spv::NoPrecision);
+  } else if (!is_early) {
+    // The late test may be in the branch on a pixel not killed, so use the start's derivatives.
+    REX_ASSERT(main_fsi_late_depth_unbiased_ != spv::NoResult);
+    center_depth32_unbiased = main_fsi_late_depth_unbiased_;
+    depth_dxy = main_fsi_late_depth_dxy_;
   } else {
     REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
     id_vector_temp_.clear();
