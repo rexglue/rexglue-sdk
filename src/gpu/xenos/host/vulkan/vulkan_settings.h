@@ -64,6 +64,9 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, sparse_shared_memory, true, "Use sparse shared memory", kRequiresRestart);
   REX_SETTING(bool, cube_map_edge_filtering_off, false,
               "Sample cube maps without edge filtering across faces");
+  REX_SETTING(bool, compute_blit_upload, false,
+              "Move loaded texture data into 2D, array and cube textures with a compute shader "
+              "and an image copy instead of a buffer to image copy");
   REX_SETTING(bool, require_geometry_shader, !REX_PLATFORM_MAC,
               "Require geometryShader support, disable to allow the fallback primitive emulation "
               "paths",

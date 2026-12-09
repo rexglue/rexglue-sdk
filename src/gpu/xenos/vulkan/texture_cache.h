@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "gpu/xenos/pipeline/texture/cache.h"
+#include "gpu/xenos/pipeline/texture/upload_blit.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include <rex/hash.h>
@@ -176,6 +177,14 @@ class VulkanTextureCache final : public TextureCache {
                                                u32 level_last);
   /** Blits mips level_first to the last from the levels above them, leaving a transfer target. */
   void GenerateScaledMips(VulkanTexture& texture, u32 level_first);
+
+  /** Creates the upload blit pipelines once, false if the device cannot run them. */
+  bool InitializeUploadBlit();
+  /**
+   * Grows the staging image of a shader to hold the size, false to keep the buffer copy. A replaced
+   * image is destroyed when the submission completes.
+   */
+  bool AcquireUploadBlitStaging(u32 shader_index, u32 width, u32 height, u32 layers);
 
   enum LoadDescriptorSetIndex : u8 {
     kLoadDescriptorSetIndexDestination,
@@ -377,6 +386,25 @@ class VulkanTextureCache final : public TextureCache {
   VkPipelineLayout load_pipeline_layout_ = VK_NULL_HANDLE;
   std::array<VkPipeline, kLoadShaderCount> load_pipelines_{};
   std::array<VkPipeline, kLoadShaderCount> load_pipelines_scaled_{};
+
+  // Upload blit (gpu.vulkan.compute_blit_upload): a shader writes the loaded blocks into an
+  // integer staging image and an image copy moves them into the texture, in place of
+  // vkCmdCopyBufferToImage, which some drivers run far below copy bandwidth.
+  struct UploadBlitStaging {
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    UploadBlitStagingSize size;
+    /** UNDEFINED until the first upload, GENERAL after it. */
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    /** Size of the last failed allocation, 0 if none. */
+    u64 failed_bytes = 0;
+  };
+  bool upload_blit_initialized_ = false;
+  VkPipelineLayout upload_blit_pipeline_layout_ = VK_NULL_HANDLE;
+  /** Null where the device cannot store to the staging format. */
+  std::array<VkPipeline, kUploadBlitShaderCount> upload_blit_pipelines_{};
+  std::array<UploadBlitStaging, kUploadBlitShaderCount> upload_blit_staging_;
 
   std::array<VkDeviceMemory, 2> null_images_memory_{};
   VkImage null_image_2d_array_cube_ = VK_NULL_HANDLE;

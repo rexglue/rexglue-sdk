@@ -15,8 +15,10 @@
 #include <algorithm>
 #include <vector>
 
+#include <rex/settings_registry.h>
 #include <rex/types.h>
 
+#include "gpu/xenos/host/vulkan/vulkan_settings.h"
 #include "gpu/xenos/pipeline/texture/host_extent.h"
 #include "gpu/xenos/pipeline/texture/upload_blit.h"
 
@@ -33,6 +35,11 @@ using rex::gpu::kUploadBlitStagingMaxBytes;
 using rex::gpu::UploadBlitPlan;
 using rex::gpu::UploadBlitStagingAction;
 using rex::gpu::UploadBlitStagingSize;
+
+struct VulkanOwner : rex::gpu::vulkan::VulkanSettings {
+  VulkanOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~VulkanOwner() { REX_SETTINGS().Unregister(*this); }
+};
 
 /** Scratch layout of one level as the Vulkan load lays it out, 2D, one block per texel. */
 struct Level {
@@ -273,4 +280,15 @@ REX_TEST_CASE("The upload blit staging image only grows, within the cap",
   // Empty requests never create an image.
   CHECK(ChooseUploadBlitStaging({}, {0, 8, 1}, 4, 0, kMaxDimension, kMaxLayers).action ==
         UploadBlitStagingAction::kDecline);
+}
+
+REX_TEST_CASE("The compute blit upload is off unless set",
+              "[gpu][texture_cache][upload_blit][settings]") {
+  VulkanOwner settings;
+  CHECK_FALSE(settings.compute_blit_upload.Get());
+  CHECK(settings.compute_blit_upload.GetDefaultText() == "false");
+  REQUIRE(REX_SETTINGS().SetText("gpu.vulkan.compute_blit_upload", "true"));
+  CHECK(settings.compute_blit_upload.Get());
+  REQUIRE(REX_SETTINGS().Reset("gpu.vulkan.compute_blit_upload"));
+  CHECK_FALSE(settings.compute_blit_upload.Get());
 }

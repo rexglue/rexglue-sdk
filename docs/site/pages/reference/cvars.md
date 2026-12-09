@@ -321,6 +321,7 @@ Compatibility and debugging switches. Leave these at the default. Change one onl
 | `gpu.vulkan.render_target_path` | `string` | `""` | init only | How render targets are emulated, not a folder. `fsi` uses fragment shader interlock, and `fbo` uses framebuffer objects. When empty, the driver uses framebuffer objects. Any other value is refused. |
 | `gpu.vulkan.sparse_shared_memory` | `bool` | `true` | requires restart | Use sparse shared memory. |
 | `gpu.vulkan.cube_map_edge_filtering_off` | `bool` | `false` |  | Sample cube maps without filtering across the edges of faces. |
+| `gpu.vulkan.compute_blit_upload` | `bool` | `false` |  | Move loaded texture data into 2D, array and cube textures with a compute shader that writes a staging image, then an image copy, instead of a buffer to image copy. Faster on some drivers (NVIDIA) for large uploads, such as with draw resolution scaling. 3D and depth textures, and mips that are not whole blocks of a compressed format, keep the buffer copy. The texture contents are the same either way. |
 | `gpu.vulkan.log_debug_messages` | `bool` | `true` |  | Log Vulkan debug messages. |
 | `gpu.vulkan.render_pass_clear` | `bool` | `true` |  | Clear the render pass during presentation. |
 | `gpu.vulkan.validation` | `bool` | `false` | init only | Enable the Vulkan validation layers. |
