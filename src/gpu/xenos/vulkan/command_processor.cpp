@@ -3944,6 +3944,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                               0, 0, 0);
     end_viz_predicate();
   }
+  // A memexport readback may await the queue, ending the submission, so the draw's scratch
+  // buffer must be released first.
+  guest_dma_index_scratch_buffer = ScratchBufferAcquisition();
 
   if (!memexport_ranges_.empty()) {
     for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
