@@ -45,6 +45,7 @@
 #include <rex/platform/sync.h>
 #include "gpu/xenos/host/d3d12/d3d12_api.h"
 #include "gpu/xenos/host/shader_storage.h"
+#include "gpu/xenos/pipeline_creation_failure.h"
 #include "gpu/xenos/pipeline_storage_warmup.h"
 
 namespace rex::gpu::d3d12 {
@@ -449,6 +450,8 @@ class PipelineCache {
     std::atomic<bool> creation_pending{false};
     /** Set by the one thread that creates a queued pipeline. */
     std::atomic_flag creation_taken;
+    /** Set when creation failed, so draws stop retrying it. */
+    PipelineCreationFailure failure;
     u8 priority = 0;
     AsyncPipelineCreation creation;
   };
@@ -465,6 +468,9 @@ class PipelineCache {
 
   void StorageWriteThread();
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
+
+  /** Whether a draw should create a failed stored pipeline again. Clears its failure if so. */
+  static bool TakeFailedPipelineRebuild(Pipeline& pipeline);
 
   void CreationThread(size_t thread_index);
   /**
