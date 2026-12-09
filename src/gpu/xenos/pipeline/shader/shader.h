@@ -529,6 +529,13 @@ REX_GPU_XENOS_API bool IsScalarBFromZWith3SrcVector();
 REX_GPU_XENOS_API void SetAluPrecision(const alu::Precision& precision);
 REX_GPU_XENOS_API alu::Precision GetAluPrecision();
 
+/**
+ * Process wide value of the gpu.xenos.float16_extended_range setting, read by the shader
+ * translators and the interlock render target clamps. Off by default.
+ */
+REX_GPU_XENOS_API void SetFloat16ExtendedRange(bool enabled);
+REX_GPU_XENOS_API bool IsFloat16ExtendedRange();
+
 class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
  public:
   /**

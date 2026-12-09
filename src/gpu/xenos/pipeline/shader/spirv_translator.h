@@ -508,6 +508,27 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   static spv::Id Float7e3To32(SPIRVBuilder& builder, spv::Id f10_uint_scalar, u32 f10_shift,
                               bool result_as_uint, spv::Id ext_inst_glsl_std_450);
   /**
+   * Packs two floats as Xenos float16, as PackHalf2x16 but with the extended range, where exponent
+   * 31 holds finite values up to 131008. NaN becomes 0 and larger magnitudes saturate. See
+   * float16_extended_range.h.
+   *
+   * @param float2 32 bit float2 to pack, x in the low half.
+   * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
+   * @return ID of the packed uint.
+   */
+  static spv::Id Float32x2ToFloat16x2ExtendedRange(SPIRVBuilder& builder, spv::Id float2,
+                                                   spv::Id ext_inst_glsl_std_450);
+  /**
+   * Unpacks two Xenos float16 values with the extended range, as UnpackHalf2x16 but with exponent
+   * 31 read as finite values.
+   *
+   * @param packed_uint Uint holding x in the low half and y in the high half.
+   * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
+   * @return ID of the float2.
+   */
+  static spv::Id Float16x2ExtendedRangeToFloat32x2(SPIRVBuilder& builder, spv::Id packed_uint,
+                                                   spv::Id ext_inst_glsl_std_450);
+  /**
    * Converts a depth value clamped to [0, 2) to 20e4 float with zeros in bits 24:31, rounding to
    * nearest even or towards zero.
    *
@@ -571,9 +592,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   /**
    * Vfetch_full computes `base + index * stride` in dwords for the following vfetch_mini. The base
    * is bits 2:31 of fetch constant word 0 and the endianness is bits 0:1 of word 1. The index is
-   * converted as floor(index + 0.5). Words outside the buffer are not bound checked. The extended
-   * range Xenos float16 is converted as GLSL float16. Signed normalized values map both -(2^(n-1))
-   * and -(2^(n-1)-1) to -1.
+   * converted as floor(index + 0.5). Words outside the buffer are not bound checked. Float16 is
+   * converted as GLSL float16, or with the Xenos extended range with float16_extended_range. Signed
+   * normalized values map both -(2^(n-1)) and -(2^(n-1)-1) to -1.
    */
   void ProcessVertexFetchInstruction(const ParsedVertexFetchInstruction& instr) override;
   void ProcessTextureFetchInstruction(const ParsedTextureFetchInstruction& instr) override;
@@ -1063,7 +1084,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void FSILoadLateDepthAndSlope();
   /**
    * Returns the first and second 32 bits as two uints. NaN is flushed to 0 rather than the minimum
-   * value, and the extended range Xenos float16 is unsupported.
+   * value. Float16 uses the Xenos extended range only with float16_extended_range.
    *
    * @param format_with_flags Uint ID of the color format with flags.
    * @param format The known format, to emit only its code, or empty to switch on the flags.
@@ -1347,6 +1368,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   std::array<spv::Id, alu::kScalarEstimateOpCount> var_main_estimate_coefficients_;
   /** Taken from GetAluPrecision when the translation starts. */
   alu::Precision alu_precision_;
+  /** Taken from IsFloat16ExtendedRange when the translation starts. */
+  bool float16_extended_range_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */
   bool alu_result_rounding_sensitive_ = false;
   spv::Id var_main_memexport_address_;

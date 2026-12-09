@@ -203,8 +203,10 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
         } else {
           word = words;
         }
-        word = builder_->CreateUnaryBuiltinCall(type_float2, ext_inst_glsl_std_450_,
-                                                GLSLstd450UnpackHalf2x16, word);
+        word = float16_extended_range_
+                   ? Float16x2ExtendedRangeToFloat32x2(*builder_, word, ext_inst_glsl_std_450_)
+                   : builder_->CreateUnaryBuiltinCall(type_float2, ext_inst_glsl_std_450_,
+                                                      GLSLstd450UnpackHalf2x16, word);
         if (word_needed_components != 0b11) {
           word = builder_->createCompositeExtract(word, type_float,
                                                   (word_needed_components & 0b01) ? 0 : 1);

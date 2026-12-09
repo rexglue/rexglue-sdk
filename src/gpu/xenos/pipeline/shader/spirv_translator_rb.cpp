@@ -18,6 +18,7 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/draw_state.h"
 #include <rex/bit.h>
@@ -185,6 +186,88 @@ spv::Id SPIRVShaderTranslator::Float7e3To32(SPIRVBuilder& builder, spv::Id f10_u
   }
 
   return f32;
+}
+
+spv::Id SPIRVShaderTranslator::Float32x2ToFloat16x2ExtendedRange(SPIRVBuilder& builder,
+                                                                 spv::Id float2,
+                                                                 spv::Id ext_inst_glsl_std_450) {
+  spv::Id type_bool = builder.makeBoolType();
+  spv::Id type_bool2 = builder.makeVectorType(type_bool, 2);
+  spv::Id type_uint = builder.makeUintType(32);
+  spv::Id type_float2 = builder.makeVectorType(builder.makeFloatType(32), 2);
+  auto make_float2_constant = [&](f32 value) {
+    spv::Id component = builder.makeFloatConstant(value);
+    return builder.makeCompositeConstant(type_float2, {component, component});
+  };
+
+  // No NaN in the Xenos float16.
+  float2 = builder.createTriOp(spv::OpSelect, type_float2,
+                               builder.createUnaryOp(spv::OpIsNan, type_bool2, float2),
+                               make_float2_constant(0.0f), float2);
+  spv::Id standard = builder.CreateUnaryBuiltinCall(type_uint, ext_inst_glsl_std_450,
+                                                    GLSLstd450PackHalf2x16, float2);
+  // Above the IEEE range, clamp, halve, convert and move up one exponent. The halved exponents are
+  // 30 at most, so the addition never carries into the other half.
+  spv::Id extended = builder.createBinOp(
+      spv::OpIAdd, type_uint,
+      builder.CreateUnaryBuiltinCall(
+          type_uint, ext_inst_glsl_std_450, GLSLstd450PackHalf2x16,
+          builder.createBinOp(
+              spv::OpFMul, type_float2,
+              builder.CreateTriBuiltinCall(type_float2, ext_inst_glsl_std_450, GLSLstd450FClamp,
+                                           float2, make_float2_constant(-float16::kExtendedMax),
+                                           make_float2_constant(float16::kExtendedMax)),
+              make_float2_constant(0.5f))),
+      builder.makeUintConstant(float16::kExponentOne * 0x00010001u));
+  spv::Id overflow = builder.createBinOp(
+      spv::OpFOrdGreaterThan, type_bool2,
+      builder.CreateUnaryBuiltinCall(type_float2, ext_inst_glsl_std_450, GLSLstd450FAbs, float2),
+      make_float2_constant(float16::kIeeeMax));
+  spv::Id extended_mask = builder.createBinOp(
+      spv::OpBitwiseOr, type_uint,
+      builder.createTriOp(spv::OpSelect, type_uint,
+                          builder.createCompositeExtract(overflow, type_bool, 0),
+                          builder.makeUintConstant(0xFFFFu), builder.makeUintConstant(0)),
+      builder.createTriOp(spv::OpSelect, type_uint,
+                          builder.createCompositeExtract(overflow, type_bool, 1),
+                          builder.makeUintConstant(0xFFFF0000u), builder.makeUintConstant(0)));
+  return builder.createBinOp(
+      spv::OpBitwiseOr, type_uint,
+      builder.createBinOp(spv::OpBitwiseAnd, type_uint, extended, extended_mask),
+      builder.createBinOp(spv::OpBitwiseAnd, type_uint, standard,
+                          builder.createUnaryOp(spv::OpNot, type_uint, extended_mask)));
+}
+
+spv::Id SPIRVShaderTranslator::Float16x2ExtendedRangeToFloat32x2(SPIRVBuilder& builder,
+                                                                 spv::Id packed_uint,
+                                                                 spv::Id ext_inst_glsl_std_450) {
+  spv::Id type_bool = builder.makeBoolType();
+  spv::Id type_uint = builder.makeUintType(32);
+  spv::Id type_float = builder.makeFloatType(32);
+  spv::Id type_float2 = builder.makeVectorType(type_float, 2);
+
+  // Exponent 31 is finite. Move it down one exponent to convert, then double.
+  spv::Id reduce[2];
+  spv::Id scale[2];
+  for (u32 i = 0; i < 2; ++i) {
+    spv::Id exponent_mask = builder.makeUintConstant(float16::kExponentMask << (16 * i));
+    spv::Id exponent_31 = builder.createBinOp(
+        spv::OpIEqual, type_bool,
+        builder.createBinOp(spv::OpBitwiseAnd, type_uint, packed_uint, exponent_mask),
+        exponent_mask);
+    reduce[i] = builder.createTriOp(spv::OpSelect, type_uint, exponent_31,
+                                    builder.makeUintConstant(float16::kExponentOne << (16 * i)),
+                                    builder.makeUintConstant(0));
+    scale[i] =
+        builder.createTriOp(spv::OpSelect, type_float, exponent_31, builder.makeFloatConstant(2.0f),
+                            builder.makeFloatConstant(1.0f));
+  }
+  spv::Id unpacked = builder.CreateUnaryBuiltinCall(
+      type_float2, ext_inst_glsl_std_450, GLSLstd450UnpackHalf2x16,
+      builder.createBinOp(spv::OpISub, type_uint, packed_uint,
+                          builder.createBinOp(spv::OpBitwiseOr, type_uint, reduce[0], reduce[1])));
+  return builder.createBinOp(spv::OpFMul, type_float2, unpacked,
+                             builder.createCompositeConstruct(type_float2, {scale[0], scale[1]}));
 }
 
 spv::Id SPIRVShaderTranslator::PreClampedDepthTo20e4(SPIRVBuilder& builder, spv::Id f32_scalar,
@@ -2367,6 +2450,21 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
   };
 
   auto pack_16_float = [&]() -> std::array<spv::Id, 2> {
+    std::array<spv::Id, 2> packed;
+    if (float16_extended_range_) {
+      // The conversion flushes NaN to 0 and clamps.
+      for (u32 i = 0; i < 2; ++i) {
+        uint_vector_temp_.clear();
+        uint_vector_temp_.push_back(2 * i);
+        uint_vector_temp_.push_back(2 * i + 1);
+        packed[i] = Float32x2ToFloat16x2ExtendedRange(
+            *builder_,
+            builder_->createRvalueSwizzle(spv::NoPrecision, type_float2, color_float4,
+                                          uint_vector_temp_),
+            ext_inst_glsl_std_450_);
+      }
+      return packed;
+    }
     id_vector_temp_.clear();
     id_vector_temp_.resize(4, builder_->makeFloatConstant(-65504.0f));
     spv::Id const_float4_minus_float16_max =
@@ -2381,7 +2479,6 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
                               builder_->createUnaryOp(spv::OpIsNan, type_bool4, color_float4),
                               const_float4_0, color_float4),
         const_float4_minus_float16_max, const_float4_float16_max);
-    std::array<spv::Id, 2> packed;
     for (u32 i = 0; i < 2; ++i) {
       uint_vector_temp_.clear();
       uint_vector_temp_.push_back(2 * i);
@@ -2648,8 +2745,12 @@ std::array<spv::Id, 4> SPIRVShaderTranslator::FSIUnpackColor(
   auto unpack_16_float = [&](bool is_64bpp) -> std::array<spv::Id, 4> {
     std::array<spv::Id, 4> unpacked = {const_float_0, const_float_0, const_float_0, const_float_1};
     for (u32 j = 0; j <= static_cast<u32>(is_64bpp); ++j) {
-      spv::Id components_float2 = builder_->CreateUnaryBuiltinCall(
-          type_float2, ext_inst_glsl_std_450_, GLSLstd450UnpackHalf2x16, color_packed[j]);
+      spv::Id components_float2 =
+          float16_extended_range_
+              ? Float16x2ExtendedRangeToFloat32x2(*builder_, color_packed[j],
+                                                  ext_inst_glsl_std_450_)
+              : builder_->CreateUnaryBuiltinCall(type_float2, ext_inst_glsl_std_450_,
+                                                 GLSLstd450UnpackHalf2x16, color_packed[j]);
       for (u32 k = 0; k < 2; ++k) {
         unpacked[2 * j + k] = builder_->createCompositeExtract(components_float2, type_float, k);
       }

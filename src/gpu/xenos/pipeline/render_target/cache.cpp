@@ -21,6 +21,8 @@
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/pipeline/shader/float16_extended_range.h"
+#include "gpu/xenos/pipeline/shader/shader.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -96,9 +98,12 @@ void RenderTargetCache::GetPSIColorClampsAndKeepMasks(xenos::ColorRenderTargetFo
       }
       break;
     case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
-    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
-      clamp_rgb_low = clamp_alpha_low = -65504.0f;
-      clamp_rgb_high = clamp_alpha_high = 65504.0f;
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT: {
+      // No NaNs on the Xbox 360 GPU. Exponent 31 holds finite values when the interlock pack and
+      // unpack emulate the extended range.
+      const f32 float16_max = IsFloat16ExtendedRange() ? float16::kExtendedMax : float16::kIeeeMax;
+      clamp_rgb_low = clamp_alpha_low = -float16_max;
+      clamp_rgb_high = clamp_alpha_high = float16_max;
       if (!(write_mask & 0b0001)) {
         keep_mask_low |= 0xFFFFu;
       }
@@ -115,7 +120,7 @@ void RenderTargetCache::GetPSIColorClampsAndKeepMasks(xenos::ColorRenderTargetFo
       } else {
         write_mask &= 0b0011;
       }
-      break;
+    } break;
     case xenos::ColorRenderTargetFormat::k_32_FLOAT:
       clamp_rgb_low = clamp_alpha_low = clamp_rgb_high = clamp_alpha_high = std::nanf("");
       write_mask &= 0b0001;

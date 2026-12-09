@@ -210,6 +210,11 @@ class XenosSettings : public SettingOwner {
               "result, not only those that may reach an index, an address, a memory export, a "
               "floor or the position's Z or W",
               kRequiresRestart);
+  REX_SETTING(bool, float16_extended_range, false,
+              "Convert 16 bit floats of memory exports, vertex fetches and interlock render "
+              "targets with the console's extended range, where the largest exponent holds finite "
+              "values up to 131008 instead of infinity and NaN",
+              kRequiresRestart);
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

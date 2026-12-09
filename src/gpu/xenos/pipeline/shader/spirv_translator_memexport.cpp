@@ -591,6 +591,14 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
     add_format_case(fixed16_packed, 3);
   }
 
+  // Xenos float16 has the extended range only with float16_extended_range.
+  auto pack_half_2x16 = [&](spv::Id float2) {
+    return float16_extended_range_
+               ? Float32x2ToFloat16x2ExtendedRange(*builder_, float2, ext_inst_glsl_std_450_)
+               : builder_->CreateUnaryBuiltinCall(type_uint, ext_inst_glsl_std_450_,
+                                                  GLSLstd450PackHalf2x16, float2);
+  };
+
   format_switch.MakeBeginCase(static_cast<unsigned int>(xenos::ColorFormat::k_16_FLOAT));
   {
     EMIdArray format_packed_16_float;
@@ -599,9 +607,8 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       id_vector_temp_.push_back(
           builder_->createCompositeExtract(em_swapped[em_index], type_float, 0));
       id_vector_temp_.push_back(const_float_0);
-      spv::Id format_packed_16_float_x = builder_->CreateUnaryBuiltinCall(
-          type_uint, ext_inst_glsl_std_450_, GLSLstd450PackHalf2x16,
-          builder_->createCompositeConstruct(type_float2, id_vector_temp_));
+      spv::Id format_packed_16_float_x =
+          pack_half_2x16(builder_->createCompositeConstruct(type_float2, id_vector_temp_));
       id_vector_temp_.clear();
       id_vector_temp_.resize(4, const_uint_0_);
       id_vector_temp_.front() = format_packed_16_float_x;
@@ -618,10 +625,8 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       uint_vector_temp_.clear();
       uint_vector_temp_.push_back(0);
       uint_vector_temp_.push_back(1);
-      spv::Id format_packed_16_16_float_xy = builder_->CreateUnaryBuiltinCall(
-          type_uint, ext_inst_glsl_std_450_, GLSLstd450PackHalf2x16,
-          builder_->createRvalueSwizzle(spv::NoPrecision, type_float2, em_swapped[em_index],
-                                        uint_vector_temp_));
+      spv::Id format_packed_16_16_float_xy = pack_half_2x16(builder_->createRvalueSwizzle(
+          spv::NoPrecision, type_float2, em_swapped[em_index], uint_vector_temp_));
       id_vector_temp_.clear();
       id_vector_temp_.resize(4, const_uint_0_);
       id_vector_temp_.front() = format_packed_16_16_float_xy;
@@ -640,10 +645,9 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
         uint_vector_temp_.clear();
         uint_vector_temp_.push_back(2 * component_index);
         uint_vector_temp_.push_back(2 * component_index + 1);
-        format_packed_16_16_16_16_float_xy_zw[component_index] = builder_->CreateUnaryBuiltinCall(
-            type_uint, ext_inst_glsl_std_450_, GLSLstd450PackHalf2x16,
-            builder_->createRvalueSwizzle(spv::NoPrecision, type_float2, em_swapped[em_index],
-                                          uint_vector_temp_));
+        format_packed_16_16_16_16_float_xy_zw[component_index] =
+            pack_half_2x16(builder_->createRvalueSwizzle(spv::NoPrecision, type_float2,
+                                                         em_swapped[em_index], uint_vector_temp_));
       }
       id_vector_temp_.clear();
       id_vector_temp_.push_back(format_packed_16_16_16_16_float_xy_zw[0]);
