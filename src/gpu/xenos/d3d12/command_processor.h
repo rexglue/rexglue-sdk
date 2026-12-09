@@ -235,6 +235,13 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
                                           u32 count) override;
 
+  bool IsVizPredicationAvailable() const override { return viz_query_heap_ != nullptr; }
+  bool OpenVizSurvey(u32 id) override;
+  bool CloseVizSurvey(u32 id, bool keep) override;
+  bool IsZpdHostQueryOpen() const override {
+    return active_occlusion_query_.valid || zpd_lifecycle_.IsTracking();
+  }
+
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
 
@@ -415,6 +422,9 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   bool InitializeOcclusionQueryResources();
   void ShutdownOcclusionQueryResources();
+  /** Creates the visibility survey query heap and predicate buffer. */
+  void InitializeVizQueryResources();
+  void ShutdownVizQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** Creates the timestamp query heap and readback buffer when perf.gpu_timing is set. */
   void InitializeGPUTiming();
@@ -645,6 +655,11 @@ class D3D12CommandProcessor : public CommandProcessor {
   u32 readback_buffer_size_ = 0;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
+
+  // A binary occlusion query per visibility ID, and a 64-bit predicate per ID.
+  Microsoft::WRL::ComPtr<ID3D12QueryHeap> viz_query_heap_;
+  Microsoft::WRL::ComPtr<ID3D12Resource> viz_predicate_buffer_;
+  D3D12_RESOURCE_STATES viz_predicate_buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
 
   Microsoft::WRL::ComPtr<ID3D12QueryHeap> occlusion_query_heap_;
   Microsoft::WRL::ComPtr<ID3D12Resource> occlusion_query_readback_;
