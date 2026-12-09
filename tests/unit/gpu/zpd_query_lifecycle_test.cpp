@@ -358,3 +358,55 @@ REX_TEST_CASE("A lossy ZPD END falls back instead of deferring", "[gpu][occlusio
   CHECK(host.deferred.empty());
   CHECK(lifecycle.GetStats().deferred_ends == 0);
 }
+
+REX_TEST_CASE("A ZPD query keeps more segments only when the host raises its limit",
+              "[gpu][occlusion]") {
+  ZpdQueryLifecycle lifecycle;
+  CHECK(lifecycle.GetSegmentLimit() == ZpdQueryLifecycle::kMaxSegments);
+  lifecycle.SetSegmentLimit(1);
+  CHECK(lifecycle.GetSegmentLimit() == ZpdQueryLifecycle::kMaxSegments);
+  lifecycle.SetSegmentLimit(~u32(0));
+  CHECK(lifecycle.GetSegmentLimit() == ZpdQueryLifecycle::kMaxPassSegments);
+
+  FakeHost host(lifecycle);
+  // Raised: every segment up to the limit is counted.
+  host.Event(false, kBeginAddress);
+  for (u32 i = 0; i + 1 < ZpdQueryLifecycle::kMaxPassSegments; ++i) {
+    host.Draw(1);
+    host.EndSubmission();
+    REQUIRE(host.BeginSubmission());
+  }
+  CHECK_FALSE(lifecycle.IsLossy());
+  host.Draw(1);
+  host.Event(true, kEndAddress);
+  CHECK(host.last_write == Write::kResult);
+  CHECK(host.last_result == ZpdQueryLifecycle::kMaxPassSegments);
+  CHECK(host.resolved.size() == ZpdQueryLifecycle::kMaxPassSegments);
+
+  // One more segment than the raised limit falls back.
+  REQUIRE(host.BeginSubmission());
+  host.Event(false, kBeginAddress);
+  for (u32 i = 0; i < ZpdQueryLifecycle::kMaxPassSegments; ++i) {
+    host.Draw(1);
+    host.EndSubmission();
+    REQUIRE(host.BeginSubmission());
+  }
+  CHECK(lifecycle.IsLossy());
+  host.Event(true, kEndAddress);
+  CHECK(host.last_write == Write::kFake);
+
+  // Lowered again, a query splitting past kMaxSegments falls back as before.
+  lifecycle.SetSegmentLimit(ZpdQueryLifecycle::kMaxSegments);
+  REQUIRE(host.BeginSubmission());
+  host.Event(false, kBeginAddress);
+  for (u32 i = 0; i < ZpdQueryLifecycle::kMaxSegments + 1; ++i) {
+    host.Draw(1);
+    host.EndSubmission();
+    REQUIRE(host.BeginSubmission());
+  }
+  CHECK(lifecycle.IsLossy());
+  CHECK(lifecycle.GetClosedSegments().size() == ZpdQueryLifecycle::kMaxSegments);
+  host.Event(true, kEndAddress);
+  CHECK(host.last_write == Write::kFake);
+  CHECK_FALSE(host.misuse);
+}

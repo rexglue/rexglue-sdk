@@ -4990,6 +4990,8 @@ bool VulkanCommandProcessor::ExecuteZpdLifecycleEvent(memory::RingBuffer* reader
   if (!is_end) {
     // A query keeps the segment model it began with.
     zpd_in_pass_query_ = ZpdInPassSegmentsEnabled();
+    zpd_lifecycle_.SetSegmentLimit(zpd_in_pass_query_ ? ZpdQueryLifecycle::kMaxPassSegments
+                                                      : ZpdQueryLifecycle::kMaxSegments);
   }
   if (running) {
     zpd_lifecycle_.OnRunningEvent(host, is_end, address, host_queries);

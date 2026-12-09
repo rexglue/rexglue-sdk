@@ -10,6 +10,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <deque>
@@ -38,7 +39,8 @@ inline bool IsZpdEndReport(const xenos::DepthSampleCounts& counts) {
  * submission, so a query may span submissions. The END report may be at another address than the
  * BEGIN report: Direct3D gives each its own block. Guest misuse never disables host queries; a
  * host failure disables them for the session. A host may also keep segments inside render passes
- * (OnPassBegin, OnPassEnd); a query that saw no render pass then measured nothing.
+ * (OnPassBegin, OnPassEnd); a query that saw no render pass then measured nothing. Such a host
+ * raises the query's segment limit to kMaxPassSegments.
  *
  * The host, a backend adapter, provides:
  * - bool BeginSubmission(): opens a submission if none is open.
@@ -65,8 +67,9 @@ inline bool IsZpdEndReport(const xenos::DepthSampleCounts& counts) {
  */
 class ZpdQueryLifecycle {
  public:
-  // Segments may follow render passes, so a query can need many.
-  static constexpr u32 kMaxSegments = 256;
+  static constexpr u32 kMaxSegments = 64;
+  // Segments may follow render passes, so such a query can need many.
+  static constexpr u32 kMaxPassSegments = 256;
   static constexpr u32 kNoSegment = std::numeric_limits<u32>::max();
   // Running counter: guest queries tracked as open at once.
   static constexpr u32 kMaxOpenQueries = 64;
@@ -109,6 +112,7 @@ class ZpdQueryLifecycle {
   bool IsActive() const { return active_; }
   bool IsDisabled() const { return disable_reason_ != DisableReason::kNone; }
   bool IsLossy() const { return lossy_; }
+  u32 GetSegmentLimit() const { return segment_limit_; }
   bool HasOpenSegment() const { return open_segment_ != kNoSegment; }
   /** Whether draws now add to a host count the END will report. */
   bool IsMeasuring() const { return active_ && !lossy_; }
@@ -195,8 +199,9 @@ class ZpdQueryLifecycle {
       open_segment_ = kNoSegment;
     }
     const bool lossy = lossy_;
-    std::array<u32, kMaxSegments> segments = segments_;
+    std::array<u32, kMaxPassSegments> segments;
     const u32 segment_count = segment_count_;
+    std::copy_n(segments_.begin(), segment_count, segments.begin());
     Finish();
     if (lossy) {
       ++stats_.lossy_ends;
@@ -293,8 +298,9 @@ class ZpdQueryLifecycle {
         open_segment_ = kNoSegment;
       }
       const bool lossy = lossy_;
-      std::array<u32, kMaxSegments> segments = segments_;
+      std::array<u32, kMaxPassSegments> segments;
       const u32 segment_count = segment_count_;
+      std::copy_n(segments_.begin(), segment_count, segments.begin());
       Finish();
       if (lossy) {
         ++stats_.lossy_ends;
@@ -402,6 +408,14 @@ class ZpdQueryLifecycle {
     return true;
   }
 
+  /**
+   * The most segments a query may close, kMaxSegments to kMaxPassSegments; past it the END falls
+   * back. Set before a BEGIN; kept until changed.
+   */
+  void SetSegmentLimit(u32 limit) {
+    segment_limit_ = std::clamp(limit, kMaxSegments, kMaxPassSegments);
+  }
+
   /** A draw in the query waited for its pipeline instead of being skipped. */
   void CountPipelineAwait() { ++stats_.pipeline_awaits; }
 
@@ -428,9 +442,9 @@ class ZpdQueryLifecycle {
  private:
   template <typename Host>
   void OpenSegmentNow(Host& host) {
-    // Past kMaxSegments the count is unknown, and the END falls back.
+    // Past the segment limit the count is unknown, and the END falls back.
     u32 host_index = kNoSegment;
-    if (segment_count_ >= kMaxSegments || !host.OpenSegment(host_index)) {
+    if (segment_count_ >= segment_limit_ || !host.OpenSegment(host_index)) {
       lossy_ = true;
       return;
     }
@@ -503,8 +517,9 @@ class ZpdQueryLifecycle {
   u64 ticket_ = 0;
   u32 counter_ = 0;
   bool running_ = false;
-  std::array<u32, kMaxSegments> segments_{};
+  std::array<u32, kMaxPassSegments> segments_{};
   u32 segment_count_ = 0;
+  u32 segment_limit_ = kMaxSegments;
   u32 open_segment_ = kNoSegment;
   u32 begin_address_ = 0;
   bool active_ = false;
