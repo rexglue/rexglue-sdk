@@ -304,6 +304,14 @@ class TitleState : public ITitleExit,
    */
   [[nodiscard]] rex::ScopeGuard OnTitleExit(rex::MoveOnlyFunction<void(TitleExitReason)> callback);
 
+  /**
+   * Sets the function Shutdown calls after StopThreads, for a title whose Load finished.
+   *
+   * @param callback The function. A new callback replaces the earlier one.
+   * @return A guard that removes the callback.
+   */
+  [[nodiscard]] rex::ScopeGuard OnTitleStopped(rex::MoveOnlyFunction<void()> callback);
+
   /** Reports that the title exited. Only the first report reaches the callback. */
   void ReportTitleExit(TitleExitReason reason);
 
@@ -443,6 +451,10 @@ class TitleState : public ITitleExit,
   rex::MoveOnlyFunction<void(TitleExitReason)> title_exit_callback_;
   u64 title_exit_serial_ = 0;
   bool title_exit_reported_ = false;
+  std::mutex title_stopped_mutex_;
+  rex::MoveOnlyFunction<void()> title_stopped_callback_;
+  u64 title_stopped_serial_ = 0;
+  bool load_finished_ = false;
   std::atomic<bool> title_launched_{false};
 
   ppc::PPCImage image_{};

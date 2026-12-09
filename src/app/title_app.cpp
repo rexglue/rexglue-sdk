@@ -86,6 +86,7 @@ struct TitleApp::State {
 
   rex::kernel::TitleRuntime runtime;
   ScopeGuard exit_guard;
+  ScopeGuard stopped_guard;
   bool com_initialized = false;
   bool unloading = false;
   bool stopped = false;
@@ -162,6 +163,7 @@ Result<void> TitleApp::LaunchTitle() {
     state_->exit_guard = title.OnTitleExit([this](rex::kernel::TitleExitReason reason) {
       GetUI().PostTask([this, reason] { OnTitleExit(reason); });
     });
+    state_->stopped_guard = title.OnTitleStopped([this, &title] { OnTitleUnload(title); });
     if (auto hooked = OnTitleLaunch(title); !hooked) {
       title.Unload();
       return Fail("OnTitleLaunch", hooked.error());
@@ -224,6 +226,8 @@ void TitleApp::OnTitleExit(rex::kernel::TitleExitReason reason) {
         }
       });
 }
+
+void TitleApp::OnTitleUnload(rex::kernel::TitleRuntime&) {}
 
 void TitleApp::ReportError(std::string_view message) {
   App::ReportError(message);

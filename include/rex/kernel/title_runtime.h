@@ -179,6 +179,17 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    */
   [[nodiscard]] rex::ScopeGuard OnTitleExit(rex::MoveOnlyFunction<void(TitleExitReason)> callback);
 
+  /**
+   * Sets the function Unload calls after every guest thread has stopped and before the drivers
+   * detach and guest memory is freed. It runs on the thread that called Unload. Guest memory is
+   * mapped and the service accessors work in it. Unload removes it after the call. A failed Load
+   * does not call it.
+   *
+   * @param callback The function. A new callback replaces the earlier one.
+   * @return The guard. Destroying it removes the callback.
+   */
+  [[nodiscard]] rex::ScopeGuard OnTitleStopped(rex::MoveOnlyFunction<void()> callback);
+
   GuestMemory& GetGuestMemory() const;
 
   kernel::IModuleRegistry& GetModuleRegistry();

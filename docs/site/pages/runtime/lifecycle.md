@@ -123,6 +123,7 @@ sequenceDiagram
     R->>R: Join Title Monitor
     R->>R: Thaw kLockedInGame
     R->>R: Stop threads
+    R->>R: Call OnTitleStopped
     R->>G: Detach GPU block
     R->>G: DetachTitle
     R->>A: Shut down
@@ -134,6 +135,7 @@ sequenceDiagram
 - `Unload` waits for every guest thread to stop. See [Stopping a Thread](kernel.md#stopping-a-thread).
 - After a launch, `Unload` must run on the UI thread. On another thread, a Debug build stops with the assertion "Unload runs on the UI thread".
 - `Unload` does nothing when no game is loaded, and the destructor of `TitleRuntime` calls it.
+- A function registered with `TitleRuntime::OnTitleStopped` runs once every guest thread has stopped, before the drivers detach, on the thread that called `Unload`. Guest memory is mapped and the service calls work inside it. `Unload` removes the function after the call. Register it again after each `Load`. `TitleApp` registers one and passes the call to `OnTitleUnload` (see [UnloadTitle](../app/app-lifecycle.md#unloadtitle)).
 
 ## Settings and Services
 

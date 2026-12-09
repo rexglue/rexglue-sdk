@@ -113,6 +113,10 @@ rex::ScopeGuard TitleRuntime::OnTitleExit(rex::MoveOnlyFunction<void(TitleExitRe
   return state_->OnTitleExit(std::move(callback));
 }
 
+rex::ScopeGuard TitleRuntime::OnTitleStopped(rex::MoveOnlyFunction<void()> callback) {
+  return state_->OnTitleStopped(std::move(callback));
+}
+
 GuestMemory& TitleRuntime::GetGuestMemory() const {
   return state_->GetGuestMemory();
 }

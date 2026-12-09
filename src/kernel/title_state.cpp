@@ -457,6 +457,17 @@ void TitleState::Shutdown() {
     return;
   }
   StopThreads();
+  if (load_finished_) {
+    rex::MoveOnlyFunction<void()> stopped;
+    {
+      std::lock_guard lock(title_stopped_mutex_);
+      stopped = std::move(title_stopped_callback_);
+      title_stopped_callback_ = nullptr;
+    }
+    if (stopped) {
+      stopped();
+    }
+  }
   DetachSystems();
   DestroySubsystems();
   EndServing();
@@ -479,6 +490,11 @@ void TitleState::Shutdown() {
     title_exit_callback_ = nullptr;
     title_exit_reported_ = false;
   }
+  {
+    std::lock_guard lock(title_stopped_mutex_);
+    title_stopped_callback_ = nullptr;
+  }
+  load_finished_ = false;
 }
 
 void TitleState::SetAudioPaused(bool paused) {
@@ -600,6 +616,21 @@ rex::ScopeGuard TitleState::OnTitleExit(rex::MoveOnlyFunction<void(TitleExitReas
   });
 }
 
+rex::ScopeGuard TitleState::OnTitleStopped(rex::MoveOnlyFunction<void()> callback) {
+  u64 serial = 0;
+  {
+    std::lock_guard lock(title_stopped_mutex_);
+    title_stopped_callback_ = std::move(callback);
+    serial = ++title_stopped_serial_;
+  }
+  return rex::ScopeGuard([this, serial] {
+    std::lock_guard lock(title_stopped_mutex_);
+    if (title_stopped_serial_ == serial) {
+      title_stopped_callback_ = nullptr;
+    }
+  });
+}
+
 KernelSettings& TitleState::GetKernelSettings() const {
   const KernelServices* services = GetKernelServices();
   REXSYS_CHECK(services, "the kernel settings exist while the kernel module is connected");
@@ -684,6 +715,7 @@ Result<void> TitleState::Load() {
                               GetAddressSpace())) {
     return fail("shim heap initialization failed");
   }
+  load_finished_ = true;
   return Ok();
 }
 

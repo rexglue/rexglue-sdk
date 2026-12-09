@@ -91,6 +91,16 @@ class REX_APP_API TitleApp : public App {
    */
   virtual void OnTitleExit(rex::kernel::TitleExitReason reason);
 
+  /**
+   * Runs each time a loaded title unloads, after every guest thread has stopped and before the
+   * drivers detach and guest memory is freed. Guest memory is mapped and the runtime services
+   * work. It runs on the thread that unloads, the UI thread for UnloadTitle, RestartTitle and
+   * Shutdown. The default does nothing.
+   *
+   * @param title The runtime that unloads.
+   */
+  virtual void OnTitleUnload(rex::kernel::TitleRuntime& title);
+
   /** Runs the title until it exits or shutdown is requested. */
   void OnRun() override;
 

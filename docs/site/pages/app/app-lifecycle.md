@@ -39,13 +39,14 @@ A lifecycle call is a public method of the app that the program calls. A hook is
 | `OnShutdown` | `Shutdown`, when `OnInit` or `OnToolAction` finished | Stop your own work. Logging and settings work. |
 | `OnRelease` | `Shutdown`, after `OnShutdown` | Release what your class created after `Init`. |
 
-`TitleApp` adds three hooks.
+`TitleApp` adds these hooks.
 
 | Hook | Runs | Use it to |
 |---|---|---|
 | `CreateGameSource` | `LaunchTitle`, first | Provide the game files from your own file tree in place of `title.game_root`. |
 | `OnTitleLaunch` | `LaunchTitle`, after the game loads and before it starts | Do work that needs the loaded game before its threads start. |
 | `OnTitleExit` | The game ends on its own | Replace the restart prompt. |
+| `OnTitleUnload` | The game unloads, after its guest threads stop and before its memory is freed | Release what your program holds in guest memory. |
 
 See `App` and `TitleApp` in the API reference for the signatures.
 
@@ -244,6 +245,14 @@ When `OnToolAction` returns an exit code, the app requests a shutdown with it an
 
 From step 5 until the game unloads, a write to a `kLockedInGame` setting such as `title.game_root` fails. See [Runtime Lifecycle](../runtime/lifecycle.md) for what `Load` and `Launch` do.
 
+### UnloadTitle
+
+`TitleApp::UnloadTitle` calls `TitleRuntime::Unload`. When every guest thread has stopped, the app calls `OnTitleUnload` with the runtime. Guest memory is mapped and the services of the runtime work inside the hook. The drivers detach and guest memory is freed after it returns.
+
+`OnTitleUnload` runs each time a loaded game unloads. That covers `UnloadTitle`, a restart, `Shutdown`, and a launch that fails after the game loaded. It runs on the thread that unloads, the UI thread in each of these cases. `REX_RUNTIME()` returns null inside the hook. Use the runtime the hook receives.
+
+See [Unload](../runtime/lifecycle.md#unload) for every step of an unload.
+
 ## Title Exit
 
 A game can end on its own. The runtime then reports one of these `kernel::TitleExitReason` values.
@@ -297,7 +306,7 @@ A shutdown has two parts. A request makes `Run` return, and the program then cal
 
 `App::Shutdown` runs these steps:
 
-1. `OnStop` runs. `TitleApp::OnStop` ends the frame loop, cancels open prompts and calls `TitleRuntime::Unload`. Override `OnStop` to reset what your class holds from the game, such as a cached guest memory pointer. Call `TitleApp::OnStop()` first in the override. The guest threads are then stopped and guest memory is freed when the rest of the override runs.
+1. `OnStop` runs. `TitleApp::OnStop` ends the frame loop, cancels open prompts and calls `TitleRuntime::Unload`. Override `OnStop` to reset what your class holds from the game, such as a cached guest memory pointer. Call `TitleApp::OnStop()` first in the override. The guest threads are then stopped and guest memory is freed when the rest of the override runs. Code that reads guest memory one last time belongs in `OnTitleUnload`. That hook runs inside `TitleApp::OnStop()`.
 2. The unload waits for every guest thread to stop. See [Stopping a Thread](../runtime/kernel.md#stopping-a-thread).
 3. If `OnInit` or `OnToolAction` finished, `OnShutdown` runs. Logging and settings work here.
 4. `OnRelease` runs. `TitleApp::OnRelease` shuts down COM on Windows.

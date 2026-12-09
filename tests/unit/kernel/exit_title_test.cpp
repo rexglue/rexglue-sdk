@@ -12,6 +12,7 @@
 
 #include <vector>
 
+#include <rex/kernel/guest_memory.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_exit.h>
 #include "kernel/title_state.h"
@@ -76,6 +77,53 @@ REX_TEST_CASE("Unload clears IsTitleLaunched", "[kernel][title_exit]") {
   StateOf(runtime).ReportTitleLaunched();
   runtime.Unload();
   CHECK_FALSE(StateOf(runtime).IsTitleLaunched());
+}
+
+REX_TEST_CASE("Unload calls the stopped callback once with the title loaded and memory mapped",
+              "[kernel]") {
+  rex::test::LoadedTitle loaded;
+  rex::kernel::TitleRuntime& runtime = loaded.runtime;
+  auto address =
+      runtime.GetGuestMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(address.has_value());
+  REQUIRE(runtime.GetGuestMemory().Store<be_u32>(*address, be_u32(0x12345678)).has_value());
+  int calls = 0;
+  bool was_loaded = false;
+  rex::u32 value = 0;
+  auto stopped_guard = runtime.OnTitleStopped([&] {
+    ++calls;
+    was_loaded = runtime.IsLoaded();
+    auto read = runtime.GetGuestMemory().Load<be_u32>(*address);
+    value = read ? static_cast<rex::u32>(*read) : 0;
+  });
+  runtime.Unload();
+  CHECK(calls == 1);
+  CHECK(was_loaded);
+  CHECK(value == 0x12345678);
+  runtime.Unload();
+  CHECK(calls == 1);
+}
+
+REX_TEST_CASE("dropping the guard unsubscribes the stopped callback", "[kernel]") {
+  rex::test::LoadedTitle loaded;
+  int calls = 0;
+  {
+    auto stopped_guard = loaded.runtime.OnTitleStopped([&] { ++calls; });
+  }
+  loaded.runtime.Unload();
+  CHECK(calls == 0);
+}
+
+REX_TEST_CASE("an old guard does not clear a newer stopped callback", "[kernel]") {
+  rex::test::LoadedTitle loaded;
+  int first_calls = 0;
+  int second_calls = 0;
+  auto first = loaded.runtime.OnTitleStopped([&] { ++first_calls; });
+  auto second = loaded.runtime.OnTitleStopped([&] { ++second_calls; });
+  first.Reset();
+  loaded.runtime.Unload();
+  CHECK(first_calls == 0);
+  CHECK(second_calls == 1);
 }
 
 REX_TEST_CASE("GetTitleExitReasonName names every reason and unknown outside the enum",

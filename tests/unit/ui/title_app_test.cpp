@@ -449,6 +449,13 @@ class StepApp : public rex::test::ObjectApp<rex::app::TitleApp> {
     rex::app::TitleApp::OnRun();
   }
 
+  void OnTitleUnload(rex::kernel::TitleRuntime& title) override {
+    g_steps.push_back(title.IsLoaded() && rex::test::g_counts.graphics_attach >
+                                              rex::test::g_counts.graphics_detach
+                          ? "unload"
+                          : "unload out of order");
+  }
+
   void OnShutdown() override { g_steps.push_back("shutdown"); }
 
  private:
@@ -477,7 +484,8 @@ REX_TEST_CASE_METHOD(StepFixture, "title app runs its steps in order", "[ui][tit
   rex::app::RequestShutdown(0);
   app.Run();
   CHECK(app.Shutdown() == 0);
-  CHECK(g_steps == std::vector<std::string>{"configure", "init", "launch", "run", "shutdown"});
+  CHECK(g_steps ==
+        std::vector<std::string>{"configure", "init", "launch", "run", "unload", "shutdown"});
   CHECK(rex::test::g_counts.graphics_attach == 1);
   CHECK(rex::test::g_counts.graphics_detach == 1);
 }
@@ -492,8 +500,10 @@ REX_TEST_CASE_METHOD(StepFixture, "restart relaunches in process", "[ui][title_a
   REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 2; }));
   CHECK(rex::test::g_counts.graphics_detach == 1);
   CHECK(rex::test::g_counts.graphics_attach == 2);
+  CHECK(std::ranges::count(g_steps, "unload") == 1);
   CHECK(app.GetTitleRuntime().IsRunning());
   CHECK(app.Shutdown() == 0);
+  CHECK(std::ranges::count(g_steps, "unload") == 2);
   CHECK(rex::test::g_counts.graphics_detach == 2);
 }
 
@@ -592,4 +602,35 @@ REX_TEST_CASE("A module that fails to load shows one box", "[ui][title_app]") {
     CHECK(app.Shutdown() == 1);
   }
   CHECK(g_startup_boxes == 1);
+}
+
+namespace {
+
+class RefusingLaunchApp final : public StepApp {
+ public:
+  using StepApp::StepApp;
+
+ protected:
+  rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime&) override {
+    return rex::Err<void>(rex::ErrorCategory::kRuntime, "launch refused");
+  }
+
+  void OnTitleUnload(rex::kernel::TitleRuntime& title) override {
+    g_steps.push_back(title.IsLoaded() && !title.IsRunning() ? "unload" : "unload out of order");
+  }
+};
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(StepFixture, "a failed OnTitleLaunch unloads the title through OnTitleUnload",
+                     "[ui]") {
+  StartupBoxScope scope;
+  RefusingLaunchApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  REQUIRE(app.Start());
+  const auto launched = app.LaunchTitle();
+  REQUIRE_FALSE(launched);
+  CHECK(launched.error().message == "launch refused");
+  CHECK(std::ranges::count(g_steps, "unload") == 1);
+  app.Shutdown();
+  CHECK(std::ranges::count(g_steps, "unload") == 1);
 }
