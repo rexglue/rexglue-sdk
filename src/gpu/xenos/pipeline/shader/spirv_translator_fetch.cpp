@@ -239,17 +239,20 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
         result = builder_->createUnaryOp(spv::OpConvertUToF, result_type, words);
       }
       if (!instr.attributes.is_integer) {
+        // One used component gives a scalar, which OpVectorTimesScalar does not take.
+        spv::Op scale_mul_op =
+            used_format_component_count > 1 ? spv::OpVectorTimesScalar : spv::OpFMul;
         if (instr.attributes.is_signed) {
           switch (instr.attributes.signed_rf_mode) {
             case xenos::SignedRepeatingFractionMode::kZeroClampMinusOne:
               result = builder_->CreateNoContractionBinOp(
-                  spv::OpVectorTimesScalar, result_type, result,
+                  scale_mul_op, result_type, result,
                   builder_->makeFloatConstant(1.0f / 2147483647.0f));
               // 1/(2^31-1) rounds to 1/2^31 as float32, so no clamp to -1 when signed.
               break;
             case xenos::SignedRepeatingFractionMode::kNoZero: {
               result = builder_->CreateNoContractionBinOp(
-                  spv::OpVectorTimesScalar, result_type, result,
+                  scale_mul_op, result_type, result,
                   builder_->makeFloatConstant(1.0f / 2147483647.5f));
               spv::Id const_no_zero = builder_->makeFloatConstant(0.5f / 2147483647.5f);
               if (used_format_component_count > 1) {
@@ -265,9 +268,8 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
               REX_UNHANDLED_CASE(instr.attributes.signed_rf_mode);
           }
         } else {
-          result =
-              builder_->CreateNoContractionBinOp(spv::OpVectorTimesScalar, result_type, result,
-                                                 builder_->makeFloatConstant(1.0f / 4294967295.0f));
+          result = builder_->CreateNoContractionBinOp(
+              scale_mul_op, result_type, result, builder_->makeFloatConstant(1.0f / 4294967295.0f));
         }
       }
       break;
@@ -399,8 +401,10 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
 
   if (result != spv::NoResult) {
     if (instr.attributes.exp_adjust) {
+      spv::Id adjusted_type = builder_->getTypeId(result);
       result = builder_->CreateNoContractionBinOp(
-          spv::OpVectorTimesScalar, builder_->getTypeId(result), result,
+          builder_->isVectorType(adjusted_type) ? spv::OpVectorTimesScalar : spv::OpFMul,
+          adjusted_type, result,
           builder_->makeFloatConstant(std::ldexp(1.0f, instr.attributes.exp_adjust)));
     }
 

@@ -20,6 +20,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -134,6 +135,44 @@ std::vector<u32> TranslateVertexFetch() {
   ucode[4] = 0b011'010'001'000 | (k32x4Float << 16);
   ucode[5] = 4;
   return Translate(ucode, rex::xenos::ShaderType::kVertex);
+}
+
+/**
+ * Translates a vertex shader of one exec_end with vfetch_full r1, r0.x, vf0 of the given format,
+ * destination swizzle, sign, normalization and exponent adjustment.
+ */
+std::vector<u32> TranslateVertexFetch(rex::xenos::VertexFormat format, u32 dest_swizzle,
+                                      bool is_signed, bool is_integer,
+                                      rex::xenos::SignedRepeatingFractionMode signed_rf_mode,
+                                      int exp_adjust) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12) | (0b01 << 16);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 12) | (1 << 19);
+  ucode[4] = dest_swizzle | (u32{is_signed} << 12) | (u32{is_integer} << 13) |
+             (std::to_underlying(signed_rf_mode) << 14) | (std::to_underlying(format) << 16) |
+             ((static_cast<u32>(exp_adjust) & 0b111111) << 24);
+  ucode[5] = 4;
+  return Translate(ucode, rex::xenos::ShaderType::kVertex);
+}
+
+/** Counts the OpVectorTimesScalar instructions, and in `scalar` those with a non-vector result. */
+u32 CountVectorTimesScalar(const std::vector<u32>& words, u32& scalar) {
+  std::set<u32> vector_types;
+  u32 count = 0;
+  scalar = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const auto opcode = static_cast<spv::Op>(words[i] & 0xFFFF);
+    if (opcode == spv::OpTypeVector) {
+      vector_types.insert(words[i + 1]);
+    } else if (opcode == spv::OpVectorTimesScalar) {
+      ++count;
+      if (!vector_types.contains(words[i + 1])) {
+        ++scalar;
+      }
+    }
+  }
+  return count;
 }
 
 /** Counts the uint selects that keep a value or give 0 on an unsigned less than comparison. */
@@ -954,6 +993,78 @@ REX_TEST_CASE("A loop start skips a loop with a count of 0 before it pushes the 
 
 REX_TEST_CASE("Vertex fetch words outside the fetch constant's buffer read 0", "[gpu]") {
   CHECK(CountWordsBoundedTo0(TranslateVertexFetch()) == 4);
+}
+
+REX_TEST_CASE("Normalized 32-bit vertex fetches scale one component with a scalar multiply",
+              "[gpu][shader]") {
+  using rex::xenos::SignedRepeatingFractionMode;
+  using rex::xenos::VertexFormat;
+  // x from the format, y to w masked; then xyzw.
+  constexpr u32 kSwizzleX = 0b111'111'111'000;
+  constexpr u32 kSwizzleXYZW = 0b011'010'001'000;
+  // Integer data is not scaled; the rest of the shader may have vector multiplies of its own.
+  u32 scalar;
+  const u32 base = CountVectorTimesScalar(
+      TranslateVertexFetch(VertexFormat::k_32_32_32_32, kSwizzleXYZW, false, true,
+                           SignedRepeatingFractionMode::kZeroClampMinusOne, 0),
+      scalar);
+  CHECK(scalar == 0);
+  for (const auto& [format, swizzle, vector] :
+       {std::tuple{VertexFormat::k_32, kSwizzleXYZW, false},
+        std::tuple{VertexFormat::k_32_32, kSwizzleX, false},
+        std::tuple{VertexFormat::k_32_32_32_32, kSwizzleX, false},
+        std::tuple{VertexFormat::k_32_32, kSwizzleXYZW, true},
+        std::tuple{VertexFormat::k_32_32_32_32, kSwizzleXYZW, true}}) {
+    for (const auto& [is_signed, rf_mode] :
+         {std::pair{false, SignedRepeatingFractionMode::kZeroClampMinusOne},
+          std::pair{true, SignedRepeatingFractionMode::kZeroClampMinusOne},
+          std::pair{true, SignedRepeatingFractionMode::kNoZero}}) {
+      CAPTURE(std::to_underlying(format), swizzle, is_signed, std::to_underlying(rf_mode));
+      const u32 count = CountVectorTimesScalar(
+          TranslateVertexFetch(format, swizzle, is_signed, false, rf_mode, 0), scalar);
+      CHECK(scalar == 0);
+      CHECK((count > base) == vector);
+    }
+  }
+}
+
+REX_TEST_CASE("The exponent adjustment of a one-component vertex fetch is a scalar multiply",
+              "[gpu][shader]") {
+  using rex::xenos::SignedRepeatingFractionMode;
+  using rex::xenos::VertexFormat;
+  constexpr u32 kSwizzleX = 0b111'111'111'000;
+  constexpr u32 kSwizzleXYZW = 0b011'010'001'000;
+  for (const auto& [format, swizzle, is_integer] :
+       {std::tuple{VertexFormat::k_32_FLOAT, kSwizzleXYZW, false},
+        std::tuple{VertexFormat::k_32_32_32_32_FLOAT, kSwizzleX, false},
+        std::tuple{VertexFormat::k_16_16_FLOAT, kSwizzleX, false},
+        std::tuple{VertexFormat::k_8_8_8_8, kSwizzleX, false},
+        std::tuple{VertexFormat::k_32, kSwizzleXYZW, true}}) {
+    for (const int exp_adjust : {-3, 5}) {
+      CAPTURE(std::to_underlying(format), swizzle, exp_adjust);
+      const std::vector<u32> adjusted =
+          TranslateVertexFetch(format, swizzle, false, is_integer,
+                               SignedRepeatingFractionMode::kZeroClampMinusOne, exp_adjust);
+      const std::vector<u32> plain = TranslateVertexFetch(
+          format, swizzle, false, is_integer, SignedRepeatingFractionMode::kZeroClampMinusOne, 0);
+      u32 scalar, plain_scalar;
+      CHECK(CountVectorTimesScalar(adjusted, scalar) ==
+            CountVectorTimesScalar(plain, plain_scalar));
+      CHECK(scalar == 0);
+      CHECK(CountOpcode(adjusted, spv::OpFMul) == CountOpcode(plain, spv::OpFMul) + 1);
+    }
+  }
+  // Four components keep the vector form.
+  u32 scalar;
+  const u32 plain = CountVectorTimesScalar(
+      TranslateVertexFetch(VertexFormat::k_32_32_32_32_FLOAT, kSwizzleXYZW, false, false,
+                           SignedRepeatingFractionMode::kZeroClampMinusOne, 0),
+      scalar);
+  CHECK(CountVectorTimesScalar(
+            TranslateVertexFetch(VertexFormat::k_32_32_32_32_FLOAT, kSwizzleXYZW, false, false,
+                                 SignedRepeatingFractionMode::kZeroClampMinusOne, 2),
+            scalar) == plain + 1);
+  CHECK(scalar == 0);
 }
 
 REX_TEST_CASE("2x MSAA emulated as 4x takes guest sample 1 from host sample 3", "[gpu]") {
