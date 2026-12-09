@@ -1000,6 +1000,12 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
       result = true;
       break;
     }
+    case PM4_WAIT_IB_PFD_COMPLETE: {
+      // Indirect buffers run synchronously, so earlier IB_PFD writes are done.
+      reader->AdvanceRead(count * sizeof(u32));
+      result = true;
+      break;
+    }
 
     default:
       REXGPU_DEV("Unimplemented GPU opcode 0x{:02X} with count {}\n", opcode, count);
