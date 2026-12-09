@@ -543,6 +543,16 @@ REX_GPU_XENOS_API void GetHostBlendConstant(const xenos::RegisterFile& regs,
                                             u32 bound_depth_and_color_render_target_bits,
                                             bool constant_alpha_color_factors, f32 constant_out[4]);
 
+/** Host tessellation factor range (segments per edge) for the guest levels. */
+struct HostTessellationFactorRange {
+  f32 min;
+  f32 max;
+};
+
+/** Returns the host factor range from VGT_HOS_MIN/MAX_TESS_LEVEL, offset by 1.0. */
+REX_GPU_XENOS_API HostTessellationFactorRange
+GetHostTessellationFactorRange(const xenos::RegisterFile& regs);
+
 /** The RB_BLENDCONTROL bits of the blend factors and operations. */
 constexpr u32 kBlendControlFactorsOpsMask = 0x1FFF1FFF;
 /** The RB_BLENDCONTROL factors and operations of no blending: ONE, ZERO, ADD for color and alpha.

@@ -6998,12 +6998,12 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     }
   }
 
-  f32 tessellation_factor_min = regs.Get<f32>(xenos::Register::VGT_HOS_MIN_TESS_LEVEL) + 1.0f;
-  f32 tessellation_factor_max = regs.Get<f32>(xenos::Register::VGT_HOS_MAX_TESS_LEVEL) + 1.0f;
-  dirty |= system_constants_.tessellation_factor_range_min != tessellation_factor_min;
-  dirty |= system_constants_.tessellation_factor_range_max != tessellation_factor_max;
-  system_constants_.tessellation_factor_range_min = tessellation_factor_min;
-  system_constants_.tessellation_factor_range_max = tessellation_factor_max;
+  draw_state::HostTessellationFactorRange tessellation_factor_range =
+      draw_state::GetHostTessellationFactorRange(regs);
+  dirty |= system_constants_.tessellation_factor_range_min != tessellation_factor_range.min;
+  dirty |= system_constants_.tessellation_factor_range_max != tessellation_factor_range.max;
+  system_constants_.tessellation_factor_range_min = tessellation_factor_range.min;
+  system_constants_.tessellation_factor_range_max = tessellation_factor_range.max;
 
   for (u32 i = 0; i < 3; ++i) {
     dirty |= system_constants_.ndc_scale[i] != viewport_info.ndc_scale[i];

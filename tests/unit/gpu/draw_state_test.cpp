@@ -1301,3 +1301,30 @@ REX_TEST_CASE("Xenos sample positions change only a scaled viewport shifted onto
                        ComputeViewport(settings, *base.regs, args)));
   }
 }
+
+namespace {
+
+std::unique_ptr<RegisterFile> MakeTessellationRegisters(rex::xenos::TessellationMode mode,
+                                                        float min_level, float max_level) {
+  auto regs = std::make_unique<RegisterFile>();
+  reg::VGT_HOS_CNTL hos_cntl = {};
+  hos_cntl.tess_mode = mode;
+  Write(*regs, hos_cntl);
+  (*regs)[rex::xenos::Register::VGT_HOS_MIN_TESS_LEVEL] = std::bit_cast<rex::u32>(min_level);
+  (*regs)[rex::xenos::Register::VGT_HOS_MAX_TESS_LEVEL] = std::bit_cast<rex::u32>(max_level);
+  return regs;
+}
+
+}  // namespace
+
+REX_TEST_CASE("the host tessellation factor range is the guest level range plus one",
+              "[gpu][draw_state][tessellation]") {
+  for (rex::xenos::TessellationMode mode :
+       {rex::xenos::TessellationMode::kContinuous, rex::xenos::TessellationMode::kAdaptive}) {
+    CAPTURE(static_cast<int>(mode));
+    auto regs = MakeTessellationRegisters(mode, 2.25f, 7.5f);
+    const auto range = rex::gpu::draw_state::GetHostTessellationFactorRange(*regs);
+    CHECK(range.min == 3.25f);
+    CHECK(range.max == 8.5f);
+  }
+}

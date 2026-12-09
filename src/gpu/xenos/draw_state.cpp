@@ -497,6 +497,13 @@ void GetHostBlendConstant(const xenos::RegisterFile& regs, u32 normalized_color_
   }
 }
 
+HostTessellationFactorRange GetHostTessellationFactorRange(const xenos::RegisterFile& regs) {
+  HostTessellationFactorRange range;
+  range.min = regs.Get<f32>(xenos::Register::VGT_HOS_MIN_TESS_LEVEL) + 1.0f;
+  range.max = regs.Get<f32>(xenos::Register::VGT_HOS_MAX_TESS_LEVEL) + 1.0f;
+  return range;
+}
+
 InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
     const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask) {
