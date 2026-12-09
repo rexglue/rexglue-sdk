@@ -29,6 +29,7 @@ set(REXGPU_XENOS_SPIRV_SOURCES
     pipeline/shader/spirv_translator_fetch.cpp
     pipeline/shader/spirv_translator_memexport.cpp
     pipeline/shader/spirv_translator_rb.cpp
+    pipeline/render_target/edram_dump_shader.cpp
 )
 
 # Vulkan driver

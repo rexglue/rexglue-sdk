@@ -27,6 +27,7 @@
 #include <utility>
 
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include "gpu/xenos/vulkan/texture_cache.h"
 #include <rex/xenos/format.h>
@@ -614,66 +615,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     }
   };
 
-  union DumpPipelineKey {
-    u32 key;
-    struct {
-      xenos::MSAASamples msaa_samples : 2;
-      u32 resource_format : 4;
-      /**
-       * Last bit because this affects the pipeline, so after sorting it changes at most once.
-       * Depth buffers have an additional stencil SRV.
-       */
-      u32 is_depth : 1;
-    };
-
-    DumpPipelineKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
-
-    using Hasher = rex::KeyHasher<DumpPipelineKey>;
-    bool operator==(const DumpPipelineKey& other_key) const { return key == other_key.key; }
-    bool operator!=(const DumpPipelineKey& other_key) const { return !(*this == other_key); }
-    bool operator<(const DumpPipelineKey& other_key) const { return key < other_key.key; }
-
-    xenos::ColorRenderTargetFormat GetColorFormat() const {
-      REX_ASSERT(!is_depth);
-      return static_cast<xenos::ColorRenderTargetFormat>(resource_format);
-    }
-    xenos::DepthRenderTargetFormat GetDepthFormat() const {
-      REX_ASSERT(is_depth);
-      return static_cast<xenos::DepthRenderTargetFormat>(resource_format);
-    }
-  };
-
-  static constexpr u32 kDumpSamplesPerGroupX = 8;
-  static constexpr u32 kDumpSamplesPerGroupY = 16;
-
-  union DumpPitches {
-    u32 pitches;
-    struct {
-      /** Both in tiles. */
-      u32 dest_pitch : xenos::kEDRAMPitchTilesBits;
-      u32 source_pitch : xenos::kEDRAMPitchTilesBits;
-    };
-    DumpPitches() : pitches(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(pitches)); }
-    bool operator==(const DumpPitches& other_pitches) const {
-      return pitches == other_pitches.pitches;
-    }
-    bool operator!=(const DumpPitches& other_pitches) const { return !(*this == other_pitches); }
-  };
-
-  union DumpOffsets {
-    u32 offsets;
-    struct {
-      /** May be beyond the EDRAM tile count when EDRAM addressing wraps, hence 1 extra bit. */
-      u32 dispatch_first_tile : xenos::kEDRAMBaseTilesBits + 1;
-      u32 source_base_tiles : xenos::kEDRAMBaseTilesBits;
-    };
-    DumpOffsets() : offsets(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(offsets)); }
-    bool operator==(const DumpOffsets& other_offsets) const {
-      return offsets == other_offsets.offsets;
-    }
-    bool operator!=(const DumpOffsets& other_offsets) const { return !(*this == other_offsets); }
-  };
-
   enum DumpDescriptorSet : u8 {
     /**
      * Never changes. Same in both color and depth pipeline layouts and kept first for pipeline
@@ -686,19 +627,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     kDumpDescriptorSetCount,
   };
 
-  enum DumpPushConstant : u8 {
-    /** May be different for different sources. */
-    kDumpPushConstantPitches,
-    /** May be changed multiple times for the same source. */
-    kDumpPushConstantOffsets,
-
-    kDumpPushConstantCount,
-  };
-
   struct DumpInvocation {
     ResolveCopyDumpRectangle rectangle;
-    DumpPipelineKey pipeline_key;
-    DumpInvocation(const ResolveCopyDumpRectangle& rectangle, const DumpPipelineKey& pipeline_key)
+    EDRAMDumpShaderKey pipeline_key;
+    DumpInvocation(const ResolveCopyDumpRectangle& rectangle,
+                   const EDRAMDumpShaderKey& pipeline_key)
         : rectangle(rectangle), pipeline_key(pipeline_key) {}
     bool operator<(const DumpInvocation& other_invocation) const {
       if (pipeline_key != other_invocation.pipeline_key) {
@@ -729,7 +662,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   };
 
   struct DirectResolvePipelineKey {
-    DumpPipelineKey dump_pipeline_key;
+    EDRAMDumpShaderKey dump_pipeline_key;
     draw_state::ResolveCopyShaderIndex copy_shader;
     bool draw_resolution_scaled;
     u64 GetPacked() const {
@@ -791,7 +724,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    *
    * @param key Selects the sample count, format and depth flag of the dumped render target.
    */
-  VkPipeline GetDumpPipeline(DumpPipelineKey key);
+  VkPipeline GetDumpPipeline(EDRAMDumpShaderKey key);
   VkPipeline GetDirectResolvePipeline(DirectResolvePipelineKey key);
   bool TryDirectResolve(const draw_state::ResolveRequest& resolve_info,
                         draw_state::ResolveCopyShaderIndex copy_shader,
@@ -853,7 +786,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   VkPipelineLayout dump_pipeline_layout_color_ = VK_NULL_HANDLE;
   VkPipelineLayout dump_pipeline_layout_depth_ = VK_NULL_HANDLE;
   /** Compute pipelines copying host render targets to EDRAM. VK_NULL_HANDLE if failed. */
-  std::unordered_map<DumpPipelineKey, VkPipeline, DumpPipelineKey::Hasher> dump_pipelines_;
+  std::unordered_map<EDRAMDumpShaderKey, VkPipeline, EDRAMDumpShaderKey::Hasher> dump_pipelines_;
   VkPipelineLayout direct_resolve_pipeline_layout_color_ = VK_NULL_HANDLE;
   VkPipelineLayout direct_resolve_pipeline_layout_depth_ = VK_NULL_HANDLE;
   std::unordered_map<DirectResolvePipelineKey, VkPipeline, DirectResolvePipelineKey::Hasher>
