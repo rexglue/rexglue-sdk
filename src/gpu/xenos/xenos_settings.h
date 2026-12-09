@@ -220,6 +220,10 @@ class XenosSettings : public SettingOwner {
               "targets on the interlock path. Resolves that convert, average or bias the data "
               "still read the largest exponent as infinity or NaN",
               kRequiresRestart);
+  REX_SETTING(bool, guard_band, false,
+              "Clip X and Y at the guest guard band rather than at the viewport, cull past the "
+              "discard band, clip Z before the vertex position format conversion, and draw "
+              "rectangle lists unclipped with clamped depth");
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

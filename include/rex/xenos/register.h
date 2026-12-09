@@ -788,6 +788,14 @@ class RegisterFile {
   static constexpr size_t kRegisterCount = 0x5003;
   u32 values[kRegisterCount]{};
 
+  /** Starts zeroed except for the guard band adjust reset values: 2.0 clip and 1.0 discard. */
+  RegisterFile() {
+    values[std::to_underlying(Register::PA_CL_GB_VERT_CLIP_ADJ)] = 0x40000000;
+    values[std::to_underlying(Register::PA_CL_GB_VERT_DISC_ADJ)] = 0x3F800000;
+    values[std::to_underlying(Register::PA_CL_GB_HORZ_CLIP_ADJ)] = 0x40000000;
+    values[std::to_underlying(Register::PA_CL_GB_HORZ_DISC_ADJ)] = 0x3F800000;
+  }
+
   /** Returns a register value by dword register index or by register. @{ */
   const u32& operator[](u32 reg) const { return values[reg]; }
   u32& operator[](u32 reg) { return values[reg]; }

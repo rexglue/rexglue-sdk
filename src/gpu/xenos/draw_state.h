@@ -126,6 +126,60 @@ inline bool IsRasterizedAsFilledTriangles(const xenos::RegisterFile& regs, bool 
           pa_su_sc_mode_cntl.polymode_back_ptype >= xenos::PolygonType::kTriangles);
 }
 
+/** Host clip and cull distances are limited to 8 in total. */
+inline constexpr u32 kMaxHostClipAndCullDistances = 8;
+
+/** Host features GetDrawClipping may use. */
+struct DrawClippingHost {
+  /** Clamping the depth instead of clipping at the near and far planes. */
+  bool depth_clamp = false;
+  /** Clip distances, which clip the raw position together with depth_clamp. */
+  bool clip_distances = false;
+  bool cull_distances = false;
+};
+
+/**
+ * How a draw is clipped. Without the guard band setting, X and Y are clipped at the viewport, and
+ * clip_disable alone turns clipping off.
+ */
+struct DrawClipping {
+  /** The guest clips and culls: clip_disable is clear, and with the guard band, no rectangle list.
+   */
+  bool primitives_clipped = false;
+  /** The host clamps the depth to 0...1 after the viewport transform instead of clipping. */
+  bool depth_clamped = false;
+  /** The host viewport doesn't clip X and Y. */
+  bool xy_unclipped = false;
+  /** The host viewport clips X and Y at the guard band instead of at the viewport. */
+  bool guard_band_viewport = false;
+  /** The near and far planes are clipped with 2 clip distances from the raw position. */
+  bool z_clip_distances = false;
+  /** With z_clip_distances, the near plane is at Z = -W rather than at Z = 0. */
+  bool z_clip_near_at_minus_w = false;
+  /** X and Y are clipped at the guard band with 4 clip distances from the raw position. */
+  bool guard_band_clip_distances = false;
+  /** Primitives wholly past the discard band are culled with 4 raw position cull distances. */
+  bool discard_band_cull_distances = false;
+
+  bool operator==(const DrawClipping&) const = default;
+};
+
+/**
+ * Returns how the draw is clipped.
+ *
+ * With the guard band, X and Y are clipped at PA_CL_GB_HORZ/VERT_CLIP_ADJ times W rather than at
+ * the viewport, primitives wholly past PA_CL_GB_HORZ/VERT_DISC_ADJ times W are culled, Z is clipped
+ * before PA_CL_VTE_CNTL converts the position, and rectangle lists are not clipped, with their
+ * depth clamped. The raw position needs clip distances, which come after the user clip planes and
+ * one vertex kill cull distance in the 8 host clip and cull distances.
+ *
+ * @param guard_band The value of the guard_band setting.
+ * @param discard_band False to skip the discard band, which only shaders need.
+ */
+REX_GPU_XENOS_API DrawClipping GetDrawClipping(const xenos::RegisterFile& regs, bool guard_band,
+                                               const DrawClippingHost& host,
+                                               bool discard_band = true);
+
 /** Reports whether any samples to rasterize can be generated with the current state. */
 REX_GPU_XENOS_API bool IsRasterizationPotentiallyDone(const xenos::RegisterFile& regs,
                                                       bool primitive_polygonal);

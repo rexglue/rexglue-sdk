@@ -422,6 +422,99 @@ void GetScissor(const xenos::RegisterFile& regs, Scissor& scissor_out,
   scissor_out.extent[1] = static_cast<u32>(br_y - tl_y);
 }
 
+namespace {
+
+/** Whether a primitive with every vertex past the discard band can cover a scissor pixel. */
+bool IsDiscardBandNeeded(const xenos::RegisterFile& regs) {
+  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
+  if (!IsPrimitivePolygonal(regs) ||
+      (pa_su_sc_mode_cntl.poly_mode == xenos::PolygonModeEnable::kDualMode &&
+       (pa_su_sc_mode_cntl.polymode_front_ptype != xenos::PolygonType::kTriangles ||
+        pa_su_sc_mode_cntl.polymode_back_ptype != xenos::PolygonType::kTriangles))) {
+    // Points and lines, also polygons drawn as them, reach past their vertices.
+    return true;
+  }
+  // A triangle with every vertex past one side of the band covers no pixel inside the band.
+  Scissor scissor;
+  GetScissor(regs, scissor, false);
+  if (!scissor.extent[0] || !scissor.extent[1]) {
+    return false;
+  }
+  auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
+  auto pa_sc_window_offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
+  bool window_offset = pa_su_sc_mode_cntl.vtx_window_offset_enable;
+  const f32 scale[] = {
+      pa_cl_vte_cntl.vport_x_scale_ena ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_XSCALE) : 1.0f,
+      pa_cl_vte_cntl.vport_y_scale_ena ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_YSCALE) : 1.0f,
+  };
+  const f32 offset[] = {
+      (pa_cl_vte_cntl.vport_x_offset_ena ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_XOFFSET)
+                                         : 0.0f) +
+          (window_offset ? static_cast<f32>(pa_sc_window_offset.window_x_offset) : 0.0f),
+      (pa_cl_vte_cntl.vport_y_offset_ena ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_YOFFSET)
+                                         : 0.0f) +
+          (window_offset ? static_cast<f32>(pa_sc_window_offset.window_y_offset) : 0.0f),
+  };
+  const f32 discard_adj[] = {
+      regs.Get<f32>(xenos::Register::PA_CL_GB_HORZ_DISC_ADJ),
+      regs.Get<f32>(xenos::Register::PA_CL_GB_VERT_DISC_ADJ),
+  };
+  for (u32 i = 0; i < 2; ++i) {
+    f32 extent = std::abs(scale[i]) * discard_adj[i];
+    // True for NaN.
+    if (!(static_cast<f32>(scissor.offset[i]) >= offset[i] - extent &&
+          static_cast<f32>(scissor.offset[i] + scissor.extent[i]) <= offset[i] + extent)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+DrawClipping GetDrawClipping(const xenos::RegisterFile& regs, bool guard_band,
+                             const DrawClippingHost& host, bool discard_band) {
+  DrawClipping clipping;
+  auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
+  if (!guard_band) {
+    clipping.primitives_clipped = !pa_cl_clip_cntl.clip_disable;
+    clipping.depth_clamped = pa_cl_clip_cntl.clip_disable;
+    clipping.xy_unclipped = pa_cl_clip_cntl.clip_disable;
+    return clipping;
+  }
+  clipping.primitives_clipped =
+      !pa_cl_clip_cntl.clip_disable &&
+      regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type != xenos::PrimitiveType::kRectangleList;
+  if (!clipping.primitives_clipped) {
+    clipping.xy_unclipped = true;
+    // Hosts without depth clamping clip rectangle lists at the Z planes.
+    clipping.depth_clamped = pa_cl_clip_cntl.clip_disable || host.depth_clamp;
+    return clipping;
+  }
+  auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
+  // The user clip planes and the vertex kill cull distance come first.
+  u32 distances_used = rex::BitCount(static_cast<u32>(pa_cl_clip_cntl.ucp_ena)) + 1;
+  bool raw_clipping = host.clip_distances && host.depth_clamp;
+  if (raw_clipping && (pa_cl_vte_cntl.vtx_z_fmt || !pa_cl_vte_cntl.vtx_w0_fmt) &&
+      distances_used + 2 <= kMaxHostClipAndCullDistances) {
+    clipping.z_clip_distances = true;
+    clipping.z_clip_near_at_minus_w = !pa_cl_clip_cntl.dx_clip_space_def;
+    distances_used += 2;
+  }
+  bool xy_raw = pa_cl_vte_cntl.vtx_xy_fmt || !pa_cl_vte_cntl.vtx_w0_fmt;
+  if (raw_clipping && xy_raw && distances_used + 4 <= kMaxHostClipAndCullDistances) {
+    clipping.guard_band_clip_distances = true;
+    distances_used += 4;
+  }
+  clipping.depth_clamped = clipping.z_clip_distances;
+  clipping.xy_unclipped = clipping.guard_band_clip_distances;
+  clipping.guard_band_viewport = !clipping.xy_unclipped;
+  clipping.discard_band_cull_distances = discard_band && host.cull_distances && !xy_raw &&
+                                         distances_used + 4 <= kMaxHostClipAndCullDistances &&
+                                         IsDiscardBandNeeded(regs);
+  return clipping;
+}
+
 u32 GetNormalizedColorMask(const xenos::RegisterFile& regs, u32 pixel_shader_writes_color_targets) {
   if (regs.Get<xenos::reg::RB_MODECONTROL>().edram_mode != xenos::EDRAMMode::kColorDepth) {
     return 0;
