@@ -506,6 +506,8 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 scale_x = 1;
     u32 scale_y = 1;
     u64 sequence = 0;
+    // Nonzero for a running counter interval, which goes back to zpd_lifecycle_.
+    u64 running_ticket = 0;
   };
   void RetireZpdResult(const ZpdRetire& retire, bool completed);
   /** Whether lifecycle queries keep their segments inside guest render passes. */
