@@ -394,3 +394,17 @@ REX_TEST_CASE("Vulkan sample location properties default to unsupported", "[gpu]
   CHECK(properties.sampleLocationSubPixelBits == 0);
   CHECK(rex::gpu::vulkan::VulkanDevice::Extensions().ext_EXT_sample_locations == false);
 }
+
+REX_TEST_CASE("Vulkan dual-source blending needs the feature and one attachment", "[gpu][vulkan]") {
+  using Properties = rex::gpu::vulkan::VulkanDevice::Properties;
+  CHECK_FALSE(Properties().SupportsDualSourceBlend());
+  for (const bool feature : {false, true}) {
+    for (const u32 attachments : {0u, 1u, 8u}) {
+      CAPTURE(feature, attachments);
+      Properties properties;
+      properties.dualSrcBlend = feature;
+      properties.maxFragmentDualSrcAttachments = attachments;
+      CHECK(properties.SupportsDualSourceBlend() == (feature && attachments != 0));
+    }
+  }
+}

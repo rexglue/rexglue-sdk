@@ -78,6 +78,7 @@ class VulkanDevice : public rex::NonCopyable {
     u32 maxGeometryOutputComponents = 64;
     u32 maxFragmentInputComponents = 64;
     u32 maxFragmentCombinedOutputResources = 4;
+    u32 maxFragmentDualSrcAttachments = 0;
     f32 maxSamplerAnisotropy = 1.0f;
     u32 maxViewportDimensions[2] = {4096, 4096};
     VkDeviceSize minUniformBufferOffsetAlignment = 256;
@@ -107,6 +108,7 @@ class VulkanDevice : public rex::NonCopyable {
     bool fullDrawIndexUint32 = false;
     bool independentBlend = false;
     bool geometryShader = false;
+    bool dualSrcBlend = false;
     bool tessellationShader = false;
     bool sampleRateShading = false;
     bool depthClamp = false;
@@ -119,6 +121,11 @@ class VulkanDevice : public rex::NonCopyable {
     bool shaderCullDistance = false;
     bool sparseBinding = false;
     bool sparseResidencyBuffer = false;
+
+    /** Whether RT0 can blend with the SRC1 factors of a second fragment shader output. */
+    bool SupportsDualSourceBlend() const {
+      return dualSrcBlend && maxFragmentDualSrcAttachments >= 1;
+    }
 
     // VK_KHR_sampler_mirror_clamp_to_edge (#15, promoted to 1.2)
 
