@@ -48,6 +48,7 @@
 #include <rex/string/text.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
+#include "gpu/xenos/vulkan/geometry_shader_distances.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/tessellation_glsl.h"
@@ -1850,26 +1851,20 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
     spv::Id cull_condition = spv::NoResult;
     u32 cull_distance_start = point_recalculate_cull_distances ? point_user_cull_distance_count : 0;
     if (cull_distance_start < cull_distance_count) {
-      for (u32 i = cull_distance_start; i < cull_distance_count; ++i) {
-        for (u32 j = 0; j < input_primitive_vertex_count; ++j) {
-          id_vector_temp.clear();
-          id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(j)));
-          id_vector_temp.push_back(const_member_in_gl_per_vertex_cull_distance);
-          id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(i)));
-          spv::Id cull_distance_is_negative = builder.createBinOp(
-              spv::OpFOrdLessThan, type_bool,
-              builder.createLoad(builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex,
-                                                           id_vector_temp),
-                                 spv::NoPrecision),
-              const_float_0);
-          if (cull_condition != spv::NoResult) {
-            cull_condition = builder.createBinOp(spv::OpLogicalAnd, type_bool, cull_condition,
-                                                 cull_distance_is_negative);
-          } else {
-            cull_condition = cull_distance_is_negative;
-          }
-        }
-      }
+      cull_condition = BuildPrimitiveCullCondition(
+          builder, cull_distance_start, cull_distance_count, input_primitive_vertex_count,
+          [&](u32 i, u32 j) {
+            id_vector_temp.clear();
+            id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(j)));
+            id_vector_temp.push_back(const_member_in_gl_per_vertex_cull_distance);
+            id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(i)));
+            return builder.createBinOp(
+                spv::OpFOrdLessThan, type_bool,
+                builder.createLoad(builder.createAccessChain(spv::StorageClassInput,
+                                                             in_gl_per_vertex, id_vector_temp),
+                                   spv::NoPrecision),
+                const_float_0);
+          });
       REX_ASSERT(cull_condition != spv::NoResult);
       spv::Block& discard_predecessor = *builder.getBuildPoint();
       spv::Block& discard_then_block = builder.makeNewBlock();
