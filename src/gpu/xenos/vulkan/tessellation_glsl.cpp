@@ -86,6 +86,10 @@ void main() {{
                         PrimitiveProcessor::kTessellationFactor24BitShift);
   source += R"(  // The guest stores float32 edge factors in a 32 bit index buffer.
   float tessellation_factor = uintBitsToFloat(value) + 1.0;
+  // SPIR-V FMax leaves NaN undefined, Direct3D max returns the minimum here.
+  if (isnan(tessellation_factor)) {
+    tessellation_factor = xe_system_cbuffer.xe_tessellation_factor_range_min;
+  }
   tessellation_factor = max(
       tessellation_factor, xe_system_cbuffer.xe_tessellation_factor_range_min);
   tessellation_factor = min(

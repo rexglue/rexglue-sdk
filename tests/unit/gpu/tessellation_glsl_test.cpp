@@ -112,6 +112,12 @@ REX_TEST_CASE("the adaptive tessellation vertex shader reads the edge factor as 
   const std::string adaptive = GetTessellationAdaptiveVertexShaderGLSL();
   CHECK(adaptive.find("uintBitsToFloat(value) + 1.0") != std::string::npos);
   CHECK(adaptive.find("float(value)") == std::string::npos);
+  // NaN clamps to the minimum before max and min, as on Direct3D 12.
+  const size_t nan_check = adaptive.find(
+      "if (isnan(tessellation_factor)) {\n"
+      "    tessellation_factor = xe_system_cbuffer.xe_tessellation_factor_range_min;");
+  CHECK(nan_check != std::string::npos);
+  CHECK(nan_check < adaptive.find("tessellation_factor = max("));
   // The indexed shader still converts an integer control point index.
   CHECK(GetTessellationIndexedVertexShaderGLSL().find("xe_out_value = float(value);") !=
         std::string::npos);
