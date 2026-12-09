@@ -357,6 +357,8 @@ class ZpdReportRetires {
     return true;
   }
 
+  /** Whether a deferred write to the report is still pending. */
+  bool IsPending(u32 address) const { return latest_.contains(address); }
   size_t GetPendingReports() const { return latest_.size(); }
   void Reset() { latest_.clear(); }
 

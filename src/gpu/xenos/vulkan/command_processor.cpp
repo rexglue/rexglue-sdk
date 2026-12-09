@@ -4894,7 +4894,14 @@ bool VulkanCommandProcessor::ExecuteZpdLifecycleEvent(memory::RingBuffer* reader
       GetXenosSettings().occlusion_query_enable.Get() && occlusion_query_resources_available_ &&
       occlusion_query_pool_ != VK_NULL_HANDLE && occlusion_query_readback_mapping_ != nullptr;
   ZpdHost host(*this, sample_counts, address);
-  zpd_lifecycle_.OnEvent(host, IsZpdEndReport(*sample_counts), address, host_queries);
+  bool is_end = IsZpdEndReport(*sample_counts);
+  // With no query to end, a marker whose result is pending is stale: the GPU wrote that result
+  // before this event, so this is a BEGIN reusing the report.
+  if (is_end && !zpd_lifecycle_.IsActive() && zpd_report_retires_.IsPending(address)) {
+    AwaitGpuCompletions();
+    is_end = IsZpdEndReport(*sample_counts);
+  }
+  zpd_lifecycle_.OnEvent(host, is_end, address, host_queries);
   return true;
 }
 

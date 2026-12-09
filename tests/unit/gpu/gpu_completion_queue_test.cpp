@@ -184,15 +184,21 @@ struct AsyncHost {
       count += samples;
     }
   }
-  void Begin(u32 report) {
+  /** As the backends' ExecuteZpdLifecycleEvent, classifying from the report. */
+  void Event(u32 report) {
+    bool is_end = reports[report] == kMarker;
+    if (is_end && !lifecycle.IsActive() && retires.IsPending(report)) {
+      AwaitAll();
+      is_end = reports[report] == kMarker;
+    }
     address = report;
-    lifecycle.OnEvent(*this, false, report, true);
+    lifecycle.OnEvent(*this, is_end, report, true);
   }
+  void Begin(u32 report) { Event(report); }
   void End(u32 report) {
     // The guest stores the END marker before issuing the event.
     reports[report] = kMarker;
-    address = report;
-    lifecycle.OnEvent(*this, true, report, true);
+    Event(report);
   }
 };
 
@@ -427,7 +433,7 @@ REX_TEST_CASE("A pending ZPD slot in the open submission makes the query fall ba
   CHECK_FALSE(host.misuse);
 }
 
-REX_TEST_CASE("A deferred ZPD result never overwrites a later write to its report",
+REX_TEST_CASE("A BEGIN at a report whose result is pending is not taken for an END",
               "[gpu][occlusion][completion]") {
   ZpdQueryLifecycle lifecycle;
   FakeTimeline gpu;
@@ -435,13 +441,47 @@ REX_TEST_CASE("A deferred ZPD result never overwrites a later write to its repor
   host.Begin(kBeginAddress);
   host.Draw(3);
   host.End(kEndAddress);
-  // The next query's BEGIN reuses the END block before the result completes.
+  // The next query's BEGIN reuses the END block before the result completes; the block still
+  // holds the stale marker.
   host.Begin(kEndAddress);
+  CHECK(gpu.awaits == 1);
+  CHECK(lifecycle.IsActive());
+  CHECK(lifecycle.GetStats().unpaired_ends == 0);
+  CHECK(lifecycle.GetStats().begins == 2);
   CHECK(host.reports[kEndAddress] == 0);
+  CHECK_FALSE(host.retires.IsPending(kEndAddress));
+  host.Draw(6);
+  host.End(kEndAddress + 0x40);
   host.EndSubmission();
-  gpu.Complete(1);
+  gpu.Complete(gpu.submitted);
+  CHECK(host.reports[kEndAddress + 0x40] == 6);
   CHECK(host.reports[kEndAddress] == 0);
   CHECK(host.slots.GetPendingCount() == 0);
+  CHECK_FALSE(host.misuse);
+}
+
+REX_TEST_CASE("An END at a report whose earlier result is pending ends the active query",
+              "[gpu][occlusion][completion]") {
+  ZpdQueryLifecycle lifecycle;
+  FakeTimeline gpu;
+  AsyncHost host(lifecycle, gpu, 8);
+  host.Begin(kBeginAddress);
+  host.Draw(3);
+  host.End(kEndAddress);
+  // The same query again, its END marker stored before the first result completes.
+  host.Begin(kBeginAddress);
+  host.Draw(4);
+  host.End(kEndAddress);
+  CHECK(gpu.awaits == 0);
+  CHECK(lifecycle.GetStats().ends == 2);
+  CHECK(lifecycle.GetStats().deferred_ends == 2);
+  CHECK(host.reports[kEndAddress] == kMarker);
+  host.EndSubmission();
+  gpu.Complete(gpu.submitted);
+  // The first result is superseded by the second.
+  CHECK(host.reports[kEndAddress] == 4);
+  CHECK(host.slots.GetPendingCount() == 0);
+  CHECK_FALSE(host.misuse);
 }
 
 REX_TEST_CASE("A cancelled deferred ZPD result gets the fake count",
