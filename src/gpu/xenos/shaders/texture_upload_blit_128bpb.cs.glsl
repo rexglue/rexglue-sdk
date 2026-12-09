@@ -1,12 +1,12 @@
 /**
- * @file        gpu/xenos/shaders/texture_upload_blit_128bpb.cs.glsl
- * @brief       Moves 16-byte host blocks of loaded texture levels into a staging image.
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Copyright 2026 Ben Vanik. All rights reserved.                             *
+ * Released under the BSD license - see LICENSE in the root for more details. *
+ ******************************************************************************
  *
- * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
- *              All rights reserved.
- *
- * @license     BSD 3-Clause License
- *              See LICENSE file in the project root for full license text.
+ * @modified    Rien Gupta, 2026 - Ported texture upload blit shader
  */
 
 // vulkan_spirv/texture_upload_blit_128bpb_cs.h is built with

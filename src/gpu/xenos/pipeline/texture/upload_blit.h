@@ -1,12 +1,14 @@
 /**
- * @file        gpu/xenos/pipeline/texture/upload_blit.h
- * @brief       Plans the compute blit that moves loaded texture levels through a staging image.
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Copyright 2022 Ben Vanik. All rights reserved.                             *
+ * Released under the BSD license - see LICENSE in the root for more details. *
+ ******************************************************************************
  *
- * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
- *              All rights reserved.
+ * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  *
- * @license     BSD 3-Clause License
- *              See LICENSE file in the project root for full license text.
+ * @modified    Rien Gupta, 2026 - Upload blit planning moved out of the Vulkan texture cache
  */
 #pragma once
 
