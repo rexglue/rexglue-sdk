@@ -242,6 +242,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceDepthBiasControlFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_BIAS_CONTROL_FEATURES_EXT>
       features_ext_depth_bias_control;
+  auto properties_ext_sample_locations =
+      objects::BuildStructure<VkPhysicalDeviceSampleLocationsPropertiesEXT>(
+          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT);
 
   if (get_physical_device_properties2_supported) {
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
@@ -295,6 +298,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_EXT_depth_bias_control) {
       features_ext_depth_bias_control.Link(supported_features_2, device_create_info);
+    }
+    if (device->extensions_.ext_EXT_sample_locations) {
+      properties_ext_sample_locations.pNext = properties_2.pNext;
+      properties_2.pNext = &properties_ext_sample_locations;
     }
     ifn.vkGetPhysicalDeviceProperties2(physical_device, &properties_2);
     ifn.vkGetPhysicalDeviceFeatures2(physical_device, &supported_features_2);
@@ -667,6 +674,21 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                        leastRepresentableValueForceUnormRepresentation)
       REX_VK_FEATURE_2(features_ext_depth_bias_control, depthBiasExact)
     }
+  }
+
+  if (device->extensions_.ext_EXT_sample_locations) {
+    REX_VK_PROPERTY_2(properties_ext_sample_locations, sampleLocationSampleCounts)
+    device->properties_.maxSampleLocationGridSize =
+        properties_ext_sample_locations.maxSampleLocationGridSize;
+    for (u32 i = 0; i < 2; ++i) {
+      device->properties_.sampleLocationCoordinateRange[i] =
+          properties_ext_sample_locations.sampleLocationCoordinateRange[i];
+    }
+    REXUI_DEBUG("* sampleLocationCoordinateRange: {}...{}",
+                properties_ext_sample_locations.sampleLocationCoordinateRange[0],
+                properties_ext_sample_locations.sampleLocationCoordinateRange[1]);
+    REX_VK_PROPERTY_2(properties_ext_sample_locations, sampleLocationSubPixelBits)
+    REX_VK_PROPERTY_2(properties_ext_sample_locations, variableSampleLocations)
   }
 
 #undef REX_VK_LIMIT

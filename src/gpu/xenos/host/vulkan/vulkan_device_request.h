@@ -165,6 +165,8 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
       REX_VK_STRUCT_EXTENSION(EXT_conditional_rendering)
       // Exact depth bias in constant units on floating point depth buffers.
       REX_VK_STRUCT_EXTENSION(EXT_depth_bias_control)
+      // Programmable sample locations for the Xenos MSAA pattern.
+      REX_VK_STRUCT_EXTENSION(EXT_sample_locations)
     }
     if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
       REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_spirv_1_4, 1, 2)

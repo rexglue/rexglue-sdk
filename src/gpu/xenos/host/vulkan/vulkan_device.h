@@ -203,6 +203,14 @@ class VulkanDevice : public rex::NonCopyable {
     bool SupportsExactForceUnormDepthBias() const {
       return depthBiasControl && leastRepresentableValueForceUnormRepresentation && depthBiasExact;
     }
+
+    // VK_EXT_sample_locations (#144)
+
+    VkSampleCountFlags sampleLocationSampleCounts = 0;
+    VkExtent2D maxSampleLocationGridSize = {};
+    f32 sampleLocationCoordinateRange[2] = {};
+    u32 sampleLocationSubPixelBits = 0;
+    bool variableSampleLocations = false;
   };
 
   /**
@@ -239,6 +247,8 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_EXT_conditional_rendering = false;
     // Optional features need their own flags.
     bool ext_EXT_depth_bias_control = false;
+    // Usable sample counts are in Properties::sampleLocationSampleCounts.
+    bool ext_EXT_sample_locations = false;
   };
 
   const Extensions& GetExtensions() const { return extensions_; }

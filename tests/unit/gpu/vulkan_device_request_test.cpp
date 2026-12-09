@@ -62,6 +62,7 @@ constexpr const char* kOtherRequested[] = {
     "VK_EXT_host_query_reset",
     "VK_EXT_conditional_rendering",
     "VK_EXT_depth_bias_control",
+    "VK_EXT_sample_locations",
     "VK_KHR_spirv_1_4",
 };
 
@@ -142,6 +143,7 @@ void CheckOtherFlags(const DeviceRequest& request, const u32 api, const bool all
   CHECK(e.ext_EXT_border_color_swizzle == all);
   CHECK(e.ext_EXT_robustness2 == all);
   CHECK(e.ext_EXT_depth_bias_control == all);
+  CHECK(e.ext_EXT_sample_locations == all);
   CHECK(e.ext_1_2_KHR_spirv_1_4 == (all || api >= kApi12));
   CHECK(e.ext_1_2_EXT_host_query_reset == (all || api >= kApi12));
   CHECK(e.ext_EXT_conditional_rendering == all);
@@ -196,6 +198,7 @@ REX_TEST_CASE("The other Vulkan device extension requests are unchanged", "[gpu]
       "VK_EXT_robustness2",
       "VK_EXT_conditional_rendering",
       "VK_EXT_depth_bias_control",
+      "VK_EXT_sample_locations",
   };
   std::set<std::string> enabled_12 = enabled_13;
   enabled_12.insert({"VK_KHR_maintenance4", "VK_EXT_shader_demote_to_helper_invocation"});
@@ -353,4 +356,41 @@ REX_TEST_CASE("Exact force UNORM Vulkan depth bias needs all three features", "[
     CHECK(properties.SupportsExactForceUnormDepthBias() == (bits == 7));
   }
   CHECK_FALSE(Properties().SupportsExactForceUnormDepthBias());
+}
+
+REX_TEST_CASE("Vulkan sample locations are requested only for GPU emulation with properties2",
+              "[gpu][vulkan]") {
+  constexpr const char* kSampleLocations = "VK_EXT_sample_locations";
+  for (const u32 api : {kApi11, kApi12, kApi13}) {
+    CAPTURE(VK_API_VERSION_MINOR(api));
+    const DeviceRequest request = Resolve(MakeInput(api), AllAvailable());
+    CHECK(CountEnabled(request, kSampleLocations) == 1);
+    CHECK(request.extensions.ext_EXT_sample_locations);
+
+    DeviceRequestInput no_emulation = MakeInput(api);
+    no_emulation.with_gpu_emulation = false;
+    const DeviceRequest presentation_only = Resolve(no_emulation, AllAvailable());
+    CHECK(CountEnabled(presentation_only, kSampleLocations) == 0);
+    CHECK_FALSE(presentation_only.extensions.ext_EXT_sample_locations);
+
+    // Its properties are only queried through properties2.
+    DeviceRequestInput no_properties2 = MakeInput(api);
+    no_properties2.instance_properties2 = false;
+    const DeviceRequest no_properties_query = Resolve(no_properties2, AllAvailable());
+    CHECK(CountEnabled(no_properties_query, kSampleLocations) == 0);
+    CHECK_FALSE(no_properties_query.extensions.ext_EXT_sample_locations);
+
+    const DeviceRequest absent = Resolve(MakeInput(api), {});
+    CHECK_FALSE(absent.extensions.ext_EXT_sample_locations);
+    CHECK(std::count(absent.missing_extensions.begin(), absent.missing_extensions.end(),
+                     kSampleLocations) == 1);
+  }
+}
+
+REX_TEST_CASE("Vulkan sample location properties default to unsupported", "[gpu][vulkan]") {
+  const rex::gpu::vulkan::VulkanDevice::Properties properties;
+  CHECK(properties.sampleLocationSampleCounts == 0);
+  CHECK_FALSE(properties.variableSampleLocations);
+  CHECK(properties.sampleLocationSubPixelBits == 0);
+  CHECK(rex::gpu::vulkan::VulkanDevice::Extensions().ext_EXT_sample_locations == false);
 }
