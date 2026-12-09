@@ -23,6 +23,7 @@
 #include <rex/types.h>
 #include "gpu/xenos/d3d12/shader.h"
 #include "gpu/xenos/d3d12/shared_memory.h"
+#include "gpu/xenos/d3d12/texture_host_formats.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include <rex/utility.h>
 #include <rex/xenos/texture.h>
@@ -243,32 +244,7 @@ class D3D12TextureCache final : public TextureCache {
   /** Whether views of the format can make mips: typed unordered access stores and loads. */
   bool IsScaledMipGenerationSupported(DXGI_FORMAT view_format);
 
-  struct HostFormat {
-    /** Typeless when the signedness or number representation differs. */
-    DXGI_FORMAT dxgi_format_resource;
-    DXGI_FORMAT dxgi_format_unsigned;
-    /** Used when the signed and decompressing shaders are not needed. */
-    LoadShaderIndex load_shader;
-    DXGI_FORMAT dxgi_format_signed;
-    /**
-     * Load shader for the signed version when it needs a different host bit representation.
-     * Otherwise load_shader is used.
-     */
-    LoadShaderIndex load_shader_signed;
-
-    // No integer DXGI formats here, as they are not filterable and only readable with Load.
-
-    /** True when the DXGI format consists of blocks, so copy regions must align to them. */
-    bool is_block_compressed;
-    /**
-     * Used for unaligned sizes, as Direct3D on PC cannot create such block compressed textures.
-     * Supports unsigned normalized formats only.
-     */
-    DXGI_FORMAT dxgi_format_uncompressed;
-    LoadShaderIndex load_shader_decompress;
-
-    u32 swizzle;
-  };
+  using HostFormat = D3D12TextureHostFormat;
 
   class D3D12Texture final : public Texture {
    public:
@@ -470,7 +446,7 @@ class D3D12TextureCache final : public TextureCache {
 
   xenos::ClampMode NormalizeClampMode(xenos::ClampMode clamp_mode) const;
 
-  static const HostFormat kHostFormats[64];
+  static constexpr const HostFormat (&kHostFormats)[64] = texture_host_formats::kHostFormats;
 
   D3D12CommandProcessor& command_processor_;
   bool bindless_resources_used_;
