@@ -81,8 +81,14 @@ struct VertexFetchFormat {
   bool normalized = false;
 };
 
-std::array<f32, 4> RunVertexFetch(VertexFetchFormat fetch, std::array<u32, 2> vertex_dwords) {
-  constexpr u32 kVertexAddress = 0x1000;
+/**
+ * Runs a vfetch of vertex 0 with the vertex dwords at kVertexAddress, or at physical_address when
+ * given, through a fetch constant at fetch_address.
+ */
+constexpr u32 kVertexAddress = 0x1000;
+std::array<f32, 4> RunVertexFetch(VertexFetchFormat fetch, std::array<u32, 2> vertex_dwords,
+                                  u32 fetch_address = kVertexAddress,
+                                  u32 physical_address = kVertexAddress) {
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12) | (0b01 << 16);
   ucode[1] = kExecEnd << 12;
@@ -92,12 +98,13 @@ std::array<f32, 4> RunVertexFetch(VertexFetchFormat fetch, std::array<u32, 2> ve
   ucode[5] = 2;
 
   auto& memory = rex::test::GetTestMemory();
-  std::copy(vertex_dwords.begin(), vertex_dwords.end(),
-            memory.TranslatePhysical<u32*>(kVertexAddress));
+  for (u32 i = 0; i < vertex_dwords.size(); ++i) {
+    *memory.TranslatePhysical<u32*>(physical_address + i * sizeof(u32)) = vertex_dwords[i];
+  }
   auto registers = std::make_unique<rex::xenos::RegisterFile>();
   rex::xenos::VertexFetch fetch_constant{};
   fetch_constant.type = rex::xenos::FetchConstantType::kVertex;
-  fetch_constant.address = kVertexAddress >> 2;
+  fetch_constant.address = fetch_address >> 2;
   fetch_constant.endian = rex::xenos::Endian::kNone;
   fetch_constant.size = 2;
   (*registers)[rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0] = fetch_constant.dword_0;
@@ -312,4 +319,23 @@ REX_TEST_CASE("aL returns to the outer loop's counter when an inner loop ends", 
                                             CopyC0ToLoopRelative(40)};
   const std::array loops{LoopConstantValue{2, 4}, LoopConstantValue{1, 10}};
   CHECK(WrittenTemps(RunLoops(control_flow, alu, loops)) == std::vector<u32>{4, 5, 30, 44, 45});
+}
+
+REX_TEST_CASE("A vertex fetch through a mirror above 512 MB reads physical memory", "[gpu]") {
+  using rex::xenos::VertexFormat;
+  for (const u32 mirror : {0x20000000u, 0xA0000000u, 0xC0000000u}) {
+    INFO("mirror " << mirror);
+    CHECK(RunVertexFetch({VertexFormat::k_8_8_8_8}, {0x44332211}, mirror | kVertexAddress) ==
+          std::array<f32, 4>{0x11, 0x22, 0x33, 0x44});
+  }
+}
+
+REX_TEST_CASE("A vertex fetch past the end of physical memory wraps to its start", "[gpu]") {
+  using rex::xenos::VertexFormat;
+  // The second dword of the vertex is at 0x20000000, which mirrors physical 0.
+  const u32 wrapped = *rex::test::GetTestMemory().TranslatePhysical<const u32*>(0);
+  const auto fetched =
+      RunVertexFetch({VertexFormat::k_16_16_16_16}, {0x22221111, wrapped}, 0x1FFFFFFC, 0x1FFFFFFC);
+  CHECK(fetched == std::array<f32, 4>{0x1111, 0x2222, static_cast<f32>(wrapped & 0xFFFF),
+                                      static_cast<f32>(wrapped >> 16)});
 }

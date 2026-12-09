@@ -19,6 +19,7 @@
 #include <rex/xenos/fetch.h>
 
 #include "gpu/xenos/draw_range_gather.h"
+#include "gpu/xenos/physical_memory.h"
 
 namespace {
 
@@ -122,7 +123,7 @@ REX_TEST_CASE("The vertex fetch gatherer fails on a texture fetch constant", "[g
 REX_TEST_CASE("The vertex fetch gatherer shifts the address and size from dwords to bytes",
               "[gpu][xenos]") {
   Constants constants;
-  constants.fetches[0].address = 0x3FFFFFFF >> 2;
+  constants.fetches[0].address = 0x1FFFFFFF >> 2;
   constants.fetches[0].size = 0xFFFFFF;
   const u32 bitmap[3] = {1, 0, 0};
   const u64 in_sync[2] = {};
@@ -131,7 +132,44 @@ REX_TEST_CASE("The vertex fetch gatherer shifts the address and size from dwords
   REQUIRE(
       GatherVertexFetchRanges(bitmap, in_sync, false, constants.Getter(), ranges, gathered).error ==
       VertexFetchGatherError::kNone);
-  CHECK(ranges == Ranges{{(0x3FFFFFFFu >> 2) << 2, 0xFFFFFFu << 2}});
+  CHECK(ranges == Ranges{{(0x1FFFFFFFu >> 2) << 2, 0xFFFFFFu << 2}});
+}
+
+REX_TEST_CASE("Guest GPU addresses mirror physical memory every 512 MB", "[gpu][xenos]") {
+  using rex::gpu::ToPhysicalAddress;
+  using rex::gpu::ToPhysicalAddressDwords;
+  CHECK(ToPhysicalAddress(0x00001000) == 0x00001000);
+  CHECK(ToPhysicalAddress(0x1FFFFFFF) == 0x1FFFFFFF);
+  CHECK(ToPhysicalAddress(0x20000000) == 0);
+  CHECK(ToPhysicalAddress(0xA0001000) == 0x00001000);
+  // The tail writeback and XPS locked L2 ranges of the GPU, which the CPU reaches at 0x7F000000.
+  CHECK(ToPhysicalAddress(0xC0000000) == 0);
+  CHECK(ToPhysicalAddress(0xC0100000) == 0x00100000);
+  CHECK(ToPhysicalAddress(0xFFFFFFFF) == 0x1FFFFFFF);
+  CHECK(ToPhysicalAddressDwords(0xC0100000 >> 2) == 0x00100000 >> 2);
+  CHECK(ToPhysicalAddressDwords(0x3FFFFFFF) == 0x07FFFFFF);
+  CHECK(ToPhysicalAddressDwords(0x07FFFFFF) == 0x07FFFFFF);
+  for (const u32 address : {0x00000000u, 0x0ABCDEF0u, 0x1FFFFFFCu, 0xC0100000u, 0xFFFFFFFCu}) {
+    INFO("address " << address);
+    CHECK(ToPhysicalAddressDwords(address >> 2) << 2 == ToPhysicalAddress(address));
+  }
+}
+
+REX_TEST_CASE("The vertex fetch gatherer masks the address to physical memory", "[gpu][xenos]") {
+  Constants constants;
+  // 0xC0101000, in the XPS range, and 0xA0002000.
+  constants.fetches[0].address = 0xC0101000u >> 2;
+  constants.fetches[1].address = 0xA0002000u >> 2;
+  const u32 bitmap[3] = {0b11, 0, 0};
+  const u64 in_sync[2] = {};
+  Ranges ranges;
+  u64 gathered[2] = {};
+  REQUIRE(
+      GatherVertexFetchRanges(bitmap, in_sync, false, constants.Getter(), ranges, gathered).error ==
+      VertexFetchGatherError::kNone);
+  CHECK(ranges == Ranges{{0x00101000, static_cast<u32>(constants.fetches[0].size) << 2},
+                         {0x00002000, static_cast<u32>(constants.fetches[1].size) << 2}});
+  CHECK(gathered[0] == 0b11);
 }
 
 REX_TEST_CASE("The vertex fetch gatherer appends to the ranges and marks indices 63, 64 and 95",

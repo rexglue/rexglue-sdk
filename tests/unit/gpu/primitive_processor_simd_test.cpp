@@ -401,3 +401,51 @@ REX_TEST_CASE_METHOD(MemoryFixture,
   CHECK(draws.second == FanList(100));
   CHECK(draws.conversions == 1);
 }
+
+REX_TEST_CASE_METHOD(MemoryFixture, "A converted index buffer in a mirror reads physical memory",
+                     "[gpu][primitive_processor]") {
+  // 0xC0000000 and up is the tail writeback and XPS range, which mirrors physical memory. A write
+  // to the physical indices converts them again.
+  const FanDraws draws = DrawFanTwice(100, 200, kFanBase, 0xC0000000u | kFanBase);
+  CHECK(draws.first == FanList(100));
+  CHECK(draws.second == FanList(200));
+  CHECK(draws.conversions == 2);
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture, "A guest index buffer in a mirror has its physical base",
+                     "[gpu][primitive_processor]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  rex::test::FakeTitleContext title(memory);
+  rex::test::TestSharedMemory shared(title);
+  shared.record = true;
+  rex::xenos::RegisterFile registers;
+  RecordingPrimitiveProcessor processor(registers, settings, title, shared);
+  REQUIRE(processor.Init(false));
+
+  constexpr u32 kCount = 6;
+  rex::xenos::reg::VGT_DRAW_INITIATOR initiator{};
+  initiator.prim_type = rex::xenos::PrimitiveType::kTriangleList;
+  initiator.source_select = rex::xenos::SourceSelect::kDMA;
+  initiator.major_mode = rex::xenos::MajorMode::kExplicit;
+  initiator.index_size = rex::xenos::IndexFormat::kInt16;
+  initiator.num_indices = kCount;
+  registers[rex::xenos::Register::VGT_DRAW_INITIATOR] = initiator.value;
+  rex::xenos::reg::VGT_DMA_SIZE dma_size{};
+  dma_size.num_words = kCount;
+  dma_size.swap_mode = rex::xenos::Endian::kNone;
+  registers[rex::xenos::Register::VGT_DMA_SIZE] = dma_size.value;
+
+  for (const u32 base : {0x20002000u, 0x60002000u, 0xA0002000u, 0xC0002000u}) {
+    INFO("base " << base);
+    registers[rex::xenos::Register::VGT_DMA_BASE] = base;
+    rex::gpu::PrimitiveProcessor::ProcessingResult result{};
+    REQUIRE(processor.Process(result));
+    CHECK(result.index_buffer_type ==
+          rex::gpu::PrimitiveProcessor::ProcessedIndexBufferType::kGuestDMA);
+    CHECK(result.guest_index_base == 0x2000);
+  }
+  // Only the first draw uploads, the others find the physical pages valid.
+  REQUIRE(shared.recorded.size() == 1);
+  CHECK(shared.recorded[0].first == 0x2000u >> shared.PageSizeLog2());
+}

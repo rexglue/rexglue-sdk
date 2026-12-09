@@ -19,6 +19,22 @@ namespace rex::gpu {
 /** Guest physical addresses mirror every 512 MB. */
 inline constexpr u32 kPhysicalAddressMask = 0x1FFFFFFF;
 
+/** kPhysicalAddressMask for addresses in dwords, as fetch and memexport constants hold them. */
+inline constexpr u32 kPhysicalAddressDwordsMask = kPhysicalAddressMask >> 2;
+
+/**
+ * Returns the physical memory byte address the GPU accesses for a guest GPU address. Addresses at
+ * 512 MB and up, such as the 0xC0000000 tail writeback and XPS ranges, mirror the lower 512 MB.
+ */
+constexpr u32 ToPhysicalAddress(u32 address) {
+  return address & kPhysicalAddressMask;
+}
+
+/** ToPhysicalAddress for an address in dwords. */
+constexpr u32 ToPhysicalAddressDwords(u32 address_dwords) {
+  return address_dwords & kPhysicalAddressDwordsMask;
+}
+
 /**
  * Returns guest physical memory to read in place, or null when the range runs past physical memory.
  *

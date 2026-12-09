@@ -418,7 +418,8 @@ REX_GPU_XENOS_API bool IsMemExportStreamWritten(const xenos::MemExportStream& st
  * path taken by the shader.
  *
  * @param shader Shader with analyzed ucode.
- * @param ranges_out Receives the ranges, extended in place when the base address repeats.
+ * @param ranges_out Receives the ranges, extended in place when the base address repeats, with the
+ *                   bases masked to physical memory.
  */
 REX_GPU_XENOS_API void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
                                           std::vector<MemExportRange>& ranges_out);

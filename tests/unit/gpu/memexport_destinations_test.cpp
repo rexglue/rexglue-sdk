@@ -161,6 +161,33 @@ REX_TEST_CASE("Memexport ranges follow the streams the host shader writes", "[gp
   }
 }
 
+REX_TEST_CASE("Memexport ranges mask the stream base to physical memory", "[gpu][memexport]") {
+  const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kConstant);
+  REQUIRE(shader->GetMemExportStreamConstants().size() == 2);
+  auto regs = std::make_unique<RegisterFile>();
+  // 0xC0004000 in dwords, which mirrors physical 0x4000.
+  constexpr u32 kMirrorDwords = (0xC0000000u >> 2) | kBaseDwords;
+
+  SECTION("a stream in a mirror adds the physical range") {
+    WriteStream(*regs, 5, MakeStream(ColorFormat::k_8_8_8_8, kMirrorDwords));
+    std::vector<draw_state::MemExportRange> ranges;
+    draw_state::AddMemExportRanges(*regs, *shader, ranges);
+    REQUIRE(ranges.size() == 1);
+    CHECK(ranges[0].base_address_dwords == kBaseDwords);
+    CHECK(ranges[0].size_bytes == kIndexCount * 4);
+  }
+
+  SECTION("a stream and its mirror share one range") {
+    WriteStream(*regs, 5, MakeStream(ColorFormat::k_8_8_8_8, kBaseDwords));
+    WriteStream(*regs, 6, MakeStream(ColorFormat::k_16_16_16_16, kMirrorDwords));
+    std::vector<draw_state::MemExportRange> ranges;
+    draw_state::AddMemExportRanges(*regs, *shader, ranges);
+    REQUIRE(ranges.size() == 1);
+    CHECK(ranges[0].base_address_dwords == kBaseDwords);
+    CHECK(ranges[0].size_bytes == kIndexCount * 8);
+  }
+}
+
 REX_TEST_CASE("Memexport ranges read the float constant bank the host shaders use",
               "[gpu][memexport]") {
   auto regs = std::make_unique<RegisterFile>();

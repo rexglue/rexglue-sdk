@@ -20,6 +20,8 @@
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 
+#include "gpu/xenos/physical_memory.h"
+
 namespace rex::gpu {
 
 enum class VertexFetchGatherError : u8 {
@@ -78,7 +80,8 @@ VertexFetchGatherResult GatherVertexFetchRanges(const u32 (&bitmap)[3], const u6
         default:
           return {VertexFetchGatherError::kNotVertex, index, fetch};
       }
-      u32 address = fetch.address;
+      // The shaders mask the address too.
+      u32 address = ToPhysicalAddressDwords(fetch.address);
       u32 size = fetch.size;
       ranges_out.emplace_back(address << 2, size << 2);
       gathered_out[index >> 6] |= bit;

@@ -569,16 +569,18 @@ void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
         break;
     }
     u32 stream_size_bytes = stream.index_count * (format_info.bits_per_pixel >> 3);
+    // The shaders mask the base too.
+    const u32 stream_base_address_dwords = ToPhysicalAddressDwords(stream.base_address);
     bool range_reused = false;
     for (MemExportRange& range : ranges_out) {
-      if (range.base_address_dwords == stream.base_address) {
+      if (range.base_address_dwords == stream_base_address_dwords) {
         range.size_bytes = std::max(range.size_bytes, stream_size_bytes);
         range_reused = true;
         break;
       }
     }
     if (!range_reused) {
-      ranges_out.emplace_back(static_cast<u32>(stream.base_address), stream_size_bytes);
+      ranges_out.emplace_back(stream_base_address_dwords, stream_size_bytes);
     }
   }
 }
