@@ -1,6 +1,6 @@
 /**
  * @file        tests/unit/gpu/resolve_downscale_test.cpp
- * @brief       Source offsets of the resolve downscale in the group-packed resolution-scaled data.
+ * @brief       Source offsets of the resolve downscale in the resolution-scaled data.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.
@@ -16,14 +16,15 @@
 #include <rex/types.h>
 #include <rex/xenos/texture.h>
 
+#include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/pipeline/render_target/direct_resolve.h"
 #include "gpu/xenos/pipeline/texture/resolve_downscale.h"
 
 namespace {
 
 using rex::i32;
 using rex::u32;
-using rex::gpu::GetResolutionScaledGroupBlocksXLog2;
-using rex::gpu::GetResolutionScaledGroupBlocksYLog2;
+using rex::gpu::GetDirectResolveScaledDestOffset;
 using rex::gpu::GetResolveDownscaleSourceOffset;
 
 struct Scale {
@@ -32,26 +33,21 @@ struct Scale {
 
 constexpr Scale kScales[] = {{2, 2}, {3, 3}, {2, 1}, {1, 2}, {3, 2}, {7, 7}};
 
-// Scaled address of host block (host_x, host_y) of a 2D texture, built from the tiled address of
-// its guest group: guest groups keep their tiled order, scaled by the area, and host groups and
-// blocks are placed inside them.
+// Scaled address of host pixel (host_x, host_y) of a 2D texture as the prebuilt scaled resolve
+// copies write it and the scaled texture loads read it: runs of 8 (8bpp and 16bpp), 4 (32bpp) or 2
+// (64bpp) pixels along X, scale_x * scale_y host runs per guest run, column-major, at the guest
+// run's tiled address times the scale area.
 u32 ReferenceScaledAddress(u32 host_x, u32 host_y, u32 pitch, u32 bpb_log2, Scale scale) {
-  u32 bw_log2 = GetResolutionScaledGroupBlocksXLog2(bpb_log2);
-  u32 bh_log2 = GetResolutionScaledGroupBlocksYLog2(bpb_log2);
-  u32 host_group_x = host_x >> bw_log2;
-  u32 host_group_y = host_y >> bh_log2;
-  u32 guest_group_x = host_group_x / scale.x;
-  u32 guest_group_y = host_group_y / scale.y;
-  u32 host_group_index =
-      (host_group_x - guest_group_x * scale.x) * scale.y + (host_group_y - guest_group_y * scale.y);
-  u32 guest_group_address = static_cast<u32>(
-      rex::xenos::GetTiledOffset2D(static_cast<i32>(guest_group_x << bw_log2),
-                                   static_cast<i32>(guest_group_y << bh_log2), pitch, bpb_log2));
-  u32 group_bytes = u32(1) << (bw_log2 + bh_log2 + bpb_log2);
-  u32 in_host_group =
-      (((host_y & ((1u << bh_log2) - 1)) << bw_log2) | (host_x & ((1u << bw_log2) - 1)))
-      << bpb_log2;
-  return guest_group_address * scale.x * scale.y + host_group_index * group_bytes + in_host_group;
+  u32 run_log2 = bpb_log2 == 0 ? 3 : 4 - bpb_log2;
+  u32 host_run_x = host_x >> run_log2;
+  u32 guest_run_x = host_run_x / scale.x;
+  u32 guest_y = host_y / scale.y;
+  u32 host_run_in_guest =
+      (host_run_x - guest_run_x * scale.x) * scale.y + (host_y - guest_y * scale.y);
+  u32 guest_run_address = static_cast<u32>(rex::xenos::GetTiledOffset2D(
+      static_cast<i32>(guest_run_x << run_log2), static_cast<i32>(guest_y), pitch, bpb_log2));
+  return guest_run_address * scale.x * scale.y +
+         (((host_run_in_guest << run_log2) | (host_x & ((1u << run_log2) - 1))) << bpb_log2);
 }
 
 // The shader's address: tile base, then the offset in the tile's scaled data.
@@ -70,26 +66,38 @@ REX_TEST_CASE("Resolve downscale reads each kept sample where the scaled resolve
   // Two tiles across and down, so the tile base and the tile order are covered too.
   constexpr u32 kPitch = 64;
   constexpr u32 kHeight = 64;
+  rex::gpu::draw_state::ResolveCopyDestCoordinates dest_coordinate_info;
+  dest_coordinate_info.pitch_aligned_div_32 = kPitch / 32;
+  dest_coordinate_info.height_aligned_div_32 = kHeight / 32;
   for (u32 bpb_log2 = 0; bpb_log2 <= 3; ++bpb_log2) {
     for (Scale scale : kScales) {
       for (bool center : {false, true}) {
         u32 sample_x = center ? scale.x / 2 : 0;
         u32 sample_y = center ? scale.y / 2 : 0;
         u32 mismatches = 0;
+        u32 direct_mismatches = 0;
         for (u32 y = 0; y < kHeight; ++y) {
           for (u32 x = 0; x < kPitch; ++x) {
             u32 guest = static_cast<u32>(rex::xenos::GetTiledOffset2D(
                 static_cast<i32>(x), static_cast<i32>(y), kPitch, bpb_log2));
-            u32 expected = ReferenceScaledAddress(x * scale.x + sample_x, y * scale.y + sample_y,
-                                                  kPitch, bpb_log2, scale);
-            if (DownscaleAddress(guest, bpb_log2, scale, sample_x, sample_y) != expected) {
+            u32 host_x = x * scale.x + sample_x;
+            u32 host_y = y * scale.y + sample_y;
+            u32 address = DownscaleAddress(guest, bpb_log2, scale, sample_x, sample_y);
+            if (address != ReferenceScaledAddress(host_x, host_y, kPitch, bpb_log2, scale)) {
               ++mismatches;
+            }
+            // The scaled direct resolve writes the same layout (16bpp and up).
+            if (bpb_log2 &&
+                address != GetDirectResolveScaledDestOffset(0, dest_coordinate_info.packed, host_x,
+                                                            host_y, bpb_log2, scale.x, scale.y)) {
+              ++direct_mismatches;
             }
           }
         }
         INFO("bpb_log2 " << bpb_log2 << " scale " << scale.x << "x" << scale.y << " center "
                          << center);
         REQUIRE(mismatches == 0);
+        REQUIRE(direct_mismatches == 0);
       }
     }
   }
@@ -124,13 +132,16 @@ REX_TEST_CASE("Every sample of a tile's scaled data belongs to exactly one 1x bl
   }
 }
 
-REX_TEST_CASE("Resolve downscale no longer reads a flat per-texel expansion",
+REX_TEST_CASE("Resolve downscale reads the column-major host runs of each guest run",
               "[gpu][texture][resolve]") {
-  // 32bpp at 2x2: the 1x block at byte 4 (X = 1) keeps host block (2, 0) of the first host group,
-  // 8 bytes in. A flat expansion would read byte 16, host block (4, 0), which belongs to X = 2.
+  // 32bpp at 2x2. X = 1 keeps host pixel 2, in the first host run, 8 bytes in.
   REQUIRE(GetResolveDownscaleSourceOffset(4, 2, 2, 2, 0, 0) == 8);
-  // Y = 1 (byte 16 of the guest group) keeps host row 2, which is in the second host group.
-  REQUIRE(GetResolveDownscaleSourceOffset(16, 2, 2, 2, 0, 0) == 128);
-  // The centre sample of X = 0 at 2x2 is host (1, 1), one row of 16 blocks down.
-  REQUIRE(GetResolveDownscaleSourceOffset(0, 2, 2, 2, 1, 1) == 64 + 4);
+  // Y = 1 (guest byte 16) is the next guest run, 16 * 4 scaled bytes on.
+  REQUIRE(GetResolveDownscaleSourceOffset(16, 2, 2, 2, 0, 0) == 64);
+  // X = 2 keeps host pixel 4, in the third host run (column 1, row 0).
+  REQUIRE(GetResolveDownscaleSourceOffset(8, 2, 2, 2, 0, 0) == 32);
+  // The centre sample of X = 0 is host (1, 1), in the second host run (column 0, row 1).
+  REQUIRE(GetResolveDownscaleSourceOffset(0, 2, 2, 2, 1, 1) == 16 + 4);
+  // 8bpp runs are 8 bytes: X = 4 at 2x1 keeps host pixel 8, the first of the second host run.
+  REQUIRE(GetResolveDownscaleSourceOffset(4, 0, 2, 1, 0, 0) == 8);
 }

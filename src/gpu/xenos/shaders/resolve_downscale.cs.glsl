@@ -6,7 +6,7 @@
  * Released under the BSD license - see LICENSE in the root for more details. *
  ******************************************************************************
  *
- * @modified    Rien Gupta, 2026 - Read the group-packed resolution-scaled layout
+ * @modified    Rien Gupta, 2026 - Read the resolution-scaled layout of the scaled resolves
  */
 
 // vulkan_spirv/resolve_downscale_cs.h is built with
@@ -26,9 +26,9 @@
 // full-pixel offset at higher resolutions.
 //
 // The scaled data is not a flat scale_x * scale_y expansion of each texel. Each
-// guest group (the low 7 bits of a tiled address, 6 for 64bpp) holds
-// scale_x * scale_y host groups, column-major, with row-major blocks in each.
-// GetResolveDownscaleSourceOffset in pipeline/texture/resolve_downscale.h is
+// guest run of pixels along X (8 bytes for 8bpp, 16 otherwise) becomes
+// scale_x * scale_y host runs, column-major, as the scaled resolve copies write
+// it. GetResolveDownscaleSourceOffset in pipeline/texture/resolve_downscale.h is
 // the same calculation.
 
 // Offset in the scaled data of a tile of the kept sample of the 1x block at
@@ -36,44 +36,16 @@
 uint XeDownscaleSourceOffset(uint tile_rel_bytes, uint pixel_size_log2,
                              uint scale_x, uint scale_y, uint sample_x,
                              uint sample_y) {
-  uint group_size_log2 = pixel_size_log2 <= 2u ? 7u : 6u;
-  uint group_index = tile_rel_bytes >> group_size_log2;
-  uint block_index =
-      (tile_rel_bytes & ((1u << group_size_log2) - 1u)) >> pixel_size_log2;
-  uint px;
-  uint py;
-  if (pixel_size_log2 == 0u) {
-    // X0 X1 X2 Y1 Y0 Y2 X3.
-    px = (block_index & 7u) | (((block_index >> 6u) & 1u) << 3u);
-    py = ((block_index >> 4u) & 1u) | (((block_index >> 3u) & 1u) << 1u) |
-         (((block_index >> 5u) & 1u) << 2u);
-  } else if (pixel_size_log2 == 1u) {
-    // X0 X1 X2 Y0 Y1 X3.
-    px = (block_index & 7u) | (((block_index >> 5u) & 1u) << 3u);
-    py = (block_index >> 3u) & 3u;
-  } else if (pixel_size_log2 == 2u) {
-    // X0 X1 Y0 X2 X3.
-    px = (block_index & 3u) | (((block_index >> 3u) & 3u) << 2u);
-    py = (block_index >> 2u) & 1u;
-  } else {
-    // X0 Y0 X1.
-    px = (block_index & 1u) | (((block_index >> 2u) & 1u) << 1u);
-    py = (block_index >> 1u) & 1u;
-  }
-  uint group_blocks_x_log2 =
-      pixel_size_log2 >= 3u ? 5u - pixel_size_log2 : 4u;
-  uint group_blocks_y_log2 = 3u - min(pixel_size_log2, 2u);
-  uint host_x = px * scale_x + sample_x;
-  uint host_y = py * scale_y + sample_y;
-  uint host_group_index = (host_x >> group_blocks_x_log2) * scale_y +
-                          (host_y >> group_blocks_y_log2);
-  uint group_width_bytes_log2 = group_blocks_x_log2 + pixel_size_log2;
-  uint offset_in_group =
-      (host_group_index << (group_width_bytes_log2 + group_blocks_y_log2)) |
-      ((host_y & ((1u << group_blocks_y_log2) - 1u)) << group_width_bytes_log2) |
-      ((host_x & ((1u << group_blocks_x_log2) - 1u)) << pixel_size_log2);
-  return ((group_index * scale_x * scale_y) << group_size_log2) +
-         offset_in_group;
+  uint run_pixels_log2 = min(3u, 4u - pixel_size_log2);
+  uint run_bytes_log2 = run_pixels_log2 + pixel_size_log2;
+  uint run_offset = tile_rel_bytes & ~((1u << run_bytes_log2) - 1u);
+  uint host_x =
+      ((tile_rel_bytes - run_offset) >> pixel_size_log2) * scale_x + sample_x;
+  uint host_run = (host_x >> run_pixels_log2) * scale_y + sample_y;
+  return run_offset * scale_x * scale_y +
+         (((host_run << run_pixels_log2) |
+           (host_x & ((1u << run_pixels_log2) - 1u)))
+          << pixel_size_log2);
 }
 
 layout(local_size_x = 32, local_size_y = 32, local_size_z = 1) in;
