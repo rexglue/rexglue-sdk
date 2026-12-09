@@ -4669,7 +4669,8 @@ void VulkanCommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 att
 }
 
 void VulkanCommandProcessor::AwaitZeroCopyOutput(zero_copy::OutputAwait await) {
-  switch (await) {
+  switch (zero_copy::GetZeroCopyOutputAwait(await,
+                                            GetXenosSettings().zero_copy_unordered_output.Get())) {
     case zero_copy::OutputAwait::kNone:
       break;
     case zero_copy::OutputAwait::kAtSync:
@@ -4715,8 +4716,10 @@ bool VulkanCommandProcessor::IssueCopy() {
       return false;
     }
     // Unscaled resolves into imported guest memory change it even without readback.
-    if (shared_memory_->IsZeroCopy() && !texture_cache_->IsDrawResolutionScaled()) {
+    if (shared_memory_->IsZeroCopy() && !texture_cache_->IsDrawResolutionScaled() &&
+        written_length) {
       NoteZeroCopyGuestWrite(written_address, written_length);
+      AwaitZeroCopyOutput(zero_copy::GetResolveAwait(readback_mode));
     }
     return true;
   }

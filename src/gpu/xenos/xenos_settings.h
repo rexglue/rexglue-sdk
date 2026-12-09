@@ -143,14 +143,18 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, zero_copy_shared_memory, false,
               "Import guest memory as the GPU shared memory buffer when the device can, so "
               "nothing is uploaded and resolve and memexport output lands in guest memory by "
-              "itself. Readback then waits instead of copying: full at the command, some and "
-              "readback_memexport_await_at_sync at the next guest sync point, fast never. Fast "
-              "on unified memory GPUs, slow on discrete ones",
+              "itself. Readback then waits instead of copying: full at the command, the other "
+              "modes at the next guest sync point (none and fast never with "
+              "zero_copy_unordered_output). Fast on unified memory GPUs, slow on discrete ones",
               kRequiresRestart);
   REX_SETTING(bool, zero_copy_await_gpu_reads, false,
               "With zero_copy_shared_memory, fences, interrupts and coherency requests also wait "
               "for every recorded GPU command, since the GPU reads guest memory when its commands "
               "run, so data the guest reuses after a fence may otherwise still be read");
+  REX_SETTING(bool, zero_copy_unordered_output, false,
+              "With zero_copy_shared_memory, resolve and memexport output with readback none or "
+              "fast is not awaited at the next guest sync point, so it may land in guest memory "
+              "after the guest reused it");
   REX_SETTING(bool, memexport_unknown_streams, false,
               "Do memory exports whose eA is not a MAD with a stream constant addend. Each draw "
               "that may do one marks all of guest memory as GPU written. Off drops those exports",

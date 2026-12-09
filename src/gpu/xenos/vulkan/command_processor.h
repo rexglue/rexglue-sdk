@@ -493,7 +493,10 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool IssueCopyReadbackResolvePath();
   /** Resolves into imported guest memory and awaits the output as the readback mode says. */
   bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
-  /** Makes GPU output that lands in imported guest memory reach it as the await says. */
+  /**
+   * Makes GPU output that lands in guest memory reach it as the await says, and before the next
+   * sync point unless gpu.xenos.zero_copy_unordered_output is on.
+   */
   void AwaitZeroCopyOutput(zero_copy::OutputAwait await);
   /**
    * Tells the primitive processor that recorded commands write a range of imported guest memory,

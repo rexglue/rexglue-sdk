@@ -183,6 +183,34 @@ REX_TEST_CASE("Zero copy turns memexport readback settings into awaits", "[gpu][
   CHECK(CombineAwaits(OutputAwait::kNone, OutputAwait::kNone) == OutputAwait::kNone);
 }
 
+REX_TEST_CASE("Zero copy output lands in guest memory before the next sync point",
+              "[gpu][zero_copy]") {
+  // Readback none and fast still write imported guest memory, so they await at sync points.
+  for (const ReadbackResolveMode mode :
+       {ReadbackResolveMode::kDisabled, ReadbackResolveMode::kFast, ReadbackResolveMode::kSome}) {
+    CAPTURE(static_cast<int>(mode));
+    CHECK(GetZeroCopyOutputAwait(GetResolveAwait(mode), false) == OutputAwait::kAtSync);
+  }
+  CHECK(GetZeroCopyOutputAwait(GetResolveAwait(ReadbackResolveMode::kFull), false) ==
+        OutputAwait::kNow);
+  // Memexport with readback off, fast, or vertex exports left for the frame end.
+  CHECK(GetZeroCopyOutputAwait(GetMemexportAwait(false, false, false, true, true, true), false) ==
+        OutputAwait::kAtSync);
+  CHECK(GetZeroCopyOutputAwait(GetMemexportAwait(true, false, true, true, true, true), false) ==
+        OutputAwait::kAtSync);
+  CHECK(GetZeroCopyOutputAwait(GetMemexportAwait(true, true, false, true, false, false), false) ==
+        OutputAwait::kAtSync);
+  // The opt-in keeps the readback await alone.
+  CHECK(GetZeroCopyOutputAwait(GetResolveAwait(ReadbackResolveMode::kDisabled), true) ==
+        OutputAwait::kNone);
+  CHECK(GetZeroCopyOutputAwait(GetResolveAwait(ReadbackResolveMode::kFast), true) ==
+        OutputAwait::kNone);
+  CHECK(GetZeroCopyOutputAwait(GetResolveAwait(ReadbackResolveMode::kSome), true) ==
+        OutputAwait::kAtSync);
+  CHECK(GetZeroCopyOutputAwait(GetResolveAwait(ReadbackResolveMode::kFull), true) ==
+        OutputAwait::kNow);
+}
+
 REX_TEST_CASE("Zero copy sync points and memory waits", "[gpu][zero_copy]") {
   for (const GuestSync sync : {GuestSync::kFence, GuestSync::kInterrupt, GuestSync::kCoherency}) {
     CAPTURE(static_cast<int>(sync));

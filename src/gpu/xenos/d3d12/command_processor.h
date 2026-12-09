@@ -416,7 +416,10 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool IssueCopyReadbackResolvePath();
   /** Resolves into guest memory placed as the buffer and awaits it as the readback mode says. */
   bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
-  /** Makes GPU output that lands in guest memory placed as the buffer reach it as await says. */
+  /**
+   * Makes GPU output that lands in guest memory reach it as the await says, and before the next
+   * sync point unless gpu.xenos.zero_copy_unordered_output is on.
+   */
   void AwaitZeroCopyOutput(zero_copy::OutputAwait await);
   /**
    * Tells the primitive processor that recorded commands write a range of guest memory placed as

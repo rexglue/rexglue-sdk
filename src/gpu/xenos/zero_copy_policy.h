@@ -135,6 +135,17 @@ constexpr OutputAwait CombineAwaits(OutputAwait a, OutputAwait b) {
 }
 
 /**
+ * The await of output that writes imported guest memory. Even with readback off or fast it must
+ * land before the next sync point, or it may overwrite what the guest wrote there after a fence.
+ *
+ * @param readback_await GetResolveAwait or GetMemexportAwait.
+ * @param unordered gpu.xenos.zero_copy_unordered_output.
+ */
+constexpr OutputAwait GetZeroCopyOutputAwait(OutputAwait readback_await, bool unordered) {
+  return unordered ? readback_await : CombineAwaits(readback_await, OutputAwait::kAtSync);
+}
+
+/**
  * True when a sync point awaits the queued completion work. The frame end is no guest-visible
  * event, so it never waits.
  */
