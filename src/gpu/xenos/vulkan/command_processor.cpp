@@ -41,6 +41,7 @@
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/xenos_counters.h"
+#include "gpu/xenos/zero_copy_policy.h"
 #include "gpu/xenos/host/present_policy.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
@@ -4001,7 +4002,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   }
 
   u32 memexport_readback_size = 0;
-  if (IsReadbackMemexportEnabled()) {
+  // Imported guest memory receives the exports by itself, so they are awaited, not read back.
+  if (IsReadbackMemexportEnabled() && !shared_memory_->IsZeroCopy()) {
     for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
       memexport_readback_size += memexport_range.size_bytes;
     }
@@ -4124,6 +4126,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     } else {
       IssueDrawMemexportReadbackFullPath(memexport_readback_size);
     }
+  }
+  if (memexport_writes_possible && shared_memory_->IsZeroCopy()) {
+    AwaitZeroCopyOutput(zero_copy::GetMemexportAwait(
+        IsReadbackMemexportEnabled(), GetXenosSettings().readback_memexport_await_at_sync.Get(),
+        GetXenosSettings().readback_memexport_fast.Get(), memexport_used_vertex,
+        memexport_used_pixel, GetXenosSettings().readback_memexport_sync_vertex_exports.Get()));
   }
 
   return true;
@@ -4606,6 +4614,41 @@ void VulkanCommandProcessor::OnGuestSync(readback::GuestSync sync) {
   if (memexport_deferred_.ShouldFlush(sync)) {
     FlushDeferredMemexportReadback();
   }
+  if (shared_memory_ && shared_memory_->IsZeroCopy()) {
+    // Output awaited at sync points is queued completion work; coherency requests do not await
+    // it before this.
+    if (zero_copy::AwaitsCompletionsAtSync(sync)) {
+      AwaitGpuCompletionsBeforeGuestWrite();
+    }
+    if (zero_copy::AwaitsRecordedWorkAtSync(sync,
+                                            GetXenosSettings().zero_copy_await_gpu_reads.Get()) &&
+        GetGpuSubmissionOfRecordedWork() > submission_completed_) {
+      CheckSubmissionFenceAndDeviceLoss(GetGpuSubmissionOfRecordedWork());
+    }
+  }
+}
+
+void VulkanCommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 attempt) {
+  CommandProcessor::PrepareForWait(is_memory, address, attempt);
+  // GPU output polled for in imported guest memory lands only once its submission runs.
+  if (shared_memory_ && shared_memory_->IsZeroCopy() &&
+      zero_copy::SubmitsForMemoryWait(is_memory, attempt, submission_open_)) {
+    EndSubmission(false);
+  }
+}
+
+void VulkanCommandProcessor::AwaitZeroCopyOutput(zero_copy::OutputAwait await) {
+  switch (await) {
+    case zero_copy::OutputAwait::kNone:
+      break;
+    case zero_copy::OutputAwait::kAtSync:
+      // The next guest memory write, fence or interrupt awaits queued completion work.
+      RunOnGpuCompletion([](bool) {});
+      break;
+    case zero_copy::OutputAwait::kNow:
+      CheckSubmissionFenceAndDeviceLoss(GetCurrentSubmission());
+      break;
+  }
 }
 
 bool VulkanCommandProcessor::IssueCopy() {
@@ -4630,7 +4673,31 @@ bool VulkanCommandProcessor::IssueCopy() {
                                          written_address, written_length);
   }
 
+  if (shared_memory_->IsZeroCopy()) {
+    return IssueCopyZeroCopyPath(readback_mode);
+  }
   return IssueCopyReadbackResolvePath();
+}
+
+bool VulkanCommandProcessor::IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode) {
+  u32 written_address, written_length;
+  if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
+                                     written_address, written_length)) {
+    return false;
+  }
+  if (!written_length) {
+    return true;
+  }
+  // A scaled resolve reaches guest memory through its downscale, unscaled ones write it already.
+  if (texture_cache_->IsDrawResolutionScaled()) {
+    u32 downscaled_length;
+    if (!RecordResolveDownscale(written_address, written_length, nullptr, 0, downscaled_length)) {
+      return true;
+    }
+    MirrorResolveDownscale(written_address, downscaled_length);
+  }
+  AwaitZeroCopyOutput(zero_copy::GetResolveAwait(readback_mode));
+  return true;
 }
 
 bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {

@@ -31,6 +31,7 @@
 #include <rex/utility.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/zero_copy_policy.h"
 #include "gpu/xenos/vulkan/constant_buffer_binding.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
@@ -318,6 +319,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OnGammaRampPWLValueWritten() override;
   void OnPrimaryBufferEnd() override;
   void OnGuestSync(readback::GuestSync sync) override;
+  void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
@@ -489,6 +491,10 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   void ClearTransientDescriptorPools();
   bool IssueCopyReadbackResolvePath();
+  /** Resolves into imported guest memory and awaits the output as the readback mode says. */
+  bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
+  /** Makes GPU output that lands in imported guest memory reach it as the await says. */
+  void AwaitZeroCopyOutput(zero_copy::OutputAwait await);
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
   /**

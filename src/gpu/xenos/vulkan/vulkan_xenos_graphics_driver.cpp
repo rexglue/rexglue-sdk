@@ -51,7 +51,8 @@ void VulkanXenosGraphicsDriver::Shutdown() {
 
 void VulkanXenosGraphicsDriver::CreateProvider(bool with_presentation) {
   provider_ = rex::gpu::vulkan::VulkanProvider::Create(
-      true, with_presentation, vulkan_settings_.device.Get(), vulkan_settings_);
+      true, with_presentation, vulkan_settings_.device.Get(), vulkan_settings_,
+      zero_copy_shared_memory.Get());
 }
 
 std::unique_ptr<CommandProcessor> VulkanXenosGraphicsDriver::CreateCommandProcessor() {
