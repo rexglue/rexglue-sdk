@@ -249,12 +249,34 @@ void GetClampModesForDimension(const xenos::TextureFetch& fetch, xenos::ClampMod
 namespace rex::xenos {
 
 /**
- * Maps a resampling or gamma control variant to its base format.
+ * Maps k_8_A and k_8_B to k_8 and k_8_8_8_8_A to k_8_8_8_8, which they alias in fetches,
+ * resolves and memexports.
+ *
+ * @return The aliased format, or texture_format when it is not an alias.
+ */
+constexpr xenos::TextureFormat GetAliasBaseFormat(xenos::TextureFormat texture_format) {
+  switch (texture_format) {
+    case xenos::TextureFormat::k_8_A:
+    case xenos::TextureFormat::k_8_B:
+      return xenos::TextureFormat::k_8;
+    case xenos::TextureFormat::k_8_8_8_8_A:
+      return xenos::TextureFormat::k_8_8_8_8;
+    default:
+      return texture_format;
+  }
+}
+
+/**
+ * Maps an alias, resampling or gamma control variant to its base format.
  *
  * @return The base format, or texture_format when it has no base variant.
  */
 inline xenos::TextureFormat GetBaseFormat(xenos::TextureFormat texture_format) {
   switch (texture_format) {
+    case xenos::TextureFormat::k_8_A:
+    case xenos::TextureFormat::k_8_B:
+    case xenos::TextureFormat::k_8_8_8_8_A:
+      return GetAliasBaseFormat(texture_format);
     case xenos::TextureFormat::k_16_EXPAND:
       return xenos::TextureFormat::k_16_FLOAT;
     case xenos::TextureFormat::k_16_16_EXPAND:

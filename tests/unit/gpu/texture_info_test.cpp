@@ -72,3 +72,25 @@ REX_TEST_CASE("texture descriptions differing in 1 field hash differently", "[gp
   second.info->extent.depth = 2;
   CHECK(first.info->Hash() != second.info->Hash());
 }
+
+REX_TEST_CASE("The 8-bit alias formats map to the formats they alias", "[gpu][texture_format]") {
+  using rex::xenos::TextureFormat;
+  static_assert(rex::xenos::GetAliasBaseFormat(TextureFormat::k_8_A) == TextureFormat::k_8);
+  CHECK(rex::xenos::GetAliasBaseFormat(TextureFormat::k_8_B) == TextureFormat::k_8);
+  CHECK(rex::xenos::GetAliasBaseFormat(TextureFormat::k_8_8_8_8_A) == TextureFormat::k_8_8_8_8);
+  CHECK(rex::xenos::GetBaseFormat(TextureFormat::k_8_A) == TextureFormat::k_8);
+  CHECK(rex::xenos::GetBaseFormat(TextureFormat::k_8_B) == TextureFormat::k_8);
+  CHECK(rex::xenos::GetBaseFormat(TextureFormat::k_8_8_8_8_A) == TextureFormat::k_8_8_8_8);
+  // Only the three aliases change, and each keeps its size.
+  for (rex::u32 i = 0; i < 64; ++i) {
+    auto format = TextureFormat(i);
+    auto base = rex::xenos::GetAliasBaseFormat(format);
+    CAPTURE(i);
+    bool is_alias = format == TextureFormat::k_8_A || format == TextureFormat::k_8_B ||
+                    format == TextureFormat::k_8_8_8_8_A;
+    CHECK((base != format) == is_alias);
+    CHECK(rex::xenos::FormatInfo::Get(base)->bits_per_pixel ==
+          rex::xenos::FormatInfo::Get(format)->bits_per_pixel);
+    CHECK(rex::xenos::GetAliasBaseFormat(base) == base);
+  }
+}

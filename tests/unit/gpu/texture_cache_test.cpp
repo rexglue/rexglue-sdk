@@ -721,3 +721,43 @@ REX_TEST_CASE_METHOD(Fixture, "A texture cache applies the 2x1 packed mip placem
   rex::xenos::SetPackedMip2x1AlongX(false);
   CHECK_FALSE(settings.texture_packed_mip_2x1_along_x.Get());
 }
+
+REX_TEST_CASE_METHOD(Fixture, "An 8-bit alias format shares the texture of the format it aliases",
+                     "[gpu][texture_cache][texture_format]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  auto rgba = MakeTextureFetch2D(TextureAddress(0), 64, 64);
+  auto rgba_alias = rgba;
+  rgba_alias.format = rex::xenos::TextureFormat::k_8_8_8_8_A;
+  auto r8 = MakeTextureFetch2D(TextureAddress(1), 64, 64);
+  r8.format = rex::xenos::TextureFormat::k_8;
+  r8.endianness = rex::xenos::Endian::kNone;
+  r8.swizzle = rex::xenos::REXGPU_SWIZZLE_RRRR;
+  auto r8_a = r8;
+  r8_a.format = rex::xenos::TextureFormat::k_8_A;
+  auto r8_b = r8;
+  r8_b.format = rex::xenos::TextureFormat::k_8_B;
+  SetTextureFetch(registers, 0, rgba);
+  SetTextureFetch(registers, 1, rgba_alias);
+  SetTextureFetch(registers, 2, r8);
+  SetTextureFetch(registers, 3, r8_a);
+  SetTextureFetch(registers, 4, r8_b);
+  TestTextureCache cache(registers, settings, shared);
+
+  TestTextureCache::TextureKey key;
+  cache.GetTextureKeyFromFetchConstant(r8_b, key, nullptr);
+  REQUIRE(key.is_valid);
+  CHECK(key.format == rex::xenos::TextureFormat::k_8);
+
+  cache.RequestTextures(0b11111);
+  CHECK(cache.creates == 2);
+  CHECK(cache.loads == 2);
+  REQUIRE(cache.BoundTexture(0) != nullptr);
+  REQUIRE(cache.BoundTexture(2) != nullptr);
+  CHECK(cache.BoundTexture(1) == cache.BoundTexture(0));
+  CHECK(cache.BoundTexture(3) == cache.BoundTexture(2));
+  CHECK(cache.BoundTexture(4) == cache.BoundTexture(2));
+}
