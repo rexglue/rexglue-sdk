@@ -111,6 +111,8 @@ class XenosSettings : public SettingOwner {
               "Screen extent queries report the empty box when nothing was drawn since they began, "
               "and the full screen and Z range otherwise. Off reports the full screen with Z 0 to "
               "1 every time");
+  REX_SETTING(bool, cp_counter_vblank_only, false,
+              "Advance the command processor counter only on vblank, not also on each swap");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");
