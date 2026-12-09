@@ -314,6 +314,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   static constexpr u32 kLoadGuestXThreadsPerGroupLog2 = 2;
   static constexpr u32 kLoadGuestYBlocksPerGroupLog2 = 5;
 
+ public:
+  /** Public so the host format tables can live in headers. */
   enum LoadShaderIndex : u8 {
     kLoadShaderIndex8bpb,
     kLoadShaderIndex16bpb,
@@ -357,6 +359,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     kLoadShaderIndexUnknown = kLoadShaderCount,
   };
 
+ protected:
   struct LoadShaderInfo {
     u32 source_bpe_log2; /**< Log2 of the element size in bytes of the source (guest) binding. */
     u32 dest_bpe_log2; /**< Log2 of the element size in bytes of the destination (host) binding. */

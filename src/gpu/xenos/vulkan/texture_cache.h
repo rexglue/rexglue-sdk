@@ -21,6 +21,7 @@
 #include "gpu/xenos/pipeline/texture/upload_blit.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
+#include "gpu/xenos/vulkan/texture_host_formats.h"
 #include <rex/hash.h>
 #include "gpu/xenos/host/vulkan/vulkan_mem_alloc.h"
 
@@ -192,20 +193,8 @@ class VulkanTextureCache final : public TextureCache {
     kLoadDescriptorSetCount,
   };
 
-  struct HostFormat {
-    LoadShaderIndex load_shader;
-    VkFormat format = VK_FORMAT_UNDEFINED; /**< No integer formats, which are not filterable. */
-    bool block_compressed = false; /**< True when kept compressed with the guest block size. */
-
-    bool linear_filterable = false;
-  };
-
-  struct HostFormatPair {
-    HostFormat format_unsigned;
-    HostFormat format_signed;
-    u32 swizzle = 0; /**< Maps Xenos swizzle components to Vulkan format components. */
-    bool unsigned_signed_compatible = false;
-  };
+  using HostFormat = VulkanTextureHostFormat;
+  using HostFormatPair = VulkanTextureHostFormatPair;
 
   class VulkanTexture final : public Texture {
    public:
@@ -373,7 +362,8 @@ class VulkanTextureCache final : public TextureCache {
   // VMA suballocates because some drivers limit allocations to 4096.
   VmaAllocator vma_allocator_ = VK_NULL_HANDLE;
 
-  static const HostFormatPair kBestHostFormats[64];
+  static constexpr const HostFormatPair (&kBestHostFormats)[64] =
+      texture_host_formats::kBestHostFormats;
   static const HostFormatPair kHostFormatGBGRUnaligned;
   static const HostFormatPair kHostFormatBGRGUnaligned;
   static const HostFormatPair kHostFormatDXT1Unaligned;
