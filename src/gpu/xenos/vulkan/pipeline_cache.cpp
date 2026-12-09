@@ -1843,7 +1843,8 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
     builder.setBuildPoint(&discard_merge_block);
   }
 
-  // Point lists with ps_ucp_mode 3 compute user cull plane distances per expanded vertex later.
+  // Cull if any one cull distance is < 0 at every vertex. Point lists with ps_ucp_mode 3 compute
+  // user cull plane distances per expanded vertex later.
   if (cull_distance_count) {
     spv::Id const_member_in_gl_per_vertex_cull_distance =
         builder.makeIntConstant(member_in_gl_per_vertex_cull_distance);

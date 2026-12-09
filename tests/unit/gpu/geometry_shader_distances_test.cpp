@@ -1,0 +1,80 @@
+/**
+ * @file        tests/unit/gpu/geometry_shader_distances_test.cpp
+ * @brief       Clip and cull distances of the Vulkan built-in geometry shaders.
+ *
+ * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <vector>
+
+#include "gpu/xenos/vulkan/geometry_shader_distances.h"
+
+using rex::u32;
+using rex::gpu::SPIRVBuilder;
+using rex::gpu::vulkan::BuildPrimitiveCullCondition;
+
+namespace {
+
+/** Builder that can evaluate a bool expression of constants and logical ops. */
+class EvaluatingBuilder : public SPIRVBuilder {
+ public:
+  EvaluatingBuilder() : SPIRVBuilder(spv::Spv_1_0, 0, nullptr) { makeEntryPoint("main"); }
+
+  bool Evaluate(spv::Id id) const {
+    const spv::Instruction& instruction = *module.getInstruction(id);
+    switch (instruction.getOpCode()) {
+      case spv::OpConstantTrue:
+        return true;
+      case spv::OpConstantFalse:
+        return false;
+      case spv::OpLogicalAnd:
+        return Evaluate(instruction.getIdOperand(0)) && Evaluate(instruction.getIdOperand(1));
+      case spv::OpLogicalOr:
+        return Evaluate(instruction.getIdOperand(0)) || Evaluate(instruction.getIdOperand(1));
+      default:
+        FAIL("unexpected opcode " << instruction.getOpCode());
+        return false;
+    }
+  }
+};
+
+/** negative[distance][vertex] is whether that cull distance is negative at that vertex. */
+bool IsCulled(const std::vector<std::vector<bool>>& negative, u32 distance_first = 0) {
+  EvaluatingBuilder builder;
+  spv::Id condition =
+      BuildPrimitiveCullCondition(builder, distance_first, u32(negative.size()),
+                                  u32(negative[0].size()), [&](u32 distance, u32 vertex) {
+                                    return builder.makeBoolConstant(negative[distance][vertex]);
+                                  });
+  REQUIRE(condition != spv::NoResult);
+  return builder.Evaluate(condition);
+}
+
+}  // namespace
+
+REX_TEST_CASE(
+    "A Vulkan geometry shader primitive is culled when any one cull distance is negative at every "
+    "vertex",
+    "[gpu][vulkan]") {
+  // Outside plane 0, inside plane 1.
+  CHECK(IsCulled({{true, true, true}, {false, false, false}}));
+  // Inside plane 0, outside plane 1.
+  CHECK(IsCulled({{false, false, false}, {true, true, true}}));
+  CHECK(IsCulled({{true, true, true}, {true, true, true}}));
+  // Each distance is negative at only some vertices.
+  CHECK_FALSE(IsCulled({{true, true, false}, {false, true, true}}));
+  CHECK_FALSE(IsCulled({{false, false, false}, {false, false, false}}));
+  // Distance 0 is skipped, as for point lists that recalculate their user cull distances.
+  CHECK_FALSE(IsCulled({{true, true, true}, {false, false, true}}, 1));
+  // Rectangle with 2 user cull planes and the vertex kill distance: outside user plane 1 only.
+  CHECK(IsCulled({{false, true, false}, {true, true, true}, {false, false, false}}));
+  // Single distance: negative at every vertex, and not.
+  CHECK(IsCulled({{true, true, true, true}}));
+  CHECK_FALSE(IsCulled({{true, false, true, true}}));
+}
