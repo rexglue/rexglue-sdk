@@ -43,7 +43,8 @@ SPIRVShaderTranslator::Features::Features(bool all)
       rounding_mode_rte_float32(all),
       fragment_shader_sample_interlock(all),
       demote_to_helper_invocation(all),
-      sample_rate_shading(all) {}
+      sample_rate_shading(all),
+      fragment_shader_barycentric(all) {}
 
 SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const vulkan_device)
     : max_storage_buffer_range(vulkan_device->GetProperties().maxStorageBufferRange),
@@ -61,7 +62,8 @@ SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const
       fragment_shader_sample_interlock(
           vulkan_device->GetProperties().fragmentShaderSampleInterlock),
       demote_to_helper_invocation(vulkan_device->GetProperties().shaderDemoteToHelperInvocation),
-      sample_rate_shading(vulkan_device->GetProperties().sampleRateShading) {
+      sample_rate_shading(vulkan_device->GetProperties().sampleRateShading),
+      fragment_shader_barycentric(vulkan_device->GetProperties().fragmentShaderBarycentric) {
   const u32 vulkan_api_version = vulkan_device->GetProperties().apiVersion;
   if (vulkan_api_version >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
     spirv_version = spv::Spv_1_5;
@@ -121,6 +123,7 @@ void SPIRVShaderTranslator::Reset() {
   input_front_facing_ = spv::NoResult;
   input_sample_id_ = spv::NoResult;
   input_sample_mask_ = spv::NoResult;
+  input_barycentric_coordinates_ = spv::NoResult;
   std::fill(input_output_interpolators_.begin(), input_output_interpolators_.end(), spv::NoResult);
   output_point_coordinates_ = spv::NoResult;
   output_point_size_ = spv::NoResult;
@@ -2630,18 +2633,36 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
     u32 input_location = 0;
 
     {
+      const u32 per_vertex_interpolators = GetPerVertexInterpolatorMask();
+      spv::Id type_float4_per_vertex = spv::NoResult;
+      if (per_vertex_interpolators) {
+        // The KHR enumerants share the values of the NV ones in the bundled header.
+        builder_->addExtension("SPV_KHR_fragment_shader_barycentric");
+        builder_->addCapability(spv::CapabilityFragmentBarycentricNV);
+        input_barycentric_coordinates_ = builder_->createVariable(
+            spv::NoPrecision, spv::StorageClassInput, type_float3, "gl_BaryCoordKHR");
+        builder_->addDecoration(input_barycentric_coordinates_, spv::DecorationBuiltIn,
+                                spv::BuiltInBaryCoordNV);
+        main_interface_.push_back(input_barycentric_coordinates_);
+        type_float4_per_vertex =
+            builder_->makeArrayType(type_float4, builder_->makeUintConstant(3), 0);
+      }
       u32 interpolators_remaining = GetModificationInterpolatorMask();
       u32 interpolator_index;
       while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
         interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+        const bool per_vertex = (per_vertex_interpolators >> interpolator_index) & 1;
         spv::Id interpolator = builder_->createVariable(
-            spv::NoPrecision, spv::StorageClassInput, type_float4,
+            spv::NoPrecision, spv::StorageClassInput,
+            per_vertex ? type_float4_per_vertex : type_float4,
             std::format("xe_in_interpolator_{}", interpolator_index).c_str());
         input_output_interpolators_[interpolator_index] = interpolator;
         builder_->addDecoration(interpolator, spv::DecorationLocation,
                                 static_cast<int>(input_location));
-        if (shader_modification.pixel.interpolators_centroid &
-            (UINT32_C(1) << interpolator_index)) {
+        if (per_vertex) {
+          builder_->addDecoration(interpolator, spv::DecorationPerVertexNV);
+        } else if (shader_modification.pixel.interpolators_centroid &
+                   (UINT32_C(1) << interpolator_index)) {
           builder_->addDecoration(interpolator, spv::DecorationCentroid);
         }
         main_interface_.push_back(interpolator);
@@ -2924,18 +2945,54 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
   u32 param_gen_interpolator = GetPSParamGenInterpolator();
 
   u32 interpolator_mask = GetModificationInterpolatorMask();
+  const u32 per_vertex_interpolators = GetPerVertexInterpolatorMask();
+  spv::Id barycentric_1 = spv::NoResult;
+  spv::Id barycentric_2 = spv::NoResult;
+  if (per_vertex_interpolators) {
+    REX_ASSERT(input_barycentric_coordinates_ != spv::NoResult);
+    spv::Id barycentric_coordinates =
+        builder_->createLoad(input_barycentric_coordinates_, spv::NoPrecision);
+    barycentric_1 = builder_->createCompositeExtract(barycentric_coordinates, type_float, 1);
+    barycentric_2 = builder_->createCompositeExtract(barycentric_coordinates, type_float, 2);
+  }
   for (u32 i = 0; i < GetRegisterCount(); ++i) {
     if (i == param_gen_interpolator) {
       continue;
     }
+    spv::Id interpolated = const_float4_0;
+    if (i < xenos::kMaxInterpolators && (interpolator_mask & (UINT32_C(1) << i))) {
+      if ((per_vertex_interpolators >> i) & 1) {
+        // v0 + (v1 - v0) * b1 + (v2 - v0) * b2, exactly v0 when the vertices are equal.
+        spv::Id vertex_values[3];
+        for (u32 j = 0; j < 3; ++j) {
+          id_vector_temp_.clear();
+          id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(j)));
+          vertex_values[j] = builder_->createLoad(
+              builder_->createAccessChain(spv::StorageClassInput, input_output_interpolators_[i],
+                                          id_vector_temp_),
+              spv::NoPrecision);
+        }
+        interpolated = builder_->createBinOp(
+            spv::OpFAdd, type_float4, vertex_values[0],
+            builder_->createBinOp(
+                spv::OpVectorTimesScalar, type_float4,
+                builder_->createBinOp(spv::OpFSub, type_float4, vertex_values[1], vertex_values[0]),
+                barycentric_1));
+        interpolated = builder_->createBinOp(
+            spv::OpFAdd, type_float4, interpolated,
+            builder_->createBinOp(
+                spv::OpVectorTimesScalar, type_float4,
+                builder_->createBinOp(spv::OpFSub, type_float4, vertex_values[2], vertex_values[0]),
+                barycentric_2));
+      } else {
+        interpolated = builder_->createLoad(input_output_interpolators_[i], spv::NoPrecision);
+      }
+    }
     id_vector_temp_.clear();
     id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
     builder_->createStore(
-        (i < xenos::kMaxInterpolators && (interpolator_mask & (UINT32_C(1) << i)))
-            ? builder_->createLoad(input_output_interpolators_[i], spv::NoPrecision)
-            : const_float4_0,
-        builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
-                                    id_vector_temp_));
+        interpolated, builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_,
+                                                  id_vector_temp_));
   }
 
   if (param_gen_interpolator != UINT32_MAX) {
