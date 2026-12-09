@@ -317,6 +317,33 @@ REX_TEST_CASE("A begin without an end drops the earlier survey", "[gpu][viz]") {
   CHECK_FALSE(host.misuse);
 }
 
+REX_TEST_CASE("A draw the host drops leaves its ID visible", "[gpu][viz]") {
+  VizQueryTracker tracker;
+  FakeHost host;
+  tracker.OnBegin(host, 2, true);
+  tracker.OnEnd(host, 2);
+  REQUIRE(tracker.IsArmed(2));
+
+  // A dropped survey draw adds nothing to the host query, so the survey is not exact.
+  tracker.OnBegin(host, 5, true);
+  tracker.OnDroppedDraw(true, 5);
+  CHECK(tracker.IsMeasuring());
+  // A dropped draw that updates another ID disarms it; one without viz_query_ena changes nothing.
+  tracker.OnDroppedDraw(true, 2);
+  tracker.OnDroppedDraw(false, 7);
+  tracker.OnEnd(host, 5);
+  CHECK_FALSE(tracker.IsArmed(5));
+  CHECK_FALSE(tracker.IsArmed(2));
+  CHECK(host.slots[5] == -1);
+  CHECK(tracker.PredicateFor(DmaToken(5), VizTokenLayout::kIndexDma) == kNoVizPredicate);
+
+  tracker.OnBegin(host, 7, true);
+  tracker.OnDroppedDraw(false, 7);
+  tracker.OnEnd(host, 7);
+  CHECK(tracker.IsArmed(7));
+  CHECK_FALSE(host.misuse);
+}
+
 REX_TEST_CASE("Resetting the tracker disarms every ID", "[gpu][viz]") {
   VizQueryTracker tracker;
   FakeHost host;

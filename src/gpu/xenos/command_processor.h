@@ -296,6 +296,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   void InterruptVizSurvey();
   /** Applies gpu.xenos.viz_predication. Returns whether surveys and predicates are used. */
   bool UpdateVizPredication();
+  /** Tells the visibility tracker that the current draw packet was not issued. */
+  void DropVizDraw();
 
   virtual bool SetupContext() = 0;
   virtual void ShutdownContext() = 0;

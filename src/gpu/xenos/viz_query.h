@@ -206,6 +206,22 @@ class VizQueryTracker {
     }
   }
 
+  /**
+   * A draw the host dropped before classifying it (malformed or unsupported). It still updates the
+   * ID of PA_SC_VIZ_QUERY, so that ID can no longer be measured exactly.
+   */
+  void OnDroppedDraw(bool viz_enable, u32 viz_id) {
+    if (!viz_enable) {
+      return;
+    }
+    viz_id &= kVizQueryCount - 1;
+    if (active_ && viz_id == active_id_) {
+      exact_ = false;
+    } else {
+      armed_[viz_id] = false;
+    }
+  }
+
   /** The predicate slot for a draw, or kNoVizPredicate to draw it unconditionally. */
   u32 PredicateFor(u32 token, VizTokenLayout layout) {
     const VizDrawToken decoded = DecodeVizDrawToken(token, layout);

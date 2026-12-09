@@ -1436,11 +1436,19 @@ bool CommandProcessor::UpdateVizPredication() {
   return enabled;
 }
 
+void CommandProcessor::DropVizDraw() {
+  if (UpdateVizPredication()) {
+    auto viz_query = register_file_->Get<xenos::reg::PA_SC_VIZ_QUERY>();
+    viz_tracker_.OnDroppedDraw(viz_query.viz_query_ena, viz_query.viz_query_id);
+  }
+}
+
 bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
                                               [[maybe_unused]] u32 packet, const char* opcode_name,
                                               u32 viz_query_condition, u32 count_remaining) {
   REX_ASSERT(count_remaining != 0);
   if (!count_remaining) {
+    DropVizDraw();
     REXGPU_FAIL(false, "{} packet is too small to read VGT_DRAW_INITIATOR", opcode_name);
   }
   xenos::reg::VGT_DRAW_INITIATOR vgt_draw_initiator;
@@ -1458,6 +1466,7 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
       // Check bounds separately so a single missing value skips 1 word, not 2.
       REX_ASSERT(count_remaining != 0);
       if (!count_remaining) {
+        DropVizDraw();
         REXGPU_FAIL(false, "{} packet is too small to read VGT_DMA_BASE", opcode_name);
       }
       u32 vgt_dma_base = reader->ReadAndSwap<u32>();
@@ -1466,6 +1475,7 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
       xenos::reg::VGT_DMA_SIZE vgt_dma_size;
       REX_ASSERT(count_remaining != 0);
       if (!count_remaining) {
+        DropVizDraw();
         REXGPU_FAIL(false, "{} packet is too small to read VGT_DMA_SIZE", opcode_name);
       }
       vgt_dma_size.value = reader->ReadAndSwap<u32>();
@@ -1560,6 +1570,8 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
             static_cast<u32>(vgt_hos_cntl.tess_mode), static_cast<u32>(rb_modecontrol.edram_mode));
       }
     }
+  } else {
+    DropVizDraw();
   }
 
   // Keep processing after a skipped draw, as ending the buffer early breaks the title more often.
@@ -1571,6 +1583,7 @@ bool CommandProcessor::ExecutePacketType3_DRAW_INDX(memory::RingBuffer* reader, 
   u32 count_remaining = count;
   REX_ASSERT(count_remaining != 0);
   if (!count_remaining) {
+    DropVizDraw();
     REXGPU_FAIL(false, "PM4_DRAW_INDX packet is too small to read the viz query token");
   }
   u32 viz_query_condition = reader->ReadAndSwap<u32>();
