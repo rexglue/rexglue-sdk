@@ -500,7 +500,12 @@ void GetHostBlendConstant(const xenos::RegisterFile& regs, u32 normalized_color_
 HostTessellationFactorRange GetHostTessellationFactorRange(const xenos::RegisterFile& regs) {
   HostTessellationFactorRange range;
   range.min = regs.Get<f32>(xenos::Register::VGT_HOS_MIN_TESS_LEVEL) + 1.0f;
-  range.max = regs.Get<f32>(xenos::Register::VGT_HOS_MAX_TESS_LEVEL) + 1.0f;
+  f32 max_level = regs.Get<f32>(xenos::Register::VGT_HOS_MAX_TESS_LEVEL);
+  if (regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode == xenos::TessellationMode::kDiscrete) {
+    range.max = GetDiscreteTessellationFactor(max_level);
+  } else {
+    range.max = max_level + 1.0f;
+  }
   return range;
 }
 
