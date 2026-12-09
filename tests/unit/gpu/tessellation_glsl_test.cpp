@@ -15,6 +15,7 @@
 
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/vulkan/tessellation_glsl.h"
+#include <rex/xenos/format.h>
 
 using rex::gpu::Shader;
 using rex::gpu::SPIRVShaderTranslator;
@@ -41,4 +42,49 @@ REX_TEST_CASE("every tessellation helper shader declares the system constants bl
   CHECK(GetTessellationControlShaderGLSL(Shader::HostVertexShaderType::kTriangleDomainCPIndexed,
                                          rex::xenos::TessellationMode::kAdaptive, 3, 3)
             .find(block) != std::string::npos);
+}
+
+REX_TEST_CASE("the tessellation endian swap matches the guest swap modes", "[gpu][tessellation]") {
+  const u32 values[] = {0x00000000u, 0x11223344u, 0x40800000u,
+                        0x3F800000u, 0xFFFFFFFFu, 0x00FF00FFu};
+  const rex::xenos::Endian modes[] = {rex::xenos::Endian::kNone, rex::xenos::Endian::k8in16,
+                                      rex::xenos::Endian::k8in32, rex::xenos::Endian::k16in32};
+  for (u32 value : values) {
+    for (rex::xenos::Endian mode : modes) {
+      CHECK(TessellationEndianSwap32(value, static_cast<u32>(mode)) ==
+            rex::xenos::GPUSwap(value, mode));
+    }
+  }
+}
+
+REX_TEST_CASE("the tessellation endian swap mode 3 swaps the 16 bit halves only",
+              "[gpu][tessellation]") {
+  CHECK(TessellationEndianSwap32(0x11223344u, 3) == 0x33441122u);
+  CHECK(TessellationEndianSwap32(0x11223344u, 2) == 0x44332211u);
+  CHECK(TessellationEndianSwap32(0x11223344u, 1) == 0x22114433u);
+  CHECK(TessellationEndianSwap32(0x11223344u, 0) == 0x11223344u);
+}
+
+REX_TEST_CASE("the tessellation endian swap glsl applies 8-in-16 only for modes 1 and 2",
+              "[gpu][tessellation]") {
+  const std::string swap = GetTessellationEndianSwapGLSL();
+  CHECK(swap.starts_with("uint xe_endian_swap_32(uint value, uint endian) {"));
+  CHECK(swap.find("if (endian == 1u || endian == 2u) { value = ((value << 8u) & 0xFF00FF00u)") !=
+        std::string::npos);
+  CHECK(
+      swap.find("if (endian == 2u || endian == 3u) { value = (value << 16u) | (value >> 16u); }") !=
+      std::string::npos);
+  CHECK(swap.find("endian == 1u || endian == 2u || endian == 3u") == std::string::npos);
+  CHECK(swap.find("return value;") != std::string::npos);
+}
+
+REX_TEST_CASE("both tessellation vertex shaders swap the index through the shared helper",
+              "[gpu][tessellation]") {
+  const std::string swap = GetTessellationEndianSwapGLSL();
+  for (const std::string& source :
+       {GetTessellationIndexedVertexShaderGLSL(), GetTessellationAdaptiveVertexShaderGLSL()}) {
+    CHECK(source.find(swap) != std::string::npos);
+    CHECK(source.find("xe_endian_swap_32(uint(gl_VertexIndex),") != std::string::npos);
+    CHECK(source.find("endian == 1u || endian == 2u || endian == 3u") == std::string::npos);
+  }
 }
