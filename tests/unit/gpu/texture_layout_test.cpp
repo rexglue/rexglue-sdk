@@ -10,6 +10,10 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <vector>
+
 #include <rex/types.h>
 #include <rex/xenos/texture.h>
 #include <rex/xenos/fetch.h>
@@ -43,9 +47,9 @@ REX_TEST_CASE("The 3D lower bound moves to the next tile at the tile depth", "[g
   constexpr rex::u32 kTilesPerSlab = (kPitch / rex::xenos::kTextureTileWidthHeight) *
                                      (kHeight / rex::xenos::kTextureTileWidthHeight);
   constexpr rex::u32 kSlabBytes = kTilesPerSlab * (kTileBlocks << kBytesPerBlockLog2);
-  constexpr rex::u32 kBankSwizzleBytes = 0x880;
+  // Row 8 is stored first in odd layer groups, at the start of the slab.
   CHECK(first == 0);
-  CHECK(next == kSlabBytes + kBankSwizzleBytes);
+  CHECK(next == kSlabBytes);
 }
 
 namespace {
@@ -140,4 +144,137 @@ REX_TEST_CASE("Linear 8 bpp mip rows still align to 256 bytes", "[gpu][texture]"
                                         false, rex::xenos::TextureFormat::k_8, false, true, 3);
   CHECK(layout.mips[1].row_pitch_bytes == 256);
   CHECK(layout.mips[3].row_pitch_bytes == 256);
+}
+
+namespace {
+
+// Byte offset of a block in a tiled volume, written from XGAddress3DTiledOffset in the XDK's
+// xgraphics.h, independent of GetTiledOffset3D.
+rex::u64 ReferenceTiledOffset3DBytes(rex::u32 x, rex::u32 y, rex::u32 z, rex::u32 pitch,
+                                     rex::u32 height, rex::u32 bytes_per_block_log2) {
+  const rex::u64 pitch_tiles = ((pitch + 31) & ~31u) >> 5;
+  const rex::u64 height_tiles_x2 = ((height + 31) & ~31u) >> 4;
+  const rex::u64 macro = ((z >> 2) * height_tiles_x2 + (y >> 4)) * pitch_tiles + (x >> 5);
+  const rex::u64 micro = static_cast<rex::u64>(((y & 6) << 2) + (x & 7)) << bytes_per_block_log2;
+  const rex::u64 inner =
+      (macro << (8 + bytes_per_block_log2)) + ((micro & ~rex::u64(15)) << 1) + (micro & 15) +
+      (static_cast<rex::u64>(z & 3) << (6 + bytes_per_block_log2)) + ((y & 1) << 4);
+  const rex::u64 bank = ((z >> 2) + (y >> 3)) & 1;
+  return ((inner & ~rex::u64(511)) << 3) + ((inner & 448) << 2) + (inner & 63) + (bank << 11) +
+         ((((bank << 1) + (x >> 3)) & 3) << 6);
+}
+
+}  // namespace
+
+REX_TEST_CASE("Tiled 3D offsets match the XDK volume addressing", "[gpu][texture]") {
+  rex::u32 mismatches = 0;
+  for (rex::u32 bpb_log2 = 0; bpb_log2 <= 4; ++bpb_log2) {
+    for (rex::u32 pitch : {32u, 64u, 96u}) {
+      for (rex::u32 height : {32u, 64u}) {
+        for (rex::u32 z = 0; z < 9; ++z) {
+          for (rex::u32 y = 0; y < height; y += 3) {
+            for (rex::u32 x = 0; x < pitch; x += 5) {
+              if (static_cast<rex::u64>(rex::xenos::GetTiledOffset3D(
+                      static_cast<rex::i32>(x), static_cast<rex::i32>(y), static_cast<rex::i32>(z),
+                      pitch, height, bpb_log2)) !=
+                  ReferenceTiledOffset3DBytes(x, y, z, pitch, height, bpb_log2)) {
+                ++mismatches;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  CHECK(mismatches == 0);
+}
+
+REX_TEST_CASE("Tiled 3D address bounds enclose exactly the blocks of a region", "[gpu][texture]") {
+  constexpr rex::u32 kMaxBack = 9;
+  rex::u32 checked = 0;
+  rex::u32 mismatches = 0;
+  for (rex::u32 bpb_log2 = 0; bpb_log2 <= 4; ++bpb_log2) {
+    for (rex::u32 pitch : {32u, 64u, 96u, 160u}) {
+      for (rex::u32 height : {32u, 64u}) {
+        // Running maximum of the block ends over every box from the origin.
+        std::vector<rex::u64> box_end(size_t(kMaxBack) * height * pitch);
+        auto at = [&](rex::u32 x, rex::u32 y, rex::u32 z) -> rex::u64& {
+          return box_end[(size_t(z) * height + y) * pitch + x];
+        };
+        for (rex::u32 z = 0; z < kMaxBack; ++z) {
+          for (rex::u32 y = 0; y < height; ++y) {
+            for (rex::u32 x = 0; x < pitch; ++x) {
+              rex::u64 end = ReferenceTiledOffset3DBytes(x, y, z, pitch, height, bpb_log2) +
+                             (rex::u64(1) << bpb_log2);
+              if (x) {
+                end = std::max(end, at(x - 1, y, z));
+              }
+              if (y) {
+                end = std::max(end, at(x, y - 1, z));
+              }
+              if (z) {
+                end = std::max(end, at(x, y, z - 1));
+              }
+              at(x, y, z) = end;
+            }
+          }
+        }
+        for (rex::u32 right = 1; right <= pitch; ++right) {
+          for (rex::u32 bottom = 1; bottom <= height; bottom += 3) {
+            for (rex::u32 back = 1; back <= kMaxBack; ++back) {
+              const rex::u64 bound = rex::xenos::GetTiledAddressUpperBound3D(
+                  right, bottom, back, pitch, height, bpb_log2);
+              const rex::u64 expected = at(right - 1, bottom - 1, back - 1);
+              if (bound != expected) {
+                if (!mismatches) {
+                  UNSCOPED_INFO("first mismatch: bpb_log2 "
+                                << bpb_log2 << " pitch " << pitch << " height " << height
+                                << " right " << right << " bottom " << bottom << " back " << back
+                                << " bound " << bound << " expected " << expected);
+                }
+                ++mismatches;
+              }
+              ++checked;
+            }
+          }
+        }
+      }
+    }
+  }
+  CHECK(checked > 0);
+  CHECK(mismatches == 0);
+}
+
+REX_TEST_CASE("The tiled 3D lower bound is at or below every block from the region start",
+              "[gpu][texture]") {
+  constexpr rex::u32 kRegionPitch = 64;
+  constexpr rex::u32 kRegionHeight = 64;
+  rex::u32 violations = 0;
+  for (rex::u32 bpb_log2 = 0; bpb_log2 <= 4; ++bpb_log2) {
+    for (rex::u32 front = 0; front < 12; ++front) {
+      for (rex::u32 top : {0u, 5u, 8u, 9u, 16u, 31u, 32u, 40u}) {
+        for (rex::u32 left : {0u, 3u, 8u, 32u, 37u}) {
+          rex::u64 min_start = UINT64_MAX;
+          for (rex::u32 z = front; z < (front | 3) + 1; ++z) {
+            for (rex::u32 y = top; y < kRegionHeight; ++y) {
+              for (rex::u32 x = left; x < kRegionPitch; ++x) {
+                min_start = std::min(
+                    min_start,
+                    ReferenceTiledOffset3DBytes(x, y, z, kRegionPitch, kRegionHeight, bpb_log2));
+              }
+            }
+          }
+          if (rex::xenos::GetTiledAddressLowerBound3D(left, top, front, kRegionPitch, kRegionHeight,
+                                                      bpb_log2) > min_start) {
+            if (!violations) {
+              UNSCOPED_INFO("first violation: bpb_log2 " << bpb_log2 << " front " << front
+                                                         << " top " << top << " left " << left);
+            }
+            ++violations;
+          }
+        }
+      }
+    }
+  }
+  CHECK(violations == 0);
 }
