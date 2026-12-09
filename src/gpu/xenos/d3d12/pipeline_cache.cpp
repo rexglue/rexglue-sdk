@@ -2830,15 +2830,18 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
         D3D12_BLEND_OP_ADD, D3D12_BLEND_OP_SUBTRACT,     D3D12_BLEND_OP_MIN,
         D3D12_BLEND_OP_MAX, D3D12_BLEND_OP_REV_SUBTRACT, D3D12_BLEND_OP_ADD,
         D3D12_BLEND_OP_ADD, D3D12_BLEND_OP_ADD};
-    // RT0's source factors read the pixel shader's o1, then RT0 is the only target.
+    // RT0's source factors read the pixel shader's o1 when RT0 is the only bound target. With
+    // others bound, o1 goes to RT1, which has no writes, and the factors stay unchanged.
+    u32 bound_color_rts = 0;
+    for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+      bound_color_rts |= static_cast<u32>(description.render_targets[i].used) << i;
+    }
     const bool rt0_dual_source_blend =
         runtime_description.pixel_shader != nullptr &&
         description.cull_mode != PipelineCullMode::kDisableRasterization &&
         DXBCShaderTranslator::Modification(description.pixel_shader_modification)
-            .pixel_rtv.rt0_dual_source_blend;
-    REX_ASSERT(!rt0_dual_source_blend ||
-               (!description.render_targets[1].used && !description.render_targets[2].used &&
-                !description.render_targets[3].used));
+            .pixel_rtv.rt0_dual_source_blend &&
+        draw_state::IsRT0DualSourceBlendBindable(bound_color_rts);
     for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
       const PipelineRenderTarget& rt = description.render_targets[i];
       if (!rt.used) {

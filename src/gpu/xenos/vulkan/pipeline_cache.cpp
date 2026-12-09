@@ -3162,12 +3162,13 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
                                               VK_BLEND_OP_ADD,
                                               VK_BLEND_OP_ADD};
       REX_ASSERT(vulkan_device->GetProperties().independentBlend);
-      // RT0's source factors read the pixel shader's second output, then RT0 is the only target.
+      // RT0's source factors read the pixel shader's second output when RT0 is the only bound
+      // target. With others bound, the factors stay unchanged and that output goes unused.
       const bool rt0_dual_source_blend =
           description.pixel_shader_hash &&
           SPIRVShaderTranslator::Modification(description.pixel_shader_modification)
-              .pixel.rt0_dual_source_blend;
-      REX_ASSERT(!rt0_dual_source_blend || color_rts_used <= 0b1);
+              .pixel.rt0_dual_source_blend &&
+          draw_state::IsRT0DualSourceBlendBindable(color_rts_used);
       u32 color_rts_remaining = color_rts_used;
       u32 color_rt_index;
       while (rex::bit_scan_forward(color_rts_remaining, &color_rt_index)) {

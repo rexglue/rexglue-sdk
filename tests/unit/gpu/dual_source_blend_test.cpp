@@ -301,6 +301,19 @@ REX_TEST_CASE("RT0 dual-source blending follows the factors the host blend reads
   }
 }
 
+REX_TEST_CASE("RT0 dual-source blending takes only RT0 bound on the host",
+              "[gpu][dual_source_blend]") {
+  using rex::gpu::draw_state::IsRT0DualSourceBlendBindable;
+  CHECK(IsRT0DualSourceBlendBindable(0b0000));
+  CHECK(IsRT0DualSourceBlendBindable(0b0001));
+  // RT1 to RT3 kept bound from an earlier draw that the shader does not write.
+  for (u32 bound = 0b0010; bound <= 0b1111; ++bound) {
+    CAPTURE(bound);
+    CHECK_FALSE(IsRT0DualSourceBlendBindable(bound));
+  }
+  static_assert(!IsRT0DualSourceBlendBindable(0b11));
+}
+
 REX_TEST_CASE("Vulkan dual-source factors replace only the source factors",
               "[gpu][vulkan][dual_source_blend]") {
   using rex::gpu::vulkan::GetDualSourceBlendFactor;

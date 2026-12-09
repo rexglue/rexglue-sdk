@@ -3770,6 +3770,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   }
 
   const VulkanPipelineCache::IPipelineLayoutProvider* pipeline_layout_provider;
+  if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
+      pixel_shader_modification.pixel.rt0_dual_source_blend) {
+    // Dual-source blending allows RT0 alone, not the targets kept bound from earlier draws.
+    render_target_cache_->UnbindRenderTargetsAfterRT0();
+  }
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
                                     normalized_color_mask, *vertex_shader)) {
     return draw_fail("render_target_update");

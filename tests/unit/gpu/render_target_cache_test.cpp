@@ -432,3 +432,31 @@ REX_TEST_CASE("Direct resolve eligibility follows the render targets owning the 
                                             CopyShader::kFast64bpp1x2xMSAA, rectangles) ==
         DirectResolveEligibility::kSourceLayoutMismatch);
 }
+
+REX_TEST_CASE("Render targets of an earlier draw stay bound until unbound after RT0",
+              "[gpu][render_target][dual_source_blend]") {
+  CacheFixture fixture;
+  TestRenderTargetCache& cache = fixture.cache;
+  SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_8_8_8_8);
+  SetColor(*fixture.regs, 1, 720, ColorRenderTargetFormat::k_8_8_8_8);
+
+  // Bit 0 is depth, bit 1 RT0 and bit 2 RT1.
+  REQUIRE(fixture.Draw(720, 0xFF));
+  CHECK(cache.GetLastUpdateBoundRenderTargets() == 0b110);
+  // RT1 is not written but stays bound, which dual-source blending does not allow.
+  REQUIRE(fixture.Draw(720, 0xF));
+  CHECK(cache.GetLastUpdateBoundRenderTargets() == 0b110);
+  TestRenderTargetCache::RenderTarget* rt0 = cache.GetLastUpdateAccumulatedRenderTargets()[1];
+
+  cache.UnbindRenderTargetsAfterRT0();
+  REQUIRE(fixture.Draw(720, 0xF));
+  CHECK(cache.GetLastUpdateBoundRenderTargets() == 0b10);
+  CHECK(cache.GetLastUpdateAccumulatedRenderTargets()[1] == rt0);
+
+  // With RT0 alone bound it changes nothing.
+  cache.UnbindRenderTargetsAfterRT0();
+  REQUIRE(fixture.Draw(720, 0xF));
+  CHECK(cache.GetLastUpdateBoundRenderTargets() == 0b10);
+  CHECK(cache.GetLastUpdateAccumulatedRenderTargets()[1] == rt0);
+  CHECK(cache.created == 2);
+}

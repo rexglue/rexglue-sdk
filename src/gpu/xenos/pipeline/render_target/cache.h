@@ -146,6 +146,12 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   u32 GetLastUpdateBoundRenderTargets(u32* depth_and_color_formats_out = nullptr) const;
 
+  /**
+   * Makes the next Update bind only the render targets its draw uses when RT1 to RT3 are bound
+   * from earlier draws, for dual-source blending, which allows RT0 alone.
+   */
+  void UnbindRenderTargetsAfterRT0();
+
  protected:
   RenderTargetCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
                     IPhysicalMemory& memory, u32 draw_resolution_scale_x,

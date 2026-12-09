@@ -646,6 +646,12 @@ u32 RenderTargetCache::GetLastUpdateBoundRenderTargets(u32* depth_and_color_form
   return rts_used;
 }
 
+void RenderTargetCache::UnbindRenderTargetsAfterRT0() {
+  if (!draw_state::IsRT0DualSourceBlendBindable(GetLastUpdateBoundRenderTargets() >> 1)) {
+    ResetAccumulatedRenderTargets();
+  }
+}
+
 u32 RenderTargetCache::GetRenderTargetHeight(u32 pitch_tiles_at_32bpp,
                                              xenos::MSAASamples msaa_samples) const {
   if (!pitch_tiles_at_32bpp) {

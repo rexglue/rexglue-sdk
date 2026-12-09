@@ -2440,6 +2440,11 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   u32 normalized_color_mask =
       pixel_shader ? draw_state::GetNormalizedColorMask(regs, pixel_shader->GetWritesColorTargets())
                    : 0;
+  if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
+      pixel_shader_modification.pixel_rtv.rt0_dual_source_blend) {
+    // Dual-source blending allows RT0 alone, not the targets kept bound from earlier draws.
+    render_target_cache_->UnbindRenderTargetsAfterRT0();
+  }
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
                                     normalized_color_mask, *vertex_shader)) {
     return false;

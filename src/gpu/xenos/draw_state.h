@@ -512,6 +512,15 @@ REX_GPU_XENOS_API bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& reg
                                                   bool rg16_remapped, bool rgba16_remapped);
 
 /**
+ * Whether RT0's blend may take dual-source factors with these color render targets bound on the
+ * host (bit i for RT i). Dual-source blending allows RT0 alone, while the host keeps targets of
+ * earlier draws bound that the current one does not write.
+ */
+constexpr bool IsRT0DualSourceBlendBindable(u32 bound_color_rts) {
+  return !(bound_color_rts & ~UINT32_C(0b1));
+}
+
+/**
  * Returns whether the host constant blend color should be the guest's constant alpha in all four
  * channels, for hosts whose only constant factor is the four-component blend constant.
  *
