@@ -884,12 +884,10 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
       }
     }
-    if (shader.IsColorTargetWritten(0)) {
-      const draw_state::MinMaxSourceAlphaPremultiply premultiply =
-          draw_state::GetMinMaxSourceAlphaPremultiply(regs, 0);
-      modification.pixel.rt0_premultiply_color_by_source_alpha = premultiply.color;
-      modification.pixel.rt0_premultiply_alpha_by_source_alpha = premultiply.alpha;
-    }
+    const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
+        draw_state::GetMinMaxSourceAlphaPremultiplyMasks(regs, shader.GetWritesColorTargets());
+    modification.pixel_rtv.premultiply_color_by_source_alpha = premultiply.color;
+    modification.pixel_rtv.premultiply_alpha_by_source_alpha = premultiply.alpha;
   } else if (render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
     // The command processor computes the same mask after the modification.
     const draw_state::InterlockPixelShaderSpecialization specialization =

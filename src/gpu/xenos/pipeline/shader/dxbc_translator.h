@@ -72,7 +72,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
      * storage version. Only ever increase it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 0x20261208;
+    static constexpr u32 kVersion = 0x20261209;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -126,9 +126,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
        * xenos::MSAASamples, read through GetROVMSAASamples.
        */
       DepthStencilMode depth_stencil_mode : 2;
-      /** Without ROV, from draw_state::GetMinMaxSourceAlphaPremultiply. */
-      u32 rt0_premultiply_color_by_source_alpha : 1;
-      u32 rt0_premultiply_alpha_by_source_alpha : 1;
       /** With ROV, set when the draw has no depth or stencil test or write. */
       u32 rov_depth_stencil_disabled : 1;
       /** With ROV, 0 for the run-time format, else EncodeROVColorFormat of the format. */
@@ -138,6 +135,22 @@ class DXBCShaderTranslator : public ShaderTranslator {
       /** With ROV, set when every render target the draw writes has no blending. */
       u32 rov_no_blend : 1;
     } pixel;
+    /**
+     * Pixel modification without ROV. The fields after depth_stencil_mode reuse the ROV fields of
+     * pixel.
+     */
+    struct PixelShaderRTVModification {
+      u32 interpolator_mask : xenos::kMaxInterpolators;
+      u32 interpolators_centroid : xenos::kMaxInterpolators;
+      u32 param_gen_enable : 1;
+      u32 param_gen_interpolator : 4;
+      u32 param_gen_point : 1;
+      u32 dynamic_addressable_register_count : 8;
+      DepthStencilMode depth_stencil_mode : 2;
+      /** A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. */
+      u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
+      u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
+    } pixel_rtv;
 
     /** Render targets 0 to this count - 1 can have a ROV format fixed at translation. */
     static constexpr u32 kROVColorFormatRenderTargets = 3;
