@@ -125,6 +125,11 @@ class PipelineCache {
     return reinterpret_cast<const Pipeline*>(handle)->root_signature.load(
         std::memory_order_acquire);
   }
+  /**
+   * Returns the pipeline once created, creating it here if no creation thread has taken it yet,
+   * else waiting for that thread. Null when creation failed. Processor thread only.
+   */
+  ID3D12PipelineState* AwaitD3D12PipelineByHandle(void* handle);
 
  private:
   REX_PACKED_STRUCT(ShaderStoredHeader, {
@@ -434,6 +439,10 @@ class PipelineCache {
     PipelineRuntimeDescription description;
     D3D12Shader::D3D12Translation* pending_vertex_shader = nullptr;
     D3D12Shader::D3D12Translation* pending_pixel_shader = nullptr;
+    /** True from queuing until the state is stored. */
+    std::atomic<bool> creation_pending{false};
+    /** Set by the one thread that creates a queued pipeline. */
+    std::atomic_flag creation_taken;
     u8 priority = 0;
     AsyncPipelineCreation creation;
   };
@@ -452,6 +461,13 @@ class PipelineCache {
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
 
   void CreationThread(size_t thread_index);
+  /**
+   * Creates a queued pipeline unless another thread took it, and stores its state.
+   *
+   * @return True if this call took the pipeline.
+   */
+  bool CreateQueuedPipeline(Pipeline* pipeline, std::unique_ptr<DXBCShaderTranslator>& translator,
+                            DXILInterfaces& dxil_interfaces);
   /**
    * Creates the queued pipelines on the processor thread.
    *
