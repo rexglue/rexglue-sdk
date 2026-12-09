@@ -245,6 +245,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   auto properties_ext_sample_locations =
       objects::BuildStructure<VkPhysicalDeviceSampleLocationsPropertiesEXT>(
           VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT);
+  VulkanFeatures<VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR>
+      features_khr_fragment_shader_barycentric;
 
   if (get_physical_device_properties2_supported) {
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
@@ -302,6 +305,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     if (device->extensions_.ext_EXT_sample_locations) {
       properties_ext_sample_locations.pNext = properties_2.pNext;
       properties_2.pNext = &properties_ext_sample_locations;
+    }
+    if (device->extensions_.ext_KHR_fragment_shader_barycentric) {
+      features_khr_fragment_shader_barycentric.Link(supported_features_2, device_create_info);
     }
     ifn.vkGetPhysicalDeviceProperties2(physical_device, &properties_2);
     ifn.vkGetPhysicalDeviceFeatures2(physical_device, &supported_features_2);
@@ -691,6 +697,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                 properties_ext_sample_locations.sampleLocationCoordinateRange[1]);
     REX_VK_PROPERTY_2(properties_ext_sample_locations, sampleLocationSubPixelBits)
     REX_VK_PROPERTY_2(properties_ext_sample_locations, variableSampleLocations)
+  }
+
+  if (device->extensions_.ext_KHR_fragment_shader_barycentric) {
+    if (with_gpu_emulation && IsFragmentShaderBarycentricUsable(device->properties_.driverID)) {
+      REX_VK_FEATURE_2(features_khr_fragment_shader_barycentric, fragmentShaderBarycentric)
+    }
   }
 
 #undef REX_VK_LIMIT

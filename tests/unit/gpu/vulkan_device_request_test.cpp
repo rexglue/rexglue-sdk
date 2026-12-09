@@ -63,6 +63,7 @@ constexpr const char* kOtherRequested[] = {
     "VK_EXT_conditional_rendering",
     "VK_EXT_depth_bias_control",
     "VK_EXT_sample_locations",
+    "VK_KHR_fragment_shader_barycentric",
     "VK_KHR_spirv_1_4",
 };
 
@@ -144,6 +145,7 @@ void CheckOtherFlags(const DeviceRequest& request, const u32 api, const bool all
   CHECK(e.ext_EXT_robustness2 == all);
   CHECK(e.ext_EXT_depth_bias_control == all);
   CHECK(e.ext_EXT_sample_locations == all);
+  CHECK(e.ext_KHR_fragment_shader_barycentric == all);
   CHECK(e.ext_1_2_KHR_spirv_1_4 == (all || api >= kApi12));
   CHECK(e.ext_1_2_EXT_host_query_reset == (all || api >= kApi12));
   CHECK(e.ext_EXT_conditional_rendering == all);
@@ -199,6 +201,7 @@ REX_TEST_CASE("The other Vulkan device extension requests are unchanged", "[gpu]
       "VK_EXT_conditional_rendering",
       "VK_EXT_depth_bias_control",
       "VK_EXT_sample_locations",
+      "VK_KHR_fragment_shader_barycentric",
   };
   std::set<std::string> enabled_12 = enabled_13;
   enabled_12.insert({"VK_KHR_maintenance4", "VK_EXT_shader_demote_to_helper_invocation"});
@@ -407,4 +410,48 @@ REX_TEST_CASE("Vulkan dual-source blending needs the feature and one attachment"
       CHECK(properties.SupportsDualSourceBlend() == (feature && attachments != 0));
     }
   }
+}
+
+REX_TEST_CASE(
+    "Vulkan fragment shader barycentric is requested only for GPU emulation with "
+    "properties2",
+    "[gpu][vulkan]") {
+  constexpr const char* kBarycentric = "VK_KHR_fragment_shader_barycentric";
+  for (const u32 api : {kApi11, kApi12, kApi13}) {
+    CAPTURE(VK_API_VERSION_MINOR(api));
+    const DeviceRequest request = Resolve(MakeInput(api), AllAvailable());
+    CHECK(CountEnabled(request, kBarycentric) == 1);
+    CHECK(request.extensions.ext_KHR_fragment_shader_barycentric);
+
+    DeviceRequestInput no_emulation = MakeInput(api);
+    no_emulation.with_gpu_emulation = false;
+    const DeviceRequest presentation_only = Resolve(no_emulation, AllAvailable());
+    CHECK(CountEnabled(presentation_only, kBarycentric) == 0);
+    CHECK_FALSE(presentation_only.extensions.ext_KHR_fragment_shader_barycentric);
+
+    // Its feature is only queried through properties2.
+    DeviceRequestInput no_properties2 = MakeInput(api);
+    no_properties2.instance_properties2 = false;
+    const DeviceRequest no_features_query = Resolve(no_properties2, AllAvailable());
+    CHECK(CountEnabled(no_features_query, kBarycentric) == 0);
+    CHECK_FALSE(no_features_query.extensions.ext_KHR_fragment_shader_barycentric);
+
+    const DeviceRequest absent = Resolve(MakeInput(api), {});
+    CHECK_FALSE(absent.extensions.ext_KHR_fragment_shader_barycentric);
+    CHECK(std::count(absent.missing_extensions.begin(), absent.missing_extensions.end(),
+                     kBarycentric) == 1);
+  }
+}
+
+REX_TEST_CASE("Vulkan fragment shader barycentric stays off on MoltenVK", "[gpu][vulkan]") {
+  using rex::gpu::vulkan::IsFragmentShaderBarycentricUsable;
+  CHECK_FALSE(IsFragmentShaderBarycentricUsable(VK_DRIVER_ID_MOLTENVK));
+  for (const VkDriverId driver :
+       {VkDriverId(0), VK_DRIVER_ID_NVIDIA_PROPRIETARY, VK_DRIVER_ID_MESA_RADV,
+        VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS,
+        VK_DRIVER_ID_MESA_HONEYKRISP}) {
+    CAPTURE(static_cast<u32>(driver));
+    CHECK(IsFragmentShaderBarycentricUsable(driver));
+  }
+  CHECK_FALSE(rex::gpu::vulkan::VulkanDevice::Properties().fragmentShaderBarycentric);
 }

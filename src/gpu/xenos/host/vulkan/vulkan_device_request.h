@@ -167,6 +167,8 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
       REX_VK_STRUCT_EXTENSION(EXT_depth_bias_control)
       // Programmable sample locations for the Xenos MSAA pattern.
       REX_VK_STRUCT_EXTENSION(EXT_sample_locations)
+      // Barycentric coordinates for exact interpolation of equal vertex values.
+      REX_VK_STRUCT_EXTENSION(KHR_fragment_shader_barycentric)
     }
     if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
       REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_spirv_1_4, 1, 2)
@@ -200,6 +202,14 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
   std::sort(request.missing_extensions.begin(), request.missing_extensions.end());
 
   return request;
+}
+
+/**
+ * Whether fragmentShaderBarycentric may be enabled on the driver. MoltenVK advertises it, but
+ * SPIRV-Cross does not lower the PerVertexKHR inputs used for interpolation to MSL.
+ */
+inline bool IsFragmentShaderBarycentricUsable(const VkDriverId driver_id) {
+  return driver_id != VK_DRIVER_ID_MOLTENVK;
 }
 
 }  // namespace vulkan

@@ -218,6 +218,10 @@ class VulkanDevice : public rex::NonCopyable {
     f32 sampleLocationCoordinateRange[2] = {};
     u32 sampleLocationSubPixelBits = 0;
     bool variableSampleLocations = false;
+
+    // VK_KHR_fragment_shader_barycentric (#323)
+
+    bool fragmentShaderBarycentric = false;
   };
 
   /**
@@ -256,6 +260,8 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_EXT_depth_bias_control = false;
     // Usable sample counts are in Properties::sampleLocationSampleCounts.
     bool ext_EXT_sample_locations = false;
+    // Optional features need their own flags.
+    bool ext_KHR_fragment_shader_barycentric = false;
   };
 
   const Extensions& GetExtensions() const { return extensions_; }
