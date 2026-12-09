@@ -921,8 +921,11 @@ bool PipelineCache::ConfigurePipeline(
         ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
   }
   if (!use_async) {
+    bool translated_here = false;
     if (!vertex_shader->IsTranslated() &&
-        !TranslateClaimed(*shader_translator_, *vertex_shader, dxil_interfaces_)) {
+        !TranslateClaimed(*shader_translator_, *vertex_shader, dxil_interfaces_,
+                          &translated_here) &&
+        translated_here) {
       REXGPU_FAIL(false, "Failed to translate the vertex shader!");
     }
     if (!vertex_shader->IsValid()) {
@@ -935,7 +938,10 @@ bool PipelineCache::ConfigurePipeline(
     if (!use_async && !pixel_shader->IsTranslated()) {
       pixel_shader->GetShader().AnalyzeUcode(
           ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
-      if (!TranslateClaimed(*shader_translator_, *pixel_shader, dxil_interfaces_)) {
+      bool translated_here = false;
+      if (!TranslateClaimed(*shader_translator_, *pixel_shader, dxil_interfaces_,
+                            &translated_here) &&
+          translated_here) {
         REXGPU_FAIL(false, "Failed to translate the pixel shader!");
       }
     }
@@ -1037,11 +1043,14 @@ bool PipelineCache::ConfigurePipeline(
 
 bool PipelineCache::TranslateClaimed(DXBCShaderTranslator& translator,
                                      D3D12Shader::D3D12Translation& translation,
-                                     const DXILInterfaces& dxil_interfaces) {
-  translation_claims_.TranslateOnce(&translation.GetShader(), translation, [&] {
+                                     const DXILInterfaces& dxil_interfaces, bool* translated_here) {
+  bool ran = translation_claims_.TranslateOnce(&translation.GetShader(), translation, [&] {
     TranslateAnalyzedShader(translator, translation, dxil_interfaces.dxbc_converter,
                             dxil_interfaces.dxc_utils, dxil_interfaces.dxc_compiler);
   });
+  if (translated_here) {
+    *translated_here = ran;
+  }
   return translation.IsTranslated() && translation.IsValid();
 }
 
@@ -2907,8 +2916,13 @@ bool PipelineCache::PrepareRuntimeDescriptionForQueuedCreation(
       translator = CreateShaderTranslator();
       CreateThreadDXILInterfaces(dxil_interfaces);
     }
-    if (!TranslateClaimed(*translator, *translation, dxil_interfaces)) {
-      REXGPU_FAIL(false, "Failed to translate queued {} shader", shader_type);
+    // A translation that already failed elsewhere was logged there.
+    bool translated_here = false;
+    if (!TranslateClaimed(*translator, *translation, dxil_interfaces, &translated_here)) {
+      if (translated_here) {
+        REXGPU_FAIL(false, "Failed to translate queued {} shader", shader_type);
+      }
+      return false;
     }
     return true;
   };

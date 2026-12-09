@@ -377,11 +377,13 @@ class PipelineCache {
   /**
    * Translates under the claim on its shader, waiting while another thread translates that shader.
    *
+   * @param translated_here Set to whether this call ran the translation, so a failure is logged
+   *     only once.
    * @return True if the translation is translated and valid.
    */
   bool TranslateClaimed(DXBCShaderTranslator& translator,
                         D3D12Shader::D3D12Translation& translation,
-                        const DXILInterfaces& dxil_interfaces);
+                        const DXILInterfaces& dxil_interfaces, bool* translated_here = nullptr);
   /** Queues the shader ucode for the storage file. Processor thread only. */
   void QueueShaderForStorage(Shader& shader);
   /** Translates the pending shaders with translator, which is created when null. */
