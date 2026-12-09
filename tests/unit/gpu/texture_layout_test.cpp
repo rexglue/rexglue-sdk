@@ -409,15 +409,15 @@ REX_TEST_CASE("The tail levels of a 2x1 texture go along Y unless placed along X
   CHECK(x == 0);
   CHECK(y == 8);
 
+  // Puts the placement back even when an assertion leaves the test early.
+  struct AlongXGuard {
+    ~AlongXGuard() { rex::xenos::SetPackedMip2x1AlongX(false); }
+  } along_x_guard;
   rex::xenos::SetPackedMip2x1AlongX(true);
   REQUIRE(rex::xenos::GetPackedMipOffset(2, 1, 1, TextureFormat::k_8_8_8_8, 0, x, y, z));
-  const rex::u32 x_2x1 = x;
-  const rex::u32 y_2x1 = y;
+  CHECK(x == 16);
+  CHECK(y == 0);
   // Only 2x1 changes: 4x1 stays along Y.
   REQUIRE(rex::xenos::GetPackedMipOffset(4, 1, 1, TextureFormat::k_8_8_8_8, 1, x, y, z));
-  const rex::u32 y_4x1 = y;
-  rex::xenos::SetPackedMip2x1AlongX(false);
-  CHECK(x_2x1 == 16);
-  CHECK(y_2x1 == 0);
-  CHECK(y_4x1 == 8);
+  CHECK(y == 8);
 }
