@@ -49,19 +49,6 @@ using namespace rex::xenos;
 
 namespace {
 
-ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
-  if (value == "fast") {
-    return ReadbackResolveMode::kFast;
-  }
-  if (value == "some") {
-    return ReadbackResolveMode::kSome;
-  }
-  if (value == "full") {
-    return ReadbackResolveMode::kFull;
-  }
-  return ReadbackResolveMode::kDisabled;
-}
-
 log::OncePerKey<1> store_failed_once;
 
 void WarnIfStoreFailed(const Result<void>& stored, u32 address) {
@@ -307,15 +294,10 @@ void CommandProcessor::InvalidateGPUMemory() {}
 ReadbackResolveMode CommandProcessor::GetReadbackResolveMode(
     bool legacy_readback_resolve_enabled) const {
   const XenosSettings& xenos_settings = GetXenosSettings();
-  ReadbackResolveMode shared_mode = ParseReadbackResolveMode(xenos_settings.readback_resolve.Get());
-  bool shared_mode_overrides_legacy =
-      shared_mode != ReadbackResolveMode::kDisabled ||
-      xenos_settings.readback_resolve.GetLayer() != SettingLayer::kDefault;
-  if (shared_mode_overrides_legacy) {
-    return shared_mode;
-  }
-  return legacy_readback_resolve_enabled ? ReadbackResolveMode::kFast
-                                         : ReadbackResolveMode::kDisabled;
+  return readback::SelectResolveMode(
+      readback::ParseResolveMode(xenos_settings.readback_resolve.Get()),
+      xenos_settings.readback_resolve.GetLayer() != SettingLayer::kDefault,
+      legacy_readback_resolve_enabled);
 }
 
 bool CommandProcessor::IsReadbackMemexportEnabled() const {

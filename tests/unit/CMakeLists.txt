@@ -77,6 +77,7 @@ add_executable(
   gpu/viz_query_test.cpp
   gpu/screen_extent_test.cpp
   gpu/guest_endian_test.cpp
+  gpu/readback_policy_test.cpp
   kernel/be_ptr_test.cpp
   kernel/exit_title_test.cpp
   kernel/xam_input_test.cpp
