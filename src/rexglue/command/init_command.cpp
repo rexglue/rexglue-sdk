@@ -119,9 +119,9 @@ fs::path ResolveDir(const std::string& raw, std::error_code& ec) {
   return canon;
 }
 
-Result<fs::path> FindInitManifest() {
+Result<fs::path> FindInitManifest(const std::string& project_root = {}) {
   std::error_code ec;
-  fs::path folder = fs::current_path(ec);
+  fs::path folder = project_root.empty() ? fs::current_path(ec) : fs::absolute(project_root, ec);
   if (ec)
     return Err<fs::path>(ErrorCategory::kIO, "Cannot resolve project directory: " + ec.message());
 
@@ -149,7 +149,7 @@ Result<fs::path> FindInitManifest() {
     if (!manifests.empty())
       return Ok(std::move(manifests.front()));
 
-    if (folder == folder.root_path())
+    if (!project_root.empty() || folder == folder.root_path())
       return Ok(fs::path{});
     folder = folder.parent_path();
   }
@@ -375,24 +375,16 @@ Result<void> InitProject(const InitOptions& opts, const CLIContext& ctx) {
 Result<void> InitModule(const InitModuleOptions& opts, const CLIContext& ctx) {
   (void)ctx;
 
-  fs::path root = fs::absolute(opts.project_root);
-  std::error_code dir_ec;
-  fs::path manifest_path;
-  for (const auto& entry : fs::directory_iterator(root, dir_ec)) {
-    if (entry.path().extension() == ".toml" &&
-        rex::codegen::ManifestConfig::IsManifest(entry.path())) {
-      manifest_path = entry.path();
-      break;
-    }
-  }
-  if (dir_ec) {
-    return Err<void>(ErrorCategory::kIO, std::format("Cannot read project root '{}': {}",
-                                                     root.string(), dir_ec.message()));
-  }
-  if (manifest_path.empty()) {
+  auto discovered = FindInitManifest(opts.project_root);
+  if (!discovered)
+    return Err<void>(discovered.error());
+  if (discovered->empty()) {
     return Err<void>(ErrorCategory::kConfig,
-                     "No manifest found in project root. Run 'rexglue init' first.");
+                     "No project manifest found. Run from the project, pass --project-root, "
+                     "or create the project with 'rexglue init'.");
   }
+  const fs::path& manifest_path = *discovered;
+  const fs::path root = manifest_path.parent_path();
 
   auto manifest = rex::codegen::ManifestConfig::Load(manifest_path);
   if (!manifest)
@@ -679,9 +671,9 @@ void RegisterInit(CLI::App& parent, const CLIContext& ctx, DeferredAction& pendi
   auto* mod =
       init->add_subcommand("module", "Add a DLL module to an existing project")->fallthrough();
   auto mod_args = std::make_shared<InitModuleCommandOptions>();
-  mod->add_option("--project-root", mod_args->project_root, "Project root containing the manifest")
-      ->type_name("PATH")
-      ->required();
+  mod->add_option("--project-root", mod_args->project_root,
+                  "Project folder (default: find the manifest in this folder or a parent folder)")
+      ->type_name("PATH");
   mod->add_option("--xex-path", mod_args->xex_path, "Path to the DLL XEX")
       ->type_name("PATH")
       ->required();

@@ -164,16 +164,16 @@ The presets contain no paths from your machine, and the same project builds on a
 Adds a DLL module to an existing manifest.
 
 ```
-rexglue init module --project-root PATH --xex-path PATH --guest-path PATH
+rexglue init module --xex-path PATH --guest-path PATH [--project-root PATH]
 ```
 
 | Option | Meaning |
 |---|---|
-| `--project-root PATH` | Required. Points to the project folder that contains the manifest. |
-| `--xex-path PATH` | Required. Points to the DLL file. |
+| `--project-root PATH` | Sets the project folder that contains the manifest. By default, search the current directory and its parents. |
+| `--xex-path PATH` | Required. Points to the DLL file. Relative paths start from the current directory. |
 | `--guest-path PATH` | Required. Sets the path that guest code passes when it loads the module. |
 
-The project root must contain a manifest. The command appends a `[[modules]]` entry with `guest_path`, `file_path`, `out_directory_path` and `includes = []`.
+The command appends a `[[modules]]` entry with `guest_path`, `file_path`, `out_directory_path` and `includes = []`. The manifest records the DLL's `file_path` relative to the manifest folder.
 
 - The output folder is `generated/` and the module name. The module name is the DLL file name without its extension, in lower case, with each `.` and space replaced by `_`. This lower case name is only the folder name. `--target` takes the [target name](#targets), which keeps the case of the file name.
 - The guest path must be unique (see [Files and Identity](manifest.md#files-and-identity)).

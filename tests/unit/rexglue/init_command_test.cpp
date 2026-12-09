@@ -89,6 +89,7 @@ REX_TEST_CASE("init subcommands find a project manifest from a subdirectory", "[
   WriteText(manifest,
             "[project]\nname = \"demo\"\n[entrypoint]\nfile_path = \"assets/campaign.xex\"\n"
             "out_directory_path = \"generated\"\n");
+  WriteText(root.path / "assets" / "plugin.xex", "");
   const auto subdirectory = root.path / "src";
   std::filesystem::create_directory(subdirectory);
   const auto original = std::filesystem::current_path();
@@ -103,6 +104,17 @@ REX_TEST_CASE("init subcommands find a project manifest from a subdirectory", "[
   const rexglue::cli::CLIContext ctx;
   rexglue::cli::DeferredAction pending;
   rexglue::cli::RegisterInit(app, ctx, pending);
+
+  SECTION("module stores the DLL path relative to the manifest") {
+    Parse(app, {"init", "module", "--xex-path", "../assets/plugin.xex", "--guest-path",
+                "plugin.xex"});
+    REQUIRE(pending);
+    rexglue::ui::Init({.tty = false, .color = false});
+    const auto result = pending();
+    rexglue::ui::Shutdown();
+    REQUIRE(result);
+    CHECK(ReadText(manifest).find("file_path = \"assets/plugin.xex\"") != std::string::npos);
+  }
 
   SECTION("achievements resolves the entrypoint relative to the manifest") {
     Parse(app, {"init", "achievements", "--output-dir", "metadata"});
