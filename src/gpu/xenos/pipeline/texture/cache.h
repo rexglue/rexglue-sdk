@@ -24,6 +24,7 @@
 #include <rex/utility.h>
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
+#include "gpu/xenos/pipeline/texture/host_extent.h"
 #include "gpu/xenos/shared_memory.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/fetch.h>

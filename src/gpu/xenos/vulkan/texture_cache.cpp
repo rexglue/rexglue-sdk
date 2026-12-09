@@ -1702,10 +1702,12 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
     copy_region.imageOffset.x = 0;
     copy_region.imageOffset.y = 0;
     copy_region.imageOffset.z = 0;
-    copy_region.imageExtent.width =
-        std::max((width * texture_resolution_scale_x) >> level, UINT32_C(1));
-    copy_region.imageExtent.height =
-        std::max((height * texture_resolution_scale_y) >> level, UINT32_C(1));
+    // A scaled host mip can be a row or column larger than the footprint, so the copy is
+    // clamped to stay inside the buffer.
+    copy_region.imageExtent.width = ClampScaledMipCopyExtent(width, texture_resolution_scale_x,
+                                                             level, copy_region.bufferRowLength);
+    copy_region.imageExtent.height = ClampScaledMipCopyExtent(height, texture_resolution_scale_y,
+                                                              level, copy_region.bufferImageHeight);
     copy_region.imageExtent.depth = std::max(depth >> level, UINT32_C(1));
   }
 
