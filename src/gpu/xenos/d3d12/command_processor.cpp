@@ -2820,17 +2820,8 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
       return false;
     }
 
-    if (readback.buffers[index]) {
-      if (!AwaitAllQueueOperationsCompletion()) {
-        buffer->Unmap(0, nullptr);
-        buffer->Release();
-        return false;
-      }
-      if (readback.mapped_data[index]) {
-        readback.buffers[index]->Unmap(0, nullptr);
-      }
-      readback.buffers[index]->Release();
-    }
+    // The old buffer may still be the target of an earlier copy.
+    RetireReadbackSlot(readback, index);
 
     readback.buffers[index] = buffer;
     readback.mapped_data[index] = mapped_data;
