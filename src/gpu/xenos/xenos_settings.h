@@ -95,6 +95,9 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, zpd_running_counter, false,
               "With zpd_query_lifecycle, write every occlusion report with a running sample count "
               "measured between reports, so overlapping queries each get their own count");
+  REX_SETTING(bool, viz_predication, false,
+              "Measure visibility query surveys with host occlusion queries and skip the draws "
+              "conditional on an ID they found not visible, on the GPU. Off draws them all");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");

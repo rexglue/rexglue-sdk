@@ -255,6 +255,17 @@ class DeferredCommandBuffer {
     args.first_instance = first_instance;
   }
 
+  // Requires VK_EXT_conditional_rendering.
+  void CmdVkBeginConditionalRenderingEXT(VkBuffer buffer, VkDeviceSize offset,
+                                         VkConditionalRenderingFlagsEXT flags) {
+    auto& args = *reinterpret_cast<ArgsVkBeginConditionalRendering*>(WriteCommand(
+        Command::kVkBeginConditionalRendering, sizeof(ArgsVkBeginConditionalRendering)));
+    args.buffer = buffer;
+    args.offset = offset;
+    args.flags = flags;
+  }
+  void CmdVkEndConditionalRenderingEXT() { WriteCommand(Command::kVkEndConditionalRendering, 0); }
+
   void CmdVkEndQuery(VkQueryPool query_pool, u32 query) {
     auto& args = *reinterpret_cast<ArgsVkEndQuery*>(
         WriteCommand(Command::kVkEndQuery, sizeof(ArgsVkEndQuery)));
@@ -383,6 +394,8 @@ class DeferredCommandBuffer {
     kVkSetStencilReference,
     kVkSetStencilWriteMask,
     kVkSetViewport,
+    kVkBeginConditionalRendering,
+    kVkEndConditionalRendering,
   };
 
   using Stream = gpu::DeferredStream<Command>;
@@ -409,6 +422,12 @@ class DeferredCommandBuffer {
     bool has_stencil_attachment;
     // Followed by a VkRenderingAttachmentInfo per color, then depth and stencil if present.
     static_assert(alignof(VkRenderingAttachmentInfo) <= alignof(uintmax_t));
+  };
+
+  struct ArgsVkBeginConditionalRendering {
+    VkBuffer buffer;
+    VkDeviceSize offset;
+    VkConditionalRenderingFlagsEXT flags;
   };
 
   struct ArgsVkBeginQuery {

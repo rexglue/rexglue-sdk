@@ -610,6 +610,10 @@ void VulkanCommandProcessor::InitializeShaderStorage(const std::filesystem::path
 
 bool VulkanCommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,
                                                                 u32 packet, u32 count) {
+  // A survey cannot overlap the occlusion query this event may begin.
+  if (GetXenosSettings().occlusion_query_enable.Get() && occlusion_query_resources_available_) {
+    InterruptVizSurvey();
+  }
   if (GetXenosSettings().zpd_query_lifecycle.Get()) {
     return ExecuteZpdLifecycleEvent(reader, count);
   }
@@ -1757,6 +1761,7 @@ bool VulkanCommandProcessor::SetupContext() {
   }
 
   occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
+  InitializeVizQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   InitializeGPUTiming();
 #endif
@@ -1770,6 +1775,7 @@ bool VulkanCommandProcessor::SetupContext() {
 void VulkanCommandProcessor::ShutdownContext() {
   AwaitAllQueueOperationsCompletion();
   InvalidateAllVertexBufferResidency();
+  ShutdownVizQueryResources();
   ShutdownOcclusionQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   ShutdownGPUTiming();
@@ -3878,12 +3884,29 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       render_target_cache_->GetLastUpdateRenderPass(),
       render_target_cache_->GetLastUpdateFramebuffer());
 
+  // Draws with side effects in memory stay unconditional, so a false negative cannot lose them.
+  const bool viz_predicated = viz_draw_predicate_ != kNoVizPredicate && !memexport_writes_possible;
+  auto begin_viz_predicate = [&]() {
+    viz_draw_recorded_ = true;
+    if (viz_predicated) {
+      deferred_command_buffer_.CmdVkBeginConditionalRenderingEXT(
+          viz_predicate_buffer_, VkDeviceSize{sizeof(u32)} * viz_draw_predicate_, 0);
+    }
+  };
+  auto end_viz_predicate = [&]() {
+    if (viz_predicated) {
+      deferred_command_buffer_.CmdVkEndConditionalRenderingEXT();
+      REX_PERF_INC("viz_predicated_draws");
+    }
+  };
   if (primitive_processing_result.index_buffer_type ==
           PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
       shader_32bit_index_dma) {
     REX_PERF_INC("draw_calls");
     REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
+    begin_viz_predicate();
     deferred_command_buffer_.CmdVkDraw(primitive_processing_result.host_draw_vertex_count, 1, 0, 0);
+    end_viz_predicate();
   } else {
     std::pair<VkBuffer, VkDeviceSize> index_buffer;
     switch (primitive_processing_result.index_buffer_type) {
@@ -3916,8 +3939,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
             : VK_INDEX_TYPE_UINT32);
     REX_PERF_INC("draw_calls");
     REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
+    begin_viz_predicate();
     deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
                                               0, 0, 0);
+    end_viz_predicate();
   }
 
   if (!memexport_ranges_.empty()) {
@@ -4787,6 +4812,85 @@ void VulkanCommandProcessor::InvalidateOcclusionQueryReadback() {
   }
 }
 
+void VulkanCommandProcessor::InitializeVizQueryResources() {
+  ShutdownVizQueryResources();
+  const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
+  if (!vulkan_device->GetProperties().conditionalRendering) {
+    if (GetXenosSettings().viz_predication.Get()) {
+      REXGPU_WARN(
+          "VulkanCommandProcessor: gpu.xenos.viz_predication needs VK_EXT_conditional_rendering, "
+          "drawing every conditional draw");
+    }
+    return;
+  }
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  VkDevice device = vulkan_device->GetDevice();
+  VkQueryPoolCreateInfo pool_info = {};
+  pool_info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+  pool_info.queryType = VK_QUERY_TYPE_OCCLUSION;
+  pool_info.queryCount = kVizQueryCount;
+  if (dfn.vkCreateQueryPool(device, &pool_info, nullptr, &viz_query_pool_) != VK_SUCCESS) {
+    viz_query_pool_ = VK_NULL_HANDLE;
+    REXGPU_WARN("VulkanCommandProcessor: Failed to create the visibility query pool");
+    return;
+  }
+  if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
+          vulkan_device, sizeof(u32) * kVizQueryCount,
+          VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT,
+          gpu::vulkan::objects::MemoryPurpose::kDeviceLocal, viz_predicate_buffer_,
+          viz_predicate_memory_)) {
+    REXGPU_WARN("VulkanCommandProcessor: Failed to create the visibility predicate buffer");
+    ShutdownVizQueryResources();
+  }
+}
+
+void VulkanCommandProcessor::ShutdownVizQueryResources() {
+  InterruptVizSurvey();
+  viz_tracker_.Reset();
+  const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  VkDevice device = vulkan_device->GetDevice();
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, viz_predicate_buffer_);
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, viz_predicate_memory_);
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyQueryPool, device, viz_query_pool_);
+}
+
+bool VulkanCommandProcessor::OpenVizSurvey(u32 id) {
+  if (viz_query_pool_ == VK_NULL_HANDLE || !BeginSubmission(true)) {
+    return false;
+  }
+  // Begun outside a render pass, the query may span several.
+  EndRenderPass();
+  deferred_command_buffer_.CmdVkResetQueryPool(viz_query_pool_, id, 1);
+  // Only zero or not matters, so the query need not be precise.
+  deferred_command_buffer_.CmdVkBeginQuery(viz_query_pool_, id, 0);
+  return true;
+}
+
+bool VulkanCommandProcessor::CloseVizSurvey(u32 id, bool keep) {
+  if (viz_query_pool_ == VK_NULL_HANDLE || !submission_open_) {
+    return false;
+  }
+  EndRenderPass();
+  deferred_command_buffer_.CmdVkEndQuery(viz_query_pool_, id);
+  if (!keep) {
+    return false;
+  }
+  const VkDeviceSize offset = VkDeviceSize{sizeof(u32)} * id;
+  // Draws recorded earlier may still read the slot.
+  PushBufferMemoryBarrier(viz_predicate_buffer_, offset, sizeof(u32),
+                          VK_PIPELINE_STAGE_CONDITIONAL_RENDERING_BIT_EXT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+  SubmitBarriers(true);
+  deferred_command_buffer_.CmdVkCopyQueryPoolResults(viz_query_pool_, id, 1, viz_predicate_buffer_,
+                                                     offset, sizeof(u32), VK_QUERY_RESULT_WAIT_BIT);
+  PushBufferMemoryBarrier(
+      viz_predicate_buffer_, offset, sizeof(u32), VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_CONDITIONAL_RENDERING_BIT_EXT, VK_ACCESS_TRANSFER_WRITE_BIT,
+      VK_ACCESS_CONDITIONAL_RENDERING_READ_BIT_EXT);
+  return true;
+}
+
 class VulkanCommandProcessor::ZpdHost {
  public:
   explicit ZpdHost(VulkanCommandProcessor& command_processor,
@@ -5619,6 +5723,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
 
     const bool zpd_in_pass_split = zpd_in_pass_query_ && zpd_lifecycle_.IsMeasuring();
     EndRenderPass();
+
+    // A survey's query cannot span command buffers, so the survey stays visible.
+    InterruptVizSurvey();
 
     // A query spanning submissions closes its segment here and resumes in the next one.
     ZpdHost zpd_host(*this);

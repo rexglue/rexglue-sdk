@@ -289,6 +289,13 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
                                           u32 count) override;
 
+  bool IsVizPredicationAvailable() const override { return viz_query_pool_ != VK_NULL_HANDLE; }
+  bool OpenVizSurvey(u32 id) override;
+  bool CloseVizSurvey(u32 id, bool keep) override;
+  bool IsZpdHostQueryOpen() const override {
+    return active_occlusion_query_.valid || zpd_lifecycle_.IsTracking();
+  }
+
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
   void OnPrimaryBufferEnd() override;
@@ -471,6 +478,9 @@ class VulkanCommandProcessor : public CommandProcessor {
   void DestroyScratchBuffer();
   bool InitializeOcclusionQueryResources();
   void ShutdownOcclusionQueryResources();
+  /** Creates the visibility survey query pool and predicate buffer with conditional rendering. */
+  void InitializeVizQueryResources();
+  void ShutdownVizQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** Creates the timestamp query pool when perf.gpu_timing is set and the queue has timestamps. */
   void InitializeGPUTiming();
@@ -771,6 +781,11 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkAccessFlags scratch_buffer_last_access_mask_ = 0;
   u64 scratch_buffer_last_usage_submission_ = 0;
   bool scratch_buffer_used_ = false;
+
+  // A query per visibility ID, and a 32-bit predicate per ID for conditional rendering.
+  VkQueryPool viz_query_pool_ = VK_NULL_HANDLE;
+  VkBuffer viz_predicate_buffer_ = VK_NULL_HANDLE;
+  VkDeviceMemory viz_predicate_memory_ = VK_NULL_HANDLE;
 
   VkQueryPool occlusion_query_pool_ = VK_NULL_HANDLE;
   VkBuffer occlusion_query_readback_buffer_ = VK_NULL_HANDLE;

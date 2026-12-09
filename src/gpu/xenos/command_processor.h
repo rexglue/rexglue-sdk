@@ -38,6 +38,7 @@
 #include <rex/utility.h>
 #include <rex/platform/sync.h>
 #include "gpu/xenos/gpu_completion_queue.h"
+#include "gpu/xenos/viz_query.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/xenos_export.h"
 
@@ -277,6 +278,25 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
     gpu_completion_queue_.Retire(completed_submission);
   }
 
+  /** Whether the backend can survey visibility queries and predicate draws on them. */
+  virtual bool IsVizPredicationAvailable() const { return false; }
+  /** Begins the host query of a visibility survey. The submission may be opened. */
+  virtual bool OpenVizSurvey([[maybe_unused]] u32 id) { return false; }
+  /**
+   * Ends the host query of a visibility survey.
+   *
+   * @param keep Whether to copy the result to the ID's predicate slot.
+   * @return Whether the result was copied.
+   */
+  virtual bool CloseVizSurvey([[maybe_unused]] u32 id, [[maybe_unused]] bool keep) { return false; }
+  /** Whether a host occlusion query of the ZPD reports may be open, which a survey cannot overlap.
+   */
+  virtual bool IsZpdHostQueryOpen() const { return false; }
+  /** Ends the host query of the active visibility survey, which then stays visible. */
+  void InterruptVizSurvey();
+  /** Applies gpu.xenos.viz_predication. Returns whether surveys and predicates are used. */
+  bool UpdateVizPredication();
+
   virtual bool SetupContext() = 0;
   virtual void ShutdownContext() = 0;
 
@@ -393,9 +413,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   virtual bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
                                                   u32 count);
   /**
-   * Executes a draw. When viz_query_condition is not 0 the draw is conditional on a viz query.
-   * Bits 0 to 5 hold the ID issued in PM4_VIZ_QUERY and bit 8 renders conditionally on the query
-   * result. A draw the host cannot execute is skipped.
+   * Executes a draw. viz_query_condition is the visibility token: bits 0 to 5 hold the ID issued
+   * in PM4_VIZ_QUERY, and UseVizQuery (bit 8 with DMA indices, bit 6 with auto indices) makes the
+   * draw conditional on its result. A draw the host cannot execute is skipped.
    *
    * @param opcode_name The opcode name for logging.
    * @return True when processing continues.
@@ -428,7 +448,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   /**
    * Executes the begin and end initiator for viz query extent processing. Beginning a query clears
    * the scan converter state, which the register does not reflect. At the end the result written
-   * back to the register is faked as visible.
+   * back to the register is faked as visible. With gpu.xenos.viz_predication, begin and end also
+   * bound a host survey of the ID.
    *
    * @return True when the packet executed.
    */
@@ -494,7 +515,17 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   GpuCompletionQueue gpu_completion_queue_;
 
+  VizQueryTracker viz_tracker_;
+  bool viz_predication_ = false;
+  /** The predicate slot for the draw being issued, or kNoVizPredicate. */
+  u32 viz_draw_predicate_ = kNoVizPredicate;
+  /** Set by the backend when it records the draw being issued. */
+  bool viz_draw_recorded_ = false;
+
  private:
+  /** Adapts the backend's survey hooks to VizQueryTracker. */
+  class VizHost;
+
   /** Stores the ring read pointer to the write-back address, when write-back is enabled. */
   void PublishReadPointer(u32 index);
 
