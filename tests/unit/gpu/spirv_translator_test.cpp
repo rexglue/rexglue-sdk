@@ -1717,3 +1717,53 @@ REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range",
   CHECK(scalar_clamps.contains({-32768.0f, 32767.0f}));
   CHECK(scalar_clamps.contains({0.0f, 65535.0f}));
 }
+
+REX_TEST_CASE("The SPIR-V memexport console conversion is emitted only when asked",
+              "[gpu][shader][memexport]") {
+  constexpr u32 kOpExtInst = 12;
+  constexpr u32 kOpTypeInt = 21;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpShiftRightArithmetic = 195;
+  constexpr u32 kGLSLstd450Trunc = 3;
+  struct Found {
+    bool shift_right_arithmetic = false;
+    bool trunc = false;
+    bool nan_saturate = false;
+  };
+  auto translate = [](bool console) {
+    rex::test::SPIRVTranslateOptions options;
+    options.type = rex::xenos::ShaderType::kVertex;
+    options.memexport_console_conversion = console;
+    const std::vector<u32> words = rex::test::TranslateSPIRV(
+        rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant), options);
+    std::set<u32> int_types;
+    Found found;
+    for (size_t i = 5; i < words.size();) {
+      const u32 opcode = words[i] & 0xFFFF;
+      const u32 count = words[i] >> 16;
+      if (!count) {
+        break;
+      }
+      if (opcode == kOpTypeInt && words[i + 2] == 32) {
+        int_types.insert(words[i + 1]);
+      } else if (opcode == kOpConstant && count == 4 && int_types.contains(words[i + 1]) &&
+                 words[i + 3] == 0x7F800000u) {
+        found.nan_saturate = true;
+      } else if (opcode == kOpShiftRightArithmetic) {
+        found.shift_right_arithmetic = true;
+      } else if (opcode == kOpExtInst && words[i + 4] == kGLSLstd450Trunc) {
+        found.trunc = true;
+      }
+      i += count;
+    }
+    return found;
+  };
+  const Found host = translate(false);
+  CHECK_FALSE(host.shift_right_arithmetic);
+  CHECK_FALSE(host.trunc);
+  CHECK_FALSE(host.nan_saturate);
+  const Found console = translate(true);
+  CHECK(console.shift_right_arithmetic);
+  CHECK(console.trunc);
+  CHECK(console.nan_saturate);
+}

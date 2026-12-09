@@ -42,6 +42,8 @@ struct SPIRVTranslateOptions {
   std::optional<rex::gpu::SPIRVShaderTranslator::Features> features;
   /** Changes the chosen modification when set. */
   std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit_modification;
+  /** Converts memexport data with the console model. */
+  bool memexport_console_conversion = false;
 };
 
 /** A translator, an analyzed shader and its translation, built once and translated many times. */
@@ -50,6 +52,7 @@ class PreparedSPIRV {
   explicit PreparedSPIRV(std::span<const rex::u32> ucode, const SPIRVTranslateOptions& options = {})
       : translator_(MakeFeatures(options), !options.fsi, !options.fsi, options.fsi),
         shader_(options.type, 1, ucode.data(), ucode.size(), std::endian::native) {
+    translator_.SetMemExportConsoleConversion(options.memexport_console_conversion);
     rex::string::StringBuffer disassembly;
     shader_.AnalyzeUcode(disassembly, "");
     const rex::u32 register_count = shader_.GetDynamicAddressableRegisterCount(2);
@@ -79,8 +82,10 @@ class PreparedSPIRV {
   /** Builds a translator with the options of a PreparedSPIRV. */
   static std::unique_ptr<rex::gpu::SPIRVShaderTranslator> MakeTranslator(
       const SPIRVTranslateOptions& options) {
-    return std::make_unique<rex::gpu::SPIRVShaderTranslator>(MakeFeatures(options), !options.fsi,
-                                                             !options.fsi, options.fsi);
+    auto translator = std::make_unique<rex::gpu::SPIRVShaderTranslator>(
+        MakeFeatures(options), !options.fsi, !options.fsi, options.fsi);
+    translator->SetMemExportConsoleConversion(options.memexport_console_conversion);
+    return translator;
   }
 
   /** Returns the words of the last translation. */

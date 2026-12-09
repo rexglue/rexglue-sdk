@@ -370,6 +370,7 @@ class VulkanPipelineCache {
   VkShaderStageFlags guest_shader_vertex_stages_;
   // Read once so every translator and draw agree.
   bool unknown_memexport_streams_written_;
+  bool memexport_console_conversion_;
 
   string::StringBuffer ucode_disasm_buffer_;
   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;

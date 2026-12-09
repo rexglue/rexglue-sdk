@@ -61,6 +61,10 @@ class REX_GPU_XENOS_API ShaderTranslator : public rex::NonCopyable {
   }
   bool AreUnknownMemExportStreamsWritten() const { return unknown_memexport_streams_written_; }
 
+  /** Converts memexport data with the console model of memexport::Conversion::kConsole. */
+  void SetMemExportConsoleConversion(bool console) { memexport_console_conversion_ = console; }
+  bool IsMemExportConsoleConversion() const { return memexport_console_conversion_; }
+
  protected:
   ShaderTranslator();
 
@@ -148,6 +152,7 @@ class REX_GPU_XENOS_API ShaderTranslator : public rex::NonCopyable {
   u32 register_count_ = 0;
 
   bool unknown_memexport_streams_written_ = false;
+  bool memexport_console_conversion_ = false;
 
   u32 cf_index_ = 0;
 
