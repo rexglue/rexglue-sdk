@@ -40,7 +40,8 @@ inline bool IsZpdEndReport(const xenos::DepthSampleCounts& counts) {
  * BEGIN report: Direct3D gives each its own block. Guest misuse never disables host queries; a
  * host failure disables them for the session. A host may also keep segments inside render passes
  * (OnPassBegin, OnPassEnd); a query that saw no render pass then measured nothing. Such a host
- * raises the query's segment limit to kMaxPassSegments.
+ * raises the query's segment limit to kMaxPassSegments, and once PassSegmentsExhausted it lets the
+ * remaining segments span render passes.
  *
  * The host, a backend adapter, provides:
  * - bool BeginSubmission(): opens a submission if none is open.
@@ -70,6 +71,8 @@ class ZpdQueryLifecycle {
   static constexpr u32 kMaxSegments = 64;
   // Segments may follow render passes, so such a query can need many.
   static constexpr u32 kMaxPassSegments = 256;
+  // In-pass segments a query may use, leaving kMaxSegments for segments that span passes.
+  static constexpr u32 kPassSegmentBudget = kMaxPassSegments - kMaxSegments;
   static constexpr u32 kNoSegment = std::numeric_limits<u32>::max();
   // Running counter: guest queries tracked as open at once.
   static constexpr u32 kMaxOpenQueries = 64;
@@ -103,6 +106,8 @@ class ZpdQueryLifecycle {
     u64 pipeline_awaits = 0;
     u64 pass_segments = 0;
     u64 empty_ends = 0;
+    /** A query used its in-pass budget, and its remaining segments span render passes. */
+    u64 pass_fallbacks = 0;
     /** Running counter: a BEGIN while another query was open. */
     u64 overlaps = 0;
     /** Running counter: reports written after a later event, behind an unresolved interval. */
@@ -415,6 +420,17 @@ class ZpdQueryLifecycle {
   void SetSegmentLimit(u32 limit) {
     segment_limit_ = std::clamp(limit, kMaxSegments, kMaxPassSegments);
   }
+
+  /**
+   * Whether an active query waiting for a render pass used its in-pass budget, so its next
+   * segment should begin outside a render pass and span them.
+   */
+  bool PassSegmentsExhausted() const {
+    return active_ && !lossy_ && !HasOpenSegment() && segment_count_ >= kPassSegmentBudget;
+  }
+
+  /** The host let an exhausted query's remaining segments span render passes. */
+  void CountPassFallback() { ++stats_.pass_fallbacks; }
 
   /** A draw in the query waited for its pipeline instead of being skipped. */
   void CountPipelineAwait() { ++stats_.pipeline_awaits; }

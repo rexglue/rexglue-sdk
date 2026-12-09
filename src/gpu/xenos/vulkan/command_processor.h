@@ -516,6 +516,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   void PrepareZpdPassSlots();
   /** Begins a segment inside a guest render pass, or defers it to the next one. */
   bool OpenZpdPassSegment(u32& host_index);
+  /** Lets the rest of a query that used its in-pass budget span render passes. */
+  void LeaveZpdPassSegmentsIfExhausted();
   /** Opens the deferred segment of an active query once a guest render pass has begun. */
   void BeginZpdPassSegment();
   /** Ends the segment begun inside the render pass, before the render pass ends. */

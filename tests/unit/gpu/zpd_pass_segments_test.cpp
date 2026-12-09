@@ -263,6 +263,7 @@ struct FakeVulkan {
     }
     EndPass();
     if (guest) {
+      LeaveIfExhausted();
       Prepare();
     }
     in_pass = true;
@@ -275,6 +276,14 @@ struct FakeVulkan {
       lifecycle.OnPassBegin(*this);
       pass_beginning = false;
     }
+  }
+  void LeaveIfExhausted() {
+    if (in_pass || !in_pass_query || !lifecycle.PassSegmentsExhausted()) {
+      return;
+    }
+    in_pass_query = false;
+    lifecycle.CountPassFallback();
+    lifecycle.OnSubmissionBegin(*this);
   }
   void Draw(int target, u64 samples, bool guest = true) {
     EnterPass(target, guest);
@@ -310,6 +319,8 @@ struct FakeVulkan {
     BeginSubmission();
     if (!is_end) {
       in_pass_query = in_pass_setting;
+      lifecycle.SetSegmentLimit(in_pass_query ? ZpdQueryLifecycle::kMaxPassSegments
+                                              : ZpdQueryLifecycle::kMaxSegments);
     }
     lifecycle.OnEvent(*this, is_end, is_end ? kEndAddress : kBeginAddress, true);
   }
@@ -571,4 +582,61 @@ REX_TEST_CASE("A query whose segments were deferred but never opened is not loss
   CHECK(host.result == 0);
   CHECK_FALSE(host.fake);
   CHECK_FALSE(lifecycle.IsDisabled());
+}
+
+REX_TEST_CASE("An in-pass ZPD query past its pass budget spans the remaining passes",
+              "[gpu][occlusion]") {
+  FakeVulkan vk;
+  vk.Draw(0, 1);
+  vk.Event(false);
+  vk.Event(true);
+  vk.EndSubmission();
+
+  vk.Event(false);
+  u64 expected = 0;
+  // Every draw switches the target, so each guest pass closes a segment.
+  for (u32 i = 0; i < 300; ++i) {
+    vk.Draw(static_cast<int>(i % 2), i + 1);
+    expected += i + 1;
+  }
+  CHECK(vk.lifecycle.GetStats().pass_fallbacks == 1);
+  CHECK_FALSE(vk.lifecycle.IsLossy());
+  CHECK(vk.lifecycle.GetClosedSegments().size() == ZpdQueryLifecycle::kPassSegmentBudget);
+  // The rest spans submissions as with in-pass segments off.
+  for (u32 i = 0; i < 10; ++i) {
+    vk.EndSubmission();
+    vk.Draw(0, 3);
+    expected += 3;
+  }
+  vk.Event(true);
+  vk.EndSubmission();
+  CHECK(vk.reports[kEndAddress] == expected);
+  CHECK(vk.lifecycle.GetStats().lossy_ends == 0);
+  CHECK_FALSE(vk.misuse);
+
+  // The next query starts in passes again.
+  vk.Event(false);
+  CHECK(vk.in_pass_query);
+  vk.Draw(1, 4);
+  vk.Event(true);
+  vk.EndSubmission();
+  CHECK(vk.reports[kEndAddress] == 4);
+  CHECK(vk.lifecycle.GetStats().pass_fallbacks == 1);
+  CHECK_FALSE(vk.misuse);
+}
+
+REX_TEST_CASE("Without in-pass segments a ZPD query still falls back past 64 splits",
+              "[gpu][occlusion]") {
+  FakeVulkan vk;
+  vk.in_pass_setting = false;
+  vk.Event(false);
+  for (u32 i = 0; i < ZpdQueryLifecycle::kMaxSegments + 1; ++i) {
+    vk.Draw(0, 1);
+    vk.EndSubmission();
+  }
+  vk.Event(true);
+  vk.EndSubmission();
+  CHECK(vk.lifecycle.GetStats().lossy_ends == 1);
+  CHECK(vk.reports[kEndAddress] == ~u64(0));
+  CHECK_FALSE(vk.misuse);
 }

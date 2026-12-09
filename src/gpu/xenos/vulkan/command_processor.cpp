@@ -2955,6 +2955,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
 
   // Ends any segment the occlusion query has in the render pass.
   EndRenderPass();
+  LeaveZpdPassSegmentsIfExhausted();
   PrepareZpdPassSlots();
 
   current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
@@ -5145,6 +5146,17 @@ bool VulkanCommandProcessor::OpenZpdPassSegment(u32& host_index) {
   zpd_segment_in_pass_ = true;
   host_index = index;
   return true;
+}
+
+void VulkanCommandProcessor::LeaveZpdPassSegmentsIfExhausted() {
+  if (in_render_pass_ || !zpd_in_pass_query_ || !zpd_lifecycle_.PassSegmentsExhausted()) {
+    return;
+  }
+  // The rest of the query spans render passes, as with in-pass segments off.
+  zpd_in_pass_query_ = false;
+  zpd_lifecycle_.CountPassFallback();
+  ZpdHost zpd_host(*this);
+  zpd_lifecycle_.OnSubmissionBegin(zpd_host);
 }
 
 void VulkanCommandProcessor::BeginZpdPassSegment() {
