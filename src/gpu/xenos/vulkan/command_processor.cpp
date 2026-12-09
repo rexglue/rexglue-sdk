@@ -4627,13 +4627,18 @@ void VulkanCommandProcessor::CollectGPUTimestamps(u64 first_submission, u64 last
 
 void VulkanCommandProcessor::DisableHostOcclusionQueries() {
   if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {
+    u32 host_index = active_occlusion_query_.host_index;
+    // Clear before EndSubmission so its safety net does not issue a second EndQuery.
+    active_occlusion_query_ = {};
     if (BeginSubmission(true)) {
-      deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_,
-                                             active_occlusion_query_.host_index);
+      // The query began outside a render pass, so it must end outside one.
+      EndRenderPass();
+      deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_, host_index);
       EndSubmission(false);
     }
+  } else {
+    active_occlusion_query_ = {};
   }
-  active_occlusion_query_ = {};
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
 }
@@ -5122,13 +5127,14 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
   if (submission_open_) {
     REX_ASSERT(!scratch_buffer_used_);
 
+    EndRenderPass();
+
+    // The query began outside a render pass, so it must end outside one.
     if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {
       deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_,
                                              active_occlusion_query_.host_index);
       active_occlusion_query_ = {};
     }
-
-    EndRenderPass();
 
     pipeline_cache_->EndSubmission();
 
