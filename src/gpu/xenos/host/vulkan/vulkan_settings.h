@@ -36,6 +36,9 @@ class VulkanSettings : public SettingOwner {
               "Submit command buffer when PM4 primary buffer ends");
   REX_SETTING(bool, dynamic_rendering, true,
               "Use VK_KHR_dynamic_rendering when the device supports it, render passes otherwise");
+  REX_SETTING(bool, zpd_in_pass_segments, false,
+              "With gpu.xenos.zpd_query_lifecycle, measure occlusion queries inside render passes "
+              "instead of ending the render pass at each begin and end report");
   REX_SETTING(i32, pipeline_creation_threads, -1,
               "Number of pipeline creation threads for async pipeline creation, -1 for auto",
               Range{-1, 32}, kRequiresRestart);

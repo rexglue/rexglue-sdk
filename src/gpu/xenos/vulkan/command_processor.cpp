@@ -2950,14 +2950,9 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     }
   }
 
-  if (in_render_pass_) {
-    if (use_dynamic_rendering) {
-      deferred_command_buffer_.CmdVkEndRendering();
-    } else {
-      deferred_command_buffer_.CmdVkEndRenderPass();
-    }
-    in_render_pass_ = false;
-  }
+  // Ends any segment the occlusion query has in the render pass.
+  EndRenderPass();
+  PrepareZpdPassSlots();
 
   current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
   current_framebuffer_ = framebuffer;
@@ -3003,6 +2998,10 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
   }
   REX_PERF_INC("render_passes_begun");
   in_render_pass_ = true;
+  in_guest_render_pass_ = true;
+
+  // An occlusion query measuring inside render passes resumes here.
+  BeginZpdPassSegment();
 }
 
 void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
@@ -3025,14 +3024,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     }
   }
 
-  if (in_render_pass_) {
-    if (use_dynamic_rendering) {
-      deferred_command_buffer_.CmdVkEndRendering();
-    } else {
-      deferred_command_buffer_.CmdVkEndRenderPass();
-    }
-    in_render_pass_ = false;
-  }
+  EndRenderPass();
 
   current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
   current_framebuffer_ = framebuffer;
@@ -3098,6 +3090,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
   }
   REX_PERF_INC("render_passes_begun");
   in_render_pass_ = true;
+  // Occlusion queries measuring inside render passes skip EDRAM transfers.
+  in_guest_render_pass_ = false;
 }
 
 void VulkanCommandProcessor::EndRenderPass() {
@@ -3106,6 +3100,8 @@ void VulkanCommandProcessor::EndRenderPass() {
   if (!in_render_pass_) {
     return;
   }
+  // A segment begun inside the render pass must end in it.
+  EndZpdPassSegment();
   if (current_render_pass_ == VK_NULL_HANDLE) {
     deferred_command_buffer_.CmdVkEndRendering();
   } else {
@@ -3115,6 +3111,7 @@ void VulkanCommandProcessor::EndRenderPass() {
   current_framebuffer_ = nullptr;
   current_transfer_dest_view_ = VK_NULL_HANDLE;
   in_render_pass_ = false;
+  in_guest_render_pass_ = false;
 }
 
 VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
@@ -4501,6 +4498,10 @@ bool VulkanCommandProcessor::InitializeOcclusionQueryResources() {
   zpd_lifecycle_.Reset();
   zpd_query_slots_.Reset(kMaxOcclusionQueries);
   zpd_report_retires_.Reset();
+  zpd_reset_slots_.Reset(kMaxOcclusionQueries);
+  zpd_segment_copies_.Reset(kMaxOcclusionQueries);
+  zpd_in_pass_query_ = false;
+  zpd_segment_in_pass_ = false;
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
   occlusion_query_pool_ = VK_NULL_HANDLE;
@@ -4672,6 +4673,13 @@ void VulkanCommandProcessor::DisableHostOcclusionQueries() {
   } else {
     active_occlusion_query_ = {};
   }
+  if (!zpd_segment_copies_.empty() && submission_open_) {
+    EndRenderPass();
+    FlushZpdSegmentCopies();
+  }
+  zpd_reset_slots_.Reset(kMaxOcclusionQueries);
+  zpd_segment_copies_.Reset(kMaxOcclusionQueries);
+  zpd_in_pass_query_ = false;
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
 }
@@ -4785,6 +4793,9 @@ class VulkanCommandProcessor::ZpdHost {
     if (!cp_.submission_open_) {
       return false;
     }
+    if (cp_.zpd_in_pass_query_) {
+      return cp_.OpenZpdPassSegment(host_index);
+    }
     bool reset_on_host = false;
     if (!cp_.AcquireHostOcclusionQuery(host_index, reset_on_host)) {
       return false;
@@ -4803,8 +4814,18 @@ class VulkanCommandProcessor::ZpdHost {
   }
 
   void EndSegment(u32 host_index, bool keep) {
-    cp_.EndRenderPass();
     DeferredCommandBuffer& command_buffer = cp_.GetDeferredCommandBuffer();
+    if (cp_.zpd_segment_in_pass_) {
+      // Ends in the render pass it began in; the copy waits for the submission end.
+      REX_ASSERT(cp_.in_render_pass_);
+      cp_.zpd_segment_in_pass_ = false;
+      command_buffer.CmdVkEndQuery(cp_.occlusion_query_pool_, host_index);
+      if (keep) {
+        cp_.zpd_segment_copies_.Add(host_index);
+      }
+      return;
+    }
+    cp_.EndRenderPass();
     command_buffer.CmdVkEndQuery(cp_.occlusion_query_pool_, host_index);
     if (!keep) {
       return;
@@ -4903,6 +4924,10 @@ bool VulkanCommandProcessor::ExecuteZpdLifecycleEvent(memory::RingBuffer* reader
     AwaitGpuCompletions();
     is_end = IsZpdEndReport(*sample_counts);
   }
+  if (!is_end) {
+    // A query keeps the segment model it began with.
+    zpd_in_pass_query_ = ZpdInPassSegmentsEnabled();
+  }
   zpd_lifecycle_.OnEvent(host, is_end, address, host_queries);
   return true;
 }
@@ -4930,6 +4955,12 @@ void VulkanCommandProcessor::AbandonZpdLifecycleQuery() {
 bool VulkanCommandProcessor::AcquireHostOcclusionQuery(u32& host_index, bool& reset_on_host) {
   AcquireOcclusionQueryIndex(host_index);
   const u32 index = host_index;
+  // The ring came back to a slot set aside or not yet copied.
+  zpd_reset_slots_.Forget(index);
+  if (zpd_segment_copies_.Contains(index)) {
+    EndRenderPass();
+    FlushZpdSegmentCopies();
+  }
   if (zpd_query_slots_.IsPending(index) &&
       !AwaitGpuCompletionsUntil(
           gpu_completion_queue_, submission_open_ ? GetCurrentSubmission() : 0,
@@ -4975,6 +5006,114 @@ void VulkanCommandProcessor::RetireZpdResult(const ZpdRetire& retire, bool compl
     WriteGuestOcclusionResult(
         retire.address, NormalizeOcclusionSamples(host_samples, retire.scale_x, retire.scale_y));
   }
+}
+
+bool VulkanCommandProcessor::ZpdInPassSegmentsEnabled() const {
+  return GetVulkanSettings().zpd_in_pass_segments.Get() &&
+         GetXenosSettings().zpd_query_lifecycle.Get() &&
+         GetXenosSettings().occlusion_query_enable.Get() && occlusion_query_resources_available_ &&
+         occlusion_query_pool_ != VK_NULL_HANDLE && occlusion_query_readback_mapping_ != nullptr &&
+         !zpd_lifecycle_.IsDisabled();
+}
+
+void VulkanCommandProcessor::PrepareZpdPassSlots() {
+  // Only titles that use occlusion queries pay for the resets.
+  if (in_render_pass_ || !zpd_lifecycle_.GetStats().begins || !ZpdInPassSegmentsEnabled()) {
+    return;
+  }
+  u32 count = zpd_reset_slots_.RefillCount();
+  if (!count) {
+    return;
+  }
+  std::vector<u32> to_reset;
+  to_reset.reserve(count);
+  for (; count; --count) {
+    u32 index = 0;
+    bool reset_on_host = false;
+    if (!AcquireHostOcclusionQuery(index, reset_on_host)) {
+      break;
+    }
+    zpd_reset_slots_.Add(index);
+    if (!reset_on_host) {
+      to_reset.push_back(index);
+    }
+  }
+  ForEachZpdSlotRun(to_reset, [this](u32 first, u32 run) {
+    deferred_command_buffer_.CmdVkResetQueryPool(occlusion_query_pool_, first, run);
+  });
+}
+
+bool VulkanCommandProcessor::OpenZpdPassSegment(u32& host_index) {
+  host_index = ZpdQueryLifecycle::kNoSegment;
+  if (!in_guest_render_pass_) {
+    // Opens with the next render pass of guest draws.
+    return true;
+  }
+  u32 index = 0;
+  if (!zpd_reset_slots_.Take(index)) {
+    if (zpd_pass_beginning_) {
+      // No slot could be reset before this render pass, and its draws must stay inside it.
+      return false;
+    }
+    // Resets need the render pass ended; the next one begins with more slots reset.
+    zpd_reset_slots_.Grow();
+    EndRenderPass();
+    return true;
+  }
+  // Guests read exact sample counts, which only the precise bit guarantees.
+  deferred_command_buffer_.CmdVkBeginQuery(
+      occlusion_query_pool_, index,
+      GetVulkanDevice()->GetProperties().occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+  zpd_segment_in_pass_ = true;
+  host_index = index;
+  return true;
+}
+
+void VulkanCommandProcessor::BeginZpdPassSegment() {
+  if (zpd_in_pass_query_ && zpd_lifecycle_.IsActive()) {
+    ZpdHost zpd_host(*this);
+    zpd_pass_beginning_ = true;
+    zpd_lifecycle_.OnPassBegin(zpd_host);
+    zpd_pass_beginning_ = false;
+  }
+}
+
+void VulkanCommandProcessor::EndZpdPassSegment() {
+  if (!zpd_segment_in_pass_) {
+    return;
+  }
+  ZpdHost zpd_host(*this);
+  zpd_lifecycle_.OnPassEnd(zpd_host);
+  zpd_segment_in_pass_ = false;
+}
+
+void VulkanCommandProcessor::FlushZpdSegmentCopies() {
+  if (zpd_segment_copies_.empty()) {
+    return;
+  }
+  REX_ASSERT(submission_open_ && !in_render_pass_);
+  if (occlusion_query_pool_ == VK_NULL_HANDLE ||
+      occlusion_query_readback_buffer_ == VK_NULL_HANDLE) {
+    zpd_segment_copies_.Reset(kMaxOcclusionQueries);
+    return;
+  }
+  zpd_segment_copies_.Flush([this](u32 first, u32 count) {
+    deferred_command_buffer_.CmdVkCopyQueryPoolResults(
+        occlusion_query_pool_, first, count, occlusion_query_readback_buffer_, sizeof(u64) * first,
+        sizeof(u64), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+  });
+  VkBufferMemoryBarrier barrier = {};
+  barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+  barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+  barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.buffer = occlusion_query_readback_buffer_;
+  barrier.offset = 0;
+  barrier.size = VK_WHOLE_SIZE;
+  deferred_command_buffer_.CmdVkPipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                                VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1,
+                                                &barrier, 0, nullptr);
 }
 
 void VulkanCommandProcessor::PollGpuCompletions() {
@@ -5230,6 +5369,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
     current_framebuffer_ = nullptr;
     current_transfer_dest_view_ = VK_NULL_HANDLE;
     in_render_pass_ = false;
+    in_guest_render_pass_ = false;
     current_guest_graphics_pipeline_ = VK_NULL_HANDLE;
     current_external_graphics_pipeline_ = VK_NULL_HANDLE;
     current_external_compute_pipeline_ = VK_NULL_HANDLE;
@@ -5387,13 +5527,15 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
   if (submission_open_) {
     REX_ASSERT(!scratch_buffer_used_);
 
+    const bool zpd_in_pass_split = zpd_in_pass_query_ && zpd_lifecycle_.IsMeasuring();
     EndRenderPass();
 
     // A query spanning submissions closes its segment here and resumes in the next one.
     ZpdHost zpd_host(*this);
-    if (zpd_lifecycle_.OnSubmissionEnd(zpd_host)) {
+    if (zpd_lifecycle_.OnSubmissionEnd(zpd_host) || zpd_in_pass_split) {
       REX_PERF_INC("zpd_query_splits");
     }
+    FlushZpdSegmentCopies();
 
     // The query began outside a render pass, so it must end outside one.
     if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {

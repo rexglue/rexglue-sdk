@@ -49,6 +49,7 @@
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
+#include "gpu/xenos/zpd_pass_segments.h"
 #include "gpu/xenos/zpd_query_lifecycle.h"
 
 namespace rex::gpu::vulkan {
@@ -507,6 +508,18 @@ class VulkanCommandProcessor : public CommandProcessor {
     u64 sequence = 0;
   };
   void RetireZpdResult(const ZpdRetire& retire, bool completed);
+  /** Whether lifecycle queries keep their segments inside guest render passes. */
+  bool ZpdInPassSegmentsEnabled() const;
+  /** Resets slots for segments that begin inside a render pass. Outside a render pass only. */
+  void PrepareZpdPassSlots();
+  /** Begins a segment inside a guest render pass, or defers it to the next one. */
+  bool OpenZpdPassSegment(u32& host_index);
+  /** Opens the deferred segment of an active query once a guest render pass has begun. */
+  void BeginZpdPassSegment();
+  /** Ends the segment begun inside the render pass, before the render pass ends. */
+  void EndZpdPassSegment();
+  /** Copies the results of segments ended inside render passes. Outside a render pass only. */
+  void FlushZpdSegmentCopies();
   struct ReadbackBuffer {
     VkBuffer buffers[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDeviceMemory memories[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -770,6 +783,16 @@ class VulkanCommandProcessor : public CommandProcessor {
   ZpdQueryLifecycle zpd_lifecycle_;
   ZpdQuerySlots zpd_query_slots_;
   ZpdReportRetires zpd_report_retires_;
+  ZpdResetSlotPool zpd_reset_slots_;
+  ZpdSegmentCopies zpd_segment_copies_;
+  // The active lifecycle query keeps its segments inside guest render passes.
+  bool zpd_in_pass_query_ = false;
+  // The open segment began inside the current render pass and must end in it.
+  bool zpd_segment_in_pass_ = false;
+  // The current render pass draws guest geometry, not an EDRAM transfer.
+  bool in_guest_render_pass_ = false;
+  // A segment opens as a guest render pass begins, so the pass must not end.
+  bool zpd_pass_beginning_ = false;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
 
