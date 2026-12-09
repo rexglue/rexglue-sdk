@@ -25,6 +25,7 @@
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/shared_memory_descriptor.h"
 #include "gpu/xenos/vulkan/texture_cache.h"
+#include "gpu/xenos/texture_border_color.h"
 #include <rex/math.h>
 #include "gpu/xenos/host/vulkan/vulkan_mem_alloc.h"
 #include "gpu/xenos/host/vulkan/ui_sampler.h"
@@ -427,6 +428,7 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
       xenos::ClampModeUsesBorder(parameters.clamp_y) ||
       xenos::ClampModeUsesBorder(parameters.clamp_z)) {
     parameters.border_color = fetch.border_color;
+    parameters.force_bc_w_to_max = fetch.force_bc_w_to_max;
   } else {
     parameters.border_color = xenos::BorderColor::k_ABGR_Black;
   }
@@ -616,50 +618,53 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
   const bool custom_border_color_slots_available =
       custom_border_color_sampler_count_ <
       vulkan_device->GetProperties().maxCustomBorderColorSamplers;
-  switch (parameters.border_color) {
-    case xenos::BorderColor::k_ABGR_White:
-      sampler_create_info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-      break;
-    case xenos::BorderColor::k_ACBYCR_Black:
-    case xenos::BorderColor::k_ACBCRY_Black:
-      if (custom_border_colors_supported && custom_border_color_slots_available) {
-        sampler_create_info.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
-        sampler_custom_border_color_create_info.sType =
-            VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
-        sampler_custom_border_color_create_info.pNext = sampler_create_info.pNext;
-        sampler_custom_border_color_create_info.customBorderColor.float32[0] =
-            parameters.border_color == xenos::BorderColor::k_ACBYCR_Black ? 0.5f : 0.0f;
-        sampler_custom_border_color_create_info.customBorderColor.float32[1] =
-            parameters.border_color == xenos::BorderColor::k_ACBYCR_Black ? 0.0f : 0.5f;
-        sampler_custom_border_color_create_info.customBorderColor.float32[2] = 0.5f;
-        sampler_custom_border_color_create_info.customBorderColor.float32[3] = 0.0f;
-        sampler_custom_border_color_create_info.format =
-            vulkan_device->GetProperties().customBorderColorWithoutFormat
-                ? VK_FORMAT_UNDEFINED
-                : VK_FORMAT_R32G32B32A32_SFLOAT;
-        sampler_create_info.pNext = &sampler_custom_border_color_create_info;
-        uses_custom_border_color = true;
+  const bool force_bc_w_to_max = parameters.force_bc_w_to_max != 0;
+  auto builtin_border_color_to_vk = [](BuiltinTextureBorderColor color) {
+    switch (color) {
+      case BuiltinTextureBorderColor::kOpaqueBlack:
+        return VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+      case BuiltinTextureBorderColor::kOpaqueWhite:
+        return VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+      default:
+        return VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    }
+  };
+  BuiltinTextureBorderColor builtin_border_color =
+      GetBuiltinTextureBorderColor(parameters.border_color, force_bc_w_to_max);
+  if (builtin_border_color != BuiltinTextureBorderColor::kNone) {
+    sampler_create_info.borderColor = builtin_border_color_to_vk(builtin_border_color);
+  } else if (custom_border_colors_supported && custom_border_color_slots_available) {
+    sampler_create_info.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+    sampler_custom_border_color_create_info.sType =
+        VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
+    sampler_custom_border_color_create_info.pNext = sampler_create_info.pNext;
+    const std::array<f32, 4> border_color =
+        GetTextureBorderColor(parameters.border_color, force_bc_w_to_max);
+    std::memcpy(sampler_custom_border_color_create_info.customBorderColor.float32,
+                border_color.data(), sizeof(f32) * 4);
+    sampler_custom_border_color_create_info.format =
+        vulkan_device->GetProperties().customBorderColorWithoutFormat
+            ? VK_FORMAT_UNDEFINED
+            : VK_FORMAT_R32G32B32A32_SFLOAT;
+    sampler_create_info.pNext = &sampler_custom_border_color_create_info;
+    uses_custom_border_color = true;
+  } else {
+    static bool custom_border_color_fallback_logged = false;
+    if (!custom_border_color_fallback_logged) {
+      custom_border_color_fallback_logged = true;
+      if (!custom_border_colors_supported) {
+        REXGPU_WARN(
+            "VulkanTextureCache: VK_EXT_custom_border_color support is unavailable, "
+            "falling back to black for YCbCr border color sampling");
       } else {
-        static bool custom_border_color_fallback_logged = false;
-        if (!custom_border_color_fallback_logged) {
-          custom_border_color_fallback_logged = true;
-          if (!custom_border_colors_supported) {
-            REXGPU_WARN(
-                "VulkanTextureCache: VK_EXT_custom_border_color support is unavailable, "
-                "falling back to transparent black for YCbCr border color sampling");
-          } else {
-            REXGPU_WARN(
-                "VulkanTextureCache: maxCustomBorderColorSamplers limit ({}) reached, "
-                "falling back to transparent black for additional YCbCr border samplers",
-                vulkan_device->GetProperties().maxCustomBorderColorSamplers);
-          }
-        }
-        sampler_create_info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+        REXGPU_WARN(
+            "VulkanTextureCache: maxCustomBorderColorSamplers limit ({}) reached, "
+            "falling back to black for additional YCbCr border samplers",
+            vulkan_device->GetProperties().maxCustomBorderColorSamplers);
       }
-      break;
-    default:
-      sampler_create_info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-      break;
+    }
+    sampler_create_info.borderColor =
+        builtin_border_color_to_vk(GetFallbackTextureBorderColor(force_bc_w_to_max));
   }
   VkSampler vulkan_sampler;
   if (dfn.vkCreateSampler(device, &sampler_create_info, nullptr, &vulkan_sampler) != VK_SUCCESS) {

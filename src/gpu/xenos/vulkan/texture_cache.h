@@ -52,6 +52,8 @@ class VulkanTextureCache final : public TextureCache {
       xenos::AnisoFilter aniso_filter : 3;
       u32 mip_min_level : 4;
       u32 mip_base_map : 1; /**< True when fetching is limited to mip_min_level. */
+      /** Border W is 1, only set with a border clamp mode. */
+      u32 force_bc_w_to_max : 1;
     };
 
     SamplerParameters() : value(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(value)); }
