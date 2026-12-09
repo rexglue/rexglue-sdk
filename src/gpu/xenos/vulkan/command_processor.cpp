@@ -3658,12 +3658,20 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   // The pipeline needs the render target cache render pass and translates the shaders.
   VkPipeline pipeline;
   void* pipeline_handle = nullptr;
-  if (!pipeline_cache_->ConfigurePipeline(vertex_shader_translation, pixel_shader_translation,
-                                          primitive_processing_result, normalized_depth_control,
-                                          normalized_color_mask,
-                                          render_target_cache_->GetLastUpdateRenderPassKey(),
-                                          pipeline, pipeline_layout_provider, &pipeline_handle)) {
+  // A skipped draw would add nothing to the occlusion query measuring it.
+  const bool skip_allowed =
+      MaySkipDrawForPendingPipeline(zpd_lifecycle_, GetXenosSettings().zpd_query_lifecycle.Get(),
+                                    GetXenosSettings().zpd_await_pending_pipelines.Get());
+  const u64 pipeline_awaits = pipeline_cache_->GetDrawPipelineAwaitCount();
+  if (!pipeline_cache_->ConfigurePipeline(
+          vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
+          normalized_depth_control, normalized_color_mask,
+          render_target_cache_->GetLastUpdateRenderPassKey(), pipeline, pipeline_layout_provider,
+          &pipeline_handle, skip_allowed)) {
     return draw_fail("configure_pipeline");
+  }
+  if (pipeline_cache_->GetDrawPipelineAwaitCount() != pipeline_awaits) {
+    zpd_lifecycle_.CountPipelineAwait();
   }
   bool pipeline_is_placeholder = false;
   // Reload the handle state to see creation that finished or failed since configuration.

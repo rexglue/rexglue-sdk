@@ -89,6 +89,9 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, zpd_async_retire, false,
               "With zpd_query_lifecycle, write an occlusion query result once the GPU finishes it "
               "instead of waiting for the GPU at the end report");
+  REX_SETTING(bool, zpd_await_pending_pipelines, true,
+              "With zpd_query_lifecycle, a draw inside an occlusion query waits for its pipeline "
+              "instead of being skipped while async_shader_compilation creates it");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");
