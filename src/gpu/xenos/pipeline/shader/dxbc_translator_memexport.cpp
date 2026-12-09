@@ -15,6 +15,7 @@
 
 #include <rex/assert.h>
 #include <rex/xenos/fetch.h>
+#include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/bit.h>
 
@@ -555,6 +556,8 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
   a_.OpIShL(dxbc::Dest::R(temp, 0b1000),
             dxbc::Src::R(system_temp_memexport_address_, dxbc::Src::kXXXX), dxbc::Src::LU(2));
   dxbc::Src base_address_src(dxbc::Src::R(temp, dxbc::Src::kWWWW));
+  // The base is masked to physical memory, which the mirrors above 512 MB map to.
+  a_.OpAnd(dxbc::Dest::R(temp, 0b1000), base_address_src, dxbc::Src::LU(kPhysicalAddressMask));
 
   u8 export_em14 = export_em >> 1;
   REX_ASSERT((export_em14 >> 4) == 0);

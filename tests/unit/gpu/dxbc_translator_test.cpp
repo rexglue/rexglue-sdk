@@ -219,3 +219,25 @@ REX_TEST_CASE("The DXBC memexport checks all 12 bits of the Z marker of eA",
   CHECK_FALSE(has_immediate({30, 23, 23, 23}));
   CHECK_FALSE(has_immediate({0x1, 0x96, 0x96, 0x96}));
 }
+
+REX_TEST_CASE("The DXBC vertex fetch masks the buffer base to physical memory",
+              "[gpu][shader][dxbc]") {
+  XenosOwner settings;
+  const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(rex::test::TranslateDXBC(
+      rex::test::BuildVertexUcode(1, 0), rex::xenos::ShaderType::kVertex, false, settings));
+  REQUIRE(stats.found);
+  // The base of the strided address, then the base of the bounds check with the size mask.
+  CHECK(rex::test::CountOpcodeWithImmediate(stats, rex::gpu::dxbc::Opcode::kAnd, 0x1FFFFFFC) >= 1);
+  const std::initializer_list<u32> bounds_masks = {0x1FFFFFFC, 0x03FFFFFC, 0, 0};
+  CHECK_FALSE(std::ranges::search(stats.code, bounds_masks).empty());
+}
+
+REX_TEST_CASE("The DXBC memexport masks the stream base to physical memory",
+              "[gpu][shader][dxbc][memexport]") {
+  XenosOwner settings;
+  const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(rex::test::TranslateDXBC(
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant),
+      rex::xenos::ShaderType::kVertex, false, settings));
+  REQUIRE(stats.found);
+  CHECK(rex::test::CountOpcodeWithImmediate(stats, rex::gpu::dxbc::Opcode::kAnd, 0x1FFFFFFF) >= 1);
+}
