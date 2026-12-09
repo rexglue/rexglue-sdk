@@ -236,10 +236,10 @@ class D3D12TextureCache final : public TextureCache {
   bool LoadHostTextureLevelsFromResidentMemory(D3D12Texture& texture, u32 level_first,
                                                u32 level_last);
   /**
-   * Makes mips level_first to the last from the levels above them with unordered access, leaving
-   * the texture a non-pixel shader resource.
+   * Makes the mips in level_mask from the levels above them with unordered access, leaving the
+   * texture a non-pixel shader resource.
    */
-  bool GenerateScaledMips(D3D12Texture& texture, u32 level_first);
+  bool GenerateScaledMips(D3D12Texture& texture, u32 level_mask);
   /** Whether views of the format can make mips: typed unordered access stores and loads. */
   bool IsScaledMipGenerationSupported(DXGI_FORMAT view_format);
 

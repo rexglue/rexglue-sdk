@@ -250,19 +250,62 @@ REX_TEST_CASE_METHOD(Fixture,
   REQUIRE(texture->GetKey().scaled_resolve == 1);
   CHECK_FALSE(cache.IsRangeScaledResolved(kMipAddress, layout.mips_total_extent_bytes));
   // Off by default: every mip loads, as before.
-  CHECK(cache.GetScaledResolveMipGenerationFirstLevel(*texture) == 9);
+  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0);
 
   REQUIRE(REX_SETTINGS().SetText("gpu.xenos.resolution_scale_mips", "true"));
-  CHECK(cache.GetScaledResolveMipGenerationFirstLevel(*texture) == 1);
+  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0b1'1111'1110);
   // The title resolves into level 1 (DestLevel 1): it loads, level 2 on is generated.
   cache.MarkRangeAsResolved(kMipAddress + layout.mip_offsets_bytes[1],
                             layout.mips[1].level_data_extent_bytes);
-  CHECK(cache.GetScaledResolveMipGenerationFirstLevel(*texture) == 2);
+  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0b1'1111'1100);
   // Every stored mip resolved, the packed tail included: nothing is generated.
   cache.MarkRangeAsResolved(kMipAddress, layout.mips_total_extent_bytes);
-  CHECK(cache.GetScaledResolveMipGenerationFirstLevel(*texture) == 9);
+  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0);
   REQUIRE(REX_SETTINGS().Reset("gpu.xenos.resolution_scale_mips"));
   CHECK_FALSE(settings.resolution_scale_mips.Get());
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "A resolved scaled mip below one no resolve wrote loads instead of generating",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  constexpr rex::u32 kMipAddress = 0x02000000;
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(TextureAddress(0), 256, 256);
+  fetch.mip_address = kMipAddress >> 12;
+  fetch.mip_max_level = 8;
+  fetch.packed_mips = 1;
+  SetTextureFetch(registers, 0, fetch);
+  TestTextureCache cache(registers, settings, shared, 2, 2);
+  cache.scaled_resolve_supported = true;
+  TestTextureCache::TextureKey key;
+  cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
+  REQUIRE(key.is_valid);
+  const rex::xenos::GuestTextureLayout layout = key.GetGuestLayout();
+  REQUIRE(layout.packed_level == 4);
+  // Each of mips 1 to 3 is stored in its own pages.
+  REQUIRE(layout.mip_offsets_bytes[2] - layout.mip_offsets_bytes[1] >= 4096);
+  REQUIRE(layout.mip_offsets_bytes[3] - layout.mip_offsets_bytes[2] >= 4096);
+
+  // The base and DestLevel 1 to 3 are resolve outputs, then the CPU overwrites mip 1.
+  cache.MarkRangeAsResolved(TextureAddress(0), layout.base.level_data_extent_bytes);
+  for (rex::u32 level = 1; level <= 3; ++level) {
+    cache.MarkRangeAsResolved(kMipAddress + layout.mip_offsets_bytes[level],
+                              layout.mips[level].level_data_extent_bytes);
+  }
+  WriteFromCpu(shared, kMipAddress + layout.mip_offsets_bytes[1],
+               layout.mips[1].level_data_extent_bytes);
+  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.resolution_scale_mips", "true"));
+  cache.RequestTextures(1);
+  const TestTextureCache::Texture* texture = cache.BoundTexture(0);
+  REQUIRE(texture != nullptr);
+  REQUIRE(texture->GetKey().scaled_resolve == 1);
+  // Mip 1 and the packed tail are generated; mips 2 and 3 still load the scaled resolves.
+  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0b1'1111'0010);
+  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.resolution_scale_mips"));
 }
 
 REX_TEST_CASE_METHOD(Fixture, "An unscaled texture never generates mips",
@@ -284,7 +327,7 @@ REX_TEST_CASE_METHOD(Fixture, "An unscaled texture never generates mips",
   const TestTextureCache::Texture* texture = cache.BoundTexture(0);
   REQUIRE(texture != nullptr);
   CHECK(texture->GetKey().scaled_resolve == 0);
-  CHECK(cache.GetScaledResolveMipGenerationFirstLevel(*texture) == 9);
+  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0);
   REQUIRE(REX_SETTINGS().Reset("gpu.xenos.resolution_scale_mips"));
 }
 
@@ -315,7 +358,7 @@ REX_TEST_CASE_METHOD(Fixture, "A scaled texture without a base generates no mips
   const TestTextureCache::Texture* texture = cache.BoundTexture(0);
   REQUIRE(texture != nullptr);
   REQUIRE(texture->GetKey().scaled_resolve == 1);
-  CHECK(cache.GetScaledResolveMipGenerationFirstLevel(*texture) == 9);
+  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0);
   REQUIRE(REX_SETTINGS().Reset("gpu.xenos.resolution_scale_mips"));
 }
 

@@ -175,8 +175,8 @@ class VulkanTextureCache final : public TextureCache {
   /** Loads levels level_first to level_last, 0 being the base. */
   bool LoadHostTextureLevelsFromResidentMemory(VulkanTexture& texture, u32 level_first,
                                                u32 level_last);
-  /** Blits mips level_first to the last from the levels above them, leaving a transfer target. */
-  void GenerateScaledMips(VulkanTexture& texture, u32 level_first);
+  /** Blits the mips in level_mask from the levels above them, leaving a transfer target. */
+  void GenerateScaledMips(VulkanTexture& texture, u32 level_mask);
 
   /** Creates the upload blit pipelines once, false if the device cannot run them. */
   bool InitializeUploadBlit();

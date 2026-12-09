@@ -177,7 +177,7 @@ class TestTextureCache final : public rex::gpu::TextureCache {
                      draw_resolution_scale_y) {}
 
   using TextureCache::GetHostExtent;
-  using TextureCache::GetScaledResolveMipGenerationFirstLevel;
+  using TextureCache::GetScaledResolveMipGenerationMask;
   using TextureCache::GetTextureKeyFromFetchConstant;
   using TextureCache::IsRangeScaledResolved;
   using TextureCache::LoadTextureData;

@@ -962,16 +962,17 @@ bool TextureCache::IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled
   return false;
 }
 
-u32 TextureCache::GetScaledResolveMipGenerationFirstLevel(const Texture& texture) {
+u32 TextureCache::GetScaledResolveMipGenerationMask(const Texture& texture) {
   const TextureKey& key = texture.GetKey();
+  u32 mask = 0;
   // Without a base there is nothing to generate from.
-  if (!key.scaled_resolve || !key.mip_max_level || !key.base_page ||
-      !settings_.resolution_scale_mips.Get()) {
-    return key.mip_max_level + 1;
+  if (key.scaled_resolve && key.mip_max_level && key.base_page &&
+      settings_.resolution_scale_mips.Get()) {
+    mask = GetScaledMipGenerationMask(
+        texture.GetGuestLayout(), key.mip_max_level, key.mip_page << 12,
+        [this](u32 start, u32 length) { return IsRangeScaledResolved(start, length); });
   }
-  return GetScaledMipGenerationFirstLevel(
-      texture.GetGuestLayout(), key.mip_max_level, key.mip_page << 12,
-      [this](u32 start, u32 length) { return IsRangeScaledResolved(start, length); });
+  return mask;
 }
 
 void TextureCache::ScaledResolveGlobalWatchCallbackThunk(void* context, u32 address_first,

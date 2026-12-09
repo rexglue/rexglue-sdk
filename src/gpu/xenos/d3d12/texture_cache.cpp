@@ -1525,18 +1525,22 @@ bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, 
                                                               bool load_mips) {
   D3D12Texture& d3d12_texture = static_cast<D3D12Texture&>(texture);
   u32 mip_max_level = d3d12_texture.GetKey().mip_max_level;
-  u32 generate_first = d3d12_texture.GetScaledMipFormat() != DXGI_FORMAT_UNKNOWN
-                           ? GetScaledResolveMipGenerationFirstLevel(texture)
-                           : mip_max_level + 1;
-  // Levels derived from the base are made again whenever the base or the mips change.
-  u32 level_first = load_base ? 0 : 1;
-  u32 level_last = std::min(load_mips ? mip_max_level : 0, generate_first - 1);
-  if (level_first <= level_last &&
-      !LoadHostTextureLevelsFromResidentMemory(d3d12_texture, level_first, level_last)) {
-    return false;
+  u32 generate_mask = d3d12_texture.GetScaledMipFormat() != DXGI_FORMAT_UNKNOWN
+                          ? GetScaledResolveMipGenerationMask(texture)
+                          : 0;
+  // Resolved levels load first, as generated levels below them are made from them. Generated
+  // levels are made again whenever the base or the mips change.
+  u32 load_mask =
+      GetLevelRangeMask(load_base ? 0 : 1, load_mips ? mip_max_level : 0) & ~generate_mask;
+  u32 run_first, run_last;
+  while (GetFirstLevelRun(load_mask, run_first, run_last)) {
+    if (!LoadHostTextureLevelsFromResidentMemory(d3d12_texture, run_first, run_last)) {
+      return false;
+    }
+    load_mask &= ~GetLevelRangeMask(run_first, run_last);
   }
-  if (generate_first <= mip_max_level) {
-    return GenerateScaledMips(d3d12_texture, generate_first);
+  if (generate_mask) {
+    return GenerateScaledMips(d3d12_texture, generate_mask);
   }
   return true;
 }
@@ -1886,9 +1890,9 @@ bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3
   return true;
 }
 
-bool D3D12TextureCache::GenerateScaledMips(D3D12Texture& texture, u32 level_first) {
+bool D3D12TextureCache::GenerateScaledMips(D3D12Texture& texture, u32 level_mask) {
   const TextureKey& key = texture.GetKey();
-  REX_ASSERT(level_first != 0 && level_first <= key.mip_max_level);
+  REX_ASSERT(level_mask && !(level_mask & 1) && !(level_mask >> (key.mip_max_level + 1)));
   bool is_3d = key.dimension == xenos::DataDimension::k3D;
   ID3D12PipelineState* pipeline =
       is_3d ? mip_generate_3d_pipeline_.Get() : mip_generate_pipeline_.Get();
@@ -1909,7 +1913,10 @@ bool D3D12TextureCache::GenerateScaledMips(D3D12Texture& texture, u32 level_firs
   constexpr D3D12_RESOURCE_STATES kReadState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
   command_processor_.PushTransitionBarrier(resource, texture.SetResourceState(kReadState),
                                            kReadState);
-  for (u32 level = level_first; level <= key.mip_max_level; ++level) {
+  u32 levels_remaining = level_mask;
+  u32 level;
+  while (rex::bit_scan_forward(levels_remaining, &level)) {
+    levels_remaining &= ~(UINT32_C(1) << level);
     gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptors[2];
     if (!command_processor_.RequestOneUseSingleViewDescriptors(2, descriptors)) {
       return false;

@@ -1196,18 +1196,21 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
                                                                bool load_mips) {
   VulkanTexture& vulkan_texture = static_cast<VulkanTexture&>(texture);
   u32 mip_max_level = vulkan_texture.GetKey().mip_max_level;
-  u32 generate_first = vulkan_texture.CanGenerateScaledMips()
-                           ? GetScaledResolveMipGenerationFirstLevel(texture)
-                           : mip_max_level + 1;
-  // Levels derived from the base are made again whenever the base or the mips change.
-  u32 level_first = load_base ? 0 : 1;
-  u32 level_last = std::min(load_mips ? mip_max_level : 0, generate_first - 1);
-  if (level_first <= level_last &&
-      !LoadHostTextureLevelsFromResidentMemory(vulkan_texture, level_first, level_last)) {
-    return false;
+  u32 generate_mask =
+      vulkan_texture.CanGenerateScaledMips() ? GetScaledResolveMipGenerationMask(texture) : 0;
+  // Resolved levels load first, as generated levels below them are made from them. Generated
+  // levels are made again whenever the base or the mips change.
+  u32 load_mask =
+      GetLevelRangeMask(load_base ? 0 : 1, load_mips ? mip_max_level : 0) & ~generate_mask;
+  u32 run_first, run_last;
+  while (GetFirstLevelRun(load_mask, run_first, run_last)) {
+    if (!LoadHostTextureLevelsFromResidentMemory(vulkan_texture, run_first, run_last)) {
+      return false;
+    }
+    load_mask &= ~GetLevelRangeMask(run_first, run_last);
   }
-  if (generate_first <= mip_max_level) {
-    GenerateScaledMips(vulkan_texture, generate_first);
+  if (generate_mask) {
+    GenerateScaledMips(vulkan_texture, generate_mask);
   }
   return true;
 }
@@ -1935,9 +1938,9 @@ bool VulkanTextureCache::LoadHostTextureLevelsFromResidentMemory(VulkanTexture& 
   return true;
 }
 
-void VulkanTextureCache::GenerateScaledMips(VulkanTexture& texture, u32 level_first) {
+void VulkanTextureCache::GenerateScaledMips(VulkanTexture& texture, u32 level_mask) {
   const TextureKey& key = texture.GetKey();
-  REX_ASSERT(level_first != 0 && level_first <= key.mip_max_level);
+  REX_ASSERT(level_mask && !(level_mask & 1) && !(level_mask >> (key.mip_max_level + 1)));
   bool is_3d = key.dimension == xenos::DataDimension::k3D;
   u32 depth_or_array_size = key.GetDepthOrArraySize();
   u32 depth = is_3d ? depth_or_array_size : 1;
@@ -1959,7 +1962,10 @@ void VulkanTextureCache::GenerateScaledMips(VulkanTexture& texture, u32 level_fi
                                               dst_access_mask, old_layout, new_layout);
   }
 
-  for (u32 level = level_first; level <= key.mip_max_level; ++level) {
+  u32 levels_remaining = level_mask;
+  u32 level;
+  while (rex::bit_scan_forward(levels_remaining, &level)) {
+    levels_remaining &= ~(UINT32_C(1) << level);
     // The level above was written by the upload or the previous blit.
     command_processor_.PushImageMemoryBarrier(
         image,
@@ -1990,17 +1996,15 @@ void VulkanTextureCache::GenerateScaledMips(VulkanTexture& texture, u32 level_fi
     command_buffer.CmdVkBlitImage(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image,
                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
                                   texture.GetScaledMipFilter());
+    // The usage says transfer target, so the source level goes back to it.
+    command_processor_.PushImageMemoryBarrier(
+        image,
+        gpu::vulkan::objects::BuildSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 1, 0,
+                                                    array_size),
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+        VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
   }
-
-  // The usage says transfer target, so the source levels go back to it.
-  command_processor_.PushImageMemoryBarrier(
-      image,
-      gpu::vulkan::objects::BuildSubresourceRange(VK_IMAGE_ASPECT_COLOR_BIT, level_first - 1,
-                                                  key.mip_max_level - level_first + 1, 0,
-                                                  array_size),
-      VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-      VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
   command_processor_.SubmitBarriers(true);
 }
 

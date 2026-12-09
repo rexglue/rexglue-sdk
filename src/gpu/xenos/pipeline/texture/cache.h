@@ -485,11 +485,10 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    */
   bool IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled);
   /**
-   * The first mip of a scaled resolve texture to generate on the host from the level above it, as
-   * no resolve wrote it, or mip_max_level + 1 when every mip loads. Always mip_max_level + 1 with
-   * gpu.xenos.resolution_scale_mips off.
+   * The mips of a scaled resolve texture to generate on the host from the level above each, as no
+   * resolve wrote them, as a mask of levels. Always 0 with gpu.xenos.resolution_scale_mips off.
    */
-  u32 GetScaledResolveMipGenerationFirstLevel(const Texture& texture);
+  u32 GetScaledResolveMipGenerationMask(const Texture& texture);
 
  private:
   // Trivial, so the request arrays are not cleared on each call.
