@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <unordered_set>
 #include <vector>
 
 #include <rex/types.h>
@@ -465,4 +466,325 @@ TEST_CASE("Direct resolve swaps red and blue and endianness like the fast copy",
         std::pair{static_cast<u32>(swapped_64), static_cast<u32>(swapped_64 >> 32)});
   CHECK(SwapDirectResolveEndian64(0x11223344, 0x55667788, xenos::Endian128::k8in32) ==
         std::pair{0x44332211u, 0x88776655u});
+}
+
+TEST_CASE("Scaled resolves go direct only with the scaled layout allowed",
+          "[gpu][direct_resolve][resolution_scale]") {
+  auto color = EDRAMInfo(16, xenos::MSAASamples::k1X, 0, 0, false);
+  std::vector<DirectResolveSource> owned{Source(xenos::MSAASamples::k1X, false, 48)};
+  CHECK(ClassifyDirectResolve(true, CopyShader::kFast32bpp1x2xMSAA, true, false, color, 48,
+                              owned) == DirectResolveEligibility::kResolutionScaled);
+  CHECK(ClassifyDirectResolve(true, CopyShader::kFast32bpp1x2xMSAA, true, false, color, 48, owned,
+                              true) == DirectResolveEligibility::kEligible);
+  // The other reasons still apply.
+  CHECK(ClassifyDirectResolve(true, CopyShader::kFull32bpp, true, false, color, 48, owned, true) ==
+        DirectResolveEligibility::kConvertingCopyShader);
+  std::vector<DirectResolveSource> partial{Source(xenos::MSAASamples::k1X, false, 47)};
+  CHECK(ClassifyDirectResolve(true, CopyShader::kFast32bpp1x2xMSAA, true, false, color, 48, partial,
+                              true) == DirectResolveEligibility::kPartialOwnership);
+  CHECK(ClassifyDirectResolve(false, CopyShader::kFast32bpp1x2xMSAA, true, false, color, 48, owned,
+                              true) == DirectResolveEligibility::kNotHostRenderTargets);
+}
+
+namespace {
+
+/** Resolution scales the scaled layout tests cover, up to the largest the texture cache allows. */
+constexpr std::pair<u32, u32> kScales[] = {{1, 1}, {2, 2}, {3, 3}, {2, 1}, {1, 2},
+                                           {3, 2}, {4, 4}, {5, 3}, {7, 7}};
+
+u32 GuestTiledOffset(bool is_array, u32 slice, u32 x, u32 y, u32 pitch, u32 height,
+                     u32 bytes_per_block_log2) {
+  return is_array ? static_cast<u32>(xenos::GetTiledOffset3D(
+                        static_cast<rex::i32>(x), static_cast<rex::i32>(y),
+                        static_cast<rex::i32>(slice), pitch, height, bytes_per_block_log2))
+                  : static_cast<u32>(xenos::GetTiledOffset2D(static_cast<rex::i32>(x),
+                                                             static_cast<rex::i32>(y), pitch,
+                                                             bytes_per_block_log2));
+}
+
+}  // namespace
+
+TEST_CASE("Scaled direct resolve keeps each host pixel in the scaled bytes of its guest block",
+          "[gpu][direct_resolve][resolution_scale]") {
+  for (u32 bytes_per_block_log2 : {2u, 3u}) {
+    for (bool is_array : {false, true}) {
+      for (auto [scale_x, scale_y] : kScales) {
+        u32 slice = is_array ? 5 : 0;
+        draw_state::ResolveCopyDestCoordinates dest_coordinate_info;
+        dest_coordinate_info.pitch_aligned_div_32 = 3;
+        dest_coordinate_info.height_aligned_div_32 = 2;
+        dest_coordinate_info.offset_x_div_8 = 0x5;
+        dest_coordinate_info.offset_y_div_8 = 0x3;
+        xenos::reg::RB_COPY_DEST_INFO dest_info{};
+        dest_info.copy_dest_array = is_array;
+        dest_info.copy_dest_layer = slice;
+        INFO("bpb log2 " << bytes_per_block_log2 << " array " << is_array << " scale " << scale_x
+                         << "x" << scale_y);
+        u32 area = scale_x * scale_y;
+        u32 bytes_per_block = u32(1) << bytes_per_block_log2;
+        // Every host pixel of a 32x16 guest area: inside its guest 16-byte block's scaled bytes,
+        // block aligned, and each slot taken once.
+        std::unordered_set<u32> hits;
+        for (u32 y = 0; y < 16 * scale_y; ++y) {
+          for (u32 x = 0; x < 32 * scale_x; ++x) {
+            u32 offset =
+                GetDirectResolveScaledDestOffset(dest_info.value, dest_coordinate_info.packed, x, y,
+                                                 bytes_per_block_log2, scale_x, scale_y);
+            u32 guest =
+                GuestTiledOffset(is_array, slice, x / scale_x + 0x5 * 8, y / scale_y + 0x3 * 8,
+                                 3 * 32, 2 * 32, bytes_per_block_log2);
+            u32 guest_block_scaled = (guest & ~u32(15)) * area;
+            REQUIRE(offset >= guest_block_scaled);
+            REQUIRE(offset < guest_block_scaled + 16 * area);
+            REQUIRE((offset & (bytes_per_block - 1)) == 0);
+            REQUIRE(hits.insert(offset).second);
+          }
+        }
+        if (scale_x == 1 && scale_y == 1) {
+          for (u32 y = 0; y < 16; ++y) {
+            for (u32 x = 0; x < 32; ++x) {
+              REQUIRE(GetDirectResolveScaledDestOffset(dest_info.value, dest_coordinate_info.packed,
+                                                       x, y, bytes_per_block_log2, 1, 1) ==
+                      GetDirectResolveDestOffset(dest_info.value, dest_coordinate_info.packed, x, y,
+                                                 bytes_per_block_log2));
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("Scaled direct resolve places host blocks like the scaled copy and texture load",
+          "[gpu][direct_resolve][resolution_scale]") {
+  // The prebuilt scaled fast copies and scaled texture loads place host 16-byte block (bx, by) of
+  // a guest 16-byte block at (bx * scale_y + by) * 16, column-major, pixels along X inside.
+  draw_state::ResolveCopyDestCoordinates dest_coordinate_info;
+  dest_coordinate_info.pitch_aligned_div_32 = 1;
+  u32 info = dest_coordinate_info.packed;
+  // 32bpp at 2x2: guest pixels 0-3 of row 0 are host blocks (0,0) (0,1) (1,0) (1,1).
+  CHECK(GetDirectResolveScaledDestOffset(0, info, 0, 0, 2, 2, 2) == 0);
+  CHECK(GetDirectResolveScaledDestOffset(0, info, 0, 1, 2, 2, 2) == 16);
+  CHECK(GetDirectResolveScaledDestOffset(0, info, 4, 0, 2, 2, 2) == 32);
+  CHECK(GetDirectResolveScaledDestOffset(0, info, 5, 1, 2, 2, 2) == 52);
+  // Host pixel 8 is guest pixel 4, the next guest block, 32 guest bytes on.
+  CHECK(GetDirectResolveScaledDestOffset(0, info, 8, 0, 2, 2, 2) == 32 * 4);
+  // Guest row 1 is 16 guest bytes on.
+  CHECK(GetDirectResolveScaledDestOffset(0, info, 0, 2, 2, 2, 2) == 16 * 4);
+  // 64bpp at 3x1: two pixels per block, guest pixels 0-1 are host pixels 0-5.
+  CHECK(GetDirectResolveScaledDestOffset(0, info, 2, 0, 3, 3, 1) == 16);
+  CHECK(GetDirectResolveScaledDestOffset(0, info, 5, 0, 3, 3, 1) == 40);
+  CHECK(GetDirectResolveScaledDestOffset(0, info, 6, 0, 3, 3, 1) == 32 * 3);
+}
+
+TEST_CASE("A scaled direct resolve run is two 16-byte stores at the distance the shaders add",
+          "[gpu][direct_resolve][resolution_scale]") {
+  for (bool is_64bpp : {false, true}) {
+    u32 bytes_per_block_log2 = 2 + is_64bpp;
+    u32 pixels_per_thread = GetEDRAMDumpShaderResolvePixelsPerThread(is_64bpp);
+    u32 pixels_per_store = pixels_per_thread / 2;
+    for (bool is_array : {false, true}) {
+      for (auto [scale_x, scale_y] : kScales) {
+        INFO("64bpp " << is_64bpp << " array " << is_array << " scale " << scale_x << "x"
+                      << scale_y);
+        draw_state::ResolveCopyDestCoordinates dest_coordinate_info;
+        dest_coordinate_info.pitch_aligned_div_32 = 4;
+        dest_coordinate_info.height_aligned_div_32 = 2;
+        dest_coordinate_info.offset_x_div_8 = 3;
+        dest_coordinate_info.offset_y_div_8 = 1;
+        xenos::reg::RB_COPY_DEST_INFO dest_info{};
+        dest_info.copy_dest_array = is_array;
+        dest_info.copy_dest_layer = 2;
+        u32 offset_x = 3 * 8 * scale_x;
+        for (u32 y = 0; y < 8 * scale_y; ++y) {
+          for (u32 x = 0; x < 96 * scale_x; x += pixels_per_thread) {
+            u32 first =
+                GetDirectResolveScaledDestOffset(dest_info.value, dest_coordinate_info.packed, x, y,
+                                                 bytes_per_block_log2, scale_x, scale_y);
+            REQUIRE((first & 15) == 0);
+            // The shaders take the host block within the guest block from the absolute position.
+            u32 host_block_x = (x + offset_x) >> (4 - bytes_per_block_log2);
+            u32 distance =
+                GetDirectResolveScaledSecondBlockDistance(host_block_x % scale_x, scale_x, scale_y);
+            for (u32 i = 0; i < pixels_per_thread; ++i) {
+              u32 block_base = i / pixels_per_store ? first + distance : first;
+              REQUIRE(GetDirectResolveScaledDestOffset(dest_info.value, dest_coordinate_info.packed,
+                                                       x + i, y, bytes_per_block_log2, scale_x,
+                                                       scale_y) ==
+                      block_base + ((i % pixels_per_store) << bytes_per_block_log2));
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE(
+    "Scaled direct resolve threads write every host pixel once from the sample the copy reads",
+    "[gpu][direct_resolve][resolution_scale]") {
+  struct Config {
+    bool is_64bpp;
+    xenos::MSAASamples msaa;
+    u32 sample_select;
+    u32 offset_x_div_8, offset_y_div_8;
+    u32 width_div_8, height_div_8;
+    u32 pitch_tiles, base_tiles;
+    u32 split;
+    u32 scale_x, scale_y;
+    bool fill;
+  };
+  const Config configs[] = {
+      {false, xenos::MSAASamples::k1X, 0, 0, 0, 20, 4, 16, 0, 0, 2, 2, true},
+      {false, xenos::MSAASamples::k1X, 0, 9, 1, 21, 5, 4, 100, 3, 3, 3, true},
+      {false, xenos::MSAASamples::k2X, 1, 3, 0, 13, 3, 8, 2040, 5, 3, 2, true},
+      {false, xenos::MSAASamples::k4X, 2, 9, 1, 11, 6, 6, 37, 7, 2, 2, false},
+      {false, xenos::MSAASamples::k4X, 3, 1, 0, 7, 2, 3, 0, 2, 7, 7, true},
+      {true, xenos::MSAASamples::k1X, 0, 5, 1, 9, 3, 8, 64, 4, 1, 2, true},
+      {true, xenos::MSAASamples::k2X, 1, 2, 0, 15, 4, 10, 2000, 11, 2, 1, true},
+      {true, xenos::MSAASamples::k4X, 3, 9, 1, 6, 5, 12, 300, 9, 4, 4, true},
+  };
+  for (const Config& config : configs) {
+    INFO("64bpp " << config.is_64bpp << " msaa " << static_cast<u32>(config.msaa) << " scale "
+                  << config.scale_x << "x" << config.scale_y << " fill " << config.fill);
+    auto edram_info =
+        EDRAMInfo(config.pitch_tiles, config.msaa, config.base_tiles, 0, config.is_64bpp);
+    edram_info.fill_half_pixel_offset = config.fill;
+    draw_state::ResolveCoordinates coordinate_info;
+    coordinate_info.edram_offset_x_div_8 = config.offset_x_div_8;
+    coordinate_info.edram_offset_y_div_8 = config.offset_y_div_8;
+    coordinate_info.width_div_8 = config.width_div_8;
+    coordinate_info.draw_resolution_scale_x = config.scale_x;
+    coordinate_info.draw_resolution_scale_y = config.scale_y;
+    draw_state::ResolveCopyDestCoordinates dest_coordinate_info;
+    dest_coordinate_info.copy_sample_select =
+        static_cast<xenos::CopySampleSelect>(config.sample_select);
+    u32 span_base, row_length, rows;
+    draw_state::GetResolveEDRAMTileSpan(edram_info, coordinate_info, config.height_div_8, span_base,
+                                        row_length, rows);
+    u32 span_end = (rows - 1) * config.pitch_tiles + row_length;
+    REQUIRE(config.split < span_end);
+
+    auto [tile_pixels_x, tile_pixels_y] =
+        GetDirectResolveTilePixels(config.is_64bpp, config.msaa, config.scale_x, config.scale_y);
+    u32 msaa_x_log2 = config.msaa >= xenos::MSAASamples::k4X;
+    u32 msaa_y_log2 = config.msaa >= xenos::MSAASamples::k2X;
+    u32 tile_width = tile_pixels_x << msaa_x_log2;
+    u32 tile_height = tile_pixels_y << msaa_y_log2;
+    u32 width = config.width_div_8 * 8 * config.scale_x;
+    u32 height = config.height_div_8 * 8 * config.scale_y;
+    u32 fill_x = GetDirectResolveFillExtent(config.scale_x, config.fill);
+    u32 fill_y = GetDirectResolveFillExtent(config.scale_y, config.fill);
+    std::vector<u32> writes(static_cast<size_t>(width) * height);
+    u32 pixels_per_thread = GetEDRAMDumpShaderResolvePixelsPerThread(config.is_64bpp);
+
+    struct Owner {
+      u32 start, end, base_tiles, pitch_tiles;
+    };
+    const Owner owners[] = {
+        {0, config.split, config.base_tiles, config.pitch_tiles},
+        {config.split, span_end, span_base + config.split - 1, config.pitch_tiles + 2},
+    };
+    for (const Owner& owner : owners) {
+      DumpRectangle rectangle(nullptr, 0, 0, 0, 0);
+      if (!MakeRectangle(owner.start, owner.end, row_length, config.pitch_tiles, rectangle)) {
+        continue;
+      }
+      DumpRectangle::Dispatch dispatches[DumpRectangle::kMaxDispatches];
+      u32 dispatch_count = rectangle.GetDispatches(config.pitch_tiles, row_length, dispatches);
+      for (u32 d = 0; d < dispatch_count; ++d) {
+        const DumpRectangle::Dispatch& dispatch = dispatches[d];
+        EDRAMDumpShaderResolveDispatchTile dispatch_tile =
+            GetDirectResolveDispatchTile(span_base + dispatch.offset, dispatch.width_tiles,
+                                         config.base_tiles, config.pitch_tiles);
+        auto [groups_x, groups_y] =
+            GetDirectResolveGroupCount(dispatch.width_tiles, dispatch.height_tiles, config.is_64bpp,
+                                       config.msaa, config.scale_x, config.scale_y);
+        for (u32 thread_y = 0; thread_y < groups_y * kEDRAMDumpShaderResolveThreadsPerGroupY;
+             ++thread_y) {
+          for (u32 thread_x = 0; thread_x < groups_x * kEDRAMDumpShaderResolveThreadsPerGroupX;
+               ++thread_x) {
+            DirectResolveThread thread = GetDirectResolveThread(
+                thread_x, thread_y, dispatch_tile, edram_info.packed, coordinate_info.packed,
+                dest_coordinate_info.packed, config.height_div_8, owner.base_tiles,
+                owner.pitch_tiles, config.is_64bpp, config.msaa, config.scale_x, config.scale_y);
+            if (!thread.write) {
+              continue;
+            }
+            REQUIRE(thread_x * pixels_per_thread < dispatch.width_tiles * tile_pixels_x);
+            REQUIRE(thread_y < dispatch.height_tiles * tile_pixels_y);
+            REQUIRE(thread.dest_x % pixels_per_thread == 0);
+            REQUIRE(thread.fill_bias_y == GetDirectResolveFillBias(thread.dest_y, fill_y));
+            for (u32 i = 0; i < pixels_per_thread; ++i) {
+              u32 x = thread.dest_x + i, y = thread.dest_y;
+              REQUIRE(x < width);
+              REQUIRE(y < height);
+              ++writes[static_cast<size_t>(y) * width + x];
+              // The run's max(fill_x, i) is the general fill of each pixel.
+              REQUIRE(std::max(thread.fill_x, i) - i == GetDirectResolveFillBias(x, fill_x));
+              // The scaled copy: the band reads the first pixel past it, then the sample is found
+              // in the scaled EDRAM tiles.
+              u32 source_x = std::max(x, fill_x), source_y = std::max(y, fill_y);
+              u32 sample_x =
+                  ((source_x + config.offset_x_div_8 * 8 * config.scale_x) << msaa_x_log2) +
+                  ((config.sample_select >> 1) & 1);
+              u32 sample_y =
+                  ((source_y + config.offset_y_div_8 * 8 * config.scale_y) << msaa_y_log2) +
+                  (config.sample_select & 1);
+              u32 edram_tile = config.base_tiles + (sample_y / tile_height) * config.pitch_tiles +
+                               sample_x / tile_width;
+              u32 span_tile = edram_tile - span_base;
+              REQUIRE(span_tile >= owner.start);
+              REQUIRE(span_tile < owner.end);
+              u32 source_tile = edram_tile - owner.base_tiles;
+              u32 expected_x =
+                  (source_tile % owner.pitch_tiles) * tile_width + sample_x % tile_width;
+              u32 expected_y =
+                  (source_tile / owner.pitch_tiles) * tile_height + sample_y % tile_height;
+              // The shaders add the fill to the pixel, keeping the run's sample index.
+              CHECK((thread.source_sample_x >> msaa_x_log2) + std::max(thread.fill_x, i) ==
+                    expected_x >> msaa_x_log2);
+              u32 sample_mask_x = (u32(1) << msaa_x_log2) - 1;
+              u32 sample_mask_y = (u32(1) << msaa_y_log2) - 1;
+              CHECK((thread.source_sample_x & sample_mask_x) == (expected_x & sample_mask_x));
+              CHECK((thread.source_sample_y >> msaa_y_log2) + thread.fill_bias_y ==
+                    expected_y >> msaa_y_log2);
+              CHECK((thread.source_sample_y & sample_mask_y) == (expected_y & sample_mask_y));
+            }
+          }
+        }
+      }
+    }
+    CHECK(std::all_of(writes.begin(), writes.end(), [](u32 count) { return count == 1; }));
+  }
+}
+
+TEST_CASE("Scaled direct resolve tiles hold whole runs",
+          "[gpu][direct_resolve][resolution_scale]") {
+  // 240x48 host pixels at 32bpp 1x and 3x3: 30x48 threads.
+  CHECK(GetDirectResolveGroupCount(1, 1, false, xenos::MSAASamples::k1X, 3, 3) ==
+        std::pair{4u, 6u});
+  for (bool is_64bpp : {false, true}) {
+    for (xenos::MSAASamples msaa :
+         {xenos::MSAASamples::k1X, xenos::MSAASamples::k2X, xenos::MSAASamples::k4X}) {
+      for (auto [scale_x, scale_y] : kScales) {
+        auto [tile_pixels_x, tile_pixels_y] =
+            GetDirectResolveTilePixels(is_64bpp, msaa, scale_x, scale_y);
+        auto [unscaled_x, unscaled_y] = GetDirectResolveTilePixels(is_64bpp, msaa);
+        CHECK(tile_pixels_x == unscaled_x * scale_x);
+        CHECK(tile_pixels_y == unscaled_y * scale_y);
+        CHECK(tile_pixels_x % GetEDRAMDumpShaderResolvePixelsPerThread(is_64bpp) == 0);
+        // The fill band is inside the first run and the first tile.
+        CHECK(GetDirectResolveFillExtent(scale_x, true) <
+              GetEDRAMDumpShaderResolvePixelsPerThread(is_64bpp));
+        CHECK(GetDirectResolveFillExtent(scale_y, true) < tile_pixels_y);
+      }
+    }
+  }
+  CHECK(GetDirectResolveFillExtent(7, false) == 0);
+  CHECK(GetDirectResolveFillExtent(7, true) == 3);
+  CHECK(GetDirectResolveFillBias(0, 3) == 3);
+  CHECK(GetDirectResolveFillBias(2, 3) == 1);
+  CHECK(GetDirectResolveFillBias(3, 3) == 0);
+  CHECK(GetDirectResolveFillBias(UINT32_MAX, 3) == 0);
 }
