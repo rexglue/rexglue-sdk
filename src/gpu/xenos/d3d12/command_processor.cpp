@@ -4801,6 +4801,7 @@ void D3D12CommandProcessor::WriteGuestOcclusionResult(xenos::DepthSampleCounts* 
     return;
   }
   WriteSampleCounts(*sample_counts, samples);
+  REX_PERF_INC("zpd_host_results");
 }
 
 void D3D12CommandProcessor::WriteGammaRampSRV(bool is_pwl,
