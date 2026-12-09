@@ -47,6 +47,7 @@ add_executable(
   gpu/headless_test.cpp
   gpu/draw_state_test.cpp
   gpu/guard_band_test.cpp
+  gpu/point_sprite_test.cpp
   gpu/vulkan_blend_factor_test.cpp
   gpu/dual_source_blend_test.cpp
   gpu/dxbc_clip_distances_test.cpp

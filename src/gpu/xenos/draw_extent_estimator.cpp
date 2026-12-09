@@ -117,17 +117,9 @@ u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader) {
                               ? regs.Get<f32>(xenos::Register::PA_CL_VPORT_YOFFSET)
                               : 0.0f;
 
-  i32 point_vertex_min_diameter_float = 0;
-  i32 point_vertex_max_diameter_float = 0;
-  f32 point_constant_radius_y = 0.0f;
+  draw_state::PointSizeConstants point_size{};
   if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
-    auto pa_su_point_minmax = regs.Get<xenos::reg::PA_SU_POINT_MINMAX>();
-    point_vertex_min_diameter_float =
-        std::bit_cast<i32>(static_cast<f32>(pa_su_point_minmax.min_size) * (2.0f / 16.0f));
-    point_vertex_max_diameter_float =
-        std::bit_cast<i32>(static_cast<f32>(pa_su_point_minmax.max_size) * (2.0f / 16.0f));
-    point_constant_radius_y =
-        static_cast<f32>(regs.Get<xenos::reg::PA_SU_POINT_SIZE>().height) * (1.0f / 16.0f);
+    point_size = draw_state::GetPointSizeConstants(regs, settings_.point_size_by_export_mode.Get());
   }
 
   f32 max_y = -FLT_MAX;
@@ -200,17 +192,8 @@ u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader) {
     vertex_y = vertex_y * viewport_y_scale + viewport_y_offset;
 
     if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
-      f32 point_radius_y;
-      if (position_y_export_sink.GetPointSize().has_value()) {
-        point_radius_y =
-            0.5f *
-            std::bit_cast<f32>(std::min(
-                point_vertex_max_diameter_float,
-                std::max(point_vertex_min_diameter_float,
-                         std::bit_cast<i32>(position_y_export_sink.GetPointSize().value()))));
-      } else {
-        point_radius_y = point_constant_radius_y;
-      }
+      f32 point_radius_y = 0.5f * draw_state::GetDrawnPointDiameter(
+                                      point_size, position_y_export_sink.GetPointSize())[1];
       vertex_y += point_radius_y;
     }
 

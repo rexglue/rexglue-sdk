@@ -662,6 +662,24 @@ HostTessellationFactorRange GetHostTessellationFactorRange(const xenos::Register
   return range;
 }
 
+PointSizeConstants GetPointSizeConstants(const xenos::RegisterFile& regs,
+                                         bool point_size_by_export_mode) {
+  PointSizeConstants constants;
+  if (point_size_by_export_mode &&
+      !IsPointSizeExported(regs.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode)) {
+    constants.vertex_diameter_min = -1.0f;
+    constants.vertex_diameter_max = -1.0f;
+  } else {
+    auto pa_su_point_minmax = regs.Get<xenos::reg::PA_SU_POINT_MINMAX>();
+    constants.vertex_diameter_min = static_cast<f32>(pa_su_point_minmax.min_size) * (2.0f / 16.0f);
+    constants.vertex_diameter_max = static_cast<f32>(pa_su_point_minmax.max_size) * (2.0f / 16.0f);
+  }
+  auto pa_su_point_size = regs.Get<xenos::reg::PA_SU_POINT_SIZE>();
+  constants.constant_diameter[0] = static_cast<f32>(pa_su_point_size.width) * (2.0f / 16.0f);
+  constants.constant_diameter[1] = static_cast<f32>(pa_su_point_size.height) * (2.0f / 16.0f);
+  return constants;
+}
+
 InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
     const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask) {

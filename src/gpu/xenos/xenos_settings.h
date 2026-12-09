@@ -224,6 +224,9 @@ class XenosSettings : public SettingOwner {
               "Clip X and Y at the guest guard band rather than at the viewport, cull past the "
               "discard band, clip Z before the vertex position format conversion, and draw "
               "rectangle lists unclipped with clamped depth");
+  REX_SETTING(bool, point_size_by_export_mode, false,
+              "Size points from the vertex shader only in the sprite export modes of "
+              "SQ_PROGRAM_CNTL, and from PA_SU_POINT_SIZE otherwise");
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

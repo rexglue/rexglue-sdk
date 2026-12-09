@@ -4195,20 +4195,16 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
   }
 
   if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
-    auto pa_su_point_minmax = regs.Get<xenos::reg::PA_SU_POINT_MINMAX>();
-    auto pa_su_point_size = regs.Get<xenos::reg::PA_SU_POINT_SIZE>();
-    f32 point_vertex_diameter_min = static_cast<f32>(pa_su_point_minmax.min_size) * (2.0f / 16.0f);
-    f32 point_vertex_diameter_max = static_cast<f32>(pa_su_point_minmax.max_size) * (2.0f / 16.0f);
-    f32 point_constant_diameter_x = static_cast<f32>(pa_su_point_size.width) * (2.0f / 16.0f);
-    f32 point_constant_diameter_y = static_cast<f32>(pa_su_point_size.height) * (2.0f / 16.0f);
-    dirty |= system_constants_.point_vertex_diameter_min != point_vertex_diameter_min;
-    dirty |= system_constants_.point_vertex_diameter_max != point_vertex_diameter_max;
-    dirty |= system_constants_.point_constant_diameter[0] != point_constant_diameter_x;
-    dirty |= system_constants_.point_constant_diameter[1] != point_constant_diameter_y;
-    system_constants_.point_vertex_diameter_min = point_vertex_diameter_min;
-    system_constants_.point_vertex_diameter_max = point_vertex_diameter_max;
-    system_constants_.point_constant_diameter[0] = point_constant_diameter_x;
-    system_constants_.point_constant_diameter[1] = point_constant_diameter_y;
+    draw_state::PointSizeConstants point_size =
+        draw_state::GetPointSizeConstants(regs, GetXenosSettings().point_size_by_export_mode.Get());
+    dirty |= system_constants_.point_vertex_diameter_min != point_size.vertex_diameter_min;
+    dirty |= system_constants_.point_vertex_diameter_max != point_size.vertex_diameter_max;
+    dirty |= system_constants_.point_constant_diameter[0] != point_size.constant_diameter[0];
+    dirty |= system_constants_.point_constant_diameter[1] != point_size.constant_diameter[1];
+    system_constants_.point_vertex_diameter_min = point_size.vertex_diameter_min;
+    system_constants_.point_vertex_diameter_max = point_size.vertex_diameter_max;
+    system_constants_.point_constant_diameter[0] = point_size.constant_diameter[0];
+    system_constants_.point_constant_diameter[1] = point_size.constant_diameter[1];
     // 2 because 1 in NDC is half the viewport axis, 0.5 for the diameter to radius conversion.
     f32 point_screen_diameter_to_ndc_radius_x =
         (static_cast<f32>(draw_resolution_scale_x)) /
