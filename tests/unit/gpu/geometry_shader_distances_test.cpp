@@ -13,10 +13,12 @@
 
 #include <vector>
 
+#include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/vulkan/geometry_shader_distances.h"
 
 using rex::u32;
 using rex::gpu::SPIRVBuilder;
+using rex::gpu::SPIRVShaderTranslator;
 using rex::gpu::vulkan::BuildPrimitiveCullCondition;
 using rex::gpu::vulkan::GetGeometryShaderDistanceCounts;
 
@@ -111,4 +113,36 @@ REX_TEST_CASE("Vulkan point list geometry shaders recalculate user plane distanc
   CHECK(counts.cull_distance_count == 1);
   CHECK_FALSE(counts.point_recalculate_clip_distances);
   CHECK_FALSE(counts.point_recalculate_cull_distances);
+}
+
+REX_TEST_CASE("Vulkan geometry shader cull distances match the vertex shader layout",
+              "[gpu][vulkan]") {
+  // Rectangle list, 2 user planes in cull mode and the vertex kill distance after them.
+  auto counts = GetGeometryShaderDistanceCounts(false, 2, true, true, 0);
+  CHECK(counts.clip_distance_count == 0);
+  CHECK(counts.user_cull_distance_count == 2);
+  CHECK(counts.cull_distance_count == 3);
+
+  for (bool point_list : {false, true}) {
+    for (u32 plane_count = 0; plane_count <= 6; ++plane_count) {
+      for (bool cull : {false, true}) {
+        for (bool kill : {false, true}) {
+          for (u32 ps_ucp_mode = 0; ps_ucp_mode <= 3; ++ps_ucp_mode) {
+            CAPTURE(point_list, plane_count, cull, kill, ps_ucp_mode);
+            SPIRVShaderTranslator::Modification modification;
+            modification.vertex.user_clip_plane_count = plane_count;
+            modification.vertex.user_clip_plane_cull = cull;
+            modification.vertex.vertex_kill_and = kill;
+            modification.vertex.point_ps_ucp_mode = ps_ucp_mode;
+            counts =
+                GetGeometryShaderDistanceCounts(point_list, plane_count, cull, kill, ps_ucp_mode);
+            CHECK(counts.clip_distance_count == modification.GetVertexClipDistanceCount());
+            CHECK(counts.cull_distance_count == modification.GetVertexCullDistanceCount());
+            // The vertex shader writes the kill distance after the user cull distances.
+            CHECK(counts.user_cull_distance_count == (cull ? plane_count : 0));
+          }
+        }
+      }
+    }
+  }
 }

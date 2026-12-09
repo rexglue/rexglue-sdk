@@ -33,7 +33,7 @@ constexpr GeometryShaderDistanceCounts GetGeometryShaderDistanceCounts(bool poin
                                                                        u32 point_ps_ucp_mode) {
   GeometryShaderDistanceCounts counts = {};
   counts.clip_distance_count = user_clip_plane_cull ? 0 : user_clip_plane_count;
-  counts.user_cull_distance_count = point_list && user_clip_plane_cull ? user_clip_plane_count : 0;
+  counts.user_cull_distance_count = user_clip_plane_cull ? user_clip_plane_count : 0;
   counts.cull_distance_count = counts.user_cull_distance_count + u32(vertex_kill_and);
   counts.point_recalculate_clip_distances =
       point_list && counts.clip_distance_count && point_ps_ucp_mode >= 2;

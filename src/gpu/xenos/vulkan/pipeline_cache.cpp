@@ -1841,7 +1841,8 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
   }
 
   // Cull if any one cull distance is < 0 at every vertex. Point lists with ps_ucp_mode 3 compute
-  // user cull plane distances per expanded vertex later.
+  // user cull plane distances per expanded vertex later. Rectangle lists test only their 3 input
+  // vertices, not the derived v3, so one inside a user plane only at v3 is culled (as on D3D12).
   if (cull_distance_count) {
     spv::Id const_member_in_gl_per_vertex_cull_distance =
         builder.makeIntConstant(member_in_gl_per_vertex_cull_distance);
