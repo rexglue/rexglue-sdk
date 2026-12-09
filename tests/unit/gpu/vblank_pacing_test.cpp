@@ -111,3 +111,47 @@ REX_TEST_CASE("A changed vblank interval restarts the schedule without a burst",
   DeliverVblanks(1'050, last, 10, kMaxVblankCatchUp, [&] { ++marks; }, [] { return true; });
   CHECK(marks == 1);
 }
+
+REX_TEST_CASE("A frame has the standard scanline total for its active lines", "[gpu][vblank]") {
+  CHECK(GetFrameScanlines(480) == 525);
+  CHECK(GetFrameScanlines(576) == 625);
+  CHECK(GetFrameScanlines(720) == 750);
+  CHECK(GetFrameScanlines(1080) == 1125);
+  CHECK(GetFrameScanlines(768) == 800);
+  CHECK(GetFrameScanlines(1) == 2);
+  CHECK(GetFrameScanlines(0) == 1);
+}
+
+REX_TEST_CASE("The V counter starts the blank past the active lines and wraps at the frame end",
+              "[gpu][vblank]") {
+  constexpr rex::u64 kFrame = 750'000;
+  CHECK(GetVCounter(0, kFrame, 720) == 720);
+  CHECK(GetVCounter(29'000, kFrame, 720) == 749);
+  CHECK(GetVCounter(30'000, kFrame, 720) == 0);
+  CHECK(GetVCounter(30'000 + 360'000, kFrame, 720) == 360);
+  CHECK(GetVCounter(kFrame - 1, kFrame, 720) == 719);
+  // A late read stays on the last active line until the next blank.
+  CHECK(GetVCounter(kFrame, kFrame, 720) == 719);
+  CHECK(GetVCounter(10 * kFrame, kFrame, 720) == 719);
+  // A zero interval does not divide by zero.
+  CHECK(GetVCounter(5, 0, 720) == 720);
+}
+
+REX_TEST_CASE("The V counter only moves forward within a frame and stays in range",
+              "[gpu][vblank]") {
+  constexpr rex::u64 kFrame = 50'000'000 / 50;
+  rex::u32 previous = GetVCounter(0, kFrame, 576);
+  bool wrapped = false;
+  for (rex::u64 elapsed = 1; elapsed < kFrame; elapsed += 997) {
+    const rex::u32 line = GetVCounter(elapsed, kFrame, 576);
+    REQUIRE(line < 625);
+    if (line < previous) {
+      CHECK_FALSE(wrapped);
+      CHECK(previous == 624);
+      CHECK(line == 0);
+      wrapped = true;
+    }
+    previous = line;
+  }
+  CHECK(wrapped);
+}

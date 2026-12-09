@@ -85,4 +85,39 @@ u32 DeliverVblanks(u64 now, u64& last_frame_time, u64 interval_ticks, u32 max_ca
   return delivered;
 }
 
+/**
+ * Returns the scanlines of one frame, blanking included, for a mode with the given active lines.
+ * The standard totals are used for 480, 576, 720 and 1080 lines, about 4% more otherwise.
+ */
+inline u32 GetFrameScanlines(u32 active_lines) {
+  switch (active_lines) {
+    case 480:
+      return 525;
+    case 576:
+      return 625;
+    case 720:
+      return 750;
+    case 1080:
+      return 1125;
+    default:
+      return active_lines + std::max<u32>(1, active_lines / 24);
+  }
+}
+
+/**
+ * Returns the display line counter some time after a vertical blank. The blank starts on the line
+ * past the last active one and the counter wraps to line 0 at the end of the frame. A read that
+ * outruns the next blank stays on the last active line.
+ *
+ * @param elapsed Guest ticks since the last blank.
+ * @param interval_ticks Guest ticks between blanks.
+ * @param active_lines Active lines of the video mode.
+ */
+inline u32 GetVCounter(u64 elapsed, u64 interval_ticks, u32 active_lines) {
+  const u32 total = GetFrameScanlines(active_lines);
+  interval_ticks = std::max<u64>(1, interval_ticks);
+  elapsed = std::min(elapsed, interval_ticks - 1);
+  return static_cast<u32>((active_lines + elapsed * total / interval_ticks) % total);
+}
+
 }  // namespace rex::gpu
