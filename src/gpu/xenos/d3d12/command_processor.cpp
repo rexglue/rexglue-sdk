@@ -2378,11 +2378,20 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   }
   void* pipeline_handle;
   ID3D12RootSignature* root_signature;
+  // A skipped draw would add nothing to the occlusion query measuring it.
+  const bool skip_allowed =
+      MaySkipDrawForPendingPipeline(zpd_lifecycle_, GetXenosSettings().zpd_query_lifecycle.Get(),
+                                    GetXenosSettings().zpd_await_pending_pipelines.Get());
+  const u64 pipeline_awaits = pipeline_cache_->GetDrawPipelineAwaitCount();
   if (!pipeline_cache_->ConfigurePipeline(
           vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
           normalized_depth_control, normalized_color_mask, bound_depth_and_color_render_target_bits,
-          bound_depth_and_color_render_target_formats, &pipeline_handle, &root_signature)) {
+          bound_depth_and_color_render_target_formats, &pipeline_handle, &root_signature,
+          skip_allowed)) {
     return false;
+  }
+  if (pipeline_cache_->GetDrawPipelineAwaitCount() != pipeline_awaits) {
+    zpd_lifecycle_.CountPipelineAwait();
   }
   if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
     return true;

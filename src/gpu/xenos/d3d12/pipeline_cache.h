@@ -27,6 +27,7 @@
 #include <vector>
 
 #include <rex/assert.h>
+#include "gpu/xenos/async_pipeline_creation.h"
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/shader.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
@@ -98,7 +99,11 @@ class PipelineCache {
                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                          u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits,
                          const u32* bound_depth_and_color_render_target_formats,
-                         void** pipeline_handle_out, ID3D12RootSignature** root_signature_out);
+                         void** pipeline_handle_out, ID3D12RootSignature** root_signature_out,
+                         bool skip_allowed = true);
+
+  /** Pending pipelines a draw that could not be skipped created or waited for. */
+  u64 GetDrawPipelineAwaitCount() const { return draw_pipeline_awaits_; }
 
   /**
    * Returns a pipeline by its handle, waiting for deferred creation, or null when creation failed.
@@ -333,6 +338,10 @@ class PipelineCache {
   ID3D12PipelineState* CreateD3D12Pipeline(const PipelineRuntimeDescription& runtime_description);
   bool PrepareRuntimeDescriptionForQueuedCreation(Pipeline* pipeline,
                                                   PipelineRuntimeDescription& runtime_description);
+  /** Translates and creates a queued pipeline and stores its state or null. */
+  ID3D12PipelineState* CreateQueuedPipeline(Pipeline* pipeline);
+  /** Creates a pipeline still queued on this thread, or waits for the creation thread. */
+  void AwaitPendingPipeline(Pipeline* pipeline);
 
   D3D12CommandProcessor& command_processor_;
   const xenos::RegisterFile& register_file_;
@@ -382,6 +391,7 @@ class PipelineCache {
     D3D12Shader::D3D12Translation* pending_vertex_shader = nullptr;
     D3D12Shader::D3D12Translation* pending_pixel_shader = nullptr;
     u8 priority = 0;
+    AsyncPipelineCreation creation;
   };
   struct PipelineCreationPriorityComparator {
     bool operator()(const Pipeline* a, const Pipeline* b) const {
@@ -414,6 +424,9 @@ class PipelineCache {
    * not trigger before this is 0. Protected with creation_request_lock_.
    */
   size_t creation_threads_busy_ = 0;
+  /** Notified with creation_request_lock_ when a pipeline's creation is done. */
+  std::condition_variable creation_done_cond_;
+  u64 draw_pipeline_awaits_ = 0;
   /** Manual reset event set by the thread creating the last queued pipeline. */
   std::unique_ptr<rex::platform::Event> creation_completion_event_;
   /**
