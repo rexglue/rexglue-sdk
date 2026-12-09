@@ -11,9 +11,12 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <ostream>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -375,5 +378,142 @@ REX_TEST_CASE("ROV pixel shaders of draws that do not blend have no blend code",
   for (const rex::test::DXBCShaderStats* stats : {&no_blend, &format_no_blend}) {
     CHECK(passthrough_compares(*stats, Opcode::kIEq) == 0);
     CHECK(passthrough_compares(*stats, Opcode::kINE) == 0);
+  }
+}
+
+namespace {
+
+/** The temp registers of the source operands of the instruction, in operand order. */
+std::vector<u32> SourceTemps(const rex::test::DXBCShaderStats& stats, size_t index) {
+  const std::span<const u32> dwords = rex::test::InstructionDwords(stats, index);
+  size_t at = 1;
+  while (at < dwords.size() && (dwords[at - 1] >> 31)) {
+    ++at;
+  }
+  std::vector<u32> temps;
+  bool destination = true;
+  while (at < dwords.size()) {
+    const u32 length = rex::test::DXBCOperandDwords(dwords, at);
+    if (!length) {
+      break;
+    }
+    const u32 token = dwords[at];
+    if (!destination &&
+        ((token >> 12) & 0xFF) == u32{std::to_underlying(rex::gpu::dxbc::OperandType::kTemp)}) {
+      temps.push_back(dwords[at + 1 + (token >> 31)]);
+    }
+    destination = false;
+    at += length;
+  }
+  return temps;
+}
+
+/** The index of the next instruction at or after the start with the opcode, or SIZE_MAX. */
+size_t NextIndexOf(const rex::test::DXBCShaderStats& stats, size_t start, Opcode opcode) {
+  for (size_t i = start; i < stats.sequence.size(); ++i) {
+    if (stats.sequence[i] == u32{std::to_underlying(opcode)}) {
+      return i;
+    }
+  }
+  return SIZE_MAX;
+}
+
+/** True if the last source of the instruction is the scalar immediate. */
+bool EndsWithImmediate(const rex::test::DXBCShaderStats& stats, size_t index, u32 immediate) {
+  const std::span<const u32> dwords = rex::test::InstructionDwords(stats, index);
+  return dwords.size() >= 3 && dwords[dwords.size() - 2] == rex::test::kDXBCScalarImmediateToken &&
+         dwords.back() == immediate;
+}
+
+/** A blend of a color or alpha: the ADD-family combine and the MAX and MIN after it. */
+struct ROVBlendCombine {
+  bool alpha = false;
+  /** The destination and source terms the mad combines. */
+  std::vector<u32> add_terms;
+  std::vector<u32> max_terms;
+  std::vector<u32> min_terms;
+};
+
+/**
+ * Finds each `and ops, l(bit)`, `movc l(-1.0), l(1.0)`, `mad` combine of the ROV blend and the
+ * MAX and MIN that follow the next test of the same operation bit.
+ */
+std::vector<ROVBlendCombine> FindROVBlendCombines(const rex::test::DXBCShaderStats& stats) {
+  constexpr u32 kColorMaxBit = 1 << 5;
+  constexpr u32 kAlphaMaxBit = 1 << 21;
+  constexpr u32 kOne = 0x3F800000;
+  std::vector<ROVBlendCombine> combines;
+  for (size_t i = 1; i + 1 < stats.sequence.size(); ++i) {
+    if (stats.sequence[i - 1] != u32{std::to_underlying(Opcode::kAnd)} ||
+        stats.sequence[i] != u32{std::to_underlying(Opcode::kMovC)} ||
+        stats.sequence[i + 1] != u32{std::to_underlying(Opcode::kMAd)} ||
+        !EndsWithImmediate(stats, i, kOne)) {
+      continue;
+    }
+    ROVBlendCombine combine;
+    if (EndsWithImmediate(stats, i - 1, kAlphaMaxBit)) {
+      combine.alpha = true;
+    } else if (!EndsWithImmediate(stats, i - 1, kColorMaxBit)) {
+      continue;
+    }
+    const u32 bit = combine.alpha ? kAlphaMaxBit : kColorMaxBit;
+    const std::vector<u32> mad_sources = SourceTemps(stats, i + 1);
+    REQUIRE(mad_sources.size() == 3);
+    combine.add_terms = {mad_sources[0], mad_sources[2]};
+    size_t test = i + 2;
+    while (test < stats.sequence.size() &&
+           !(stats.sequence[test] == u32{std::to_underlying(Opcode::kAnd)} &&
+             EndsWithImmediate(stats, test, bit))) {
+      ++test;
+    }
+    REQUIRE(test < stats.sequence.size());
+    const size_t max_index = NextIndexOf(stats, test, Opcode::kMax);
+    REQUIRE(max_index < stats.sequence.size());
+    const size_t min_index = NextIndexOf(stats, max_index, Opcode::kMin);
+    REQUIRE(min_index < stats.sequence.size());
+    combine.max_terms = SourceTemps(stats, max_index);
+    combine.min_terms = SourceTemps(stats, min_index);
+    for (std::vector<u32>* terms : {&combine.add_terms, &combine.max_terms, &combine.min_terms}) {
+      std::sort(terms->begin(), terms->end());
+    }
+    combines.push_back(std::move(combine));
+  }
+  return combines;
+}
+
+}  // namespace
+
+REX_TEST_CASE("ROV MIN and MAX blend the same factored terms as ADD", "[gpu][shader][dxbc]") {
+  using rex::xenos::ColorRenderTargetFormat;
+  XenosOwner settings;
+  const struct {
+    const char* name;
+    std::vector<u32> ucode;
+    std::optional<ColorRenderTargetFormat> rt0_format;
+    size_t render_targets;
+  } rows[] = {
+      {"RT0, run-time format", rex::test::BuildTrivialPixelUcode(), std::nullopt, 1},
+      {"RT0, 8_8_8_8", rex::test::BuildTrivialPixelUcode(), ColorRenderTargetFormat::k_8_8_8_8, 1},
+      {"RT0, 16_16_16_16_FLOAT", rex::test::BuildTrivialPixelUcode(),
+       ColorRenderTargetFormat::k_16_16_16_16_FLOAT, 1},
+      {"RT0 and RT3", RT0AndRT3PixelUcode(), ColorRenderTargetFormat::k_8_8_8_8, 2},
+  };
+  for (const auto& row : rows) {
+    CAPTURE(row.name);
+    const rex::test::DXBCShaderStats stats =
+        TranslateROV(row.ucode, settings, SingleSampleColorOnly(row.rt0_format));
+    const std::vector<ROVBlendCombine> combines = FindROVBlendCombines(stats);
+    // A color and an alpha combine per render target at 1x.
+    REQUIRE(combines.size() == 2 * row.render_targets);
+    for (size_t i = 0; i < combines.size(); ++i) {
+      CAPTURE(i);
+      const ROVBlendCombine& combine = combines[i];
+      CHECK(combine.alpha == ((i & 1) != 0));
+      REQUIRE(combine.add_terms.size() == 2);
+      CHECK(combine.add_terms[0] != combine.add_terms[1]);
+      // MIN and MAX read the source and destination after their factors, not the raw color.
+      CHECK(combine.max_terms == combine.add_terms);
+      CHECK(combine.min_terms == combine.add_terms);
+    }
   }
 }

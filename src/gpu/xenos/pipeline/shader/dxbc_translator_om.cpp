@@ -1374,8 +1374,7 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
           {
             ROVUnpackColor(i, temp, 2, color_temp, temp, 0, temp, 1);
 
-            a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (5 + 1)));
-            a_.OpIf(false, temp_x_src);
+            // The factors apply to MIN and MAX as well.
             {
               u32 blend_src_temp = PushSystemTemp();
               dxbc::Dest blend_src_temp_rgb_dest(dxbc::Dest::R(blend_src_temp, 0b0111));
@@ -1403,6 +1402,7 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
                   a_.OpMin(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(2));
                   end_format_flag();
                 }
+                // Only REV_SUBTRACT has bit 2 of the operation set.
                 a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (5 + 2)));
                 a_.OpMovC(blend_src_temp_rgb_dest, temp_x_src, -blend_src_temp_src,
                           blend_src_temp_src);
@@ -1438,12 +1438,28 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
                   a_.OpMin(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(2));
                   end_format_flag();
                 }
+              }
+              a_.OpElse();
+              { a_.OpMov(color_temp_rgb_dest, dxbc::Src::LF(0.0f)); }
+              a_.OpEndIf();
+
+              // Bit 1 of the operation is set for MIN and MAX, bit 0 then selects MAX.
+              a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (5 + 1)));
+              a_.OpIf(false, temp_x_src);
+              {
                 a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 5));
                 a_.OpMovC(temp_x_dest, temp_x_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(1.0f));
                 a_.OpMAd(color_temp_rgb_dest, color_temp_src, temp_x_src, blend_src_temp_src);
               }
               a_.OpElse();
-              { a_.OpMov(color_temp_rgb_dest, blend_src_temp_src); }
+              {
+                a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 5));
+                a_.OpIf(true, temp_x_src);
+                { a_.OpMax(color_temp_rgb_dest, blend_src_temp_src, color_temp_src); }
+                a_.OpElse();
+                { a_.OpMin(color_temp_rgb_dest, blend_src_temp_src, color_temp_src); }
+                a_.OpEndIf();
+              }
               a_.OpEndIf();
 
               PopSystemTemp();
@@ -1451,23 +1467,7 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
               a_.OpMax(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(0));
               a_.OpMin(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(2));
             }
-            a_.OpElse();
-            {
-              a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 5));
-              a_.OpIf(true, temp_x_src);
-              {
-                a_.OpMax(color_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]), color_temp_src);
-              }
-              a_.OpElse();
-              {
-                a_.OpMin(color_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]), color_temp_src);
-              }
-              a_.OpEndIf();
-            }
-            a_.OpEndIf();
 
-            a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (21 + 1)));
-            a_.OpIf(false, temp_x_src);
             {
               a_.OpUBFE(temp_x_dest, dxbc::Src::LU(5), dxbc::Src::LU(16), rt_blend_factors_ops_src);
               a_.OpIf(true, temp_x_src);
@@ -1523,33 +1523,32 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
                   a_.OpMin(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(3));
                   end_format_flag();
                 }
+              }
+              a_.OpElse();
+              { a_.OpMov(color_temp_a_dest, dxbc::Src::LF(0.0f)); }
+              a_.OpEndIf();
+
+              a_.OpAnd(temp_y_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (21 + 1)));
+              a_.OpIf(false, temp_y_src);
+              {
                 a_.OpAnd(temp_y_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 21));
                 a_.OpMovC(temp_y_dest, temp_y_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(1.0f));
                 a_.OpMAd(color_temp_a_dest, color_temp_a_src, temp_y_src, temp_x_src);
               }
               a_.OpElse();
-              { a_.OpMov(color_temp_a_dest, temp_x_src); }
+              {
+                a_.OpAnd(temp_y_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 21));
+                a_.OpIf(true, temp_y_src);
+                { a_.OpMax(color_temp_a_dest, temp_x_src, color_temp_a_src); }
+                a_.OpElse();
+                { a_.OpMin(color_temp_a_dest, temp_x_src, color_temp_a_src); }
+                a_.OpEndIf();
+              }
               a_.OpEndIf();
 
               a_.OpMax(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(1));
               a_.OpMin(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(3));
             }
-            a_.OpElse();
-            {
-              a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 21));
-              a_.OpIf(true, temp_x_src);
-              {
-                a_.OpMax(color_temp_a_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
-                         color_temp_a_src);
-              }
-              a_.OpElse();
-              {
-                a_.OpMin(color_temp_a_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
-                         color_temp_a_src);
-              }
-              a_.OpEndIf();
-            }
-            a_.OpEndIf();
 
             u32 color_pack_temp = PushSystemTemp();
             ROVPackPreClampedColor(i, color_temp, temp, 0, color_pack_temp, 0, color_pack_temp, 1);
