@@ -42,6 +42,7 @@
 #include <rex/hash.h>
 #include <rex/platform.h>
 #include "gpu/xenos/host/shader_storage.h"
+#include "gpu/xenos/pipeline_creation_failure.h"
 #include "gpu/xenos/pipeline_storage_warmup.h"
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
@@ -248,6 +249,8 @@ class VulkanPipelineCache {
     AsyncPipelineCreation creation;
     /** Set by the one thread that creates a queued pipeline, cleared when it is queued. */
     std::atomic<bool> creation_taken{false};
+    /** Set when creation failed, so draws stop retrying it. */
+    PipelineCreationFailure failure;
     Pipeline() = default;
     Pipeline(const IPipelineLayoutProvider* pipeline_layout_provider)
         : pipeline_layout(pipeline_layout_provider) {}
@@ -256,6 +259,7 @@ class VulkanPipelineCache {
           pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
           is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
           creation_taken(other.creation_taken.load(std::memory_order_acquire)),
+          failure(other.failure),
           creation(other.creation) {}
     Pipeline& operator=(const Pipeline& other) {
       if (this == &other) {
@@ -269,6 +273,7 @@ class VulkanPipelineCache {
       creation = other.creation;
       creation_taken.store(other.creation_taken.load(std::memory_order_acquire),
                            std::memory_order_release);
+      failure = other.failure;
       return *this;
     }
   };
