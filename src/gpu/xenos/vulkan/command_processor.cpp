@@ -2945,7 +2945,10 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
       return;
     }
   } else {
-    if (current_render_pass_ == render_pass && current_framebuffer_ == framebuffer) {
+    // A depth transfer pass may share the render pass and framebuffer, but in-pass occlusion
+    // query segments begin only with a guest pass.
+    if (current_render_pass_ == render_pass && current_framebuffer_ == framebuffer &&
+        (in_guest_render_pass_ || !ZpdInPassSegmentsEnabled())) {
       return;
     }
   }
@@ -3019,7 +3022,9 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
       return;
     }
   } else {
-    if (current_render_pass_ == render_pass && current_framebuffer_ == framebuffer) {
+    // Transfer draws stay out of a guest pass an in-pass occlusion query segment measures.
+    if (current_render_pass_ == render_pass && current_framebuffer_ == framebuffer &&
+        (!in_guest_render_pass_ || !ZpdInPassSegmentsEnabled())) {
       return;
     }
   }
