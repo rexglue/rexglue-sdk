@@ -1319,18 +1319,13 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
   u32 initiator = reader->ReadAndSwap<u32>();
   u32 address = reader->ReadAndSwap<u32>();
   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
-  auto endianness = static_cast<xenos::Endian>(address & 0x3);
-  address &= ~0x3;
 
   const ScreenExtentReport extents =
       screen_extent_.Report(GetXenosSettings().screen_extent_init_empty.Get());
-  REX_ASSERT(endianness == xenos::Endian::k8in16);
-  u8* extents_destination = GetPhysicalForWrite(physical_memory_, address, sizeof(extents));
-  if (!extents_destination) {
-    return true;
-  }
   AwaitGpuCompletionsBeforeGuestWrite();
-  memory::copy_and_swap_16_unaligned(extents_destination, extents.data(), extents.size());
+  // GPU_SCREENEXTENT words, swapped by the packet's GPUENDIAN (D3D uses k8in16).
+  WarnIfStoreFailed(StoreReleaseWordsWithEndian(physical_memory_, address, extents),
+                    address & ~u32(3));
   return true;
 }
 
