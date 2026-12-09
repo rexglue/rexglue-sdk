@@ -28,6 +28,7 @@
 #include "gpu/xenos/d3d12/texture_cache.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
+#include "gpu/xenos/pipeline/render_target/edram_dump_shader_dxbc.h"
 #include "gpu/xenos/draw_state.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -460,11 +461,11 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   };
 
   enum DumpCbuffer : u8 {
-    kDumpCbufferOffsets,
-    kDumpCbufferPitches,
-    kDumpCbufferCount,
+    kDumpCbufferOffsets = kEDRAMDumpShaderDXBCCbufferOffsets,
+    kDumpCbufferPitches = kEDRAMDumpShaderDXBCCbufferPitches,
+    kDumpCbufferCount = kEDRAMDumpShaderDXBCCbufferCount,
     /** The resolve constants, only in the direct resolve shaders. */
-    kDumpCbufferDirectResolve = kDumpCbufferCount,
+    kDumpCbufferDirectResolve = kEDRAMDumpShaderDXBCCbufferDirectResolve,
   };
 
   enum DumpRootParameter : u8 {
