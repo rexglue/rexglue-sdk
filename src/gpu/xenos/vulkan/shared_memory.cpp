@@ -193,10 +193,9 @@ void VulkanSharedMemory::Use(Usage usage, std::pair<u32, u32> written_range) {
   written_range.second = std::min(written_range.second, kBufferSize - written_range.first);
   REX_ASSERT(usage != Usage::kRead || !written_range.second);
   if (last_usage_ != usage || last_written_range_.second) {
-    VkPipelineStageFlags src_stage_mask, dst_stage_mask;
-    VkAccessFlags src_access_mask, dst_access_mask;
-    GetUsageMasks(last_usage_, src_stage_mask, src_access_mask);
-    GetUsageMasks(usage, dst_stage_mask, dst_access_mask);
+    SharedMemoryUsageMasks src =
+        GetSharedMemoryUsageMasks(last_usage_, guest_shader_pipeline_stages_);
+    SharedMemoryUsageMasks dst = GetSharedMemoryUsageMasks(usage, guest_shader_pipeline_stages_);
     VkDeviceSize offset, size;
     if (last_usage_ == usage) {
       offset = static_cast<VkDeviceSize>(last_written_range_.first);
@@ -208,7 +207,7 @@ void VulkanSharedMemory::Use(Usage usage, std::pair<u32, u32> written_range) {
       last_usage_ = usage;
     }
     command_processor_.PushBufferMemoryBarrier(
-        buffer_, offset, size, src_stage_mask, dst_stage_mask, src_access_mask, dst_access_mask,
+        buffer_, offset, size, src.stage_mask, dst.stage_mask, src.access_mask, dst.access_mask,
         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
   }
   last_written_range_ = written_range;
@@ -324,35 +323,6 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
     upload_regions_.clear();
   }
   return successful;
-}
-
-void VulkanSharedMemory::GetUsageMasks(Usage usage, VkPipelineStageFlags& stage_mask,
-                                       VkAccessFlags& access_mask) const {
-  switch (usage) {
-    case Usage::kComputeWrite:
-      stage_mask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-      access_mask = VK_ACCESS_SHADER_READ_BIT;
-      return;
-    case Usage::kTransferDestination:
-      stage_mask = VK_PIPELINE_STAGE_TRANSFER_BIT;
-      access_mask = VK_ACCESS_TRANSFER_WRITE_BIT;
-      return;
-    default:
-      break;
-  }
-  stage_mask = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | guest_shader_pipeline_stages_;
-  access_mask = VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
-  switch (usage) {
-    case Usage::kRead:
-      stage_mask |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
-      access_mask |= VK_ACCESS_TRANSFER_READ_BIT;
-      break;
-    case Usage::kGuestDrawReadWrite:
-      access_mask |= VK_ACCESS_SHADER_WRITE_BIT;
-      break;
-    default:
-      REX_UNHANDLED_CASE(usage);
-  }
 }
 
 }  // namespace rex::gpu::vulkan
