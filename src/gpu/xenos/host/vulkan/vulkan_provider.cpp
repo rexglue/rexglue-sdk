@@ -24,7 +24,8 @@ namespace vulkan {
 std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emulation,
                                                        const bool with_presentation,
                                                        const i32 device_index,
-                                                       const VulkanSettings& settings) {
+                                                       const VulkanSettings& settings,
+                                                       const bool import_host_memory) {
   auto provider = std::make_unique<VulkanProvider>(Key{});
   provider->settings_ = &settings;
 
@@ -59,7 +60,7 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
   if (device_index >= 0 && static_cast<u32>(device_index) < physical_devices.size()) {
     provider->vulkan_device_ = VulkanDevice::CreateIfSupported(
         provider->vulkan_instance_.get(), physical_devices[static_cast<size_t>(device_index)],
-        with_gpu_emulation, with_presentation, settings);
+        with_gpu_emulation, with_presentation, settings, import_host_memory);
   }
 
   if (!provider->vulkan_device_) {
@@ -111,9 +112,9 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(const bool with_gpu_emula
     }
 
     for (const VkPhysicalDevice physical_device : physical_devices_ordered) {
-      provider->vulkan_device_ =
-          VulkanDevice::CreateIfSupported(provider->vulkan_instance_.get(), physical_device,
-                                          with_gpu_emulation, with_presentation, settings);
+      provider->vulkan_device_ = VulkanDevice::CreateIfSupported(
+          provider->vulkan_instance_.get(), physical_device, with_gpu_emulation, with_presentation,
+          settings, import_host_memory);
       if (provider->vulkan_device_) {
         break;
       }

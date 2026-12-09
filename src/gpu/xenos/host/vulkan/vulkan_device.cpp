@@ -73,7 +73,8 @@ struct VulkanFeatures {
 
 std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     const VulkanInstance* const vulkan_instance, const VkPhysicalDevice physical_device,
-    const bool with_gpu_emulation, const bool with_swapchain, const VulkanSettings& settings) {
+    const bool with_gpu_emulation, const bool with_swapchain, const VulkanSettings& settings,
+    const bool import_host_memory) {
   REX_ASSERT(vulkan_instance != nullptr);
   REX_ASSERT(physical_device != nullptr);
 
@@ -163,7 +164,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                             .instance_properties2 = get_physical_device_properties2_supported,
                             .with_gpu_emulation = with_gpu_emulation,
                             .with_swapchain = with_swapchain,
-                            .device_fault = settings.device_fault.Get()},
+                            .device_fault = settings.device_fault.Get(),
+                            .external_memory_host = import_host_memory},
                            supported_extensions);
   device->extensions_ = request.extensions;
   const DeviceCreationExtensions& creation = request.creation;
@@ -253,6 +255,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceFaultFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT>
       features_ext_device_fault;
+  auto properties_ext_external_memory_host =
+      objects::BuildStructure<VkPhysicalDeviceExternalMemoryHostPropertiesEXT>(
+          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT);
 
   if (get_physical_device_properties2_supported) {
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
@@ -316,6 +321,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_EXT_device_fault) {
       features_ext_device_fault.Link(supported_features_2, device_create_info);
+    }
+    if (device->extensions_.ext_EXT_external_memory_host) {
+      properties_ext_external_memory_host.pNext = properties_2.pNext;
+      properties_2.pNext = &properties_ext_external_memory_host;
     }
     ifn.vkGetPhysicalDeviceProperties2(physical_device, &properties_2);
     ifn.vkGetPhysicalDeviceFeatures2(physical_device, &supported_features_2);
@@ -718,6 +727,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     REX_VK_FEATURE_2(features_ext_device_fault, deviceFault)
   }
 
+  if (device->extensions_.ext_EXT_external_memory_host) {
+    REX_VK_PROPERTY_2(properties_ext_external_memory_host, minImportedHostPointerAlignment)
+  }
+
 #undef REX_VK_LIMIT
 #undef REX_VK_ENUM_LIMIT
 #undef REX_VK_FEATURE
@@ -812,6 +825,17 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     if (!dfn.vkGetDeviceFaultInfoEXT) {
       REXUI_WARN("Failed to get vkGetDeviceFaultInfoEXT, device faults will not be reported");
       device->properties_.deviceFault = false;
+    }
+  }
+
+  // Only the zero copy shared memory needs it, so a missing function disables the import.
+  if (device->extensions_.ext_EXT_external_memory_host) {
+    dfn.vkGetMemoryHostPointerPropertiesEXT =
+        reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
+            ifn.vkGetDeviceProcAddr(device->device_, "vkGetMemoryHostPointerPropertiesEXT"));
+    if (!dfn.vkGetMemoryHostPointerPropertiesEXT) {
+      REXUI_WARN("Failed to get vkGetMemoryHostPointerPropertiesEXT, guest memory import is off");
+      device->extensions_.ext_EXT_external_memory_host = false;
     }
   }
 

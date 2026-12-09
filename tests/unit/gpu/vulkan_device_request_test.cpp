@@ -495,3 +495,44 @@ REX_TEST_CASE("Vulkan device fault is requested only with its setting and proper
   }
   CHECK_FALSE(rex::gpu::vulkan::VulkanDevice::Properties().deviceFault);
 }
+
+REX_TEST_CASE("Vulkan external memory host is requested only for zero copy from API 1.1",
+              "[gpu][vulkan]") {
+  constexpr const char* kExternalMemoryHost = "VK_EXT_external_memory_host";
+  std::vector<std::string> available = AllAvailable();
+  available.emplace_back(kExternalMemoryHost);
+  for (const u32 api : {kApi10, kApi11, kApi12, kApi13}) {
+    CAPTURE(VK_API_VERSION_MINOR(api));
+    // Off by default, so the request is unchanged.
+    const DeviceRequest off = Resolve(MakeInput(api), available);
+    CHECK(CountEnabled(off, kExternalMemoryHost) == 0);
+    CHECK_FALSE(off.extensions.ext_EXT_external_memory_host);
+    CHECK(std::count(off.missing_extensions.begin(), off.missing_extensions.end(),
+                     kExternalMemoryHost) == 0);
+    CHECK(off.enabled_extensions == Resolve(MakeInput(api), AllAvailable()).enabled_extensions);
+
+    DeviceRequestInput input = MakeInput(api);
+    input.external_memory_host = true;
+    // VK_KHR_external_memory, which it needs, is core from 1.1.
+    const bool requested = api >= kApi11;
+    const DeviceRequest on = Resolve(input, available);
+    CHECK(CountEnabled(on, kExternalMemoryHost) == (requested ? 1u : 0u));
+    CHECK(on.extensions.ext_EXT_external_memory_host == requested);
+
+    // The import alignment is only queried through properties2.
+    DeviceRequestInput no_properties2 = input;
+    no_properties2.instance_properties2 = false;
+    CHECK_FALSE(Resolve(no_properties2, available).extensions.ext_EXT_external_memory_host);
+
+    // Only the emulation imports guest memory.
+    DeviceRequestInput presentation_only = input;
+    presentation_only.with_gpu_emulation = false;
+    CHECK_FALSE(Resolve(presentation_only, available).extensions.ext_EXT_external_memory_host);
+
+    const DeviceRequest absent = Resolve(input, AllAvailable());
+    CHECK_FALSE(absent.extensions.ext_EXT_external_memory_host);
+    CHECK(std::count(absent.missing_extensions.begin(), absent.missing_extensions.end(),
+                     kExternalMemoryHost) == (requested ? 1 : 0));
+  }
+  CHECK(rex::gpu::vulkan::VulkanDevice::Properties().minImportedHostPointerAlignment == 0);
+}

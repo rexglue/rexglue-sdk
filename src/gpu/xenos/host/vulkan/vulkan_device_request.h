@@ -53,6 +53,9 @@ struct DeviceRequestInput {
   bool with_swapchain = false;
   /** gpu.vulkan.device_fault: request VK_EXT_device_fault for fault reports on device loss. */
   bool device_fault = false;
+  /** gpu.xenos.zero_copy_shared_memory: request VK_EXT_external_memory_host to import guest memory.
+   */
+  bool external_memory_host = false;
 };
 
 /** Extensions only needed while creating the device, true when enabled or core. */
@@ -178,6 +181,10 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
     }
     if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
       REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_spirv_1_4, 1, 2)
+      if (get_physical_device_properties2_supported && input.external_memory_host) {
+        // Imports guest memory as the shared memory buffer. Needs the 1.1 external memory.
+        REX_VK_STRUCT_EXTENSION(EXT_external_memory_host)
+      }
     }
   }
 

@@ -35,10 +35,12 @@ class VulkanProvider : public GraphicsProvider {
    * @param with_presentation True to create the instance with surface support.
    * @param device_index The physical device to use, or -1 to choose.
    * @param settings The gpu.vulkan settings, which must outlive the provider.
+   * @param import_host_memory True to let the device import guest memory as a buffer.
    * @return The provider, or null when no usable device exists.
    */
   static std::unique_ptr<VulkanProvider> Create(bool with_gpu_emulation, bool with_presentation,
-                                                i32 device_index, const VulkanSettings& settings);
+                                                i32 device_index, const VulkanSettings& settings,
+                                                bool import_host_memory = false);
 
   const VulkanSettings& GetSettings() const { return *settings_; }
 
