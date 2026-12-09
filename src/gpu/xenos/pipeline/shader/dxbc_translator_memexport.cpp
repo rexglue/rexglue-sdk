@@ -144,7 +144,8 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
           u32 scale_components = 0;
           f32 scale[4] = {};
           for (u32 i = 0; i < 4; ++i) {
-            if (widths[i] > 2) {
+            // Width 2 scales by 1, width 1 by 0 as in SPIR-V.
+            if (widths[i] && widths[i] != 2) {
               scale_components |= static_cast<u32>(1) << i;
               scale[i] = static_cast<f32>((static_cast<u32>(1) << (widths[i] - 1)) - 1);
             }

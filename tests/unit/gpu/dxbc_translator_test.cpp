@@ -12,6 +12,7 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
@@ -328,4 +329,25 @@ REX_TEST_CASE("The DXBC memexport adds the signed round bias to the value",
   }
   // The packed 8, 16 and 32 bpp formats and 16_16_16_16.
   CHECK(round_biases >= 2);
+}
+
+REX_TEST_CASE("The DXBC memexport scales a 1 bit signed normalized channel by 0",
+              "[gpu][shader][dxbc][memexport]") {
+  XenosOwner settings;
+  const rex::test::DXBCShaderStats stats = TranslateMemExport(settings);
+  constexpr u32 kMul = std::to_underlying(rex::gpu::dxbc::Opcode::kMul);
+  const std::vector<u32> snorm_1_5_5_5 = {std::bit_cast<u32>(15.0f), std::bit_cast<u32>(15.0f),
+                                          std::bit_cast<u32>(15.0f), 0};
+  u32 scales = 0;
+  for (size_t i = 0; i < stats.sequence.size(); ++i) {
+    if (stats.sequence[i] != kMul) {
+      continue;
+    }
+    const std::vector<DXBCOperand> mul = DecodeDXBCOperands(stats, i);
+    if (mul.size() == 3 && mul[2].immediate == snorm_1_5_5_5) {
+      ++scales;
+      CHECK(mul[0].mask == 0b1111);
+    }
+  }
+  CHECK(scales >= 1);
 }
