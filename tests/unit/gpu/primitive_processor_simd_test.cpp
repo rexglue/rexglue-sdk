@@ -23,6 +23,7 @@
 #include "fake_title_context.h"
 #include "gpu_test_double.h"
 #include "gpu/xenos/index_conversion.h"
+#include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/primitive_processor.h"
 #include "gpu/xenos/shared_memory.h"
 #include "gpu/xenos/xenos_settings.h"
@@ -306,9 +307,11 @@ struct FanDraws {
 /**
  * Draws a 16 bit DMA fan at base twice, with its indices from first_index and then second_index. A
  * write_address other than UINT32_MAX notifies the listeners of a fault there during the first
- * conversion, before the indices are read.
+ * conversion, before the indices are read. A writeback_address other than UINT32_MAX writes the
+ * second indices there as GPU output instead of at base, through GetPhysicalForWriteback.
  */
-FanDraws DrawFanTwice(u16 first_index, u16 second_index, u32 write_address, u32 base = kFanBase) {
+FanDraws DrawFanTwice(u16 first_index, u16 second_index, u32 write_address, u32 base = kFanBase,
+                      u32 writeback_address = UINT32_MAX) {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
@@ -317,8 +320,7 @@ FanDraws DrawFanTwice(u16 first_index, u16 second_index, u32 write_address, u32 
   RecordingPrimitiveProcessor processor(registers, settings, title, shared);
   REQUIRE(processor.Init(false));
 
-  auto write_indices = [&](u16 first) {
-    auto* guest = memory.TranslatePhysical<u16*>(base);
+  auto write_indices = [&](u16 first, u16* guest) {
     for (u32 i = 0; i < kFanCount; ++i) {
       guest[i] = static_cast<u16>(first + i);
     }
@@ -352,10 +354,17 @@ FanDraws DrawFanTwice(u16 first_index, u16 second_index, u32 write_address, u32 
   };
 
   rex::gpu::PrimitiveProcessor::ProcessingResult result{};
-  write_indices(first_index);
+  write_indices(first_index, memory.TranslatePhysical<u16*>(base));
   REQUIRE(processor.Process(result));
   draws.first = processor.ReadIndices(result);
-  write_indices(second_index);
+  if (writeback_address == UINT32_MAX) {
+    write_indices(second_index, memory.TranslatePhysical<u16*>(base));
+  } else {
+    u16* guest = rex::gpu::GetPhysicalForWriteback<u16>(title, &processor, writeback_address,
+                                                        kFanCount * sizeof(u16));
+    REQUIRE(guest);
+    write_indices(second_index, guest);
+  }
   REQUIRE(processor.Process(result));
   draws.second = processor.ReadIndices(result);
   draws.conversions = processor.Conversions();
@@ -400,6 +409,35 @@ REX_TEST_CASE_METHOD(MemoryFixture,
   CHECK(draws.unwatch.length == 0x40000);
   CHECK(draws.second == FanList(100));
   CHECK(draws.conversions == 1);
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture,
+                     "A GPU writeback over a converted index buffer converts it again",
+                     "[gpu][primitive_processor]") {
+  // Resolve and memexport readback write guest memory without a write watch firing.
+  for (const u32 writeback_address : {kFanBase, 0xC0000000u | kFanBase, kFanBase + 4}) {
+    INFO("writeback at " << writeback_address);
+    const FanDraws draws = DrawFanTwice(100, 200, UINT32_MAX, kFanBase, writeback_address);
+    CHECK(draws.first == FanList(100));
+    CHECK(draws.conversions == 2);
+    if (writeback_address == kFanBase + 4) {
+      // Overlapping the tail: the indices are 100, 101, 200, 201, 202.
+      CHECK(draws.second == std::vector<u16>{101, 200, 100, 200, 201, 100, 201, 202, 100});
+    } else {
+      CHECK(draws.second == FanList(200));
+    }
+  }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture, "A GPU writeback elsewhere keeps a converted index buffer",
+                     "[gpu][primitive_processor]") {
+  // The writeback range is exact, so a write next to the indices in the same bucket keeps them.
+  for (const u32 writeback_address : {kFanBase + kFanCount * 2, kFanBase - 0x10, 0x80000u}) {
+    INFO("writeback at " << writeback_address);
+    const FanDraws draws = DrawFanTwice(100, 200, UINT32_MAX, kFanBase, writeback_address);
+    CHECK(draws.second == FanList(100));
+    CHECK(draws.conversions == 1);
+  }
 }
 
 REX_TEST_CASE_METHOD(MemoryFixture, "A converted index buffer in a mirror reads physical memory",
