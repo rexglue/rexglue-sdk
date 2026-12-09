@@ -53,17 +53,16 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
   spv::Id ea_vector =
       builder_->createUnaryOp(spv::OpBitcast, type_uint4,
                               builder_->createLoad(var_main_memexport_address_, spv::NoPrecision));
+  // Z takes all 12 bits of 0x4B0, as draw_state::AddMemExportRanges does.
   id_vector_temp_.clear();
-  id_vector_temp_.push_back(builder_->makeUintConstant(30));
-  id_vector_temp_.push_back(builder_->makeUintConstant(23));
-  id_vector_temp_.push_back(id_vector_temp_.back());
-  id_vector_temp_.push_back(id_vector_temp_.back());
+  for (u32 shift : xenos::kMemExportAddressCheckShifts) {
+    id_vector_temp_.push_back(builder_->makeUintConstant(shift));
+  }
   spv::Id address_validation_shift = builder_->makeCompositeConstant(type_uint4, id_vector_temp_);
   id_vector_temp_.clear();
-  id_vector_temp_.push_back(builder_->makeUintConstant(0x1));
-  id_vector_temp_.push_back(builder_->makeUintConstant(0x96));
-  id_vector_temp_.push_back(id_vector_temp_.back());
-  id_vector_temp_.push_back(id_vector_temp_.back());
+  for (u32 value : xenos::kMemExportAddressCheckValues) {
+    id_vector_temp_.push_back(builder_->makeUintConstant(value));
+  }
   spv::Id address_validation_value = builder_->makeCompositeConstant(type_uint4, id_vector_temp_);
   SPIRVBuilder::IfBuilder if_address_valid(
       builder_->createUnaryOp(

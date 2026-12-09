@@ -26,6 +26,7 @@
 
 #include <rex/string/text.h>
 #include <rex/types.h>
+#include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/ucode.h>
 
@@ -1571,4 +1572,57 @@ REX_TEST_CASE("A failed translation is not published by the translator", "[gpu][
   CHECK_FALSE(translator.TranslateAnalyzedShader(*translation));
   CHECK_FALSE(translation->IsValid());
   CHECK_FALSE(translation->IsTranslated());
+}
+
+REX_TEST_CASE("The SPIR-V memexport checks all 12 bits of the Z marker of eA",
+              "[gpu][shader][memexport]") {
+  constexpr u32 kOpTypeInt = 21;
+  constexpr u32 kOpTypeVector = 23;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpConstantComposite = 44;
+
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  const std::vector<u32> words = rex::test::TranslateSPIRV(
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant), options);
+
+  std::set<u32> uint_types;
+  std::set<u32> uint4_types;
+  std::unordered_map<u32, u32> uint_constants;
+  std::set<std::array<u32, 4>> uint4_constants;
+  for (size_t i = 5; i < words.size();) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if (opcode == kOpTypeInt && words[i + 2] == 32 && words[i + 3] == 0) {
+      uint_types.insert(words[i + 1]);
+    } else if (opcode == kOpTypeVector && uint_types.contains(words[i + 2]) && words[i + 3] == 4) {
+      uint4_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && count == 4 && uint_types.contains(words[i + 1])) {
+      uint_constants[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpConstantComposite && count == 7 && uint4_types.contains(words[i + 1])) {
+      std::array<u32, 4> values{};
+      bool all_known = true;
+      for (u32 c = 0; c < 4; ++c) {
+        const auto constant = uint_constants.find(words[i + 3 + c]);
+        all_known = all_known && constant != uint_constants.end();
+        if (constant != uint_constants.end()) {
+          values[c] = constant->second;
+        }
+      }
+      if (all_known) {
+        uint4_constants.insert(values);
+      }
+    }
+    i += count;
+  }
+  CHECK(uint4_constants.contains(std::to_array(rex::xenos::kMemExportAddressCheckShifts)));
+  CHECK(uint4_constants.contains(std::to_array(rex::xenos::kMemExportAddressCheckValues)));
+  CHECK(uint4_constants.contains({30, 23, 20, 23}));
+  CHECK(uint4_constants.contains({0x1, 0x96, 0x4B0, 0x96}));
+  // The exponent only check of Z.
+  CHECK_FALSE(uint4_constants.contains({30, 23, 23, 23}));
+  CHECK_FALSE(uint4_constants.contains({0x1, 0x96, 0x96, 0x96}));
 }
