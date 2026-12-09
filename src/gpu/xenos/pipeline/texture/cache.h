@@ -224,6 +224,18 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     /** Updates the last usage and moves the texture to the end of the LRU usage queue. */
     void MarkAsUsed();
 
+    /** A signed fetch reads the resource in another format than the unsigned one. */
+    bool HasSharedSignedView() const { return shared_signed_view_; }
+    void SetHasSharedSignedView() { shared_signed_view_ = true; }
+    bool IsSampledSigned() const { return sampled_signed_; }
+    /**
+     * Records a signed fetch. Returns true when mips generated in the unsigned view were dropped
+     * and the mips need a load.
+     */
+    bool MarkSampledSigned();
+    /** Set by each load to whether it generated scaled mips. */
+    void SetScaledMipsGenerated(bool generated) { scaled_mips_generated_ = generated; }
+
     void LogAction(const char* action) const;
 
    protected:
@@ -250,6 +262,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     Texture* used_next_;
     bool in_usage_list_;
     bool force_load_3d_tiling_ = false;
+    bool shared_signed_view_ = false;
+    bool sampled_signed_ = false;
+    bool scaled_mips_generated_ = false;
 
     // Accessed within the global critical region to synchronize with shared memory.
     bool base_outdated_ = false;
@@ -486,7 +501,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   bool IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled);
   /**
    * The mips of a scaled resolve texture to generate on the host from the level above each, as no
-   * resolve wrote them, as a mask of levels. Always 0 with gpu.xenos.resolution_scale_mips off.
+   * resolve wrote them, as a mask of levels. Always 0 with gpu.xenos.resolution_scale_mips off, and
+   * for a texture with a shared signed view once fetched signed, as mips are filtered unsigned.
    */
   u32 GetScaledResolveMipGenerationMask(const Texture& texture);
 

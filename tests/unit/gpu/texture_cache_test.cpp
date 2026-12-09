@@ -308,6 +308,82 @@ REX_TEST_CASE_METHOD(Fixture,
   REQUIRE(REX_SETTINGS().Reset("gpu.xenos.resolution_scale_mips"));
 }
 
+REX_TEST_CASE_METHOD(Fixture,
+                     "Mips generated in the unsigned view load again once the texture is fetched "
+                     "signed",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  constexpr rex::u32 kMipAddress = 0x02000000;
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(TextureAddress(0), 256, 256);
+  fetch.mip_address = kMipAddress >> 12;
+  fetch.mip_max_level = 8;
+  fetch.packed_mips = 1;
+  SetTextureFetch(registers, 0, fetch);
+  TestTextureCache cache(registers, settings, shared, 2, 2);
+  cache.scaled_resolve_supported = true;
+  cache.generates_scaled_mips = true;
+  TestTextureCache::TextureKey key;
+  cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
+  REQUIRE(key.is_valid);
+  cache.MarkRangeAsResolved(TextureAddress(0), key.GetGuestLayout().base.level_data_extent_bytes);
+  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.resolution_scale_mips", "true"));
+
+  rex::xenos::TextureFetch fetch_signed = fetch;
+  fetch_signed.sign_x = rex::xenos::TextureSign::kSigned;
+
+  SECTION("A shared signed view") {
+    cache.shared_signed_view = true;
+    cache.RequestTextures(1);
+    const TestTextureCache::Texture* texture = cache.BoundTexture(0);
+    REQUIRE(texture != nullptr);
+    REQUIRE(texture->GetKey().scaled_resolve == 1);
+    CHECK(cache.loads == 1);
+    CHECK(cache.generated_mips == 0b1'1111'1110);
+    CHECK(cache.mip_loads == 0);
+
+    // The first signed fetch drops the generated mips, which load from memory.
+    SetTextureFetch(registers, 0, fetch_signed);
+    cache.TextureFetchConstantWritten(0);
+    cache.RequestTextures(1);
+    CHECK(cache.BoundTexture(0) == texture);
+    CHECK(texture->IsSampledSigned());
+    CHECK(cache.loads == 2);
+    CHECK(cache.generated_mips == 0);
+    CHECK(cache.mip_loads == 1);
+
+    // Back to unsigned, the texture stays as it is, and later loads generate nothing.
+    SetTextureFetch(registers, 0, fetch);
+    cache.TextureFetchConstantWritten(0);
+    cache.RequestTextures(1);
+    SetTextureFetch(registers, 0, fetch_signed);
+    cache.TextureFetchConstantWritten(0);
+    cache.RequestTextures(1);
+    CHECK(cache.loads == 2);
+    WriteFromCpu(shared, TextureAddress(0), 16);
+    cache.MarkRangeAsResolved(TextureAddress(0), key.GetGuestLayout().base.level_data_extent_bytes);
+    cache.RequestTextures(1);
+    CHECK(cache.loads == 3);
+    CHECK(cache.generated_mips == 0);
+  }
+  SECTION("No shared signed view") {
+    cache.RequestTextures(1);
+    REQUIRE(cache.BoundTexture(0) != nullptr);
+    CHECK(cache.loads == 1);
+    CHECK(cache.generated_mips == 0b1'1111'1110);
+    // A signed fetch reads the same format, so the generated mips stay.
+    SetTextureFetch(registers, 0, fetch_signed);
+    cache.TextureFetchConstantWritten(0);
+    cache.RequestTextures(1);
+    CHECK(cache.loads == 1);
+    CHECK(cache.mip_loads == 0);
+  }
+  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.resolution_scale_mips"));
+}
+
 REX_TEST_CASE_METHOD(Fixture, "An unscaled texture never generates mips",
                      "[gpu][texture_cache][resolution_scale]") {
   XenosOwner settings;

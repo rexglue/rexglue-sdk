@@ -196,6 +196,13 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   rex::u32 creates = 0;
   /** True makes CreateTexture fail. */
   bool fail_creation = false;
+  /** True gives created textures a signed view of the same resource in another format. */
+  bool shared_signed_view = false;
+  /** True makes loads generate mips as a backend that can does. */
+  bool generates_scaled_mips = false;
+  /** The mips the latest load generated, and the loads of mips that loaded at least one level. */
+  rex::u32 generated_mips = 0;
+  rex::u32 mip_loads = 0;
 
   /** The texture bound to the fetch constant by the latest request, or null. */
   const Texture* BoundTexture(rex::u32 index) const {
@@ -239,7 +246,11 @@ class TestTextureCache final : public rex::gpu::TextureCache {
     if (fail_creation) {
       return nullptr;
     }
-    return std::make_unique<TestTexture>(*this, key);
+    auto texture = std::make_unique<TestTexture>(*this, key);
+    if (shared_signed_view) {
+      texture->SetHasSharedSignedView();
+    }
+    return texture;
   }
   bool LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
                                              bool load_mips) override {
@@ -249,6 +260,14 @@ class TestTextureCache final : public rex::gpu::TextureCache {
     }
     if (load_mips) {
       load_bytes += texture.GetGuestMipsSize();
+    }
+    if (generates_scaled_mips) {
+      generated_mips = GetScaledResolveMipGenerationMask(texture);
+      texture.SetScaledMipsGenerated(generated_mips != 0);
+      rex::u32 max_level = texture.GetKey().mip_max_level;
+      if (load_mips && (rex::gpu::GetLevelRangeMask(1, max_level) & ~generated_mips)) {
+        ++mip_loads;
+      }
     }
     return true;
   }

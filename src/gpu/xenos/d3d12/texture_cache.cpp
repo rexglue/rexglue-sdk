@@ -1497,6 +1497,12 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureK
   }
   auto texture = std::make_unique<D3D12Texture>(*this, key, resource.Get(), resource_state);
   texture->SetScaledMipFormat(scaled_mip_format);
+  // Mips are made in the unsigned view, which a signed fetch of the resource reads differently.
+  DXGI_FORMAT signed_format = kHostFormats[static_cast<u32>(key.format)].dxgi_format_signed;
+  if (!IsSignedVersionSeparateForFormat(key) && signed_format != DXGI_FORMAT_UNKNOWN &&
+      signed_format != GetDXGIUnormFormat(key)) {
+    texture->SetHasSharedSignedView();
+  }
   return texture;
 }
 
@@ -1539,6 +1545,7 @@ bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, 
     }
     load_mask &= ~GetLevelRangeMask(run_first, run_last);
   }
+  d3d12_texture.SetScaledMipsGenerated(generate_mask != 0);
   if (generate_mask) {
     return GenerateScaledMips(d3d12_texture, generate_mask);
   }

@@ -1179,6 +1179,10 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
   if (generate_scaled_mips) {
     texture->SetScaledMipGeneration(scaled_mip_filter);
   }
+  // Mips are blitted in formats[0], which a signed fetch reads as formats[1].
+  if (formats[1] != VK_FORMAT_UNDEFINED) {
+    texture->SetHasSharedSignedView();
+  }
   return texture;
 }
 
@@ -1209,6 +1213,7 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
     }
     load_mask &= ~GetLevelRangeMask(run_first, run_last);
   }
+  vulkan_texture.SetScaledMipsGenerated(generate_mask != 0);
   if (generate_mask) {
     GenerateScaledMips(vulkan_texture, generate_mask);
   }
