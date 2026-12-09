@@ -1150,6 +1150,7 @@ bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& transla
                   "Empty layout UID is assumed to be 0 because for bindful samplers, the "
                   "UID is their count");
     shader.SetSamplerBindingLayoutUserUID(shader.GetSamplerBindingsAfterTranslation().size());
+    shader.PublishBindingLayoutUserUIDs();
   }
 
   translation.MarkTranslated();

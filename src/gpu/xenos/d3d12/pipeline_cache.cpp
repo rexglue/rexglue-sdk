@@ -1214,6 +1214,7 @@ bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
     }
     shader.SetTextureBindingLayoutUserUID(texture_binding_layout_uid);
     shader.SetSamplerBindingLayoutUserUID(sampler_binding_layout_uid);
+    shader.PublishBindingLayoutUserUIDs();
   }
 
   const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();

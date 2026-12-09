@@ -13,6 +13,7 @@
 
 #include <cstdint>
 
+#include "gpu/xenos/pipeline/shader/once_publication.h"
 #include "gpu/xenos/pipeline/shader/spirv.h"
 #include <rex/xenos/state.h>
 #include "gpu/xenos/host/vulkan/vulkan_device.h"
@@ -42,12 +43,15 @@ class VulkanShader : public SPIRVShader {
   size_t GetTextureBindingLayoutUserUID() const { return texture_binding_layout_user_uid_; }
   size_t GetSamplerBindingLayoutUserUID() const { return sampler_binding_layout_user_uid_; }
   /**
-   * Reports whether the caller is the first to set up the binding layout identifiers.
-   * Modifications of one shader can be translated on different threads.
+   * Reports whether the caller is the first to set up the binding layout identifiers, otherwise
+   * waits until they are published. Modifications of one shader can be translated on different
+   * threads.
    */
-  bool EnterBindingLayoutUserUIDSetup() { return !binding_layout_user_uids_set_up_.test_and_set(); }
+  bool EnterBindingLayoutUserUIDSetup() { return binding_layout_user_uids_.EnterOrWait(); }
   void SetTextureBindingLayoutUserUID(size_t uid) { texture_binding_layout_user_uid_ = uid; }
   void SetSamplerBindingLayoutUserUID(size_t uid) { sampler_binding_layout_user_uid_ = uid; }
+  /** Call after the setters, as the other translations of the shader wait for it. */
+  void PublishBindingLayoutUserUIDs() { binding_layout_user_uids_.Publish(); }
 
  protected:
   std::unique_ptr<Translation> CreateTranslationInstance(u64 modification) override;
@@ -55,7 +59,7 @@ class VulkanShader : public SPIRVShader {
  private:
   const gpu::vulkan::VulkanDevice* vulkan_device_;
 
-  std::atomic_flag binding_layout_user_uids_set_up_;
+  OncePublication binding_layout_user_uids_;
   size_t texture_binding_layout_user_uid_ = 0;
   size_t sampler_binding_layout_user_uid_ = 0;
 };
