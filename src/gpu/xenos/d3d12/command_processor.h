@@ -356,11 +356,6 @@ class D3D12CommandProcessor : public CommandProcessor {
    * @param is_swap True to close the frame whether or not the submission closes.
    */
   bool EndSubmission(bool is_swap);
-  /**
-   * Reports whether ending the submission now costs no more delay than it saves, as unfinished
-   * pipeline creation requests must complete before submitting.
-   */
-  bool CanEndSubmissionImmediately() const;
   bool AwaitAllQueueOperationsCompletion() {
     CheckSubmissionFence(submission_current_);
     return submission_completed_ + 1 >= submission_current_;
