@@ -271,6 +271,21 @@ class DeferredCommandList {
     }
   }
 
+  void D3DResolveSubresourceRegion(ID3D12Resource* dst_resource, UINT dst_subresource, UINT dst_x,
+                                   UINT dst_y, ID3D12Resource* src_resource, UINT src_subresource,
+                                   DXGI_FORMAT format, D3D12_RESOLVE_MODE resolve_mode) {
+    auto& args = *reinterpret_cast<D3DResolveSubresourceRegionArguments*>(WriteCommand(
+        Command::kD3DResolveSubresourceRegion, sizeof(D3DResolveSubresourceRegionArguments)));
+    args.dst_resource = dst_resource;
+    args.dst_subresource = dst_subresource;
+    args.dst_x = dst_x;
+    args.dst_y = dst_y;
+    args.src_resource = src_resource;
+    args.src_subresource = src_subresource;
+    args.format = format;
+    args.resolve_mode = resolve_mode;
+  }
+
   void D3DOMSetStencilRef(UINT stencil_ref) {
     auto& arg = *reinterpret_cast<UINT*>(WriteCommand(Command::kD3DOMSetStencilRef, sizeof(UINT)));
     arg = stencil_ref;
@@ -509,6 +524,7 @@ class DeferredCommandList {
     kD3DOMSetBlendFactor,
     kD3DOMSetRenderTargets,
     kD3DOMSetStencilRef,
+    kD3DResolveSubresourceRegion,
     kD3DOMSetFrontAndBackStencilRef,
     kD3DRSSetDepthBias,
     kD3DResourceBarrier,
@@ -667,6 +683,18 @@ class DeferredCommandList {
   struct SetDescriptorHeapsArguments {
     ID3D12DescriptorHeap* cbv_srv_uav_descriptor_heap;
     ID3D12DescriptorHeap* sampler_descriptor_heap;
+  };
+
+  /** The whole source subresource, as no source rectangle is passed. */
+  struct D3DResolveSubresourceRegionArguments {
+    ID3D12Resource* dst_resource;
+    UINT dst_subresource;
+    UINT dst_x;
+    UINT dst_y;
+    ID3D12Resource* src_resource;
+    UINT src_subresource;
+    DXGI_FORMAT format;
+    D3D12_RESOLVE_MODE resolve_mode;
   };
 
   struct D3DSetSamplePositionsArguments {

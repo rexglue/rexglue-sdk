@@ -218,6 +218,14 @@ class D3D12CommandProcessor : public CommandProcessor {
   void SetStencilReference(u32 stencil_ref);
   void SetPrimitiveTopology(D3D12_PRIMITIVE_TOPOLOGY primitive_topology);
 
+  /**
+   * Programs the Xenos sample positions for render targets with the sample count, or the standard
+   * ones for 1x, when they are used. Pending barriers are submitted under the old positions first.
+   */
+  void UpdateSamplePositions(xenos::MSAASamples msaa_samples);
+  /** Whether render target views are rasterized at the Xenos sample positions. */
+  bool AreXenosSamplePositionsUsed() const { return xenos_sample_positions_used_; }
+
   /** Returns the GPU driver name text for the window title. */
   std::string GetWindowTitleText() const;
 
@@ -534,6 +542,9 @@ class D3D12CommandProcessor : public CommandProcessor {
   /** Bindless is much faster than bindful, where CopyDescriptorsSimple dominates UpdateBindings. */
   bool bindless_resources_used_ = false;
 
+  /** Needs programmable sample positions tier 1, without which they remove the device. */
+  bool xenos_sample_positions_used_ = false;
+
   std::unique_ptr<D3D12SharedMemory> shared_memory_;
 
   std::unique_ptr<D3D12RenderTargetCache> render_target_cache_;
@@ -804,6 +815,8 @@ class D3D12CommandProcessor : public CommandProcessor {
   D3D12_GPU_DESCRIPTOR_HANDLE gpu_handle_samplers_pixel_;
 
   D3D_PRIMITIVE_TOPOLOGY primitive_topology_;
+  /** Sample count the command list's sample positions are programmed for, 1x for the standard. */
+  xenos::MSAASamples current_sample_positions_ = xenos::MSAASamples::k1X;
 
   std::vector<draw_state::MemExportRange> memexport_ranges_;
   /** The vertex fetch and memexport ranges of a draw, requested in one call. */

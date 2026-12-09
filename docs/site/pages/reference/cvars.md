@@ -379,6 +379,7 @@ Compatibility and debugging switches. Leave these at the default. Change one onl
 | `gpu.d3d12.native_stencil_value_output_intel` | `bool` | `false` |  | Use native stencil value output on Intel graphics. |
 | `gpu.d3d12.render_target_path` | `string` | `""` | init only | How render targets are emulated, not a folder. `rtv` uses render target views and `rov` uses rasterizer ordered views. When empty, the driver uses rasterizer ordered views on an Intel adapter that supports them, and render target views on any other adapter. Any other value is refused. |
 | `gpu.d3d12.tiled_shared_memory` | `bool` | `true` | requires restart | Use tiled shared memory. |
+| `gpu.d3d12.sample_positions` | `bool` | `false` | init only | Rasterize 2x and 4x MSAA render target views at the sample positions of the console with programmable sample positions (tier 1 or higher). The host positions differ from the console ones, so depth that a game resolves from one sample and tests again can miss. Multisampled depth is decompressed in place before it is read. Off, or without support, the standard positions are used as before. Does not change `rov`. |
 | `gpu.d3d12.debug` | `bool` | `false` | init only | Enable the Direct3D 12 and DXGI debug layer. |
 | `gpu.d3d12.break_on_error` | `bool` | `false` |  | Break into the debugger on a Direct3D 12 validation error. |
 | `gpu.d3d12.break_on_warning` | `bool` | `false` |  | Break into the debugger on a Direct3D 12 validation warning. |

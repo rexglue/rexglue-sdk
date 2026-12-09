@@ -260,6 +260,13 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     u32 temporary_sort_index_ = 0;
   };
 
+  /**
+   * Transitions a render target. Depth is transitioned under its sample positions, and multisampled
+   * depth drawn at Xenos positions is decompressed in place before leaving DEPTH_WRITE, as shader
+   * reads may interpret compressed depth with the standard positions.
+   */
+  void TransitionRenderTarget(D3D12RenderTarget& render_target, D3D12_RESOURCE_STATES new_state);
+
   enum TransferCBVRegister : u8 {
     kTransferCBVRegisterStencilMask,
     kTransferCBVRegisterAddress,
