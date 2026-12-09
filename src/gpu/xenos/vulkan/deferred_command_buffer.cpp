@@ -143,6 +143,16 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
                                 rex::RoundUpPow2(sizeof(ArgsVkCopyBuffer), alignof(VkBufferCopy))));
       } break;
 
+      case Command::kVkBlitImage: {
+        auto& args = *reinterpret_cast<const ArgsVkBlitImage*>(stream);
+        dfn.vkCmdBlitImage(command_buffer, args.src_image, args.src_image_layout, args.dst_image,
+                           args.dst_image_layout, args.region_count,
+                           reinterpret_cast<const VkImageBlit*>(
+                               reinterpret_cast<const u8*>(stream) +
+                               rex::RoundUpPow2(sizeof(ArgsVkBlitImage), alignof(VkImageBlit))),
+                           args.filter);
+      } break;
+
       case Command::kVkCopyBufferToImage: {
         auto& args = *reinterpret_cast<const ArgsVkCopyBufferToImage*>(stream);
         dfn.vkCmdCopyBufferToImage(
