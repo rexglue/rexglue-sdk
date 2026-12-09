@@ -163,6 +163,8 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
       REX_VK_STRUCT_PROMOTED_EXTENSION(EXT_host_query_reset, 1, 2)
       // Predicates draws on visibility query results.
       REX_VK_STRUCT_EXTENSION(EXT_conditional_rendering)
+      // Exact depth bias in constant units on floating point depth buffers.
+      REX_VK_STRUCT_EXTENSION(EXT_depth_bias_control)
     }
     if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
       REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_spirv_1_4, 1, 2)

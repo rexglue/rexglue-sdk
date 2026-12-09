@@ -61,6 +61,7 @@ constexpr const char* kOtherRequested[] = {
     "VK_EXT_robustness2",
     "VK_EXT_host_query_reset",
     "VK_EXT_conditional_rendering",
+    "VK_EXT_depth_bias_control",
     "VK_KHR_spirv_1_4",
 };
 
@@ -140,6 +141,7 @@ void CheckOtherFlags(const DeviceRequest& request, const u32 api, const bool all
   CHECK(e.ext_EXT_custom_border_color == all);
   CHECK(e.ext_EXT_border_color_swizzle == all);
   CHECK(e.ext_EXT_robustness2 == all);
+  CHECK(e.ext_EXT_depth_bias_control == all);
   CHECK(e.ext_1_2_KHR_spirv_1_4 == (all || api >= kApi12));
   CHECK(e.ext_1_2_EXT_host_query_reset == (all || api >= kApi12));
   CHECK(e.ext_EXT_conditional_rendering == all);
@@ -193,6 +195,7 @@ REX_TEST_CASE("The other Vulkan device extension requests are unchanged", "[gpu]
       "VK_EXT_border_color_swizzle",
       "VK_EXT_robustness2",
       "VK_EXT_conditional_rendering",
+      "VK_EXT_depth_bias_control",
   };
   std::set<std::string> enabled_12 = enabled_13;
   enabled_12.insert({"VK_KHR_maintenance4", "VK_EXT_shader_demote_to_helper_invocation"});
@@ -309,4 +312,45 @@ REX_TEST_CASE("Missing optional Vulkan device extensions are listed", "[gpu][vul
   CHECK(listed(none_13, kDynamicRendering) == 0);
 
   CHECK(Resolve(MakeInput(kApi12), AllAvailable()).missing_extensions.empty());
+}
+
+REX_TEST_CASE("Vulkan depth bias control is requested only for GPU emulation with properties2",
+              "[gpu][vulkan]") {
+  constexpr const char* kDepthBiasControl = "VK_EXT_depth_bias_control";
+  for (const u32 api : {kApi11, kApi12, kApi13}) {
+    CAPTURE(VK_API_VERSION_MINOR(api));
+    const DeviceRequest request = Resolve(MakeInput(api), AllAvailable());
+    CHECK(CountEnabled(request, kDepthBiasControl) == 1);
+    CHECK(request.extensions.ext_EXT_depth_bias_control);
+
+    DeviceRequestInput no_emulation = MakeInput(api);
+    no_emulation.with_gpu_emulation = false;
+    const DeviceRequest presentation_only = Resolve(no_emulation, AllAvailable());
+    CHECK(CountEnabled(presentation_only, kDepthBiasControl) == 0);
+    CHECK_FALSE(presentation_only.extensions.ext_EXT_depth_bias_control);
+
+    DeviceRequestInput no_properties2 = MakeInput(api);
+    no_properties2.instance_properties2 = false;
+    const DeviceRequest no_features_query = Resolve(no_properties2, AllAvailable());
+    CHECK(CountEnabled(no_features_query, kDepthBiasControl) == 0);
+    CHECK_FALSE(no_features_query.extensions.ext_EXT_depth_bias_control);
+
+    const DeviceRequest absent = Resolve(MakeInput(api), {});
+    CHECK_FALSE(absent.extensions.ext_EXT_depth_bias_control);
+    CHECK(std::count(absent.missing_extensions.begin(), absent.missing_extensions.end(),
+                     kDepthBiasControl) == 1);
+  }
+}
+
+REX_TEST_CASE("Exact force UNORM Vulkan depth bias needs all three features", "[gpu][vulkan]") {
+  using Properties = rex::gpu::vulkan::VulkanDevice::Properties;
+  for (u32 bits = 0; bits < 8; ++bits) {
+    CAPTURE(bits);
+    Properties properties;
+    properties.depthBiasControl = (bits & 1) != 0;
+    properties.leastRepresentableValueForceUnormRepresentation = (bits & 2) != 0;
+    properties.depthBiasExact = (bits & 4) != 0;
+    CHECK(properties.SupportsExactForceUnormDepthBias() == (bits == 7));
+  }
+  CHECK_FALSE(Properties().SupportsExactForceUnormDepthBias());
 }
