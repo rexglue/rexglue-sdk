@@ -148,7 +148,10 @@ const VulkanTextureCache::HostFormatPair VulkanTextureCache::kBestHostFormats[64
      xenos::REXGPU_SWIZZLE_RRRR,
      true},
     // k_8_B
-    {{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}, xenos::REXGPU_SWIZZLE_RRRR},
+    {{kLoadShaderIndex8bpb, VK_FORMAT_R8_UNORM},
+     {kLoadShaderIndex8bpb, VK_FORMAT_R8_SNORM},
+     xenos::REXGPU_SWIZZLE_RRRR,
+     true},
     // k_8_8
     {{kLoadShaderIndex16bpb, VK_FORMAT_R8G8_UNORM},
      {kLoadShaderIndex16bpb, VK_FORMAT_R8G8_SNORM},
@@ -165,7 +168,10 @@ const VulkanTextureCache::HostFormatPair VulkanTextureCache::kBestHostFormats[64
     // k_16_16_EDRAM, not usable as a texture, has -32...32 range.
     {{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}, xenos::REXGPU_SWIZZLE_RGGG},
     // k_8_8_8_8_A
-    {{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}, xenos::REXGPU_SWIZZLE_RGBA},
+    {{kLoadShaderIndex32bpb, VK_FORMAT_R8G8B8A8_UNORM},
+     {kLoadShaderIndex32bpb, VK_FORMAT_R8G8B8A8_SNORM},
+     xenos::REXGPU_SWIZZLE_RGBA,
+     true},
     // k_4_4_4_4, components swapped in the load shader.
     {{kLoadShaderIndexRGBA4ToARGB4, VK_FORMAT_B4G4R4A4_UNORM_PACK16},
      {kLoadShaderIndexUnknown},
