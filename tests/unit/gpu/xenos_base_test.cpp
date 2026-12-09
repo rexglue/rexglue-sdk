@@ -1197,3 +1197,55 @@ REX_TEST_CASE_METHOD(Fixture,
   driver.DetachTitle();
   driver.Shutdown();
 }
+
+namespace {
+
+constexpr rex::u32 kVCounterRegister =
+    static_cast<rex::u32>(rex::xenos::Register::D1MODE_V_COUNTER);
+
+// Reads D1MODE_V_COUNTER for about a quarter second and returns every distinct value seen.
+std::vector<rex::u32> ReadVCounterValues(bool scanout, const rex::VideoMode& mode) {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.v_counter_scanout.Set(scanout));
+  rex::TitleInfo info;
+  info.video_mode = mode;
+  REQUIRE(driver.AttachTitle(info, title, title, title));
+
+  std::vector<rex::u32> values;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+  while (std::chrono::steady_clock::now() < deadline) {
+    const rex::u32 value = driver.ReadRegister(kVCounterRegister);
+    if (std::find(values.begin(), values.end(), value) == values.end()) {
+      values.push_back(value);
+    }
+    std::this_thread::yield();
+  }
+  driver.DetachTitle();
+  driver.Shutdown();
+  return values;
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(Fixture, "D1MODE_V_COUNTER reads the first blank line by default",
+                     "[gpu][xenos][vblank]") {
+  const std::vector<rex::u32> values = ReadVCounterValues(false, rex::VideoMode{});
+  CHECK(values == std::vector<rex::u32>{720});
+}
+
+REX_TEST_CASE_METHOD(Fixture, "D1MODE_V_COUNTER runs through the frame with scanout",
+                     "[gpu][xenos][vblank]") {
+  const rex::VideoMode mode{720, 576, 50.0f};
+  const std::vector<rex::u32> values = ReadVCounterValues(true, mode);
+  CAPTURE(values);
+  for (const rex::u32 value : values) {
+    CHECK(value < 625);
+  }
+  // Twelve frames pass at 50 Hz; reads land on many lines, active and blank.
+  CHECK(values.size() > 20);
+  CHECK(std::any_of(values.begin(), values.end(), [](rex::u32 v) { return v < 576; }));
+}

@@ -113,6 +113,9 @@ class XenosSettings : public SettingOwner {
               "1 every time");
   REX_SETTING(bool, cp_counter_vblank_only, false,
               "Advance the command processor counter only on vblank, not also on each swap");
+  REX_SETTING(bool, v_counter_scanout, false,
+              "Advance the D1MODE_V_COUNTER display line through each frame from the vblank "
+              "timing, instead of always reading the first blank line");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");

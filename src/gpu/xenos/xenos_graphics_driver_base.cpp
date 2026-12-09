@@ -153,6 +153,8 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
   }
   command_processor_->SetDesiredSwapPostEffect(ParseSwapPostEffect(swap_post_effect.Get()));
 
+  last_vblank_tick_.store(0, std::memory_order_relaxed);
+  vblank_interval_ticks_.store(0, std::memory_order_relaxed);
   vsync_worker_running_ = true;
   auto thread = guest_interrupts_->StartHostThread("GPU VSync", [this](const std::stop_token&) {
     f64 refresh_rate_hz = std::max(1.0, static_cast<f64>(title_info_.video_mode.refresh_rate));
@@ -171,6 +173,7 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
               : no_vsync_interval_ticks;
       ApplyVblankInterval(Clock::QueryGuestTickCount(), last_frame_time, scheduled_interval,
                           interval_ticks);
+      vblank_interval_ticks_.store(interval_ticks, std::memory_order_relaxed);
       DeliverVblanks(
           Clock::QueryGuestTickCount(), last_frame_time, interval_ticks, kMaxVblankCatchUp,
           [this] { MarkVblank(); }, [this] { return vsync_worker_running_.load(); });
@@ -233,6 +236,10 @@ void XenosGraphicsDriverBase::OnHostGPULossFromAnyThread([[maybe_unused]] bool i
 u32 XenosGraphicsDriverBase::ReadRegister(u32 r) {
   if (physical_memory_ == nullptr) {
     return 0;
+  }
+
+  if (r == static_cast<u32>(xenos::Register::D1MODE_V_COUNTER) && v_counter_scanout.Get()) {
+    return ReadVCounter();
   }
 
   if (const auto fixed = xenos::ReadFixedRegister(r, title_info_.video_mode)) {
@@ -299,11 +306,23 @@ void XenosGraphicsDriverBase::DispatchInterruptCallback(u32 source, u32 cpu) {
 }
 
 void XenosGraphicsDriverBase::MarkVblank() {
+  last_vblank_tick_.store(Clock::QueryGuestTickCount(), std::memory_order_release);
   if (command_processor_) {
     command_processor_->IncrementCounter();
   }
 
   DispatchInterruptCallback(0, 2);
+}
+
+u32 XenosGraphicsDriverBase::ReadVCounter() const {
+  const u32 active_lines = std::min(title_info_.video_mode.height, xenos::kViewportLimit);
+  const u64 last = last_vblank_tick_.load(std::memory_order_acquire);
+  const u64 interval = vblank_interval_ticks_.load(std::memory_order_relaxed);
+  if (last == 0 || interval == 0) {
+    return active_lines;
+  }
+  const u64 now = Clock::QueryGuestTickCount();
+  return GetVCounter(now > last ? now - last : 0, interval, active_lines);
 }
 
 void XenosGraphicsDriverBase::ClearCaches() {
