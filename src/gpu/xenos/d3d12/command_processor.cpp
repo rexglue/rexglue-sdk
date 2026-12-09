@@ -2989,9 +2989,9 @@ void D3D12CommandProcessor::IssueDrawMemexportReadbackChangedBytes(u32 total_siz
     return;
   }
   auto apply_slot = [&](u32 index) {
-    REX_PERF_ADD("memexport_readback_changed_bytes",
-                 WriteMemexportChangedBytes(static_cast<const u8*>(readback.mapped_data[index]),
-                                            total_size));
+    [[maybe_unused]] const u32 written =
+        WriteMemexportChangedBytes(static_cast<const u8*>(readback.mapped_data[index]), total_size);
+    REX_PERF_ADD("memexport_readback_changed_bytes", written);
     readback.applied[index] = true;
   };
   if (plan.apply_previous) {

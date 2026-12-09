@@ -4303,9 +4303,9 @@ void VulkanCommandProcessor::IssueDrawMemexportReadbackChangedBytes(u32 total_si
     readback_memory_range.offset = 0;
     readback_memory_range.size = VK_WHOLE_SIZE;
     dfn.vkInvalidateMappedMemoryRanges(device, 1, &readback_memory_range);
-    REX_PERF_ADD("memexport_readback_changed_bytes",
-                 WriteMemexportChangedBytes(static_cast<const u8*>(readback.mapped_data[index]),
-                                            total_size));
+    [[maybe_unused]] const u32 written =
+        WriteMemexportChangedBytes(static_cast<const u8*>(readback.mapped_data[index]), total_size);
+    REX_PERF_ADD("memexport_readback_changed_bytes", written);
     readback.applied[index] = true;
   };
   if (plan.apply_previous) {
