@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -135,6 +136,77 @@ constexpr ResolveReadPlan PlanResolveRead(ReadbackResolveMode mode, const SlotVi
 /** True when a copy into a slot must wait for the slot's previous GPU write. */
 constexpr bool SlotWriteNeedsOrdering(u64 submission_written) {
   return submission_written != 0;
+}
+
+/** Largest memexport readback total whose slot also holds a snapshot from before the draw. */
+inline constexpr u32 kMaxChangedBytesReadbackSize = 256u * 1024u * 1024u;
+
+/** True when a memexport readback of total_size bytes can keep a snapshot next to the output. */
+constexpr bool CanReadBackChangedBytes(u32 total_size) {
+  return total_size != 0 && total_size <= kMaxChangedBytesReadbackSize;
+}
+
+/** Bytes a changed bytes slot holds: the snapshot, then the output at offset total_size. */
+constexpr u32 GetChangedBytesSlotSize(u32 total_size) {
+  return total_size * 2;
+}
+
+/** Keeps changed bytes slots apart from whole copy slots of the same ranges. */
+constexpr u64 GetChangedBytesReadbackKey(u64 key) {
+  return key | (u64{1} << 63);
+}
+
+/**
+ * Copies the bytes of output that differ from snapshot into dest and leaves the others, which the
+ * CPU may have written since the snapshot. Returns the number of bytes written.
+ */
+inline u32 CopyChangedBytes(u8* dest, const u8* snapshot, const u8* output, u32 length) {
+  u32 written = 0;
+  u32 i = 0;
+  for (; i + 8 <= length; i += 8) {
+    u64 snapshot_bytes, output_bytes;
+    std::memcpy(&snapshot_bytes, snapshot + i, sizeof(u64));
+    std::memcpy(&output_bytes, output + i, sizeof(u64));
+    if (snapshot_bytes == output_bytes) {
+      continue;
+    }
+    for (u32 j = i; j < i + 8; ++j) {
+      if (output[j] != snapshot[j]) {
+        dest[j] = output[j];
+        ++written;
+      }
+    }
+  }
+  for (; i < length; ++i) {
+    if (output[i] != snapshot[i]) {
+      dest[i] = output[i];
+      ++written;
+    }
+  }
+  return written;
+}
+
+/** What a changed bytes memexport readback does after the draw's output copy is recorded. */
+struct ChangedBytesReadPlan {
+  /** Write the changes in the other slot, from an earlier draw, first. */
+  bool apply_previous = false;
+  /** Await all queue operations, then write the changes of this draw. */
+  bool await_and_apply_written = false;
+};
+
+/**
+ * Plans a changed bytes readback. Fast writes the previous draw's changes once its copy completed
+ * and leaves this draw's for the next one. Full, or fast without a completed previous slot, awaits
+ * and writes this draw's changes, after any previous ones not yet written, so none are lost.
+ */
+constexpr ChangedBytesReadPlan PlanChangedBytesRead(bool fast, const SlotView& previous,
+                                                    bool previous_applied, u32 slot_length,
+                                                    u64 submission_completed) {
+  const bool previous_unapplied = SlotHoldsWrite(previous, slot_length) && !previous_applied;
+  if (fast && IsSlotReadable(previous, slot_length, submission_completed)) {
+    return {previous_unapplied, false};
+  }
+  return {previous_unapplied, true};
 }
 
 struct EvictionCandidate {
