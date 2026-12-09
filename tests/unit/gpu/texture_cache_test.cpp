@@ -222,6 +222,51 @@ REX_TEST_CASE_METHOD(
 }
 
 REX_TEST_CASE_METHOD(Fixture,
+                     "An active binding key goes stale when a scaled resolve switches the texture",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  SetTextureFetches(registers, 1);
+  TestTextureCache cache(registers, settings, shared, 2, 2);
+  cache.scaled_resolve_supported = true;
+  const rex::u32 texture_bytes = TextureBytes(cache, registers);
+
+  TestTextureCache::ActiveTextureBindingKey unbound;
+  cache.GetActiveTextureBindingKey(0, unbound);
+  CHECK_FALSE(unbound.key.is_valid);
+  CHECK(cache.IsActiveTextureBindingKeyUpToDate(0, unbound));
+
+  cache.RequestTextures(1);
+  CHECK_FALSE(cache.IsActiveTextureBindingKeyUpToDate(0, unbound));
+  TestTextureCache::ActiveTextureBindingKey unscaled;
+  cache.GetActiveTextureBindingKey(0, unscaled);
+  REQUIRE(unscaled.texture == cache.BoundTexture(0));
+  cache.RequestTextures(1);
+  CHECK(cache.IsActiveTextureBindingKeyUpToDate(0, unscaled));
+
+  // The guest key, swizzle and signs stay the same; only the texture changes.
+  cache.MarkRangeAsResolved(TextureAddress(0), texture_bytes);
+  cache.RequestTextures(1);
+  TestTextureCache::ActiveTextureBindingKey scaled;
+  cache.GetActiveTextureBindingKey(0, scaled);
+  REQUIRE(scaled.texture != unscaled.texture);
+  CHECK(scaled.key == unscaled.key);
+  CHECK(scaled.host_swizzle == unscaled.host_swizzle);
+  CHECK(scaled.swizzled_signs == unscaled.swizzled_signs);
+  CHECK_FALSE(cache.IsActiveTextureBindingKeyUpToDate(0, unscaled));
+  CHECK(cache.IsActiveTextureBindingKeyUpToDate(0, scaled));
+
+  WriteFromCpu(shared, TextureAddress(0), texture_bytes);
+  cache.RequestTextures(1);
+  REQUIRE(cache.BoundTexture(0) == unscaled.texture);
+  CHECK_FALSE(cache.IsActiveTextureBindingKeyUpToDate(0, scaled));
+  CHECK(cache.IsActiveTextureBindingKeyUpToDate(0, unscaled));
+}
+
+REX_TEST_CASE_METHOD(Fixture,
                      "A scaled texture generates the mips no resolve wrote only when set to",
                      "[gpu][texture_cache][resolution_scale]") {
   XenosOwner settings;
