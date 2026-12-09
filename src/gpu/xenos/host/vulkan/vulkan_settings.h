@@ -42,6 +42,9 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(i32, pipeline_creation_threads, -1,
               "Number of pipeline creation threads for async pipeline creation, -1 for auto",
               Range{-1, 32}, kRequiresRestart);
+  REX_SETTING(bool, async_shader_translation, false,
+              "Translate the shaders of a new pipeline on the pipeline creation threads, skipping "
+              "its draws until the pipeline exists. Needs gpu.xenos.async_shader_compilation");
   REX_SETTING(bool, tessellation_wireframe, false, "Render tessellation as wireframe");
   REX_SETTING(bool, force_expand_point_sprites_in_vs, false,
               "Force point sprite expansion in the vertex shader, even when geometry shaders are "

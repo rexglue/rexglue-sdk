@@ -36,6 +36,7 @@
 
 #include "gpu/xenos/async_pipeline_creation.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "gpu/xenos/pipeline/shader/translation_claims.h"
 #include "gpu/xenos/pipeline_creation_queue.h"
 #include <rex/hash.h>
 #include <rex/platform.h>
@@ -97,18 +98,22 @@ class VulkanPipelineCache {
       const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
       xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const;
 
+  /**
+   * With translation_deferred_out, shaders not yet translated may be left to the pipeline creation
+   * threads (gpu.vulkan.async_shader_translation). A deferred draw must be skipped, and passes
+   * true to ConfigurePipeline.
+   */
   bool TranslateShaders(VulkanShader::VulkanTranslation* vertex_shader,
-                        VulkanShader::VulkanTranslation* pixel_shader);
-  bool ConfigurePipeline(VulkanShader::VulkanTranslation* vertex_shader,
-                         VulkanShader::VulkanTranslation* pixel_shader,
-                         const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-                         xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                         u32 normalized_color_mask,
-                         VulkanRenderTargetCache::RenderPassKey render_pass_key,
-                         VkPipeline& pipeline_out,
-                         const IPipelineLayoutProvider*& pipeline_layout_out,
-                         void** pipeline_handle_out = nullptr, bool skip_allowed = true);
-  /** Waits until the creation threads have created every queued pipeline. */
+                        VulkanShader::VulkanTranslation* pixel_shader,
+                        bool* translation_deferred_out = nullptr);
+  bool ConfigurePipeline(
+      VulkanShader::VulkanTranslation* vertex_shader, VulkanShader::VulkanTranslation* pixel_shader,
+      const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+      xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
+      VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
+      const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr,
+      bool translation_deferred = false, bool skip_allowed = true);
+  /** Waits until the creation and warm-up threads have created every queued pipeline. */
   void AwaitPipelineCreation();
   /** Pending pipelines a draw that could not be skipped created or waited for. */
   u64 GetDrawPipelineAwaitCount() const { return draw_pipeline_awaits_; }
@@ -264,8 +269,10 @@ class VulkanPipelineCache {
     u8 priority = 0;
     std::pair<const PipelineDescription, Pipeline>* pipeline = nullptr;
     const IPipelineLayoutProvider* pipeline_layout = nullptr;
-    const VulkanShader::VulkanTranslation* vertex_shader = nullptr;
-    const VulkanShader::VulkanTranslation* pixel_shader = nullptr;
+    VulkanShader::VulkanTranslation* vertex_shader = nullptr;
+    VulkanShader::VulkanTranslation* pixel_shader = nullptr;
+    /** The creation thread translates the shaders and picks the pipeline layout. */
+    bool translate_shaders = false;
     VkShaderModule tessellation_vertex_shader = VK_NULL_HANDLE;
     VkShaderModule tessellation_control_shader = VK_NULL_HANDLE;
     u32 tessellation_patch_control_points = 0;
@@ -349,10 +356,23 @@ class VulkanPipelineCache {
   VkShaderModule GetTessellationControlShader(Shader::HostVertexShaderType host_vertex_shader_type,
                                               xenos::TessellationMode tessellation_mode);
   VkShaderModule GetGeometryShader(GeometryShaderKey key);
+  /** With translation_deferred, untranslated shaders are left to a creation thread. */
   bool TryGetPipelineCreationArgumentsForDescription(
       const PipelineDescription& description,
       std::pair<const PipelineDescription, Pipeline>* pipeline,
-      PipelineCreationArguments& creation_arguments);
+      PipelineCreationArguments& creation_arguments, bool translation_deferred = false);
+  /** The shaders must be translated and valid. */
+  const IPipelineLayoutProvider* GetPipelineLayoutForShaders(
+      const VulkanShader::VulkanTranslation* vertex_shader,
+      const VulkanShader::VulkanTranslation* pixel_shader);
+  /** Marks the pipeline pending and queues it for a creation thread. */
+  void QueuePipelineCreation(const PipelineCreationArguments& creation_arguments);
+  /** Translates under a claim on the shader. Returns whether the translation is valid. */
+  bool TranslateClaimed(SPIRVShaderTranslator& translator,
+                        VulkanShader::VulkanTranslation& translation);
+  /** Translates deferred shaders and picks the pipeline layout on a creation thread. */
+  bool PrepareDeferredCreation(PipelineCreationArguments& creation_arguments,
+                               SPIRVShaderTranslator& translator);
 
   /**
    * Creates the pipeline. Callable from creation threads once the shaders are translated and the
@@ -375,6 +395,8 @@ class VulkanPipelineCache {
 
   string::StringBuffer ucode_disasm_buffer_;
   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;
+  /** Draw and creation threads translate through it. */
+  ShaderTranslationClaims translation_claims_;
 
   struct LayoutUID {
     size_t uid;

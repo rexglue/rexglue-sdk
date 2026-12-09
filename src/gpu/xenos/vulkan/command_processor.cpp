@@ -3558,6 +3558,17 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                draw_state::AreMemExportRangesComplete(regs, *pixel_shader))));
 
   FlushDeferredMemexportBeforeGuestRead(index_buffer_info);
+  // A skipped draw would add nothing to the occlusion query measuring it.
+  const bool skip_allowed =
+      MaySkipDrawForPendingPipeline(zpd_lifecycle_, GetXenosSettings().zpd_query_lifecycle.Get(),
+                                    GetXenosSettings().zpd_await_pending_pipelines.Get());
+  // Shaders left to a creation thread: the draw is skipped, so samplers and textures are not set
+  // up. Not for a draw that must not be skipped.
+  const bool shader_translation_deferral_allowed =
+      skip_allowed &&
+      draw_state::IsAsyncPipelineCreationAllowed(*vertex_shader, pixel_shader,
+                                                 GetXenosSettings().async_memexport_sync.Get());
+  bool shader_translation_deferred = false;
 
   // 2 iterations because awaiting a submission on sampler overflow invalidates earlier updates.
   for (u32 i = 0; i < 2; ++i) {
@@ -3603,8 +3614,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         pixel_shader ? static_cast<VulkanShader::VulkanTranslation*>(
                            pixel_shader->GetOrCreateTranslation(pixel_shader_modification.value))
                      : nullptr;
-    if (!pipeline_cache_->TranslateShaders(vertex_shader_translation, pixel_shader_translation)) {
+    if (!pipeline_cache_->TranslateShaders(
+            vertex_shader_translation, pixel_shader_translation,
+            (i || !shader_translation_deferral_allowed) ? nullptr : &shader_translation_deferred)) {
       return draw_fail("shader_translation");
+    }
+    if (shader_translation_deferred) {
+      break;
     }
 
     // Sampler bindings do not depend on the shader modification, so they repeat on iteration 2.
@@ -3671,10 +3687,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                    : 0;
 
   // Textures update before most other work because samplers depend on them.
-  u32 used_texture_mask =
-      vertex_shader->GetUsedTextureMaskAfterTranslation() |
-      (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
-  texture_cache_->RequestTextures(used_texture_mask);
+  u32 used_texture_mask = 0;
+  if (!shader_translation_deferred) {
+    used_texture_mask =
+        vertex_shader->GetUsedTextureMaskAfterTranslation() |
+        (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
+    texture_cache_->RequestTextures(used_texture_mask);
+  }
 
   const VulkanPipelineCache::IPipelineLayoutProvider* pipeline_layout_provider;
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
@@ -3685,16 +3704,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   // The pipeline needs the render target cache render pass and translates the shaders.
   VkPipeline pipeline;
   void* pipeline_handle = nullptr;
-  // A skipped draw would add nothing to the occlusion query measuring it.
-  const bool skip_allowed =
-      MaySkipDrawForPendingPipeline(zpd_lifecycle_, GetXenosSettings().zpd_query_lifecycle.Get(),
-                                    GetXenosSettings().zpd_await_pending_pipelines.Get());
   const u64 pipeline_awaits = pipeline_cache_->GetDrawPipelineAwaitCount();
   if (!pipeline_cache_->ConfigurePipeline(
           vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
           normalized_depth_control, normalized_color_mask,
           render_target_cache_->GetLastUpdateRenderPassKey(), pipeline, pipeline_layout_provider,
-          &pipeline_handle, skip_allowed)) {
+          &pipeline_handle, shader_translation_deferred, skip_allowed)) {
     return draw_fail("configure_pipeline");
   }
   // A memexport draw may also await its pipeline outside a query.
@@ -3705,7 +3720,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   // Reload the handle state to see creation that finished or failed since configuration.
   pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
                                                 &pipeline_is_placeholder);
-  if (pipeline_is_placeholder) {
+  // A deferred draw stays skipped even if its pipeline was created since, as it set up no samplers.
+  if (pipeline_is_placeholder || shader_translation_deferred) {
     REX_PERF_INC("async_placeholder_draws_skipped");
     frame_used_async_placeholder_pipeline_ = true;
     return true;

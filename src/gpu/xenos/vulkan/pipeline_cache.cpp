@@ -779,17 +779,40 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
 }
 
 bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vertex_shader,
-                                           VulkanShader::VulkanTranslation* pixel_shader) {
+                                           VulkanShader::VulkanTranslation* pixel_shader,
+                                           bool* translation_deferred_out) {
   // Edge flags are unsupported for polygon primitives.
   REX_ASSERT(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
                  xenos::VertexShaderExportMode::kPosition2VectorsEdge &&
              register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
                  xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
   REX_ASSERT(!(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx));
+  if (translation_deferred_out) {
+    *translation_deferred_out = false;
+    // Read once: the draw is skipped on this snapshot even if a creation thread finishes now.
+    bool vertex_shader_translated = vertex_shader->IsTranslated();
+    bool pixel_shader_translated = !pixel_shader || pixel_shader->IsTranslated();
+    if (ShouldDeferShaderTranslation(
+            command_processor_.GetVulkanSettings().async_shader_translation.Get(),
+            command_processor_.GetXenosSettings().async_shader_compilation.Get(),
+            !creation_threads_.empty(), pixel_shader != nullptr, vertex_shader_translated,
+            pixel_shader_translated)) {
+      if ((vertex_shader_translated && !vertex_shader->IsValid()) ||
+          (pixel_shader_translated && !pixel_shader->IsValid())) {
+        return false;
+      }
+      vertex_shader->GetShader().AnalyzeUcode(
+          ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+      pixel_shader->GetShader().AnalyzeUcode(
+          ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+      *translation_deferred_out = true;
+      return true;
+    }
+  }
   if (!vertex_shader->IsTranslated()) {
     vertex_shader->GetShader().AnalyzeUcode(
         ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
-    if (!TranslateAnalyzedShader(*shader_translator_, *vertex_shader)) {
+    if (!TranslateClaimed(*shader_translator_, *vertex_shader)) {
       REXGPU_FAIL(false, "Failed to translate the vertex shader!");
     }
   }
@@ -800,7 +823,7 @@ bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vert
     if (!pixel_shader->IsTranslated()) {
       pixel_shader->GetShader().AnalyzeUcode(
           ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
-      if (!TranslateAnalyzedShader(*shader_translator_, *pixel_shader)) {
+      if (!TranslateClaimed(*shader_translator_, *pixel_shader)) {
         REXGPU_FAIL(false, "Failed to translate the pixel shader!");
       }
     }
@@ -811,16 +834,24 @@ bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vert
   return true;
 }
 
+bool VulkanPipelineCache::TranslateClaimed(SPIRVShaderTranslator& translator,
+                                           VulkanShader::VulkanTranslation& translation) {
+  translation_claims_.TranslateOnce(&translation.GetShader(), translation,
+                                    [&] { TranslateAnalyzedShader(translator, translation); });
+  return translation.IsTranslated() && translation.IsValid();
+}
+
 bool VulkanPipelineCache::ConfigurePipeline(
     VulkanShader::VulkanTranslation* vertex_shader, VulkanShader::VulkanTranslation* pixel_shader,
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
     VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
     const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out,
-    bool skip_allowed) {
+    bool translation_deferred, bool skip_allowed) {
   REX_PROFILE_SCOPE("gpu");
 
-  if (!TranslateShaders(vertex_shader, pixel_shader)) {
+  REX_ASSERT(!translation_deferred || pixel_shader != nullptr);
+  if (!translation_deferred && !TranslateShaders(vertex_shader, pixel_shader)) {
     return false;
   }
   if (storage_.shader_file.is_open() &&
@@ -879,7 +910,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
     VkPipeline last_pipeline = last_pipeline_->second.pipeline.load(std::memory_order_acquire);
     const IPipelineLayoutProvider* last_pipeline_layout =
         last_pipeline_->second.pipeline_layout.load(std::memory_order_acquire);
-    if ((last_pipeline != VK_NULL_HANDLE || last_pending) && last_pipeline_layout != nullptr) {
+    // A pending pipeline has no layout yet when a creation thread translates its shaders.
+    if (last_pending || (last_pipeline != VK_NULL_HANDLE && last_pipeline_layout != nullptr)) {
       pipeline_out = last_pipeline;
       pipeline_layout_out = last_pipeline_layout;
       if (pipeline_handle_out) {
@@ -889,9 +921,12 @@ bool VulkanPipelineCache::ConfigurePipeline(
     }
   }
 
+  // A deferred translation is created asynchronously even if the setting changed since.
+  // Nothing is skipped while the storage warm-up runs, so new pipelines are created here then.
   // A draw that cannot be skipped creates its pipeline now.
-  bool use_async = xenos_settings.async_shader_compilation.Get() && !creation_threads_.empty() &&
-                   pixel_shader && skip_allowed && async_allowed;
+  bool use_async = translation_deferred ||
+                   (xenos_settings.async_shader_compilation.Get() && !creation_threads_.empty() &&
+                    pixel_shader && !IsStorageWarmUpRunning() && skip_allowed && async_allowed);
   u8 async_priority = pipeline_priority::kPriorityLowest;
   if (use_async) {
     u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);
@@ -912,12 +947,22 @@ bool VulkanPipelineCache::ConfigurePipeline(
     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
     if (!pending && found_pipeline == VK_NULL_HANDLE) {
       PipelineCreationArguments creation_arguments;
-      if (!TryGetPipelineCreationArgumentsForDescription(description, &*it, creation_arguments) ||
-          !CreatePipeline(creation_arguments)) {
+      if (!TryGetPipelineCreationArgumentsForDescription(description, &*it, creation_arguments,
+                                                         translation_deferred)) {
         return false;
       }
-      REX_PERF_INC("pipelines_created_on_gpu_thread");
-      found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+      if (translation_deferred) {
+        // Untranslated shaders cannot be created here, a creation thread retries.
+        creation_arguments.priority = async_priority;
+        QueuePipelineCreation(creation_arguments);
+        pending = true;
+      } else {
+        if (!CreatePipeline(creation_arguments)) {
+          return false;
+        }
+        REX_PERF_INC("pipelines_created_on_gpu_thread");
+        found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+      }
     }
     const IPipelineLayoutProvider* found_pipeline_layout =
         it->second.pipeline_layout.load(std::memory_order_acquire);
@@ -927,30 +972,21 @@ bool VulkanPipelineCache::ConfigurePipeline(
     if (pipeline_handle_out) {
       *pipeline_handle_out = &it->second;
     }
-    return pipeline_layout_out != nullptr && (pipeline_out != VK_NULL_HANDLE || pending);
+    return pending || (pipeline_out != VK_NULL_HANDLE && pipeline_layout_out != nullptr);
   }
 
   REX_PERF_INC("pipeline_cache_misses");
   auto& pipeline = *pipelines_.emplace(description, Pipeline()).first;
   PipelineCreationArguments creation_arguments_real;
-  if (!TryGetPipelineCreationArgumentsForDescription(description, &pipeline,
-                                                     creation_arguments_real)) {
+  if (!TryGetPipelineCreationArgumentsForDescription(
+          description, &pipeline, creation_arguments_real, translation_deferred)) {
     pipelines_.erase(description);
     return false;
   }
 
   if (use_async) {
     creation_arguments_real.priority = async_priority;
-    // Draws are skipped until a creation thread creates the pipeline.
-    pipeline.second.pipeline_layout.store(creation_arguments_real.pipeline_layout,
-                                          std::memory_order_release);
-    pipeline.second.is_placeholder.store(true, std::memory_order_release);
-    pipeline.second.creation.MarkQueued();
-    {
-      std::lock_guard<std::mutex> lock(creation_request_lock_);
-      creation_queue_.push(creation_arguments_real);
-    }
-    creation_request_cond_.notify_one();
+    QueuePipelineCreation(creation_arguments_real);
   } else {
     if (!CreatePipeline(creation_arguments_real)) {
       pipelines_.erase(description);
@@ -977,7 +1013,21 @@ bool VulkanPipelineCache::ConfigurePipeline(
   if (pipeline_handle_out) {
     *pipeline_handle_out = &pipeline.second;
   }
-  return pipeline_layout_out != nullptr && (pipeline_out != VK_NULL_HANDLE || use_async);
+  return use_async || (pipeline_out != VK_NULL_HANDLE && pipeline_layout_out != nullptr);
+}
+
+void VulkanPipelineCache::QueuePipelineCreation(
+    const PipelineCreationArguments& creation_arguments) {
+  // Draws are skipped until a creation thread creates the pipeline. The layout is null while the
+  // creation thread still has to translate the shaders.
+  Pipeline& pipeline = creation_arguments.pipeline->second;
+  pipeline.pipeline_layout.store(creation_arguments.pipeline_layout, std::memory_order_release);
+  pipeline.is_placeholder.store(true, std::memory_order_release);
+  {
+    std::lock_guard<std::mutex> lock(creation_request_lock_);
+    creation_queue_.push(creation_arguments);
+  }
+  creation_request_cond_.notify_one();
 }
 
 void VulkanPipelineCache::AwaitPipelineCreation() {
@@ -2524,7 +2574,7 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
 bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
     const PipelineDescription& description,
     std::pair<const PipelineDescription, Pipeline>* pipeline,
-    PipelineCreationArguments& creation_arguments) {
+    PipelineCreationArguments& creation_arguments, bool translation_deferred) {
   auto fail = [&](const char* reason) {
     REXGPU_FAIL(false,
                 "VulkanPipelineCache: TryGetPipelineCreationArgumentsForDescription "
@@ -2549,7 +2599,11 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
   }
   auto* vertex_shader = static_cast<VulkanShader::VulkanTranslation*>(
       vertex_shader_it->second->GetTranslation(description.vertex_shader_modification));
-  if (!vertex_shader || !vertex_shader->IsTranslated() || !vertex_shader->IsValid()) {
+  // A deferred translation is checked by the creation thread once it is done.
+  auto translation_usable = [translation_deferred](const VulkanShader::VulkanTranslation* t) {
+    return t && (t->IsTranslated() ? t->IsValid() : translation_deferred);
+  };
+  if (!translation_usable(vertex_shader)) {
     return fail("vertex_shader_translation_missing_or_invalid");
   }
   SPIRVShaderTranslator::Modification vertex_shader_modification(
@@ -2566,7 +2620,7 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
     }
     pixel_shader = static_cast<VulkanShader::VulkanTranslation*>(
         pixel_shader_it->second->GetTranslation(description.pixel_shader_modification));
-    if (!pixel_shader || !pixel_shader->IsTranslated() || !pixel_shader->IsValid()) {
+    if (!translation_usable(pixel_shader)) {
       return fail("pixel_shader_translation_missing_or_invalid");
     }
   }
@@ -2619,34 +2673,64 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
     }
   }
 
-  const IPipelineLayoutProvider* pipeline_layout = command_processor_.GetPipelineLayout(
-      pixel_shader ? static_cast<const VulkanShader&>(pixel_shader->GetShader())
-                         .GetTextureBindingsAfterTranslation()
-                         .size()
-                   : 0,
-      pixel_shader ? static_cast<const VulkanShader&>(pixel_shader->GetShader())
-                         .GetSamplerBindingsAfterTranslation()
-                         .size()
-                   : 0,
-      static_cast<const VulkanShader&>(vertex_shader->GetShader())
-          .GetTextureBindingsAfterTranslation()
-          .size(),
-      static_cast<const VulkanShader&>(vertex_shader->GetShader())
-          .GetSamplerBindingsAfterTranslation()
-          .size());
-  if (!pipeline_layout) {
-    return fail("pipeline_layout_unavailable");
+  // The bindings of a deferred translation are unknown until the creation thread translates it.
+  const IPipelineLayoutProvider* pipeline_layout = nullptr;
+  if (!translation_deferred) {
+    pipeline_layout = GetPipelineLayoutForShaders(vertex_shader, pixel_shader);
+    if (!pipeline_layout) {
+      return fail("pipeline_layout_unavailable");
+    }
   }
 
   creation_arguments.pipeline = pipeline;
   creation_arguments.pipeline_layout = pipeline_layout;
   creation_arguments.vertex_shader = vertex_shader;
   creation_arguments.pixel_shader = pixel_shader;
+  creation_arguments.translate_shaders = translation_deferred;
   creation_arguments.tessellation_vertex_shader = tessellation_vertex_shader;
   creation_arguments.tessellation_control_shader = tessellation_control_shader;
   creation_arguments.tessellation_patch_control_points = tessellation_patch_control_points;
   creation_arguments.geometry_shader = geometry_shader;
   creation_arguments.render_pass = render_pass;
+  return true;
+}
+
+const VulkanPipelineCache::IPipelineLayoutProvider*
+VulkanPipelineCache::GetPipelineLayoutForShaders(
+    const VulkanShader::VulkanTranslation* vertex_shader,
+    const VulkanShader::VulkanTranslation* pixel_shader) {
+  const auto& vertex = static_cast<const VulkanShader&>(vertex_shader->GetShader());
+  const auto* pixel =
+      pixel_shader ? &static_cast<const VulkanShader&>(pixel_shader->GetShader()) : nullptr;
+  return command_processor_.GetPipelineLayout(
+      pixel ? pixel->GetTextureBindingsAfterTranslation().size() : 0,
+      pixel ? pixel->GetSamplerBindingsAfterTranslation().size() : 0,
+      vertex.GetTextureBindingsAfterTranslation().size(),
+      vertex.GetSamplerBindingsAfterTranslation().size());
+}
+
+bool VulkanPipelineCache::PrepareDeferredCreation(PipelineCreationArguments& creation_arguments,
+                                                  SPIRVShaderTranslator& translator) {
+  REX_ASSERT(creation_arguments.vertex_shader->GetShader().IsUcodeAnalyzed());
+  if (!TranslateClaimed(translator, *creation_arguments.vertex_shader)) {
+    REXGPU_FAIL(false, "Failed to translate the queued vertex shader {:016X}",
+                creation_arguments.vertex_shader->GetShader().GetUcodeDataHash());
+  }
+  if (creation_arguments.pixel_shader) {
+    REX_ASSERT(creation_arguments.pixel_shader->GetShader().IsUcodeAnalyzed());
+    if (!TranslateClaimed(translator, *creation_arguments.pixel_shader)) {
+      REXGPU_FAIL(false, "Failed to translate the queued pixel shader {:016X}",
+                  creation_arguments.pixel_shader->GetShader().GetUcodeDataHash());
+    }
+  }
+  // Picked only now that the bindings of both shaders are published.
+  const IPipelineLayoutProvider* pipeline_layout = GetPipelineLayoutForShaders(
+      creation_arguments.vertex_shader, creation_arguments.pixel_shader);
+  if (!pipeline_layout) {
+    return false;
+  }
+  creation_arguments.pipeline_layout = pipeline_layout;
+  creation_arguments.translate_shaders = false;
   return true;
 }
 
@@ -3131,6 +3215,8 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
 }
 
 void VulkanPipelineCache::CreationThread(size_t thread_index) {
+  // Created on the first queued pipeline whose shaders this thread translates.
+  std::unique_ptr<SPIRVShaderTranslator> translator;
   while (true) {
     PipelineCreationArguments creation_arguments;
     {
@@ -3155,7 +3241,14 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
       ++creation_threads_busy_;
     }
 
-    if (!CreatePipeline(creation_arguments)) {
+    bool prepared = true;
+    if (creation_arguments.translate_shaders) {
+      if (!translator) {
+        translator = CreateShaderTranslator();
+      }
+      prepared = PrepareDeferredCreation(creation_arguments, *translator);
+    }
+    if (!prepared || !CreatePipeline(creation_arguments)) {
       // The next draw retries on the command processor thread.
       creation_arguments.pipeline->second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
       creation_arguments.pipeline->second.is_placeholder.store(false, std::memory_order_release);
