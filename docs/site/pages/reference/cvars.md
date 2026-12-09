@@ -269,6 +269,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.depth_float24_convert_in_pixel_shader` | `bool` | `false` |  | Convert float24 depth in the pixel shader. |
 | `gpu.xenos.depth_transfer_not_equal_test` | `bool` | `true` |  | Use the not equal test for depth transfer. |
 | `gpu.xenos.gamma_render_target_as_unorm16` | `bool` | `true` |  | Use R16G16B16A16_UNORM for gamma render targets. |
+| `gpu.xenos.resolve_pwl_gamma_decode` | `bool` | `false` |  | Full resolves of `8_8_8_8_GAMMA` render targets decode the samples from piecewise linear gamma to linear before MSAA averaging, exponent bias and format conversion, then encode back to gamma only for unsigned `8_8_8_8` destinations; other destinations get linear values. Off keeps averaging and copying the gamma bytes as they are. Single sample copies to unsigned `8_8_8_8` stay bitwise either way. |
 | `gpu.xenos.snorm16_render_target_full_range` | `bool` | `true` |  | Use the full range for SNORM16 render targets. |
 | `gpu.xenos.direct_host_resolve` | `bool` | `false` |  | Resolve from host render targets to shared memory when possible. |
 | `gpu.xenos.direct_host_resolve_scaled` | `bool` | `false` |  | With `gpu.xenos.direct_host_resolve` on and draw resolution scaling, also resolve from host render targets straight into the resolution-scaled resolve memory, in the layout the scaled resolve copies write, including the half pixel offset fill. Off keeps scaled resolves on the EDRAM round trip. |

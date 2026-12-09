@@ -958,6 +958,10 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
     info_out.color_original_base = 0;
   }
   info_out.color_edram_info = color_edram_info;
+  info_out.decode_pwl_gamma =
+      !is_depth && settings.resolve_pwl_gamma_decode.Get() &&
+      static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format) ==
+          xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA;
 
   info_out.copy_dest_info = rb_copy_dest_info;
   info_out.copy_dest_info.copy_dest_format = static_cast<xenos::ColorFormat>(dest_format);
@@ -992,12 +996,16 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
   bool is_depth = IsCopyingDepth();
   ResolveEDRAMLayout edram_info = is_depth ? depth_edram_info : color_edram_info;
   bool source_is_64bpp = !is_depth && color_edram_info.format_is_64bpp != 0;
+  // Decoding and encoding back a single gamma sample is a copy, but a linear destination is not.
+  bool pwl_gamma_source = !is_depth && decode_pwl_gamma;
   if (is_depth ||
       (!copy_dest_info.copy_dest_exp_bias &&
        xenos::IsSingleCopySampleSelected(copy_dest_coordinate_info.copy_sample_select) &&
        xenos::IsColorResolveFormatBitwiseEquivalent(
            static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format),
-           static_cast<xenos::ColorFormat>(copy_dest_info.copy_dest_format)))) {
+           static_cast<xenos::ColorFormat>(copy_dest_info.copy_dest_format)) &&
+       (!pwl_gamma_source || IsResolvePWLGammaDestination(copy_dest_info.copy_dest_format,
+                                                          copy_dest_info.copy_dest_number)))) {
     if (edram_info.msaa_samples >= xenos::MSAASamples::k4X) {
       shader = source_is_64bpp ? ResolveCopyShaderIndex::kFast64bpp4xMSAA
                                : ResolveCopyShaderIndex::kFast32bpp4xMSAA;
@@ -1027,6 +1035,7 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
       default:
         REX_UNHANDLED_CASE(dest_format_info.bits_per_pixel);
     }
+    edram_info.decode_pwl_gamma = static_cast<u32>(pwl_gamma_source);
   }
 
   constants_out.dest_relative.edram_info = edram_info;

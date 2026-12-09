@@ -570,9 +570,44 @@ union ResolveEDRAMLayout {
      * first covered column and row when resolution scaling is active.
      */
     u32 fill_half_pixel_offset : 1;
+    /**
+     * Full resolve copies of 8_8_8_8_GAMMA decode the RGB samples to linear before averaging, and
+     * encode back to gamma only for 8_8_8_8 destinations (resolve_pwl_gamma_decode).
+     */
+    u32 decode_pwl_gamma : 1;
   };
   ResolveEDRAMLayout() : packed(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(packed)); }
 };
+
+/**
+ * Whether a full resolve copy with decode_pwl_gamma writes piecewise linear gamma back to the
+ * destination: unsigned 8_8_8_8 destinations do, the others get linear values.
+ */
+constexpr bool IsResolvePWLGammaDestination(xenos::ColorFormat format,
+                                            xenos::SurfaceNumberFormat number_format) {
+  return number_format == xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction &&
+         (format == xenos::ColorFormat::k_8_8_8_8 || format == xenos::ColorFormat::k_8_8_8_8_A ||
+          format == xenos::ColorFormat::k_8_8_8_8_AS_16_16_16_16);
+}
+
+/**
+ * The full resolve copy's output for a color component of an 8_8_8_8_GAMMA source with
+ * decode_pwl_gamma, as the shaders compute it.
+ *
+ * @param linear_code_sum Sum of the 10 bit linear codes of the averaged samples.
+ * @param exp_bias_factor The destination exponent bias factor times 1 / the sample count.
+ * @param pwl_gamma_destination From IsResolvePWLGammaDestination.
+ */
+inline f32 GetResolvePWLGammaOutput(f32 linear_code_sum, f32 exp_bias_factor,
+                                    bool pwl_gamma_destination) {
+  f32 linear_code = linear_code_sum * exp_bias_factor;
+  if (pwl_gamma_destination) {
+    // Truncate like the encoder: floor(code) / step == floor(code / step).
+    u32 code = static_cast<u32>(std::min(std::max(linear_code, 0.0f), 1023.0f));
+    return static_cast<f32>(xenos::LinearCodeToPWLGammaByte(code)) * (1.0f / 255.0f);
+  }
+  return linear_code * (1.0f / 1023.0f);
+}
 
 /** Packed, small enough to be passed to the shaders in root and push constants. */
 union ResolveCoordinates {
@@ -726,6 +761,12 @@ struct REX_GPU_XENOS_API ResolveRequest {
   u32 rb_depth_clear;
   u32 rb_color_clear;
   u32 rb_color_clear_lo;
+
+  /**
+   * The color source is 8_8_8_8_GAMMA and resolve_pwl_gamma_decode is on, so copies decode it to
+   * linear (ResolveEDRAMLayout::decode_pwl_gamma).
+   */
+  bool decode_pwl_gamma = false;
 
   bool IsCopyingDepth() const {
     return rb_copy_control.copy_src_select >= xenos::kMaxColorRenderTargets;
