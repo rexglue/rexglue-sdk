@@ -857,6 +857,9 @@ void DXBCShaderTranslator::CompleteShaderCode() {
     a_.OpBreak();
     a_.OpEndLoop();
 
+    if (system_temp_relative_index_ != UINT32_MAX) {
+      PopSystemTemp();
+    }
     PopSystemTemp(6);
   }
 
