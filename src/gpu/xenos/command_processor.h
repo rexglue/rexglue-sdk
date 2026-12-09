@@ -219,6 +219,15 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * @param samples The passed sample count for Total_A and ZPass_A. Every other field is 0.
    */
   static void WriteSampleCounts(xenos::DepthSampleCounts& counts, u32 samples);
+  /** Writes the result of a ZPD report no host query measured: the fake count at END, else 0. */
+  void WriteFakeSampleCounts(xenos::DepthSampleCounts& counts, bool is_end) const;
+  /**
+   * Reads an EVENT_WRITE_ZPD packet and sets VGT_EVENT_INITIATOR.
+   *
+   * @param address_out Receives RB_SAMPLE_COUNT_ADDR.
+   * @return The report in guest memory, or null when the address is invalid.
+   */
+  xenos::DepthSampleCounts* ReadZpdEvent(memory::RingBuffer* reader, u32 count, u32& address_out);
   bool IsWorkerThread();
   /**
    * Runs a function on the worker without waiting for it, so a caller never blocks on a worker that

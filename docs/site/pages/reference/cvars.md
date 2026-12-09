@@ -244,6 +244,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.clear_memory_page_state` | `bool` | `true` |  | Refresh page valid state from GPU written memory each frame. Turning it off can break coherency. |
 | `gpu.xenos.exact_write_invalidation` | `bool` | `false` | requires restart | Invalidate only the pages a CPU write touches, instead of widening up to the nearest GPU written pages within 64 pages. Fewer texture reloads and uploads, more write faults. |
 | `gpu.xenos.occlusion_query_enable` | `bool` | `true` |  | Handle occlusion queries on the host. |
+| `gpu.xenos.zpd_query_lifecycle` | `bool` | `false` |  | Measure each occlusion query from its begin report to its end report with host queries, even when the two reports are at different addresses or the query spans submissions. A query whose host measurement fails gets `gpu.xenos.query_occlusion_fake_sample_count`, and a host failure turns host queries off for the session. When off, one host query runs per report address and the first mismatch turns host queries off. |
 | `gpu.xenos.native_2x_msaa` | `bool` | `true` |  | Use native 2x MSAA. |
 | `gpu.xenos.depth_float24_round` | `bool` | `false` |  | Round float24 depth values. |
 | `gpu.xenos.depth_float24_convert_in_pixel_shader` | `bool` | `false` |  | Convert float24 depth in the pixel shader. |

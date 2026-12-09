@@ -49,6 +49,7 @@
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
+#include "gpu/xenos/zpd_query_lifecycle.h"
 
 namespace rex::gpu::vulkan {
 
@@ -473,6 +474,16 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool EndGuestOcclusionQuery(u32 sample_count_address);
   void DisableHostOcclusionQueries();
   void WriteGuestOcclusionResult(u32 sample_count_address, u32 samples);
+  /** Makes the occlusion query readback visible to the host on non-coherent memory. */
+  void InvalidateOcclusionQueryReadback();
+  /** Adapts host queries to ZpdQueryLifecycle. */
+  class ZpdHost;
+  /** Runs one EVENT_WRITE_ZPD through zpd_lifecycle_. */
+  bool ExecuteZpdLifecycleEvent(memory::RingBuffer* reader, u32 count);
+  /** Ends the per-address query without a result, when the ZPD model switches. */
+  void AbandonGuestOcclusionQuery();
+  /** Ends the lifecycle query without a result. */
+  void AbandonZpdLifecycleQuery();
   struct ReadbackBuffer {
     VkBuffer buffers[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDeviceMemory memories[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -733,6 +744,7 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 host_index = UINT32_MAX;
     bool valid = false;
   } active_occlusion_query_;
+  ZpdQueryLifecycle zpd_lifecycle_;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
 

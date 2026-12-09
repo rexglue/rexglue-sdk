@@ -610,6 +610,12 @@ void VulkanCommandProcessor::InitializeShaderStorage(const std::filesystem::path
 
 bool VulkanCommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,
                                                                 u32 packet, u32 count) {
+  if (GetXenosSettings().zpd_query_lifecycle.Get()) {
+    return ExecuteZpdLifecycleEvent(reader, count);
+  }
+  // The ZPD model switches here, on the command processor thread.
+  AbandonZpdLifecycleQuery();
+
   if (!GetXenosSettings().occlusion_query_enable.Get() || !occlusion_query_resources_available_) {
     return CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
   }
@@ -4482,6 +4488,7 @@ void VulkanCommandProcessor::EvictOldReadbackBuffers(
 
 bool VulkanCommandProcessor::InitializeOcclusionQueryResources() {
   active_occlusion_query_ = {};
+  zpd_lifecycle_.Reset();
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
   occlusion_query_pool_ = VK_NULL_HANDLE;
@@ -4632,6 +4639,7 @@ void VulkanCommandProcessor::CollectGPUTimestamps(u64 first_submission, u64 last
 #endif
 
 void VulkanCommandProcessor::DisableHostOcclusionQueries() {
+  AbandonZpdLifecycleQuery();
   if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {
     u32 host_index = active_occlusion_query_.host_index;
     // Clear before EndSubmission so its safety net does not issue a second EndQuery.
@@ -4715,6 +4723,17 @@ bool VulkanCommandProcessor::EndGuestOcclusionQuery(u32 sample_count_address) {
     return false;
   }
 
+  InvalidateOcclusionQueryReadback();
+
+  const u64* results = reinterpret_cast<const u64*>(occlusion_query_readback_mapping_);
+  u32 scale_x = texture_cache_ ? texture_cache_->GetDrawResolutionScaleX() : 1;
+  u32 scale_y = texture_cache_ ? texture_cache_->GetDrawResolutionScaleY() : 1;
+  u32 samples = NormalizeOcclusionSamples(results[host_index], scale_x, scale_y);
+  WriteGuestOcclusionResult(sample_count_address, samples);
+  return true;
+}
+
+void VulkanCommandProcessor::InvalidateOcclusionQueryReadback() {
   const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
@@ -4730,13 +4749,127 @@ bool VulkanCommandProcessor::EndGuestOcclusionQuery(u32 sample_count_address) {
                  occlusion_query_readback_memory_size_);
     dfn.vkInvalidateMappedMemoryRanges(device, 1, &memory_range);
   }
+}
 
-  const u64* results = reinterpret_cast<const u64*>(occlusion_query_readback_mapping_);
-  u32 scale_x = texture_cache_ ? texture_cache_->GetDrawResolutionScaleX() : 1;
-  u32 scale_y = texture_cache_ ? texture_cache_->GetDrawResolutionScaleY() : 1;
-  u32 samples = NormalizeOcclusionSamples(results[host_index], scale_x, scale_y);
-  WriteGuestOcclusionResult(sample_count_address, samples);
+class VulkanCommandProcessor::ZpdHost {
+ public:
+  explicit ZpdHost(VulkanCommandProcessor& command_processor,
+                   xenos::DepthSampleCounts* sample_counts = nullptr, u32 address = 0)
+      : cp_(command_processor), sample_counts_(sample_counts), address_(address) {}
+
+  bool BeginSubmission() { return cp_.BeginSubmission(true); }
+
+  bool OpenSegment(u32& host_index) {
+    if (!cp_.submission_open_) {
+      return false;
+    }
+    cp_.AcquireOcclusionQueryIndex(host_index);
+    // Begun outside a render pass, the query may span several.
+    cp_.EndRenderPass();
+    DeferredCommandBuffer& command_buffer = cp_.GetDeferredCommandBuffer();
+    command_buffer.CmdVkResetQueryPool(cp_.occlusion_query_pool_, host_index, 1);
+    command_buffer.CmdVkBeginQuery(cp_.occlusion_query_pool_, host_index,
+                                   cp_.GetVulkanDevice()->GetProperties().occlusionQueryPrecise
+                                       ? VK_QUERY_CONTROL_PRECISE_BIT
+                                       : 0);
+    return true;
+  }
+
+  void EndSegment(u32 host_index, bool keep) {
+    cp_.EndRenderPass();
+    DeferredCommandBuffer& command_buffer = cp_.GetDeferredCommandBuffer();
+    command_buffer.CmdVkEndQuery(cp_.occlusion_query_pool_, host_index);
+    if (!keep) {
+      return;
+    }
+    command_buffer.CmdVkCopyQueryPoolResults(
+        cp_.occlusion_query_pool_, host_index, 1, cp_.occlusion_query_readback_buffer_,
+        sizeof(u64) * host_index, sizeof(u64), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    cp_.PushBufferMemoryBarrier(cp_.occlusion_query_readback_buffer_, sizeof(u64) * host_index,
+                                sizeof(u64), VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                VK_ACCESS_HOST_READ_BIT);
+  }
+
+  bool Resolve(std::span<const u32> host_indices, u64& host_samples) {
+    if (!cp_.EndSubmission(false) || !cp_.AwaitAllQueueOperationsCompletion()) {
+      return false;
+    }
+    cp_.InvalidateOcclusionQueryReadback();
+    const u64* results = reinterpret_cast<const u64*>(cp_.occlusion_query_readback_mapping_);
+    host_samples = 0;
+    for (u32 host_index : host_indices) {
+      host_samples += std::min(results[host_index], ~host_samples);
+    }
+    return true;
+  }
+
+  void WriteZero() {
+    if (sample_counts_) {
+      WriteSampleCounts(*sample_counts_, 0);
+    }
+  }
+
+  void WriteFake() {
+    if (sample_counts_) {
+      cp_.WriteFakeSampleCounts(*sample_counts_, true);
+    }
+  }
+
+  void WriteResult(u64 host_samples) {
+    u32 scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
+    u32 scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
+    cp_.WriteGuestOcclusionResult(address_,
+                                  NormalizeOcclusionSamples(host_samples, scale_x, scale_y));
+  }
+
+  void OnDisabled(ZpdQueryLifecycle::DisableReason reason) {
+    REXGPU_WARN(
+        "VulkanCommandProcessor: Host occlusion queries are off for the session after a {} "
+        "failure, using fake sample counts",
+        ZpdQueryLifecycle::GetDisableReasonName(reason));
+  }
+
+ private:
+  VulkanCommandProcessor& cp_;
+  xenos::DepthSampleCounts* sample_counts_;
+  u32 address_;
+};
+
+bool VulkanCommandProcessor::ExecuteZpdLifecycleEvent(memory::RingBuffer* reader, u32 count) {
+  // The ZPD model switches here, on the command processor thread.
+  AbandonGuestOcclusionQuery();
+  u32 address = 0;
+  xenos::DepthSampleCounts* sample_counts = ReadZpdEvent(reader, count, address);
+  if (!sample_counts) {
+    return true;
+  }
+  const bool host_queries =
+      GetXenosSettings().occlusion_query_enable.Get() && occlusion_query_resources_available_ &&
+      occlusion_query_pool_ != VK_NULL_HANDLE && occlusion_query_readback_mapping_ != nullptr;
+  ZpdHost host(*this, sample_counts, address);
+  zpd_lifecycle_.OnEvent(host, IsZpdEndReport(*sample_counts), address, host_queries);
   return true;
+}
+
+void VulkanCommandProcessor::AbandonGuestOcclusionQuery() {
+  if (!active_occlusion_query_.valid) {
+    return;
+  }
+  u32 host_index = active_occlusion_query_.host_index;
+  active_occlusion_query_ = {};
+  if (submission_open_ && occlusion_query_pool_ != VK_NULL_HANDLE) {
+    EndRenderPass();
+    deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_, host_index);
+  }
+}
+
+void VulkanCommandProcessor::AbandonZpdLifecycleQuery() {
+  if (!zpd_lifecycle_.IsActive()) {
+    return;
+  }
+  ZpdHost host(*this);
+  zpd_lifecycle_.Abandon(host);
 }
 
 void VulkanCommandProcessor::WriteGuestOcclusionResult(u32 sample_count_address, u32 samples) {
@@ -4990,6 +5123,10 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
     primitive_processor_->BeginSubmission();
 
     texture_cache_->BeginSubmission(GetCurrentSubmission());
+
+    // An occlusion query spanning submissions continues here.
+    ZpdHost zpd_host(*this);
+    zpd_lifecycle_.OnSubmissionBegin(zpd_host);
   }
 
   if (is_opening_frame) {
@@ -5129,6 +5266,12 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     REX_ASSERT(!scratch_buffer_used_);
 
     EndRenderPass();
+
+    // A query spanning submissions closes its segment here and resumes in the next one.
+    ZpdHost zpd_host(*this);
+    if (zpd_lifecycle_.OnSubmissionEnd(zpd_host)) {
+      REX_PERF_INC("zpd_query_splits");
+    }
 
     // The query began outside a render pass, so it must end outside one.
     if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {

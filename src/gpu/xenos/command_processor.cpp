@@ -1334,6 +1334,24 @@ void CommandProcessor::WriteSampleCounts(xenos::DepthSampleCounts& counts, u32 s
   counts.ZPass_A.Store(samples, std::memory_order_release);
 }
 
+void CommandProcessor::WriteFakeSampleCounts(xenos::DepthSampleCounts& counts, bool is_end) const {
+  auto fake_sample_count = GetXenosSettings().query_occlusion_fake_sample_count.Get();
+  if (fake_sample_count < 0) {
+    return;
+  }
+  WriteSampleCounts(counts, is_end ? static_cast<u32>(fake_sample_count) : 0);
+}
+
+xenos::DepthSampleCounts* CommandProcessor::ReadZpdEvent(memory::RingBuffer* reader, u32 count,
+                                                         u32& address_out) {
+  REX_ASSERT(count == 1);
+  u32 initiator = reader->ReadAndSwap<u32>();
+  WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
+  address_out = register_file_->values[std::to_underlying(xenos::Register::RB_SAMPLE_COUNT_ADDR)];
+  return GetPhysicalForWrite<xenos::DepthSampleCounts>(physical_memory_, address_out,
+                                                       sizeof(xenos::DepthSampleCounts));
+}
+
 bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,
                                                           [[maybe_unused]] u32 packet, u32 count) {
   REX_ASSERT(count == 1);
