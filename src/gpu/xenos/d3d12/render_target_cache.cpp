@@ -2763,8 +2763,11 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
                   DXBCShaderTranslator::PreSaturatedLinearToPWLGamma(a, 1, i, 1, i, 2, 0, 2, 1);
                 }
               } else {
+                a.OpMAd(dxbc::Dest::R(1, 0b0111), dxbc::Src::R(1), dxbc::Src::LF(255.0f),
+                        dxbc::Src::LF(0.5f));
+                a.OpFToU(dxbc::Dest::R(1, 0b0111), dxbc::Src::R(1));
                 for (u32 i = 0; i < 3; ++i) {
-                  DXBCShaderTranslator::PWLGammaToLinear(a, 1, i, 1, i, true, 2, 0, 2, 1);
+                  DXBCShaderTranslator::PWLGammaByteToRoundTripLinear(a, 1, i, 1, i, 2, 0, 2, 1);
                 }
               }
             }
@@ -2916,11 +2919,10 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
               // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
               a.OpUBFE(dxbc::Dest::R(1), dxbc::Src::LU(8), dxbc::Src::LU(0, 8, 16, 24),
                        dxbc::Src::R(1, dxbc::Src::kXXXX));
-              a.OpUToF(dxbc::Dest::R(1), dxbc::Src::R(1));
-              a.OpMul(dxbc::Dest::R(1, 0b0111), dxbc::Src::R(1), dxbc::Src::LF(1.0f / 255.0f));
+              a.OpUToF(dxbc::Dest::R(1, 0b1000), dxbc::Src::R(1));
               a.OpMul(dxbc::Dest::O(0, 0b1000), dxbc::Src::R(1), dxbc::Src::LF(1.0f / 255.0f));
               for (u32 i = 0; i < 3; ++i) {
-                DXBCShaderTranslator::PWLGammaToLinear(a, 1, i, 1, i, true, 0, 0, 0, 1);
+                DXBCShaderTranslator::PWLGammaByteToRoundTripLinear(a, 1, i, 1, i, 0, 0, 0, 1);
               }
               a.OpMov(dxbc::Dest::O(0, 0b0111), dxbc::Src::R(1));
             } break;
@@ -4117,7 +4119,8 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
                   static_cast<f32>((clear_value >> (j * 8)) & 0xFF) * (1.0f / 0xFF);
             }
             for (u32 j = 0; j < 3; ++j) {
-              color_clear_value[j] = xenos::PWLGammaToLinear(color_clear_value[j]);
+              color_clear_value[j] =
+                  xenos::PWLGammaByteToRoundTripLinear(static_cast<u32>(clear_value >> (j * 8)));
             }
           } break;
           case xenos::ColorRenderTargetFormat::k_2_10_10_10:
