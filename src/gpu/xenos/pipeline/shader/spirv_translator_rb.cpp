@@ -1365,6 +1365,14 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
           builder_->getBuildPoint()->addInstruction(std::move(color_rgba_shuffle_op));
         }
 
+        if (color_target_index == 0 && output_fragment_data_rt0_blend_source_ != spv::NoResult) {
+          // The blend factors take the source without the divide by 32 in the exponent bias.
+          builder_->createStore(
+              builder_->CreateNoContractionBinOp(spv::OpVectorTimesScalar, type_float4, color,
+                                                 builder_->makeFloatConstant(32.0f)),
+              output_fragment_data_rt0_blend_source_);
+        }
+
         const Modification::PixelShaderModification pixel_modification =
             GetSPIRVShaderModification().pixel;
         const bool premultiply_color =

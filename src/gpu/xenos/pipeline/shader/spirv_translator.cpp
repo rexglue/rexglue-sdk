@@ -2708,6 +2708,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
     main_interface_.push_back(input_sample_mask_);
   }
 
+  output_fragment_data_rt0_blend_source_ = spv::NoResult;
   if (!edram_fragment_shader_interlock_) {
     std::fill(output_or_var_fragment_data_.begin(), output_or_var_fragment_data_.end(),
               spv::NoResult);
@@ -2730,6 +2731,17 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
                                 static_cast<int>(color_target_index));
         builder_->addDecoration(output_fragment_data_rt, spv::DecorationInvariant);
         main_interface_.push_back(output_fragment_data_rt);
+      }
+      // The second input of RT0's blend, at location 0 index 1, allows no other target.
+      if (GetSPIRVShaderModification().pixel.rt0_dual_source_blend &&
+          GetCurrentShader().GetWritesColorTargets() == 0b1) {
+        output_fragment_data_rt0_blend_source_ =
+            builder_->createVariable(spv::NoPrecision, spv::StorageClassOutput, type_float4,
+                                     "xe_out_fragment_data_0_blend_source");
+        builder_->addDecoration(output_fragment_data_rt0_blend_source_, spv::DecorationLocation, 0);
+        builder_->addDecoration(output_fragment_data_rt0_blend_source_, spv::DecorationIndex, 1);
+        builder_->addDecoration(output_fragment_data_rt0_blend_source_, spv::DecorationInvariant);
+        main_interface_.push_back(output_fragment_data_rt0_blend_source_);
       }
     }
     output_fragment_depth_ = spv::NoResult;
@@ -3028,6 +3040,9 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
       if (output_fragment_data_rt != spv::NoResult) {
         builder_->createStore(const_float4_0, output_fragment_data_rt);
       }
+    }
+    if (output_fragment_data_rt0_blend_source_ != spv::NoResult) {
+      builder_->createStore(const_float4_0, output_fragment_data_rt0_blend_source_);
     }
     if (output_fragment_depth_ != spv::NoResult) {
       builder_->createStore(const_float_0, output_fragment_depth_);

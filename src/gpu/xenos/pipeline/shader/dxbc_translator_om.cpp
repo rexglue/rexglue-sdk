@@ -978,6 +978,10 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
       }
       a_.OpEndIf();
     }
+    if (i == 0 && IsRT0DualSourceBlendOutput()) {
+      // The blend factors take the source without the divide by 32 in the exponent bias.
+      a_.OpMul(dxbc::Dest::O(1), dxbc::Src::R(system_temp_color), dxbc::Src::LF(32.0f));
+    }
     const Modification::PixelShaderRTVModification pixel_modification =
         GetDXBCShaderModification().pixel_rtv;
     if ((pixel_modification.premultiply_color_by_source_alpha >> i) & 1) {

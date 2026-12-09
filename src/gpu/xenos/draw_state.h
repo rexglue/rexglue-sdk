@@ -458,6 +458,26 @@ struct MinMaxSourceAlphaPremultiplyMasks {
 REX_GPU_XENOS_API MinMaxSourceAlphaPremultiplyMasks
 GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 normalized_color_mask);
 
+/** Whether a blend factor reads the source color or alpha, which has a dual-source variant. */
+constexpr bool IsSourceBlendFactor(xenos::BlendFactor factor) {
+  return factor == xenos::BlendFactor::kSrcColor ||
+         factor == xenos::BlendFactor::kOneMinusSrcColor ||
+         factor == xenos::BlendFactor::kSrcAlpha || factor == xenos::BlendFactor::kOneMinusSrcAlpha;
+}
+
+/**
+ * Returns whether RT0's blend should take its source factors from a second pixel shader output
+ * (dual-source blending). Host render targets store 16-bit fixed colors divided by 32 (the -32 to
+ * 32 range in a -1 to 1 one), which also divides the source the blend factors read. Only RT0 may
+ * be written, as dual-source blending allows one render target.
+ *
+ * @param rg16_remapped Whether k_16_16 host render targets take the divide by 32.
+ * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the divide by 32.
+ */
+REX_GPU_XENOS_API bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
+                                                  u32 pixel_shader_writes_color_targets,
+                                                  bool rg16_remapped, bool rgba16_remapped);
+
 /**
  * Returns whether the host constant blend color should be the guest's constant alpha in all four
  * channels, for hosts whose only constant factor is the four-component blend constant.

@@ -148,6 +148,26 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 param_gen_point : 1;
       u32 dynamic_addressable_register_count : 8;
       DepthStencilMode depth_stencil_mode : 2;
+      /**
+       * Pixel modification without ROV. The fields up to rt0_premultiply_alpha_by_source_alpha are
+       * those of pixel, and the fields after them reuse ROV-only bits of pixel.
+       */
+      struct PixelShaderRTVModification {
+        u32 interpolator_mask : xenos::kMaxInterpolators;
+        u32 interpolators_centroid : xenos::kMaxInterpolators;
+        u32 param_gen_enable : 1;
+        u32 param_gen_interpolator : 4;
+        u32 param_gen_point : 1;
+        u32 dynamic_addressable_register_count : 8;
+        DepthStencilMode depth_stencil_mode : 2;
+        u32 rt0_premultiply_color_by_source_alpha : 1;
+        u32 rt0_premultiply_alpha_by_source_alpha : 1;
+        /**
+         * From draw_state::IsRT0DualSourceBlendNeeded. RT0 also outputs its source without the
+         * 16-bit fixed divide by 32 to o1 for SRC1 blend factors.
+         */
+        u32 rt0_dual_source_blend : 1;
+      } pixel_rtv;
       /** A bit per render target, from draw_state::GetMinMaxSourceAlphaPremultiplyMasks. */
       u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
       u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
@@ -816,6 +836,17 @@ class DXBCShaderTranslator : public ShaderTranslator {
       return std::nullopt;
     }
     return GetDXBCShaderModification().GetROVColorFormat(rt_index);
+  }
+  /** Without ROV, whether o1 is the second input of RT0's blend (dual-source blending). */
+  bool IsRT0DualSourceBlendOutput() const {
+    return !edram_rov_used_ && IsPixelShader() && !is_depth_only_pixel_shader_ &&
+           GetDXBCShaderModification().pixel_rtv.rt0_dual_source_blend &&
+           GetCurrentShader().GetWritesColorTargets() == 0b1;
+  }
+  /** Without ROV, the color outputs of the pixel shader, with o1 for dual-source blending. */
+  u32 GetPixelShaderColorOutputs() const {
+    return GetCurrentShader().GetWritesColorTargets() |
+           (IsRT0DualSourceBlendOutput() ? UINT32_C(0b10) : 0);
   }
   /** Reports whether the ROV shader writes colors without blending. */
   bool IsROVNoBlend() const {

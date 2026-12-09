@@ -93,6 +93,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        */
       u32 premultiply_color_by_source_alpha : xenos::kMaxColorRenderTargets;
       u32 premultiply_alpha_by_source_alpha : xenos::kMaxColorRenderTargets;
+      /**
+       * Host render targets, from draw_state::IsRT0DualSourceBlendNeeded. RT0 also outputs its
+       * source without the 16-bit fixed divide by 32 at index 1 for SRC1 blend factors.
+       */
+      u32 rt0_dual_source_blend : 1;
     } pixel;
     /**
      * Pixel modification on the fragment shader interlock. The fields after param_gen_point reuse
@@ -1344,6 +1349,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * otherwise.
    */
   std::array<spv::Id, xenos::kMaxColorRenderTargets> output_or_var_fragment_data_;
+  /** Host render targets only: RT0's index 1 output for dual-source blending. */
+  spv::Id output_fragment_data_rt0_blend_source_;
   /** float, host render targets only when needed. */
   spv::Id output_fragment_depth_;
   /** int[1], host render targets only when needed. */

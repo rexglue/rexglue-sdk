@@ -577,6 +577,42 @@ MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
   return masks;
 }
 
+bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
+                                u32 pixel_shader_writes_color_targets, bool rg16_remapped,
+                                bool rgba16_remapped) {
+  if (pixel_shader_writes_color_targets != 0b1 ||
+      !(GetNormalizedColorMask(regs, pixel_shader_writes_color_targets) & 0b1111)) {
+    return false;
+  }
+  switch (regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[0])
+              .color_format) {
+    case xenos::ColorRenderTargetFormat::k_16_16:
+      if (!rg16_remapped) {
+        return false;
+      }
+      break;
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16:
+      if (!rgba16_remapped) {
+        return false;
+      }
+      break;
+    default:
+      return false;
+  }
+  auto blend_control =
+      regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
+  // MIN and MAX ignore the factors on the host.
+  auto is_min_max = [](xenos::BlendOp op) {
+    return op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax;
+  };
+  return (!is_min_max(blend_control.color_comb_fcn) &&
+          (IsSourceBlendFactor(blend_control.color_srcblend) ||
+           IsSourceBlendFactor(blend_control.color_destblend))) ||
+         (!is_min_max(blend_control.alpha_comb_fcn) &&
+          (IsSourceBlendFactor(blend_control.alpha_srcblend) ||
+           IsSourceBlendFactor(blend_control.alpha_destblend)));
+}
+
 void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
                         std::vector<MemExportRange>& ranges_out) {
   if (!shader.GetMemExportEMWritten()) {
