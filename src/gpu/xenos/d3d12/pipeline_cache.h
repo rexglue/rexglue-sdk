@@ -45,6 +45,7 @@
 #include <rex/platform/sync.h>
 #include "gpu/xenos/host/d3d12/d3d12_api.h"
 #include "gpu/xenos/host/shader_storage.h"
+#include "gpu/xenos/pipeline_storage_warmup.h"
 
 namespace rex::gpu::d3d12 {
 
@@ -66,6 +67,10 @@ class PipelineCache {
   void ShutdownShaderStorage();
 
   void EndSubmission();
+  /** Whether the background storage warm-up is still creating pipelines. */
+  bool IsStorageWarmUpRunning() const { return storage_warmup_.IsRunning(); }
+  /** Whether a draw may skip a pipeline still being created instead of awaiting it. */
+  bool MayDrawSkipPendingPipeline() const;
 
   D3D12Shader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
   /** Analyzes shader microcode on the translator thread. */
@@ -467,6 +472,9 @@ class PipelineCache {
    */
   bool CreateQueuedPipeline(Pipeline* pipeline, std::unique_ptr<DXBCShaderTranslator>& translator,
                             DXILInterfaces& dxil_interfaces);
+  /** Pops one queued pipeline and creates it. Returns false when the queue is empty. */
+  bool CreateNextQueuedPipeline(std::unique_ptr<DXBCShaderTranslator>& translator,
+                                DXILInterfaces& dxil_interfaces);
   /**
    * Creates the queued pipelines on the processor thread.
    *
@@ -500,6 +508,10 @@ class PipelineCache {
    */
   size_t creation_threads_shutdown_from_ = SIZE_MAX;
   std::vector<std::unique_ptr<rex::platform::Thread>> creation_threads_;
+
+  /** Last, so its threads are joined before the queue and the pipelines go away. */
+  pipeline_storage::StorageWarmUp storage_warmup_;
+  u64 storage_warmup_start_ = 0;
 };
 
 }  // namespace rex::gpu::d3d12

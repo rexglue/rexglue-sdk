@@ -2449,9 +2449,10 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   if (!skip_allowed && pipeline_cache_->GetDrawPipelineAwaitCount() != pipeline_awaits) {
     zpd_lifecycle_.CountPipelineAwait();
   }
-  // Without async compilation, a draw waits for a pipeline still being created instead of skipping.
+  // Without async compilation or during the storage warm-up, a draw waits for a pipeline still
+  // being created instead of skipping.
   if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr &&
-      (GetXenosSettings().async_shader_compilation.Get() ||
+      (pipeline_cache_->MayDrawSkipPendingPipeline() ||
        pipeline_cache_->AwaitD3D12PipelineByHandle(pipeline_handle) == nullptr)) {
     return true;
   }
