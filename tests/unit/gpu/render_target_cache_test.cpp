@@ -76,9 +76,11 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
   }
   ~TestRenderTargetCache() override { ShutdownCommon(); }
 
+  using RenderTargetCache::GetDirectResolveEligibility;
   using RenderTargetCache::GetLastUpdateAccumulatedRenderTargets;
   using RenderTargetCache::GetRenderTargetsHostMemoryUsage;
   using RenderTargetCache::RenderTarget;
+  using RenderTargetCache::ResolveCopyDumpRectangle;
 
   Path GetPath() const override { return Path::kHostRenderTargets; }
 
@@ -365,4 +367,57 @@ REX_TEST_CASE("Direct host resolve is off unless set", "[gpu][render_target][set
   CHECK(settings.direct_host_resolve.Get());
   REQUIRE(REX_SETTINGS().Reset("gpu.xenos.direct_host_resolve"));
   CHECK_FALSE(settings.direct_host_resolve.Get());
+}
+
+namespace {
+
+/** A color resolve of an 8888 surface with a 16 tile pitch. */
+rex::gpu::draw_state::ResolveRequest ColorResolve(u32 base_tiles, u32 width_div_8, u32 height_div_8,
+                                                  bool is_64bpp = false) {
+  rex::gpu::draw_state::ResolveRequest request{};
+  request.color_edram_info.pitch_tiles = 16;
+  request.color_edram_info.msaa_samples = rex::xenos::MSAASamples::k1X;
+  request.color_edram_info.base_tiles = base_tiles;
+  request.color_edram_info.format = static_cast<u32>(
+      is_64bpp ? ColorRenderTargetFormat::k_16_16_16_16 : ColorRenderTargetFormat::k_8_8_8_8);
+  request.color_edram_info.format_is_64bpp = is_64bpp;
+  request.coordinate_info.width_div_8 = width_div_8;
+  request.height_div_8 = height_div_8;
+  return request;
+}
+
+}  // namespace
+
+REX_TEST_CASE("Direct resolve eligibility follows the render targets owning the source",
+              "[gpu][render_target][direct_resolve]") {
+  using rex::gpu::DirectResolveEligibility;
+  using CopyShader = rex::gpu::draw_state::ResolveCopyShaderIndex;
+  CacheFixture f;
+  // 1280x64 pixels own the first 4 rows of 16 tiles.
+  REQUIRE(f.DrawColor(0, ColorRenderTargetFormat::k_8_8_8_8, 64));
+  std::vector<TestRenderTargetCache::ResolveCopyDumpRectangle> rectangles;
+
+  CHECK(f.cache.GetDirectResolveEligibility(ColorResolve(0, 160, 8), CopyShader::kFast32bpp1x2xMSAA,
+                                            rectangles) == DirectResolveEligibility::kEligible);
+  u64 tiles = 0;
+  for (const auto& rectangle : rectangles) {
+    tiles += rectangle.GetTileCount(16);
+  }
+  CHECK(tiles == 64);
+
+  CHECK(f.cache.GetDirectResolveEligibility(ColorResolve(0, 160, 8), CopyShader::kFull32bpp,
+                                            rectangles) ==
+        DirectResolveEligibility::kConvertingCopyShader);
+  CHECK(rectangles.empty());
+  // Rows past the drawn ones are owned by nothing.
+  CHECK(f.cache.GetDirectResolveEligibility(ColorResolve(0, 160, 16),
+                                            CopyShader::kFast32bpp1x2xMSAA, rectangles) ==
+        DirectResolveEligibility::kPartialOwnership);
+  CHECK(f.cache.GetDirectResolveEligibility(ColorResolve(1024, 160, 8),
+                                            CopyShader::kFast32bpp1x2xMSAA,
+                                            rectangles) == DirectResolveEligibility::kNoOwnership);
+  // Reading the 32bpp render target as 64bpp needs the round trip.
+  CHECK(f.cache.GetDirectResolveEligibility(ColorResolve(0, 80, 8, true),
+                                            CopyShader::kFast64bpp1x2xMSAA, rectangles) ==
+        DirectResolveEligibility::kSourceLayoutMismatch);
 }

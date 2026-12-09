@@ -95,6 +95,7 @@ add_executable(
   gpu/index_range_requests_test.cpp
   gpu/pipeline_creation_queue_test.cpp
   gpu/edram_dump_shader_test.cpp
+  gpu/direct_resolve_test.cpp
   kernel/be_ptr_test.cpp
   kernel/exit_title_test.cpp
   kernel/xam_input_test.cpp
