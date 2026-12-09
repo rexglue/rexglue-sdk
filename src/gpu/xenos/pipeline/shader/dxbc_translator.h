@@ -990,6 +990,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
   dxbc::Src LoadOperand(const InstructionOperand& operand, u32 needed_components,
                         bool& temp_pushed_out);
   /**
+   * Writes a0 or aL plus offset to system_temp_relative_index_.x, wrapped to 64 for registers,
+   * with .y set to whether it is below index_count. An index out of range becomes
+   * out_of_range_index.
+   */
+  void BoundRelativeIndex(InstructionStorageAddressingMode addressing_mode, u32 offset,
+                          bool is_register, u32 index_count, u32 out_of_range_index);
+  /**
    * Writes src, which must be usable as a vector `mov` source including to x#, to an instruction
    * result target.
    *
@@ -1251,6 +1258,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
    * vfetch_mini.
    */
   u32 system_temp_grad_v_vfetch_address_;
+  /** Allocated only with relative addressing: the bounded index in .x and if in range in .y. */
+  u32 system_temp_relative_index_;
 
   /**
    * Bool constant index of the processed exec condition, or kCfExecBoolConstantNone when
