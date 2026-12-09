@@ -877,9 +877,11 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
       result = ExecutePacketType3_EVENT_WRITE_SHD(reader, packet, count);
       break;
     case PM4_EVENT_WRITE_EXT:
+      REX_PERF_INC("extent_events");
       result = ExecutePacketType3_EVENT_WRITE_EXT(reader, packet, count);
       break;
     case PM4_EVENT_WRITE_ZPD:
+      REX_PERF_INC("zpd_events");
       result = ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
       break;
     case PM4_DRAW_INDX:
@@ -910,6 +912,7 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
       result = ExecutePacketType3_INVALIDATE_STATE(reader, packet, count);
       break;
     case PM4_VIZ_QUERY:
+      REX_PERF_INC("viz_query_events");
       result = ExecutePacketType3_VIZ_QUERY(reader, packet, count);
       break;
 
