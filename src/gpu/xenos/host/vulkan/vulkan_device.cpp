@@ -233,6 +233,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceHostQueryResetFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT>
       features_1_2_ext_host_query_reset;
+  VulkanFeatures<VkPhysicalDeviceConditionalRenderingFeaturesEXT,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT>
+      features_ext_conditional_rendering;
 
   if (get_physical_device_properties2_supported) {
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
@@ -277,6 +280,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     if (properties.apiVersion < VK_MAKE_API_VERSION(0, 1, 2, 0) &&
         device->extensions_.ext_1_2_EXT_host_query_reset) {
       features_1_2_ext_host_query_reset.Link(supported_features_2, device_create_info);
+    }
+    if (device->extensions_.ext_EXT_conditional_rendering) {
+      features_ext_conditional_rendering.Link(supported_features_2, device_create_info);
     }
     ifn.vkGetPhysicalDeviceProperties2(physical_device, &properties_2);
     ifn.vkGetPhysicalDeviceFeatures2(physical_device, &supported_features_2);
@@ -627,6 +633,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
   }
 
+  if (device->extensions_.ext_EXT_conditional_rendering) {
+    if (with_gpu_emulation) {
+      REX_VK_FEATURE_2(features_ext_conditional_rendering, conditionalRendering)
+    }
+  }
+
 #undef REX_VK_LIMIT
 #undef REX_VK_ENUM_LIMIT
 #undef REX_VK_FEATURE
@@ -698,6 +710,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   }
   if (device->extensions_.ext_KHR_swapchain) {
 #include "gpu/xenos/host/vulkan/functions/device_khr_swapchain.inc"
+  }
+  if (device->extensions_.ext_EXT_conditional_rendering) {
+#include "gpu/xenos/host/vulkan/functions/device_ext_conditional_rendering.inc"
   }
 #undef REX_VK_FUNCTION_PROMOTED
 

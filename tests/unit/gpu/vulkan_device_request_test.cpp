@@ -59,6 +59,7 @@ constexpr const char* kOtherRequested[] = {
     "VK_EXT_custom_border_color",
     "VK_EXT_robustness2",
     "VK_EXT_host_query_reset",
+    "VK_EXT_conditional_rendering",
     "VK_KHR_spirv_1_4",
 };
 
@@ -139,6 +140,7 @@ void CheckOtherFlags(const DeviceRequest& request, const u32 api, const bool all
   CHECK(e.ext_EXT_robustness2 == all);
   CHECK(e.ext_1_2_KHR_spirv_1_4 == (all || api >= kApi12));
   CHECK(e.ext_1_2_EXT_host_query_reset == (all || api >= kApi12));
+  CHECK(e.ext_EXT_conditional_rendering == all);
 }
 
 }  // namespace
@@ -187,6 +189,7 @@ REX_TEST_CASE("The other Vulkan device extension requests are unchanged", "[gpu]
       "VK_EXT_non_seamless_cube_map",
       "VK_EXT_custom_border_color",
       "VK_EXT_robustness2",
+      "VK_EXT_conditional_rendering",
   };
   std::set<std::string> enabled_12 = enabled_13;
   enabled_12.insert({"VK_KHR_maintenance4", "VK_EXT_shader_demote_to_helper_invocation"});
@@ -238,6 +241,36 @@ REX_TEST_CASE("Vulkan host query reset is core from 1.2 and an extension below",
   const DeviceRequest core_12 = Resolve(MakeInput(kApi12), {kHostQueryReset});
   CHECK(CountEnabled(core_12, kHostQueryReset) == 0);
   CHECK(core_12.extensions.ext_1_2_EXT_host_query_reset);
+}
+
+REX_TEST_CASE("Vulkan conditional rendering is requested only for GPU emulation with features2",
+              "[gpu][vulkan]") {
+  constexpr const char* kConditionalRendering = "VK_EXT_conditional_rendering";
+  for (const u32 api : {kApi11, kApi12, kApi13}) {
+    CAPTURE(VK_API_VERSION_MINOR(api));
+    const DeviceRequest with = Resolve(MakeInput(api), {kConditionalRendering});
+    CHECK(CountEnabled(with, kConditionalRendering) == 1);
+    CHECK(with.extensions.ext_EXT_conditional_rendering);
+
+    // Never core, so a device without it lists it as missing.
+    const DeviceRequest without = Resolve(MakeInput(api), {});
+    CHECK_FALSE(without.extensions.ext_EXT_conditional_rendering);
+    CHECK(std::count(without.missing_extensions.begin(), without.missing_extensions.end(),
+                     kConditionalRendering) == 1);
+  }
+
+  // Its feature struct needs vkGetPhysicalDeviceFeatures2.
+  DeviceRequestInput no_properties2 = MakeInput(kApi11);
+  no_properties2.instance_properties2 = false;
+  const DeviceRequest old_instance = Resolve(no_properties2, {kConditionalRendering});
+  CHECK(CountEnabled(old_instance, kConditionalRendering) == 0);
+  CHECK_FALSE(old_instance.extensions.ext_EXT_conditional_rendering);
+
+  DeviceRequestInput presenter_only = MakeInput(kApi13);
+  presenter_only.with_gpu_emulation = false;
+  const DeviceRequest presenter = Resolve(presenter_only, {kConditionalRendering});
+  CHECK(CountEnabled(presenter, kConditionalRendering) == 0);
+  CHECK_FALSE(presenter.extensions.ext_EXT_conditional_rendering);
 }
 
 REX_TEST_CASE("The Vulkan device API version is clamped to the highest used version",
