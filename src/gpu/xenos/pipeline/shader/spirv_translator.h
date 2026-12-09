@@ -81,6 +81,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        * and kCullAsClipDistanceInside otherwise, for hosts without cull distances.
        */
       u32 cull_distances_as_clip : 1;
+      /** draw_state::DrawClipping fields, clip and cull distances from the raw position. */
+      u32 z_clip_distances : 1;
+      u32 z_clip_near_at_minus_w : 1;
+      u32 guard_band_clip_distances : 1;
+      u32 discard_band_cull_distances : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
@@ -103,7 +108,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        * source without the 16-bit fixed divide by 32 at index 1 for SRC1 blend factors.
        */
       u32 rt0_dual_source_blend : 1;
-      u32 : 11;
+      u32 : 5;
       /**
        * Bit 63 on both render target paths. Interpolates the non-centroid interpolators from their
        * per-vertex values with the barycentric coordinates, needs
@@ -143,14 +148,25 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       REX_STATIC_ASSERT_SIZE(*this, sizeof(value));
     }
 
-    /** Distances that clip: the user clip planes in clip mode. */
-    u32 GetVertexClippingDistanceCount() const {
+    /** User clip planes in clip mode, the first clipping distances. */
+    u32 GetVertexUserClipDistanceCount() const {
       return vertex.user_clip_plane_cull ? 0 : vertex.user_clip_plane_count;
     }
-    /** Distances that cull: the user clip planes in cull mode, then the vertex kill one. */
+    /** Raw position Z, then guard band, clip distances after the user clip plane ones. */
+    u32 GetVertexRawClipDistanceCount() const {
+      return (vertex.z_clip_distances ? 2 : 0) + (vertex.guard_band_clip_distances ? 4 : 0);
+    }
+    /** Distances that clip: the user clip planes in clip mode, then the raw position ones. */
+    u32 GetVertexClippingDistanceCount() const {
+      return GetVertexUserClipDistanceCount() + GetVertexRawClipDistanceCount();
+    }
+    /**
+     * Distances that cull: the user clip planes in cull mode, the vertex kill one, then the
+     * discard band ones.
+     */
     u32 GetVertexCullingDistanceCount() const {
       return (vertex.user_clip_plane_cull ? vertex.user_clip_plane_count : 0) +
-             vertex.vertex_kill_and;
+             vertex.vertex_kill_and + (vertex.discard_band_cull_distances ? 4 : 0);
     }
     /** Host gl_ClipDistance size, the culling distances follow with cull_distances_as_clip. */
     u32 GetVertexClipDistanceCount() const {
@@ -377,6 +393,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * 5 bits per component: bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
      */
     alignas(16) u32 texture_integer_scale_bits[32];
+
+    /** PA_CL_GB_HORZ_CLIP_ADJ, PA_CL_GB_VERT_CLIP_ADJ, PA_CL_GB_HORZ_DISC_ADJ, VERT_DISC_ADJ. */
+    alignas(16) f32 guard_band_adj[4];
   };
 
   enum ConstantBuffer : u8 {
@@ -1347,6 +1366,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureIntegerScaleBits,
+    kSystemConstantGuardBandAdj,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;

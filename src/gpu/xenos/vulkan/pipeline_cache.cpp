@@ -652,7 +652,9 @@ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
 
 draw_state::DrawClippingHost VulkanPipelineCache::GetDrawClippingHost() const {
   const auto& device_properties = command_processor_.GetVulkanDevice()->GetProperties();
-  return draw_state::DrawClippingHost{device_properties.depthClamp != 0, false, false};
+  return draw_state::DrawClippingHost{device_properties.depthClamp != 0,
+                                      device_properties.shaderClipDistance != 0,
+                                      device_properties.shaderCullDistance != 0};
 }
 
 SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderModification(
@@ -692,6 +694,14 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
   modification.vertex.vertex_kill_and = static_cast<u32>(distance_modes.vertex_kill_and);
   modification.vertex.cull_distances_as_clip =
       static_cast<u32>(distance_modes.cull_distances_as_clip);
+  const draw_state::DrawClipping clipping = draw_state::GetDrawClipping(
+      regs, command_processor_.GetXenosSettings().guard_band.Get(), GetDrawClippingHost());
+  modification.vertex.z_clip_distances = static_cast<u32>(clipping.z_clip_distances);
+  modification.vertex.z_clip_near_at_minus_w = static_cast<u32>(clipping.z_clip_near_at_minus_w);
+  modification.vertex.guard_band_clip_distances =
+      static_cast<u32>(clipping.guard_band_clip_distances);
+  modification.vertex.discard_band_cull_distances =
+      static_cast<u32>(clipping.discard_band_cull_distances);
 
   if (host_vertex_shader_type == Shader::HostVertexShaderType::kPointListAsTriangleStrip) {
     modification.vertex.output_point_parameters = static_cast<u32>(ps_param_gen_used);
@@ -1667,6 +1677,9 @@ bool VulkanPipelineCache::GetGeometryShaderKey(
   key.has_point_coordinates = pixel_shader_modification.pixel.param_gen_point;
   key.point_ps_ucp_mode = vertex_shader_modification.vertex.point_ps_ucp_mode;
   key.cull_distances_as_clip = vertex_shader_modification.vertex.cull_distances_as_clip;
+  key.z_clip_distances = vertex_shader_modification.vertex.z_clip_distances;
+  key.guard_band_clip_distances = vertex_shader_modification.vertex.guard_band_clip_distances;
+  key.discard_band_cull_distances = vertex_shader_modification.vertex.discard_band_cull_distances;
   key_out = key;
   return true;
 }
@@ -1710,8 +1723,11 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
   const GeometryShaderDistanceCounts distance_counts = GetGeometryShaderDistanceCounts(
       key.type == PipelineGeometryShader::kPointList, key.user_clip_plane_count,
       key.user_clip_plane_cull != 0, key.has_vertex_kill_and != 0, key.point_ps_ucp_mode,
-      key.cull_distances_as_clip != 0);
+      key.cull_distances_as_clip != 0,
+      (key.z_clip_distances ? 2 : 0) + (key.guard_band_clip_distances ? 4 : 0),
+      key.discard_band_cull_distances != 0);
   u32 clip_distance_count = distance_counts.clip_distance_count;
+  u32 user_clip_distance_count = distance_counts.user_clip_distance_count;
   u32 user_cull_distance_count = distance_counts.user_cull_distance_count;
   u32 cull_distance_count = distance_counts.cull_distance_count;
   u32 input_clip_distance_count = distance_counts.input_clip_distance_count;
@@ -2221,7 +2237,7 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
       spv::Id point_z = builder.createCompositeExtract(point_position, type_float, 2);
       spv::Id point_clip_distances = spv::NoResult;
       std::vector<spv::Id> point_user_clip_planes;
-      point_user_clip_planes.reserve(clip_distance_count);
+      point_user_clip_planes.reserve(6);
       spv::Id point_ndc_scale = spv::NoResult;
       spv::Id point_ndc_offset = spv::NoResult;
       if (point_recalculate_clip_distances || point_recalculate_cull_distances) {
@@ -2239,7 +2255,7 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
                                                          uniform_system_constants, id_vector_temp),
                                spv::NoPrecision);
         u32 point_user_clip_plane_count =
-            point_recalculate_cull_distances ? user_cull_distance_count : clip_distance_count;
+            point_recalculate_cull_distances ? user_cull_distance_count : user_clip_distance_count;
         for (u32 i = 0; i < point_user_clip_plane_count; ++i) {
           id_vector_temp.clear();
           id_vector_temp.push_back(
@@ -2250,7 +2266,8 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
                                         id_vector_temp),
               spv::NoPrecision));
         }
-      } else if (clip_distance_count) {
+      }
+      if (clip_distance_count && !point_recalculate_clip_distances) {
         point_clip_distances = load_input_clip_distances(const_int_0);
       }
 
@@ -2390,12 +2407,28 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
           id_vector_temp.push_back(point_w);
           spv::Id point_guest_position =
               builder.createCompositeConstruct(type_float4, id_vector_temp);
-          for (u32 j = 0; j < clip_distance_count; ++j) {
+          for (u32 j = 0; j < user_clip_distance_count; ++j) {
             id_vector_temp.clear();
             id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
             id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(j)));
             builder.createStore(builder.createBinOp(spv::OpDot, type_float, point_guest_position,
                                                     point_user_clip_planes[j]),
+                                builder.createAccessChain(spv::StorageClassOutput,
+                                                          out_gl_per_vertex, id_vector_temp));
+          }
+          // The raw position distances of the point center.
+          for (u32 j = user_clip_distance_count; j < clip_distance_count; ++j) {
+            id_vector_temp.clear();
+            id_vector_temp.push_back(const_int_0);
+            id_vector_temp.push_back(const_member_in_gl_per_vertex_clip_distance);
+            id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(j)));
+            spv::Id point_raw_distance = builder.createLoad(
+                builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+                spv::NoPrecision);
+            id_vector_temp.clear();
+            id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
+            id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(j)));
+            builder.createStore(point_raw_distance,
                                 builder.createAccessChain(spv::StorageClassOutput,
                                                           out_gl_per_vertex, id_vector_temp));
           }

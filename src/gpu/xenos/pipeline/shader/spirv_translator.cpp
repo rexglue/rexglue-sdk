@@ -319,6 +319,7 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"edram_blend_constant", offsetof(SystemConstants, edram_blend_constant), type_float4},
       {"texture_integer_scale_bits", offsetof(SystemConstants, texture_integer_scale_bits),
        type_uint4_array_8},
+      {"guard_band_adj", offsetof(SystemConstants, guard_band_adj), type_float4},
   };
   id_vector_temp_.clear();
   id_vector_temp_.reserve(rex::CountOf(system_constants));
@@ -2413,6 +2414,64 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
     }
   }
 
+  // Clip and cull the raw position before PA_CL_VTE_CNTL converts it (draw_state::DrawClipping).
+  spv::Id guest_position_raw_w = builder_->createCompositeExtract(guest_position, type_float, 3);
+  auto store_distance = [&](u32 member, u32 component, spv::Id distance) {
+    REX_ASSERT(member != UINT32_MAX);
+    id_vector_temp_.clear();
+    id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(member)));
+    id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(component)));
+    builder_->createStore(
+        distance,
+        builder_->createAccessChain(spv::StorageClassOutput, output_per_vertex_, id_vector_temp_));
+  };
+  // Band half sizes times W: guard band X and Y, then discard band X and Y.
+  spv::Id guard_band_adj_w = spv::NoResult;
+  if (shader_modification.vertex.guard_band_clip_distances ||
+      shader_modification.vertex.discard_band_cull_distances) {
+    id_vector_temp_.clear();
+    id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantGuardBandAdj));
+    guard_band_adj_w = builder_->CreateNoContractionBinOp(
+        spv::OpVectorTimesScalar, type_float4,
+        builder_->createLoad(
+            builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                        id_vector_temp_),
+            spv::NoPrecision),
+        guest_position_raw_w);
+  }
+  // Pairs of adj * W + position and adj * W - position, positive inside the band.
+  auto make_band_distances = [&](u32 adj_first, u32 axis, std::array<spv::Id, 2>& distances) {
+    spv::Id adj_w =
+        builder_->createCompositeExtract(guard_band_adj_w, type_float, adj_first + axis);
+    spv::Id position_axis = builder_->createCompositeExtract(guest_position, type_float, axis);
+    distances[0] =
+        builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, adj_w, position_axis);
+    distances[1] =
+        builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, adj_w, position_axis);
+  };
+  if (shader_modification.vertex.z_clip_distances) {
+    // 0 or -W <= Z <= W.
+    spv::Id guest_position_raw_z = builder_->createCompositeExtract(guest_position, type_float, 2);
+    store_distance(output_per_vertex_member_clip_distance_, clip_distance_next_component++,
+                   shader_modification.vertex.z_clip_near_at_minus_w
+                       ? builder_->CreateNoContractionBinOp(
+                             spv::OpFAdd, type_float, guest_position_raw_z, guest_position_raw_w)
+                       : guest_position_raw_z);
+    store_distance(output_per_vertex_member_clip_distance_, clip_distance_next_component++,
+                   builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, guest_position_raw_w,
+                                                      guest_position_raw_z));
+  }
+  if (shader_modification.vertex.guard_band_clip_distances) {
+    for (u32 i = 0; i < 2; ++i) {
+      std::array<spv::Id, 2> distances;
+      make_band_distances(0, i, distances);
+      for (spv::Id distance : distances) {
+        store_distance(output_per_vertex_member_clip_distance_, clip_distance_next_component++,
+                       distance);
+      }
+    }
+  }
+
   id_vector_temp_.clear();
   id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantNDCScale));
   spv::Id ndc_scale =
@@ -2469,6 +2528,24 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
         builder_->createUnaryOp(spv::OpBitcast, type_float,
                                 builder_->makeUintConstant(UINT32_C(0x7FC00000))),
         position_w);
+  }
+
+  if (shader_modification.vertex.discard_band_cull_distances) {
+    // Primitives wholly past -adj * W or adj * W in X or Y are culled. They come last.
+    u32 discard_band_component =
+        GetOutputCullingDistanceFirst() + shader_modification.GetVertexCullingDistanceCount() - 4;
+    for (u32 i = 0; i < 2; ++i) {
+      std::array<spv::Id, 2> distances;
+      make_band_distances(2, i, distances);
+      for (spv::Id distance : distances) {
+        if (cull_distances_as_clip) {
+          distance = MakeCullingDistanceAsClip(
+              builder_->createBinOp(spv::OpFOrdLessThan, type_bool, distance, const_float_0));
+        }
+        store_distance(output_per_vertex_member_culling_distance, discard_band_component++,
+                       distance);
+      }
+    }
   }
 
   if (output_point_size_ != spv::NoResult) {
@@ -2580,8 +2657,9 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
       u32 output_per_vertex_member_user_clip_distance =
           point_recalculate_cull_distances ? output_per_vertex_member_culling_distance
                                            : output_per_vertex_member_clip_distance_;
-      // User clip planes in cull mode have no clip mode ones before them.
-      REX_ASSERT(!point_recalculate_cull_distances || !GetOutputCullingDistanceFirst());
+      // Culling distances written as clip distances follow the clipping ones.
+      u32 point_user_clip_distance_first =
+          point_recalculate_cull_distances ? GetOutputCullingDistanceFirst() : 0;
       REX_ASSERT(output_per_vertex_member_user_clip_distance != UINT32_MAX);
 
       spv::Id point_position_xyz;
@@ -2628,7 +2706,8 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
         id_vector_temp_.clear();
         id_vector_temp_.push_back(builder_->makeIntConstant(
             static_cast<int>(output_per_vertex_member_user_clip_distance)));
-        id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
+        id_vector_temp_.push_back(
+            builder_->makeIntConstant(static_cast<int>(point_user_clip_distance_first + i)));
         builder_->createStore(user_clip_distance,
                               builder_->createAccessChain(spv::StorageClassOutput,
                                                           output_per_vertex_, id_vector_temp_));

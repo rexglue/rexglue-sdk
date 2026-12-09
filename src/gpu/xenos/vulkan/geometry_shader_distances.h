@@ -80,6 +80,8 @@ constexpr VertexDistanceModes GetVertexDistanceModes(u32 user_clip_planes, bool 
 struct GeometryShaderDistanceCounts {
   /** Distances that clip, the only ones the geometry shader outputs. */
   u32 clip_distance_count;
+  /** User clip planes in clip mode, the first clip distances, then the raw position ones. */
+  u32 user_clip_distance_count;
   /** User clip plane cull distances, which come first among the culling distances. */
   u32 user_cull_distance_count;
   /** Distances that cull, tested by the geometry shader. */
@@ -95,13 +97,20 @@ struct GeometryShaderDistanceCounts {
   bool point_recalculate_cull_distances;
 };
 
+/**
+ * raw_clip_distance_count is the raw position Z and guard band clip distances after the user ones,
+ * and discard_band_cull_distances adds 4 culling distances after the vertex kill one.
+ */
 constexpr GeometryShaderDistanceCounts GetGeometryShaderDistanceCounts(
     bool point_list, u32 user_clip_plane_count, bool user_clip_plane_cull, bool vertex_kill_and,
-    u32 point_ps_ucp_mode, bool cull_distances_as_clip) {
+    u32 point_ps_ucp_mode, bool cull_distances_as_clip, u32 raw_clip_distance_count = 0,
+    bool discard_band_cull_distances = false) {
   GeometryShaderDistanceCounts counts = {};
-  counts.clip_distance_count = user_clip_plane_cull ? 0 : user_clip_plane_count;
+  counts.user_clip_distance_count = user_clip_plane_cull ? 0 : user_clip_plane_count;
+  counts.clip_distance_count = counts.user_clip_distance_count + raw_clip_distance_count;
   counts.user_cull_distance_count = user_clip_plane_cull ? user_clip_plane_count : 0;
-  counts.cull_distance_count = counts.user_cull_distance_count + u32(vertex_kill_and);
+  counts.cull_distance_count = counts.user_cull_distance_count + u32(vertex_kill_and) +
+                               (discard_band_cull_distances ? 4 : 0);
   if (cull_distances_as_clip) {
     counts.input_clip_distance_count = counts.clip_distance_count + counts.cull_distance_count;
     counts.input_cull_distance_count = 0;
@@ -112,7 +121,7 @@ constexpr GeometryShaderDistanceCounts GetGeometryShaderDistanceCounts(
     counts.input_cull_distance_first = 0;
   }
   counts.point_recalculate_clip_distances =
-      point_list && counts.clip_distance_count && point_ps_ucp_mode >= 2;
+      point_list && counts.user_clip_distance_count && point_ps_ucp_mode >= 2;
   counts.point_recalculate_cull_distances =
       point_list && counts.user_cull_distance_count && point_ps_ucp_mode >= 3;
   return counts;
