@@ -3228,6 +3228,8 @@ const VulkanPipelineCache::IPipelineLayoutProvider* VulkanCommandProcessor::GetP
   pipeline_layout_key.sampler_count_pixel = static_cast<u16>(sampler_count_pixel);
   pipeline_layout_key.texture_count_vertex = static_cast<u16>(texture_count_vertex);
   pipeline_layout_key.sampler_count_vertex = static_cast<u16>(sampler_count_vertex);
+  // Creation threads pick the layouts of the pipelines whose shaders they translate.
+  std::lock_guard<std::mutex> lock(pipeline_layouts_mutex_);
   {
     auto it = pipeline_layouts_.find(pipeline_layout_key);
     if (it != pipeline_layouts_.end()) {

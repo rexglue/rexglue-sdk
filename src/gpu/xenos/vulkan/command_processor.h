@@ -17,6 +17,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -235,10 +236,10 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkDescriptorSet AllocateSingleTransientDescriptor(
       SingleTransientDescriptorLayout transient_descriptor_layout);
 
-  // The returned reference is valid until a cache clear.
+  // The returned reference is valid until a cache clear. pipeline_layouts_mutex_ must be held.
   VkDescriptorSetLayout GetTextureDescriptorSetLayout(bool is_vertex, size_t texture_count,
                                                       size_t sampler_count);
-  // The returned reference is valid until a cache clear.
+  // The returned reference is valid until a cache clear. Callable from pipeline creation threads.
   const VulkanPipelineCache::IPipelineLayoutProvider* GetPipelineLayout(
       size_t texture_count_pixel, size_t sampler_count_pixel, size_t texture_count_vertex,
       size_t sampler_count_vertex);
@@ -675,6 +676,8 @@ class VulkanCommandProcessor : public CommandProcessor {
       descriptor_set_layouts_single_transient_{};
   VkDescriptorSetLayout descriptor_set_layout_shared_memory_and_edram_ = VK_NULL_HANDLE;
 
+  /** Guards the texture descriptor set layouts and the pipeline layouts. */
+  std::mutex pipeline_layouts_mutex_;
   /** Referenced by pipeline_layouts_. */
   std::unordered_map<TextureDescriptorSetLayoutKey, VkDescriptorSetLayout,
                      TextureDescriptorSetLayoutKey::Hasher>
