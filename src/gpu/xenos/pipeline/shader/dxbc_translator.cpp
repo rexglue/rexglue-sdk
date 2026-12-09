@@ -2531,7 +2531,7 @@ void DXBCShaderTranslator::WriteOutputSignature() {
           cull_distance.component_type = dxbc::SignatureRegisterComponentType::kFloat32;
           cull_distance.register_index = clip_cull_distance_register;
           u8 cull_distance_mask =
-              (UINT8_C(1) << std::min(cull_distance_count - i, UINT32_C(4))) - 1;
+              (UINT8_C(1) << std::min(clip_and_cull_distance_count - i, UINT32_C(4))) - 1;
           if (i < clip_distance_count) {
             cull_distance_mask &= ~((UINT8_C(1) << (clip_distance_count - i)) - 1);
           }
