@@ -1,0 +1,216 @@
+/**
+ * @file        tests/unit/gpu/vulkan_device_request_test.cpp
+ * @brief       Vulkan device extension requests and the used API version.
+ *
+ * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <algorithm>
+#include <cstring>
+#include <initializer_list>
+#include <iterator>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "gpu/xenos/host/vulkan/vulkan_device_request.h"
+
+using rex::u32;
+using rex::gpu::vulkan::DeviceRequest;
+using rex::gpu::vulkan::DeviceRequestInput;
+using rex::gpu::vulkan::ResolveDeviceApiVersion;
+using rex::gpu::vulkan::ResolveDeviceRequest;
+
+namespace {
+
+constexpr u32 kApi10 = VK_MAKE_API_VERSION(0, 1, 0, 0);
+constexpr u32 kApi11 = VK_MAKE_API_VERSION(0, 1, 1, 0);
+constexpr u32 kApi12 = VK_MAKE_API_VERSION(0, 1, 2, 0);
+constexpr u32 kApi13 = VK_MAKE_API_VERSION(0, 1, 3, 0);
+constexpr u32 kApi14 = VK_MAKE_API_VERSION(0, 1, 4, 0);
+
+constexpr const char* kDynamicRendering = "VK_KHR_dynamic_rendering";
+
+/** Every extension the table can request, except dynamic rendering. */
+constexpr const char* kOtherRequested[] = {
+    "VK_KHR_portability_subset",
+    "VK_KHR_driver_properties",
+    "VK_KHR_dedicated_allocation",
+    "VK_KHR_get_memory_requirements2",
+    "VK_KHR_bind_memory2",
+    "VK_EXT_memory_budget",
+    "VK_KHR_maintenance4",
+    "VK_KHR_swapchain",
+    "VK_KHR_sampler_mirror_clamp_to_edge",
+    "VK_KHR_maintenance1",
+    "VK_EXT_shader_stencil_export",
+    "VK_KHR_image_format_list",
+    "VK_KHR_sampler_ycbcr_conversion",
+    "VK_KHR_shader_float_controls",
+    "VK_EXT_fragment_shader_interlock",
+    "VK_EXT_shader_demote_to_helper_invocation",
+    "VK_EXT_non_seamless_cube_map",
+    "VK_EXT_custom_border_color",
+    "VK_EXT_robustness2",
+    "VK_KHR_spirv_1_4",
+};
+
+std::vector<VkExtensionProperties> MakeExtensions(const std::vector<std::string>& names) {
+  std::vector<VkExtensionProperties> extensions;
+  for (const std::string& name : names) {
+    VkExtensionProperties& extension = extensions.emplace_back();
+    std::memset(&extension, 0, sizeof(extension));
+    std::memcpy(extension.extensionName, name.c_str(), name.size() + 1);
+    extension.specVersion = 1;
+  }
+  return extensions;
+}
+
+DeviceRequestInput MakeInput(const u32 api_version) {
+  DeviceRequestInput input;
+  input.api_version = api_version;
+  input.instance_properties2 = true;
+  input.with_gpu_emulation = true;
+  input.with_swapchain = false;
+  return input;
+}
+
+DeviceRequest Resolve(const DeviceRequestInput& input, const std::vector<std::string>& available) {
+  const std::vector<VkExtensionProperties> extensions = MakeExtensions(available);
+  return ResolveDeviceRequest(input, extensions);
+}
+
+std::vector<std::string> AllAvailable() {
+  std::vector<std::string> names(std::begin(kOtherRequested), std::end(kOtherRequested));
+  names.emplace_back(kDynamicRendering);
+  return names;
+}
+
+size_t CountEnabled(const DeviceRequest& request, const char* name) {
+  return static_cast<size_t>(
+      std::count(request.enabled_extensions.begin(), request.enabled_extensions.end(), name));
+}
+
+void CheckNoDynamicRendering(const DeviceRequest& request) {
+  CHECK(CountEnabled(request, kDynamicRendering) == 0);
+  CHECK_FALSE(request.extensions.ext_1_3_KHR_dynamic_rendering);
+  CHECK_FALSE(request.ChainsDynamicRenderingFeatures());
+}
+
+std::set<std::string> EnabledSet(const DeviceRequest& request) {
+  std::set<std::string> enabled;
+  for (const std::string& name : request.enabled_extensions) {
+    if (name != kDynamicRendering) {
+      enabled.insert(name);
+    }
+  }
+  return enabled;
+}
+
+/** The flags every request sets, true when enabled or core. */
+void CheckOtherFlags(const DeviceRequest& request, const u32 api, const bool all) {
+  const auto& e = request.extensions;
+  const auto& c = request.creation;
+  CHECK(c.ext_KHR_portability_subset == all);
+  CHECK(c.ext_1_2_KHR_driver_properties == (all || api >= kApi12));
+  CHECK(e.ext_1_1_KHR_dedicated_allocation == (all || api >= kApi11));
+  CHECK(e.ext_1_1_KHR_get_memory_requirements2 == (all || api >= kApi11));
+  CHECK(e.ext_1_1_KHR_bind_memory2 == (all || api >= kApi11));
+  CHECK(e.ext_EXT_memory_budget == all);
+  CHECK(e.ext_1_3_KHR_maintenance4 == (all || api >= kApi13));
+  CHECK(e.ext_KHR_swapchain == all);
+  CHECK(c.ext_1_2_KHR_sampler_mirror_clamp_to_edge == (all || api >= kApi12));
+  CHECK(c.ext_1_1_KHR_maintenance1 == (all || api >= kApi11));
+  CHECK(e.ext_EXT_shader_stencil_export == all);
+  CHECK(e.ext_1_2_KHR_image_format_list == (all || api >= kApi12));
+  CHECK(e.ext_1_1_KHR_sampler_ycbcr_conversion == (all || api >= kApi11));
+  CHECK(c.ext_1_2_KHR_shader_float_controls == (all || api >= kApi12));
+  CHECK(c.ext_EXT_fragment_shader_interlock == all);
+  CHECK(c.ext_1_3_EXT_shader_demote_to_helper_invocation == (all || api >= kApi13));
+  CHECK(c.ext_EXT_non_seamless_cube_map == all);
+  CHECK(e.ext_EXT_custom_border_color == all);
+  CHECK(e.ext_EXT_robustness2 == all);
+  CHECK(e.ext_1_2_KHR_spirv_1_4 == (all || api >= kApi12));
+}
+
+}  // namespace
+
+REX_TEST_CASE("Vulkan dynamic rendering is not requested below API 1.2", "[gpu][vulkan]") {
+  SECTION("API 1.1") {
+    CheckNoDynamicRendering(Resolve(MakeInput(kApi11), AllAvailable()));
+  }
+  SECTION("Vulkan 1.0 loader") {
+    const u32 api = ResolveDeviceApiVersion(kApi10, VK_MAKE_API_VERSION(0, 1, 3, 250));
+    REQUIRE(api == VK_MAKE_API_VERSION(0, 1, 0, 250));
+    CheckNoDynamicRendering(Resolve(MakeInput(api), AllAvailable()));
+  }
+  SECTION("API 1.2 without GPU emulation") {
+    DeviceRequestInput input = MakeInput(kApi12);
+    input.with_gpu_emulation = false;
+    CheckNoDynamicRendering(Resolve(input, AllAvailable()));
+  }
+}
+
+REX_TEST_CASE("Vulkan 1.2 requests dynamic rendering once and chains its features",
+              "[gpu][vulkan]") {
+  const DeviceRequest request = Resolve(MakeInput(kApi12), AllAvailable());
+  CHECK(CountEnabled(request, kDynamicRendering) == 1);
+  CHECK(request.extensions.ext_1_3_KHR_dynamic_rendering);
+  CHECK(request.ChainsDynamicRenderingFeatures());
+}
+
+REX_TEST_CASE("Vulkan 1.3 uses core dynamic rendering only", "[gpu][vulkan]") {
+  for (const u32 api : {kApi13, VK_MAKE_API_VERSION(0, 1, 3, 329), kApi14}) {
+    CAPTURE(VK_API_VERSION_MINOR(api), VK_API_VERSION_PATCH(api));
+    const DeviceRequest request = Resolve(MakeInput(api), AllAvailable());
+    CHECK(CountEnabled(request, kDynamicRendering) == 0);
+    CHECK(request.extensions.ext_1_3_KHR_dynamic_rendering);
+    CHECK_FALSE(request.ChainsDynamicRenderingFeatures());
+  }
+}
+
+REX_TEST_CASE("The other Vulkan device extension requests are unchanged", "[gpu][vulkan]") {
+  const std::set<std::string> enabled_13 = {
+      "VK_KHR_portability_subset",
+      "VK_EXT_memory_budget",
+      "VK_KHR_swapchain",
+      "VK_EXT_shader_stencil_export",
+      "VK_EXT_fragment_shader_interlock",
+      "VK_EXT_non_seamless_cube_map",
+      "VK_EXT_custom_border_color",
+      "VK_EXT_robustness2",
+  };
+  std::set<std::string> enabled_12 = enabled_13;
+  enabled_12.insert({"VK_KHR_maintenance4", "VK_EXT_shader_demote_to_helper_invocation"});
+  std::set<std::string> enabled_11 = enabled_12;
+  enabled_11.insert({"VK_KHR_driver_properties", "VK_KHR_sampler_mirror_clamp_to_edge",
+                     "VK_KHR_image_format_list", "VK_KHR_shader_float_controls",
+                     "VK_KHR_spirv_1_4"});
+
+  const struct {
+    u32 api;
+    const std::set<std::string>* enabled;
+  } cases[] = {{kApi11, &enabled_11}, {kApi12, &enabled_12}, {kApi13, &enabled_13}};
+  for (const auto& test : cases) {
+    CAPTURE(VK_API_VERSION_MINOR(test.api));
+    DeviceRequestInput input = MakeInput(test.api);
+    input.with_swapchain = true;
+
+    const DeviceRequest all = Resolve(input, AllAvailable());
+    CHECK(EnabledSet(all) == *test.enabled);
+    CHECK(
+        all.enabled_extensions.size() ==
+        std::set<std::string>(all.enabled_extensions.begin(), all.enabled_extensions.end()).size());
+    CheckOtherFlags(all, test.api, true);
+
+    const DeviceRequest none = Resolve(input, {});
+    CHECK(none.enabled_extensions.empty());
+    CheckOtherFlags(none, test.api, false);
+  }
+}

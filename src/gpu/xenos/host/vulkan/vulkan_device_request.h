@@ -52,7 +52,6 @@ struct DeviceCreationExtensions {
   bool ext_1_2_KHR_shader_float_controls = false;
   bool ext_EXT_fragment_shader_interlock = false;
   bool ext_1_3_EXT_shader_demote_to_helper_invocation = false;
-  bool ext_1_3_KHR_dynamic_rendering = false;
   bool ext_EXT_non_seamless_cube_map = false;
 };
 
@@ -65,7 +64,8 @@ struct DeviceRequest {
 
   /** Whether VkPhysicalDeviceDynamicRenderingFeatures is chained instead of the 1.3 features. */
   bool ChainsDynamicRenderingFeatures() const {
-    return api_version < VK_MAKE_API_VERSION(0, 1, 3, 0) && creation.ext_1_3_KHR_dynamic_rendering;
+    return api_version < VK_MAKE_API_VERSION(0, 1, 3, 0) &&
+           extensions.ext_1_3_KHR_dynamic_rendering;
   }
 };
 
@@ -118,7 +118,6 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
   }
   if (api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
     REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_maintenance4, 1, 3)
-    REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_dynamic_rendering, 1, 3)
   }
 
   if (with_swapchain) {
@@ -136,7 +135,10 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
       // Required by VK_KHR_spirv_1_4.
       REX_VK_LOCAL_PROMOTED_EXTENSION(KHR_shader_float_controls, 1, 2)
       REX_VK_LOCAL_EXTENSION(EXT_fragment_shader_interlock)
-      REX_VK_LOCAL_PROMOTED_EXTENSION(KHR_dynamic_rendering, 1, 3)
+      // Its dependencies are core from 1.2.
+      if (api_version >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
+        REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_dynamic_rendering, 1, 3)
+      }
       REX_VK_LOCAL_PROMOTED_EXTENSION(EXT_shader_demote_to_helper_invocation, 1, 3)
       REX_VK_LOCAL_EXTENSION(EXT_non_seamless_cube_map)
       // Required for nonblack YCbCr border color parity with D3D12.
