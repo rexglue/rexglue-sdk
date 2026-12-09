@@ -180,6 +180,11 @@ class VulkanDevice : public rex::NonCopyable {
     bool customBorderColorWithoutFormat = false;
     u32 maxCustomBorderColorSamplers = 0;
 
+    // VK_EXT_border_color_swizzle, only enabled when the swizzle is taken from the image view
+
+    bool borderColorSwizzle = false;
+    bool borderColorSwizzleFromImage = false;
+
     // VK_EXT_robustness2
 
     bool nullDescriptor = false;
@@ -215,6 +220,7 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_1_2_KHR_spirv_1_4 = false;
     bool ext_EXT_memory_budget = false;
     bool ext_EXT_custom_border_color = false;
+    bool ext_EXT_border_color_swizzle = false;
     bool ext_EXT_robustness2 = false;
     bool ext_1_3_KHR_maintenance4 = false;
     bool ext_1_3_KHR_dynamic_rendering = false;

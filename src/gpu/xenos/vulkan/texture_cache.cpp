@@ -619,6 +619,8 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
       custom_border_color_sampler_count_ <
       vulkan_device->GetProperties().maxCustomBorderColorSamplers;
   const bool force_bc_w_to_max = parameters.force_bc_w_to_max != 0;
+  // Opaque black and custom border colors with swizzled views are only defined with
+  // borderColorSwizzleFromImage; without it, drivers may or may not swizzle them.
   auto builtin_border_color_to_vk = [](BuiltinTextureBorderColor color) {
     switch (color) {
       case BuiltinTextureBorderColor::kOpaqueBlack:
