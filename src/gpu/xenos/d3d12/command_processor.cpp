@@ -3074,10 +3074,18 @@ void D3D12CommandProcessor::IssueDrawMemexportReadbackChangedBytes(u32 total_siz
   previous_slot.submission_written = readback.submission_written[read_index];
   const readback::ChangedBytesApplyPlan plan = readback::PlanChangedBytesApply(
       fast, previous_slot, slot_length, memexport_changed_bytes_pending_, key, read_index,
-      submission_completed_);
+      submission_completed_, submission_current_);
   readback.current_index = read_index;
   if (plan.await_all) {
     FlushPendingChangedBytes();
+  } else if (plan.await_submission) {
+    CheckSubmissionFence(plan.await_submission);
+    if (submission_completed_ < plan.await_submission) {
+      REXGPU_ERROR("Failed to await completion of Direct3D 12 memexport readback");
+      memexport_changed_bytes_pending_.Clear();
+      return;
+    }
+    WritePendingChangedBytes(memexport_changed_bytes_pending_.CountReady(submission_completed_));
   } else {
     WritePendingChangedBytes(plan.apply_count);
   }
@@ -3107,13 +3115,16 @@ void D3D12CommandProcessor::FlushPendingChangedBytes() {
   if (memexport_changed_bytes_pending_.empty()) {
     return;
   }
+  // Only as far as the newest pending copy, so a later open submission is not ended.
+  const u64 await_submission = memexport_changed_bytes_pending_.GetNewestSubmission();
   CheckSubmissionFence(0);
-  if (memexport_changed_bytes_pending_.CountReady(submission_completed_) <
-          memexport_changed_bytes_pending_.size() &&
-      !AwaitAllQueueOperationsCompletion()) {
-    REXGPU_ERROR("Failed to await completion of Direct3D 12 memexport readback");
-    memexport_changed_bytes_pending_.Clear();
-    return;
+  if (submission_completed_ < await_submission) {
+    CheckSubmissionFence(await_submission);
+    if (submission_completed_ < await_submission) {
+      REXGPU_ERROR("Failed to await completion of Direct3D 12 memexport readback");
+      memexport_changed_bytes_pending_.Clear();
+      return;
+    }
   }
   WritePendingChangedBytes(memexport_changed_bytes_pending_.size());
 }

@@ -157,6 +157,89 @@ REX_TEST_CASE("Memexport readback reads only a completed and large enough slot",
   REQUIRE_FALSE(IsSlotReadable(unmapped, 256, 4));
 }
 
+REX_TEST_CASE("Fast memexport readback awaits only the submission of the slot it reads",
+              "[gpu][readback][memexport]") {
+  constexpr u32 kLength = 256;
+  constexpr u64 kCurrent = 10;
+
+  // Completed previous output is read without a wait.
+  ResolveReadPlan plan = PlanMemexportFastRead(WrittenSlot(kLength, 7), kLength, 8, kCurrent);
+  REQUIRE(plan.source == ResolveReadSource::kPreviousSlot);
+  REQUIRE(plan.await_submission == 0);
+
+  // Submitted but pending: that submission only, so the open one keeps recording.
+  plan = PlanMemexportFastRead(WrittenSlot(kLength, 9), kLength, 8, kCurrent);
+  REQUIRE(plan.source == ResolveReadSource::kPreviousSlot);
+  REQUIRE(plan.await_submission == 9);
+
+  // Written in the open submission, or nothing usable: the slot just written, after the open one.
+  SlotView small = WrittenSlot(kLength, 3);
+  small.written_size = kLength / 2;
+  for (const SlotView& slot :
+       {WrittenSlot(kLength, kCurrent), SlotView(), small, WrittenSlot(kLength, 0)}) {
+    REQUIRE(PlanMemexportFastRead(slot, kLength, 8, kCurrent).source ==
+            ResolveReadSource::kWrittenSlot);
+  }
+
+  // A read never awaits the open submission for an older slot, and never reads a pending one.
+  for (u64 written = 1; written <= kCurrent; ++written) {
+    for (u64 completed = 0; completed < kCurrent; ++completed) {
+      plan = PlanMemexportFastRead(WrittenSlot(kLength, written), kLength, completed, kCurrent);
+      if (plan.source != ResolveReadSource::kPreviousSlot) {
+        REQUIRE(written == kCurrent);
+        continue;
+      }
+      REQUIRE(plan.await_submission < kCurrent);
+      if (written > completed) {
+        REQUIRE(plan.await_submission == written);
+      } else {
+        REQUIRE(plan.await_submission == 0);
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("Changed bytes readback awaits only as far as the pending copies it writes",
+              "[gpu][readback][memexport]") {
+  const SlotView done = WrittenSlot(64, 3);
+  const u64 key = 0x8000000000000001ull, other_key = 0x8000000000000002ull;
+  ChangedBytesQueue pending;
+  REQUIRE(pending.GetNewestSubmission() == 0);
+  REQUIRE(pending.GetAwaitSubmission(4, 0) == 0);
+
+  pending.Push({other_key, 0, 4, 32, {{0, 32}}});
+  pending.Push({key, 1, 6, 32, {{0, 32}}});
+  pending.Push({other_key, 1, 7, 32, {{64, 32}}});
+  pending.Push({key, 0, 9, 32, {{0, 32}}});
+  REQUIRE(pending.GetNewestSubmission() == 9);
+  REQUIRE(pending.GetAwaitSubmission(2, 3) == 6);
+  REQUIRE(pending.GetAwaitSubmission(2, 6) == 0);
+  REQUIRE(pending.GetAwaitSubmission(9, 3) == 9);
+
+  // The other slot's copy was submitted: await its submission, not the open one.
+  ChangedBytesApplyPlan plan = PlanChangedBytesApply(true, done, 64, pending, key, 1, 3, 9);
+  REQUIRE_FALSE(plan.await_all);
+  REQUIRE(plan.await_submission == 6);
+  // Once it completes, the entries through it are written and the newer ones stay.
+  REQUIRE(pending.CountReady(plan.await_submission) == 2);
+
+  // The other slot's copy is in the open submission: only a full await covers it.
+  pending.Clear();
+  pending.Push({key, 1, 9, 32, {{0, 32}}});
+  pending.Push({key, 0, 9, 32, {{0, 32}}});
+  plan = PlanChangedBytesApply(true, WrittenSlot(64, 9), 64, pending, key, 1, 3, 9);
+  REQUIRE(plan.await_all);
+
+  // Nothing to await when the other slot is written.
+  pending.Clear();
+  pending.Push({key, 1, 3, 32, {{0, 32}}});
+  pending.Push({key, 0, 9, 32, {{0, 32}}});
+  plan = PlanChangedBytesApply(true, done, 64, pending, key, 1, 3, 9);
+  REQUIRE_FALSE(plan.await_all);
+  REQUIRE(plan.await_submission == 0);
+  REQUIRE(plan.apply_count == 1);
+}
+
 REX_TEST_CASE("A readback slot copy is ordered after the slot's previous write",
               "[gpu][readback]") {
   REQUIRE_FALSE(SlotWriteNeedsOrdering(0));
@@ -255,13 +338,13 @@ REX_TEST_CASE("Changed bytes readback plans never skip or repeat a draw's change
   // Full mode always awaits and writes every pending slot.
   ChangedBytesQueue pending;
   pending.Push({key, 0, 9, 32, {{0, 32}}});
-  ChangedBytesApplyPlan plan = PlanChangedBytesApply(false, done, 64, pending, key, 1, 5);
+  ChangedBytesApplyPlan plan = PlanChangedBytesApply(false, done, 64, pending, key, 1, 5, 9);
   REQUIRE(plan.await_all);
 
   // Fast mode with nothing usable in the other slot awaits too.
-  plan = PlanChangedBytesApply(true, empty, 64, pending, key, 1, 5);
+  plan = PlanChangedBytesApply(true, empty, 64, pending, key, 1, 5, 9);
   REQUIRE(plan.await_all);
-  plan = PlanChangedBytesApply(true, small, 64, pending, key, 1, 5);
+  plan = PlanChangedBytesApply(true, small, 64, pending, key, 1, 5, 9);
   REQUIRE(plan.await_all);
 
   // Fast mode writes the completed oldest slots and leaves this draw's.
@@ -269,17 +352,18 @@ REX_TEST_CASE("Changed bytes readback plans never skip or repeat a draw's change
   pending.Push({other_key, 0, 2, 32, {{0, 32}}});
   pending.Push({key, 1, 3, 32, {{0, 32}}});
   pending.Push({key, 0, 9, 32, {{0, 32}}});
-  plan = PlanChangedBytesApply(true, done, 64, pending, key, 1, 5);
+  plan = PlanChangedBytesApply(true, done, 64, pending, key, 1, 5, 9);
   REQUIRE_FALSE(plan.await_all);
   REQUIRE(plan.apply_count == 2);
-  // A slot behind a copy in flight is never written without awaiting.
-  plan = PlanChangedBytesApply(true, done, 64, pending, key, 1, 2);
-  REQUIRE(plan.await_all);
+  // A slot behind a copy in flight is never written without awaiting its submission.
+  plan = PlanChangedBytesApply(true, done, 64, pending, key, 1, 2, 9);
+  REQUIRE_FALSE(plan.await_all);
+  REQUIRE(plan.await_submission == 3);
   // Another key's slot in flight is left pending, in order.
   pending.Clear();
   pending.Push({other_key, 0, 8, 32, {{0, 32}}});
   pending.Push({key, 0, 9, 32, {{0, 32}}});
-  plan = PlanChangedBytesApply(true, done, 64, pending, key, 1, 5);
+  plan = PlanChangedBytesApply(true, done, 64, pending, key, 1, 5, 9);
   REQUIRE_FALSE(plan.await_all);
   REQUIRE(plan.apply_count == 0);
   REQUIRE(pending.Contains(other_key));
@@ -386,11 +470,18 @@ REX_TEST_CASE("Changed bytes readback never writes a draw's changes after newer 
         if (slots.slots[read_index].submission) {
           previous = WrittenSlot(total * 2, slots.slots[read_index].submission);
         }
-        const ChangedBytesApplyPlan plan = PlanChangedBytesApply(
-            (seed & 1) != 0, previous, total * 2, pending, key, read_index, submission_completed);
+        const ChangedBytesApplyPlan plan =
+            PlanChangedBytesApply((seed & 1) != 0, previous, total * 2, pending, key, read_index,
+                                  submission_completed, submission_current);
         slots.current_index = read_index;
         if (plan.await_all) {
           flush();
+        } else if (plan.await_submission) {
+          // Only a submitted copy is awaited alone.
+          REQUIRE(plan.await_submission < submission_current);
+          submission_completed = std::max(submission_completed, plan.await_submission);
+          write(pending.CountReady(submission_completed));
+          REQUIRE_FALSE(pending.Contains(key, read_index));
         } else {
           write(plan.apply_count);
         }

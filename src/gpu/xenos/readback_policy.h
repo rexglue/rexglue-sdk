@@ -135,6 +135,17 @@ constexpr ResolveReadPlan PlanResolveRead(ReadbackResolveMode mode, const SlotVi
   return {ResolveReadSource::kWrittenSlot, 0};
 }
 
+/**
+ * Chooses where a fast memexport readback reads from, as fast resolve readback does: the previous
+ * output of the same ranges, after awaiting only its submission when that one was submitted, or
+ * the slot just written after awaiting the open submission.
+ */
+constexpr ResolveReadPlan PlanMemexportFastRead(const SlotView& previous, u32 length,
+                                                u64 submission_completed, u64 current_submission) {
+  return PlanResolveRead(ReadbackResolveMode::kFast, previous, length, submission_completed,
+                         current_submission);
+}
+
 /** True when a copy into a slot must wait for the slot's previous GPU write. */
 constexpr bool SlotWriteNeedsOrdering(u64 submission_written) {
   return submission_written != 0;
@@ -435,6 +446,24 @@ class ChangedBytesQueue {
 
   bool Contains(u64 key, u32 index) const { return CountThrough(key, index) != 0; }
 
+  /** Submission of the newest copy, which a wait for every entry awaits, or 0 when empty. */
+  u64 GetNewestSubmission() const {
+    u64 submission = 0;
+    for (const PendingChangedBytes& entry : entries_) {
+      submission = std::max(submission, entry.submission);
+    }
+    return submission;
+  }
+
+  /** Submission to await before the first count entries are written, or 0 when they are ready. */
+  u64 GetAwaitSubmission(size_t count, u64 submission_completed) const {
+    u64 submission = 0;
+    for (size_t i = 0; i < std::min(count, entries_.size()); ++i) {
+      submission = std::max(submission, entries_[i].submission);
+    }
+    return submission > submission_completed ? submission : 0;
+  }
+
   /** Leading entries whose copies completed. */
   size_t CountReady(u64 submission_completed) const {
     size_t count = 0;
@@ -474,6 +503,11 @@ class ChangedBytesQueue {
 struct ChangedBytesApplyPlan {
   /** Await all queue operations, then write every pending slot. */
   bool await_all = false;
+  /**
+   * Otherwise, when not 0, await only this submission, which was submitted, then write the
+   * pending slots whose copies completed by then.
+   */
+  u64 await_submission = 0;
   /** Otherwise, write this many of the oldest pending slots. */
   size_t apply_count = 0;
 };
@@ -481,21 +515,28 @@ struct ChangedBytesApplyPlan {
 /**
  * Plans a changed bytes readback. Full, or fast before the key's other slot held a write of this
  * size, awaits and writes every pending slot. Fast writes the pending slots whose copies completed
- * and leaves the rest, but awaits when the key's other slot, which its next draw overwrites, is
- * still pending behind a copy in flight.
+ * and leaves the rest, but when the key's other slot, which its next draw overwrites, is still
+ * pending behind a copy in flight, it awaits that copy's submission, or all when that one is the
+ * open submission.
  */
 inline ChangedBytesApplyPlan PlanChangedBytesApply(bool fast, const SlotView& previous,
                                                    u32 slot_length,
                                                    const ChangedBytesQueue& pending, u64 key,
-                                                   u32 previous_index, u64 submission_completed) {
+                                                   u32 previous_index, u64 submission_completed,
+                                                   u64 current_submission) {
   if (!fast || !SlotHoldsWrite(previous, slot_length)) {
-    return {true, 0};
+    return {true, 0, 0};
   }
   const size_t ready = pending.CountReady(submission_completed);
-  if (pending.CountThrough(key, previous_index) > ready) {
-    return {true, 0};
+  const size_t through = pending.CountThrough(key, previous_index);
+  if (through > ready) {
+    const u64 await_submission = pending.GetAwaitSubmission(through, submission_completed);
+    if (await_submission >= current_submission) {
+      return {true, 0, 0};
+    }
+    return {false, await_submission, 0};
   }
-  return {false, ready};
+  return {false, 0, ready};
 }
 
 struct EvictionCandidate {
