@@ -1293,6 +1293,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE(memory::RingBuffer* reader
                                                       [[maybe_unused]] u32 packet, u32 count) {
   u32 initiator = reader->ReadAndSwap<u32>();
   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
+  OnEventInitiator(initiator & 0x3F);
   if (count == 1) {
   } else {
     REX_ASSERT_ALWAYS();
@@ -1309,6 +1310,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
   u32 value = reader->ReadAndSwap<u32>();
 
   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
+  OnEventInitiator(initiator & 0x3F);
   u32 data_value;
   if ((initiator >> 31) & 0x1) {
     data_value = counter_;
@@ -1332,21 +1334,15 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
   auto endianness = static_cast<xenos::Endian>(address & 0x3);
   address &= ~0x3;
 
-  u16 extents[] = {
-      0 >> 3,                                    // min x
-      xenos::kTexture2DCubeMaxWidthHeight >> 3,  // max x
-      0 >> 3,                                    // min y
-      xenos::kTexture2DCubeMaxWidthHeight >> 3,  // max y
-      0,                                         // min z
-      1,                                         // max z
-  };
+  const ScreenExtentReport extents =
+      screen_extent_.Report(GetXenosSettings().screen_extent_init_empty.Get());
   REX_ASSERT(endianness == xenos::Endian::k8in16);
   u8* extents_destination = GetPhysicalForWrite(physical_memory_, address, sizeof(extents));
   if (!extents_destination) {
     return true;
   }
   AwaitGpuCompletionsBeforeGuestWrite();
-  memory::copy_and_swap_16_unaligned(extents_destination, extents, rex::CountOf(extents));
+  memory::copy_and_swap_16_unaligned(extents_destination, extents.data(), extents.size());
   return true;
 }
 
@@ -1455,6 +1451,10 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
   vgt_draw_initiator.value = reader->ReadAndSwap<u32>();
   --count_remaining;
   WriteRegister(std::to_underlying(xenos::Register::VGT_DRAW_INITIATOR), vgt_draw_initiator.value);
+  // Any draw counts, even one skipped or dropped later, so the extent is never too small.
+  if (vgt_draw_initiator.num_indices) {
+    screen_extent_.OnDraw();
+  }
 
   bool draw_succeeded = true;
   bool is_indexed = false;

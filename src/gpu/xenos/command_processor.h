@@ -38,6 +38,7 @@
 #include <rex/utility.h>
 #include <rex/platform/sync.h>
 #include "gpu/xenos/gpu_completion_queue.h"
+#include "gpu/xenos/screen_extent.h"
 #include "gpu/xenos/viz_query.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/xenos_export.h"
@@ -399,9 +400,15 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   bool ExecutePacketType3_COND_WRITE(memory::RingBuffer* reader, u32 packet, u32 count);
   bool ExecutePacketType3_EVENT_WRITE(memory::RingBuffer* reader, u32 packet, u32 count);
   bool ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* reader, u32 packet, u32 count);
+  /** Updates the state an event resets, such as the screen extent on SCREEN_EXT_INIT. */
+  void OnEventInitiator(u32 event) {
+    if (event == xenos::SCREEN_EXT_INIT) {
+      screen_extent_.OnInit();
+    }
+  }
   /**
-   * Executes the screen extent event. It reports the xy coordinates affected by the previous draw,
-   * faked as the maximum extent.
+   * Executes the screen extent event. It reports the box drawn since SCREEN_EXT_INIT, faked as the
+   * whole screen, or the empty box with gpu.xenos.screen_extent_init_empty when nothing was drawn.
    *
    * @return True when the packet executed.
    */
@@ -506,6 +513,7 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   u64 bin_select_ = 0xFFFFFFFFull;
   u64 bin_mask_ = 0xFFFFFFFFull;
+  ScreenExtentTracker screen_extent_;
 
   Shader* active_vertex_shader_ = nullptr;
   Shader* active_pixel_shader_ = nullptr;

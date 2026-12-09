@@ -98,6 +98,10 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, viz_predication, false,
               "Measure visibility query surveys with host occlusion queries and skip the draws "
               "conditional on an ID they found not visible, on the GPU. Off draws them all");
+  REX_SETTING(bool, screen_extent_init_empty, false,
+              "Screen extent queries report the empty box when nothing was drawn since they began, "
+              "and the full screen and Z range otherwise. Off reports the full screen with Z 0 to "
+              "1 every time");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");
