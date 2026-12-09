@@ -3875,6 +3875,17 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
   }
 
+  u32 memexport_readback_size = 0;
+  if (IsReadbackMemexportEnabled()) {
+    for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+      memexport_readback_size += memexport_range.size_bytes;
+    }
+  }
+  // Snapshot the export ranges before the draw so the readback can tell what it changed.
+  const bool memexport_readback_snapshot =
+      memexport_readback_size && GetXenosSettings().readback_memexport_changed_bytes.Get() &&
+      SnapshotMemexportForReadback(memexport_readback_size);
+
   if (memexport_whole_memory) {
     // An export may write outside the known streams, so the whole buffer is used.
     shared_memory_->Use(VulkanSharedMemory::Usage::kGuestDrawReadWrite,
@@ -3968,17 +3979,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
   }
 
-  if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
-    u32 memexport_total_size = 0;
-    for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-      memexport_total_size += memexport_range.size_bytes;
-    }
-    if (memexport_total_size) {
-      if (GetXenosSettings().readback_memexport_fast.Get()) {
-        IssueDrawMemexportReadbackFastPath(memexport_total_size);
-      } else {
-        IssueDrawMemexportReadbackFullPath(memexport_total_size);
-      }
+  if (memexport_readback_size) {
+    if (memexport_readback_snapshot) {
+      IssueDrawMemexportReadbackChangedBytes(memexport_readback_size,
+                                             GetXenosSettings().readback_memexport_fast.Get());
+    } else if (GetXenosSettings().readback_memexport_fast.Get()) {
+      IssueDrawMemexportReadbackFastPath(memexport_readback_size);
+    } else {
+      IssueDrawMemexportReadbackFullPath(memexport_readback_size);
     }
   }
 
@@ -4080,43 +4088,10 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
   ReadbackBuffer& readback = memexport_readback_buffers_[readback_key];
   readback.last_used_frame = frame_current_;
 
-  auto acquire_readback_slot = [&](u32 index, u32 size) -> bool {
-    if (readback.buffers[index] != VK_NULL_HANDLE && readback.memories[index] != VK_NULL_HANDLE &&
-        readback.mapped_data[index] != nullptr && size <= readback.sizes[index]) {
-      return true;
-    }
-
-    VkBuffer new_buffer = VK_NULL_HANDLE;
-    VkDeviceMemory new_memory = VK_NULL_HANDLE;
-    if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
-            vulkan_device, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-            gpu::vulkan::objects::MemoryPurpose::kReadback, new_buffer, new_memory)) {
-      return false;
-    }
-
-    void* new_mapping = nullptr;
-    if (dfn.vkMapMemory(device, new_memory, 0, VK_WHOLE_SIZE, 0, &new_mapping) != VK_SUCCESS) {
-      dfn.vkDestroyBuffer(device, new_buffer, nullptr);
-      dfn.vkFreeMemory(device, new_memory, nullptr);
-      return false;
-    }
-
-    // The old buffer may still be the target of an earlier copy.
-    RetireReadbackSlot(readback, index);
-
-    readback.buffers[index] = new_buffer;
-    readback.memories[index] = new_memory;
-    readback.mapped_data[index] = new_mapping;
-    readback.sizes[index] = size;
-    readback.submission_written[index] = 0;
-    readback.written_size[index] = 0;
-    return true;
-  };
-
   const u32 write_index = readback.current_index;
   const u32 read_index = 1 - write_index;
   const u32 readback_size = AlignReadbackBufferSize(total_size);
-  if (!acquire_readback_slot(write_index, readback_size)) {
+  if (!AcquireMemexportReadbackSlot(readback, write_index, readback_size)) {
     return IssueDrawMemexportReadbackFullPath(total_size);
   }
 
@@ -4175,6 +4150,159 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
 
   readback.current_index = read_index;
   return true;
+}
+
+bool VulkanCommandProcessor::AcquireMemexportReadbackSlot(ReadbackBuffer& readback, u32 index,
+                                                          u32 size) {
+  if (readback.buffers[index] != VK_NULL_HANDLE && readback.memories[index] != VK_NULL_HANDLE &&
+      readback.mapped_data[index] != nullptr && size <= readback.sizes[index]) {
+    return true;
+  }
+
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+
+  VkBuffer new_buffer = VK_NULL_HANDLE;
+  VkDeviceMemory new_memory = VK_NULL_HANDLE;
+  if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
+          vulkan_device, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+          gpu::vulkan::objects::MemoryPurpose::kReadback, new_buffer, new_memory)) {
+    return false;
+  }
+
+  void* new_mapping = nullptr;
+  if (dfn.vkMapMemory(device, new_memory, 0, VK_WHOLE_SIZE, 0, &new_mapping) != VK_SUCCESS) {
+    dfn.vkDestroyBuffer(device, new_buffer, nullptr);
+    dfn.vkFreeMemory(device, new_memory, nullptr);
+    return false;
+  }
+
+  // The old buffer may still be the target of an earlier copy.
+  RetireReadbackSlot(readback, index);
+
+  readback.buffers[index] = new_buffer;
+  readback.memories[index] = new_memory;
+  readback.mapped_data[index] = new_mapping;
+  readback.sizes[index] = size;
+  readback.submission_written[index] = 0;
+  readback.written_size[index] = 0;
+  readback.applied[index] = false;
+  return true;
+}
+
+bool VulkanCommandProcessor::SnapshotMemexportForReadback(u32 total_size) {
+  if (!readback::CanReadBackChangedBytes(total_size) || memexport_ranges_.empty()) {
+    return false;
+  }
+  ReadbackBuffer& readback = memexport_readback_buffers_[readback::GetChangedBytesReadbackKey(
+      BuildMemexportReadbackKey(memexport_ranges_.front().base_address_dwords, total_size))];
+  readback.last_used_frame = frame_current_;
+  const u32 write_index = readback.current_index;
+  if (!AcquireMemexportReadbackSlot(
+          readback, write_index,
+          AlignReadbackBufferSize(readback::GetChangedBytesSlotSize(total_size)))) {
+    return false;
+  }
+
+  shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+  OrderReadbackSlotWrite(readback, write_index);
+  SubmitBarriers(true);
+  u32 snapshot_offset = 0;
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    VkBufferCopy snapshot_region = {};
+    snapshot_region.srcOffset = memexport_range.base_address_dwords << 2;
+    snapshot_region.dstOffset = snapshot_offset;
+    snapshot_region.size = memexport_range.size_bytes;
+    deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(),
+                                             readback.buffers[write_index], 1, &snapshot_region);
+    snapshot_offset += memexport_range.size_bytes;
+  }
+  return true;
+}
+
+void VulkanCommandProcessor::IssueDrawMemexportReadbackChangedBytes(u32 total_size, bool fast) {
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+
+  ReadbackBuffer& readback = memexport_readback_buffers_[readback::GetChangedBytesReadbackKey(
+      BuildMemexportReadbackKey(memexport_ranges_.front().base_address_dwords, total_size))];
+  const u32 write_index = readback.current_index;
+  const u32 read_index = 1 - write_index;
+  const u32 slot_length = readback::GetChangedBytesSlotSize(total_size);
+
+  // The output goes after the snapshot, which the copies before the draw wrote.
+  shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
+  SubmitBarriers(true);
+  u32 output_offset = total_size;
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    VkBufferCopy output_region = {};
+    output_region.srcOffset = memexport_range.base_address_dwords << 2;
+    output_region.dstOffset = output_offset;
+    output_region.size = memexport_range.size_bytes;
+    deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(),
+                                             readback.buffers[write_index], 1, &output_region);
+    output_offset += memexport_range.size_bytes;
+  }
+  PushBufferMemoryBarrier(readback.buffers[write_index], 0, slot_length,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                          VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+  readback.submission_written[write_index] = GetCurrentSubmission();
+  readback.written_size[write_index] = slot_length;
+  readback.applied[write_index] = false;
+
+  CheckSubmissionFenceAndDeviceLoss(0);
+  readback::SlotView previous_slot;
+  previous_slot.mapped = readback.buffers[read_index] != VK_NULL_HANDLE &&
+                         readback.memories[read_index] != VK_NULL_HANDLE &&
+                         readback.mapped_data[read_index] != nullptr;
+  previous_slot.size = readback.sizes[read_index];
+  previous_slot.written_size = readback.written_size[read_index];
+  previous_slot.submission_written = readback.submission_written[read_index];
+  const readback::ChangedBytesReadPlan plan = readback::PlanChangedBytesRead(
+      fast, previous_slot, readback.applied[read_index], slot_length, submission_completed_);
+
+  if (plan.await_and_apply_written && !AwaitAllQueueOperationsCompletion()) {
+    REXGPU_ERROR("Failed to await completion of Vulkan memexport readback");
+    readback.current_index = read_index;
+    return;
+  }
+  auto apply_slot = [&](u32 index) {
+    VkMappedMemoryRange readback_memory_range = {};
+    readback_memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+    readback_memory_range.memory = readback.memories[index];
+    readback_memory_range.offset = 0;
+    readback_memory_range.size = VK_WHOLE_SIZE;
+    dfn.vkInvalidateMappedMemoryRanges(device, 1, &readback_memory_range);
+    REX_PERF_ADD("memexport_readback_changed_bytes",
+                 WriteMemexportChangedBytes(static_cast<const u8*>(readback.mapped_data[index]),
+                                            total_size));
+    readback.applied[index] = true;
+  };
+  if (plan.apply_previous) {
+    apply_slot(read_index);
+  }
+  if (plan.await_and_apply_written) {
+    apply_slot(write_index);
+  }
+  readback.current_index = read_index;
+}
+
+u32 VulkanCommandProcessor::WriteMemexportChangedBytes(const u8* slot_data, u32 total_size) {
+  u32 written = 0;
+  u32 offset = 0;
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    if (u8* memexport_destination =
+            GetPhysicalForWrite(physical_memory_, memexport_range.base_address_dwords << 2,
+                                memexport_range.size_bytes)) {
+      written +=
+          readback::CopyChangedBytes(memexport_destination, slot_data + offset,
+                                     slot_data + total_size + offset, memexport_range.size_bytes);
+    }
+    offset += memexport_range.size_bytes;
+  }
+  return written;
 }
 
 bool VulkanCommandProcessor::IssueCopy() {

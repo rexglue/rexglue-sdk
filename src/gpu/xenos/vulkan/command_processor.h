@@ -472,6 +472,12 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool IssueCopyReadbackResolvePath();
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
+  /** Before a draw, copies its export ranges into a changed bytes slot. False when it did not. */
+  bool SnapshotMemexportForReadback(u32 total_size);
+  /** After a draw snapshotted for readback, writes back only the bytes exports changed. */
+  void IssueDrawMemexportReadbackChangedBytes(u32 total_size, bool fast);
+  /** Writes the changes in a changed bytes slot to guest memory. Returns the bytes written. */
+  u32 WriteMemexportChangedBytes(const u8* slot_data, u32 total_size);
 
   void SplitPendingBarrier();
 
@@ -544,6 +550,8 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 sizes[2] = {0, 0};
     u64 submission_written[2] = {0, 0};
     u32 written_size[2] = {0, 0};
+    /** Changed bytes slots: whether the slot's changes were written to guest memory. */
+    bool applied[2] = {false, false};
     u32 current_index = 0;
     u64 last_used_frame = 0;
   };
@@ -551,6 +559,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OrderReadbackSlotWrite(const ReadbackBuffer& readback, u32 index);
   /** Unmaps a slot and destroys its buffer now or after its last write completes. */
   void RetireReadbackSlot(ReadbackBuffer& readback, u32 index);
+  /** Makes a memexport readback slot mapped and at least size bytes large. */
+  bool AcquireMemexportReadbackSlot(ReadbackBuffer& readback, u32 index, u32 size);
   void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map);
   struct ResolveDownscaleConstants {
     u32 scale_x;
