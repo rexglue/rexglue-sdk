@@ -64,15 +64,25 @@ inline u32 GuestLoadWord(u32 big_endian, xenos::Endian endian) {
 
 /**
  * Stores 16 bit GPU words two per dword, the first in the low half, with the operand's swap.
- * Stops at the first dword that fails.
+ * Writes nothing when the range runs past the end of physical memory, and stops at the first dword
+ * that fails.
  *
  * @param words An even number of words.
  */
 [[nodiscard]] inline Result<void> StoreReleaseWordsWithEndian(IPhysicalMemory& memory, u32 operand,
                                                               std::span<const u16> words) {
-  for (size_t i = 0; i + 1 < words.size(); i += 2) {
-    const u32 value = u32(words[i]) | (u32(words[i + 1]) << 16);
-    if (auto stored = StoreReleaseWithEndian(memory, operand + u32(i * 2), value); !stored) {
+  const GuestEndianAddress target = SplitGuestEndianAddress(operand);
+  const u32 base = target.address & kPhysicalAddressMask;
+  const size_t dwords = words.size() / 2;
+  // Masking each dword would wrap the tail of the range to physical 0.
+  if (u64(base) + dwords * sizeof(u32) > u64(kPhysicalAddressMask) + 1) {
+    return Err(ErrorCategory::kMemory, "the range runs past the end of physical memory");
+  }
+  for (size_t i = 0; i < dwords; ++i) {
+    const u32 value = u32(words[i * 2]) | (u32(words[i * 2 + 1]) << 16);
+    if (auto stored = memory.StoreRelease32(base + u32(i * sizeof(u32)),
+                                            GuestStoreWord(value, target.endian));
+        !stored) {
       return stored;
     }
   }

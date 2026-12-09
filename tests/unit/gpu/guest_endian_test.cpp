@@ -14,6 +14,7 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <span>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -32,6 +33,7 @@ namespace {
 
 using rex::u16;
 using rex::u32;
+using rex::u64;
 using rex::u8;
 using rex::xenos::Endian;
 
@@ -79,6 +81,34 @@ std::vector<u8> ReadBytes(rex::kernel::GuestAddressSpace& memory, u32 physical, 
 u32 GetBig(rex::kernel::GuestAddressSpace& memory, u32 physical) {
   return memory.TranslatePhysical<const be_u32*>(physical)->Load(std::memory_order_acquire);
 }
+
+/** Records StoreRelease32 calls and fails the ones outside physical memory. */
+class RecordingPhysicalMemory final : public rex::IPhysicalMemory {
+ public:
+  std::vector<std::pair<u32, u32>> stores;
+
+  rex::Result<void> CopyFromPhysical(u32, std::span<std::byte>) override { return Fail(); }
+  rex::Result<void> CopyToPhysical(u32, std::span<const std::byte>) override { return Fail(); }
+  rex::Result<std::span<const std::byte>> GetReadOnlyPhysicalSpan(rex::PhysicalRange) override {
+    return rex::Err<std::span<const std::byte>>(rex::ErrorCategory::kMemory, "unused");
+  }
+  rex::Result<std::span<std::byte>> GetWritablePhysicalSpan(rex::PhysicalRange) override {
+    return rex::Err<std::span<std::byte>>(rex::ErrorCategory::kMemory, "unused");
+  }
+  rex::Result<void> StoreRelease32(u32 address, u32 value) override {
+    if (u64(address) + 4 > u64(rex::gpu::kPhysicalAddressMask) + 1) {
+      return Fail();
+    }
+    stores.emplace_back(address, value);
+    return {};
+  }
+  rex::Result<u32> LoadAcquire32(u32) override {
+    return rex::Err<u32>(rex::ErrorCategory::kMemory, "unused");
+  }
+
+ private:
+  static rex::Result<void> Fail() { return rex::Err(rex::ErrorCategory::kMemory, "outside"); }
+};
 
 u32 AllocatePhysical(rex::kernel::GuestAddressSpace& memory) {
   const u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
@@ -138,6 +168,23 @@ REX_TEST_CASE_METHOD(Fixture, "Guest endian word stores pack two words per dword
     // Nothing past the last word.
     CHECK(ReadBytes(memory, address + 8, 4) == std::vector<u8>(4, 0xEE));
   }
+}
+
+REX_TEST_CASE("Guest endian word stores write nothing past the end of physical memory",
+              "[gpu][endian]") {
+  const std::array<u16, 6> words = {1, 2, 3, 4, 5, 6};
+  RecordingPhysicalMemory memory;
+  // 12 bytes from 0x1FFFFFF8 would wrap the last dword to physical 0.
+  CHECK_FALSE(rex::gpu::StoreReleaseWordsWithEndian(memory, 0x1FFFFFF9, words));
+  CHECK_FALSE(rex::gpu::StoreReleaseWordsWithEndian(memory, 0xBFFFFFF9, words));
+  CHECK(memory.stores.empty());
+
+  // A range that ends exactly at the end is stored, at the masked address.
+  REQUIRE(rex::gpu::StoreReleaseWordsWithEndian(memory, 0xBFFFFFF4 | 2, words));
+  REQUIRE(memory.stores.size() == 3);
+  CHECK(memory.stores[0].first == 0x1FFFFFF4);
+  CHECK(memory.stores[2].first == 0x1FFFFFFC);
+  CHECK(memory.stores[0].second == rex::gpu::GuestStoreWord(0x00020001, Endian::k8in32));
 }
 
 REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_EXT writes the screen extent in its endian mode",
