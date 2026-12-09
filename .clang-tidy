@@ -134,7 +134,7 @@ CheckOptions:
     value: '^(_WINSOCK_DEPRECATED_NO_WARNINGS)$'
   # named by the C++ standard, accessors, Xenos and PowerPC documentation names
   - key: readability-identifier-naming.MethodIgnoredRegexp
-    value: '^(begin|convert|data|empty|end|format|from_sys|get|get32|get64|hash|lock|lock_shared|now|parse|peek|put|size|skip|swap|to_sys|try_lock|unlock|unlock_shared)$|^Execute[A-Z][A-Za-z0-9_]*$'
+    value: '^(begin|clear|convert|data|empty|end|format|from_sys|get|get32|get64|hash|lock|lock_shared|now|parse|peek|pop|push|put|size|skip|swap|to_sys|top|try_lock|unlock|unlock_shared)$|^Execute[A-Z][A-Za-z0-9_]*$'
   # the CLI11 namespace
   - key: readability-identifier-naming.NamespaceIgnoredRegexp
     value: '^(CLI)$'
