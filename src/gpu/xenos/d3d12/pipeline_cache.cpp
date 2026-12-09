@@ -885,7 +885,8 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
       }
     }
     const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
-        draw_state::GetMinMaxSourceAlphaPremultiplyMasks(regs, shader.GetWritesColorTargets());
+        draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
+            regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()));
     modification.pixel_rtv.premultiply_color_by_source_alpha = premultiply.color;
     modification.pixel_rtv.premultiply_alpha_by_source_alpha = premultiply.alpha;
   } else if (render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {

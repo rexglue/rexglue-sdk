@@ -544,15 +544,17 @@ bool IsMemExportStreamWritten(const xenos::MemExportStream& stream) {
 }
 
 MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
-    const xenos::RegisterFile& regs, u32 written_color_targets) {
+    const xenos::RegisterFile& regs, u32 normalized_color_mask) {
   MinMaxSourceAlphaPremultiplyMasks masks;
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    if (!(written_color_targets & (u32{1} << i))) {
+    const u32 rt_write_mask = (normalized_color_mask >> (4 * i)) & 0b1111;
+    if (!rt_write_mask) {
       continue;
     }
     const MinMaxSourceAlphaPremultiply premultiply = GetMinMaxSourceAlphaPremultiply(regs, i);
-    masks.color |= u32{premultiply.color} << i;
-    masks.alpha |= u32{premultiply.alpha} << i;
+    // Only the written components need the factor.
+    masks.color |= u32{premultiply.color && (rt_write_mask & 0b0111) != 0} << i;
+    masks.alpha |= u32{premultiply.alpha && (rt_write_mask & 0b1000) != 0} << i;
   }
   return masks;
 }

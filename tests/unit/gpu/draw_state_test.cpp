@@ -453,16 +453,54 @@ REX_TEST_CASE("MIN and MAX pre-multiply each written render target by its own bl
   CHECK(draw_state::GetMinMaxSourceAlphaPremultiply(*regs, 3).alpha);
 
   draw_state::MinMaxSourceAlphaPremultiplyMasks all =
-      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0b1111);
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xFFFF);
   CHECK(all.color == 0b0110);
   CHECK(all.alpha == 0b1100);
-  // Render targets the shader does not write stay clear.
+  // Render targets the draw does not write stay clear.
   draw_state::MinMaxSourceAlphaPremultiplyMasks some =
-      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0b1001);
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0xF00F);
   CHECK(some.color == 0);
   CHECK(some.alpha == 0b1000);
   CHECK(draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0).color == 0);
   CHECK(draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0).alpha == 0);
+  // Only the written components of a render target count.
+  draw_state::MinMaxSourceAlphaPremultiplyMasks partial =
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(*regs, 0x8710);
+  CHECK(partial.color == 0b0110);
+  CHECK(partial.alpha == 0b1000);
+}
+
+REX_TEST_CASE("MIN and MAX pre-multiply only render targets the color mask leaves written",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  namespace draw_state = rex::gpu::draw_state;
+  auto regs = std::make_unique<RegisterFile>();
+  for (u32 i = 0; i < 4; ++i) {
+    (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[i]] =
+        MinMaxBlendControl(BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne, BlendOp::kMax,
+                           BlendFactor::kSrcAlpha, BlendFactor::kOne);
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = rex::xenos::ColorRenderTargetFormat::k_8_8_8_8;
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[i]] = color_info.value;
+  }
+  reg::RB_MODECONTROL mode{};
+  mode.edram_mode = EDRAMMode::kColorDepth;
+  Write(*regs, mode);
+  // The shader writes all four, the color mask leaves RT0 only.
+  (*regs)[rex::xenos::Register::RB_COLOR_MASK] = 0x000F;
+  draw_state::MinMaxSourceAlphaPremultiplyMasks masks =
+      draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
+          *regs, draw_state::GetNormalizedColorMask(*regs, 0b1111));
+  CHECK(masks.color == 0b0001);
+  CHECK(masks.alpha == 0b0001);
+  // Without color writes, nothing is pre-multiplied.
+  mode.edram_mode = EDRAMMode::kDepthOnly;
+  Write(*regs, mode);
+  masks = draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
+      *regs, draw_state::GetNormalizedColorMask(*regs, 0b1111));
+  CHECK(masks.color == 0);
+  CHECK(masks.alpha == 0);
 }
 
 REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",

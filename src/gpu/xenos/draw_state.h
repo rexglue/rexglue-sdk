@@ -339,9 +339,14 @@ struct MinMaxSourceAlphaPremultiplyMasks {
   u32 alpha = 0;
 };
 
-/** Returns GetMinMaxSourceAlphaPremultiply of the render targets in written_color_targets. */
+/**
+ * Returns GetMinMaxSourceAlphaPremultiply of the render targets the draw writes, with a bit only
+ * where the color or the alpha is written.
+ *
+ * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
+ */
 REX_GPU_XENOS_API MinMaxSourceAlphaPremultiplyMasks
-GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 written_color_targets);
+GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 normalized_color_mask);
 
 /**
  * Returns whether the host constant blend color should be the guest's constant alpha in all four

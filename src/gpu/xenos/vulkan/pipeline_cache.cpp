@@ -752,7 +752,8 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
       }
     }
     const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
-        draw_state::GetMinMaxSourceAlphaPremultiplyMasks(regs, shader.GetWritesColorTargets());
+        draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
+            regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()));
     modification.pixel.premultiply_color_by_source_alpha = premultiply.color;
     modification.pixel.premultiply_alpha_by_source_alpha = premultiply.alpha;
   } else {
