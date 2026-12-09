@@ -25,7 +25,7 @@ namespace rex::gpu::pipeline_storage {
 
 /**
  * Whether a draw may be skipped while its pipeline is still being created. Draws wait for it with
- * async compilation off, and while the storage warm-up runs, as edge does with no stand-ins then.
+ * async compilation off, and while the storage warm-up runs.
  */
 constexpr bool MayDrawSkipPendingPipeline(bool async_compilation, bool warm_up_running) {
   return async_compilation && !warm_up_running;
@@ -71,7 +71,8 @@ bool AwaitQueuedCreation(std::atomic<bool>& pending, std::atomic<bool>& taken, C
 /**
  * Threads that create the queued stored pipelines and leave once the queue is empty, so the
  * command processor does not wait for the warm-up. Owned and joined by the command processor
- * thread.
+ * thread. Other threads that pop the same queue may hold stored pipelines after the warm-up
+ * threads left, so each stored pipeline is counted until the thread that popped it is done.
  */
 class StorageWarmUp {
  public:
@@ -110,8 +111,28 @@ class StorageWarmUp {
     }
   }
 
-  /** True until every thread has left. Readable from any thread. */
-  bool IsRunning() const { return running_.load(std::memory_order_acquire) != 0; }
+  /** Counts a stored pipeline about to be queued. Call before queueing it. */
+  void AddPending() { pending_.fetch_add(1, std::memory_order_acq_rel); }
+
+  /**
+   * Called once by the thread that popped a counted pipeline, after creating it or finding it taken
+   * by a draw.
+   */
+  void FinishPending() {
+    [[maybe_unused]] size_t previous = pending_.fetch_sub(1, std::memory_order_acq_rel);
+    REX_ASSERT(previous != 0);
+  }
+
+  /** Stored pipelines queued and not yet done. */
+  size_t GetPendingCount() const { return pending_.load(std::memory_order_acquire); }
+
+  /**
+   * True until every thread has left and every counted pipeline is done. Readable from any thread.
+   */
+  bool IsRunning() const {
+    return running_.load(std::memory_order_acquire) != 0 ||
+           pending_.load(std::memory_order_acquire) != 0;
+  }
 
   /** Makes the threads leave after the pipeline each is creating. */
   void RequestStop() { stop_.store(true, std::memory_order_release); }
@@ -131,9 +152,9 @@ class StorageWarmUp {
   }
 
   /**
-   * Forgets the threads once all have left, without waiting.
+   * Forgets the threads once all have left and every counted pipeline is done, without waiting.
    *
-   * @return True when no thread is left.
+   * @return True when the warm-up is over.
    */
   bool JoinIfFinished() {
     if (IsRunning()) {
@@ -154,6 +175,7 @@ class StorageWarmUp {
   }
 
   std::atomic<size_t> running_{0};
+  std::atomic<size_t> pending_{0};
   std::atomic<bool> stop_{false};
   std::vector<std::unique_ptr<platform::Thread>> threads_;
 };

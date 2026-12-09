@@ -85,6 +85,26 @@ void StartWarmUp(StorageWarmUp& warm_up, size_t thread_count, FakeQueue& queue) 
   });
 }
 
+/** Pops one pipeline as a cache thread does, and finishes its count. False when empty. */
+bool CreateNextCounted(StorageWarmUp& warm_up, FakeQueue& queue) {
+  FakePipeline* pipeline = queue.Pop();
+  if (!pipeline) {
+    return false;
+  }
+  CreateQueuedOnce(pipeline->pending, pipeline->taken, [&] { Create(*pipeline); });
+  warm_up.FinishPending();
+  return true;
+}
+
+/** Queues counted stored pipelines, as the caches do before starting the warm-up. */
+std::vector<std::unique_ptr<FakePipeline>> MakeCountedPipelines(size_t count, FakeQueue& queue,
+                                                                StorageWarmUp& warm_up) {
+  for (size_t i = 0; i < count; ++i) {
+    warm_up.AddPending();
+  }
+  return MakePipelines(count, queue);
+}
+
 /** Waits until the warm-up threads have left, failing after a few seconds. */
 bool WaitUntilFinished(const StorageWarmUp& warm_up) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -253,4 +273,120 @@ REX_TEST_CASE("Draws take stored pipelines from the warm-up or wait for them", "
   }
   CHECK(created == pipelines.size());
   CHECK(created_by_draws <= pipelines.size() / 3);
+}
+
+REX_TEST_CASE(
+    "The storage warm-up runs until another thread finishes the stored pipelines it holds",
+    "[gpu][storage]") {
+  FakeQueue queue;
+  StorageWarmUp warm_up;
+  auto pipelines = MakeCountedPipelines(10, queue, warm_up);
+  CHECK(warm_up.IsRunning());
+  // A persistent creation thread pops two stored pipelines and holds them.
+  std::atomic<bool> gate{false};
+  std::atomic<size_t> held{0};
+  std::thread creation_thread([&] {
+    std::vector<FakePipeline*> popped;
+    popped.reserve(2);
+    for (int i = 0; i < 2; ++i) {
+      popped.push_back(queue.Pop());
+    }
+    held.store(popped.size());
+    while (!gate.load()) {
+      std::this_thread::yield();
+    }
+    for (FakePipeline* pipeline : popped) {
+      CreateQueuedOnce(pipeline->pending, pipeline->taken, [&] { Create(*pipeline); });
+      warm_up.FinishPending();
+    }
+  });
+  while (held.load() == 0) {
+    std::this_thread::yield();
+  }
+  warm_up.Start(1, "Warm-up test",
+                [&] { return [&] { return CreateNextCounted(warm_up, queue); }; });
+  // The warm-up thread drains the queue and leaves, the two held pipelines are still pending.
+  warm_up.Join();
+  CHECK(queue.Size() == 0);
+  CHECK(warm_up.GetPendingCount() == 2);
+  CHECK(warm_up.IsRunning());
+  CHECK_FALSE(MayDrawSkipPendingPipeline(true, warm_up.IsRunning()));
+  CHECK_FALSE(warm_up.JoinIfFinished());
+  gate.store(true);
+  creation_thread.join();
+  CHECK(warm_up.GetPendingCount() == 0);
+  CHECK_FALSE(warm_up.IsRunning());
+  CHECK(MayDrawSkipPendingPipeline(true, warm_up.IsRunning()));
+  CHECK(warm_up.JoinIfFinished());
+  for (const auto& pipeline : pipelines) {
+    CHECK(pipeline->creations.load() == 1);
+    CHECK_FALSE(pipeline->pending.load());
+  }
+}
+
+REX_TEST_CASE("The storage warm-up runs while persistent threads take every stored pipeline first",
+              "[gpu][storage]") {
+  FakeQueue queue;
+  StorageWarmUp warm_up;
+  auto pipelines = MakeCountedPipelines(3, queue, warm_up);
+  std::vector<FakePipeline*> held;
+  while (FakePipeline* pipeline = queue.Pop()) {
+    held.push_back(pipeline);
+  }
+  // The warm-up thread finds the queue empty and leaves at once.
+  warm_up.Start(1, "Warm-up test",
+                [&] { return [&] { return CreateNextCounted(warm_up, queue); }; });
+  warm_up.Join();
+  CHECK(warm_up.IsRunning());
+  for (FakePipeline* pipeline : held) {
+    CHECK(warm_up.IsRunning());
+    CreateQueuedOnce(pipeline->pending, pipeline->taken, [&] { Create(*pipeline); });
+    warm_up.FinishPending();
+  }
+  CHECK_FALSE(warm_up.IsRunning());
+  CHECK(warm_up.JoinIfFinished());
+}
+
+REX_TEST_CASE("A stored pipeline a draw took is finished by the thread that pops it",
+              "[gpu][storage]") {
+  FakeQueue queue;
+  StorageWarmUp warm_up;
+  auto pipelines = MakeCountedPipelines(1, queue, warm_up);
+  FakePipeline& pipeline = *pipelines.front();
+  CHECK(AwaitQueuedCreation(pipeline.pending, pipeline.taken, [&] { Create(pipeline); }));
+  CHECK(warm_up.IsRunning());
+  CHECK(CreateNextCounted(warm_up, queue));
+  CHECK_FALSE(warm_up.IsRunning());
+  CHECK(pipeline.creations.load() == 1);
+}
+
+REX_TEST_CASE("Draws racing the storage warm-up leave no stored pipeline counted",
+              "[gpu][storage]") {
+  FakeQueue queue;
+  StorageWarmUp warm_up;
+  auto pipelines = MakeCountedPipelines(1000, queue, warm_up);
+  // Two persistent creation threads share the queue with the warm-up threads.
+  std::vector<std::thread> creation_threads;
+  creation_threads.reserve(2);
+  for (int i = 0; i < 2; ++i) {
+    creation_threads.emplace_back([&] {
+      while (CreateNextCounted(warm_up, queue)) {}
+    });
+  }
+  warm_up.Start(2, "Warm-up test",
+                [&] { return [&] { return CreateNextCounted(warm_up, queue); }; });
+  for (size_t i = pipelines.size(); i >= 4; i -= 4) {
+    FakePipeline& pipeline = *pipelines[i - 1];
+    AwaitQueuedCreation(pipeline.pending, pipeline.taken, [&] { Create(pipeline); });
+    CHECK(pipeline.state == 42);
+  }
+  for (std::thread& thread : creation_threads) {
+    thread.join();
+  }
+  REQUIRE(WaitUntilFinished(warm_up));
+  CHECK(warm_up.GetPendingCount() == 0);
+  CHECK(warm_up.JoinIfFinished());
+  for (const auto& pipeline : pipelines) {
+    CHECK(pipeline->creations.load() == 1);
+  }
 }

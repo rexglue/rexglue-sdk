@@ -40,7 +40,6 @@
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
 #include <rex/memory.h>
-#include "gpu/xenos/async_pipeline_creation.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline_priority.h"
 #include "gpu/xenos/pipeline_storage.h"
@@ -888,20 +887,23 @@ bool VulkanPipelineCache::ConfigurePipeline(
   bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
       vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
       xenos_settings.async_memexport_sync.Get());
-  // A pipeline queued before must not skip a draw that needs it now.
+  // The command processor translates now the shaders of a draw that must not be skipped.
+  REX_ASSERT(!translation_deferred || (skip_allowed && async_allowed));
+  // A pending pipeline is being created on a creation thread. Its draws are skipped, or wait.
   auto await_if_queued = [&](const std::pair<const PipelineDescription, Pipeline>& queued) {
-    if (!skip_allowed || (!async_allowed && xenos_settings.async_expedite.Get())) {
-      AwaitPendingPipeline(const_cast<std::pair<const PipelineDescription, Pipeline>&>(queued));
-    } else if (!async_allowed && queued.second.creation.IsPending()) {
+    if (translation_deferred) {
+      return;
+    }
+    auto& pending = const_cast<std::pair<const PipelineDescription, Pipeline>&>(queued);
+    if (!skip_allowed || !MayDrawSkipPendingPipeline() ||
+        (!async_allowed && xenos_settings.async_expedite.Get())) {
+      AwaitPendingPipeline(pending);
+    } else if (!async_allowed && queued.second.is_placeholder.load(std::memory_order_acquire)) {
       AwaitPipelineCreation();
     }
   };
   if (last_pipeline_ && last_pipeline_->first == description) {
     await_if_queued(*last_pipeline_);
-    if (!translation_deferred && !MayDrawSkipPendingPipeline()) {
-      AwaitPendingPipeline(
-          *const_cast<std::pair<const PipelineDescription, Pipeline>*>(last_pipeline_));
-    }
     bool last_pending = last_pipeline_->second.is_placeholder.load(std::memory_order_acquire);
     VkPipeline last_pipeline = last_pipeline_->second.pipeline.load(std::memory_order_acquire);
     const IPipelineLayoutProvider* last_pipeline_layout =
@@ -918,7 +920,6 @@ bool VulkanPipelineCache::ConfigurePipeline(
   }
 
   // A deferred translation is created asynchronously even if the setting changed since.
-  // Nothing is skipped while the storage warm-up runs, so new pipelines are created here then.
   // Nothing is skipped while the storage warm-up runs, so new pipelines are created here then.
   // A draw that cannot be skipped creates its pipeline now.
   bool use_async = translation_deferred ||
@@ -939,10 +940,6 @@ bool VulkanPipelineCache::ConfigurePipeline(
   if (it != pipelines_.end()) {
     REX_PERF_INC("pipeline_cache_hits");
     await_if_queued(*it);
-    // A pending pipeline is being created on a creation thread. Its draws are skipped, or wait.
-    if (!translation_deferred && !MayDrawSkipPendingPipeline()) {
-      AwaitPendingPipeline(*it);
-    }
     bool pending = it->second.is_placeholder.load(std::memory_order_acquire);
     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
     if (!pending && found_pipeline == VK_NULL_HANDLE) {
@@ -1087,6 +1084,9 @@ bool VulkanPipelineCache::MayDrawSkipPendingPipeline() const {
 
 void VulkanPipelineCache::AwaitPendingPipeline(
     std::pair<const PipelineDescription, Pipeline>& pipeline) {
+  if (pipeline.second.is_placeholder.load(std::memory_order_acquire)) {
+    ++draw_pipeline_awaits_;
+  }
   bool created_here = pipeline_storage::AwaitQueuedCreation(
       pipeline.second.is_placeholder, pipeline.second.creation_taken, [&] {
         PipelineCreationArguments creation_arguments;
@@ -1119,26 +1119,6 @@ void VulkanPipelineCache::AwaitPipelineCreation() {
   }
   creation_request_cond_.notify_all();
   rex::platform::Wait(creation_completion_event_.get(), false);
-}
-
-void VulkanPipelineCache::AwaitPendingPipeline(
-    std::pair<const PipelineDescription, Pipeline>& pipeline) {
-  if (!AwaitAsyncPipelineForDraw(
-          pipeline.second.creation, creation_request_lock_, creation_done_cond_, [&]() {
-            PipelineCreationArguments creation_arguments;
-            if (TryGetPipelineCreationArgumentsForDescription(pipeline.first, &pipeline,
-                                                              creation_arguments) &&
-                CreatePipeline(creation_arguments)) {
-              REX_PERF_INC("pipelines_created_on_gpu_thread");
-            } else {
-              // The next draw retries on the command processor thread.
-              pipeline.second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
-            }
-            pipeline.second.is_placeholder.store(false, std::memory_order_release);
-          })) {
-    return;
-  }
-  ++draw_pipeline_awaits_;
 }
 
 void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
@@ -3309,14 +3289,13 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
       }
       creation_arguments = creation_queue_.top();
       creation_queue_.pop();
-      // A draw that could not wait already created it.
-      if (!creation_arguments.pipeline->second.creation.TakeForWorker()) {
-        continue;
-      }
       ++creation_threads_busy_;
     }
 
     CreateQueuedPipeline(creation_arguments, translator);
+    if (creation_arguments.counted_by_storage_warmup) {
+      storage_warmup_.FinishPending();
+    }
 
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
@@ -3407,6 +3386,9 @@ void VulkanPipelineCache::StartStorageWarmUp(
       continue;
     }
     creation_arguments.priority = GetStoredPipelinePriority(description, creation_arguments);
+    // Counted before it is queued, as the persistent creation threads may pop it right away.
+    creation_arguments.counted_by_storage_warmup = true;
+    storage_warmup_.AddPending();
     QueuePipelineCreation(creation_arguments);
     ++queued_count;
   }

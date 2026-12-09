@@ -27,7 +27,6 @@
 #include <vector>
 
 #include <rex/assert.h>
-#include "gpu/xenos/async_pipeline_creation.h"
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/shader.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
@@ -68,7 +67,7 @@ class PipelineCache {
   void ShutdownShaderStorage();
 
   void EndSubmission();
-  /** Whether the background storage warm-up is still creating pipelines. */
+  /** Whether the background storage warm-up still has stored pipelines to create. */
   bool IsStorageWarmUpRunning() const { return storage_warmup_.IsRunning(); }
   /** Whether a draw may skip a pipeline still being created instead of awaiting it. */
   bool MayDrawSkipPendingPipeline() const;
@@ -392,10 +391,6 @@ class PipelineCache {
                                                   PipelineRuntimeDescription& runtime_description,
                                                   std::unique_ptr<DXBCShaderTranslator>& translator,
                                                   DXILInterfaces& dxil_interfaces);
-  /** Translates and creates a queued pipeline and stores its state or null. */
-  ID3D12PipelineState* CreateQueuedPipeline(Pipeline* pipeline);
-  /** Creates a pipeline still queued on this thread, or waits for the creation thread. */
-  void AwaitPendingPipeline(Pipeline* pipeline);
 
   D3D12CommandProcessor& command_processor_;
   const xenos::RegisterFile& register_file_;
@@ -453,7 +448,11 @@ class PipelineCache {
     /** Set when creation failed, so draws stop retrying it. */
     PipelineCreationFailure failure;
     u8 priority = 0;
-    AsyncPipelineCreation creation;
+    /**
+     * A stored pipeline the warm-up counts until the thread that pops it is done. Guarded by
+     * creation_request_lock_.
+     */
+    bool counted_by_storage_warmup = false;
   };
   struct PipelineCreationPriorityComparator {
     bool operator()(const Pipeline* a, const Pipeline* b) const {
@@ -491,6 +490,8 @@ class PipelineCache {
   size_t CreateQueuedPipelinesOnProcessorThread();
   /** Waits until the creation threads have created every queued pipeline. */
   void AwaitPipelineCreation();
+  /** Creates a pipeline still queued on this thread, or waits for the thread creating it. */
+  void AwaitPendingPipeline(Pipeline* pipeline);
   std::mutex creation_request_lock_;
   std::condition_variable creation_request_cond_;
   /** Protected with creation_request_lock_, notify_one creation_request_cond_ when set. */
@@ -500,8 +501,6 @@ class PipelineCache {
    * not trigger before this is 0. Protected with creation_request_lock_.
    */
   size_t creation_threads_busy_ = 0;
-  /** Notified with creation_request_lock_ when a pipeline's creation is done. */
-  std::condition_variable creation_done_cond_;
   u64 draw_pipeline_awaits_ = 0;
   /** Manual reset event set by the thread creating the last queued pipeline. */
   std::unique_ptr<rex::platform::Event> creation_completion_event_;
