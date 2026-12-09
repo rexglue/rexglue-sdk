@@ -16,6 +16,7 @@
 #include <bit>
 #include <cmath>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <rex/settings_registry.h>
@@ -23,9 +24,11 @@
 #include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
 
+#include "fake_driver_context.h"
 #include "fake_title_context.h"
 #include "gpu/xenos/draw_extent_estimator.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/null/null_xenos_graphics_driver.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "test_memory.h"
@@ -148,15 +151,43 @@ HostViewportKey Key(const RegisterFile& regs, bool guard_band, const DrawClippin
 
 }  // namespace
 
-REX_TEST_CASE("A new register file holds the guard band adjust reset values",
+REX_TEST_CASE("The guard band adjust reset values are written only on request",
               "[gpu][draw_state][guard_band]") {
   auto regs = std::make_unique<RegisterFile>();
+  CHECK((*regs)[Register::PA_CL_GB_HORZ_CLIP_ADJ] == 0);
+  CHECK((*regs)[Register::PA_CL_GB_VERT_CLIP_ADJ] == 0);
+  CHECK((*regs)[Register::PA_CL_GB_HORZ_DISC_ADJ] == 0);
+  CHECK((*regs)[Register::PA_CL_GB_VERT_DISC_ADJ] == 0);
+  regs->SetGuardBandAdjustResetValues();
   CHECK(regs->Get<f32>(Register::PA_CL_GB_HORZ_CLIP_ADJ) == 2.0f);
   CHECK(regs->Get<f32>(Register::PA_CL_GB_VERT_CLIP_ADJ) == 2.0f);
   CHECK(regs->Get<f32>(Register::PA_CL_GB_HORZ_DISC_ADJ) == 1.0f);
   CHECK(regs->Get<f32>(Register::PA_CL_GB_VERT_DISC_ADJ) == 1.0f);
   CHECK((*regs)[Register::PA_CL_CLIP_CNTL] == 0);
   CHECK((*regs)[Register::PA_SU_VTX_CNTL] == 0);
+}
+
+REX_TEST_CASE("The command processor writes the guard band adjust reset values with the setting",
+              "[gpu][draw_state][guard_band]") {
+  for (bool guard_band : {false, true}) {
+    rex::test::ReleaseTestMemory();
+    rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+    rex::test::FakeDriverContext context;
+    rex::gpu::null::NullXenosGraphicsDriver driver;
+    REQUIRE(driver.Initialize(context));
+    REQUIRE(driver.guard_band.Set(guard_band));
+    REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+    const u32 clip_adj = guard_band ? 0x40000000u : 0u;
+    const u32 disc_adj = guard_band ? 0x3F800000u : 0u;
+    CHECK(driver.ReadRegister(std::to_underlying(Register::PA_CL_GB_HORZ_CLIP_ADJ)) == clip_adj);
+    CHECK(driver.ReadRegister(std::to_underlying(Register::PA_CL_GB_VERT_CLIP_ADJ)) == clip_adj);
+    CHECK(driver.ReadRegister(std::to_underlying(Register::PA_CL_GB_HORZ_DISC_ADJ)) == disc_adj);
+    CHECK(driver.ReadRegister(std::to_underlying(Register::PA_CL_GB_VERT_DISC_ADJ)) == disc_adj);
+    driver.DetachTitle();
+    CHECK(driver.guard_band.Reset());
+    driver.Shutdown();
+  }
+  rex::test::ReleaseTestMemory();
 }
 
 REX_TEST_CASE("Without the guard band clip_disable alone decides the clipping",
