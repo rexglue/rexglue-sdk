@@ -342,6 +342,40 @@ REX_TEST_CASE("Constant alpha blending alone replicates the constant alpha", "[g
   CHECK_FALSE(IsBlendConstantAlphaReplicated(*regs, 0x0F, kRT0Bound));
 }
 
+REX_TEST_CASE("The host blend constant replicates the alpha only without constant alpha factors",
+              "[gpu]") {
+  using rex::f32;
+  using rex::gpu::draw_state::GetHostBlendConstant;
+  using rex::xenos::BlendFactor;
+  constexpr rex::u32 kRT0Bound = 0b10;
+  constexpr rex::u32 kRT01Bound = 0b110;
+  auto regs = std::make_unique<RegisterFile>();
+  (*regs)[rex::xenos::Register::RB_BLEND_RED] = std::bit_cast<rex::u32>(0.25f);
+  (*regs)[rex::xenos::Register::RB_BLEND_GREEN] = std::bit_cast<rex::u32>(0.5f);
+  (*regs)[rex::xenos::Register::RB_BLEND_BLUE] = std::bit_cast<rex::u32>(0.75f);
+  (*regs)[rex::xenos::Register::RB_BLEND_ALPHA] = std::bit_cast<rex::u32>(0.125f);
+  SetColorBlend(*regs, 0, BlendFactor::kOneMinusConstantAlpha, BlendFactor::kConstantAlpha);
+  const std::array<f32, 4> guest = {0.25f, 0.5f, 0.75f, 0.125f};
+  const std::array<f32, 4> replicated = {0.125f, 0.125f, 0.125f, 0.125f};
+  std::array<f32, 4> constant{};
+  // A host with constant alpha color factors always gets the guest's constant.
+  GetHostBlendConstant(*regs, 0xF, kRT0Bound, true, constant.data());
+  CHECK(constant == guest);
+  GetHostBlendConstant(*regs, 0xF, kRT0Bound, false, constant.data());
+  CHECK(constant == replicated);
+  // Unbound or color-masked targets keep the guest's constant.
+  GetHostBlendConstant(*regs, 0xF, 0, false, constant.data());
+  CHECK(constant == guest);
+  GetHostBlendConstant(*regs, 0b1000, kRT0Bound, false, constant.data());
+  CHECK(constant == guest);
+  // Constant color on another written target keeps the color.
+  SetColorBlend(*regs, 1, BlendFactor::kZero, BlendFactor::kOneMinusConstantColor);
+  GetHostBlendConstant(*regs, 0xFF, kRT01Bound, false, constant.data());
+  CHECK(constant == guest);
+  GetHostBlendConstant(*regs, 0x0F, kRT01Bound, false, constant.data());
+  CHECK(constant == replicated);
+}
+
 namespace {
 
 rex::u32 MinMaxBlendControl(rex::xenos::BlendOp color_op, rex::xenos::BlendFactor color_src,

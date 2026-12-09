@@ -3941,19 +3941,10 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     const xenos::RegisterFile& regs = *register_file_;
 
-    f32 blend_factor[] = {
-        regs.Get<f32>(xenos::Register::RB_BLEND_RED),
-        regs.Get<f32>(xenos::Register::RB_BLEND_GREEN),
-        regs.Get<f32>(xenos::Register::RB_BLEND_BLUE),
-        regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA),
-    };
-    if (!GetD3D12Provider().IsAlphaBlendFactorSupported() &&
-        draw_state::IsBlendConstantAlphaReplicated(regs, normalized_color_mask,
-                                                   bound_depth_and_color_render_target_bits)) {
-      blend_factor[0] = blend_factor[3];
-      blend_factor[1] = blend_factor[3];
-      blend_factor[2] = blend_factor[3];
-    }
+    f32 blend_factor[4];
+    draw_state::GetHostBlendConstant(
+        regs, normalized_color_mask, bound_depth_and_color_render_target_bits,
+        GetD3D12Provider().IsAlphaBlendFactorSupported(), blend_factor);
     // Bit pattern comparison instead of != so NaN does not invalidate it on every draw.
     ff_blend_factor_update_needed_ |= !AreBitsEqual(ff_blend_factor_, blend_factor);
     if (ff_blend_factor_update_needed_) {

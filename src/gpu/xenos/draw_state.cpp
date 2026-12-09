@@ -481,6 +481,22 @@ bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile& regs, u32 normali
   return uses_constant_alpha && !uses_constant_color;
 }
 
+void GetHostBlendConstant(const xenos::RegisterFile& regs, u32 normalized_color_mask,
+                          u32 bound_depth_and_color_render_target_bits,
+                          bool constant_alpha_color_factors, f32 constant_out[4]) {
+  constant_out[0] = regs.Get<f32>(xenos::Register::RB_BLEND_RED);
+  constant_out[1] = regs.Get<f32>(xenos::Register::RB_BLEND_GREEN);
+  constant_out[2] = regs.Get<f32>(xenos::Register::RB_BLEND_BLUE);
+  constant_out[3] = regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA);
+  if (!constant_alpha_color_factors &&
+      IsBlendConstantAlphaReplicated(regs, normalized_color_mask,
+                                     bound_depth_and_color_render_target_bits)) {
+    constant_out[0] = constant_out[3];
+    constant_out[1] = constant_out[3];
+    constant_out[2] = constant_out[3];
+  }
+}
+
 InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
     const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask) {

@@ -531,6 +531,18 @@ REX_GPU_XENOS_API bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile&
                                                       u32 normalized_color_mask,
                                                       u32 bound_depth_and_color_render_target_bits);
 
+/**
+ * Writes the host constant blend color: RB_BLEND_RED..ALPHA, or the alpha in all four channels
+ * where the host maps constant alpha color factors to constant color and
+ * IsBlendConstantAlphaReplicated holds.
+ *
+ * @param constant_alpha_color_factors Whether the host has constant alpha color factors.
+ */
+REX_GPU_XENOS_API void GetHostBlendConstant(const xenos::RegisterFile& regs,
+                                            u32 normalized_color_mask,
+                                            u32 bound_depth_and_color_render_target_bits,
+                                            bool constant_alpha_color_factors, f32 constant_out[4]);
+
 /** The RB_BLENDCONTROL bits of the blend factors and operations. */
 constexpr u32 kBlendControlFactorsOpsMask = 0x1FFF1FFF;
 /** The RB_BLENDCONTROL factors and operations of no blending: ONE, ZERO, ADD for color and alpha.
