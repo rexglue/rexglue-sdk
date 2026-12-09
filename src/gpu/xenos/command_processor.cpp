@@ -682,6 +682,8 @@ void CommandProcessor::SyncCoherency() {
   REXGPU_TRACE("Make {:08X} -> {:08X} ({}b) coherent, action = {}", base_host,
                base_host + size_host, size_host, action);
 
+  // The status clears only once the guest may read the range.
+  OnGuestSync(readback::GuestSync::kCoherency);
   regs_volatile[std::to_underlying(xenos::Register::COHER_STATUS_HOST)] = 0;
 }
 
@@ -1006,6 +1008,10 @@ bool CommandProcessor::ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader,
 
   u32 cpu_mask = reader->ReadAndSwap<u32>();
   AwaitGpuCompletionsBeforeGuestWrite();
+  // The handler runs as if all work before the packet is done.
+  if (cpu_mask & 0x3F) {
+    OnGuestSync(readback::GuestSync::kInterrupt);
+  }
   for (int n = 0; n < 6; n++) {
     if (cpu_mask & (1 << n)) {
       if (graphics_system_) {
@@ -1291,6 +1297,8 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
     data_value = value;
   }
   AwaitGpuCompletionsBeforeGuestWrite();
+  // The guest takes the stored value as all work before it being done.
+  OnGuestSync(readback::GuestSync::kFence);
   StoreReleaseSwapped(physical_memory_, address, data_value);
   return true;
 }

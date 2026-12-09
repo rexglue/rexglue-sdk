@@ -336,6 +336,12 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    */
   virtual void SyncCoherency();
   /**
+   * Called where the guest may next read memory the GPU wrote: before a fence value is stored,
+   * before an interrupt is dispatched and at a coherency request. Fences are stored when parsed,
+   * so output the guest reads after one must reach guest memory here. The default does nothing.
+   */
+  virtual void OnGuestSync([[maybe_unused]] readback::GuestSync sync) {}
+  /**
    * Called whenever the command processor is about to wait for work to arrive, and for every
    * WAIT_REG_MEM poll that did not match, before the back-off.
    *
