@@ -1,0 +1,89 @@
+/**
+ * @file        tests/unit/gpu/texture_host_formats_test.cpp
+ * @brief       Host texture format tables of the Vulkan and Direct3D 12 texture caches.
+ *
+ * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <rex/platform.h>
+#include <rex/types.h>
+#include <rex/xenos/format.h>
+#include <rex/xenos/texture.h>
+
+#include "gpu/xenos/vulkan/texture_host_formats.h"
+
+#if REX_PLATFORM_WIN32
+#include "gpu/xenos/d3d12/texture_host_formats.h"
+#endif
+
+namespace {
+
+using rex::xenos::TextureFormat;
+
+constexpr rex::u32 Index(TextureFormat format) {
+  return rex::u32(format);
+}
+
+constexpr TextureFormat kAliases[] = {TextureFormat::k_8_A, TextureFormat::k_8_B,
+                                      TextureFormat::k_8_8_8_8_A};
+
+}  // namespace
+
+REX_TEST_CASE("Vulkan samples the 8-bit alias formats like the formats they alias",
+              "[gpu][texture_format][vulkan]") {
+  using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
+  static_assert(kBestHostFormats[Index(TextureFormat::k_8_B)] ==
+                kBestHostFormats[Index(TextureFormat::k_8)]);
+  for (TextureFormat alias : kAliases) {
+    CAPTURE(alias);
+    const auto& row = kBestHostFormats[Index(alias)];
+    CHECK(row == kBestHostFormats[Index(rex::xenos::GetAliasBaseFormat(alias))]);
+    CHECK(row.format_unsigned.format != VK_FORMAT_UNDEFINED);
+    CHECK(row.format_signed.format != VK_FORMAT_UNDEFINED);
+  }
+}
+
+REX_TEST_CASE("Every Vulkan host format has a load shader", "[gpu][texture_format][vulkan]") {
+  using rex::gpu::TextureCache;
+  using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
+  for (rex::u32 i = 0; i < 64; ++i) {
+    CAPTURE(i);
+    for (const auto& format :
+         {kBestHostFormats[i].format_unsigned, kBestHostFormats[i].format_signed}) {
+      CHECK((format.format == VK_FORMAT_UNDEFINED) ==
+            (format.load_shader == TextureCache::kLoadShaderIndexUnknown));
+    }
+  }
+}
+
+#if REX_PLATFORM_WIN32
+REX_TEST_CASE("Direct3D 12 samples the 8-bit alias formats like the formats they alias",
+              "[gpu][texture_format][d3d12]") {
+  using rex::gpu::d3d12::texture_host_formats::kHostFormats;
+  static_assert(kHostFormats[Index(TextureFormat::k_8_8_8_8_A)] ==
+                kHostFormats[Index(TextureFormat::k_8_8_8_8)]);
+  for (TextureFormat alias : kAliases) {
+    CAPTURE(alias);
+    const auto& row = kHostFormats[Index(alias)];
+    CHECK(row == kHostFormats[Index(rex::xenos::GetAliasBaseFormat(alias))]);
+    CHECK(row.dxgi_format_unsigned != DXGI_FORMAT_UNKNOWN);
+    CHECK(row.dxgi_format_signed != DXGI_FORMAT_UNKNOWN);
+  }
+}
+
+REX_TEST_CASE("Every Direct3D 12 host format has a load shader", "[gpu][texture_format][d3d12]") {
+  using rex::gpu::TextureCache;
+  using rex::gpu::d3d12::texture_host_formats::kHostFormats;
+  for (rex::u32 i = 0; i < 64; ++i) {
+    CAPTURE(i);
+    CHECK((kHostFormats[i].dxgi_format_unsigned == DXGI_FORMAT_UNKNOWN) ==
+          (kHostFormats[i].load_shader == TextureCache::kLoadShaderIndexUnknown));
+  }
+}
+#endif
