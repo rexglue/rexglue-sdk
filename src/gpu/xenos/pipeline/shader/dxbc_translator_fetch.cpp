@@ -1491,6 +1491,13 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           a_.OpMov(dxbc::Dest::R(layer_border_temp), dxbc::Src::LF(0.0f));
           a_.OpBreak();
           a_.OpEndSwitch();
+          // ForceBCWToMax makes W white.
+          a_.OpAnd(dxbc::Dest::R(layer_border_flags_temp, 0b0010),
+                   RequestTextureFetchConstantWord(tfetch_index, 5),
+                   dxbc::Src::LU(UINT32_C(1) << 2));
+          a_.OpMovC(dxbc::Dest::R(layer_border_temp, 0b1000),
+                    dxbc::Src::R(layer_border_flags_temp, dxbc::Src::kYYYY), dxbc::Src::LF(1.0f),
+                    dxbc::Src::R(layer_border_temp, dxbc::Src::kWWWW));
         }
         for (u32 layer = 0; layer < (layer_lerp_needed ? 2u : 1u); ++layer) {
           u32 layer_value_temp = system_temp_result_;

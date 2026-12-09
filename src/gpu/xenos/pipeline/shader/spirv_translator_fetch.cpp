@@ -1562,8 +1562,16 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                     builder_->createBinOp(spv::OpLogicalOr, type_bool, layer_border_is_ycbcr_0,
                                           layer_border_is_ycbcr_1),
                     const_float_half, const_float_zero)));
+            // ForceBCWToMax makes W white.
+            spv::Id layer_border_w_is_max = builder_->createBinOp(
+                spv::OpLogicalOr, type_bool, layer_border_is_white,
+                builder_->createBinOp(
+                    spv::OpINotEqual, type_bool,
+                    builder_->createBinOp(spv::OpBitwiseAnd, type_uint, load_fetch_constant_word(5),
+                                          builder_->makeUintConstant(UINT32_C(1) << 2)),
+                    const_uint_0_));
             id_vector_temp_.push_back(builder_->createTriOp(spv::OpSelect, type_float,
-                                                            layer_border_is_white, const_float_one,
+                                                            layer_border_w_is_max, const_float_one,
                                                             const_float_zero));
             spv::Id layer_border_color =
                 builder_->createCompositeConstruct(type_float4, id_vector_temp_);

@@ -12,14 +12,20 @@
 #include "rex_test.h"
 
 #include <array>
+#include <cstddef>
+#include <set>
 #include <utility>
+#include <vector>
 
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 
 #include "gpu/xenos/texture_border_color.h"
+#include "shader_translate_helpers.h"
+#include "ucode_corpus.h"
 
 using rex::f32;
+using rex::u32;
 using rex::gpu::BuiltinTextureBorderColor;
 using rex::gpu::GetBuiltinTextureBorderColor;
 using rex::gpu::GetFallbackTextureBorderColor;
@@ -36,6 +42,43 @@ constexpr BorderColor kBorderColors[] = {
     BorderColor::k_ACBYCR_Black,
     BorderColor::k_ACBCRY_Black,
 };
+
+/** Translates a pixel shader of one tfetch3D from tf0, which takes the stacked texture path. */
+std::vector<u32> TranslateTextureFetch3D() {
+  std::vector<u32> ucode = rex::test::BuildPixelUcode(1, 0);
+  // One control flow pair, then the tfetch: set its dimension.
+  ucode[3 + 2] = (ucode[3 + 2] & ~(u32{0b11} << 14)) |
+                 (std::to_underlying(rex::xenos::FetchOpDimension::k3DOrStacked) << 14);
+  return rex::test::TranslateSPIRV(ucode);
+}
+
+/**
+ * Whether the SPIR-V tests a fetch constant word for bit 2, ForceBCWToMax in word 5, and ORs the
+ * result into another condition.
+ */
+bool HasForceBCWToMaxTest(const std::vector<u32>& words) {
+  std::set<u32> uint_types;
+  std::set<u32> uint_4;
+  std::set<u32> and_4;
+  std::set<u32> and_4_nonzero;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
+    if (op == spv::OpTypeInt && words[i + 2] == 32 && words[i + 3] == 0) {
+      uint_types.insert(words[i + 1]);
+    } else if (op == spv::OpConstant && uint_types.count(words[i + 1]) && words[i + 3] == 4) {
+      uint_4.insert(words[i + 2]);
+    } else if (op == spv::OpBitwiseAnd &&
+               (uint_4.count(words[i + 3]) || uint_4.count(words[i + 4]))) {
+      and_4.insert(words[i + 2]);
+    } else if (op == spv::OpINotEqual && (and_4.count(words[i + 3]) || and_4.count(words[i + 4]))) {
+      and_4_nonzero.insert(words[i + 2]);
+    } else if (op == spv::OpLogicalOr &&
+               (and_4_nonzero.count(words[i + 3]) || and_4_nonzero.count(words[i + 4]))) {
+      return true;
+    }
+  }
+  return false;
+}
 
 }  // namespace
 
@@ -80,4 +123,10 @@ REX_TEST_CASE("YCbCr border colors need a custom border color and fall back to b
   }
   CHECK(GetFallbackTextureBorderColor(false) == BuiltinTextureBorderColor::kTransparentBlack);
   CHECK(GetFallbackTextureBorderColor(true) == BuiltinTextureBorderColor::kOpaqueBlack);
+}
+
+REX_TEST_CASE("The stacked texture layer border in SPIR-V honors ForceBCWToMax", "[gpu][texture]") {
+  CHECK(HasForceBCWToMaxTest(TranslateTextureFetch3D()));
+  // 2D fetches have no layer border emulation.
+  CHECK_FALSE(HasForceBCWToMaxTest(rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 0))));
 }
