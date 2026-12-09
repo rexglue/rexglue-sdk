@@ -276,6 +276,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.texture_3d_to_2d` | `bool` | `true` |  | Sample 3D textures as 2D textures. |
 | `gpu.xenos.resolution_scale_mips` | `bool` | `false` |  | With draw resolution scaling, generate the mips of a scaled texture from its base level where the title did not resolve into them, instead of loading memory no resolve wrote. Levels the title resolved still load, and each generated level is made from the one above it. A texture that is also fetched signed in a different host format loads its mips instead, as they are made in the unsigned format. Only on hosts whose format supports it (Vulkan blits, D3D12 typed unordered access stores). |
 | `gpu.xenos.texture_packed_mip_2x1_along_x` | `bool` | `false` | requires restart | Place the packed mip tail levels of 2x1 textures along X like square textures, instead of along Y where the XDK's XGraphics library puts them. Off matches XGraphics. |
+| `gpu.xenos.scalar_b_from_z_with_3src_vector` | `bool` | `false` | requires restart | In an ALU instruction whose vector operation reads three sources (`mad`, `cndeq`, `cndge`, `cndgt`, `dp2add`), read the second component of a two component scalar operation (such as `adds`, `muls`, `maxs`) from the Z swizzle of the shared third source instead of X. Not confirmed on the console, and the XDK compiler does not emit this pairing. |
 
 ### gpu.vulkan
 

@@ -744,7 +744,9 @@ enum AluOpChangedState : u8 {
  * The scalar and vector opcode descriptions follow these conventions.
  * - All temporary registers are vec4s.
  * - Most scalar operations read components a (W) and b (X) of the source register or of the float
- *   constant passed as the third operand of the co issued ALU instruction.
+ *   constant passed as the third operand of the co issued ALU instruction. When the vector
+ *   operation also reads the third operand, b may be Z instead, see
+ *   gpu.xenos.scalar_b_from_z_with_3src_vector.
  * - mulsc, addsc and subsc take a float constant as the left operand and a temporary register as
  *   the right operand. The two variants of each opcode are the same instruction, with 1 bit of the
  *   register index stored in the opcode field.
@@ -1308,7 +1310,7 @@ struct AluScalarOpcodeTraits {
   const char* name; /**< Lowercase mnemonic of the opcode. */
   /** 0 means no operands, 1 means r# or c# with W or WX, 2 means c#.w and r#.x. */
   u32 operand_count;
-  /** If operand_count is 1, true when both W and X of the operand are used. */
+  /** If operand_count is 1, true when both W and X (or Z) of the operand are used. */
   bool single_operand_is_two_component;
   /** State the operation changes besides its destination. Only retain_prev leaves ps unchanged. */
   AluOpChangedState changed_state;

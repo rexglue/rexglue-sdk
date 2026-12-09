@@ -193,6 +193,10 @@ class XenosSettings : public SettingOwner {
               "Place the packed mip tail levels of 2x1 textures along X like square textures, "
               "instead of along Y as XGraphics does",
               kRequiresRestart);
+  REX_SETTING(bool, scalar_b_from_z_with_3src_vector, false,
+              "Read the second component of a two component scalar operation from the Z swizzle "
+              "instead of X when the co-issued vector operation reads three sources",
+              kRequiresRestart);
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

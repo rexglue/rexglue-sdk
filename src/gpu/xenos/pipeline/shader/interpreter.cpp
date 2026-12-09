@@ -585,7 +585,7 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
   bool scalar_src_absolute = false;
   switch (scalar_opcode_info.operand_count) {
     case 1: {
-      // r#/c#.w or r#/c#.wx.
+      // r#/c#.w or r#/c#.wx (or .wz, see GetScalarOperandBSwizzleSlot).
       const f32* scalar_src_ptr;
       u32 scalar_src_register = instr.GetSrcReg(3);
       std::array<f32, 4> scalar_src_float_constant;
@@ -603,9 +603,12 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       }
       u32 scalar_src_swizzle = instr.GetSrcSwizzle(3);
       scalar_operand_component_count = scalar_opcode_info.single_operand_is_two_component ? 2 : 1;
+      const u32 scalar_src_slots[] = {
+          3, GetScalarOperandBSwizzleSlot(vector_opcode_info.GetOperandCount(),
+                                          IsScalarBFromZWith3SrcVector())};
       for (u32 i = 0; i < scalar_operand_component_count; ++i) {
         scalar_operands[i] = scalar_src_ptr[xenos::ucode::AluInstruction::GetSwizzledComponentIndex(
-            scalar_src_swizzle, (3 + i) & 3)];
+            scalar_src_swizzle, scalar_src_slots[i])];
       }
     } break;
     case 2: {

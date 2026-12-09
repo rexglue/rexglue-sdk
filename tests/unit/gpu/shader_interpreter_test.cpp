@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstring>
 #include <memory>
 #include <span>
 #include <utility>
@@ -73,6 +74,63 @@ f32 RunScalarOnTemp(rex::xenos::ucode::AluScalarOpcode opcode, f32 operand) {
 
 u32 ScalarBits(rex::xenos::ucode::AluScalarOpcode opcode, f32 operand) {
   return std::bit_cast<u32>(RunScalarOnTemp(opcode, operand));
+}
+
+/** Sets the process wide scalar `b` swizzle choice and restores it on destruction. */
+class ScopedScalarBFromZ {
+ public:
+  explicit ScopedScalarBFromZ(bool enabled) : previous_(rex::gpu::IsScalarBFromZWith3SrcVector()) {
+    rex::gpu::SetScalarBFromZWith3SrcVector(enabled);
+  }
+  ~ScopedScalarBFromZ() { rex::gpu::SetScalarBFromZWith3SrcVector(previous_); }
+  ScopedScalarBFromZ(const ScopedScalarBFromZ&) = delete;
+  ScopedScalarBFromZ& operator=(const ScopedScalarBFromZ&) = delete;
+
+ private:
+  bool previous_;
+};
+
+/**
+ * One ALU instruction: the vector operation on r0, r0, r0 writes r2.x, and the scalar operation on
+ * source 3, r0 with no swizzle, writes r1.x.
+ */
+std::array<u32, 3> CoIssuedScalarOnR0(rex::xenos::ucode::AluVectorOpcode vector_opcode,
+                                      rex::xenos::ucode::AluScalarOpcode scalar_opcode) {
+  return {
+      2 | (1 << 8) | (0b0001 << 16) | (0b0001 << 20) | (std::to_underlying(scalar_opcode) << 26), 0,
+      (std::to_underlying(vector_opcode) << 24) | (u32{0b111} << 29)};
+}
+
+/** Runs CoIssuedScalarOnR0 with r0 = (1, 2, 4, 8) and returns r1.x. */
+f32 RunCoIssuedScalar(rex::xenos::ucode::AluVectorOpcode vector_opcode,
+                      rex::xenos::ucode::AluScalarOpcode scalar_opcode) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  const auto alu = CoIssuedScalarOnR0(vector_opcode, scalar_opcode);
+  std::copy(alu.begin(), alu.end(), ucode.begin() + 3);
+  auto registers = std::make_unique<rex::xenos::RegisterFile>();
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  rex::gpu::ShaderInterpreter interpreter(*registers, title);
+  std::fill_n(interpreter.GetTempRegisters(), 12, 0.0f);
+  const f32 r0[] = {1.0f, 2.0f, 4.0f, 8.0f};
+  std::copy_n(r0, 4, interpreter.GetTempRegisters());
+  interpreter.SetShader(rex::xenos::ShaderType::kVertex, ucode.data());
+  interpreter.Execute();
+  return interpreter.GetTempRegisters()[4];
+}
+
+/** Parses CoIssuedScalarOnR0 and returns the scalar operand components. */
+std::pair<rex::gpu::SwizzleSource, rex::gpu::SwizzleSource> ParseCoIssuedScalar(
+    rex::xenos::ucode::AluVectorOpcode vector_opcode,
+    rex::xenos::ucode::AluScalarOpcode scalar_opcode) {
+  const auto alu = CoIssuedScalarOnR0(vector_opcode, scalar_opcode);
+  rex::xenos::ucode::AluInstruction op;
+  static_assert(sizeof(op) == sizeof(alu));
+  std::memcpy(&op, alu.data(), sizeof(op));
+  rex::gpu::ParsedALUInstruction parsed;
+  rex::gpu::ParseAluInstruction(op, rex::xenos::ShaderType::kVertex, parsed);
+  return {parsed.scalar_operands[0].components[0], parsed.scalar_operands[0].components[1]};
 }
 
 struct VertexFetchFormat {
@@ -338,4 +396,66 @@ REX_TEST_CASE("A vertex fetch past the end of physical memory wraps to its start
       RunVertexFetch({VertexFormat::k_16_16_16_16}, {0x22221111, wrapped}, 0x1FFFFFFC, 0x1FFFFFFC);
   CHECK(fetched == std::array<f32, 4>{0x1111, 0x2222, static_cast<f32>(wrapped & 0xFFFF),
                                       static_cast<f32>(wrapped >> 16)});
+}
+
+REX_TEST_CASE("The scalar b component is X unless the setting picks Z for three source vector ops",
+              "[gpu][shader]") {
+  using rex::gpu::GetScalarOperandBSwizzleSlot;
+  STATIC_CHECK(GetScalarOperandBSwizzleSlot(3, false) == 0);
+  STATIC_CHECK(GetScalarOperandBSwizzleSlot(3, true) == 2);
+  for (rex::u32 count : {0u, 1u, 2u}) {
+    CHECK(GetScalarOperandBSwizzleSlot(count, true) == 0);
+    CHECK(GetScalarOperandBSwizzleSlot(count, false) == 0);
+  }
+}
+
+REX_TEST_CASE("A two component scalar op co-issued with mad reads r0.wx by default",
+              "[gpu][shader][interpreter]") {
+  using rex::xenos::ucode::AluScalarOpcode;
+  using rex::xenos::ucode::AluVectorOpcode;
+  ScopedScalarBFromZ scoped(false);
+  CHECK(RunCoIssuedScalar(AluVectorOpcode::kMad, AluScalarOpcode::kAdds) == 9.0f);
+  CHECK(RunCoIssuedScalar(AluVectorOpcode::kDp2Add, AluScalarOpcode::kMuls) == 8.0f);
+  using rex::gpu::SwizzleSource;
+  CHECK(ParseCoIssuedScalar(AluVectorOpcode::kMad, AluScalarOpcode::kAdds) ==
+        std::pair{SwizzleSource::kW, SwizzleSource::kX});
+}
+
+REX_TEST_CASE("With the setting, a two component scalar op reads r0.wz beside a three source op",
+              "[gpu][shader][interpreter]") {
+  using rex::gpu::SwizzleSource;
+  using rex::xenos::ucode::AluScalarOpcode;
+  using rex::xenos::ucode::AluVectorOpcode;
+  ScopedScalarBFromZ scoped(true);
+  for (AluVectorOpcode vector_opcode :
+       {AluVectorOpcode::kMad, AluVectorOpcode::kCndEq, AluVectorOpcode::kCndGe,
+        AluVectorOpcode::kCndGt, AluVectorOpcode::kDp2Add}) {
+    CAPTURE(std::to_underlying(vector_opcode));
+    // a = r0.w = 8, b = r0.z = 4.
+    CHECK(RunCoIssuedScalar(vector_opcode, AluScalarOpcode::kAdds) == 12.0f);
+    CHECK(RunCoIssuedScalar(vector_opcode, AluScalarOpcode::kMuls) == 32.0f);
+    CHECK(RunCoIssuedScalar(vector_opcode, AluScalarOpcode::kSubs) == 4.0f);
+    CHECK(RunCoIssuedScalar(vector_opcode, AluScalarOpcode::kMins) == 4.0f);
+    CHECK(ParseCoIssuedScalar(vector_opcode, AluScalarOpcode::kAdds) ==
+          std::pair{SwizzleSource::kW, SwizzleSource::kZ});
+  }
+  // One component scalar ops read only W.
+  CHECK(RunCoIssuedScalar(AluVectorOpcode::kMad, AluScalarOpcode::kRcp) == 0.125f);
+  CHECK(ParseCoIssuedScalar(AluVectorOpcode::kMad, AluScalarOpcode::kRcp).first ==
+        SwizzleSource::kW);
+}
+
+REX_TEST_CASE("With the setting, a scalar op beside a two source vector op still reads r0.wx",
+              "[gpu][shader][interpreter]") {
+  using rex::gpu::SwizzleSource;
+  using rex::xenos::ucode::AluScalarOpcode;
+  using rex::xenos::ucode::AluVectorOpcode;
+  ScopedScalarBFromZ scoped(true);
+  for (AluVectorOpcode vector_opcode : {AluVectorOpcode::kAdd, AluVectorOpcode::kMul,
+                                        AluVectorOpcode::kDp4, AluVectorOpcode::kFrc}) {
+    CAPTURE(std::to_underlying(vector_opcode));
+    CHECK(RunCoIssuedScalar(vector_opcode, AluScalarOpcode::kAdds) == 9.0f);
+    CHECK(ParseCoIssuedScalar(vector_opcode, AluScalarOpcode::kAdds) ==
+          std::pair{SwizzleSource::kW, SwizzleSource::kX});
+  }
 }
