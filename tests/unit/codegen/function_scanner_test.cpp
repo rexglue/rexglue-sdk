@@ -62,7 +62,7 @@ struct ScannerFixture {
 
 }  // namespace
 
-REX_TEST_CASE("Block discovery does not run into the next function", "[codegen][scanner]") {
+REX_TEST_CASE("Block discovery does not run into the next function", "[codegen]") {
   ScannerFixture fixture({kNop, kNop, kNop, kNop, kBlr});
   const BlockDiscoveryResult result = fixture.Discover({kBase, kBase + 8});
   REQUIRE(result.blocks.size() == 1);
@@ -72,7 +72,7 @@ REX_TEST_CASE("Block discovery does not run into the next function", "[codegen][
 }
 
 REX_TEST_CASE("Block discovery continues through addresses that are not function entries",
-              "[codegen][scanner]") {
+              "[codegen]") {
   ScannerFixture fixture({kNop, kNop, kNop, kNop, kBlr});
   const BlockDiscoveryResult result = fixture.Discover({kBase});
   REQUIRE(result.blocks.size() == 1);
@@ -81,7 +81,7 @@ REX_TEST_CASE("Block discovery continues through addresses that are not function
 }
 
 REX_TEST_CASE("A function that runs into the next function ends with a tail call to it",
-              "[codegen][scanner]") {
+              "[codegen]") {
   ScannerFixture fixture({kNop, kNop, kBlr});
   auto& graph = fixture.ctx->graph;
   FunctionNode* first = graph.AddFunction(kBase, 8, FunctionAuthority::kDiscovered, true);
@@ -107,8 +107,7 @@ REX_TEST_CASE("A function that runs into the next function ends with a tail call
   CHECK(code.find("return;", call) != std::string::npos);
 }
 
-REX_TEST_CASE("A conditional branch to another function keeps its condition",
-              "[codegen][scanner]") {
+REX_TEST_CASE("A conditional branch to another function keeps its condition", "[codegen]") {
   constexpr u32 kBranchEqualPlus12 = 0x419A000C;
   ScannerFixture fixture({kBranchEqualPlus12, kNop, kNop, kBranchEqualPlus12, kBlr, kNop, kBlr});
   auto& graph = fixture.ctx->graph;
@@ -139,7 +138,7 @@ REX_TEST_CASE("A conditional branch to another function keeps its condition",
   CHECK(code.find("if (") != std::string::npos);
 }
 
-REX_TEST_CASE("A function with 2 fall throughs calls both next functions", "[codegen][scanner]") {
+REX_TEST_CASE("A function with 2 fall throughs calls both next functions", "[codegen]") {
   constexpr u32 kBranchEqualPlus16 = 0x419A0010;
   ScannerFixture fixture({kBranchEqualPlus16, kNop, kNop, kBlr, kNop, kNop, kBlr});
   auto& graph = fixture.ctx->graph;
@@ -172,8 +171,7 @@ REX_TEST_CASE("A function with 2 fall throughs calls both next functions", "[cod
   }
 }
 
-REX_TEST_CASE("Reading the decoded binary swaps big endian values of every width",
-              "[codegen][scanner]") {
+REX_TEST_CASE("Reading the decoded binary swaps big endian values of every width", "[codegen]") {
   ScannerFixture fixture({0x01020304, 0x05060708});
   const DecodedBinary& decoded = fixture.ctx->GetDecoded();
   CHECK(decoded.Read<u8>(kBase) == 0x01);
@@ -202,21 +200,20 @@ constexpr u32 kBctr = 0x4E800420;
 }  // namespace
 
 REX_TEST_CASE("A return followed by the target of a conditional branch before it is not a cut",
-              "[codegen][scanner]") {
+              "[codegen]") {
   ScannerFixture fixture({kBeqPlus12, kLiR3One, kBlr, kLiR3Two, kBlr});
   const BlockDiscoveryResult result = fixture.Discover({kBase});
   CHECK_FALSE(FindReturnCut(result, kBase).has_value());
 }
 
 REX_TEST_CASE("A conditional branch before the return that goes past it is not a cut",
-              "[codegen][scanner]") {
+              "[codegen]") {
   ScannerFixture fixture({kBeqPlus16, kLiR3One, kBlr, kNop, kLiR3Two, kBlr});
   const BlockDiscoveryResult result = fixture.Discover({kBase});
   CHECK_FALSE(FindReturnCut(result, kBase).has_value());
 }
 
-REX_TEST_CASE("A return that only an unconditional branch goes past is a cut",
-              "[codegen][scanner]") {
+REX_TEST_CASE("A return that only an unconditional branch goes past is a cut", "[codegen]") {
   ScannerFixture fixture(
       {kCmplwiCR6R3Zero, kBnePlus8, kBranchForward3, kLiR3One, kBlr, kLiR3Two, kBlr});
   const BlockDiscoveryResult result = fixture.Discover({kBase});
@@ -226,7 +223,7 @@ REX_TEST_CASE("A return that only an unconditional branch goes past is a cut",
 }
 
 REX_TEST_CASE("Case bodies that each end in a return after a jump table are not a cut",
-              "[codegen][scanner]") {
+              "[codegen]") {
   constexpr u32 kTable = kBase + 24;
   constexpr u32 kHigh = (kTable + 0x8000) >> 16;
   constexpr u32 kLow = kTable & 0xFFFF;
@@ -240,20 +237,20 @@ REX_TEST_CASE("Case bodies that each end in a return after a jump table are not 
 }
 
 REX_TEST_CASE("A return is not a cut when the code after it branches back into the part before it",
-              "[codegen][scanner]") {
+              "[codegen]") {
   ScannerFixture fixture(
       {kCmplwiCR6R3Zero, kBnePlus8, kBranchForward3, kLiR3One, kBlr, kLiR3Two, kBranchBack5});
   const BlockDiscoveryResult result = fixture.Discover({kBase});
   CHECK_FALSE(FindReturnCut(result, kBase).has_value());
 }
 
-REX_TEST_CASE("A conditional return in the middle is not a return", "[codegen][scanner]") {
+REX_TEST_CASE("A conditional return in the middle is not a return", "[codegen]") {
   ScannerFixture fixture({kCmplwiCR6R3Zero, kBeqlr, kLiR3One, kBlr});
   const BlockDiscoveryResult result = fixture.Discover({kBase});
   CHECK_FALSE(FindReturnCut(result, kBase).has_value());
 }
 
-REX_TEST_CASE("A return with nothing after it is not a cut", "[codegen][scanner]") {
+REX_TEST_CASE("A return with nothing after it is not a cut", "[codegen]") {
   ScannerFixture fixture({kLiR3One, kBlr});
   const BlockDiscoveryResult result = fixture.Discover({kBase});
   CHECK_FALSE(FindReturnCut(result, kBase).has_value());
