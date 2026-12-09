@@ -3867,7 +3867,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     REX_PERF_INC("host_viewport_recomputed");
   }
 
-  UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control);
+  UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control,
+                     normalized_color_mask);
 
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
 
@@ -6582,7 +6583,7 @@ void VulkanCommandProcessor::DestroySwapFXAASourceImage() {
 
 void VulkanCommandProcessor::UpdateDynamicState(
     const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control) {
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = *register_file_;
@@ -6657,12 +6658,12 @@ void VulkanCommandProcessor::UpdateDynamicState(
       dynamic_depth_bias_update_needed_ = false;
     }
 
-    f32 blend_constants[] = {
-        regs.Get<f32>(xenos::Register::RB_BLEND_RED),
-        regs.Get<f32>(xenos::Register::RB_BLEND_GREEN),
-        regs.Get<f32>(xenos::Register::RB_BLEND_BLUE),
-        regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA),
-    };
+    // Pipelines map constant alpha color factors to constant color without the feature.
+    f32 blend_constants[4];
+    draw_state::GetHostBlendConstant(
+        regs, normalized_color_mask,
+        render_target_cache_->GetLastUpdateRenderPassKey().depth_and_color_used,
+        GetVulkanDevice()->GetProperties().constantAlphaColorBlendFactors, blend_constants);
     dynamic_blend_constants_update_needed_ |=
         !AreBitsEqual(dynamic_blend_constants_, blend_constants);
     if (dynamic_blend_constants_update_needed_) {
