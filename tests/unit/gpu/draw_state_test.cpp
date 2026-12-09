@@ -385,6 +385,39 @@ REX_TEST_CASE("MIN and MAX with a source alpha factor and a ONE destination pre-
   CHECK_FALSE(squared.alpha);
 }
 
+REX_TEST_CASE("MIN and MAX pre-multiply RT0 alpha for a source color factor in the alpha slot",
+              "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  // SRC_COLOR in the alpha slot reads the source alpha, as the FSI blend does.
+  for (BlendOp op : {BlendOp::kMin, BlendOp::kMax}) {
+    auto alpha = PremultiplyFor(op, BlendFactor::kSrcColor, BlendFactor::kOne, op,
+                                BlendFactor::kSrcColor, BlendFactor::kOne);
+    CHECK_FALSE(alpha.color);
+    CHECK(alpha.alpha);
+  }
+  // With an ADD color blend reading only the source color, the alpha output is free to change.
+  auto add_color = PremultiplyFor(BlendOp::kAdd, BlendFactor::kSrcColor, BlendFactor::kOne,
+                                  BlendOp::kMax, BlendFactor::kSrcColor, BlendFactor::kOne);
+  CHECK_FALSE(add_color.color);
+  CHECK(add_color.alpha);
+  // Still not for a color blend that reads the source alpha, or another destination factor.
+  auto reads_alpha =
+      PremultiplyFor(BlendOp::kAdd, BlendFactor::kSrcAlphaSaturate, BlendFactor::kOne,
+                     BlendOp::kMax, BlendFactor::kSrcColor, BlendFactor::kOne);
+  CHECK_FALSE(reads_alpha.alpha);
+  auto zero_dest = PremultiplyFor(BlendOp::kMax, BlendFactor::kSrcAlpha, BlendFactor::kOne,
+                                  BlendOp::kMax, BlendFactor::kSrcColor, BlendFactor::kZero);
+  CHECK(zero_dest.color);
+  CHECK_FALSE(zero_dest.alpha);
+  // The inverse and the destination color stay unemulated.
+  for (BlendFactor factor : {BlendFactor::kOneMinusSrcColor, BlendFactor::kDstColor}) {
+    CHECK_FALSE(PremultiplyFor(BlendOp::kMax, BlendFactor::kOne, BlendFactor::kOne, BlendOp::kMax,
+                               factor, BlendFactor::kOne)
+                    .alpha);
+  }
+}
+
 REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",
               "[gpu][draw_state]") {
   using rex::xenos::DepthRenderTargetFormat;

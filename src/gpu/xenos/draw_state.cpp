@@ -507,8 +507,10 @@ MinMaxSourceAlphaPremultiply GetMinMaxSourceAlphaPremultiply(const xenos::Regist
   premultiply.color = is_min_max(blend_control.color_comb_fcn) &&
                       blend_control.color_srcblend == xenos::BlendFactor::kSrcAlpha &&
                       blend_control.color_destblend == xenos::BlendFactor::kOne;
+  // In the alpha slot, SRC_COLOR reads the source alpha, as SRC_ALPHA does.
   premultiply.alpha = is_min_max(blend_control.alpha_comb_fcn) &&
-                      blend_control.alpha_srcblend == xenos::BlendFactor::kSrcAlpha &&
+                      (blend_control.alpha_srcblend == xenos::BlendFactor::kSrcAlpha ||
+                       blend_control.alpha_srcblend == xenos::BlendFactor::kSrcColor) &&
                       blend_control.alpha_destblend == xenos::BlendFactor::kOne &&
                       (is_min_max(blend_control.color_comb_fcn) ||
                        !(reads_source_alpha(blend_control.color_srcblend) ||

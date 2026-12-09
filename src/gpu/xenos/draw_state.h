@@ -327,7 +327,7 @@ struct MinMaxSourceAlphaPremultiply {
 /**
  * Returns what RT0's pixel shader output must be multiplied by the source alpha for, so that a MIN
  * or MAX blend with a SRC_ALPHA source and a ONE destination factor applies its source factor on
- * hosts whose MIN and MAX ignore the factors.
+ * hosts whose MIN and MAX ignore the factors. In the alpha slot, SRC_COLOR counts as SRC_ALPHA.
  */
 REX_GPU_XENOS_API MinMaxSourceAlphaPremultiply
 GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs);
