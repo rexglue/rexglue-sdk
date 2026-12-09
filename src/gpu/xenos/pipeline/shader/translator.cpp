@@ -49,6 +49,8 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
       (disassemble || !dump_path.empty()) ? &ucode_disasm_buffer : nullptr;
 
   cf_pair_index_bound_ = static_cast<u32>(ucode_dwords_.size() / 3);
+  // Without loops, calls and backward jumps, an instruction runs only after those before it.
+  r0_x_may_be_written_ = false;
   for (u32 i = 0; i < cf_pair_index_bound_; ++i) {
     ControlFlowInstruction cf_ab[2];
     UnpackControlFlowInstructions(ucode_dwords_.data() + size_t{i} * 3, cf_ab);
@@ -60,15 +62,21 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
       switch (cf.GetOpcode()) {
         case ControlFlowOpcode::kCondCall:
           label_addresses_.insert(cf.cond_call.GetAddress());
+          r0_x_may_be_written_ = true;
           break;
         case ControlFlowOpcode::kCondJmp:
           label_addresses_.insert(cf.cond_jmp.GetAddress());
+          if (cf.cond_jmp.GetAddress() <= i * 2 + j) {
+            r0_x_may_be_written_ = true;
+          }
           break;
         case ControlFlowOpcode::kLoopStart:
           label_addresses_.insert(cf.loop_start.GetAddress());
+          r0_x_may_be_written_ = true;
           break;
         case ControlFlowOpcode::kLoopEnd:
           label_addresses_.insert(cf.loop_end.GetAddress());
+          r0_x_may_be_written_ = true;
           break;
         default:
           break;
@@ -80,6 +88,7 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
     disasm->Reset();
   }
   VertexFetchInstruction previous_vfetch_full{};
+  vfetch_full_fetched_with_vertex_index_ = false;
   u32 unique_texture_bindings = 0;
   for (u32 i = 0; i < cf_pair_index_bound_; ++i) {
     ControlFlowInstruction cf_ab[2];
@@ -336,7 +345,8 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
     if (sequence & 0b01) {
       auto& op = *reinterpret_cast<const FetchInstruction*>(op_ptr);
       if (op.GetOpcode() == FetchOpcode::kVertexFetch) {
-        GatherVertexFetchInformation(op.GetVertexFetch(), previous_vfetch_full, ucode_disasm);
+        GatherVertexFetchInformation(op.GetVertexFetch(), instr, previous_vfetch_full,
+                                     ucode_disasm);
       } else {
         GatherTextureFetchInformation(op.GetTextureFetch(), unique_texture_bindings, ucode_disasm);
       }
@@ -348,6 +358,7 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
 }
 
 void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
+                                          const ParsedExecInstruction& exec,
                                           VertexFetchInstruction& previous_vfetch_full,
                                           string::StringBuffer* ucode_disasm) {
   ParsedVertexFetchInstruction fetch_instr;
@@ -356,6 +367,34 @@ void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
   }
   if (ucode_disasm) {
     fetch_instr.Disassemble(ucode_disasm);
+  }
+
+  // Checked before this fetch's own result, which may be r0.x, is written.
+  bool fetched_with_vertex_index = false;
+  if (fetch_instr.is_mini_fetch) {
+    // The address is from the last vfetch_full that ran: the one before this in the ucode if it
+    // runs whenever this does, in the same exec or in an unconditional one with no label between.
+    if (vfetch_full_fetched_with_vertex_index_) {
+      if (exec.dword_index == vfetch_full_exec_cf_index_) {
+        fetched_with_vertex_index = true;
+      } else if (vfetch_full_exec_is_unconditional_) {
+        auto label_after_full = label_addresses_.upper_bound(vfetch_full_exec_cf_index_);
+        fetched_with_vertex_index =
+            label_after_full == label_addresses_.end() || *label_after_full > exec.dword_index;
+      }
+    }
+  } else {
+    const InstructionOperand& index_operand = fetch_instr.operands[0];
+    fetched_with_vertex_index =
+        !r0_x_may_be_written_ &&
+        index_operand.storage_source == InstructionStorageSource::kRegister &&
+        index_operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute &&
+        !index_operand.storage_index && index_operand.GetComponent(0) == SwizzleSource::kX &&
+        !index_operand.is_negated && !index_operand.is_absolute_value;
+    vfetch_full_fetched_with_vertex_index_ =
+        fetched_with_vertex_index && !fetch_instr.is_predicated;
+    vfetch_full_exec_cf_index_ = exec.dword_index;
+    vfetch_full_exec_is_unconditional_ = exec.type == ParsedExecInstruction::Type::kUnconditional;
   }
 
   GatherFetchResultInformation(fetch_instr.result);
@@ -372,10 +411,12 @@ void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
     return;
   }
 
+  // A vfetch_mini reads the buffer of the vfetch_full it takes the address from, not its own bits.
+  const u32 fetch_constant_index = fetch_instr.operands[1].storage_index;
   using VertexBinding = Shader::VertexBinding;
   VertexBinding::Attribute* attrib = nullptr;
   for (auto& vertex_binding : vertex_bindings_) {
-    if (vertex_binding.fetch_constant == op.GetFetchConstantIndex()) {
+    if (vertex_binding.fetch_constant == fetch_constant_index) {
       REX_ASSERT(!fetch_instr.attributes.stride ||
                  vertex_binding.stride_words == fetch_instr.attributes.stride);
       vertex_binding.attributes.push_back({});
@@ -387,7 +428,7 @@ void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
     REX_ASSERT(fetch_instr.attributes.stride != 0);
     VertexBinding vertex_binding;
     vertex_binding.binding_index = static_cast<int>(vertex_bindings_.size());
-    vertex_binding.fetch_constant = op.GetFetchConstantIndex();
+    vertex_binding.fetch_constant = fetch_constant_index;
     vertex_binding.stride_words = fetch_instr.attributes.stride;
     vertex_binding.attributes.push_back({});
     vertex_bindings_.emplace_back(std::move(vertex_binding));
@@ -395,6 +436,7 @@ void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
   }
 
   attrib->fetch_instr = fetch_instr;
+  attrib->fetched_with_vertex_index = fetched_with_vertex_index;
 }
 
 void Shader::GatherTextureFetchInformation(const TextureFetchInstruction& op,
@@ -551,11 +593,19 @@ void Shader::GatherFetchResultInformation(const InstructionResult& result) {
     return;
   }
   REX_ASSERT(result.storage_target == InstructionStorageTarget::kRegister);
+  GatherRegisterWriteInformation(result);
   if (result.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute) {
     register_static_address_bound_ =
         std::max(register_static_address_bound_, result.storage_index + static_cast<u32>(1));
   } else {
     uses_register_dynamic_addressing_ = true;
+  }
+}
+
+void Shader::GatherRegisterWriteInformation(const InstructionResult& result) {
+  if (result.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute ||
+      (!result.storage_index && (result.GetUsedWriteMask() & 0b0001))) {
+    r0_x_may_be_written_ = true;
   }
 }
 
@@ -566,6 +616,7 @@ void Shader::GatherAluResultInformation(const InstructionResult& result, u32 exe
   }
   switch (result.storage_target) {
     case InstructionStorageTarget::kRegister:
+      GatherRegisterWriteInformation(result);
       if (result.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute) {
         register_static_address_bound_ =
             std::max(register_static_address_bound_, result.storage_index + static_cast<u32>(1));
