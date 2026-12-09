@@ -56,6 +56,10 @@ class D3D12SharedMemory : public SharedMemory {
   }
   /** Makes the buffer usable as a source for copy commands. */
   void UseAsCopySource() { CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATE_COPY_SOURCE); }
+  /** Makes the buffer usable as a destination for copy commands. */
+  void UseAsCopyDestination() {
+    CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATE_COPY_DEST);
+  }
   /**
    * Marks UAV writes to the buffer by draws or dispatches, so the next UseForWriting issues a
    * UAV barrier ordering overlapping UAV writes and reads.
