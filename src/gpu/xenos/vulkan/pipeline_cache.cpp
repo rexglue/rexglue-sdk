@@ -1232,24 +1232,16 @@ void VulkanPipelineCache::WritePipelineRenderTargetDescription(
     PipelineRenderTarget& render_target_out) const {
   if (write_mask) {
     REX_ASSERT((write_mask & ~static_cast<u32>(0b1111)) == 0);
-    render_target_out.src_color_blend_factor = GetColorBlendFactor(blend_control.color_srcblend);
-    render_target_out.dst_color_blend_factor = GetColorBlendFactor(blend_control.color_destblend);
+    const bool constant_alpha_color_factors =
+        command_processor_.GetVulkanDevice()->GetProperties().constantAlphaColorBlendFactors;
+    render_target_out.src_color_blend_factor =
+        GetColorBlendFactor(blend_control.color_srcblend, constant_alpha_color_factors);
+    render_target_out.dst_color_blend_factor =
+        GetColorBlendFactor(blend_control.color_destblend, constant_alpha_color_factors);
     render_target_out.color_blend_op = blend_control.color_comb_fcn;
     render_target_out.src_alpha_blend_factor = GetAlphaBlendFactor(blend_control.alpha_srcblend);
     render_target_out.dst_alpha_blend_factor = GetAlphaBlendFactor(blend_control.alpha_destblend);
     render_target_out.alpha_blend_op = blend_control.alpha_comb_fcn;
-    if (!command_processor_.GetVulkanDevice()->GetProperties().constantAlphaColorBlendFactors) {
-      if (blend_control.color_srcblend == xenos::BlendFactor::kConstantAlpha) {
-        render_target_out.src_color_blend_factor = PipelineBlendFactor::kConstantColor;
-      } else if (blend_control.color_srcblend == xenos::BlendFactor::kOneMinusConstantAlpha) {
-        render_target_out.src_color_blend_factor = PipelineBlendFactor::kOneMinusConstantColor;
-      }
-      if (blend_control.color_destblend == xenos::BlendFactor::kConstantAlpha) {
-        render_target_out.dst_color_blend_factor = PipelineBlendFactor::kConstantColor;
-      } else if (blend_control.color_destblend == xenos::BlendFactor::kOneMinusConstantAlpha) {
-        render_target_out.dst_color_blend_factor = PipelineBlendFactor::kOneMinusConstantColor;
-      }
-    }
   } else {
     render_target_out.src_color_blend_factor = PipelineBlendFactor::kOne;
     render_target_out.dst_color_blend_factor = PipelineBlendFactor::kZero;

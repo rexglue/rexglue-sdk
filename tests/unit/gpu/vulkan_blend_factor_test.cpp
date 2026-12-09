@@ -11,10 +11,15 @@
 
 #include "rex_test.h"
 
+#include <array>
+#include <bit>
+#include <memory>
 #include <utility>
 
+#include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
 
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/vulkan/blend_factor_map.h"
 
 using rex::u32;
@@ -160,5 +165,105 @@ REX_TEST_CASE("Alpha slot factors that read the same alpha map to one host facto
     INFO("guest factor " << factor);
     CHECK(HostAlphaRead(GetAlphaBlendFactor(static_cast<BlendFactor>(factor))) ==
           GuestAlphaRead(factor));
+  }
+}
+
+REX_TEST_CASE("Without constant alpha color factors the Vulkan map reads the constant color",
+              "[gpu][vulkan]") {
+  for (u32 factor = 0; factor < 32; ++factor) {
+    INFO("guest factor " << factor);
+    const auto guest = static_cast<BlendFactor>(factor);
+    CHECK(GetColorBlendFactor(guest, true) == GetColorBlendFactor(guest));
+    const PipelineBlendFactor fallback = GetColorBlendFactor(guest, false);
+    CHECK(fallback != PipelineBlendFactor::kConstantAlpha);
+    CHECK(fallback != PipelineBlendFactor::kOneMinusConstantAlpha);
+    if (guest == BlendFactor::kConstantAlpha) {
+      CHECK(fallback == PipelineBlendFactor::kConstantColor);
+    } else if (guest == BlendFactor::kOneMinusConstantAlpha) {
+      CHECK(fallback == PipelineBlendFactor::kOneMinusConstantColor);
+    } else {
+      CHECK(fallback == GetColorBlendFactor(guest));
+    }
+  }
+}
+
+namespace {
+
+/** Color channel value of a constant or fixed factor, or a negative value for other factors. */
+float ConstantFactorValue(PipelineBlendFactor factor, const std::array<float, 4>& constant,
+                          u32 channel) {
+  switch (factor) {
+    case PipelineBlendFactor::kZero:
+      return 0.0f;
+    case PipelineBlendFactor::kOne:
+      return 1.0f;
+    case PipelineBlendFactor::kConstantColor:
+      return constant[channel];
+    case PipelineBlendFactor::kOneMinusConstantColor:
+      return 1.0f - constant[channel];
+    case PipelineBlendFactor::kConstantAlpha:
+      return constant[3];
+    case PipelineBlendFactor::kOneMinusConstantAlpha:
+      return 1.0f - constant[3];
+    default:
+      return -1.0f;
+  }
+}
+
+}  // namespace
+
+REX_TEST_CASE("Vulkan constant alpha color factors read the guest alpha without the feature",
+              "[gpu][vulkan]") {
+  namespace reg = rex::xenos::reg;
+  using rex::xenos::Register;
+  constexpr u32 kRT0Bound = 0b10;
+  const std::array<float, 4> guest_constant = {0.25f, 0.5f, 0.75f, 0.125f};
+  auto regs = std::make_unique<rex::xenos::RegisterFile>();
+  (*regs)[Register::RB_BLEND_RED] = std::bit_cast<u32>(guest_constant[0]);
+  (*regs)[Register::RB_BLEND_GREEN] = std::bit_cast<u32>(guest_constant[1]);
+  (*regs)[Register::RB_BLEND_BLUE] = std::bit_cast<u32>(guest_constant[2]);
+  (*regs)[Register::RB_BLEND_ALPHA] = std::bit_cast<u32>(guest_constant[3]);
+  constexpr BlendFactor kFactors[] = {
+      BlendFactor::kZero,          BlendFactor::kOne,
+      BlendFactor::kConstantColor, BlendFactor::kOneMinusConstantColor,
+      BlendFactor::kConstantAlpha, BlendFactor::kOneMinusConstantAlpha,
+  };
+  auto reads_constant_color = [](BlendFactor factor) {
+    return factor == BlendFactor::kConstantColor || factor == BlendFactor::kOneMinusConstantColor;
+  };
+  for (BlendFactor src : kFactors) {
+    for (BlendFactor dst : kFactors) {
+      INFO("guest factors " << static_cast<u32>(src) << " and " << static_cast<u32>(dst));
+      reg::RB_BLENDCONTROL blend{};
+      blend.color_srcblend = src;
+      blend.color_destblend = dst;
+      blend.color_comb_fcn = rex::xenos::BlendOp::kAdd;
+      blend.alpha_srcblend = BlendFactor::kOne;
+      blend.alpha_destblend = BlendFactor::kZero;
+      (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[0]] = blend.value;
+      // Mixing constant color and constant alpha has no exact fallback.
+      if (reads_constant_color(src) || reads_constant_color(dst)) {
+        if (src == BlendFactor::kConstantAlpha || src == BlendFactor::kOneMinusConstantAlpha ||
+            dst == BlendFactor::kConstantAlpha || dst == BlendFactor::kOneMinusConstantAlpha) {
+          continue;
+        }
+      }
+      for (bool feature : {true, false}) {
+        INFO("constant alpha color factors " << feature);
+        std::array<float, 4> host_constant{};
+        rex::gpu::draw_state::GetHostBlendConstant(*regs, 0xF, kRT0Bound, feature,
+                                                   host_constant.data());
+        // The alpha slot always reads the guest alpha.
+        CHECK(host_constant[3] == guest_constant[3]);
+        for (BlendFactor factor : {src, dst}) {
+          for (u32 channel = 0; channel < 3; ++channel) {
+            INFO("factor " << static_cast<u32>(factor) << " channel " << channel);
+            CHECK(
+                ConstantFactorValue(GetColorBlendFactor(factor, feature), host_constant, channel) ==
+                ConstantFactorValue(GetColorBlendFactor(factor), guest_constant, channel));
+          }
+        }
+      }
+    }
   }
 }

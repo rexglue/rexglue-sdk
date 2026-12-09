@@ -73,6 +73,25 @@ inline PipelineBlendFactor GetColorBlendFactor(xenos::BlendFactor factor) {
 }
 
 /**
+ * Host factor of a guest color slot factor. Without constant alpha color factors (portability
+ * subset), constant alpha reads the constant color, which draw_state::GetHostBlendConstant fills
+ * with the alpha where no target needs the color.
+ */
+inline PipelineBlendFactor GetColorBlendFactor(xenos::BlendFactor factor,
+                                               bool constant_alpha_color_factors) {
+  PipelineBlendFactor host_factor = GetColorBlendFactor(factor);
+  if (!constant_alpha_color_factors) {
+    if (host_factor == PipelineBlendFactor::kConstantAlpha) {
+      return PipelineBlendFactor::kConstantColor;
+    }
+    if (host_factor == PipelineBlendFactor::kOneMinusConstantAlpha) {
+      return PipelineBlendFactor::kOneMinusConstantColor;
+    }
+  }
+  return host_factor;
+}
+
+/**
  * Host factor of a guest alpha slot factor. Factors that read the same alpha map to one host
  * factor, so they share a pipeline. Unknown values map to zero.
  */
