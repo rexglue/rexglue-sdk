@@ -967,7 +967,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
    *
    * @param result Instruction result target.
    * @param src Value to write.
-   * @param can_store_memexport_address Allows only MADs with a stream constant to write eA.
+   * @param can_store_memexport_address Whether an eA write is stored, see CanStoreMemExportAddress.
    */
   void StoreResult(const InstructionResult& result, const dxbc::Src& src,
                    bool can_store_memexport_address = false);

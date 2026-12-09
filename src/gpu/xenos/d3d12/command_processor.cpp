@@ -2545,7 +2545,14 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   }
   vertex_buffers_in_sync_[0] |= vfetch_gathered[0];
   vertex_buffers_in_sync_[1] |= vfetch_gathered[1];
-  if (memexport_used && memexport_ranges_.empty()) {
+  const bool memexport_whole_memory =
+      memexport_used &&
+      draw_state::IsMemExportWholeMemory(draw_state::ClassifyMemExportDestinations(
+          pipeline_cache_->AreUnknownMemExportStreamsWritten() &&
+              ((memexport_used_vertex && vertex_shader->HasUnknownMemExportStream()) ||
+               (memexport_used_pixel && pixel_shader->HasUnknownMemExportStream())),
+          memexport_ranges_.size()));
+  if (memexport_whole_memory) {
     if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize)) {
       REXGPU_FAIL(false,
                   "Failed to request full shared memory residency for unresolved "
@@ -2712,14 +2719,14 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
 
   if (memexport_used) {
     shared_memory_->MarkUAVWritesCommitNeeded();
-    if (!memexport_ranges_.empty()) {
+    if (memexport_whole_memory) {
+      // An export may write outside the known streams, so invalidation covers all of memory.
+      shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
+    } else {
       for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
         shared_memory_->RangeWrittenByGPU(memexport_range.base_address_dwords << 2,
                                           memexport_range.size_bytes);
       }
-    } else {
-      // Stream constants can be invalid or dynamic, so destinations may be unknown.
-      shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
     }
     if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
       u32 memexport_total_size = 0;

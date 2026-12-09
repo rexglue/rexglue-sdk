@@ -78,6 +78,8 @@ class PreparedDXBC {
 
   bool IsValid() const { return translation_->IsValid(); }
 
+  rex::gpu::DXBCShaderTranslator& Translator() { return translator_; }
+
  private:
   rex::gpu::DXBCShaderTranslator translator_;
   rex::gpu::DXBCShader shader_;

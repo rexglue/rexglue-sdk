@@ -917,7 +917,7 @@ void DXBCShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
 
   StoreResult(instr.vector_and_constant_result,
               dxbc::Src::R(system_temp_result_, vector_result_swizzle),
-              instr.GetMemExportStreamConstant() != UINT32_MAX);
+              CanStoreMemExportAddress(instr));
   StoreResult(instr.scalar_result, dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kXXXX));
 
   if (predicate_written_vector || predicate_written_scalar) {
