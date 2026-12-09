@@ -45,6 +45,7 @@
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
+#include "gpu/xenos/zpd_query_lifecycle.h"
 
 namespace rex::gpu::d3d12 {
 
@@ -418,6 +419,14 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool EndGuestOcclusionQuery(xenos::DepthSampleCounts* sample_counts);
   void DisableHostOcclusionQueries();
   void WriteGuestOcclusionResult(xenos::DepthSampleCounts* sample_counts, u32 samples);
+  /** Adapts host queries to ZpdQueryLifecycle. */
+  class ZpdHost;
+  /** Runs one EVENT_WRITE_ZPD through zpd_lifecycle_. */
+  bool ExecuteZpdLifecycleEvent(memory::RingBuffer* reader, u32 count);
+  /** Ends the per-address query without a result, when the ZPD model switches. */
+  void AbandonGuestOcclusionQuery();
+  /** Ends the lifecycle query without a result. */
+  void AbandonZpdLifecycleQuery();
 
   void WriteGammaRampSRV(bool is_pwl, D3D12_CPU_DESCRIPTOR_HANDLE handle) const;
 
@@ -622,6 +631,7 @@ class D3D12CommandProcessor : public CommandProcessor {
     u32 host_index = UINT32_MAX;
     bool valid = false;
   } active_occlusion_query_;
+  ZpdQueryLifecycle zpd_lifecycle_;
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */

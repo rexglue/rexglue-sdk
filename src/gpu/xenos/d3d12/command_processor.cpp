@@ -142,8 +142,89 @@ void D3D12CommandProcessor::InitializeShaderStorage(const std::filesystem::path&
   pipeline_cache_->InitializeShaderStorage(cache_root, title_id, blocking);
 }
 
+class D3D12CommandProcessor::ZpdHost {
+ public:
+  explicit ZpdHost(D3D12CommandProcessor& command_processor,
+                   xenos::DepthSampleCounts* sample_counts = nullptr)
+      : cp_(command_processor), sample_counts_(sample_counts) {}
+
+  bool BeginSubmission() { return cp_.BeginSubmission(true); }
+
+  bool OpenSegment(u32& host_index) {
+    if (!cp_.submission_open_) {
+      return false;
+    }
+    cp_.AcquireOcclusionQueryIndex(host_index);
+    cp_.deferred_command_list_.D3DBeginQuery(cp_.occlusion_query_heap_.Get(),
+                                             D3D12_QUERY_TYPE_OCCLUSION, host_index);
+    return true;
+  }
+
+  void EndSegment(u32 host_index, bool keep) {
+    cp_.deferred_command_list_.D3DEndQuery(cp_.occlusion_query_heap_.Get(),
+                                           D3D12_QUERY_TYPE_OCCLUSION, host_index);
+    if (keep) {
+      cp_.deferred_command_list_.D3DResolveQueryData(
+          cp_.occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, host_index, 1,
+          cp_.occlusion_query_readback_.Get(), sizeof(u64) * host_index);
+    }
+  }
+
+  bool Resolve(std::span<const u32> host_indices, u64& host_samples) {
+    if (!cp_.EndSubmission(false)) {
+      return false;
+    }
+    u64 last_submission = cp_.submission_current_ ? cp_.submission_current_ - 1 : 0;
+    cp_.CheckSubmissionFence(last_submission);
+    if (cp_.submission_completed_ < last_submission || !cp_.occlusion_query_readback_mapping_) {
+      return false;
+    }
+    host_samples = 0;
+    for (u32 host_index : host_indices) {
+      host_samples += std::min(cp_.occlusion_query_readback_mapping_[host_index], ~host_samples);
+    }
+    return true;
+  }
+
+  void WriteZero() {
+    if (sample_counts_) {
+      WriteSampleCounts(*sample_counts_, 0);
+    }
+  }
+
+  void WriteFake() {
+    if (sample_counts_) {
+      cp_.WriteFakeSampleCounts(*sample_counts_, true);
+    }
+  }
+
+  void WriteResult(u64 host_samples) {
+    u32 scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
+    u32 scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
+    cp_.WriteGuestOcclusionResult(sample_counts_,
+                                  NormalizeOcclusionSamples(host_samples, scale_x, scale_y));
+  }
+
+  void OnDisabled(ZpdQueryLifecycle::DisableReason reason) {
+    REXGPU_WARN(
+        "D3D12CommandProcessor: Host occlusion queries are off for the session after a {} "
+        "failure, using fake sample counts",
+        ZpdQueryLifecycle::GetDisableReasonName(reason));
+  }
+
+ private:
+  D3D12CommandProcessor& cp_;
+  xenos::DepthSampleCounts* sample_counts_;
+};
+
 bool D3D12CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,
                                                                u32 packet, u32 count) {
+  if (GetXenosSettings().zpd_query_lifecycle.Get()) {
+    return ExecuteZpdLifecycleEvent(reader, count);
+  }
+  // The ZPD model switches here, on the command processor thread.
+  AbandonZpdLifecycleQuery();
+
   if (!GetXenosSettings().occlusion_query_enable.Get() || !occlusion_query_resources_available_) {
     return CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
   }
@@ -3148,6 +3229,10 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     primitive_processor_->BeginSubmission();
 
     texture_cache_->BeginSubmission(submission_current_);
+
+    // An occlusion query spanning submissions continues here.
+    ZpdHost zpd_host(*this);
+    zpd_lifecycle_.OnSubmissionBegin(zpd_host);
   }
 
   if (is_opening_frame) {
@@ -3218,6 +3303,12 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
 
   if (submission_open_) {
     REX_ASSERT(!scratch_buffer_used_);
+
+    // A query spanning command lists closes its segment here and resumes in the next one.
+    ZpdHost zpd_host(*this);
+    if (zpd_lifecycle_.OnSubmissionEnd(zpd_host)) {
+      REX_PERF_INC("zpd_query_splits");
+    }
 
     if (active_occlusion_query_.valid && occlusion_query_heap_) {
       deferred_command_list_.D3DEndQuery(occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION,
@@ -4572,6 +4663,7 @@ ID3D12Resource* D3D12CommandProcessor::RequestReadbackBuffer(u32 size) {
 
 bool D3D12CommandProcessor::InitializeOcclusionQueryResources() {
   active_occlusion_query_ = {};
+  zpd_lifecycle_.Reset();
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
   occlusion_query_heap_.Reset();
@@ -4712,6 +4804,7 @@ void D3D12CommandProcessor::CollectGPUTimestamps(u64 first_submission, u64 last_
 #endif
 
 void D3D12CommandProcessor::DisableHostOcclusionQueries() {
+  AbandonZpdLifecycleQuery();
   if (active_occlusion_query_.valid && occlusion_query_heap_) {
     u32 host_index = active_occlusion_query_.host_index;
     // Clear before EndSubmission so its safety net does not issue a second EndQuery.
@@ -4793,6 +4886,42 @@ bool D3D12CommandProcessor::EndGuestOcclusionQuery(xenos::DepthSampleCounts* sam
       NormalizeOcclusionSamples(occlusion_query_readback_mapping_[host_index], scale_x, scale_y);
   WriteGuestOcclusionResult(sample_counts, samples);
   return true;
+}
+
+bool D3D12CommandProcessor::ExecuteZpdLifecycleEvent(memory::RingBuffer* reader, u32 count) {
+  // The ZPD model switches here, on the command processor thread.
+  AbandonGuestOcclusionQuery();
+  u32 address = 0;
+  xenos::DepthSampleCounts* sample_counts = ReadZpdEvent(reader, count, address);
+  if (!sample_counts) {
+    return true;
+  }
+  const bool host_queries = GetXenosSettings().occlusion_query_enable.Get() &&
+                            occlusion_query_resources_available_ && occlusion_query_heap_ &&
+                            occlusion_query_readback_mapping_ != nullptr;
+  ZpdHost host(*this, sample_counts);
+  zpd_lifecycle_.OnEvent(host, IsZpdEndReport(*sample_counts), address, host_queries);
+  return true;
+}
+
+void D3D12CommandProcessor::AbandonGuestOcclusionQuery() {
+  if (!active_occlusion_query_.valid) {
+    return;
+  }
+  u32 host_index = active_occlusion_query_.host_index;
+  active_occlusion_query_ = {};
+  if (submission_open_ && occlusion_query_heap_) {
+    deferred_command_list_.D3DEndQuery(occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION,
+                                       host_index);
+  }
+}
+
+void D3D12CommandProcessor::AbandonZpdLifecycleQuery() {
+  if (!zpd_lifecycle_.IsActive()) {
+    return;
+  }
+  ZpdHost host(*this);
+  zpd_lifecycle_.Abandon(host);
 }
 
 void D3D12CommandProcessor::WriteGuestOcclusionResult(xenos::DepthSampleCounts* sample_counts,
