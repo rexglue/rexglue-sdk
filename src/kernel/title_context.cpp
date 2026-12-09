@@ -169,6 +169,23 @@ Result<u32> TitleContext::LoadAcquire32(u32 address) {
       std::memory_order_acquire);
 }
 
+Result<IPhysicalMemory::HostMapping> TitleContext::MapPhysicalHostView() {
+  const kernel::GuestAddressSpace* memory = StateOf(runtime_).GetAddressSpace();
+  kernel::GuestAddressSpace::PhysicalHostView view = memory->MapPhysicalHostView();
+  if (!view.data) {
+    return Err<HostMapping>(ErrorCategory::kMemory,
+                            "unable to map a host view of guest physical memory");
+  }
+  AddHandle();
+  HostMapping mapping;
+  mapping.data = std::span<std::byte>(reinterpret_cast<std::byte*>(view.data), view.size);
+  mapping.unmap = ScopeGuard([this, memory, view]() mutable {
+    memory->UnmapPhysicalHostView(view);
+    ReleaseHandle();
+  });
+  return mapping;
+}
+
 ScopeGuard TitleContext::AddWriteListener(IPhysicalWriteListener& listener) {
   kernel::GuestAddressSpace* memory = StateOf(runtime_).GetAddressSpace();
   void* registration = memory->RegisterPhysicalMemoryInvalidationCallback(&WriteThunk, &listener);

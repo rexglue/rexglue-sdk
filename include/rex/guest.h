@@ -97,6 +97,24 @@ class IPhysicalMemory {
    * @return The value, or an error when the address is outside physical memory.
    */
   [[nodiscard]] virtual Result<u32> LoadAcquire32(u32 address) = 0;
+
+  /** A host mapping of all guest physical memory, unmapped when unmap is destroyed. */
+  struct HostMapping {
+    /** The big endian guest data. */
+    std::span<std::byte> data;
+    ScopeGuard unmap;
+  };
+
+  /**
+   * Maps another host view of all guest physical memory for a GPU import. Guest protection and
+   * write watches never change its host access. Each call maps a new view.
+   *
+   * @return The mapping, or an error when the memory has no such view.
+   */
+  [[nodiscard]] virtual Result<HostMapping> MapPhysicalHostView() {
+    return Err<HostMapping>(ErrorCategory::kNotImplemented,
+                            "no host view of guest physical memory");
+  }
 };
 
 class IPhysicalWriteWatch {

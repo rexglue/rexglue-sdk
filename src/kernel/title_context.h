@@ -45,6 +45,7 @@ class TitleContext final : public IPhysicalMemory,
   [[nodiscard]] Result<std::span<std::byte>> GetWritablePhysicalSpan(PhysicalRange range) override;
   [[nodiscard]] Result<void> StoreRelease32(u32 address, u32 value) override;
   [[nodiscard]] Result<u32> LoadAcquire32(u32 address) override;
+  [[nodiscard]] Result<HostMapping> MapPhysicalHostView() override;
   [[nodiscard]] ScopeGuard AddWriteListener(IPhysicalWriteListener& listener) override;
   void WatchPhysicalWrites(PhysicalRange range) override;
   [[nodiscard]] ScopeGuard LockWriteWatches() override;
