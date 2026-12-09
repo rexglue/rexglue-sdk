@@ -1876,8 +1876,10 @@ ID3D12Resource* D3D12TextureCache::D3D12Texture::GetOrCreate3DAs2DResource(
   D3D12_RESOURCE_DESC desc = {};
   desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
   desc.Alignment = 0;
-  desc.Width = GetKey().GetWidth();
-  desc.Height = GetKey().GetHeight();
+  // A scaled resolve loads scaled, so the wrapper has the host size of the texture.
+  const TextureHostExtent host_extent = d3d12_cache.GetHostExtent(GetKey());
+  desc.Width = host_extent.width;
+  desc.Height = host_extent.height;
   desc.DepthOrArraySize = 1;
   desc.MipLevels = 1;
   desc.Format = d3d12_cache.GetDXGIResourceFormat(GetKey());
