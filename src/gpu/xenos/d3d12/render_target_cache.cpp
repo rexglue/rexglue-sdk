@@ -4811,7 +4811,8 @@ bool D3D12RenderTargetCache::TryResolveCopyDirectly(const draw_state::ResolveReq
     }
   }
 
-  return DumpRenderTargets(dump_base, dump_row_length_used, dump_rows, dump_pitch);
+  // No source image direct shaders exist yet, so the caller dumps and copies.
+  return false;
 }
 
 bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_length_used,

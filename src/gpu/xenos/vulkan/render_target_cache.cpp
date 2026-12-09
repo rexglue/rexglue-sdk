@@ -5569,8 +5569,8 @@ bool VulkanRenderTargetCache::TryDirectResolve(const draw_state::ResolveRequest&
     }
   }
 
-  // Falls back to the dump path, as no source image direct shaders exist.
-  return DumpRenderTargets(dump_base, dump_row_length_used, dump_rows, dump_pitch);
+  // No source image direct shaders exist yet, so the caller dumps and copies.
+  return false;
 }
 
 bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_length_used,
