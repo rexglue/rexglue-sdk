@@ -4489,6 +4489,8 @@ void VulkanCommandProcessor::EvictOldReadbackBuffers(
 bool VulkanCommandProcessor::InitializeOcclusionQueryResources() {
   active_occlusion_query_ = {};
   zpd_lifecycle_.Reset();
+  zpd_query_slots_.Reset(kMaxOcclusionQueries);
+  zpd_report_retires_.Reset();
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
   occlusion_query_pool_ = VK_NULL_HANDLE;
@@ -4544,6 +4546,13 @@ bool VulkanCommandProcessor::InitializeOcclusionQueryResources() {
 
 void VulkanCommandProcessor::ShutdownOcclusionQueryResources() {
   DisableHostOcclusionQueries();
+  // Deferred results read the readback buffer.
+  if (zpd_query_slots_.GetPendingCount()) {
+    AwaitAllQueueOperationsCompletion();
+    if (zpd_query_slots_.GetPendingCount()) {
+      gpu_completion_queue_.Cancel();
+    }
+  }
 
   const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
@@ -4670,7 +4679,8 @@ bool VulkanCommandProcessor::BeginGuestOcclusionQuery(u32 sample_count_address) 
   }
 
   u32 host_index = 0;
-  if (!AcquireOcclusionQueryIndex(host_index)) {
+  bool reset_on_host = false;
+  if (!AcquireHostOcclusionQuery(host_index, reset_on_host)) {
     return false;
   }
   if (!BeginSubmission(true)) {
@@ -4680,7 +4690,9 @@ bool VulkanCommandProcessor::BeginGuestOcclusionQuery(u32 sample_count_address) 
   EndRenderPass();
 
   DeferredCommandBuffer& command_buffer = GetDeferredCommandBuffer();
-  command_buffer.CmdVkResetQueryPool(occlusion_query_pool_, host_index, 1);
+  if (!reset_on_host) {
+    command_buffer.CmdVkResetQueryPool(occlusion_query_pool_, host_index, 1);
+  }
   // Guests read exact sample counts, which only the precise bit guarantees.
   command_buffer.CmdVkBeginQuery(
       occlusion_query_pool_, host_index,
@@ -4763,11 +4775,16 @@ class VulkanCommandProcessor::ZpdHost {
     if (!cp_.submission_open_) {
       return false;
     }
-    cp_.AcquireOcclusionQueryIndex(host_index);
+    bool reset_on_host = false;
+    if (!cp_.AcquireHostOcclusionQuery(host_index, reset_on_host)) {
+      return false;
+    }
     // Begun outside a render pass, the query may span several.
     cp_.EndRenderPass();
     DeferredCommandBuffer& command_buffer = cp_.GetDeferredCommandBuffer();
-    command_buffer.CmdVkResetQueryPool(cp_.occlusion_query_pool_, host_index, 1);
+    if (!reset_on_host) {
+      command_buffer.CmdVkResetQueryPool(cp_.occlusion_query_pool_, host_index, 1);
+    }
     command_buffer.CmdVkBeginQuery(cp_.occlusion_query_pool_, host_index,
                                    cp_.GetVulkanDevice()->GetProperties().occlusionQueryPrecise
                                        ? VK_QUERY_CONTROL_PRECISE_BIT
@@ -4804,14 +4821,34 @@ class VulkanCommandProcessor::ZpdHost {
     return true;
   }
 
+  bool RetireLater(std::span<const u32> host_indices) {
+    if (!sample_counts_ || !cp_.GetXenosSettings().zpd_async_retire.Get()) {
+      return false;
+    }
+    ZpdRetire retire;
+    retire.host_indices.assign(host_indices.begin(), host_indices.end());
+    retire.address = address_;
+    retire.scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
+    retire.scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
+    retire.sequence = cp_.zpd_report_retires_.Add(address_);
+    cp_.zpd_query_slots_.MarkPending(host_indices);
+    // The END marker stays in the report until the result is written.
+    cp_.RunOnGpuCompletion([cp = &cp_, retire = std::move(retire)](bool completed) {
+      cp->RetireZpdResult(retire, completed);
+    });
+    return true;
+  }
+
   void WriteZero() {
     if (sample_counts_) {
+      cp_.zpd_report_retires_.Supersede(address_);
       WriteSampleCounts(*sample_counts_, 0);
     }
   }
 
   void WriteFake() {
     if (sample_counts_) {
+      cp_.zpd_report_retires_.Supersede(address_);
       cp_.WriteFakeSampleCounts(*sample_counts_, true);
     }
   }
@@ -4819,6 +4856,7 @@ class VulkanCommandProcessor::ZpdHost {
   void WriteResult(u64 host_samples) {
     u32 scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
     u32 scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
+    cp_.zpd_report_retires_.Supersede(address_);
     cp_.WriteGuestOcclusionResult(address_,
                                   NormalizeOcclusionSamples(host_samples, scale_x, scale_y));
   }
@@ -4872,6 +4910,64 @@ void VulkanCommandProcessor::AbandonZpdLifecycleQuery() {
   zpd_lifecycle_.Abandon(host);
 }
 
+bool VulkanCommandProcessor::AcquireHostOcclusionQuery(u32& host_index, bool& reset_on_host) {
+  AcquireOcclusionQueryIndex(host_index);
+  const u32 index = host_index;
+  if (zpd_query_slots_.IsPending(index) &&
+      !AwaitGpuCompletionsUntil(
+          gpu_completion_queue_, submission_open_ ? GetCurrentSubmission() : 0,
+          [this](u64 submission) { CheckSubmissionFenceAndDeviceLoss(submission); },
+          [this, index] { return !zpd_query_slots_.IsPending(index); })) {
+    return false;
+  }
+  reset_on_host = zpd_query_slots_.TakeForUse(index);
+  return true;
+}
+
+void VulkanCommandProcessor::RetireZpdResult(const ZpdRetire& retire, bool completed) {
+  const bool write = zpd_report_retires_.Finish(retire.address, retire.sequence);
+  if (!completed || !occlusion_query_readback_mapping_) {
+    zpd_query_slots_.Release(retire.host_indices, false);
+    if (write) {
+      auto* sample_counts = GetPhysicalForWrite<xenos::DepthSampleCounts>(
+          physical_memory_, retire.address, sizeof(xenos::DepthSampleCounts));
+      if (sample_counts) {
+        WriteFakeSampleCounts(*sample_counts, true);
+      }
+    }
+    return;
+  }
+  InvalidateOcclusionQueryReadback();
+  const u64* results = reinterpret_cast<const u64*>(occlusion_query_readback_mapping_);
+  u64 host_samples = 0;
+  for (u32 host_index : retire.host_indices) {
+    host_samples += std::min(results[host_index], ~host_samples);
+  }
+  // Completed, so the slots may be reset on the host for their next use.
+  const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const bool reset = vulkan_device->GetProperties().hostQueryReset && dfn.vkResetQueryPool &&
+                     occlusion_query_pool_ != VK_NULL_HANDLE;
+  if (reset) {
+    for (u32 host_index : retire.host_indices) {
+      dfn.vkResetQueryPool(vulkan_device->GetDevice(), occlusion_query_pool_, host_index, 1);
+    }
+  }
+  zpd_query_slots_.Release(retire.host_indices, reset);
+  if (write) {
+    WriteGuestOcclusionResult(
+        retire.address, NormalizeOcclusionSamples(host_samples, retire.scale_x, retire.scale_y));
+  }
+}
+
+void VulkanCommandProcessor::PollGpuCompletions() {
+  // Completion work waiting for the open submission needs it submitted.
+  if (submission_open_ && gpu_completion_queue_.GetNewestSubmission() >= GetCurrentSubmission()) {
+    EndSubmission(false);
+  }
+  CheckSubmissionFenceAndDeviceLoss(0);
+}
+
 void VulkanCommandProcessor::WriteGuestOcclusionResult(u32 sample_count_address, u32 samples) {
   auto* sample_counts = GetPhysicalForWrite<xenos::DepthSampleCounts>(
       physical_memory_, sample_count_address, sizeof(xenos::DepthSampleCounts));
@@ -4885,6 +4981,7 @@ void VulkanCommandProcessor::WriteGuestOcclusionResult(u32 sample_count_address,
 void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submission) {
   // Reported once, retrying a wait that cannot succeed is pointless.
   if (device_lost_) {
+    gpu_completion_queue_.Cancel();
     return;
   }
 
@@ -4962,6 +5059,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     ++fences_awaited;
   }
   if (device_lost_) {
+    gpu_completion_queue_.Cancel();
     if (graphics_system_) {
       graphics_system_->OnHostGPULossFromAnyThread(true);
     }
@@ -5050,6 +5148,8 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     dfn.vkFreeMemory(device, destroy_pair.second, nullptr);
     destroy_memory_.pop_front();
   }
+
+  RetireGpuCompletions(submission_completed_);
 }
 
 bool VulkanCommandProcessor::CanEndSubmissionImmediately() const {

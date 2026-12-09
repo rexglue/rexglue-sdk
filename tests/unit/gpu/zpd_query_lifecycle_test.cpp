@@ -36,10 +36,12 @@ struct FakeHost {
   bool fail_begin_submission = false;
   bool fail_open = false;
   bool fail_resolve = false;
+  bool defer = false;
   u32 next_index = 0;
   std::map<u32, u64> running;
   std::map<u32, u64> copied;
   std::vector<u32> resolved;
+  std::vector<std::vector<u32>> deferred;
   Write last_write = Write::kNone;
   u64 last_result = 0;
   int disabled_calls = 0;
@@ -73,6 +75,16 @@ struct FakeHost {
       copied[host_index] = running[host_index];
     }
     running.erase(host_index);
+  }
+  bool RetireLater(std::span<const u32> host_indices) {
+    if (!defer) {
+      return false;
+    }
+    for (u32 index : host_indices) {
+      misuse |= !copied.contains(index);
+    }
+    deferred.emplace_back(host_indices.begin(), host_indices.end());
+    return true;
   }
   bool Resolve(std::span<const u32> host_indices, u64& host_samples) {
     resolved.assign(host_indices.begin(), host_indices.end());
@@ -309,4 +321,40 @@ REX_TEST_CASE("The ZPD END marker is found in ZPass or ZFail", "[gpu][occlusion]
   // The marker as a host value is not the guest's big-endian store.
   counts.ZPass_A = 0xFFFFFEEDu;
   CHECK_FALSE(rex::gpu::IsZpdEndReport(counts));
+}
+
+REX_TEST_CASE("A deferred ZPD END leaves its report for the retire", "[gpu][occlusion]") {
+  ZpdQueryLifecycle lifecycle;
+  FakeHost host(lifecycle);
+  host.defer = true;
+  host.Event(false, kBeginAddress);
+  host.Draw(10);
+  host.EndSubmission();
+  host.BeginSubmission();
+  host.Draw(5);
+  host.last_write = Write::kNone;
+  host.Event(true, kEndAddress);
+  // Neither resolved nor written now: the END marker stays in the report.
+  CHECK(host.last_write == Write::kNone);
+  CHECK(host.resolved.empty());
+  REQUIRE(host.deferred.size() == 1);
+  CHECK(host.deferred[0] == (std::vector<u32>{0, 1}));
+  CHECK(host.copied[0] == 10);
+  CHECK(host.copied[1] == 5);
+  CHECK(lifecycle.GetStats().deferred_ends == 1);
+  CHECK_FALSE(lifecycle.IsActive());
+  CHECK(host.running.empty());
+  CHECK_FALSE(host.misuse);
+}
+
+REX_TEST_CASE("A lossy ZPD END falls back instead of deferring", "[gpu][occlusion]") {
+  ZpdQueryLifecycle lifecycle;
+  FakeHost host(lifecycle);
+  host.defer = true;
+  host.fail_open = true;
+  host.Event(false, kBeginAddress);
+  host.Event(true, kEndAddress);
+  CHECK(host.last_write == Write::kFake);
+  CHECK(host.deferred.empty());
+  CHECK(lifecycle.GetStats().deferred_ends == 0);
 }

@@ -86,6 +86,9 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, zpd_query_lifecycle, false,
               "Measure each occlusion query from its begin to its end report with host queries, "
               "across submissions. Off keeps one host query per report address");
+  REX_SETTING(bool, zpd_async_retire, false,
+              "With zpd_query_lifecycle, write an occlusion query result once the GPU finishes it "
+              "instead of waiting for the GPU at the end report");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");

@@ -170,6 +170,8 @@ class D3D12CommandProcessor::ZpdHost {
     }
   }
 
+  bool RetireLater(std::span<const u32>) { return false; }
+
   bool Resolve(std::span<const u32> host_indices, u64& host_samples) {
     if (!cp_.EndSubmission(false)) {
       return false;

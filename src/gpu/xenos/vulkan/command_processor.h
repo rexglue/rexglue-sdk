@@ -276,6 +276,12 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool SetupContext() override;
   void ShutdownContext() override;
 
+  u64 GetGpuSubmissionOfRecordedWork() const override {
+    return submission_open_ ? GetCurrentSubmission() : GetCurrentSubmission() - 1;
+  }
+  u64 GetGpuCompletedSubmission() const override { return submission_completed_; }
+  void PollGpuCompletions() override;
+
   void WriteRegister(u32 index, u32 value) override;
   void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) override;
   bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
@@ -484,6 +490,22 @@ class VulkanCommandProcessor : public CommandProcessor {
   void AbandonGuestOcclusionQuery();
   /** Ends the lifecycle query without a result. */
   void AbandonZpdLifecycleQuery();
+  /**
+   * Takes a host occlusion query slot, waiting for a deferred retire that still reads it.
+   *
+   * @param reset_on_host Receives whether the slot was reset on the host, needing no reset.
+   * @return False when the slot cannot be freed without ending the open submission.
+   */
+  bool AcquireHostOcclusionQuery(u32& host_index, bool& reset_on_host);
+  /** A lifecycle END result written once its submission completes. */
+  struct ZpdRetire {
+    std::vector<u32> host_indices;
+    u32 address = 0;
+    u32 scale_x = 1;
+    u32 scale_y = 1;
+    u64 sequence = 0;
+  };
+  void RetireZpdResult(const ZpdRetire& retire, bool completed);
   struct ReadbackBuffer {
     VkBuffer buffers[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDeviceMemory memories[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -745,6 +767,8 @@ class VulkanCommandProcessor : public CommandProcessor {
     bool valid = false;
   } active_occlusion_query_;
   ZpdQueryLifecycle zpd_lifecycle_;
+  ZpdQuerySlots zpd_query_slots_;
+  ZpdReportRetires zpd_report_retires_;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
 

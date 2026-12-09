@@ -196,6 +196,15 @@ void CommandProcessor::InitializeShaderStorage(
     [[maybe_unused]] const std::filesystem::path& cache_root, [[maybe_unused]] u32 title_id,
     [[maybe_unused]] bool blocking) {}
 
+void CommandProcessor::RunOnGpuCompletion(GpuCompletionQueue::Work work) {
+  const u64 submission = GetGpuSubmissionOfRecordedWork();
+  if (submission <= GetGpuCompletedSubmission() && gpu_completion_queue_.empty()) {
+    work(true);
+    return;
+  }
+  gpu_completion_queue_.Enqueue(submission, std::move(work));
+}
+
 bool CommandProcessor::AcquireOcclusionQueryIndex(u32& host_index_out) {
   if (occlusion_query_cursor_ >= kMaxOcclusionQueries) {
     occlusion_query_cursor_ = 0;
@@ -340,7 +349,12 @@ void CommandProcessor::WorkerThreadMain() {
 #endif
       PrepareForWait();
       do {
-        const int wait_time_ms = 5;
+        // Completion work waiting for the GPU is polled more often.
+        const bool gpu_completions = HasPendingGpuCompletions();
+        if (gpu_completions) {
+          PollGpuCompletions();
+        }
+        const int wait_time_ms = gpu_completions ? 1 : 5;
         rex::platform::Wait(write_ptr_index_event_.get(), true,
                             std::chrono::milliseconds(wait_time_ms));
         write_ptr_index = write_ptr_index_.load();
@@ -374,7 +388,10 @@ bool CommandProcessor::SetupContext() {
   return true;
 }
 
-void CommandProcessor::ShutdownContext() {}
+void CommandProcessor::ShutdownContext() {
+  // Backends retire what completed before this; what is left never runs.
+  gpu_completion_queue_.Clear();
+}
 
 void CommandProcessor::InitializeRingBuffer(u32 ptr, u32 size_log2) {
   CallInThreadNoWait([this, ptr, size_log2]() {
@@ -1133,6 +1150,9 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
         PublishReadPointer(reader == primary_reader_
                                ? static_cast<u32>(reader->GetReadOffset() / sizeof(u32))
                                : primary_packet_start_);
+      }
+      if (HasPendingGpuCompletions()) {
+        PollGpuCompletions();
       }
       PrepareForWait(is_memory, poll_reg_addr, attempts);
       back_off();

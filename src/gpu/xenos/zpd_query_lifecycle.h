@@ -14,6 +14,8 @@
 #include <bit>
 #include <limits>
 #include <span>
+#include <unordered_map>
+#include <vector>
 
 #include <rex/types.h>
 #include <rex/xenos/state.h>
@@ -40,6 +42,8 @@ inline bool IsZpdEndReport(const xenos::DepthSampleCounts& counts) {
  * - bool BeginSubmission(): opens a submission if none is open.
  * - bool OpenSegment(u32& host_index): begins a host query in the open submission.
  * - void EndSegment(u32 host_index, bool keep): ends it, and when keep is set copies its result.
+ * - bool RetireLater(std::span<const u32> host_indices): takes over the END report, writing it
+ *   once the copies complete; false to resolve now.
  * - bool Resolve(std::span<const u32> host_indices, u64& host_samples): waits for the copies and
  *   sums them.
  * - void WriteZero(), WriteFake(), WriteResult(u64 host_samples): write the event's report.
@@ -74,6 +78,7 @@ class ZpdQueryLifecycle {
     u64 unpaired_ends = 0;
     u64 splits = 0;
     u64 lossy_ends = 0;
+    u64 deferred_ends = 0;
     u64 fallbacks = 0;
   };
 
@@ -142,8 +147,13 @@ class ZpdQueryLifecycle {
       WriteFallback(host, true);
       return;
     }
+    const std::span<const u32> closed(segments.data(), segment_count);
+    if (host.RetireLater(closed)) {
+      ++stats_.deferred_ends;
+      return;
+    }
     u64 host_samples = 0;
-    if (!host.Resolve(std::span<const u32>(segments.data(), segment_count), host_samples)) {
+    if (!host.Resolve(closed, host_samples)) {
       Disable(host, DisableReason::kReadback);
       WriteFallback(host, true);
       return;
@@ -233,6 +243,111 @@ class ZpdQueryLifecycle {
   bool lossy_ = false;
   DisableReason disable_reason_ = DisableReason::kNone;
   Stats stats_;
+};
+
+/**
+ * Host occlusion query slots: whether a deferred retire still reads a slot's result, so the slot
+ * must not be reused, and whether a slot was reset on the host after its last use.
+ */
+class ZpdQuerySlots {
+ public:
+  enum class State : u8 {
+    /** Possibly used since its last reset: reset before the next use. */
+    kUsed,
+    /** A deferred retire reads its result. */
+    kPending,
+    /** Reset on the host after its result was read. */
+    kReset,
+  };
+
+  /** Forgets everything; every slot needs a reset before its first use. */
+  void Reset(u32 capacity) {
+    states_.assign(capacity, State::kUsed);
+    pending_count_ = 0;
+  }
+
+  u32 GetCapacity() const { return static_cast<u32>(states_.size()); }
+  u32 GetPendingCount() const { return pending_count_; }
+  State GetState(u32 index) const { return index < states_.size() ? states_[index] : State::kUsed; }
+  bool IsPending(u32 index) const { return GetState(index) == State::kPending; }
+
+  /**
+   * Takes a slot for a new host query.
+   *
+   * @return Whether the slot was reset on the host, so it needs no reset before use.
+   */
+  bool TakeForUse(u32 index) {
+    if (index >= states_.size()) {
+      return false;
+    }
+    if (states_[index] == State::kPending) {
+      --pending_count_;
+    }
+    const bool reset = states_[index] == State::kReset;
+    states_[index] = State::kUsed;
+    return reset;
+  }
+
+  void MarkPending(std::span<const u32> indices) {
+    for (u32 index : indices) {
+      if (index < states_.size() && states_[index] != State::kPending) {
+        states_[index] = State::kPending;
+        ++pending_count_;
+      }
+    }
+  }
+
+  /** Ends the deferred retire of the slots, which were reset on the host when reset is set. */
+  void Release(std::span<const u32> indices, bool reset) {
+    for (u32 index : indices) {
+      if (index < states_.size() && states_[index] == State::kPending) {
+        states_[index] = reset ? State::kReset : State::kUsed;
+        --pending_count_;
+      }
+    }
+  }
+
+ private:
+  std::vector<State> states_;
+  u32 pending_count_ = 0;
+};
+
+/**
+ * Orders deferred END report writes. Any later write to the same report, deferred or not,
+ * supersedes a pending one, so a result that completes late never overwrites newer data.
+ */
+class ZpdReportRetires {
+ public:
+  /** Registers a deferred write and returns its sequence number. */
+  u64 Add(u32 address) {
+    const u64 sequence = ++sequence_;
+    latest_[address] = sequence;
+    return sequence;
+  }
+
+  /** Call before writing a report now. */
+  void Supersede(u32 address) {
+    if (!latest_.empty()) {
+      latest_.erase(address);
+    }
+  }
+
+  /** Ends a deferred write and returns whether it may still write its report. */
+  bool Finish(u32 address, u64 sequence) {
+    auto it = latest_.find(address);
+    if (it == latest_.end() || it->second != sequence) {
+      return false;
+    }
+    latest_.erase(it);
+    return true;
+  }
+
+  size_t GetPendingReports() const { return latest_.size(); }
+  void Reset() { latest_.clear(); }
+
+ private:
+  std::unordered_map<u32, u64> latest_;
+  u64 sequence_ = 0;
 };
 
 }  // namespace rex::gpu

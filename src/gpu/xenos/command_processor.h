@@ -37,6 +37,7 @@
 #include <rex/platform/thread.h>
 #include <rex/utility.h>
 #include <rex/platform/sync.h>
+#include "gpu/xenos/gpu_completion_queue.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/xenos_export.h"
 
@@ -237,6 +238,31 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   void CallInThreadNoWait(rex::MoveOnlyFunction<void()> fn);
   bool HasPendingFns();
   void RunPendingFns();
+
+  /**
+   * The submission commands recorded now go to: the open one, otherwise the last one submitted.
+   * 0 when the backend has no GPU timeline.
+   */
+  virtual u64 GetGpuSubmissionOfRecordedWork() const { return 0; }
+  /** The last submission known to be complete on the GPU, without updating it. */
+  virtual u64 GetGpuCompletedSubmission() const { return 0; }
+  /**
+   * Updates the completed submission without waiting. When completion work waits for the open
+   * submission, ends it first, so the work can complete. Only called with work queued.
+   */
+  virtual void PollGpuCompletions() {}
+
+  /**
+   * Runs work on this thread once the commands recorded so far complete on the GPU, with false when
+   * they never will. Runs it now without a GPU timeline or when they already completed.
+   */
+  void RunOnGpuCompletion(GpuCompletionQueue::Work work);
+  bool HasPendingGpuCompletions() const { return !gpu_completion_queue_.empty(); }
+  /** For backends, whenever their completed submission advances. */
+  void RetireGpuCompletions(u64 completed_submission) {
+    gpu_completion_queue_.Retire(completed_submission);
+  }
+
   virtual bool SetupContext() = 0;
   virtual void ShutdownContext() = 0;
 
@@ -451,6 +477,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   SwapPostEffect swap_post_effect_actual_ = SwapPostEffect::kNone;
 
   const Setting<bool>* driver_readback_memexport_ = nullptr;
+
+  GpuCompletionQueue gpu_completion_queue_;
 
  private:
   /** Stores the ring read pointer to the write-back address, when write-back is enabled. */
