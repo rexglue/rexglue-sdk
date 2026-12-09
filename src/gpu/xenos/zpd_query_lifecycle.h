@@ -80,12 +80,15 @@ class ZpdQueryLifecycle {
     u64 lossy_ends = 0;
     u64 deferred_ends = 0;
     u64 fallbacks = 0;
+    u64 pipeline_awaits = 0;
   };
 
   bool IsActive() const { return active_; }
   bool IsDisabled() const { return disable_reason_ != DisableReason::kNone; }
   bool IsLossy() const { return lossy_; }
   bool HasOpenSegment() const { return open_segment_ != kNoSegment; }
+  /** Whether draws now add to a host count the END will report. */
+  bool IsMeasuring() const { return active_ && !lossy_; }
   DisableReason GetDisableReason() const { return disable_reason_; }
   u32 GetBeginAddress() const { return begin_address_; }
   u32 GetOpenSegment() const { return open_segment_; }
@@ -186,6 +189,9 @@ class ZpdQueryLifecycle {
     return true;
   }
 
+  /** A draw in the query waited for its pipeline instead of being skipped. */
+  void CountPipelineAwait() { ++stats_.pipeline_awaits; }
+
   /** Drops the active query, ending its open segment without a result. */
   template <typename Host>
   void Abandon(Host& host) {
@@ -244,6 +250,15 @@ class ZpdQueryLifecycle {
   DisableReason disable_reason_ = DisableReason::kNone;
   Stats stats_;
 };
+
+/**
+ * Whether a draw may be skipped while its pipeline is created asynchronously. A skipped draw adds
+ * nothing to the query measuring it, so the guest would see its geometry as hidden.
+ */
+inline bool MaySkipDrawForPendingPipeline(const ZpdQueryLifecycle& lifecycle,
+                                          bool lifecycle_enabled, bool await_enabled) {
+  return !(lifecycle_enabled && await_enabled && lifecycle.IsMeasuring());
+}
 
 /**
  * Host occlusion query slots: whether a deferred retire still reads a slot's result, so the slot
