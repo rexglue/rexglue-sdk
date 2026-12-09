@@ -2934,13 +2934,8 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
             &buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buffer)))) {
       REXGPU_FAIL(true, "Failed to create a {} MB readback buffer", size >> 20);
     }
-    if (rb.buffers[write_index]) {
-      if (rb.mapped_data[write_index]) {
-        rb.buffers[write_index]->Unmap(0, nullptr);
-        rb.mapped_data[write_index] = nullptr;
-      }
-      rb.buffers[write_index]->Release();
-    }
+    // The old buffer may still be the target of an earlier copy.
+    RetireReadbackSlot(rb, write_index);
     rb.buffers[write_index] = buffer;
     rb.sizes[write_index] = size;
     D3D12_RANGE read_range = {0, size};
