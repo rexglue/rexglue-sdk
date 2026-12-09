@@ -163,10 +163,16 @@ REX_TEST_CASE("Memexport ranges read the float constant bank the host shaders us
 
 REX_TEST_CASE("Memexport destinations are known, none or unknown", "[gpu][memexport]") {
   using draw_state::MemExportDestinations;
-  CHECK(draw_state::ClassifyMemExportDestinations(false, 0) == MemExportDestinations::kNone);
-  CHECK(draw_state::ClassifyMemExportDestinations(false, 2) == MemExportDestinations::kKnown);
-  CHECK(draw_state::ClassifyMemExportDestinations(true, 0) == MemExportDestinations::kUnknown);
-  CHECK(draw_state::ClassifyMemExportDestinations(true, 2) == MemExportDestinations::kUnknown);
+  CHECK(draw_state::ClassifyMemExportDestinations(false, 0, true) == MemExportDestinations::kNone);
+  CHECK(draw_state::ClassifyMemExportDestinations(false, 2, true) == MemExportDestinations::kKnown);
+  CHECK(draw_state::ClassifyMemExportDestinations(true, 0, true) ==
+        MemExportDestinations::kUnknown);
+  CHECK(draw_state::ClassifyMemExportDestinations(true, 2, true) ==
+        MemExportDestinations::kUnknown);
+  CHECK(draw_state::ClassifyMemExportDestinations(false, 0, false) ==
+        MemExportDestinations::kUnknown);
+  CHECK(draw_state::ClassifyMemExportDestinations(false, 2, false) ==
+        MemExportDestinations::kUnknown);
   CHECK_FALSE(draw_state::IsMemExportWholeMemory(MemExportDestinations::kNone));
   CHECK_FALSE(draw_state::IsMemExportWholeMemory(MemExportDestinations::kKnown));
   CHECK(draw_state::IsMemExportWholeMemory(MemExportDestinations::kUnknown));
@@ -182,10 +188,60 @@ REX_TEST_CASE("Mixed known and unknown memexport streams take the whole memory",
   draw_state::AddMemExportRanges(*regs, *shader, ranges);
   // The known stream alone would cover only its own range.
   REQUIRE(ranges.size() == 1);
-  const auto destinations =
-      draw_state::ClassifyMemExportDestinations(shader->HasUnknownMemExportStream(), ranges.size());
+  const auto destinations = draw_state::ClassifyMemExportDestinations(
+      shader->HasUnknownMemExportStream(), ranges.size(),
+      draw_state::AreMemExportRangesComplete(*regs, *shader));
   CHECK(destinations == draw_state::MemExportDestinations::kUnknown);
   CHECK(draw_state::IsMemExportWholeMemory(destinations));
+}
+
+REX_TEST_CASE("Memexport ranges are complete only when the eA markers come from the streams",
+              "[gpu][memexport]") {
+  auto regs = std::make_unique<RegisterFile>();
+  const auto set_float = [&regs](u32 constant, u32 component, float value) {
+    (*regs)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_000_X) + 4 * constant +
+            component] = std::bit_cast<u32>(value);
+  };
+
+  SECTION("a const0100 multiplier keeps an empty range set exact") {
+    const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kConstant);
+    REQUIRE_FALSE(shader->HasUnknownMemExportMultiplier());
+    REQUIRE(shader->GetMemExportMultiplierConstants().contains(0));
+    set_float(0, 1, 1.0f);
+    set_float(0, 3, -0.0f);
+    CHECK(draw_state::AreMemExportRangesComplete(*regs, *shader));
+  }
+
+  SECTION("a multiplier adding to X may reach a stream the CPU skipped") {
+    const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kConstant);
+    set_float(0, 0, 1.0f);
+    CHECK_FALSE(draw_state::AreMemExportRangesComplete(*regs, *shader));
+    std::vector<draw_state::MemExportRange> ranges;
+    draw_state::AddMemExportRanges(*regs, *shader, ranges);
+    CHECK(draw_state::IsMemExportWholeMemory(draw_state::ClassifyMemExportDestinations(
+        false, ranges.size(), draw_state::AreMemExportRangesComplete(*regs, *shader))));
+    // With every stream valid the CPU sees them all.
+    WriteStream(*regs, 5, MakeStream(ColorFormat::k_8_8_8_8));
+    WriteStream(*regs, 6, MakeStream(ColorFormat::k_8_8_8_8, kBaseDwords + 0x400));
+    CHECK(draw_state::AreMemExportRangesComplete(*regs, *shader));
+  }
+
+  SECTION("a register multiplier is complete only with every stream valid") {
+    const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kTempMultiplier);
+    REQUIRE(shader->HasUnknownMemExportMultiplier());
+    WriteStream(*regs, 5, MakeStream(ColorFormat::k_8_8_8_8));
+    CHECK_FALSE(draw_state::AreMemExportRangesComplete(*regs, *shader));
+    WriteStream(*regs, 6, MakeStream(ColorFormat::k_8_8_8_8, kBaseDwords + 0x400));
+    CHECK(draw_state::AreMemExportRangesComplete(*regs, *shader));
+  }
+
+  SECTION("a pixel shader multiplier is read from c256 up") {
+    const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kConstant, true);
+    set_float(0, 0, 1.0f);
+    CHECK(draw_state::AreMemExportRangesComplete(*regs, *shader));
+    set_float(256, 2, 2.0f);
+    CHECK_FALSE(draw_state::AreMemExportRangesComplete(*regs, *shader));
+  }
 }
 
 REX_TEST_CASE("The SPIR-V translator stores an unknown eA only when asked", "[gpu][memexport]") {

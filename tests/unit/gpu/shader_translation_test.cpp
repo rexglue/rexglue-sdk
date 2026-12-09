@@ -141,6 +141,8 @@ void CheckSameAnalysis(const CountedShader& a, const CountedShader& b) {
   CHECK(a.HasTextureFetchInstructionResults() == b.HasTextureFetchInstructionResults());
   CHECK(a.GetMemExportStreamConstants() == b.GetMemExportStreamConstants());
   CHECK(a.HasUnknownMemExportStream() == b.HasUnknownMemExportStream());
+  CHECK(a.GetMemExportMultiplierConstants() == b.GetMemExportMultiplierConstants());
+  CHECK(a.HasUnknownMemExportMultiplier() == b.HasUnknownMemExportMultiplier());
   CHECK(a.GetMemExportEMWritten() == b.GetMemExportEMWritten());
   CHECK(a.GetMemExportEMPotentiallyWrittenBeforeEnd() ==
         b.GetMemExportEMPotentiallyWrittenBeforeEnd());

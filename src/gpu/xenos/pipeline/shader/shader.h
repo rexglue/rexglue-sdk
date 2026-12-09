@@ -15,6 +15,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -736,6 +737,15 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   const std::set<u32>& GetMemExportStreamConstants() const { return memexport_stream_constants_; }
   /** Whether an eA write is not a MAD with a c# addend, so its stream is unknown on the CPU. */
   bool HasUnknownMemExportStream() const { return memexport_stream_unknown_; }
+  /**
+   * The c# registers multiplying in the MAD operations to eA with a c# addend, each with the mask
+   * of its components that go to eA X, Z and W.
+   */
+  const std::map<u32, u32>& GetMemExportMultiplierConstants() const {
+    return memexport_multiplier_constants_;
+  }
+  /** Whether a MAD to eA with a c# addend has no absolutely addressed c# multiplier. */
+  bool HasUnknownMemExportMultiplier() const { return memexport_multiplier_unknown_; }
 
   const std::set<u32>& GetLabelAddresses() const { return label_addresses_; }
 
@@ -869,6 +879,8 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   u8 memexport_em_potentially_written_before_end_ = 0;
   std::set<u32> memexport_stream_constants_;
   bool memexport_stream_unknown_ = false;
+  std::map<u32, u32> memexport_multiplier_constants_;
+  bool memexport_multiplier_unknown_ = false;
 
   std::unordered_map<u64, std::unique_ptr<Translation>> translations_;
 

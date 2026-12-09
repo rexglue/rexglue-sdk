@@ -423,11 +423,26 @@ REX_GPU_XENOS_API bool IsMemExportStreamWritten(const xenos::MemExportStream& st
 REX_GPU_XENOS_API void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
                                           std::vector<MemExportRange>& ranges_out);
 
+/**
+ * Whether AddMemExportRanges sees every stream the host shader may write through. The host checks
+ * the final eA, which is r# * multiplier + c#, while the CPU checks only c#. That is the same when
+ * every c# stream constant passes the checks, or when every multiplier is zero in the components
+ * that reach eA X, Z and W, as the expected const0100 is.
+ *
+ * @param shader Shader with analyzed ucode.
+ */
+REX_GPU_XENOS_API bool AreMemExportRangesComplete(const xenos::RegisterFile& regs,
+                                                  const Shader& shader);
+
 /** Where the memory exports of a draw may write. */
 enum class MemExportDestinations : u8 {
-  kNone,    /**< No stream the host shaders write through. */
-  kKnown,   /**< Only the ranges from AddMemExportRanges. */
-  kUnknown, /**< Anywhere, through an eA that is not a stream constant plus an offset. */
+  kNone,  /**< No stream the host shaders write through. */
+  kKnown, /**< Only the ranges from AddMemExportRanges. */
+  /**
+   * Anywhere, through an eA that is not a stream constant plus an offset, or a stream the CPU
+   * skipped that the host may still write through.
+   */
+  kUnknown,
 };
 
 /**
@@ -436,18 +451,20 @@ enum class MemExportDestinations : u8 {
  * @param unknown_stream_written Whether a memexporting shader of the draw has an eA write without
  * a c# addend and the translator stores such writes.
  * @param range_count Number of ranges from AddMemExportRanges.
+ * @param ranges_complete Whether AreMemExportRangesComplete holds for each memexporting shader.
  */
 inline MemExportDestinations ClassifyMemExportDestinations(bool unknown_stream_written,
-                                                           size_t range_count) {
-  if (unknown_stream_written) {
+                                                           size_t range_count,
+                                                           bool ranges_complete) {
+  if (unknown_stream_written || !ranges_complete) {
     return MemExportDestinations::kUnknown;
   }
   return range_count ? MemExportDestinations::kKnown : MemExportDestinations::kNone;
 }
 
 /**
- * Whether a memexporting draw requests and invalidates all of shared memory. With no valid stream
- * the host shaders write nothing, so only unknown destinations need it.
+ * Whether a memexporting draw requests and invalidates all of shared memory. With no stream that
+ * the host shaders write through they write nothing, so only unknown destinations need it.
  */
 inline bool IsMemExportWholeMemory(MemExportDestinations destinations) {
   return destinations == MemExportDestinations::kUnknown;

@@ -3548,7 +3548,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
           pipeline_cache_->AreUnknownMemExportStreamsWritten() &&
               ((memexport_used_vertex && vertex_shader->HasUnknownMemExportStream()) ||
                (memexport_used_pixel && pixel_shader->HasUnknownMemExportStream())),
-          memexport_ranges_.size()));
+          memexport_ranges_.size(),
+          (!memexport_used_vertex ||
+           draw_state::AreMemExportRangesComplete(regs, *vertex_shader)) &&
+              (!memexport_used_pixel ||
+               draw_state::AreMemExportRangesComplete(regs, *pixel_shader))));
 
   // 2 iterations because awaiting a submission on sampler overflow invalidates earlier updates.
   for (u32 i = 0; i < 2; ++i) {

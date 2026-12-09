@@ -188,7 +188,7 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `viz_query_events` | GPU, both drivers | Visibility query begin and end packets (`PM4_VIZ_QUERY`) |
 | `viz_predicated_draws` | GPU, both drivers | With `gpu.xenos.viz_predication`, conditional draws recorded under a host predicate from their ID's survey |
 | `extent_events` | GPU, both drivers | Screen extent events (`PM4_EVENT_WRITE_EXT`) |
-| `memexport_whole_memory_draws` | GPU, both drivers | Memory exporting draws that marked all of guest memory as written, because an export may write through an address that is not a stream constant (`gpu.xenos.memexport_unknown_streams`) |
+| `memexport_whole_memory_draws` | GPU, both drivers | Memory exporting draws that marked all of guest memory as written, because an export may write through an address that is not a stream constant (`gpu.xenos.memexport_unknown_streams`), or a stream constant failed the address checks while the eA multiplier is not const0100, so the shader may still write through it |
 | `memexport_readback_changed_bytes` | GPU, both drivers | Bytes memexport readback wrote to guest memory because a draw changed them (`gpu.xenos.readback_memexport_changed_bytes`) |
 | `xma_frames_decoded` | kernel | XMA audio decode passes that did work |
 | `functions_dispatched` | kernel | Guest functions the host called |

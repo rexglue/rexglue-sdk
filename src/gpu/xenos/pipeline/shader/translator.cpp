@@ -483,6 +483,32 @@ void Shader::GatherALUInstructionInformation(const AluInstruction& op, u32 exec_
     u32 memexport_stream_constant = instr.GetMemExportStreamConstant();
     if (memexport_stream_constant != UINT32_MAX) {
       memexport_stream_constants_.insert(memexport_stream_constant);
+      // The multiplier is expected to be const0100; record which constant components reach the
+      // eA markers so the CPU can check them.
+      const InstructionOperand* multiplier = nullptr;
+      for (u32 i : {1u, 0u}) {
+        const InstructionOperand& operand = instr.vector_operands[i];
+        if (operand.storage_source == InstructionStorageSource::kConstantFloat &&
+            operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute) {
+          multiplier = &operand;
+          break;
+        }
+      }
+      if (multiplier) {
+        u32 marker_components = 0;
+        for (u32 i : {0u, 2u, 3u}) {
+          const SwizzleSource component = multiplier->GetComponent(i);
+          if (component >= SwizzleSource::kX && component <= SwizzleSource::kW) {
+            marker_components |=
+                u32{1} << (std::to_underlying(component) - std::to_underlying(SwizzleSource::kX));
+          } else {
+            memexport_multiplier_unknown_ = true;
+          }
+        }
+        memexport_multiplier_constants_[multiplier->storage_index] |= marker_components;
+      } else {
+        memexport_multiplier_unknown_ = true;
+      }
     } else {
       memexport_stream_unknown_ = true;
       REXGPU_ERROR(

@@ -2551,7 +2551,11 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
           pipeline_cache_->AreUnknownMemExportStreamsWritten() &&
               ((memexport_used_vertex && vertex_shader->HasUnknownMemExportStream()) ||
                (memexport_used_pixel && pixel_shader->HasUnknownMemExportStream())),
-          memexport_ranges_.size()));
+          memexport_ranges_.size(),
+          (!memexport_used_vertex ||
+           draw_state::AreMemExportRangesComplete(regs, *vertex_shader)) &&
+              (!memexport_used_pixel ||
+               draw_state::AreMemExportRangesComplete(regs, *pixel_shader))));
   if (memexport_whole_memory) {
     REX_PERF_INC("memexport_whole_memory_draws");
     if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize)) {
