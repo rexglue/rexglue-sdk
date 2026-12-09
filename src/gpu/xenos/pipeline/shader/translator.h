@@ -74,10 +74,15 @@ class REX_GPU_XENOS_API ShaderTranslator : public rex::NonCopyable {
   /** Register count from SQ_PROGRAM_CNTL, stored by the implementation in its modification bits. */
   virtual u32 GetModificationRegisterCount() const { return xenos::kMaxShaderTempRegisters; }
 
-  /** Whether the eA write of the instruction is stored. */
+  /** Whether the vector eA write of the instruction is stored. */
   bool CanStoreMemExportAddress(const ParsedALUInstruction& instr) const {
     return unknown_memexport_streams_written_ || instr.GetMemExportStreamConstant() != UINT32_MAX;
   }
+  /**
+   * Whether the scalar eA write of an instruction is stored. A scalar eA component is not in the
+   * vector mask, so such an instruction is never a MAD with a c# addend to all of eA.
+   */
+  bool CanStoreScalarMemExportAddress() const { return unknown_memexport_streams_written_; }
 
   bool IsVertexShader() const { return GetCurrentShader().GetType() == xenos::ShaderType::kVertex; }
   bool IsPixelShader() const { return GetCurrentShader().GetType() == xenos::ShaderType::kPixel; }

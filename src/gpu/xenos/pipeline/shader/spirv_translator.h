@@ -777,7 +777,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * -Infinity...-0 mapping to the minimum and +NaN to the maximum.
    *
    * @param value Float vector or scalar for the used components, or spv::NoResult for no store.
-   * @param can_store_memexport_address Allows only a MAD with a stream constant to write eA.
+   * @param can_store_memexport_address Whether an eA write is stored, see CanStoreMemExportAddress
+   * and CanStoreScalarMemExportAddress.
    */
   void StoreResult(const InstructionResult& result, spv::Id value,
                    bool can_store_memexport_address = false);

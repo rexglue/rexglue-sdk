@@ -186,4 +186,9 @@ REX_TEST_CASE("The DXBC translator stores an unknown eA only when asked",
   const std::vector<u32> dropped = translate(SecondMemExportStream::kAddressRelative, false);
   const std::vector<u32> stored = translate(SecondMemExportStream::kAddressRelative, true);
   CHECK(stored.size() > dropped.size());
+  // A scalar eA.w is stored with the vector eA.xyz, and dropped with it.
+  CHECK(translate(SecondMemExportStream::kScalarW, true).size() >
+        translate(SecondMemExportStream::kVectorXYZ, true).size());
+  CHECK(translate(SecondMemExportStream::kScalarW, false).size() ==
+        translate(SecondMemExportStream::kVectorXYZ, false).size());
 }

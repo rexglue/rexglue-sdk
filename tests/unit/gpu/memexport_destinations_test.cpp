@@ -264,3 +264,34 @@ REX_TEST_CASE("The SPIR-V translator stores an unknown eA only when asked", "[gp
   CHECK(stored != dropped);
   CHECK(stored.size() > dropped.size());
 }
+
+REX_TEST_CASE("A scalar eA write is an unknown stream stored with the setting",
+              "[gpu][memexport]") {
+  using rex::test::SecondMemExportStream;
+  REQUIRE(AnalyzedMemExportShader(SecondMemExportStream::kScalarW)->HasUnknownMemExportStream());
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  // Counts OpStore, as the scalar W is one more store to eA.
+  auto count_stores = [&](SecondMemExportStream second, bool unknown_written) {
+    const std::vector<u32> ucode = rex::test::BuildMemExportVertexUcode(second);
+    rex::test::PreparedSPIRV prepared(ucode, options);
+    auto translator = rex::test::PreparedSPIRV::MakeTranslator(options);
+    translator->SetUnknownMemExportStreamsWritten(unknown_written);
+    REQUIRE(prepared.Translate(*translator));
+    REQUIRE(prepared.GetTranslation().IsValid());
+    const std::vector<u32> words = prepared.Words();
+    constexpr u32 kOpStore = 62;
+    u32 stores = 0;
+    for (size_t i = 5; i < words.size();) {
+      const u32 word_count = words[i] >> 16;
+      REQUIRE(word_count);
+      stores += (words[i] & 0xFFFF) == kOpStore;
+      i += word_count;
+    }
+    return stores;
+  };
+  CHECK(count_stores(SecondMemExportStream::kScalarW, true) >
+        count_stores(SecondMemExportStream::kVectorXYZ, true));
+  CHECK(count_stores(SecondMemExportStream::kScalarW, false) ==
+        count_stores(SecondMemExportStream::kVectorXYZ, false));
+}

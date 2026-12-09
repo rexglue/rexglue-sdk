@@ -967,7 +967,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
    *
    * @param result Instruction result target.
    * @param src Value to write.
-   * @param can_store_memexport_address Whether an eA write is stored, see CanStoreMemExportAddress.
+   * @param can_store_memexport_address Whether an eA write is stored, see CanStoreMemExportAddress
+   * and CanStoreScalarMemExportAddress.
    */
   void StoreResult(const InstructionResult& result, const dxbc::Src& src,
                    bool can_store_memexport_address = false);

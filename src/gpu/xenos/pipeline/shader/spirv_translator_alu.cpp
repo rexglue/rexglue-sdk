@@ -79,7 +79,7 @@ void SPIRVShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& in
   }
 
   StoreResult(instr.vector_and_constant_result, vector_result, CanStoreMemExportAddress(instr));
-  StoreResult(instr.scalar_result, scalar_result);
+  StoreResult(instr.scalar_result, scalar_result, CanStoreScalarMemExportAddress());
 
   if (predicate_written_vector || predicate_written_scalar) {
     cf_exec_predicate_written_ = true;
