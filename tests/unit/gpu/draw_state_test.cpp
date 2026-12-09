@@ -1167,3 +1167,38 @@ REX_TEST_CASE("A resolve to an 8-bit alias format resolves to the format it alia
     CHECK(from_alias.copy_dest_extent_length == from_base.copy_dest_extent_length);
   }
 }
+
+REX_TEST_CASE("Interlock blending treats the invalid blend operations as ADD",
+              "[gpu][draw_state][blend]") {
+  using rex::gpu::draw_state::GetInterlockBlendFactorsOps;
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  for (rex::u32 color_op = 0; color_op < 8; ++color_op) {
+    for (rex::u32 alpha_op = 0; alpha_op < 8; ++alpha_op) {
+      CAPTURE(color_op, alpha_op);
+      reg::RB_BLENDCONTROL blend{};
+      blend.color_srcblend = BlendFactor::kSrcAlpha;
+      blend.color_comb_fcn = static_cast<BlendOp>(color_op);
+      blend.color_destblend = BlendFactor::kOneMinusSrcAlpha;
+      blend.alpha_srcblend = BlendFactor::kOne;
+      blend.alpha_comb_fcn = static_cast<BlendOp>(alpha_op);
+      blend.alpha_destblend = BlendFactor::kDstAlpha;
+      blend.pad_13 = 0b111;
+      blend.pad_29 = 0b111;
+      reg::RB_BLENDCONTROL result{};
+      result.value = GetInterlockBlendFactorsOps(blend.value);
+      CHECK(rex::u32(result.color_comb_fcn) == (color_op <= 4 ? color_op : 0));
+      CHECK(rex::u32(result.alpha_comb_fcn) == (alpha_op <= 4 ? alpha_op : 0));
+      // The factors are kept and the padding is dropped.
+      CHECK(result.color_srcblend == BlendFactor::kSrcAlpha);
+      CHECK(result.color_destblend == BlendFactor::kOneMinusSrcAlpha);
+      CHECK(result.alpha_srcblend == BlendFactor::kOne);
+      CHECK(result.alpha_destblend == BlendFactor::kDstAlpha);
+      CHECK(result.pad_13 == 0);
+      CHECK(result.pad_29 == 0);
+    }
+  }
+  // An invalid operation with ONE and ZERO becomes no blending.
+  CHECK(GetInterlockBlendFactorsOps(0x00010001 | (6 << 5) | (7 << 21)) ==
+        rex::gpu::draw_state::kBlendControlNoBlend);
+}

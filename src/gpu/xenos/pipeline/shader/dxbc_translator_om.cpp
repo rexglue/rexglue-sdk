@@ -1402,7 +1402,8 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
                   a_.OpMin(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(2));
                   end_format_flag();
                 }
-                // Only REV_SUBTRACT has bit 2 of the operation set.
+                // The host replaces the operations above REV_SUBTRACT with ADD, so only
+                // REV_SUBTRACT has bit 2 set.
                 a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (5 + 2)));
                 a_.OpMovC(blend_src_temp_rgb_dest, temp_x_src, -blend_src_temp_src,
                           blend_src_temp_src);

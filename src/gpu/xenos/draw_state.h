@@ -365,6 +365,20 @@ constexpr u32 kBlendControlFactorsOpsMask = 0x1FFF1FFF;
  */
 constexpr u32 kBlendControlNoBlend = 0x00010001;
 
+/**
+ * Returns the RB_BLENDCONTROL factors and operations for the interlock blending, with the invalid
+ * operations 5 to 7 replaced by ADD as host blending and the FSI switch treat them.
+ */
+constexpr u32 GetInterlockBlendFactorsOps(u32 rb_blendcontrol) {
+  u32 value = rb_blendcontrol & kBlendControlFactorsOpsMask;
+  for (u32 shift = 5; shift <= 21; shift += 16) {
+    if (((value >> shift) & 0b111) > u32{std::to_underlying(xenos::BlendOp::kRevSubtract)}) {
+      value &= ~(u32{0b111} << shift);
+    }
+  }
+  return value;
+}
+
 /** Fixed function state that an interlock (ROV or FSI) pixel shader can be specialized for. */
 struct InterlockPixelShaderSpecialization {
   /** The draw neither tests nor writes depth and stencil. */
