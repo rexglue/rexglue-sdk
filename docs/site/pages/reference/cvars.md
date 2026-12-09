@@ -219,6 +219,7 @@ Copies of GPU results back to guest memory, for games that read what they render
 |---|---|---|---|---|
 | `gpu.xenos.store_shaders` | `bool` | `true` |  | Cache compiled shaders on disk. |
 | `gpu.xenos.async_shader_compilation` | `bool` | `true` |  | Compile shaders and pipelines on background threads. Brief artifacts can appear until compilation finishes. |
+| `gpu.xenos.async_memexport_sync` | `bool` | `false` |  | With `gpu.xenos.async_shader_compilation`, create the pipeline of a draw whose vertex or pixel shader uses memory export at the draw, instead of skipping the draw until a background thread has created it. A skipped memory export draw loses its writes to guest memory, which later frames may not redo. The first draw of each such pipeline can hitch. A draw that needs a pipeline already queued for a background thread waits for the queued pipelines to finish. |
 | `gpu.xenos.dump_shaders` | `string` | `""` |  | Shader dump folder. When empty, the driver dumps no shaders. |
 | `gpu.xenos.texture_cache_memory_limit_render_to_texture` | `i32` | `24` | requires restart | The texture cache memory limit for render to texture, in MB. 1 to 256. |
 | `gpu.xenos.texture_cache_memory_limit_soft` | `i32` | `384` | requires restart | The soft texture cache memory limit in MB. 64 to 4096. |
