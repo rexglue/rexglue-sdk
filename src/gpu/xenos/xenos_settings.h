@@ -86,6 +86,11 @@ class XenosSettings : public SettingOwner {
               "Request the vertex buffers of a draw again after a CPU write to guest memory, even "
               "when their fetch constants are unchanged. Off requests each vertex fetch constant "
               "once per frame until it is rewritten, so a CPU write between draws can be missed");
+  REX_SETTING(bool, index_range_requests, false,
+              "Request only the vertex buffer elements a draw can fetch, from its lowest to its "
+              "highest vertex index, when every fetch from the buffer uses the vertex index. Fewer "
+              "uploads and write faults for buffers filled draw by draw, one range request per "
+              "such buffer per draw");
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
   REX_SETTING(bool, zpd_query_lifecycle, false,
               "Measure each occlusion query from its begin to its end report with host queries, "
