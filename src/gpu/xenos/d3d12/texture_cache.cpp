@@ -672,11 +672,13 @@ void D3D12TextureCache::RequestTextures(u32 used_texture_mask) {
       }
       D3D12Texture* texture = static_cast<D3D12Texture*>(binding->texture);
       if (texture) {
+        texture->Reload3DAs2DIfOutdated();
         texture->GetOrCreate3DAs2DResource(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
                                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
       }
       D3D12Texture* texture_signed = static_cast<D3D12Texture*>(binding->texture_signed);
       if (texture_signed) {
+        texture_signed->Reload3DAs2DIfOutdated();
         texture_signed->GetOrCreate3DAs2DResource(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
                                                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
       }
@@ -1853,6 +1855,19 @@ void D3D12TextureCache::UpdateHostTextureBindings(u32 fetch_constant_mask) {
       }
     }
   }
+}
+
+bool D3D12TextureCache::D3D12Texture::Reload3DAs2DIfOutdated() {
+  if (!texture_3d_as_2d_) {
+    return true;
+  }
+  // The wrapper watches its own copy of the guest data, so a write leaves it outdated here.
+  auto& d3d12_cache = static_cast<D3D12TextureCache&>(GetTextureCache());
+  if (!d3d12_cache.LoadTextureData(*texture_3d_as_2d_)) {
+    REXGPU_ERROR("D3D12TextureCache: Failed to reload 3D as 2D wrapper data");
+    return false;
+  }
+  return true;
 }
 
 ID3D12Resource* D3D12TextureCache::D3D12Texture::GetOrCreate3DAs2DResource(

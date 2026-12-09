@@ -276,6 +276,11 @@ class D3D12TextureCache final : public TextureCache {
     };
 
     ID3D12Resource* GetOrCreate3DAs2DResource(D3D12_RESOURCE_STATES end_state);
+    /**
+     * Reloads the 3D as 2D wrapper if its guest memory changed since it was loaded. Loading may
+     * bind compute pipelines and leaves the wrapper a copy destination.
+     */
+    bool Reload3DAs2DIfOutdated();
 
     explicit D3D12Texture(D3D12TextureCache& texture_cache, const TextureKey& key,
                           ID3D12Resource* resource, D3D12_RESOURCE_STATES resource_state,
