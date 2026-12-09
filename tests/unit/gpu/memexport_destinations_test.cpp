@@ -137,6 +137,7 @@ REX_TEST_CASE("Memexport destinations are known, none or unknown", "[gpu][memexp
   CHECK(draw_state::ClassifyMemExportDestinations(false, 2) == MemExportDestinations::kKnown);
   CHECK(draw_state::ClassifyMemExportDestinations(true, 0) == MemExportDestinations::kUnknown);
   CHECK(draw_state::ClassifyMemExportDestinations(true, 2) == MemExportDestinations::kUnknown);
+  CHECK_FALSE(draw_state::IsMemExportWholeMemory(MemExportDestinations::kNone));
   CHECK_FALSE(draw_state::IsMemExportWholeMemory(MemExportDestinations::kKnown));
   CHECK(draw_state::IsMemExportWholeMemory(MemExportDestinations::kUnknown));
 }

@@ -437,9 +437,12 @@ inline MemExportDestinations ClassifyMemExportDestinations(bool unknown_stream_w
   return range_count ? MemExportDestinations::kKnown : MemExportDestinations::kNone;
 }
 
-/** Whether a memexporting draw requests and invalidates all of shared memory. */
+/**
+ * Whether a memexporting draw requests and invalidates all of shared memory. With no valid stream
+ * the host shaders write nothing, so only unknown destinations need it.
+ */
 inline bool IsMemExportWholeMemory(MemExportDestinations destinations) {
-  return destinations != MemExportDestinations::kKnown;
+  return destinations == MemExportDestinations::kUnknown;
 }
 
 /**
