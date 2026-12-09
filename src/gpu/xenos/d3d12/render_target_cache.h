@@ -463,6 +463,8 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     kDumpCbufferOffsets,
     kDumpCbufferPitches,
     kDumpCbufferCount,
+    /** The resolve constants, only in the direct resolve shaders. */
+    kDumpCbufferDirectResolve = kDumpCbufferCount,
   };
 
   enum DumpRootParameter : u8 {
@@ -487,6 +489,15 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     kDumpRootParameterDepthEDRAM,
 
     kDumpRootParameterDepthCount,
+
+    /**
+     * The direct resolve root signatures add the resolve constants after the dump parameters, and
+     * bind shared memory where the dumps bind the EDRAM buffer.
+     */
+    kDumpRootParameterColorDirectResolve = kDumpRootParameterColorCount,
+    kDumpRootParameterColorDirectCount,
+    kDumpRootParameterDepthDirectResolve = kDumpRootParameterDepthCount,
+    kDumpRootParameterDepthDirectCount,
   };
 
   struct DumpInvocation {
@@ -514,33 +525,6 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
         return rectangle.row_first < other_rectangle.row_first;
       }
       return rectangle.row_first_start < other_rectangle.row_first_start;
-    }
-  };
-
-  struct DirectResolvePushConstants {
-    draw_state::ResolveCopyShaderConstants resolve;
-    u32 source_base_tiles;
-    u32 source_pitch_tiles;
-    u32 dispatch_first_tile;
-  };
-
-  struct DirectResolvePipelineKey {
-    EDRAMDumpShaderKey dump_pipeline_key;
-    draw_state::ResolveCopyShaderIndex copy_shader;
-    bool draw_resolution_scaled;
-
-    u64 GetPacked() const {
-      return static_cast<u64>(dump_pipeline_key.key) |
-             (static_cast<u64>(static_cast<size_t>(copy_shader)) << 32) |
-             (static_cast<u64>(draw_resolution_scaled ? 1 : 0) << 40);
-    }
-    struct Hasher {
-      size_t operator()(const DirectResolvePipelineKey& key) const {
-        return std::hash<u64>{}(key.GetPacked());
-      }
-    };
-    bool operator==(const DirectResolvePipelineKey& other_key) const {
-      return GetPacked() == other_key.GetPacked();
     }
   };
 
@@ -572,14 +556,24 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   void SetCommandListRenderTargets(RenderTarget* const* depth_and_color_render_targets);
 
   /**
-   * Returns the compute pipeline dumping a host render target to the EDRAM buffer, creating it
-   * on first use, or null if creation failed.
+   * Returns the compute pipeline dumping a host render target to the EDRAM buffer, or with
+   * direct_resolve in the key, resolving it straight into shared memory, creating it on first use,
+   * or null if creation failed.
    */
   ID3D12PipelineState* GetOrCreateDumpPipeline(EDRAMDumpShaderKey key);
-  ID3D12PipelineState* GetOrCreateDirectResolvePipeline(DirectResolvePipelineKey key);
-  bool TryResolveCopyDirectly(const draw_state::ResolveRequest& resolve_info,
-                              draw_state::ResolveCopyShaderIndex copy_shader,
-                              bool draw_resolution_scaled);
+
+  /**
+   * Writes the host render targets of dump_rectangles_ straight into shared memory in the
+   * destination's guest texture layout, skipping edram_buffer_ and the copy back out of it.
+   * Records nothing and returns false if it cannot, leaving the caller to dump and copy.
+   *
+   * @param copy_shader_constants Constants of the fast copy the resolve would have used.
+   * @param dump_base Span of the source, from ResolveRequest::GetCopyEDRAMTileSpan.
+   */
+  bool DirectResolveRenderTargets(
+      const draw_state::ResolveRequest& resolve_info,
+      const draw_state::ResolveCopyShaderConstants& copy_shader_constants, u32 dump_base,
+      u32 dump_row_length_used, u32 dump_pitch, D3D12SharedMemory& shared_memory);
 
   /**
    * Writes host render target contents within the rectangles from
@@ -631,7 +625,6 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   /** Temporary storage for DumpRenderTargets. */
   std::vector<ResolveCopyDumpRectangle> dump_rectangles_;
   std::vector<DumpInvocation> dump_invocations_;
-  std::vector<ResolveCopyDispatch> direct_resolve_dispatches_;
 
   ID3D12RootSignature* dump_root_signature_color_ = nullptr;
   ID3D12RootSignature* dump_root_signature_depth_ = nullptr;
@@ -640,9 +633,6 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
       dump_pipelines_;
   ID3D12RootSignature* direct_resolve_root_signature_color_ = nullptr;
   ID3D12RootSignature* direct_resolve_root_signature_depth_ = nullptr;
-  std::unordered_map<DirectResolvePipelineKey, ID3D12PipelineState*,
-                     DirectResolvePipelineKey::Hasher>
-      direct_resolve_pipelines_;
   u64 direct_resolve_attempt_count_ = 0;
   u64 direct_resolve_success_count_ = 0;
   u64 direct_resolve_fallback_count_ = 0;

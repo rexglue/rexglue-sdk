@@ -416,14 +416,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
   };
 
-  /** Flattened dispatch extracted from a ResolveCopyDumpRectangle. */
-  struct ResolveCopyDispatch {
-    u32 rectangle_index;
-    ResolveCopyDumpRectangle::Dispatch dispatch;
-    ResolveCopyDispatch(u32 rectangle_index, const ResolveCopyDumpRectangle::Dispatch& dispatch)
-        : rectangle_index(rectangle_index), dispatch(dispatch) {}
-  };
-
   virtual u32 GetMaxRenderTargetWidth() const = 0;
   virtual u32 GetMaxRenderTargetHeight() const = 0;
 
@@ -498,9 +490,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   void GetResolveCopyRectanglesToDump(u32 base, u32 row_length, u32 rows, u32 pitch,
                                       std::vector<ResolveCopyDumpRectangle>& rectangles_out) const;
-  void GetResolveCopyDispatchesToDump(u32 base, u32 row_length, u32 rows, u32 pitch,
-                                      std::vector<ResolveCopyDumpRectangle>& rectangles_out,
-                                      std::vector<ResolveCopyDispatch>& dispatches_out) const;
 
   /**
    * Decides whether a resolve can go from the host render targets owning its source straight into

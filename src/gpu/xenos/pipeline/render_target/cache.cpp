@@ -753,24 +753,6 @@ void RenderTargetCache::GetResolveCopyRectanglesToDump(
   }
 }
 
-void RenderTargetCache::GetResolveCopyDispatchesToDump(
-    u32 base, u32 row_length, u32 rows, u32 pitch,
-    std::vector<ResolveCopyDumpRectangle>& rectangles_out,
-    std::vector<ResolveCopyDispatch>& dispatches_out) const {
-  GetResolveCopyRectanglesToDump(base, row_length, rows, pitch, rectangles_out);
-  dispatches_out.clear();
-  for (u32 rectangle_index = 0; rectangle_index < static_cast<u32>(rectangles_out.size());
-       ++rectangle_index) {
-    const ResolveCopyDumpRectangle& rectangle = rectangles_out[rectangle_index];
-    ResolveCopyDumpRectangle::Dispatch
-        rectangle_dispatches[ResolveCopyDumpRectangle::kMaxDispatches];
-    u32 dispatch_count = rectangle.GetDispatches(pitch, row_length, rectangle_dispatches);
-    for (u32 i = 0; i < dispatch_count; ++i) {
-      dispatches_out.emplace_back(rectangle_index, rectangle_dispatches[i]);
-    }
-  }
-}
-
 DirectResolveEligibility RenderTargetCache::GetDirectResolveEligibility(
     const draw_state::ResolveRequest& resolve_info, draw_state::ResolveCopyShaderIndex copy_shader,
     std::vector<ResolveCopyDumpRectangle>& rectangles_out) const {
