@@ -314,6 +314,13 @@ REX_TEST_CASE("A branch on greater than gives a jump table one entry more than t
                            kLiR3One, kBlr, kLiR3Two, kBlr}) == 2);
 }
 
+REX_TEST_CASE("A move to another special register before the bctr does not hide a jump table",
+              "[codegen]") {
+  constexpr u32 kMtxerR9 = 0x7D2103A6;
+  CHECK(CountTableTargets({LisR11(At(7)), AddiR11(At(7)), kSlwiR10R3By2, kLwzxR10R11R10, kMtctrR10,
+                           kMtxerR9, kBctr, At(9), At(11), kLiR3One, kBlr, kLiR3Two, kBlr}) == 2);
+}
+
 REX_TEST_CASE("A branch on less than gives a jump table as many entries as the immediate",
               "[codegen]") {
   CHECK(CountTableTargets({kCmplwiCR6R3 | 2, kBgeCR6 | 48, LisR11(At(8)), AddiR11(At(8)),

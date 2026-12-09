@@ -464,7 +464,7 @@ std::optional<JumpTable> DetectJumpTable(DecodedBinary& decoded, const Limits& l
       break;
 
     if (!found_mtctr) {
-      if (insn->opcode == Opcode::mtctr || insn->opcode == Opcode::mtspr) {
+      if (insn->opcode == Opcode::mtctr) {
         ctr_source_reg = insn->XFX.RT;
         found_mtctr = true;
         continue;
