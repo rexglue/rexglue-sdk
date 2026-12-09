@@ -66,6 +66,7 @@ add_executable(
   gpu/vulkan_binding_benchmark_test.cpp
   gpu/geometry_shader_distances_test.cpp
   gpu/pipeline_storage_test.cpp
+  gpu/register_reset_defaults_test.cpp
   gpu/render_target_cache_test.cpp
   gpu/register_run_test.cpp
   gpu/occlusion_samples_test.cpp
