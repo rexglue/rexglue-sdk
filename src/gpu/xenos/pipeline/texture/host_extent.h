@@ -12,6 +12,7 @@
 
 #include <algorithm>
 
+#include <rex/math.h>
 #include <rex/types.h>
 #include <rex/xenos/texture.h>
 
@@ -49,6 +50,16 @@ constexpr u32 GetScaledMipFootprint(u32 base_size, u32 scale, u32 level) {
 /** One axis of an upload copy: the host mip clamped to what the footprint holds. */
 constexpr u32 ClampScaledMipCopyExtent(u32 base_size, u32 scale, u32 level, u32 footprint) {
   return std::min(GetScaledMipSize(base_size, scale, level), footprint);
+}
+
+/**
+ * One axis of an upload copy box, rounded up to the host block. The footprint is a multiple of
+ * the block, so the box stays in it and in the block-padded host mip. A block of 1 is the clamp.
+ */
+constexpr u32 ClampScaledMipCopyBoxExtent(u32 base_size, u32 scale, u32 level, u32 footprint,
+                                          u32 block) {
+  return std::min(RoundUp(ClampScaledMipCopyExtent(base_size, scale, level, footprint), block),
+                  footprint);
 }
 
 /** The host extents of one generated mip and of the level above it that it is made from. */

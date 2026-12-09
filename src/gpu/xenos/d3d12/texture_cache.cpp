@@ -1855,25 +1855,23 @@ bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3
     } else {
       source_box_ptr = nullptr;
       // Where a guest mip axis reduces to 0, the scaled footprint can be larger than the host
-      // mip. Block-compressed mips are padded to the block and take it; others need a box.
-      if (!host_block_compressed) {
-        const D3D12_SUBRESOURCE_FOOTPRINT& footprint = location_source.PlacedFootprint.Footprint;
-        u32 copy_width =
-            ClampScaledMipCopyExtent(width, texture_resolution_scale_x, level, footprint.Width);
-        u32 copy_height =
-            ClampScaledMipCopyExtent(height, texture_resolution_scale_y, level, footprint.Height);
-        u32 copy_depth = std::min(std::max(depth >> level, static_cast<u32>(1)),
-                                  static_cast<u32>(footprint.Depth));
-        if (copy_width < footprint.Width || copy_height < footprint.Height ||
-            copy_depth < footprint.Depth) {
-          source_box.left = 0;
-          source_box.top = 0;
-          source_box.front = 0;
-          source_box.right = copy_width;
-          source_box.bottom = copy_height;
-          source_box.back = copy_depth;
-          source_box_ptr = &source_box;
-        }
+      // mip, by more than the block padding of a block-compressed mip at scales above 4.
+      const D3D12_SUBRESOURCE_FOOTPRINT& footprint = location_source.PlacedFootprint.Footprint;
+      u32 copy_width = ClampScaledMipCopyBoxExtent(width, texture_resolution_scale_x, level,
+                                                   footprint.Width, host_block_width);
+      u32 copy_height = ClampScaledMipCopyBoxExtent(height, texture_resolution_scale_y, level,
+                                                    footprint.Height, host_block_height);
+      u32 copy_depth = std::min(std::max(depth >> level, static_cast<u32>(1)),
+                                static_cast<u32>(footprint.Depth));
+      if (copy_width < footprint.Width || copy_height < footprint.Height ||
+          copy_depth < footprint.Depth) {
+        source_box.left = 0;
+        source_box.top = 0;
+        source_box.front = 0;
+        source_box.right = copy_width;
+        source_box.bottom = copy_height;
+        source_box.back = copy_depth;
+        source_box_ptr = &source_box;
       }
     }
     for (u32 layer = 0; layer < array_size; ++layer) {

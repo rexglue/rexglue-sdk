@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <set>
 
 #include <rex/types.h>
@@ -21,6 +22,7 @@
 namespace {
 
 using rex::u32;
+using rex::gpu::ClampScaledMipCopyBoxExtent;
 using rex::gpu::ClampScaledMipCopyExtent;
 using rex::gpu::GetScaledMipFootprint;
 using rex::gpu::GetScaledMipGeneration;
@@ -81,7 +83,8 @@ REX_TEST_CASE("A scaled mip copy is clamped to the footprint in both directions"
 
 REX_TEST_CASE("A scaled mip copy is never empty and never leaves the footprint or the mip",
               "[gpu][texture_cache][resolution_scale]") {
-  for (u32 scale = 1; scale <= 4; ++scale) {
+  // Up to TextureCache::kMaxDrawResolutionScaleAlongAxis.
+  for (u32 scale = 1; scale <= 7; ++scale) {
     for (u32 base = 1; base <= 300; ++base) {
       for (u32 level = 0; level <= 13; ++level) {
         u32 mip = GetScaledMipSize(base, scale, level);
@@ -97,6 +100,33 @@ REX_TEST_CASE("A scaled mip copy is never empty and never leaves the footprint o
           if (scale == 1) {
             REQUIRE(extent == mip);
           }
+        }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("A block-compressed scaled mip copy box stays in the footprint and the host mip",
+              "[gpu][texture_cache][resolution_scale]") {
+  // Guest width 4 at scale 5, level 3: the footprint is RoundUpNonZero(1 * 5, 4) = 8 wide, the
+  // host mip 20 >> 3 = 2, padded to one block of 4.
+  CHECK(ClampScaledMipCopyBoxExtent(4, 5, 3, 8, 4) == 4);
+  // A block of 1 is the plain clamp.
+  CHECK(ClampScaledMipCopyBoxExtent(4, 2, 3, 2, 1) == ClampScaledMipCopyExtent(4, 2, 3, 2));
+  for (u32 block : {1u, 2u, 4u}) {
+    for (u32 scale = 1; scale <= 7; ++scale) {
+      for (u32 base = block; base <= 256; base += block) {
+        for (u32 level = 0; level <= 13; ++level) {
+          u32 mip = GetScaledMipSize(base, scale, level);
+          u32 mip_padded = (mip + block - 1) / block * block;
+          u32 footprint = (GetScaledMipFootprint(base, scale, level) + block - 1) / block * block;
+          u32 extent = ClampScaledMipCopyBoxExtent(base, scale, level, footprint, block);
+          INFO("block " << block << " scale " << scale << " base " << base << " level " << level);
+          REQUIRE(extent != 0);
+          REQUIRE(extent % block == 0);
+          REQUIRE(extent <= footprint);
+          REQUIRE(extent <= mip_padded);
+          REQUIRE(extent >= std::min(mip, footprint));
         }
       }
     }
