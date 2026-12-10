@@ -120,6 +120,7 @@ add_executable(
   base/interface_test.cpp
   base/module_test.cpp
   base/module_group_test.cpp
+  base/module_loader_test.cpp
   base/module_served_test.cpp
   base/locale_parse_test.cpp
   base/logger_test.cpp

@@ -224,7 +224,8 @@ REX_DECLARE_INTERFACE(IModule, 2)
   virtual void Shutdown() = 0;
 
   /**
-   * Finds an interface the module serves besides IModule.
+   * Finds an interface the module serves besides IModule. It runs while the module group holds a
+   * lock and must not look up interfaces.
    *
    * @param version The version, matched exactly.
    * @return The interface, or null when the module serves none by that name and version.

@@ -20,6 +20,7 @@
 #include "base/driver_context.h"
 #include "base/core_settings.h"
 #include "base/module_group.h"
+#include "base/module_loader.h"
 #include "base/process_control.h"
 
 namespace rex {
@@ -36,6 +37,18 @@ struct InitState {
 };
 
 InitState g_state;
+
+class GroupLoader final : public IModuleLoader {
+ public:
+  Result<void> Add(IModule& module) override {
+    if (!g_state.live || g_state.stopped || !g_state.group) {
+      return Err(ErrorCategory::kRuntime, "the module group is not running");
+    }
+    return g_state.group->Add(module);
+  }
+};
+
+GroupLoader g_loader;
 
 void StopModules() {
   detail::SetAPIFactory(nullptr);
@@ -76,6 +89,7 @@ Result<void> Init(const Config& config) {
   g_state.context = std::make_unique<AppDriverContext>(REX_SETTINGS(), REX_LOGGER());
   ModuleGroup& group = *g_state.group;
   group.Serve(static_cast<IDriverContext&>(*g_state.context), IDriverContext::kInterface);
+  group.Serve(g_loader, IModuleLoader::kInterface);
   group.Observe([context = g_state.context.get()](IModule& module, bool inited) {
     auto* ui = static_cast<IUIThread*>(
         module.QueryInterface(IUIThread::kInterface.name, IUIThread::kInterface.version));

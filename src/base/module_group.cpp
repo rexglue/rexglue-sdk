@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <format>
+#include <atomic>
 #include <functional>
+#include <mutex>
+#include <shared_mutex>
 #include <span>
 
 #include <rex/platform/dynlib.h>
@@ -31,8 +34,8 @@ struct Entry {
   /** The build the library reports, or empty when the library reports none. */
   std::string build;
   std::unique_ptr<IInterfaceFactory> factory;
-  bool connected = false;
-  bool inited = false;
+  std::atomic<bool> connected = false;
+  std::atomic<bool> inited = false;
 };
 
 struct Served {
@@ -77,6 +80,14 @@ IInterface* Ask(Entry& entry, const InterfaceType& listed) {
 }  // namespace
 
 struct ModuleGroup::State {
+  /**
+   * Guards entries, served and private_types. A lookup takes it shared. A change to a list and
+   * RebuildPrivate take it exclusive and release it before any Connect, Init, Shutdown,
+   * Disconnect or observer call, which look up interfaces themselves. The destructor takes no
+   * lock. No lookup may overlap it. QueryInterface and ReXCreateInterface run under the shared
+   * lock.
+   */
+  mutable std::shared_mutex mutex;
   std::vector<std::unique_ptr<Entry>> entries;
   std::vector<Served> served;
   std::function<void(IModule&, bool)> observer;
@@ -320,13 +331,15 @@ struct ModuleGroup::State {
     Prefix(State& state, const Entry& self) : state_(state), self_(self) {}
     void Open() { open_ = true; }
     IInterface* Find(std::string_view name, u32 version) override {
-      IInterface* found = Search(name, version);
+      std::shared_lock lock(state_.mutex);
+      IInterface* found = SearchLocked(name, version);
       if (!found && !state_.IsPrivate(name, version)) {
-        state_.StopOnVersionMiss(OtherVersions(name, version), name, version, &self_);
+        state_.StopOnVersionMiss(OtherVersionsLocked(name, version), name, version, &self_);
       }
       return found;
     }
     std::vector<IInterface*> FindAll(std::string_view name, u32 version) override {
+      std::shared_lock lock(state_.mutex);
       if (state_.IsPrivate(name, version)) {
         return {};
       }
@@ -341,21 +354,31 @@ struct ModuleGroup::State {
 
     /** Finds as Find does, and returns null for a name served only at other versions. */
     IInterface* Search(std::string_view name, u32 version) {
+      std::shared_lock lock(state_.mutex);
+      return SearchLocked(name, version);
+    }
+
+    /** Returns the other versions at which the host and the visible modules serve the name. */
+    std::vector<u32> OtherVersions(std::string_view name, u32 version) const {
+      std::shared_lock lock(state_.mutex);
+      return OtherVersionsLocked(name, version);
+    }
+
+   private:
+    IInterface* SearchLocked(std::string_view name, u32 version) {
       if (state_.IsPrivate(name, version)) {
         return nullptr;
       }
       return state_.FindFor(self_, open_, name, version);
     }
 
-    /** Returns the other versions at which the host and the visible modules serve the name. */
-    std::vector<u32> OtherVersions(std::string_view name, u32 version) const {
+    std::vector<u32> OtherVersionsLocked(std::string_view name, u32 version) const {
       return state_.OtherVersions(name, version, true, false, state_.EachVisible(self_, open_));
     }
 
-   private:
     State& state_;
     const Entry& self_;
-    bool open_ = false;
+    std::atomic<bool> open_ = false;
   };
 
   IInterface* FindFor(const Entry& self, bool open, std::string_view name, u32 version) {
@@ -495,7 +518,11 @@ struct ModuleGroup::State {
           entry.connected = false;
         }
       }
-      entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(first), entries.end());
+      {
+        std::unique_lock lock(mutex);
+        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(first), entries.end());
+        RebuildPrivate();
+      }
       ::rex::detail::ForgetAppInterfaces();
       return failure;
     };
@@ -526,7 +553,11 @@ struct ModuleGroup::State {
       if (entries[index]->connected) {
         entries[index]->module->Disconnect();
       }
-      entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(index));
+      {
+        std::unique_lock lock(mutex);
+        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(index));
+        RebuildPrivate();
+      }
       ::rex::detail::ForgetAppInterfaces();
     }
     return result;
@@ -557,9 +588,11 @@ ModuleGroup::ModuleGroup() : state_(std::make_unique<State>()) {
   State* state = state_.get();
   state_->private_factory = std::make_unique<PrivateFactory>(
       [state](std::string_view name, u32 version) {
+        std::shared_lock lock(state->mutex);
         return state->FindBefore(state->entries.size(), name, version, true);
       },
       [state](std::string_view name, u32 version) {
+        std::shared_lock lock(state->mutex);
         return state->FindAllEntries(name, version, true);
       });
   state_->served.push_back({&REX_SETTINGS(), ISettingsRegistry::kInterface});
@@ -579,6 +612,7 @@ ModuleGroup::~ModuleGroup() {
 }
 
 void ModuleGroup::Serve(IInterface& iface, InterfaceType type) {
+  std::unique_lock lock(state_->mutex);
   state_->served.push_back({&iface, type});
   state_->RebuildPrivate();
 }
@@ -588,26 +622,31 @@ Result<void> ModuleGroup::Add(IModule& module) {
   entry->module = &module;
   entry->types = detail::ListServedInterfaces(module);
   entry->label = std::string(module.GetName());
-  state_->entries.push_back(std::move(entry));
-  state_->RebuildPrivate();
-  Result<void> settled = state_->Settle(state_->entries.size() - 1);
-  state_->RebuildPrivate();
-  return settled;
+  size_t index = 0;
+  {
+    std::unique_lock lock(state_->mutex);
+    state_->entries.push_back(std::move(entry));
+    state_->RebuildPrivate();
+    index = state_->entries.size() - 1;
+  }
+  return state_->Settle(index);
 }
 
 Result<void> ModuleGroup::Add(std::span<IModule* const> modules) {
-  const size_t first = state_->entries.size();
-  for (IModule* module : modules) {
-    auto entry = std::make_unique<Entry>();
-    entry->module = module;
-    entry->types = detail::ListServedInterfaces(*module);
-    entry->label = std::string(module->GetName());
-    state_->entries.push_back(std::move(entry));
+  size_t first = 0;
+  {
+    std::unique_lock lock(state_->mutex);
+    first = state_->entries.size();
+    for (IModule* module : modules) {
+      auto entry = std::make_unique<Entry>();
+      entry->module = module;
+      entry->types = detail::ListServedInterfaces(*module);
+      entry->label = std::string(module->GetName());
+      state_->entries.push_back(std::move(entry));
+    }
+    state_->RebuildPrivate();
   }
-  state_->RebuildPrivate();
-  Result<void> settled = state_->SettleBatch(first);
-  state_->RebuildPrivate();
-  return settled;
+  return state_->SettleBatch(first);
 }
 
 size_t ModuleGroup::Mark() const {
@@ -697,11 +736,14 @@ Result<void> ModuleGroup::Load(std::string_view module_name) {
   REXLOG_INFO(
       "module '{}' loaded from '{}', SDK build {}", module_name, rex::string::PathToUTF8(file),
       entry->build.empty() ? std::string_view("unknown build") : std::string_view(entry->build));
-  state_->entries.push_back(std::move(entry));
-  state_->RebuildPrivate();
-  Result<void> settled = state_->Settle(state_->entries.size() - 1);
-  state_->RebuildPrivate();
-  return settled;
+  size_t index = 0;
+  {
+    std::unique_lock lock(state_->mutex);
+    state_->entries.push_back(std::move(entry));
+    state_->RebuildPrivate();
+    index = state_->entries.size() - 1;
+  }
+  return state_->Settle(index);
 }
 
 Result<void> ModuleGroup::Connect() {
@@ -726,10 +768,12 @@ IInterfaceFactory& ModuleGroup::GetPrivateFactory() {
 }
 
 IInterface* ModuleGroup::Find(std::string_view name, u32 version) {
+  std::shared_lock lock(state_->mutex);
   return state_->FindBefore(state_->entries.size(), name, version, false);
 }
 
 std::vector<IInterface*> ModuleGroup::FindAll(std::string_view name, u32 version) {
+  std::shared_lock lock(state_->mutex);
   if (state_->IsPrivate(name, version)) {
     return {};
   }
