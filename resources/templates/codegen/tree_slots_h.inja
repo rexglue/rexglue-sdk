@@ -10,3 +10,8 @@ REX_FUNC({{ project }}_UnboundCall);
 extern std::atomic<PPCFunc*> {{ project }}_kSlots[];
 extern PPCFunc* const {{ project }}_kSlotCallers[];
 extern PPCFunc* const {{ variant }}_kSlotFunctions[];
+
+inline constexpr u32 {{ variant }}_kAddressCount = {{ address_count }};
+
+extern const u32 {{ variant }}_kAddressValues[];
+extern rex::ppc::NamedAddress* const {{ project }}_kAddressTable[];

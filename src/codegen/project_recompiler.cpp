@@ -1,6 +1,7 @@
 #include "project_recompiler.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <format>
 #include <functional>
@@ -330,7 +331,21 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
     if (!scanned) {
       return Err<void>(scanned.error());
     }
-    for (const auto& hook : *scanned) {
+    const std::array<const RecompilerConfig*, 2> configs = {&manifest_.shared, &entry_config};
+    for (const RecompilerConfig* config : configs) {
+      if (!config->named_address_errors.empty()) {
+        return Err<void>(ErrorCategory::kValidation, config->named_address_errors.front());
+      }
+    }
+    std::map<std::string, u32> addresses = manifest_.shared.named_addresses;
+    for (const auto& [name, value] : entry_config.named_addresses) {
+      addresses[name] = value;
+    }
+    auto resolved = ResolveHookSites(*scanned, addresses, variant, variant_count_, address_names_);
+    if (!resolved) {
+      return Err<void>(resolved.error());
+    }
+    for (const auto& hook : *resolved) {
       const bool claimed = manifest_.shared.mid_asm_hooks.contains(hook.address) ||
                            std::ranges::any_of(targeted, [&](const ModuleEntry& module) {
                              return module.config.mid_asm_hooks.contains(hook.address);
@@ -803,6 +818,8 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
 }
 
 Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
+  variant_count_ = 1;
+  address_names_.clear();
   deleted_files_.clear();
   written_files_.clear();
   unchanged_files_.clear();
@@ -817,6 +834,13 @@ Result<void> ProjectRecompiler::RunVariants(const ProjectRecompilerOptions& opts
   namespace fs = std::filesystem;
 
   ManifestConfig full = std::move(manifest_);
+  variant_count_ = full.variants.size();
+  address_names_.clear();
+  for (const VariantConfig& variant : full.variants) {
+    for (const auto& [name, value] : variant.binary.recompiler.named_addresses) {
+      address_names_.insert(name);
+    }
+  }
   const fs::path out_dir = full.manifest_dir / full.shared.out_directory_path;
   TreeRun tree_run;
   std::vector<std::string> fingerprints;

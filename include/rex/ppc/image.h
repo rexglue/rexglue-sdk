@@ -88,6 +88,49 @@ struct PPCCallUsage {
   u16 fpr_mask; /**< Bit n is set when the function reads f(1 + n), f1 to f13. */
 };
 
+/** A guest address with a name, set from the selected variant when Load installs the image. */
+struct NamedAddress {
+  std::atomic<u32> value; /**< The address, 0 before Load. */
+  const char* name;       /**< The name in the [addresses] table. */
+};
+
+/**
+ * Stops the process for a named address that host code read before Load.
+ *
+ * @param name The name of the address.
+ */
+[[noreturn]] REX_PPC_API void ReportUnsetAddress(const char* name);
+
+/**
+ * Returns the guest address of a name from the [addresses] table, for host code. A project without
+ * variant tables has a constant for each name, and the first overload takes it.
+ *
+ * @param address The constant of a name.
+ * @return The address.
+ *
+ * @code
+ * const u32 address = rex::ppc::AddressOf(kCounterAddress);
+ * @endcode
+ */
+constexpr u32 AddressOf(u32 address) {
+  return address;
+}
+
+/**
+ * Returns the guest address of a name in a project with variant tables. Stops the process when
+ * Load has not installed a variant.
+ *
+ * @param address The named address of a name.
+ * @return The address of the selected variant.
+ */
+inline u32 AddressOf(const NamedAddress& address) {
+  const u32 value = address.value.load(std::memory_order_relaxed);
+  if (value == 0) {
+    ReportUnsetAddress(address.name);
+  }
+  return value;
+}
+
 /**
  * PPC image layout that codegen writes for each binary. The recompiled module of the entrypoint
  * holds the one of the entrypoint.
@@ -123,6 +166,12 @@ struct PPCImage {
   u32 slot_count = 0;
   /** Set by codegen with variant tables to the function that every slot holds before Load. */
   PPCFunc* unbound_call = nullptr;
+  /** Set by codegen with variant tables to this tree's address of each name. */
+  const u32* address_values = nullptr;
+  /** Set by codegen with variant tables to the named addresses that host code reads. */
+  NamedAddress* const* addresses = nullptr;
+  /** Set by codegen with variant tables to the count of names in address_values and addresses. */
+  u32 address_count = 0;
 };
 
 /** An embedded metadata asset found by path. */

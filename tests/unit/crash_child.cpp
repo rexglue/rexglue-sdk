@@ -36,6 +36,7 @@
 #include <rex/platform/process.h>
 #include <rex/ppc/seh.h>
 #include <rex/ppc/hook.h>
+#include <rex/ppc/image.h>
 #include <rex/ppc/recompiled_code.h>
 #include <rex/ppc/stack.h>
 #include <rex/kernel/heap.h>
@@ -284,11 +285,19 @@ __attribute__((noinline)) void CrashChildUnboundCaller(PPCContext& ctx, u8* base
 
 int RunUnboundCall() {
   PPCContext ctx{};
-  ctx.lr = 0x82001234;
+  ctx.lr = 0x82000234;
   std::printf("caller 0x%llx\n", static_cast<unsigned long long>(
                                      reinterpret_cast<std::uintptr_t>(&CrashChildUnboundCaller)));
   std::fflush(stdout);
   CrashChildUnboundCaller(ctx, nullptr);
+  return 0;
+}
+
+rex::ppc::NamedAddress g_unread_address{0, "kUnreadCounter"};
+
+int RunUnreadAddress() {
+  const u32 address = rex::ppc::AddressOf(g_unread_address);
+  std::printf("read %08X\n", address);
   return 0;
 }
 
@@ -478,6 +487,8 @@ int Run(std::string_view mode) {
     return RunStackPushEmptyBytes();
   } else if (mode == "unbound-call") {
     return RunUnboundCall();
+  } else if (mode == "unread-address") {
+    return RunUnreadAddress();
   } else if (mode == "detour-skips-original") {
     return RunDetourSkipsOriginal();
   } else if (mode == "detour-leaves-frame-open") {

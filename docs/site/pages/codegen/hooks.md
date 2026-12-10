@@ -252,8 +252,8 @@ In C++, declare the body with one of three macros and attach it to an address wi
 | `REX_MIDASM_AT` | | Attaches the body to the address. |
 
 - The body macros take the body name and the parameter list in parentheses.
-- `REX_MIDASM_AT` takes the body name, a literal address, `before` or `after`, and one register for each parameter.
-- For a `REX_MIDASM_BRANCH` body, `REX_MIDASM_AT` also takes the jump target, a numeric literal, before the registers, as in `REX_MIDASM_AT(Skip, 0x82000100, before, 0x82000210, r3)`.
+- `REX_MIDASM_AT` takes the body name, the address, `before` or `after`, and one register for each parameter. The address is a literal or a name from an [`[addresses]`](../reference/manifest.md#addresses) table. A project with [variants](variants.md#named-addresses) uses names.
+- For a `REX_MIDASM_BRANCH` body, `REX_MIDASM_AT` takes the jump target, a literal or a name, before the registers, as in `REX_MIDASM_AT(Skip, 0x82000100, before, 0x82000210, r3)`.
 
 ```cpp
 #include <rex/ppc/midasm.h>

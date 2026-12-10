@@ -7,6 +7,7 @@
 REX_FUNC({{ project }}_UnboundCall);
 extern std::atomic<PPCFunc*> {{ project }}_kSlots[];
 extern PPCFunc* const {{ project }}_kSlotCallers[];
+extern rex::ppc::NamedAddress* const {{ project }}_kAddressTable[];
 
 {% for name in names %}DECLARE_REX_FUNC({{ name }});
 {% endfor %}

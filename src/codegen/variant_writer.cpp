@@ -49,6 +49,31 @@ std::vector<std::string> CommonNames(const std::vector<VariantInfo>& variants) {
 Result<void> WriteSharedFiles(const SharedFiles& files, WrittenFiles& written) {
   ReportMissingNames(files.variants);
 
+  const std::vector<VariantInfo>& variants = files.variants;
+  for (const VariantInfo& variant : variants) {
+    for (const auto& [name, value] : variants.front().addresses) {
+      if (!variant.addresses.contains(name)) {
+        return Err<void>(ErrorCategory::kValidation,
+                         std::format("Variant '{}' has no address name '{}', which variant '{}' "
+                                     "has. Every variant needs the same [addresses] names",
+                                     variant.name, name, variants.front().name));
+      }
+    }
+    for (const auto& [name, value] : variant.addresses) {
+      if (!variants.front().addresses.contains(name)) {
+        return Err<void>(ErrorCategory::kValidation,
+                         std::format("Variant '{}' has no address name '{}', which variant '{}' "
+                                     "has. Every variant needs the same [addresses] names",
+                                     variants.front().name, name, variant.name));
+      }
+    }
+  }
+  nlohmann::json address_names = nlohmann::json::array();
+  nlohmann::json address_list = nlohmann::json::array();
+  for (const auto& [name, value] : variants.front().addresses) {
+    address_names.push_back(name);
+    address_list.push_back({{"name", name}, {"value", std::format("0x{:08X}", value)}});
+  }
   const std::vector<std::string> common = CommonNames(files.variants);
   nlohmann::json names = nlohmann::json::array();
   nlohmann::json slots = nlohmann::json::array();
@@ -78,6 +103,7 @@ Result<void> WriteSharedFiles(const SharedFiles& files, WrittenFiles& written) {
       {"names", names},
       {"slots", slots},
       {"slot_count", slots.size()},
+      {"address_names", address_names},
   };
 
   std::vector<std::pair<std::string, std::string>> writes;
@@ -89,6 +115,12 @@ Result<void> WriteSharedFiles(const SharedFiles& files, WrittenFiles& written) {
                       RenderWithJSON(*files.registry, "codegen/init_variants_h", data));
   writes.emplace_back(std::format("{}_variants.cpp", files.project),
                       RenderWithJSON(*files.registry, "codegen/variants_cpp", data));
+  if (!address_list.empty()) {
+    writes.emplace_back(
+        std::format("{}_addresses.h", files.project),
+        RenderWithJSON(*files.registry, "codegen/addresses_h",
+                       nlohmann::json{{"named", true}, {"addresses", address_list}}));
+  }
   writes.emplace_back(std::format("{}_funcs.h", files.project),
                       RenderWithJSON(*files.registry, "codegen/funcs_variants_h", data));
   writes.emplace_back(std::format("{}_slots.cpp", files.project),
@@ -106,6 +138,12 @@ Result<void> WriteSharedFiles(const SharedFiles& files, WrittenFiles& written) {
     }
     tree["slots"] = tree_slots;
     tree["marked"] = variant.named_functions;
+    nlohmann::json values = nlohmann::json::array();
+    for (const auto& [name, value] : variant.addresses) {
+      values.push_back(std::format("0x{:08X}u", value));
+    }
+    tree["address_values"] = values;
+    tree["address_count"] = values.size();
     const std::filesystem::path folder = files.out_dir / variant.name;
     const std::pair<std::string, const char*> tree_files[] = {
         {std::format("{}_slots.h", files.project), "codegen/tree_slots_h"},

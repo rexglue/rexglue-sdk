@@ -280,6 +280,7 @@ add_executable(
   codegen/output_stamp_test.cpp
   codegen/project_recompiler_test.cpp
   codegen/variant_project_test.cpp
+  codegen/variant_address_test.cpp
   codegen/seh_scope_test.cpp
   codegen/shim_config_test.cpp
   codegen/mmio_analysis_test.cpp
@@ -757,6 +758,26 @@ foreach (_entry IN LISTS _midasm_fail_cases)
   set_tests_properties(
     "unit.compile: midasm rejects ${_case}" PROPERTIES PASS_REGULAR_EXPRESSION "${_message}"
                                                        RESOURCE_LOCK nested_build
+  )
+endforeach ()
+
+foreach (_entry IN ITEMS "zero|needs a nonzero address" "misaligned|must be aligned for its type"
+                         "negative|GuestAddressMustFitIn32Bits" "wide|GuestAddressMustFitIn32Bits"
+)
+  string(REPLACE "|" ";" _parts "${_entry}")
+  list(GET _parts 0 _case)
+  list(GET _parts 1 _message)
+  set(_target guest-global-${_case})
+  add_library(${_target} OBJECT EXCLUDE_FROM_ALL kernel/guest_global_fail/${_case}.cpp)
+  target_link_libraries(${_target} PRIVATE rexkernel)
+  set_target_properties(${_target} PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
+  set(_prefix "unit.compile: a guest global with a literal address")
+  set(_test_name "${_prefix} keeps its compile time checks, ${_case}")
+  add_test(NAME "${_test_name}" COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config
+                                        $<CONFIG> --target ${_target}
+  )
+  set_tests_properties(
+    "${_test_name}" PROPERTIES PASS_REGULAR_EXPRESSION "${_message}" RESOURCE_LOCK nested_build
   )
 endforeach ()
 

@@ -38,7 +38,10 @@ const rex::ppc::PPCImage {{ image_name }} = {
     .slots = {{ project }}_kSlots,
     .slot_callers = {{ project }}_kSlotCallers,
     .slot_count = {{ variant }}_kSlotCount,
-    .unbound_call = {{ project }}_UnboundCall,{% endif %}
+    .unbound_call = {{ project }}_UnboundCall,
+    .address_values = {{ variant }}_kAddressValues,
+    .addresses = {{ project }}_kAddressTable,
+    .address_count = {{ variant }}_kAddressCount,{% endif %}
 };
 {% if not is_dll %}
 

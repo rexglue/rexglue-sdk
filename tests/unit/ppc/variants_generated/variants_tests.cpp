@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include <rex/kernel/memory_view.h>
 #include <rex/kernel/recompiled_module.h>
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/title_runtime.h>
@@ -25,10 +26,12 @@
 #include <rex/ppc/image.h>
 #include <rex/ppc/recompiled_code.h>
 
+#include "demo_addresses.h"
 #include "demo_init.h"
 #include "kernel/test_access.h"
 #include "kernel/title_fixture.h"
 #include "temp_folder.h"
+#include "variant_project.h"
 #include "test_memory.h"
 
 extern "C" {
@@ -37,6 +40,8 @@ REX_FUNC(asia_alpha);
 REX_FUNC(__imp__global_alpha);
 REX_FUNC(__imp__asia_alpha);
 }
+
+REX_GUEST_GLOBAL(rex::be_u32, kCounter, kCounterAddress);
 
 namespace {
 
@@ -86,8 +91,7 @@ void RunOnVariant(std::string_view variant, Body&& body) {
 
 }  // namespace
 
-REX_TEST_CASE("A hook in a project with two variants replaces the function in each tree",
-              "[ppc][hook][variants]") {
+REX_TEST_CASE("A hook in a project with two variants replaces the function in each tree", "[ppc]") {
   const auto modules = GetRecompiledModules();
   REQUIRE(modules.size() == 2);
   CHECK(modules[0]->GetName() == "demo-global");
@@ -108,8 +112,7 @@ REX_TEST_CASE("A hook in a project with two variants replaces the function in ea
   CHECK(ctx.r3.u32 == kOriginalAlpha);
 }
 
-REX_TEST_CASE("A detour original calls the function of the selected variant",
-              "[ppc][detour][variants]") {
+REX_TEST_CASE("A detour original calls the function of the selected variant", "[ppc]") {
   for (const auto& [variant, result] :
        {std::pair<std::string_view, u32>{"global", kArgument + kSecondArgument + kDetourOffset},
         std::pair<std::string_view, u32>{"asia", kArgument + 6 + kDetourOffset}}) {
@@ -123,8 +126,7 @@ REX_TEST_CASE("A detour original calls the function of the selected variant",
   }
 }
 
-REX_TEST_CASE("The Debug check of a detour finds its function with two variants",
-              "[ppc][detour][variants]") {
+REX_TEST_CASE("The Debug check of a detour finds its function with two variants", "[ppc]") {
   for (const auto& [variant, warns] : {std::pair<std::string_view, bool>{"global", true},
                                        std::pair<std::string_view, bool>{"asia", false}}) {
     INFO(variant);
@@ -144,7 +146,7 @@ REX_TEST_CASE("The Debug check of a detour finds its function with two variants"
   }
 }
 
-REX_TEST_CASE("Unload sets every slot back to the unbound call function", "[ppc][variants]") {
+REX_TEST_CASE("Unload sets every slot back to the unbound call function", "[ppc]") {
   for (RecompiledModule* module : GetRecompiledModules()) {
     const rex::ppc::PPCImage& image = module->GetImage();
     REQUIRE(image.slot_count != 0);
@@ -156,5 +158,20 @@ REX_TEST_CASE("Unload sets every slot back to the unbound call function", "[ppc]
     });
     CHECK(std::ranges::all_of(std::span(image.slots, image.slot_count),
                               [&](PPCFunc* slot) { return slot == image.unbound_call; }));
+  }
+}
+
+REX_TEST_CASE("A guest global with a named address reads the selected variant's address", "[ppc]") {
+  CHECK(kCounterAddress.value == 0);
+  for (const auto& [variant, expected] :
+       {std::pair<std::string_view, u32>{"global", rex::test::kGlobalCounterAddress},
+        std::pair<std::string_view, u32>{"asia", rex::test::kAsiaCounterAddress}}) {
+    INFO(variant);
+    RunOnVariant(variant, [&](PPCContext&, u8*) {
+      CHECK(kCounterAddress.value == expected);
+      CHECK(kCounter.GetAddress() == expected);
+      CHECK(rex::ppc::AddressOf(kCounterAddress) == expected);
+    });
+    CHECK(kCounterAddress.value == 0);
   }
 }

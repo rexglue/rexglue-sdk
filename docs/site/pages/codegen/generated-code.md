@@ -34,6 +34,7 @@ The entrypoint folder also holds these files:
 | `module_registry.cpp` | Registers the DLL modules with the runtime. Written only when the manifest lists `[[modules]]`. |
 | `dll_targets.cmake` | Defines a shared library target for each DLL module. Written only when the manifest lists `[[modules]]`. |
 | `rex_variants.h` | Lists the variants for the hook macros. A project without variants gets one that lists none. |
+| `foobar_addresses.h` | Defines the names of the `[addresses]` tables as constants. Written only when the manifest has such a table. |
 
 ### Variants
 
@@ -52,6 +53,7 @@ The top level folder holds the files that every variant shares:
 | `foobar_funcs.h` | Declares the functions that host code calls by name. |
 | `foobar_slots.cpp` | Defines each of those functions as a jump to the function of the selected variant. |
 | `foobar_variants.cpp` | Defines `GetRecompiledModules()`. |
+| `foobar_addresses.h` | Declares the names of the `[addresses]` tables, set from the selected variant. Written only when the variants have such tables. |
 | `rex_variants.h` | Lists the variants for the hook macros. |
 | `sources.cmake` | Lists the `.cpp` files of every tree and of the top level folder. |
 

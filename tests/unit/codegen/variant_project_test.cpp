@@ -63,8 +63,35 @@ REX_TEST_CASE("The project with one variant is written for the compile test", "[
   if (const auto given = rex::platform::GetEnvironmentValue("REX_VARIANT_SINGLE_PROJECT_DIR")) {
     folder = std::filesystem::path(*given);
   }
-  const auto result = rex::test::GenerateVariantProject(folder, {}, {}, false);
+  const auto result = rex::test::GenerateVariantProject(folder, {}, {}, {}, false);
   INFO((result ? std::string() : result.error().message));
   REQUIRE(result);
   CHECK(std::filesystem::exists(folder / "generated" / "global" / "demo_recomp.0.cpp"));
+}
+
+REX_TEST_CASE("A manifest with one variant table writes the variant forms", "[codegen]") {
+  rex::test::TempFolder folder;
+  const auto result = rex::test::GenerateVariantProject(folder.path, {}, {}, {}, false);
+  INFO((result ? std::string() : result.error().message));
+  REQUIRE(result);
+  const std::filesystem::path out = folder.path / "generated";
+  const std::string variants = ReadText(out / "rex_variants.h");
+  CHECK(variants.contains("#define REX_VARIANT_COUNT 1"));
+  CHECK(variants.contains("#define REX_VARIANTS(X) X(global)"));
+  CHECK(
+      ReadText(out / "demo_addresses.h").contains("inline rex::ppc::NamedAddress kCounterAddress"));
+  CHECK(ReadText(out / "global" / "demo_slots.cpp").contains("rex_named_global_alpha"));
+  CHECK_FALSE(std::filesystem::exists(out / "asia"));
+}
+
+REX_TEST_CASE("Generating a tree again leaves the slot files of the tree alone", "[codegen]") {
+  rex::test::TempFolder folder;
+  REQUIRE(rex::test::GenerateVariantProject(folder.path));
+  const std::filesystem::path slots = folder.path / "generated" / "global" / "demo_slots.cpp";
+  const std::filesystem::path header = folder.path / "generated" / "global" / "demo_slots.h";
+  const auto cpp_time = std::filesystem::last_write_time(slots);
+  const auto header_time = std::filesystem::last_write_time(header);
+  REQUIRE(rex::test::GenerateVariantProject(folder.path));
+  CHECK(std::filesystem::last_write_time(slots) == cpp_time);
+  CHECK(std::filesystem::last_write_time(header) == header_time);
 }

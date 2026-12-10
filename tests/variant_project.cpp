@@ -57,29 +57,26 @@ void WriteImage(const std::filesystem::path& path, u32 base, u8 digest_byte,
 
 Result<void> GenerateVariantProject(const std::filesystem::path& folder,
                                     std::string_view global_toml, std::string_view asia_toml,
-                                    bool with_asia) {
+                                    std::string_view project_toml, bool with_asia) {
   std::filesystem::create_directories(folder);
   WriteImage(folder / "global.xex", kGlobalImageBase, kGlobalDigestByte,
              {LoadR3(0), kBlr, LoadR3(1), kBlr, kAddR3R3R4, kBlr});
   WriteImage(folder / "asia.xex", kAsiaImageBase, kAsiaDigestByte,
              {LoadR3(0), kBlr, LoadR3(9), kBlr, LoadR3(1), kBlr, AddImmediateR3(6), kBlr});
+  const auto name_function = [](u32 address, std::string_view name) {
+    return std::format("[functions.0x{:08X}]\nname = \"{}\"\n", address, name);
+  };
   std::ofstream(folder / "global.toml")
-      << std::format(
-             "[functions.0x{:08X}]\nname = \"alpha\"\n[functions.0x{:08X}]\nname = "
-             "\"beta\"\n",
-             GlobalAddress(2), GlobalAddress(4))
+      << name_function(GlobalAddress(2), "alpha") << name_function(GlobalAddress(4), "beta")
+      << std::format("[addresses]\nkCounterAddress = 0x{:08X}\n", kGlobalCounterAddress)
       << global_toml;
   std::ofstream(folder / "asia.toml")
-      << std::format(
-             "[functions.0x{:08X}]\nname = \"extra\"\n[functions.0x{:08X}]\nname = "
-             "\"alpha\"\n[functions.0x{:08X}]\nname = \"beta\"\n",
-             AsiaAddress(2), AsiaAddress(4), AsiaAddress(6))
-      << asia_toml;
+      << name_function(AsiaAddress(2), "extra") << name_function(AsiaAddress(4), "alpha")
+      << name_function(AsiaAddress(6), "beta")
+      << std::format("[addresses]\nkCounterAddress = 0x{:08X}\n", kAsiaCounterAddress) << asia_toml;
   const auto manifest_path = folder / "demo_manifest.toml";
-  std::ofstream(manifest_path) << R"(out_directory_path = "generated"
-[project]
-name = "demo"
-[variant.global.entrypoint]
+  std::ofstream(manifest_path) << "out_directory_path = \"generated\"\n[project]\nname = \"demo\"\n"
+                               << project_toml << R"([variant.global.entrypoint]
 file_path = "global.xex"
 includes = ["global.toml"]
 )"

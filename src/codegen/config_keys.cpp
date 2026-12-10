@@ -53,6 +53,7 @@ constexpr std::array kBinaryKeys = {
     KeySpec{"switch_tables", Type::kArray},
     KeySpec{"midasm_hook", Type::kArray},
     KeySpec{"mmio", Type::kTable},
+    KeySpec{"addresses", Type::kTable},
     KeySpec{"vector_math", Type::kTable},
 };
 
@@ -193,6 +194,14 @@ void CheckConfigKeys(const toml::table& root, std::string_view source,
       if (!node.is_integer()) {
         warnings.push_back(
             std::format("{}: key 'shim.{}' should be an integer", source, std::string(name.str())));
+      }
+    }
+  }
+  if (const auto* addresses = root["addresses"].as_table()) {
+    for (const auto& [name, node] : *addresses) {
+      if (!node.is_integer()) {
+        warnings.push_back(std::format("{}: key 'addresses.{}' should be an integer", source,
+                                       std::string(name.str())));
       }
     }
   }

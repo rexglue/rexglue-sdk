@@ -11,6 +11,12 @@ PPCFunc* const {{ variant }}_kSlotFunctions[] = {
 };
 
 // A function with a name in the function table of this variant has a marker. A hook alias refers to
-// it, so a hook on a name the variant lacks fails to link.
+// it. A hook on a name the variant lacks fails to link.
 {% for name in marked %}extern "C" u8 rex_named_{{ variant }}_{{ name }} = 0;
 {% endfor %}
+
+// The address of each name in this variant, in the order of the shared table.
+const u32 {{ variant }}_kAddressValues[] = {
+{% for value in address_values %}    {{ value }},
+{% endfor %}    0,
+};

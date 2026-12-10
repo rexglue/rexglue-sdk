@@ -14,6 +14,7 @@ nlohmann::json VariantInfo::ToJSON() const {
       {"section_digest", rex::ppc::FormatSectionDigest(section_digest)},
       {"named_functions", named_functions},
       {"sources", sources},
+      {"addresses", addresses},
   };
 }
 
@@ -44,6 +45,9 @@ std::optional<VariantInfo> VariantInfo::Load(const std::filesystem::path& path) 
     }
     info.named_functions = json["named_functions"].get<std::vector<std::string>>();
     info.sources = json["sources"].get<std::vector<std::string>>();
+    if (json.contains("addresses")) {
+      info.addresses = json["addresses"].get<std::map<std::string, u32>>();
+    }
     return info;
   } catch (const nlohmann::json::exception&) {
     return std::nullopt;

@@ -13,6 +13,7 @@
 
 #include <array>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -39,6 +40,8 @@ struct VariantInfo {
   std::array<u8, 0x14> section_digest{};    /**< Section digest of the binary of the tree. */
   std::vector<std::string> named_functions; /**< Names the tree defines, sorted, with no variant. */
   std::vector<std::string> sources; /**< Source files of the tree, relative to its folder. */
+  /** The [addresses] table of the variant, sorted by name. */
+  std::map<std::string, u32> addresses;
 
   /** Returns the info as JSON. */
   nlohmann::json ToJSON() const;

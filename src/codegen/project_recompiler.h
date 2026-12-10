@@ -12,6 +12,7 @@
 
 #include <array>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -99,6 +100,8 @@ class ProjectRecompiler {
   [[nodiscard]] Result<void> RunVariants(const ProjectRecompilerOptions& opts);
 
   ManifestConfig manifest_;
+  size_t variant_count_ = 1;
+  std::set<std::string> address_names_;
   std::vector<std::string> deleted_files_;
   std::vector<std::string> written_files_;
   std::vector<std::string> unchanged_files_;

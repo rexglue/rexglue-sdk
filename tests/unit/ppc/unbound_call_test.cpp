@@ -18,11 +18,11 @@
 
 #include "crash_child_runner.h"
 
-REX_TEST_CASE("A call by name before Load reports the call", "[ppc][variants][crash_report]") {
+REX_TEST_CASE("A call by name before Load reports the call", "[ppc]") {
   const auto result = rex::test::RunChild("unbound-call");
   CHECK(result.status != 0);
   CHECK(result.Has("called by name before Load"));
-  CHECK(result.Has("82001234"));
+  CHECK(result.Has("82000234"));
 
   const auto read = [&](std::string_view label) -> u64 {
     const auto at = result.output.find(label);
@@ -36,4 +36,12 @@ REX_TEST_CASE("A call by name before Load reports the call", "[ppc][variants][cr
   REQUIRE(host != 0);
   CHECK(host > caller);
   CHECK(host - caller < 256);
+}
+
+REX_TEST_CASE("A named address read before Load stops with its name", "[ppc]") {
+  const auto result = rex::test::RunChild("unread-address");
+  CHECK(result.status != 0);
+  CHECK(result.Has("kUnreadCounter"));
+  CHECK(result.Has("was read before Load"));
+  CHECK_FALSE(result.Has("read 0"));
 }

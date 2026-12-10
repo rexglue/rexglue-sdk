@@ -11,12 +11,15 @@
 #pragma once
 
 #include <cstddef>
+#include <concepts>
 #include <cstring>
 #include <optional>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include <rex/kernel/heap.h>
+#include <rex/ppc/image.h>
 #include <rex/types.h>
 #include <rex/assert.h>
 #include <rex/kernel/thread_state.h>
@@ -192,29 +195,33 @@ class MemoryView {
 
 namespace rex::kernel {
 
+namespace detail {
+
 /**
- * Binds a type to a guest address. Every access resolves it through guest memory.
+ * Resolves a guest address that a derived global provides through GetAddress. The derived global
+ * is the template argument.
  *
- * @tparam T The type the title keeps at the address, laid out as the title stores it.
+ * @tparam T The type the title keeps at the address.
+ * @tparam Derived The global that holds the address.
  */
-template <typename T, u32 Address>
-struct GuestGlobal {
-  static_assert(Address != 0, "A guest global needs a nonzero address");
-  static_assert(Address % alignof(T) == 0, "A guest global address must be aligned for its type");
-  static_assert(std::is_trivially_copyable_v<T>, "A guest global holds a trivially copyable type");
+template <typename T, typename Derived>
+struct GuestGlobalAccess {
+ private:
+  GuestGlobalAccess() = default;
+  friend Derived;
 
-  static constexpr u32 GetAddress() { return Address; }
-
+ public:
   /** Resolves the value through the guest memory of the calling thread. */
   T* GetHost() const {
     auto* thread_state = rex::kernel::ThreadState::Get();
     REX_ASSERT(thread_state != nullptr);
-    return rex::memory::GuestPtr<T*>(thread_state->GetAddressSpace()->GetVirtualMembase(), Address);
+    return rex::memory::GuestPtr<T*>(thread_state->GetAddressSpace()->GetVirtualMembase(),
+                                     Derived::GetAddress());
   }
 
   /** Resolves the value through a memory view, for a host thread with no bound runtime. */
   T* GetHost(const rex::kernel::MemoryView& view) const {
-    return view.TranslateVirtual<T*>(Address);
+    return view.TranslateVirtual<T*>(Derived::GetAddress());
   }
 
   /**
@@ -228,7 +235,7 @@ struct GuestGlobal {
     if (thread_state == nullptr || thread_state->GetAddressSpace() == nullptr) {
       return nullptr;
     }
-    return thread_state->GetAddressSpace()->TryTranslateVirtual<T*>(Address);
+    return thread_state->GetAddressSpace()->TryTranslateVirtual<T*>(Derived::GetAddress());
   }
 
   /**
@@ -237,13 +244,136 @@ struct GuestGlobal {
    * @return The host pointer, null when the address is in no heap or its page is not readable.
    */
   T* TryGetHost(const rex::kernel::MemoryView& view) const {
-    return view.TryTranslateVirtual<T*>(Address);
+    return view.TryTranslateVirtual<T*>(Derived::GetAddress());
   }
 
   T* operator->() const { return GetHost(); }
 
   T& operator*() const { return *GetHost(); }
 };
+
+}  // namespace detail
+
+/**
+ * Binds a type to a guest address. Every access resolves it through guest memory.
+ *
+ * @tparam T The type the title keeps at the address, laid out as the title stores it.
+ * @tparam Address The guest address.
+ */
+template <typename T, u32 Address>
+struct GuestGlobal : detail::GuestGlobalAccess<T, GuestGlobal<T, Address>> {
+  static_assert(Address != 0, "A guest global needs a nonzero address");
+  static_assert(Address % alignof(T) == 0, "A guest global address must be aligned for its type");
+  static_assert(std::is_trivially_copyable_v<T>, "A guest global holds a trivially copyable type");
+
+  constexpr GuestGlobal() = default;
+
+  /** Returns the address. */
+  static constexpr u32 GetAddress() { return Address; }
+};
+
+/**
+ * Binds a type to a named guest address of a project with variant tables. The address is the one of
+ * the selected variant after Load.
+ *
+ * @tparam T The type the title keeps at the address, laid out as the title stores it.
+ * @tparam Address The named address.
+ */
+template <typename T, rex::ppc::NamedAddress* Address>
+struct NamedGuestGlobal : detail::GuestGlobalAccess<T, NamedGuestGlobal<T, Address>> {
+  static_assert(std::is_trivially_copyable_v<T>, "A guest global holds a trivially copyable type");
+
+  constexpr NamedGuestGlobal() = default;
+
+  /** Returns the address. Stops the process before Load. */
+  static u32 GetAddress() {
+    const u32 address = rex::ppc::AddressOf(*Address);
+    REX_ASSERT(address % alignof(T) == 0, "A guest global address must be aligned for its type");
+    return address;
+  }
+};
+
+namespace detail {
+
+/**
+ * Stops compilation of a guest global whose address does not fit 32 bits. A constant expression
+ * cannot call it.
+ */
+void GuestAddressMustFitIn32Bits();
+
+/**
+ * Returns the value of a guest address that is a literal or a constant. An address below 0 or
+ * above 32 bits stops compilation.
+ *
+ * @tparam V The integer type of the address.
+ * @param address The address.
+ * @return The address.
+ */
+template <std::integral V>
+consteval u32 GuestAddressArgument(V address) {
+  if (!std::in_range<u32>(address)) {
+    GuestAddressMustFitIn32Bits();
+  }
+  return static_cast<u32>(address);
+}
+
+/**
+ * Returns the value of a guest address that is an enumerator. A value below 0 or above 32 bits
+ * stops compilation.
+ *
+ * @tparam E The enumeration type of the address.
+ * @param address The address.
+ * @return The address.
+ */
+template <typename E>
+  requires std::is_enum_v<E>
+consteval u32 GuestAddressArgument(E address) {
+  return GuestAddressArgument(std::to_underlying(address));
+}
+
+/**
+ * Returns the pointer to a named address for use as a template argument.
+ *
+ * @param address The named address.
+ * @return The pointer to the named address.
+ */
+constexpr rex::ppc::NamedAddress* GuestAddressArgument(rex::ppc::NamedAddress& address) {
+  return &address;
+}
+
+/**
+ * Selects the global for a template argument that is an address value.
+ *
+ * @tparam T The type at the address.
+ * @tparam Address The address value.
+ */
+template <typename T, auto Address>
+struct GuestGlobalSelect {
+  using Type = GuestGlobal<T, Address>;
+};
+
+/**
+ * Selects the global for a template argument that is the pointer to a named address.
+ *
+ * @tparam T The type at the address.
+ * @tparam Address The pointer to the named address.
+ */
+template <typename T, rex::ppc::NamedAddress* Address>
+struct GuestGlobalSelect<T, Address> {
+  using Type = NamedGuestGlobal<T, Address>;
+};
+
+}  // namespace detail
+
+/**
+ * The global type of an address argument. A value gives GuestGlobal and a named address gives
+ * NamedGuestGlobal.
+ *
+ * @tparam T The type at the address.
+ * @tparam Address The result of detail::GuestAddressArgument.
+ */
+template <typename T, auto Address>
+using GuestGlobalType = detail::GuestGlobalSelect<T, Address>::Type;
 
 }  // namespace rex::kernel
 
@@ -289,7 +419,8 @@ struct GuestGlobal {
  *
  * @param type The type of the value, bare or in parentheses.
  * @param name The name of the global.
- * @param address The guest address, a nonzero literal aligned for the type.
+ * @param address The guest address, a nonzero literal aligned for the type, a constant of
+ * <project>_addresses.h, or a NamedAddress of it.
  *
  * @code
  * REX_GUEST_GLOBAL(be_u32, kFrameCount, 0x82001234);
@@ -297,7 +428,8 @@ struct GuestGlobal {
  * REX_GUEST_GLOBAL((Pair<be_u32, be_u32>), kPairGlobal, 0x82001240);
  * @endcode
  */
-#define REX_GUEST_GLOBAL(type, name, address)                                                     \
-  inline constexpr auto name =                                                                    \
-      rex::kernel::GuestGlobal<REX_DETAIL_GUEST_GLOBAL_EXPAND(REX_DETAIL_GUEST_GLOBAL_MARK type), \
-                               address> {}
+#define REX_GUEST_GLOBAL(type, name, address)                              \
+  inline constexpr auto name =                                             \
+      rex::kernel::GuestGlobalType<REX_DETAIL_GUEST_GLOBAL_EXPAND(         \
+                                       REX_DETAIL_GUEST_GLOBAL_MARK type), \
+                                   rex::kernel::detail::GuestAddressArgument(address)> {}

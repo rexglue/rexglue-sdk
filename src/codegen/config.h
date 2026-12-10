@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -249,6 +250,10 @@ struct RecompilerConfig {
    * handler functions, sorted and deduplicated after load.
    */
   std::vector<u32> exception_handler_func_hints;
+  /** Guest addresses by name, read from the [addresses] TOML table and sorted by name. */
+  std::map<std::string, u32> named_addresses;
+  /** Problems found while reading [addresses]. Validate reports them. */
+  std::vector<std::string> named_address_errors;
 
   /**
    * Loads configuration from a TOML file. An optional `includes` array layers other files, with

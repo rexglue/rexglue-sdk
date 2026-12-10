@@ -137,7 +137,7 @@ Set both keys for a game that calls `setjmp` and `longjmp`. Codegen then writes 
 |---|---|---|
 | `function_table_base` | integer | Places the [function table](../codegen/generated-code.md#function-table) of the binary at this guest address, 64 KB aligned, in `0x80000000` to `0x8FFFFFFF`. The default, `0`, places it right after the image, at `image_base + image_size`. Set it when the image of another binary starts before the end of the table there. |
 
-### Addresses
+### Address Alignment
 
 Addresses in `longjmp_address`, `setjmp_address`, `[mmio]`, `[shim]` and `[functions]` must be 4 byte aligned.
 
@@ -279,6 +279,14 @@ CreateFileA = 0x82000400
 - An unknown name fails, and the error can suggest the closest known name.
 - A group of routines that depend on each other, such as the four routines of the heap group, must be listed whole. A partial group fails validation with `group is incomplete`.
 
+### `[addresses]`
+
+Names guest addresses. Each key is an identifier, and each value is a nonzero guest address that fits in 32 bits. Hook sources use the names in `REX_MIDASM_AT` and `REX_GUEST_GLOBAL`, and codegen writes them into `<project>_addresses.h` for host code. See [Named Addresses](../codegen/variants.md#named-addresses).
+
+- In a manifest with variants, `[addresses]` goes into the files that a variant includes, and every variant needs the same names.
+- Without variants, the names are compile time constants.
+- A `[[modules]]` entry and the files it includes cannot hold `[addresses]`.
+
 ### `[mmio]`
 
 Declares memory accesses to the GPU and APU registers that codegen cannot find by itself. See [Memory Accesses](../codegen/codegen-pipeline.md#memory-accesses).
@@ -312,6 +320,7 @@ Each binary table is built in four steps. A later step overrides an earlier one,
 | `[mmio]` | Entries add up. A repeated address in a table or its includes fails the load. An entry in the binary wins over a shared one. |
 | Address sections | Entries add up, and the last entry for a repeated key wins. These are `[functions]`, `[shim]`, `[[switch_tables]]`, `[[midasm_hook]]` and `[[invalid_instructions]]`. |
 | `analysis.exception_handler_funcs` | Entries add up, without duplicates. |
+| `[addresses]` | Entries add up. A name with two different values in one table and its includes fails codegen. An entry in the binary wins over a shared one. |
 
 ### Include Limits
 

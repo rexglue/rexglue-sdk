@@ -391,6 +391,15 @@ bool CodegenWriter::Write(bool force, u32 threads) {
     if (!ctx_.IsDLLModule()) {
       out_ = RenderWithJSON(registry, "codegen/rex_variants_h", nlohmann::json{{"count", 1}});
       QueueOutput(kVariantsHeaderName);
+      if (!GetConfig().named_addresses.empty()) {
+        nlohmann::json addresses = nlohmann::json::array();
+        for (const auto& [name, value] : GetConfig().named_addresses) {
+          addresses.push_back({{"name", name}, {"value", std::format("0x{:08X}", value)}});
+        }
+        out_ = RenderWithJSON(registry, "codegen/addresses_h",
+                              nlohmann::json{{"named", false}, {"addresses", addresses}});
+        QueueOutput(std::format("{}_addresses.h", project_name));
+      }
     }
   }
 
@@ -544,6 +553,7 @@ bool CodegenWriter::Write(bool force, u32 threads) {
     VariantInfo info;
     info.name = variant;
     info.section_digest = GetBinary().GetSectionDigest();
+    info.addresses = GetConfig().named_addresses;
     info.named_functions = ListNamedFunctions(all_functions, shim_by_addr,
                                               static_cast<u32>(GetAnalysisState().entry_point));
     info.sources = {std::format("{}_init.cpp", project_name),

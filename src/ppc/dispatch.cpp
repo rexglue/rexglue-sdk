@@ -6,6 +6,7 @@
 
 #include <rex/logging/log_category.h>
 #include <rex/ppc/context.h>
+#include <rex/ppc/image.h>
 #include <rex/ppc/recompiled_code.h>
 
 #include "ppc/kernel_hook.h"
@@ -53,6 +54,10 @@ void LongJump(u32 address, int value) {
 
 void UnimplementedInstruction(const char* opcode) {
   throw std::runtime_error(std::string("Unimplemented PPC instruction: ") + opcode);
+}
+
+void ReportUnsetAddress(const char* name) {
+  REXCPU_FATAL("the guest address {} was read before Load", name);
 }
 
 void ReportUnboundCall(PPCContext& ctx, u8* /*base*/) {

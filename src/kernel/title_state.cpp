@@ -363,6 +363,13 @@ Result<void> TitleState::InstallImage() {
       slots_[i].store(image_info.slot_functions[i], std::memory_order_relaxed);
     }
   }
+  addresses_ = image_info.addresses;
+  address_count_ = image_info.address_count;
+  if (addresses_ != nullptr && image_info.address_values != nullptr) {
+    for (u32 i = 0; i < address_count_; ++i) {
+      addresses_[i]->value.store(image_info.address_values[i], std::memory_order_relaxed);
+    }
+  }
   if (image_info.recompiled_code) {
     function_dispatcher_->AddRecompiledCode(image_info.recompiled_code());
   }
@@ -526,6 +533,13 @@ void TitleState::Shutdown() {
   slots_ = nullptr;
   slot_callers_ = nullptr;
   slot_count_ = 0;
+  if (addresses_ != nullptr) {
+    for (u32 i = 0; i < address_count_; ++i) {
+      addresses_[i]->value.store(0, std::memory_order_relaxed);
+    }
+  }
+  addresses_ = nullptr;
+  address_count_ = 0;
   codegen_flags_ = {};
 }
 

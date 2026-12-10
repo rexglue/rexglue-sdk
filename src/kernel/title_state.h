@@ -491,6 +491,8 @@ class TitleState : public ITitleExit,
   PPCFunc* const* slot_callers_ = nullptr;
   u32 slot_count_ = 0;
   PPCFunc* unbound_call_ = nullptr;
+  ppc::NamedAddress* const* addresses_ = nullptr;
+  u32 address_count_ = 0;
   bool setup_complete_ = false;
   bool attached_ = false;
 

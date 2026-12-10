@@ -68,9 +68,16 @@ bool IsUnusableVariantName(std::string_view name) {
 }
 
 /** Top level keys that hold guest addresses. A manifest with variants refuses them. */
-constexpr std::array kAddressKeys = {
-    "functions", "switch_tables",  "midasm_hook",     "invalid_instructions",
-    "shim",      "setjmp_address", "longjmp_address", "function_table_base"};
+constexpr std::array kAddressKeys = {"functions",
+                                     "switch_tables",
+                                     "midasm_hook",
+                                     "invalid_instructions",
+                                     "shim",
+                                     "setjmp_address",
+                                     "longjmp_address",
+                                     "function_table_base",
+                                     "addresses",
+                                     "mmio"};
 
 bool LoadBinaryConfig(const toml::table& tbl, const std::filesystem::path& base_dir,
                       std::string_view project_name, const RecompilerConfig& shared,
@@ -190,6 +197,7 @@ std::optional<ManifestConfig> ManifestConfig::Load(const std::filesystem::path& 
         !manifest.shared.invalid_instruction_hints.empty() ||
         !manifest.shared.shim_functions.empty() || manifest.shared.longjmp_address != 0 ||
         manifest.shared.setjmp_address != 0 || manifest.shared.function_table_base != 0 ||
+        !manifest.shared.named_addresses.empty() ||
         !manifest.shared.declared_mmio_accesses.empty() ||
         !manifest.shared.exception_handler_func_hints.empty()) {
       REXCG_FAIL(std::nullopt,
@@ -312,6 +320,13 @@ std::optional<ManifestConfig> ManifestConfig::Load(const std::filesystem::path& 
       if (!LoadBinaryConfig(*mod_tbl, manifest.manifest_dir, manifest.project_name, manifest.shared,
                             binary, std::format("{} [[modules]] #{}", path.string(), index))) {
         return std::nullopt;
+      }
+      if (!binary.recompiler.named_addresses.empty() ||
+          !binary.recompiler.named_address_errors.empty()) {
+        REXCG_FAIL(std::nullopt,
+                   "Manifest [[modules]] entry #{} has an [addresses] table, which only the "
+                   "entrypoint and the top level use: {}",
+                   index, path.string());
       }
       auto guest_path = (*mod_tbl)[kModuleGuestPathKey].value_or<std::string>("");
       if (guest_path.empty()) {

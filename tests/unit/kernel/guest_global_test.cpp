@@ -26,6 +26,7 @@ struct Pair {
 };
 
 constexpr u32 kRegion = 0x50000000;
+constexpr u32 kNamedRegion = kRegion + 0x80;
 
 }  // namespace
 
@@ -49,6 +50,15 @@ static_assert(kParenPair.GetAddress() == kRegion + 0x60);
 static_assert(
     std::is_same_v<decltype(kParenPair), const rex::kernel::GuestGlobal<Pair, kRegion + 0x60>>);
 static_assert(std::is_empty_v<decltype(kCounter)>);
+
+enum : u32 { kEnumAddress = kRegion + 0x90 };
+REX_GUEST_GLOBAL(rex::be_u32, kFromEnumerator, kEnumAddress);
+static_assert(kFromEnumerator.GetAddress() == kRegion + 0x90);
+static_assert(std::is_same_v<decltype(kFromEnumerator),
+                             const rex::kernel::GuestGlobal<rex::be_u32, kRegion + 0x90>>);
+
+REX_GUEST_GLOBAL(rex::be_u32, kFromConstant, kNamedRegion);
+static_assert(kFromConstant.GetAddress() == kRegion + 0x80);
 
 namespace {
 

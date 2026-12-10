@@ -717,3 +717,23 @@ REX_TEST_CASE("A manifest without variants writes the same files as before", "[c
   CHECK(variants.find("#define REX_VARIANT_COUNT 1") != std::string::npos);
   CHECK(variants.find("REX_VARIANTS") == std::string::npos);
 }
+
+REX_TEST_CASE("A top level addresses table of a manifest without variants is written as constants",
+              "[codegen]") {
+  rex::test::TempFolder folder;
+  const auto result = RunProject(folder, kEntryBase, kDLLBase, kSecondDLLBase,
+                                 "[addresses]\nkCounter = 0x82000400\n");
+  INFO((result ? std::string() : result.error().message));
+  REQUIRE(result);
+  const std::string text = ReadFileText(folder.path / "generated" / "entry" / "demo_addresses.h");
+  CHECK(text.contains("inline constexpr rex::u32 kCounter = 0x82000400;"));
+  CHECK_FALSE(text.contains("NamedAddress"));
+}
+
+REX_TEST_CASE("A top level addresses table with a bad value fails codegen", "[codegen]") {
+  rex::test::TempFolder folder;
+  const auto result =
+      RunProject(folder, kEntryBase, kDLLBase, kSecondDLLBase, "[addresses]\nkCounter = 0\n");
+  REQUIRE_FALSE(result);
+  CHECK(result.error().message.contains("kCounter"));
+}

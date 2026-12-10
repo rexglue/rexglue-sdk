@@ -22,7 +22,10 @@ namespace rex::test {
 /** The image base of the global variant. */
 inline constexpr u32 kGlobalImageBase = 0x82000000;
 
-/** The image base of the asia variant, which also has one more function before the others. */
+/**
+ * The image base of the asia variant, the same as the global variant. Asia has one more function
+ * before the others.
+ */
 inline constexpr u32 kAsiaImageBase = kGlobalImageBase;
 
 /** The value of each byte of the section digest of the global variant. */
@@ -30,6 +33,12 @@ inline constexpr u8 kGlobalDigestByte = 0x11;
 
 /** The value of each byte of the section digest of the asia variant. */
 inline constexpr u8 kAsiaDigestByte = 0x22;
+
+/** The address of a counter in the global variant, data that holds no code. */
+inline constexpr u32 kGlobalCounterAddress = kGlobalImageBase + 0x800;
+
+/** The address of the counter in the asia variant. */
+inline constexpr u32 kAsiaCounterAddress = kAsiaImageBase + 0x810;
 
 /**
  * Returns the guest address of a function of the global variant.
@@ -53,17 +62,20 @@ constexpr u32 AsiaAddress(u32 index) {
  * Writes the executables global.xex and asia.xex, their manifests and the generated trees.
  *
  * Both variants hold xstart, alpha and beta. Alpha returns 1. Beta adds r4 to r3 in global and 6 to
- * r3 in asia, so the call usage of the two differs. Asia also holds extra, which returns 9, before
- * alpha, so the addresses differ. The names are given to every variant.
+ * r3 in asia. The call usage of the two differs. Asia also holds extra, which returns 9, before
+ * alpha. The addresses differ. The names are given to every variant. Both variants have the
+ * address name kCounterAddress.
  *
  * @param folder The folder that receives the files, with the trees in folder/generated.
- * @param global_toml Text appended to the file that the global variant includes.
- * @param asia_toml Text appended to the file that the asia variant includes.
+ * @param global_toml Lines appended to the [addresses] table that the global variant includes.
+ * @param asia_toml Lines appended to the [addresses] table that the asia variant includes.
+ * @param project_toml Text appended to the [project] table of the manifest.
  * @param with_asia False to give the manifest the global variant only.
  * @return The result of the run.
  */
 Result<void> GenerateVariantProject(const std::filesystem::path& folder,
                                     std::string_view global_toml = {},
-                                    std::string_view asia_toml = {}, bool with_asia = true);
+                                    std::string_view asia_toml = {},
+                                    std::string_view project_toml = {}, bool with_asia = true);
 
 }  // namespace rex::test
