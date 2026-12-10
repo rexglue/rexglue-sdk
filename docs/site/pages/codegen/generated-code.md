@@ -17,7 +17,7 @@ Codegen writes these files into the output folder of each binary:
 | `foobar_pch.h` | The precompiled header. Defines the image constants, the configuration defines and the macros that generated code uses. |
 | `foobar_funcs.h` | Declares every function and import with `DECLARE_REX_FUNC`. |
 | `foobar_init.h` | Includes `foobar_pch.h` and `foobar_funcs.h`. The `src/main.cpp` that `rexglue init` writes includes this header. |
-| `foobar_init.cpp` | Defines `kPPCImageConfig`, the function mappings and the call usage table. |
+| `foobar_init.cpp` | Defines `kPPCImageConfig`, the function mappings, the call usage table and `GetRecompiledModule`. |
 | `foobar_register.cpp` | Defines the function that adds every recompiled function to the function table. It is `foobar_RegisterFunctions` for the entrypoint, and `ReXRegisterModule` with `ReXGetModuleImage` for a DLL module. The file defines a function for each import from another binary of the project too. |
 | `foobar_recomp.0.cpp`, `foobar_recomp.1.cpp` and up | Define the function bodies, ordered by address. |
 | `foobar_funcs.0.h`, `foobar_funcs.1.h` and up | Each declares the functions that the `.cpp` file of the same number references. |
@@ -189,10 +189,11 @@ Such a function never keeps non volatile registers in locals. The recompiled sou
 `foobar_init.cpp` connects the generated code to the runtime. It defines:
 
 - `kPPCImageConfig`, a `rex::ppc::PPCImage` that holds the image constants, the register flags and pointers to the tables below. For an entrypoint with DLL modules it also points to the function that registers them. Its `section_digest` holds the section digest of the executable that codegen read. `TitleRuntime::Load` compares it with the game executable (see [Load](../runtime/lifecycle.md#load)).
+- `GetRecompiledModule()`, the `rex::kernel::RecompiledModule` of the entrypoint, named after the project and holding `kPPCImageConfig`. A DLL module gets none.
 - `kPPCFuncMappings`, the guest address and host function of every import and of every function at or above the code base, ending with `{ 0, nullptr }`.
 - `kPPCCallUsage`, the argument registers, `r3` to `r10` and `f1` to `f13`, that each function reads at entry.
 
-The `src/main.cpp` that `rexglue init` writes includes `foobar_init.h`, passes `kPPCImageConfig` to the `TitleApp` constructor, and declares the app with `REX_TITLE_APP`. [`TitleRuntime::Load`](../runtime/lifecycle.md#load) reads the mappings into the function table. For a project made with an earlier SDK, see [Updating a Project](../reference/cmake.md#updating-a-project).
+The `src/main.cpp` that `rexglue init` writes includes `foobar_init.h`, passes `GetRecompiledModule()` to the `TitleApp` constructor, and declares the app with `REX_TITLE_APP`. [`TitleRuntime::Load`](../runtime/lifecycle.md#load) reads the mappings into the function table. For a project made with an earlier SDK, see [Updating a Project](../reference/cmake.md#updating-a-project). To run code when a game loads and unloads, derive a module from `RecompiledModule`, override `AttachTitle` and `DetachTitle`, and pass a static instance of it in place of `GetRecompiledModule()`.
 
 ### Function Table
 

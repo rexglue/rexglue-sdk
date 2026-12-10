@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -34,9 +35,6 @@ class IFileSystemProvider;
 class IXDBFTitleData;
 struct MountSource;
 }  // namespace filesystem
-namespace ppc {
-struct PPCImage;
-}  // namespace ppc
 }  // namespace rex
 
 namespace rex::kernel {
@@ -46,6 +44,7 @@ class TitlePaths;
 class RuntimeSettings;
 class KernelSettings;
 class TitleContext;
+class IRecompiledImage;
 
 class APU;
 class FunctionDispatcher;
@@ -79,21 +78,27 @@ class IAchievementManager;
 
 namespace rex::kernel {
 
+/** What Load knows about the game when it selects the recompiled code. */
+struct ImageQuery {
+  /** Section digest of the game executable, all 0 when it is missing or has none. */
+  std::array<u8, 0x14> section_digest{};
+};
+
+/** Returns the recompiled code that Load loads for a game. */
+using ImageSelector = rex::MoveOnlyFunction<Result<IRecompiledImage*>(const ImageQuery& query)>;
+
 /**
- * Load maps guest memory and reads the image. Launch attaches the title to the graphics, UI, input
- * and audio systems of an App and starts the main thread. Unload undoes both, so Load and Launch
- * may run again. Tools call Load only. Only one TitleRuntime is loaded at a time.
+ * Load maps guest memory, selects the recompiled code and reads the image. Launch attaches the
+ * title to the graphics, UI, input and audio systems of an App and starts the main thread. Unload
+ * undoes both, so Load and Launch may run again. Tools call Load only. Only one TitleRuntime is
+ * loaded at a time.
  *
  * The service accessors are valid from Load until Unload.
  */
 class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
  public:
-  /**
-   * Creates an unloaded runtime.
-   *
-   * @param image The recompiled image the codegen header declares.
-   */
-  explicit TitleRuntime(const ppc::PPCImage& image);
+  /** Creates an unloaded runtime with no image selector. */
+  TitleRuntime();
 
   /** Unloads the title when it is loaded. */
   ~TitleRuntime();
@@ -136,6 +141,15 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    * @return Ok, or kRuntime while a title is loaded.
    */
   [[nodiscard]] Result<void> SetVFSOverlays(std::vector<filesystem::MountSource> overlays);
+
+  /**
+   * Sets the function that Load calls to select the recompiled code. A runtime with no selector
+   * loads in tool mode, with no function table.
+   *
+   * @param selector The function, or null for tool mode.
+   * @return Ok, or kRuntime while a title is loaded.
+   */
+  [[nodiscard]] Result<void> SetImageSelector(ImageSelector selector);
 
   /**
    * @return True between Load and Unload.

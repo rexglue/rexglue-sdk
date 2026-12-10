@@ -32,6 +32,13 @@ const rex::ppc::PPCImage kPPCImageConfig = {
     .call_usage = kPPCCallUsage,
     .section_digest = {{ section_digest }},
 };
+{% if not is_dll %}
+
+rex::kernel::RecompiledModule& GetRecompiledModule() {
+  static rex::kernel::RecompiledModule module("{{ project }}", kPPCImageConfig);
+  return module;
+}
+{% endif %}
 
 const PPCFuncMapping kPPCFuncMappings[] = {
 {% for fn in functions %}{% if not fn.below_code_base or fn.is_import %}	{ {{ fn.address }}, {{ fn.name }} },

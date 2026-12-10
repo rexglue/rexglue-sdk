@@ -179,6 +179,30 @@ REX_TEST_CASE("The init file holds the section digest of the binary", "[codegen]
                           "0x00},") != std::string::npos);
 }
 
+REX_TEST_CASE("The entrypoint init header declares GetRecompiledModule and a DLL tree's does not",
+              "[codegen]") {
+  WriterFixture entry("entry_module");
+  CodegenWriter entry_writer(*entry.ctx);
+  REQUIRE(entry_writer.Write(false));
+  const auto entry_header = ReadText(entry.GetOutputDir() / "testproj_init.h");
+  const auto entry_init = ReadText(entry.GetOutputDir() / "testproj_init.cpp");
+  CHECK(entry_header.find("#include <rex/kernel/recompiled_module.h>") != std::string::npos);
+  CHECK(entry_header.find("rex::kernel::RecompiledModule& GetRecompiledModule();") !=
+        std::string::npos);
+  CHECK(entry_init.find("rex::kernel::RecompiledModule module(\"testproj\", kPPCImageConfig);") !=
+        std::string::npos);
+
+  WriterFixture dll("dll_module");
+  dll.ctx->SetDLLModule(true);
+  CodegenWriter dll_writer(*dll.ctx);
+  REQUIRE(dll_writer.Write(false));
+  const auto dll_header = ReadText(dll.GetOutputDir() / "testproj_init.h");
+  const auto dll_init = ReadText(dll.GetOutputDir() / "testproj_init.cpp");
+  CHECK(dll_header.find("GetRecompiledModule") == std::string::npos);
+  CHECK(dll_header.find("recompiled_module.h") == std::string::npos);
+  CHECK(dll_init.find("GetRecompiledModule") == std::string::npos);
+}
+
 REX_TEST_CASE("Unchanged files keep their modification time", "[codegen][codegen_writer]") {
   WriterFixture fx("mtime");
 

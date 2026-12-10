@@ -289,6 +289,12 @@ class REX_APP_API App : public SettingOwner {
   /** Returns the internal interfaces of the systems, for TitleRuntime::Launch. */
   IInterfaceFactory& GetControlFactory();
 
+  /**
+   * Returns the internal interfaces of the systems, or null before the modules connect and after a
+   * failed Init.
+   */
+  IInterfaceFactory* FindControlFactory();
+
   /** Moves the app to a phase between kRunning and kTitleStop, for an app that runs a title. */
   void SetPhase(AppPhase phase);
 

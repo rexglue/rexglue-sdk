@@ -78,10 +78,10 @@ class CountedDialog final : public rex::ui::DialogBase {
   bool Draw(ImGuiIO&) override { return true; }
 };
 
-class FooApp : public rex::test::ObjectApp<rex::app::TitleApp> {
+class FooApp : private rex::test::CodeHolder, public rex::test::ObjectApp<rex::app::TitleApp> {
  public:
   explicit FooApp(bool display = true, const rex::ppc::PPCImage& image = {})
-      : ObjectApp("foo", image), display_(display) {
+      : CodeHolder(image), ObjectApp("foo", GetCode()), display_(display) {
     rex::test::ResetTitleSettings();
     static_cast<rex::test_ui::FakeUIData&>(g_ui) = rex::test_ui::FakeUIData{};
     g_ui.has_display = display;
@@ -402,7 +402,7 @@ std::vector<std::string> g_steps;
 
 class StepApp : public rex::test::ObjectApp<rex::app::TitleApp> {
  public:
-  explicit StepApp(const rex::ppc::PPCImage& image) : ObjectApp("title_steps", image) {
+  explicit StepApp(rex::kernel::RecompiledModule& code) : ObjectApp("title_steps", code) {
     rex::test::WriteTitle(folder_.path / "game");
   }
 
@@ -476,7 +476,9 @@ struct StepFixture {
 }  // namespace
 
 REX_TEST_CASE_METHOD(StepFixture, "title app runs its steps in order", "[ui][title_app]") {
-  StepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepApp app(code);
   REQUIRE(app.Start());
   REQUIRE(app.LaunchTitle());
   CHECK(app.GetPhase() == rex::app::AppPhase::kTitleRunning);
@@ -491,7 +493,9 @@ REX_TEST_CASE_METHOD(StepFixture, "title app runs its steps in order", "[ui][tit
 }
 
 REX_TEST_CASE_METHOD(StepFixture, "restart relaunches in process", "[ui][title_app]") {
-  StepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepApp app(code);
   REQUIRE(app.Start());
   REQUIRE(app.LaunchTitle());
   REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
@@ -508,7 +512,9 @@ REX_TEST_CASE_METHOD(StepFixture, "restart relaunches in process", "[ui][title_a
 }
 
 REX_TEST_CASE_METHOD(StepFixture, "title app main runs frames before launch", "[ui][title_app]") {
-  StepApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepApp app(code);
   REQUIRE(app.Start());
   for (int frame = 0; frame < 3; ++frame) {
     REQUIRE(app.RunFrame());
@@ -538,10 +544,12 @@ struct StartupBoxScope {
   rex::detail::MessageBoxFunction previous;
 };
 
-class FailingStartApp : public rex::test::ObjectApp<rex::app::TitleApp> {
+class FailingStartApp : private rex::test::CodeHolder,
+                        public rex::test::ObjectApp<rex::app::TitleApp> {
  public:
   FailingStartApp(bool missing_module, bool headless_setting)
-      : ObjectApp("failing_start", {}),
+      : CodeHolder({}),
+        ObjectApp("failing_start", GetCode()),
         missing_module_(missing_module),
         headless_setting_(headless_setting) {}
 
@@ -625,7 +633,9 @@ class RefusingLaunchApp final : public StepApp {
 REX_TEST_CASE_METHOD(StepFixture, "a failed OnTitleLaunch unloads the title through OnTitleUnload",
                      "[ui]") {
   StartupBoxScope scope;
-  RefusingLaunchApp app(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  RefusingLaunchApp app(code);
   REQUIRE(app.Start());
   const auto launched = app.LaunchTitle();
   REQUIRE_FALSE(launched);
@@ -633,4 +643,102 @@ REX_TEST_CASE_METHOD(StepFixture, "a failed OnTitleLaunch unloads the title thro
   CHECK(std::ranges::count(g_steps, "unload") == 1);
   app.Shutdown();
   CHECK(std::ranges::count(g_steps, "unload") == 1);
+}
+
+namespace {
+
+class CountedCode final : public rex::kernel::RecompiledModule {
+ public:
+  explicit CountedCode(const rex::ppc::PPCImage& image) : RecompiledModule("counted_code", image) {}
+
+  rex::Result<void> Init() override {
+    ++inits;
+    if (fail_inits > 0) {
+      --fail_inits;
+      return rex::Err(rex::ErrorCategory::kRuntime, "init refused");
+    }
+    return rex::Ok();
+  }
+
+  void Shutdown() override { ++shutdowns; }
+
+  rex::Result<void> AttachTitle(rex::kernel::TitleRuntime&) override {
+    ++attaches;
+    return rex::Ok();
+  }
+
+  void DetachTitle(rex::kernel::TitleRuntime&) override {
+    ++detaches;
+    g_steps.push_back("detach");
+  }
+
+  rex::i32 inits = 0;
+  rex::i32 fail_inits = 0;
+  rex::i32 shutdowns = 0;
+  rex::i32 attaches = 0;
+  rex::i32 detaches = 0;
+};
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(StepFixture, "TitleApp adds its recompiled module once across a restart",
+                     "[ui]") {
+  CountedCode code(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepApp app(code);
+  REQUIRE(app.Start());
+  CHECK(code.inits == 0);
+  REQUIRE(app.LaunchTitle());
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  CHECK(code.inits == 1);
+  app.Restart();
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 2; }));
+  CHECK(code.inits == 1);
+  CHECK(code.attaches == 2);
+  CHECK(code.detaches == 1);
+  CHECK(code.shutdowns == 0);
+  CHECK(app.Shutdown() == 0);
+  CHECK(code.shutdowns == 1);
+  CHECK(code.detaches == 2);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "OnTitleUnload runs before DetachTitle", "[ui]") {
+  CountedCode code(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepApp app(code);
+  REQUIRE(app.Start());
+  REQUIRE(app.LaunchTitle());
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  CHECK(app.Shutdown() == 0);
+  const auto unload = std::ranges::find(g_steps, "unload");
+  const auto detach = std::ranges::find(g_steps, "detach");
+  REQUIRE(unload != g_steps.end());
+  REQUIRE(detach != g_steps.end());
+  CHECK(unload < detach);
+  CHECK(std::ranges::count(g_steps, "detach") == 1);
+}
+
+REX_TEST_CASE("A TitleApp that did not run Init reports an error from Load and does not stop",
+              "[ui]") {
+  rex::test::TitleBoot boot;
+  FailingStartApp app(false, true);
+  const auto loaded = app.GetTitleRuntime().Load();
+  REQUIRE_FALSE(loaded);
+  CHECK(loaded.error().message.find("the app is not running") != std::string::npos);
+  CHECK_FALSE(app.GetTitleRuntime().IsLoaded());
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "TitleApp adds its recompiled module again after a failed add",
+                     "[ui]") {
+  StartupBoxScope scope;
+  CountedCode code(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  code.fail_inits = 1;
+  StepApp app(code);
+  REQUIRE(app.Start());
+  const auto first = app.LaunchTitle();
+  REQUIRE_FALSE(first);
+  CHECK(first.error().message.find("init refused") != std::string::npos);
+  CHECK(code.inits == 1);
+  REQUIRE(app.LaunchTitle());
+  CHECK(code.inits == 2);
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  app.Shutdown();
 }

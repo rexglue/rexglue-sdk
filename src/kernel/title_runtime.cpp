@@ -49,8 +49,7 @@ RuntimeSettings& GetRuntimeSettings() {
   return settings;
 }
 
-TitleRuntime::TitleRuntime(const ppc::PPCImage& image)
-    : state_(std::make_unique<kernel::TitleState>(*this, image)) {}
+TitleRuntime::TitleRuntime() : state_(std::make_unique<kernel::TitleState>(*this)) {}
 
 TitleRuntime::~TitleRuntime() {
   state_->Unload();
@@ -63,6 +62,10 @@ Result<void> TitleRuntime::SetGameSource(std::shared_ptr<filesystem::IFileSystem
 
 Result<void> TitleRuntime::SetVFSOverlays(std::vector<filesystem::MountSource> overlays) {
   return state_->SetVFSOverlays(std::move(overlays));
+}
+
+Result<void> TitleRuntime::SetImageSelector(ImageSelector selector) {
+  return state_->SetImageSelector(std::move(selector));
 }
 
 Result<void> TitleRuntime::Load() {

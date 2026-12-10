@@ -70,7 +70,10 @@ struct PPCCallUsage {
   u16 fpr_mask; /**< Bit n is set when the function reads f(1 + n), f1 to f13. */
 };
 
-/** PPC image layout passed from the generated config header into TitleApp::Init. */
+/**
+ * PPC image layout that codegen writes for each binary. The recompiled module of the entrypoint
+ * holds the one of the entrypoint.
+ */
 struct PPCImage {
   u32 code_base; /**< First guest address of the generated code, given to the function table. */
   u32 code_size;

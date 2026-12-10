@@ -238,7 +238,7 @@ When `OnToolAction` returns an exit code, the app requests a shutdown with it an
 `TitleApp::LaunchTitle` returns success and loads nothing when a shutdown was requested. Otherwise it runs these steps:
 
 1. The app calls `CreateGameSource`. The default returns no file tree, and the game files then come from `title.game_root`, which can be a folder, a package file or a disc image file. The launch fails when that setting is empty or the path does not exist. When the hook returns a file tree, the app does not read `title.game_root`.
-2. The app calls `TitleRuntime::Load`. `Load` lays the sources of `TitleRuntime::SetVFSOverlays` and the path of `title.game_vfs_overlay` over `game:` as VFS overlays.
+2. The app calls `TitleRuntime::Load`. `Load` lays the sources of `TitleRuntime::SetVFSOverlays` and the path of `title.game_vfs_overlay` over `game:` as VFS overlays. On the first `Load`, the selector that the `TitleApp` constructor set adds the recompiled module of the app to the module group, after the system libraries, and the module connects and inits. A restart reuses it.
 3. The app registers the exit callback, which posts `TitleApp::OnTitleExit` to the UI thread.
 4. The app calls `OnTitleLaunch`. If the hook returns an error, the game unloads and the launch fails.
 5. The app calls `TitleRuntime::Launch`.
@@ -247,7 +247,7 @@ From step 5 until the game unloads, a write to a `kLockedInGame` setting such as
 
 ### UnloadTitle
 
-`TitleApp::UnloadTitle` calls `TitleRuntime::Unload`. When every guest thread has stopped, the app calls `OnTitleUnload` with the runtime. Guest memory is mapped and the services of the runtime work inside the hook. The drivers detach and guest memory is freed after it returns.
+`TitleApp::UnloadTitle` calls `TitleRuntime::Unload`. When every guest thread has stopped, the app calls `OnTitleUnload` with the runtime. Guest memory is mapped and the services of the runtime work inside the hook. `DetachTitle` of the recompiled module runs after the hook returns. The drivers detach and guest memory is freed after that.
 
 `OnTitleUnload` runs each time a loaded game unloads. That covers `UnloadTitle`, a restart, `Shutdown`, and a launch that fails after the game loaded. It runs on the thread that unloads, the UI thread in each of these cases. `REX_RUNTIME()` returns null inside the hook. Use the runtime the hook receives.
 

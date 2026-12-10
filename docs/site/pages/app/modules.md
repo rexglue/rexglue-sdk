@@ -320,7 +320,7 @@ REX_DECLARE_MODULE(MyModule)
 
 `CreateDriver` returns your driver, an object that implements the driver interface of its system, such as `rex::apu::IAudioDriver` for audio. See [Audio](../devices/audio.md), [Input](../devices/input.md), [UI](../devices/ui.md) and [Graphics](../devices/graphics.md) for each driver interface.
 
-To add a code module, add it in `App::OnRegisterModules`. Code modules connect before the libraries, and the app never loads or unloads them.
+To add a code module, add it in `App::OnRegisterModules`. Code modules connect before the libraries, and the app never loads or unloads them. The recompiled module of a `TitleApp` joins later. The app adds it at the first `Load`, after the libraries (see [LaunchTitle](app-lifecycle.md#launchtitle)).
 
 ```cpp
 void MyApp::OnRegisterModules(std::vector<rex::IModule*>& modules) {

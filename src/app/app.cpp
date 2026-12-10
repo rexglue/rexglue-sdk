@@ -667,6 +667,10 @@ IInterfaceFactory& App::GetControlFactory() {
   return *state_->private_host;
 }
 
+IInterfaceFactory* App::FindControlFactory() {
+  return state_->private_host;
+}
+
 rex::apu::IAudioSystem& App::GetAudio() {
   REX_CHECK(state_->audio, "GetAudio is valid from OnConfigure, once the modules connect");
   return *state_->audio;

@@ -16,6 +16,7 @@
 #include <exception>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <string>
 
 #include <rex/kernel/title_paths.h>
@@ -76,7 +77,9 @@ REX_TEST_CASE_METHOD(DigestTitle, "Load refuses a game executable whose section 
   const Digest file = DigestFrom(0x01);
   const Digest built = DigestFrom(0x41);
   WriteImage(file);
-  rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(nullptr, built));
+  rex::kernel::RecompiledModule title_code("test_code", rex::test::MakeTitleImage(nullptr, built));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
   const auto loaded = title.Load();
   REQUIRE_FALSE(loaded);
   CHECK(loaded.error().message.find(HexOf(file)) != std::string::npos);
@@ -89,7 +92,9 @@ REX_TEST_CASE_METHOD(DigestTitle,
                      "[kernel]") {
   const Digest digest = DigestFrom(0x01);
   WriteImage(digest);
-  rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(nullptr, digest));
+  rex::kernel::RecompiledModule title_code("test_code", rex::test::MakeTitleImage(nullptr, digest));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
   const auto loaded = title.Load();
   INFO((loaded ? std::string() : loaded.error().message));
   REQUIRE(loaded);
@@ -99,7 +104,9 @@ REX_TEST_CASE_METHOD(DigestTitle,
 REX_TEST_CASE_METHOD(DigestTitle, "Load compares nothing for code with no section digest",
                      "[kernel]") {
   WriteImage(DigestFrom(0x01));
-  rex::kernel::TitleRuntime title(rex::test::MakeTitleImage());
+  rex::kernel::RecompiledModule title_code("test_code", rex::test::MakeTitleImage());
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
   const auto loaded = title.Load();
   INFO((loaded ? std::string() : loaded.error().message));
   REQUIRE(loaded);
@@ -108,9 +115,29 @@ REX_TEST_CASE_METHOD(DigestTitle, "Load compares nothing for code with no sectio
 
 REX_TEST_CASE_METHOD(DigestTitle, "Load reports a missing executable before the digest",
                      "[kernel]") {
-  rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(nullptr, DigestFrom(0x01)));
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(nullptr, DigestFrom(0x01)));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
   const auto loaded = title.Load();
   REQUIRE_FALSE(loaded);
   CHECK(loaded.error().message.find("Entrypoint XEX game:\\default.xex was not found") !=
         std::string::npos);
+}
+
+REX_TEST_CASE_METHOD(
+    DigestTitle, "Load fails when the game executable cannot be read and the code holds a digest",
+    "[kernel]") {
+  {
+    std::ofstream file(folder.path / "game" / "default.xex", std::ios::binary);
+    file << "0123456789abcdef";
+  }
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(nullptr, DigestFrom(0x01)));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
+  const auto loaded = title.Load();
+  REQUIRE_FALSE(loaded);
+  CHECK(loaded.error().message.find("cannot be read") != std::string::npos);
+  CHECK_FALSE(title.IsLoaded());
 }

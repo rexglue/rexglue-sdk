@@ -115,12 +115,11 @@ class TitleState : public ITitleExit,
                    public rex::NonCopyable {
  public:
   /**
-   * Creates an unloaded state for a title image.
+   * Creates an unloaded state with no image selector.
    *
    * @param owner The public object that owns this state.
-   * @param image The recompiled image the codegen header declares.
    */
-  TitleState(TitleRuntime& owner, const ppc::PPCImage& image);
+  explicit TitleState(TitleRuntime& owner);
 
   /** Unloads the title when it is loaded. */
   ~TitleState();
@@ -163,6 +162,14 @@ class TitleState : public ITitleExit,
    * @return Ok, or kRuntime while a title is loaded.
    */
   [[nodiscard]] Result<void> SetVFSOverlays(std::vector<filesystem::MountSource> overlays);
+
+  /**
+   * Sets the function that Load calls to select the recompiled code.
+   *
+   * @param selector The function, or null for tool mode.
+   * @return Ok, or kRuntime while a title is loaded.
+   */
+  [[nodiscard]] Result<void> SetImageSelector(ImageSelector selector);
 
   /** Returns whether the title is running. It is true between Launch and Unload. */
   bool IsRunning() const;
@@ -457,8 +464,8 @@ class TitleState : public ITitleExit,
   bool load_finished_ = false;
   std::atomic<bool> title_launched_{false};
 
-  ppc::PPCImage image_{};
-  bool has_image_ = false;
+  ImageSelector selector_;
+  IRecompiledImage* image_ = nullptr;
   bool running_ = false;
   std::jthread monitor_;
   rex::ui::IUISystem* attached_ui_ = nullptr;

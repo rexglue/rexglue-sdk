@@ -20,6 +20,7 @@
 #include <rex/xam/language.h>
 #include <rex/xam/title_lifecycle.h>
 #include <rex/kernel/object/module_object.h>
+#include <rex/kernel/recompiled_module.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/runtime_settings.h>
@@ -93,10 +94,7 @@ std::atomic<ui::IUIControl*> g_ui_control{nullptr};
 
 }  // namespace
 
-TitleState::TitleState(TitleRuntime& owner, const ppc::PPCImage& image) : owner_(owner) {
-  image_ = image;
-  has_image_ = true;
-}
+TitleState::TitleState(TitleRuntime& owner) : owner_(owner) {}
 
 TitleState::~TitleState() {
   Unload();
@@ -345,7 +343,7 @@ std::optional<ppc::PPCCallUsage> TitleState::GetCallUsage(PPCFunc* host) const {
 }
 
 Result<void> TitleState::InstallImage() {
-  const rex::ppc::PPCImage& image_info = image_;
+  const rex::ppc::PPCImage& image_info = image_->GetImage();
 
   codegen_flags_ = image_info.codegen_flags;
   func_mappings_ = image_info.func_mappings;
@@ -459,7 +457,9 @@ void TitleState::Shutdown() {
     return;
   }
   StopThreads();
-  if (load_finished_) {
+  const bool finished = load_finished_;
+  load_finished_ = false;
+  if (finished) {
     rex::MoveOnlyFunction<void()> stopped;
     {
       std::lock_guard lock(title_stopped_mutex_);
@@ -468,6 +468,9 @@ void TitleState::Shutdown() {
     }
     if (stopped) {
       stopped();
+    }
+    if (image_) {
+      image_->DetachTitle(owner_);
     }
   }
   DetachSystems();
@@ -497,6 +500,10 @@ void TitleState::Shutdown() {
     title_stopped_callback_ = nullptr;
   }
   load_finished_ = false;
+  image_ = nullptr;
+  func_mappings_ = nullptr;
+  call_usage_ = nullptr;
+  codegen_flags_ = {};
 }
 
 void TitleState::SetAudioPaused(bool paused) {
@@ -669,9 +676,6 @@ void TitleState::ReportTitleExit(TitleExitReason reason) {
 }
 
 Result<void> TitleState::Load() {
-  if (!has_image_) {
-    return Err(ErrorCategory::kRuntime, "the runtime was not built from an image");
-  }
   if (setup_complete_) {
     return Err(ErrorCategory::kRuntime, "the title is already loaded");
   }
@@ -680,35 +684,58 @@ Result<void> TitleState::Load() {
     return Err(ErrorCategory::kRuntime, std::move(message));
   };
 
-  tool_mode_ = image_.code_size == 0;
+  tool_mode_ = !selector_;
   if (auto loaded = LoadKernel(); !loaded) {
     return fail(std::format("runtime load failed, {}", loaded.error().message));
   }
-  if (const std::string entry = GetTitlePaths().entry.Get();
-      !tool_mode_ && !entry.empty() &&
-      std::ranges::any_of(image_.section_digest, [](u8 byte) { return byte != 0; })) {
-    const std::string path = std::format("game:\\{}", entry);
-    if (GetFileSystem()->Stat(path)) {
-      auto found = GetKernelServices()->file_system->ReadImageDigest(*file_system_, path);
-      if (!found) {
-        return fail(std::format("the section digest of {} cannot be read, {}", path,
-                                found.error().message));
+  if (!tool_mode_) {
+    ImageQuery query;
+    std::string digest_path;
+    std::string digest_error;
+    if (const std::string entry = GetTitlePaths().entry.Get(); !entry.empty()) {
+      const std::string path = std::format("game:\\{}", entry);
+      if (GetFileSystem()->Stat(path)) {
+        digest_path = path;
+        auto found = GetKernelServices()->file_system->ReadImageDigest(*file_system_, path);
+        if (found) {
+          query.section_digest = *found;
+        } else {
+          digest_error = found.error().message;
+        }
       }
-      if (*found != image_.section_digest) {
+    }
+    auto selected = selector_(query);
+    if (!selected) {
+      return fail(
+          std::format("selecting the recompiled code failed, {}", selected.error().message));
+    }
+    if (*selected == nullptr) {
+      return fail("the image selector returned no recompiled code");
+    }
+    image_ = *selected;
+    const std::array<u8, 0x14>& code_digest = image_->GetImage().section_digest;
+    if (image_->GetImage().code_size != 0 && !digest_path.empty() &&
+        std::ranges::any_of(code_digest, [](u8 byte) { return byte != 0; })) {
+      if (!digest_error.empty()) {
+        return fail(
+            std::format("the section digest of {} cannot be read, {}", digest_path, digest_error));
+      }
+      if (query.section_digest != code_digest) {
         return fail(std::format(
             "the game executable {} does not match the recompiled code, its section digest is {} "
             "and the code was built from {}",
-            path, FormatSectionDigest(*found), FormatSectionDigest(image_.section_digest)));
+            digest_path, FormatSectionDigest(query.section_digest),
+            FormatSectionDigest(code_digest)));
       }
     }
-  }
-  if (!tool_mode_) {
-    if (auto installed = InstallImage(); !installed) {
-      return fail(std::format("runtime load failed, {}", installed.error().message));
+    if (image_->GetImage().code_size != 0) {
+      if (auto installed = InstallImage(); !installed) {
+        return fail(std::format("runtime load failed, {}", installed.error().message));
+      }
     }
-  }
-  if (image_.register_modules) {
-    image_.register_modules(GetModuleRegistry());
+    if (const auto register_modules = image_->GetImage().register_modules) {
+      register_modules(GetModuleRegistry());
+    }
   }
   const TitlePaths& paths = GetTitlePaths();
   const std::string imports = paths.imports.Get();
@@ -730,10 +757,15 @@ Result<void> TitleState::Load() {
       return fail(std::format("Failed to load XEX ({}), {}", image, loaded.error().message));
     }
   }
-  if (image_.shim_heap &&
+  if (image_ && image_->GetImage().shim_heap &&
       !kernel::shim::InitHeap(rex::kernel::GetRuntimeSettings().heap_size_mb.Get(),
                               GetAddressSpace())) {
     return fail("shim heap initialization failed");
+  }
+  if (image_) {
+    if (auto attached = image_->AttachTitle(owner_); !attached) {
+      return fail(std::format("AttachTitle failed, {}", attached.error().message));
+    }
   }
   load_finished_ = true;
   return Ok();
@@ -814,6 +846,14 @@ Result<void> TitleState::SetGameSource(std::shared_ptr<filesystem::IFileSystemPr
     return Err(ErrorCategory::kRuntime, "the game source cannot change while a title is loaded");
   }
   game_source_ = std::move(source);
+  return Ok();
+}
+
+Result<void> TitleState::SetImageSelector(ImageSelector selector) {
+  if (IsLoaded()) {
+    return Err(ErrorCategory::kRuntime, "the image selector cannot change while a title is loaded");
+  }
+  selector_ = std::move(selector);
   return Ok();
 }
 

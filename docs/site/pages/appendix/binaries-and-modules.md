@@ -56,4 +56,4 @@ See [Modules and Interfaces](../app/modules.md#selecting-drivers) for how a syst
 | `rexkernel` | `IKernelControl`, `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster`, `IOverlappedDispatcher` | `ISettingsRegistry`, `ILogger`, `IFileSystemFactory`, `IUISystem` |
 
 - `IUIControl`, `IGraphicsControl`, `IXAMExports`, `IXBDMExports` and `IKernelControl` are private interfaces for the app and the kernel. Their headers are under `src` and are not installed.
-- The app serves `IAppInfo` itself, from a module that is compiled into the program.
+- The app serves `IAppInfo` itself, from a module that is compiled into the program. A `TitleApp` adds its recompiled module, which serves `IRecompiledImage`, at the first `Load`.

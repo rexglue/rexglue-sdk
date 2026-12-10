@@ -45,5 +45,5 @@
 *[shared layer]: The manifest keys outside [project], [entrypoint] and [[modules]], which apply to every binary.
 *[driver context]: What a driver receives from the SDK, which is an IDriverContext when it starts and the game interfaces when a game attaches.
 *[title workspace]: The memory that XAM allocates from on behalf of the game, through ITitleWorkspace.
-*[tool mode]: A runtime started without recompiled game code, which tools such as rexglue use to read a XEX. It loads the kernel and mounts the game files, but installs no recompiled code.
+*[tool mode]: A runtime with no image selector, which tools such as rexglue use to read a XEX. It loads the kernel and mounts the game files, but installs no recompiled code.
 *[write watch]: A one shot watch on a physical page that calls its listeners on the next write, including host writes through GuestMemory.

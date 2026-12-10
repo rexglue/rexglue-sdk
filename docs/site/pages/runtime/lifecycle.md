@@ -2,15 +2,19 @@
 
 `rex::kernel::TitleRuntime`, declared in `rex/kernel/title_runtime.h`, is the object that runs a game. The runtime maps guest memory, creates the kernel services, loads the XEX, connects the game to the systems of the app and starts its main thread. It has three calls, `Load`, `Launch` and `Unload`.
 
-A `TitleRuntime` is constructed from the `PPCImage` that codegen writes for the project, the description of the recompiled code. Only one `TitleRuntime` can be loaded at a time. `TitleApp::LaunchTitle` calls `Load` and `Launch`, and `TitleApp::UnloadTitle` calls `Unload`. A tool that only inspects a game calls `Load` and never `Launch`.
+A `TitleRuntime` is constructed empty. `TitleRuntime::SetImageSelector` gives it the function that `Load` calls to select the recompiled code, an `IRecompiledImage` that a `RecompiledModule` serves (see [The Init File](../codegen/generated-code.md#the-init-file)). Only one `TitleRuntime` can be loaded at a time. `TitleApp::LaunchTitle` calls `Load` and `Launch`, and `TitleApp::UnloadTitle` calls `Unload`. A tool that only inspects a game calls `Load` and never `Launch`.
 
 `Launch` returns as soon as the main thread of the game runs. It does not wait for the game to exit. To learn that the game ended, register a function with `TitleRuntime::OnTitleExit` after `Load`. The function runs on the thread that ended the game. Post the work to your own thread from it. Destroying the returned guard removes the function. Keep the guard until `Unload`.
 
 A program that derives from `TitleApp` writes none of this. `TitleApp::LaunchTitle` makes the calls and passes the exit to `TitleApp::OnTitleExit` on the UI thread (see [App Lifecycle](../app/app-lifecycle.md#launchtitle)). The example shows the calls for a program without `TitleApp`.
 
 ```cpp
-rex::Result<void> RunTitle(const rex::ppc::PPCImage& image) {
-  rex::kernel::TitleRuntime title(image);
+rex::Result<void> RunTitle(rex::kernel::RecompiledModule& code) {
+  rex::kernel::TitleRuntime title;
+  REX_TRY_VOID(title.SetImageSelector(
+      [&code](const rex::kernel::ImageQuery&) -> rex::Result<rex::kernel::IRecompiledImage*> {
+        return &code;
+      }));
   REX_TRY_VOID(title.Load());
   auto exit_guard = title.OnTitleExit([](rex::kernel::TitleExitReason) {
     // The game ended. Wake the loop below.
@@ -21,6 +25,8 @@ rex::Result<void> RunTitle(const rex::ppc::PPCImage& image) {
   return rex::Ok();
 }
 ```
+
+The selector of `TitleApp` adds the module to the module group on its first call, and the module connects and inits before `Load` goes on. A program without `TitleApp` lists a module that needs its `Init` in `rex::Config::code_modules`.
 
 A failed `Load` leaves the runtime empty. After `Unload`, the same object can load again:
 
@@ -37,22 +43,24 @@ stateDiagram-v2
 
 ## Load
 
-`Load` prepares the game without running any of its code. An image with no recompiled code runs in tool mode, which tools such as `rexglue` use to read a XEX. Tool mode skips steps 2 and 3.
+`Load` prepares the game without running any of its code. A runtime with no image selector runs in tool mode, which tools such as `rexglue` use to read a XEX. Tool mode skips steps 2 to 5, 7 and 8. Selected code with no recompiled functions skips steps 3 and 4.
 
 1. `Load` sets up the machine.
     - It maps guest memory and applies `runtime.title_memory_mb`, the cap on the memory that the game can commit.
     - It creates the kernel services and the kernel modules `xboxkrnl.exe`, `xam.xex` and `xbdm.xex`. A kernel module is the host object that stands for a library of the console that a XEX imports from.
     - It mounts the game files as `game:`. They come from the game source set with `TitleRuntime::SetGameSource`, or else from `title.game_root`. The folder of `title.game_vfs_overlay` and the VFS overlays of `TitleRuntime::SetVFSOverlays` go on top (see [Filesystem](../filesystem/filesystem.md#vfs-overlays)).
     - With no game source and an empty `title.game_root`, `Load` logs a warning and mounts nothing.
-2. `Load` checks that the game executable is the one the code was recompiled from. It reads the section digest, a hash of the image sections that the XEX security header holds, from the executable that `title.entry` gives under `game:`. When the patch file beside it exists, the digest is that of the executable with the title update applied. `Load` compares it with the digest codegen wrote into the `PPCImage`, and a different digest fails `Load` before step 3. For code with no digest, such as code recompiled from an ELF file or with an earlier SDK, `Load` compares nothing.
-3. `Load` fills the [function table](../codegen/generated-code.md#function-table), which maps each guest function address to its recompiled function.
-4. `Load` registers the [DLL modules](../reference/glossary.md#dll-module) of the project. Registration stores, for each DLL module, the guest path under which the game loads it and the host library that holds its recompiled code. An empty host library name means that the code is linked into the executable. When the game later calls `XexLoadImage` with that path, the runtime binds that library (see [Module Loading](#module-loading)).
-5. `Load` loads the executable that `title.entry` gives under `game:`, `game:\default.xex` by default. An empty `title.entry` loads no executable.
+2. `Load` selects the recompiled code. It reads the section digest, a hash of the image sections that the XEX security header holds, from the executable that `title.entry` gives under `game:`. When the patch file beside it exists, the digest is that of the executable with the title update applied. `Load` passes it to the image selector in an `ImageQuery`, and the selector returns the `IRecompiledImage` to load. An empty `title.entry` or a missing executable gives a digest of zero bytes.
+3. `Load` checks that the game executable is the one the code was recompiled from. It compares the digest with the one codegen wrote into the `PPCImage` of the selected code, and a different digest fails `Load` before step 4. An executable that cannot be read fails `Load` when the code holds a digest. For code with no digest, such as code recompiled from an ELF file or with an earlier SDK, `Load` compares nothing.
+4. `Load` fills the [function table](../codegen/generated-code.md#function-table), which maps each guest function address to its recompiled function.
+5. `Load` registers the [DLL modules](../reference/glossary.md#dll-module) of the project. Registration stores, for each DLL module, the guest path under which the game loads it and the host library that holds its recompiled code. An empty host library name means that the code is linked into the executable. When the game later calls `XexLoadImage` with that path, the runtime binds that library (see [Module Loading](#module-loading)).
+6. `Load` loads the executable that `title.entry` gives under `game:`, `game:\default.xex` by default. An empty `title.entry` loads no executable.
 
     When a XEX imports from another XEX of the game, the module registry looks for that library among the loaded binaries, then in the folder of the importing XEX. A library that is in another folder must be listed in `title.imports`. The setting holds paths under `game:`, separated by `|`.
-6. If the image uses the shim heap, `Load` creates it with the size from `runtime.heap_size_mb`. See [Shims](shims.md#shim-heap).
+7. If the image uses the shim heap, `Load` creates it with the size from `runtime.heap_size_mb`. See [Shims](shims.md#shim-heap).
+8. `Load` calls `IRecompiledImage::AttachTitle` with the runtime. An error from it fails `Load`.
 
-Loading the executable in step 5 does the following:
+Loading the executable in step 6 does the following:
 
 - It maps the data sections and resolves the imports. Code and read only data sections stay read only unless `runtime.writable_code_segments` is set.
 - It reads the stack size, the TLS layout and the title workspace size from the executable headers.
@@ -66,6 +74,7 @@ A failed `Load` unmaps everything. `Load` fails in these cases:
 - Guest memory cannot be mapped, or the function table cannot be filled.
 - The executable is missing, with the message "Entrypoint XEX game:\default.xex was not found".
 - The game executable has another section digest than the recompiled code, with the message "the game executable game:\default.xex does not match the recompiled code" followed by both digests.
+- The image selector returns an error or no code, or `AttachTitle` returns an error.
 - The executable fails to load, or the shim heap cannot be created.
 
 ### Module Loading
@@ -126,6 +135,7 @@ sequenceDiagram
     R->>R: Thaw kLockedInGame
     R->>R: Stop threads
     R->>R: Call OnTitleStopped
+    R->>R: Detach recompiled code
     R->>G: Detach GPU block
     R->>G: DetachTitle
     R->>A: Shut down
@@ -138,6 +148,7 @@ sequenceDiagram
 - After a launch, `Unload` must run on the UI thread. On another thread, a Debug build stops with the assertion "Unload runs on the UI thread".
 - `Unload` does nothing when no game is loaded, and the destructor of `TitleRuntime` calls it.
 - A function registered with `TitleRuntime::OnTitleStopped` runs once every guest thread has stopped, before the drivers detach, on the thread that called `Unload`. Guest memory is mapped and the service calls work inside it. `Unload` removes the function after the call. Register it again after each `Load`. `TitleApp` registers one and passes the call to `OnTitleUnload` (see [UnloadTitle](../app/app-lifecycle.md#unloadtitle)).
+- `IRecompiledImage::DetachTitle` of the code that `Load` selected runs after that function, with guest memory mapped, only when `AttachTitle` succeeded. `REX_RUNTIME()` returns null inside it. Use the runtime it receives.
 
 ## Settings and Services
 

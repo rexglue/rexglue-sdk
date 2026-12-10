@@ -20,7 +20,7 @@
 
 REX_TEST_CASE("ReportTitleExit calls the callback once with the first reason",
               "[kernel][title_exit]") {
-  rex::kernel::TitleRuntime runtime{rex::ppc::PPCImage{}};
+  rex::kernel::TitleRuntime runtime;
   std::vector<rex::kernel::TitleExitReason> seen;
   auto exit_guard =
       runtime.OnTitleExit([&](rex::kernel::TitleExitReason reason) { seen.push_back(reason); });
@@ -31,7 +31,7 @@ REX_TEST_CASE("ReportTitleExit calls the callback once with the first reason",
 }
 
 REX_TEST_CASE("dropping the guard unsubscribes the title exit callback", "[kernel][title_exit]") {
-  rex::kernel::TitleRuntime runtime{rex::ppc::PPCImage{}};
+  rex::kernel::TitleRuntime runtime;
   int calls = 0;
   {
     auto exit_guard = runtime.OnTitleExit([&](rex::kernel::TitleExitReason) { ++calls; });
@@ -41,7 +41,7 @@ REX_TEST_CASE("dropping the guard unsubscribes the title exit callback", "[kerne
 }
 
 REX_TEST_CASE("an old guard does not clear a newer title exit callback", "[kernel][title_exit]") {
-  rex::kernel::TitleRuntime runtime{rex::ppc::PPCImage{}};
+  rex::kernel::TitleRuntime runtime;
   int first_calls = 0;
   int second_calls = 0;
   auto first = runtime.OnTitleExit([&](rex::kernel::TitleExitReason) { ++first_calls; });
@@ -53,7 +53,7 @@ REX_TEST_CASE("an old guard does not clear a newer title exit callback", "[kerne
 }
 
 REX_TEST_CASE("IsTitleLaunched follows the launch and exit reports", "[kernel][title_exit]") {
-  rex::kernel::TitleRuntime runtime{rex::ppc::PPCImage{}};
+  rex::kernel::TitleRuntime runtime;
   CHECK_FALSE(StateOf(runtime).IsTitleLaunched());
   StateOf(runtime).ReportTitleLaunched();
   CHECK(StateOf(runtime).IsTitleLaunched());
@@ -62,7 +62,7 @@ REX_TEST_CASE("IsTitleLaunched follows the launch and exit reports", "[kernel][t
 }
 
 REX_TEST_CASE("IsTitleLaunched is false inside the exit callback", "[kernel][title_exit]") {
-  rex::kernel::TitleRuntime runtime{rex::ppc::PPCImage{}};
+  rex::kernel::TitleRuntime runtime;
   bool seen_launched = true;
   auto exit_guard = runtime.OnTitleExit(
       [&](rex::kernel::TitleExitReason) { seen_launched = StateOf(runtime).IsTitleLaunched(); });

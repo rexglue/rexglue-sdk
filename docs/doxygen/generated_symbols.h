@@ -15,9 +15,18 @@
 #pragma once
 
 /**
- * The image of a binary, defined in `<p>_init.cpp`. The host program passes it to the application.
+ * The image of a binary, defined in `<p>_init.cpp`. GetRecompiledModule holds the one of the
+ * entrypoint, and ReXGetModuleImage returns the one of a DLL module.
  */
 extern const rex::ppc::PPCImage kPPCImageConfig;
+
+/**
+ * The recompiled module of the entrypoint, over kPPCImageConfig and named after the project.
+ * Defined in `<p>_init.cpp` of the entrypoint folder. The host program passes it to TitleApp.
+ *
+ * @return The module, a function static.
+ */
+rex::kernel::RecompiledModule& GetRecompiledModule();
 
 /**
  * The argument registers that each function reads at entry, r3 to r10 and f1 to f13, ending with

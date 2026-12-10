@@ -387,8 +387,14 @@ A project made with an earlier SDK includes `generated/rexglue.cmake`. The SDK n
     rexglue_project(foobar OUTPUT_DIR generated/default)
     ```
 
-3. In `src/main.cpp`, rename `PPCImageConfig` to `kPPCImageConfig`. Earlier SDK versions used the first name for the object that the app passes to the `TitleApp` constructor.
-
 The `REXSDK_DIR` branch builds the SDK from a source folder. Leave it out when the project only uses an installed SDK. `OUTPUT_DIR` is the `out_directory_path` of `[entrypoint]` in the manifest, `generated/<name of the XEX>` for a project made by `init`. Nothing under the output folder needs a place in version control.
 
-A project that includes `generated/rexglue.cmake` stops at configure with an error that gives the first two edits, with the project's name and output folder filled in. A leftover `generated/rexglue.cmake` that `CMakeLists.txt` no longer includes does nothing.
+A project that includes `generated/rexglue.cmake` stops at configure with an error that gives both edits, with the project's name and output folder filled in. A leftover `generated/rexglue.cmake` that `CMakeLists.txt` no longer includes does nothing.
+
+### Recompiled Module
+
+`TitleApp` takes the recompiled module of the project. A `src/main.cpp` that passes `kPPCImageConfig` to the `TitleApp` constructor, or `PPCImageConfig` with an earlier SDK, fails to compile at that line. Pass the module that the generated init header declares:
+
+```cpp
+FoobarApp() : TitleApp("foobar", GetRecompiledModule()) {}
+```

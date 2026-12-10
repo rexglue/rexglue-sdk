@@ -6,3 +6,8 @@
 // per-file declaration header, so a rename cannot invalidate their PCH.
 #include "{{ project }}_pch.h"
 #include "{{ project }}_funcs.h"
+{% if not is_dll %}
+#include <rex/kernel/recompiled_module.h>
+
+rex::kernel::RecompiledModule& GetRecompiledModule();
+{% endif %}

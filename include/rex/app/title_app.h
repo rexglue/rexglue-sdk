@@ -16,7 +16,6 @@
 #include <rex/app/app.h>
 #include <rex/cli.h>
 #include <rex/filesystem/file_system_provider.h>
-#include <rex/ppc/image.h>
 #include <rex/platform.h>
 #include <rex/result.h>
 #include <rex/kernel/title_runtime.h>
@@ -25,6 +24,10 @@
 #if REX_PLATFORM_WIN32
 #include <windows.h>
 #endif
+
+namespace rex::kernel {
+class RecompiledModule;
+}  // namespace rex::kernel
 
 namespace rex::app {
 
@@ -38,9 +41,11 @@ namespace rex::app {
 class REX_APP_API TitleApp : public App {
  public:
   /**
-   * @param image The recompiled image the codegen header declares.
+   * @param app_name The app name.
+   * @param code The recompiled module, such as the one GetRecompiledModule returns. It must have
+   * static storage duration. The first Load adds it to the module group.
    */
-  TitleApp(std::string_view app_name, const ppc::PPCImage& image);
+  TitleApp(std::string_view app_name, kernel::RecompiledModule& code);
   ~TitleApp() override;
 
   /**
@@ -139,14 +144,14 @@ class REX_APP_API TitleApp : public App {
  * stderr and the exit code is rex::ExitCode::kFailure.
  *
  * @param AppClass A class deriving from rex::app::TitleApp whose default constructor passes the app
- * name and the kPPCImageConfig that the codegen init header declares to TitleApp.
+ * name and the module GetRecompiledModule returns to TitleApp.
  *
  * @code
  * #include "generated/default/foo_init.h"
  *
  * class FooApp : public rex::app::TitleApp {
  *  public:
- *   FooApp() : TitleApp("foo", kPPCImageConfig) {}
+ *   FooApp() : TitleApp("foo", GetRecompiledModule()) {}
  * };
  * REX_TITLE_APP(FooApp)
  * @endcode

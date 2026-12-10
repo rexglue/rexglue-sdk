@@ -357,7 +357,7 @@ The memory that XAM allocates from on behalf of the game, through `ITitleWorkspa
 
 ### Tool Mode
 
-A runtime started without recompiled game code, which tools such as `rexglue` use to read a XEX. It loads the kernel and mounts the game files, but installs no recompiled code.
+A runtime with no image selector, which tools such as `rexglue` use to read a XEX. It loads the kernel and mounts the game files, but installs no recompiled code.
 
 ### UI Thread
 

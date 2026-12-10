@@ -9,17 +9,20 @@
 #include <format>
 #include <string>
 #include <system_error>
+#include <tuple>
 
 #include <rex/platform.h>
 #include <rex/platform/file.h>
 #include <rex/platform/process.h>
 #include <rex/string/text.h>
+#include <rex/kernel/recompiled_module.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_exit.h>
 #include <rex/ui/ui_system.h>
 
 #include "app/lifecycle.h"
+#include "base/module_loader.h"
 #include "ui/ui_control.h"
 
 #if REX_PLATFORM_WIN32
@@ -82,9 +85,11 @@ std::string ExitMessage(rex::kernel::TitleExitReason reason) {
 }  // namespace
 
 struct TitleApp::State {
-  explicit State(const ppc::PPCImage& image) : runtime(image) {}
+  explicit State(rex::kernel::RecompiledModule& module) : code(module) {}
 
   rex::kernel::TitleRuntime runtime;
+  rex::kernel::RecompiledModule& code;
+  bool code_added = false;
   ScopeGuard exit_guard;
   ScopeGuard stopped_guard;
   bool com_initialized = false;
@@ -92,8 +97,28 @@ struct TitleApp::State {
   bool stopped = false;
 };
 
-TitleApp::TitleApp(std::string_view app_name, const ppc::PPCImage& image)
-    : App(app_name), state_(std::make_unique<State>(image)) {
+TitleApp::TitleApp(std::string_view app_name, kernel::RecompiledModule& code)
+    : App(app_name), state_(std::make_unique<State>(code)) {
+  std::ignore = state_->runtime.SetImageSelector(
+      [this](const kernel::ImageQuery&) -> Result<kernel::IRecompiledImage*> {
+        if (!state_->code_added) {
+          IInterfaceFactory* controls = FindControlFactory();
+          if (!controls) {
+            return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,
+                                                  "the app is not running");
+          }
+          IModuleLoader* loader = controls->Get<IModuleLoader>();
+          if (!loader) {
+            return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,
+                                                  "the app serves no module loader");
+          }
+          if (auto added = loader->Add(state_->code); !added) {
+            return std::unexpected(added.error());
+          }
+          state_->code_added = true;
+        }
+        return static_cast<kernel::IRecompiledImage*>(&state_->code);
+      });
   state_->com_initialized = ::rex::app::detail::InitializeCOM();
 }
 

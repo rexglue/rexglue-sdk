@@ -140,7 +140,10 @@ struct Fixture {
 REX_TEST_CASE_METHOD(Fixture, "launch attaches every system", "[kernel][title]") {
   LaunchApp app;
   app.body = [](LaunchApp&) {
-    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kReturningEntry));
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kReturningEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
     REQUIRE(title.Load());
     CHECK(g_counts.graphics_attach == 0);
     REQUIRE(title.Launch());
@@ -160,7 +163,10 @@ REX_TEST_CASE_METHOD(Fixture, "a language of 0 follows the host at launch", "[ke
   LaunchApp app;
   app.body = [](LaunchApp&) {
     rex::test_ui::g_ui.locales = {{"da", "DK"}, {"ja", "JP"}};
-    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kReturningEntry));
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kReturningEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
     REQUIRE(title.Load());
     CHECK(title.GetUserLanguage() == rex::kernel::XLanguage::kEnglish);
     REQUIRE(title.Launch());
@@ -174,7 +180,10 @@ REX_TEST_CASE_METHOD(Fixture, "a language of 0 follows the host at launch", "[ke
 REX_TEST_CASE_METHOD(Fixture, "unload ends a guest thread blocked in a wait", "[kernel][title]") {
   LaunchApp app;
   app.body = [](LaunchApp&) {
-    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
     REQUIRE(title.Load());
     REQUIRE(title.Launch());
     REQUIRE(WaitFor([] { return rex::test::g_entry.entered == 1; }));
@@ -189,7 +198,10 @@ REX_TEST_CASE_METHOD(Fixture, "a title launches again after unload with a waitin
                      "[kernel][title]") {
   LaunchApp app;
   app.body = [](LaunchApp&) {
-    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
     for (int round = 1; round <= 2; ++round) {
       REQUIRE(title.Load());
       REQUIRE(title.Launch());
@@ -207,7 +219,10 @@ REX_TEST_CASE_METHOD(Fixture, "unload ends a guest thread waiting on an event no
                      "[kernel][title]") {
   LaunchApp app;
   app.body = [](LaunchApp&) {
-    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kEventEntry));
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kEventEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
     rex::u32 first_handle = 0;
     for (int round = 1; round <= 2; ++round) {
       REQUIRE(title.Load());
@@ -231,7 +246,10 @@ REX_TEST_CASE_METHOD(Fixture, "unload ends a guest thread waiting on an event no
 REX_TEST_CASE_METHOD(Fixture, "device change notification sent once", "[kernel][title]") {
   LaunchApp app;
   app.body = [](LaunchApp& self) {
-    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kListeningEntry));
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kListeningEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
     REQUIRE(title.Load());
     REQUIRE(title.Launch());
     REQUIRE(WaitFor([] { return rex::test::g_entry.listening.load(); }));
@@ -261,7 +279,10 @@ REX_TEST_CASE_METHOD(Fixture, "device change notification sent once", "[kernel][
 namespace {
 rex::u32 ReadSpeakerConfig(LaunchApp& app, rex::u32 expected_channels) {
   CHECK(app.GetAudio().GetOutputChannels() == expected_channels);
-  rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kSpeakerEntry));
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(rex::test::kSpeakerEntry));
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
   REQUIRE(title.Load());
   REQUIRE(title.Launch());
   CHECK(StateOf(title).GetAPU() != nullptr);
@@ -315,7 +336,10 @@ REX_TEST_CASE_METHOD(Fixture,
                      "[kernel][title]") {
   LaunchApp app;
   app.body = [](LaunchApp&) {
-    rex::kernel::TitleRuntime title(rex::test::MakeTitleImage(rex::test::kSpeakerEntry));
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kSpeakerEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
     REQUIRE(title.Load());
     REQUIRE(title.Launch());
     REQUIRE(WaitFor([] { return rex::test::g_entry.finished == 1; }));

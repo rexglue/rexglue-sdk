@@ -30,6 +30,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
 #include <rex/path_settings.h>
+#include <rex/kernel/recompiled_module.h>
 #include <rex/platform/process.h>
 #include <rex/ppc/image.h>
 #include <rex/setting.h>
@@ -61,7 +62,10 @@ constexpr std::array<rex::CLIAction, 2> kDuplicateActions = {
     REX_CLI_ACTION(verbose, "Logs even more."),
 };
 
-const rex::ppc::PPCImage kNoImage{};
+rex::kernel::RecompiledModule& NoCode() {
+  static rex::kernel::RecompiledModule code("no_code", rex::ppc::PPCImage{});
+  return code;
+}
 
 rex::CLIArgList Args(std::vector<std::string> args = {}) {
   return rex::CLIArgList::Parse(args);
@@ -204,7 +208,7 @@ class NoHandlerApp final : public rex::test::ObjectApp<rex::app::App> {
 
 class TitleToolApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
  public:
-  TitleToolApp() : ObjectApp("title_tool_app", kNoImage) { rex::test::ResetTitleSettings(); }
+  TitleToolApp() : ObjectApp("title_tool_app", NoCode()) { rex::test::ResetTitleSettings(); }
 
   rex::test::TempFolder folder{"rex_title_tool_app_"};
   rex::i32 tool_runs = 0;
@@ -233,7 +237,7 @@ class TitleToolApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
 
 class RejectingApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
  public:
-  RejectingApp() : ObjectApp("rejecting_app", kNoImage) { rex::test::ResetTitleSettings(); }
+  RejectingApp() : ObjectApp("rejecting_app", NoCode()) { rex::test::ResetTitleSettings(); }
 
   rex::test::TempFolder folder{"rex_rejecting_app_"};
   bool duplicate_actions = false;

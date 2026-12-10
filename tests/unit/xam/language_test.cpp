@@ -51,7 +51,7 @@ rex::kernel::XLanguage ForLocale(std::string_view language, std::string_view cou
 class BootedRuntime {
  public:
   explicit BootedRuntime(u32 user_language) {
-    runtime_ = std::make_unique<rex::kernel::TitleRuntime>(rex::ppc::PPCImage{});
+    runtime_ = std::make_unique<rex::kernel::TitleRuntime>();
     REQUIRE(runtime_->GetKernelSettings().user_language.Set(user_language));
     REQUIRE(runtime_->Load());
     state_ = std::make_unique<rex::kernel::ThreadState>(

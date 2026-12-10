@@ -94,7 +94,9 @@ rex::ppc::PPCImage MakeImage() {
 REX_TEST_CASE_METHOD(Title, "load reads the image without running", "[kernel][title]") {
   WriteImage();
   Start();
-  rex::kernel::TitleRuntime title(MakeImage());
+  rex::kernel::RecompiledModule title_code("test_code", MakeImage());
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
   REQUIRE(title.Load());
   CHECK(title.IsLoaded());
   CHECK_FALSE(title.IsRunning());
@@ -105,7 +107,9 @@ REX_TEST_CASE_METHOD(Title, "load reads the image without running", "[kernel][ti
 
 REX_TEST_CASE_METHOD(Title, "load without an entrypoint leaves nothing loaded", "[kernel][title]") {
   Start();
-  rex::kernel::TitleRuntime title(MakeImage());
+  rex::kernel::RecompiledModule title_code("test_code", MakeImage());
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
   CHECK_FALSE(title.Load());
   CHECK_FALSE(title.IsLoaded());
   CHECK(StateOf(title).GetAddressSpace() == nullptr);
@@ -115,7 +119,9 @@ REX_TEST_CASE_METHOD(Title, "load without an entrypoint leaves nothing loaded", 
 REX_TEST_CASE_METHOD(Title, "unload leaves nothing and the title loads again", "[kernel][title]") {
   WriteImage();
   Start();
-  rex::kernel::TitleRuntime title(MakeImage());
+  rex::kernel::RecompiledModule title_code("test_code", MakeImage());
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
   REQUIRE(title.Load());
   rex::xam::CurrentXAM().SetOnlineSchemaAddress(0x1234);
   title.Unload();
@@ -132,7 +138,9 @@ REX_TEST_CASE_METHOD(Title, "unload leaves nothing and the title loads again", "
 REX_TEST_CASE_METHOD(Title, "a loaded title refuses a second load", "[kernel][title]") {
   WriteImage();
   Start();
-  rex::kernel::TitleRuntime title(MakeImage());
+  rex::kernel::RecompiledModule title_code("test_code", MakeImage());
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
   REQUIRE(title.Load());
   CHECK_FALSE(title.Load());
   CHECK(title.IsLoaded());
@@ -142,8 +150,12 @@ REX_TEST_CASE_METHOD(Title, "a second runtime cannot load while the first is loa
                      "[kernel][title][guard]") {
   WriteImage();
   Start();
-  rex::kernel::TitleRuntime first(MakeImage());
-  rex::kernel::TitleRuntime second(MakeImage());
+  rex::kernel::RecompiledModule first_code("test_code", MakeImage());
+  rex::kernel::TitleRuntime first;
+  rex::test::UseImage(first, first_code);
+  rex::kernel::RecompiledModule second_code("test_code", MakeImage());
+  rex::kernel::TitleRuntime second;
+  rex::test::UseImage(second, second_code);
   REQUIRE(first.Load());
   CHECK(REX_RUNTIME() == &first);
 
@@ -163,7 +175,9 @@ REX_TEST_CASE_METHOD(Title, "a second runtime cannot load while the first is loa
 REX_TEST_CASE_METHOD(Title, "a failed load leaves nothing behind", "[kernel][title]") {
   WriteImage();
   Start();
-  rex::kernel::TitleRuntime title(MakeImage());
+  rex::kernel::RecompiledModule title_code("test_code", MakeImage());
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
   REQUIRE(rex::kernel::GetTitlePaths().game_root.Set(folder.path / "missing"));
 
   auto failed = title.Load();
@@ -256,7 +270,9 @@ REX_TEST_CASE_METHOD(Title, "VFS overlays reach the game mount and change only b
   { std::ofstream(first / "one.txt", std::ios::binary) << "one"; }
   { std::ofstream(second / "two.txt", std::ios::binary) << "two"; }
   REQUIRE(rex::kernel::GetTitlePaths().game_vfs_overlay.Set(first));
-  rex::kernel::TitleRuntime title(MakeImage());
+  rex::kernel::RecompiledModule title_code("test_code", MakeImage());
+  rex::kernel::TitleRuntime title;
+  rex::test::UseImage(title, title_code);
   REQUIRE(title.SetVFSOverlays({{second, nullptr}}));
   REQUIRE(title.Load());
   auto& files = *StateOf(title).GetFileSystem();
@@ -361,7 +377,9 @@ REX_TEST_CASE_METHOD(Fixture,
   rex::ppc::PPCImage image = rex::test::MakeTitleImage(kMappings);
   image.code_base = 0x82000000;
   image.call_usage = kUsage;
-  rex::kernel::TitleRuntime runtime(image);
+  rex::kernel::RecompiledModule runtime_code("test_code", image);
+  rex::kernel::TitleRuntime runtime;
+  rex::test::UseImage(runtime, runtime_code);
   REQUIRE(runtime.Load());
 
   const auto usage = StateOf(runtime).GetCallUsage(MappedListed);
@@ -384,7 +402,9 @@ REX_TEST_CASE_METHOD(Fixture, "call usage: a hook is found by its symbol and che
   rex::ppc::PPCImage image = rex::test::MakeTitleImage(kMappings);
   image.code_base = 0x82000000;
   image.call_usage = kUsage;
-  rex::kernel::TitleRuntime runtime(image);
+  rex::kernel::RecompiledModule runtime_code("test_code", image);
+  rex::kernel::TitleRuntime runtime;
+  rex::test::UseImage(runtime, runtime_code);
   REQUIRE(runtime.Load());
 
   const auto narrow = StateOf(runtime).GetCallUsage(LookupNarrow);
@@ -451,7 +471,9 @@ REX_TEST_CASE_METHOD(Fixture, "FindFunction returns the function registered at a
   rex::test::TitleBoot boot(true);
   rex::ppc::PPCImage image = rex::test::MakeTitleImage(kMappings);
   image.code_base = 0x82000000;
-  rex::kernel::TitleRuntime runtime(image);
+  rex::kernel::RecompiledModule runtime_code("test_code", image);
+  rex::kernel::TitleRuntime runtime;
+  rex::test::UseImage(runtime, runtime_code);
   REQUIRE(runtime.Load());
 
   const auto found = runtime.FindFunction(0x82000100);
@@ -465,7 +487,9 @@ REX_TEST_CASE_METHOD(Fixture, "FindFunction fails for an address with no functio
   rex::test::TitleBoot boot(true);
   rex::ppc::PPCImage image = rex::test::MakeTitleImage(kMappings);
   image.code_base = 0x82000000;
-  rex::kernel::TitleRuntime runtime(image);
+  rex::kernel::RecompiledModule runtime_code("test_code", image);
+  rex::kernel::TitleRuntime runtime;
+  rex::test::UseImage(runtime, runtime_code);
   REQUIRE(runtime.Load());
 
   const auto missing = runtime.FindFunction(0x82000200);
@@ -479,7 +503,9 @@ REX_TEST_CASE_METHOD(Fixture, "AllocateThunk gives a host function its own addre
   rex::test::TitleBoot boot(true);
   rex::ppc::PPCImage image = rex::test::MakeTitleImage(kMappings);
   image.code_base = 0x82000000;
-  rex::kernel::TitleRuntime runtime(image);
+  rex::kernel::RecompiledModule runtime_code("test_code", image);
+  rex::kernel::TitleRuntime runtime;
+  rex::test::UseImage(runtime, runtime_code);
   REQUIRE(runtime.Load());
 
   const auto first = runtime.AllocateThunk(Registered);
@@ -497,7 +523,9 @@ REX_TEST_CASE_METHOD(Fixture, "AllocateThunk gives a host function its own addre
 
 REX_TEST_CASE_METHOD(Fixture, "AllocateThunk fails before Load", "[kernel][title]") {
   rex::test::TitleBoot boot(true);
-  rex::kernel::TitleRuntime runtime(rex::test::MakeTitleImage(kMappings));
+  rex::kernel::RecompiledModule runtime_code("test_code", rex::test::MakeTitleImage(kMappings));
+  rex::kernel::TitleRuntime runtime;
+  rex::test::UseImage(runtime, runtime_code);
 
   const auto thunk = runtime.AllocateThunk(Registered);
   REQUIRE_FALSE(thunk);
@@ -507,7 +535,9 @@ REX_TEST_CASE_METHOD(Fixture, "AllocateThunk fails before Load", "[kernel][title
 REX_TEST_CASE_METHOD(Fixture, "GetFileSystem mounts a writable host folder and links a path",
                      "[kernel][title]") {
   rex::test::TitleBoot boot(true);
-  rex::kernel::TitleRuntime runtime(rex::test::MakeTitleImage());
+  rex::kernel::RecompiledModule runtime_code("test_code", rex::test::MakeTitleImage());
+  rex::kernel::TitleRuntime runtime;
+  rex::test::UseImage(runtime, runtime_code);
   REQUIRE(runtime.Load());
   rex::filesystem::IFileSystem& files = runtime.GetFileSystem();
 
@@ -571,12 +601,12 @@ REX_TEST_CASE_METHOD(Fixture, "two runtimes in turn start from the same kernel s
                      "[kernel][kernel_state]") {
   rex::test::TitleBoot boot;
   {
-    rex::kernel::TitleRuntime first{rex::ppc::PPCImage{}};
+    rex::kernel::TitleRuntime first;
     REQUIRE(first.Load());
     StateOf(first).fiber_count = 9;
     first.Unload();
   }
-  rex::kernel::TitleRuntime second{rex::ppc::PPCImage{}};
+  rex::kernel::TitleRuntime second;
   REQUIRE(second.Load());
   CHECK(StateOf(second).fiber_count == 0);
 }
