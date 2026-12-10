@@ -31,6 +31,252 @@
 #include <rex/ppc/image.h>
 #include <rex/utility.h>
 
+#if __has_include("rex_variants.h")
+#include "rex_variants.h"
+#endif
+
+/**
+ * Stringizes a name after macro expansion, as a hook macro that forwards its name does.
+ *
+ * @param name The name.
+ *
+ * @code
+ * REX_DETAIL_EXPAND_TEXT(__imp__CloseHandle)
+ * @endcode
+ */
+#define REX_DETAIL_EXPAND_TEXT(name) #name
+
+/**
+ * Defines the function a hook macro expands to for a kernel export. Every variant shares the
+ * export, and it keeps the plain symbol.
+ *
+ * @param name The export symbol.
+ *
+ * @code
+ * REX_DETAIL_EXPORT_DEFINE(__imp__CloseHandle) { ctx.r3.u64 = 0; }
+ * @endcode
+ */
+#define REX_DETAIL_EXPORT_DEFINE(name) extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(name)
+
+#ifdef REX_VARIANTS
+
+/**
+ * Lists the variant names as a trailing list for REX_DETAIL_HOOK_EACH.
+ *
+ * @param v The variant name.
+ *
+ * @code
+ * REX_VARIANTS(REX_DETAIL_HOOK_LIST)
+ * @endcode
+ */
+#define REX_DETAIL_HOOK_LIST(v) , v
+
+/**
+ * Calls a macro for each of up to 8 variant names.
+ *
+ * @param M The macro, called as M(name, variant).
+ * @param name The function name.
+ * @param first The empty entry that REX_DETAIL_HOOK_LIST leaves in front.
+ *
+ * @code
+ * REX_DETAIL_HOOK_EACH(Macro, ExampleFunction, , global, asia)
+ * @endcode
+ */
+#define REX_DETAIL_HOOK_EACH(M, name, first, ...)                                                 \
+  REX_DETAIL_HOOK_SELECT(__VA_ARGS__, REX_DETAIL_HOOK_E8, REX_DETAIL_HOOK_E7, REX_DETAIL_HOOK_E6, \
+                         REX_DETAIL_HOOK_E5, REX_DETAIL_HOOK_E4, REX_DETAIL_HOOK_E3,              \
+                         REX_DETAIL_HOOK_E2, REX_DETAIL_HOOK_E1, )(M, name, __VA_ARGS__)
+
+/**
+ * Picks the macro that matches the count of variant names.
+ *
+ * @param _1 The first of up to 8 variant names, and the following parameters hold the rest.
+ * @param NAME The macro that matches the count of variant names.
+ *
+ * @code
+ * REX_DETAIL_HOOK_SELECT(a, b, REX_DETAIL_HOOK_E8, REX_DETAIL_HOOK_E7, REX_DETAIL_HOOK_E6,
+ * REX_DETAIL_HOOK_E5, REX_DETAIL_HOOK_E4, REX_DETAIL_HOOK_E3, REX_DETAIL_HOOK_E2,
+ * REX_DETAIL_HOOK_E1, )
+ * @endcode
+ */
+#define REX_DETAIL_HOOK_SELECT(_1, _2, _3, _4, _5, _6, _7, _8, NAME, ...) NAME
+
+/**
+ * Calls a macro for the first variant name and for the rest. REX_DETAIL_HOOK_E1, E2, E3, E4, E5,
+ * E6, E7 and E8 take one to eight variant names, the suffix being the count.
+ *
+ * @param M The macro, called as M(n, a).
+ * @param n The function name.
+ * @param a The variant name.
+ *
+ * @code
+ * REX_DETAIL_HOOK_E2(Macro, ExampleFunction, global, asia)
+ * @endcode
+ */
+#define REX_DETAIL_HOOK_E1(M, n, a) M(n, a)
+#define REX_DETAIL_HOOK_E2(M, n, a, ...) M(n, a) REX_DETAIL_HOOK_E1(M, n, __VA_ARGS__)
+#define REX_DETAIL_HOOK_E3(M, n, a, ...) M(n, a) REX_DETAIL_HOOK_E2(M, n, __VA_ARGS__)
+#define REX_DETAIL_HOOK_E4(M, n, a, ...) M(n, a) REX_DETAIL_HOOK_E3(M, n, __VA_ARGS__)
+#define REX_DETAIL_HOOK_E5(M, n, a, ...) M(n, a) REX_DETAIL_HOOK_E4(M, n, __VA_ARGS__)
+#define REX_DETAIL_HOOK_E6(M, n, a, ...) M(n, a) REX_DETAIL_HOOK_E5(M, n, __VA_ARGS__)
+#define REX_DETAIL_HOOK_E7(M, n, a, ...) M(n, a) REX_DETAIL_HOOK_E6(M, n, __VA_ARGS__)
+#define REX_DETAIL_HOOK_E8(M, n, a, ...) M(n, a) REX_DETAIL_HOOK_E7(M, n, __VA_ARGS__)
+
+/**
+ * Passes the expanded variant list on to REX_DETAIL_HOOK_EACH.
+ *
+ * @param M The macro, called as M(name, variant).
+ * @param name The function name.
+ * @param ... The empty entry that REX_DETAIL_HOOK_LIST leaves in front, then the variant names.
+ *
+ * @code
+ * REX_DETAIL_HOOK_EACH_OF(Macro, ExampleFunction, , global, asia)
+ * @endcode
+ */
+#define REX_DETAIL_HOOK_EACH_OF(M, name, ...) REX_DETAIL_HOOK_EACH(M, name, __VA_ARGS__)
+
+/**
+ * Keeps the link reference of a hook alias. ELF section collection removes an unreferenced static
+ * unless it is retained.
+ *
+ * @code
+ * [[maybe_unused]] REX_DETAIL_HOOK_KEEP static const u8* const guard = &marker;
+ * @endcode
+ */
+#if defined(__ELF__)
+#define REX_DETAIL_HOOK_KEEP __attribute__((used, retain))
+#else
+#define REX_DETAIL_HOOK_KEEP __attribute__((used))
+#endif
+
+#if defined(__APPLE__)
+
+/**
+ * Defines the function that the symbol of one variant resolves to. Mach-O has no alias. The
+ * function jumps to the body. It refers to the marker that a tree emits for each function with a
+ * name in its function table. A variant without that name fails to link.
+ *
+ * @param name The function name the hook replaces.
+ * @param v The variant name.
+ *
+ * @code
+ * REX_DETAIL_HOOK_ALIAS(ExampleFunction, global)
+ * @endcode
+ */
+#define REX_DETAIL_HOOK_ALIAS(name, v)                                                      \
+  extern "C" u8 rex_named_##v##_##name;                                                     \
+  [[maybe_unused]] REX_DETAIL_HOOK_KEEP static const u8* const rex_hook_link_##v##_##name = \
+      &rex_named_##v##_##name;                                                              \
+  extern "C" __attribute__((visibility("hidden"))) REX_FUNC(name##_rex_hook);               \
+  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(v##_##name) {                                 \
+    REX_MUSTTAIL return name##_rex_hook(ctx, base);                                         \
+  }
+#else
+
+/**
+ * Defines the strong alias of the body for one variant. It refers to the marker that a tree emits
+ * for each function with a name in its function table. A variant without that name fails to link.
+ *
+ * @param name The function name the hook replaces.
+ * @param v The variant name.
+ *
+ * @code
+ * REX_DETAIL_HOOK_ALIAS(ExampleFunction, global)
+ * @endcode
+ */
+#define REX_DETAIL_HOOK_ALIAS(name, v)                                                      \
+  extern "C" u8 rex_named_##v##_##name;                                                     \
+  [[maybe_unused]] REX_DETAIL_HOOK_KEEP static const u8* const rex_hook_link_##v##_##name = \
+      &rex_named_##v##_##name;                                                              \
+  extern "C" REX_DETAIL_ENTRY_EXPORT __attribute__((alias(#name "_rex_hook"))) REX_FUNC(v##_##name)
+#endif
+
+/**
+ * Defines the aliases of a hook body, one for each variant, in front of the body.
+ *
+ * @param name The function name the hook replaces.
+ *
+ * @code
+ * REX_DETAIL_HOOK_ALIASES(ExampleFunction)
+ * @endcode
+ */
+#define REX_DETAIL_HOOK_ALIASES(name) \
+  REX_DETAIL_HOOK_EACH_OF(REX_DETAIL_HOOK_ALIAS_ONE, name, REX_VARIANTS(REX_DETAIL_HOOK_LIST))
+
+/**
+ * Defines the alias of one variant and ends it as a statement where the alias is a declaration.
+ *
+ * @param name The function name the hook replaces.
+ * @param v The variant name.
+ *
+ * @code
+ * REX_DETAIL_HOOK_ALIAS_ONE(ExampleFunction, global)
+ * @endcode
+ */
+#if defined(__APPLE__)
+#define REX_DETAIL_HOOK_ALIAS_ONE(name, v) REX_DETAIL_HOOK_ALIAS(name, v)
+#else
+#define REX_DETAIL_HOOK_ALIAS_ONE(name, v) REX_DETAIL_HOOK_ALIAS(name, v);
+#endif
+
+/**
+ * Defines the function a hook macro expands to. The body has a private name, and one alias of it
+ * is defined for each variant.
+ *
+ * @param name The function name the hook replaces.
+ *
+ * @code
+ * REX_DETAIL_HOOK_DEFINE(ExampleFunction) { ctx.r3.u64 = 0; }
+ * @endcode
+ */
+#define REX_DETAIL_HOOK_DEFINE(name) \
+  REX_DETAIL_HOOK_ALIASES(name)      \
+  extern "C" __attribute__((visibility("hidden"))) REX_FUNC(name##_rex_hook)
+
+/**
+ * Declares the plain function that a detour passes to its debug check.
+ *
+ * @param name The function name the hook replaces.
+ *
+ * @code
+ * REX_DETAIL_DETOUR_HOST(ExampleFunction)
+ * @endcode
+ */
+#define REX_DETAIL_DETOUR_HOST(name) REX_EXTERN(name);
+
+#else
+
+#define REX_DETAIL_HOOK_DEFINE(name) extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(name)
+#define REX_DETAIL_DETOUR_HOST(name)
+
+#endif
+
+/**
+ * Defines the body of a hook that calls a native function.
+ *
+ * @param define The macro that defines the function.
+ * @param subroutine The recompiled function symbol.
+ * @param function The native function the hook calls.
+ * @param text The name as a string literal, stringized by the caller.
+ *
+ * @code
+ * REX_DETAIL_HOOK_BODY(REX_DETAIL_HOOK_DEFINE, ExampleFunction, ExampleHook, "ExampleFunction");
+ * @endcode
+ */
+#ifdef REXGLUE_ENABLE_PROFILING
+#include <tracy/Tracy.hpp>
+#define REX_DETAIL_HOOK_BODY(define, subroutine, function, text) \
+  define(subroutine) {                                           \
+    ZoneNamedN(___tracy_hook_zone, text, TracyIsStarted);        \
+    rex::ppc::GuestToHostThunk<function>(ctx, base);             \
+  }
+#else
+#define REX_DETAIL_HOOK_BODY(define, subroutine, function, text) \
+  define(subroutine) {                                           \
+    rex::ppc::GuestToHostThunk<function>(ctx, base);             \
+  }
+#endif
+
 /**
  * Hooks a recompiled function with a native C++ function that takes plain types.
  *
@@ -41,19 +287,8 @@
  * REX_HOOK(ExampleFunction, ExampleHook);
  * @endcode
  */
-#ifdef REXGLUE_ENABLE_PROFILING
-#include <tracy/Tracy.hpp>
-#define REX_HOOK(subroutine, function)                           \
-  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(subroutine) {      \
-    ZoneNamedN(___tracy_hook_zone, #subroutine, TracyIsStarted); \
-    rex::ppc::GuestToHostThunk<function>(ctx, base);             \
-  }
-#else
-#define REX_HOOK(subroutine, function)                      \
-  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(subroutine) { \
-    rex::ppc::GuestToHostThunk<function>(ctx, base);        \
-  }
-#endif
+#define REX_HOOK(subroutine, function) \
+  REX_DETAIL_HOOK_BODY(REX_DETAIL_HOOK_DEFINE, subroutine, function, #subroutine)
 
 /**
  * Defines a raw hook with access to ctx and base.
@@ -66,7 +301,25 @@
  * }
  * @endcode
  */
-#define REX_HOOK_RAW(name) extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(name)
+#define REX_HOOK_RAW(name) REX_DETAIL_HOOK_DEFINE(name)
+
+/**
+ * Defines the body of a stub that logs a warning on the first call and at Dev level on later
+ * calls.
+ *
+ * @param define The macro that defines the function.
+ * @param subroutine The recompiled function symbol.
+ * @param text The name as a string literal, stringized by the caller.
+ *
+ * @code
+ * REX_DETAIL_STUB_BODY(REX_DETAIL_HOOK_DEFINE, ExampleFunction, "ExampleFunction");
+ * @endcode
+ */
+#define REX_DETAIL_STUB_BODY(define, subroutine, text)                        \
+  define(subroutine) {                                                        \
+    static constinit ::std::atomic_flag rex_stub_seen_;                       \
+    ::rex::log::detail::WriteStub(::rex::log::cpu, rex_stub_seen_, text, {}); \
+  }
 
 /**
  * Defines a stub that logs a warning on the first call and at Dev level on later calls.
@@ -77,10 +330,26 @@
  * REX_STUB(ExampleFunction);
  * @endcode
  */
-#define REX_STUB(subroutine)                                                         \
-  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(subroutine) {                          \
-    static constinit ::std::atomic_flag rex_stub_seen_;                              \
-    ::rex::log::detail::WriteStub(::rex::log::cpu, rex_stub_seen_, #subroutine, {}); \
+#define REX_STUB(subroutine) REX_DETAIL_STUB_BODY(REX_DETAIL_HOOK_DEFINE, subroutine, #subroutine)
+
+/**
+ * Defines the body of a stub that logs a message on the first call and at Dev level on later
+ * calls.
+ *
+ * @param define The macro that defines the function.
+ * @param subroutine The recompiled function symbol.
+ * @param msg The message logged with the stub.
+ * @param text The name as a string literal, stringized by the caller.
+ *
+ * @code
+ * REX_DETAIL_STUB_LOG_BODY(REX_DETAIL_HOOK_DEFINE, ExampleFunction, "skips the save",
+ * "ExampleFunction");
+ * @endcode
+ */
+#define REX_DETAIL_STUB_LOG_BODY(define, subroutine, msg, text)                \
+  define(subroutine) {                                                         \
+    static constinit ::std::atomic_flag rex_stub_seen_;                        \
+    ::rex::log::detail::WriteStub(::rex::log::cpu, rex_stub_seen_, text, msg); \
   }
 
 /**
@@ -93,10 +362,28 @@
  * REX_STUB_LOG(ExampleFunction, "skips the save");
  * @endcode
  */
-#define REX_STUB_LOG(subroutine, msg)                                                 \
-  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(subroutine) {                           \
-    static constinit ::std::atomic_flag rex_stub_seen_;                               \
-    ::rex::log::detail::WriteStub(::rex::log::cpu, rex_stub_seen_, #subroutine, msg); \
+#define REX_STUB_LOG(subroutine, msg) \
+  REX_DETAIL_STUB_LOG_BODY(REX_DETAIL_HOOK_DEFINE, subroutine, msg, #subroutine)
+
+/**
+ * Defines the body of a stub that returns a fixed value in r3 and logs it like REX_STUB.
+ *
+ * @param define The macro that defines the function.
+ * @param subroutine The recompiled function symbol.
+ * @param value The value returned in r3.
+ * @param text The name as a string literal, stringized by the caller.
+ *
+ * @code
+ * REX_DETAIL_STUB_RETURN_BODY(REX_DETAIL_HOOK_DEFINE, ExampleFunction, 0, "ExampleFunction");
+ * @endcode
+ */
+#define REX_DETAIL_STUB_RETURN_BODY(define, subroutine, value, text)              \
+  define(subroutine) {                                                            \
+    static constinit ::std::atomic_flag rex_stub_seen_;                           \
+    const auto rex_stub_value_ = (value);                                         \
+    ::rex::log::detail::WriteStubValue(::rex::log::cpu, rex_stub_seen_, text,     \
+                                       static_cast<::rex::u32>(rex_stub_value_)); \
+    ctx.r3.u64 = rex_stub_value_;                                                 \
   }
 
 /**
@@ -109,14 +396,8 @@
  * REX_STUB_RETURN(ExampleFunction, 0);
  * @endcode
  */
-#define REX_STUB_RETURN(subroutine, value)                                           \
-  extern "C" REX_DETAIL_ENTRY_EXPORT REX_FUNC(subroutine) {                          \
-    static constinit ::std::atomic_flag rex_stub_seen_;                              \
-    const auto rex_stub_value_ = (value);                                            \
-    ::rex::log::detail::WriteStubValue(::rex::log::cpu, rex_stub_seen_, #subroutine, \
-                                       static_cast<::rex::u32>(rex_stub_value_));    \
-    ctx.r3.u64 = rex_stub_value_;                                                    \
-  }
+#define REX_STUB_RETURN(subroutine, value) \
+  REX_DETAIL_STUB_RETURN_BODY(REX_DETAIL_HOOK_DEFINE, subroutine, value, #subroutine)
 
 /**
  * Defines a hook whose symbol a kernel export table links against.
@@ -128,7 +409,8 @@
  * REX_EXPORT(__imp__CloseHandle, rex::xam::CloseHandle_shim)
  * @endcode
  */
-#define REX_EXPORT(name, function) REX_HOOK(name, function)
+#define REX_EXPORT(name, function) \
+  REX_DETAIL_HOOK_BODY(REX_DETAIL_EXPORT_DEFINE, name, function, REX_DETAIL_EXPAND_TEXT(name))
 
 /**
  * Defines a stub whose symbol a kernel export table links against.
@@ -139,7 +421,8 @@
  * REX_EXPORT_STUB(__imp__AniBlockOnAnimation);
  * @endcode
  */
-#define REX_EXPORT_STUB(name) REX_STUB(name)
+#define REX_EXPORT_STUB(name) \
+  REX_DETAIL_STUB_BODY(REX_DETAIL_EXPORT_DEFINE, name, REX_DETAIL_EXPAND_TEXT(name))
 
 /**
  * Defines a stub that returns a fixed value and whose symbol a kernel export table links against.
@@ -151,7 +434,8 @@
  * REX_EXPORT_STUB_RETURN(__imp__DmRegisterCommandProcessorEx, 0);
  * @endcode
  */
-#define REX_EXPORT_STUB_RETURN(name, value) REX_STUB_RETURN(name, value)
+#define REX_EXPORT_STUB_RETURN(name, value) \
+  REX_DETAIL_STUB_RETURN_BODY(REX_DETAIL_EXPORT_DEFINE, name, value, REX_DETAIL_EXPAND_TEXT(name))
 
 /**
  * Declares a typed callable import of a recompiled function, with internal linkage so it cannot
@@ -522,6 +806,7 @@ __attribute__((noinline)) void RunDetour(PPCContext& ctx, u8* base, const char* 
     static inline const rex::ppc::DetourOriginal<Ret params> original{__imp__##name}; \
     static Ret Body params;                                                           \
   };                                                                                  \
+  REX_DETAIL_DETOUR_HOST(name)                                                        \
   REX_HOOK_RAW(name) {                                                                \
     REX_DETAIL_DETOUR_ZONE(name)                                                      \
     rex::ppc::RunDetour<&name##_rex_detour::Body>(ctx, base, #name, name);            \

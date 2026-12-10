@@ -12,6 +12,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <span>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +24,7 @@
 
 #include <rex/types.h>
 #include <rex/platform.h>
+#include <rex/ppc/recompiled_code.h>
 
 struct PPCFuncMapping;
 
@@ -111,6 +113,16 @@ struct PPCImage {
   std::array<u8, 0x14> section_digest{};
   /** Set by codegen to the variant name of this tree, null for a project with one variant. */
   const char* variant = nullptr;
+  /** Set by codegen with variant tables to the functions of this tree in slot order. */
+  PPCFunc* const* slot_functions = nullptr;
+  /** Set by codegen with variant tables to the slots that host calls by name go through. */
+  std::atomic<PPCFunc*>* slots = nullptr;
+  /** Set by codegen with variant tables to the functions that call through each slot. */
+  PPCFunc* const* slot_callers = nullptr;
+  /** Set by codegen with variant tables to the count of slots, and of entries in slot_functions. */
+  u32 slot_count = 0;
+  /** Set by codegen with variant tables to the function that every slot holds before Load. */
+  PPCFunc* unbound_call = nullptr;
 };
 
 /** An embedded metadata asset found by path. */

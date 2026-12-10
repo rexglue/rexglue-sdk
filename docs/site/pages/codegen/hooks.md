@@ -18,6 +18,8 @@ Every generated function has two symbols. The body is `__imp__name`, and `name` 
 
 Guest code calls `name`, in direct calls and in indirect calls through the [function table](generated-code.md#function-table). When your code defines `name`, the linker uses your definition in place of the weak one. Every call then reaches your hook, and your hook can call the original as `__imp__name`.
 
+In a project with [variants](variants.md), each tree has its own pair of symbols, and the hook macros define your hook for every variant. See [Hooks and Host Code](variants.md#hooks-and-host-code).
+
 !!! note "Hooks go in an object library"
     A hook built into a static library is never called, and the build gives no error. The linker takes an object file out of a static library only to resolve an undefined symbol, and the weak `name` from the generated code has defined it. Build hook sources as an `OBJECT` library. The `CMakeLists.txt` that `rexglue init` writes builds `src/foobar_hooks.cpp` into the object library `foobar_common`.
 

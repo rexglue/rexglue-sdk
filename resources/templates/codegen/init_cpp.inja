@@ -2,6 +2,7 @@
 // DO NOT EDIT - this file is auto-generated
 
 #include "{{ init_include }}"{% if has_variant %}
+#include "{{ project }}_slots.h"
 #include <rex/kernel/recompiled_module.h>{% endif %}
 
 {% if has_dll_modules and not is_dll %}
@@ -32,7 +33,12 @@ const rex::ppc::PPCImage {{ image_name }} = {
     .recompiled_code = [] { return REX_RECOMPILED_CODE(); },
     .call_usage = {{ call_usage_name }},
     .section_digest = {{ section_digest }},{% if has_variant %}
-    .variant = "{{ variant }}",{% endif %}
+    .variant = "{{ variant }}",
+    .slot_functions = {{ variant }}_kSlotFunctions,
+    .slots = {{ project }}_kSlots,
+    .slot_callers = {{ project }}_kSlotCallers,
+    .slot_count = {{ variant }}_kSlotCount,
+    .unbound_call = {{ project }}_UnboundCall,{% endif %}
 };
 {% if not is_dll %}
 

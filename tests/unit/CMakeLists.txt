@@ -193,6 +193,7 @@ add_executable(
   ppc/fpscr_flush_test.cpp
   ppc/vscr_register_test.cpp
   ppc/detour_test.cpp
+  ppc/unbound_call_test.cpp
   ppc/hook_shapes_test.cpp
   ppc/kernel_hooks_test.cpp
   ppc/midasm_macro_test.cpp
@@ -278,6 +279,7 @@ add_executable(
   codegen/output_partition_test.cpp
   codegen/output_stamp_test.cpp
   codegen/project_recompiler_test.cpp
+  codegen/variant_project_test.cpp
   codegen/seh_scope_test.cpp
   codegen/shim_config_test.cpp
   codegen/mmio_analysis_test.cpp
@@ -292,6 +294,7 @@ target_sources(
   unit_tests
   PRIVATE ${PROJECT_SOURCE_DIR}/src/gpu/xenos/null/null_command_processor.cpp
           ${PROJECT_SOURCE_DIR}/tests/code_image.cpp
+          ${PROJECT_SOURCE_DIR}/tests/variant_project.cpp
           ${PROJECT_SOURCE_DIR}/tests/object_app.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/null/null_xenos_graphics_driver.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/vulkan/tessellation_glsl.cpp
@@ -592,6 +595,139 @@ add_test(
 set_tests_properties(
   "unit.compile: midasm generated hooks run against their bodies" PROPERTIES RESOURCE_LOCK
                                                                              nested_build
+)
+set(_variants_dir ${CMAKE_CURRENT_BINARY_DIR}/variants_generated)
+set(_variants_sources ${_variants_dir}/generated/demo_variants.cpp
+                      ${_variants_dir}/generated/demo_slots.cpp
+)
+foreach (_variant IN ITEMS global asia)
+  foreach (_file IN ITEMS demo_init.cpp demo_register.cpp demo_recomp.0.cpp demo_slots.cpp)
+    list(APPEND _variants_sources ${_variants_dir}/generated/${_variant}/${_file})
+  endforeach ()
+endforeach ()
+set_source_files_properties(${_variants_sources} PROPERTIES GENERATED TRUE)
+add_library(variants-generated-code OBJECT EXCLUDE_FROM_ALL ${_variants_sources})
+target_include_directories(variants-generated-code PRIVATE ${_variants_dir}/generated)
+target_link_libraries(variants-generated-code PRIVATE rexkernel)
+if (WIN32)
+  target_compile_options(variants-generated-code PRIVATE -fasync-exceptions)
+else ()
+  target_compile_options(variants-generated-code PRIVATE -fasynchronous-unwind-tables)
+endif ()
+add_executable(
+  variants-generated-tests EXCLUDE_FROM_ALL
+  test_memory.cpp ppc/variants_generated/variants_tests.cpp
+  ppc/variants_generated/variants_hooks.cpp $<TARGET_OBJECTS:variants-generated-code>
+)
+add_executable(
+  variants-missing-function EXCLUDE_FROM_ALL
+  ppc/variants_generated/missing_hook.cpp ppc/variants_generated/variants_hooks.cpp
+  $<TARGET_OBJECTS:variants-generated-code>
+)
+add_executable(
+  variants-missing-sub-function EXCLUDE_FROM_ALL
+  ppc/variants_generated/missing_sub_hook.cpp ppc/variants_generated/variants_hooks.cpp
+  $<TARGET_OBJECTS:variants-generated-code>
+)
+# Sets the include folders, libraries and options of a test that links a generated variant tree.
+function (rex_variants_test_target _target _generated)
+  rexglue_link_host_allocator(${_target})
+  target_include_directories(
+    ${_target} PRIVATE ${_generated} ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tests
+                       ${PROJECT_SOURCE_DIR}/thirdparty ${CMAKE_CURRENT_SOURCE_DIR}
+  )
+  target_link_libraries(
+    ${_target}
+    PRIVATE rexcodegen
+            rexkernel
+            rexapp
+            rexppc
+            excrypt
+            simde
+            rexbase
+            Catch2::Catch2WithMain
+  )
+  target_compile_options(
+    ${_target} PRIVATE -UTRACY_ENABLE -UREXGLUE_ENABLE_PROFILING -UREXGLUE_ENABLE_PERF_COUNTERS
+  )
+  set_target_properties(
+    ${_target}
+    PROPERTIES EXPORT_COMPILE_COMMANDS OFF
+               REXGLUE_BUILT_BY_TEST ON
+               RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexkernel>
+  )
+  if (UNIX AND NOT APPLE)
+    rexglue_set_rpath(${_target} "$ORIGIN")
+  endif ()
+endfunction ()
+
+foreach (_target IN ITEMS variants-generated-tests variants-missing-function
+                          variants-missing-sub-function
+)
+  rex_variants_test_target(${_target} ${_variants_dir}/generated)
+endforeach ()
+set_target_properties(
+  variants-generated-code PROPERTIES EXPORT_COMPILE_COMMANDS OFF REXGLUE_BUILT_BY_TEST ON
+)
+set(_single_dir ${CMAKE_CURRENT_BINARY_DIR}/variants_single)
+set(_single_sources ${_single_dir}/generated/demo_variants.cpp
+                    ${_single_dir}/generated/demo_slots.cpp
+)
+foreach (_file IN ITEMS demo_init.cpp demo_register.cpp demo_recomp.0.cpp demo_slots.cpp)
+  list(APPEND _single_sources ${_single_dir}/generated/global/${_file})
+endforeach ()
+set_source_files_properties(${_single_sources} PROPERTIES GENERATED TRUE)
+add_library(variants-single-code OBJECT EXCLUDE_FROM_ALL ${_single_sources})
+target_include_directories(variants-single-code PRIVATE ${_single_dir}/generated)
+target_link_libraries(variants-single-code PRIVATE rexkernel)
+if (WIN32)
+  target_compile_options(variants-single-code PRIVATE -fasync-exceptions)
+else ()
+  target_compile_options(variants-single-code PRIVATE -fasynchronous-unwind-tables)
+endif ()
+add_executable(
+  variants-single-tests EXCLUDE_FROM_ALL ppc/variants_generated/single_tests.cpp
+                                         $<TARGET_OBJECTS:variants-single-code>
+)
+rex_variants_test_target(variants-single-tests ${_single_dir}/generated)
+set_target_properties(
+  variants-single-code PROPERTIES EXPORT_COMPILE_COMMANDS OFF REXGLUE_BUILT_BY_TEST ON
+)
+
+target_compile_definitions(variants-generated-tests PRIVATE REX_TEST_REAL_MODULES)
+add_dependencies(
+  variants-generated-tests
+  rexfilesystem
+  rexapu
+  rexhid
+  rexui
+  rexgpu
+  rexxam
+  rexxbdm
+)
+add_test(
+  NAME "unit.compile: variants generated code runs against hooks"
+  COMMAND
+    ${CMAKE_COMMAND} -DUNIT_TESTS=$<TARGET_FILE:unit_tests>
+    -DUNIT_TESTS_DIR=$<TARGET_FILE_DIR:unit_tests> -DPROJECT_DIR=${_variants_dir}
+    -DBUILD_DIR=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG>
+    -DTESTS=$<TARGET_FILE:variants-generated-tests> -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/ppc/variants_generated/build_variants.cmake
+)
+set_tests_properties(
+  "unit.compile: variants generated code runs against hooks" PROPERTIES RESOURCE_LOCK nested_build
+)
+add_test(
+  NAME "unit.compile: a manifest with one variant table links and runs a hook"
+  COMMAND
+    ${CMAKE_COMMAND} -DUNIT_TESTS=$<TARGET_FILE:unit_tests>
+    -DUNIT_TESTS_DIR=$<TARGET_FILE_DIR:unit_tests> -DPROJECT_DIR=${_single_dir}
+    -DBUILD_DIR=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG> -DTESTS=$<TARGET_FILE:variants-single-tests>
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/ppc/variants_generated/build_single.cmake
+)
+set_tests_properties(
+  "unit.compile: a manifest with one variant table links and runs a hook" PROPERTIES RESOURCE_LOCK
+                                                                                     nested_build
 )
 set(_midasm_fail_cases
     "type_mismatch|register type does not fit its parameter"

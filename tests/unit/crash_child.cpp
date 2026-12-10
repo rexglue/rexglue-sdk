@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -270,6 +271,27 @@ int RunStackPushEmptyBytes() {
   return 0;
 }
 
+/** Stands for the unbound call function that codegen writes, which tail calls the report. */
+void CrashChildUnbound(PPCContext& ctx, u8* base) {
+  REX_MUSTTAIL return rex::ppc::ReportUnboundCall(ctx, base);
+}
+
+/** Stands for the host function that a slot call comes from. The barrier prevents a tail call. */
+__attribute__((noinline)) void CrashChildUnboundCaller(PPCContext& ctx, u8* base) {
+  CrashChildUnbound(ctx, base);
+  asm volatile("" ::: "memory");
+}
+
+int RunUnboundCall() {
+  PPCContext ctx{};
+  ctx.lr = 0x82001234;
+  std::printf("caller 0x%llx\n", static_cast<unsigned long long>(
+                                     reinterpret_cast<std::uintptr_t>(&CrashChildUnboundCaller)));
+  std::fflush(stdout);
+  CrashChildUnboundCaller(ctx, nullptr);
+  return 0;
+}
+
 int RunDetourSkipsOriginal() {
   PPCContext ctx{};
   ctx.r1.u32 = 0x800;
@@ -454,6 +476,8 @@ int Run(std::string_view mode) {
     return RunStackPushPastLimit();
   } else if (mode == "stack-push-empty-bytes") {
     return RunStackPushEmptyBytes();
+  } else if (mode == "unbound-call") {
+    return RunUnboundCall();
   } else if (mode == "detour-skips-original") {
     return RunDetourSkipsOriginal();
   } else if (mode == "detour-leaves-frame-open") {

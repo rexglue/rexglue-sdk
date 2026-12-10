@@ -55,4 +55,11 @@ void UnimplementedInstruction(const char* opcode) {
   throw std::runtime_error(std::string("Unimplemented PPC instruction: ") + opcode);
 }
 
+void ReportUnboundCall(PPCContext& ctx, u8* /*base*/) {
+  REXCPU_FATAL(
+      "A guest function was called by name before Load, from guest address {:08X} and host "
+      "address {}",
+      ctx.lr, __builtin_return_address(0));
+}
+
 }  // namespace rex::ppc

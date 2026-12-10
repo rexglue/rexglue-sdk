@@ -3,6 +3,7 @@
 #pragma once
 
 #include "{{ project }}_pch.h"
+#include "{{ project }}_funcs.h"
 #include <span>
 
 #include <rex/kernel/recompiled_module.h>

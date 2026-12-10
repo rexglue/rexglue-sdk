@@ -327,6 +327,12 @@ std::optional<ppc::PPCCallUsage> TitleState::GetCallUsage(PPCFunc* host) const {
   if (func_mappings_ == nullptr || call_usage_ == nullptr || host == nullptr) {
     return std::nullopt;
   }
+  for (u32 i = 0; i < slot_count_ && slot_callers_ != nullptr; ++i) {
+    if (slot_callers_[i] == host) {
+      host = slots_[i].load(std::memory_order_relaxed);
+      break;
+    }
+  }
   for (const PPCFuncMapping* mapping = func_mappings_; mapping->address != 0; ++mapping) {
     if (mapping->host != host) {
       continue;
@@ -347,6 +353,16 @@ Result<void> TitleState::InstallImage() {
   codegen_flags_ = image_info.codegen_flags;
   func_mappings_ = image_info.func_mappings;
   call_usage_ = image_info.call_usage;
+  slots_ = image_info.slots;
+  slot_callers_ = image_info.slot_callers;
+  slot_count_ = image_info.slot_count;
+  unbound_call_ =
+      image_info.unbound_call != nullptr ? image_info.unbound_call : &ppc::ReportUnboundCall;
+  if (slots_ != nullptr && image_info.slot_functions != nullptr) {
+    for (u32 i = 0; i < slot_count_; ++i) {
+      slots_[i].store(image_info.slot_functions[i], std::memory_order_relaxed);
+    }
+  }
   if (image_info.recompiled_code) {
     function_dispatcher_->AddRecompiledCode(image_info.recompiled_code());
   }
@@ -502,6 +518,14 @@ void TitleState::Shutdown() {
   image_ = nullptr;
   func_mappings_ = nullptr;
   call_usage_ = nullptr;
+  if (slots_ != nullptr) {
+    for (u32 i = 0; i < slot_count_; ++i) {
+      slots_[i].store(unbound_call_, std::memory_order_relaxed);
+    }
+  }
+  slots_ = nullptr;
+  slot_callers_ = nullptr;
+  slot_count_ = 0;
   codegen_flags_ = {};
 }
 

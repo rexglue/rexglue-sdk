@@ -54,6 +54,17 @@ REX_PPC_API std::jmp_buf& GetJumpBuffer(u32 address);
 
 /** Throws for an instruction that codegen does not translate. */
 [[noreturn]] REX_PPC_API void UnimplementedInstruction(const char* opcode);
+
+/**
+ * Logs that a guest function was called by name before Load, with the guest address and the host
+ * address of the caller, and stops the process. In a project with variants, every slot holds the
+ * generated <project>_UnboundCall until Load installs the selected variant, and that function tail
+ * calls this one.
+ *
+ * @param ctx The register file of the caller. Its lr holds the return address.
+ * @param base The guest memory base, not used.
+ */
+REX_PPC_API void ReportUnboundCall(PPCContext& ctx, u8* base);
 }  // namespace rex::ppc
 
 /**

@@ -487,6 +487,10 @@ class TitleState : public ITitleExit,
   ppc::PPCCodegenFlags codegen_flags_{};
   const PPCFuncMapping* func_mappings_ = nullptr;
   const ppc::PPCCallUsage* call_usage_ = nullptr;
+  std::atomic<PPCFunc*>* slots_ = nullptr;
+  PPCFunc* const* slot_callers_ = nullptr;
+  u32 slot_count_ = 0;
+  PPCFunc* unbound_call_ = nullptr;
   bool setup_complete_ = false;
   bool attached_ = false;
 
