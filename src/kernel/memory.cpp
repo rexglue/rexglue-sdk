@@ -2301,8 +2301,6 @@ bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool 
   if (!GetSystemPageRange(virtual_address, length, &system_page_first, &system_page_last)) {
     return false;
   }
-  u32 block_index_first = system_page_first >> 6;
-  u32 block_index_last = system_page_last >> 6;
 
   const bool any_watched = AnySystemPageFlag(&SystemPageFlagsBlock::notify_on_invalidation,
                                              system_page_first, system_page_last);
@@ -2354,11 +2352,18 @@ bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool 
     REX_ASSERT(unwatch_first <= unwatch_last);
     system_page_first = unwatch_first / system_page_size_;
     system_page_last = unwatch_last / system_page_size_;
-    block_index_first = system_page_first >> 6;
-    block_index_last = system_page_last >> 6;
   }
 
-  if (unprotect && any_watched) {
+  UnwatchSystemPagesLocked(system_page_first, system_page_last, unprotect && any_watched);
+
+  return any_watched;
+}
+
+void PhysicalHeap::UnwatchSystemPagesLocked(u32 system_page_first, u32 system_page_last,
+                                            bool unprotect) {
+  const u32 block_index_first = system_page_first >> 6;
+  const u32 block_index_last = system_page_last >> 6;
+  if (unprotect) {
     u8* protect_base = membase_ + heap_base_;
     u32 unprotect_system_page_first = UINT32_MAX;
     for (u32 i = system_page_first; i <= system_page_last; ++i) {
@@ -2409,7 +2414,17 @@ bool PhysicalHeap::TriggerCallbacksLocked(u32 virtual_address, u32 length, bool 
     system_page_flags_[i].notify_on_invalidation &= mask;
     system_page_flags_[i].notify_on_write_enable &= mask;
   }
+}
 
+bool PhysicalHeap::UnwatchLocked(u32 virtual_address, u32 length) {
+  u32 system_page_first;
+  u32 system_page_last;
+  if (!GetSystemPageRange(virtual_address, length, &system_page_first, &system_page_last)) {
+    return false;
+  }
+  const bool any_watched = AnySystemPageFlag(&SystemPageFlagsBlock::notify_on_invalidation,
+                                             system_page_first, system_page_last);
+  UnwatchSystemPagesLocked(system_page_first, system_page_last, any_watched);
   return any_watched;
 }
 
