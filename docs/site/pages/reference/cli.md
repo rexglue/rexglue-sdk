@@ -102,7 +102,7 @@ The limits bound the analysis passes and the size of the output files.
 3. Writes the files of each analyzed binary. A file whose content is unchanged keeps its time stamp. Codegen removes the generated files that the run no longer writes.
 4. Writes the stamp files.
     - `codegen.stamp`, in each output folder, holds the fingerprint of the inputs of that binary and the list of its files. Step 1 reads it.
-    - `codegen.build.stamp`, in the entrypoint folder, holds the fingerprints of all binaries. It is the output file of the build rule.
+    - `codegen.build.stamp` holds the fingerprints of all binaries. It is in the entrypoint folder, or in the top level output folder of a manifest with [variants](manifest.md#variants). It is the output file of the build rule.
     - With `--depfile PATH`, the inputs of the run are written to that file in make syntax, as dependencies of `codegen.build.stamp`. The project build passes a file in the build folder.
 5. Scans the `src` folder next to the manifest, and lists each file and line that includes a header that this run removed.
 6. Writes the SDK version into `[project].sdk_version` and logs a summary, such as:

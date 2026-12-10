@@ -82,6 +82,9 @@ namespace rex::kernel {
 struct ImageQuery {
   /** Section digest of the game executable, all 0 when it is missing or has none. */
   std::array<u8, 0x14> section_digest{};
+  /** The text of the error that stopped the read of the digest, empty when it worked or the file is
+   * missing. */
+  std::string digest_error;
 };
 
 /** Returns the recompiled code that Load loads for a game. */

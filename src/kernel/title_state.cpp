@@ -569,6 +569,15 @@ Result<void> TitleState::LoadXEXImage(const std::string_view module_path) {
   }
 
   SetExecutableModule(handle);
+  XEXOptExecutionInfo* execution_info = nullptr;
+  module->OptHeader(kXEXHeaderExecutionInfo, &execution_info);
+  const u32 media_id = execution_info ? static_cast<u32>(execution_info->media_id) : 0;
+  const u32 disc_number = execution_info ? execution_info->disc_number : 0;
+  const u32 disc_count = execution_info ? execution_info->disc_count : 0;
+  if (image_ != nullptr && image_->GetImage().variant != nullptr) {
+    REXSYS_INFO("Variant {}, media ID {:08X}, disc {} of {}", image_->GetImage().variant, media_id,
+                disc_number, disc_count);
+  }
   REXSYS_DEBUG("  XEX image loaded successfully");
   return Ok();
 }
@@ -741,6 +750,7 @@ Result<void> TitleState::Load() {
         }
       }
     }
+    query.digest_error = digest_error;
     auto selected = selector_(query);
     if (!selected) {
       return fail(

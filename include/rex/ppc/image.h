@@ -154,7 +154,7 @@ struct PPCImage {
   /** Set by codegen to the section digest of the executable it was built from. All 0 when it has
    * none. */
   std::array<u8, 0x14> section_digest{};
-  /** Set by codegen to the variant name of this tree, null for a project with one variant. */
+  /** Set by codegen to the variant name of this tree, null for a project without variant tables. */
   const char* variant = nullptr;
   /** Set by codegen with variant tables to the functions of this tree in slot order. */
   PPCFunc* const* slot_functions = nullptr;

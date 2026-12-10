@@ -11,6 +11,7 @@
 #pragma once
 
 #include <memory>
+#include <span>
 #include <string_view>
 
 #include <rex/app/app.h>
@@ -35,7 +36,7 @@ namespace rex::app {
  * An app that runs a title. REX_TITLE_APP calls Init, LaunchTitle, Run and Shutdown in order. A
  * project with an installer or a launcher uses REX_TITLE_APP_MAIN, calling RunFrame until it is
  * ready to launch. LaunchTitle and UnloadTitle may run any number of times, each launch from a
- * fresh mapping. When the title exits on its own the app asks the player to restart it or exit, or
+ * fresh mapping. When the title exits on its own the app asks the user to restart it or exit, or
  * shuts down when headless. Every step and hook runs on the UI thread that called Init.
  */
 class REX_APP_API TitleApp : public App {
@@ -46,6 +47,16 @@ class REX_APP_API TitleApp : public App {
    * static storage duration. The first Load adds it to the module group.
    */
   TitleApp(std::string_view app_name, kernel::RecompiledModule& code);
+
+  /**
+   * @param app_name The app name.
+   * @param variants The recompiled module of each variant of the title, such as
+   * GetRecompiledModules returns. The app keeps the span. The span and the modules must have static
+   * storage duration. Load selects the module whose section digest equals the one of the
+   * game executable and adds it to the module group. A later Load of another variant fails.
+   * Restart the app to switch.
+   */
+  TitleApp(std::string_view app_name, std::span<kernel::RecompiledModule* const> variants);
   ~TitleApp() override;
 
   /**
@@ -133,6 +144,7 @@ class REX_APP_API TitleApp : public App {
   void RestartTitle();
 
  private:
+  void InstallImageSelector();
   struct State;
   std::unique_ptr<State> state_;
 };

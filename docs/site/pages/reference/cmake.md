@@ -90,7 +90,7 @@ Connects a project to codegen. The project's `CMakeLists.txt` calls it after it 
 | Argument | Meaning |
 |---|---|
 | `<name>` | The project name. The manifest must be `<name>_manifest.toml` in the project folder. |
-| `OUTPUT_DIR` | The output folder of the entrypoint, relative to the project folder. It must be the `out_directory_path` of `[entrypoint]` in the manifest, which is `generated/<name of the XEX>` in a project made by `rexglue init`. The default is `generated`. |
+| `OUTPUT_DIR` | The output folder of the entrypoint, relative to the project folder. It must be the `out_directory_path` of `[entrypoint]` in the manifest. In a project made by `rexglue init` that is `generated/<name of the XEX>`. In a manifest with [variants](manifest.md#variants), it is the top level `out_directory_path`. The default is `generated`. |
 
 On a fresh clone the generated files do not exist. The first build runs codegen, which writes `sources.cmake`. That file is a configure dependency, and CMake generates the build files again before the generated sources compile.
 
@@ -254,7 +254,7 @@ Defines a custom target that runs `rexglue codegen`. `rexglue_project` calls it 
 |---|---|
 | `<target>` | The custom target. |
 | `MANIFEST` | Points to the [project manifest](manifest.md). |
-| `OUTPUT_DIR` | Points to the entrypoint output folder, which contains `codegen.build.stamp` and `sources.cmake`. |
+| `OUTPUT_DIR` | Points to the output folder that [`rexglue_project`](#rexglue_project) documents. It contains `codegen.build.stamp` and `sources.cmake`. |
 | `WORKING_DIRECTORY` | Sets the folder the tool runs in. |
 | `TOOL` | Gives the command that runs the tool, such as `$<TARGET_FILE:rex::rexglue>`. |
 | `MAX_FILE_SIZE` | Passed as `--max_file_size_bytes`. |
@@ -387,7 +387,7 @@ A project made with an earlier SDK includes `generated/rexglue.cmake`. The SDK n
     rexglue_project(foobar OUTPUT_DIR generated/default)
     ```
 
-The `REXSDK_DIR` branch builds the SDK from a source folder. Leave it out when the project only uses an installed SDK. `OUTPUT_DIR` is the `out_directory_path` of `[entrypoint]` in the manifest, `generated/<name of the XEX>` for a project made by `init`. Nothing under the output folder needs a place in version control.
+The `REXSDK_DIR` branch builds the SDK from a source folder. Leave it out when the project only uses an installed SDK. `OUTPUT_DIR` is the output folder that [`rexglue_project`](#rexglue_project) documents. Nothing under the output folder needs a place in version control.
 
 A project that includes `generated/rexglue.cmake` stops at configure with an error that gives both edits, with the project's name and output folder filled in. A leftover `generated/rexglue.cmake` that `CMakeLists.txt` no longer includes does nothing.
 

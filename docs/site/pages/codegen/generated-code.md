@@ -56,6 +56,7 @@ The top level folder holds the files that every variant shares:
 | `foobar_addresses.h` | Declares the names of the `[addresses]` tables, set from the selected variant. Written only when the variants have such tables. |
 | `rex_variants.h` | Lists the variants for the hook macros. |
 | `sources.cmake` | Lists the `.cpp` files of every tree and of the top level folder. |
+| `codegen.build.stamp` | Marks the last codegen run of every variant for the build. |
 
 Codegen logs each named function that one variant has and another lacks. See [Variants](variants.md) for how a project uses them.
 

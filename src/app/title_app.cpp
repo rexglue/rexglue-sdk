@@ -3,8 +3,11 @@
  */
 
 #include <rex/app/title_app.h>
+#include <rex/assert.h>
 #include <rex/exit_code.h>
 
+#include <algorithm>
+#include <array>
 #include <filesystem>
 #include <format>
 #include <string>
@@ -85,11 +88,13 @@ std::string ExitMessage(rex::kernel::TitleExitReason reason) {
 }  // namespace
 
 struct TitleApp::State {
-  explicit State(rex::kernel::RecompiledModule& module) : code(module) {}
+  explicit State(rex::kernel::RecompiledModule& module) : single{&module}, variants(single) {}
+  explicit State(std::span<rex::kernel::RecompiledModule* const> modules) : variants(modules) {}
 
   rex::kernel::TitleRuntime runtime;
-  rex::kernel::RecompiledModule& code;
-  bool code_added = false;
+  std::array<rex::kernel::RecompiledModule*, 1> single{};
+  std::span<rex::kernel::RecompiledModule* const> variants;
+  rex::kernel::RecompiledModule* added = nullptr;
   ScopeGuard exit_guard;
   ScopeGuard stopped_guard;
   bool com_initialized = false;
@@ -99,26 +104,81 @@ struct TitleApp::State {
 
 TitleApp::TitleApp(std::string_view app_name, kernel::RecompiledModule& code)
     : App(app_name), state_(std::make_unique<State>(code)) {
-  std::ignore = state_->runtime.SetImageSelector(
-      [this](const kernel::ImageQuery&) -> Result<kernel::IRecompiledImage*> {
-        if (!state_->code_added) {
-          IInterfaceFactory* controls = FindControlFactory();
-          if (!controls) {
-            return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,
-                                                  "the app is not running");
-          }
-          IModuleLoader* loader = controls->Get<IModuleLoader>();
-          if (!loader) {
-            return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,
-                                                  "the app serves no module loader");
-          }
-          if (auto added = loader->Add(state_->code); !added) {
-            return std::unexpected(added.error());
-          }
-          state_->code_added = true;
+  InstallImageSelector();
+}
+
+TitleApp::TitleApp(std::string_view app_name, std::span<kernel::RecompiledModule* const> variants)
+    : App(app_name), state_(std::make_unique<State>(variants)) {
+  REX_ASSERT(!variants.empty(), "TitleApp needs at least one recompiled module");
+  InstallImageSelector();
+}
+
+void TitleApp::InstallImageSelector() {
+  std::ignore = state_->runtime.SetImageSelector([this](const kernel::ImageQuery& query)
+                                                     -> Result<kernel::IRecompiledImage*> {
+    const auto name_of = [](const kernel::RecompiledModule& module) {
+      const char* variant = module.GetImage().variant;
+      return variant != nullptr ? std::string(variant) : std::string(module.GetName());
+    };
+    if (state_->variants.empty()) {
+      return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,
+                                            "TitleApp has no recompiled module");
+    }
+    kernel::RecompiledModule* selected = state_->variants.front();
+    if (state_->variants.size() > 1) {
+      const auto fail = [](std::string message) {
+        return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime, std::move(message));
+      };
+      const auto is_zero =
+          std::ranges::all_of(query.section_digest, [](u8 byte) { return byte == 0; });
+      if (!query.digest_error.empty()) {
+        return fail(std::format("the variant cannot be selected, {}", query.digest_error));
+      }
+      if (is_zero) {
+        return fail(
+            "the variant cannot be selected, the game executable is missing or has no "
+            "section digest");
+      }
+      selected = nullptr;
+      for (kernel::RecompiledModule* module : state_->variants) {
+        if (module->GetImage().section_digest == query.section_digest) {
+          selected = module;
+          break;
         }
-        return static_cast<kernel::IRecompiledImage*>(&state_->code);
-      });
+      }
+      if (selected == nullptr) {
+        std::string listed;
+        for (kernel::RecompiledModule* module : state_->variants) {
+          listed += std::format("{}{} ({})", listed.empty() ? "" : ", ", name_of(*module),
+                                rex::ppc::FormatSectionDigest(module->GetImage().section_digest));
+        }
+        return fail(std::format("no variant has the section digest {}, the variants are {}",
+                                rex::ppc::FormatSectionDigest(query.section_digest), listed));
+      }
+      if (state_->added != nullptr && state_->added != selected) {
+        return fail(std::format(
+            "variant {} cannot load, variant {} was selected earlier in this process, restart "
+            "the app to switch",
+            name_of(*selected), name_of(*state_->added)));
+      }
+    }
+    if (state_->added == nullptr) {
+      IInterfaceFactory* controls = FindControlFactory();
+      if (!controls) {
+        return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime, "the app is not running");
+      }
+      IModuleLoader* loader = controls->Get<IModuleLoader>();
+      if (!loader) {
+        return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,
+                                              "the app serves no module loader");
+      }
+      if (auto added = loader->Add(*selected); !added) {
+        return std::unexpected(added.error());
+      }
+      state_->added = selected;
+    }
+    return static_cast<kernel::IRecompiledImage*>(selected);
+  });
   state_->com_initialized = ::rex::app::detail::InitializeCOM();
 }
 

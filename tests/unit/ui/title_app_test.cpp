@@ -19,6 +19,7 @@
 #include <mutex>
 #include <chrono>
 #include <filesystem>
+#include <array>
 #include <fstream>
 #include <functional>
 #include <span>
@@ -30,6 +31,7 @@
 #include <rex/app/app.h>
 #include <rex/path_settings.h>
 #include <rex/cli.h>
+#include <rex/logging/logger.h>
 #include <rex/platform/thread.h>
 #include <rex/app_info.h>
 #include <rex/platform/sync.h>
@@ -408,6 +410,24 @@ class StepApp : public rex::test::ObjectApp<rex::app::TitleApp> {
 
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::span<const std::string>{})); }
 
+  /** What the game folder holds, a readable executable, one that cannot be read, or none. */
+  enum class Game : rex::u8 { kReadable, kUnreadable, kMissing };
+
+  StepApp(std::span<rex::kernel::RecompiledModule* const> variants,
+          const std::array<rex::u8, 0x14>& digest, Game game = Game::kReadable)
+      : ObjectApp("title_steps", variants) {
+    if (game == Game::kReadable) {
+      rex::test::WriteTitle(folder_.path / "game", digest);
+    } else if (game == Game::kUnreadable) {
+      std::filesystem::create_directories(folder_.path / "game");
+      std::ofstream(folder_.path / "game" / "default.xex") << "not an executable";
+    } else {
+      std::filesystem::create_directories(folder_.path / "game");
+    }
+  }
+
+  std::filesystem::path GetGameRoot() const { return folder_.path / "game"; }
+
   void Restart() { RestartTitle(); }
 
  protected:
@@ -664,6 +684,10 @@ class CountedCode final : public rex::kernel::RecompiledModule {
 
   rex::Result<void> AttachTitle(rex::kernel::TitleRuntime&) override {
     ++attaches;
+    if (fail_attaches > 0) {
+      --fail_attaches;
+      return rex::Err(rex::ErrorCategory::kRuntime, "attach refused");
+    }
     return rex::Ok();
   }
 
@@ -674,6 +698,7 @@ class CountedCode final : public rex::kernel::RecompiledModule {
 
   rex::i32 inits = 0;
   rex::i32 fail_inits = 0;
+  rex::i32 fail_attaches = 0;
   rex::i32 shutdowns = 0;
   rex::i32 attaches = 0;
   rex::i32 detaches = 0;
@@ -740,5 +765,141 @@ REX_TEST_CASE_METHOD(StepFixture, "TitleApp adds its recompiled module again aft
   REQUIRE(app.LaunchTitle());
   CHECK(code.inits == 2);
   REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  app.Shutdown();
+}
+
+namespace {
+
+std::array<rex::u8, 0x14> DigestOf(rex::u8 byte) {
+  std::array<rex::u8, 0x14> digest{};
+  digest.fill(byte);
+  return digest;
+}
+
+rex::ppc::PPCImage VariantImage(const char* name, rex::u8 digest) {
+  rex::ppc::PPCImage image = rex::test::MakeTitleImage(rex::test::kDelayingEntry, DigestOf(digest));
+  image.variant = name;
+  return image;
+}
+
+/** Two variants that differ in their section digest. */
+struct TwoVariants {
+  CountedCode first{VariantImage("alpha", 0x11)};
+  CountedCode second{VariantImage("beta", 0x22)};
+  std::array<rex::kernel::RecompiledModule*, 2> modules{&first, &second};
+};
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(StepFixture, "TitleApp selects the variant whose digest matches", "[ui]") {
+  TwoVariants variants;
+  StepApp app(variants.modules, DigestOf(0x22));
+  REQUIRE(app.Start());
+  REQUIRE(app.LaunchTitle());
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  CHECK(variants.first.inits == 0);
+  CHECK(variants.second.inits == 1);
+  CHECK(variants.second.attaches == 1);
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "Load logs the variant with the disc fields of the executable",
+                     "[ui]") {
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  TwoVariants variants;
+  StepApp app(variants.modules, DigestOf(0x22));
+  REQUIRE(app.Start());
+  REQUIRE(app.LaunchTitle());
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  CHECK(app.Shutdown() == 0);
+  sink_guard.Reset();
+  std::vector<rex::log::CapturedMessage> entries;
+  sink.CopySince(0, entries);
+  CHECK(std::ranges::any_of(entries, [](const rex::log::CapturedMessage& entry) {
+    return entry.text.contains("Variant beta, media ID ") && entry.text.contains(", disc 0 of 0");
+  }));
+}
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "TitleApp refuses an image that matches no variant and lists the variants",
+                     "[ui]") {
+  StartupBoxScope scope;
+  TwoVariants variants;
+  StepApp app(variants.modules, DigestOf(0x33));
+  REQUIRE(app.Start());
+  const auto launched = app.LaunchTitle();
+  REQUIRE_FALSE(launched);
+  const std::string message = launched.error().message;
+  CHECK(message.contains("no variant has the section digest " + std::string(40, '3')));
+  CHECK(message.contains("the variants are alpha (" + std::string(40, '1') + "), beta (" +
+                         std::string(40, '2') + ")"));
+  CHECK(variants.first.inits == 0);
+  CHECK(variants.second.inits == 0);
+  app.Shutdown();
+}
+
+REX_TEST_CASE_METHOD(
+    StepFixture,
+    "TitleApp with several variants refuses a game executable whose digest cannot be read",
+    "[ui]") {
+  StartupBoxScope scope;
+  for (const auto game : {StepApp::Game::kUnreadable, StepApp::Game::kMissing}) {
+    TwoVariants variants;
+    StepApp app(variants.modules, DigestOf(0x11), game);
+    REQUIRE(app.Start());
+    const auto launched = app.LaunchTitle();
+    REQUIRE_FALSE(launched);
+    INFO(launched.error().message);
+    CHECK(launched.error().message.contains("the variant cannot be selected, "));
+    if (game == StepApp::Game::kMissing) {
+      CHECK(launched.error().message.contains(
+          "the game executable is missing or has no section digest"));
+    }
+    CHECK(variants.first.inits == 0);
+    CHECK(variants.second.inits == 0);
+    app.Shutdown();
+  }
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "TitleApp refuses a second Load of another variant", "[ui]") {
+  StartupBoxScope scope;
+  TwoVariants variants;
+  StepApp app(variants.modules, DigestOf(0x11));
+  REQUIRE(app.Start());
+  REQUIRE(app.LaunchTitle());
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  app.UnloadTitle();
+  rex::test::WriteTitle(app.GetGameRoot(), DigestOf(0x22));
+  const auto other = app.LaunchTitle();
+  REQUIRE_FALSE(other);
+  CHECK(other.error().message.contains(
+      "variant beta cannot load, variant alpha was selected earlier in this process, restart the "
+      "app to switch"));
+  CHECK(variants.second.inits == 0);
+  rex::test::WriteTitle(app.GetGameRoot(), DigestOf(0x11));
+  REQUIRE(app.LaunchTitle());
+  CHECK(variants.first.inits == 1);
+  app.Shutdown();
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "TitleApp refuses another variant after a Load that failed",
+                     "[ui]") {
+  StartupBoxScope scope;
+  TwoVariants variants;
+  variants.first.fail_attaches = 1;
+  StepApp app(variants.modules, DigestOf(0x11));
+  REQUIRE(app.Start());
+  const auto failed = app.LaunchTitle();
+  REQUIRE_FALSE(failed);
+  CHECK(failed.error().message.contains("attach refused"));
+  CHECK(variants.first.attaches == 1);
+  rex::test::WriteTitle(app.GetGameRoot(), DigestOf(0x22));
+  const auto other = app.LaunchTitle();
+  REQUIRE_FALSE(other);
+  CHECK(other.error().message.contains(
+      "variant beta cannot load, variant alpha was selected earlier in this process, restart the "
+      "app to switch"));
+  CHECK(variants.second.inits == 0);
   app.Shutdown();
 }
