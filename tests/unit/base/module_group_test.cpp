@@ -12,6 +12,7 @@
 
 #include <catch2/benchmark/catch_benchmark.hpp>
 
+#include <algorithm>
 #include <format>
 #include <memory>
 #include <span>
@@ -671,6 +672,93 @@ REX_TEST_CASE("an interface a module answers without listing is never found", "[
   REQUIRE(group.Connect());
   CHECK(group.Find(IExample::kInterface.name, IExample::kInterface.version) == nullptr);
   CHECK(group.FindAll(IExample::kInterface.name, IExample::kInterface.version).empty());
+  group.Disconnect();
+}
+
+/** Serves IExample and reports what lookups find while it connects, inits and disconnects. */
+class WatchedModule final : public rex::IModule, public IExample {
+ public:
+  WatchedModule(rex::ModuleGroup& group, FakeModule& other) : group_(group), other_(other) {}
+
+  std::string_view GetName() const override { return "watched"; }
+  std::span<const rex::InterfaceType> GetServedInterfaces() const override {
+    static constexpr rex::InterfaceType kServed[] = {IExample::kInterface};
+    return kServed;
+  }
+  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
+  void Disconnect() override { found_at_disconnect = FoundByGroup(); }
+  rex::Result<void> Init() override {
+    found_by_group_in_init = FoundByGroup();
+    found_by_other_in_init = FoundByOther();
+    if (fail_init) {
+      return rex::Err(rex::ErrorCategory::kModule, "refused init");
+    }
+    return {};
+  }
+  void Shutdown() override {}
+  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
+    return rex::FindModuleInterface<IExample>(*this, name, version);
+  }
+  int GetValue() const override { return 77; }
+
+  bool Serves(const std::vector<IExample*>& found) const {
+    return std::ranges::find(found, static_cast<const IExample*>(this)) != found.end();
+  }
+  bool FoundByGroup() const {
+    const IExample* self = this;
+    return group_.Find(IExample::kInterface.name, IExample::kInterface.version) ==
+               static_cast<const rex::IInterface*>(self) ||
+           group_.GetPrivateFactory().Find(IExample::kInterface.name,
+                                           IExample::kInterface.version) ==
+               static_cast<const rex::IInterface*>(self) ||
+           Serves(group_.FindAll<IExample>());
+  }
+  bool FoundByOther() const {
+    rex::IInterfaceFactory* factory = other_.kept;
+    return factory->Get<IExample>() == this || Serves(factory->FindAll<IExample>());
+  }
+
+  bool fail_init = false;
+  bool found_by_group_in_init = true;
+  bool found_by_other_in_init = true;
+  bool found_at_disconnect = true;
+
+ private:
+  rex::ModuleGroup& group_;
+  FakeModule& other_;
+};
+
+REX_TEST_CASE("A lookup in a running group does not return a module before its Init returns",
+              "[base]") {
+  Events events;
+  FakeModule early("early", events);
+  rex::ModuleGroup group;
+  WatchedModule late(group, early);
+  REQUIRE(group.Add(early));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  REQUIRE(group.Add(late));
+  CHECK_FALSE(late.found_by_group_in_init);
+  CHECK_FALSE(late.found_by_other_in_init);
+  CHECK(late.FoundByGroup());
+  CHECK(late.FoundByOther());
+  group.Disconnect();
+}
+
+REX_TEST_CASE("A lookup does not return a module whose Init failed", "[base]") {
+  Events events;
+  FakeModule early("early", events);
+  rex::ModuleGroup group;
+  WatchedModule late(group, early);
+  late.fail_init = true;
+  REQUIRE(group.Add(early));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  CHECK_FALSE(group.Add(late));
+  CHECK_FALSE(late.found_by_group_in_init);
+  CHECK_FALSE(late.found_at_disconnect);
+  CHECK_FALSE(late.FoundByGroup());
+  CHECK_FALSE(late.FoundByOther());
   group.Disconnect();
 }
 

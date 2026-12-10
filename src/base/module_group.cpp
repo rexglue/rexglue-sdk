@@ -36,6 +36,11 @@ struct Entry {
   std::unique_ptr<IInterfaceFactory> factory;
   std::atomic<bool> connected = false;
   std::atomic<bool> inited = false;
+  /**
+   * True for an entry added to a group that is running, from the add until its Init returns Ok.
+   * Lookups of other modules skip such an entry.
+   */
+  std::atomic<bool> hidden = false;
 };
 
 struct Served {
@@ -94,6 +99,9 @@ struct ModuleGroup::State {
   std::unique_ptr<IInterfaceFactory> private_factory;
   bool connected = false;
   bool inited = false;
+
+  /** Hides an entry that joins a running group. Call under the exclusive lock. */
+  void HideIfRunning(Entry& entry) const { entry.hidden = connected && inited; }
 
   void StopEntry(Entry& entry) const {
     if (observer) {
@@ -260,6 +268,9 @@ struct ModuleGroup::State {
   auto EachBefore(size_t limit) const {
     return [this, limit](auto&& visit) {
       for (size_t i = 0; i < limit && i < entries.size(); ++i) {
+        if (entries[i]->hidden) {
+          continue;
+        }
         if (visit(*entries[i])) {
           return;
         }
@@ -280,7 +291,7 @@ struct ModuleGroup::State {
           }
           continue;
         }
-        if (open && !other->connected) {
+        if (other->hidden || (open && !other->connected)) {
           continue;
         }
         if (visit(*other)) {
@@ -463,6 +474,7 @@ struct ModuleGroup::State {
                                         started.error().message)));
     }
     entry.inited = true;
+    entry.hidden = false;
     if (observer) {
       observer(*entry.module, true);
     }
@@ -625,6 +637,7 @@ Result<void> ModuleGroup::Add(IModule& module) {
   size_t index = 0;
   {
     std::unique_lock lock(state_->mutex);
+    state_->HideIfRunning(*entry);
     state_->entries.push_back(std::move(entry));
     state_->RebuildPrivate();
     index = state_->entries.size() - 1;
@@ -739,6 +752,7 @@ Result<void> ModuleGroup::Load(std::string_view module_name) {
   size_t index = 0;
   {
     std::unique_lock lock(state_->mutex);
+    state_->HideIfRunning(*entry);
     state_->entries.push_back(std::move(entry));
     state_->RebuildPrivate();
     index = state_->entries.size() - 1;
