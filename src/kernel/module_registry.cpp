@@ -609,12 +609,12 @@ void ModuleRegistry::UnloadUserModule(X_HANDLE module_handle, bool call_entry) {
 
 void ModuleRegistry::RegisterRecompiledModule(const char* pe_name, const char* guest_path,
                                               const char* shared_lib_name) {
-  RecompiledModule info;
+  RecompiledLibrary info;
   info.pe_name = pe_name ? pe_name : "";
   info.guest_path = guest_path ? rex::string::NormalizeGuestPath(guest_path) : "";
   info.shared_lib_name = shared_lib_name ? shared_lib_name : "";
 
-  std::optional<RecompiledModule> duplicate;
+  std::optional<RecompiledLibrary> duplicate;
   {
     std::lock_guard lock(recompiled_mutex_);
     for (const auto& existing : recompiled_modules_) {
@@ -644,7 +644,7 @@ void ModuleRegistry::AddImportCandidate(std::string_view path) {
   import_candidates_.emplace_back(path);
 }
 
-std::optional<ModuleRegistry::RecompiledModule> ModuleRegistry::FindRecompiledModule(
+std::optional<ModuleRegistry::RecompiledLibrary> ModuleRegistry::FindRecompiledModule(
     std::string_view guest_path) {
   std::lock_guard lock(recompiled_mutex_);
   auto normalized = rex::string::NormalizeGuestPath(guest_path);

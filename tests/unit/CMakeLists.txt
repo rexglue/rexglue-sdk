@@ -236,6 +236,7 @@ add_executable(
   kernel/xma_decoder_test.cpp
   kernel/title_context_test.cpp
   kernel/recompiled_module_test.cpp
+  kernel/image_module_test.cpp
   ui/bind_test.cpp
   ui/console_model_test.cpp
   ui/imgui_dialog_test.cpp

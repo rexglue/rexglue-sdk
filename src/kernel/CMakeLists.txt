@@ -69,6 +69,7 @@ endforeach ()
 
 set(REXKERNEL_SOURCES
     title_runtime.cpp
+    recompiled_module.cpp
     rexkernel_module.cpp
     elf_module.cpp
     map_parser.cpp
