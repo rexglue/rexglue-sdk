@@ -59,6 +59,16 @@ std::vector<std::string> SplitFields(const std::string& line) {
   return fields;
 }
 
+/**
+ * Registers the counters the other tests of this file add, so they still find a slot when the
+ * full table test runs first.
+ */
+void RegisterSharedTestCounters() {
+  REQUIRE(RegisterCounter("test_counter_same"));
+  REQUIRE(RegisterCounter("test_counter_accumulator"));
+  REQUIRE(RegisterCounter("test_counter_gauge", CounterType::kGauge));
+}
+
 void WriteFrames(int count) {
   for (int i = 0; i < count; ++i) {
     rex::platform::ResetFrameCounters();
@@ -107,6 +117,7 @@ REX_TEST_CASE("A frame snapshot zeroes accumulators and keeps gauges", "[base][p
 
 REX_TEST_CASE("A full counter table refuses a new name and still finds the others",
               "[base][perf]") {
+  RegisterSharedTestCounters();
   static std::deque<std::string> names;
   size_t registered = 0;
   for (; registered < rex::platform::kMaxCounters; ++registered) {
