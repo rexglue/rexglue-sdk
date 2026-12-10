@@ -20,6 +20,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/kernel/heap.h>
 #include <rex/memory/virtual_memory.h>
+#include <rex/utility.h>
 
 #include "kernel/physical_heap_observer.h"
 #include "test_memory.h"
@@ -40,9 +41,9 @@ constexpr auto kCallTimeout = std::chrono::seconds(10);
 constexpr auto kHeldWindow = std::chrono::milliseconds(200);
 
 struct CompetingCall {
-  explicit CompetingCall(std::move_only_function<bool()> competing) : call(std::move(competing)) {}
+  explicit CompetingCall(rex::MoveOnlyFunction<bool()> competing) : call(std::move(competing)) {}
 
-  std::move_only_function<bool()> call;
+  rex::MoveOnlyFunction<bool()> call;
   std::future<bool> done;
   u32 starts = 0;
   bool finished_in_window = false;
