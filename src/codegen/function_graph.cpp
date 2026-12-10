@@ -62,6 +62,24 @@ FunctionNode::FunctionNode(u32 base, u32 size, FunctionAuthority authority)
   name_ = buf;
 }
 
+std::string DefinedName(std::string_view variant, std::string_view name) {
+  return variant.empty() ? std::string(name) : std::format("{}_{}", variant, name);
+}
+
+std::string FunctionNode::GetSymbol(std::string_view variant) const {
+  return external_name_ ? name_ : DefinedName(variant, name_);
+}
+
+std::string FunctionNode::GetDefinedSymbol(const EmitContext& ctx) const {
+  if (GetBase() == ctx.entry_point) {
+    return DefinedName(ctx.config.variant, "xstart");
+  }
+  if (!name_.empty()) {
+    return GetSymbol(ctx.config.variant);
+  }
+  return DefinedName(ctx.config.variant, std::format("sub_{:08X}", GetBase()));
+}
+
 void FunctionNode::Discover(std::vector<Block> blocks,
                             std::vector<rex::codegen::detail::Instruction*> instructions,
                             std::set<u32> labels) {
@@ -407,14 +425,7 @@ std::string FunctionNode::EmitCpp(const EmitContext& ctx) const {
   if (GetBlocks().empty()) {
     REXCG_WARN("Function 0x{:08X} has no blocks, generating stub", GetBase());
 
-    std::string name;
-    if (GetBase() == ctx.entry_point) {
-      name = "xstart";
-    } else if (!name_.empty()) {
-      name = name_;
-    } else {
-      name = std::format("sub_{:08X}", GetBase());
-    }
+    const std::string name = GetDefinedSymbol(ctx);
 
     EmitPrintln(out, "// STUB: Function at 0x{:08X} has no discovered code blocks", GetBase());
     EmitPrintln(out, "DEFINE_REX_FUNC({}) {{", name);
@@ -547,14 +558,7 @@ std::string FunctionNode::EmitCpp(const EmitContext& ctx) const {
     }
   }
 
-  std::string name;
-  if (GetBase() == ctx.entry_point) {
-    name = "xstart";
-  } else if (!name_.empty()) {
-    name = name_;
-  } else {
-    name = std::format("sub_{:08X}", GetBase());
-  }
+  const std::string name = GetDefinedSymbol(ctx);
 
   EmitPrintln(out, "DEFINE_REX_FUNC({}) {{", name);
   EmitPrintln(out, "\tREX_FUNC_PROLOGUE();");
@@ -763,17 +767,19 @@ std::string FunctionNode::EmitCpp(const EmitContext& ctx) const {
     for (auto it = seh_info->scopes.rbegin(); it != seh_info->scopes.rend(); ++it) {
       const auto& scope = *it;
       if (scope.filter == 0 && scope.handler != 0) {
-        ctx.Reference(std::format("sub_{:08X}", scope.handler));
-        EmitPrintln(body, "\t\t\tsub_{:08X}(ctx, base);  // __finally handler", scope.handler);
+        const std::string handler =
+            DefinedName(ctx.config.variant, std::format("sub_{:08X}", scope.handler));
+        ctx.Reference(handler);
+        EmitPrintln(body, "\t\t\t{}(ctx, base);  // __finally handler", handler);
       }
     }
 
     for (u32 restore_helper : seh_info->restore_helpers) {
       auto* restore_fn = ctx.graph.GetFunction(restore_helper);
       if (restore_fn && !restore_fn->GetName().empty()) {
-        ctx.Reference(restore_fn->GetName());
-        EmitPrintln(body, "\t\t\t{}(ctx, base);  // Restore caller registers",
-                    restore_fn->GetName());
+        const std::string restore_name = restore_fn->GetSymbol(ctx.config.variant);
+        ctx.Reference(restore_name);
+        EmitPrintln(body, "\t\t\t{}(ctx, base);  // Restore caller registers", restore_name);
       }
     }
 

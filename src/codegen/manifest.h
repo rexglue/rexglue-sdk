@@ -45,6 +45,21 @@ struct BinaryConfig {
  */
 std::string CanonicalizeModuleGuestPath(std::string_view path, std::string_view project_name = {});
 
+/** One variant of the title, such as a regional release, with its own binary and tree. */
+struct VariantConfig {
+  VariantConfig() = default;
+  VariantConfig(const VariantConfig&) = default;
+  VariantConfig& operator=(const VariantConfig&) = default;
+  VariantConfig(VariantConfig&&) noexcept(false) = default;
+  VariantConfig& operator=(VariantConfig&&) noexcept(false) = default;
+  ~VariantConfig() = default;
+
+  std::string name;    /**< Identifier from the `[variant.<name>]` table. */
+  BinaryConfig binary; /**< Settings of the `entrypoint` table of the variant. */
+  std::optional<std::string>
+      game_root; /**< Game asset root of the variant, relative to the manifest. */
+};
+
 struct ManifestConfig {
   ManifestConfig() = default;
   ManifestConfig(const ManifestConfig&) = default;
@@ -61,12 +76,21 @@ struct ManifestConfig {
   std::filesystem::path manifest_dir;    /**< Base for relative paths in the manifest. */
   std::vector<std::string> warnings;     /**< Unread or mistyped `[project]` keys. */
   /**
-   * Top level keys other than `project`, `entrypoint` and `modules`. Address keyed entries stay
-   * here until the images load, then go to the binary containing the address.
+   * Top level keys other than `project`, `entrypoint`, `modules` and `variant`. Address keyed
+   * entries stay here until the images load, then go to the binary containing the address.
    */
   RecompilerConfig shared;
-  BinaryConfig entrypoint;
-  std::vector<BinaryConfig> modules; /**< In file order. */
+  BinaryConfig entrypoint;             /**< Unused when the manifest has variants. */
+  std::vector<BinaryConfig> modules;   /**< In file order, empty when the manifest has variants. */
+  std::vector<VariantConfig> variants; /**< In file order, empty for a project with one binary. */
+
+  /**
+   * Returns the folder of the generated files, relative to the manifest folder. A project with
+   * variants writes one tree in a subfolder of it for each variant.
+   */
+  const std::string& GetOutDirectory() const {
+    return variants.empty() ? entrypoint.recompiler.out_directory_path : shared.out_directory_path;
+  }
 
   /**
    * Loads a manifest TOML file.

@@ -42,7 +42,7 @@ Digest DigestFrom(rex::u8 first) {
 std::string HexOf(const Digest& digest) {
   std::string text;
   for (const rex::u8 byte : digest) {
-    text += std::format("{:02x}", byte);
+    text += std::format("{:02X}", byte);
   }
   return text;
 }

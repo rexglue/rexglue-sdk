@@ -10,8 +10,10 @@
 
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "codegen_context.h"
@@ -74,6 +76,28 @@ class ProjectRecompiler {
   const std::vector<std::string>& GetSkippedModules() const { return skipped_modules_; }
 
  private:
+  /** What a variant tree run hands to the run of the shared files. */
+  struct TreeRun {
+    /** The name and section digest of each tree written before this one. */
+    std::vector<std::pair<std::string, std::array<u8, 0x14>>> seen;
+    std::array<u8, 0x14> digest{};
+    std::vector<std::string> fingerprints;
+    std::vector<std::filesystem::path> inputs;
+  };
+
+  /**
+   * Generates one tree from the manifest as it stands. A project with variants runs it once for
+   * each variant, on a manifest that holds only that variant.
+   *
+   * @param variant The variant of the tree, empty for a project with one binary.
+   * @param tree_run Receives what the shared files need, or null for a project with one binary.
+   */
+  [[nodiscard]] Result<void> RunTree(const ProjectRecompilerOptions& opts, std::string_view variant,
+                                     TreeRun* tree_run);
+
+  /** Generates the trees of a project with variants, then the files they share. */
+  [[nodiscard]] Result<void> RunVariants(const ProjectRecompilerOptions& opts);
+
   ManifestConfig manifest_;
   std::vector<std::string> deleted_files_;
   std::vector<std::string> written_files_;

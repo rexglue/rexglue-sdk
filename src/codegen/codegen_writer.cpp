@@ -8,6 +8,7 @@
 #include <iterator>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -19,6 +20,7 @@
 #include <inja/inja.hpp>
 
 #include "call_usage.h"
+#include "variant_info.h"
 #include "function_graph.h"
 #include "output_partition.h"
 #include "template_registry.h"
@@ -47,20 +49,26 @@ nlohmann::json BuildTemplateData(const rex::codegen::CodegenContext& ctx,
     }
   }
 
+  const std::string& variant = cfg.variant;
   nlohmann::json functions_json = nlohmann::json::array();
   for (const auto* fn : functions) {
-    std::string func_name;
+    std::string plain_name;
+    bool defined = true;
 
     auto shim_it = shim_by_addr.find(fn->GetBase());
     if (shim_it != shim_by_addr.end()) {
-      func_name = shim_it->second;
+      plain_name = shim_it->second;
+      defined = false;
     } else if (fn->GetBase() == ctx.GetAnalysisState().entry_point) {
-      func_name = "xstart";
+      plain_name = "xstart";
     } else if (!fn->GetName().empty()) {
-      func_name = fn->GetName();
+      plain_name = fn->GetName();
+      defined = !fn->HasExternalName();
     } else {
-      func_name = std::format("sub_{:08X}", fn->GetBase());
+      plain_name = std::format("sub_{:08X}", fn->GetBase());
     }
+    const std::string func_name =
+        defined ? rex::codegen::DefinedName(variant, plain_name) : plain_name;
 
     const auto& module_imports = ctx.GetAnalysisState().module_imports;
     const auto module_import = module_imports.find(fn->GetBase());
@@ -175,6 +183,8 @@ bool IsPrefixedGeneratedName(std::string_view filename) {
   return false;
 }
 
+}  // namespace
+
 bool IsGeneratedOutputName(std::string_view filename, std::string_view project_name) {
   auto dot = filename.rfind('.');
   if (dot == std::string_view::npos)
@@ -197,8 +207,6 @@ bool IsGeneratedOutputName(std::string_view filename, std::string_view project_n
   project_prefix += '_';
   return filename.starts_with(project_prefix) || IsPrefixedGeneratedName(filename);
 }
-
-}  // namespace
 
 constexpr size_t kOutputBufferReserveSize = size_t{32} * 1024 * 1024;
 
@@ -251,6 +259,30 @@ nlohmann::json BuildMMIOReport(const std::vector<MMIOReportSite>& sites) {
     }
   }
   return report;
+}
+
+/**
+ * Lists the names the tree defines, sorted. A name is a function with a name beyond its address,
+ * and the entry point as xstart. Kernel exports, shims and save and restore helpers are left out.
+ */
+std::vector<std::string> ListNamedFunctions(
+    std::span<const FunctionNode* const> functions,
+    const std::unordered_map<u32, std::string>& shim_by_addr, u32 entry_point) {
+  std::vector<std::string> names;
+  for (const FunctionNode* fn : functions) {
+    if (shim_by_addr.contains(fn->GetBase()) || fn->HasExternalName() || fn->GetMillicode()) {
+      continue;
+    }
+    if (fn->GetBase() == entry_point) {
+      names.emplace_back("xstart");
+    } else if (!fn->GetName().empty() &&
+               fn->GetName() != std::format("sub_{:08X}", fn->GetBase())) {
+      names.push_back(fn->GetName());
+    }
+  }
+  std::ranges::sort(names);
+  names.erase(std::ranges::unique(names).begin(), names.end());
+  return names;
 }
 
 }  // namespace
@@ -310,6 +342,7 @@ bool CodegenWriter::Write(bool force, u32 threads) {
     shim_by_addr[addr] = shim_name;
     if (auto* node = GetGraph().GetFunction(addr)) {
       node->SetName(std::move(shim_name));
+      node->SetExternalName();
     } else {
       REXCG_WARN("[shim] {} at 0x{:08X} has no function, skipped", name, addr);
     }
@@ -321,19 +354,45 @@ bool CodegenWriter::Write(bool force, u32 threads) {
   if (!GetConfig().template_dir.empty())
     registry.LoadOverrides(ctx_.GetConfigDir() / GetConfig().template_dir);
 
+  const std::string& variant = GetConfig().variant;
   auto tmpl_data = BuildTemplateData(ctx_, functions, shim_by_addr);
+  const std::string prefix = variant.empty() ? std::string() : variant + "_";
+  tmpl_data["variant"] = variant;
+  tmpl_data["has_variant"] = !variant.empty();
+  tmpl_data["image_name"] = prefix + "kPPCImageConfig";
+  tmpl_data["func_mappings_name"] = prefix + "kPPCFuncMappings";
+  tmpl_data["call_usage_name"] = prefix + "kPPCCallUsage";
+  tmpl_data["module_accessor"] = prefix + "GetRecompiledModule";
+  tmpl_data["module_name"] = variant.empty() ? project_name : project_name + "-" + variant;
+  tmpl_data["register_function"] =
+      variant.empty() ? std::format("{}_RegisterFunctions", project_name)
+                      : std::format("{}_{}_RegisterFunctions", project_name, variant);
+  tmpl_data["init_include"] =
+      variant.empty() ? project_name + "_init.h" : project_name + "_funcs.h";
 
-  REXCG_TRACE("Recompile: generating {}_pch.h", project_name);
-  out_ = RenderWithJSON(registry, "codegen/pch_h", tmpl_data);
-  QueueOutput(std::format("{}_pch.h", project_name));
+  if (variant.empty()) {
+    REXCG_TRACE("Recompile: generating {}_pch.h", project_name);
+    out_ = RenderWithJSON(registry, "codegen/pch_h", tmpl_data);
+    QueueOutput(std::format("{}_pch.h", project_name));
+  } else {
+    REXCG_TRACE("Recompile: generating {}_image.h", project_name);
+    out_ = RenderWithJSON(registry, "codegen/image_h", tmpl_data);
+    QueueOutput(std::format("{}_image.h", project_name));
+  }
 
   REXCG_TRACE("Recompile: generating {}_funcs.h", project_name);
   out_ = RenderWithJSON(registry, "codegen/funcs_h", tmpl_data);
   QueueOutput(std::format("{}_funcs.h", project_name));
 
-  REXCG_TRACE("Recompile: generating {}_init.h", project_name);
-  out_ = RenderWithJSON(registry, "codegen/init_h", tmpl_data);
-  QueueOutput(std::format("{}_init.h", project_name));
+  if (variant.empty()) {
+    REXCG_TRACE("Recompile: generating {}_init.h", project_name);
+    out_ = RenderWithJSON(registry, "codegen/init_h", tmpl_data);
+    QueueOutput(std::format("{}_init.h", project_name));
+    if (!ctx_.IsDLLModule()) {
+      out_ = RenderWithJSON(registry, "codegen/rex_variants_h", nlohmann::json{{"count", 1}});
+      QueueOutput(kVariantsHeaderName);
+    }
+  }
 
   REXCG_TRACE("Recompile: generating {}_init.cpp", project_name);
   out_ = RenderWithJSON(registry, "codegen/init_cpp", tmpl_data);
@@ -344,6 +403,7 @@ bool CodegenWriter::Write(bool force, u32 threads) {
   out_ = RenderWithJSON(registry, "codegen/register_cpp", tmpl_data);
   QueueOutput(std::format("{}_register.cpp", project_name));
 
+  const std::vector<const FunctionNode*> all_functions = functions;
   std::erase_if(functions, [](const FunctionNode* fn) {
     return fn->GetAuthority() == FunctionAuthority::kImport;
   });
@@ -446,7 +506,11 @@ bool CodegenWriter::Write(bool force, u32 threads) {
     std::vector<std::string> ordered(needed.begin(), needed.end());
     std::sort(ordered.begin(), ordered.end());
     Println("#pragma once\n");
-    Println("#include \"{}_pch.h\"\n", project_name);
+    Println("#include \"{}_pch.h\"", project_name);
+    if (!variant.empty()) {
+      Println("#include \"{}_image.h\"", project_name);
+    }
+    Println("");
     for (const auto& name : ordered) {
       Println("DECLARE_REX_FUNC({});", name);
     }
@@ -467,15 +531,28 @@ bool CodegenWriter::Write(bool force, u32 threads) {
 
   REXCG_TRACE("Recompilation complete.");
 
-  REXCG_TRACE("Recompile: generating sources.cmake");
-  {
-    auto& recomp_files = tmpl_data["recomp_files"];
-    recomp_files = nlohmann::json::array();
-    for (size_t i = 0; i < buckets.size(); ++i) {
-      recomp_files.push_back(std::format("{}_recomp.{}.cpp", project_name, i));
-    }
+  auto& recomp_files = tmpl_data["recomp_files"];
+  recomp_files = nlohmann::json::array();
+  for (size_t i = 0; i < buckets.size(); ++i) {
+    recomp_files.push_back(std::format("{}_recomp.{}.cpp", project_name, i));
+  }
+  if (variant.empty()) {
+    REXCG_TRACE("Recompile: generating sources.cmake");
     out_ = RenderWithJSON(registry, "codegen/sources_cmake", tmpl_data);
     QueueOutput("sources.cmake");
+  } else {
+    VariantInfo info;
+    info.name = variant;
+    info.section_digest = GetBinary().GetSectionDigest();
+    info.named_functions = ListNamedFunctions(all_functions, shim_by_addr,
+                                              static_cast<u32>(GetAnalysisState().entry_point));
+    info.sources = {std::format("{}_init.cpp", project_name),
+                    std::format("{}_register.cpp", project_name)};
+    for (const auto& file : recomp_files) {
+      info.sources.push_back(file.get<std::string>());
+    }
+    out_ = info.ToJSON().dump(2);
+    QueueOutput(kVariantInfoFileName);
   }
 
   return FlushPendingWrites();
@@ -489,15 +566,29 @@ void CodegenWriter::QueueOutput(const std::string_view name) {
 }
 
 bool CodegenWriter::FlushPendingWrites() {
-  std::filesystem::path output_path = ctx_.GetConfigDir() / GetConfig().out_directory_path;
+  const std::string& project = GetConfig().project_name;
+  std::vector<std::string> kept;
+  if (!GetConfig().variant.empty()) {
+    kept = {std::format("{}_slots.h", project), std::format("{}_slots.cpp", project)};
+  }
+  const bool ok =
+      FlushOutputs(ctx_.GetConfigDir() / GetConfig().out_directory_path, project, pending_writes_,
+                   written_files_, unchanged_files_, deleted_files_, kept);
+  pending_writes_.clear();
+  return ok;
+}
 
-  std::unordered_set<std::string> emitted;
-  emitted.reserve(pending_writes_.size());
+bool FlushOutputs(const std::filesystem::path& output_path, std::string_view project_name,
+                  const std::vector<std::pair<std::string, std::string>>& writes,
+                  std::vector<std::string>& written, std::vector<std::string>& unchanged,
+                  std::vector<std::string>& deleted, std::span<const std::string> kept) {
+  std::unordered_set<std::string> emitted(kept.begin(), kept.end());
+  emitted.reserve(writes.size());
 
   // A swallowed failure would be stamped as success and skipped on the next run.
   bool ok = true;
 
-  for (const auto& [filename, content] : pending_writes_) {
+  for (const auto& [filename, content] : writes) {
     emitted.insert(filename);
     auto file_path = output_path / filename;
 
@@ -508,11 +599,11 @@ bool CodegenWriter::FlushPendingWrites() {
         break;
       case WriteOutcome::kUnchanged:
         REXCG_TRACE("Unchanged, skipping write: {}", file_path.string());
-        unchanged_files_.push_back(filename);
+        unchanged.push_back(filename);
         break;
       case WriteOutcome::kWritten:
         REXCG_TRACE("Wrote {} bytes to {}", content.size(), file_path.string());
-        written_files_.push_back(filename);
+        written.push_back(filename);
         break;
     }
   }
@@ -523,7 +614,7 @@ bool CodegenWriter::FlushPendingWrites() {
     auto filename = entry.path().filename().string();
     if (emitted.contains(filename))
       continue;
-    if (!IsGeneratedOutputName(filename, GetConfig().project_name))
+    if (!IsGeneratedOutputName(filename, project_name))
       continue;
 
     std::error_code ec;
@@ -533,10 +624,8 @@ bool CodegenWriter::FlushPendingWrites() {
       continue;
     }
     REXCG_TRACE("Deleted stale output: {}", entry.path().string());
-    deleted_files_.push_back(filename);
+    deleted.push_back(filename);
   }
-
-  pending_writes_.clear();
   return ok;
 }
 

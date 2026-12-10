@@ -4,7 +4,6 @@
 #include <format>
 #include <system_error>
 
-#include "kernel/section_digest.h"
 #include <rex/chrono.h>
 #include <rex/filesystem/mount.h>
 #include <rex/filesystem/file_system.h>
@@ -724,8 +723,8 @@ Result<void> TitleState::Load() {
         return fail(std::format(
             "the game executable {} does not match the recompiled code, its section digest is {} "
             "and the code was built from {}",
-            digest_path, FormatSectionDigest(query.section_digest),
-            FormatSectionDigest(code_digest)));
+            digest_path, ppc::FormatSectionDigest(query.section_digest),
+            ppc::FormatSectionDigest(code_digest)));
       }
     }
     if (image_->GetImage().code_size != 0) {

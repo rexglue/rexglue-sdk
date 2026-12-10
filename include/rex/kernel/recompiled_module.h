@@ -25,7 +25,7 @@ namespace rex::kernel {
 class TitleRuntime;
 
 /** The recompiled code of a title, as a module serves it to the runtime. */
-REX_DECLARE_INTERFACE(IRecompiledImage, 1)
+REX_DECLARE_INTERFACE(IRecompiledImage, 2)
 /**
  * Returns the image that codegen wrote for the code.
  *

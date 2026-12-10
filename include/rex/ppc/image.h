@@ -16,7 +16,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include <rex/types.h>
@@ -63,6 +65,20 @@ struct PPCCodegenFlags {
   bool non_volatile_as_local = false;
 };
 
+/**
+ * Formats a section digest as upper case hex text.
+ *
+ * @param digest The digest bytes.
+ * @return 40 hex digits.
+ */
+inline std::string FormatSectionDigest(const std::array<u8, 0x14>& digest) {
+  std::string text;
+  for (const u8 byte : digest) {
+    text += std::format("{:02X}", byte);
+  }
+  return text;
+}
+
 /** The argument registers a recompiled function reads at its entry. */
 struct PPCCallUsage {
   u32 address;
@@ -93,6 +109,8 @@ struct PPCImage {
   /** Set by codegen to the section digest of the executable it was built from. All 0 when it has
    * none. */
   std::array<u8, 0x14> section_digest{};
+  /** Set by codegen to the variant name of this tree, null for a project with one variant. */
+  const char* variant = nullptr;
 };
 
 /** An embedded metadata asset found by path. */

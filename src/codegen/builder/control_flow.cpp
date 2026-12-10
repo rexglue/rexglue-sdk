@@ -149,12 +149,13 @@ bool Build<PPC_INST_BCTR>(BuilderContext& ctx) {
         case TargetType::kFunction:
         case TargetType::kImport:
           if (auto* target_fn = ctx.GetGraph().GetFunction(label)) {
-            ctx.emit_ctx.Reference(target_fn->GetName());
+            const std::string name = target_fn->GetSymbol(ctx.emit_ctx.config.variant);
+            ctx.emit_ctx.Reference(name);
             if (ctx.CanTailCall()) {
-              ctx.Println("\t\tREX_MUSTTAIL return {}(ctx, base);", target_fn->GetName());
+              ctx.Println("\t\tREX_MUSTTAIL return {}(ctx, base);", name);
               break;
             }
-            ctx.Println("\t\t{}(ctx, base);", target_fn->GetName());
+            ctx.Println("\t\t{}(ctx, base);", name);
           } else {
             REXCG_ERROR(
                 "Jump target 0x{:08X} classified as function but not in graph at bctr 0x{:08X}",

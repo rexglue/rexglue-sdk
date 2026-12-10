@@ -10,7 +10,9 @@
 
 #pragma once
 
+#include <filesystem>
 #include <format>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,6 +20,33 @@
 #include "codegen_context.h"
 
 namespace rex::codegen {
+
+/**
+ * True when a file name in a generated folder is one that codegen writes. The sweep removes it
+ * when a run no longer emits it.
+ *
+ * @param filename The base name of the file.
+ * @param project_name The project name that prefixes the generated files.
+ */
+bool IsGeneratedOutputName(std::string_view filename, std::string_view project_name);
+
+/**
+ * Writes the files that changed, then removes the generated files of the folder that the run did
+ * not emit.
+ *
+ * @param output_path The folder.
+ * @param project_name The project name that prefixes the generated files.
+ * @param writes The base name and the content of each file the run emits.
+ * @param written Receives the base names of the files written.
+ * @param unchanged Receives the base names of the files whose content matched.
+ * @param deleted Receives the base names of the files removed.
+ * @param kept The base names of files that another step writes and the sweep leaves alone.
+ * @return True when every file was written.
+ */
+bool FlushOutputs(const std::filesystem::path& output_path, std::string_view project_name,
+                  const std::vector<std::pair<std::string, std::string>>& writes,
+                  std::vector<std::string>& written, std::vector<std::string>& unchanged,
+                  std::vector<std::string>& deleted, std::span<const std::string> kept = {});
 
 /**
  * Generates the source files of a recompiled title from a CodegenContext and writes them to disk.

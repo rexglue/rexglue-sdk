@@ -124,6 +124,11 @@ struct RecompilerConfig {
    * and the `project` template variable.
    */
   std::string project_name = "rex";
+  /**
+   * Name of the manifest variant this config generates, set by the project recompiler. Empty for a
+   * project with one binary. The generated tree defines every function name with it in front.
+   */
+  std::string variant;
   std::string file_path; /**< Path to XEX or ELF file */
   /**
    * TOML key `out_directory_path`, default empty. Directory the generated files are written to,

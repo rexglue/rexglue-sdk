@@ -17,6 +17,16 @@
 
 namespace rex::codegen {
 
+/**
+ * Returns the name that a tree defines for a function. A project with variants defines every
+ * name with the variant in front, such as asia_main for main in the tree of asia.
+ *
+ * @param variant The variant of the tree, empty for a project with one binary.
+ * @param name The name of the function.
+ * @return The name, with the variant and an underscore in front when the variant is not empty.
+ */
+std::string DefinedName(std::string_view variant, std::string_view name);
+
 /** A function in the graph, which manages its own state transitions and resolution. */
 class FunctionNode {
   friend class FunctionGraph;
@@ -137,6 +147,18 @@ class FunctionNode {
   void SetName(std::string name) { name_ = std::move(name); }
 
   /**
+   * Marks the name as one the generated tree uses and never defines, such as a kernel export or a
+   * shim. The name keeps its text in every variant.
+   */
+  void SetExternalName() { external_name_ = true; }
+
+  /** True when the tree uses the name and never defines it. */
+  bool HasExternalName() const { return external_name_; }
+
+  /** Returns the symbol that generated code calls this function by, in the variant. */
+  std::string GetSymbol(std::string_view variant) const;
+
+  /**
    * Reports whether this is an SEH funclet. Its non volatiles stay in ctx so it sees what its
    * owner left live.
    */
@@ -164,11 +186,15 @@ class FunctionNode {
 
   void AbsorbRegion(u32 region_base, u32 region_size);
 
+  /** Returns the symbol the function definition carries, with xstart for the entry point. */
+  std::string GetDefinedSymbol(const EmitContext& ctx) const;
+
   void RemoveUnresolvedJump(u32 site);
 
   u32 base_;
   u32 size_;
   std::string name_;
+  bool external_name_ = false;
   const u8* code_ = nullptr;
   FunctionAuthority authority_;
   FunctionState state_ = FunctionState::kRegistered;

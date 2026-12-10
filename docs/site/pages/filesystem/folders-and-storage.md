@@ -105,13 +105,13 @@ The Xenos graphics drivers store the guest shaders and the pipeline descriptions
 
 | Item | Path under `app.cache_root` |
 |---|---|
-| Direct3D 12 pipeline descriptions | `shaders/shareable/<TitleID>.<variant>.d3d12.xpso` |
-| Vulkan pipeline descriptions | `shaders/shareable/<TitleID>.<variant>.vk.xpso` |
+| Direct3D 12 pipeline descriptions | `shaders/shareable/<TitleID>.<method>.d3d12.xpso` |
+| Vulkan pipeline descriptions | `shaders/shareable/<TitleID>.<method>.vk.xpso` |
 | Guest shaders | `shaders/shareable/<TitleID>.xsh` |
 
-The variant is the method that the driver uses to emulate the render targets of the console. Each method keeps its own pipeline file.
+The method is the one that the driver uses to emulate the render targets of the console. Each method keeps its own pipeline file.
 
-| Driver | Variants | Setting that chooses one | With the setting empty |
+| Driver | Methods | Setting that chooses one | With the setting empty |
 |---|---|---|---|
 | Direct3D 12 | `rov` (rasterizer ordered views), `rtv` (render target views) | `gpu.d3d12.render_target_path` | `rov` on an Intel adapter that supports it, `rtv` otherwise |
 | Vulkan | `fsi` (fragment shader interlock), `fbo` (framebuffer objects) | `gpu.vulkan.render_target_path` | `fbo` |

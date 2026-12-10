@@ -9,11 +9,12 @@ This page lists every section and key. See [Codegen Pipeline](../codegen/codegen
 | Section | Meaning |
 |---|---|
 | `[project]` | Required. Holds the keys for the whole project. |
-| `[entrypoint]` | Required. Holds the keys of the entrypoint XEX. |
+| `[entrypoint]` | Required in a manifest without variants. Holds the keys of the entrypoint XEX. |
 | `[[modules]]` | Optional. Holds the keys of one DLL module per entry. |
+| `[variant.<name>]` | Holds the entrypoint of one variant. A manifest with variants has one such table per variant in place of `[entrypoint]`. See [Variants](#variants). |
 | Any other top level key or table | The shared layer. |
 
-The shared layer is every key and table at the top level outside the three sections above. It takes the same keys as `[entrypoint]` (see [Binary Tables](#binary-tables)) and applies to every binary. See [Merge Order](#merge-order) for how it combines with the keys of a binary.
+The shared layer is every key and table at the top level outside the sections above. It takes the same keys as `[entrypoint]` (see [Binary Tables](#binary-tables)) and applies to every binary. See [Merge Order](#merge-order) for how it combines with the keys of a binary.
 
 An address entry in the shared layer, such as a `[functions]` or `[shim]` entry, goes to the binary whose image contains the address. The image of a binary is its loaded address range. An entry whose address is in no image fails with `Manifest entries are in no binary image`.
 
@@ -61,6 +62,43 @@ out_directory_path = "generated/foo"
 
 - With a folder as `game_root`, the entrypoint and every DLL module that codegen processes must be inside it.
 - With a package or a disc image as `game_root`, the `file_path` of the entrypoint and of each DLL module is a path inside the image, such as `default.xex`. Codegen reads the binaries from the image, and nothing needs to be extracted.
+
+## Variants
+
+A manifest with `[variant.<name>]` tables builds one generated tree per variant, a release of the title with its own executable. See [Variants](../codegen/variants.md) for how a project uses them.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `entrypoint` | table | Required. The binary table of the entrypoint of the variant. It takes the [binary table](#binary-tables) keys except `out_directory_path`, `project_name` and `template_dir`. Every variant uses `[project].name` as its file prefix and the top level `template_dir`. |
+| `game_root` | string | The folder, package or disc image that holds the files of the variant. The default is `[project].game_root`, or the folder of its entrypoint when that is empty. |
+
+- The name of a variant is an identifier. Codegen refuses these names:
+    - the names that compilers or `windows.h` define as macros, `linux`, `unix`, `i386`, `sun`, `sparc`, `mips`, `vax`, `near`, `far`, `small` and `interface`
+    - a name that starts with `_`
+    - a name that starts with another variant name and `_`, such as `pal_demo` beside `pal`
+- A manifest holds at most eight variants.
+- Two variant names that differ only in case are refused. On Windows and macOS they name one folder.
+- `out_directory_path` is required at the top level. Codegen writes the tree of each variant into a folder with the variant name inside it, and the files that the variants share into the folder itself.
+- The top level cannot hold `[entrypoint]`, `[[modules]]` or a key that holds guest addresses, in the manifest or in a file that the top level includes. The keys that hold guest addresses go into the files that a variant includes:
+    - `[functions]`, `[shim]`, `[[switch_tables]]`, `[[midasm_hook]]` and `[[invalid_instructions]]`
+    - `[mmio]`, `[addresses]` and `analysis.exception_handler_funcs`
+    - `setjmp_address`, `longjmp_address` and `function_table_base`
+- The other shared keys, such as `skip_lr`, apply to every variant.
+
+```toml
+out_directory_path = "generated"
+
+[project]
+name = "foobar"
+
+[variant.global.entrypoint]
+file_path = "assets/global/default.xex"
+includes = ["config/global/functions.toml"]
+
+[variant.asia.entrypoint]
+file_path = "assets/asia/default.xex"
+includes = ["config/asia/functions.toml"]
+```
 
 ## Binary Tables
 
@@ -296,4 +334,5 @@ After a successful run, codegen writes its SDK version into `[project].sdk_versi
 A key that seems to have no effect is often misspelled. Codegen logs a warning for an unknown key, or a key with the wrong TOML type, and ignores it. Run codegen and read the warnings.
 
 - A missing or invalid `[project].name`, an invalid `[project].hook_sources`, or a `[mmio]` entry that is not an integer fails the load.
+- In a manifest with variants, more than eight variants, an invalid variant name, a variant without an `entrypoint` table, or a top level key that the [Variants](#variants) rules refuse fails the load.
 - The old `[rexcrt]` table fails the load, and the error prints the matching `[shim]` text.

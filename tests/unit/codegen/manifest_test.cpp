@@ -12,6 +12,7 @@
 #include "file_text.h"
 #include "temp_folder.h"
 
+#include <format>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -285,4 +286,120 @@ REX_TEST_CASE("A manifest with only known keys has no warnings", "[codegen][keys
   CHECK(manifest->shared.load_warnings.empty());
   CHECK(manifest->entrypoint.recompiler.load_warnings.empty());
   CHECK(manifest->modules[0].recompiler.load_warnings.empty());
+}
+
+namespace {
+
+std::optional<rex::codegen::ManifestConfig> LoadVariants(const rex::test::TempFolder& folder,
+                                                         std::string_view top,
+                                                         std::string_view variants) {
+  const auto path = folder.path / "demo_manifest.toml";
+  std::ofstream(path) << "out_directory_path = \"generated\"\n"
+                      << top << "[project]\nname = \"demo\"\n"
+                      << variants;
+  return rex::codegen::ManifestConfig::Load(path);
+}
+
+constexpr std::string_view kTwoVariants =
+    "[variant.global.entrypoint]\nfile_path = \"global.xex\"\n"
+    "[variant.asia.entrypoint]\nfile_path = \"asia.xex\"\n";
+
+}  // namespace
+
+REX_TEST_CASE("A manifest with variants refuses modules and top level address entries",
+              "[codegen]") {
+  rex::test::TempFolder folder;
+  const auto loaded = LoadVariants(folder, "", kTwoVariants);
+  REQUIRE(loaded);
+  const auto manifest = loaded.value_or(rex::codegen::ManifestConfig{});
+  REQUIRE(manifest.variants.size() == 2);
+  CHECK(manifest.variants[0].name == "global");
+  CHECK(manifest.variants[1].name == "asia");
+  CHECK(manifest.variants[1].binary.recompiler.file_path == "asia.xex");
+  CHECK(manifest.GetOutDirectory() == "generated");
+
+  const std::string with_modules =
+      std::string(kTwoVariants) + "[[modules]]\nfile_path = \"a.dll\"\nguest_path = \"a.dll\"\n";
+  CHECK_FALSE(LoadVariants(folder, "", with_modules));
+  CHECK_FALSE(
+      LoadVariants(folder, "", std::string(kTwoVariants) + "[entrypoint]\nfile_path = \"x\"\n"));
+  for (const char* entry :
+       {"[functions.0x82000100]\nname = \"alpha\"\n",
+        "[[switch_tables]]\naddress = 0x82000100\nregister = 3\nlabels = [1]\n",
+        "[[midasm_hook]]\naddress = 0x82000100\nname = \"hook\"\n",
+        "[[invalid_instructions]]\ndata = 1\nsize = 4\n", "[shim]\nname = 0x82000100\n"}) {
+    INFO(entry);
+    CHECK_FALSE(LoadVariants(folder, "", std::string(kTwoVariants) + entry));
+  }
+  CHECK_FALSE(
+      LoadVariants(folder, "", std::string(kTwoVariants) + "[mmio.gpu]\nread = [0x7FC80000]\n"));
+  CHECK_FALSE(LoadVariants(
+      folder, "",
+      std::string(kTwoVariants) + "[analysis]\nexception_handler_funcs = [0x82000100]\n"));
+  for (const char* key : {"setjmp_address = 0x82000100\n", "longjmp_address = 0x82000100\n",
+                          "function_table_base = 0x82000100\n"}) {
+    INFO(key);
+    CHECK_FALSE(LoadVariants(folder, key, kTwoVariants));
+  }
+  CHECK_FALSE(LoadVariants(folder, "",
+                           "[variant.\"not an identifier\".entrypoint]\nfile_path = \"a.xex\"\n"));
+  CHECK_FALSE(LoadVariants(folder, "", "[variant.global]\nfile_path = \"global.xex\"\n"));
+  CHECK(LoadVariants(folder, "skip_lr = true\n", kTwoVariants));
+}
+
+REX_TEST_CASE("A manifest with variants refuses binary keys that a variant cannot set",
+              "[codegen]") {
+  rex::test::TempFolder folder;
+  for (const char* key : {"out_directory_path", "project_name", "template_dir"}) {
+    INFO(key);
+    CHECK_FALSE(LoadVariants(folder, "",
+                             std::format("[variant.global.entrypoint]\nfile_path = \"global.xex\"\n"
+                                         "{} = \"other\"\n",
+                                         key)));
+  }
+  for (const char* key : {"project_name", "template_dir"}) {
+    INFO(key);
+    { std::ofstream(folder.path / "included.toml") << key << " = \"other\"\n"; }
+    CHECK_FALSE(LoadVariants(folder, "",
+                             "[variant.global.entrypoint]\nfile_path = \"global.xex\"\n"
+                             "includes = [\"included.toml\"]\n"));
+  }
+  const auto loaded = LoadVariants(folder, "template_dir = \"templates\"\n", kTwoVariants);
+  REQUIRE(loaded);
+  const auto manifest = loaded.value_or(rex::codegen::ManifestConfig{});
+  for (const auto& variant : manifest.variants) {
+    CHECK(variant.binary.recompiler.template_dir == "templates");
+    CHECK(variant.binary.recompiler.project_name == "demo");
+  }
+}
+
+REX_TEST_CASE("A manifest with variants refuses names that differ only in case", "[codegen]") {
+  rex::test::TempFolder folder;
+  CHECK_FALSE(LoadVariants(folder, "",
+                           "[variant.Asia.entrypoint]\nfile_path = \"a.xex\"\n"
+                           "[variant.asia.entrypoint]\nfile_path = \"b.xex\"\n"));
+  CHECK(LoadVariants(folder, "",
+                     "[variant.Asia.entrypoint]\nfile_path = \"a.xex\"\n"
+                     "[variant.Europe.entrypoint]\nfile_path = \"b.xex\"\n"));
+}
+
+REX_TEST_CASE(
+    "A manifest with variants refuses more than eight variants and names a compiler defines",
+    "[codegen]") {
+  rex::test::TempFolder folder;
+  std::string nine;
+  for (int index = 0; index < 9; ++index) {
+    nine += std::format("[variant.v{}.entrypoint]\nfile_path = \"v{}.xex\"\n", index, index);
+  }
+  CHECK_FALSE(LoadVariants(folder, "", nine));
+  std::string eight;
+  for (int index = 0; index < 8; ++index) {
+    eight += std::format("[variant.v{}.entrypoint]\nfile_path = \"v{}.xex\"\n", index, index);
+  }
+  CHECK(LoadVariants(folder, "", eight).has_value());
+  for (const char* name : {"linux", "unix", "i386", "_hidden"}) {
+    INFO(name);
+    CHECK_FALSE(LoadVariants(
+        folder, "", std::format("[variant.{}.entrypoint]\nfile_path = \"a.xex\"\n", name)));
+  }
 }

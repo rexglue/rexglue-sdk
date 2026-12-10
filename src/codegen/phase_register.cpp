@@ -661,6 +661,9 @@ u32 FindRestoreHelper(const AnalysisState& state, const MillicodeEntry& entry) {
 
       auto* node = graph.AddImportFunction(sym.address, resolved_name,
                                            GetImportThunkSize(binary, sym.address));
+      if (node && exp) {
+        node->SetExternalName();
+      }
       if (exp && kernel::IsNoReturnExport(*export_module, ordinal)) {
         graph.DeclareNoReturn(sym.address);
       }

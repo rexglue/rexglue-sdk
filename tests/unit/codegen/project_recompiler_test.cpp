@@ -15,6 +15,7 @@
 
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -29,6 +30,7 @@
 #include <rex/logging/log_category.h>
 
 #include "base/xex_builder.h"
+#include "code_image.h"
 #include "gdfx_image.h"
 #include "pe/pe_image.h"
 #include "rexglue/log_categories.h"
@@ -488,4 +490,230 @@ REX_TEST_CASE("A relative template_dir resolves against the manifest folder",
   fs::current_path(previous);
   REQUIRE(result);
   CHECK(ReadTree(folder.path / "generated" / "entry").find("override marker") != std::string::npos);
+}
+
+namespace {
+
+constexpr u32 kBlr = 0x4E800020;
+constexpr u32 kMflrR0 = 0x7C0802A6;
+constexpr u32 kLiR3One = 0x38600001;
+constexpr u32 kLiR3Zero = 0x38600000;
+constexpr u32 kMtctrR11 = 0x7D6903A6;
+constexpr u32 kBctr = 0x4E800420;
+constexpr u32 kImportFunctionRecord = 1u << 24;
+constexpr u32 kKeDelayExecutionThread = 0x5A;
+constexpr u32 kOwnerWords = 4;
+constexpr u32 kImportCallIndex = 1;
+constexpr u32 kGuestCallIndex = 2;
+constexpr u32 kCalleeIndex = 4;
+constexpr u32 kThunkIndex = 6;
+
+constexpr u32 Address(u32 index) {
+  return rex::test::kCodeImageBase + rex::test::kCodeImageCodeOffset + index * 4;
+}
+
+constexpr u32 BranchLink(u32 from_index, u32 to_index) {
+  return 0x48000001 |
+         ((static_cast<rex::i32>(to_index) - static_cast<rex::i32>(from_index)) * 4 & 0x03FFFFFC);
+}
+
+/** Writes an executable with a kernel import and a callee, whose section digest is all digest. */
+void WriteVariantImage(const fs::path& path, u8 digest) {
+  const std::vector<u32> words = {kMflrR0,
+                                  BranchLink(kImportCallIndex, kThunkIndex),
+                                  BranchLink(kGuestCallIndex, kCalleeIndex),
+                                  kBlr,
+                                  kLiR3One,
+                                  kBlr,
+                                  kImportFunctionRecord | kKeDelayExecutionThread,
+                                  kLiR3Zero,
+                                  kMtctrR11,
+                                  kBctr};
+  const rex::test::PDataEntry pdata[] = {{Address(0), kOwnerWords}, {Address(kCalleeIndex), 2}};
+  rex::test::XEXSpec spec;
+  spec.load_address = rex::test::kCodeImageBase;
+  spec.entry_point = Address(0);
+  spec.page_size_4kb = false;
+  spec.image = rex::test::BuildCodeImage(words, pdata);
+  spec.imports = {rex::test::XEXImportSpec{"xboxkrnl.exe", {Address(kThunkIndex)}, 0}};
+  spec.section_digest.fill(digest);
+  const auto file = rex::test::BuildXEX(spec);
+  std::ofstream(path, std::ios::binary)
+      .write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+}
+
+/** Writes two variants and the manifest, and returns the result of the run. */
+rex::Result<void> RunVariantProject(const rex::test::TempFolder& folder, u8 global_digest,
+                                    u8 asia_digest, std::string_view global_include,
+                                    std::string_view asia_include) {
+  WriteVariantImage(folder.path / "global.xex", global_digest);
+  WriteVariantImage(folder.path / "asia.xex", asia_digest);
+  std::ofstream(folder.path / "global.toml") << global_include;
+  std::ofstream(folder.path / "asia.toml") << asia_include;
+  const auto manifest_path = folder.path / "demo_manifest.toml";
+  std::ofstream(manifest_path) << R"(out_directory_path = "generated"
+[project]
+name = "demo"
+[variant.global.entrypoint]
+file_path = "global.xex"
+includes = ["global.toml"]
+[variant.asia.entrypoint]
+file_path = "asia.xex"
+includes = ["asia.toml"]
+)";
+  const auto manifest = rex::codegen::ManifestConfig::Load(manifest_path);
+  if (!manifest) {
+    return rex::Err<void>(rex::ErrorCategory::kConfig, "the manifest did not load");
+  }
+
+  rex::test::ReleaseTestMemory();
+  rex::Logger& logger = REX_LOGGER();
+  REQUIRE(logger.debugger.Set(false));
+  REQUIRE(logger.AddCategories(rexglue::kLogCategories));
+  rex::codegen::ProjectRecompiler recompiler(*manifest);
+  rex::test::TempFolder tool_root("rex_recompiler_tool_");
+  rex::test::ObjectApp<rex::codegen::ToolApp> tools("recompiler_test", tool_root.path);
+  rex::codegen::ProjectRecompilerOptions options;
+  options.tools = &tools;
+  options.force = true;
+  auto result = recompiler.Run(options);
+  logger.RemoveCategories(rexglue::kLogCategories);
+  return result;
+}
+
+std::string ReadFileText(const fs::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+REX_TEST_CASE(
+    "A manifest with two variants writes a tree per variant with the variant in every defined name",
+    "[codegen]") {
+  rex::test::TempFolder folder;
+  const std::string named = std::format("[functions.0x{:08X}]\nname = \"alpha\"\n", Address(4));
+  const auto result = RunVariantProject(folder, 0x11, 0x22, named, named);
+  INFO((result ? std::string() : result.error().message));
+  REQUIRE(result);
+  const fs::path out = folder.path / "generated";
+  for (const char* variant : {"global", "asia"}) {
+    const std::string tree = ReadTree(out / variant);
+    CHECK(tree.find(std::format("DEFINE_REX_FUNC({}_xstart)", variant)) != std::string::npos);
+    CHECK(tree.find(std::format("DEFINE_REX_FUNC({}_alpha)", variant)) != std::string::npos);
+    CHECK(tree.find("DEFINE_REX_FUNC(xstart)") == std::string::npos);
+    CHECK(tree.find("DEFINE_REX_FUNC(alpha)") == std::string::npos);
+    CHECK(tree.find(std::format("const rex::ppc::PPCImage {}_kPPCImageConfig = {{", variant)) !=
+          std::string::npos);
+    CHECK(tree.find(std::format("{}_kPPCFuncMappings[] = {{", variant)) != std::string::npos);
+    CHECK(tree.find(std::format("{}_kPPCCallUsage[] = {{", variant)) != std::string::npos);
+    CHECK(tree.find(std::format("RecompiledModule& {}_GetRecompiledModule()", variant)) !=
+          std::string::npos);
+    CHECK(tree.find(std::format("RecompiledModule module(\"demo-{}\", {}_kPPCImageConfig)", variant,
+                                variant)) != std::string::npos);
+    CHECK(tree.find(std::format(".variant = \"{}\",", variant)) != std::string::npos);
+    CHECK(tree.find(std::format("void demo_{}_RegisterFunctions(", variant)) != std::string::npos);
+    CHECK(tree.find("#define REX_IMAGE_BASE 0x82000000ull") != std::string::npos);
+    CHECK(fs::exists(out / variant / "demo_image.h"));
+    CHECK(fs::exists(out / variant / "demo_recomp.0.cpp"));
+  }
+  CHECK_FALSE(fs::exists(out / "demo_recomp.0.cpp"));
+  const std::string pch = ReadFileText(out / "demo_pch.h");
+  CHECK(pch.find("REX_IMAGE_BASE") == std::string::npos);
+  CHECK(pch.find("kPPCImageConfig") == std::string::npos);
+  CHECK(ReadFileText(out / "rex_variants.h").find("#define REX_VARIANT_COUNT 2") !=
+        std::string::npos);
+  CHECK(ReadFileText(out / "rex_variants.h").find("#define REX_VARIANTS(X) X(global) X(asia)") !=
+        std::string::npos);
+  const std::string init = ReadFileText(out / "demo_init.h");
+  CHECK(init.find("std::span<rex::kernel::RecompiledModule* const> GetRecompiledModules();") !=
+        std::string::npos);
+  CHECK(init.find("REX_IMAGE_BASE") == std::string::npos);
+  const std::string variants = ReadFileText(out / "demo_variants.cpp");
+  CHECK(variants.find("&global_GetRecompiledModule(),") != std::string::npos);
+  CHECK(variants.find("&asia_GetRecompiledModule(),") != std::string::npos);
+  CHECK(variants.find("&global_GetRecompiledModule(),") <
+        variants.find("&asia_GetRecompiledModule(),"));
+  const std::string sources = ReadFileText(out / "sources.cmake");
+  CHECK(sources.find("/demo_variants.cpp") != std::string::npos);
+  CHECK(sources.find("/global/demo_init.cpp") != std::string::npos);
+  CHECK(sources.find("/asia/demo_recomp.0.cpp") != std::string::npos);
+  CHECK(fs::exists(out / "codegen.build.stamp"));
+}
+
+REX_TEST_CASE(
+    "A tree of a variant keeps the names of kernel exports, shims and mid function hook bodies",
+    "[codegen]") {
+  rex::test::TempFolder folder;
+  const std::string hooked = std::format(
+      "[functions.0x{:08X}]\nname = \"alpha\"\n[[midasm_hook]]\naddress = 0x{:08X}\nname = "
+      "\"keep_hook\"\n",
+      Address(4), Address(1));
+  const std::string shimmed = std::format("[shim]\nmemcpy = 0x{:08X}\n", Address(4));
+  const auto result = RunVariantProject(folder, 0x11, 0x22, hooked, shimmed);
+  INFO((result ? std::string() : result.error().message));
+  REQUIRE(result);
+  const fs::path out = folder.path / "generated";
+  const std::string global = ReadTree(out / "global");
+  CHECK(global.find("__imp__KeDelayExecutionThread(ctx, base);") != std::string::npos);
+  CHECK(global.find("global___imp__") == std::string::npos);
+  CHECK(global.find("keep_hook(") != std::string::npos);
+  CHECK(global.find("global_keep_hook") == std::string::npos);
+  CHECK(global.find("global_alpha(ctx, base);") != std::string::npos);
+  const std::string asia = ReadTree(out / "asia");
+  CHECK(asia.find("__imp__KeDelayExecutionThread(ctx, base);") != std::string::npos);
+  CHECK(asia.find("rexshim_memcpy(ctx, base);") != std::string::npos);
+  CHECK(asia.find("asia_rexshim") == std::string::npos);
+  CHECK(asia.find("DEFINE_REX_FUNC(asia_alpha)") == std::string::npos);
+}
+
+REX_TEST_CASE("Codegen refuses two variants with one section digest", "[codegen]") {
+  rex::test::TempFolder folder;
+  const auto result = RunVariantProject(folder, 0x33, 0x33, {}, {});
+  REQUIRE_FALSE(result);
+  CHECK(result.error().message.find("'global' and 'asia'") != std::string::npos);
+  CHECK(result.error().message.find("3333333333333333333333333333333333333333") !=
+        std::string::npos);
+}
+
+REX_TEST_CASE("Codegen refuses a variant whose image has no section digest", "[codegen]") {
+  rex::test::TempFolder folder;
+  const auto result = RunVariantProject(folder, 0x11, 0x00, {}, {});
+  REQUIRE_FALSE(result);
+  CHECK(result.error().message.find("variant 'asia' has no section digest") != std::string::npos);
+}
+
+REX_TEST_CASE("A manifest without variants writes the same files as before", "[codegen]") {
+  rex::test::TempFolder folder;
+  const std::vector<u32> words = {kLiR3One, kBlr};
+  const rex::test::PDataEntry pdata[] = {{Address(0), 2}};
+  const auto result = rex::test::GenerateFromImage(folder, rex::test::BuildCodeImage(words, pdata));
+  INFO((result ? std::string() : result.error().message));
+  REQUIRE(result);
+  const fs::path out = folder.path / "generated" / "entry";
+  for (const auto& entry : fs::directory_iterator(out)) {
+    CHECK(entry.is_regular_file());
+  }
+  for (const char* name :
+       {"demo_pch.h", "demo_funcs.h", "demo_init.h", "demo_init.cpp", "demo_register.cpp",
+        "demo_funcs.0.h", "demo_recomp.0.cpp", "sources.cmake", "rex_variants.h"}) {
+    INFO(name);
+    CHECK(fs::exists(out / name));
+  }
+  CHECK_FALSE(fs::exists(out / "demo_image.h"));
+  CHECK_FALSE(fs::exists(out / "demo_variants.cpp"));
+  CHECK_FALSE(fs::exists(out / "variant_info.json"));
+  const std::string pch = ReadFileText(out / "demo_pch.h");
+  CHECK(pch.find("#define REX_IMAGE_BASE 0x82000000ull") != std::string::npos);
+  CHECK(pch.find("extern const rex::ppc::PPCImage kPPCImageConfig;") != std::string::npos);
+  const std::string init = ReadFileText(out / "demo_init.cpp");
+  CHECK(init.find("RecompiledModule module(\"demo\", kPPCImageConfig)") != std::string::npos);
+  CHECK(init.find(".variant") == std::string::npos);
+  CHECK(ReadFileText(out / "demo_init.h")
+            .find("rex::kernel::RecompiledModule& GetRecompiledModule();") != std::string::npos);
+  CHECK(ReadFileText(out / "demo_recomp.0.cpp").find("DEFINE_REX_FUNC(xstart)") !=
+        std::string::npos);
+  const std::string variants = ReadFileText(out / "rex_variants.h");
+  CHECK(variants.find("#define REX_VARIANT_COUNT 1") != std::string::npos);
+  CHECK(variants.find("REX_VARIANTS") == std::string::npos);
 }

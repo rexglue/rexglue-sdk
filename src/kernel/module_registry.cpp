@@ -29,7 +29,6 @@
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/string/text.h>
 #include <rex/string/path.h>
-#include "kernel/section_digest.h"
 #include "kernel/title_state.h"
 
 namespace rex::kernel {
@@ -492,8 +491,8 @@ Result<X_HANDLE> ModuleRegistry::LoadUserModule(std::string_view raw_name, bool 
           REXSYS_ERROR(
               "Recompiled module '{}' was built from another executable, section digest {}, "
               "XEX {}",
-              recomp->pe_name, FormatSectionDigest(image_info->section_digest),
-              FormatSectionDigest(xex->GetSectionDigest()));
+              recomp->pe_name, ppc::FormatSectionDigest(image_info->section_digest),
+              ppc::FormatSectionDigest(xex->GetSectionDigest()));
         } else if (!StateOf(runtime_).GetFunctionDispatcher()->InitializeFunctionTable(
                        image_info->code_base, image_info->code_size, image_info->image_base,
                        image_info->image_size, /*is_entrypoint=*/false,

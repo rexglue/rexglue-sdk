@@ -242,7 +242,7 @@ const CallTarget* BuilderContext::FindCallTarget(u32 site) const {
 }
 
 void BuilderContext::EmitCallToFunction(const FunctionNode& target_fn) {
-  const auto& name = target_fn.GetName();
+  const std::string name = target_fn.GetSymbol(emit_ctx.config.variant);
 
   if (target_fn.GetMillicode()) {
     if (CanLocalizeNonVolatiles())
@@ -310,8 +310,9 @@ bool BuilderContext::EmitTailCall(u32 address) {
   if (target_fn.GetMillicode() || target_fn.IsRegisterSharing()) {
     return false;
   }
-  emit_ctx.Reference(target_fn.GetName());
-  Println("\tREX_MUSTTAIL return {}(ctx, base);", target_fn.GetName());
+  const std::string name = target_fn.GetSymbol(emit_ctx.config.variant);
+  emit_ctx.Reference(name);
+  Println("\tREX_MUSTTAIL return {}(ctx, base);", name);
   return true;
 }
 
@@ -396,9 +397,10 @@ void BuilderContext::EmitConditionalBranch(bool negate, std::string_view cond) {
       if (const auto* call_target = FindCallTarget(base)) {
         if (call_target->IsFunction()) {
           auto* target_fn = call_target->AsFunction();
-          emit_ctx.Reference(target_fn->GetName());
+          const std::string name = target_fn->GetSymbol(emit_ctx.config.variant);
+          emit_ctx.Reference(name);
           Println("\tif ({}{}.{}) {{", negate ? "!" : "", CR(insn.operands[0]), cond);
-          Println("\t\t{}(ctx, base);", target_fn->GetName());
+          Println("\t\t{}(ctx, base);", name);
           Println("\t\treturn;");
           Println("\t}}");
         } else if (call_target->IsImport()) {

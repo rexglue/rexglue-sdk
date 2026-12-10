@@ -104,7 +104,7 @@ struct ManifestSummary {
   return rex::Ok(ManifestSummary{
       .project_name = manifest->project_name,
       .sdk_version = manifest->sdk_version.value_or(""),
-      .entrypoint_out_dir = manifest->entrypoint.recompiler.out_directory_path,
+      .entrypoint_out_dir = manifest->GetOutDirectory(),
       .module_count = manifest->modules.size(),
   });
 }

@@ -3,6 +3,7 @@
 #include "config_keys.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <format>
 #include <fstream>
@@ -49,6 +50,27 @@ bool IsValidProjectName(std::string_view name) {
   return std::all_of(name.begin(), name.end(),
                      [](unsigned char c) { return std::isalnum(c) || c == '_'; });
 }
+
+/** The most variants a manifest holds. The hook macros of the SDK loop over up to 8 names. */
+constexpr size_t kMaxVariants = 8;
+
+/**
+ * True when a variant name is reserved or a compiler defines it as a macro. The name is written
+ * into rex_variants.h and into macro arguments, where such a name would expand.
+ *
+ * @param name The variant name.
+ * @return True when the name cannot name a variant.
+ */
+bool IsUnusableVariantName(std::string_view name) {
+  constexpr std::array kPredefined = {"linux", "unix", "i386", "sun",   "sparc",    "mips",
+                                      "vax",   "near", "far",  "small", "interface"};
+  return name.starts_with('_') || std::ranges::find(kPredefined, name) != kPredefined.end();
+}
+
+/** Top level keys that hold guest addresses. A manifest with variants refuses them. */
+constexpr std::array kAddressKeys = {
+    "functions", "switch_tables",  "midasm_hook",     "invalid_instructions",
+    "shim",      "setjmp_address", "longjmp_address", "function_table_base"};
 
 bool LoadBinaryConfig(const toml::table& tbl, const std::filesystem::path& base_dir,
                       std::string_view project_name, const RecompilerConfig& shared,
@@ -115,16 +137,163 @@ std::optional<ManifestConfig> ManifestConfig::Load(const std::filesystem::path& 
     REXCG_FAIL(std::nullopt, "Manifest [project].hook_sources must be an array: {}", path.string());
   }
 
+  const bool has_variants = tbl.contains("variant");
+  auto* variant_tables = tbl["variant"].as_table();
+  if (variant_tables && variant_tables->size() > kMaxVariants) {
+    REXCG_FAIL(std::nullopt, "A manifest holds at most {} variants, it has {}: {}", kMaxVariants,
+               variant_tables->size(), path.string());
+  }
+  if (has_variants && (!variant_tables || variant_tables->empty())) {
+    REXCG_FAIL(std::nullopt, "Manifest [variant] must hold one table for each variant: {}",
+               path.string());
+  }
   auto* entrypoint = tbl["entrypoint"].as_table();
-  if (!entrypoint) {
+  if (has_variants) {
+    if (tbl.contains("entrypoint")) {
+      REXCG_FAIL(std::nullopt,
+                 "A manifest with variants cannot have a top level [entrypoint], give each "
+                 "[variant.<name>] its own entrypoint table: {}",
+                 path.string());
+    }
+    if (tbl.contains("modules")) {
+      REXCG_FAIL(std::nullopt, "A manifest with variants cannot have guest DLL modules: {}",
+                 path.string());
+    }
+    for (const char* key : kAddressKeys) {
+      if (tbl.contains(key)) {
+        REXCG_FAIL(std::nullopt,
+                   "A manifest with variants cannot have a top level '{}', it is keyed by guest "
+                   "addresses. Put it in a file that a variant includes: {}",
+                   key, path.string());
+      }
+    }
+  } else if (!entrypoint) {
     REXCG_FAIL(std::nullopt, "Manifest missing [entrypoint] section: {}", path.string());
   }
   toml::table shared_table = tbl;
-  for (const char* key : {"project", "entrypoint", "modules"}) {
+  for (const char* key : {"project", "entrypoint", "modules", "variant"}) {
     shared_table.erase(key);
   }
   if (!manifest.shared.LoadShared(shared_table, manifest.manifest_dir, path.string())) {
     return std::nullopt;
+  }
+
+  if (has_variants) {
+    if (manifest.shared.out_directory_path.empty()) {
+      REXCG_FAIL(std::nullopt,
+                 "A manifest with variants needs a top level out_directory_path, which holds a "
+                 "tree for each variant: {}",
+                 path.string());
+    }
+    if (!manifest.shared.functions.empty() || !manifest.shared.switch_tables.empty() ||
+        !manifest.shared.mid_asm_hooks.empty() ||
+        !manifest.shared.invalid_instruction_hints.empty() ||
+        !manifest.shared.shim_functions.empty() || manifest.shared.longjmp_address != 0 ||
+        manifest.shared.setjmp_address != 0 || manifest.shared.function_table_base != 0 ||
+        !manifest.shared.declared_mmio_accesses.empty() ||
+        !manifest.shared.exception_handler_func_hints.empty()) {
+      REXCG_FAIL(std::nullopt,
+                 "A manifest with variants cannot have top level entries keyed by guest "
+                 "addresses, a file that the top level includes holds one: {}",
+                 path.string());
+    }
+    // The table keeps its keys sorted. The file order comes from the source positions.
+    std::vector<std::pair<const toml::key*, const toml::node*>> in_file_order;
+    for (const auto& [name, node] : *variant_tables) {
+      in_file_order.emplace_back(&name, &node);
+    }
+    std::ranges::stable_sort(in_file_order, [](const auto& a, const auto& b) {
+      const auto& left = a.second->source().begin;
+      const auto& right = b.second->source().begin;
+      return left.line != right.line ? left.line < right.line : left.column < right.column;
+    });
+    for (const auto& [key_ptr, node_ptr] : in_file_order) {
+      const std::string variant_name(key_ptr->str());
+      const toml::node& node = *node_ptr;
+      if (!IsValidProjectName(variant_name)) {
+        REXCG_FAIL(std::nullopt,
+                   "Manifest variant '{}' is not a valid identifier (letters, digits and "
+                   "underscore, and must not start with a digit): {}",
+                   variant_name, path.string());
+      }
+      if (IsUnusableVariantName(variant_name)) {
+        REXCG_FAIL(std::nullopt,
+                   "Manifest variant '{}' cannot be a variant name, a compiler defines it as a "
+                   "macro or it starts with an underscore (linux, unix, i386, sun, sparc, mips, "
+                   "vax, near, far, small and interface are refused): {}",
+                   variant_name, path.string());
+      }
+      const auto* table = node.as_table();
+      if (!table) {
+        REXCG_FAIL(std::nullopt, "Manifest [variant.{}] is not a table: {}", variant_name,
+                   path.string());
+      }
+      for (const auto& [key, value] : *table) {
+        if (key.str() != "entrypoint" && key.str() != "game_root") {
+          REXCG_FAIL(std::nullopt, "Manifest [variant.{}] has the unknown key '{}': {}",
+                     variant_name, std::string(key.str()), path.string());
+        }
+      }
+      const auto* variant_entry = (*table)["entrypoint"].as_table();
+      if (!variant_entry) {
+        REXCG_FAIL(std::nullopt, "Manifest missing [variant.{}.entrypoint] section: {}",
+                   variant_name, path.string());
+      }
+      for (const char* key : {"out_directory_path", "template_dir"}) {
+        if (variant_entry->contains(key)) {
+          REXCG_FAIL(std::nullopt,
+                     "[variant.{}.entrypoint] cannot set {}, set it at the top level: {}",
+                     variant_name, key, path.string());
+        }
+      }
+      if (variant_entry->contains("project_name")) {
+        REXCG_FAIL(std::nullopt,
+                   "[variant.{}.entrypoint] cannot set project_name, every variant uses "
+                   "[project].name: {}",
+                   variant_name, path.string());
+      }
+      VariantConfig variant;
+      variant.name = variant_name;
+      if (!LoadBinaryConfig(
+              *variant_entry, manifest.manifest_dir, manifest.project_name, manifest.shared,
+              variant.binary,
+              std::format("{} [variant.{}.entrypoint]", path.string(), variant_name))) {
+        return std::nullopt;
+      }
+      const auto& loaded = variant.binary.recompiler;
+      if (loaded.project_name != manifest.project_name ||
+          loaded.template_dir != manifest.shared.template_dir) {
+        REXCG_FAIL(std::nullopt,
+                   "[variant.{}.entrypoint] cannot set project_name or template_dir through an "
+                   "included file, every variant uses the top level values: {}",
+                   variant_name, path.string());
+      }
+      if (auto root = (*table)["game_root"].value<std::string>(); root && !root->empty()) {
+        variant.game_root = *root;
+      }
+      manifest.variants.push_back(std::move(variant));
+    }
+    for (const VariantConfig& first : manifest.variants) {
+      for (const VariantConfig& second : manifest.variants) {
+        if (&first < &second && std::ranges::equal(
+                                    first.name, second.name,
+                                    [](unsigned char a, unsigned char b) {
+                                      return std::tolower(a) == std::tolower(b);
+                                    })) {
+          REXCG_FAIL(std::nullopt,
+                     "Manifest variants '{}' and '{}' differ only in case. They name one folder "
+                     "on Windows and macOS: {}",
+                     first.name, second.name, path.string());
+        }
+        if (second.name.size() > first.name.size() && second.name.starts_with(first.name + "_")) {
+          REXCG_FAIL(std::nullopt,
+                     "Manifest variant '{}' starts with the name of variant '{}' and an "
+                     "underscore. Their generated names collide: {}",
+                     second.name, first.name, path.string());
+        }
+      }
+    }
+    return manifest;
   }
 
   if (!LoadBinaryConfig(*entrypoint, manifest.manifest_dir, manifest.project_name, manifest.shared,

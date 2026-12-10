@@ -17,6 +17,8 @@
 #include "config.h"
 #include "hook_scan.h"
 #include "output_stamp.h"
+#include "variant_info.h"
+#include "variant_writer.h"
 #include "progress_reporter.h"
 #include "template_registry.h"
 #include <rex/memory/endian.h>
@@ -25,6 +27,7 @@
 #include <rex/kernel/types/xex.h>
 #include <rex/module.h>
 #include <rex/platform/file.h>
+#include <rex/ppc/image.h>
 #include <rex/string/path.h>
 #include <rex/logging/log_category.h>
 #include "codegen_categories.h"
@@ -109,6 +112,10 @@ std::string FingerprintModule(const RecompilerConfig& cfg,
       std::format("backward_scan_limit={}", limits.backward_scan_limit),
       std::format("max_jump_table_entries={}", limits.max_jump_table_entries),
   };
+
+  if (!cfg.variant.empty()) {
+    flags.push_back(std::format("variant={}", cfg.variant));
+  }
 
   std::vector<u32> hook_addresses;
   for (const auto& [address, hook] : cfg.mid_asm_hooks) {
@@ -213,14 +220,13 @@ Result<std::vector<u8>> ReadGuestFile(rex::filesystem::IFileSystem& file_system,
 
 ProjectRecompiler::ProjectRecompiler(ManifestConfig manifest) : manifest_(std::move(manifest)) {}
 
-Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
+Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
+                                        std::string_view variant, TreeRun* tree_run) {
   namespace fs = std::filesystem;
 
-  deleted_files_.clear();
-  written_files_.clear();
-  unchanged_files_.clear();
-
-  if (manifest_.modules.empty()) {
+  if (!variant.empty()) {
+    REXCG_TRACE("Recompiling '{}' variant '{}'", manifest_.project_name, variant);
+  } else if (manifest_.modules.empty()) {
     REXCG_TRACE("Recompiling '{}' (entrypoint)", manifest_.project_name);
   } else {
     REXCG_TRACE("Recompiling '{}' (entrypoint + {} DLL{})", manifest_.project_name,
@@ -244,8 +250,10 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
   };
 
   std::vector<ModuleEntry> all_modules;
-  all_modules.emplace_back(DeriveTargetNameFromFilePath(manifest_.entrypoint.recompiler.file_path),
-                           "", std::move(manifest_.entrypoint.recompiler));
+  all_modules.emplace_back(
+      variant.empty() ? DeriveTargetNameFromFilePath(manifest_.entrypoint.recompiler.file_path)
+                      : std::string(variant),
+      "", std::move(manifest_.entrypoint.recompiler));
   for (auto& mod : manifest_.modules) {
     all_modules.emplace_back(DeriveTargetNameFromFilePath(mod.recompiler.file_path), mod.guest_path,
                              std::move(mod.recompiler));
@@ -418,6 +426,24 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
     return BinaryView::FromModule(*executable->GetXEX());
   }();
 
+  if (tree_run) {
+    const auto digest = entry_view.GetSectionDigest();
+    if (std::ranges::all_of(digest, [](u8 byte) { return byte == 0; })) {
+      return Err<void>(ErrorCategory::kValidation,
+                       std::format("The binary of variant '{}' has no section digest, so the "
+                                   "variant cannot be selected at run time",
+                                   variant));
+    }
+    for (const auto& [seen_name, seen_digest] : tree_run->seen) {
+      if (seen_digest == digest) {
+        return Err<void>(ErrorCategory::kValidation,
+                         std::format("Variants '{}' and '{}' have the same section digest {}",
+                                     seen_name, variant, rex::ppc::FormatSectionDigest(digest)));
+      }
+    }
+    tree_run->digest = digest;
+  }
+
   std::vector<BinaryView> dll_views;
   for (size_t i = 1; i < targeted.size(); ++i) {
     const auto& dll_config = targeted[i].config;
@@ -562,7 +588,9 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
     contexts.push_back({std::move(ctx), &targeted[i + 1], std::move(dll_display)});
   }
 
-  skipped_modules_.clear();
+  if (!tree_run) {
+    skipped_modules_.clear();
+  }
   std::vector<std::string> fingerprints(contexts.size());
   std::vector<bool> skip(contexts.size(), false);
   std::vector<fs::path> all_inputs;
@@ -649,6 +677,12 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
           std::chrono::steady_clock::now() - module_started_at[i]);
       opts.reporter->ModuleFinished(elapsed);
     }
+  }
+
+  if (tree_run) {
+    tree_run->fingerprints = fingerprints;
+    tree_run->inputs = std::move(all_inputs);
+    return Ok();
   }
 
   if (!contexts.empty()) {
@@ -764,6 +798,93 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
   if (opts.reporter)
     opts.reporter->ProjectPhaseFinished();
 
+  REXCG_TRACE("Project recompiler complete");
+  return Ok();
+}
+
+Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
+  deleted_files_.clear();
+  written_files_.clear();
+  unchanged_files_.clear();
+  skipped_modules_.clear();
+  if (!manifest_.variants.empty()) {
+    return RunVariants(opts);
+  }
+  return RunTree(opts, {}, nullptr);
+}
+
+Result<void> ProjectRecompiler::RunVariants(const ProjectRecompilerOptions& opts) {
+  namespace fs = std::filesystem;
+
+  ManifestConfig full = std::move(manifest_);
+  const fs::path out_dir = full.manifest_dir / full.shared.out_directory_path;
+  TreeRun tree_run;
+  std::vector<std::string> fingerprints;
+  std::vector<fs::path> inputs;
+  Result<void> result = Ok();
+  for (const VariantConfig& variant : full.variants) {
+    manifest_ = full;
+    manifest_.variants.clear();
+    manifest_.entrypoint = variant.binary;
+    manifest_.entrypoint.recompiler.variant = variant.name;
+    manifest_.entrypoint.recompiler.out_directory_path =
+        (fs::path(full.shared.out_directory_path) / variant.name).generic_string();
+    if (variant.game_root) {
+      manifest_.game_root = variant.game_root;
+    }
+    result = RunTree(opts, variant.name, &tree_run);
+    if (!result) {
+      break;
+    }
+    tree_run.seen.emplace_back(variant.name, tree_run.digest);
+    fingerprints.insert(fingerprints.end(), tree_run.fingerprints.begin(),
+                        tree_run.fingerprints.end());
+    inputs.insert(inputs.end(), tree_run.inputs.begin(), tree_run.inputs.end());
+  }
+  manifest_ = std::move(full);
+  if (!result) {
+    return result;
+  }
+
+  SharedFiles shared;
+  shared.out_dir = out_dir;
+  shared.project = manifest_.project_name;
+  TemplateRegistry registry;
+  const std::string& template_dir = manifest_.variants.front().binary.recompiler.template_dir;
+  if (!template_dir.empty()) {
+    registry.LoadOverrides(manifest_.manifest_dir / template_dir);
+  }
+  shared.registry = &registry;
+  for (const VariantConfig& variant : manifest_.variants) {
+    auto info = VariantInfo::Load(out_dir / variant.name / kVariantInfoFileName);
+    if (!info) {
+      return Err<void>(ErrorCategory::kIO, std::format("Cannot read {} of variant '{}'",
+                                                       kVariantInfoFileName, variant.name));
+    }
+    shared.variants.push_back(std::move(*info));
+  }
+  WrittenFiles files;
+  if (auto wrote = WriteSharedFiles(shared, files); !wrote) {
+    return wrote;
+  }
+  deleted_files_.insert(deleted_files_.end(), files.deleted.begin(), files.deleted.end());
+  written_files_.insert(written_files_.end(), files.written.begin(), files.written.end());
+  unchanged_files_.insert(unchanged_files_.end(), files.unchanged.begin(), files.unchanged.end());
+
+  std::sort(inputs.begin(), inputs.end());
+  inputs.erase(std::unique(inputs.begin(), inputs.end()), inputs.end());
+  const auto build_stamp = fs::absolute(out_dir / kBuildStampFileName);
+  if (!opts.depfile.empty() && !WriteDepfile(opts.depfile, build_stamp, inputs)) {
+    return Err<void>(ErrorCategory::kIO, std::format("Failed to write {}", opts.depfile.string()));
+  }
+  std::string stamp_text;
+  for (const auto& fingerprint : fingerprints) {
+    stamp_text += fingerprint;
+    stamp_text += '\n';
+  }
+  if (!rex::platform::WriteHostFile(build_stamp, stamp_text)) {
+    return Err<void>(ErrorCategory::kIO, std::format("Failed to write {}", build_stamp.string()));
+  }
   REXCG_TRACE("Project recompiler complete");
   return Ok();
 }

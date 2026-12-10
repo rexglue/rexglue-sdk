@@ -367,6 +367,10 @@ The thread that called `App::Init`.
 
 On the input pages and in the XAM exports, one of the four controller slots, 0 to 3, that a game reads input from. Elsewhere, the person who runs the program.
 
+### Variant
+
+A release of a title whose executable differs from another release, such as a Western and an Asian release whose functions sit at other addresses. One project can build every variant into one executable. The executable runs the variant whose section digest matches the game files. See [Variants](../codegen/variants.md).
+
 ### VFS Overlay
 
 A read only source of files laid over a mount. Its files replace those below it. See [VFS Overlays](../filesystem/filesystem.md#vfs-overlays).

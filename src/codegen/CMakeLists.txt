@@ -31,6 +31,8 @@ set(CODEGEN_CORE_SOURCES
     hook_scan.cpp
     manifest.cpp
     project_recompiler.cpp
+    variant_info.cpp
+    variant_writer.cpp
     tool_runtime.cpp
 )
 
