@@ -695,7 +695,13 @@ set_target_properties(
   variants-single-code PROPERTIES EXPORT_COMPILE_COMMANDS OFF REXGLUE_BUILT_BY_TEST ON
 )
 
-target_compile_definitions(variants-generated-tests PRIVATE REX_TEST_REAL_MODULES)
+target_compile_definitions(
+  variants-generated-tests PRIVATE REX_TEST_REAL_MODULES
+                                   REX_VARIANTS_PROJECT_DIR="${_variants_dir}"
+)
+target_compile_definitions(
+  unit_tests PRIVATE REX_VARIANTS_HOOK_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ppc/variants_generated"
+)
 add_dependencies(
   variants-generated-tests
   rexfilesystem

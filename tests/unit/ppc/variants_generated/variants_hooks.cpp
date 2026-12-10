@@ -11,6 +11,7 @@
 
 #include <rex/ppc/hook.h>
 #include <rex/ppc/context.h>
+#include <rex/ppc/midasm.h>
 #include <rex/types.h>
 
 REX_HOOK_RAW(alpha) {
@@ -20,3 +21,8 @@ REX_HOOK_RAW(alpha) {
 REX_DETOUR(beta, u32, (u32 value)) {
   return original(value) + 1000;
 }
+
+REX_MIDASM_HOOK(MidStep, (PPCRegister & value)) {
+  value.u64 = 42;
+}
+REX_MIDASM_AT(MidStep, kStepAddress, before, r3);

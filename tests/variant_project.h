@@ -64,7 +64,8 @@ constexpr u32 AsiaAddress(u32 index) {
  * Both variants hold xstart, alpha and beta. Alpha returns 1. Beta adds r4 to r3 in global and 6 to
  * r3 in asia. The call usage of the two differs. Asia also holds extra, which returns 9, before
  * alpha. The addresses differ. The names are given to every variant. Both variants have the
- * address name kCounterAddress.
+ * address names kCounterAddress, the data at kGlobalCounterAddress or kAsiaCounterAddress, and
+ * kStepAddress, the return instruction of alpha.
  *
  * @param folder The folder that receives the files, with the trees in folder/generated.
  * @param global_toml Lines appended to the [addresses] table that the global variant includes.

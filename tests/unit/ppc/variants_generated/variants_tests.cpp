@@ -12,7 +12,9 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <span>
+#include <tuple>
 #include <string>
 #include <vector>
 
@@ -39,6 +41,7 @@ REX_FUNC(global_alpha);
 REX_FUNC(asia_alpha);
 REX_FUNC(__imp__global_alpha);
 REX_FUNC(__imp__asia_alpha);
+REX_FUNC(asia_extra);
 }
 
 REX_GUEST_GLOBAL(rex::be_u32, kCounter, kCounterAddress);
@@ -48,7 +51,7 @@ namespace {
 using rex::kernel::RecompiledModule;
 
 constexpr u32 kHookValue = 7;
-constexpr u32 kOriginalAlpha = 1;
+constexpr u32 kMidHookValue = 42;
 constexpr u32 kDetourOffset = 1000;
 constexpr u32 kArgument = 100;
 constexpr u32 kSecondArgument = 5;
@@ -106,10 +109,10 @@ REX_TEST_CASE("A hook in a project with two variants replaces the function in ea
   CHECK(ctx.r3.u32 == kHookValue);
   ctx.r3.u64 = 0;
   __imp__global_alpha(ctx, nullptr);
-  CHECK(ctx.r3.u32 == kOriginalAlpha);
+  CHECK(ctx.r3.u32 == kMidHookValue);
   ctx.r3.u64 = 0;
   __imp__asia_alpha(ctx, nullptr);
-  CHECK(ctx.r3.u32 == kOriginalAlpha);
+  CHECK(ctx.r3.u32 == kMidHookValue);
 }
 
 REX_TEST_CASE("A detour original calls the function of the selected variant", "[ppc]") {
@@ -173,5 +176,86 @@ REX_TEST_CASE("A guest global with a named address reads the selected variant's 
       CHECK(rex::ppc::AddressOf(kCounterAddress) == expected);
     });
     CHECK(kCounterAddress.value == 0);
+  }
+}
+
+namespace {
+
+/** Loads the executable of a variant from a game folder. Load selects the tree by its digest. */
+template <typename Body>
+void RunTitle(std::string_view variant, Body&& body) {
+  rex::test::TempFolder folder("rex_variants_title_");
+  const std::filesystem::path game = folder.path / "game";
+  std::filesystem::create_directories(game);
+  std::filesystem::copy_file(
+      std::filesystem::path(REX_VARIANTS_PROJECT_DIR) / (std::string(variant) + ".xex"),
+      game / "default.xex");
+  rex::test::ReleaseTestMemory();
+  rex::test::KernelHost host(folder.path);
+  rex::kernel::TitleRuntime runtime;
+  REQUIRE(runtime.GetTitlePaths().game_root.Set(game));
+  REQUIRE(runtime.GetTitlePaths().entry.Set("default.xex"));
+  RecompiledModule* selected = nullptr;
+  REQUIRE(runtime.SetImageSelector([&selected](const rex::kernel::ImageQuery& query)
+                                       -> rex::Result<rex::kernel::IRecompiledImage*> {
+    for (RecompiledModule* module : GetRecompiledModules()) {
+      if (module->GetImage().section_digest == query.section_digest) {
+        selected = module;
+        return static_cast<rex::kernel::IRecompiledImage*>(module);
+      }
+    }
+    return rex::Err<rex::kernel::IRecompiledImage*>(rex::ErrorCategory::kRuntime,
+                                                    "no variant has the digest");
+  }));
+  const auto loaded = runtime.Load();
+  INFO((loaded ? std::string() : loaded.error().message));
+  REQUIRE(loaded);
+  REQUIRE(selected != nullptr);
+  CHECK(selected->GetImage().variant == variant);
+  {
+    rex::kernel::ThreadState host_state(0, 0, 0, &rex::kernel::GetAddressSpace(runtime), &runtime);
+    rex::kernel::ThreadState* previous = rex::kernel::ThreadState::Get();
+    rex::kernel::ThreadState::Bind(&host_state);
+    body(*host_state.GetContext(), rex::kernel::GetAddressSpace(runtime));
+    rex::kernel::ThreadState::Bind(previous);
+  }
+  runtime.Unload();
+}
+
+}  // namespace
+
+REX_TEST_CASE("A title with two variants runs each image with its own tree", "[ppc]") {
+  for (const auto& [variant, beta_result, counter] :
+       {std::tuple<std::string_view, u32, u32>{"global",
+                                               kArgument + kSecondArgument + kDetourOffset,
+                                               rex::test::kGlobalCounterAddress},
+        std::tuple<std::string_view, u32, u32>{"asia", kArgument + 6 + kDetourOffset,
+                                               rex::test::kAsiaCounterAddress}}) {
+    INFO(variant);
+    RunTitle(variant, [&](PPCContext& ctx, rex::kernel::GuestAddressSpace& memory) {
+      u8* base = memory.GetVirtualMembase();
+      ctx.r3.u64 = 0;
+      alpha(ctx, base);
+      CHECK(ctx.r3.u32 == kHookValue);
+
+      ctx.r3.u64 = 0;
+      __imp__alpha(ctx, base);
+      CHECK(ctx.r3.u32 == kMidHookValue);
+
+      ctx.r3.u64 = kArgument;
+      ctx.r4.u64 = kSecondArgument;
+      beta(ctx, base);
+      CHECK(ctx.r3.u32 == beta_result);
+
+      CHECK(kCounter.GetAddress() == counter);
+      rex::be_u32* value = kCounter.GetHost();
+      CHECK(value == memory.TranslateVirtual<rex::be_u32*>(counter));
+
+      if (variant == "asia") {
+        ctx.r3.u64 = 0;
+        asia_extra(ctx, base);
+        CHECK(ctx.r3.u32 == 9);
+      }
+    });
   }
 }

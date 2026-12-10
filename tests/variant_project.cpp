@@ -68,12 +68,15 @@ Result<void> GenerateVariantProject(const std::filesystem::path& folder,
   };
   std::ofstream(folder / "global.toml")
       << name_function(GlobalAddress(2), "alpha") << name_function(GlobalAddress(4), "beta")
-      << std::format("[addresses]\nkCounterAddress = 0x{:08X}\n", kGlobalCounterAddress)
+      << std::format("[addresses]\nkCounterAddress = 0x{:08X}\nkStepAddress = 0x{:08X}\n",
+                     kGlobalCounterAddress, GlobalAddress(3))
       << global_toml;
   std::ofstream(folder / "asia.toml")
       << name_function(AsiaAddress(2), "extra") << name_function(AsiaAddress(4), "alpha")
       << name_function(AsiaAddress(6), "beta")
-      << std::format("[addresses]\nkCounterAddress = 0x{:08X}\n", kAsiaCounterAddress) << asia_toml;
+      << std::format("[addresses]\nkCounterAddress = 0x{:08X}\nkStepAddress = 0x{:08X}\n",
+                     kAsiaCounterAddress, AsiaAddress(5))
+      << asia_toml;
   const auto manifest_path = folder / "demo_manifest.toml";
   std::ofstream(manifest_path) << "out_directory_path = \"generated\"\n[project]\nname = \"demo\"\n"
                                << project_toml << R"([variant.global.entrypoint]
