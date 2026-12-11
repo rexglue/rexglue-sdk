@@ -209,6 +209,57 @@ inline std::optional<MemoryView> GetProcessView() {
 }
 
 /**
+ * Translates a guest address through the process runtime only when the title could access every
+ * byte of a T there and the bytes are contiguous in host memory.
+ *
+ * @tparam T The type at the address, const when the caller only reads. A non const type needs
+ * write access as well as read access.
+ * @param address The guest virtual address.
+ * @return The host pointer, null when no title is loaded, or when the address is 0, misaligned for
+ * T, wraps the address space, or a page of the range is in no heap, lacks the access, or does not
+ * continue the host bytes of the page before it.
+ */
+template <typename T>
+T* TryGuestPointer(u32 address) {
+  const std::optional<MemoryView> view = GetProcessView();
+  if (!view) {
+    return nullptr;
+  }
+  constexpr u32 kRequired =
+      std::is_const_v<T> ? kMemoryProtectRead : kMemoryProtectRead | kMemoryProtectWrite;
+  constexpr u64 kPage = 0x1000;
+  T* pointer = view->TryTranslateVirtual<T*>(address, kRequired);
+  const u32 last = address + (static_cast<u32>(sizeof(T)) - 1);
+  if (pointer == nullptr || last < address) {
+    return nullptr;
+  }
+  const u8* first = reinterpret_cast<const u8*>(pointer);
+  for (u64 page = (address / kPage + 1) * kPage; page <= last; page += kPage) {
+    if (view->TryTranslateVirtual<const u8*>(static_cast<u32>(page), kRequired) !=
+        first + (page - address)) {
+      return nullptr;
+    }
+  }
+  return pointer;
+}
+
+/**
+ * Reads a big endian value through the process runtime only when the title could read every byte.
+ *
+ * @tparam T The number to read.
+ * @param address The guest virtual address, any alignment.
+ * @param fallback The value to return when nothing could be read.
+ * @return The value in native byte order, the fallback when no title is loaded or the title could
+ * not read the address.
+ */
+template <typename T>
+  requires(GuestScalar<T>)
+T TryGuestLoad(u32 address, T fallback) {
+  const std::optional<MemoryView> view = GetProcessView();
+  return view ? view->TryLoad<T>(address).value_or(fallback) : fallback;
+}
+
+/**
  * Resolves a guest address that a derived global provides through GetAddress. The derived global
  * is the template argument.
  *
@@ -451,3 +502,37 @@ using GuestGlobalType = detail::GuestGlobalSelect<T, Address>::Type;
       rex::kernel::GuestGlobalType<REX_DETAIL_GUEST_GLOBAL_EXPAND(         \
                                        REX_DETAIL_GUEST_GLOBAL_MARK type), \
                                    rex::kernel::detail::GuestAddressArgument(address)> {}
+
+/**
+ * Translates a guest address through the process runtime from any thread, checking every byte of
+ * the type as TryGuestPointer does.
+ *
+ * @param type The type at the address, bare or in parentheses when it has a comma. A const type
+ * needs read access, any other type read and write access.
+ * @param address The guest virtual address.
+ * @return A pointer to the type, null when no title is loaded or the title could not access it.
+ *
+ * @code
+ * if (const auto* pad = REX_GUEST_PTR(const PadBlock, address)) { ... }
+ * if (auto* pair = REX_GUEST_PTR((std::pair<u32, u32>), address)) { ... }
+ * @endcode
+ */
+#define REX_GUEST_PTR(type, address)                                     \
+  ::rex::kernel::detail::TryGuestPointer<REX_DETAIL_GUEST_GLOBAL_EXPAND( \
+      REX_DETAIL_GUEST_GLOBAL_MARK type)>(address)
+
+/**
+ * Reads a big endian value through the process runtime from any thread, as MemoryView::TryLoad
+ * does.
+ *
+ * @param type The type of the number, such as u32.
+ * @param address The guest virtual address, any alignment.
+ * @param fallback The value to use when no title is loaded or the title could not read it.
+ * @return The value in native byte order, or the fallback.
+ *
+ * @code
+ * u32 hp = REX_GUEST_LOAD(u32, address, 0);
+ * @endcode
+ */
+#define REX_GUEST_LOAD(type, address, fallback) \
+  ::rex::kernel::detail::TryGuestLoad<type>(address, fallback)
