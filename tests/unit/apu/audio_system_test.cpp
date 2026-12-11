@@ -402,9 +402,18 @@ REX_TEST_CASE("mute ramps over one period and never steps", "[apu]") {
     REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 20; }));
     (void)g_device.Take();
 
+    const rex::u64 underruns = audio.GetStats().underruns;
     REQUIRE(audio.GetSettings().mute.Set(true));
-    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 10; }));
-    const auto blocks = g_device.Take();
+    std::vector<Block> blocks;
+    bool silent = false;
+    REQUIRE(WaitFor([&] {
+      for (Block& block : g_device.Take()) {
+        silent = silent || Peak(block, 6, 0) == 0.0f;
+        blocks.push_back(std::move(block));
+      }
+      return silent;
+    }));
+    REQUIRE(audio.GetStats().underruns == underruns);
 
     size_t ramp = blocks.size();
     for (size_t i = 0; i < blocks.size(); ++i) {
@@ -416,6 +425,7 @@ REX_TEST_CASE("mute ramps over one period and never steps", "[apu]") {
     REQUIRE(ramp < blocks.size());
     const Block& block = blocks[ramp];
     const rex::f32 step = 0.25f / static_cast<rex::f32>(rex::apu::kAudioChannelSamples);
+    CHECK(Near(At(block, 6, 0, 0), 0.25f - step, 1e-4f));
     for (rex::u32 n = 1; n < rex::apu::kAudioChannelSamples; ++n) {
       const rex::f32 delta = At(block, 6, 0, n - 1) - At(block, 6, 0, n);
       CHECK(delta >= -1e-6f);
@@ -442,12 +452,18 @@ REX_TEST_CASE("an unfocused window mutes only when asked", "[apu]") {
     Feeder feeder(audio, *stream, Constant(0.25f));
     REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 20; }));
 
+    const rex::u64 underruns = audio.GetStats().underruns;
     rex::test_ui::DeliverFocus(false);
     app.Pump();
     (void)g_device.Take();
-    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 10; }));
-    auto blocks = g_device.Take();
-    CHECK(Peak(blocks.back(), 6, 0) == 0.0f);
+    bool silent = false;
+    CHECK(WaitFor([&] {
+      for (const Block& block : g_device.Take()) {
+        silent = silent || Peak(block, 6, 0) == 0.0f;
+      }
+      return silent;
+    }));
+    CHECK(audio.GetStats().underruns == underruns);
 
     rex::test_ui::DeliverFocus(true);
     app.Pump();
