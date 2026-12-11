@@ -150,6 +150,7 @@ set(REXKERNEL_SOURCES
     shim/threading.cpp
     xam/export.cpp
     xam/forward.cpp
+    xam/xam_debug_print.cpp
     xam/xam_forwards.cpp
     xam/xam_stub.cpp
 )

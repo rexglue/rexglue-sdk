@@ -203,6 +203,7 @@ The SDK logs the text that the title prints for a debugger at info level, one me
 
 - the `DbgPrint` and `XamDbgPrint` exports
 - the `OutputDebugStringA`, `OutputDebugStringW`, `RtlOutputDebugString` and `RtlDebugTrace` exports
+- the `RtlDebugPrint` export at levels 0 to 2, with the level name and the component before the text, such as `WRN[net]: retry`
 - the debug print service traps 20 and 26
 - hooks in your program that write to `ITitleDebugOutput`, see [Logging a printf Style Function](../codegen/hooks.md#logging-a-printf-style-function)
 
