@@ -655,14 +655,6 @@ class ListApp final : public rex::test::ObjectApp<rex::app::App> {
 
 }  // namespace
 
-REX_TEST_CASE("the kernel refuses to start without IUISystem", "[kernel][module]") {
-  ListApp app("rexui");
-  const auto started = app.Start();
-  REQUIRE_FALSE(started);
-  CHECK(started.error().message.find(rex::ui::IUISystem::kInterface.name) != std::string::npos);
-  CHECK(app.Shutdown() == 1);
-}
-
 REX_TEST_CASE("the kernel loads no module of its own", "[kernel][module]") {
   ListApp app("rexfilesystem");
   const auto started = app.Start();

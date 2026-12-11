@@ -56,6 +56,7 @@ add_executable(
   kernel/exports_test.cpp
   kernel/title_interfaces_test.cpp
   kernel/xam_forward_test.cpp
+  kernel/kernel_module_test.cpp
   kernel/xbdm_forward_test.cpp
   kernel/exports_visibility_test.cpp
   kernel/kernel_fixture.cpp

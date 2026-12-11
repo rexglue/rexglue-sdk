@@ -31,18 +31,6 @@ class ISettingsRegistry;
 namespace filesystem {
 class IFileSystemFactory;
 }  // namespace filesystem
-namespace hid {
-class IInputSystem;
-}  // namespace hid
-namespace apu {
-class IAudioSystem;
-}  // namespace apu
-namespace gpu {
-class IGraphicsSystem;
-}  // namespace gpu
-namespace ui {
-class IUISystem;
-}  // namespace ui
 namespace xam {
 class IXAMLanguage;
 class IXAMTitleLifecycle;
@@ -55,10 +43,6 @@ namespace rex::kernel {
 /** The services the kernel module connected to. A service its module does not provide is null. */
 struct KernelServices {
   filesystem::IFileSystemFactory* file_system = nullptr;
-  hid::IInputSystem* input = nullptr;
-  apu::IAudioSystem* audio = nullptr;
-  gpu::IGraphicsSystem* graphics = nullptr;
-  ui::IUISystem* ui = nullptr;
   xam::IXAMLanguage* language = nullptr;
   xam::IXAMTitleLifecycle* xam = nullptr;
   xam::IXAMTitleServices* managers = nullptr;

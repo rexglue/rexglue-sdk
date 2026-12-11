@@ -6,10 +6,7 @@
 #include <atomic>
 #include <span>
 
-#include <rex/apu/audio_system.h>
 #include <rex/filesystem/file_system_factory.h>
-#include <rex/gpu/graphics_system.h>
-#include <rex/hid/input_system.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/runtime_settings.h>
@@ -17,7 +14,6 @@
 #include <rex/logging/logger.h>
 #include <rex/platform/perf.h>
 #include <rex/settings_registry.h>
-#include <rex/ui/ui_system.h>
 
 #include "kernel/categories.h"
 #include "kernel/kernel_control.h"
@@ -48,8 +44,7 @@ std::string_view KernelModule::GetName() const {
 
 std::span<const InterfaceType> KernelModule::GetRequiredInterfaces() const {
   static constexpr InterfaceType kRequired[] = {ISettingsRegistry::kInterface, ILogger::kInterface,
-                                                filesystem::IFileSystemFactory::kInterface,
-                                                ui::IUISystem::kInterface};
+                                                filesystem::IFileSystemFactory::kInterface};
   return kRequired;
 }
 
@@ -86,10 +81,6 @@ Result<void> KernelModule::Connect(IInterfaceFactory& factory) {
   RegisterCounters();
   g_services = {};
   g_services.file_system = factory.Get<filesystem::IFileSystemFactory>();
-  g_services.input = factory.Get<hid::IInputSystem>();
-  g_services.audio = factory.Get<apu::IAudioSystem>();
-  g_services.graphics = factory.Get<gpu::IGraphicsSystem>();
-  g_services.ui = factory.Get<ui::IUISystem>();
   g_services.language = factory.Get<xam::IXAMLanguage>();
   g_services.xam = factory.Get<xam::IXAMTitleLifecycle>();
   g_services.managers = factory.Get<xam::IXAMTitleServices>();
@@ -114,13 +105,18 @@ Result<void> KernelModule::Init() {
   if (!g_services.controls) {
     return Err(ErrorCategory::kModule, "the kernel was given no controls");
   }
-  g_services.graphics = factory_->Get<gpu::IGraphicsSystem>();
   if (auto* exports = g_services.controls->Get<xam::IXAMExports>()) {
     REX_TRY_VOID(BindXAMForwards(exports->GetBodies()));
     forwards_ = true;
   }
   if (auto* exports = g_services.controls->Get<::rex::xbdm::IXBDMExports>()) {
-    REX_TRY_VOID(BindXBDMForwards(exports->GetBodies()));
+    if (auto bound = BindXBDMForwards(exports->GetBodies()); !bound) {
+      if (forwards_) {
+        UnbindXAMForwards();
+        forwards_ = false;
+      }
+      return bound;
+    }
     xbdm_forwards_ = true;
   }
   RegisterPPCHooks();
