@@ -880,6 +880,15 @@ void TitleState::Unload() {
     std::lock_guard lock(title_exit_mutex_);
     title_exit_callback_ = nullptr;
   }
+  ui::IUIControl* const ui_control = ui_control_;
+  if (ui_control) {
+    ui_control->SetTitleStopping(true);
+  }
+  const ScopeGuard title_stopped([ui_control] {
+    if (ui_control) {
+      ui_control->SetTitleStopping(false);
+    }
+  });
   if (attached_ui_) {
     ui_control_->DetachTitle();
     attached_ui_ = nullptr;

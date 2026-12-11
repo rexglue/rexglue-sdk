@@ -120,7 +120,7 @@ An overlay is an SDK window that ImGui draws on top of the game. A hotkey shows 
 | Achievements | F7 | The achievements of the game |
 | Console | Backtick | The log, and a command line for settings and commands |
 
-Each hotkey is a `ui.bind.*` setting, such as `ui.bind.console`. `IUISystem::ShowOverlay` and `IUISystem::ToggleOverlay` take an overlay name, which is `debug`, `settings`, `achievements`, `console` or the name of an added overlay. Overlays and dialogs draw only when `IUISystem::DrawOverlays` runs. The graphics system calls it once per present, so a program with no graphics driver shows none unless its own renderer calls it.
+Each hotkey is a `ui.bind.*` setting, such as `ui.bind.console`. `IUISystem::ShowOverlay` and `IUISystem::ToggleOverlay` take an overlay name, which is `debug`, `settings`, `achievements`, `console` or the name of an added overlay. Overlays and dialogs draw only when `IUISystem::DrawOverlays` runs. The graphics system calls it once per present, so a program with no graphics driver shows none unless its own renderer calls it. While a game unloads, `DrawOverlays` returns without a frame.
 
 ### Adding an Overlay
 
