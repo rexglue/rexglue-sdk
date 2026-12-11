@@ -45,6 +45,16 @@ Any code can call `REX_INTERFACE(T)` from `rex/module.h` to get an interface tha
 - The app has not connected the modules yet. This includes `App::OnConfigure`, where the `App` getters such as `GetAudio` work instead.
 - `rex::Stop` has run.
 
+Each system has a shorter macro that returns the same pointer:
+
+| Macro | Interface | Header |
+|---|---|---|
+| `REX_AUDIO()` | `rex::apu::IAudioSystem` | `rex/apu/audio_system.h` |
+| `REX_FILES()` | `rex::filesystem::IFileSystemFactory` | `rex/filesystem/file_system_factory.h` |
+| `REX_GRAPHICS()` | `rex::gpu::IGraphicsSystem` | `rex/gpu/graphics_system.h` |
+| `REX_INPUT()` | `rex::hid::IInputSystem` | `rex/hid/input_system.h` |
+| `REX_UI()` | `rex::ui::IUISystem` | `rex/ui/ui_system.h` |
+
 A lookup that finds the name only at another version stops the program. The log line gives the interface, both versions and the SDK build of the program and of each module:
 
 ```

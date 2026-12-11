@@ -73,3 +73,17 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 4)
 };
 
 }  // namespace rex::gpu
+
+/**
+ * Returns the graphics system of the running app, the pointer
+ * REX_INTERFACE(::rex::gpu::IGraphicsSystem) returns.
+ *
+ * @return The system, or null when the app has none.
+ *
+ * @code
+ * if (rex::gpu::IGraphicsSystem* graphics = REX_GRAPHICS()) {
+ *   const rex::gpu::FrameStats stats = graphics->GetFrameStats();
+ * }
+ * @endcode
+ */
+#define REX_GRAPHICS() REX_INTERFACE(::rex::gpu::IGraphicsSystem)

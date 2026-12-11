@@ -337,3 +337,17 @@ REX_DECLARE_INTERFACE(IUISystem, 6)
 };
 
 }  // namespace rex::ui
+
+/**
+ * Returns the UI system of the running app, the pointer REX_INTERFACE(::rex::ui::IUISystem)
+ * returns.
+ *
+ * @return The system, or null when the app has none.
+ *
+ * @code
+ * if (rex::ui::IUISystem* ui = REX_UI()) {
+ *   ui->ShowOverlay("settings", true);
+ * }
+ * @endcode
+ */
+#define REX_UI() REX_INTERFACE(::rex::ui::IUISystem)

@@ -122,3 +122,17 @@ REX_DECLARE_INTERFACE(IFileSystemFactory, 4)
 };
 
 }  // namespace rex::filesystem
+
+/**
+ * Returns the file system factory of the running app, the pointer
+ * REX_INTERFACE(::rex::filesystem::IFileSystemFactory) returns.
+ *
+ * @return The system, or null when the app has none.
+ *
+ * @code
+ * if (rex::filesystem::IFileSystemFactory* files = REX_FILES()) {
+ *   std::unique_ptr<rex::filesystem::IFileSystem> mounts = files->Create();
+ * }
+ * @endcode
+ */
+#define REX_FILES() REX_INTERFACE(::rex::filesystem::IFileSystemFactory)

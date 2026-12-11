@@ -35,6 +35,10 @@
 #include <rex/platform/thread.h>
 #include <rex/app_info.h>
 #include <rex/platform/sync.h>
+#include <rex/apu/audio_system.h>
+#include <rex/filesystem/file_system_factory.h>
+#include <rex/gpu/graphics_system.h>
+#include <rex/hid/input_system.h>
 #include <rex/overlay_renderer.h>
 #include <rex/ui/ui_system.h>
 #include <rex/app/title_app.h>
@@ -599,6 +603,35 @@ REX_TEST_CASE_METHOD(StepFixture, "restart relaunches in process", "[ui][title_a
   CHECK(app.Shutdown() == 0);
   CHECK(std::ranges::count(g_steps, "unload") == 2);
   CHECK(rex::test::g_counts.graphics_detach == 2);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "the system accessor macros return what REX_INTERFACE returns",
+                     "[ui][title_app]") {
+  CHECK(REX_UI() == nullptr);
+  CHECK(REX_INPUT() == nullptr);
+  CHECK(REX_GRAPHICS() == nullptr);
+  CHECK(REX_AUDIO() == nullptr);
+  CHECK(REX_FILES() == nullptr);
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepApp app(code);
+  REQUIRE(app.Start());
+  CHECK(REX_UI() != nullptr);
+  CHECK(REX_UI() == REX_INTERFACE(rex::ui::IUISystem));
+  CHECK(REX_INPUT() != nullptr);
+  CHECK(REX_INPUT() == REX_INTERFACE(rex::hid::IInputSystem));
+  CHECK(REX_GRAPHICS() != nullptr);
+  CHECK(REX_GRAPHICS() == REX_INTERFACE(rex::gpu::IGraphicsSystem));
+  CHECK(REX_AUDIO() != nullptr);
+  CHECK(REX_AUDIO() == REX_INTERFACE(rex::apu::IAudioSystem));
+  CHECK(REX_FILES() != nullptr);
+  CHECK(REX_FILES() == REX_INTERFACE(rex::filesystem::IFileSystemFactory));
+  CHECK(app.Shutdown() == 0);
+  CHECK(REX_UI() == nullptr);
+  CHECK(REX_INPUT() == nullptr);
+  CHECK(REX_GRAPHICS() == nullptr);
+  CHECK(REX_AUDIO() == nullptr);
+  CHECK(REX_FILES() == nullptr);
 }
 
 REX_TEST_CASE_METHOD(StepFixture, "title app main runs frames before launch", "[ui][title_app]") {

@@ -16,7 +16,7 @@ The API pages cover the macros that generated code uses, such as `DEFINE_REX_FUN
 | Reach the loaded game from a hook or an [SDK module](glossary.md#sdk-module) | `REX_RUNTIME()` in `rex/kernel/title_runtime.h`. It returns the `TitleRuntime`, or null when no game is loaded. See [Runtime Lifecycle](../runtime/lifecycle.md). |
 | Read or write guest memory | `REX_GUEST_MEMORY()` in the same header. It returns the guest memory of the loaded game, or null. See [Guest Memory](../runtime/memory.md). |
 | Read one value of guest memory from any thread | `REX_GUEST_LOAD` and `REX_GUEST_PTR` in `rex/kernel/memory_view.h`. See [From Any Thread](../runtime/memory.md#from-any-thread). |
-| Use a system such as input or the UI from any code | `REX_INTERFACE(T)` in `rex/module.h`. It returns the interface `T` of a loaded SDK module, or null. See [Finding an Interface](../app/modules.md#finding-an-interface). |
+| Use a system such as input or the UI from any code | `REX_INTERFACE(T)` in `rex/module.h`, or the macro of the system, such as `REX_UI()`. It returns the interface `T` of a loaded SDK module, or null. See [Finding an Interface](../app/modules.md#finding-an-interface). |
 | Read or write a setting | `REX_SETTINGS()` in `rex/settings_registry.h`, which returns the settings registry. See [Settings](../app/settings.md). |
 | Read the folders of the program | `REX_PATHS()` in `rex/path_settings.h`, which returns the `PathSettings` |
 | Write to the log | The log macros in `rex/logging/log_category.h`. `REX_LOGGER()` in `rex/logging/logger.h` returns the logger. See [Logging](../app/logging.md). |

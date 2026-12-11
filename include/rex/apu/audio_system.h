@@ -106,3 +106,17 @@ REX_DECLARE_INTERFACE(IAudioSystem, 4)
 };
 
 }  // namespace rex::apu
+
+/**
+ * Returns the audio system of the running app, the pointer REX_INTERFACE(::rex::apu::IAudioSystem)
+ * returns.
+ *
+ * @return The system, or null when the app has none.
+ *
+ * @code
+ * if (rex::apu::IAudioSystem* audio = REX_AUDIO()) {
+ *   const rex::apu::AudioStats stats = audio->GetStats();
+ * }
+ * @endcode
+ */
+#define REX_AUDIO() REX_INTERFACE(::rex::apu::IAudioSystem)
