@@ -99,6 +99,8 @@ struct ModuleGroup::State {
   std::unique_ptr<IInterfaceFactory> private_factory;
   bool connected = false;
   bool inited = false;
+  /** The mark of the last StopAfter. A failed Connect or Init leaves the entries before it. */
+  size_t floor = 0;
 
   /** Hides an entry that joins a running group. Call under the exclusive lock. */
   void HideIfRunning(Entry& entry) const { entry.hidden = connected && inited; }
@@ -264,11 +266,14 @@ struct ModuleGroup::State {
         VersionsText(others), BuildsText(Builds()));
   }
 
-  /** Calls visit for the first limit entries in list order. Stops when visit returns true. */
+  /**
+   * Calls visit for each connected entry among the first limit entries in list order. Stops when
+   * visit returns true.
+   */
   auto EachBefore(size_t limit) const {
     return [this, limit](auto&& visit) {
       for (size_t i = 0; i < limit && i < entries.size(); ++i) {
-        if (entries[i]->hidden) {
+        if (entries[i]->hidden || !entries[i]->connected) {
           continue;
         }
         if (visit(*entries[i])) {
@@ -318,24 +323,28 @@ struct ModuleGroup::State {
     return found;
   }
 
-  void ShutdownAll() {
-    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
-      if ((*it)->inited) {
-        StopEntry(**it);
+  void ShutdownFrom(size_t first) {
+    for (size_t i = entries.size(); i-- > first;) {
+      if (entries[i]->inited) {
+        StopEntry(*entries[i]);
       }
     }
     inited = false;
   }
 
-  void DisconnectAll() {
-    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
-      if ((*it)->connected) {
-        (*it)->module->Disconnect();
-        (*it)->connected = false;
+  void DisconnectFrom(size_t first) {
+    for (size_t i = entries.size(); i-- > first;) {
+      if (entries[i]->connected) {
+        entries[i]->module->Disconnect();
+        entries[i]->connected = false;
       }
     }
     connected = false;
   }
+
+  void ShutdownAll() { ShutdownFrom(0); }
+
+  void DisconnectAll() { DisconnectFrom(0); }
 
   class Prefix final : public IInterfaceFactory {
    public:
@@ -487,8 +496,8 @@ struct ModuleGroup::State {
         continue;
       }
       if (auto connected_entry = ConnectEntry(i); !connected_entry) {
-        ShutdownAll();
-        DisconnectAll();
+        ShutdownFrom(floor);
+        DisconnectFrom(floor);
         return connected_entry;
       }
     }
@@ -502,8 +511,8 @@ struct ModuleGroup::State {
         continue;
       }
       if (auto started = InitEntry(i); !started) {
-        ShutdownAll();
-        DisconnectAll();
+        ShutdownFrom(floor);
+        DisconnectFrom(floor);
         return started;
       }
     }
@@ -675,6 +684,35 @@ void ModuleGroup::ShutdownAfter(size_t mark) {
   }
 }
 
+void ModuleGroup::StopAfter(size_t mark, const std::function<void()>& stopped) {
+  State& state = *state_;
+  mark = std::min(mark, state.entries.size());
+  state.ShutdownFrom(mark);
+  state.DisconnectFrom(mark);
+  if (stopped) {
+    stopped();
+  }
+  state.floor = mark;
+}
+
+void ModuleGroup::CloseAfter(size_t mark) {
+  State& state = *state_;
+  mark = std::min(mark, state.entries.size());
+  std::vector<std::unique_ptr<Entry>> removed;
+  {
+    std::unique_lock lock(state.mutex);
+    while (state.entries.size() > mark) {
+      removed.push_back(std::move(state.entries.back()));
+      state.entries.pop_back();
+    }
+    state.RebuildPrivate();
+  }
+  ::rex::detail::ForgetAppInterfaces();
+  for (std::unique_ptr<Entry>& entry : removed) {
+    entry.reset();
+  }
+}
+
 void ModuleGroup::Observe(std::function<void(IModule&, bool)> observer) {
   state_->observer = std::move(observer);
 }
@@ -775,6 +813,7 @@ void ModuleGroup::Shutdown() {
 void ModuleGroup::Disconnect() {
   state_->ShutdownAll();
   state_->DisconnectAll();
+  state_->floor = 0;
 }
 
 IInterfaceFactory& ModuleGroup::GetPrivateFactory() {

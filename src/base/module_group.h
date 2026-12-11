@@ -95,6 +95,26 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
   void ShutdownAfter(size_t mark);
 
   /**
+   * Shuts down every inited module added after a mark, then disconnects every connected one, last
+   * added first. The modules stay in the list with their libraries open, and lookups skip them.
+   * The group is then neither connected nor inited. The modules before the mark keep their state,
+   * and a failed Connect or Init afterwards leaves them as they are. Call CloseAfter before Add
+   * or Load.
+   *
+   * @param mark The module count to return to, from Mark. A larger value counts as Mark.
+   * @param stopped Called after the last Disconnect.
+   */
+  void StopAfter(size_t mark, const std::function<void()>& stopped = {});
+
+  /**
+   * Removes every module added after a mark and closes their libraries, last added first. The
+   * modules must be disconnected.
+   *
+   * @param mark The module count to return to, from Mark. A larger value counts as Mark.
+   */
+  void CloseAfter(size_t mark);
+
+  /**
    * Connects every unconnected module in list order. A required interface that the host and the
    * earlier modules do not serve fails the module, and the error gives the versions they serve
    * when they serve the name at another version. A failure disconnects the earlier modules in
@@ -119,7 +139,7 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
   void Disconnect();
 
   /**
-   * The host interfaces come first, then each module in list order.
+   * The host interfaces come first, then each connected module in list order.
    *
    * @param version The version, matched exactly.
    * @return The interface, or null when nothing serves the name. A name served only at other
@@ -128,7 +148,7 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
   IInterface* Find(std::string_view name, u32 version) override;
 
   /**
-   * Finds the interface of every module that serves it.
+   * Finds the interface of every connected module that serves it.
    *
    * @param version The version, matched exactly.
    * @return The interfaces in list order. When none serves the asked version and a module serves

@@ -69,6 +69,7 @@ rex_add_test_module(rexmod-test-unwind SOURCES unwind/unwind_module.cpp LIBS rex
 
 rex_add_test_module(rexmodule-test-good SOURCES good_module.cpp LIBS rexbase)
 rex_add_test_module(rexmodule-test-dyninit SOURCES dyninit_module.cpp LIBS rexbase)
+rex_add_test_module(rexmodule-test-reload SOURCES reload_module.cpp LIBS rexbase)
 
 # One source in four variants that differ in what they report. otherbuild reports another SDK build,
 # unknownbuild reports none, needsnewer requires a version nobody serves and othermodule serves
@@ -112,4 +113,5 @@ rex_add_test_module(
 )
 
 rexglue_audit_provider_init(rexmodule-test-good)
+rexglue_audit_provider_init(rexmodule-test-reload)
 rexglue_audit_provider_init(rexmodule-test-dyninit EXPECT_FAIL)

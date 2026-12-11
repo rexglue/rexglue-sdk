@@ -28,6 +28,7 @@
 #include "base/library_name.h"
 #include "base/module_group.h"
 #include "crash_child_runner.h"
+#include "modules/reload_service.h"
 #include "modules/test_service.h"
 
 namespace rex::test::module_group_test {
@@ -44,6 +45,7 @@ REX_DECLARE_PRIVATE_INTERFACE(IHidden, 1)
 
 namespace {
 
+using rex::test::IReloadService;
 using rex::test::ITestService;
 using rex::test::module_group_test::IExample;
 using rex::test::module_group_test::IHidden;
@@ -89,6 +91,7 @@ class FakeModule final : public rex::IModule, public IExample {
   }
   void Shutdown() override { events_.push_back("shutdown " + name_); }
   rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
+    ++asked;
     if (serves && name == IExample::kInterface.name && version == IExample::kInterface.version) {
       return static_cast<IExample*>(this);
     }
@@ -99,6 +102,7 @@ class FakeModule final : public rex::IModule, public IExample {
   bool fail_connect = false;
   bool fail_init = false;
   bool serves = false;
+  int asked = 0;
   std::vector<rex::InterfaceType> required;
   IExample* seen = nullptr;
   IExample* seen_at_init = nullptr;
@@ -259,6 +263,7 @@ REX_TEST_CASE("find returns the served version and null for a name nothing serve
   provider.serves = true;
   rex::ModuleGroup group;
   REQUIRE(group.Add(provider));
+  REQUIRE(group.Connect());
   CHECK(group.Find(IExample::kInterface.name, IExample::kInterface.version) != nullptr);
   CHECK(group.Find("rex::test::module_group_test::IMissing", IExample::kInterface.version) ==
         nullptr);
@@ -305,6 +310,7 @@ REX_TEST_CASE("host served interfaces win over module interfaces", "[base][modul
   rex::ModuleGroup group;
   group.Serve(static_cast<IExample&>(host), IExample::kInterface);
   REQUIRE(group.Add(provider));
+  REQUIRE(group.Connect());
   auto* found = group.Get<IExample>();
   REQUIRE(found != nullptr);
   CHECK(found->GetValue() == 1);
@@ -321,6 +327,7 @@ REX_TEST_CASE("find all lists the serving modules in list order", "[base][module
   REQUIRE(group.Add(first));
   REQUIRE(group.Add(skipped));
   REQUIRE(group.Add(last));
+  REQUIRE(group.Connect());
   const auto all = group.FindAll<IExample>();
   REQUIRE(all.size() == 2);
   CHECK(all[0]->GetValue() == 1);
@@ -386,6 +393,7 @@ REX_TEST_CASE("load keeps a module loaded twice once", "[base][module]") {
   rex::ModuleGroup group;
   REQUIRE(group.Load("rexmodule-test-good"));
   REQUIRE(group.Load("rexmodule-test-good"));
+  REQUIRE(group.Connect());
   CHECK(group.FindAll<ITestService>().size() == 1);
 }
 
@@ -535,6 +543,163 @@ REX_TEST_CASE("ShutdownAfter stops only the modules added after the mark", "[bas
   CHECK(events == rest);
 }
 
+REX_TEST_CASE("StopAfter shuts down and disconnects the modules after the mark, last added first",
+              "[base][module]") {
+  Events events;
+  FakeModule a("A", events);
+  FakeModule b("B", events);
+  FakeModule c("C", events);
+  a.serves = true;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  REQUIRE(group.Add(b));
+  REQUIRE(group.Add(c));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  events.clear();
+  group.StopAfter(1);
+  const Events expected = {"shutdown C", "shutdown B", "disconnect C", "disconnect B"};
+  CHECK(events == expected);
+  CHECK(group.Mark() == 3);
+  CHECK(group.Get<IExample>() == static_cast<IExample*>(&a));
+  group.CloseAfter(1);
+  CHECK(group.Mark() == 1);
+  events.clear();
+  group.Disconnect();
+  const Events rest = {"shutdown A", "disconnect A"};
+  CHECK(events == rest);
+}
+
+REX_TEST_CASE("a module added after StopAfter starts with the next Connect and Init",
+              "[base][module]") {
+  Events events;
+  FakeModule a("A", events);
+  FakeModule b("B", events);
+  FakeModule d("D", events, 7);
+  d.serves = true;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  REQUIRE(group.Add(b));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  group.StopAfter(1);
+  group.CloseAfter(1);
+  events.clear();
+  REQUIRE(group.Add(d));
+  CHECK(events.empty());
+  CHECK(group.Get<IExample>() == nullptr);
+  REQUIRE(group.Connect());
+  const Events connected = {"connect D"};
+  CHECK(events == connected);
+  REQUIRE(group.Init());
+  const Events inited = {"connect D", "init D"};
+  CHECK(events == inited);
+  auto* found = group.Get<IExample>();
+  REQUIRE(found != nullptr);
+  CHECK(found->GetValue() == 7);
+  group.Disconnect();
+}
+
+REX_TEST_CASE("a failed Connect after StopAfter leaves the modules before the mark connected",
+              "[base][module]") {
+  Events events;
+  FakeModule a("A", events);
+  FakeModule b("B", events);
+  FakeModule d("D", events);
+  d.fail_connect = true;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  REQUIRE(group.Add(b));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  group.StopAfter(1);
+  group.CloseAfter(1);
+  REQUIRE(group.Add(d));
+  events.clear();
+  REQUIRE_FALSE(group.Connect());
+  const Events expected = {"connect D"};
+  CHECK(events == expected);
+  group.StopAfter(1);
+  events.clear();
+  group.Disconnect();
+  const Events rest = {"shutdown A", "disconnect A"};
+  CHECK(events == rest);
+}
+
+REX_TEST_CASE("a failed Init after StopAfter leaves the modules before the mark inited",
+              "[base][module]") {
+  Events events;
+  FakeModule a("A", events);
+  FakeModule b("B", events);
+  FakeModule d("D", events);
+  d.fail_init = true;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  REQUIRE(group.Add(b));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  group.StopAfter(1);
+  group.CloseAfter(1);
+  REQUIRE(group.Add(d));
+  REQUIRE(group.Connect());
+  events.clear();
+  REQUIRE_FALSE(group.Init());
+  const Events expected = {"init D", "disconnect D"};
+  CHECK(events == expected);
+  group.StopAfter(1);
+  events.clear();
+  group.Disconnect();
+  const Events rest = {"shutdown A", "disconnect A"};
+  CHECK(events == rest);
+}
+
+REX_TEST_CASE("StopAfter keeps the libraries mapped and CloseAfter closes them", "[base][module]") {
+  Events events;
+  FakeModule a("A", events);
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  REQUIRE(group.Load("rexmodule-test-reload"));
+  REQUIRE(group.Mark() == 2);
+  auto* service = group.Get<IReloadService>();
+  REQUIRE(service != nullptr);
+  CHECK(service->GetConnectCount() == 1);
+  std::unique_ptr<rex::test::IReloadObject> held = service->MakeObject();
+  group.StopAfter(1);
+  CHECK(group.Mark() == 2);
+  CHECK(group.Get<IReloadService>() == nullptr);
+  held.reset();
+  CHECK(service->GetDestroyedCount() == 1);
+  group.CloseAfter(1);
+  CHECK(group.Mark() == 1);
+  REQUIRE(group.Load("rexmodule-test-reload"));
+  CHECK(group.Mark() == 2);
+  REQUIRE(group.Connect());
+  auto* reloaded = group.Get<IReloadService>();
+  REQUIRE(reloaded != nullptr);
+  CHECK(reloaded->GetConnectCount() == 1);
+  CHECK(reloaded->GetDestroyedCount() == 0);
+  group.Disconnect();
+}
+
+REX_TEST_CASE("Find skips a disconnected module", "[base][module]") {
+  Events events;
+  FakeModule a("A", events, 5);
+  a.serves = true;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  CHECK(group.Get<IExample>() == nullptr);
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  CHECK(group.Get<IExample>() != nullptr);
+  group.Disconnect();
+  const int asked = a.asked;
+  CHECK(group.Get<IExample>() == nullptr);
+  CHECK(group.FindAll<IExample>().empty());
+  CHECK(a.asked == asked);
+}
+
 REX_TEST_CASE("a module finds ISettingsRegistry and ILogger at Connect", "[base][module]") {
   BaseServicesModule module;
   rex::ModuleGroup group;
@@ -583,6 +748,37 @@ REX_TEST_CASE("the private factory finds a private interface a module serves", "
   IHidden* found = group.GetPrivateFactory().Get<IHidden>();
   REQUIRE(found != nullptr);
   CHECK(found->GetValue() == 9);
+}
+
+REX_TEST_CASE("the private interfaces of an unloaded module are not found", "[base][module]") {
+  Events events;
+  FakeModule a("A", events);
+  HiddenModule hidden;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  REQUIRE(group.Add(hidden));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  REQUIRE(group.GetPrivateFactory().Get<IHidden>() != nullptr);
+  group.StopAfter(1);
+  CHECK(group.GetPrivateFactory().Get<IHidden>() == nullptr);
+  group.Disconnect();
+}
+
+REX_TEST_CASE("the private factory skips a module that is listed and disconnected",
+              "[base][module]") {
+  HiddenModule hidden;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(hidden));
+  CHECK(group.GetPrivateFactory().Get<IHidden>() == nullptr);
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  CHECK(group.GetPrivateFactory().Get<IHidden>() != nullptr);
+  group.Disconnect();
+  CHECK(group.GetPrivateFactory().Get<IHidden>() == nullptr);
+  CHECK(group.GetPrivateFactory()
+            .FindAll(IHidden::kInterface.name, IHidden::kInterface.version)
+            .empty());
 }
 
 REX_TEST_CASE("a private interface asked at another version through the public factory is null",

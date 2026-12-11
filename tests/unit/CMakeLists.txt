@@ -493,6 +493,7 @@ add_dependencies(
   rexmod-test-recompiled-b
   rexmodule-test-good
   rexmodule-test-dyninit
+  rexmodule-test-reload
   rexmodule-test-otherbuild
   rexmodule-test-unknownbuild
   rexmodule-test-needsnewer
