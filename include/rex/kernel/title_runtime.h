@@ -279,10 +279,10 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
 
 /**
  * Returns the runtime of the process, from any thread, null before Load completes and from the
- * first step of Shutdown.
+ * image DetachTitle of Shutdown on.
  *
- * Valid only until Shutdown starts, because the call does not keep the runtime alive. Unlike
- * GetCurrent(), it needs no title or worker thread and never aborts.
+ * Valid only until the title stopped callback of Shutdown returns. The call does not keep the
+ * runtime alive. Unlike GetCurrent(), it needs no title or worker thread and never aborts.
  */
 [[nodiscard]] REX_KERNEL_API TitleRuntime* GetProcessRuntime();
 

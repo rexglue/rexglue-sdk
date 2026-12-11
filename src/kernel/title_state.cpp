@@ -473,8 +473,10 @@ void TitleState::Shutdown() {
     settings_control_->Thaw(SettingMode::kLockedInGame);
     settings_control_ = nullptr;
   }
-  TitleRuntime* self = &owner_;
-  g_active.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
+  rex::ScopeGuard clear_active(rex::MoveOnlyFunction<void()>([this] {
+    TitleRuntime* self = &owner_;
+    g_active.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
+  }));
   if (!setup_complete_ && !memory_) {
     return;
   }
@@ -491,10 +493,12 @@ void TitleState::Shutdown() {
     if (stopped) {
       stopped();
     }
+    clear_active.Reset();
     if (image_) {
       image_->DetachTitle(owner_);
     }
   }
+  clear_active.Reset();
   DetachSystems();
   DestroySubsystems();
   EndServing();

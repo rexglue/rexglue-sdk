@@ -104,6 +104,7 @@ class CountingCode final : public rex::kernel::RecompiledModule {
     events.push_back("detach");
     detached_loaded = title.IsLoaded();
     detached_process_runtime = REX_RUNTIME();
+    detached_guest_memory = REX_GUEST_MEMORY();
   }
 
   std::vector<std::string> events;
@@ -111,6 +112,7 @@ class CountingCode final : public rex::kernel::RecompiledModule {
   bool attached_loaded = false;
   bool detached_loaded = false;
   rex::kernel::TitleRuntime* detached_process_runtime = nullptr;
+  rex::kernel::GuestMemory* detached_guest_memory = nullptr;
 };
 
 constexpr size_t kElfHeaderSize = 52;
@@ -209,14 +211,24 @@ REX_TEST_CASE_METHOD(
   CountingCode code(rex::test::MakeTitleImage());
   rex::kernel::TitleRuntime title;
   rex::test::UseImage(title, code);
-  auto stopped = title.OnTitleStopped([&] { code.events.push_back("stopped"); });
+  rex::kernel::TitleRuntime* stopped_runtime = nullptr;
+  rex::kernel::GuestMemory* stopped_memory = nullptr;
+  auto stopped = title.OnTitleStopped([&] {
+    code.events.push_back("stopped");
+    stopped_runtime = REX_RUNTIME();
+    stopped_memory = REX_GUEST_MEMORY();
+  });
   REQUIRE(title.Load());
+  rex::kernel::GuestMemory* loaded_memory = &title.GetGuestMemory();
   CHECK(code.events == std::vector<std::string>{"attach"});
   CHECK(code.attached_loaded);
   title.Unload();
   CHECK(code.events == std::vector<std::string>{"attach", "stopped", "detach"});
   CHECK(code.detached_loaded);
   CHECK(code.detached_process_runtime == nullptr);
+  CHECK(code.detached_guest_memory == nullptr);
+  CHECK(stopped_runtime == &title);
+  CHECK(stopped_memory == loaded_memory);
 }
 
 REX_TEST_CASE_METHOD(ImageTitle, "A failed AttachTitle fails Load and DetachTitle does not run",
