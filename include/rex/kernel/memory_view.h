@@ -22,7 +22,9 @@
 #include <rex/ppc/image.h>
 #include <rex/types.h>
 #include <rex/assert.h>
+#include <rex/logging/log_category.h>
 #include <rex/kernel/thread_state.h>
+#include <rex/kernel/title_runtime.h>
 
 namespace rex::kernel {
 
@@ -197,6 +199,15 @@ namespace rex::kernel {
 
 namespace detail {
 
+/** The memory view of the process runtime, nothing when no title is loaded. */
+inline std::optional<MemoryView> GetProcessView() {
+  const GuestMemory* memory = GetProcessGuestMemory();
+  if (memory == nullptr) {
+    return std::nullopt;
+  }
+  return memory->GetView();
+}
+
 /**
  * Resolves a guest address that a derived global provides through GetAddress. The derived global
  * is the template argument.
@@ -211,12 +222,18 @@ struct GuestGlobalAccess {
   friend Derived;
 
  public:
-  /** Resolves the value through the guest memory of the calling thread. */
+  /**
+   * Resolves the value through the guest memory of the calling thread, or of the process runtime
+   * on a thread with no guest state. Stops the process when neither exists.
+   */
   T* GetHost() const {
-    auto* thread_state = rex::kernel::ThreadState::Get();
-    REX_ASSERT(thread_state != nullptr);
-    return rex::memory::GuestPtr<T*>(thread_state->GetAddressSpace()->GetVirtualMembase(),
-                                     Derived::GetAddress());
+    if (auto* thread_state = rex::kernel::ThreadState::Get()) {
+      return rex::memory::GuestPtr<T*>(thread_state->GetAddressSpace()->GetVirtualMembase(),
+                                       Derived::GetAddress());
+    }
+    const std::optional<MemoryView> view = GetProcessView();
+    REXSYS_CHECK(view.has_value(), "GetHost needs a guest thread or a loaded title");
+    return view->TranslateVirtual<T*>(Derived::GetAddress());
   }
 
   /** Resolves the value through a memory view, for a host thread with no bound runtime. */
@@ -227,15 +244,16 @@ struct GuestGlobalAccess {
   /**
    * Like GetHost, but checks that the title could read the value.
    *
-   * @return The host pointer, null when the address is in no heap, its page is not readable, or
-   * the calling thread has no runtime.
+   * @return The host pointer, null when the address is in no heap or its page is not readable, or
+   * when the calling thread has no guest state and no title is loaded.
    */
   T* TryGetHost() const {
     auto* thread_state = rex::kernel::ThreadState::Get();
-    if (thread_state == nullptr || thread_state->GetAddressSpace() == nullptr) {
-      return nullptr;
+    if (thread_state != nullptr && thread_state->GetAddressSpace() != nullptr) {
+      return thread_state->GetAddressSpace()->TryTranslateVirtual<T*>(Derived::GetAddress());
     }
-    return thread_state->GetAddressSpace()->TryTranslateVirtual<T*>(Derived::GetAddress());
+    const std::optional<MemoryView> view = GetProcessView();
+    return view ? view->TryTranslateVirtual<T*>(Derived::GetAddress()) : nullptr;
   }
 
   /**

@@ -112,7 +112,7 @@ REX_TEST_CASE("GuestGlobal resolves through a memory view without a bound thread
       seen = *host_pointer;
     });
     host.join();
-    CHECK(unbound == nullptr);
+    CHECK(unbound == kCounter.GetHost());
     CHECK(host_pointer == kCounter.GetHost());
     CHECK(seen == 0xBEEF);
   });
@@ -156,4 +156,35 @@ REX_TEST_CASE("GuestGlobal TryGetHost through a memory view needs no bound threa
     REQUIRE(c.Kernel("NtProtectVirtualMemory", {base_ptr, size_ptr, 0x01, old_ptr, 0}) == 0);
     CHECK(kCounter.TryGetHost(view) == nullptr);
   });
+}
+
+REX_TEST_CASE("GuestGlobal resolves on a host thread through the process runtime",
+              "[kernel][guest_global]") {
+  rex::test::KernelFixture fixture;
+  fixture.RunOnGuestThread([](rex::test::Caller& c) {
+    MapRegion(c);
+    c.Store32(kRegion + 0x10, 0xBEEF);
+    const rex::be_u32* expected = kCounter.GetHost();
+    const rex::be_u32* got = nullptr;
+    const rex::be_u32* tried = nullptr;
+    u32 seen = 0;
+    std::thread host([&] {
+      got = kCounter.GetHost();
+      tried = kCounter.TryGetHost();
+      seen = got->Get();
+    });
+    host.join();
+    CHECK(got == expected);
+    CHECK(tried == expected);
+    CHECK(seen == 0xBEEF);
+  });
+}
+
+REX_TEST_CASE("GuestGlobal TryGetHost is null on a host thread with no title loaded",
+              "[kernel][guest_global]") {
+  const rex::be_u32 sentinel{};
+  const rex::be_u32* tried = &sentinel;
+  std::thread host([&] { tried = kCounter.TryGetHost(); });
+  host.join();
+  CHECK(tried == nullptr);
 }
