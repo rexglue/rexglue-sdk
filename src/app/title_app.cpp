@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <filesystem>
 #include <format>
 #include <string>
@@ -100,6 +101,8 @@ struct TitleApp::State {
   bool com_initialized = false;
   bool unloading = false;
   bool stopped = false;
+  /** Counts the launches. A title exit posted by an earlier launch is discarded. */
+  std::atomic<u32> launch_count{0};
 };
 
 TitleApp::TitleApp(std::string_view app_name, kernel::RecompiledModule& code)
@@ -241,12 +244,18 @@ Result<void> TitleApp::LaunchTitle() {
   }
 
   SetPhase(AppPhase::kTitleLaunch);
+  ++state_->launch_count;
   const auto launched = [&]() -> Result<void> {
     if (auto loaded = title.Load(); !loaded) {
       return failure(loaded.error().message);
     }
     state_->exit_guard = title.OnTitleExit([this](rex::kernel::TitleExitReason reason) {
-      GetUI().PostTask([this, reason] { OnTitleExit(reason); });
+      const u32 launch = state_->launch_count.load();
+      GetUI().PostTask([this, reason, launch] {
+        if (launch == state_->launch_count.load()) {
+          OnTitleExit(reason);
+        }
+      });
     });
     state_->stopped_guard = title.OnTitleStopped([this, &title] { OnTitleUnload(title); });
     if (auto hooked = OnTitleLaunch(title); !hooked) {

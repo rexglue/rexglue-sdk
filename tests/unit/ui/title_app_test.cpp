@@ -52,6 +52,7 @@
 #include "kernel/title_image.h"
 #include "ui/ui_control.h"
 #include "kernel/settings_access.h"
+#include "kernel/title_state.h"
 #include "temp_folder.h"
 #include "ui/ui_harness.h"
 
@@ -449,6 +450,59 @@ REX_TEST_CASE("A title that exits on its own ends Run and unloads on the UI thre
   REQUIRE(app.LaunchTitle());
   app.Run();
   CHECK(rex::test::g_entry.finished == 1);
+  CHECK(app.Shutdown() == 0);
+}
+
+namespace {
+
+class CountingExitApp final : public FooApp {
+ public:
+  explicit CountingExitApp(const rex::ppc::PPCImage& image) : FooApp(false, image) {}
+
+  void Restart() { RestartTitle(); }
+  std::atomic<int> exits{0};
+
+ protected:
+  void OnTitleExit(rex::kernel::TitleExitReason) override {
+    // TitleApp::OnTitleExit ignores an exit while the title unloads.
+    if (GetPhase() == rex::app::AppPhase::kTitleRunning) {
+      ++exits;
+    }
+  }
+};
+
+/** Waits until the exit of the running title is reported, and until its callback returns. */
+bool WaitForExitPost(CountingExitApp& app) {
+  rex::kernel::TitleRuntime& runtime = app.GetTitleRuntime();
+  if (!rex::test::WaitFor([&] { return !rex::kernel::StateOf(runtime).IsTitleLaunched(); })) {
+    return false;
+  }
+  // Registering a callback waits for the one in progress to queue the exit.
+  auto barrier = runtime.OnTitleExit([](rex::kernel::TitleExitReason) {});
+  return true;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A title exit queued before a restart does not reach the new launch",
+              "[ui][title_app]") {
+  rex::test::g_entry.Reset();
+  const rex::test::TempFolder folder("rex_title_app_stale_exit_");
+  rex::test::WriteTitle(folder.path);
+  CountingExitApp app(rex::test::MakeTitleImage(rex::test::kReturningEntry));
+  app.game_root = folder.path;
+  REQUIRE(Open(app));
+  Watchdog watchdog(20s);
+  REQUIRE(app.LaunchTitle());
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.finished == 1; }));
+  REQUIRE(WaitForExitPost(app));
+  app.Restart();
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.finished == 2; }));
+  REQUIRE(WaitForExitPost(app));
+  for (rex::i32 frame = 0; frame < 20; ++frame) {
+    app.RunFrame();
+  }
+  CHECK(app.exits == 1);
   CHECK(app.Shutdown() == 0);
 }
 
