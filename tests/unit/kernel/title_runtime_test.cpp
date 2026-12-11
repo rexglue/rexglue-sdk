@@ -57,7 +57,9 @@
 #include <rex/filesystem/file_system_factory.h>
 #include <rex/module.h>
 #include <rex/ui/ui_system.h>
+#include "base/module_group.h"
 #include "kernel/kernel_control.h"
+#include "kernel/rexkernel_module.h"
 #include "codegen/tool_runtime.h"
 #include "rexglue/log_categories.h"
 
@@ -634,34 +636,14 @@ REX_TEST_CASE_METHOD(Fixture, "launch closes the until launch settings and unloa
 
 namespace kernel_module_tests {
 
-namespace {
-
-class ListApp final : public rex::test::ObjectApp<rex::app::App> {
- public:
-  explicit ListApp(std::string dropped)
-      : ObjectApp("kernel_module_test"), dropped_(std::move(dropped)) {}
-
-  rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::span<const std::string>{})); }
-
- protected:
-  void OnModules(std::vector<std::string>& modules) override {
-    std::erase(modules, dropped_);
-    ObjectApp::OnModules(modules);
-  }
-
- private:
-  std::string dropped_;
-};
-
-}  // namespace
-
 REX_TEST_CASE("the kernel loads no module of its own", "[kernel][module]") {
-  ListApp app("rexfilesystem");
-  const auto started = app.Start();
-  REQUIRE_FALSE(started);
-  CHECK(started.error().message.find(rex::filesystem::IFileSystemFactory::kInterface.name) !=
+  rex::ModuleGroup group;
+  rex::kernel::KernelModule kernel;
+  REQUIRE(group.Add(kernel));
+  const auto connected = group.Connect();
+  REQUIRE_FALSE(connected);
+  CHECK(connected.error().message.find(rex::filesystem::IFileSystemFactory::kInterface.name) !=
         std::string::npos);
-  CHECK(app.Shutdown() == 1);
 }
 
 REX_TEST_CASE("the kernel module serves IKernelControl only through the private factory",

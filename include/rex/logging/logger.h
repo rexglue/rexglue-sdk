@@ -257,6 +257,7 @@ class REX_API Logger final : public SettingOwner, public ILogger {
   void ApplySettled();
   [[nodiscard]] Result<void> OpenFile(const std::filesystem::path& log_root,
                                       std::string_view app_name);
+  [[nodiscard]] bool IsFileOpen() const;
   void EndSession();
 
   std::unique_ptr<State> state_;

@@ -40,8 +40,11 @@ class ObjectModules {
   ObjectModules();
   ~ObjectModules();
 
-  /** Returns every module instance. */
+  /** Returns every module instance above core. */
   std::vector<IModule*> GetAll();
+
+  /** Returns the core module instances, which live until the process ends. */
+  static std::vector<IModule*> GetCore();
 
  private:
   struct Impl;
@@ -50,8 +53,9 @@ class ObjectModules {
 
 /**
  * Runs an app over the module objects linked into the test executable and loads only rexgpu from
- * its library. Leaves out a module that the module list no longer names when OnModules ends, so an
- * override that removes a name calls ObjectApp::OnModules last.
+ * its library. The core modules are objects that live until the process ends. Leaves out a module
+ * that the module list no longer names when OnModules ends, so an override that removes a name
+ * calls ObjectApp::OnModules last.
  */
 template <typename Base>
 class ObjectApp : private ObjectModules, public Base {
@@ -68,6 +72,12 @@ class ObjectApp : private ObjectModules, public Base {
       }
     }
     std::erase_if(modules, [](const std::string& name) { return name != "rexgpu"; });
+  }
+
+  void OnRegisterCoreModules(std::vector<IModule*>& modules) override {
+    Base::OnRegisterCoreModules(modules);
+    const std::vector<IModule*> core = GetCore();
+    modules.insert(modules.end(), core.begin(), core.end());
   }
 
   void OnRegisterModules(std::vector<IModule*>& modules) override {

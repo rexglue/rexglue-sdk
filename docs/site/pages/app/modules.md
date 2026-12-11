@@ -136,8 +136,10 @@ A graphics driver also receives its window surface through `IGraphicsDriver::Set
 
 | `Config` field | Purpose |
 |---|---|
-| `modules` | The module libraries to load, in order. |
-| `code_modules` | The code modules. They come before the libraries in the list. |
+| `core_modules` | The libraries of the [core modules](#core-modules), in order. |
+| `core_code_modules` | The code modules that are core modules. |
+| `modules` | The module libraries to load after the core modules, in order. |
+| `code_modules` | The code modules. They come after the core modules and before the libraries in the list. |
 | `select_plugins` | A callback that returns more libraries to load once the list has connected. An `App` returns the driver modules of the selected drivers. |
 
 Each module starts in two steps. `Connect` looks up the interfaces the module needs. `Init` starts the module, and may start threads and drivers. `rex::Init` connects every module before it inits any:
@@ -149,6 +151,7 @@ sequenceDiagram
     participant M as Modules
     participant D as Drivers
     A->>I: Config
+    I->>M: Load and connect core
     I->>M: Load and connect
     I->>A: select_plugins
     A->>A: Apply settings sources
@@ -158,10 +161,10 @@ sequenceDiagram
     M->>D: Create and initialize
 ```
 
-1. `rex::Init` adds the code modules, loads the listed libraries and connects every module in list order.
+1. In the first run, `rex::Init` loads the core modules and connects them in order. It then adds the code modules, loads the listed libraries and connects them in list order.
 2. `select_plugins` runs. In an `App`, the command line, the config file and the environment apply in this callback, so the driver settings hold their final values. The callback then returns the driver modules that those settings select.
 3. `rex::Init` loads the driver modules, and each one connects as it loads.
-4. `rex::Init` calls `Init` on every module in list order. Each system selects and initializes its drivers in its own `Init`.
+4. `rex::Init` calls `Init` on every module in list order. A core module inits only in the first run. Each system selects and initializes its drivers in its own `Init`.
 
 Where a module looks up an interface depends on the list order.
 
@@ -203,25 +206,33 @@ stateDiagram-v2
     Loaded --> [*] : Unload
 ```
 
+
+### Core Modules {#core-modules}
+
+The modules in `core_modules` and `core_code_modules` are core modules. They load once and stay loaded, connected and initialized until `rex::Shutdown`.
+
+`rex::UnloadToCore` from `rex/init.h` shuts down and disconnects every module above core. The core modules, the setting values and the open log file stay. The next `rex::Init` closes the libraries of the stopped modules, then starts the modules above core again. It returns an error when its core lists differ from the loaded core. An `App` uses this for a [reload](app-lifecycle.md#reload).
+
+A code module in `core_code_modules` takes the position of the library in `core_modules` with its name. The other core code modules go before the first core module.
+
 ## System Libraries
 
-An `App` loads these libraries, in this order:
+An `App` loads these libraries, in this order. The first four are [core modules](#core-modules).
 
 1. `rexfilesystem`
-2. `rexhid`
-3. `rexapu`
-4. `rexui`
-5. `rexgpu`
-6. `rexxam`
-7. `rexxbdm`
-8. `rexkernel`
+2. `rexxam`
+3. `rexxbdm`
+4. `rexkernel`
+5. `rexhid`
+6. `rexapu`
+7. `rexui`
+8. `rexgpu`
 
-See [Binaries and Modules](../appendix/binaries-and-modules.md#system-libraries) for the interfaces each one serves and requires. To change the list, override `App::OnModules`.
+See [Binaries and Modules](../appendix/binaries-and-modules.md#system-libraries) for the interfaces each one serves and requires.
 
-- `rexkernel` must come last. It reads the filesystem, input, audio, UI, graphics and XAM interfaces during `Connect`, and those come only from earlier modules.
-- `rexxam` must come before `rexkernel`. A program that never launches a game can remove it. Without it, `TitleRuntime::Load` fails with "the rexxam module is not loaded, a title cannot launch without it".
-- `rexxbdm` is optional. When it is in the list, it must come before `rexkernel`. Without it, a call from the game to an XBDM function is logged and returns the same value as with the module.
-- `rexhid` can be removed when the app needs no input.
+- `App::OnModules` receives the libraries above core, `rexhid`, `rexapu`, `rexui` and `rexgpu`. `rexhid` can be removed when the app needs no input.
+- The four core libraries always load. To replace one with a module compiled into the program, add the module in `App::OnRegisterCoreModules` with the name of the library. The module takes its position.
+- `rexkernel` finds the input, audio, UI and graphics systems when a game loads, not at `Connect`.
 
 ## Selecting Drivers
 
@@ -330,7 +341,7 @@ REX_DECLARE_MODULE(MyModule)
 
 `CreateDriver` returns your driver, an object that implements the driver interface of its system, such as `rex::apu::IAudioDriver` for audio. See [Audio](../devices/audio.md), [Input](../devices/input.md), [UI](../devices/ui.md) and [Graphics](../devices/graphics.md) for each driver interface.
 
-To add a code module, add it in `App::OnRegisterModules`. Code modules connect before the libraries, and the app never loads or unloads them. The recompiled module of a `TitleApp` joins later. The app adds it at the first `Load`, after the libraries (see [LaunchTitle](app-lifecycle.md#launchtitle)).
+To add a code module, add it in `App::OnRegisterModules`. Code modules connect after the core modules and before the libraries, and the app never loads or unloads them. The recompiled module of a `TitleApp` joins later. The app adds it at the first `Load`, after the libraries (see [LaunchTitle](app-lifecycle.md#launchtitle)).
 
 ```cpp
 void MyApp::OnRegisterModules(std::vector<rex::IModule*>& modules) {

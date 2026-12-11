@@ -24,7 +24,8 @@ A lifecycle call is a public method of the app that the program calls. A hook is
 
 | Hook | Runs | Use it to |
 |---|---|---|
-| `OnModules` | `Init`, before the modules load | Change the list of module libraries. |
+| `OnRegisterCoreModules` | `Init`, before the modules load | Replace a [core module](modules.md#core-modules) library with a module compiled into the program. |
+| `OnModules` | `Init`, before the modules load | Change the list of module libraries above core. |
 | `OnRegisterModules` | `Init`, before the modules load | Add modules compiled into the program. |
 | `OnConfigure` | `Init`, after the modules connect and before the config file is read | Register your settings classes and set title layer values. |
 | `GetActions` | `Init`, before the command line is read | Declare command line actions. |
@@ -139,18 +140,21 @@ See [Exit Codes](../reference/errors.md#exit-codes) for the value that `main` re
 `App::Init` runs these steps on the UI thread:
 
 1. The app installs the signal handlers and registers its own settings `app.name`, `app.root`, `app.log_root` and `app.single_instance`. It then applies the `REX_` environment variables and the command line options for the settings that exist so far, such as `log.console` and `log.level`. The log then has the right level while the modules load. Steps 5 and 8 apply the same values again at their [layers](settings.md#layers).
-2. `OnModules` runs, so the program can change the list of module libraries, and `OnRegisterModules` runs, so it can add code modules.
-3. `rex::Init` loads and connects the modules. Each module registers its settings and log categories.
+2. Three hooks run, in this order:
+   - `OnRegisterCoreModules` replaces a [core module](modules.md#core-modules) library with a code module.
+   - `OnModules` changes the list of module libraries above core.
+   - `OnRegisterModules` adds code modules.
+3. `rex::Init` loads and connects the core modules in the first run, then the other modules. Each module registers its settings and log categories. On Windows, the first run raises the timer resolution to 1 ms.
 4. The app sets `app.name` and `app.root` at the [title layer](settings.md#layers), then calls `OnConfigure`.
 5. The app calls `GetActions` and reads the command line.
 6. `OnAction` runs once for each action given on the command line.
 7. If the config file exists, the app loads it.
 8. The app applies the `REX_` environment variables.
 9. If `app.single_instance` is not empty, the app takes the instance lock of that name.
-10. The app opens the log file.
+10. The app opens the log file, unless a run before a [reload](#reload) opened it.
 11. The app installs the crash reporter with the options from `GetCrashOptions`.
 12. The app calls `GetRequirements` and collects the driver modules that the driver settings select.
-13. `rex::Init` loads the driver modules, starts the profiler if `perf.profiler` is set, and inits every module. Each system starts its drivers. On Windows, `rex::Init` raises the timer resolution to 1 ms.
+13. `rex::Init` loads the driver modules, starts the profiler if `perf.profiler` is set, and inits every module. Each system starts its drivers.
 14. The app freezes the `kInitOnly` settings.
 15. `OnInit` runs. The systems run and the window is open.
 16. The app reports each setting name that a source set and that no settings class declares.
@@ -159,7 +163,7 @@ A program that calls `rex::Init` without `App` gets none of steps 4 to 12. `App`
 
 `App::GetCommandLine` returns the `CLIArgList` that `Init` received, with its options and positional arguments. It works from the start of `Init`, so `OnConfigure` can read a named option with `GetCommandLine().Get("name")`, and it stays valid until the app is destroyed. Before `Init` it fails a check. `GetArgs` returns only the positional arguments that the framework did not consume.
 
-The system getters such as `GetUI` work from `OnConfigure` on. A value that `OnConfigure` sets goes to the [title layer](settings.md#layers), so the config file, the environment and the command line override it. See [Sources and Precedence](settings.md#sources-and-precedence).
+The system getters such as `GetUI` work from `OnConfigure` until `Shutdown`. A value that `OnConfigure` sets goes to the [title layer](settings.md#layers), so the config file, the environment and the command line override it. See [Sources and Precedence](settings.md#sources-and-precedence).
 
 #### Ending Init Early
 
@@ -303,6 +307,7 @@ A shutdown has two parts. A request makes `Run` return, and the program then cal
 
 - `rex::app::RequestShutdown` requests a shutdown with an exit code. It works from any thread.
 - `rex::app::RequestRestart` requests a shutdown with code 0, then starts the process again with the given arguments or the original ones. Under gamescope on Linux the process does not start again.
+- `rex::app::RequestReload` requests a shutdown with code 0, then a new run of the program in the same process. See [Reload](#reload).
 - Closing the window requests a shutdown with exit code 0.
 - Ctrl+C, Ctrl+Break and closing the console window on Windows, and SIGINT and SIGTERM on Linux and macOS, request a shutdown with exit code 0.
 
@@ -314,11 +319,30 @@ A shutdown has two parts. A request makes `Run` return, and the program then cal
 2. The unload waits for every guest thread to stop. See [Stopping a Thread](../runtime/kernel.md#stopping-a-thread).
 3. If `OnInit` or `OnToolAction` finished, `OnShutdown` runs. Logging and settings work here.
 4. `OnRelease` runs. `TitleApp::OnRelease` shuts down COM on Windows.
-5. The app removes its settings, releases the instance lock and calls `rex::Stop`, which shuts down and disconnects the modules.
+5. The app removes its settings, releases the instance lock and calls `rex::Stop`, which shuts down and disconnects the modules. For a [reload](#reload), it calls `rex::UnloadToCore` in place of `rex::Stop`. `rex::UnloadToCore` shuts down and disconnects only the modules above core.
 6. If a restart was requested, the app starts the new process.
 7. The app flushes the log and removes the signal handlers.
 
-`Shutdown` returns the exit code of the process (see [Exit Codes](../reference/errors.md#exit-codes)). The `App` destructor then calls `rex::Shutdown`, which unloads the module libraries and resets the settings and the logger.
+`Shutdown` returns the exit code of the process (see [Exit Codes](../reference/errors.md#exit-codes)). The `App` destructor then calls `rex::Shutdown`, which unloads the module libraries and resets the settings and the logger. After a reload, the destructor skips it, and the entry macro calls `rex::Shutdown` when the last run ends.
+
+### Reload {#reload}
+
+`rex::app::RequestReload()` from `rex/app/app.h` ends the run and starts the program again in the same process. It works from any thread, in a program whose entry point comes from `REX_CONSOLE_APP`, `REX_CONSOLE_APP_MAIN` or `REX_TITLE_APP`.
+
+`App::Shutdown` stops every module above the core modules. The entry macro then destroys the app, constructs a new one and runs it with the same command line. The `Init` of the new app closes the libraries of the stopped modules and loads them again. Objects that the members of the old app hold from these libraries, such as a dialog, are destroyed before their libraries close. Across a reload:
+
+- The [core modules](modules.md#core-modules) stay loaded, connected and initialized.
+- Every setting keeps its value, including values set at the runtime layer. The `kInitOnly` settings can change again until the new run freezes them.
+- The log file stays open, and the new run writes to the same file.
+- The getters of the old app, such as `GetUI`, fail a check. The new app gets the systems of the new run.
+
+The process ends with its exit code, and no new run starts, when one of these happened before `Shutdown`:
+
+- `RequestRestart` was called.
+- A shutdown with a code other than 0 was requested.
+- `Init` failed or [ended early](#ending-init-early), or the run was a [tool run](#tool-runs).
+
+A `RequestReload` that arrives during or after `Shutdown`, for example from the `Shutdown` of a module, starts no new run.
 
 ## Lifetimes
 

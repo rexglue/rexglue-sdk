@@ -52,6 +52,10 @@ Result<void> ProcessLoggerControl::OpenFile(const std::filesystem::path& log_roo
   return REX_LOGGER().OpenFile(log_root, app_name);
 }
 
+bool ProcessLoggerControl::IsFileOpen() const {
+  return REX_LOGGER().IsFileOpen();
+}
+
 void ProcessLoggerControl::EndSession() {
   REX_LOGGER().EndSession();
 }

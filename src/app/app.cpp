@@ -137,6 +137,21 @@ int ReportEntryFailure(const char* what) noexcept {
   return static_cast<int>(ExitCode::kFailure);
 }
 
+int RunEntry(int (*entry)(const CLIArgList&), const CLIArgList& args) {
+  const ScopeGuard finish([] {
+    SetEntryRunning(false);
+    ClearUnloaded();
+    rex::Shutdown();
+  });
+  ClearUnloaded();
+  SetEntryRunning(true);
+  int code = 0;
+  do {
+    code = entry(args);
+  } while (TakeUnloaded());
+  return code;
+}
+
 }  // namespace detail
 
 class AppInfoModule final : public IModule {
@@ -190,6 +205,7 @@ struct App::State final : IAppInfo {
   gpu::IGraphicsControl* graphics_control = nullptr;
   rex::ui::IUISystem* ui = nullptr;
   ui::IUIControl* ui_control = nullptr;
+  std::vector<IModule*> core_code_modules;
   std::vector<IModule*> code_modules;
   AppInfoModule info_module{*this};
 
@@ -265,7 +281,10 @@ App::~App() {
     }
   }
   if (state_->stage != State::Stage::kNone && detail::ReleaseInitOwner(this)) {
-    rex::Shutdown();
+    if (!detail::IsEntryRunning() || !detail::IsUnloaded()) {
+      detail::ClearUnloaded();
+      rex::Shutdown();
+    }
   }
 }
 
@@ -326,6 +345,8 @@ Result<i32> App::OnToolAction(const CLIActionHit& hit) {
 
 void App::OnModules(std::vector<std::string>&) {}
 
+void App::OnRegisterCoreModules(std::vector<IModule*>&) {}
+
 void App::OnRegisterModules(std::vector<IModule*>&) {}
 
 Result<void> App::OnInit() {
@@ -368,7 +389,7 @@ Result<void> App::Fail(std::string_view step, Error error) {
 }
 
 bool App::RunFrame() {
-  return state_->ui_control->RunFrame(kFrameWaitMs) && !IsShutdownRequested();
+  return state_->ui_control && state_->ui_control->RunFrame(kFrameWaitMs) && !IsShutdownRequested();
 }
 
 Result<void> App::Init(const CLIArgList& args) {
@@ -415,8 +436,10 @@ Result<void> App::Init(const CLIArgList& args) {
   }
 
   rex::Config config;
-  config.modules = {"rexfilesystem", "rexhid", "rexapu",  "rexui",
-                    "rexgpu",        "rexxam", "rexxbdm", "rexkernel"};
+  config.core_modules = {"rexfilesystem", "rexxam", "rexxbdm", "rexkernel"};
+  OnRegisterCoreModules(state.core_code_modules);
+  config.core_code_modules = state.core_code_modules;
+  config.modules = {"rexhid", "rexapu", "rexui", "rexgpu"};
   OnModules(config.modules);
   OnRegisterModules(state.code_modules);
   config.code_modules.push_back(&state.info_module);
@@ -535,8 +558,10 @@ Result<void> App::Init(const CLIArgList& args) {
     }
 
     logger_control.ApplySettled();
-    if (auto opened = logger_control.OpenFile(log_root.Get(), state.name); !opened) {
-      REXLOG_WARN("{}", opened.error().GetDescription());
+    if (!logger_control.IsFileOpen()) {
+      if (auto opened = logger_control.OpenFile(log_root.Get(), state.name); !opened) {
+        REXLOG_WARN("{}", opened.error().GetDescription());
+      }
     }
     State::DrainNotices(settings_control);
 
@@ -647,23 +672,27 @@ void App::Run() {
 }
 
 rex::hid::IInputSystem& App::GetInput() {
-  REX_CHECK(state_->input, "GetInput is valid from OnConfigure, once the modules connect");
+  REX_CHECK(state_->input,
+            "GetInput is valid from OnConfigure, once the modules connect, until Shutdown");
   return *state_->input;
 }
 
 rex::gpu::IGraphicsSystem& App::GetGraphics() {
-  REX_CHECK(state_->graphics, "GetGraphics is valid from OnConfigure, once the modules connect");
+  REX_CHECK(state_->graphics,
+            "GetGraphics is valid from OnConfigure, once the modules connect, until Shutdown");
   return *state_->graphics;
 }
 
 rex::ui::IUISystem& App::GetUI() {
-  REX_CHECK(state_->ui, "GetUI is valid from OnConfigure, once the modules connect");
+  REX_CHECK(state_->ui,
+            "GetUI is valid from OnConfigure, once the modules connect, until Shutdown");
   return *state_->ui;
 }
 
 IInterfaceFactory& App::GetControlFactory() {
-  REX_CHECK(state_->private_host,
-            "GetControlFactory is valid from OnConfigure, once the modules connect");
+  REX_CHECK(
+      state_->private_host,
+      "GetControlFactory is valid from OnConfigure, once the modules connect, until Shutdown");
   return *state_->private_host;
 }
 
@@ -672,7 +701,8 @@ IInterfaceFactory* App::FindControlFactory() {
 }
 
 rex::apu::IAudioSystem& App::GetAudio() {
-  REX_CHECK(state_->audio, "GetAudio is valid from OnConfigure, once the modules connect");
+  REX_CHECK(state_->audio,
+            "GetAudio is valid from OnConfigure, once the modules connect, until Shutdown");
   return *state_->audio;
 }
 
@@ -715,10 +745,16 @@ int App::Shutdown() {
     state.registered = false;
   }
   state.lock.reset();
-  rex::Stop();
+  const bool reload = detail::DecideReload(!state.failed && !state.tool && !state.ended_early);
+  if (reload) {
+    rex::UnloadToCore();
+  } else {
+    rex::Stop();
+  }
 
   state.final_code = state.ResolveExitCode();
-  if (auto restart = detail::TakeRestartArgs(); restart && detail::CanRelaunchProcess()) {
+  if (auto restart = reload ? std::nullopt : detail::TakeRestartArgs();
+      restart && detail::CanRelaunchProcess()) {
     std::vector<std::string> relaunch_args = *restart;
     if (relaunch_args.empty()) {
       relaunch_args.assign(state.args.GetAll().begin(), state.args.GetAll().end());
@@ -731,6 +767,7 @@ int App::Shutdown() {
   if (state.logger) {
     state.logger->Flush();
   }
+  state.ForgetSystems();
   if (state.signals) {
     detail::RemoveSignalHandlers();
     state.signals = false;

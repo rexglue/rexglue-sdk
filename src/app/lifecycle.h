@@ -35,6 +35,34 @@ void ResetAppState();
 std::optional<i32> GetRequestedExitCode();
 
 /**
+ * Takes the reload request once for this run. A request that arrives later does nothing for this
+ * run. A pending restart or a requested exit code other than 0 refuses the reload.
+ *
+ * @param allowed False when the run failed, was a tool run or ended early.
+ * @return True when the run unloads to core and RunEntry runs the entry function again.
+ */
+[[nodiscard]] bool DecideReload(bool allowed);
+
+/** Reports whether the run unloaded to core. */
+[[nodiscard]] bool IsUnloaded();
+
+/** Returns whether the run unloaded to core and clears it. */
+[[nodiscard]] bool TakeUnloaded();
+
+/** Clears the unloaded mark. */
+void ClearUnloaded();
+
+/** Reports whether RunEntry is running an entry function. */
+[[nodiscard]] bool IsEntryRunning();
+
+/**
+ * Sets whether RunEntry is running an entry function.
+ *
+ * @param running True while RunEntry runs an entry function.
+ */
+void SetEntryRunning(bool running);
+
+/**
  * Takes the arguments of a restart request.
  *
  * @return The arguments, empty for the current ones, or std::nullopt when no restart was

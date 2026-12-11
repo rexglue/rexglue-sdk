@@ -19,7 +19,7 @@
 namespace rex {
 
 /** Private control of the process logger. */
-REX_DECLARE_PRIVATE_INTERFACE(ILoggerControl, 1)
+REX_DECLARE_PRIVATE_INTERFACE(ILoggerControl, 2)
 /** Applies the settings once the command line, environment and config file are read. */
   virtual void ApplySettled() = 0;
 
@@ -31,6 +31,9 @@ REX_DECLARE_PRIVATE_INTERFACE(ILoggerControl, 1)
    */
   [[nodiscard]] virtual Result<void> OpenFile(const std::filesystem::path& log_root,
                                               std::string_view app_name) = 0;
+
+  /** Returns true when the logger has a log file open. */
+  [[nodiscard]] virtual bool IsFileOpen() const = 0;
 
   /** Ends the logger session so a process can run another app. */
   virtual void EndSession() = 0;

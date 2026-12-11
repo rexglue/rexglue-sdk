@@ -253,11 +253,12 @@ REX_TEST_CASE("A prompt pending on a guest thread completes cancelled when Stop 
 REX_TEST_CASE("Prompt after Shutdown completes cancelled at once", "[ui][title_app]") {
   FooApp app;
   REQUIRE(Open(app));
+  rex::ui::IUISystem& ui = app.GetUI();
   REQUIRE(app.Shutdown() == 0);
   std::atomic<bool> completed{false};
   std::atomic<bool> cancelled{false};
   std::jthread worker([&] {
-    app.GetUI().ShowPrompt(TestPrompt(), [&](const rex::ui::PromptResult& result) {
+    ui.ShowPrompt(TestPrompt(), [&](const rex::ui::PromptResult& result) {
       cancelled = result.canceled;
       completed = true;
     });
@@ -265,23 +266,24 @@ REX_TEST_CASE("Prompt after Shutdown completes cancelled at once", "[ui][title_a
   worker.join();
   REQUIRE(completed);
   REQUIRE(cancelled);
-  REQUIRE_FALSE(app.GetUI().HasDialogs());
+  REQUIRE_FALSE(ui.HasDialogs());
 }
 
 REX_TEST_CASE("Stop destroys the prompts before the window closes", "[ui][title_app]") {
   FooApp app;
   REQUIRE(Open(app));
+  rex::ui::IUISystem& ui = app.GetUI();
   std::atomic<bool> completed{false};
   bool window_open_at_completion = false;
-  app.GetUI().ShowPrompt(TestPrompt(), [&](const rex::ui::PromptResult&) {
+  ui.ShowPrompt(TestPrompt(), [&](const rex::ui::PromptResult&) {
     window_open_at_completion = g_ui.window_open;
     completed = true;
   });
-  REQUIRE(PumpUntil(app, [&] { return app.GetUI().HasDialogs(); }));
+  REQUIRE(PumpUntil(app, [&] { return ui.HasDialogs(); }));
   REQUIRE(app.Shutdown() == 0);
   REQUIRE(completed);
   CHECK(window_open_at_completion);
-  CHECK_FALSE(app.GetUI().HasDialogs());
+  CHECK_FALSE(ui.HasDialogs());
 }
 
 REX_TEST_CASE("Closing the window leaves a dialog its owner holds to the owner",

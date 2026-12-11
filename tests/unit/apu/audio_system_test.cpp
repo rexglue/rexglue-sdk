@@ -666,7 +666,7 @@ REX_TEST_CASE("API serves the audio system only while the app runs", "[apu]") {
   CHECK(REX_INTERFACE(rex::apu::IAudioSystem) == nullptr);
 }
 
-REX_TEST_CASE("API serves the new audio system after the module retires", "[apu]") {
+REX_TEST_CASE("API serves no audio system after its module disconnects", "[apu]") {
   g_device.Reset();
   AudioApp app({{"apu.driver", "none"}});
   REQUIRE(app.Start());
@@ -675,7 +675,7 @@ REX_TEST_CASE("API serves the new audio system after the module retires", "[apu]
   CHECK(first == &app.GetAudio());
   CHECK(REX_INTERFACE(rex::apu::IAudioSystem) == first);
   app.Finish();
-  CHECK(app.probe.after_retire != nullptr);
+  CHECK(app.probe.after_retire == nullptr);
   CHECK(app.probe.generation_at_disconnect > generation);
 }
 

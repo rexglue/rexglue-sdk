@@ -137,6 +137,7 @@ struct Logger::State {
   void SetCrashFile(const std::filesystem::path& path);
   void Keep(const log::Message& message);
   void Replay(spdlog::sinks::sink& sink, bool notice);
+  bool HasFile() const;
   void EndSession();
 
   static State& Instance();

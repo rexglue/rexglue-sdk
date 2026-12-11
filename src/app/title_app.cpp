@@ -290,7 +290,9 @@ void TitleApp::UnloadTitle() {
   detail::ClearTitleRestart(this);
   state_->unloading = true;
   SetPhase(AppPhase::kTitleStop);
-  GetUI().CancelPrompts();
+  if (rex::ui::IUISystem* ui = FindUI()) {
+    ui->CancelPrompts();
+  }
   state_->runtime.Unload();
   SetPhase(AppPhase::kRunning);
   state_->unloading = false;
