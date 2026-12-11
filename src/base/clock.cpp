@@ -24,10 +24,6 @@
 
 #include "base/core_settings.h"
 
-#if REX_ARCH_ARM64 && REX_COMPILER_MSVC
-#include <intrin.h>
-#endif
-
 namespace rex {
 
 ClockSettings& GetClockSettings() {
@@ -82,11 +78,7 @@ std::mutex g_tick_mutex;
  * of a host tick read, or a host tick read ahead of an earlier store. x86 keeps that order. */
 void FinishEarlierInstructions() {
 #if REX_ARCH_ARM64
-#if REX_COMPILER_MSVC
-  __isb(_ARM64_BARRIER_SY);
-#else
   __asm__ volatile("isb");
-#endif
 #endif
 }
 
