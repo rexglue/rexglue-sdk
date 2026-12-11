@@ -322,6 +322,15 @@ REX_APP_API void RequestShutdown(i32 exit_code);
 REX_APP_API void RequestRestart(std::vector<std::string> args = {});
 
 /**
+ * Requests that the running title app unloads its title and launches it again, on the UI thread.
+ * Any thread. Requests that arrive before the restart runs make one restart.
+ *
+ * @return True when the restart was queued. False when no title app has launched a title, a
+ *         restart is queued, or shutdown has been requested.
+ */
+REX_APP_API bool RequestTitleRestart();
+
+/**
  * Reports whether shutdown of the running app has been requested.
  *
  * @return True once rex::app::RequestShutdown or rex::app::RequestRestart has been called.

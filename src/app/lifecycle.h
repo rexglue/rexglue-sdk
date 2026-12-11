@@ -73,6 +73,21 @@ void SetInitOwner(const void* owner);
  */
 [[nodiscard]] bool ReleaseInitOwner(const void* owner);
 
+/**
+ * Sets the function RequestTitleRestart calls.
+ *
+ * @param owner The title app, as an identity only.
+ * @param restart The function. It returns true when it queued a restart.
+ */
+void SetTitleRestart(const void* owner, rex::MoveOnlyFunction<bool()> restart);
+
+/**
+ * Clears the function RequestTitleRestart calls when the owner set it.
+ *
+ * @param owner The title app, as an identity only.
+ */
+void ClearTitleRestart(const void* owner);
+
 /** Installs the handlers that turn a console or termination signal into a shutdown request. */
 void InstallSignalHandlers();
 

@@ -29,6 +29,8 @@ constexpr u64 kRequestedBit = u64{1} << 32;
 std::atomic<u64> g_request{0};
 std::mutex g_state_mutex;
 rex::MoveOnlyFunction<void()> g_wake;
+rex::MoveOnlyFunction<bool()> g_title_restart;
+const void* g_title_restart_owner = nullptr;
 std::optional<std::vector<std::string>> g_restart;
 detail::RelaunchFunction g_test_relaunch = nullptr;
 bool g_test_can_relaunch = true;
@@ -101,6 +103,14 @@ void RequestRestart(std::vector<std::string> args) {
   RequestShutdown(0);
 }
 
+bool RequestTitleRestart() {
+  if (IsShutdownRequested()) {
+    return false;
+  }
+  std::lock_guard lock(g_state_mutex);
+  return g_title_restart && g_title_restart();
+}
+
 bool IsShutdownRequested() {
   return g_request.load() != 0;
 }
@@ -169,6 +179,8 @@ void ResetAppState() {
   g_request.store(0);
   std::lock_guard lock(g_state_mutex);
   g_wake = {};
+  g_title_restart = {};
+  g_title_restart_owner = nullptr;
   g_restart.reset();
   ResetTeardown();
 }
@@ -185,6 +197,20 @@ bool ReleaseInitOwner(const void* owner) {
   }
   g_init_owner = nullptr;
   return true;
+}
+
+void SetTitleRestart(const void* owner, rex::MoveOnlyFunction<bool()> restart) {
+  std::lock_guard lock(g_state_mutex);
+  g_title_restart = std::move(restart);
+  g_title_restart_owner = owner;
+}
+
+void ClearTitleRestart(const void* owner) {
+  std::lock_guard lock(g_state_mutex);
+  if (g_title_restart_owner == owner) {
+    g_title_restart = {};
+    g_title_restart_owner = nullptr;
+  }
 }
 
 void SetShutdownWake(rex::MoveOnlyFunction<void()> wake) {

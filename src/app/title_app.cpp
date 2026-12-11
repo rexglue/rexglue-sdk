@@ -103,6 +103,7 @@ struct TitleApp::State {
   bool stopped = false;
   /** Counts the launches. A title exit posted by an earlier launch is discarded. */
   std::atomic<u32> launch_count{0};
+  std::atomic<bool> restart_queued{false};
 };
 
 TitleApp::TitleApp(std::string_view app_name, kernel::RecompiledModule& code)
@@ -186,6 +187,7 @@ void TitleApp::InstallImageSelector() {
 }
 
 TitleApp::~TitleApp() {
+  detail::ClearTitleRestart(this);
   if (state_->com_initialized) {
     ::rex::app::detail::ShutdownCOM();
   }
@@ -269,10 +271,23 @@ Result<void> TitleApp::LaunchTitle() {
     return Ok();
   }();
   SetPhase(launched ? AppPhase::kTitleRunning : AppPhase::kRunning);
+  if (launched) {
+    detail::SetTitleRestart(this, [this] {
+      if (state_->restart_queued.exchange(true)) {
+        return false;
+      }
+      GetUI().PostTask([this] {
+        state_->restart_queued = false;
+        RestartTitle();
+      });
+      return true;
+    });
+  }
   return launched;
 }
 
 void TitleApp::UnloadTitle() {
+  detail::ClearTitleRestart(this);
   state_->unloading = true;
   SetPhase(AppPhase::kTitleStop);
   GetUI().CancelPrompts();
@@ -341,6 +356,7 @@ platform::CrashReporterOptions TitleApp::GetCrashOptions() {
 
 void TitleApp::OnStop() {
   state_->stopped = true;
+  detail::ClearTitleRestart(this);
   if (rex::ui::IUISystem* ui = FindUI()) {
     GetControlFactory().Get<ui::IUIControl>()->EndFrameLoop();
     ui->CancelPrompts();

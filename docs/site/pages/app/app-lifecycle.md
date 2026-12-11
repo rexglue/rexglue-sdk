@@ -253,6 +253,10 @@ From step 5 until the game unloads, a write to a `kLockedInGame` setting such as
 
 See [Unload](../runtime/lifecycle.md#unload) for every step of an unload.
 
+### Restarting the Game {#restarting-the-game}
+
+`rex::app::RequestTitleRestart()` from `rex/app/app.h` unloads the game and launches it again on the UI thread, and the process keeps running. It works from any thread, such as a game thread that runs a settings menu. Requests that arrive before the restart runs make one restart. It returns false and does nothing when no game is launched, a restart is queued or a shutdown was requested. If the new launch fails, the app requests a shutdown with exit code 1.
+
 ## Title Exit
 
 A game can end on its own. The runtime then reports one of these `kernel::TitleExitReason` values.

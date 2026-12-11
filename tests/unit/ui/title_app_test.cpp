@@ -659,6 +659,88 @@ REX_TEST_CASE_METHOD(StepFixture, "restart relaunches in process", "[ui][title_a
   CHECK(rex::test::g_counts.graphics_detach == 2);
 }
 
+REX_TEST_CASE_METHOD(StepFixture, "RequestTitleRestart from another thread restarts the title once",
+                     "[ui][title_app]") {
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepApp app(code);
+  REQUIRE(app.Start());
+  REQUIRE(app.LaunchTitle());
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  bool first = false;
+  bool second = true;
+  std::thread requester([&] {
+    first = rex::app::RequestTitleRestart();
+    second = rex::app::RequestTitleRestart();
+  });
+  requester.join();
+  CHECK(first);
+  CHECK_FALSE(second);
+  CHECK(rex::test::g_counts.graphics_attach == 1);
+  for (int frame = 0; frame < 200 && rex::test::g_counts.graphics_attach < 2; ++frame) {
+    app.RunFrame();
+  }
+  for (int frame = 0; frame < 10; ++frame) {
+    app.RunFrame();
+  }
+  CHECK(rex::test::g_counts.graphics_attach == 2);
+  CHECK(rex::test::g_counts.graphics_detach == 1);
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "RequestTitleRestart after a restart ran queues another",
+                     "[ui][title_app]") {
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepApp app(code);
+  REQUIRE(app.Start());
+  REQUIRE(app.LaunchTitle());
+  for (rex::i32 round = 1; round <= 2; ++round) {
+    REQUIRE(rex::app::RequestTitleRestart());
+    for (int frame = 0; frame < 200 && rex::test::g_counts.graphics_attach < round + 1; ++frame) {
+      app.RunFrame();
+    }
+    CHECK(rex::test::g_counts.graphics_attach == round + 1);
+  }
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "RequestTitleRestart after shutdown was requested does nothing",
+                     "[ui][title_app]") {
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepApp app(code);
+  REQUIRE(app.Start());
+  REQUIRE(app.LaunchTitle());
+  rex::app::RequestShutdown(0);
+  CHECK_FALSE(rex::app::RequestTitleRestart());
+  CHECK(app.Shutdown() == 0);
+  CHECK(rex::test::g_counts.graphics_attach == 1);
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "RequestTitleRestart with no running title app does nothing",
+                     "[ui][title_app]") {
+  CHECK_FALSE(rex::app::RequestTitleRestart());
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepApp app(code);
+  REQUIRE(app.Start());
+  CHECK_FALSE(rex::app::RequestTitleRestart());
+  CHECK(app.Shutdown() == 0);
+  CHECK_FALSE(rex::app::RequestTitleRestart());
+}
+
+REX_TEST_CASE("RequestTitleRestart after a failed LaunchTitle does nothing", "[ui][title_app]") {
+  {
+    FooApp app;
+    REQUIRE(Open(app));
+    REQUIRE_FALSE(app.LaunchTitle());
+    CHECK_FALSE(rex::app::RequestTitleRestart());
+    CHECK(app.Shutdown() == 1);
+  }
+  CHECK_FALSE(rex::app::RequestTitleRestart());
+}
+
 REX_TEST_CASE_METHOD(StepFixture, "the system accessor macros return what REX_INTERFACE returns",
                      "[ui][title_app]") {
   CHECK(REX_UI() == nullptr);
