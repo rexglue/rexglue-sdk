@@ -19,6 +19,9 @@ void ProcessSettingsControl::Freeze(SettingMode mode) {
 }
 
 void ProcessSettingsControl::Thaw(SettingMode mode) {
+  if (mode == SettingMode::kInitOnly) {
+    g_startup_frozen = false;
+  }
   if (mode == SettingMode::kLockedInGame) {
     g_launch_frozen = false;
   }

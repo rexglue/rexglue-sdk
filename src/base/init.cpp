@@ -1,5 +1,6 @@
 #include <rex/init.h>
 
+#include <algorithm>
 #include <format>
 #include <memory>
 #include <string>
@@ -31,9 +32,13 @@ struct InitState {
   std::unique_ptr<ModuleGroup> group;
   std::unique_ptr<AppDriverContext> context;
   ScopeGuard alloc_stack_depth_watch;
+  std::vector<std::string> core_modules;
+  std::vector<IModule*> core_code_modules;
+  size_t core_mark = 0;
   bool live = false;
   bool timer_resolution = false;
   bool stopped = false;
+  bool unloaded = false;
 };
 
 InitState g_state;
@@ -43,6 +48,9 @@ class GroupLoader final : public IModuleLoader {
   Result<void> Add(IModule& module) override {
     if (!g_state.live || g_state.stopped || !g_state.group) {
       return Err(ErrorCategory::kRuntime, "the module group is not running");
+    }
+    if (g_state.unloaded) {
+      return Err(ErrorCategory::kRuntime, "the modules above core are unloaded");
     }
     return g_state.group->Add(module);
   }
@@ -65,15 +73,43 @@ Result<void> Unwind(Error error) {
   return std::unexpected(std::move(error));
 }
 
-}  // namespace
+void UnloadAboveCore() {
+  g_state.group->StopAfter(g_state.core_mark, [] {
+    detail::SetAPIFactory(nullptr);
+    platform::detail::ShutdownTimerQueue();
+  });
+  g_state.unloaded = true;
+}
 
-Result<void> Init(const Config& config) {
-  if (g_state.live && g_state.stopped) {
-    Shutdown();
+Result<void> UnloadRun(Error error) {
+  UnloadAboveCore();
+  return std::unexpected(std::move(error));
+}
+
+std::string ListText(const std::vector<std::string>& names, const std::vector<IModule*>& modules) {
+  std::string text;
+  for (const IModule* module : modules) {
+    text += std::format("{}{}", text.empty() ? "" : ", ", module->GetName());
   }
-  if (g_state.live) {
-    return Err(ErrorCategory::kRuntime, "rex::Init called twice");
+  for (const std::string& name : names) {
+    text += std::format("{}{}", text.empty() ? "" : ", ", name);
   }
+  return text.empty() ? std::string("none") : text;
+}
+
+Result<void> CheckCore(const Config& config) {
+  if (config.core_modules == g_state.core_modules &&
+      config.core_code_modules == g_state.core_code_modules) {
+    return Ok();
+  }
+  return Err(ErrorCategory::kRuntime,
+             std::format("rex::Init lists the core modules [{}] and the loaded core is [{}]",
+                         ListText(config.core_modules, config.core_code_modules),
+                         ListText(g_state.core_modules, g_state.core_code_modules)));
+}
+
+/** Starts the process: crash reporter, settings, logger, group and the core modules. */
+Result<void> StartCore(const Config& config) {
   if (auto crash = platform::InstallCrashReporter({}); !crash) {
     return crash;
   }
@@ -98,23 +134,63 @@ Result<void> Init(const Config& config) {
     }
   });
 
-  if (auto added = group.Add(config.code_modules); !added) {
+  g_state.core_modules = config.core_modules;
+  g_state.core_code_modules = config.core_code_modules;
+  std::vector<IModule*> unnamed;
+  for (IModule* module : config.core_code_modules) {
+    if (std::ranges::find(config.core_modules, std::string(module->GetName())) ==
+        config.core_modules.end()) {
+      unnamed.push_back(module);
+    }
+  }
+  if (auto added = group.Add(unnamed); !added) {
     return Unwind(added.error());
   }
-  for (const std::string& name : config.modules) {
-    if (auto loaded = group.Load(name); !loaded) {
-      return Unwind(loaded.error());
+  for (const std::string& name : config.core_modules) {
+    const auto replacement = std::ranges::find_if(
+        config.core_code_modules, [&](const IModule* module) { return module->GetName() == name; });
+    const Result<void> started =
+        replacement != config.core_code_modules.end() ? group.Add(**replacement) : group.Load(name);
+    if (!started) {
+      return Unwind(started.error());
     }
   }
   if (auto connected = group.Connect(); !connected) {
     return Unwind(connected.error());
+  }
+  g_state.core_mark = group.Mark();
+  group.StopAfter(g_state.core_mark);
+
+  detail::BeginTimerResolution();
+  g_state.timer_resolution = true;
+  return Ok();
+}
+
+/** Starts the modules above core. A failure after the first run unloads them again. */
+Result<void> StartRun(const Config& config, bool first_run) {
+  ModuleGroup& group = *g_state.group;
+  group.CloseAfter(g_state.core_mark);
+  g_state.unloaded = false;
+  const auto fail = [&](Error error) {
+    return first_run ? Unwind(std::move(error)) : UnloadRun(std::move(error));
+  };
+  if (auto added = group.Add(config.code_modules); !added) {
+    return fail(added.error());
+  }
+  for (const std::string& name : config.modules) {
+    if (auto loaded = group.Load(name); !loaded) {
+      return fail(loaded.error());
+    }
+  }
+  if (auto connected = group.Connect(); !connected) {
+    return fail(connected.error());
   }
 
   std::vector<std::string> plugins;
   if (config.select_plugins) {
     auto selected = config.select_plugins(group, group.GetPrivateFactory());
     if (!selected) {
-      return Unwind(selected.error());
+      return fail(selected.error());
     }
     plugins = std::move(*selected);
   }
@@ -130,15 +206,38 @@ Result<void> Init(const Config& config) {
   if (GetPerfSettings().profiler.Get()) {
     platform::Profiler::Startup();
   }
-  detail::BeginTimerResolution();
-  g_state.timer_resolution = true;
-
   if (auto started = group.Init(); !started) {
     Error error = started.error();
     error.message += load_errors;
-    return Unwind(std::move(error));
+    return fail(std::move(error));
   }
   return Ok();
+}
+
+}  // namespace
+
+Result<void> Init(const Config& config) {
+  if (g_state.live && g_state.stopped) {
+    Shutdown();
+  }
+  const bool first_run = !g_state.live;
+  if (g_state.live) {
+    if (!g_state.unloaded) {
+      return Err(ErrorCategory::kRuntime, "rex::Init called twice");
+    }
+    REX_TRY_VOID(CheckCore(config));
+  } else {
+    REX_TRY_VOID(StartCore(config));
+  }
+  return StartRun(config, first_run);
+}
+
+void UnloadToCore() {
+  if (!g_state.live || !g_state.group || g_state.stopped || g_state.unloaded) {
+    return;
+  }
+  UnloadAboveCore();
+  GetProcessSettingsControl().Thaw(SettingMode::kInitOnly);
 }
 
 void Stop() {
@@ -171,8 +270,12 @@ void Shutdown() {
   REX_LOGGER().Flush();
   GetProcessSettingsControl().EndSession();
   GetProcessLoggerControl().EndSession();
+  g_state.core_modules.clear();
+  g_state.core_code_modules.clear();
+  g_state.core_mark = 0;
   g_state.live = false;
   g_state.stopped = false;
+  g_state.unloaded = false;
 }
 
 }  // namespace rex
