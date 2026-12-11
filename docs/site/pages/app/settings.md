@@ -264,7 +264,7 @@ stateDiagram-v2
 
 A write to a frozen setting returns an error with "can no longer change". A write to a locked setting returns an error with "is locked".
 
-To apply pending values, save and restart. Call `SettingsRegistry::Save` to write the values to the config file, then `App::RequestRestart`, which shuts the app down and starts the process again with the same arguments. Without the save, the new process reads the old values from the config file.
+To apply pending values, save and restart. Call `rex::app::SaveSettings()` to write the values to the config file (see [Saving](#saving)), then `App::RequestRestart`. It shuts the app down and starts the process again with the same arguments. Without the save, the new process reads the old values from the config file.
 
 `rex::Shutdown` resets the settings. It returns every setting to its default and clears every lock and freeze.
 
@@ -317,7 +317,7 @@ See [Old Names](../reference/cvars.md#old-names) for the SDK list. `log.file` ac
 
 `SettingsRegistry::Save(file)` writes the user's choices to a TOML file. The user chooses through the console overlay, the settings overlay and code that writes after the game launches. These writes are at the runtime layer.
 
-The SDK calls `Save` only from the **Save to config** button of the settings overlay, which writes to the config file that the app loaded. Call it yourself to save at other times, for example in `OnShutdown`.
+The SDK saves only from the **Save to config** button of the settings overlay. The button writes to the config file that the app loaded. A shutdown saves nothing. To save that file at other times, call `rex::app::SaveSettings()` from `rex/app/app.h`. It works from any thread and returns an error when no app has run `Init`. To write another file, call `Save` with its path.
 
 `Save` merges into the existing file and removes its comments. It writes each setting under its current name, with one table per scope. What it writes for a setting depends on the layer of the value.
 

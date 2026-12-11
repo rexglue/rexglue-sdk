@@ -88,6 +88,9 @@ void SetTitleRestart(const void* owner, rex::MoveOnlyFunction<bool()> restart);
  */
 void ClearTitleRestart(const void* owner);
 
+/** Reports whether an app has run rex::Init and is not destroyed. */
+[[nodiscard]] bool HasInitOwner();
+
 /** Installs the handlers that turn a console or termination signal into a shutdown request. */
 void InstallSignalHandlers();
 

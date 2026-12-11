@@ -676,6 +676,17 @@ rex::apu::IAudioSystem& App::GetAudio() {
   return *state_->audio;
 }
 
+Result<void> SaveSettings() {
+  if (!detail::HasInitOwner()) {
+    return Err(ErrorCategory::kRuntime, "no app has run Init");
+  }
+  const std::filesystem::path file = REX_PATHS().config_file.Get();
+  if (file.empty()) {
+    return Err(ErrorCategory::kConfig, "app.config_file is empty");
+  }
+  return REX_SETTINGS().Save(file);
+}
+
 int App::Shutdown() {
   State& state = *state_;
   if (state.stage == State::Stage::kShutdown) {

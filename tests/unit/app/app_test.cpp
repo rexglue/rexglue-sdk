@@ -631,6 +631,41 @@ REX_TEST_CASE_METHOD(Fixture, "RequestRestart without relaunch support starts no
   REQUIRE(std::ranges::find(g_events, "relaunch") == g_events.end());
 }
 
+namespace {
+
+std::string ReadText(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(Fixture, "Shutdown leaves app.config_file unchanged after a runtime write",
+                     "[app][app]") {
+  LayerApp app;
+  const std::filesystem::path file = app.folder.path / "kept.toml";
+  const std::string text = "# comment\n[feedlayers]\ndepth = 2   # trailing\n";
+  std::ofstream(file, std::ios::binary) << text;
+  REQUIRE(app.Init(Args({"--config_file=" + file.string()})));
+  REQUIRE(app.owner.depth.SetText(rex::SettingLayer::kRuntime, "6"));
+  REQUIRE(app.Shutdown() == 0);
+  CHECK(ReadText(file) == text);
+}
+
+REX_TEST_CASE("SaveSettings with no running app returns an error", "[app][app]") {
+  CHECK_FALSE(rex::app::SaveSettings());
+}
+
+REX_TEST_CASE_METHOD(Fixture, "SaveSettings writes app.config_file on demand", "[app][app]") {
+  LayerApp app;
+  const std::filesystem::path file = app.folder.path / "app_test.toml";
+  REQUIRE(app.Init(Args()));
+  REQUIRE(app.owner.depth.SetText(rex::SettingLayer::kRuntime, "4"));
+  REQUIRE(rex::app::SaveSettings());
+  CHECK(ReadText(file).find("depth = 4") != std::string::npos);
+  app.Shutdown();
+}
+
 REX_TEST_CASE("A category keeps writing after the logger stops and starts", "[app][app]") {
   rex::Logger* logger = &REX_LOGGER();
   {

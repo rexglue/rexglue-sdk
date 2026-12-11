@@ -190,6 +190,11 @@ void SetInitOwner(const void* owner) {
   g_init_owner = owner;
 }
 
+bool HasInitOwner() {
+  std::lock_guard lock(g_state_mutex);
+  return g_init_owner != nullptr;
+}
+
 bool ReleaseInitOwner(const void* owner) {
   std::lock_guard lock(g_state_mutex);
   if (g_init_owner != owner) {

@@ -314,8 +314,7 @@ class REX_APP_API App : public SettingOwner {
 REX_APP_API void RequestShutdown(i32 exit_code);
 
 /**
- * Requests shutdown of the running app and a new process of it once Shutdown completes. Any
- * thread.
+ * Requests shutdown of the running app and a new process of it once Shutdown completes. Any thread.
  *
  * @param args Arguments for the new process. Empty reuses the current arguments.
  */
@@ -329,6 +328,14 @@ REX_APP_API void RequestRestart(std::vector<std::string> args = {});
  *         restart is queued, or shutdown has been requested.
  */
 REX_APP_API bool RequestTitleRestart();
+
+/**
+ * Saves the settings to app.config_file, as ISettingsRegistry::Save does for that file. Any thread.
+ *
+ * @return Ok, or an error when no app has run Init, app.config_file is empty or the file cannot be
+ *         written.
+ */
+[[nodiscard]] REX_APP_API Result<void> SaveSettings();
 
 /**
  * Reports whether shutdown of the running app has been requested.
