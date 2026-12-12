@@ -147,20 +147,19 @@ bool D3D12RenderTargetCache::Initialize() {
   const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();
   ID3D12Device* device = provider.GetDevice();
 
+  const bool is_intel =
+      provider.GetAdapterVendorID() == gpu::GraphicsProvider::GPUVendorID::kIntel;
+  // On Intel GPUs, ClearDepthStencilView with a rectangle can leave subsequent EDRAM tiles stale,
+  // which previously forced Intel onto the much slower ROV path. Drawing depth/stencil resolve
+  // clears avoids that driver bug and lets Intel use the fast host render target path by default.
+  depth_clears_drawn_ = is_intel;
+
   if (command_processor_.GetD3D12Settings().render_target_path.Get() == "rtv") {
     path_ = Path::kHostRenderTargets;
   } else if (command_processor_.GetD3D12Settings().render_target_path.Get() == "rov") {
     path_ = Path::kPixelShaderInterlock;
   } else {
-#if 1
-    path_ = provider.GetAdapterVendorID() == gpu::GraphicsProvider::GPUVendorID::kIntel
-                ? Path::kPixelShaderInterlock
-                : Path::kHostRenderTargets;
-#else
-    path_ = provider.GetAdapterVendorID() == gpu::GraphicsProvider::GPUVendorID::kAMD
-                ? Path::kHostRenderTargets
-                : Path::kPixelShaderInterlock;
-#endif
+    path_ = Path::kHostRenderTargets;
   }
   if (path_ == Path::kPixelShaderInterlock && !provider.IsRasterizerOrderedViewSupported()) {
     path_ = Path::kHostRenderTargets;
@@ -782,6 +781,59 @@ bool D3D12RenderTargetCache::Initialize() {
       }
     }
 
+    if (depth_clears_drawn_) {
+      D3D12_GRAPHICS_PIPELINE_STATE_DESC depth_clear_pipeline_desc = {};
+      depth_clear_pipeline_desc.pRootSignature = uint32_rtv_clear_root_signature_;
+      depth_clear_pipeline_desc.VS.pShaderBytecode = shaders::kFullscreenCWVS;
+      depth_clear_pipeline_desc.VS.BytecodeLength = sizeof(shaders::kFullscreenCWVS);
+      depth_clear_pipeline_desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+      depth_clear_pipeline_desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+      depth_clear_pipeline_desc.RasterizerState.DepthClipEnable = FALSE;
+      depth_clear_pipeline_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+      depth_clear_pipeline_desc.NumRenderTargets = 0;
+      depth_clear_pipeline_desc.DepthStencilState.DepthEnable = TRUE;
+      depth_clear_pipeline_desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+      depth_clear_pipeline_desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+      depth_clear_pipeline_desc.DepthStencilState.StencilEnable = TRUE;
+      depth_clear_pipeline_desc.DepthStencilState.StencilWriteMask = UINT8_MAX;
+      // EQUAL with zero read mask always passes without relying on D3D12_COMPARISON_FUNC_ALWAYS
+      // for stencil on Intel drivers.
+      depth_clear_pipeline_desc.DepthStencilState.StencilReadMask = 0;
+      depth_clear_pipeline_desc.DepthStencilState.FrontFace.StencilFailOp =
+          D3D12_STENCIL_OP_REPLACE;
+      depth_clear_pipeline_desc.DepthStencilState.FrontFace.StencilDepthFailOp =
+          D3D12_STENCIL_OP_REPLACE;
+      depth_clear_pipeline_desc.DepthStencilState.FrontFace.StencilPassOp =
+          D3D12_STENCIL_OP_REPLACE;
+      depth_clear_pipeline_desc.DepthStencilState.FrontFace.StencilFunc =
+          D3D12_COMPARISON_FUNC_EQUAL;
+      depth_clear_pipeline_desc.DepthStencilState.BackFace =
+          depth_clear_pipeline_desc.DepthStencilState.FrontFace;
+      for (size_t i = 0; i < 2; ++i) {
+        xenos::DepthRenderTargetFormat depth_format =
+            i ? xenos::DepthRenderTargetFormat::kD24FS8 : xenos::DepthRenderTargetFormat::kD24S8;
+        depth_clear_pipeline_desc.DSVFormat = GetDepthDSVDXGIFormat(depth_format);
+        for (size_t j = static_cast<size_t>(xenos::MSAASamples::k1X);
+             j <= static_cast<size_t>(xenos::MSAASamples::k4X); ++j) {
+          if (static_cast<xenos::MSAASamples>(j) == xenos::MSAASamples::k2X &&
+              !msaa_2x_supported_) {
+            depth_clear_pipeline_desc.SampleMask = 0b1001;
+            depth_clear_pipeline_desc.SampleDesc.Count = 4;
+          } else {
+            depth_clear_pipeline_desc.SampleMask = UINT_MAX;
+            depth_clear_pipeline_desc.SampleDesc.Count = 1 << j;
+          }
+          if (FAILED(device->CreateGraphicsPipelineState(
+                  &depth_clear_pipeline_desc, IID_PPV_ARGS(&depth_clear_draw_pipelines_[i][j])))) {
+            depth_clear_draw_pipelines_[i][j] = nullptr;
+            REXGPU_ERROR(
+                "D3D12RenderTargetCache: Failed to create {} {}xMSAA depth clearing pipeline",
+                i ? "D24FS8" : "D24S8", static_cast<u32>(1) << j);
+          }
+        }
+      }
+    }
+
     // The FXC compiled dump shader is about 2 KB, so 1024 words (4 KB) leave headroom.
     built_shader_.reserve(1024);
   } else if (path_ == Path::kPixelShaderInterlock) {
@@ -880,6 +932,7 @@ void D3D12RenderTargetCache::Shutdown(bool from_destructor) {
     for (size_t j = static_cast<size_t>(xenos::MSAASamples::k1X);
          j <= static_cast<size_t>(xenos::MSAASamples::k4X); ++j) {
       gpu::d3d12::objects::ReleaseAndNull(uint32_rtv_clear_pipelines_[i][j]);
+      gpu::d3d12::objects::ReleaseAndNull(depth_clear_draw_pipelines_[i][j]);
     }
   }
   gpu::d3d12::objects::ReleaseAndNull(uint32_rtv_clear_root_signature_);
@@ -4018,11 +4071,40 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
             dest_d3d12_rt.GetResource(),
             dest_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_DEPTH_WRITE),
             D3D12_RESOURCE_STATE_DEPTH_WRITE);
-        command_processor_.SubmitBarriers();
-        command_list.D3DClearDepthStencilView(
-            dest_d3d12_rt.GetDescriptorDraw().GetHandle(),
-            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, depth_host_clear_value,
-            static_cast<UINT>(clear_value) & 0xFF, 1, &clear_rect);
+        ID3D12PipelineState* depth_clear_draw_pipeline =
+            depth_clear_draw_pipelines_[static_cast<size_t>(
+                dest_rt_key.GetDepthFormat() == xenos::DepthRenderTargetFormat::kD24FS8)]
+                                       [static_cast<size_t>(dest_rt_key.msaa_samples)];
+        if (depth_clear_draw_pipeline) {
+          D3D12_CPU_DESCRIPTOR_HANDLE clear_dsv_handle =
+              dest_d3d12_rt.GetDescriptorDraw().GetHandle();
+          command_list.D3DOMSetRenderTargets(0, nullptr, FALSE, &clear_dsv_handle);
+          are_current_command_list_render_targets_valid_ = false;
+          D3D12_VIEWPORT clear_viewport;
+          clear_viewport.TopLeftX = static_cast<f32>(clear_rect.left);
+          clear_viewport.TopLeftY = static_cast<f32>(clear_rect.top);
+          clear_viewport.Width = static_cast<f32>(clear_rect.right - clear_rect.left);
+          clear_viewport.Height = static_cast<f32>(clear_rect.bottom - clear_rect.top);
+          clear_viewport.MinDepth = depth_host_clear_value;
+          clear_viewport.MaxDepth = depth_host_clear_value;
+          command_processor_.SetViewport(clear_viewport);
+          command_processor_.SetScissorRect(clear_rect);
+          command_processor_.SetStencilReference(static_cast<UINT>(clear_value) & 0xFF);
+          command_processor_.SetExternalGraphicsRootSignature(uint32_rtv_clear_root_signature_);
+          command_processor_.SetExternalPipeline(depth_clear_draw_pipeline);
+          command_processor_.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+          command_processor_.SubmitBarriers();
+          command_list.D3DDrawInstanced(3, 1, 0, 0);
+          transfer_viewport_set = false;
+          last_transfer_root_signature_index = TransferRootSignatureIndex::kCount;
+          transfer_root_parameters_set = 0;
+        } else {
+          command_processor_.SubmitBarriers();
+          command_list.D3DClearDepthStencilView(
+              dest_d3d12_rt.GetDescriptorDraw().GetHandle(),
+              D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, depth_host_clear_value,
+              static_cast<UINT>(clear_value) & 0xFF, 1, &clear_rect);
+        }
       } else {
         f32 color_clear_value[4] = {};
         bool clear_via_drawing = false;
@@ -4101,7 +4183,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
                   ? dest_d3d12_rt.GetDescriptorLoadSeparate().GetHandle()
                   : dest_d3d12_rt.GetDescriptorDraw().GetHandle();
           command_list.D3DOMSetRenderTargets(1, &clear_rtv_handle, FALSE, nullptr);
-          are_current_command_list_render_targets_valid_ = true;
+          are_current_command_list_render_targets_valid_ = false;
           D3D12_VIEWPORT clear_viewport;
           clear_viewport.TopLeftX = static_cast<f32>(clear_rect.left);
           clear_viewport.TopLeftY = static_cast<f32>(clear_rect.top);
@@ -4121,6 +4203,9 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
                                          [static_cast<size_t>(dest_rt_key.msaa_samples)]);
           command_processor_.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
           command_list.D3DDrawInstanced(3, 1, 0, 0);
+          transfer_viewport_set = false;
+          last_transfer_root_signature_index = TransferRootSignatureIndex::kCount;
+          transfer_root_parameters_set = 0;
         } else {
           command_processor_.SubmitBarriers();
           command_list.D3DClearRenderTargetView(
