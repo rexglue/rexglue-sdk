@@ -100,7 +100,8 @@ class VulkanPipelineCache {
       xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
       VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
       const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr);
-  bool IsCreatingPipelines() const;
+  /** Waits until the creation threads have created every queued pipeline. */
+  void AwaitPipelineCreation();
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
                                     const IPipelineLayoutProvider*& pipeline_layout_out,
                                     bool* is_placeholder_out = nullptr) const;
@@ -354,20 +355,16 @@ class VulkanPipelineCache {
   bool TryGetPipelineCreationArgumentsForDescription(
       const PipelineDescription& description,
       std::pair<const PipelineDescription, Pipeline>* pipeline,
-      PipelineCreationArguments& creation_arguments, bool for_placeholder = false);
+      PipelineCreationArguments& creation_arguments);
 
   /**
    * Creates the pipeline. Callable from creation threads once the shaders are translated and the
    * pipeline layout and render pass object (unless dynamic rendering is used) are available.
    *
-   * @param fragment_shader_override Replaces the fragment shader, or VK_NULL_HANDLE for none.
    * @return True on success.
    */
-  bool CreatePipeline(const PipelineCreationArguments& creation_arguments,
-                      VkShaderModule fragment_shader_override = VK_NULL_HANDLE);
+  bool CreatePipeline(const PipelineCreationArguments& creation_arguments);
   void CreationThread(size_t thread_index);
-  void CreateQueuedPipelinesOnProcessorThread();
-  void ProcessDeferredPipelineDestructions(bool force_all);
 
   VulkanCommandProcessor& command_processor_;
   const xenos::RegisterFile& register_file_;
@@ -402,16 +399,12 @@ class VulkanPipelineCache {
       tessellation_control_shaders_;
 
   VkShaderModule depth_only_fragment_shader_ = VK_NULL_HANDLE;
-  VkShaderModule placeholder_pixel_shader_ = VK_NULL_HANDLE;
   VkShaderModule depth_float24_truncate_fragment_shader_ = VK_NULL_HANDLE;
   VkShaderModule depth_float24_round_fragment_shader_ = VK_NULL_HANDLE;
 
   std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
 
   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
-  /** Pairs of submission index and pipeline. */
-  std::deque<std::pair<u64, VkPipeline>> deferred_destroy_pipelines_;
-  std::mutex deferred_destroy_lock_;
 
   void StorageWriteThread();
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
@@ -422,7 +415,6 @@ class VulkanPipelineCache {
                       PipelineCreationArgumentsPriorityComparator>
       creation_queue_;
   size_t creation_threads_busy_ = 0;
-  bool startup_loading_ = false;
   std::unique_ptr<rex::platform::Event> creation_completion_event_;
   bool creation_completion_set_event_ = false;
   size_t creation_threads_shutdown_from_ = SIZE_MAX;

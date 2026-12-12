@@ -2163,7 +2163,6 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
   }
 
   bool skip_present_due_async_placeholder =
-      GetXenosSettings().async_shader_compilation.Get() &&
       GetVulkanSettings().async_skip_incomplete_frames.Get() &&
       frame_used_async_placeholder_pipeline_;
   if (skip_present_due_async_placeholder) {
@@ -2171,8 +2170,8 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
     if (!skipped_incomplete_frame_logged) {
       skipped_incomplete_frame_logged = true;
       REXGPU_WARN(
-          "Skipping Vulkan frame presentation due to async placeholder draw "
-          "usage in this frame");
+          "Skipping Vulkan frame presentation because the frame skipped draws whose "
+          "pipelines were still being created");
     }
     REX_PERF_INC("frames_skipped_incomplete");
     EndSubmission(true);
@@ -3659,10 +3658,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     return draw_fail("configure_pipeline");
   }
   bool pipeline_is_placeholder = false;
-  // Reload the handle state to see async hot swaps completed since configuration.
+  // Reload the handle state to see creation that finished or failed since configuration.
   pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
                                                 &pipeline_is_placeholder);
-  if (GetXenosSettings().async_shader_compilation.Get() && pipeline_is_placeholder) {
+  if (pipeline_is_placeholder) {
     REX_PERF_INC("async_placeholder_draws_skipped");
     frame_used_async_placeholder_pipeline_ = true;
     return true;
@@ -4925,7 +4924,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
 }
 
 bool VulkanCommandProcessor::CanEndSubmissionImmediately() const {
-  return !submission_open_ || (!scratch_buffer_used_ && !pipeline_cache_->IsCreatingPipelines());
+  return !submission_open_ || !scratch_buffer_used_;
 }
 
 bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
@@ -5294,6 +5293,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
 
     if (cache_clear_requested_ && AwaitAllQueueOperationsCompletion()) {
       cache_clear_requested_ = false;
+
+      // Creation threads may hold render passes the clear destroys.
+      pipeline_cache_->AwaitPipelineCreation();
 
       DestroyScratchBuffer();
 
