@@ -398,7 +398,7 @@ These settings exist while the `rexkernel` SDK module is connected. Declared by 
 | `title.game_vfs_overlay` | `path` | `""` | locked in game | Host folder, package or disc image laid over `game:` as a VFS overlay. Its files win over the game source. When empty, there is no VFS overlay. |
 | `title.game_vfs_write_overlay` | `path` | `""` | locked in game | Host folder that keeps the writes to a package or disc image `game:`. When empty, the writes go to a scratch folder that is emptied at exit. |
 | `title.game_writable` | `bool` | `false` | locked in game | Let a folder `game:` take writes in place instead of being read only. |
-| `title.update_root` | `path` | `""` | locked in game | Title update files as a folder, a package or a disc image. When empty, there is no title update. |
+| `title.update_root` | `path` | `""` | locked in game | Folder, package or disc image mounted as `update:`. When empty, there is no `update:` mount. The title update patch of the executable is read beside the executable, not from this mount (see [Load](../runtime/lifecycle.md#load)). |
 | `title.metadata_root` | `path` | `""` | locked in game | Achievement icons and other metadata. When empty, the runtime searches near `title.game_root`. |
 | `title.entry` | `string` | `"default.xex"` | locked in game | Executable under `game:` that `TitleRuntime::Load` loads. When empty, `Load` loads no executable. |
 | `title.imports` | `string` | `""` | locked in game | Files under `game:` the executable may import from, separated by `\|`. |

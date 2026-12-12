@@ -43,7 +43,7 @@ The `title.*` settings choose the files of the game. They are [`kLockedInGame`](
 - `title.game_vfs_overlay` is a folder, package or disc image whose files replace those of the game. See [VFS Overlays](filesystem.md#vfs-overlays).
 - `title.game_vfs_write_overlay` is the folder that keeps what the game writes when the game is a package or a disc image. See [Writes to a Package or Disc Image](filesystem.md#writes-to-a-package-or-disc-image).
 - `title.game_writable` lets a game folder take writes in place.
-- `title.update_root` is the title update, mounted as `update:`. It is a folder, a package file or a disc image file.
+- `title.update_root` is mounted as `update:`. It is a folder, a package file or a disc image file. The title update patch of the executable is not read from it (see [Load](../runtime/lifecycle.md#load)).
 - `title.metadata_root` is the folder of the achievement metadata. See [Metadata](#metadata).
 - `title.entry` is the executable under `game:` that `TitleRuntime::Load` loads.
 - `title.imports` lists other files under `game:` that the executable can import from, separated by `|`.
