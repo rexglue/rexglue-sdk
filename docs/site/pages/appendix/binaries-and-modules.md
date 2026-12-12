@@ -49,7 +49,7 @@ See [Modules and Interfaces](../app/modules.md#selecting-drivers) for how a syst
 | `rexfilesystem` | `IFileSystemFactory` | `ILogger` |
 | `rexxam` | `IXAMTitleLifecycle`, `IXAMTitleServices`, `IXAMLanguage`, `IXAMExports` | `ISettingsRegistry`, `ILogger` |
 | `rexxbdm` | `IXBDMExports` | none |
-| `rexkernel` | `IKernelControl`, `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster`, `IOverlappedDispatcher` | `ISettingsRegistry`, `ILogger`, `IFileSystemFactory` |
+| `rexkernel` | `IKernelControl`, `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster`, `IOverlappedDispatcher` | `ISettingsRegistry`, `ILogger`, `IFileSystemFactory`, `IXAMLanguage`, `IXAMTitleLifecycle`, `IXAMTitleServices` |
 | `rexhid` | `IInputSystem` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
 | `rexapu` | `IAudioSystem` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
 | `rexui` | `IUISystem`, `IUIControl`, `IUIThread` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |

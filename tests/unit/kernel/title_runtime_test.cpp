@@ -60,6 +60,7 @@
 #include "base/module_group.h"
 #include "kernel/kernel_control.h"
 #include "kernel/rexkernel_module.h"
+#include "xam/xam_module.h"
 #include "codegen/tool_runtime.h"
 #include "rexglue/log_categories.h"
 
@@ -639,7 +640,9 @@ namespace kernel_module_tests {
 REX_TEST_CASE("the kernel loads no module of its own", "[kernel][module]") {
   rex::ModuleGroup group;
   rex::kernel::KernelModule kernel;
+  rex::xam::XAMModule xam;
   REQUIRE(group.Add(kernel));
+  REQUIRE(group.Add(xam));
   const auto connected = group.Connect();
   REQUIRE_FALSE(connected);
   CHECK(connected.error().message.find(rex::filesystem::IFileSystemFactory::kInterface.name) !=

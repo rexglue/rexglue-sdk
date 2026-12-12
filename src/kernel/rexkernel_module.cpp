@@ -1,6 +1,4 @@
 #include "kernel/rexkernel_module.h"
-#include <rex/xam/language.h>
-#include <rex/xam/title_lifecycle.h>
 
 #include <array>
 #include <atomic>

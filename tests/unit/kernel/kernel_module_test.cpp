@@ -23,6 +23,7 @@
 #include "base/module_group.h"
 #include "filesystem/filesystem_module.h"
 #include "kernel/rexkernel_module.h"
+#include "xam/xam_module.h"
 #include "xam/xam_bodies.h"
 #include "xbdm/xbdm_bodies.h"
 
@@ -105,18 +106,48 @@ class FakeControls final : public rex::IInterfaceFactory {
 }  // namespace
 
 REX_TEST_CASE(
-    "rexkernel connects and inits in a group with settings, logger and filesystem and no "
+    "rexkernel connects and inits in a group with settings, logger, filesystem and XAM and no "
     "UI system",
     "[kernel][module]") {
   rex::ModuleGroup group;
   rex::filesystem::FileSystemModule filesystem;
+  rex::xam::XAMModule xam;
   rex::kernel::KernelModule kernel;
   REQUIRE(group.Add(filesystem));
+  REQUIRE(group.Add(xam));
   REQUIRE(group.Add(kernel));
   REQUIRE(group.Connect());
   kernel.SetControls(group.GetPrivateFactory());
   REQUIRE(group.Init());
   group.Shutdown();
+  group.Disconnect();
+}
+
+REX_TEST_CASE("rexkernel fails to connect without XAM, naming the XAM interface it requires",
+              "[kernel][module]") {
+  rex::ModuleGroup group;
+  rex::filesystem::FileSystemModule filesystem;
+  rex::kernel::KernelModule kernel;
+  REQUIRE(group.Add(filesystem));
+  REQUIRE(group.Add(kernel));
+  const auto connected = group.Connect();
+  REQUIRE_FALSE(connected);
+  CHECK(connected.error().message.find(rex::xam::IXAMLanguage::kInterface.name) !=
+        std::string::npos);
+}
+
+REX_TEST_CASE("rexkernel added before XAM connects after it", "[kernel][module]") {
+  rex::ModuleGroup group;
+  rex::filesystem::FileSystemModule filesystem;
+  rex::kernel::KernelModule kernel;
+  rex::xam::XAMModule xam;
+  REQUIRE(group.Add(filesystem));
+  REQUIRE(group.Add(kernel));
+  REQUIRE(group.Add(xam));
+  REQUIRE(group.Connect());
+  const rex::kernel::KernelServices* services = rex::kernel::GetKernelServices();
+  REQUIRE(services != nullptr);
+  CHECK(services->language != nullptr);
   group.Disconnect();
 }
 
@@ -127,8 +158,10 @@ REX_TEST_CASE("rexkernel unbinds its XAM forwards when its Init fails after bind
   FakeControls controls;
   rex::ModuleGroup group;
   rex::filesystem::FileSystemModule filesystem;
+  rex::xam::XAMModule xam;
   rex::kernel::KernelModule kernel;
   REQUIRE(group.Add(filesystem));
+  REQUIRE(group.Add(xam));
   REQUIRE(group.Add(kernel));
   REQUIRE(group.Connect());
   kernel.SetControls(controls);
