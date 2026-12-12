@@ -14,12 +14,14 @@
 #include <span>
 #include <string_view>
 
+#include <rex/filesystem/file_system_factory.h>
 #include <rex/kernel/module.h>
 #include <rex/kernel/object/notification_broadcaster.h>
 #include <rex/kernel/object/object_table.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/kernel_settings.h>
+#include <rex/logging/logger.h>
 #include <rex/module.h>
 #include <rex/settings_registry.h>
 
@@ -55,14 +57,12 @@ struct KernelServices {
 const KernelServices* GetKernelServices();
 
 /** The kernel module. The program registers one with the app or loads it from rexkernel. */
-class KernelModule final : public IModule, public IKernelControl {
+class KernelModule final : public Module, public IKernelControl {
  public:
-  REX_MODULE_SERVES(::rex::kernel::IKernelControl, ::rex::kernel::IObjectTable,
-                    ::rex::kernel::IThreadRegistry, ::rex::kernel::IModuleRegistry,
-                    ::rex::kernel::INotificationBroadcaster, ::rex::kernel::IOverlappedDispatcher)
+  REX_MODULE_NAME("rexkernel")
+  REX_NEEDS(ISettingsRegistry, ILogger, ::rex::filesystem::IFileSystemFactory)
 
-  std::string_view GetName() const override;
-  std::span<const InterfaceType> GetRequiredInterfaces() const override;
+  std::span<const InterfaceType> GetServedInterfaces() const override;
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
   [[nodiscard]] Result<void> Init() override;

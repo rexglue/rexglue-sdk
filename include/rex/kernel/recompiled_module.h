@@ -53,12 +53,12 @@ REX_DECLARE_INTERFACE(IRecompiledImage, 2)
 /**
  * A module that serves IRecompiledImage over the image codegen wrote. Derive from it to run code
  * at Init, Shutdown, AttachTitle and DetachTitle. An instance must have static storage duration.
- * A derived class that serves more interfaces lists IRecompiledImage in its REX_MODULE_SERVES and
- * returns RecompiledModule::QueryInterface for a name it does not serve itself.
+ * A derived class that serves more interfaces lists IRecompiledImage and its own interfaces in its
+ * REX_SERVES.
  */
-class REX_KERNEL_API RecompiledModule : public IModule, public IRecompiledImage {
+class REX_KERNEL_API RecompiledModule : public Module, public IRecompiledImage {
  public:
-  REX_MODULE_SERVES(IRecompiledImage)
+  REX_SERVES(IRecompiledImage)
 
   /**
    * @param name The module name. The module that codegen writes takes the project name.
@@ -68,11 +68,6 @@ class REX_KERNEL_API RecompiledModule : public IModule, public IRecompiledImage 
   ~RecompiledModule() override;
 
   std::string_view GetName() const override;
-  [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
-  void Disconnect() override;
-  [[nodiscard]] Result<void> Init() override;
-  void Shutdown() override;
-  IInterface* QueryInterface(std::string_view name, u32 version) override;
 
   const ppc::PPCImage& GetImage() const override;
   [[nodiscard]] Result<void> AttachTitle(TitleRuntime& title) override;

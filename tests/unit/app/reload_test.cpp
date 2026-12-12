@@ -58,17 +58,15 @@ namespace {
 constexpr const char* kKernelSetting = "kernel.headless";
 constexpr const char* kAboveSetting = "reloadabove.level";
 
-class CoreCounter final : public rex::IModule {
+class CoreCounter final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "reload_title_counter"; }
+  REX_MODULE_NAME("reload_title_counter")
+
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
     ++connects;
     return rex::Ok();
   }
   void Disconnect() override { ++disconnects; }
-  rex::Result<void> Init() override { return rex::Ok(); }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view, rex::u32) override { return nullptr; }
 
   int connects = 0;
   int disconnects = 0;
@@ -91,14 +89,11 @@ struct Record {
 Record g_record;
 
 /** Records when it shuts down. Added last, it is the first module above core to shut down. */
-class LastProbe final : public rex::IModule {
+class LastProbe final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "reload_last_probe"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return rex::Ok(); }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return rex::Ok(); }
+  REX_MODULE_NAME("reload_last_probe")
+
   void Shutdown() override { g_record.steps.push_back(std::format("module shutdown {}", run)); }
-  rex::IInterface* QueryInterface(std::string_view, rex::u32) override { return nullptr; }
 
   int run = 0;
 };
@@ -111,17 +106,15 @@ class AboveSettings final : public rex::SettingOwner {
 };
 
 /** Registers a setting owner while it is connected. */
-class AboveModule final : public rex::IModule {
+class AboveModule final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "reload_above"; }
+  REX_MODULE_NAME("reload_above")
+
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     registry_ = factory.Get<rex::ISettingsRegistry>();
     return registry_->Register(settings_);
   }
   void Disconnect() override { registry_->Unregister(settings_); }
-  rex::Result<void> Init() override { return rex::Ok(); }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view, rex::u32) override { return nullptr; }
 
  private:
   AboveSettings settings_;
@@ -328,18 +321,11 @@ std::unique_ptr<rex::IDriver> CreateSyncGraphics() {
   return std::make_unique<SyncGraphics>();
 }
 
-class SyncProvider final : public rex::IModule, public rex::IDriverModule {
+class SyncProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME("sync_drivers")
+  REX_SERVES(rex::IDriverModule)
 
-  std::string_view GetName() const override { return "sync_drivers"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-  }
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:

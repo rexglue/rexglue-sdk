@@ -38,14 +38,10 @@ const KernelServices* GetKernelServices() {
   return g_connected.load(std::memory_order_acquire) ? &g_services : nullptr;
 }
 
-std::string_view KernelModule::GetName() const {
-  return "rexkernel";
-}
-
-std::span<const InterfaceType> KernelModule::GetRequiredInterfaces() const {
-  static constexpr InterfaceType kRequired[] = {ISettingsRegistry::kInterface, ILogger::kInterface,
-                                                filesystem::IFileSystemFactory::kInterface};
-  return kRequired;
+std::span<const InterfaceType> KernelModule::GetServedInterfaces() const {
+  return ::rex::detail::kInterfaceTypes<IKernelControl, IObjectTable, IThreadRegistry,
+                                        IModuleRegistry, INotificationBroadcaster,
+                                        IOverlappedDispatcher>;
 }
 
 void KernelModule::RegisterCounters() {

@@ -193,18 +193,11 @@ inline std::unique_ptr<IDriver> CreateFakeUI() {
   return std::make_unique<FakeUIDriver>();
 }
 
-class FakeUIProvider final : public IModule, public IDriverModule {
+class FakeUIProvider final : public Module, public IDriverModule {
  public:
-  REX_MODULE_SERVES(IDriverModule)
+  REX_MODULE_NAME("fake_ui")
+  REX_SERVES(IDriverModule)
 
-  std::string_view GetName() const override { return "fake_ui"; }
-  Result<void> Connect(IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  IInterface* QueryInterface(std::string_view name, u32 version) override {
-    return FindModuleInterface<IDriverModule>(*this, name, version);
-  }
   std::span<const DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:

@@ -109,18 +109,11 @@ std::unique_ptr<rex::IDriver> CreateFake() {
   return std::make_unique<FakeDriver>();
 }
 
-class FakeProvider final : public rex::IModule, public rex::IDriverModule {
+class FakeProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME("fake")
+  REX_SERVES(rex::IDriverModule)
 
-  std::string_view GetName() const override { return "fake"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-  }
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:
@@ -130,16 +123,14 @@ class FakeProvider final : public rex::IModule, public rex::IDriverModule {
 
 /** Looks the audio system up when the modules after it have disconnected, with the factory still
  * set. */
-class RetireProbe final : public rex::IModule {
+class RetireProbe final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "retire_probe"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
+  REX_MODULE_NAME("retire_probe")
+
   void Disconnect() override {
     generation_at_disconnect = rex::detail::GetAppInterfaceGeneration();
     after_retire = REX_INTERFACE(rex::apu::IAudioSystem);
   }
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
 
   rex::apu::IAudioSystem* after_retire = nullptr;
   rex::u64 generation_at_disconnect = 0;

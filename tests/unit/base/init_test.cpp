@@ -52,13 +52,13 @@ using rex::test::init_test::IInitExample;
 
 using Events = std::vector<std::string>;
 
-class InitModule final : public rex::IModule, public IInitExample {
+class InitModule final : public rex::Module, public IInitExample {
  public:
   InitModule(std::string name, Events& events, bool serves)
       : name_(std::move(name)), events_(events), serves_(serves) {}
 
   std::string_view GetName() const override { return name_; }
-  std::span<const rex::InterfaceType> GetRequiredInterfaces() const override { return required; }
+  rex::ModuleNeeds GetNeeds() const override { return {required, {}}; }
   std::span<const rex::InterfaceType> GetServedInterfaces() const override {
     static constexpr rex::InterfaceType kServed[] = {IInitExample::kInterface};
     return serves_ ? std::span<const rex::InterfaceType>(kServed)
@@ -116,9 +116,10 @@ class CoreSettings final : public rex::SettingOwner {
   CoreSettings() : SettingOwner("reloadcore") {}
 };
 
-class CoreModule final : public rex::IModule {
+class CoreModule final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "reload_core"; }
+  REX_MODULE_NAME("reload_core")
+
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     ++connects;
     connected = true;
@@ -135,7 +136,6 @@ class CoreModule final : public rex::IModule {
     return {};
   }
   void Shutdown() override { ++shutdowns; }
-  rex::IInterface* QueryInterface(std::string_view, rex::u32) override { return nullptr; }
 
   CoreSettings settings;
   rex::ISettingsRegistry* registry = nullptr;

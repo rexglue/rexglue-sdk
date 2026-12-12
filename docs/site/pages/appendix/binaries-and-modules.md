@@ -52,7 +52,7 @@ See [Modules and Interfaces](../app/modules.md#selecting-drivers) for how a syst
 | `rexkernel` | `IKernelControl`, `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster`, `IOverlappedDispatcher` | `ISettingsRegistry`, `ILogger`, `IFileSystemFactory` |
 | `rexhid` | `IInputSystem` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
 | `rexapu` | `IAudioSystem` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
-| `rexui` | `IUISystem`, `IUIControl` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
+| `rexui` | `IUISystem`, `IUIControl`, `IUIThread` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
 | `rexgpu` | `IGraphicsSystem`, `IGraphicsControl` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
 
 - `IUIControl`, `IGraphicsControl`, `IXAMExports`, `IXBDMExports` and `IKernelControl` are private interfaces for the app and the kernel. Their headers are under `src` and are not installed.

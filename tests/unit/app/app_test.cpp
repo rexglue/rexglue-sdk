@@ -155,21 +155,16 @@ class LayerApp : public TestApp {
   }
 };
 
-class OrderProvider final : public rex::IModule, public rex::IDriverModule {
+class OrderProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME("order")
+  REX_SERVES(rex::IDriverModule)
 
-  std::string_view GetName() const override { return "order"; }
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
     g_events.push_back("provider:connect");
     return rex::Ok();
   }
   void Disconnect() override { g_events.push_back("provider:disconnect"); }
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-  }
   std::span<const rex::DriverRegistration> GetDrivers() const override { return {}; }
 };
 
@@ -217,17 +212,14 @@ class ClashApp : public TestApp {
       rex::CLIAction{"config_file", "Clashes."}};
 };
 
-class InitProvider final : public rex::IModule {
+class InitProvider final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "init_event"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return rex::Ok(); }
-  void Disconnect() override {}
+  REX_MODULE_NAME("init_event")
+
   rex::Result<void> Init() override {
     g_events.push_back("provider:init");
     return rex::Ok();
   }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view, rex::u32) override { return nullptr; }
 };
 
 enum class RequestIn : rex::u8 { kConfigure, kAction, kInit };
@@ -1027,18 +1019,11 @@ std::unique_ptr<rex::IDriver> CreateUI() {
   return std::make_unique<OrderUI>();
 }
 
-class OrderProvider final : public rex::IModule, public rex::IDriverModule {
+class OrderProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME("order")
+  REX_SERVES(rex::IDriverModule)
 
-  std::string_view GetName() const override { return "order"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-  }
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:
@@ -1205,52 +1190,39 @@ constexpr std::array<rex::CLIAction, 1> kReloadActions = {
     REX_CLI_TOOL_ACTION(reloadtool, "Requests a reload."),
 };
 
-class CoreCounter final : public rex::IModule {
+class CoreCounter final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "reload_counter"; }
+  REX_MODULE_NAME("reload_counter")
+
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
     ++connects;
     return rex::Ok();
   }
   void Disconnect() override { ++disconnects; }
-  rex::Result<void> Init() override { return rex::Ok(); }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view, rex::u32) override { return nullptr; }
 
   int connects = 0;
   int disconnects = 0;
 };
 
-class FailingInit final : public rex::IModule {
+class FailingInit final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "reload_failing"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return rex::Ok(); }
-  void Disconnect() override {}
+  REX_MODULE_NAME("reload_failing")
+
   rex::Result<void> Init() override {
     return rex::Err<void>(rex::ErrorCategory::kModule, "reload start refused");
   }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view, rex::u32) override { return nullptr; }
 };
 
-class OtherCore final : public rex::IModule {
+class OtherCore final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "reload_other_core"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return rex::Ok(); }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return rex::Ok(); }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view, rex::u32) override { return nullptr; }
+  REX_MODULE_NAME("reload_other_core")
 };
 
-class ReloadOnShutdown final : public rex::IModule {
+class ReloadOnShutdown final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "reload_on_shutdown"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return rex::Ok(); }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return rex::Ok(); }
+  REX_MODULE_NAME("reload_on_shutdown")
+
   void Shutdown() override { rex::app::RequestReload(); }
-  rex::IInterface* QueryInterface(std::string_view, rex::u32) override { return nullptr; }
 };
 
 CoreCounter g_counter;

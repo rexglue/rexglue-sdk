@@ -23,20 +23,14 @@ class ReloadObject final : public rex::test::IReloadObject {
   ~ReloadObject() override { ++g_destroyed; }
 };
 
-class ReloadModule final : public rex::IModule, public IReloadService {
+class ReloadModule final : public rex::Module, public IReloadService {
  public:
-  REX_MODULE_SERVES(IReloadService)
+  REX_MODULE_NAME("reload")
+  REX_SERVES(IReloadService)
 
-  std::string_view GetName() const override { return "reload"; }
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
     ++g_connects;
     return {};
-  }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<IReloadService>(*this, name, version);
   }
   int GetConnectCount() const override { return g_connects; }
   int GetDestroyedCount() const override { return g_destroyed; }

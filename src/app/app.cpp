@@ -155,20 +155,12 @@ int RunEntry(int (*entry)(const CLIArgList&), const CLIArgList& args) {
 
 }  // namespace detail
 
-class AppInfoModule final : public IModule {
+class AppInfoModule final : public Module {
  public:
-  REX_MODULE_SERVES(IAppInfo)
+  REX_MODULE_NAME("appinfo")
+  REX_SERVES_FROM(info_, IAppInfo)
 
   explicit AppInfoModule(IAppInfo& info) : info_(info) {}
-
-  std::string_view GetName() const override { return "appinfo"; }
-  [[nodiscard]] Result<void> Connect(IInterfaceFactory&) override { return Ok(); }
-  void Disconnect() override {}
-  [[nodiscard]] Result<void> Init() override { return Ok(); }
-  void Shutdown() override {}
-  IInterface* QueryInterface(std::string_view name, u32 version) override {
-    return FindModuleInterface<IAppInfo>(info_, name, version);
-  }
 
  private:
   IAppInfo& info_;

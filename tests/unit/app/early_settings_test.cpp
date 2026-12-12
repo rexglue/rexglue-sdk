@@ -60,15 +60,15 @@ class EnvironmentScope {
 };
 
 /** A code module that keeps the log settings as they are when the modules connect. */
-class ConnectWatcher final : public rex::IModule {
+class ConnectWatcher final : public rex::Module {
  public:
+  REX_MODULE_NAME("connect_watcher")
+
   bool console = true;
   std::string level;
   std::string level_default;
   rex::SettingLayer level_layer = rex::SettingLayer::kLock;
   std::string file_name;
-
-  std::string_view GetName() const override { return "connect_watcher"; }
 
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
     rex::Logger& logger = REX_LOGGER();
@@ -79,11 +79,6 @@ class ConnectWatcher final : public rex::IModule {
     level_layer = logger.level.GetLayer();
     return rex::Ok();
   }
-
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return rex::Ok(); }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view, rex::u32) override { return nullptr; }
 };
 
 class EarlyApp final : public rex::test::ObjectApp<rex::app::App> {

@@ -452,7 +452,7 @@ struct ModuleGroup::State {
     auto prefix_owner = std::make_unique<Prefix>(*this, entry);
     Prefix& prefix = *prefix_owner;
     entry.factory = std::move(prefix_owner);
-    for (const InterfaceType& required : entry.module->GetRequiredInterfaces()) {
+    for (const InterfaceType& required : entry.module->GetNeeds().required) {
       if (prefix.Search(required.name, required.version)) {
         continue;
       }

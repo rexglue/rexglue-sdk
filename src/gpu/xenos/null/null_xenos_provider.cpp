@@ -30,19 +30,17 @@ std::unique_ptr<IDriver> CreateDriver() {
   return std::make_unique<NullXenosGraphicsDriver>();
 }
 
-constexpr std::array<InterfaceType, 1> kRequired = {IGraphicsSystem::kInterface};
-
 constexpr std::array<DriverRegistration, 1> kDrivers = {
     DriverRegistration{DriverType::kGraphics, "null", GraphicsFamily::kXenos, &CreateDriver}};
 
 }  // namespace
 
-class NullXenosProvider final : public IModule, public IDriverModule {
+class NullXenosProvider final : public Module, public IDriverModule {
  public:
-  REX_MODULE_SERVES(::rex::IDriverModule)
+  REX_MODULE_NAME("rexgpu-xenos-null")
+  REX_SERVES(::rex::IDriverModule)
+  REX_NEEDS(IGraphicsSystem)
 
-  std::string_view GetName() const override { return "rexgpu-xenos-null"; }
-  std::span<const InterfaceType> GetRequiredInterfaces() const override { return kRequired; }
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override {
     rex::memory::SetTagName(rex::gpu::kGPU, "GPU");
     rex::gpu::RegisterXenosCounters();
@@ -52,11 +50,6 @@ class NullXenosProvider final : public IModule, public IDriverModule {
     return {};
   }
   void Disconnect() override { XenosGraphicsDriverBase::SetGraphicsSettings(nullptr); }
-  [[nodiscard]] Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  IInterface* QueryInterface(std::string_view name, u32 version) override {
-    return FindModuleInterface<IDriverModule>(*this, name, version);
-  }
   std::span<const DriverRegistration> GetDrivers() const override { return kDrivers; }
 };
 

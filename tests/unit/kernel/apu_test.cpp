@@ -81,18 +81,11 @@ std::unique_ptr<rex::IDriver> CreateCapture() {
   return std::make_unique<CaptureDriver>();
 }
 
-class CaptureProvider final : public rex::IModule, public rex::IDriverModule {
+class CaptureProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME("capture")
+  REX_SERVES(rex::IDriverModule)
 
-  std::string_view GetName() const override { return "capture"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-  }
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:

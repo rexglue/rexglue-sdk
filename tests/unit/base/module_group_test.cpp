@@ -59,13 +59,13 @@ class FakeHidden final : public IHidden {
   int GetValue() const override { return 9; }
 };
 
-class FakeModule final : public rex::IModule, public IExample {
+class FakeModule final : public rex::Module, public IExample {
  public:
   FakeModule(std::string name, std::vector<std::string>& events, int value = 0)
       : name_(std::move(name)), events_(events), value_(value) {}
 
   std::string_view GetName() const override { return name_; }
-  std::span<const rex::InterfaceType> GetRequiredInterfaces() const override { return required; }
+  rex::ModuleNeeds GetNeeds() const override { return {required, {}}; }
   std::span<const rex::InterfaceType> GetServedInterfaces() const override {
     static constexpr rex::InterfaceType kServed[] = {IExample::kInterface};
     return serves ? std::span<const rex::InterfaceType>(kServed)
@@ -114,23 +114,16 @@ class FakeModule final : public rex::IModule, public IExample {
   int value_;
 };
 
-class BaseServicesModule final : public rex::IModule {
+class BaseServicesModule final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "base_services"; }
-  std::span<const rex::InterfaceType> GetRequiredInterfaces() const override {
-    static constexpr rex::InterfaceType kRequired[] = {rex::ISettingsRegistry::kInterface,
-                                                       rex::ILogger::kInterface};
-    return kRequired;
-  }
+  REX_MODULE_NAME("base_services")
+  REX_NEEDS(rex::ISettingsRegistry, rex::ILogger)
+
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     settings = factory.Get<rex::ISettingsRegistry>();
     logger = factory.Get<rex::ILogger>();
     return {};
   }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view, rex::u32) override { return nullptr; }
 
   rex::ISettingsRegistry* settings = nullptr;
   rex::ILogger* logger = nullptr;
@@ -712,18 +705,28 @@ REX_TEST_CASE("a module finds ISettingsRegistry and ILogger at Connect", "[base]
   group.Disconnect();
 }
 
-class HiddenModule final : public rex::IModule, public IHidden {
+class InitAfterModule final : public rex::Module {
  public:
-  REX_MODULE_SERVES(IHidden)
+  REX_MODULE_NAME("init_after")
+  REX_INIT_AFTER(IExample)
+};
 
-  std::string_view GetName() const override { return "hidden"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<IHidden>(*this, name, version);
-  }
+REX_TEST_CASE("a module connects and inits when nothing serves an interface it inits after",
+              "[base][module]") {
+  InitAfterModule module;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(module));
+  CHECK(group.Connect());
+  CHECK(group.Init());
+  group.Shutdown();
+  group.Disconnect();
+}
+
+class HiddenModule final : public rex::Module, public IHidden {
+ public:
+  REX_MODULE_NAME("hidden")
+  REX_SERVES(IHidden)
+
   int GetValue() const override { return 9; }
 };
 
@@ -796,20 +799,17 @@ REX_TEST_CASE("a private interface asked at another version through the public f
   group.Disconnect();
 }
 
-class TwoVersionModule final : public rex::IModule {
+class TwoVersionModule final : public rex::Module {
  public:
+  REX_MODULE_NAME("two_versions")
+
   static constexpr rex::InterfaceType kNewer{IExample::kInterface.name,
                                              IExample::kInterface.version + 1};
 
-  std::string_view GetName() const override { return "two_versions"; }
   std::span<const rex::InterfaceType> GetServedInterfaces() const override {
     static constexpr rex::InterfaceType kServed[] = {IExample::kInterface, kNewer};
     return kServed;
   }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
   rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
     if (name != IExample::kInterface.name) {
       return nullptr;
@@ -851,13 +851,10 @@ REX_TEST_CASE("a name served at two versions is found at each", "[base][module]"
   group.Disconnect();
 }
 
-class UnlistedModule final : public rex::IModule, public IExample {
+class UnlistedModule final : public rex::Module, public IExample {
  public:
-  std::string_view GetName() const override { return "unlisted"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME("unlisted")
+
   rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
     return rex::FindModuleInterface<IExample>(*this, name, version);
   }
@@ -875,16 +872,13 @@ REX_TEST_CASE("an interface a module answers without listing is never found", "[
 }
 
 /** Serves IExample and reports what lookups find while it connects, inits and disconnects. */
-class WatchedModule final : public rex::IModule, public IExample {
+class WatchedModule final : public rex::Module, public IExample {
  public:
+  REX_MODULE_NAME("watched")
+  REX_SERVES(IExample)
+
   WatchedModule(rex::ModuleGroup& group, FakeModule& other) : group_(group), other_(other) {}
 
-  std::string_view GetName() const override { return "watched"; }
-  std::span<const rex::InterfaceType> GetServedInterfaces() const override {
-    static constexpr rex::InterfaceType kServed[] = {IExample::kInterface};
-    return kServed;
-  }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
   void Disconnect() override { found_at_disconnect = FoundByGroup(); }
   rex::Result<void> Init() override {
     found_by_group_in_init = FoundByGroup();
@@ -893,10 +887,6 @@ class WatchedModule final : public rex::IModule, public IExample {
       return rex::Err(rex::ErrorCategory::kModule, "refused init");
     }
     return {};
-  }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<IExample>(*this, name, version);
   }
   int GetValue() const override { return 77; }
 

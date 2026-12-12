@@ -346,36 +346,28 @@ using rex::test::crash_child::IVersioned;
 
 constexpr rex::u32 kNewerVersion = IVersioned::kInterface.version + 1;
 
-class VersionedModule final : public rex::IModule, public IVersioned {
+class VersionedModule final : public rex::Module, public IVersioned {
  public:
-  REX_MODULE_SERVES(IVersioned)
+  REX_MODULE_NAME("versioned")
+  REX_SERVES(IVersioned)
 
-  std::string_view GetName() const override { return "versioned"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<IVersioned>(*this, name, version);
-  }
   int GetValue() const override { return 1; }
 };
 
-class NewerUserModule final : public rex::IModule {
+class NewerUserModule final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "newer_user"; }
+  REX_MODULE_NAME("newer_user")
+
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     factory_ = &factory;
     return {};
   }
-  void Disconnect() override {}
   rex::Result<void> Init() override {
     if (!factory_->Find(IVersioned::kInterface.name, kNewerVersion)) {
       std::puts("module lookup returned null");
     }
     return {};
   }
-  void Shutdown() override {}
 
  private:
   rex::IInterfaceFactory* factory_ = nullptr;

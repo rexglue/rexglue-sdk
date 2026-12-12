@@ -20,7 +20,9 @@
 #include <rex/driver_context.h>
 #include <rex/app_info.h>
 #include <rex/logging/log_category.h>
+#include <rex/logging/logger.h>
 #include <rex/module.h>
+#include <rex/settings_registry.h>
 
 #include "hid/input_system.h"
 
@@ -30,17 +32,16 @@ namespace rex::hid {
  * Serves the system and its control interface, selects the drivers at Init and stops them at
  * Shutdown.
  */
-class InputModule final : public IModule {
+class InputModule final : public Module {
  public:
-  REX_MODULE_SERVES(::rex::hid::IInputSystem)
+  REX_MODULE_NAME("rexhid")
+  REX_SERVES_FROM(GetOrCreateSystem(), ::rex::hid::IInputSystem)
+  REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)
 
-  std::string_view GetName() const override { return "rexhid"; }
-  std::span<const InterfaceType> GetRequiredInterfaces() const override;
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
-  IInterface* QueryInterface(std::string_view name, u32 version) override;
 
  private:
   InputSystem& GetOrCreateSystem();

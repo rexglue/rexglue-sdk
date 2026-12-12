@@ -20,24 +20,26 @@
 #include <rex/driver_context.h>
 #include <rex/app_info.h>
 #include <rex/logging/log_category.h>
+#include <rex/logging/logger.h>
 #include <rex/module.h>
+#include <rex/settings_registry.h>
 
 #include "ui/ui_system.h"
 
 namespace rex::ui {
 
 /** Serves the UI system and its control interface, and selects the drivers at Init. */
-class UIModule final : public IModule {
+class UIModule final : public Module {
  public:
-  REX_MODULE_SERVES(::rex::ui::IUISystem, ::rex::ui::IUIControl, ::rex::IUIThread)
+  REX_MODULE_NAME("rexui")
+  REX_SERVES_FROM(GetOrCreateSystem(), ::rex::ui::IUISystem, ::rex::ui::IUIControl,
+                  ::rex::IUIThread)
+  REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)
 
-  std::string_view GetName() const override { return "rexui"; }
-  std::span<const InterfaceType> GetRequiredInterfaces() const override;
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
-  IInterface* QueryInterface(std::string_view name, u32 version) override;
 
  private:
   UISystem& GetOrCreateSystem();

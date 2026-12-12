@@ -181,21 +181,30 @@ class IInterfaceFactory {
   }
 };
 
+/** The interfaces a module needs, as IModule::GetNeeds lists them. */
+struct ModuleNeeds {
+  /** Interfaces the host or an earlier module must serve. Connect fails when one is missing. */
+  std::span<const InterfaceType> required;
+  /** Interfaces the module uses when a module serves them. A missing one fails nothing. */
+  std::span<const InterfaceType> init_after;
+};
+
 /** A unit of the SDK or of a project. It connects to the interfaces it needs and serves its own. */
-REX_DECLARE_INTERFACE(IModule, 2)
+REX_DECLARE_INTERFACE(IModule, 3)
   virtual std::string_view GetName() const = 0;
 
   /**
-   * Lists the interfaces that must be served before this module connects.
+   * Lists the interfaces the module needs. Module returns the lists of REX_NEEDS and
+   * REX_INIT_AFTER.
    *
-   * @return The required interfaces. Empty by default.
+   * @return The needed interfaces. Empty by default.
    */
-  virtual std::span<const InterfaceType> GetRequiredInterfaces() const { return {}; }
+  virtual ModuleNeeds GetNeeds() const { return {}; }
 
   /**
-   * Lists the interfaces this module serves besides IModule. REX_MODULE_SERVES defines it. A
-   * module must list every interface it serves. A lookup and FindAll ask only the modules that
-   * list the name, so an unlisted interface is never found.
+   * Lists the interfaces this module serves besides IModule. REX_SERVES and REX_SERVES_FROM define
+   * it. A module must list every interface it serves. A lookup and FindAll ask only the modules
+   * that list the name, so an unlisted interface is never found.
    *
    * @return The served interfaces. Empty by default.
    */
@@ -225,7 +234,7 @@ REX_DECLARE_INTERFACE(IModule, 2)
 
   /**
    * Finds an interface the module serves besides IModule. It runs while the module group holds a
-   * lock and must not look up interfaces.
+   * lock and must not look up interfaces. REX_SERVES and REX_SERVES_FROM define it.
    *
    * @param version The version, matched exactly.
    * @return The interface, or null when the module serves none by that name and version.
@@ -238,17 +247,41 @@ REX_DECLARE_INTERFACE(IModule, 2)
 };
 
 /**
- * Finds an interface among those a module class derives from, for QueryInterface.
- *
- * @tparam Interfaces The interfaces the module serves besides IModule.
- * @param version The version, matched exactly.
- * @return The interface, or null when the module serves none by that name and version.
+ * A module whose class body declares its name, what it serves and what it needs, with
+ * REX_MODULE_NAME, REX_SERVES or REX_SERVES_FROM, REX_NEEDS and REX_INIT_AFTER. Connect,
+ * Disconnect, Init and Shutdown do nothing until the class overrides them.
  */
-template <typename... Interfaces, typename Module>
-IInterface* FindModuleInterface(Module& module, std::string_view name, u32 version) {
+class Module : public IModule {
+ public:
+  ModuleNeeds GetNeeds() const override {
+    return {GetNeededInterfaces(), GetInitAfterInterfaces()};
+  }
+  [[nodiscard]] Result<void> Connect(IInterfaceFactory&) override { return Ok(); }
+  void Disconnect() override {}
+  [[nodiscard]] Result<void> Init() override { return Ok(); }
+  void Shutdown() override {}
+
+ private:
+  /** Returns the interfaces REX_NEEDS lists, empty by default. */
+  virtual std::span<const InterfaceType> GetNeededInterfaces() const { return {}; }
+
+  /** Returns the interfaces REX_INIT_AFTER lists, empty by default. */
+  virtual std::span<const InterfaceType> GetInitAfterInterfaces() const { return {}; }
+};
+
+/**
+ * Finds an interface among those an object derives from, for QueryInterface.
+ *
+ * @tparam Interfaces The interfaces the object serves.
+ * @param object The object that derives the interfaces.
+ * @param version The version, matched exactly.
+ * @return The interface, or null when the object serves none by that name and version.
+ */
+template <typename... Interfaces, typename Object>
+IInterface* FindModuleInterface(Object& object, std::string_view name, u32 version) {
   IInterface* found = nullptr;
   ((!found && name == Interfaces::kInterface.name && version == Interfaces::kInterface.version
-        ? (found = static_cast<Interfaces*>(&module))
+        ? (found = static_cast<Interfaces*>(&object))
         : nullptr),
    ...);
   return found;
@@ -372,15 +405,14 @@ using EnumerateInterfacesFn = u32 (*)(InterfaceType* out, u32 capacity);
 namespace detail {
 
 /**
- * The descriptions of the interfaces a module serves.
+ * The identities of a list of interfaces, in the order given.
  *
  * @tparam Interfaces The interfaces, each declared with REX_DECLARE_INTERFACE or
  * REX_DECLARE_PRIVATE_INTERFACE.
  */
 template <typename... Interfaces>
-struct ServedTypeList {
-  static constexpr InterfaceType kList[] = {Interfaces::kInterface...};
-};
+inline constexpr std::array<InterfaceType, sizeof...(Interfaces)> kInterfaceTypes{
+    Interfaces::kInterface...};
 
 /** Lists every interface a module serves, IModule first. */
 inline std::vector<InterfaceType> ListServedInterfaces(const IModule& module) {
@@ -393,8 +425,8 @@ inline std::vector<InterfaceType> ListServedInterfaces(const IModule& module) {
   return types;
 }
 
-template <typename Module>
-IInterface* CreateModuleInterface(Module& module, std::string_view name, u32 version) {
+template <typename ModuleClass>
+IInterface* CreateModuleInterface(ModuleClass& module, std::string_view name, u32 version) {
   if (name == IModule::kInterface.name && version == IModule::kInterface.version) {
     return static_cast<IModule*>(&module);
   }
@@ -414,22 +446,108 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
 }  // namespace rex
 
 /**
- * Declares the interfaces a module class serves besides IModule. Use once in a public section of
- * the class body.
+ * Defines GetName of a Module class. Use once in a public section of the class body. A module whose
+ * name is known only at run time overrides GetName instead.
  *
  * @code
- * class MyModule final : public rex::IModule {
+ * class MyModule final : public rex::Module {
  *  public:
- *   REX_MODULE_SERVES(IMyService)
+ *   REX_MODULE_NAME("mymodule")
+ * };
+ * @endcode
+ *
+ * @param name The module name, a string literal.
+ */
+#define REX_MODULE_NAME(name)                   \
+  ::std::string_view GetName() const override { \
+    return name;                                \
+  }
+
+/**
+ * Defines GetServedInterfaces and QueryInterface of a module class. Each interface is answered from
+ * the object expression, which every QueryInterface evaluates again. Use once in a public section
+ * of the class body, in place of REX_SERVES.
+ *
+ * @code
+ * class MyModule final : public rex::Module {
+ *  public:
+ *   REX_MODULE_NAME("mymodule")
+ *   REX_SERVES_FROM(GetOrCreateService(), IMyService)
+ *
+ *  private:
+ *   MyService& GetOrCreateService();
+ * };
+ * @endcode
+ *
+ * @param object An lvalue expression of a type that derives every interface listed.
+ * @param ... The interfaces, each declared with REX_DECLARE_INTERFACE or
+ * REX_DECLARE_PRIVATE_INTERFACE.
+ */
+#define REX_SERVES_FROM(object, ...)                                                           \
+  ::std::span<const ::rex::InterfaceType> GetServedInterfaces() const override {               \
+    return ::rex::detail::kInterfaceTypes<__VA_ARGS__>;                                        \
+  }                                                                                            \
+  ::rex::IInterface* QueryInterface(::std::string_view interface_name,                         \
+                                    ::rex::u32 interface_version) override {                   \
+    return ::rex::FindModuleInterface<__VA_ARGS__>(object, interface_name, interface_version); \
+  }
+
+/**
+ * Defines GetServedInterfaces and QueryInterface of a module class that derives every interface it
+ * serves besides IModule. Use once in a public section of the class body.
+ *
+ * @code
+ * class MyModule final : public rex::Module, public IMyService {
+ *  public:
+ *   REX_MODULE_NAME("mymodule")
+ *   REX_SERVES(IMyService)
  * };
  * @endcode
  *
  * @param ... The interfaces, each declared with REX_DECLARE_INTERFACE or
  * REX_DECLARE_PRIVATE_INTERFACE.
  */
-#define REX_MODULE_SERVES(...)                                                   \
-  ::std::span<const ::rex::InterfaceType> GetServedInterfaces() const override { \
-    return ::rex::detail::ServedTypeList<__VA_ARGS__>::kList;                    \
+#define REX_SERVES(...) REX_SERVES_FROM(*this, __VA_ARGS__)
+
+/**
+ * Lists the interfaces a Module class requires. The module fails to connect when the host or an
+ * earlier module does not serve one of them. Use once in the class body, with or without
+ * REX_INIT_AFTER.
+ *
+ * @code
+ * class MyModule final : public rex::Module {
+ *  public:
+ *   REX_MODULE_NAME("mymodule")
+ *   REX_NEEDS(rex::ISettingsRegistry, rex::ILogger)
+ * };
+ * @endcode
+ *
+ * @param ... The interfaces, each declared with REX_DECLARE_INTERFACE or
+ * REX_DECLARE_PRIVATE_INTERFACE.
+ */
+#define REX_NEEDS(...)                                                           \
+  ::std::span<const ::rex::InterfaceType> GetNeededInterfaces() const override { \
+    return ::rex::detail::kInterfaceTypes<__VA_ARGS__>;                          \
+  }
+
+/**
+ * Lists the interfaces a Module class uses when a module serves them. A missing one fails nothing.
+ * Use once in the class body, with or without REX_NEEDS.
+ *
+ * @code
+ * class MyModule final : public rex::Module {
+ *  public:
+ *   REX_MODULE_NAME("mymodule")
+ *   REX_INIT_AFTER(rex::ui::IUISystem)
+ * };
+ * @endcode
+ *
+ * @param ... The interfaces, each declared with REX_DECLARE_INTERFACE or
+ * REX_DECLARE_PRIVATE_INTERFACE.
+ */
+#define REX_INIT_AFTER(...)                                                         \
+  ::std::span<const ::rex::InterfaceType> GetInitAfterInterfaces() const override { \
+    return ::rex::detail::kInterfaceTypes<__VA_ARGS__>;                             \
   }
 
 /**

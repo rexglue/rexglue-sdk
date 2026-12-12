@@ -625,22 +625,10 @@ Result<void> SDL3InputDriver::SetDeviceVibration(PadDeviceID id, const PadVibrat
   return {};
 }
 
-std::string_view SDL3InputProvider::GetName() const {
-  return "rexhid-sdl3";
-}
-
 Result<void> SDL3InputProvider::Connect(IInterfaceFactory&) {
   rex::memory::SetTagName(rex::hid::kHID, "HID");
   return {};
 }
-
-void SDL3InputProvider::Disconnect() {}
-
-Result<void> SDL3InputProvider::Init() {
-  return Ok();
-}
-
-void SDL3InputProvider::Shutdown() {}
 
 namespace {
 

@@ -21,7 +21,10 @@
 #include <rex/driver_context.h>
 #include <rex/app_info.h>
 #include <rex/logging/log_category.h>
+#include <rex/logging/logger.h>
 #include <rex/module.h>
+#include <rex/settings_registry.h>
+#include <rex/ui/ui_system.h>
 
 #include "gpu/graphics_system.h"
 #include "gpu/graphics_control.h"
@@ -32,17 +35,17 @@ namespace rex::gpu {
  * Serves the system and its control interface, selects the drivers at Init and stops them at
  * Shutdown.
  */
-class GraphicsModule final : public IModule {
+class GraphicsModule final : public Module {
  public:
-  REX_MODULE_SERVES(::rex::gpu::IGraphicsSystem, ::rex::gpu::IGraphicsControl)
+  REX_MODULE_NAME("rexgpu")
+  REX_SERVES_FROM(GetOrCreateSystem(), ::rex::gpu::IGraphicsSystem, ::rex::gpu::IGraphicsControl)
+  REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)
+  REX_INIT_AFTER(::rex::ui::IUISystem)
 
-  std::string_view GetName() const override { return "rexgpu"; }
-  std::span<const InterfaceType> GetRequiredInterfaces() const override;
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
-  IInterface* QueryInterface(std::string_view name, u32 version) override;
 
  private:
   GraphicsSystem& GetOrCreateSystem();

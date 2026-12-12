@@ -37,13 +37,12 @@ using rex::test::module_loader_test::ILoaderExample;
 
 using Events = std::vector<std::string>;
 
-class LoaderModule final : public rex::IModule, public ILoaderExample {
+class LoaderModule final : public rex::Module, public ILoaderExample {
  public:
   LoaderModule(std::string name, Events& events, bool serves = false)
       : name_(std::move(name)), events_(events), serves_(serves) {}
 
   std::string_view GetName() const override { return name_; }
-  std::span<const rex::InterfaceType> GetRequiredInterfaces() const override { return {}; }
   std::span<const rex::InterfaceType> GetServedInterfaces() const override {
     static constexpr rex::InterfaceType kServed[] = {ILoaderExample::kInterface};
     return serves_ ? std::span<const rex::InterfaceType>(kServed)

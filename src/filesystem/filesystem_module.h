@@ -24,16 +24,11 @@ REXLOG_TABLE(kFileSystemLog, filesystem)
 
 namespace rex::filesystem {
 
-class FileSystemModule final : public IModule, public IFileSystemFactory {
+class FileSystemModule final : public Module, public IFileSystemFactory {
  public:
-  REX_MODULE_SERVES(::rex::filesystem::IFileSystemFactory)
-
-  std::string_view GetName() const override { return "rexfilesystem"; }
-
-  std::span<const InterfaceType> GetRequiredInterfaces() const override {
-    static constexpr InterfaceType kRequired[] = {ILogger::kInterface};
-    return kRequired;
-  }
+  REX_MODULE_NAME("rexfilesystem")
+  REX_SERVES(::rex::filesystem::IFileSystemFactory)
+  REX_NEEDS(ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override {
     memory::SetTagName(kFilesystem, "Filesystem");
@@ -44,14 +39,6 @@ class FileSystemModule final : public IModule, public IFileSystemFactory {
   void Disconnect() override {
     logger_->RemoveCategories(log::kFileSystemLog);
     logger_ = nullptr;
-  }
-
-  [[nodiscard]] Result<void> Init() override { return {}; }
-
-  void Shutdown() override {}
-
-  IInterface* QueryInterface(std::string_view name, u32 version) override {
-    return FindModuleInterface<IFileSystemFactory>(*this, name, version);
   }
 
   std::unique_ptr<IFileSystem> Create() override { return std::make_unique<FileSystem>(); }

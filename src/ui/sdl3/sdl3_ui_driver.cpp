@@ -861,22 +861,10 @@ void SDL3UIDriver::SetClipboardText(std::string_view text) {
   SDL_SetClipboardText(std::string(text).c_str());
 }
 
-std::string_view SDL3UIProvider::GetName() const {
-  return "rexui-sdl3";
-}
-
 Result<void> SDL3UIProvider::Connect(IInterfaceFactory&) {
   rex::memory::SetTagName(rex::ui::kUI, "UI");
   return Ok();
 }
-
-void SDL3UIProvider::Disconnect() {}
-
-Result<void> SDL3UIProvider::Init() {
-  return Ok();
-}
-
-void SDL3UIProvider::Shutdown() {}
 
 std::span<const DriverRegistration> SDL3UIProvider::GetDrivers() const {
   return kDrivers;

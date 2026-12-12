@@ -9,12 +9,6 @@
 
 namespace rex::gpu {
 
-std::span<const InterfaceType> GraphicsModule::GetRequiredInterfaces() const {
-  static constexpr InterfaceType kRequired[] = {IDriverContext::kInterface, IAppInfo::kInterface,
-                                                ISettingsRegistry::kInterface, ILogger::kInterface};
-  return kRequired;
-}
-
 GraphicsSystem& GraphicsModule::GetOrCreateSystem() {
   if (!system_ || retired_) {
     system_ = std::make_unique<GraphicsSystem>();
@@ -106,11 +100,6 @@ void GraphicsModule::Shutdown() {
     driver_->Shutdown();
     driver_.reset();
   }
-}
-
-IInterface* GraphicsModule::QueryInterface(std::string_view name, u32 version) {
-  return FindModuleInterface<rex::gpu::IGraphicsSystem, IGraphicsControl>(GetOrCreateSystem(), name,
-                                                                          version);
 }
 
 }  // namespace rex::gpu

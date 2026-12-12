@@ -74,7 +74,7 @@ extern "C" const char* ReXBuildIdentity();
 extern "C" rex::IInterface* ReXCreateInterface(const char* name, rex::u32 version);
 
 /**
- * Lists the interfaces that a module serves, as `REX_MODULE_SERVES` declares them.
+ * Lists the interfaces that a module serves, as `REX_SERVES` or `REX_SERVES_FROM` declares them.
  * `REX_DECLARE_MODULE` defines it.
  *
  * @param out Receives the descriptions, or null to only count.

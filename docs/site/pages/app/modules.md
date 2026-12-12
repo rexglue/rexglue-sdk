@@ -41,7 +41,7 @@ The name is the qualified type name, such as `rex::kernel::IObjectTable`, so the
 
 Any code can call `REX_INTERFACE(T)` from `rex/module.h` to get an interface that a module serves, such as `REX_INTERFACE(IAudioSystem)`. It returns null in these cases:
 
-- No module lists the interface. A lookup queries only the modules that list the name with `REX_MODULE_SERVES`, so a module must list every interface it serves.
+- No module lists the interface. A lookup queries only the modules that list the name with `REX_SERVES` or `REX_SERVES_FROM`. A module must list every interface it serves.
 - The app has not connected the modules yet. This includes `App::OnConfigure`, where the `App` getters such as `GetAudio` work instead.
 - `rex::Stop` has run.
 
@@ -85,13 +85,13 @@ A lookup of one of them returns the object of the loaded game. It returns null b
 
 ### Interfaces a Module Serves
 
-A module lists the interfaces it serves, other than `IModule`, with `REX_MODULE_SERVES`, and returns them from `QueryInterface`. The functions that `REX_DECLARE_MODULE` exports read these two members:
+A module lists the interfaces it serves, other than `IModule`, with `REX_SERVES` in its class. The macro defines `QueryInterface` to return them. A module that serves an interface from another object, such as a member, lists it with `REX_SERVES_FROM(object, ...)`. The functions that `REX_DECLARE_MODULE` exports read these two members:
 
 ```mermaid
 flowchart TB
     subgraph lib["Module library"]
         subgraph mod["Module class"]
-            served["REX_MODULE_SERVES"]
+            served["REX_SERVES"]
             qi["QueryInterface"]
         end
         subgraph exports["REX_DECLARE_MODULE"]
@@ -170,7 +170,7 @@ Where a module looks up an interface depends on the list order.
 
 - In `Connect`, a lookup finds the interfaces of the SDK and of the modules earlier in the list.
 - From `Init` on, a lookup finds the interfaces of every connected module. Look up an interface of a later module in `Init`.
-- A module can declare the interfaces it cannot run without in `IModule::GetRequiredInterfaces`. The app checks them before `Connect`. If one is missing or served only by a later module, the module fails to connect with an error that gives the module, the interface and its version.
+- A module can declare the interfaces it cannot run without with `REX_NEEDS`. The app checks them before `Connect`. If one is missing or served only by a later module, the module fails to connect with an error that gives the module, the interface and its version.
 
 A driver module that fails to load does not stop `rex::Init`, which logs a warning and continues. A system that needed one of its drivers then fails in `Init`, and the error carries the load warning.
 
@@ -304,9 +304,9 @@ A change to an interface itself needs a new version number when it changes a fun
 
 ## Write a Module
 
-1. Derive a class with a default constructor from `IModule`, and also from `IDriverModule` if it provides drivers.
-2. List the interfaces it serves, other than `IModule`, with `REX_MODULE_SERVES`.
-3. Override `QueryInterface` to return them through `FindModuleInterface`.
+1. Derive a class with a default constructor from `rex::Module`, and from `IDriverModule` if it provides drivers. `rex::Module` gives `Connect`, `Init`, `Shutdown` and `Disconnect` bodies that do nothing. Override the ones your module uses.
+2. In the class body, name the module with `REX_MODULE_NAME` and list the interfaces it serves, other than `IModule`, with `REX_SERVES` (see [Interfaces a Module Serves](#interfaces-a-module-serves)).
+3. List the interfaces the module cannot run without with `REX_NEEDS` (see [Lifecycle](#lifecycle)).
 4. In `Connect`, release what you acquired before you return an error. A module whose `Connect` fails never receives `Disconnect`.
 5. Add `REX_DECLARE_MODULE(ModuleClass)` once in the library.
 6. Build the class into a shared library named after the module. The file name carries the postfix of the SDK build configuration, such as `rexapu-mine` for Release and `rexapu-mined` for Debug (see [Where Modules Load From](#where-modules-load-from)).
@@ -321,18 +321,11 @@ std::unique_ptr<rex::IDriver> CreateDriver();
 constexpr std::array<rex::DriverRegistration, 1> kDrivers = {
     rex::DriverRegistration{rex::DriverType::kAudio, "mine", {}, &CreateDriver}};
 
-class MyModule final : public rex::IModule, public rex::IDriverModule {
+class MyModule final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME("rexapu-mine")
+  REX_SERVES(rex::IDriverModule)
 
-  std::string_view GetName() const override { return "rexapu-mine"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory& factory) override { return rex::Ok(); }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return rex::Ok(); }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-  }
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 };
 
