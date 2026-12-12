@@ -24,6 +24,15 @@ add_test(NAME gpu_no_runtime_include
                  ${PROJECT_SOURCE_DIR}/cmake/check_gpu_includes.cmake
 )
 
+# The rextest benchmark CSV of a fixed Catch2 XML file matches the expected file
+add_test(
+  NAME rextest_benchmark_csv_fixture
+  COMMAND
+    ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR}
+    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/rextest_benchmark_fixture -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/rextest_benchmark_fixture.cmake
+)
+
 # Arguments rexglue_configure_target refuses fail configure and name the cause
 function (add_configure_target_args_test name arguments expected)
   add_test(NAME ${name}
@@ -159,7 +168,7 @@ set(REXTEST_BENCHMARK_WARMUP_MS
     CACHE STRING "Warm up time in ms that the rextest_benchmark_all target gives each benchmark"
 )
 option(REXTEST_BENCHMARK_HIGH_PRIORITY
-       "Run the rextest_benchmark_all target in the high priority class on Windows" ON
+       "Run the rextest_benchmark_all target at high priority on Windows and nice -10 on Linux" ON
 )
 
 # Runs every benchmark with full sampling and writes the CSV file the benchmarks page lists

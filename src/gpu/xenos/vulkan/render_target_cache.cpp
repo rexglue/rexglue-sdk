@@ -40,6 +40,7 @@
 #include <rex/math.h>
 #include <rex/bit.h>
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
+#include <rex/platform/perf.h>
 
 namespace rex::gpu::vulkan {
 
@@ -891,6 +892,10 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
   last_update_framebuffer_ = VK_NULL_HANDLE;
 
   InitializeCommon();
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  rex::platform::SetRunInfo("render_path",
+                            path_ == Path::kPixelShaderInterlock ? "fsi" : "host_rt");
+#endif
   return true;
 }
 
@@ -1046,6 +1051,7 @@ void VulkanRenderTargetCache::EndSubmission() {
 bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemory& shared_memory,
                                       VulkanTextureCache& texture_cache, u32& written_address_out,
                                       u32& written_length_out) {
+  REX_PROFILE_SCOPE("gpu");
   written_address_out = 0;
   written_length_out = 0;
 
@@ -1276,6 +1282,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
 bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
                                      xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                      u32 normalized_color_mask, const Shader& vertex_shader) {
+  REX_PROFILE_SCOPE("gpu");
   if (!RenderTargetCache::Update(is_rasterization_done, normalized_depth_control,
                                  normalized_color_mask, vertex_shader)) {
     return false;
@@ -1740,6 +1747,7 @@ u32 VulkanRenderTargetCache::GetMaxRenderTargetHeight() const {
 
 std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::CreateRenderTarget(
     RenderTargetKey key) {
+  REX_PROFILE_SCOPE("gpu");
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
@@ -4163,6 +4171,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
     const std::vector<Transfer>* render_target_transfers,
     const u64* render_target_resolve_clear_values,
     const Transfer::Rectangle* resolve_clear_rectangle) {
+  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
@@ -5516,6 +5525,7 @@ bool VulkanRenderTargetCache::TryDirectResolve(const draw_state::ResolveRequest&
 
 bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_length_used,
                                                 u32 dump_rows, u32 dump_pitch) {
+  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   GetResolveCopyRectanglesToDump(dump_base, dump_row_length_used, dump_rows, dump_pitch,

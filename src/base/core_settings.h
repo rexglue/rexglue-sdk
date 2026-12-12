@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <filesystem>
+
 #include <rex/path_settings.h>
 #include <rex/setting.h>
 
@@ -32,6 +34,26 @@ class PerfSettings final : public SettingOwner {
   REX_SETTING(i32, alloc_stack_depth, 0,
               "Call stack frames Tracy records for each memory allocation, 0 for none",
               Range{0, 32});
+  REX_SETTING(std::filesystem::path, counters_csv, "",
+              "Per frame counters CSV written while the title runs, empty for none. Needs a build "
+              "with perf counters",
+              kInitOnly);
+  REX_SETTING(f64, exit_after_seconds, 0.0,
+              "Stop the run after this many seconds from the first frame, 0 for no limit. Needs a "
+              "build with perf counters",
+              Range{0.0, 86400.0}, kInitOnly);
+  REX_SETTING(u32, exit_after_frames, 0,
+              "Stop the run after this many frames, 0 for no limit. Needs a build with perf "
+              "counters",
+              Range{0, 100000000}, kInitOnly);
+  REX_SETTING(bool, wait_timing, false,
+              "Count the time the command processor waits for the title and for the GPU. Needs a "
+              "build with perf counters",
+              kInitOnly);
+  REX_SETTING(bool, gpu_timing, false,
+              "Measure GPU busy time per frame with timestamp queries. Needs a build with perf "
+              "counters",
+              kInitOnly);
 };
 
 REX_API ClockSettings& GetClockSettings();

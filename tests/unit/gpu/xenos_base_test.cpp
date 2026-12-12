@@ -27,6 +27,7 @@
 
 #include "fake_driver_context.h"
 #include "fake_title_context.h"
+#include "gpu_test_doubles.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
 #include "gpu/xenos/shared_memory.h"
 #include "test_memory.h"
@@ -35,6 +36,7 @@ namespace {
 
 using rex::test::FakeDriverContext;
 using rex::test::FakeTitleContext;
+using rex::test::TestSharedMemory;
 
 struct Fixture {
   Fixture() { rex::test::ReleaseTestMemory(); }
@@ -93,37 +95,6 @@ Ring Submit(rex::kernel::GuestAddressSpace& memory, rex::gpu::null::NullXenosGra
   driver.WriteRegister(kWritePointerRegister, ring.count);
   return ring;
 }
-
-class TestSharedMemory final : public rex::gpu::SharedMemory {
- public:
-  explicit TestSharedMemory(FakeTitleContext& title) : SharedMemory(title, title) {
-    InitializeCommon();
-  }
-
-  rex::u32 PageSizeLog2() const { return GetPageSizeLog2(); }
-
-  rex::u32 uploads = 0;
-  rex::u64 pages = 0;
-  bool record = false;
-  /** False leaves the uploaded pages invalid, so the next request uploads them again. */
-  bool mark_valid = true;
-  std::vector<std::pair<rex::u32, rex::u32>> recorded;
-
- protected:
-  bool UploadRanges(const std::vector<std::pair<rex::u32, rex::u32>>& ranges) override {
-    ++uploads;
-    for (const auto& [start, count] : ranges) {
-      pages += count;
-      if (mark_valid) {
-        MarkRangeValid(start << GetPageSizeLog2(), count << GetPageSizeLog2(), false);
-      }
-    }
-    if (record) {
-      recorded.insert(recorded.end(), ranges.begin(), ranges.end());
-    }
-    return true;
-  }
-};
 
 /** One range requested through RequestRange and through RequestRanges on fresh shared memory. */
 struct RequestOutcome {
@@ -244,6 +215,37 @@ REX_TEST_CASE_METHOD(Fixture, "a watch removed under the lock does not fire", "[
   CHECK(fired == 1);
   title.listeners[0]->OnPhysicalWrite({kStart, kLength}, true);
   CHECK(fired == 1);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "The locking title context counts and serializes write-watch locks",
+                     "[gpu][xenos]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  title.SetLockingWriteWatches(true);
+  TestSharedMemory shared(title);
+
+  const rex::u64 before = title.GetWriteWatchLockCount();
+  { auto lock = shared.AcquireLock(); }
+  { auto lock = shared.AcquireLock(); }
+  CHECK(title.GetWriteWatchLockCount() == before + 2);
+
+  std::atomic<bool> started = false;
+  std::atomic<bool> acquired = false;
+  std::thread other;
+  {
+    auto lock = shared.AcquireLock();
+    other = std::thread([&] {
+      started.store(true, std::memory_order_release);
+      auto other_lock = shared.AcquireLock();
+      acquired.store(true, std::memory_order_release);
+    });
+    CHECK(WaitFor([&] { return started.load(std::memory_order_acquire); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK_FALSE(acquired.load(std::memory_order_acquire));
+  }
+  other.join();
+  CHECK(acquired.load(std::memory_order_acquire));
+  CHECK(title.GetWriteWatchLockCount() == before + 4);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "RequestRange uploads the pages RequestRanges uploads for one range",

@@ -27,6 +27,7 @@
 #include "gpu/xenos/command_processor.h"
 #include "gpu/xenos/xenos_graphics_driver_base.h"
 #include "gpu/xenos/physical_memory.h"
+#include "gpu/xenos/xenos_counters.h"
 #include <rex/xenos/texture.h>
 #include "gpu/xenos/sampler_info.h"
 #include <rex/xenos/fetch.h>
@@ -279,6 +280,9 @@ void CommandProcessor::SetDesiredSwapPostEffect(SwapPostEffect swap_post_effect)
 }
 
 void CommandProcessor::WorkerThreadMain() {
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  wait_timing_ = rex::platform::IsWaitTimingRequested();
+#endif
   if (!SetupContext()) {
     REXGPU_FATAL("Unable to setup command processor internal state");
   }
@@ -289,6 +293,9 @@ void CommandProcessor::WorkerThreadMain() {
     u32 write_ptr_index = write_ptr_index_.load();
     if (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index) {
       REX_PROFILE_SCOPE_TEXT("gpu", "rex::gpu::CommandProcessor::Stall");
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+      const u64 idle_start = wait_timing_ ? rex::Clock::GetHostTickCount() : 0;
+#endif
       PrepareForWait();
       do {
         const int wait_time_ms = 5;
@@ -298,6 +305,11 @@ void CommandProcessor::WorkerThreadMain() {
       } while (worker_running_ && !HasPendingFns() &&
                (write_ptr_index == 0xBAADF00D || read_ptr_index_ == write_ptr_index));
       ReturnFromWait();
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+      if (wait_timing_) {
+        REX_PERF_ADD("cp_idle_us", HostMicrosecondsSince(idle_start));
+      }
+#endif
       if (!worker_running_ || HasPendingFns()) {
         continue;
       }

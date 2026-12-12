@@ -30,6 +30,7 @@
 #include <format>
 
 #include <rex/assert.h>
+#include <rex/chrono.h>
 #include <rex/platform/perf.h>
 #include <rex/logging/log_category.h>
 #include <rex/platform/file.h>
@@ -363,6 +364,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
                                 sizeof(shader_storage_file_header));
   }
 
+  u64 shader_translation_start = rex::Clock::GetHostTickCount();
+  size_t shaders_translated = 0;
   for (const std::pair<u64, u64>& translation_needed : shader_translations_needed) {
     auto shader_it = shaders_.find(translation_needed.first);
     if (shader_it == shaders_.end()) {
@@ -376,14 +379,22 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
     bool translation_is_new = false;
     auto* translation = static_cast<VulkanShader::VulkanTranslation*>(
         shader->GetOrCreateTranslation(translation_needed.second, &translation_is_new));
-    if (!translation->IsTranslated() &&
-        !TranslateAnalyzedShader(*shader_translator_, *translation)) {
-      if (translation_is_new) {
+    if (!translation->IsTranslated()) {
+      if (TranslateAnalyzedShader(*shader_translator_, *translation)) {
+        ++shaders_translated;
+      } else if (translation_is_new) {
         shader->DestroyTranslation(translation_needed.second);
       }
     }
   }
+  if (!shader_translations_needed.empty()) {
+    REXGPU_INFO("Translated {} shaders from the Vulkan storage in {} milliseconds",
+                shaders_translated,
+                (rex::Clock::GetHostTickCount() - shader_translation_start) * 1000 /
+                    rex::Clock::GetHostTickFrequency());
+  }
 
+  u64 pipeline_creation_start = rex::Clock::GetHostTickCount();
   std::vector<PipelineCreationArguments> pipeline_creations;
   pipeline_creations.reserve(pipeline_stored_descriptions.size());
   for (const PipelineStoredDescription& pipeline_stored_description :
@@ -476,8 +487,11 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
       }
     }
 
-    REXGPU_INFO("Created {} graphics pipelines from Vulkan storage ({} requested)",
-                created_pipeline_count.load(), pipeline_creations.size());
+    REXGPU_INFO(
+        "Created {} graphics pipelines from Vulkan storage ({} requested) in {} milliseconds",
+        created_pipeline_count.load(), pipeline_creations.size(),
+        (rex::Clock::GetHostTickCount() - pipeline_creation_start) * 1000 /
+            rex::Clock::GetHostTickFrequency());
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
       startup_loading_ = false;
@@ -513,6 +527,7 @@ void VulkanPipelineCache::ShutdownShaderStorage() {
 }
 
 void VulkanPipelineCache::EndSubmission() {
+  REX_PROFILE_SCOPE("gpu");
   if (storage_.shader_file_flush_needed || storage_.pipeline_file_flush_needed) {
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
@@ -886,6 +901,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
 
   auto it = pipelines_.find(description);
   if (it != pipelines_.end()) {
+    REX_PERF_INC("pipeline_cache_hits");
     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
     if (found_pipeline == VK_NULL_HANDLE) {
       PipelineCreationArguments creation_arguments;
@@ -893,6 +909,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
           !CreatePipeline(creation_arguments)) {
         return false;
       }
+      REX_PERF_INC("pipelines_created_on_gpu_thread");
       found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
     }
     const IPipelineLayoutProvider* found_pipeline_layout =
@@ -906,6 +923,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
     return pipeline_out != VK_NULL_HANDLE && pipeline_layout_out != nullptr;
   }
 
+  REX_PERF_INC("pipeline_cache_misses");
   auto& pipeline = *pipelines_.emplace(description, Pipeline()).first;
   PipelineCreationArguments creation_arguments_real;
   if (!TryGetPipelineCreationArgumentsForDescription(description, &pipeline,
@@ -922,6 +940,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
                                                       creation_arguments_placeholder, true)) {
       pipeline.second.is_placeholder.store(true, std::memory_order_release);
       if (CreatePipeline(creation_arguments_placeholder, placeholder_pixel_shader_)) {
+        REX_PERF_INC("pipelines_created_on_gpu_thread");
         {
           std::lock_guard<std::mutex> lock(creation_request_lock_);
           creation_queue_.push(creation_arguments_real);
@@ -939,6 +958,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
     return false;
   }
   if (!queued_async_creation) {
+    REX_PERF_INC("pipelines_created_on_gpu_thread");
     pipeline.second.is_placeholder.store(false, std::memory_order_release);
   }
 
@@ -992,6 +1012,7 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
 
 bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& translator,
                                                   VulkanShader::VulkanTranslation& translation) {
+  REX_PROFILE_SCOPE("gpu");
   VulkanShader& shader = static_cast<VulkanShader&>(translation.GetShader());
 
   if (!translator.TranslateAnalyzedShader(translation)) {
@@ -3188,7 +3209,9 @@ void VulkanPipelineCache::CreateQueuedPipelinesOnProcessorThread() {
       creation_queue_.pop();
     }
     bool created = CreatePipeline(creation_arguments);
-    if (!created) {
+    if (created) {
+      REX_PERF_INC("pipelines_created_on_gpu_thread");
+    } else {
       bool has_placeholder =
           creation_arguments.pipeline->second.is_placeholder.load(std::memory_order_acquire);
       VkPipeline pipeline =

@@ -20,6 +20,7 @@
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include "gpu/xenos/physical_memory.h"
 #include <rex/logging/log_category.h>
+#include <rex/platform/perf.h>
 #include <rex/math.h>
 #include <rex/bit.h>
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
@@ -253,6 +254,7 @@ bool VulkanSharedMemory::AllocateSparseHostGPUMemoryRange(u32 offset_allocations
 }
 
 bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) {
+  REX_PROFILE_SCOPE("gpu");
   if (upload_page_ranges.empty()) {
     return true;
   }

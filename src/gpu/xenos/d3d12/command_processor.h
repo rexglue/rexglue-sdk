@@ -42,6 +42,9 @@
 #include "gpu/xenos/host/d3d12/d3d12_settings.h"
 #include "gpu/xenos/host/d3d12/d3d12_upload_buffer_pool.h"
 #include "gpu/xenos/host/d3d12/d3d12_objects.h"
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+#include "gpu/xenos/xenos_counters.h"
+#endif
 
 namespace rex::gpu::d3d12 {
 
@@ -404,6 +407,13 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   bool InitializeOcclusionQueryResources();
   void ShutdownOcclusionQueryResources();
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  /** Creates the timestamp query heap and readback buffer when perf.gpu_timing is set. */
+  void InitializeGPUTiming();
+  void ShutdownGPUTiming();
+  /** Reads the timestamps of the submissions after first_submission up to last_submission. */
+  void CollectGPUTimestamps(u64 first_submission, u64 last_submission);
+#endif
   bool BeginGuestOcclusionQuery(u32 sample_count_address);
   bool EndGuestOcclusionQuery(xenos::DepthSampleCounts* sample_counts);
   void DisableHostOcclusionQueries();
@@ -629,6 +639,15 @@ class D3D12CommandProcessor : public CommandProcessor {
     u32 host_index = UINT32_MAX;
     bool valid = false;
   } active_occlusion_query_;
+
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  // perf.gpu_timing: a begin and an end timestamp per ring slot.
+  bool gpu_timing_ = false;
+  Microsoft::WRL::ComPtr<ID3D12QueryHeap> gpu_timestamp_heap_;
+  Microsoft::WRL::ComPtr<ID3D12Resource> gpu_timestamp_readback_;
+  GPUTimestampRing gpu_timestamp_ring_;
+  GPUTimeCounters gpu_time_counters_;
+#endif
 
   D3D12_VIEWPORT ff_viewport_;
   D3D12_RECT ff_scissor_;

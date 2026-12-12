@@ -19,8 +19,36 @@
 #include "gpu/xenos/host/d3d12/d3d12_provider.h"
 
 #include <malloc.h>
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+#include <format>
+#include <string>
+
+#include <rex/platform/perf.h>
+#include <rex/string/text.h>
+#endif
 
 namespace rex::gpu::d3d12 {
+
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+namespace {
+
+void PublishAdapterRunInfo(IDXGIAdapter* adapter, const DXGI_ADAPTER_DESC& desc) {
+  rex::platform::SetRunInfo("backend", "d3d12");
+  rex::platform::SetRunInfo("gpu", rex::string::ToUTF8(std::wstring_view{desc.Description}));
+  rex::platform::SetRunInfo("vendor_id", std::format("0x{:04X}", desc.VendorId));
+  rex::platform::SetRunInfo("device_id", std::format("0x{:04X}", desc.DeviceId));
+  LARGE_INTEGER umd_version;
+  std::string driver_version = "unknown";
+  if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd_version))) {
+    const u32 high = static_cast<u32>(umd_version.HighPart);
+    const u32 low = umd_version.LowPart;
+    driver_version = std::format("{}.{}.{}.{}", high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF);
+  }
+  rex::platform::SetRunInfo("driver_version", driver_version);
+}
+
+}  // namespace
+#endif
 
 bool D3D12Provider::IsD3D12APIAvailable() {
   HMODULE library_d3d12 = LoadLibraryW(L"D3D12.dll");
@@ -279,6 +307,9 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
     dxgi_factory->Release();
     return false;
   }
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  PublishAdapterRunInfo(adapter, adapter_desc);
+#endif
   adapter->Release();
 
   ID3D12InfoQueue* d3d12_info_queue;

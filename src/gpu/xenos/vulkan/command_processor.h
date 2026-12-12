@@ -44,6 +44,9 @@
 #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
 #include "gpu/xenos/host/vulkan/vulkan_provider.h"
 #include "gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.h"
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+#include "gpu/xenos/xenos_counters.h"
+#endif
 
 namespace rex::gpu::vulkan {
 
@@ -457,6 +460,13 @@ class VulkanCommandProcessor : public CommandProcessor {
   void DestroyScratchBuffer();
   bool InitializeOcclusionQueryResources();
   void ShutdownOcclusionQueryResources();
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  /** Creates the timestamp query pool when perf.gpu_timing is set and the queue has timestamps. */
+  void InitializeGPUTiming();
+  void ShutdownGPUTiming();
+  /** Reads the timestamps of the submissions after first_submission up to last_submission. */
+  void CollectGPUTimestamps(u64 first_submission, u64 last_submission);
+#endif
   bool BeginGuestOcclusionQuery(u32 sample_count_address);
   bool EndGuestOcclusionQuery(u32 sample_count_address);
   void DisableHostOcclusionQueries();
@@ -724,6 +734,14 @@ class VulkanCommandProcessor : public CommandProcessor {
   } active_occlusion_query_;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
+
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  // perf.gpu_timing: a begin and an end timestamp per ring slot.
+  bool gpu_timing_ = false;
+  VkQueryPool gpu_timestamp_pool_ = VK_NULL_HANDLE;
+  GPUTimestampRing gpu_timestamp_ring_;
+  GPUTimeCounters gpu_time_counters_;
+#endif
 
   /** Binding any pipeline with static state invalidates the dynamic state, even unused values. */
   VkViewport dynamic_viewport_;

@@ -29,6 +29,10 @@
 #include "ui/sdl3/sdl_virtual_key.h"
 #include "ui/sdl3/video_scope.h"
 
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+#include <rex/platform/perf.h>
+#endif
+
 #if REX_PLATFORM_MAC
 #include <CoreFoundation/CoreFoundation.h>
 #include <SDL3/SDL_metal.h>
@@ -129,6 +133,16 @@ SDL_SystemCursor ToSystemCursor(CursorShape shape) {
   }
   return SDL_SYSTEM_CURSOR_DEFAULT;
 }
+
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+void PublishSurfaceSize(SDL_Window* window) {
+  int width = 0;
+  int height = 0;
+  if (window && SDL_GetWindowSizeInPixels(window, &width, &height)) {
+    rex::platform::SetRunInfo("surface_px", std::format("{}x{}", width, height));
+  }
+}
+#endif
 
 }  // namespace
 
@@ -254,6 +268,9 @@ struct SDL3UIDriver::State {
   void HandleWindowEvent(const SDL_Event& event) {
     switch (event.type) {
       case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+        PublishSurfaceSize(window);
+#endif
         UISetupEvent e(UIEvent::Type::kResize);
         Deliver(e);
         break;
@@ -469,6 +486,9 @@ Result<void> SDL3UIDriver::Initialize(IDriverContext& context) {
   s.video_started = true;
   const char* in_use = SDL_GetCurrentVideoDriver();
   REXUI_INFO("SDL video driver: {}", in_use ? in_use : "unknown");
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  rex::platform::SetRunInfo("sdl_video_driver", in_use ? in_use : "unknown");
+#endif
   s.wakeup_event = SDL_RegisterEvents(1);
   if (s.wakeup_event == 0) {
     Shutdown();
@@ -530,6 +550,9 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
                std::format("SDL_CreateWindow failed: {}", SDL_GetError()));
   }
   s.window_id = SDL_GetWindowID(s.window);
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  PublishSurfaceSize(s.window);
+#endif
   s.fullscreen = config.fullscreen;
   s.exclusive = config.fullscreen_exclusive;
   s.mode_width = static_cast<i32>(config.mode_width);

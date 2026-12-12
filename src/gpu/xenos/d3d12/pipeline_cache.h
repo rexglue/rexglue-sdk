@@ -398,7 +398,8 @@ class PipelineCache {
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
 
   void CreationThread(size_t thread_index);
-  void CreateQueuedPipelinesOnProcessorThread();
+  // Returns the number of pipelines created.
+  size_t CreateQueuedPipelinesOnProcessorThread();
   std::mutex creation_request_lock_;
   std::condition_variable creation_request_cond_;
   /** Protected with creation_request_lock_, notify_one creation_request_cond_ when set. */

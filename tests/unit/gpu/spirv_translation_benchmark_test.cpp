@@ -1,0 +1,111 @@
+/**
+ * @file        tests/unit/gpu/spirv_translation_benchmark_test.cpp
+ * @brief       SPIR-V translation benchmarks of synthetic shaders, host render targets and FSI.
+ *
+ * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <catch2/benchmark/catch_benchmark.hpp>
+
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <rex/types.h>
+#include <rex/xenos/state.h>
+
+#include "shader_translate_helpers.h"
+#include "ucode_corpus.h"
+
+namespace {
+
+using rex::test::PreparedSPIRV;
+using rex::test::SPIRVTranslateOptions;
+
+/** The calls of one row and how many translations failed in them. */
+struct Row {
+  rex::u64 calls = 0;
+  rex::u64 failed = 0;
+};
+
+/** Times translating the prepared shaders as one row, and reports their word count. */
+Row TimeRow(std::string_view name, std::span<const std::unique_ptr<PreparedSPIRV>> shaders) {
+  Row row;
+  BENCHMARK(std::string(name)) {
+    ++row.calls;
+    bool ok = true;
+    for (const std::unique_ptr<PreparedSPIRV>& shader : shaders) {
+      ok &= shader->Translate();
+    }
+    row.failed += ok ? 0 : 1;
+    return ok;
+  };
+  size_t words = 0;
+  for (const std::unique_ptr<PreparedSPIRV>& shader : shaders) {
+    words += shader->WordCount();
+  }
+  WARN(name << ": " << words << " words, " << row.calls << " calls");
+  return row;
+}
+
+/** Prepares one shader and translates it once, requiring success and a SPIR-V module. */
+std::vector<std::unique_ptr<PreparedSPIRV>> Prepare(std::span<const rex::u32> ucode,
+                                                    const SPIRVTranslateOptions& options) {
+  std::vector<std::unique_ptr<PreparedSPIRV>> shaders;
+  shaders.push_back(std::make_unique<PreparedSPIRV>(ucode, options));
+  REQUIRE(shaders.back()->Translate());
+  REQUIRE(shaders.back()->WordCount() > 0);
+  return shaders;
+}
+
+SPIRVTranslateOptions Options(rex::xenos::ShaderType type, bool fsi) {
+  SPIRVTranslateOptions options;
+  options.type = type;
+  options.fsi = fsi;
+  return options;
+}
+
+}  // namespace
+
+REX_TEST_CASE("SPIR-V translation of the synthetic corpus", "[gpu][shader][spirv][benchmark]") {
+  using rex::xenos::ShaderType;
+  const std::vector<rex::u32> vertex = rex::test::BuildVertexUcode(16, 4);
+  const std::vector<rex::u32> pixel = rex::test::BuildPixelUcode(4, 32);
+  const std::vector<rex::u32> loop = rex::test::BuildLoopPixelUcode();
+  const auto vertex_shader = Prepare(vertex, Options(ShaderType::kVertex, false));
+  const auto pixel_host_rt = Prepare(pixel, Options(ShaderType::kPixel, false));
+  const auto pixel_fsi = Prepare(pixel, Options(ShaderType::kPixel, true));
+  const auto loop_fsi = Prepare(loop, Options(ShaderType::kPixel, true));
+  const std::vector<rex::test::CorpusShader> corpus = rex::test::MakeCorpus(64, 1);
+  std::vector<std::unique_ptr<PreparedSPIRV>> corpus_host_rt;
+  for (const rex::test::CorpusShader& shader : corpus) {
+    corpus_host_rt.push_back(
+        std::make_unique<PreparedSPIRV>(shader.ucode, Options(shader.type, false)));
+    REQUIRE(corpus_host_rt.back()->Translate());
+    REQUIRE(corpus_host_rt.back()->WordCount() > 0);
+  }
+
+  rex::u64 baseline_calls = 0;
+  BENCHMARK("baseline: an empty call") {
+    return ++baseline_calls;
+  };
+  const Row rows[] = {
+      TimeRow("VS, 16 ALU, vfetch and 4 interpolators", vertex_shader),
+      TimeRow("PS host RT, 4 tfetch and 32 ALU", pixel_host_rt),
+      TimeRow("PS FSI, 4 tfetch and 32 ALU", pixel_fsi),
+      TimeRow("loop PS FSI", loop_fsi),
+      TimeRow("corpus of 64 shaders, host RT, 1 thread", corpus_host_rt),
+  };
+  for (const Row& row : rows) {
+    CHECK(row.calls > 0);
+    CHECK(row.failed == 0);
+  }
+}

@@ -31,10 +31,12 @@ add_executable(
   gpu/packet_header_test.cpp
   gpu/texture_info_test.cpp
   gpu/texture_layout_test.cpp
+  gpu/texture_cache_test.cpp
   gpu/primitive_processor_simd_test.cpp
   gpu/xenos_provider_test.cpp
   gpu/imgui_overlay_test.cpp
   gpu/xenos_base_test.cpp
+  gpu/shared_memory_benchmark_test.cpp
   gpu/headless_test.cpp
   gpu/draw_state_test.cpp
   gpu/dxbc_operand_test.cpp
@@ -43,8 +45,12 @@ add_executable(
   gpu/shader_interpreter_test.cpp
   gpu/shader_translation_test.cpp
   gpu/spirv_translator_test.cpp
+  gpu/ucode_corpus_test.cpp
+  gpu/spirv_translation_benchmark_test.cpp
   gpu/draw_path_benchmark_test.cpp
   gpu/tessellation_glsl_test.cpp
+  gpu/xenos_counters_test.cpp
+  gpu/gpu_timestamp_ring_test.cpp
   kernel/be_ptr_test.cpp
   kernel/exit_title_test.cpp
   kernel/xam_input_test.cpp
@@ -116,6 +122,8 @@ add_executable(
   base/high_resolution_timer_test.cpp
   base/host_alloc_test.cpp
   base/counter_test.cpp
+  base/run_info_test.cpp
+  base/run_limit_test.cpp
   base/host_alloc_module_test.cpp
   base/unwind_module_test.cpp
   base/host_alloc_forms_test.cpp
@@ -320,6 +328,27 @@ target_sources(
           $<TARGET_OBJECTS:rexfilesystem-objects>
 )
 
+# The DXBC translator, which the D3D12 driver builds into its own module.
+if (REXGLUE_GPU_D3D12)
+  set(_dxbc_checksum ${PROJECT_SOURCE_DIR}/thirdparty/dxbc/DXBCChecksum.cpp)
+  target_sources(
+    unit_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_alu.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_fetch.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_memexport.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_om.cpp
+            ${_dxbc_checksum}
+            gpu/dxbc_translator_test.cpp
+            gpu/dxbc_translation_benchmark_test.cpp
+  )
+  target_include_directories(unit_tests PRIVATE ${PROJECT_SOURCE_DIR})
+  set_source_files_properties(
+    ${_dxbc_checksum} PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS -w
+  )
+endif ()
+
 # The module object files are shared with the DLLs, so they mark the symbols of the other modules as
 # imported, and this link finds them local.
 if (MSVC)
@@ -507,6 +536,12 @@ endif ()
 target_compile_options(
   unit_tests PRIVATE -UTRACY_ENABLE -UREXGLUE_ENABLE_PROFILING -UREXGLUE_ENABLE_PERF_COUNTERS
 )
+# Tells the tests that the SDK objects they link have perf counters.
+if (REXGLUE_ENABLE_PERF_COUNTERS)
+  target_compile_definitions(
+    unit_tests PRIVATE $<$<NOT:$<CONFIG:Release>>:REX_TEST_PERF_COUNTERS_BUILD>
+  )
+endif ()
 
 set_target_properties(unit_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexkernel>)
 rexglue_link_host_allocator(unit_tests)
