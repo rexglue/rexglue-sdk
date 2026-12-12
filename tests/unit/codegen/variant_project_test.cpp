@@ -94,6 +94,6 @@ REX_TEST_CASE("Generating a tree again leaves the slot files of the tree alone",
   const auto cpp_time = std::filesystem::last_write_time(slots);
   const auto header_time = std::filesystem::last_write_time(header);
   REQUIRE(rex::test::GenerateVariantProject(folder.path));
-  CHECK(std::filesystem::last_write_time(slots) == cpp_time);
-  CHECK(std::filesystem::last_write_time(header) == header_time);
+  CHECK((std::filesystem::last_write_time(slots) == cpp_time));
+  CHECK((std::filesystem::last_write_time(header) == header_time));
 }
