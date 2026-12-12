@@ -42,7 +42,7 @@ See [Modules and Interfaces](../app/modules.md#selecting-drivers) for how a syst
 
 ## Interfaces of the System Libraries {#system-libraries}
 
-`rex::Init` loads these eight libraries by name, in the order of the table. The first four are [core modules](../app/modules.md#core-modules). A library starts only when the SDK or an earlier library serves every interface that it requires. See [Modules and Interfaces](../app/modules.md#system-libraries) for the rules of the order.
+`rex::Init` loads these eight libraries by name. Their needs give the start order of the table. The first four are [core modules](../app/modules.md#core-modules). A library starts after every library that serves an interface it requires, and fails to start when neither the SDK nor a library serves one. `rexgpu` starts after `rexui`. See [Start Order](../app/modules.md#start-order) for the rules.
 
 | Library | Serves | Requires |
 |---|---|---|

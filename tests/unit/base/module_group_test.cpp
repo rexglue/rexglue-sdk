@@ -41,6 +41,8 @@ REX_DECLARE_PRIVATE_INTERFACE(IHidden, 1)
   virtual int GetValue() const = 0;
 };
 
+REX_DECLARE_INTERFACE(IOrder, 1)};
+
 }  // namespace rex::test::module_group_test
 
 namespace {
@@ -49,6 +51,7 @@ using rex::test::IReloadService;
 using rex::test::ITestService;
 using rex::test::module_group_test::IExample;
 using rex::test::module_group_test::IHidden;
+using rex::test::module_group_test::IOrder;
 
 static_assert(std::string_view(IHidden::kInterface.name) ==
               "rex::test::module_group_test::IHidden");
@@ -59,17 +62,30 @@ class FakeHidden final : public IHidden {
   int GetValue() const override { return 9; }
 };
 
-class FakeModule final : public rex::Module, public IExample {
+class FakeModule final : public rex::Module, public IExample, public IOrder {
  public:
   FakeModule(std::string name, std::vector<std::string>& events, int value = 0)
       : name_(std::move(name)), events_(events), value_(value) {}
 
   std::string_view GetName() const override { return name_; }
-  rex::ModuleNeeds GetNeeds() const override { return {required, {}}; }
+  rex::ModuleNeeds GetNeeds() const override { return {required, init_after}; }
   std::span<const rex::InterfaceType> GetServedInterfaces() const override {
-    static constexpr rex::InterfaceType kServed[] = {IExample::kInterface};
-    return serves ? std::span<const rex::InterfaceType>(kServed)
-                  : std::span<const rex::InterfaceType>();
+    static constexpr rex::InterfaceType kExample[] = {IExample::kInterface};
+    static constexpr rex::InterfaceType kOrder[] = {IOrder::kInterface};
+    static constexpr rex::InterfaceType kBoth[] = {IExample::kInterface, IOrder::kInterface};
+    if (!served_types.empty()) {
+      return served_types;
+    }
+    if (serves && serves_order) {
+      return kBoth;
+    }
+    if (serves) {
+      return kExample;
+    }
+    if (serves_order) {
+      return kOrder;
+    }
+    return {};
   }
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     events_.push_back("connect " + name_);
@@ -95,6 +111,9 @@ class FakeModule final : public rex::Module, public IExample {
     if (serves && name == IExample::kInterface.name && version == IExample::kInterface.version) {
       return static_cast<IExample*>(this);
     }
+    if (serves_order && name == IOrder::kInterface.name && version == IOrder::kInterface.version) {
+      return static_cast<IOrder*>(this);
+    }
     return nullptr;
   }
   int GetValue() const override { return value_; }
@@ -102,8 +121,12 @@ class FakeModule final : public rex::Module, public IExample {
   bool fail_connect = false;
   bool fail_init = false;
   bool serves = false;
+  bool serves_order = false;
   int asked = 0;
   std::vector<rex::InterfaceType> required;
+  std::vector<rex::InterfaceType> init_after;
+  /** When not empty, the served list in place of the one serves and serves_order choose. */
+  std::vector<rex::InterfaceType> served_types;
   IExample* seen = nullptr;
   IExample* seen_at_init = nullptr;
   rex::IInterfaceFactory* kept = nullptr;
@@ -236,17 +259,175 @@ REX_TEST_CASE("a required interface served only at another version fails connect
                     IExample::kInterface.name));
 }
 
-REX_TEST_CASE("a required interface served only by a later module fails connect",
+REX_TEST_CASE("a module added before the module it requires starts after it, and stops before it",
               "[base][module]") {
   Events events;
   FakeModule user("user", events);
   user.required.push_back(IExample::kInterface);
-  FakeModule provider("provider", events);
+  FakeModule provider("provider", events, 4);
+  provider.serves = true;
+  {
+    rex::ModuleGroup group;
+    REQUIRE(group.Add(user));
+    REQUIRE(group.Add(provider));
+    REQUIRE(group.Connect());
+    REQUIRE(user.seen != nullptr);
+    CHECK(user.seen->GetValue() == 4);
+    REQUIRE(group.Init());
+    group.Shutdown();
+    group.Disconnect();
+  }
+  const Events expected = {"connect provider", "connect user",       "init provider",
+                           "init user",        "shutdown user",      "shutdown provider",
+                           "disconnect user",  "disconnect provider"};
+  CHECK(events == expected);
+}
+
+REX_TEST_CASE("modules whose needs are met start in the order they were added", "[base][module]") {
+  Events events;
+  FakeModule a("a", events);
+  FakeModule b("b", events);
+  b.required.push_back(IOrder::kInterface);
+  FakeModule c("c", events);
+  FakeModule d("d", events);
+  d.serves_order = true;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  REQUIRE(group.Add(b));
+  REQUIRE(group.Add(c));
+  REQUIRE(group.Add(d));
+  REQUIRE(group.Connect());
+  const Events expected = {"connect a", "connect c", "connect d", "connect b"};
+  CHECK(events == expected);
+  group.Disconnect();
+}
+
+REX_TEST_CASE("FindAll returns the interfaces in the order the needs set", "[base][module]") {
+  Events events;
+  FakeModule first("first", events, 1);
+  first.serves = true;
+  first.required.push_back(IOrder::kInterface);
+  FakeModule second("second", events, 2);
+  second.serves = true;
+  second.serves_order = true;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(first));
+  REQUIRE(group.Add(second));
+  REQUIRE(group.Connect());
+  const std::vector<IExample*> found = group.FindAll<IExample>();
+  REQUIRE(found.size() == 2);
+  CHECK(found[0]->GetValue() == 2);
+  CHECK(found[1]->GetValue() == 1);
+  group.Disconnect();
+}
+
+REX_TEST_CASE("a module starts after the module it inits after, and alone when none serves it",
+              "[base][module]") {
+  Events events;
+  FakeModule user("user", events);
+  user.init_after.push_back(IOrder::kInterface);
+  FakeModule server("server", events);
+  server.serves_order = true;
+  {
+    rex::ModuleGroup group;
+    REQUIRE(group.Add(user));
+    REQUIRE(group.Add(server));
+    REQUIRE(group.Connect());
+    group.Disconnect();
+  }
+  const Events with_server = {"connect server", "connect user", "disconnect user",
+                              "disconnect server"};
+  CHECK(events == with_server);
+  events.clear();
+  {
+    rex::ModuleGroup group;
+    REQUIRE(group.Add(user));
+    REQUIRE(group.Connect());
+    group.Disconnect();
+  }
+  const Events alone = {"connect user", "disconnect user"};
+  CHECK(events == alone);
+}
+
+REX_TEST_CASE("a module that requires an interface several modules serve starts after all of them",
+              "[base][module]") {
+  Events events;
+  FakeModule user("user", events);
+  user.required.push_back(IExample::kInterface);
+  FakeModule one("one", events, 1);
+  one.serves = true;
+  FakeModule two("two", events, 2);
+  two.serves = true;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(user));
+  REQUIRE(group.Add(one));
+  REQUIRE(group.Add(two));
+  REQUIRE(group.Connect());
+  const Events expected = {"connect one", "connect two", "connect user"};
+  CHECK(events == expected);
+  REQUIRE(user.seen != nullptr);
+  CHECK(user.seen->GetValue() == 1);
+  group.Disconnect();
+}
+
+REX_TEST_CASE("modules whose needs form a cycle fail connect naming each module and interface",
+              "[base][module]") {
+  Events events;
+  FakeModule a("a", events);
+  a.serves = true;
+  a.required.push_back(IOrder::kInterface);
+  FakeModule b("b", events);
+  b.serves_order = true;
+  b.init_after.push_back(IExample::kInterface);
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  REQUIRE(group.Add(b));
+  auto connected = group.Connect();
+  REQUIRE_FALSE(connected);
+  CHECK(connected.error().message ==
+        std::format("the needs of modules 'a', 'b' form a cycle, 'a' needs {} version 1 from 'b', "
+                    "'b' starts after 'a' for {} version 3",
+                    IOrder::kInterface.name, IExample::kInterface.name));
+  CHECK(events.empty());
+}
+
+REX_TEST_CASE("a module waits only on the modules that serve the version it requires",
+              "[base][module]") {
+  Events events;
+  FakeModule p1("p1", events);
+  p1.serves_order = true;
+  FakeModule user("user", events);
+  user.serves = true;
+  user.required.push_back(IOrder::kInterface);
+  FakeModule p2("p2", events);
+  p2.served_types.push_back({IOrder::kInterface.name, IOrder::kInterface.version + 1});
+  p2.required.push_back(IExample::kInterface);
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(p1));
+  REQUIRE(group.Add(user));
+  REQUIRE(group.Add(p2));
+  REQUIRE(group.Connect());
+  const Events expected = {"connect p1", "connect user", "connect p2"};
+  CHECK(events == expected);
+  group.Disconnect();
+}
+
+REX_TEST_CASE("a required interface served at another version by a later module keeps its message",
+              "[base][module]") {
+  Events events;
+  FakeModule user("user", events);
+  user.required.push_back({IExample::kInterface.name, IExample::kInterface.version + 1});
+  FakeModule provider("provider", events, 9);
   provider.serves = true;
   rex::ModuleGroup group;
   REQUIRE(group.Add(user));
   REQUIRE(group.Add(provider));
-  CHECK_FALSE(group.Connect());
+  auto connected = group.Connect();
+  REQUIRE_FALSE(connected);
+  CHECK(connected.error().message ==
+        std::format("module 'user' requires {} version 4, and the host and the earlier modules "
+                    "serve it only at version 3",
+                    IExample::kInterface.name));
 }
 
 REX_TEST_CASE("find returns the served version and null for a name nothing serves",
@@ -570,6 +751,63 @@ REX_TEST_CASE("a module added after UnloadToCore starts with the next Connect an
   auto* found = group.Get<IExample>();
   REQUIRE(found != nullptr);
   CHECK(found->GetValue() == 7);
+  group.Disconnect();
+}
+
+REX_TEST_CASE("a cycle above core fails Connect and leaves the core connected", "[base][module]") {
+  Events events;
+  FakeModule core("core", events);
+  FakeModule a("a", events);
+  a.serves = true;
+  a.required.push_back(IOrder::kInterface);
+  FakeModule b("b", events);
+  b.serves_order = true;
+  b.required.push_back(IExample::kInterface);
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(core));
+  REQUIRE(group.ConnectCore());
+  REQUIRE(group.Add(a));
+  REQUIRE(group.Add(b));
+  auto connected = group.Connect();
+  REQUIRE_FALSE(connected);
+  CHECK(connected.error().message.find("form a cycle") != std::string::npos);
+  const Events after_failure = {"connect core"};
+  CHECK(events == after_failure);
+  group.Disconnect();
+  const Events after_disconnect = {"connect core", "disconnect core"};
+  CHECK(events == after_disconnect);
+}
+
+REX_TEST_CASE("a need the core meets sets no order above core, before and after UnloadToCore",
+              "[base][module]") {
+  Events events;
+  FakeModule core("core", events, 5);
+  core.serves = true;
+  FakeModule user("user", events);
+  user.required.push_back(IExample::kInterface);
+  FakeModule provider("provider", events, 7);
+  provider.serves = true;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(core));
+  REQUIRE(group.ConnectCore());
+  for (int run = 0; run < 2; ++run) {
+    INFO("run " << run);
+    events.clear();
+    user.seen = nullptr;
+    REQUIRE(group.Add(user));
+    REQUIRE(group.Add(provider));
+    REQUIRE(group.Connect());
+    REQUIRE(group.Init());
+    Events expected = {"connect user", "connect provider", "init user", "init provider"};
+    if (run == 0) {
+      expected.insert(expected.begin() + 2, "init core");
+    }
+    CHECK(events == expected);
+    REQUIRE(user.seen != nullptr);
+    CHECK(user.seen->GetValue() == 5);
+    group.UnloadToCore();
+    group.RemoveUnloaded();
+  }
   group.Disconnect();
 }
 

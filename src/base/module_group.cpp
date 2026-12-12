@@ -1,12 +1,16 @@
 #include "base/module_group.h"
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <atomic>
 #include <functional>
 #include <mutex>
 #include <shared_mutex>
 #include <span>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <rex/platform/dynlib.h>
 #include <rex/platform/file.h>
@@ -80,6 +84,52 @@ IInterface* Ask(Entry& entry, const InterfaceType& listed) {
     return entry.create(listed.name, listed.version);
   }
   return entry.module->QueryInterface(listed.name, listed.version);
+}
+
+/** A need of a module waiting for Connect on another waiting module that serves the interface. */
+struct Wait {
+  size_t server; /**< The position of the serving module among the waiting modules. */
+  InterfaceType type;
+  bool required; /**< True for a required interface, false for one the module inits after. */
+};
+
+/**
+ * Returns the message for a cycle among the waiting modules that have no place. Each of those
+ * modules waits on another. The message gives each module of the cycle and the interface it waits
+ * on.
+ *
+ * @param labels The labels of the waiting modules.
+ * @param waits The needs of each waiting module that another waiting module serves.
+ * @param placed True for each waiting module that has a place.
+ */
+std::string CycleText(std::span<const std::string> labels, std::span<const std::vector<Wait>> waits,
+                      const std::vector<bool>& placed) {
+  constexpr size_t kUnseen = static_cast<size_t>(-1);
+  size_t current = static_cast<size_t>(std::ranges::find(placed, false) - placed.begin());
+  std::vector<size_t> seen_at(labels.size(), kUnseen);
+  std::vector<size_t> path;
+  std::vector<const Wait*> steps;
+  while (seen_at[current] == kUnseen) {
+    seen_at[current] = path.size();
+    const Wait* wait = &*std::ranges::find_if(
+        waits[current], [&](const Wait& candidate) { return !placed[candidate.server]; });
+    path.push_back(current);
+    steps.push_back(wait);
+    current = wait->server;
+  }
+  const size_t first = seen_at[current];
+  std::string names;
+  std::string needs;
+  for (size_t i = first; i < path.size(); ++i) {
+    names += std::format("{}'{}'", i == first ? "" : ", ", labels[path[i]]);
+    const Wait& step = *steps[i];
+    needs += step.required
+                 ? std::format(", '{}' needs {} version {} from '{}'", labels[path[i]],
+                               step.type.name, step.type.version, labels[step.server])
+                 : std::format(", '{}' starts after '{}' for {} version {}", labels[path[i]],
+                               labels[step.server], step.type.name, step.type.version);
+  }
+  return std::format("the needs of modules {} form a cycle{}", names, needs);
 }
 
 }  // namespace
@@ -490,7 +540,124 @@ struct ModuleGroup::State {
     return Ok();
   }
 
+  /** True when the host or a connected module serves the type. */
+  bool ServedBeforeBatch(const InterfaceType& type) const {
+    const auto matches = [&](const InterfaceType& served_type) {
+      return Matches(served_type, type.name, type.version);
+    };
+    if (std::ranges::any_of(served, [&](const Served& host) { return matches(host.type); })) {
+      return true;
+    }
+    return std::ranges::any_of(entries, [&](const std::unique_ptr<Entry>& entry) {
+      return entry->connected && !entry->hidden && std::ranges::any_of(entry->types, matches);
+    });
+  }
+
+  /**
+   * Returns the positions among the waiting modules of those other than the user that list the
+   * type, at its version when exact is true and at any version otherwise.
+   *
+   * @param slots The list positions of the waiting modules.
+   * @param user The position of the needing module among the waiting modules.
+   * @param type The needed interface.
+   * @param exact True to match the version too.
+   */
+  std::vector<size_t> FindWaitingServers(std::span<const size_t> slots, size_t user,
+                                         const InterfaceType& type, bool exact) const {
+    std::vector<size_t> found;
+    for (size_t server = 0; server < slots.size(); ++server) {
+      if (server == user) {
+        continue;
+      }
+      const bool lists =
+          std::ranges::any_of(entries[slots[server]]->types, [&](const InterfaceType& listed) {
+            return exact ? Matches(listed, type.name, type.version)
+                         : std::string_view(listed.name) == type.name;
+          });
+      if (lists) {
+        found.push_back(server);
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Orders the modules that wait for Connect by their needs. A module goes after every waiting
+   * module that serves an interface it needs, unless the host or a connected module serves that
+   * interface. When no waiting module serves the version it needs, the module goes after every
+   * waiting module that serves the name at another version. Among the modules whose needs are met,
+   * the earliest added goes first.
+   *
+   * @return Success, or an error that lists the modules of a cycle and the interface of each step.
+   */
+  Result<void> SortPending() {
+    std::vector<size_t> slots;
+    for (size_t i = 0; i < entries.size(); ++i) {
+      if (!entries[i]->connected) {
+        slots.push_back(i);
+      }
+    }
+    const size_t count = slots.size();
+    std::vector<std::vector<Wait>> waits(count);
+    for (size_t user = 0; user < count; ++user) {
+      const ModuleNeeds needs = entries[slots[user]]->module->GetNeeds();
+      const std::array<std::pair<std::span<const InterfaceType>, bool>, 2> lists = {
+          {{needs.required, true}, {needs.init_after, false}}};
+      for (const auto& [types, required] : lists) {
+        for (const InterfaceType& type : types) {
+          if (ServedBeforeBatch(type)) {
+            continue;
+          }
+          std::vector<size_t> servers = FindWaitingServers(slots, user, type, true);
+          if (servers.empty()) {
+            servers = FindWaitingServers(slots, user, type, false);
+          }
+          for (size_t server : servers) {
+            waits[user].push_back({server, type, required});
+          }
+        }
+      }
+    }
+    std::vector<bool> placed(count, false);
+    std::vector<size_t> order;
+    order.reserve(count);
+    while (order.size() < count) {
+      size_t next = count;
+      for (size_t i = 0; i < count && next == count; ++i) {
+        if (!placed[i] &&
+            std::ranges::all_of(waits[i], [&](const Wait& wait) { return placed[wait.server]; })) {
+          next = i;
+        }
+      }
+      if (next == count) {
+        std::vector<std::string> labels;
+        labels.reserve(count);
+        for (size_t slot : slots) {
+          labels.push_back(entries[slot]->label);
+        }
+        return Err(ErrorCategory::kModule, CycleText(labels, waits, placed));
+      }
+      placed[next] = true;
+      order.push_back(next);
+    }
+    std::unique_lock lock(mutex);
+    std::vector<std::unique_ptr<Entry>> sorted;
+    sorted.reserve(count);
+    for (size_t index : order) {
+      sorted.push_back(std::move(entries[slots[index]]));
+    }
+    for (size_t i = 0; i < count; ++i) {
+      entries[slots[i]] = std::move(sorted[i]);
+    }
+    return Ok();
+  }
+
   Result<void> ConnectPending() {
+    if (auto sorted = SortPending(); !sorted) {
+      ShutdownFrom(core);
+      DisconnectFrom(core);
+      return sorted;
+    }
     for (size_t i = 0; i < entries.size(); ++i) {
       if (entries[i]->connected) {
         continue;

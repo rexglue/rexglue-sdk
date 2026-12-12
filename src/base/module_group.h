@@ -25,8 +25,9 @@
 namespace rex {
 
 /**
- * Owns the modules of one app and acts as their factory. Connect and Init run in list order,
- * Shutdown and Disconnect in reverse, and libraries unload in reverse when the group is destroyed.
+ * Owns the modules of one app and acts as their factory. Connect orders the modules that wait for
+ * it by their needs (IModule::GetNeeds). Connect and Init run in list order, Shutdown and
+ * Disconnect in reverse, and libraries unload in reverse when the group is destroyed.
  */
 class REX_API ModuleGroup final : public IInterfaceFactory {
  public:
@@ -48,8 +49,8 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
   IInterfaceFactory& GetPrivateFactory();
 
   /**
-   * Adds a module compiled into the program. A module added after Connect connects at once, and
-   * inits too when the group is inited.
+   * Adds a module compiled into the program at the end of the list. A module added after Connect
+   * connects immediately where it is added, and inits too when the group is inited.
    *
    * @param module The module, which must outlive the group.
    * @return Success, or why the module could not connect or init.
@@ -57,10 +58,11 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
   [[nodiscard]] Result<void> Add(IModule& module);
 
   /**
-   * Adds modules compiled into the program as one batch. When the group is connected, the batch
-   * connects in list order and then inits in list order. At Connect a module finds only the host
-   * interfaces and the modules before it, at Init every connected module. A failure shuts down and
-   * disconnects the batch and everything loaded since, in reverse, and removes them.
+   * Adds modules compiled into the program at the end of the list. When the group is connected,
+   * they connect in the order given and then init in that order, with no ordering by needs. At
+   * Connect a module finds only the host interfaces and the modules before it, at Init every
+   * connected module. A failure shuts down and disconnects the batch and everything loaded since,
+   * in reverse, and removes them.
    *
    * @param modules The modules, which must outlive the group.
    * @return Success, or why a module could not connect or init.
@@ -92,36 +94,44 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
   [[nodiscard]] size_t GetModuleCount() const;
 
   /**
-   * Connects every unconnected module in list order and holds the modules added so far as the
-   * core. A failed Connect or Init afterwards leaves the core connected. The modules above the
-   * core then wait for the next Connect, and the group is neither connected nor inited.
+   * Orders the unconnected modules by their needs, connects them in that order and holds the
+   * modules added so far as the core. A failed Connect or Init afterwards leaves the core
+   * connected. The modules above the core then wait for the next Connect, and the group is neither
+   * connected nor inited.
    *
-   * @return Success, or the error of the first module that failed to connect.
+   * @return Success, the error of the first module that failed to connect, or an error that lists
+   *         the modules whose needs form a cycle and the interface each one needs.
    */
   [[nodiscard]] Result<void> ConnectCore();
 
   /**
-   * Shuts down every inited module above the core, then disconnects every connected one, last
-   * added first. The modules stay in the list with their libraries open, and lookups skip them.
-   * The group is then neither connected nor inited. Call RemoveUnloaded before Add or Load.
+   * Shuts down every inited module above the core, then disconnects every connected one, in
+   * reverse list order. The modules stay in the list with their libraries open, and lookups skip
+   * them. The group is then neither connected nor inited. Call RemoveUnloaded before Add or Load.
    *
    * @param stopped Called after the last Disconnect.
    */
   void UnloadToCore(const std::function<void()>& stopped = {});
 
   /**
-   * Removes every module above the core and closes their libraries, last added first. The modules
-   * must be disconnected.
+   * Removes every module above the core and closes their libraries, in reverse list order. The
+   * modules must be disconnected.
    */
   void RemoveUnloaded();
 
   /**
-   * Connects every unconnected module in list order. A required interface that the host and the
+   * Orders the unconnected modules by their needs and connects them in that order. A module goes
+   * after every unconnected module that serves an interface it requires or inits after, unless the
+   * host or a connected module serves that interface. When no unconnected module serves the
+   * version it needs, the module goes after every unconnected module that serves the name at
+   * another version. Among the modules whose
+   * needs are met, the earliest added goes first. A required interface that the host and the
    * earlier modules do not serve fails the module, and the error gives the versions they serve
    * when they serve the name at another version. A failure disconnects the earlier modules in
    * reverse.
    *
-   * @return Success, or the error of the first module that failed.
+   * @return Success, the error of the first module that failed, or an error that lists the
+   *         modules whose needs form a cycle and the interface each one needs.
    */
   [[nodiscard]] Result<void> Connect();
 
@@ -133,10 +143,10 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
    */
   [[nodiscard]] Result<void> Init();
 
-  /** Shuts down every inited module, last added first. */
+  /** Shuts down every inited module in reverse list order. */
   void Shutdown();
 
-  /** Disconnects every connected module, last added first. */
+  /** Disconnects every connected module in reverse list order. */
   void Disconnect();
 
   /**

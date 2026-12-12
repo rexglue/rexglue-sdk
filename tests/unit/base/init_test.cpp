@@ -58,7 +58,7 @@ class InitModule final : public rex::Module, public IInitExample {
       : name_(std::move(name)), events_(events), serves_(serves) {}
 
   std::string_view GetName() const override { return name_; }
-  rex::ModuleNeeds GetNeeds() const override { return {required, {}}; }
+  rex::ModuleNeeds GetNeeds() const override { return {required, init_after}; }
   std::span<const rex::InterfaceType> GetServedInterfaces() const override {
     static constexpr rex::InterfaceType kServed[] = {IInitExample::kInterface};
     return serves_ ? std::span<const rex::InterfaceType>(kServed)
@@ -99,6 +99,7 @@ class InitModule final : public rex::Module, public IInitExample {
   bool fail_init = false;
   std::function<void()> on_shutdown;
   std::vector<rex::InterfaceType> required;
+  std::vector<rex::InterfaceType> init_after;
   rex::IInterfaceFactory* kept = nullptr;
   ITestService* service_at_init = nullptr;
 
@@ -502,19 +503,36 @@ REX_TEST_CASE("rex::Init loads exactly the listed modules in order", "[base][ini
   CHECK(events == expected);
 }
 
-REX_TEST_CASE("rex::Init refuses a module listed before the module it requires", "[base][init]") {
+REX_TEST_CASE("rex::Init starts a module listed before the module it requires after it",
+              "[base][init]") {
   Events events;
   InitModule user("user", events, false);
   InitModule server("server", events, true);
   user.required = {IInitExample::kInterface};
   rex::Config config;
   config.code_modules = {&user, &server};
-  auto started = rex::Init(config);
-  REQUIRE_FALSE(started);
-  CHECK(started.error().message.find("'user'") != std::string::npos);
-  CHECK(started.error().message.find(IInitExample::kInterface.name) != std::string::npos);
-  CHECK(std::ranges::find(events, "init user") == events.end());
+  REQUIRE(rex::Init(config));
   rex::Shutdown();
+  const Events expected = {"connect server",  "connect user",     "init server",
+                           "init user",       "shutdown user",    "shutdown server",
+                           "disconnect user", "disconnect server"};
+  CHECK(events == expected);
+}
+
+REX_TEST_CASE("rex::Init starts a module listed first after the module it inits after",
+              "[base][init]") {
+  Events events;
+  InitModule user("user", events, false);
+  InitModule server("server", events, true);
+  user.init_after = {IInitExample::kInterface};
+  rex::Config config;
+  config.code_modules = {&user, &server};
+  REQUIRE(rex::Init(config));
+  rex::Shutdown();
+  const Events expected = {"connect server",  "connect user",     "init server",
+                           "init user",       "shutdown user",    "shutdown server",
+                           "disconnect user", "disconnect server"};
+  CHECK(events == expected);
 }
 
 REX_TEST_CASE("rex::Init accepts the same modules listed in the order they require",

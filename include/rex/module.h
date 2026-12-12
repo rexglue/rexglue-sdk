@@ -181,11 +181,23 @@ class IInterfaceFactory {
   }
 };
 
-/** The interfaces a module needs, as IModule::GetNeeds lists them. */
+/**
+ * The interfaces a module needs, as IModule::GetNeeds lists them. The batch of a module is the set
+ * of modules that one rex::Init run starts together. The core modules are the batch of the first
+ * run, and the modules above core are a batch in each run. A module serves an interface when it
+ * serves its name at its version.
+ */
 struct ModuleNeeds {
-  /** Interfaces the host or an earlier module must serve. Connect fails when one is missing. */
+  /**
+   * Interfaces the module requires. For one the host and the earlier batches do not serve, the
+   * module starts after every module of its batch that serves it. Connect fails when neither the
+   * host, an earlier batch nor the batch serves one.
+   */
   std::span<const InterfaceType> required;
-  /** Interfaces the module uses when a module serves them. A missing one fails nothing. */
+  /**
+   * Interfaces whose modules start first. For one the host and the earlier batches do not serve,
+   * the module starts after every module of its batch that serves it. A missing one fails nothing.
+   */
   std::span<const InterfaceType> init_after;
 };
 
@@ -510,8 +522,11 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
 #define REX_SERVES(...) REX_SERVES_FROM(*this, __VA_ARGS__)
 
 /**
- * Lists the interfaces a Module class requires. The module fails to connect when the host or an
- * earlier module does not serve one of them. Use once in the class body, with or without
+ * Lists the interfaces a Module class requires (ModuleNeeds::required). For one the host and the
+ * earlier batches do not serve, the module starts after every module of its batch that serves it.
+ * Connect fails when neither the host, an earlier batch nor the batch serves one. REX_NEEDS takes
+ * public interfaces only. Connect never finds a private interface. Use once in the class body,
+ * with or without REX_INIT_AFTER. A class that overrides GetNeeds ignores REX_NEEDS and
  * REX_INIT_AFTER.
  *
  * @code
@@ -522,8 +537,7 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * };
  * @endcode
  *
- * @param ... The interfaces, each declared with REX_DECLARE_INTERFACE or
- * REX_DECLARE_PRIVATE_INTERFACE.
+ * @param ... The interfaces, each declared with REX_DECLARE_INTERFACE.
  */
 #define REX_NEEDS(...)                                                           \
   ::std::span<const ::rex::InterfaceType> GetNeededInterfaces() const override { \
@@ -531,8 +545,9 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
   }
 
 /**
- * Lists the interfaces a Module class uses when a module serves them. A missing one fails nothing.
- * Use once in the class body, with or without REX_NEEDS.
+ * Lists the interfaces whose modules start before a Module class. For one the host and the earlier
+ * batches do not serve, the module starts after every module of its batch that serves it. A
+ * missing one fails nothing. Use once in the class body, with or without REX_NEEDS.
  *
  * @code
  * class MyModule final : public rex::Module {

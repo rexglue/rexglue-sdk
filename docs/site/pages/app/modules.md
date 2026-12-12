@@ -136,9 +136,9 @@ A graphics driver also receives its window surface through `IGraphicsDriver::Set
 
 | `Config` field | Purpose |
 |---|---|
-| `core_modules` | The libraries of the [core modules](#core-modules), in order. |
+| `core_modules` | The libraries of the [core modules](#core-modules). |
 | `core_code_modules` | The code modules that are core modules. |
-| `modules` | The module libraries to load after the core modules, in order. |
+| `modules` | The module libraries to load after the core modules. |
 | `code_modules` | The code modules. They come after the core modules and before the libraries in the list. |
 | `select_plugins` | A callback that returns more libraries to load once the list has connected. An `App` returns the driver modules of the selected drivers. |
 
@@ -157,20 +157,14 @@ sequenceDiagram
     A->>A: Apply settings sources
     A-->>I: Driver module names
     I->>M: Load and connect drivers
-    I->>M: Init in order
+    I->>M: Init in start order
     M->>D: Create and initialize
 ```
 
-1. In the first run, `rex::Init` loads the core modules and connects them in order. It then adds the code modules, loads the listed libraries and connects them in list order.
+1. In the first run, `rex::Init` loads the core modules and connects them in [start order](#start-order). It then adds the code modules, loads the listed libraries and connects them in start order.
 2. `select_plugins` runs. In an `App`, the command line, the config file and the environment apply in this callback, so the driver settings hold their final values. The callback then returns the driver modules that those settings select.
 3. `rex::Init` loads the driver modules, and each one connects as it loads.
-4. `rex::Init` calls `Init` on every module in list order. A core module inits only in the first run. Each system selects and initializes its drivers in its own `Init`.
-
-Where a module looks up an interface depends on the list order.
-
-- In `Connect`, a lookup finds the interfaces of the SDK and of the modules earlier in the list.
-- From `Init` on, a lookup finds the interfaces of every connected module. Look up an interface of a later module in `Init`.
-- A module can declare the interfaces it cannot run without with `REX_NEEDS`. The app checks them before `Connect`. If one is missing or served only by a later module, the module fails to connect with an error that gives the module, the interface and its version.
+4. `rex::Init` calls `Init` on every module in start order. A core module inits only in the first run. Each system selects and initializes its drivers in its own `Init`.
 
 A driver module that fails to load does not stop `rex::Init`, which logs a warning and continues. A system that needed one of its drivers then fails in `Init`, and the error carries the load warning.
 
@@ -188,7 +182,7 @@ sequenceDiagram
     I->>M: Unload libraries
 ```
 
-- `rex::Stop` shuts down and then disconnects every module in reverse list order. After it, `REX_INTERFACE` returns null.
+- `rex::Stop` shuts down and then disconnects every module in reverse start order. After it, `REX_INTERFACE` returns null.
 - `rex::Shutdown` unloads the libraries and ends the settings and logger sessions.
 - `App::Shutdown` calls `rex::Stop`, and the `App` destructor calls `rex::Shutdown`.
 
@@ -206,6 +200,19 @@ stateDiagram-v2
     Loaded --> [*] : Unload
 ```
 
+### Start Order {#start-order}
+
+A module declares in its class the interfaces it needs, and `rex::Init` starts the modules that serve them first. The core modules are ordered among themselves in the first run, and the modules above core in each run.
+
+- `REX_NEEDS(...)` lists the public interfaces a module cannot run without. The module starts after every module that serves one of them. When neither the SDK, a core module nor another module serves one at its name and version, the module fails to connect with an error that gives the module, the interface and its version.
+- `REX_INIT_AFTER(...)` lists interfaces whose modules start before this one when they are loaded. Nothing fails when no module serves one. `rexgpu` lists `IUISystem`. Its `Init` reads the window of the UI.
+- Modules with no need between them start in the order of the lists in `Config` and in the `App` hooks.
+- When the needs form a cycle, `rex::Init` fails with an error that lists each module of the cycle and the interface it waits on.
+
+Where a module looks up an interface depends on the start order.
+
+- In `Connect`, a lookup finds the interfaces of the SDK and of the modules that started before it. List each interface a module looks up in `Connect` with `REX_NEEDS`.
+- From `Init` on, a lookup finds the interfaces of every connected module.
 
 ### Core Modules {#core-modules}
 
@@ -217,7 +224,7 @@ A code module in `core_code_modules` takes the position of the library in `core_
 
 ## System Libraries
 
-An `App` loads these libraries, in this order. The first four are [core modules](#core-modules).
+An `App` loads these libraries, and their needs give this [start order](#start-order). The first four are [core modules](#core-modules).
 
 1. `rexfilesystem`
 2. `rexxam`
@@ -306,7 +313,7 @@ A change to an interface itself needs a new version number when it changes a fun
 
 1. Derive a class with a default constructor from `rex::Module`, and from `IDriverModule` if it provides drivers. `rex::Module` gives `Connect`, `Init`, `Shutdown` and `Disconnect` bodies that do nothing. Override the ones your module uses.
 2. In the class body, name the module with `REX_MODULE_NAME` and list the interfaces it serves, other than `IModule`, with `REX_SERVES` (see [Interfaces a Module Serves](#interfaces-a-module-serves)).
-3. List the interfaces the module cannot run without with `REX_NEEDS` (see [Lifecycle](#lifecycle)).
+3. List the interfaces the module cannot run without with `REX_NEEDS` (see [Start Order](#start-order)).
 4. In `Connect`, release what you acquired before you return an error. A module whose `Connect` fails never receives `Disconnect`.
 5. Add `REX_DECLARE_MODULE(ModuleClass)` once in the library.
 6. Build the class into a shared library named after the module. The file name carries the postfix of the SDK build configuration, such as `rexapu-mine` for Release and `rexapu-mined` for Debug (see [Where Modules Load From](#where-modules-load-from)).
