@@ -17,8 +17,11 @@ add_library(
 target_include_directories(
   rexglue-objects PRIVATE ${REXGLUE_ROOT}/src ${REXGLUE_ROOT}/thirdparty/disasm
 )
-target_include_directories(rexglue-objects SYSTEM PRIVATE ${REXGLUE_ROOT}/thirdparty/cli11/include)
-target_link_libraries(rexglue-objects PRIVATE rexcodegen tomlplusplus)
+target_include_directories(
+  rexglue-objects SYSTEM PRIVATE ${REXGLUE_ROOT}/thirdparty/cli11/include
+                                 $<TARGET_PROPERTY:smolv,INTERFACE_INCLUDE_DIRECTORIES>
+)
+target_link_libraries(rexglue-objects PRIVATE rexcodegen tomlplusplus zstd-compress)
 rex_target_pch(rexglue-objects <CLI/CLI.hpp>)
 
 add_executable(
@@ -33,7 +36,7 @@ rexglue_add_version_resource(rexglue DESCRIPTION "ReXGlue recompiler")
 target_include_directories(rexglue PRIVATE ${REXGLUE_ROOT}/src ${REXGLUE_ROOT}/thirdparty/disasm)
 target_include_directories(rexglue SYSTEM PRIVATE ${REXGLUE_ROOT}/thirdparty/cli11/include)
 
-target_link_libraries(rexglue PRIVATE rexcodegen rexxenos tomlplusplus)
+target_link_libraries(rexglue PRIVATE rexcodegen rexxenos tomlplusplus zstd-compress smolv)
 
 rex_target_pch(rexglue <CLI/CLI.hpp>)
 

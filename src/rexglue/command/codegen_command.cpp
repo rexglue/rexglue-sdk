@@ -18,6 +18,7 @@
 #include "codegen/file_io.h"
 #include "dxc_tool.h"
 #include "manifest_shaders.h"
+#include "shadergen_cache.h"
 #include "shadergen_command.h"
 #include "codegen/project_recompiler.h"
 #include <rex/logging/log_category.h>
@@ -234,9 +235,9 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
                          size, time);
     };
     hooks.build = &BuildShaderCache;
-    auto shaders = BuildManifestShaders(*summary.shaders, manifest_dir,
-                                        REXGLUE_VERSION_FLOOR "-" REXGLUE_VERSION_CHANNEL, hooks,
-                                        ignore_stamp || ctx.generate_despite_errors);
+    auto shaders = BuildManifestShaders(
+        *summary.shaders, manifest_dir, REXGLUE_VERSION_FLOOR "-" REXGLUE_VERSION_CHANNEL,
+        kShaderCacheFormat, hooks, ignore_stamp || ctx.generate_despite_errors);
     if (!shaders) {
       return Err<void>(shaders.error());
     }

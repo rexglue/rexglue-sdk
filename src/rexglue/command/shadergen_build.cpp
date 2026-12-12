@@ -194,11 +194,10 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
     fs::create_directories(folder, error);
   }
 
-  // The reference header is served by the tool when no include directory has a file of that name.
-  const bool serves_reference_header =
-      input.layout.header == rex::xenos::kReferenceShaderHeaderName;
-  if (serves_reference_header &&
-      !WriteFile(header_folder / input.layout.header, rex::xenos::GetReferenceShaderHeader())) {
+  // The tool always serves the reference header under its own name. A file of that name in an
+  // include directory wins.
+  if (!WriteFile(header_folder / std::string(rex::xenos::kReferenceShaderHeaderName),
+                 rex::xenos::GetReferenceShaderHeader())) {
     return rex::Err<void>(rex::ErrorCategory::kIO, std::format("the header cannot be written to {}",
                                                                header_folder.generic_string()));
   }
@@ -232,10 +231,8 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
       request.source = source_folder / (shader.name + ".hlsl");
       request.arguments = MakeCompileArguments(input.layout, job.target, shader.type,
                                                shader.spec_mask, input.include_directories);
-      if (serves_reference_header) {
-        request.arguments.push_back("-I");
-        request.arguments.push_back(PathToUTF8(header_folder));
-      }
+      request.arguments.push_back("-I");
+      request.arguments.push_back(PathToUTF8(header_folder));
       const std::string stem = std::format("{}.{}", shader.name, GetShaderTargetName(job.target));
       request.object = object_folder / (stem + ".obj");
       request.dependencies = object_folder / (stem + ".d");

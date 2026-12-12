@@ -15,15 +15,24 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <sstream>
 #include <string>
 #include <vector>
 
+#include <rex/platform/process.h>
+#include <rex/xenos/shader_cache.h>
+
 #include "file_text.h"
+#include "gpu/microcode_builder.h"
+#include "gpu/shader_container_builder.h"
 #include "rexglue/command/dxc_tool.h"
 #include "rexglue/command/run_process.h"
 #include "rexglue/command/shadergen_build.h"
+#include "rexglue/command/shadergen_cache.h"
 #include "rexglue/command/shadergen_layout.h"
 #include "temp_folder.h"
+#include "xenos/shader/hlsl_translator.h"
+#include "xenos/shader/shader_container.h"
 
 namespace {
 
@@ -402,6 +411,37 @@ REX_TEST_CASE("A build compiles every shader for every target and reports every 
   CHECK(Mentions(output.failures[3], "0000000000000040 spirv:"));
 }
 
+REX_TEST_CASE("A project header that includes the reference header compiles for every target",
+              "[rexglue][shadergen][dxc]") {
+  rex::test::TempFolder work;
+  rex::test::TempFolder includes;
+  rex::test::WriteText(includes.path / "title.hlsli",
+                       "#include \"rexglue_shader.hlsli\"\n#define TITLE_ALPHA 1.0\n");
+  rexglue::cli::BuildInput input;
+  input.targets = {ShaderTarget::kDXIL, ShaderTarget::kSPIRV};
+  input.work_directory = work.path;
+  input.layout.header = "title.hlsli";
+  input.include_directories = {includes.path};
+  rexglue::cli::BuildShader shader;
+  shader.hash = 0x50;
+  shader.name = "0000000000000050";
+  shader.type = ShaderContainerType::kPixel;
+  shader.text =
+      "#include \"title.hlsli\"\n"
+      "float4 main() : SV_Target0 { return float4(1, 0, 0, TITLE_ALPHA); }\n";
+  input.shaders.push_back(shader);
+
+  rexglue::cli::BuildOutput output;
+  auto status = rexglue::cli::CompileShaders(input, output);
+  INFO((status ? std::string() : status.error().message));
+  REQUIRE(status);
+  INFO((output.failures.empty() ? std::string() : output.failures[0]));
+  CHECK(output.failures.empty());
+  REQUIRE(output.shaders.size() == 1);
+  CHECK_FALSE(output.shaders[0].dxil.empty());
+  CHECK_FALSE(output.shaders[0].spirv.empty());
+}
+
 REX_TEST_CASE("Files that repeat a shader count once and a clash is an error",
               "[rexglue][shadergen]") {
   rexglue::cli::ShaderInputs inputs;
@@ -422,4 +462,196 @@ REX_TEST_CASE("Files that repeat a shader count once and a clash is an error",
   CHECK(Mentions(clash.error().message, "a.bin"));
   CHECK(Mentions(clash.error().message, "c.bin"));
   CHECK(Mentions(clash.error().message, "0000000000000010"));
+}
+
+namespace {
+
+#ifdef _WIN32
+constexpr const char* kSpirvValName = "spirv-val.exe";
+constexpr char kPathSeparator = ';';
+#else
+constexpr const char* kSpirvValName = "spirv-val";
+constexpr char kPathSeparator = ':';
+#endif
+
+/** Finds spirv-val beside the dxc executable or on the path, or returns an empty path. */
+fs::path FindSpirvVal(const fs::path& dxc) {
+  std::vector<fs::path> places = {dxc.parent_path() / kSpirvValName};
+  if (const auto path = rex::platform::GetEnvironmentValue("PATH")) {
+    size_t start = 0;
+    while (start <= path->size()) {
+      const size_t end = path->find(kPathSeparator, start);
+      const std::string folder =
+          path->substr(start, end == std::string::npos ? std::string::npos : end - start);
+      if (!folder.empty()) {
+        places.push_back(fs::path(folder) / kSpirvValName);
+      }
+      if (end == std::string::npos) {
+        break;
+      }
+      start = end + 1;
+    }
+  }
+  for (const fs::path& place : places) {
+    std::error_code error;
+    if (fs::is_regular_file(place, error)) {
+      return place;
+    }
+  }
+  return {};
+}
+
+/** Translates a fixture shader with the reference layout into HLSL. */
+std::string TranslateFixture(const shader_test::Program& program, shader_test::Fixture fixture) {
+  fixture.microcode = program.Words();
+  const shader_test::Built built = shader_test::Build(fixture);
+  auto container = rex::xenos::ShaderContainer::Parse(built.bytes);
+  REQUIRE(container.has_value());
+  auto text =
+      rex::gpu::HlslShaderTranslator::Translate(*container, rex::xenos::MakeReferenceLayout());
+  INFO((text ? std::string() : text.error().message));
+  REQUIRE(text);
+  return *text;
+}
+
+/** A vertex shader that writes an indexed constant plus a register to the position. */
+std::string MakeVertexFixture() {
+  shader_test::Alu alu;
+  alu.vector_opcode = shader_test::AluVectorOpcode::kAdd;
+  alu.vector_dest = 62;
+  alu.vector_mask = 0b1111;
+  alu.export_data = true;
+  alu.src1_register = 10;
+  alu.src1_temp = false;
+  alu.const_0_relative = true;
+  alu.const_address_register_relative = true;
+  alu.src2_register = 1;
+  shader_test::Program program;
+  program.Add(shader_test::Exec(0, 1, shader_test::Sequence({false}), true));
+  program.AddBody(alu);
+  shader_test::Fixture fixture;
+  fixture.constants = {{"g_Matrix", rex::xenos::ConstantRegisterSet::kFloat, 10, 4}};
+  return TranslateFixture(program, fixture);
+}
+
+/** A pixel shader that writes a constant times a register to the first color output. */
+std::string MakePixelFixture() {
+  shader_test::Alu alu;
+  alu.vector_opcode = shader_test::AluVectorOpcode::kMul;
+  alu.vector_dest = 0;
+  alu.vector_mask = 0b1111;
+  alu.export_data = true;
+  alu.src1_register = 2;
+  alu.src1_temp = false;
+  alu.src2_register = 1;
+  shader_test::Program program;
+  program.Add(shader_test::Exec(0, 1, shader_test::Sequence({false}), true));
+  program.AddBody(alu);
+  shader_test::Fixture fixture;
+  fixture.vertex = false;
+  fixture.pixel_outputs = rex::xenos::kPixelOutputColor0;
+  fixture.constants = {{"g_Tint", rex::xenos::ConstantRegisterSet::kFloat, 2, 1}};
+  return TranslateFixture(program, fixture);
+}
+
+}  // namespace
+
+REX_TEST_CASE(
+    "A translated vertex shader compiles to DXIL, both stages compile to valid SPIR-V, "
+    "and both read back from the cache",
+    "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  rex::test::WriteText(run.folder.path / rex::xenos::kReferenceShaderHeaderName,
+                       std::string(rex::xenos::GetReferenceShaderHeader()));
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  struct Stage {
+    const char* name;
+    ShaderContainerType type;
+    std::string text;
+    bool dxil;
+  };
+  const Stage stages[] = {
+      {"vertex", ShaderContainerType::kVertex, MakeVertexFixture(), true},
+      {"pixel", ShaderContainerType::kPixel, MakePixelFixture(), false},
+  };
+  CHECK(Mentions(stages[0].text, "float4 g_Matrix[4] : packoffset(c10);"));
+  CHECK(Mentions(stages[0].text, "g_Matrix[min((uint)(INDEX), 245u)]"));
+  const auto reads_matrix = [](const std::string& text) {
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line)) {
+      if (!line.starts_with("#define") && Mentions(line, "g_Matrix(")) {
+        return true;
+      }
+    }
+    return false;
+  };
+  CHECK(reads_matrix(stages[0].text));
+  std::vector<rexglue::cli::CompiledShader> shaders;
+  std::vector<fs::path> modules;
+  for (const Stage& stage : stages) {
+    INFO(stage.name);
+    INFO(stage.text);
+    rexglue::cli::CompiledShader shader;
+    if (stage.dxil) {
+      const std::string dxil_name = std::string(stage.name) + "_dxil";
+      const rexglue::cli::DxcOutput dxil =
+          run.Compile(stage.text,
+                      rexglue::cli::MakeCompileArguments(layout, ShaderTarget::kDXIL, stage.type, 0,
+                                                         {run.folder.path}),
+                      dxil_name.c_str());
+      INFO(dxil.diagnostics);
+      REQUIRE(dxil.ok);
+      shader.dxil = dxil.object;
+    }
+    const rexglue::cli::DxcOutput spirv =
+        run.Compile(stage.text,
+                    rexglue::cli::MakeCompileArguments(layout, ShaderTarget::kSPIRV, stage.type, 0,
+                                                       {run.folder.path}),
+                    stage.name);
+    INFO(spirv.diagnostics);
+    REQUIRE(spirv.ok);
+
+    shader.hash = shaders.size() + 1;
+    shader.type = stage.type;
+    shader.spirv = spirv.object;
+    shaders.push_back(std::move(shader));
+    modules.push_back(run.folder.path / (std::string(stage.name) + ".obj"));
+  }
+
+  const auto files =
+      rexglue::cli::RenderShaderCache(shaders, {ShaderTarget::kDXIL, ShaderTarget::kSPIRV});
+  INFO((files ? std::string() : files.error().message));
+  REQUIRE(files);
+  const rex::xenos::ShaderCache cache(files->entries,
+                                      rex::xenos::ShaderBlock{files->dxil, files->dxil_size},
+                                      rex::xenos::ShaderBlock{files->spirv, files->spirv_size});
+  const auto dxil_objects = cache.LoadDXIL();
+  INFO((dxil_objects ? std::string() : dxil_objects.error().message));
+  REQUIRE(dxil_objects);
+  const auto spirv_objects = cache.LoadSPIRV();
+  INFO((spirv_objects ? std::string() : spirv_objects.error().message));
+  REQUIRE(spirv_objects);
+  for (const rexglue::cli::CompiledShader& shader : shaders) {
+    INFO(shader.hash);
+    const rex::xenos::ShaderCacheEntry* entry = cache.FindEntry(shader.hash);
+    REQUIRE(entry != nullptr);
+    CHECK(std::ranges::equal(dxil_objects->Get(*entry), shader.dxil));
+    CHECK(std::ranges::equal(spirv_objects->Get(*entry), shader.spirv));
+  }
+
+  const fs::path validator = FindSpirvVal(run.tool.executable);
+  if (validator.empty()) {
+    SKIP("spirv-val is not beside " << run.tool.executable.string() << " or on the path");
+  }
+  for (const fs::path& module : modules) {
+    INFO(module.string());
+    const rexglue::cli::ProcessResult result = rexglue::cli::RunProcess(
+        validator, {"--target-env", "vulkan1.2", module.string()}, std::chrono::minutes(1));
+    INFO(result.output);
+    INFO(result.error);
+    REQUIRE(result.started);
+    CHECK_FALSE(result.timed_out);
+    CHECK(result.status == 0);
+  }
 }

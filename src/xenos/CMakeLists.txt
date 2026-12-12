@@ -4,6 +4,8 @@ add_library(
   format.cpp
   register.cpp
   register_file.cpp
+  shader_cache.cpp
+  shader_codec.cpp
   ucode.cpp
   texture_info.cpp
   texture_info_format.cpp
@@ -32,6 +34,12 @@ set_target_properties(
 )
 target_include_directories(
   rexxenos PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/thirdparty
+)
+target_include_directories(
+  rexxenos SYSTEM PRIVATE $<TARGET_PROPERTY:smolv,INTERFACE_INCLUDE_DIRECTORIES>
+)
+set_source_files_properties(
+  shader_codec.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS -w
 )
 rex_target_pch(rexxenos)
 target_link_libraries(

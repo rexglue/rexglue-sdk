@@ -72,18 +72,21 @@ struct ManifestShadersResult {
  *
  * The step skips the build when the stamp in the output folder matches the contents of the shader
  * files, the layout, every file DXC included in the last build, the targets, the include folders,
- * the version of the tool and the version of DXC, and the cache file exists.
+ * the version of the tool, the format of the cache files and the version of DXC, and the cache file
+ * exists.
  *
  * @param config The `[shaders]` section. Its paths are relative to `manifest_dir`.
  * @param manifest_dir The folder of the manifest.
- * @param tool_version The version of the tool, which is part of the stamp.
+ * @param tool_version The version of the tool. It is part of the stamp.
+ * @param cache_format The format number of the cache files. It is part of the stamp.
  * @param hooks The DXC version query and the build.
  * @param force Builds even when the stamp matches.
  * @return What the step did, or the error of the build.
  */
 [[nodiscard]] rex::Result<ManifestShadersResult> BuildManifestShaders(
     const rex::codegen::ShadersConfig& config, const std::filesystem::path& manifest_dir,
-    const std::string& tool_version, const ShaderBuildHooks& hooks, bool force);
+    const std::string& tool_version, rex::u32 cache_format, const ShaderBuildHooks& hooks,
+    bool force);
 
 /**
  * Renders `shaders.cmake`, which sets `REXGLUE_SHADER_CACHE_SOURCE` to the cache file or to

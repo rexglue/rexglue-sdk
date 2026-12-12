@@ -975,14 +975,18 @@ void PrintHlslSummary(const HlslSummary& summary) {
     std::error_code error;
     fs::create_directories(output, error);
     if (!compile_failures) {
-      const ShaderCacheFiles cache = RenderShaderCache(build_output.shaders, build_input.targets);
+      const rex::Result<ShaderCacheFiles> cache =
+          RenderShaderCache(build_output.shaders, build_input.targets);
+      if (!cache) {
+        return rex::Err<void>(cache.error());
+      }
       // An object file of a target that was not built is written empty, so no stale objects stay.
       const std::pair<fs::path, std::string_view> writes[] = {
           {output / kShaderCacheDXILFileName,
-           {reinterpret_cast<const char*>(cache.dxil.data()), cache.dxil.size()}},
+           {reinterpret_cast<const char*>(cache->dxil.data()), cache->dxil.size()}},
           {output / kShaderCacheSPIRVFileName,
-           {reinterpret_cast<const char*>(cache.spirv.data()), cache.spirv.size()}},
-          {output / kShaderCacheFileName, cache.source},
+           {reinterpret_cast<const char*>(cache->spirv.data()), cache->spirv.size()}},
+          {output / kShaderCacheFileName, cache->source},
       };
       for (const auto& [path, bytes] : writes) {
         if (!WriteTextFile(path, std::string(bytes))) {
@@ -1143,7 +1147,8 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->type_name("FOLDER");
   build
       ->add_option("--emit-hlsl", build_options->emit_hlsl,
-                   "Keep the translated HLSL files, and the header they include, in this folder")
+                   "Keep the .hlsl files, rexglue_shader.hlsli and shared_constants.hlsli in this "
+                   "folder")
       ->type_name("FOLDER");
   build
       ->add_option("--layout", build_options->layout,

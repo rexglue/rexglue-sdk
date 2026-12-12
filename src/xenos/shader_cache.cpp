@@ -1,0 +1,195 @@
+/**
+ * @file        xenos/shader_cache.cpp
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include <rex/xenos/shader_cache.h>
+
+#include <algorithm>
+#include <cstring>
+#include <format>
+#include <optional>
+#include <string_view>
+#include <utility>
+
+#include <rex/zstd.h>
+
+#include "xenos/shader_codec.h"
+
+namespace rex::xenos {
+
+namespace {
+
+constexpr const char* kDXILName = "DXIL";
+constexpr const char* kSPIRVName = "SPIR-V";
+
+Error MakeFormatError(const char* target, std::string_view what) {
+  return Error(ErrorCategory::kFormat, std::format("the {} shader cache {}", target, what));
+}
+
+std::unique_ptr<u32[]> AllocateWords(u64 size) {
+  return std::make_unique_for_overwrite<u32[]>(static_cast<size_t>((size + 3) / 4));
+}
+
+/**
+ * Checks the decoded size of a target against the end of the last object of the entries, then
+ * reads the decoded size from the header of the frame.
+ *
+ * @return The decoded size of the frame, no value when the target was not built, or a kFormat
+ *         error.
+ */
+Result<std::optional<u64>> ReadFrameSize(std::span<const ShaderCacheEntry> entries, bool spirv,
+                                         const ShaderBlock& block) {
+  const char* target = spirv ? kSPIRVName : kDXILName;
+  u64 end = 0;
+  for (const ShaderCacheEntry& entry : entries) {
+    const u32 offset = spirv ? entry.spirv_offset : entry.dxil_offset;
+    const u32 size = spirv ? entry.spirv_size : entry.dxil_size;
+    end = std::max(end, u64{offset} + size);
+  }
+  if (end != block.size) {
+    return Err<std::optional<u64>>(MakeFormatError(
+        target, std::format("is {} bytes, but its entries end at {}", block.size, end)));
+  }
+  if (block.bytes.empty()) {
+    if (block.size != 0) {
+      return Err<std::optional<u64>>(
+          MakeFormatError(target, std::format("is empty, not {} bytes", block.size)));
+    }
+    return std::optional<u64>();
+  }
+  const Result<u64> size = zstd::GetDecompressedSize(block.bytes);
+  if (!size) {
+    return Err<std::optional<u64>>(
+        MakeFormatError(target, std::format("cannot be decoded ({})", size.error().message)));
+  }
+  return std::optional<u64>(*size);
+}
+
+Result<void> DecompressFrame(const char* target, const ShaderBlock& block, void* out, u64 size) {
+  Result<void> decoded = zstd::Decompress(
+      block.bytes, std::span<u8>(static_cast<u8*>(out), static_cast<size_t>(size)));
+  if (!decoded) {
+    return Err(
+        MakeFormatError(target, std::format("cannot be decoded ({})", decoded.error().message)));
+  }
+  return {};
+}
+
+u32 ReadLittleEndian32(const u8* bytes) {
+  LE<u32> value;
+  std::memcpy(&value, bytes, sizeof(value));
+  return value;
+}
+
+}  // namespace
+
+std::span<const u8> ShaderObjects::Get(const ShaderCacheEntry& entry) const noexcept {
+  const u32 offset = spirv_ ? entry.spirv_offset : entry.dxil_offset;
+  const u32 size = spirv_ ? entry.spirv_size : entry.dxil_size;
+  if (u64{offset} + size > size_) {
+    return {};
+  }
+  return {reinterpret_cast<const u8*>(words_.get()) + offset, size};
+}
+
+Result<ShaderObjects> ShaderCache::LoadDXIL() const {
+  const Result<std::optional<u64>> content_size = ReadFrameSize(entries_, false, dxil_);
+  if (!content_size) {
+    return Err<ShaderObjects>(content_size.error());
+  }
+  if (!*content_size) {
+    return ShaderObjects();
+  }
+  if (**content_size != dxil_.size) {
+    return Err<ShaderObjects>(MakeFormatError(
+        kDXILName, std::format("holds {} bytes, not {}", **content_size, dxil_.size)));
+  }
+  std::unique_ptr<u32[]> words = AllocateWords(dxil_.size);
+  const Result<void> decoded = DecompressFrame(kDXILName, dxil_, words.get(), dxil_.size);
+  if (!decoded) {
+    return Err<ShaderObjects>(decoded.error());
+  }
+  return ShaderObjects(false, std::move(words), dxil_.size);
+}
+
+Result<ShaderObjects> ShaderCache::LoadSPIRV() const {
+  const Result<std::optional<u64>> frame_size = ReadFrameSize(entries_, true, spirv_);
+  if (!frame_size) {
+    return Err<ShaderObjects>(frame_size.error());
+  }
+  if (!*frame_size) {
+    return ShaderObjects();
+  }
+  const u64 content_size = **frame_size;
+  const u64 limit = u64{entries_.size()} * 32 + u64{spirv_.size} * 2;
+  if (content_size > limit) {
+    return Err<ShaderObjects>(MakeFormatError(
+        kSPIRVName, std::format("holds {} bytes, more than {} modules of {} bytes encode to",
+                                content_size, entries_.size(), spirv_.size)));
+  }
+  const std::unique_ptr<u32[]> stream_words = AllocateWords(content_size);
+  const Result<void> decompressed =
+      DecompressFrame(kSPIRVName, spirv_, stream_words.get(), content_size);
+  if (!decompressed) {
+    return Err<ShaderObjects>(decompressed.error());
+  }
+
+  const u8* stream = reinterpret_cast<const u8*>(stream_words.get());
+  const size_t stream_size = static_cast<size_t>(content_size);
+  std::unique_ptr<u32[]> words = AllocateWords(spirv_.size);
+  u8* objects = reinterpret_cast<u8*>(words.get());
+  size_t position = 0;
+  for (const ShaderCacheEntry& entry : entries_) {
+    if (stream_size - position < 4) {
+      return Err<ShaderObjects>(MakeFormatError(
+          kSPIRVName, std::format("ends before the module of shader {:016X}", entry.hash)));
+    }
+    const u32 encoded_size = ReadLittleEndian32(stream + position);
+    position += 4;
+    if (encoded_size == 0) {
+      if (entry.spirv_size != 0) {
+        return Err<ShaderObjects>(MakeFormatError(
+            kSPIRVName, std::format("has no module for shader {:016X}, which has {} bytes",
+                                    entry.hash, entry.spirv_size)));
+      }
+      continue;
+    }
+    const size_t padded_size = (size_t{encoded_size} + 3) & ~size_t{3};
+    if (padded_size > stream_size - position) {
+      return Err<ShaderObjects>(MakeFormatError(
+          kSPIRVName, std::format("has an encoded size of {} for shader {:016X}, past the end",
+                                  encoded_size, entry.hash)));
+    }
+    const std::span<const u8> module(stream + position, encoded_size);
+    const u64 decoded_size = GetModuleDecodedSize(module);
+    if (decoded_size == 0) {
+      return Err<ShaderObjects>(MakeFormatError(
+          kSPIRVName,
+          std::format("has a smol-v module for shader {:016X} that does not decode", entry.hash)));
+    }
+    if (decoded_size != entry.spirv_size) {
+      return Err<ShaderObjects>(MakeFormatError(
+          kSPIRVName, std::format("has a module of {} bytes for shader {:016X}, which has {}",
+                                  decoded_size, entry.hash, entry.spirv_size)));
+    }
+    if (!DecodeModule(module, std::span<u8>(objects + entry.spirv_offset, entry.spirv_size))) {
+      return Err<ShaderObjects>(MakeFormatError(
+          kSPIRVName,
+          std::format("has a smol-v module for shader {:016X} that does not decode", entry.hash)));
+    }
+    position += padded_size;
+  }
+  if (position != stream_size) {
+    return Err<ShaderObjects>(MakeFormatError(
+        kSPIRVName, std::format("has {} bytes after the last module", stream_size - position)));
+  }
+  return ShaderObjects(true, std::move(words), spirv_.size);
+}
+
+}  // namespace rex::xenos

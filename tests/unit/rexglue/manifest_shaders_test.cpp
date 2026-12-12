@@ -33,6 +33,7 @@ struct Project {
   rex::codegen::ShadersConfig config;
   std::string dxc_version = "1.9";
   std::string tool_version = "0.11.0-dev";
+  rex::u32 cache_format = 2;
   std::vector<fs::path> includes_to_report;
   bool fail = false;
   int builds = 0;
@@ -74,7 +75,8 @@ struct Project {
   }
 
   rex::Result<rexglue::cli::ManifestShadersResult> Run(bool force = false) {
-    return rexglue::cli::BuildManifestShaders(config, folder.path, tool_version, Hooks(), force);
+    return rexglue::cli::BuildManifestShaders(config, folder.path, tool_version, cache_format,
+                                              Hooks(), force);
   }
 };
 
@@ -176,6 +178,18 @@ REX_TEST_CASE("A new tool version or DXC version builds again", "[rexglue][shade
   CHECK(project.builds == 3);
   REQUIRE(project.Run());
   CHECK(project.builds == 3);
+}
+
+REX_TEST_CASE("A new cache format builds again", "[rexglue][shadergen][manifest]") {
+  Project project;
+  REQUIRE(project.Run());
+  CHECK(project.builds == 1);
+
+  project.cache_format = 3;
+  REQUIRE(project.Run());
+  CHECK(project.builds == 2);
+  REQUIRE(project.Run());
+  CHECK(project.builds == 2);
 }
 
 REX_TEST_CASE("A forced run builds even when nothing changed", "[rexglue][shadergen][manifest]") {

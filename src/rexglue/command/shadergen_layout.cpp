@@ -867,8 +867,9 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
   static const std::vector<LayoutKey> kKeys = [] {
     std::vector<LayoutKey> list;
     list.push_back(StringKey("header",
-                             "The file every emitted shader includes. The command writes the "
-                             "reference header under this name.",
+                             "The file every emitted shader includes. The command serves the "
+                             "reference header as rexglue_shader.hlsli. A project header includes "
+                             "it or defines the names the emitted files use.",
                              &ShaderBindingLayout::header));
     list.push_back(BoolKey("exact_arithmetic",
                            "Selects the console rules for multiply, max, min, reciprocal, "

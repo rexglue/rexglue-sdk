@@ -16,7 +16,7 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 
 | Key | Default | Meaning |
 |---|---|---|
-| `header` | `rexglue_shader.hlsli` | The file every emitted shader includes. The command writes the reference header under this name. A project that has its own header defines the names listed below. |
+| `header` | `rexglue_shader.hlsli` | The file every emitted shader includes. The command serves the reference header as `rexglue_shader.hlsli`. A project header includes it or defines the [names the emitted files use](#names-the-header-provides). |
 | `exact_arithmetic` | `false` | Selects the console rules for multiply, max, min, reciprocal, reciprocal square root and log. The default emits plain HLSL. With `true` the shaders call `rexMul`, `rexMax`, `rexMin`, `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsqc`, `rexRsqf` and `rexAddress` from the header. |
 | `trim_output` | `true` | Leaves out registers and components nothing reads, constants nothing uses and the temporaries of an instruction that writes one value. The shader computes the same values. `false` emits every instruction as the hardware executes it, for comparing outputs. |
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index in the unified file of 256 bools. Vertex bools are 0 to 127 and pixel bools 128 to 255. |

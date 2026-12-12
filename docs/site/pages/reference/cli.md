@@ -336,7 +336,7 @@ rexglue shadergen hlsl <path> --output FOLDER [--layout FILE]
 | `--output FOLDER` | Writes the results to this folder. Required. |
 | `--layout FILE` | Reads the shader binding layout from this TOML file. Without it the command uses the reference layout. See [Shader Binding Layout](shader-layout.md). |
 
-The command writes one `.hlsl` file per shader, named by its hash, and the header that the files include. The header comes from the `header` key of the layout, and the command writes the reference header under that name. Files that are not shader containers are skipped.
+The command writes one `.hlsl` file per shader, named by its hash, and the reference header `rexglue_shader.hlsli` beside them. Each file includes the header that the `header` key of the layout names. Files that are not shader containers are skipped.
 
 A shader that uses a feature the back end does not translate is refused, and the command prints one line with the hash, the path and the feature. A folder can hold one shader in several files. The command translates and writes a shader once for each hash, and the files that repeat it are skipped. When two files have the same hash and a different content, the command names both files and fails. After the run the command prints a summary with the number of files read, the number of files that repeat a shader, the number of distinct shaders written, the number refused and a count for each feature. The exit code is nonzero when a shader is refused or a file cannot be parsed or written.
 
@@ -353,14 +353,14 @@ rexglue shadergen build <path> --output FOLDER [--layout FILE] [--include-direct
 | Argument | Meaning |
 |---|---|
 | `path` | Points to a shader file, or to a folder that is searched recursively. |
-| `--output FOLDER` | Receives `shader_cache.cpp`, the C++ file of the [shader cache](#shader-cache). Required. |
+| `--output FOLDER` | Receives `shader_cache.cpp`, the C++ file of the [shader cache](#shader-cache), and its two object files. Required. |
 | `--layout FILE` | Reads the shader binding layout from this TOML file. Without it the command uses the reference layout. The `[compile]` tables of the layout set the profiles and the DXC arguments. See [Compile](shader-layout.md#compile). |
 | `--include-directory DIR` | A folder DXC searches for `#include` files. Repeat the option for more folders. |
 | `--target TARGET` | `dxil` or `spirv`. Repeat the option for both. Without it both are built. |
 | `--dxc-directory DIR` | The folder searched first for the `dxc` executable. |
-| `--emit-hlsl FOLDER` | Keeps the translated HLSL files, named by hash, and the header they include in this folder. |
+| `--emit-hlsl FOLDER` | Keeps the translated HLSL files, named by hash, and the reference header `rexglue_shader.hlsli` in this folder. |
 
-The reference header is served by the command when no include directory holds a file of that name.
+The command serves the reference header when no include directory holds a file of that name. See the [`header` key](shader-layout.md#keys).
 
 The command runs the `dxc` executable as a separate process, as many at a time as the machine has hardware threads. The SDK includes no DXC. A project needs a `dxc`, from the Vulkan SDK or of its own. The command looks in the folder given with `--dxc-directory`, then in the `Bin` folder of the Vulkan SDK that `VULKAN_SDK` names (`bin` on Linux and macOS), then in the folders of the path. When none has it, the error lists the places searched.
 
@@ -370,9 +370,9 @@ The command prints the text of `dxc --version`, the path of the `dxc` that ran, 
 
 ### Shader Cache
 
-`shader_cache.cpp` defines the shader cache declared in `rex/xenos/shader_cache.h`. It holds one entry for each shader that compiled. An entry holds the hash, the stage, the specialization mask and the offset and size of each object. The entries are sorted by hash, and each object starts at a multiple of 4 bytes.
+`shader_cache.cpp` defines the shader cache declared in `rex/xenos/shader_cache.h`. It holds one entry for each shader that compiled. An entry holds the hash, the stage, the specialization mask and the offset and size of each decoded object. The entries are sorted by hash, and each decoded object starts at a multiple of 4 bytes.
 
-The objects themselves are in two binary files beside it, `shader_cache_dxil.bin` and `shader_cache_spirv.bin`, which the source pulls in with `#embed`. A cache of thousands of shaders is hundreds of megabytes, and as text it would take the compiler far longer to read. A target that was not built has an empty file. The compiler lists both files as dependencies of the source, so a build recompiles the cache when they change. The same shaders always give the same three files, and a project keeps them together.
+The objects themselves are in two binary files beside it, `shader_cache_dxil.bin` and `shader_cache_spirv.bin`. The source pulls them in with `#embed`. Each file is compressed with zstd, and the SPIR-V objects are encoded with smol-v before that (see [Third Party](../appendix/third-party.md)). The build decodes each encoded SPIR-V object, and fails when the result differs from the output of DXC. A target that was not built has an empty file. The compiler lists both files as dependencies of the source, so a build recompiles the cache when they change. One version of `rexglue` gives the same three files for the same shaders, and a project keeps them together.
 
 A project links the file into its executable and reads the cache through `REX_SHADER_CACHE()`:
 
@@ -380,13 +380,17 @@ A project links the file into its executable and reads the cache through `REX_SH
 #include <rex/xenos/shader_cache.h>
 
 const rex::xenos::ShaderCache& cache = REX_SHADER_CACHE();
-if (const rex::xenos::ShaderCacheEntry* entry = cache.FindEntry(hash)) {
-  std::span<const rex::u8> dxil = cache.GetDXIL(*entry);
-  std::span<const rex::u8> spirv = cache.GetSPIRV(*entry);
+rex::Result<rex::xenos::ShaderObjects> objects = cache.LoadSPIRV();
+if (objects) {
+  if (const rex::xenos::ShaderCacheEntry* entry = cache.FindEntry(hash)) {
+    std::span<const rex::u8> spirv = objects->Get(*entry);
+  }
 }
 ```
 
-`FindEntry` returns null for a hash the cache lacks. An object of a target that was not built is empty. A project that builds no shaders does not link the file, and must not use the macro.
+`LoadSPIRV` and `LoadDXIL` decode every object of one target and return them as a `ShaderObjects`. A load returns an error when the embedded bytes are damaged or do not match the entries. Each call decodes the target again, and the bytes that `Get` returns are valid until the `ShaderObjects` is destroyed. A project loads a target once and keeps the result while it uses the objects.
+
+`FindEntry` returns null for a hash the cache lacks. `Get` returns an empty span for an object of a target that was not built. A project that builds no shaders does not link the file, and must not use the macro.
 
 ## `shadergen layout`
 

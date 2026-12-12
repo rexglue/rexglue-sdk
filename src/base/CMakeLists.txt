@@ -47,6 +47,7 @@ target_sources(
           utf8.cpp
           utility.cpp
           virtual_key.cpp
+          zstd.cpp
           ${PROJECT_BINARY_DIR}/generated/base/build_stamp.cpp
 )
 
