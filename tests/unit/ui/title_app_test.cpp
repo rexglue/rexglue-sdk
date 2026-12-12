@@ -19,6 +19,8 @@
 #include <mutex>
 #include <chrono>
 #include <filesystem>
+#include <format>
+#include <iterator>
 #include <array>
 #include <fstream>
 #include <functional>
@@ -42,6 +44,9 @@
 #include <rex/overlay_renderer.h>
 #include <rex/ui/ui_system.h>
 #include <rex/app/title_app.h>
+#include <rex/kernel/title_exit.h>
+#include <rex/kernel/title_runtime.h>
+#include <rex/module.h>
 #include <rex/platform/process.h>
 #include <rex/string/path.h>
 
@@ -1143,4 +1148,160 @@ REX_TEST_CASE_METHOD(StepFixture, "TitleApp refuses another variant after a Load
       "reload to switch"));
   CHECK(variants.second.inits == 0);
   app.Shutdown();
+}
+
+namespace {
+
+/** Records the title events of a title app in the steps. */
+class StepEvents final : public rex::Module, public rex::kernel::ITitleEvents {
+ public:
+  REX_MODULE_NAME("step_events")
+  REX_SERVES(rex::kernel::ITitleEvents)
+
+  rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime&) override {
+    g_steps.emplace_back("module launch");
+    if (fail_launch) {
+      return rex::Err(rex::ErrorCategory::kRuntime, "module 'step_events' refused the launch");
+    }
+    return rex::Ok();
+  }
+
+  void OnTitleUnload(rex::kernel::TitleRuntime&, rex::kernel::TitleUnloadReason reason) override {
+    g_steps.push_back(
+        std::format("module unload {}", rex::kernel::GetTitleUnloadReasonName(reason)));
+  }
+
+  bool fail_launch = false;
+};
+
+class EventStepApp final : public StepApp {
+ public:
+  EventStepApp(rex::kernel::RecompiledModule& code, StepEvents& events)
+      : StepApp(code), events_(events) {}
+
+ protected:
+  void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
+    StepApp::OnRegisterModules(providers);
+    providers.push_back(&events_);
+  }
+
+ private:
+  StepEvents& events_;
+};
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "the title app hooks run before the module launch and after the module "
+                     "unload",
+                     "[ui][title_app]") {
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepEvents events;
+  EventStepApp app(code, events);
+  REQUIRE(app.Start());
+  REQUIRE(app.LaunchTitle());
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  CHECK(app.Shutdown() == 0);
+  CHECK(g_steps == std::vector<std::string>{"configure", "init", "launch", "module launch",
+                                            "module unload app_stop", "unload", "shutdown"});
+}
+
+REX_TEST_CASE_METHOD(StepFixture, "a module gets the unload reason of each title app step",
+                     "[ui][title_app]") {
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepEvents events;
+  EventStepApp app(code, events);
+  REQUIRE(app.Start());
+  REQUIRE(app.LaunchTitle());
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  app.UnloadTitle();
+  REQUIRE(app.LaunchTitle());
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 2; }));
+  app.Restart();
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 3; }));
+  CHECK(app.GetTitleRuntime().IsRunning());
+  CHECK(app.Shutdown() == 0);
+  std::vector<std::string> module_steps;
+  std::ranges::copy_if(g_steps, std::back_inserter(module_steps),
+                       [](const std::string& step) { return step.starts_with("module "); });
+  CHECK(module_steps == std::vector<std::string>{"module launch", "module unload title_exit",
+                                                 "module launch", "module unload restart",
+                                                 "module launch", "module unload app_stop"});
+}
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "a module that fails the title launch gets no unload and the app gets "
+                     "OnTitleUnload",
+                     "[ui][title_app]") {
+  StartupBoxScope scope;
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  StepEvents events;
+  events.fail_launch = true;
+  EventStepApp app(code, events);
+  REQUIRE(app.Start());
+  const auto launched = app.LaunchTitle();
+  REQUIRE_FALSE(launched);
+  CHECK(launched.error().message ==
+        "a module failed the title launch, module 'step_events' refused the launch");
+  app.Shutdown();
+  CHECK(g_steps == std::vector<std::string>{"configure", "init", "launch", "module launch",
+                                            "unload", "shutdown"});
+}
+
+namespace {
+
+/** Unloads the title again from its own OnTitleUnload and records the phase around it. */
+class NestedUnloadApp final : public StepApp {
+ public:
+  using StepApp::StepApp;
+
+  std::vector<rex::app::AppPhase> phases;
+
+ protected:
+  void OnTitleUnload(rex::kernel::TitleRuntime& title) override {
+    StepApp::OnTitleUnload(title);
+    phases.push_back(GetPhase());
+    UnloadTitle();
+    phases.push_back(GetPhase());
+  }
+};
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "UnloadTitle from OnTitleUnload keeps the title stop phase until the unload "
+                     "ends",
+                     "[ui][title_app]") {
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  NestedUnloadApp app(code);
+  REQUIRE(app.Start());
+  REQUIRE(app.LaunchTitle());
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  app.UnloadTitle();
+  CHECK(app.phases == std::vector<rex::app::AppPhase>{rex::app::AppPhase::kTitleStop,
+                                                      rex::app::AppPhase::kTitleStop});
+  CHECK(app.GetPhase() == rex::app::AppPhase::kRunning);
+  CHECK_FALSE(app.GetTitleRuntime().IsLoaded());
+  CHECK(app.Shutdown() == 0);
+  CHECK(g_steps == std::vector<std::string>{"configure", "init", "launch", "unload", "shutdown"});
+}
+
+REX_TEST_CASE_METHOD(StepFixture,
+                     "UnloadTitle from OnTitleUnload during Shutdown keeps the shutdown phase",
+                     "[ui][title_app]") {
+  rex::kernel::RecompiledModule code("test_code",
+                                     rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  NestedUnloadApp app(code);
+  REQUIRE(app.Start());
+  REQUIRE(app.LaunchTitle());
+  REQUIRE(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  CHECK(app.Shutdown() == 0);
+  CHECK(app.phases == std::vector<rex::app::AppPhase>{rex::app::AppPhase::kShutdown,
+                                                      rex::app::AppPhase::kShutdown});
+  CHECK(app.GetPhase() == rex::app::AppPhase::kShutdown);
+  CHECK(g_steps == std::vector<std::string>{"configure", "init", "launch", "unload", "shutdown"});
 }

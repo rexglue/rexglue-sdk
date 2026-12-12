@@ -133,16 +133,20 @@ class TitleState : public ITitleExit,
   [[nodiscard]] Result<void> Load();
 
   /**
-   * Attaches the title to the input, audio, graphics and UI systems, starts the APU and the main
-   * thread, and freezes the settings that cannot change after launch.
+   * Attaches the title to the input, audio, graphics and UI systems, starts the APU, calls
+   * OnTitleLaunch of every module that serves ITitleEvents, starts the main thread and freezes the
+   * settings that cannot change after launch.
    *
-   * @return Ok, or an error. The runtime is unloaded after an error.
+   * @return Ok, or an error. A launch that fails after it began to attach the systems unloads the
+   *         runtime. An earlier error changes nothing, such as the error of a Launch that runs
+   *         during a Launch or an Unload.
    */
   [[nodiscard]] Result<void> Launch();
 
   /**
-   * Ends every guest thread, detaches the title, saves content and frees guest memory. After
-   * Launch it must run on the UI thread, because detaching the UI system waits for that thread.
+   * Ends every guest thread, detaches the title, saves content and frees guest memory. Does
+   * nothing when called during an Unload. After Launch it must run on the UI thread, because
+   * detaching the UI system waits for that thread.
    *
    * @param reason Why the title unloads.
    */
@@ -275,7 +279,11 @@ class TitleState : public ITitleExit,
    */
   std::optional<ppc::PPCCallUsage> GetCallUsage(PPCFunc* host) const;
 
-  /** Stops the subsystems and destroys the memory and every other part the runtime owns. */
+  /**
+   * Stops the guest threads, calls OnTitleUnload of the modules that got OnTitleLaunch in reverse
+   * order, then stops the subsystems and destroys the memory and every other part the runtime
+   * holds.
+   */
   void Shutdown();
 
   /**
@@ -314,7 +322,8 @@ class TitleState : public ITitleExit,
   [[nodiscard]] rex::ScopeGuard OnTitleExit(rex::MoveOnlyFunction<void(TitleExitReason)> callback);
 
   /**
-   * Sets the function Shutdown calls after StopThreads, for a title whose Load finished.
+   * Sets the function Shutdown calls after StopThreads and the OnTitleUnload of the modules, for a
+   * title whose Load finished.
    *
    * @param callback The function. A new callback replaces the earlier one.
    * @return A guard that removes the callback.
@@ -466,6 +475,9 @@ class TitleState : public ITitleExit,
   bool load_finished_ = false;
   std::atomic<bool> title_launched_{false};
   TitleUnloadReason unload_reason_ = TitleUnloadReason::kAppStop;
+  std::vector<ITitleEvents*> title_events_;
+  std::atomic<bool> unloading_{false};
+  bool launching_ = false;
 
   ImageSelector selector_;
   IRecompiledImage* image_ = nullptr;

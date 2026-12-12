@@ -291,6 +291,9 @@ void TitleApp::UnloadTitle() {
 }
 
 void TitleApp::UnloadTitle(rex::kernel::TitleUnloadReason reason) {
+  if (state_->unloading) {
+    return;
+  }
   detail::ClearTitleRestart(this);
   state_->unloading = true;
   SetPhase(AppPhase::kTitleStop);
@@ -367,8 +370,10 @@ void TitleApp::OnStop() {
     GetControlFactory().Get<ui::IUIControl>()->EndFrameLoop();
     ui->CancelPrompts();
   }
+  state_->unloading = true;
   state_->runtime.Unload(detail::IsUnloaded() ? rex::kernel::TitleUnloadReason::kReload
                                               : rex::kernel::TitleUnloadReason::kAppStop);
+  state_->unloading = false;
 }
 
 void TitleApp::OnRelease() {

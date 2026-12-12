@@ -27,6 +27,7 @@
 #include <rex/xam/language.h>
 #include <rex/xam/title_lifecycle.h>
 
+#include "base/core_unload.h"
 #include "kernel/kernel_control.h"
 
 namespace rex::kernel {
@@ -46,7 +47,7 @@ struct KernelServices {
 const KernelServices* GetKernelServices();
 
 /** The kernel module. The program registers one with the app or loads it from rexkernel. */
-class KernelModule final : public Module, public IKernelControl {
+class KernelModule final : public Module, public IKernelControl, public ICoreUnload {
  public:
   REX_MODULE_NAME("rexkernel")
   REX_NEEDS(ISettingsRegistry, ILogger, ::rex::filesystem::IFileSystemFactory,
@@ -59,6 +60,13 @@ class KernelModule final : public Module, public IKernelControl {
   void Shutdown() override;
   IInterface* QueryInterface(std::string_view name, u32 version) override;
   void SetControls(IInterfaceFactory& controls) override;
+
+  /**
+   * Unloads the loaded title before the modules stop.
+   *
+   * @param reload True to unload with TitleUnloadReason::kReload, false for kAppStop.
+   */
+  void OnModulesStop(bool reload) override;
 
  private:
   Result<void> RegisterSettings();

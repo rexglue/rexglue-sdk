@@ -37,7 +37,7 @@ const KernelServices* GetKernelServices() {
 }
 
 std::span<const InterfaceType> KernelModule::GetServedInterfaces() const {
-  return ::rex::detail::kInterfaceTypes<IKernelControl, IObjectTable, IThreadRegistry,
+  return ::rex::detail::kInterfaceTypes<IKernelControl, ICoreUnload, IObjectTable, IThreadRegistry,
                                         IModuleRegistry, INotificationBroadcaster,
                                         IOverlappedDispatcher>;
 }
@@ -134,7 +134,7 @@ void KernelModule::Shutdown() {
 }
 
 IInterface* KernelModule::QueryInterface(std::string_view name, u32 version) {
-  if (IInterface* found = FindModuleInterface<IKernelControl>(*this, name, version)) {
+  if (IInterface* found = FindModuleInterface<IKernelControl, ICoreUnload>(*this, name, version)) {
     return found;
   }
   return TitleState::FindServedInterface(name, version);
@@ -142,6 +142,12 @@ IInterface* KernelModule::QueryInterface(std::string_view name, u32 version) {
 
 void KernelModule::SetControls(IInterfaceFactory& controls) {
   g_services.controls = &controls;
+}
+
+void KernelModule::OnModulesStop(bool reload) {
+  if (TitleRuntime* runtime = TitleState::GetActive()) {
+    runtime->Unload(reload ? TitleUnloadReason::kReload : TitleUnloadReason::kAppStop);
+  }
 }
 
 Result<void> KernelModule::RegisterSettings() {

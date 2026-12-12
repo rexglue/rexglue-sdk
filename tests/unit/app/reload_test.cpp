@@ -38,6 +38,7 @@
 #include <rex/gpu/xenos_graphics_driver.h>
 #include <rex/ui/ui_system.h>
 #include <rex/kernel/recompiled_module.h>
+#include <rex/kernel/title_exit.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/logger.h>
@@ -103,6 +104,22 @@ class LastProbe final : public rex::Module {
   int run = 0;
 };
 
+/** Records the title unloads and the shutdown of one run. */
+class EventsProbe final : public rex::Module, public rex::kernel::TitleEvents {
+ public:
+  REX_MODULE_NAME("reload_events")
+  REX_SERVES(rex::kernel::ITitleEvents)
+
+  void OnTitleUnload(rex::kernel::TitleRuntime&, rex::kernel::TitleUnloadReason reason) override {
+    g_record.steps.push_back(
+        std::format("events unload {} {}", rex::kernel::GetTitleUnloadReasonName(reason), run));
+  }
+
+  void Shutdown() override { g_record.steps.push_back(std::format("events shutdown {}", run)); }
+
+  int run = 0;
+};
+
 class AboveSettings final : public rex::SettingOwner {
  public:
   REX_SETTING(rex::i32, level, 1, "A value a reload keeps");
@@ -131,11 +148,13 @@ class ReloadTitleApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
   ReloadTitleApp(rex::kernel::RecompiledModule& code, int run)
       : ObjectApp("title_reload", code), run_(run) {
     last_probe_.run = run;
+    events_.run = run;
   }
 
   ReloadTitleApp(std::span<rex::kernel::RecompiledModule* const> variants, int run)
       : ObjectApp("title_reload", variants), run_(run) {
     last_probe_.run = run;
+    events_.run = run;
   }
 
   rex::Result<void> AddLastProbe() {
@@ -154,6 +173,7 @@ class ReloadTitleApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
     ObjectApp::OnRegisterModules(modules);
     modules.push_back(&provider_);
     modules.push_back(&above_);
+    modules.push_back(&events_);
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
@@ -181,6 +201,7 @@ class ReloadTitleApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
   int run_;
   LastProbe last_probe_;
   AboveModule above_;
+  EventsProbe events_;
   rex::test::CountingProvider provider_;
 };
 
@@ -280,6 +301,14 @@ REX_TEST_CASE_METHOD(ReloadFixture, "a title app reloads to core twice", "[app][
   REQUIRE(unload != g_record.steps.end());
   REQUIRE(module_stop != g_record.steps.end());
   CHECK(unload < module_stop);
+
+  const auto events_unload = std::ranges::find(g_record.steps, "events unload reload 1");
+  const auto events_stop = std::ranges::find(g_record.steps, "events shutdown 1");
+  REQUIRE(events_unload != g_record.steps.end());
+  REQUIRE(events_stop != g_record.steps.end());
+  CHECK(events_unload < events_stop);
+  CHECK(std::ranges::count(g_record.steps, "events unload reload 2") == 1);
+  CHECK(std::ranges::count(g_record.steps, "events unload app_stop 3") == 1);
 
   CHECK(LogFiles(folder.path).size() == 1);
 

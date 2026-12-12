@@ -42,8 +42,10 @@ REX_DECLARE_INTERFACE(IRecompiledImage, 2)
   [[nodiscard]] virtual Result<void> AttachTitle(TitleRuntime& title) = 0;
 
   /**
-   * Runs in TitleRuntime::Unload after every guest thread stopped, with guest memory mapped, only
-   * after an AttachTitle that succeeded. REX_RUNTIME() returns null here. Use the runtime given.
+   * Runs in TitleRuntime::Unload after every guest thread stopped, after the modules that serve
+   * ITitleEvents got OnTitleUnload and after the OnTitleStopped function, with guest memory mapped,
+   * only after an AttachTitle that succeeded. REX_RUNTIME() returns null here. Use the runtime
+   * given.
    *
    * @param title The runtime that unloads.
    */

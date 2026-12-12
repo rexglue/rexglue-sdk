@@ -49,11 +49,11 @@ See [Modules and Interfaces](../app/modules.md#selecting-drivers) for how a syst
 | `rexfilesystem` | `IFileSystemFactory` | `ILogger` |
 | `rexxam` | `IXAMTitleLifecycle`, `IXAMTitleServices`, `IXAMLanguage`, `IXAMExports` | `ISettingsRegistry`, `ILogger` |
 | `rexxbdm` | `IXBDMExports` | none |
-| `rexkernel` | `IKernelControl`, `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster`, `IOverlappedDispatcher` | `ISettingsRegistry`, `ILogger`, `IFileSystemFactory`, `IXAMLanguage`, `IXAMTitleLifecycle`, `IXAMTitleServices` |
+| `rexkernel` | `IKernelControl`, `ICoreUnload`, `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster`, `IOverlappedDispatcher` | `ISettingsRegistry`, `ILogger`, `IFileSystemFactory`, `IXAMLanguage`, `IXAMTitleLifecycle`, `IXAMTitleServices` |
 | `rexhid` | `IInputSystem` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
 | `rexapu` | `IAudioSystem` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
 | `rexui` | `IUISystem`, `IUIControl`, `IUIThread` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
 | `rexgpu` | `IGraphicsSystem`, `IGraphicsControl` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
 
-- `IUIControl`, `IGraphicsControl`, `IXAMExports`, `IXBDMExports` and `IKernelControl` are private interfaces for the app and the kernel. Their headers are under `src` and are not installed.
+- `IUIControl`, `IGraphicsControl`, `IXAMExports`, `IXBDMExports`, `IKernelControl` and `ICoreUnload` are private interfaces for the app and the kernel. Their headers are under `src` and are not installed.
 - The app serves `IAppInfo` itself, from a module that is compiled into the program. A `TitleApp` adds its recompiled module, which serves `IRecompiledImage`, at the first `Load`.

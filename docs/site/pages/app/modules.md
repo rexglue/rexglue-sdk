@@ -176,13 +176,14 @@ sequenceDiagram
     participant I as rex
     participant M as Modules
     A->>I: rex::Stop
+    I->>M: Unload loaded game
     I->>M: Shutdown in reverse
     I->>M: Disconnect in reverse
     A->>I: rex::Shutdown
     I->>M: Unload libraries
 ```
 
-- `rex::Stop` shuts down and then disconnects every module in reverse start order. After it, `REX_INTERFACE` returns null.
+- `rex::Stop` unloads a game that is loaded (see [Title Events](#title-events)), then shuts down and disconnects every module in reverse start order. After it, `REX_INTERFACE` returns null.
 - `rex::Shutdown` unloads the libraries and ends the settings and logger sessions.
 - `App::Shutdown` calls `rex::Stop`, and the `App` destructor calls `rex::Shutdown`.
 
@@ -218,9 +219,53 @@ Where a module looks up an interface depends on the start order.
 
 The modules in `core_modules` and `core_code_modules` are core modules. They load once and stay loaded, connected and initialized until `rex::Shutdown`.
 
-`rex::UnloadToCore` from `rex/init.h` shuts down and disconnects every module above core. The core modules, the setting values and the open log file stay. The next `rex::Init` closes the libraries of the stopped modules, then starts the modules above core again. It returns an error when its core lists differ from the loaded core. An `App` uses this for a [reload](app-lifecycle.md#reload).
+`rex::UnloadToCore` from `rex/init.h` unloads a game that is loaded (see [Title Events](#title-events)), then shuts down and disconnects every module above core. The core modules, the setting values and the open log file stay. The next `rex::Init` closes the libraries of the stopped modules, then starts the modules above core again. It returns an error when its core lists differ from the loaded core. An `App` uses this for a [reload](app-lifecycle.md#reload).
 
 A code module in `core_code_modules` takes the position of the library in `core_modules` with its name. The other core code modules go before the first core module.
+
+## Title Events {#title-events}
+
+A module that serves `rex::kernel::ITitleEvents` from `rex/kernel/title_runtime.h` receives a call when a game launches and when it unloads. List the interface in `REX_SERVES`. `rex::kernel::TitleEvents` implements both events with bodies that do nothing. Derive from it and override the events your module uses.
+
+```cpp
+class MyModule final : public rex::Module, public rex::kernel::TitleEvents {
+ public:
+  REX_MODULE_NAME("mymodule")
+  REX_SERVES(rex::kernel::ITitleEvents)
+
+  rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
+    // Set up what the module keeps for this game.
+    return rex::Ok();
+  }
+
+  void OnTitleUnload(rex::kernel::TitleRuntime& title,
+                     rex::kernel::TitleUnloadReason reason) override {
+    // Release what the module holds from the game.
+  }
+};
+```
+
+| Event | Runs | Order of the modules |
+|---|---|---|
+| `OnTitleLaunch` | In `TitleRuntime::Launch`, after the systems attach the game and before its main thread starts | [Start order](#start-order) |
+| `OnTitleUnload` | In `TitleRuntime::Unload`, after every guest thread has stopped and the UI system has detached the game | Reverse start order |
+
+- In both events guest memory is mapped and `REX_RUNTIME()` returns the runtime.
+- Both events run on the thread that called `Launch` or `Unload`. In a `TitleApp` it is the UI thread.
+- `OnTitleUnload` receives the [unload reason](../runtime/lifecycle.md#unload-reasons).
+- Only a module whose `OnTitleLaunch` returned success receives `OnTitleUnload`. A game that loads and unloads with no launch, as in a tool, sends no event. A module that joins the app after the launch receives no event for that game.
+- In a `TitleApp`, the `OnTitleLaunch` hook of the app runs before the modules receive the event, and its `OnTitleUnload` hook runs after them (see [LaunchTitle](app-lifecycle.md#launchtitle)).
+- `rex::Stop` and `rex::UnloadToCore` unload a loaded game before any module stops, with the reason `kAppStop` from `rex::Stop` and `kReload` from `rex::UnloadToCore`. `OnTitleUnload` then runs before the `Shutdown` of any module. With a launched game, call both on the UI thread.
+
+When `OnTitleLaunch` returns an error, the launch fails with the message "a module failed the title launch" and the text of the error. The modules that launched before receive `OnTitleUnload` with `kLaunchFailed`. The failing module and the modules after it receive no call.
+
+Calls on the runtime from inside an event have these results:
+
+| Call | Inside | Result |
+|---|---|---|
+| `Launch` | Either event | Returns the error "the title is launching or unloading" and changes nothing. |
+| `Unload` | `OnTitleLaunch` | Unloads the game. The modules that launched before receive `OnTitleUnload` with the reason of that call, and the launch fails with "the title was unloaded during the launch". |
+| `Unload` | `OnTitleUnload` | Does nothing. |
 
 ## System Libraries
 

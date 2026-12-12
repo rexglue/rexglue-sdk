@@ -20,6 +20,7 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/recompiled_code.h>
 
+#include "base/core_unload.h"
 #include "base/module_group.h"
 #include "filesystem/filesystem_module.h"
 #include "kernel/rexkernel_module.h"
@@ -172,4 +173,20 @@ REX_TEST_CASE("rexkernel unbinds its XAM forwards when its Init fails after bind
   __imp__CloseHandle(ctx, nullptr);
   CHECK(g_body_calls == 0);
   CHECK(sink.Contains("__imp__CloseHandle was called"));
+}
+
+REX_TEST_CASE("rexkernel serves ICoreUnload through the private factory only", "[kernel][module]") {
+  rex::ModuleGroup group;
+  rex::filesystem::FileSystemModule filesystem;
+  rex::xam::XAMModule xam;
+  rex::kernel::KernelModule kernel;
+  REQUIRE(group.Add(filesystem));
+  REQUIRE(group.Add(xam));
+  REQUIRE(group.Add(kernel));
+  REQUIRE(group.Connect());
+  CHECK(group.Get<rex::ICoreUnload>() == nullptr);
+  CHECK(group.FindAll<rex::ICoreUnload>().empty());
+  CHECK(group.GetPrivateFactory().Get<rex::ICoreUnload>() ==
+        static_cast<rex::ICoreUnload*>(&kernel));
+  group.Disconnect();
 }

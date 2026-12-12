@@ -61,16 +61,17 @@ class REX_APP_API TitleApp : public App {
 
   /**
    * The launch phase. Runs CreateGameSource, TitleRuntime::Load, OnTitleLaunch, then
-   * TitleRuntime::Launch. Call on
-   * the UI thread after Init. Returns Ok and does nothing once shutdown is requested.
+   * TitleRuntime::Launch. Launch calls OnTitleLaunch of the modules that serve ITitleEvents. Call
+   * on the UI thread after Init. Returns Ok and does nothing once shutdown is requested.
    *
-   * @return Ok, or an error, which the app shows to the player.
+   * @return Ok, or an error. The app shows the error to the user.
    */
   [[nodiscard]] Result<void> LaunchTitle();
 
   /**
    * The unload phase. Runs TitleRuntime::Unload with TitleUnloadReason::kTitleExit and returns to
-   * running. Call on the UI thread.
+   * running. Does nothing while the app unloads the title, such as inside OnTitleUnload. Call on
+   * the UI thread.
    */
   void UnloadTitle();
 
@@ -97,8 +98,10 @@ class REX_APP_API TitleApp : public App {
   CreateGameSource();
 
   /**
-   * Runs after TitleRuntime::Load and before the guest starts.
+   * Runs after TitleRuntime::Load and before TitleRuntime::Launch, ahead of the OnTitleLaunch of
+   * the modules that serve ITitleEvents.
    *
+   * @param title The loaded runtime.
    * @return Ok, or an error that stops the launch.
    */
   [[nodiscard]] virtual Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title);
@@ -111,10 +114,11 @@ class REX_APP_API TitleApp : public App {
   virtual void OnTitleExit(rex::kernel::TitleExitReason reason);
 
   /**
-   * Runs each time a loaded title unloads, after every guest thread has stopped and before the
-   * drivers detach and guest memory is freed. Guest memory is mapped and the runtime services
-   * work. It runs on the thread that unloads, the UI thread for UnloadTitle, RestartTitle and
-   * Shutdown. The default does nothing.
+   * Runs each time a loaded title unloads, after every guest thread has stopped and the modules
+   * that serve ITitleEvents got OnTitleUnload, before the drivers detach and guest memory is freed.
+   * Guest memory is mapped, the runtime services work and REX_RUNTIME() returns the runtime. It
+   * runs on the thread that unloads, the UI thread for UnloadTitle, RestartTitle and Shutdown. The
+   * default does nothing.
    *
    * @param title The runtime that unloads.
    */

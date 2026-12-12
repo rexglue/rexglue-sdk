@@ -19,6 +19,7 @@
 #include <rex/ui_thread.h>
 
 #include "base/app_state.h"
+#include "base/core_unload.h"
 #include "base/driver_context.h"
 #include "base/core_settings.h"
 #include "base/module_group.h"
@@ -59,6 +60,12 @@ class GroupLoader final : public IModuleLoader {
 };
 
 GroupLoader g_loader;
+
+void CallModulesStop(bool reload) {
+  for (ICoreUnload* unload : g_state.group->GetPrivateFactory().FindAll<ICoreUnload>()) {
+    unload->OnModulesStop(reload);
+  }
+}
 
 void StopModules() {
   detail::SetAPIFactory(nullptr);
@@ -255,6 +262,7 @@ void UnloadToCore() {
   if (!g_state.live || !g_state.group || g_state.stopped || g_state.unloaded) {
     return;
   }
+  CallModulesStop(true);
   UnloadAboveCore();
   GetProcessSettingsControl().Thaw(SettingMode::kInitOnly);
 }
@@ -263,6 +271,7 @@ void Stop() {
   if (!g_state.live || !g_state.group || g_state.stopped) {
     return;
   }
+  CallModulesStop(false);
   g_state.group->Disconnect();
   detail::SetAPIFactory(nullptr);
   platform::detail::ShutdownTimerQueue();

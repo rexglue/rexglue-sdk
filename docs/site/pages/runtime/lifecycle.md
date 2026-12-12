@@ -96,12 +96,14 @@ sequenceDiagram
     participant A as Guest audio
     participant G as IGraphicsSystem
     participant U as IUISystem
+    participant M as SDK modules
     participant T as Main thread
     R->>R: Give XAM UI and input
     R->>A: Start
     R->>G: AttachTitle
     R->>G: Route GPU block
     R->>U: AttachTitle
+    R->>M: OnTitleLaunch
     R->>T: Create suspended
     R->>R: Freeze kLockedInGame
     R->>T: Resume
@@ -112,11 +114,12 @@ sequenceDiagram
 2. It starts guest audio, which has three parts. The render client slots serve the XAudio exports, the `Audio Worker` thread calls the audio callbacks of the game, and the XMA decoder decodes compressed audio. A failure here logs a warning and the game runs without audio.
 3. It attaches the game to the graphics system with the interfaces listed in [Title Attach](../devices/driver-context.md#title-attach) and routes the GPU register block to it.
 4. It attaches the game to the UI system with the title information.
-5. It creates `Main XThread` at the start address of the entrypoint, suspended.
-6. It freezes the [`kLockedInGame`](../app/settings.md#traits) settings, then resumes the thread.
-7. It starts `Title Monitor`, which reports a normal exit when the main thread returns.
+5. It calls `OnTitleLaunch` of every SDK module that serves `ITitleEvents`, in start order (see [Title Events](../app/modules.md#title-events)).
+6. It creates `Main XThread` at the start address of the entrypoint, suspended.
+7. It freezes the [`kLockedInGame`](../app/settings.md#traits) settings, then resumes the thread.
+8. It starts `Title Monitor`. That thread reports a normal exit when the main thread returns.
 
-If an attach or the thread creation fails, `Launch` unloads the game and returns the error.
+If an attach, an `OnTitleLaunch` or the thread creation fails, `Launch` unloads the game with the reason `kLaunchFailed` and returns the error.
 
 ## Unload
 
@@ -127,6 +130,7 @@ sequenceDiagram
     participant R as TitleRuntime
     participant U as IUISystem
     participant T as Guest threads
+    participant M as SDK modules
     participant G as IGraphicsSystem
     participant A as Guest audio
     R->>U: DetachTitle
@@ -134,6 +138,7 @@ sequenceDiagram
     R->>R: Join Title Monitor
     R->>R: Thaw kLockedInGame
     R->>R: Stop threads
+    R->>M: OnTitleUnload
     R->>R: Call OnTitleStopped
     R->>R: Detach recompiled code
     R->>G: Detach GPU block
@@ -146,13 +151,14 @@ sequenceDiagram
 
 - `Unload` waits for every guest thread to stop. See [Stopping a Thread](kernel.md#stopping-a-thread).
 - After a launch, `Unload` must run on the UI thread. On another thread, a Debug build stops with the assertion "Unload runs on the UI thread".
-- `Unload` does nothing when no game is loaded. The destructor of `TitleRuntime` calls it with `kAppStop`.
-- A function registered with `TitleRuntime::OnTitleStopped` runs once every guest thread has stopped, before the drivers detach, on the thread that called `Unload`. Guest memory is mapped and the service calls work inside it. `Unload` removes the function after the call. Register it again after each `Load`. `TitleApp` registers one and passes the call to `OnTitleUnload` (see [UnloadTitle](../app/app-lifecycle.md#unloadtitle)).
+- `Unload` does nothing when no game is loaded, and when it is called during an `Unload` of the same runtime. The destructor of `TitleRuntime` calls it with `kAppStop`.
+- The SDK modules that serve `ITitleEvents` receive `OnTitleUnload` once every guest thread has stopped, in reverse start order (see [Title Events](../app/modules.md#title-events)).
+- A function registered with `TitleRuntime::OnTitleStopped` runs after those modules, before the drivers detach, on the thread that called `Unload`. Guest memory is mapped and the service calls work inside it. `Unload` removes the function after the call. Register it again after each `Load`. `TitleApp` registers one and passes the call to `OnTitleUnload` (see [UnloadTitle](../app/app-lifecycle.md#unloadtitle)).
 - `IRecompiledImage::DetachTitle` of the code that `Load` selected runs after that function, with guest memory mapped, only when `AttachTitle` succeeded. `REX_RUNTIME()` returns null inside it. Use the runtime it receives.
 
 ### Unload Reasons {#unload-reasons}
 
-`Unload` takes a `kernel::TitleUnloadReason` from `rex/kernel/title_exit.h`. A program that calls `Unload` itself passes the reason that applies.
+`Unload` takes a `kernel::TitleUnloadReason` from `rex/kernel/title_exit.h`. A program that calls `Unload` itself passes the reason that applies. The SDK modules that serve `ITitleEvents` receive it in `OnTitleUnload`.
 
 | Reason | Name | Meaning | `TitleApp` passes it from |
 |---|---|---|---|
@@ -169,5 +175,5 @@ sequenceDiagram
 See `TitleRuntime` in the API reference for every call.
 
 - The service calls such as `GetObjectTable` and `GetFileSystem`, and `FindFunction`, work from `Load` on, without a launch, and stay valid until `Unload`.
-- `REX_RUNTIME()` returns the loaded runtime from any thread, or null. It is non null from the end of the first step of `Load` until `Unload` has stopped the guest threads. Check the pointer in code that can run outside that span, such as a UI callback.
+- `REX_RUNTIME()` returns the loaded runtime from any thread, or null. It is non null from the end of the first step of `Load` until `Unload` has run the `OnTitleUnload` events of the modules and the `OnTitleStopped` function. Check the pointer in code that can run outside that span, such as a UI callback.
 - `GetTitlePaths`, `GetRuntimeSettings` and `GetKernelSettings` return the settings classes of the `title`, `runtime` and `kernel` scopes.

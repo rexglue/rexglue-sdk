@@ -15,6 +15,7 @@
 #include <memory>
 #include <vector>
 
+#include <rex/module.h>
 #include <rex/platform.h>
 #include <rex/utility.h>
 #include <rex/ppc/recompiled_code.h>
@@ -114,16 +115,21 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
   [[nodiscard]] Result<void> Load();
 
   /**
-   * Attaches the title to the graphics, UI, input and audio systems of the app, freezes the
-   * settings that cannot change after launch and starts the main thread.
+   * Attaches the title to the graphics, UI, input and audio systems of the app, calls OnTitleLaunch
+   * of every module that serves ITitleEvents, freezes the settings that cannot change after launch
+   * and starts the main thread.
    *
-   * @return Ok, or an error. The runtime is unloaded after an error.
+   * @return Ok, or an error. A launch that fails after it began to attach the systems leaves the
+   *         runtime unloaded, with TitleUnloadReason::kLaunchFailed unless a module unloaded it
+   *         inside OnTitleLaunch. An earlier error changes nothing, such as the error of a Launch
+   *         that runs during a Launch or an Unload of the runtime.
    */
   [[nodiscard]] Result<void> Launch();
 
   /**
-   * Ends every guest thread, saves content and frees guest memory. Does nothing when not loaded.
-   * After Launch it must run on the UI thread.
+   * Ends every guest thread, calls OnTitleUnload of the modules that got OnTitleLaunch, saves
+   * content and frees guest memory. Does nothing when not loaded and when called during an Unload
+   * of the runtime. After Launch it must run on the UI thread.
    *
    * @param reason Why the title unloads.
    */
@@ -199,10 +205,10 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
   [[nodiscard]] rex::ScopeGuard OnTitleExit(rex::MoveOnlyFunction<void(TitleExitReason)> callback);
 
   /**
-   * Sets the function Unload calls after every guest thread has stopped and before the drivers
-   * detach and guest memory is freed. It runs on the thread that called Unload. Guest memory is
-   * mapped and the service accessors work in it. Unload removes it after the call. A failed Load
-   * does not call it.
+   * Sets the function Unload calls after every guest thread has stopped and the modules that serve
+   * ITitleEvents got OnTitleUnload, before the drivers detach and guest memory is freed. It runs on
+   * the thread that called Unload. Guest memory is mapped and the service accessors work in it.
+   * Unload removes it after the call. A failed Load does not call it.
    *
    * @param callback The function. A new callback replaces the earlier one.
    * @return The guard. Destroying it removes the callback.
@@ -277,6 +283,44 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
 
  private:
   std::unique_ptr<kernel::TitleState> state_;
+};
+
+/**
+ * The title launch and unload of every module that serves it. TitleRuntime::Launch calls the
+ * modules in start order and TitleRuntime::Unload calls them in reverse start order, on the thread
+ * that launches or unloads. Derive TitleEvents to override only the events a module uses.
+ */
+REX_DECLARE_INTERFACE(ITitleEvents, 1)
+/**
+ * Runs in TitleRuntime::Launch after the systems attach and before the main thread starts. Guest
+ * memory is mapped and REX_RUNTIME() returns the runtime. A Launch from inside it returns an error.
+ * An Unload from inside it ends the launch with an error, and the modules launched before get
+ * OnTitleUnload with the reason of that Unload.
+ *
+ * @param title The runtime that launches.
+ * @return Ok, or an error that stops the launch. The modules launched before get OnTitleUnload
+ *         with TitleUnloadReason::kLaunchFailed, and this module and the modules after it get no
+ *         call.
+ */
+  [[nodiscard]] virtual Result<void> OnTitleLaunch(TitleRuntime& title) = 0;
+
+  /**
+   * Runs in TitleRuntime::Unload for a module whose OnTitleLaunch returned Ok, after every guest
+   * thread has stopped and before the OnTitleStopped function. The UI system has detached the
+   * title. Guest memory is mapped and REX_RUNTIME() returns the runtime. A Launch from inside it
+   * returns an error, and an Unload from inside it does nothing.
+   *
+   * @param title The runtime that unloads.
+   * @param reason Why the title unloads.
+   */
+  virtual void OnTitleUnload(TitleRuntime& title, TitleUnloadReason reason) = 0;
+};
+
+/** An ITitleEvents whose events do nothing. A module overrides the events it uses. */
+class TitleEvents : public ITitleEvents {
+ public:
+  [[nodiscard]] Result<void> OnTitleLaunch(TitleRuntime&) override { return Ok(); }
+  void OnTitleUnload(TitleRuntime&, TitleUnloadReason) override {}
 };
 
 /**

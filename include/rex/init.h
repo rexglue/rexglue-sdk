@@ -76,8 +76,10 @@ struct Config {
 [[nodiscard]] REX_API Result<void> Init(const Config& config);
 
 /**
- * Shuts down and disconnects every module above core, in reverse order, makes AppInterfaces::Get
- * return null, stops the timer queue and lifts the init-only freeze of the settings. The libraries
+ * Unloads a loaded title with TitleUnloadReason::kReload, then shuts down and disconnects every
+ * module above core, in reverse order, makes AppInterfaces::Get return null, stops the timer queue
+ * and lifts the init-only freeze of the settings. With a launched title it must run on the UI
+ * thread. The libraries
  * of those modules stay loaded until the next Init or Shutdown closes them. The core modules, the
  * crash reporter, the timer resolution, the profiler, every setting value and the open log file
  * stay. Does nothing before Init, after Stop or when called again.
@@ -85,9 +87,10 @@ struct Config {
 REX_API void UnloadToCore();
 
 /**
- * Shuts down and disconnects every module in reverse order and makes AppInterfaces::Get return
- * null. The libraries, settings and logger stay open until Shutdown. Does nothing when called again
- * or before Init.
+ * Unloads a loaded title with TitleUnloadReason::kAppStop, then shuts down and disconnects every
+ * module in reverse order and makes AppInterfaces::Get return null. With a launched title it must
+ * run on the UI thread. The libraries, settings and logger stay open until Shutdown. Does nothing
+ * when called again or before Init.
  */
 REX_API void Stop();
 

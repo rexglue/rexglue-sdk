@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <format>
 #include <functional>
 #include <mutex>
 #include <memory>
@@ -37,8 +38,16 @@
 #include <rex/app_info.h>
 #include <rex/kernel/export.h>
 #include <rex/kernel/function_dispatcher.h>
+#include <rex/kernel/guest_memory.h>
+#include <rex/kernel/object/kernel_thread.h>
+#include <rex/kernel/thread_registry.h>
+#include <rex/kernel/title_exit.h>
+#include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_runtime.h>
+#include <rex/module.h>
 #include <rex/setting.h>
+
+#include "base/module_loader.h"
 
 #include "kernel/apu.h"
 #include "kernel/title_entries.h"
@@ -62,6 +71,96 @@ using rex::test::MakePad;
 using rex::test::UnloadWithin;
 using rex::test::WaitFor;
 
+std::vector<std::string> g_events;
+
+int CountRunningGuestThreads(rex::kernel::TitleRuntime& title) {
+  int running = 0;
+  for (rex::kernel::ThreadPin& thread : title.GetThreadRegistry().All()) {
+    if (thread->IsGuestThread() && thread->IsRunning()) {
+      ++running;
+    }
+  }
+  return running;
+}
+
+/** Records each title event and what the module sees in it. */
+class EventModule final : public rex::Module, public rex::kernel::ITitleEvents {
+ public:
+  explicit EventModule(std::string name) : name_(std::move(name)) {}
+
+  std::string_view GetName() const override { return name_; }
+  REX_SERVES(rex::kernel::ITitleEvents)
+
+  rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
+    g_events.push_back(name_ + " launch");
+    launch_runtime = REX_RUNTIME() == &title;
+    entered_at_launch = rex::test::g_entry.entered;
+    if (launch_again) {
+      LaunchAgain(title);
+    }
+    if (unload_in_launch) {
+      title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+    }
+    if (fail_launch) {
+      return rex::Err(rex::ErrorCategory::kRuntime,
+                      std::format("module '{}' refused the launch", name_));
+    }
+    return rex::Ok();
+  }
+
+  void OnTitleUnload(rex::kernel::TitleRuntime& title,
+                     rex::kernel::TitleUnloadReason reason) override {
+    g_events.push_back(
+        std::format("{} unload {}", name_, rex::kernel::GetTitleUnloadReasonName(reason)));
+    unload_runtime = REX_RUNTIME() == &title;
+    running_guest_threads = CountRunningGuestThreads(title);
+    if (marker != 0) {
+      auto read = title.GetGuestMemory().Load<be_u32>(marker);
+      marker_value = read ? static_cast<rex::u32>(*read) : 0;
+    }
+    if (unload_again) {
+      title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+    }
+    if (launch_again) {
+      LaunchAgain(title);
+    }
+  }
+
+  void Shutdown() override { g_events.push_back(name_ + " shutdown"); }
+
+  bool fail_launch = false;
+  bool unload_again = false;
+  bool unload_in_launch = false;
+  bool launch_again = false;
+  rex::u32 marker = 0;
+  bool launch_runtime = false;
+  bool unload_runtime = false;
+  int running_guest_threads = -1;
+  rex::u32 marker_value = 0;
+  int entered_at_launch = -1;
+  std::vector<std::string> launch_again_errors;
+
+ private:
+  void LaunchAgain(rex::kernel::TitleRuntime& title) {
+    const auto launched = title.Launch();
+    launch_again_errors.push_back(launched ? "launched" : launched.error().message);
+  }
+
+  std::string name_;
+};
+
+/** Overrides only the unload of TitleEvents. */
+class UnloadOnlyModule final : public rex::Module, public rex::kernel::TitleEvents {
+ public:
+  REX_MODULE_NAME("unload_only")
+  REX_SERVES(rex::kernel::ITitleEvents)
+
+  void OnTitleUnload(rex::kernel::TitleRuntime&, rex::kernel::TitleUnloadReason reason) override {
+    g_events.push_back(
+        std::format("unload_only unload {}", rex::kernel::GetTitleUnloadReasonName(reason)));
+  }
+};
+
 class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
  public:
   LaunchApp() : ObjectApp("launch_test") { rex::test::WriteTitle(folder_.path / "game"); }
@@ -72,7 +171,14 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
 
   rex::test::BodyFailure failure;
 
+  /** Modules the app registers after the driver provider. */
+  std::vector<rex::IModule*> modules;
+
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
+
+  rex::Result<void> AddModule(rex::IModule& module) {
+    return GetControlFactory().Get<rex::IModuleLoader>()->Add(module);
+  }
 
   int Finish() {
     const int code = Shutdown();
@@ -92,6 +198,7 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
   void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
     ObjectApp::OnRegisterModules(providers);
     providers.push_back(&provider_);
+    providers.insert(providers.end(), modules.begin(), modules.end());
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
@@ -132,6 +239,7 @@ struct Fixture {
     g_pad_revision = 1;
     rex::test::g_entry.Reset();
     rex::test::ResetTitleSettings();
+    g_events.clear();
   }
 };
 
@@ -364,4 +472,367 @@ REX_TEST_CASE_METHOD(Fixture,
   };
   REQUIRE(app.Start());
   CHECK(app.Finish() == 0);
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "title event modules launch in start order and unload in reverse once the "
+                     "guest threads stopped",
+                     "[kernel][title]") {
+  EventModule first("events_first");
+  EventModule second("events_second");
+  LaunchApp app;
+  app.modules = {&first, &second};
+  int running_at_launch = 0;
+  app.body = [&](LaunchApp&) {
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    auto address =
+        title.GetGuestMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+    REQUIRE(address.has_value());
+    REQUIRE(title.GetGuestMemory().Store<be_u32>(*address, be_u32(0x12345678)).has_value());
+    first.marker = *address;
+    second.marker = *address;
+    REQUIRE(title.Launch());
+    REQUIRE(WaitFor([] { return rex::test::g_entry.entered == 1; }));
+    running_at_launch = CountRunningGuestThreads(title);
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+  CHECK(g_events == std::vector<std::string>{"events_first launch", "events_second launch",
+                                             "events_second unload title_exit",
+                                             "events_first unload title_exit",
+                                             "events_second shutdown", "events_first shutdown"});
+  CHECK(running_at_launch > 0);
+  for (const EventModule* module : {&first, &second}) {
+    CHECK(module->launch_runtime);
+    CHECK(module->unload_runtime);
+    CHECK(module->running_guest_threads == 0);
+    CHECK(module->marker_value == 0x12345678);
+  }
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "a module that fails the title launch stops it and only the modules before "
+                     "it unload",
+                     "[kernel][title]") {
+  EventModule first("events_first");
+  EventModule second("events_second");
+  EventModule third("events_third");
+  second.fail_launch = true;
+  LaunchApp app;
+  app.modules = {&first, &second, &third};
+  app.body = [](LaunchApp&) {
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    auto stopped = title.OnTitleStopped([] { g_events.emplace_back("stopped"); });
+    const auto launched = title.Launch();
+    REQUIRE_FALSE(launched);
+    CHECK(launched.error().message ==
+          "a module failed the title launch, module 'events_second' refused the launch");
+    CHECK_FALSE(title.IsLoaded());
+    CHECK(rex::test::g_entry.entered == 0);
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+  CHECK(g_events == std::vector<std::string>{"events_first launch", "events_second launch",
+                                             "events_first unload launch_failed", "stopped",
+                                             "events_third shutdown", "events_second shutdown",
+                                             "events_first shutdown"});
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "a launch that fails after the modules launched unloads every module with "
+                     "launch failed",
+                     "[kernel][title]") {
+  EventModule first("events_first");
+  EventModule second("events_second");
+  LaunchApp app;
+  app.modules = {&first, &second};
+  app.body = [](LaunchApp&) {
+    REQUIRE(rex::kernel::GetTitlePaths().entry.Set(""));
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    const auto launched = title.Launch();
+    REQUIRE_FALSE(launched);
+    CHECK(launched.error().message == "the title's main thread could not be created");
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+  CHECK(g_events == std::vector<std::string>{"events_first launch", "events_second launch",
+                                             "events_second unload launch_failed",
+                                             "events_first unload launch_failed",
+                                             "events_second shutdown", "events_first shutdown"});
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a Load and Unload without a launch send no title event",
+                     "[kernel][title]") {
+  EventModule events("events_load");
+  LaunchApp app;
+  app.modules = {&events};
+  app.body = [](LaunchApp&) {
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+  CHECK(g_events == std::vector<std::string>{"events_load shutdown"});
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "a module that derives TitleEvents and overrides only the unload gets it",
+                     "[kernel][title]") {
+  UnloadOnlyModule events;
+  LaunchApp app;
+  app.modules = {&events};
+  app.body = [](LaunchApp&) {
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    REQUIRE(title.Launch());
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+  CHECK(g_events == std::vector<std::string>{"unload_only unload title_exit"});
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a module added after the launch gets no event for that title",
+                     "[kernel][title]") {
+  EventModule late("events_late");
+  LaunchApp app;
+  app.body = [&late](LaunchApp& self) {
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    REQUIRE(title.Launch());
+    REQUIRE(self.AddModule(late));
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+    CHECK(g_events.empty());
+    REQUIRE(title.Load());
+    REQUIRE(title.Launch());
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+  CHECK(g_events == std::vector<std::string>{"events_late launch", "events_late unload title_exit",
+                                             "events_late shutdown"});
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "a module that unloads the title from its unload leaves each module one "
+                     "unload with memory mapped",
+                     "[kernel][title]") {
+  EventModule first("events_first");
+  EventModule second("events_second");
+  EventModule third("events_third");
+  second.unload_again = true;
+  LaunchApp app;
+  app.modules = {&first, &second, &third};
+  app.body = [&](LaunchApp&) {
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    auto address =
+        title.GetGuestMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+    REQUIRE(address.has_value());
+    REQUIRE(title.GetGuestMemory().Store<be_u32>(*address, be_u32(0x12345678)).has_value());
+    for (EventModule* module : {&first, &second, &third}) {
+      module->marker = *address;
+    }
+    auto stopped = title.OnTitleStopped([] { g_events.emplace_back("stopped"); });
+    REQUIRE(title.Launch());
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+    CHECK_FALSE(title.IsLoaded());
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+  CHECK(g_events == std::vector<std::string>{
+                        "events_first launch", "events_second launch", "events_third launch",
+                        "events_third unload title_exit", "events_second unload title_exit",
+                        "events_first unload title_exit", "stopped", "events_third shutdown",
+                        "events_second shutdown", "events_first shutdown"});
+  for (const EventModule* module : {&first, &second, &third}) {
+    CHECK(module->unload_runtime);
+    CHECK(module->marker_value == 0x12345678);
+  }
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "a launched title unloads with reload before the modules shut down when the "
+                     "app reloads",
+                     "[kernel][title]") {
+  EventModule events("events_reload");
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  rex::kernel::TitleRuntime title;
+  {
+    LaunchApp app;
+    app.modules = {&events};
+    app.body = [&](LaunchApp&) {
+      rex::test::UseImage(title, title_code);
+      REQUIRE(title.Load());
+      REQUIRE(title.Launch());
+      REQUIRE(WaitFor([] { return rex::test::g_entry.entered == 1; }));
+    };
+    REQUIRE(app.Start());
+    rex::app::RequestReload();
+    CHECK(app.Finish() == 0);
+  }
+  CHECK_FALSE(title.IsLoaded());
+  CHECK(g_events == std::vector<std::string>{"events_reload launch", "events_reload unload reload",
+                                             "events_reload shutdown"});
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "a launched title unloads with app stop before the modules shut down when the "
+                     "app stops",
+                     "[kernel][title]") {
+  EventModule events("events_stop");
+  rex::kernel::RecompiledModule title_code("test_code",
+                                           rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+  rex::kernel::TitleRuntime title;
+  {
+    LaunchApp app;
+    app.modules = {&events};
+    app.body = [&](LaunchApp&) {
+      rex::test::UseImage(title, title_code);
+      REQUIRE(title.Load());
+      REQUIRE(title.Launch());
+      REQUIRE(WaitFor([] { return rex::test::g_entry.entered == 1; }));
+    };
+    REQUIRE(app.Start());
+    CHECK(app.Finish() == 0);
+  }
+  CHECK_FALSE(title.IsLoaded());
+  CHECK(g_events == std::vector<std::string>{"events_stop launch", "events_stop unload app_stop",
+                                             "events_stop shutdown"});
+}
+
+REX_TEST_CASE_METHOD(Fixture, "an app that stops or reloads with no title sends no title event",
+                     "[kernel][title]") {
+  EventModule events("events_none");
+  for (const bool reload : {true, false}) {
+    INFO(reload);
+    static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
+    g_events.clear();
+    LaunchApp app;
+    app.modules = {&events};
+    REQUIRE(app.Start());
+    if (reload) {
+      rex::app::RequestReload();
+    }
+    CHECK(app.Finish() == 0);
+    CHECK(g_events == std::vector<std::string>{"events_none shutdown"});
+  }
+}
+
+REX_TEST_CASE_METHOD(Fixture, "title event modules launch before the title's main thread starts",
+                     "[kernel][title]") {
+  EventModule events("events_first");
+  LaunchApp app;
+  app.modules = {&events};
+  app.body = [](LaunchApp&) {
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    REQUIRE(title.Launch());
+    CHECK(WaitFor([] { return rex::test::g_entry.entered == 1; }));
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+  CHECK(events.entered_at_launch == 0);
+  CHECK(g_events == std::vector<std::string>{"events_first launch",
+                                             "events_first unload title_exit",
+                                             "events_first shutdown"});
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "a module that unloads the title from its launch ends the launch and only "
+                     "the modules before it unload",
+                     "[kernel][title]") {
+  EventModule first("events_first");
+  EventModule second("events_second");
+  EventModule third("events_third");
+  second.unload_in_launch = true;
+  LaunchApp app;
+  app.modules = {&first, &second, &third};
+  app.body = [](LaunchApp&) {
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    auto stopped = title.OnTitleStopped([] { g_events.emplace_back("stopped"); });
+    const auto launched = title.Launch();
+    REQUIRE_FALSE(launched);
+    CHECK(launched.error().message == "the title was unloaded during the launch");
+    CHECK_FALSE(title.IsLoaded());
+    CHECK_FALSE(title.IsRunning());
+    CHECK(rex::test::g_entry.entered == 0);
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+  CHECK(g_events == std::vector<std::string>{"events_first launch", "events_second launch",
+                                             "events_first unload title_exit", "stopped",
+                                             "events_third shutdown", "events_second shutdown",
+                                             "events_first shutdown"});
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "a launch from a module's title launch or unload fails and changes nothing",
+                     "[kernel][title]") {
+  EventModule first("events_first");
+  EventModule second("events_second");
+  first.launch_again = true;
+  second.launch_again = true;
+  LaunchApp app;
+  app.modules = {&first, &second};
+  app.body = [](LaunchApp&) {
+    rex::kernel::RecompiledModule title_code("test_code",
+                                             rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime title;
+    rex::test::UseImage(title, title_code);
+    REQUIRE(title.Load());
+    REQUIRE(title.Launch());
+    CHECK(title.IsRunning());
+    REQUIRE(WaitFor([] { return rex::test::g_entry.entered == 1; }));
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
+    CHECK_FALSE(title.IsLoaded());
+    CHECK_FALSE(title.IsRunning());
+  };
+  REQUIRE(app.Start());
+  CHECK(app.Finish() == 0);
+  CHECK(rex::test::g_entry.entered == 1);
+  CHECK(g_events == std::vector<std::string>{"events_first launch", "events_second launch",
+                                             "events_second unload title_exit",
+                                             "events_first unload title_exit",
+                                             "events_second shutdown", "events_first shutdown"});
+  for (const EventModule* module : {&first, &second}) {
+    CHECK(module->launch_again_errors ==
+          std::vector<std::string>{"the title is launching or unloading",
+                                   "the title is launching or unloading"});
+  }
 }

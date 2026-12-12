@@ -481,6 +481,12 @@ void TitleState::Shutdown() {
     return;
   }
   StopThreads();
+  const std::vector<ITitleEvents*> title_events = std::move(title_events_);
+  title_events_.clear();
+  const TitleUnloadReason reason = unload_reason_;
+  for (auto receiver = title_events.rbegin(); receiver != title_events.rend(); ++receiver) {
+    (*receiver)->OnTitleUnload(owner_, reason);
+  }
   const bool finished = load_finished_;
   load_finished_ = false;
   if (finished) {
@@ -823,9 +829,14 @@ Result<void> TitleState::Load() {
 }
 
 Result<void> TitleState::Launch() {
+  if (launching_ || unloading_.load()) {
+    return Err(ErrorCategory::kRuntime, "the title is launching or unloading");
+  }
   if (!IsLoaded() || running_) {
     return Err(ErrorCategory::kRuntime, "the title is not loaded or is running");
   }
+  launching_ = true;
+  const ScopeGuard launched_guard([this] { launching_ = false; });
   const KernelServices* services = GetKernelServices();
   if (!services || !services->controls) {
     return Err(ErrorCategory::kRuntime, "the kernel was given no controls");
@@ -854,6 +865,18 @@ Result<void> TitleState::Launch() {
     Unload(TitleUnloadReason::kLaunchFailed);
     return attached;
   }
+  for (ITitleEvents* receiver : controls.FindAll<ITitleEvents>()) {
+    const Result<void> launched = receiver->OnTitleLaunch(owner_);
+    if (!IsLoaded()) {
+      return Err(ErrorCategory::kRuntime, "the title was unloaded during the launch");
+    }
+    if (!launched) {
+      Unload(TitleUnloadReason::kLaunchFailed);
+      return Err(ErrorCategory::kRuntime,
+                 std::format("a module failed the title launch, {}", launched.error().message));
+    }
+    title_events_.push_back(receiver);
+  }
 
   const X_HANDLE main_thread = PrepareModuleLaunch();
   if (!main_thread) {
@@ -872,11 +895,15 @@ Result<void> TitleState::Launch() {
 }
 
 void TitleState::Unload(TitleUnloadReason reason) {
+  REX_ASSERT(!attached_ui_ || attached_ui_->IsUIThread(), "Unload runs on the UI thread");
   if (!setup_complete_ && !memory_) {
     return;
   }
+  if (unloading_.exchange(true)) {
+    return;
+  }
+  const ScopeGuard unloaded([this] { unloading_.store(false); });
   unload_reason_ = reason;
-  REX_ASSERT(!attached_ui_ || attached_ui_->IsUIThread(), "Unload runs on the UI thread");
   {
     std::lock_guard lock(title_exit_mutex_);
     title_exit_callback_ = nullptr;

@@ -9,7 +9,7 @@ On the Xbox 360, the kernel manages the threads, synchronization objects, files 
 Export bodies and hooks find the runtime in one of two ways:
 
 - `kernel::GetCurrent` returns the runtime that the calling thread belongs to. It works on guest threads and on the host worker threads of the runtime, and aborts on any other thread.
-- `REX_RUNTIME()`, the same as `kernel::GetProcessRuntime`, works on any thread. It returns null before `TitleRuntime::Load` has created the services and once `Unload` has stopped the guest threads.
+- `REX_RUNTIME()`, the same as `kernel::GetProcessRuntime`, works on any thread. It returns null before `TitleRuntime::Load` has created the services and in `Unload` once the `OnTitleStopped` function has run (see [Settings and Services](lifecycle.md#settings-and-services)).
 
 ## Kernel Objects and Handles
 

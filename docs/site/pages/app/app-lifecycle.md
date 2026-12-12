@@ -245,15 +245,15 @@ When `OnToolAction` returns an exit code, the app requests a shutdown with it an
 2. The app calls `TitleRuntime::Load`. `Load` lays the sources of `TitleRuntime::SetVFSOverlays` and the path of `title.game_vfs_overlay` over `game:` as VFS overlays. On the first `Load`, the selector that the `TitleApp` constructor set adds the recompiled module of the app to the module group, after the system libraries, and the module connects and inits. A restart reuses it.
 3. The app registers the exit callback, which posts `TitleApp::OnTitleExit` to the UI thread.
 4. The app calls `OnTitleLaunch`. If the hook returns an error, the game unloads and the launch fails.
-5. The app calls `TitleRuntime::Launch`.
+5. The app calls `TitleRuntime::Launch`. Inside it, the modules that serve `ITitleEvents` receive `OnTitleLaunch` (see [Title Events](modules.md#title-events)).
 
 From step 5 until the game unloads, a write to a `kLockedInGame` setting such as `title.game_root` fails. See [Runtime Lifecycle](../runtime/lifecycle.md) for what `Load` and `Launch` do.
 
 ### UnloadTitle
 
-`TitleApp::UnloadTitle` calls `TitleRuntime::Unload`. When every guest thread has stopped, the app calls `OnTitleUnload` with the runtime. Guest memory is mapped and the services of the runtime work inside the hook. `DetachTitle` of the recompiled module runs after the hook returns. The drivers detach and guest memory is freed after that.
+`TitleApp::UnloadTitle` calls `TitleRuntime::Unload`. When every guest thread has stopped, the modules that serve `ITitleEvents` receive `OnTitleUnload` (see [Title Events](modules.md#title-events)). The app then calls its `OnTitleUnload` hook with the runtime. Guest memory is mapped and the services of the runtime work inside the hook. `DetachTitle` of the recompiled module runs after the hook returns. The drivers detach and guest memory is freed after that.
 
-`OnTitleUnload` runs each time a loaded game unloads. That covers `UnloadTitle`, a restart, `Shutdown`, and a launch that fails after the game loaded. It runs on the thread that unloads, the UI thread in each of these cases. `REX_RUNTIME()` returns null inside the hook. Use the runtime the hook receives.
+`OnTitleUnload` runs each time a loaded game unloads. That covers `UnloadTitle`, a restart, `Shutdown`, and a launch that fails after the game loaded. It runs on the thread that unloads, the UI thread in each of these cases. `REX_RUNTIME()` returns the runtime inside the hook, and null from `DetachTitle` on. A call to `UnloadTitle` from inside the hook does nothing.
 
 See [Unload](../runtime/lifecycle.md#unload) for every step of an unload.
 
@@ -320,7 +320,7 @@ A shutdown has two parts. A request makes `Run` return, and the program then cal
 3. The unload waits for every guest thread to stop. See [Stopping a Thread](../runtime/kernel.md#stopping-a-thread).
 4. If `OnInit` or `OnToolAction` finished, `OnShutdown` runs. Logging and settings work here.
 5. `OnRelease` runs. `TitleApp::OnRelease` shuts down COM on Windows.
-6. The app removes its settings, releases the instance lock and calls `rex::Stop`, which shuts down and disconnects the modules. For a [reload](#reload), it calls `rex::UnloadToCore` in place of `rex::Stop`. `rex::UnloadToCore` shuts down and disconnects only the modules above core.
+6. The app removes its settings, releases the instance lock and calls `rex::Stop`. `rex::Stop` shuts down and disconnects the modules. For a [reload](#reload), it calls `rex::UnloadToCore` in place of `rex::Stop`. `rex::UnloadToCore` shuts down and disconnects only the modules above core. Both calls first unload a loaded game (see [Title Events](modules.md#title-events)).
 7. If a restart was requested and no reload runs, the app starts the new process.
 8. The app flushes the log and removes the signal handlers.
 
