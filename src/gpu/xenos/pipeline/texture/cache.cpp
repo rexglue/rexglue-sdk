@@ -759,6 +759,61 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
       return;
   }
 
+  if (fetch.dimension == xenos::DataDimension::k1D) {
+    bool is_invalid_1d = false;
+    if (fetch.size_1d.width >= xenos::kTexture2DCubeMaxWidthHeight) {
+      REXGPU_WARN_FIRST(8,
+                        "1D texture is too wide ({}) and is ignored. Report the title to ReXGlue "
+                        "developers",
+                        fetch.size_1d.width + 1);
+      is_invalid_1d = true;
+    }
+    if (fetch.tiled) {
+      REXGPU_WARN_FIRST(8,
+                        "1D texture has tiling enabled in the fetch constant, but this "
+                        "appears to be wrong and is ignored. Report the title to ReXGlue "
+                        "developers");
+      is_invalid_1d = true;
+    }
+    if (fetch.packed_mips) {
+      REXGPU_WARN_FIRST(8,
+                        "1D texture has packed mips enabled in the fetch constant, but this "
+                        "appears to be wrong and is ignored. Report the title to ReXGlue "
+                        "developers");
+      is_invalid_1d = true;
+    }
+    if (fetch.stacked) {
+      REXGPU_WARN_FIRST(
+          8,
+          "1D texture has stacked enabled in the fetch constant ({:08X} {:08X} {:08X} {:08X} "
+          "{:08X} {:08X}) and is ignored.",
+          fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5);
+      is_invalid_1d = true;
+    }
+    if (is_invalid_1d) {
+      return;
+    }
+  } else if (fetch.dimension == xenos::DataDimension::k3D) {
+    if (fetch.stacked) {
+      REXGPU_WARN_FIRST(
+          8,
+          "3D texture has stacked enabled in the fetch constant ({:08X} {:08X} {:08X} {:08X} "
+          "{:08X} {:08X}) and is ignored.",
+          fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5);
+      return;
+    }
+  } else if (fetch.dimension == xenos::DataDimension::kCube) {
+    if (fetch.stacked || fetch.size_2d.stack_depth != 5) {
+      REXGPU_WARN_FIRST(
+          8,
+          "Cube texture has invalid stacked/depth ({}/{}) in the fetch constant ({:08X} {:08X} "
+          "{:08X} {:08X} {:08X} {:08X}) and is ignored.",
+          static_cast<u32>(fetch.stacked), static_cast<u32>(fetch.size_2d.stack_depth),
+          fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5);
+      return;
+    }
+  }
+
   u32 width_minus_1, height_minus_1, depth_or_array_size_minus_1;
   u32 base_page, mip_page, mip_max_level;
   xenos::GetSubresourcesFromFetchConstant(fetch, &width_minus_1, &height_minus_1,
@@ -767,52 +822,105 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
   if (base_page == 0 && mip_page == 0) {
     return;
   }
-  if (fetch.dimension == xenos::DataDimension::k1D) {
-    bool is_invalid_1d = false;
-    if (width_minus_1 >= xenos::kTexture2DCubeMaxWidthHeight) {
-      REXGPU_ERROR(
-          "1D texture is too wide ({}) and is ignored. Report the title to ReXGlue "
-          "developers",
-          width_minus_1 + 1);
-      is_invalid_1d = true;
+
+  xenos::TextureFormat format = GetBaseFormat(fetch.format);
+  const xenos::FormatInfo* format_info = xenos::FormatInfo::Get(format);
+  const u32 bytes_per_block = format_info ? format_info->GetBytesPerBlock() : 0;
+  if (bytes_per_block == 0) {
+    REXGPU_WARN_FIRST(
+        8,
+        "Texture fetch constant ({:08X} {:08X} {:08X} {:08X} {:08X} {:08X}) uses unsupported "
+        "0-byte-per-block format {} and is ignored.",
+        fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5,
+        format_info ? format_info->name : "unknown");
+    return;
+  }
+
+  // 64-bit minimum footprint check before GetGuestLayout() to prevent 32-bit stride overflow on
+  // corrupt descriptors (e.g. huge 8192x8192x64 textures from stale/overwritten D3DTexture).
+  const u64 min_x_blocks =
+      (static_cast<u64>(width_minus_1) + format_info->block_width) / format_info->block_width;
+  const u64 min_y_blocks = fetch.dimension == xenos::DataDimension::k1D
+                               ? 1
+                               : (static_cast<u64>(height_minus_1) + format_info->block_height) /
+                                     format_info->block_height;
+  const u64 layers = static_cast<u64>(depth_or_array_size_minus_1) + 1;
+  if (base_page != 0) {
+    const u64 min_base_bytes = min_x_blocks * min_y_blocks * layers * bytes_per_block;
+    if (min_base_bytes > SharedMemory::kBufferSize) {
+      REXGPU_WARN_FIRST(
+          8,
+          "Texture fetch constant ({:08X} {:08X} {:08X} {:08X} {:08X} {:08X}) base footprint "
+          "({} bytes) exceeds physical memory and is ignored.",
+          fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5,
+          min_base_bytes);
+      return;
     }
-    REX_ASSERT(!fetch.tiled);
-    if (fetch.tiled) {
-      REXGPU_ERROR(
-          "1D texture has tiling enabled in the fetch constant, but this "
-          "appears to be wrong and is ignored. Report the title to ReXGlue "
-          "developers");
-      is_invalid_1d = true;
-    }
-    REX_ASSERT(!fetch.packed_mips);
-    if (fetch.packed_mips) {
-      REXGPU_ERROR(
-          "1D texture has packed mips enabled in the fetch constant, but this "
-          "appears to be wrong and is ignored. Report the title to ReXGlue "
-          "developers");
-      is_invalid_1d = true;
-    }
-    if (is_invalid_1d) {
+  }
+  if (mip_page != 0 && mip_max_level != 0) {
+    const u64 mip1_w = std::max<u64>((static_cast<u64>(width_minus_1) + 1) >> 1, 1);
+    const u64 mip1_h = fetch.dimension == xenos::DataDimension::k1D
+                           ? 1
+                           : std::max<u64>((static_cast<u64>(height_minus_1) + 1) >> 1, 1);
+    const u64 mip1_d =
+        fetch.dimension == xenos::DataDimension::k3D ? std::max<u64>(layers >> 1, 1) : layers;
+    const u64 min_mip1_bytes =
+        ((mip1_w + format_info->block_width - 1) / format_info->block_width) *
+        ((mip1_h + format_info->block_height - 1) / format_info->block_height) * mip1_d *
+        bytes_per_block;
+    if (min_mip1_bytes > SharedMemory::kBufferSize) {
+      REXGPU_WARN_FIRST(
+          8,
+          "Texture fetch constant ({:08X} {:08X} {:08X} {:08X} {:08X} {:08X}) mip footprint "
+          "({} bytes) exceeds physical memory and is ignored.",
+          fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5,
+          min_mip1_bytes);
       return;
     }
   }
 
-  xenos::TextureFormat format = GetBaseFormat(fetch.format);
+  TextureKey key;
+  key.base_page = base_page;
+  key.mip_page = mip_page;
+  key.dimension = fetch.dimension;
+  key.width_minus_1 = width_minus_1;
+  key.height_minus_1 = height_minus_1;
+  key.depth_or_array_size_minus_1 = depth_or_array_size_minus_1;
+  key.pitch = fetch.pitch;
+  key.mip_max_level = mip_max_level;
+  key.tiled = fetch.tiled;
+  key.packed_mips = fetch.packed_mips;
+  key.format = format;
+  key.endianness = fetch.endianness;
 
-  key_out.base_page = base_page;
-  key_out.mip_page = mip_page;
-  key_out.dimension = fetch.dimension;
-  key_out.width_minus_1 = width_minus_1;
-  key_out.height_minus_1 = height_minus_1;
-  key_out.depth_or_array_size_minus_1 = depth_or_array_size_minus_1;
-  key_out.pitch = fetch.pitch;
-  key_out.mip_max_level = mip_max_level;
-  key_out.tiled = fetch.tiled;
-  key_out.packed_mips = fetch.packed_mips;
-  key_out.format = format;
-  key_out.endianness = fetch.endianness;
+  const xenos::GuestTextureLayout layout = key.GetGuestLayout();
+  if (base_page != 0) {
+    const u64 base_end = (static_cast<u64>(base_page) << 12) + layout.base.level_data_extent_bytes;
+    if (base_end > SharedMemory::kBufferSize) {
+      REXGPU_WARN_FIRST(
+          8,
+          "Texture fetch constant ({:08X} {:08X} {:08X} {:08X} {:08X} {:08X}) base range "
+          "(0x{:08X} + 0x{:X}) exceeds physical memory and is ignored.",
+          fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5,
+          base_page << 12, layout.base.level_data_extent_bytes);
+      return;
+    }
+  }
+  if (mip_page != 0) {
+    const u64 mip_end = (static_cast<u64>(mip_page) << 12) + layout.mips_total_extent_bytes;
+    if (mip_end > SharedMemory::kBufferSize) {
+      REXGPU_WARN_FIRST(
+          8,
+          "Texture fetch constant ({:08X} {:08X} {:08X} {:08X} {:08X} {:08X}) mip range "
+          "(0x{:08X} + 0x{:X}) exceeds physical memory and is ignored.",
+          fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3, fetch.dword_4, fetch.dword_5,
+          mip_page << 12, layout.mips_total_extent_bytes);
+      return;
+    }
+  }
 
-  key_out.is_valid = 1;
+  key.is_valid = 1;
+  key_out = key;
 
   if (swizzled_signs_out != nullptr) {
     *swizzled_signs_out = xenos::SwizzleSigns(fetch);
