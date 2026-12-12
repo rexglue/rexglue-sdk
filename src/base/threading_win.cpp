@@ -717,8 +717,18 @@ thread_local std::unique_ptr<Win32Thread> g_current_thread = nullptr;
 struct ThreadStartData {
   rex::MoveOnlyFunction<void()> start_routine;
 };
+struct ThreadExitCount {
+  bool armed = false;
+  ~ThreadExitCount() {
+    if (armed) {
+      detail::RemoveThread();
+    }
+  }
+};
+thread_local ThreadExitCount g_thread_exit_count;
+
 DWORD WINAPI ThreadStartRoutine(LPVOID parameter) {
-  detail::RegisterCurrentThread();
+  g_thread_exit_count.armed = true;
   PrepareThreadForCrash();
   g_current_thread = std::make_unique<Win32Thread>(::GetCurrentThread());
 
@@ -736,11 +746,13 @@ std::unique_ptr<Thread> Thread::Create(CreationParameters params,
                                        rex::MoveOnlyFunction<void()> start_routine) {
   auto start_data = std::make_unique<ThreadStartData>(std::move(start_routine));
   ThreadStartData* const start = start_data.release();
+  detail::AddThread();
   HANDLE handle = CreateThread(nullptr, params.stack_size, ThreadStartRoutine, start,
                                params.create_suspended ? CREATE_SUSPENDED : 0, nullptr);
   if (handle) {
     return std::make_unique<Win32Thread>(handle);
   }
+  detail::RemoveThread();
   start_data.reset(start);
   REX_LOG_LAST_ERROR();
   return nullptr;

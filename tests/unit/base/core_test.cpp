@@ -188,6 +188,31 @@ REX_TEST_CASE("Spawn registers a thread until it ends", "[base][thread_registry]
   REQUIRE(rex::platform::detail::GetThreadCount() == before);
 }
 
+REX_TEST_CASE("A suspended thread is counted from Create until its exit signal",
+              "[base][thread_registry]") {
+  const rex::u64 before = rex::platform::detail::GetThreadCount();
+  rex::platform::Thread::CreationParameters params;
+  params.create_suspended = true;
+  auto thread = rex::platform::Thread::Create(params, [] {});
+  REQUIRE(thread != nullptr);
+  REQUIRE(rex::platform::detail::GetThreadCount() == before + 1);
+  thread->Resume();
+  REQUIRE(rex::platform::Wait(thread.get(), false) == rex::platform::WaitResult::kSuccess);
+  REQUIRE(rex::platform::detail::GetThreadCount() == before);
+}
+
+REX_TEST_CASE("Spawn counts a thread before its body runs", "[base][thread_registry]") {
+  const rex::u64 before = rex::platform::detail::GetThreadCount();
+  std::latch release(1);
+  {
+    auto worker = rex::platform::Spawn("registry order test",
+                                       [&](const std::stop_token&) { release.wait(); });
+    REQUIRE(rex::platform::detail::GetThreadCount() == before + 1);
+    release.count_down();
+  }
+  REQUIRE(rex::platform::detail::GetThreadCount() == before);
+}
+
 REX_TEST_CASE("A thread leaving through Thread::Exit leaves the registry",
               "[base][thread_registry]") {
   const rex::u64 before = rex::platform::detail::GetThreadCount();
