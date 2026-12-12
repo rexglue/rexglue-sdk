@@ -182,10 +182,10 @@ class IInterfaceFactory {
 };
 
 /**
- * The interfaces a module needs, as IModule::GetNeeds lists them. The batch of a module is the set
- * of modules that one rex::Init run starts together. The core modules are the batch of the first
- * run, and the modules above core are a batch in each run. A module serves an interface when it
- * serves its name at its version.
+ * The interfaces and modules a module needs, as IModule::GetNeeds lists them. The batch of a module
+ * is the set of modules that one rex::Init run starts together. The core modules are the batch of
+ * the first run, and the modules above core are a batch in each run. A module serves an interface
+ * when it serves its name at its version.
  */
 struct ModuleNeeds {
   /**
@@ -199,17 +199,24 @@ struct ModuleNeeds {
    * the module starts after every module of its batch that serves it. A missing one fails nothing.
    */
   std::span<const InterfaceType> init_after;
+  /**
+   * Names of modules that start first. The module starts after every other module of its batch
+   * that has a listed name. A name no other module of its batch has must be the name of a
+   * connected module, and adds no order. Connect fails for a name that neither has. A module that
+   * joins a connected group alone fails for a name no connected module has.
+   */
+  std::span<const std::string_view> after_modules;
 };
 
 /** A unit of the SDK or of a project. It connects to the interfaces it needs and serves its own. */
-REX_DECLARE_INTERFACE(IModule, 3)
+REX_DECLARE_INTERFACE(IModule, 4)
   virtual std::string_view GetName() const = 0;
 
   /**
-   * Lists the interfaces the module needs. Module returns the lists of REX_NEEDS and
-   * REX_INIT_AFTER.
+   * Lists the interfaces and modules the module needs. Module returns the lists of REX_NEEDS,
+   * REX_INIT_AFTER and REX_AFTER_MODULE.
    *
-   * @return The needed interfaces. Empty by default.
+   * @return The needs. Empty by default.
    */
   virtual ModuleNeeds GetNeeds() const { return {}; }
 
@@ -260,13 +267,13 @@ REX_DECLARE_INTERFACE(IModule, 3)
 
 /**
  * A module whose class body declares its name, what it serves and what it needs, with
- * REX_MODULE_NAME, REX_SERVES or REX_SERVES_FROM, REX_NEEDS and REX_INIT_AFTER. Connect,
- * Disconnect, Init and Shutdown do nothing until the class overrides them.
+ * REX_MODULE_NAME, REX_SERVES or REX_SERVES_FROM, REX_NEEDS, REX_INIT_AFTER and REX_AFTER_MODULE.
+ * Connect, Disconnect, Init and Shutdown do nothing until the class overrides them.
  */
 class Module : public IModule {
  public:
   ModuleNeeds GetNeeds() const override {
-    return {GetNeededInterfaces(), GetInitAfterInterfaces()};
+    return {GetNeededInterfaces(), GetInitAfterInterfaces(), GetAfterModules()};
   }
   [[nodiscard]] Result<void> Connect(IInterfaceFactory&) override { return Ok(); }
   void Disconnect() override {}
@@ -279,6 +286,9 @@ class Module : public IModule {
 
   /** Returns the interfaces REX_INIT_AFTER lists, empty by default. */
   virtual std::span<const InterfaceType> GetInitAfterInterfaces() const { return {}; }
+
+  /** Returns the module names REX_AFTER_MODULE lists, empty by default. */
+  virtual std::span<const std::string_view> GetAfterModules() const { return {}; }
 };
 
 /**
@@ -459,7 +469,8 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
 
 /**
  * Defines GetName of a Module class. Use once in a public section of the class body. A module whose
- * name is known only at run time overrides GetName instead.
+ * name is known only at run time overrides GetName instead. The name of a module in a library is
+ * the name the library loads by. The load fails for another name.
  *
  * @code
  * class MyModule final : public rex::Module {
@@ -526,8 +537,8 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * earlier batches do not serve, the module starts after every module of its batch that serves it.
  * Connect fails when neither the host, an earlier batch nor the batch serves one. REX_NEEDS takes
  * public interfaces only. Connect never finds a private interface. Use once in the class body,
- * with or without REX_INIT_AFTER. A class that overrides GetNeeds ignores REX_NEEDS and
- * REX_INIT_AFTER.
+ * with or without REX_INIT_AFTER and REX_AFTER_MODULE. A class that overrides GetNeeds ignores
+ * REX_NEEDS, REX_INIT_AFTER and REX_AFTER_MODULE.
  *
  * @code
  * class MyModule final : public rex::Module {
@@ -547,7 +558,8 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
 /**
  * Lists the interfaces whose modules start before a Module class. For one the host and the earlier
  * batches do not serve, the module starts after every module of its batch that serves it. A
- * missing one fails nothing. Use once in the class body, with or without REX_NEEDS.
+ * missing one fails nothing. Use once in the class body, with or without REX_NEEDS and
+ * REX_AFTER_MODULE.
  *
  * @code
  * class MyModule final : public rex::Module {
@@ -563,6 +575,29 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
 #define REX_INIT_AFTER(...)                                                         \
   ::std::span<const ::rex::InterfaceType> GetInitAfterInterfaces() const override { \
     return ::rex::detail::kInterfaceTypes<__VA_ARGS__>;                             \
+  }
+
+/**
+ * Lists the modules a Module class starts after, by name (ModuleNeeds::after_modules), for an order
+ * with no interface between the modules. The module starts after every other module of its batch
+ * that has a listed name. A name no other module of its batch has must be the name of a connected
+ * module, and adds no order. Connect fails for a name that neither has. Use once in the class body,
+ * with or without REX_NEEDS and REX_INIT_AFTER.
+ *
+ * @code
+ * class MyModule final : public rex::Module {
+ *  public:
+ *   REX_MODULE_NAME("mymodule")
+ *   REX_AFTER_MODULE("rexui")
+ * };
+ * @endcode
+ *
+ * @param ... The module names, each a string literal.
+ */
+#define REX_AFTER_MODULE(...)                                              \
+  ::std::span<const ::std::string_view> GetAfterModules() const override { \
+    static constexpr ::std::string_view kAfterModules[] = {__VA_ARGS__};   \
+    return kAfterModules;                                                  \
   }
 
 /**

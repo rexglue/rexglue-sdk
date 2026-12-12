@@ -20,7 +20,9 @@ const int kMode = []() noexcept {
 
 class DynInitModule final : public rex::Module {
  public:
-  std::string_view GetName() const override { return kMode == 1 ? "dyninit" : "dyninit-other"; }
+  std::string_view GetName() const override {
+    return kMode == 1 ? "rexmodule-test-dyninit" : "rexmodule-test-dyninit-other";
+  }
 };
 
 }  // namespace

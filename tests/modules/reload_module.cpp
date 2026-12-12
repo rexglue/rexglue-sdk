@@ -25,7 +25,7 @@ class ReloadObject final : public rex::test::IReloadObject {
 
 class ReloadModule final : public rex::Module, public IReloadService {
  public:
-  REX_MODULE_NAME("reload")
+  REX_MODULE_NAME("rexmodule-test-reload")
   REX_SERVES(IReloadService)
 
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {

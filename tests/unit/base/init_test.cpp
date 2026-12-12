@@ -58,7 +58,7 @@ class InitModule final : public rex::Module, public IInitExample {
       : name_(std::move(name)), events_(events), serves_(serves) {}
 
   std::string_view GetName() const override { return name_; }
-  rex::ModuleNeeds GetNeeds() const override { return {required, init_after}; }
+  rex::ModuleNeeds GetNeeds() const override { return {required, init_after, {}}; }
   std::span<const rex::InterfaceType> GetServedInterfaces() const override {
     static constexpr rex::InterfaceType kServed[] = {IInitExample::kInterface};
     return serves_ ? std::span<const rex::InterfaceType>(kServed)

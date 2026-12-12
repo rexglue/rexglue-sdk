@@ -20,8 +20,9 @@ namespace rex {
 REX_DECLARE_PRIVATE_INTERFACE(IModuleLoader, 1)
 /**
  * Adds a module compiled into the program after every module in the group. In a running group
- * it connects and inits immediately. It shuts down and disconnects before the modules added
- * before it. Call it from one thread at a time.
+ * it connects and inits immediately, and fails for a module name it starts after that no connected
+ * module has. It shuts down and disconnects before the modules added before it. Call it from one
+ * thread at a time.
  *
  * @param module The module. It must have static storage duration.
  * @return Ok, or the error of its Connect or Init. A module that fails is not in the group.

@@ -203,17 +203,37 @@ stateDiagram-v2
 
 ### Start Order {#start-order}
 
-A module declares in its class the interfaces it needs, and `rex::Init` starts the modules that serve them first. The core modules are ordered among themselves in the first run, and the modules above core in each run.
+A module declares in its class the interfaces it needs and the modules it starts after, and `rex::Init` orders the modules to match. The core modules are ordered among themselves in the first run, and the modules above core in each run.
 
 - `REX_NEEDS(...)` lists the public interfaces a module cannot run without. The module starts after every module that serves one of them. When neither the SDK, a core module nor another module serves one at its name and version, the module fails to connect with an error that gives the module, the interface and its version.
 - `REX_INIT_AFTER(...)` lists interfaces whose modules start before this one when they are loaded. Nothing fails when no module serves one. `rexgpu` lists `IUISystem`. Its `Init` reads the window of the UI.
+- `REX_AFTER_MODULE("name", ...)` lists modules by name that start before this one, for an order with no interface between the modules. See [Start After a Named Module](#start-after-a-named-module) for the rules.
 - Modules with no need between them start in the order of the lists in `Config` and in the `App` hooks.
-- When the needs form a cycle, `rex::Init` fails with an error that lists each module of the cycle and the interface it waits on.
+- When the needs form a cycle, `rex::Init` fails with an error that lists each module of the cycle and the interface or the module name it waits on.
 
 Where a module looks up an interface depends on the start order.
 
 - In `Connect`, a lookup finds the interfaces of the SDK and of the modules that started before it. List each interface a module looks up in `Connect` with `REX_NEEDS`.
 - From `Init` on, a lookup finds the interfaces of every connected module.
+
+#### Start After a Named Module {#start-after-a-named-module}
+
+A module that lists `REX_AFTER_MODULE("rexui")` starts after the module named `rexui` and shuts down before it. The name is the one the other module gives in `REX_MODULE_NAME`.
+
+```cpp
+class MyModule final : public rex::Module {
+ public:
+  REX_MODULE_NAME("mymodule")
+  REX_AFTER_MODULE("rexui")
+};
+```
+
+- The order applies among the modules that start together, the core modules in the first run and the modules above core in each run.
+- A name of a module that started earlier, such as a core module listed by a module above core, changes no order and is no error.
+- A name that no module has fails `rex::Init` with an error such as `module 'mymodule' starts after module 'rexui', and no module 'rexui' is connected`.
+- A core module can list only core modules. The modules above core are not connected when the core modules start.
+- A driver module connects as it loads, after the other modules connected. Each name it lists must be the name of a module that is connected by then.
+- A module that lists its own name fails with `module 'mymodule' starts after itself`, unless another module has the same name.
 
 ### Core Modules {#core-modules}
 
@@ -346,7 +366,7 @@ The file name has a postfix for the build configuration, which is `d` for Debug,
 
 ## Versions and Builds
 
-The app does not check which SDK build a module comes from. A module loads when it serves `IModule` at the version the app was built with, and every interface it requires is served at the same name and version. A module that requires a version nobody serves fails with "requires X version N". When the name is served at another version, the error gives that version. A module that serves another version of `IModule` fails with a message that gives both versions.
+The app does not check which SDK build a module comes from. A module loads when it serves `IModule` at the version the app was built with, its name is the name of its library, and every interface it requires is served at the same name and version. A module that requires a version nobody serves fails with "requires X version N". When the name is served at another version, the error gives that version. A module that serves another version of `IModule` fails with a message that gives both versions. A library whose module has another name fails with a message such as `library 'rexapu-mine' serves module 'mine', the names must match`.
 
 The build a library reports is logged at info level, one line for each module with its name, its file and the SDK build, or "unknown build" when the library reports none. When loading or starting the modules fails, and the program and the loaded libraries do not all report the same build, the error ends with a line such as `builds: host 0.13.0-dev.g0b78fa33, rexhid 0.13.0-dev.g0b78fa33, rexhid-sdl3 0.13.0-dev.g351bc94d`, where `host` is the program. The error then shows that the install is only partly updated.
 
@@ -361,7 +381,7 @@ A change to an interface itself needs a new version number when it changes a fun
 3. List the interfaces the module cannot run without with `REX_NEEDS` (see [Start Order](#start-order)).
 4. In `Connect`, release what you acquired before you return an error. A module whose `Connect` fails never receives `Disconnect`.
 5. Add `REX_DECLARE_MODULE(ModuleClass)` once in the library.
-6. Build the class into a shared library named after the module. The file name carries the postfix of the SDK build configuration, such as `rexapu-mine` for Release and `rexapu-mined` for Debug (see [Where Modules Load From](#where-modules-load-from)).
+6. Build the class into a shared library named after the module. A library whose module has another name does not load (see [Versions and Builds](#versions-and-builds)). The file name carries the postfix of the SDK build configuration, such as `rexapu-mine` for Release and `rexapu-mined` for Debug (see [Where Modules Load From](#where-modules-load-from)).
 7. Put the library in the folder of your executable.
 8. For a driver module, select the driver with its setting, here `--apu.driver=mine`. The app builds the module name `rexapu-mine` from the system and the driver name (see [Module Names](#module-names)). For any other module, add its name in `App::OnModules`.
 

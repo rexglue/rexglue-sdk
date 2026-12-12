@@ -50,7 +50,8 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
 
   /**
    * Adds a module compiled into the program at the end of the list. A module added after Connect
-   * connects immediately where it is added, and inits too when the group is inited.
+   * connects immediately where it is added, and inits too when the group is inited. It fails there
+   * for a module name it starts after that no connected module has.
    *
    * @param module The module, which must outlive the group.
    * @return Success, or why the module could not connect or init.
@@ -59,13 +60,14 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
 
   /**
    * Adds modules compiled into the program at the end of the list. When the group is connected,
-   * they connect in the order given and then init in that order, with no ordering by needs. At
-   * Connect a module finds only the host interfaces and the modules before it, at Init every
-   * connected module. A failure shuts down and disconnects the batch and everything loaded since,
-   * in reverse, and removes them.
+   * they are ordered among themselves by their needs as Connect orders, connect in that order and
+   * then init in that order. At Connect a module finds only the host interfaces and the modules
+   * before it, at Init every connected module. A failure shuts down and disconnects the batch and
+   * everything loaded since, in reverse, and removes them.
    *
    * @param modules The modules, which must outlive the group.
-   * @return Success, or why a module could not connect or init.
+   * @return Success, why a module could not connect or init, or an error of the order as Connect
+   *         returns.
    */
   [[nodiscard]] Result<void> Add(std::span<IModule* const> modules);
 
@@ -77,9 +79,9 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
    *
    * @param module_name The module name without postfix or extension, such as rexapu-sdl3.
    * @return Success, or an error naming the module when it is missing, exports no module
-   *         symbols, serves no IModule or another version of it, or fails to connect or init. An
-   *         error ends with a line that names the build of the host and of each loaded library
-   *         when they are not all the same.
+   *         symbols, serves no IModule or another version of it, holds a module whose name differs
+   *         from module_name, or fails to connect or init. An error ends with a line that names
+   *         the build of the host and of each loaded library when they are not all the same.
    */
   [[nodiscard]] Result<void> Load(std::string_view module_name);
 
@@ -99,8 +101,8 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
    * connected. The modules above the core then wait for the next Connect, and the group is neither
    * connected nor inited.
    *
-   * @return Success, the error of the first module that failed to connect, or an error that lists
-   *         the modules whose needs form a cycle and the interface each one needs.
+   * @return Success, the error of the first module that failed to connect, or an error of the
+   *         order as Connect returns.
    */
   [[nodiscard]] Result<void> ConnectCore();
 
@@ -124,14 +126,17 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
    * after every unconnected module that serves an interface it requires or inits after, unless the
    * host or a connected module serves that interface. When no unconnected module serves the
    * version it needs, the module goes after every unconnected module that serves the name at
-   * another version. Among the modules whose
-   * needs are met, the earliest added goes first. A required interface that the host and the
-   * earlier modules do not serve fails the module, and the error gives the versions they serve
-   * when they serve the name at another version. A failure disconnects the earlier modules in
-   * reverse.
+   * another version. A module goes after every other unconnected module with a name it starts
+   * after. When no other unconnected module has that name, a connected module must have it. Among
+   * the modules whose needs are met, the earliest added goes first. A required interface that the
+   * host and the earlier modules do not serve fails the module, and the error gives the versions
+   * they serve when they serve the name at another version. A failure disconnects the earlier
+   * modules in reverse.
    *
-   * @return Success, the error of the first module that failed, or an error that lists the
-   *         modules whose needs form a cycle and the interface each one needs.
+   * @return Success, the error of the first module that failed, or an error of the order. That
+   *         error lists the modules whose needs form a cycle with the interface or module name
+   *         each one waits on, or gives a module that starts after itself or after a name no
+   *         module has.
    */
   [[nodiscard]] Result<void> Connect();
 

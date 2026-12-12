@@ -13,10 +13,12 @@
 #include <catch2/benchmark/catch_benchmark.hpp>
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <rex/logging/logger.h>
@@ -68,7 +70,7 @@ class FakeModule final : public rex::Module, public IExample, public IOrder {
       : name_(std::move(name)), events_(events), value_(value) {}
 
   std::string_view GetName() const override { return name_; }
-  rex::ModuleNeeds GetNeeds() const override { return {required, init_after}; }
+  rex::ModuleNeeds GetNeeds() const override { return {required, init_after, after_modules}; }
   std::span<const rex::InterfaceType> GetServedInterfaces() const override {
     static constexpr rex::InterfaceType kExample[] = {IExample::kInterface};
     static constexpr rex::InterfaceType kOrder[] = {IOrder::kInterface};
@@ -125,6 +127,7 @@ class FakeModule final : public rex::Module, public IExample, public IOrder {
   int asked = 0;
   std::vector<rex::InterfaceType> required;
   std::vector<rex::InterfaceType> init_after;
+  std::vector<std::string_view> after_modules;
   /** When not empty, the served list in place of the one serves and serves_order choose. */
   std::vector<rex::InterfaceType> served_types;
   IExample* seen = nullptr;
@@ -613,7 +616,7 @@ REX_TEST_CASE("a module that serves another version of IModule is refused naming
   REQUIRE_FALSE(loaded);
   const std::string& message = loaded.error().message;
   CHECK(message.find("rexmodule-test-othermodule") != std::string::npos);
-  CHECK(message.find(std::format("serves {} version 1, and this host needs version {}",
+  CHECK(message.find(std::format("serves {} version 3, and this host needs version {}",
                                  rex::IModule::kInterface.name,
                                  rex::IModule::kInterface.version)) != std::string::npos);
   CHECK(message.find("builds:") == std::string::npos);
@@ -1221,5 +1224,339 @@ REX_TEST_CASE("module group lookup cost", "[base][module][benchmark]") {
       Catch::Benchmark::keep_memory(group.Find(missing, version));
     }
   };
+  group.Disconnect();
+}
+
+namespace {
+
+/** Records its steps as module "b", which starts after module "a". */
+class AfterA final : public rex::Module {
+ public:
+  explicit AfterA(Events& events) : events_(events) {}
+
+  REX_MODULE_NAME("b")
+  REX_AFTER_MODULE("a")
+
+  rex::Result<void> Connect(rex::IInterfaceFactory&) override {
+    events_.emplace_back("connect b");
+    return {};
+  }
+  void Disconnect() override { events_.emplace_back("disconnect b"); }
+  rex::Result<void> Init() override {
+    events_.emplace_back("init b");
+    return {};
+  }
+  void Shutdown() override { events_.emplace_back("shutdown b"); }
+
+ private:
+  Events& events_;
+};
+
+/** Records its connect as module "c", which starts after modules "a" and "b". */
+class AfterTwo final : public rex::Module {
+ public:
+  explicit AfterTwo(Events& events) : events_(events) {}
+
+  REX_MODULE_NAME("c")
+  REX_AFTER_MODULE("a", "b")
+
+  rex::Result<void> Connect(rex::IInterfaceFactory&) override {
+    events_.emplace_back("connect c");
+    return {};
+  }
+
+ private:
+  Events& events_;
+};
+
+}  // namespace
+
+REX_TEST_CASE("a module starts after the module REX_AFTER_MODULE names and stops before it",
+              "[base][module]") {
+  Events events;
+  AfterA b(events);
+  FakeModule a("a", events);
+  {
+    rex::ModuleGroup group;
+    REQUIRE(group.Add(b));
+    REQUIRE(group.Add(a));
+    REQUIRE(group.Connect());
+    REQUIRE(group.Init());
+    group.Shutdown();
+    group.Disconnect();
+  }
+  const Events expected = {"connect a",  "connect b",  "init a",       "init b",
+                           "shutdown b", "shutdown a", "disconnect b", "disconnect a"};
+  CHECK(events == expected);
+}
+
+REX_TEST_CASE("REX_AFTER_MODULE with two names starts the module after both", "[base][module]") {
+  Events events;
+  AfterTwo c(events);
+  CHECK(std::ranges::equal(c.GetNeeds().after_modules, std::vector<std::string_view>{"a", "b"}));
+  FakeModule b("b", events);
+  FakeModule a("a", events);
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(c));
+  REQUIRE(group.Add(b));
+  REQUIRE(group.Add(a));
+  REQUIRE(group.Connect());
+  const Events expected = {"connect b", "connect a", "connect c"};
+  CHECK(events == expected);
+  group.Disconnect();
+}
+
+REX_TEST_CASE("a module that starts after a name no module has fails Connect", "[base][module]") {
+  Events events;
+  FakeModule a("a", events);
+  a.after_modules = {"missing"};
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  auto connected = group.Connect();
+  REQUIRE_FALSE(connected);
+  CHECK(connected.error().message ==
+        "module 'a' starts after module 'missing', and no module 'missing' is connected");
+  CHECK(events.empty());
+}
+
+REX_TEST_CASE("a module that starts after itself fails Connect", "[base][module]") {
+  Events events;
+  FakeModule a("a", events);
+  a.after_modules = {"a"};
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  auto connected = group.Connect();
+  REQUIRE_FALSE(connected);
+  CHECK(connected.error().message == "module 'a' starts after itself");
+  CHECK(events.empty());
+}
+
+REX_TEST_CASE("a cycle through a module name and an interface names both steps", "[base][module]") {
+  Events events;
+  FakeModule a("a", events);
+  a.serves = true;
+  a.after_modules = {"b"};
+  FakeModule b("b", events);
+  b.required.push_back(IExample::kInterface);
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  REQUIRE(group.Add(b));
+  auto connected = group.Connect();
+  REQUIRE_FALSE(connected);
+  CHECK(connected.error().message ==
+        std::format("the needs of modules 'a', 'b' form a cycle, 'a' starts after module 'b', "
+                    "'b' needs {} version {} from 'a'",
+                    IExample::kInterface.name, IExample::kInterface.version));
+  CHECK(events.empty());
+}
+
+REX_TEST_CASE("a module above core that starts after a core module name connects with no error",
+              "[base][module]") {
+  Events events;
+  FakeModule core("core", events);
+  FakeModule user("user", events);
+  user.after_modules = {"core"};
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(core));
+  REQUIRE(group.ConnectCore());
+  REQUIRE(group.Add(user));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  const Events expected = {"connect core", "connect user", "init core", "init user"};
+  CHECK(events == expected);
+  group.Disconnect();
+}
+
+REX_TEST_CASE("a core module that starts after a module above core fails ConnectCore",
+              "[base][module]") {
+  Events events;
+  FakeModule core("core", events);
+  core.after_modules = {"above"};
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(core));
+  auto connected = group.ConnectCore();
+  REQUIRE_FALSE(connected);
+  CHECK(connected.error().message ==
+        "module 'core' starts after module 'above', and no module 'above' is connected");
+  CHECK(events.empty());
+}
+
+REX_TEST_CASE("an Add into a running group fails for a name no connected module has",
+              "[base][module]") {
+  Events events;
+  FakeModule a("a", events);
+  FakeModule late("late", events);
+  late.after_modules = {"missing"};
+  FakeModule after_a("after_a", events);
+  after_a.after_modules = {"a"};
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  auto added = group.Add(late);
+  REQUIRE_FALSE(added);
+  CHECK(added.error().message ==
+        "module 'late' starts after module 'missing', and no module 'missing' is connected");
+  REQUIRE(group.Add(after_a));
+  const Events expected = {"connect a", "init a", "connect after_a", "init after_a"};
+  CHECK(events == expected);
+  group.Disconnect();
+}
+
+REX_TEST_CASE("a Load fails for a name no module has, at Connect and in a running group",
+              "[base][module]") {
+  {
+    rex::ModuleGroup group;
+    REQUIRE(group.Load("rexmodule-test-aftermissing"));
+    auto connected = group.Connect();
+    REQUIRE_FALSE(connected);
+    CHECK(connected.error().message ==
+          "module 'rexmodule-test-aftermissing' starts after module 'rexmodule-test-missing', and "
+          "no module 'rexmodule-test-missing' is connected");
+  }
+  rex::ModuleGroup group;
+  REQUIRE(group.Load("rexmodule-test-good"));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  auto loaded = group.Load("rexmodule-test-aftermissing");
+  REQUIRE_FALSE(loaded);
+  CHECK(loaded.error().message ==
+        "module 'rexmodule-test-aftermissing' starts after module 'rexmodule-test-missing', and no "
+        "module 'rexmodule-test-missing' is connected");
+}
+
+REX_TEST_CASE("a Load of a library whose module has another name fails", "[base][module]") {
+  rex::ModuleGroup group;
+  auto loaded = group.Load("rexmodule-test-othername");
+  REQUIRE_FALSE(loaded);
+  CHECK(loaded.error().message ==
+        "library 'rexmodule-test-othername' serves module 'versioned', the names must match");
+  CHECK(group.GetModuleCount() == 0);
+}
+
+REX_TEST_CASE("a module that starts after its own name starts after another module of that name",
+              "[base][module]") {
+  Events events;
+  FakeModule user("x", events);
+  user.after_modules = {"x"};
+  FakeModule other("x", events);
+  other.serves = true;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(user));
+  REQUIRE(group.Add(other));
+  REQUIRE(group.Connect());
+  const Events expected = {"connect x", "connect x"};
+  CHECK(events == expected);
+  CHECK(user.seen == static_cast<IExample*>(&other));
+  group.Disconnect();
+}
+
+REX_TEST_CASE("a module starts after a waiting module of a name a connected module also has",
+              "[base][module]") {
+  Events events;
+  FakeModule core("a", events);
+  FakeModule user("user", events);
+  user.after_modules = {"a"};
+  FakeModule waiting("a", events);
+  waiting.serves = true;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(core));
+  REQUIRE(group.ConnectCore());
+  REQUIRE(group.Add(user));
+  REQUIRE(group.Add(waiting));
+  REQUIRE(group.Connect());
+  const Events expected = {"connect a", "connect a", "connect user"};
+  CHECK(events == expected);
+  CHECK(user.seen == static_cast<IExample*>(&waiting));
+  group.Disconnect();
+}
+
+REX_TEST_CASE(
+    "an Add of several modules into a running group starts them in the order of their "
+    "names",
+    "[base][module]") {
+  Events events;
+  FakeModule base("base", events);
+  FakeModule b("b", events);
+  b.after_modules = {"a"};
+  FakeModule a("a", events);
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(base));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  const std::array<rex::IModule*, 2> batch = {&b, &a};
+  REQUIRE(group.Add(batch));
+  const Events expected = {"connect base", "init base", "connect a",
+                           "connect b",    "init a",    "init b"};
+  CHECK(events == expected);
+  group.Shutdown();
+  group.Disconnect();
+}
+
+REX_TEST_CASE("an Add of several modules into a running group fails for a name no module has",
+              "[base][module]") {
+  Events events;
+  FakeModule base("base", events);
+  FakeModule a("a", events);
+  FakeModule late("late", events);
+  late.after_modules = {"missing"};
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(base));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  const std::array<rex::IModule*, 2> batch = {&a, &late};
+  auto added = group.Add(batch);
+  REQUIRE_FALSE(added);
+  CHECK(added.error().message ==
+        "module 'late' starts after module 'missing', and no module 'missing' is connected");
+  CHECK(group.GetModuleCount() == 1);
+  const Events expected = {"connect base", "init base"};
+  CHECK(events == expected);
+  group.Shutdown();
+  group.Disconnect();
+}
+
+namespace {
+
+/** Module "adder", which adds a module from its Init while it joins a running group. */
+class AddsOnInit final : public rex::Module {
+ public:
+  AddsOnInit(rex::ModuleGroup& group, rex::IModule& added) : group_(group), added_(added) {}
+
+  REX_MODULE_NAME("adder")
+
+  rex::Result<void> Init() override {
+    add_result = group_.Add(added_);
+    return {};
+  }
+
+  rex::Result<void> add_result;
+
+ private:
+  rex::ModuleGroup& group_;
+  rex::IModule& added_;
+};
+
+}  // namespace
+
+REX_TEST_CASE("a module that starts after a module still joining a running group fails its Add",
+              "[base][module]") {
+  Events events;
+  FakeModule base("base", events);
+  FakeModule user("user", events);
+  user.after_modules = {"adder"};
+  rex::ModuleGroup group;
+  AddsOnInit adder(group, user);
+  REQUIRE(group.Add(base));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  REQUIRE(group.Add(adder));
+  REQUIRE_FALSE(adder.add_result);
+  CHECK(adder.add_result.error().message ==
+        "module 'user' starts after module 'adder', and no module 'adder' is connected");
+  REQUIRE(group.Add(user));
+  const Events expected = {"connect base", "init base", "connect user", "init user"};
+  CHECK(events == expected);
+  group.Shutdown();
   group.Disconnect();
 }

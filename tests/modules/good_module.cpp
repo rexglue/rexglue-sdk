@@ -17,7 +17,7 @@ using rex::test::ITestService;
 
 class GoodModule final : public rex::Module, public ITestService {
  public:
-  REX_MODULE_NAME("good")
+  REX_MODULE_NAME("rexmodule-test-good")
   REX_SERVES(ITestService)
 
   int GetValue() const override { return 42; }

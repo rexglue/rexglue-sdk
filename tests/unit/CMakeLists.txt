@@ -538,6 +538,8 @@ add_dependencies(
   rexmodule-test-unknownbuild
   rexmodule-test-needsnewer
   rexmodule-test-othermodule
+  rexmodule-test-othername
+  rexmodule-test-aftermissing
 )
 if (WIN32)
   add_dependencies(unit_tests rexhid-xinput)

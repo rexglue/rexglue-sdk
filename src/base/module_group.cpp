@@ -86,10 +86,14 @@ IInterface* Ask(Entry& entry, const InterfaceType& listed) {
   return entry.module->QueryInterface(listed.name, listed.version);
 }
 
-/** A need of a module waiting for Connect on another waiting module that serves the interface. */
+/**
+ * A need of a module waiting for Connect on another waiting module, which serves the interface or
+ * has the name the module starts after.
+ */
 struct Wait {
-  size_t server; /**< The position of the serving module among the waiting modules. */
-  InterfaceType type;
+  size_t server;           /**< The position of the other module among the waiting modules. */
+  InterfaceType type;      /**< The interface, with a null name for a wait on a module name. */
+  std::string_view module; /**< The module name the module starts after, empty for an interface. */
   bool required; /**< True for a required interface, false for one the module inits after. */
 };
 
@@ -123,11 +127,15 @@ std::string CycleText(std::span<const std::string> labels, std::span<const std::
   for (size_t i = first; i < path.size(); ++i) {
     names += std::format("{}'{}'", i == first ? "" : ", ", labels[path[i]]);
     const Wait& step = *steps[i];
-    needs += step.required
-                 ? std::format(", '{}' needs {} version {} from '{}'", labels[path[i]],
-                               step.type.name, step.type.version, labels[step.server])
-                 : std::format(", '{}' starts after '{}' for {} version {}", labels[path[i]],
-                               labels[step.server], step.type.name, step.type.version);
+    if (!step.module.empty()) {
+      needs += std::format(", '{}' starts after module '{}'", labels[path[i]], step.module);
+    } else if (step.required) {
+      needs += std::format(", '{}' needs {} version {} from '{}'", labels[path[i]], step.type.name,
+                           step.type.version, labels[step.server]);
+    } else {
+      needs += std::format(", '{}' starts after '{}' for {} version {}", labels[path[i]],
+                           labels[step.server], step.type.name, step.type.version);
+    }
   }
   return std::format("the needs of modules {} form a cycle{}", names, needs);
 }
@@ -497,12 +505,47 @@ struct ModuleGroup::State {
     return message + "\nbuilds: " + BuildsText(builds);
   }
 
+  /** True when a connected module that no lookup skips has the name. */
+  bool IsModuleConnected(std::string_view name) const {
+    return std::ranges::any_of(entries, [&](const std::unique_ptr<Entry>& entry) {
+      return entry->connected && !entry->hidden && entry->label == name;
+    });
+  }
+
+  /**
+   * Checks a name the entry starts after against the connected modules.
+   *
+   * @param entry The module that starts after the name.
+   * @param name A name no other waiting module has.
+   * @return Success when a connected module has the name, or an error that names a module that
+   *         starts after itself or a name no connected module has.
+   */
+  Result<void> CheckAfterConnected(const Entry& entry, std::string_view name) const {
+    if (IsModuleConnected(name)) {
+      return Ok();
+    }
+    if (name == entry.label) {
+      return Err(ErrorCategory::kModule,
+                 WithBuilds(std::format("module '{}' starts after itself", entry.label)));
+    }
+    return Err(ErrorCategory::kModule,
+               WithBuilds(std::format("module '{}' starts after module '{}', and no module '{}' "
+                                      "is connected",
+                                      entry.label, name, name)));
+  }
+
   Result<void> ConnectEntry(size_t index) {
     Entry& entry = *entries[index];
+    const ModuleNeeds needs = entry.module->GetNeeds();
+    for (std::string_view name : needs.after_modules) {
+      if (auto found = CheckAfterConnected(entry, name); !found) {
+        return found;
+      }
+    }
     auto prefix_owner = std::make_unique<Prefix>(*this, entry);
     Prefix& prefix = *prefix_owner;
     entry.factory = std::move(prefix_owner);
-    for (const InterfaceType& required : entry.module->GetNeeds().required) {
+    for (const InterfaceType& required : needs.required) {
       if (prefix.Search(required.name, required.version)) {
         continue;
       }
@@ -585,10 +628,13 @@ struct ModuleGroup::State {
    * Orders the modules that wait for Connect by their needs. A module goes after every waiting
    * module that serves an interface it needs, unless the host or a connected module serves that
    * interface. When no waiting module serves the version it needs, the module goes after every
-   * waiting module that serves the name at another version. Among the modules whose needs are met,
-   * the earliest added goes first.
+   * waiting module that serves the name at another version. A module goes after every other
+   * waiting module with a name it starts after. When no other waiting module has that name, a
+   * connected module must have it. Among the modules whose needs are met, the earliest added goes
+   * first.
    *
-   * @return Success, or an error that lists the modules of a cycle and the interface of each step.
+   * @return Success, or an error that lists the modules of a cycle and the need of each step, that
+   *         names a module that starts after itself, or that names a module no module has.
    */
   Result<void> SortPending() {
     std::vector<size_t> slots;
@@ -613,7 +659,20 @@ struct ModuleGroup::State {
             servers = FindWaitingServers(slots, user, type, false);
           }
           for (size_t server : servers) {
-            waits[user].push_back({server, type, required});
+            waits[user].push_back({server, type, {}, required});
+          }
+        }
+      }
+      for (std::string_view name : needs.after_modules) {
+        const size_t before = waits[user].size();
+        for (size_t server = 0; server < count; ++server) {
+          if (server != user && entries[slots[server]]->label == name) {
+            waits[user].push_back({server, {}, name, false});
+          }
+        }
+        if (waits[user].size() == before) {
+          if (auto found = CheckAfterConnected(*entries[slots[user]], name); !found) {
+            return found;
           }
         }
       }
@@ -714,6 +773,9 @@ struct ModuleGroup::State {
       ::rex::detail::ForgetAppInterfaces();
       return failure;
     };
+    if (Result<void> sorted = SortPending(); !sorted) {
+      return fail(std::move(sorted));
+    }
     for (size_t i = first; i < last; ++i) {
       if (Result<void> connected_entry = ConnectEntry(i); !connected_entry) {
         return fail(std::move(connected_entry));
@@ -949,6 +1011,13 @@ Result<void> ModuleGroup::Load(std::string_view module_name) {
                state_->WithBuilds(
                    std::format("module '{}' returned no {}", module_name, IModule::kInterface.name),
                    entry.get()));
+  }
+  if (entry->module->GetName() != module_name) {
+    return Err(
+        ErrorCategory::kModule,
+        state_->WithBuilds(std::format("library '{}' serves module '{}', the names must match",
+                                       module_name, entry->module->GetName()),
+                           entry.get()));
   }
   REXLOG_INFO(
       "module '{}' loaded from '{}', SDK build {}", module_name, rex::string::PathToUTF8(file),
