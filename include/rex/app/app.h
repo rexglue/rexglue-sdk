@@ -225,9 +225,11 @@ class REX_APP_API App : public SettingOwner {
   [[nodiscard]] virtual Result<i32> OnToolAction(const CLIActionHit& hit);
 
   /**
-   * Init, before any module loads. Edits the module libraries rex::Init loads above core, in
-   * order. The default is rexhid, rexapu, rexui and rexgpu. The core libraries rexfilesystem,
-   * rexxam, rexxbdm and rexkernel load once for the process and are not in the list.
+   * Init, before any module loads. Edits the module libraries rex::Init loads above core. The
+   * needs of the modules (IModule::GetNeeds) set their start order, and modules with no need
+   * between them start in list order. The default is rexhid, rexapu, rexui and rexgpu. The core
+   * libraries rexfilesystem, rexxam, rexxbdm and rexkernel load once for the process and are not
+   * in the list.
    *
    * @param modules The library names. The driver plugins load after them.
    */
@@ -236,14 +238,17 @@ class REX_APP_API App : public SettingOwner {
   /**
    * Init, before any module loads. Register modules compiled into the program that replace a core
    * library of the same name and stay loaded across a reload. The modules must outlive every run
-   * and must be the same each run.
+   * and must be the same each run. The needs of the modules (IModule::GetNeeds) set their start
+   * order, and modules with no need between them start in list order.
    *
    * @param modules Where to add them. The app does not destroy them.
    */
   virtual void OnRegisterCoreModules(std::vector<IModule*>& modules);
 
   /**
-   * Init, before modules connect. Register modules compiled into the program here.
+   * Init, before modules connect. Register modules compiled into the program here. The needs of
+   * the modules (IModule::GetNeeds) set their start order, and modules with no need between them
+   * start in list order.
    *
    * @param modules Where to add them. The app does not destroy them.
    */

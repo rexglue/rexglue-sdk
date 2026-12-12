@@ -22,21 +22,32 @@ namespace rex {
 
 struct Config {
   /**
-   * The core modules, in order, such as rexfilesystem. They stay loaded, connected and inited until
-   * Shutdown and load once, before code_modules. A core code module with the same name takes the
-   * place of the library. A later Init after UnloadToCore lists the same names.
+   * The core modules, such as rexfilesystem. They stay loaded, connected and inited until Shutdown
+   * and load once, before code_modules. The needs of the modules (IModule::GetNeeds) set their
+   * start order, and modules with no need between them start in list order. A core code module
+   * with the same name takes the place of the library. A later Init after UnloadToCore lists the
+   * same names.
    */
   std::vector<std::string> core_modules;
   /**
    * Modules compiled into the program that stay loaded, connected and inited until Shutdown. One
    * named in core_modules takes that position. The others go before the first core module. The
    * modules must outlive the process run, and a later Init after UnloadToCore lists the same
-   * modules.
+   * modules. The needs of the modules (IModule::GetNeeds) set their start order, and modules with
+   * no need between them start in list order.
    */
   std::vector<IModule*> core_code_modules;
-  /** The module libraries to load after the core modules, in order, such as rexhid. */
+  /**
+   * The module libraries to load after the core modules, such as rexhid. The needs of the modules
+   * (IModule::GetNeeds) set their start order, and modules with no need between them start in list
+   * order.
+   */
   std::vector<std::string> modules;
-  /** Modules compiled into the program. They go after the core modules and before the libraries. */
+  /**
+   * Modules compiled into the program. They go after the core modules and before the libraries.
+   * The needs of the modules (IModule::GetNeeds) set their start order, and modules with no need
+   * between them start in list order.
+   */
   std::vector<IModule*> code_modules;
   /**
    * Runs after every listed module connects and before any module inits. Returns the plugin
