@@ -219,6 +219,27 @@ std::vector<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
                 list_ec.message());
   }
 
+  std::vector<FolderContent> folders;
+  {
+    std::lock_guard lock(mutex_);
+    folders = folder_contents_;
+  }
+  for (const FolderContent& content : folders) {
+    const std::string file_name = content.data.GetFileName();
+    const bool listed = std::ranges::any_of(result, [&file_name](const auto& entry) {
+      return rex::string::utf8_equal_case(entry.GetFileName(), file_name);
+    });
+    if (!(content.data.content_type == content_type) ||
+        static_cast<u32>(content.data.title_id) != title_id || listed ||
+        !IsContentEnabled(title_id, content_type, file_name)) {
+      continue;
+    }
+    kernel::XCONTENT_AGGREGATE_DATA content_data = content.data;
+    content_data.device_id = device_id;
+    content_data.xuid = xuid;
+    result.emplace_back(content_data);
+  }
+
   return result;
 }
 
@@ -230,6 +251,10 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
     if (ec) {
       REXSYS_WARN("content package '{}' is not checked, {}", rex::string::PathToUTF8(package_path),
                   ec.message());
+    }
+    if (const std::optional<std::filesystem::path> folder = FindFolderContent(data)) {
+      return std::make_unique<ContentPackage>(title_.file_system, ++device_count_, root_name, data,
+                                              *folder);
     }
     return nullptr;
   }
@@ -261,9 +286,10 @@ bool ContentManager::HasContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA&
   if (ec) {
     REXSYS_WARN("content package '{}' is not checked, {}", rex::string::PathToUTF8(path),
                 ec.message());
-    return false;
+  } else if (found) {
+    return true;
   }
-  return found;
+  return FindFolderContent(data).has_value();
 }
 
 Result<void> ContentManager::WriteContentHeaderFile(u64 xuid, kernel::XCONTENT_AGGREGATE_DATA data,
@@ -377,8 +403,8 @@ Result<u32> ContentManager::OpenContent(const std::string_view root_name, u64 xu
       data.title_id == kernel::kRunningTitleID ? GetTitleID() : static_cast<u32>(data.title_id);
   auto package_path = ResolvePackagePath(xuid, data);
   std::error_code ec;
-  if (!std::filesystem::exists(package_path, ec) ||
-      !IsContentEnabled(title_id, data.content_type, data.GetFileName())) {
+  if (!IsContentEnabled(title_id, data.content_type, data.GetFileName()) ||
+      (!std::filesystem::exists(package_path, ec) && !FindFolderContent(data))) {
     return Err<u32>(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
   }
   auto package = ResolvePackage(root_name, xuid, data);
