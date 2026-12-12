@@ -170,6 +170,13 @@ set_source_files_properties(${REXGLUE_IMGUI_SOURCES} PROPERTIES COMPILE_OPTIONS 
 target_compile_definitions(rexbase PUBLIC "IMGUI_USER_CONFIG=\"rex/ui/imgui_config.h\"")
 target_include_directories(rexbase PUBLIC $<BUILD_INTERFACE:${REXGLUE_IMGUI_DIR}>)
 target_include_directories(rexbase SYSTEM PRIVATE ${REXGLUE_ROOT}/thirdparty/stb)
+target_sources(rexbase PRIVATE $<TARGET_OBJECTS:zstd-decompress>)
+target_include_directories(
+  rexbase SYSTEM PRIVATE $<TARGET_PROPERTY:zstd-decompress,INTERFACE_INCLUDE_DIRECTORIES>
+)
+target_compile_definitions(
+  rexbase PRIVATE $<TARGET_PROPERTY:zstd-decompress,INTERFACE_COMPILE_DEFINITIONS>
+)
 
 target_include_directories(
   rexbase PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/thirdparty

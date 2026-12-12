@@ -267,6 +267,8 @@ install(FILES thirdparty/xxHash/LICENSE DESTINATION ${_licenses}/xxHash)
 install(FILES thirdparty/imgui/LICENSE.txt DESTINATION ${_licenses}/imgui)
 install(FILES thirdparty/cli11/LICENSE DESTINATION ${_licenses}/cli11)
 install(FILES thirdparty/sdl3/LICENSE.txt DESTINATION ${_licenses}/SDL3)
+install(FILES thirdparty/zstd/LICENSE DESTINATION ${_licenses}/zstd)
+install(FILES thirdparty/smol-v/license.txt DESTINATION ${_licenses}/smol-v)
 if (NOT WIN32 OR MINGW)
   # SDL installs a second copy of its license under the data folder here. The copy above is the
   # one the install keeps.
