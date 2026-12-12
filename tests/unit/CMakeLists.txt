@@ -51,6 +51,11 @@ add_executable(
   gpu/tessellation_glsl_test.cpp
   gpu/xenos_counters_test.cpp
   gpu/gpu_timestamp_ring_test.cpp
+  gpu/vulkan_texture_descriptor_reuse_test.cpp
+  gpu/vulkan_constant_buffer_binding_test.cpp
+  gpu/vulkan_shared_memory_descriptor_test.cpp
+  gpu/vulkan_sampler_memo_test.cpp
+  gpu/vulkan_binding_benchmark_test.cpp
   kernel/be_ptr_test.cpp
   kernel/exit_title_test.cpp
   kernel/xam_input_test.cpp

@@ -30,6 +30,7 @@
 #include <rex/utility.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/vulkan/constant_buffer_binding.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
@@ -38,6 +39,7 @@
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include "gpu/xenos/vulkan/texture_cache.h"
+#include "gpu/xenos/vulkan/texture_descriptor_reuse.h"
 #include <rex/xenos/state.h>
 #include <rex/hash.h>
 #include "gpu/xenos/host/vulkan/linked_type_descriptor_set_allocator.h"
@@ -590,7 +592,7 @@ class VulkanCommandProcessor : public CommandProcessor {
       pipeline_layouts_;
 
   static constexpr u32 kLinkedTypeDescriptorPoolSetCount = 32768;
-  static const VkDescriptorPoolSize kDescriptorPoolSizeUniformBuffer;
+  static const VkDescriptorPoolSize kDescriptorPoolSizeUniformBufferDynamic;
   static const VkDescriptorPoolSize kDescriptorPoolSizeStorageBuffer;
   static const VkDescriptorPoolSize kDescriptorPoolSizeTextures[2];
   gpu::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_uniform_buffer_;
@@ -771,6 +773,8 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   std::vector<std::pair<VulkanTextureCache::SamplerParameters, VkSampler>> current_samplers_vertex_;
   std::vector<std::pair<VulkanTextureCache::SamplerParameters, VkSampler>> current_samplers_pixel_;
+  /** Submission in which each stage's samplers were last obtained, 0 = vertex, 1 = pixel. */
+  u64 current_samplers_submission_[2] = {};
 
   /** VK_NULL_HANDLE with dynamic rendering, where in_render_pass_ is still true. */
   VkRenderPass current_render_pass_;
@@ -790,13 +794,16 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkPipeline current_external_compute_pipeline_;
 
   const PipelineLayout* current_guest_graphics_pipeline_layout_;
+  /** Page and size of each constant buffer, the offsets are in constant_bindings_. */
   VkDescriptorBufferInfo
       current_constant_buffer_infos_[SPIRVShaderTranslator::kConstantBufferCount];
   /** Mask of constant buffers with up to date data that current_constant_buffer_infos_ cover. */
   u32 current_constant_buffers_up_to_date_;
+  /** Dynamic offsets of the constant buffers and the buffers and sizes the set was written with. */
+  DynamicConstantBindings<VkBuffer, SPIRVShaderTranslator::kConstantBufferCount> constant_bindings_;
   VkDescriptorSet current_graphics_descriptor_sets_[SPIRVShaderTranslator::kDescriptorSetCount];
   /** Mask of sets in current_graphics_descriptor_sets_ that point to up to date data. */
-  u32 current_graphics_descriptor_set_values_up_to_date_;
+  u32 current_graphics_descriptor_set_values_up_to_date_ = 0;
   /**
    * Mask of sets bound to the command buffer. A pipeline layout change keeps only the low bits of
    * unchanged set layouts. May differ from current_graphics_descriptor_set_values_up_to_date_ and
@@ -809,6 +816,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   static_assert(SPIRVShaderTranslator::kDescriptorSetCount <=
                     sizeof(current_graphics_descriptor_sets_bound_up_to_date_) * CHAR_BIT,
                 "Bit fields storing descriptor set validity must be large enough");
+  /** Infos of the texture sets written in this submission, 0 = vertex, 1 = pixel. */
+  KeptTextureDescriptors<VkDescriptorImageInfo> kept_texture_descriptors_[2];
 
   u64 current_float_constant_map_vertex_[4];
   u64 current_float_constant_map_pixel_[4];

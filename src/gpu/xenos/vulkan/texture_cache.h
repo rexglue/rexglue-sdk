@@ -96,6 +96,12 @@ class VulkanTextureCache final : public TextureCache {
   SamplerParameters GetSamplerParameters(const VulkanShader::SamplerBinding& binding) const;
 
   /**
+   * A kStorageBufferCompute set over all of shared memory, or VK_NULL_HANDLE if the device cannot
+   * bind it whole.
+   */
+  VkDescriptorSet GetSharedMemoryDescriptorSet() const { return shared_memory_descriptor_set_; }
+
+  /**
    * Returns the sampler and updates its last usage submission index, or VK_NULL_HANDLE on overflow
    * or on failure to create it. Needs an open submission and must run once per submission for every
    * used sampler.
@@ -375,6 +381,9 @@ class VulkanTextureCache final : public TextureCache {
   std::pair<const SamplerParameters, Sampler>* sampler_used_first_ = nullptr;
   std::pair<const SamplerParameters, Sampler>* sampler_used_last_ = nullptr;
   u32 custom_border_color_sampler_count_ = 0;
+
+  VkDescriptorPool shared_memory_descriptor_pool_ = VK_NULL_HANDLE;
+  VkDescriptorSet shared_memory_descriptor_set_ = VK_NULL_HANDLE;
 
   VkBuffer scaled_resolve_buffer_ = VK_NULL_HANDLE;
   u64 scaled_resolve_buffer_size_ = 0;
