@@ -46,8 +46,7 @@ rex::Result<void> RunInit(const std::filesystem::path& root, bool force,
   ctx.overwrite_existing = force;
   rexglue::cli::DeferredAction pending;
   rexglue::cli::RegisterInit(app, ctx, pending);
-  Parse(app, {"init", "--project-name", name, "--project-root", root.string(), "--xex-path",
-              (root / "default.xex").string()});
+  Parse(app, {"init", "--project-name", name, "--project-root", root.string()});
   rexglue::ui::Init({.tty = false, .color = false});
   rex::Result<void> result = pending();
   rexglue::ui::Shutdown();
@@ -82,6 +81,50 @@ REX_TEST_CASE("init module appends a module to an existing manifest", "[rexglue]
   const std::string text = ReadText(manifest);
   CHECK(text.find("[[modules]]") != std::string::npos);
   CHECK(text.find("a.xex") != std::string::npos);
+}
+
+REX_TEST_CASE("init subcommands find a project manifest from a subdirectory", "[rexglue][init]") {
+  rex::test::TempFolder root("rexglue_init_discovery_");
+  const auto manifest = root.path / "demo_manifest.toml";
+  WriteText(manifest,
+            "[project]\nname = \"demo\"\n[entrypoint]\nfile_path = \"assets/campaign.xex\"\n"
+            "out_directory_path = \"generated\"\n");
+  WriteText(root.path / "assets" / "plugin.xex", "");
+  const auto subdirectory = root.path / "src";
+  std::filesystem::create_directory(subdirectory);
+  const auto original = std::filesystem::current_path();
+  rex::ScopeGuard restore_directory([&] {
+    std::error_code ec;
+    std::filesystem::current_path(original, ec);
+  });
+  std::filesystem::current_path(subdirectory);
+
+  CLI::App app;
+  app.require_subcommand(1);
+  const rexglue::cli::CLIContext ctx;
+  rexglue::cli::DeferredAction pending;
+  rexglue::cli::RegisterInit(app, ctx, pending);
+
+  SECTION("module stores the DLL path relative to the manifest") {
+    Parse(app, {"init", "module", "--xex-path", "../assets/plugin.xex", "--guest-path",
+                "plugin.xex"});
+    REQUIRE(pending);
+    rexglue::ui::Init({.tty = false, .color = false});
+    const auto result = pending();
+    rexglue::ui::Shutdown();
+    REQUIRE(result);
+    CHECK(ReadText(manifest).find("file_path = \"assets/plugin.xex\"") != std::string::npos);
+  }
+
+  SECTION("achievements resolves the entrypoint relative to the manifest") {
+    Parse(app, {"init", "achievements", "--output-dir", "metadata"});
+    REQUIRE(pending);
+    const auto result = pending();
+    REQUIRE_FALSE(result);
+    const auto expected = std::filesystem::current_path().parent_path() / "assets" / "campaign.xex";
+    CHECK(result.error().message == "XEX not found: " + expected.string());
+    CHECK_FALSE(std::filesystem::exists(subdirectory / "metadata"));
+  }
 }
 
 REX_TEST_CASE("init keeps the case of the host file paths in the manifest", "[rexglue][init]") {
@@ -122,7 +165,6 @@ REX_TEST_CASE("init without a project name reports it as required", "[rexglue][i
 
 REX_TEST_CASE("init writes the host hooks source once", "[rexglue][init]") {
   rex::test::TempFolder root("rexglue_init_hooks_");
-  WriteText(root.path / "default.xex", "");
   REQUIRE(RunInit(root.path, false));
   const std::filesystem::path hooks = root.path / "src" / "demo_hooks.cpp";
   REQUIRE(std::filesystem::exists(hooks));
@@ -134,7 +176,6 @@ REX_TEST_CASE("init writes the host hooks source once", "[rexglue][init]") {
 
 REX_TEST_CASE("init splits the host code into an object library", "[rexglue][init]") {
   rex::test::TempFolder root("rexglue_init_split_");
-  WriteText(root.path / "default.xex", "");
   REQUIRE(RunInit(root.path, false));
   const std::string text = ReadText(root.path / "CMakeLists.txt");
   CHECK(text.find("add_library(demo_common OBJECT") != std::string::npos);
@@ -147,7 +188,6 @@ REX_TEST_CASE("init splits the host code into an object library", "[rexglue][ini
 
 REX_TEST_CASE("init writes a main that uses the title app", "[rexglue][init]") {
   rex::test::TempFolder root("rexglue_init_main_");
-  WriteText(root.path / "default.xex", "");
   REQUIRE(RunInit(root.path, false));
   const std::string text = ReadText(root.path / "src" / "main.cpp");
   CHECK(text.find("#include <rex/app/title_app.h>") != std::string::npos);
@@ -160,7 +200,6 @@ REX_TEST_CASE("init writes a main that uses the title app", "[rexglue][init]") {
 
 REX_TEST_CASE("init writes one multi config preset per platform", "[rexglue][init]") {
   rex::test::TempFolder root("rexglue_init_presets_");
-  WriteText(root.path / "default.xex", "");
   REQUIRE(RunInit(root.path, false));
   const auto presets = nlohmann::json::parse(ReadText(root.path / "CMakePresets.json"));
   std::set<std::string> configure;
@@ -196,7 +235,6 @@ REX_TEST_CASE("init writes one multi config preset per platform", "[rexglue][ini
 REX_TEST_CASE("init writes no generated CMake file and sets the project up from the package",
               "[rexglue][init]") {
   rex::test::TempFolder root("rexglue_init_once_");
-  WriteText(root.path / "default.xex", "");
   REQUIRE(RunInit(root.path, false));
   CHECK_FALSE(std::filesystem::exists(root.path / "generated" / "rexglue.cmake"));
   const std::string text = ReadText(root.path / "CMakeLists.txt");
@@ -208,9 +246,19 @@ REX_TEST_CASE("init writes no generated CMake file and sets the project up from 
   CHECK(text.find("rexglue_project(demo OUTPUT_DIR generated/default)") != std::string::npos);
 }
 
+REX_TEST_CASE("init records the default entrypoint before the game files exist", "[rexglue][init]") {
+  rex::test::TempFolder root("rexglue_init_scaffold_");
+  const auto project = root.path / "demo";
+  REQUIRE(RunInit(project, false));
+  const std::string manifest = ReadText(project / "demo_manifest.toml");
+  CHECK(manifest.find("game_root = \"assets\"") != std::string::npos);
+  CHECK(manifest.find("file_path = \"assets/default.xex\"") != std::string::npos);
+  CHECK(manifest.find("out_directory_path = \"generated/default\"") != std::string::npos);
+  CHECK_FALSE(std::filesystem::exists(project / "assets" / "default.xex"));
+}
+
 REX_TEST_CASE("init keeps the underscores of the project name", "[rexglue][init][case]") {
   rex::test::TempFolder root("rexglue_init_name_");
-  WriteText(root.path / "default.xex", "");
   REQUIRE(RunInit(root.path, false, "my_game_2"));
   CHECK(std::filesystem::exists(root.path / "src" / "my_game_2_hooks.cpp"));
   const std::string text = ReadText(root.path / "CMakeLists.txt");
@@ -223,7 +271,6 @@ REX_TEST_CASE("init rejects a project name the manifest loader would refuse",
               "[rexglue][init][case]") {
   for (const char* name : {"my-game", "my game", "9lives", "_game"}) {
     rex::test::TempFolder root("rexglue_init_bad_name_");
-    WriteText(root.path / "default.xex", "");
     const auto result = RunInit(root.path, false, name);
     CHECK_FALSE(result);
     CHECK_FALSE(std::filesystem::exists(root.path / "CMakeLists.txt"));
@@ -232,7 +279,6 @@ REX_TEST_CASE("init rejects a project name the manifest loader would refuse",
 
 REX_TEST_CASE("init names the character it rejects in the project name", "[rexglue][init][case]") {
   rex::test::TempFolder root("rexglue_init_bad_char_");
-  WriteText(root.path / "default.xex", "");
   const auto result = RunInit(root.path, false, "my-game");
   REQUIRE_FALSE(result);
   const std::string text = result.error().GetDescription();

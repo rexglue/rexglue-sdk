@@ -9,7 +9,7 @@ rexglue [global options] <command> [options]
 | Command | Purpose |
 |---|---|
 | [`codegen`](#codegen) | Writes the C++ for a project. The project build runs it. |
-| [`init`](#init) | Creates a project from an entrypoint XEX. |
+| [`init`](#init) | Creates a project template. |
 | [`init module`](#init-module) | Adds a DLL module to a project. |
 | [`init achievements`](#init-achievements) | Writes the achievements of a XEX to a TOML file. |
 | [`list shim`](#list-shim) | Lists the routines that the `[shim]` table accepts. |
@@ -115,19 +115,19 @@ The limits bound the analysis passes and the size of the output files.
 
 ## `init`
 
-Creates a project from an entrypoint XEX.
+Creates a project template. You can add the entrypoint XEX after generating the template and before building.
 
 ```
-rexglue init --project-name NAME --xex-path PATH [options]
+rexglue init --project-name NAME [--project-root PATH] [options]
 ```
 
 | Option | Meaning |
 |---|---|
 | `--project-name NAME` | Required. Sets `[project].name`. The name starts with a letter and contains only letters, digits and `_`. |
-| `--xex-path PATH` | Required. Points to the entrypoint XEX, which must be inside the game root. |
-| `--game-root PATH` | Sets the game assets folder. The default is the XEX folder. |
+| `--xex-path PATH` | Points to an existing entrypoint XEX inside the game root. If omitted, the manifest uses `assets/default.xex` in the project or `default.xex` in an explicit game root. The default file can be added later. |
+| `--game-root PATH` | Sets an existing game assets folder. The default is the explicit XEX's folder or the project's `assets` folder. |
 | `--project-root PATH` | Sets the folder to create the project in. The default is the current directory. |
-| `--scan-dll` | Scans the game root and its subfolders for `.dll` files and adds each one as a `[[modules]]` entry. |
+| `--scan-dll` | Requires an existing game root. Scans it and its subfolders for `.dll` files and adds each one as a `[[modules]]` entry. |
 | `--template-dir PATH` | Points to a folder of `.inja` template files. A file replaces the built in template with the same path, such as `init/manifest_module.inja`, for the files that `init` writes. For codegen, set `template_dir` in the manifest. |
 
 The manifest holds the XEX, the game root and each DLL as paths relative to the project folder. When one of them has no relative path, such as a file on another disk, `init` fails with an error that gives the file and the project folder, and writes nothing.
@@ -164,16 +164,16 @@ The presets contain no paths from your machine, and the same project builds on a
 Adds a DLL module to an existing manifest.
 
 ```
-rexglue init module --project-root PATH --xex-path PATH --guest-path PATH
+rexglue init module --xex-path PATH --guest-path PATH [--project-root PATH]
 ```
 
 | Option | Meaning |
 |---|---|
-| `--project-root PATH` | Required. Points to the project folder that contains the manifest. |
-| `--xex-path PATH` | Required. Points to the DLL file. |
+| `--project-root PATH` | Sets the project folder that contains the manifest. By default, search the current directory and its parents. |
+| `--xex-path PATH` | Required. Points to the DLL file. Relative paths start from the current directory. |
 | `--guest-path PATH` | Required. Sets the path that guest code passes when it loads the module. |
 
-The project root must contain a manifest. The command appends a `[[modules]]` entry with `guest_path`, `file_path`, `out_directory_path` and `includes = []`.
+The command appends a `[[modules]]` entry with `guest_path`, `file_path`, `out_directory_path` and `includes = []`. The manifest records the DLL's `file_path` relative to the manifest folder.
 
 - The output folder is `generated/` and the module name. The module name is the DLL file name without its extension, in lower case, with each `.` and space replaced by `_`. This lower case name is only the folder name. `--target` takes the [target name](#targets), which keeps the case of the file name.
 - The guest path must be unique (see [Files and Identity](manifest.md#files-and-identity)).
@@ -185,14 +185,37 @@ The project root must contain a manifest. The command appends a `[[modules]]` en
 Reads the achievements that a XEX holds in its resources, and writes them with their icons.
 
 ```
-rexglue init achievements <xex_path> [output_dir] [--language ID]
+rexglue init achievements [xex_path] [output_dir] [--output-dir PATH] [--language ID]
 ```
 
 | Argument | Meaning |
 |---|---|
-| `xex_path` | Points to the XEX to read. |
-| `output_dir` | Sets the output folder. The default is the XEX folder. |
+| `xex_path` | Points to the XEX to read. If omitted, search the current directory and its parents for a project manifest and use its `[entrypoint].file_path`. |
+| `output_dir`, `--output-dir PATH` | Sets the [output folder](#achievement-output). Use `--output-dir` when taking the XEX path from the manifest. |
 | `--language ID` | Selects the language of the strings. The default is `1`. |
+
+Without a manifest, pass the XEX path explicitly. If the manifest points to a game image, the entrypoint path is relative to that image.
+
+### Achievement Output
+
+By default, the command creates a `metadata/` folder beside the XEX. With the
+standard project entrypoint `assets/default.xex`, the output is
+`assets/metadata/achievements.toml` and `assets/metadata/icons/`.
+If the XEX is inside a package or disc image, the command creates `metadata/`
+beside that package or image.
+
+To export to a different folder, run this from the project root.
+
+```
+rexglue init achievements --output-dir exports/achievements
+```
+
+This writes `exports/achievements/achievements.toml` and `exports/achievements/icons/`. A relative
+`--output-dir` is resolved from the directory where you run the command.
+The exporter saves available achievement icons as `icons/<image_id>.png` and
+the game icon as `icons/title.png` when present. Existing output files with the same names are overwritten.
+
+### Achievement Languages
 
 For an ID outside the table (10 is unused), or a language without strings in the XEX, the command uses the default language of the XEX.
 
@@ -215,6 +238,8 @@ For an ID outside the table (10 is unused), or a language without strings in the
 | 16 | Dutch |
 | 17 | Simplified Chinese |
 
+### Achievement File Format
+
 The command writes `achievements.toml` with one `[[achievements]]` table per achievement.
 
 | Key | Value |
@@ -227,8 +252,6 @@ The command writes `achievements.toml` with one `[[achievements]]` table per ach
 | `image_id` | The icon ID |
 | `icon_path` | The icon file path, `icons/<image_id>.png` |
 | `flags` | The raw flag value of the achievement entry in the XEX |
-
-The icons go to `icons/`, with the game icon as `icons/title.png`. Existing files are overwritten.
 
 ## `list shim`
 

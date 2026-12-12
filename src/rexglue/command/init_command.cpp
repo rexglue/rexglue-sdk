@@ -119,6 +119,42 @@ fs::path ResolveDir(const std::string& raw, std::error_code& ec) {
   return canon;
 }
 
+Result<fs::path> FindInitManifest(const std::string& project_root = {}) {
+  std::error_code ec;
+  fs::path folder = project_root.empty() ? fs::current_path(ec) : fs::absolute(project_root, ec);
+  if (ec)
+    return Err<fs::path>(ErrorCategory::kIO, "Cannot resolve project directory: " + ec.message());
+
+  for (;;) {
+    std::vector<fs::path> named_manifests;
+    std::vector<fs::path> other_manifests;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+      const auto& path = it->path();
+      if (path.extension() != ".toml" || !it->is_regular_file(ec))
+        continue;
+      if (path.stem().string().ends_with("_manifest"))
+        named_manifests.push_back(path);
+      else if (rex::codegen::ManifestConfig::IsManifest(path))
+        other_manifests.push_back(path);
+    }
+    if (ec) {
+      return Err<fs::path>(ErrorCategory::kIO,
+                           std::format("Cannot read project directory '{}': {}", folder.string(),
+                                       ec.message()));
+    }
+
+    auto& manifests = named_manifests.empty() ? other_manifests : named_manifests;
+    if (manifests.size() > 1)
+      return Err<fs::path>(ErrorCategory::kConfig, "Multiple manifests found in " + folder.string());
+    if (!manifests.empty())
+      return Ok(std::move(manifests.front()));
+
+    if (!project_root.empty() || folder == folder.root_path())
+      return Ok(fs::path{});
+    folder = folder.parent_path();
+  }
+}
+
 }  // namespace
 
 Result<void> InitProject(const InitOptions& opts, const CLIContext& ctx) {
@@ -126,8 +162,6 @@ Result<void> InitProject(const InitOptions& opts, const CLIContext& ctx) {
 
   if (opts.project_name.empty())
     return Err<void>(ErrorCategory::kConfig, "--project-name is required");
-  if (opts.xex_path.empty())
-    return Err<void>(ErrorCategory::kConfig, "--xex-path is required (path to entrypoint XEX)");
 
   std::string validation_error;
   if (!ValidateProjectName(opts.project_name, validation_error))
@@ -140,31 +174,37 @@ Result<void> InitProject(const InitOptions& opts, const CLIContext& ctx) {
   if (ec)
     return Err<void>(ErrorCategory::kIO, "Failed to resolve project root: " + ec.message());
 
-  fs::path xex_abs = ResolveDir(opts.xex_path, ec);
-  if (ec)
-    return Err<void>(ErrorCategory::kIO,
-                     "Failed to resolve --xex-path '" + opts.xex_path + "': " + ec.message());
-  if (!fs::exists(xex_abs))
-    return Err<void>(ErrorCategory::kIO, "Entrypoint XEX not found: " + xex_abs.string());
-  if (!fs::is_regular_file(xex_abs))
-    return Err<void>(ErrorCategory::kIO, "--xex-path is not a regular file: " + xex_abs.string());
+  fs::path xex_abs;
+  if (!opts.xex_path.empty()) {
+    xex_abs = ResolveDir(opts.xex_path, ec);
+    if (ec)
+      return Err<void>(ErrorCategory::kIO,
+                       "Failed to resolve --xex-path '" + opts.xex_path + "': " + ec.message());
+    if (!fs::exists(xex_abs))
+      return Err<void>(ErrorCategory::kIO, "Entrypoint XEX not found: " + xex_abs.string());
+  }
 
-  std::string xex_stem = xex_abs.stem().string();
-  if (xex_stem.empty())
-    return Err<void>(ErrorCategory::kConfig, "--xex-path has no filename: " + opts.xex_path);
-
-  fs::path game_root_abs;
-  if (opts.game_root.empty()) {
-    game_root_abs = xex_abs.parent_path();
-  } else {
+  fs::path game_root_abs = xex_abs.empty() ? project_root / "assets" : xex_abs.parent_path();
+  if (!opts.game_root.empty()) {
     game_root_abs = ResolveDir(opts.game_root, ec);
     if (ec)
       return Err<void>(ErrorCategory::kIO,
                        "Failed to resolve --game-root '" + opts.game_root + "': " + ec.message());
   }
-  if (!fs::exists(game_root_abs) || !fs::is_directory(game_root_abs))
+  if ((opts.scan_dlls || !opts.game_root.empty() || fs::exists(game_root_abs)) &&
+      !fs::is_directory(game_root_abs))
     return Err<void>(ErrorCategory::kIO,
                      "--game-root is not a directory: " + game_root_abs.string());
+
+  if (xex_abs.empty())
+    xex_abs = game_root_abs / "default.xex";
+  if (fs::exists(xex_abs) && !fs::is_regular_file(xex_abs))
+    return Err<void>(ErrorCategory::kIO,
+                     "Entrypoint XEX is not a regular file: " + xex_abs.string());
+
+  std::string xex_stem = xex_abs.stem().string();
+  if (xex_stem.empty())
+    return Err<void>(ErrorCategory::kConfig, "--xex-path has no filename: " + opts.xex_path);
 
   fs::path xex_rel_to_game = fs::relative(xex_abs, game_root_abs, ec);
   if (ec || xex_rel_to_game.empty() || *xex_rel_to_game.begin() == fs::path("..")) {
@@ -335,24 +375,16 @@ Result<void> InitProject(const InitOptions& opts, const CLIContext& ctx) {
 Result<void> InitModule(const InitModuleOptions& opts, const CLIContext& ctx) {
   (void)ctx;
 
-  fs::path root = fs::absolute(opts.project_root);
-  std::error_code dir_ec;
-  fs::path manifest_path;
-  for (const auto& entry : fs::directory_iterator(root, dir_ec)) {
-    if (entry.path().extension() == ".toml" &&
-        rex::codegen::ManifestConfig::IsManifest(entry.path())) {
-      manifest_path = entry.path();
-      break;
-    }
-  }
-  if (dir_ec) {
-    return Err<void>(ErrorCategory::kIO, std::format("Cannot read project root '{}': {}",
-                                                     root.string(), dir_ec.message()));
-  }
-  if (manifest_path.empty()) {
+  auto discovered = FindInitManifest(opts.project_root);
+  if (!discovered)
+    return Err<void>(discovered.error());
+  if (discovered->empty()) {
     return Err<void>(ErrorCategory::kConfig,
-                     "No manifest found in project root. Run 'rexglue init' first.");
+                     "No project manifest found. Run from the project, pass --project-root, "
+                     "or create the project with 'rexglue init'.");
   }
+  const fs::path& manifest_path = *discovered;
+  const fs::path root = manifest_path.parent_path();
 
   auto manifest = rex::codegen::ManifestConfig::Load(manifest_path);
   if (!manifest)
@@ -418,26 +450,55 @@ Result<void> InitModule(const InitModuleOptions& opts, const CLIContext& ctx) {
 
 Result<void> InitAchievements(const InitAchievementsOptions& opts, const CLIContext& ctx) {
   std::error_code ec;
-  fs::path xex_path = fs::absolute(opts.xex_path, ec);
-  if (ec || !fs::exists(xex_path)) {
-    return Err<void>(ErrorCategory::kIO, "XEX not found: " + opts.xex_path);
-  }
-  xex_path = fs::canonical(xex_path, ec);
+  fs::path source = opts.xex_path;
+  std::string xex_entry;
+  if (source.empty()) {
+    auto discovered = FindInitManifest();
+    if (!discovered)
+      return Err<void>(discovered.error());
+    if (discovered->empty()) {
+      return Err<void>(ErrorCategory::kConfig,
+                       "No project manifest found. Run from the project or pass a XEX path.");
+    }
+    auto manifest = rex::codegen::ManifestConfig::Load(*discovered);
+    if (!manifest)
+      return Err<void>(ErrorCategory::kConfig, "Failed to load manifest: " + discovered->string());
 
-  fs::path out_dir =
-      opts.output_dir.empty() ? xex_path.parent_path() : fs::absolute(opts.output_dir, ec);
+    const auto& file_path = manifest->entrypoint.recompiler.file_path;
+    source = manifest->manifest_dir / file_path;
+    if (manifest->game_root) {
+      const fs::path game_root = manifest->manifest_dir / *manifest->game_root;
+      if (fs::is_regular_file(game_root, ec)) {
+        source = game_root;
+        xex_entry = file_path;
+        std::ranges::replace(xex_entry, '/', '\\');
+      }
+    }
+  }
+
+  const fs::path resolved = fs::canonical(source, ec);
+  if (ec || !fs::is_regular_file(resolved, ec)) {
+    return Err<void>(ErrorCategory::kIO,
+                     std::format("{} not found: {}", xex_entry.empty() ? "XEX" : "Game image",
+                                 source.string()));
+  }
+  const fs::path game_root = xex_entry.empty() ? resolved.parent_path() : resolved;
+  if (xex_entry.empty())
+    xex_entry = resolved.filename().string();
+
+  const fs::path out_dir = opts.output_dir.empty()
+                               ? fs::absolute(source, ec).parent_path() / "metadata"
+                               : fs::absolute(opts.output_dir, ec);
+  if (ec)
+    return Err<void>(ErrorCategory::kIO, "Cannot resolve output directory: " + ec.message());
   fs::create_directories(out_dir, ec);
   if (ec) {
     return Err<void>(ErrorCategory::kIO, "Cannot create output directory: " + out_dir.string());
   }
 
-  fs::path game_root = xex_path.parent_path();
-  fs::path entry_rel = xex_path.filename();
-  std::string entry_rel_str = entry_rel.string();
-
-  auto tool = ctx.tools->Open(game_root, entry_rel_str);
+  auto tool = ctx.tools->Open(game_root, xex_entry);
   if (!tool) {
-    return Err<void>(ErrorCategory::kIO, std::format("Failed to load XEX '{}': {}", opts.xex_path,
+    return Err<void>(ErrorCategory::kIO, std::format("Failed to load XEX '{}': {}", xex_entry,
                                                      tool.error().message));
   }
   rex::kernel::TitleRuntime* runtime = &tool->GetRuntime();
@@ -481,7 +542,7 @@ Result<void> InitAchievements(const InitAchievementsOptions& opts, const CLICont
 
   std::string content;
   content += std::format("# Achievements metadata, generated by rexglue\n");
-  content += std::format("# Source:    {}\n", xex_path.filename().string());
+  content += std::format("# Source:    {}\n", xex_entry);
   content += std::format("# Title ID:  {:08X}\n", title_id);
   content += std::format("# Language:  {}\n", static_cast<u32>(lang));
   content += std::format("# Generated: {}\n", IsoUtcStamp());
@@ -593,9 +654,11 @@ void RegisterInit(CLI::App& parent, const CLIContext& ctx, DeferredAction& pendi
   init->add_option("--project-name", args->project_name,
                    "Project name (becomes [project].name in the manifest)")
       ->type_name("NAME");
-  init->add_option("--xex-path", args->xex_path, "Path to entrypoint XEX (e.g. assets/Default.xex)")
+  init->add_option("--xex-path", args->xex_path,
+                   "Path to an existing entrypoint XEX (default: assets/default.xex in the project "
+                   "or default.xex in --game-root)")
       ->type_name("PATH");
-  init->add_option("--game-root", args->game_root, "Game asset root for DLL guest-path derivation")
+  init->add_option("--game-root", args->game_root, "Game assets folder (default: the XEX folder)")
       ->type_name("PATH");
   init->add_option("--project-root", args->project_root,
                    "Where to create the project (defaults to current directory)")
@@ -608,9 +671,9 @@ void RegisterInit(CLI::App& parent, const CLIContext& ctx, DeferredAction& pendi
   auto* mod =
       init->add_subcommand("module", "Add a DLL module to an existing project")->fallthrough();
   auto mod_args = std::make_shared<InitModuleCommandOptions>();
-  mod->add_option("--project-root", mod_args->project_root, "Project root containing the manifest")
-      ->type_name("PATH")
-      ->required();
+  mod->add_option("--project-root", mod_args->project_root,
+                  "Project folder (default: find the manifest in this folder or a parent folder)")
+      ->type_name("PATH");
   mod->add_option("--xex-path", mod_args->xex_path, "Path to the DLL XEX")
       ->type_name("PATH")
       ->required();
@@ -623,8 +686,6 @@ void RegisterInit(CLI::App& parent, const CLIContext& ctx, DeferredAction& pendi
       return;
     if (args->project_name.empty())
       throw CLI::RequiredError("--project-name");
-    if (args->xex_path.empty())
-      throw CLI::RequiredError("--xex-path");
     pending = [args, &ctx]() -> Result<void> {
       InitOptions opts;
       opts.project_name = args->project_name;
@@ -651,9 +712,9 @@ void RegisterInit(CLI::App& parent, const CLIContext& ctx, DeferredAction& pendi
   auto* ach = init->add_subcommand("achievements", "Extract achievement metadata from XEX to TOML")
                   ->fallthrough();
   auto ach_args = std::make_shared<InitAchievementsCommandOptions>();
-  ach->add_option("xex_path", ach_args->xex_path, "Path to the XEX binary")->required();
-  ach->add_option("output_dir", ach_args->output_dir,
-                  "Output directory for achievements.toml (default: XEX directory)");
+  ach->add_option("xex_path", ach_args->xex_path, "Path to the XEX (default: manifest entrypoint)");
+  ach->add_option("output_dir,--output-dir", ach_args->output_dir,
+                  "Output directory (default: metadata/ beside the XEX or game image)");
   ach->add_option("--language", ach_args->language,
                   "Language ID to extract strings for (1=English, 2=Japanese, 3=German, "
                   "4=French, 5=Spanish, 6=Italian, 7=Korean, 8=TChinese, 9=Portuguese, "
