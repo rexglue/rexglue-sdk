@@ -87,7 +87,7 @@ A project without variants can hold an `[addresses]` table at the top level. Its
 - A variant name is an identifier. Codegen refuses some names, such as `linux`, a name that starts with `_`, and a name that starts with another variant name and `_`. See [Variants](../reference/manifest.md#variants) for the rules.
 - A manifest with variants cannot list DLL modules.
 - Every variant needs a section digest, and two variants cannot share one.
-- A process runs one variant. After a `Load` selects a variant, a `Load` of another variant fails until the program restarts. A `Load` that fails after the variant module started keeps that variant selected.
+- A run of the app runs one variant. After a `Load` selects a variant, a `Load` of another variant fails until a [reload](../app/app-lifecycle.md#reload). A `Load` that fails after the variant module started keeps that variant selected. To switch games, change `title.game_root` and request a reload. The next run loads the variant whose digest matches.
 - Each variant compiles its whole generated tree. Every variant adds to the build time and to the size of the executable.
 
 ## Troubleshooting
@@ -101,4 +101,4 @@ A project without variants can hold an `[addresses]` table at the top level. Its
 | "Variants 'global' and 'asia' have the same section digest" | Two variant tables give the same executable. |
 | "no variant has the section digest ..., the variants are ..." | The game files are of a release that the project does not build. |
 | "the variant cannot be selected, the game executable is missing or has no section digest" | `title.entry` gives no executable under `game:`, or one without a XEX security header. |
-| "variant asia cannot load, variant global was selected earlier in this process, restart the app to switch" | An earlier `Load` selected another variant, including a `Load` that failed after the variant module started. |
+| "variant asia cannot load, variant global was selected earlier in this run, request a reload to switch" | An earlier `Load` selected another variant, including a `Load` that failed after the variant module started. |

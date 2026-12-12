@@ -24,6 +24,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -36,9 +37,12 @@
 #include <rex/gpu/xenos_graphics_driver.h>
 #include <rex/ui/ui_system.h>
 #include <rex/kernel/recompiled_module.h>
+#include <rex/kernel/title_paths.h>
+#include <rex/kernel/title_runtime.h>
 #include <rex/logging/logger.h>
 #include <rex/path_settings.h>
 #include <rex/platform/thread.h>
+#include <rex/ppc/image.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
 
@@ -125,6 +129,11 @@ class ReloadTitleApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
  public:
   ReloadTitleApp(rex::kernel::RecompiledModule& code, int run)
       : ObjectApp("title_reload", code), run_(run) {
+    last_probe_.run = run;
+  }
+
+  ReloadTitleApp(std::span<rex::kernel::RecompiledModule* const> variants, int run)
+      : ObjectApp("title_reload", variants), run_(run) {
     last_probe_.run = run;
   }
 
@@ -278,6 +287,123 @@ REX_TEST_CASE_METHOD(ReloadFixture, "a title app reloads to core twice", "[app][
   REQUIRE(g_record.kernel_value.size() == 4);
   CHECK(g_record.kernel_value[3] == "false");
   CHECK(g_record.above_value[3] == "1");
+}
+
+namespace {
+
+constexpr rex::u32 kAlphaAddress = 0x82000100;
+constexpr rex::u32 kBetaAddress = 0x82000200;
+
+rex::ppc::NamedAddress g_variant_address{0, "kVariantAddress"};
+rex::ppc::NamedAddress* const kVariantAddresses[] = {&g_variant_address};
+
+struct VariantRuns {
+  int runs = 0;
+  std::vector<std::string> attached;
+  std::vector<std::filesystem::path> game_roots;
+  std::vector<std::string> launches;
+  std::vector<rex::u32> running_addresses;
+  std::vector<rex::u32> stopped_addresses;
+  std::string guard;
+};
+
+VariantRuns g_variant;
+
+std::array<rex::u8, 0x14> DigestOf(rex::u8 byte) {
+  std::array<rex::u8, 0x14> digest{};
+  digest.fill(byte);
+  return digest;
+}
+
+/** Records the variant of each attach. */
+class VariantCode final : public rex::kernel::RecompiledModule {
+ public:
+  VariantCode(std::string_view name, const char* variant, rex::u8 digest, const rex::u32& address)
+      : RecompiledModule(name, MakeImage(variant, digest, address)) {}
+
+  rex::Result<void> AttachTitle(rex::kernel::TitleRuntime&) override {
+    g_variant.attached.emplace_back(GetImage().variant);
+    return rex::Ok();
+  }
+
+ private:
+  static rex::ppc::PPCImage MakeImage(const char* variant, rex::u8 digest,
+                                      const rex::u32& address) {
+    rex::ppc::PPCImage image =
+        rex::test::MakeTitleImage(rex::test::kDelayingEntry, DigestOf(digest));
+    image.variant = variant;
+    image.addresses = kVariantAddresses;
+    image.address_values = &address;
+    image.address_count = 1;
+    return image;
+  }
+};
+
+std::span<rex::kernel::RecompiledModule* const> Variants() {
+  static VariantCode alpha("reload_alpha", "alpha", 0x11, kAlphaAddress);
+  static VariantCode beta("reload_beta", "beta", 0x22, kBetaAddress);
+  static const std::array<rex::kernel::RecompiledModule*, 2> kModules{&alpha, &beta};
+  return kModules;
+}
+
+std::filesystem::path BetaRoot() {
+  return g_record.root / "game_beta";
+}
+
+int VariantEntry(const rex::CLIArgList&) {
+  rex::test::g_entry.Reset();
+  rex::test::g_counts.Reset();
+  static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
+  const int run = ++g_variant.runs;
+  ReloadTitleApp app(Variants(), run);
+  auto started = app.Start();
+  CHECK(started);
+  if (!started) {
+    return app.Shutdown();
+  }
+  g_variant.game_roots.push_back(app.GetTitleRuntime().GetTitlePaths().game_root.Get());
+  const auto launched = app.LaunchTitle();
+  g_variant.launches.push_back(launched ? std::string("ok") : launched.error().message);
+  if (launched) {
+    CHECK(rex::test::WaitFor([] { return rex::test::g_entry.entered == 1; }));
+  }
+  g_variant.running_addresses.push_back(g_variant_address.value.load());
+  if (run == 1) {
+    app.UnloadTitle();
+    CHECK(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, "title.game_root",
+                                 BetaRoot().string()));
+    const auto other = app.GetTitleRuntime().Load();
+    CHECK_FALSE(other);
+    g_variant.guard = other ? std::string() : other.error().message;
+    rex::app::RequestReload();
+  } else {
+    rex::app::RequestShutdown(0);
+  }
+  app.Run();
+  const int code = app.Shutdown();
+  g_variant.stopped_addresses.push_back(g_variant_address.value.load());
+  return code;
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(ReloadFixture, "a reload selects another variant", "[app][reload]") {
+  g_variant = {};
+  rex::test::WriteTitle(folder.path / "game", DigestOf(0x11));
+  rex::test::WriteTitle(BetaRoot(), DigestOf(0x22));
+  const int code = rex::app::detail::RunEntry(
+      &VariantEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+  CHECK(code == 0);
+  REQUIRE(g_variant.runs == 2);
+  CHECK(g_variant.game_roots ==
+        std::vector<std::filesystem::path>{folder.path / "game", BetaRoot()});
+  CHECK(g_variant.launches == std::vector<std::string>{"ok", "ok"});
+  CHECK(g_variant.attached == std::vector<std::string>{"alpha", "beta"});
+  CHECK(g_variant.running_addresses == std::vector<rex::u32>{kAlphaAddress, kBetaAddress});
+  CHECK(g_variant.stopped_addresses == std::vector<rex::u32>{0, 0});
+  CHECK(g_variant.guard.contains(
+      "variant beta cannot load, variant alpha was selected earlier in this run, request a "
+      "reload to switch"));
 }
 
 namespace {

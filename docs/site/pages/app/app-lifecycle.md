@@ -335,6 +335,7 @@ A shutdown has two parts. A request makes `Run` return, and the program then cal
 - Every setting keeps its value, including values set at the runtime layer. The `kInitOnly` settings can change again until the new run freezes them.
 - The log file stays open, and the new run writes to the same file.
 - The getters of the old app, such as `GetUI`, fail a check. The new app gets the systems of the new run.
+- The new run selects its [variant](../codegen/variants.md) again. A `Load` in the new run can load another variant.
 
 The process ends with its exit code, and no new run starts, when one of these happened before `Shutdown`:
 

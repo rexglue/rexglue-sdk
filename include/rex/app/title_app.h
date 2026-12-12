@@ -53,8 +53,8 @@ class REX_APP_API TitleApp : public App {
    * @param variants The recompiled module of each variant of the title, such as
    * GetRecompiledModules returns. The app keeps the span. The span and the modules must have static
    * storage duration. Load selects the module whose section digest equals the one of the
-   * game executable and adds it to the module group. A later Load of another variant fails.
-   * Restart the app to switch.
+   * game executable and adds it to the module group. A later Load of another variant fails until a
+   * reload.
    */
   TitleApp(std::string_view app_name, std::span<kernel::RecompiledModule* const> variants);
   ~TitleApp() override;

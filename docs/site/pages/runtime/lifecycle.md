@@ -74,7 +74,7 @@ A failed `Load` unmaps everything. `Load` fails in these cases:
 - Guest memory cannot be mapped, or the function table cannot be filled.
 - The executable is missing, with the message "Entrypoint XEX game:\default.xex was not found".
 - The game executable has another section digest than the recompiled code, with the message "the game executable game:\default.xex does not match the recompiled code" followed by both digests.
-- The image selector returns an error or no code, or `AttachTitle` returns an error. In a project with variants, the selector of `TitleApp` fails when no variant has the digest of the executable, when the digest cannot be read, and when an earlier `Load` in the process selected another variant, including a `Load` that failed after the variant module started. See [Troubleshooting](../codegen/variants.md#troubleshooting) under Variants.
+- The image selector returns an error or no code, or `AttachTitle` returns an error. In a project with variants, the selector of `TitleApp` fails when no variant has the digest of the executable, when the digest cannot be read, and when an earlier `Load` in the same run of the app selected another variant, including a `Load` that failed after the variant module started. See [Troubleshooting](../codegen/variants.md#troubleshooting) under Variants.
 - The executable fails to load, or the shim heap cannot be created.
 
 ### Module Loading

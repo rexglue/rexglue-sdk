@@ -161,8 +161,8 @@ void TitleApp::InstallImageSelector() {
       }
       if (state_->added != nullptr && state_->added != selected) {
         return fail(std::format(
-            "variant {} cannot load, variant {} was selected earlier in this process, restart "
-            "the app to switch",
+            "variant {} cannot load, variant {} was selected earlier in this run, request a "
+            "reload to switch",
             name_of(*selected), name_of(*state_->added)));
       }
     }

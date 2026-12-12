@@ -1115,8 +1115,8 @@ REX_TEST_CASE_METHOD(StepFixture, "TitleApp refuses a second Load of another var
   const auto other = app.LaunchTitle();
   REQUIRE_FALSE(other);
   CHECK(other.error().message.contains(
-      "variant beta cannot load, variant alpha was selected earlier in this process, restart the "
-      "app to switch"));
+      "variant beta cannot load, variant alpha was selected earlier in this run, request a "
+      "reload to switch"));
   CHECK(variants.second.inits == 0);
   rex::test::WriteTitle(app.GetGameRoot(), DigestOf(0x11));
   REQUIRE(app.LaunchTitle());
@@ -1139,8 +1139,8 @@ REX_TEST_CASE_METHOD(StepFixture, "TitleApp refuses another variant after a Load
   const auto other = app.LaunchTitle();
   REQUIRE_FALSE(other);
   CHECK(other.error().message.contains(
-      "variant beta cannot load, variant alpha was selected earlier in this process, restart the "
-      "app to switch"));
+      "variant beta cannot load, variant alpha was selected earlier in this run, request a "
+      "reload to switch"));
   CHECK(variants.second.inits == 0);
   app.Shutdown();
 }
