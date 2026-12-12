@@ -58,7 +58,7 @@ Each system has a shorter macro that returns the same pointer:
 A lookup that finds the name only at another version stops the program. The log line gives the interface, both versions and the SDK build of the program and of each module:
 
 ```
-a lookup asked for rex::ui::IUISystem version 5, which is served only at version 6. Rebuild the program and its modules against the installed SDK. builds: host 0.14.0-dev.g1a2b3c4d, rexui 0.14.0-dev.g1a2b3c4d
+a lookup asked for rex::ui::IUISystem version 5, which is served only at version 6. Rebuild the program and its modules against the installed SDK. builds: host 0.15.0-dev.g1a2b3c4d, rexui 0.15.0-dev.g1a2b3c4d
 ```
 
 The message means that the program or one of its modules was built against SDK headers that differ from the installed SDK. Rebuild it against the installed SDK.
