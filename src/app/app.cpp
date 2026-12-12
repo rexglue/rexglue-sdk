@@ -734,17 +734,22 @@ int App::Shutdown() {
     state.ui_control->SetResizeHandler({});
     state.ui_control->BeginStop();
   }
+  bool reload = detail::DecideReload(!state.failed && !state.tool && !state.ended_early);
   OnStop();
   if (state.on_init_done) {
     OnShutdown();
   }
   OnRelease();
+  if (const std::optional<i32> requested = detail::GetRequestedExitCode();
+      reload && (state.failed || (requested && *requested != 0))) {
+    detail::ClearUnloaded();
+    reload = false;
+  }
   if (state.registered) {
     REX_SETTINGS().Unregister(*this);
     state.registered = false;
   }
   state.lock.reset();
-  const bool reload = detail::DecideReload(!state.failed && !state.tool && !state.ended_early);
   if (reload) {
     rex::UnloadToCore();
   } else {

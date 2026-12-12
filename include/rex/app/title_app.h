@@ -68,7 +68,10 @@ class REX_APP_API TitleApp : public App {
    */
   [[nodiscard]] Result<void> LaunchTitle();
 
-  /** The unload phase runs TitleRuntime::Unload and returns to running. Call on the UI thread. */
+  /**
+   * The unload phase. Runs TitleRuntime::Unload with TitleUnloadReason::kTitleExit and returns to
+   * running. Call on the UI thread.
+   */
   void UnloadTitle();
 
   /**
@@ -133,9 +136,10 @@ class REX_APP_API TitleApp : public App {
   platform::CrashReporterOptions GetCrashOptions() override;
 
   /**
-   * Ends the frame loop, cancels open prompts and unloads the title. An override calls
-   * TitleApp::OnStop() first, so the guest threads are stopped and guest memory is freed when the
-   * rest of the override runs.
+   * Ends the frame loop, cancels open prompts and unloads the title, with
+   * TitleUnloadReason::kReload when Shutdown accepted a reload and kAppStop otherwise. An
+   * override calls TitleApp::OnStop() first. The rest of the override then runs with the guest
+   * threads stopped and guest memory freed.
    */
   void OnStop() override;
 
@@ -145,6 +149,7 @@ class REX_APP_API TitleApp : public App {
 
  private:
   void InstallImageSelector();
+  void UnloadTitle(rex::kernel::TitleUnloadReason reason);
   struct State;
   std::unique_ptr<State> state_;
 };

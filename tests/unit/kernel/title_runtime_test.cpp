@@ -127,7 +127,7 @@ REX_TEST_CASE_METHOD(Title, "unload leaves nothing and the title loads again", "
   rex::test::UseImage(title, title_code);
   REQUIRE(title.Load());
   rex::xam::CurrentXAM().SetOnlineSchemaAddress(0x1234);
-  title.Unload();
+  title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   CHECK_FALSE(title.IsLoaded());
   CHECK(StateOf(title).GetAddressSpace() == nullptr);
   CHECK(title.GetTitleID() == 0);
@@ -169,7 +169,7 @@ REX_TEST_CASE_METHOD(Title, "a second runtime cannot load while the first is loa
   CHECK(first.IsLoaded());
   CHECK(REX_RUNTIME() == &first);
 
-  first.Unload();
+  first.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   CHECK(REX_RUNTIME() == nullptr);
   REQUIRE(second.Load());
   CHECK(REX_RUNTIME() == &second);
@@ -257,7 +257,7 @@ REX_TEST_CASE("title.game_writable changes the mount only at the next Load",
   });
   REQUIRE(rex::kernel::GetTitlePaths().game_writable.Set(false));
   CHECK(CanCreateOnGame(loaded.runtime, game_root, "a.txt"));
-  loaded.runtime.Unload();
+  loaded.runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   REQUIRE(loaded.runtime.Load());
   CHECK_FALSE(CanCreateOnGame(loaded.runtime, game_root, "b.txt"));
 }
@@ -394,7 +394,7 @@ REX_TEST_CASE_METHOD(Fixture,
   CHECK_FALSE(StateOf(runtime).GetCallUsage(MappedUnlisted).has_value());
   CHECK_FALSE(StateOf(runtime).GetCallUsage(NotMapped).has_value());
   CHECK_FALSE(StateOf(runtime).GetCallUsage(nullptr).has_value());
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "call usage: a hook is found by its symbol and checked on first call",
@@ -433,7 +433,7 @@ REX_TEST_CASE_METHOD(Fixture, "call usage: a hook is found by its symbol and che
   sink.CopySince(0, messages);
   sink_guard.Reset();
   rex::kernel::ThreadState::Bind(previous);
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
 
 #ifndef NDEBUG
   CHECK(CountMessages(messages, "LookupNarrow does not declare r4") == 1);
@@ -482,7 +482,7 @@ REX_TEST_CASE_METHOD(Fixture, "FindFunction returns the function registered at a
   const auto found = runtime.FindFunction(0x82000100);
   REQUIRE(found);
   CHECK(*found == Registered);
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "FindFunction fails for an address with no function",
@@ -498,7 +498,7 @@ REX_TEST_CASE_METHOD(Fixture, "FindFunction fails for an address with no functio
   const auto missing = runtime.FindFunction(0x82000200);
   REQUIRE_FALSE(missing);
   CHECK(missing.error().category == rex::ErrorCategory::kNotFound);
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "AllocateThunk gives a host function its own address after the code",
@@ -521,7 +521,7 @@ REX_TEST_CASE_METHOD(Fixture, "AllocateThunk gives a host function its own addre
   const auto found = runtime.FindFunction(*first);
   REQUIRE(found);
   CHECK(*found == Registered);
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "AllocateThunk fails before Load", "[kernel][title]") {
@@ -569,7 +569,7 @@ REX_TEST_CASE_METHOD(Fixture, "GetFileSystem mounts a writable host folder and l
   REQUIRE(files.Unlink("save:"));
   CHECK_FALSE(files.FindLink("save:\\slot0.bin").has_value());
   CHECK_FALSE(files.Unlink("save:"));
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
 }
 
 }  // namespace title_public_access_tests
@@ -594,7 +594,7 @@ REX_TEST_CASE_METHOD(Fixture, "unload resets the kernel state", "[kernel][kernel
   state.fiber_count = 7;
   state.audio_submit_logs = 10;
 
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
 
   CHECK(state.fiber_count == 0);
   CHECK(state.audio_submit_logs == 0);
@@ -607,7 +607,7 @@ REX_TEST_CASE_METHOD(Fixture, "two runtimes in turn start from the same kernel s
     rex::kernel::TitleRuntime first;
     REQUIRE(first.Load());
     StateOf(first).fiber_count = 9;
-    first.Unload();
+    first.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   }
   rex::kernel::TitleRuntime second;
   REQUIRE(second.Load());
@@ -628,7 +628,7 @@ REX_TEST_CASE_METHOD(Fixture, "launch closes the until launch settings and unloa
   CHECK(settings.title_memory_mb.Get() == 100);
   CHECK(settings.ignore_thread_priorities.Set(true));
 
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   CHECK(settings.title_memory_mb.Set(300));
   CHECK(settings.title_memory_mb.Get() == 300);
 }

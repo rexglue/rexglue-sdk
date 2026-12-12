@@ -120,7 +120,7 @@ struct LoadedTitle : TitleBoot {
     REQUIRE(loaded);
   }
 
-  ~LoadedTitle() { runtime.Unload(); }
+  ~LoadedTitle() { runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit); }
 
   std::optional<rex::kernel::RecompiledModule> code;
   rex::kernel::TitleRuntime runtime;

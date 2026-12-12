@@ -75,7 +75,7 @@ REX_TEST_CASE("Unload clears IsTitleLaunched", "[kernel][title_exit]") {
   rex::test::LoadedTitle loaded;
   rex::kernel::TitleRuntime& runtime = loaded.runtime;
   StateOf(runtime).ReportTitleLaunched();
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   CHECK_FALSE(StateOf(runtime).IsTitleLaunched());
 }
 
@@ -96,11 +96,11 @@ REX_TEST_CASE("Unload calls the stopped callback once with the title loaded and 
     auto read = runtime.GetGuestMemory().Load<be_u32>(*address);
     value = read ? static_cast<rex::u32>(*read) : 0;
   });
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   CHECK(calls == 1);
   CHECK(was_loaded);
   CHECK(value == 0x12345678);
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   CHECK(calls == 1);
 }
 
@@ -110,7 +110,7 @@ REX_TEST_CASE("dropping the guard unsubscribes the stopped callback", "[kernel]"
   {
     auto stopped_guard = loaded.runtime.OnTitleStopped([&] { ++calls; });
   }
-  loaded.runtime.Unload();
+  loaded.runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   CHECK(calls == 0);
 }
 
@@ -121,7 +121,7 @@ REX_TEST_CASE("an old guard does not clear a newer stopped callback", "[kernel]"
   auto first = loaded.runtime.OnTitleStopped([&] { ++first_calls; });
   auto second = loaded.runtime.OnTitleStopped([&] { ++second_calls; });
   first.Reset();
-  loaded.runtime.Unload();
+  loaded.runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   CHECK(first_calls == 0);
   CHECK(second_calls == 1);
 }
@@ -135,4 +135,16 @@ REX_TEST_CASE("GetTitleExitReasonName names every reason and unknown outside the
   CHECK(GetTitleExitReasonName(TitleExitReason::kTitleDataError) == "title_data_error");
   CHECK(GetTitleExitReasonName(TitleExitReason::kBugCheck) == "bug_check");
   CHECK(GetTitleExitReasonName(static_cast<TitleExitReason>(200)) == "unknown");
+}
+
+REX_TEST_CASE("GetTitleUnloadReasonName names every reason and unknown outside the enum",
+              "[kernel][title_exit]") {
+  using rex::kernel::GetTitleUnloadReasonName;
+  using rex::kernel::TitleUnloadReason;
+  CHECK(GetTitleUnloadReasonName(TitleUnloadReason::kTitleExit) == "title_exit");
+  CHECK(GetTitleUnloadReasonName(TitleUnloadReason::kRestart) == "restart");
+  CHECK(GetTitleUnloadReasonName(TitleUnloadReason::kReload) == "reload");
+  CHECK(GetTitleUnloadReasonName(TitleUnloadReason::kAppStop) == "app_stop");
+  CHECK(GetTitleUnloadReasonName(TitleUnloadReason::kLaunchFailed) == "launch_failed");
+  CHECK(GetTitleUnloadReasonName(static_cast<TitleUnloadReason>(200)) == "unknown");
 }

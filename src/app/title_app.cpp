@@ -261,11 +261,11 @@ Result<void> TitleApp::LaunchTitle() {
     });
     state_->stopped_guard = title.OnTitleStopped([this, &title] { OnTitleUnload(title); });
     if (auto hooked = OnTitleLaunch(title); !hooked) {
-      title.Unload();
+      title.Unload(rex::kernel::TitleUnloadReason::kLaunchFailed);
       return Fail("OnTitleLaunch", hooked.error());
     }
     if (auto started = title.Launch(); !started) {
-      title.Unload();
+      title.Unload(rex::kernel::TitleUnloadReason::kLaunchFailed);
       return failure(started.error().message);
     }
     return Ok();
@@ -287,13 +287,17 @@ Result<void> TitleApp::LaunchTitle() {
 }
 
 void TitleApp::UnloadTitle() {
+  UnloadTitle(rex::kernel::TitleUnloadReason::kTitleExit);
+}
+
+void TitleApp::UnloadTitle(rex::kernel::TitleUnloadReason reason) {
   detail::ClearTitleRestart(this);
   state_->unloading = true;
   SetPhase(AppPhase::kTitleStop);
   if (rex::ui::IUISystem* ui = FindUI()) {
     ui->CancelPrompts();
   }
-  state_->runtime.Unload();
+  state_->runtime.Unload(reason);
   SetPhase(AppPhase::kRunning);
   state_->unloading = false;
 }
@@ -302,7 +306,7 @@ void TitleApp::RestartTitle() {
   if (IsShutdownRequested() || state_->unloading || state_->stopped) {
     return;
   }
-  UnloadTitle();
+  UnloadTitle(rex::kernel::TitleUnloadReason::kRestart);
   if (auto launched = LaunchTitle(); !launched) {
     ::rex::app::RequestShutdown(static_cast<i32>(ExitCode::kFailure));
   }
@@ -363,7 +367,8 @@ void TitleApp::OnStop() {
     GetControlFactory().Get<ui::IUIControl>()->EndFrameLoop();
     ui->CancelPrompts();
   }
-  state_->runtime.Unload();
+  state_->runtime.Unload(detail::IsUnloaded() ? rex::kernel::TitleUnloadReason::kReload
+                                              : rex::kernel::TitleUnloadReason::kAppStop);
 }
 
 void TitleApp::OnRelease() {

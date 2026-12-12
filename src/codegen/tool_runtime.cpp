@@ -64,7 +64,7 @@ ToolRuntime::ToolRuntime(ToolRuntime&& other) noexcept
 ToolRuntime& ToolRuntime::operator=(ToolRuntime&& other) noexcept {
   if (this != &other) {
     if (runtime_) {
-      runtime_->Unload();
+      runtime_->Unload(rex::kernel::TitleUnloadReason::kAppStop);
     }
     runtime_ = std::move(other.runtime_);
     // Runs this runtime's restore before taking the other's.
@@ -75,7 +75,7 @@ ToolRuntime& ToolRuntime::operator=(ToolRuntime&& other) noexcept {
 
 ToolRuntime::~ToolRuntime() {
   if (runtime_) {
-    runtime_->Unload();
+    runtime_->Unload(rex::kernel::TitleUnloadReason::kAppStop);
   }
 }
 

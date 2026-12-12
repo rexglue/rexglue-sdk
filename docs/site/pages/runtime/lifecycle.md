@@ -21,7 +21,7 @@ rex::Result<void> RunTitle(rex::kernel::RecompiledModule& code) {
   });
   REX_TRY_VOID(title.Launch());
   // ... run the UI loop until the exit function ran or the user quits ...
-  title.Unload();
+  title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   return rex::Ok();
 }
 ```
@@ -146,9 +146,23 @@ sequenceDiagram
 
 - `Unload` waits for every guest thread to stop. See [Stopping a Thread](kernel.md#stopping-a-thread).
 - After a launch, `Unload` must run on the UI thread. On another thread, a Debug build stops with the assertion "Unload runs on the UI thread".
-- `Unload` does nothing when no game is loaded, and the destructor of `TitleRuntime` calls it.
+- `Unload` does nothing when no game is loaded. The destructor of `TitleRuntime` calls it with `kAppStop`.
 - A function registered with `TitleRuntime::OnTitleStopped` runs once every guest thread has stopped, before the drivers detach, on the thread that called `Unload`. Guest memory is mapped and the service calls work inside it. `Unload` removes the function after the call. Register it again after each `Load`. `TitleApp` registers one and passes the call to `OnTitleUnload` (see [UnloadTitle](../app/app-lifecycle.md#unloadtitle)).
 - `IRecompiledImage::DetachTitle` of the code that `Load` selected runs after that function, with guest memory mapped, only when `AttachTitle` succeeded. `REX_RUNTIME()` returns null inside it. Use the runtime it receives.
+
+### Unload Reasons {#unload-reasons}
+
+`Unload` takes a `kernel::TitleUnloadReason` from `rex/kernel/title_exit.h`. A program that calls `Unload` itself passes the reason that applies.
+
+| Reason | Name | Meaning | `TitleApp` passes it from |
+|---|---|---|---|
+| `kTitleExit` | `title_exit` | The program unloads the game, such as after the game exited. | `UnloadTitle` |
+| `kRestart` | `restart` | The game restarts in the same process. | A [restart of the game](../app/app-lifecycle.md#restarting-the-game) |
+| `kReload` | `reload` | The app stops for a [reload](../app/app-lifecycle.md#reload). | `Shutdown`, when it accepted a reload |
+| `kAppStop` | `app_stop` | The app stops, or a loaded `TitleRuntime` is destroyed. | `Shutdown`, in every other case |
+| `kLaunchFailed` | `launch_failed` | The launch failed after the game loaded. | `LaunchTitle` |
+
+`kernel::GetTitleUnloadReasonName` returns the name for a log line, and `unknown` for a value outside the enum.
 
 ## Settings and Services
 

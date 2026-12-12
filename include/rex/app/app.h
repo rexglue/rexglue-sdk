@@ -321,7 +321,8 @@ class REX_APP_API App : public SettingOwner {
 };
 
 /**
- * Requests shutdown of the running app. Any thread. Later requests do not change the exit code.
+ * Requests shutdown of the running app. Any thread. A later request does not change the exit code,
+ * unless App::Shutdown accepted a reload and the later code is not 0.
  *
  * @param exit_code The exit code Shutdown returns. 0 gives the code of a failed step. A value
  *                  outside 0 to 255 gives 1.
@@ -330,6 +331,8 @@ REX_APP_API void RequestShutdown(i32 exit_code);
 
 /**
  * Requests shutdown of the running app and a new process of it once Shutdown completes. Any thread.
+ * A request made after App::Shutdown accepted a reload starts no new process when the reload
+ * runs.
  *
  * @param args Arguments for the new process. Empty reuses the current arguments.
  */
@@ -340,7 +343,10 @@ REX_APP_API void RequestRestart(std::vector<std::string> args = {});
  * REX_CONSOLE_APP, REX_CONSOLE_APP_MAIN or REX_TITLE_APP, a new run of the program in the same
  * process. Shutdown unloads everything above the core modules and the entry point builds a new app.
  * Settings values and the log file stay. Any thread. A pending RequestRestart wins and no new run
- * starts. A tool run and a run that failed to start end the process.
+ * starts. A tool run and a run that failed to start end the process. Shutdown accepts or refuses
+ * the reload before OnStop runs. A request that arrives later starts no new run. A failed step or a
+ * requested exit code other than 0 during OnStop, OnShutdown or OnRelease cancels an accepted
+ * reload, and the process ends with that code.
  */
 REX_APP_API void RequestReload();
 

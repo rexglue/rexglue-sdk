@@ -45,6 +45,38 @@ enum class TitleExitReason : u8 {
   return "unknown";
 }
 
+/** Why a title unloads. */
+enum class TitleUnloadReason : u8 {
+  kTitleExit,    /**< The program unloaded the title, such as after the title exited. */
+  kRestart,      /**< The title restarts in the same process. */
+  kReload,       /**< The modules above core unload for a reload. */
+  kAppStop,      /**< The app stops, or a loaded runtime is destroyed. */
+  kLaunchFailed, /**< The launch of the title failed. */
+};
+
+/**
+ * Returns the lowercase name of a title unload reason, for logs.
+ *
+ * @param reason The reason.
+ * @return title_exit, restart, reload, app_stop or launch_failed, or unknown for a value outside
+ * the enum.
+ */
+[[nodiscard]] constexpr std::string_view GetTitleUnloadReasonName(TitleUnloadReason reason) {
+  switch (reason) {
+    case TitleUnloadReason::kTitleExit:
+      return "title_exit";
+    case TitleUnloadReason::kRestart:
+      return "restart";
+    case TitleUnloadReason::kReload:
+      return "reload";
+    case TitleUnloadReason::kAppStop:
+      return "app_stop";
+    case TitleUnloadReason::kLaunchFailed:
+      return "launch_failed";
+  }
+  return "unknown";
+}
+
 /** What XAM calls to end the title. */
 class ITitleExit {
  public:

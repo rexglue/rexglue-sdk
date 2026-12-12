@@ -96,7 +96,7 @@ std::atomic<ui::IUIControl*> g_ui_control{nullptr};
 TitleState::TitleState(TitleRuntime& owner) : owner_(owner) {}
 
 TitleState::~TitleState() {
-  Unload();
+  Unload(TitleUnloadReason::kAppStop);
 }
 
 void TitleState::ResolveRoots() {
@@ -844,20 +844,20 @@ Result<void> TitleState::Launch() {
   if (auto attached = AttachSystems(controls.Get<gpu::IGraphicsControl>(), ui, ui_control, input,
                                     audio, ui->GetVideoMode());
       !attached) {
-    Unload();
+    Unload(TitleUnloadReason::kLaunchFailed);
     return Err(ErrorCategory::kRuntime,
                std::format("runtime attach failed, {}", attached.error().message));
   }
   attached_ui_ = ui;
   if (auto attached = ui_control->AttachTitle(GetTitleInfo(), *title_context_); !attached) {
     attached_ui_ = nullptr;
-    Unload();
+    Unload(TitleUnloadReason::kLaunchFailed);
     return attached;
   }
 
   const X_HANDLE main_thread = PrepareModuleLaunch();
   if (!main_thread) {
-    Unload();
+    Unload(TitleUnloadReason::kLaunchFailed);
     return Err(ErrorCategory::kRuntime, "the title's main thread could not be created");
   }
   ReportTitleLaunched();
@@ -871,10 +871,11 @@ Result<void> TitleState::Launch() {
   return Ok();
 }
 
-void TitleState::Unload() {
+void TitleState::Unload(TitleUnloadReason reason) {
   if (!setup_complete_ && !memory_) {
     return;
   }
+  unload_reason_ = reason;
   REX_ASSERT(!attached_ui_ || attached_ui_->IsUIThread(), "Unload runs on the UI thread");
   {
     std::lock_guard lock(title_exit_mutex_);

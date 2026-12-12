@@ -52,7 +52,7 @@ RuntimeSettings& GetRuntimeSettings() {
 TitleRuntime::TitleRuntime() : state_(std::make_unique<kernel::TitleState>(*this)) {}
 
 TitleRuntime::~TitleRuntime() {
-  state_->Unload();
+  state_->Unload(TitleUnloadReason::kAppStop);
   state_.reset();
 }
 
@@ -80,8 +80,8 @@ Result<void> TitleRuntime::Launch() {
   return state_->Launch();
 }
 
-void TitleRuntime::Unload() {
-  state_->Unload();
+void TitleRuntime::Unload(TitleUnloadReason reason) {
+  state_->Unload(reason);
 }
 
 bool TitleRuntime::IsLoaded() const {

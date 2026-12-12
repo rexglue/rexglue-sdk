@@ -62,7 +62,7 @@ class BootedRuntime {
 
   ~BootedRuntime() {
     rex::kernel::ThreadState::Bind(previous_);
-    runtime_->Unload();
+    runtime_->Unload(rex::kernel::TitleUnloadReason::kTitleExit);
     CHECK(runtime_->GetKernelSettings().user_language.Set(1));
   }
 

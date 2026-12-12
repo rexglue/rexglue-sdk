@@ -222,7 +222,7 @@ REX_TEST_CASE_METHOD(
   rex::kernel::GuestMemory* loaded_memory = &title.GetGuestMemory();
   CHECK(code.events == std::vector<std::string>{"attach"});
   CHECK(code.attached_loaded);
-  title.Unload();
+  title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   CHECK(code.events == std::vector<std::string>{"attach", "stopped", "detach"});
   CHECK(code.detached_loaded);
   CHECK(code.detached_process_runtime == nullptr);
@@ -242,7 +242,7 @@ REX_TEST_CASE_METHOD(ImageTitle, "A failed AttachTitle fails Load and DetachTitl
   REQUIRE_FALSE(loaded);
   CHECK(loaded.error().message.find("AttachTitle failed, attach refused") != std::string::npos);
   CHECK_FALSE(title.IsLoaded());
-  title.Unload();
+  title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   CHECK(code.events == std::vector<std::string>{"attach"});
 }
 

@@ -143,8 +143,10 @@ class TitleState : public ITitleExit,
   /**
    * Ends every guest thread, detaches the title, saves content and frees guest memory. After
    * Launch it must run on the UI thread, because detaching the UI system waits for that thread.
+   *
+   * @param reason Why the title unloads.
    */
-  void Unload();
+  void Unload(TitleUnloadReason reason);
 
   /** Returns whether the title is loaded. It is true between Load and Unload. */
   bool IsLoaded() const;
@@ -463,6 +465,7 @@ class TitleState : public ITitleExit,
   u64 title_stopped_serial_ = 0;
   bool load_finished_ = false;
   std::atomic<bool> title_launched_{false};
+  TitleUnloadReason unload_reason_ = TitleUnloadReason::kAppStop;
 
   ImageSelector selector_;
   IRecompiledImage* image_ = nullptr;

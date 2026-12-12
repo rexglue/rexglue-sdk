@@ -89,7 +89,7 @@ void RunOnVariant(std::string_view variant, Body&& body) {
     body(ctx, base);
     rex::kernel::ThreadState::Bind(previous);
   }
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
 }
 
 }  // namespace
@@ -219,7 +219,7 @@ void RunTitle(std::string_view variant, Body&& body) {
     body(*host_state.GetContext(), rex::kernel::GetAddressSpace(runtime));
     rex::kernel::ThreadState::Bind(previous);
   }
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
 }
 
 }  // namespace

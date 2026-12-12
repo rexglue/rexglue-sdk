@@ -29,27 +29,30 @@ namespace rex::app::detail {
 void ResetAppState();
 
 /**
- * Returns the exit code of the first shutdown request, or std::nullopt when no shutdown was
- * requested.
+ * Returns the requested exit code, or std::nullopt when no shutdown was requested. The first
+ * request sets the code. While a reload is accepted, a request with a code other than 0 replaces
+ * it.
  */
 std::optional<i32> GetRequestedExitCode();
 
 /**
- * Takes the reload request once for this run. A request that arrives later does nothing for this
- * run. A pending restart or a requested exit code other than 0 refuses the reload.
+ * Accepts or refuses the reload of this run. App::Shutdown calls it before OnStop. A reload
+ * request that arrives later does nothing for this run. A pending restart or a requested exit code
+ * other than 0 refuses the reload.
  *
  * @param allowed False when the run failed, was a tool run or ended early.
- * @return True when the run unloads to core and RunEntry runs the entry function again.
+ * @return True when the reload is accepted. The run then unloads to core and RunEntry runs the
+ *         entry function again, unless ClearUnloaded cancels the reload.
  */
 [[nodiscard]] bool DecideReload(bool allowed);
 
-/** Reports whether the run unloaded to core. */
+/** Reports whether a reload of the run is accepted and not canceled. */
 [[nodiscard]] bool IsUnloaded();
 
-/** Returns whether the run unloaded to core and clears it. */
+/** Returns whether a reload of the run is accepted and not canceled, and resets it. */
 [[nodiscard]] bool TakeUnloaded();
 
-/** Clears the unloaded mark. */
+/** Cancels an accepted reload. */
 void ClearUnloaded();
 
 /** Reports whether RunEntry is running an entry function. */

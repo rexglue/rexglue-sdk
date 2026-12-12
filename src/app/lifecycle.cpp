@@ -92,9 +92,13 @@ void ResetTeardown() {}
 }  // namespace
 
 void RequestShutdown(i32 exit_code) {
+  const u64 request = kRequestedBit | static_cast<u32>(exit_code);
   u64 expected = 0;
-  g_request.compare_exchange_strong(expected, kRequestedBit | static_cast<u32>(exit_code));
+  const bool first = g_request.compare_exchange_strong(expected, request);
   std::lock_guard lock(g_state_mutex);
+  if (!first && exit_code != 0 && g_unloaded) {
+    g_request.compare_exchange_strong(expected, request);
+  }
   if (g_wake) {
     g_wake();
   }

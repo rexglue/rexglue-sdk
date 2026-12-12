@@ -103,7 +103,7 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
   /** Creates an unloaded runtime with no image selector. */
   TitleRuntime();
 
-  /** Unloads the title when it is loaded. */
+  /** Unloads a loaded title with TitleUnloadReason::kAppStop. */
   ~TitleRuntime();
 
   /**
@@ -124,8 +124,10 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
   /**
    * Ends every guest thread, saves content and frees guest memory. Does nothing when not loaded.
    * After Launch it must run on the UI thread.
+   *
+   * @param reason Why the title unloads.
    */
-  void Unload();
+  void Unload(TitleUnloadReason reason);
 
   /**
    * Sets the file tree that Load mounts as the game. It replaces title.game_root, which Load then

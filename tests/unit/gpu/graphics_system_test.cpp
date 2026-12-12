@@ -391,7 +391,7 @@ REX_TEST_CASE("vd calls and registers reach a xenos driver", "[gpu]") {
 REX_TEST_CASE("GetProcessRuntime is the loaded runtime and null after Unload", "[gpu][runtime]") {
   rex::test::LoadedTitle loaded;
   CHECK(REX_RUNTIME() == &loaded.runtime);
-  loaded.runtime.Unload();
+  loaded.runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   CHECK(REX_RUNTIME() == nullptr);
 }
 

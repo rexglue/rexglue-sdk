@@ -170,7 +170,7 @@ inline void UnloadWithin(rex::kernel::TitleRuntime& title, std::chrono::seconds 
       std::abort();
     }
   });
-  title.Unload();
+  title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   watchdog.request_stop();
 }
 

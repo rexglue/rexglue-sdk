@@ -150,7 +150,7 @@ REX_TEST_CASE_METHOD(Fixture, "launch attaches every system", "[kernel][title]")
     CHECK(title.IsRunning());
     CHECK(g_counts.graphics_attach == 1);
     CHECK(WaitFor([] { return rex::test::g_entry.finished == 1; }));
-    title.Unload();
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
     CHECK(g_counts.graphics_detach == 1);
     CHECK_FALSE(title.IsLoaded());
     CHECK_FALSE(title.IsRunning());
@@ -171,7 +171,7 @@ REX_TEST_CASE_METHOD(Fixture, "a language of 0 follows the host at launch", "[ke
     CHECK(title.GetUserLanguage() == rex::kernel::XLanguage::kEnglish);
     REQUIRE(title.Launch());
     CHECK(title.GetUserLanguage() == rex::kernel::XLanguage::kJapanese);
-    title.Unload();
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   };
   REQUIRE(app.Start());
   CHECK(app.Finish() == 0);
@@ -287,7 +287,7 @@ rex::u32 ReadSpeakerConfig(LaunchApp& app, rex::u32 expected_channels) {
   REQUIRE(title.Launch());
   CHECK(StateOf(title).GetAPU() != nullptr);
   CHECK(WaitFor([] { return rex::test::g_entry.finished == 1; }));
-  title.Unload();
+  title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   return rex::test::g_entry.speaker_config;
 }
 }  // namespace
@@ -358,7 +358,7 @@ REX_TEST_CASE_METHOD(Fixture,
     state.RegisterTitleTerminateNotification(registration);
     g_silenced_in_notification = -1;
     g_terminating_title = &title;
-    title.Unload();
+    title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
     g_terminating_title = nullptr;
     CHECK(g_silenced_in_notification == 1);
   };

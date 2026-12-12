@@ -315,13 +315,14 @@ A shutdown has two parts. A request makes `Run` return, and the program then cal
 
 `App::Shutdown` runs these steps:
 
-1. `OnStop` runs. `TitleApp::OnStop` ends the frame loop, cancels open prompts and calls `TitleRuntime::Unload`. Override `OnStop` to reset what your class holds from the game, such as a cached guest memory pointer. Call `TitleApp::OnStop()` first in the override. The guest threads are then stopped and guest memory is freed when the rest of the override runs. Code that reads guest memory one last time belongs in `OnTitleUnload`. That hook runs inside `TitleApp::OnStop()`.
-2. The unload waits for every guest thread to stop. See [Stopping a Thread](../runtime/kernel.md#stopping-a-thread).
-3. If `OnInit` or `OnToolAction` finished, `OnShutdown` runs. Logging and settings work here.
-4. `OnRelease` runs. `TitleApp::OnRelease` shuts down COM on Windows.
-5. The app removes its settings, releases the instance lock and calls `rex::Stop`, which shuts down and disconnects the modules. For a [reload](#reload), it calls `rex::UnloadToCore` in place of `rex::Stop`. `rex::UnloadToCore` shuts down and disconnects only the modules above core.
-6. If a restart was requested, the app starts the new process.
-7. The app flushes the log and removes the signal handlers.
+1. The app accepts or refuses a requested [reload](#reload).
+2. `OnStop` runs. `TitleApp::OnStop` ends the frame loop, cancels open prompts and calls `TitleRuntime::Unload`. Override `OnStop` to reset what your class holds from the game, such as a cached guest memory pointer. Call `TitleApp::OnStop()` first in the override. The guest threads are then stopped and guest memory is freed when the rest of the override runs. Code that reads guest memory one last time belongs in `OnTitleUnload`. That hook runs inside `TitleApp::OnStop()`.
+3. The unload waits for every guest thread to stop. See [Stopping a Thread](../runtime/kernel.md#stopping-a-thread).
+4. If `OnInit` or `OnToolAction` finished, `OnShutdown` runs. Logging and settings work here.
+5. `OnRelease` runs. `TitleApp::OnRelease` shuts down COM on Windows.
+6. The app removes its settings, releases the instance lock and calls `rex::Stop`, which shuts down and disconnects the modules. For a [reload](#reload), it calls `rex::UnloadToCore` in place of `rex::Stop`. `rex::UnloadToCore` shuts down and disconnects only the modules above core.
+7. If a restart was requested and no reload runs, the app starts the new process.
+8. The app flushes the log and removes the signal handlers.
 
 `Shutdown` returns the exit code of the process (see [Exit Codes](../reference/errors.md#exit-codes)). The `App` destructor then calls `rex::Shutdown`, which unloads the module libraries and resets the settings and the logger. After a reload, the destructor skips it, and the entry macro calls `rex::Shutdown` when the last run ends.
 
@@ -337,13 +338,17 @@ A shutdown has two parts. A request makes `Run` return, and the program then cal
 - The getters of the old app, such as `GetUI`, fail a check. The new app gets the systems of the new run.
 - The new run selects its [variant](../codegen/variants.md) again. A `Load` in the new run can load another variant.
 
-The process ends with its exit code, and no new run starts, when one of these happened before `Shutdown`:
+`App::Shutdown` accepts or refuses the reload before `OnStop` runs. It refuses the reload, and the process ends with its exit code, when one of these happened before `Shutdown`:
 
 - `RequestRestart` was called.
 - A shutdown with a code other than 0 was requested.
 - `Init` failed or [ended early](#ending-init-early), or the run was a [tool run](#tool-runs).
 
-A `RequestReload` that arrives during or after `Shutdown`, for example from the `Shutdown` of a module, starts no new run.
+What happens during `Shutdown` can cancel an accepted reload and cannot request a new one:
+
+- A `RequestReload` that arrives during or after `Shutdown`, for example from `OnStop` or from the `Shutdown` of a module, starts no new run.
+- A step that fails, or a `RequestShutdown` with a code other than 0, during `OnStop`, `OnShutdown` or `OnRelease` cancels an accepted reload. The process ends with that code.
+- A `RequestRestart` made after `Shutdown` accepted the reload starts no new process when the reload runs.
 
 ## Lifetimes
 
