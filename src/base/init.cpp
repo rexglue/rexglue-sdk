@@ -35,7 +35,6 @@ struct InitState {
   ScopeGuard alloc_stack_depth_watch;
   std::vector<std::string> core_modules;
   std::vector<IModule*> core_code_modules;
-  size_t core_mark = 0;
   bool live = false;
   bool timer_resolution = false;
   bool stopped = false;
@@ -77,7 +76,7 @@ Result<void> Unwind(Error error) {
 }
 
 void UnloadAboveCore() {
-  g_state.group->StopAfter(g_state.core_mark, [] {
+  g_state.group->UnloadToCore([] {
     detail::SetAPIFactory(nullptr);
     platform::detail::ShutdownTimerQueue();
   });
@@ -158,11 +157,9 @@ Result<void> StartCore(const Config& config) {
       return Unwind(started.error());
     }
   }
-  if (auto connected = group.Connect(); !connected) {
+  if (auto connected = group.ConnectCore(); !connected) {
     return Unwind(connected.error());
   }
-  g_state.core_mark = group.Mark();
-  group.StopAfter(g_state.core_mark);
 
   detail::BeginTimerResolution();
   g_state.timer_resolution = true;
@@ -172,7 +169,7 @@ Result<void> StartCore(const Config& config) {
 /** Starts the modules above core. A failure after the first run unloads them again. */
 Result<void> StartRun(const Config& config, bool first_run) {
   ModuleGroup& group = *g_state.group;
-  group.CloseAfter(g_state.core_mark);
+  group.RemoveUnloaded();
   g_state.unloaded = false;
   const auto fail = [&](Error error) {
     return first_run ? Unwind(std::move(error)) : UnloadRun(std::move(error));
@@ -295,7 +292,6 @@ void Shutdown() {
   GetProcessLoggerControl().EndSession();
   g_state.core_modules.clear();
   g_state.core_code_modules.clear();
-  g_state.core_mark = 0;
   g_state.counters_csv.clear();
   g_state.perf_warned = false;
   g_state.live = false;

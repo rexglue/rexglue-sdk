@@ -99,8 +99,8 @@ struct ModuleGroup::State {
   std::unique_ptr<IInterfaceFactory> private_factory;
   bool connected = false;
   bool inited = false;
-  /** The mark of the last StopAfter. A failed Connect or Init leaves the entries before it. */
-  size_t floor = 0;
+  /** The number of core modules. A failed Connect or Init leaves the entries before it. */
+  size_t core = 0;
 
   /** Hides an entry that joins a running group. Call under the exclusive lock. */
   void HideIfRunning(Entry& entry) const { entry.hidden = connected && inited; }
@@ -496,8 +496,8 @@ struct ModuleGroup::State {
         continue;
       }
       if (auto connected_entry = ConnectEntry(i); !connected_entry) {
-        ShutdownFrom(floor);
-        DisconnectFrom(floor);
+        ShutdownFrom(core);
+        DisconnectFrom(core);
         return connected_entry;
       }
     }
@@ -511,8 +511,8 @@ struct ModuleGroup::State {
         continue;
       }
       if (auto started = InitEntry(i); !started) {
-        ShutdownFrom(floor);
-        DisconnectFrom(floor);
+        ShutdownFrom(core);
+        DisconnectFrom(core);
         return started;
       }
     }
@@ -671,37 +671,36 @@ Result<void> ModuleGroup::Add(std::span<IModule* const> modules) {
   return state_->SettleBatch(first);
 }
 
-size_t ModuleGroup::Mark() const {
+size_t ModuleGroup::GetModuleCount() const {
   return state_->entries.size();
 }
 
-void ModuleGroup::ShutdownAfter(size_t mark) {
-  for (size_t i = state_->entries.size(); i-- > mark;) {
-    Entry& entry = *state_->entries[i];
-    if (entry.inited) {
-      state_->StopEntry(entry);
-    }
+Result<void> ModuleGroup::ConnectCore() {
+  State& state = *state_;
+  if (auto connected = state.ConnectPending(); !connected) {
+    return connected;
   }
+  state.core = state.entries.size();
+  state.ShutdownFrom(state.core);
+  state.DisconnectFrom(state.core);
+  return Ok();
 }
 
-void ModuleGroup::StopAfter(size_t mark, const std::function<void()>& stopped) {
+void ModuleGroup::UnloadToCore(const std::function<void()>& stopped) {
   State& state = *state_;
-  mark = std::min(mark, state.entries.size());
-  state.ShutdownFrom(mark);
-  state.DisconnectFrom(mark);
+  state.ShutdownFrom(state.core);
+  state.DisconnectFrom(state.core);
   if (stopped) {
     stopped();
   }
-  state.floor = mark;
 }
 
-void ModuleGroup::CloseAfter(size_t mark) {
+void ModuleGroup::RemoveUnloaded() {
   State& state = *state_;
-  mark = std::min(mark, state.entries.size());
   std::vector<std::unique_ptr<Entry>> removed;
   {
     std::unique_lock lock(state.mutex);
-    while (state.entries.size() > mark) {
+    while (state.entries.size() > state.core) {
       removed.push_back(std::move(state.entries.back()));
       state.entries.pop_back();
     }
@@ -813,7 +812,7 @@ void ModuleGroup::Shutdown() {
 void ModuleGroup::Disconnect() {
   state_->ShutdownAll();
   state_->DisconnectAll();
-  state_->floor = 0;
+  state_->core = 0;
 }
 
 IInterfaceFactory& ModuleGroup::GetPrivateFactory() {

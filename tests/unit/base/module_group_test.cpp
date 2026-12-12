@@ -510,40 +510,18 @@ REX_TEST_CASE("a failing batch shuts down and removes the whole batch", "[base][
   REQUIRE(group.Connect());
   REQUIRE(group.Init());
   events.clear();
-  const size_t mark = group.Mark();
+  const size_t count = group.GetModuleCount();
   rex::IModule* const batch[] = {&a, &b};
   auto added = group.Add(batch);
   REQUIRE_FALSE(added);
   CHECK(added.error().message.find("'b'") != std::string::npos);
-  CHECK(group.Mark() == mark);
+  CHECK(group.GetModuleCount() == count);
   const Events expected = {"connect a",  "connect b",    "init a",      "init b",
                            "shutdown a", "disconnect b", "disconnect a"};
   CHECK(events == expected);
 }
 
-REX_TEST_CASE("ShutdownAfter stops only the modules added after the mark", "[base][module]") {
-  Events events;
-  FakeModule a("a", events);
-  FakeModule b("b", events);
-  FakeModule c("c", events);
-  rex::ModuleGroup group;
-  REQUIRE(group.Connect());
-  REQUIRE(group.Init());
-  REQUIRE(group.Add(a));
-  const size_t mark = group.Mark();
-  REQUIRE(group.Add(b));
-  REQUIRE(group.Add(c));
-  events.clear();
-  group.ShutdownAfter(mark);
-  const Events after = {"shutdown c", "shutdown b"};
-  CHECK(events == after);
-  events.clear();
-  group.Shutdown();
-  const Events rest = {"shutdown a"};
-  CHECK(events == rest);
-}
-
-REX_TEST_CASE("StopAfter shuts down and disconnects the modules after the mark, last added first",
+REX_TEST_CASE("UnloadToCore shuts down and disconnects the modules above core, last added first",
               "[base][module]") {
   Events events;
   FakeModule a("A", events);
@@ -552,25 +530,26 @@ REX_TEST_CASE("StopAfter shuts down and disconnects the modules after the mark, 
   a.serves = true;
   rex::ModuleGroup group;
   REQUIRE(group.Add(a));
+  REQUIRE(group.ConnectCore());
   REQUIRE(group.Add(b));
   REQUIRE(group.Add(c));
   REQUIRE(group.Connect());
   REQUIRE(group.Init());
   events.clear();
-  group.StopAfter(1);
+  group.UnloadToCore();
   const Events expected = {"shutdown C", "shutdown B", "disconnect C", "disconnect B"};
   CHECK(events == expected);
-  CHECK(group.Mark() == 3);
+  CHECK(group.GetModuleCount() == 3);
   CHECK(group.Get<IExample>() == static_cast<IExample*>(&a));
-  group.CloseAfter(1);
-  CHECK(group.Mark() == 1);
+  group.RemoveUnloaded();
+  CHECK(group.GetModuleCount() == 1);
   events.clear();
   group.Disconnect();
   const Events rest = {"shutdown A", "disconnect A"};
   CHECK(events == rest);
 }
 
-REX_TEST_CASE("a module added after StopAfter starts with the next Connect and Init",
+REX_TEST_CASE("a module added after UnloadToCore starts with the next Connect and Init",
               "[base][module]") {
   Events events;
   FakeModule a("A", events);
@@ -579,11 +558,12 @@ REX_TEST_CASE("a module added after StopAfter starts with the next Connect and I
   d.serves = true;
   rex::ModuleGroup group;
   REQUIRE(group.Add(a));
+  REQUIRE(group.ConnectCore());
   REQUIRE(group.Add(b));
   REQUIRE(group.Connect());
   REQUIRE(group.Init());
-  group.StopAfter(1);
-  group.CloseAfter(1);
+  group.UnloadToCore();
+  group.RemoveUnloaded();
   events.clear();
   REQUIRE(group.Add(d));
   CHECK(events.empty());
@@ -600,8 +580,7 @@ REX_TEST_CASE("a module added after StopAfter starts with the next Connect and I
   group.Disconnect();
 }
 
-REX_TEST_CASE("a failed Connect after StopAfter leaves the modules before the mark connected",
-              "[base][module]") {
+REX_TEST_CASE("a failed Connect above core leaves the core connected", "[base][module]") {
   Events events;
   FakeModule a("A", events);
   FakeModule b("B", events);
@@ -609,25 +588,25 @@ REX_TEST_CASE("a failed Connect after StopAfter leaves the modules before the ma
   d.fail_connect = true;
   rex::ModuleGroup group;
   REQUIRE(group.Add(a));
+  REQUIRE(group.ConnectCore());
   REQUIRE(group.Add(b));
   REQUIRE(group.Connect());
   REQUIRE(group.Init());
-  group.StopAfter(1);
-  group.CloseAfter(1);
+  group.UnloadToCore();
+  group.RemoveUnloaded();
   REQUIRE(group.Add(d));
   events.clear();
   REQUIRE_FALSE(group.Connect());
   const Events expected = {"connect D"};
   CHECK(events == expected);
-  group.StopAfter(1);
+  group.UnloadToCore();
   events.clear();
   group.Disconnect();
   const Events rest = {"shutdown A", "disconnect A"};
   CHECK(events == rest);
 }
 
-REX_TEST_CASE("a failed Init after StopAfter leaves the modules before the mark inited",
-              "[base][module]") {
+REX_TEST_CASE("a failed Init above core leaves the core inited", "[base][module]") {
   Events events;
   FakeModule a("A", events);
   FakeModule b("B", events);
@@ -635,46 +614,69 @@ REX_TEST_CASE("a failed Init after StopAfter leaves the modules before the mark 
   d.fail_init = true;
   rex::ModuleGroup group;
   REQUIRE(group.Add(a));
+  REQUIRE(group.ConnectCore());
   REQUIRE(group.Add(b));
   REQUIRE(group.Connect());
   REQUIRE(group.Init());
-  group.StopAfter(1);
-  group.CloseAfter(1);
+  group.UnloadToCore();
+  group.RemoveUnloaded();
   REQUIRE(group.Add(d));
   REQUIRE(group.Connect());
   events.clear();
   REQUIRE_FALSE(group.Init());
   const Events expected = {"init D", "disconnect D"};
   CHECK(events == expected);
-  group.StopAfter(1);
+  group.UnloadToCore();
   events.clear();
   group.Disconnect();
   const Events rest = {"shutdown A", "disconnect A"};
   CHECK(events == rest);
 }
 
-REX_TEST_CASE("StopAfter keeps the libraries mapped and CloseAfter closes them", "[base][module]") {
+REX_TEST_CASE("a failed Init above core unwinds only the modules above core", "[base][module]") {
+  Events events;
+  FakeModule a("A", events);
+  FakeModule d("D", events);
+  d.fail_init = true;
+  rex::ModuleGroup group;
+  REQUIRE(group.Add(a));
+  REQUIRE(group.ConnectCore());
+  REQUIRE(group.Add(d));
+  REQUIRE(group.Connect());
+  events.clear();
+  REQUIRE_FALSE(group.Init());
+  const Events expected = {"init A", "init D", "disconnect D"};
+  CHECK(events == expected);
+  events.clear();
+  group.Disconnect();
+  const Events rest = {"shutdown A", "disconnect A"};
+  CHECK(events == rest);
+}
+
+REX_TEST_CASE("UnloadToCore keeps the libraries mapped and RemoveUnloaded closes them",
+              "[base][module]") {
   Events events;
   FakeModule a("A", events);
   rex::ModuleGroup group;
   REQUIRE(group.Add(a));
+  REQUIRE(group.ConnectCore());
+  REQUIRE(group.Load("rexmodule-test-reload"));
   REQUIRE(group.Connect());
   REQUIRE(group.Init());
-  REQUIRE(group.Load("rexmodule-test-reload"));
-  REQUIRE(group.Mark() == 2);
+  REQUIRE(group.GetModuleCount() == 2);
   auto* service = group.Get<IReloadService>();
   REQUIRE(service != nullptr);
   CHECK(service->GetConnectCount() == 1);
   std::unique_ptr<rex::test::IReloadObject> held = service->MakeObject();
-  group.StopAfter(1);
-  CHECK(group.Mark() == 2);
+  group.UnloadToCore();
+  CHECK(group.GetModuleCount() == 2);
   CHECK(group.Get<IReloadService>() == nullptr);
   held.reset();
   CHECK(service->GetDestroyedCount() == 1);
-  group.CloseAfter(1);
-  CHECK(group.Mark() == 1);
+  group.RemoveUnloaded();
+  CHECK(group.GetModuleCount() == 1);
   REQUIRE(group.Load("rexmodule-test-reload"));
-  CHECK(group.Mark() == 2);
+  CHECK(group.GetModuleCount() == 2);
   REQUIRE(group.Connect());
   auto* reloaded = group.Get<IReloadService>();
   REQUIRE(reloaded != nullptr);
@@ -756,11 +758,12 @@ REX_TEST_CASE("the private interfaces of an unloaded module are not found", "[ba
   HiddenModule hidden;
   rex::ModuleGroup group;
   REQUIRE(group.Add(a));
+  REQUIRE(group.ConnectCore());
   REQUIRE(group.Add(hidden));
   REQUIRE(group.Connect());
   REQUIRE(group.Init());
   REQUIRE(group.GetPrivateFactory().Get<IHidden>() != nullptr);
-  group.StopAfter(1);
+  group.UnloadToCore();
   CHECK(group.GetPrivateFactory().Get<IHidden>() == nullptr);
   group.Disconnect();
 }

@@ -68,9 +68,9 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
   [[nodiscard]] Result<void> Add(std::span<IModule* const> modules);
 
   /**
-   * Loads one module by name from the executable folder, then from the install library folder. A
-   * loaded module is not loaded again. The build the library reports is logged, one line for
-   * each module, and not compared: a module loads on the interface names and versions it serves
+   * Loads one module by name from the folder rexbase was loaded from, then from the executable
+   * folder. A loaded module is not loaded again. The build the library reports is logged, one line
+   * for each module, and not compared: a module loads on the interface names and versions it serves
    * and requires.
    *
    * @param module_name The module name without postfix or extension, such as rexapu-sdl3.
@@ -88,31 +88,32 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
    */
   void Observe(std::function<void(IModule&, bool inited)> observer);
 
-  /** Returns the number of modules in the list. It is the mark for ShutdownAfter. */
-  [[nodiscard]] size_t Mark() const;
-
-  /** Shuts down every inited module added after a mark, last added first. */
-  void ShutdownAfter(size_t mark);
+  /** Returns the number of modules in the list. */
+  [[nodiscard]] size_t GetModuleCount() const;
 
   /**
-   * Shuts down every inited module added after a mark, then disconnects every connected one, last
-   * added first. The modules stay in the list with their libraries open, and lookups skip them.
-   * The group is then neither connected nor inited. The modules before the mark keep their state,
-   * and a failed Connect or Init afterwards leaves them as they are. Call CloseAfter before Add
-   * or Load.
+   * Connects every unconnected module in list order and holds the modules added so far as the
+   * core. A failed Connect or Init afterwards leaves the core connected. The modules above the
+   * core then wait for the next Connect, and the group is neither connected nor inited.
    *
-   * @param mark The module count to return to, from Mark. A larger value counts as Mark.
+   * @return Success, or the error of the first module that failed to connect.
+   */
+  [[nodiscard]] Result<void> ConnectCore();
+
+  /**
+   * Shuts down every inited module above the core, then disconnects every connected one, last
+   * added first. The modules stay in the list with their libraries open, and lookups skip them.
+   * The group is then neither connected nor inited. Call RemoveUnloaded before Add or Load.
+   *
    * @param stopped Called after the last Disconnect.
    */
-  void StopAfter(size_t mark, const std::function<void()>& stopped = {});
+  void UnloadToCore(const std::function<void()>& stopped = {});
 
   /**
-   * Removes every module added after a mark and closes their libraries, last added first. The
-   * modules must be disconnected.
-   *
-   * @param mark The module count to return to, from Mark. A larger value counts as Mark.
+   * Removes every module above the core and closes their libraries, last added first. The modules
+   * must be disconnected.
    */
-  void CloseAfter(size_t mark);
+  void RemoveUnloaded();
 
   /**
    * Connects every unconnected module in list order. A required interface that the host and the
