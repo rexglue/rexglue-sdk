@@ -13,9 +13,13 @@
 #include <array>
 #include <bit>
 #include <cstddef>
+#include <functional>
 #include <memory>
+#include <random>
 #include <span>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include <rex/settings_registry.h>
 #include <rex/xenos/fetch.h>
@@ -389,6 +393,213 @@ REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to 
 
 namespace {
 
+namespace draw_state = rex::gpu::draw_state;
+using rex::xenos::DepthRenderTargetFormat;
+using rex::xenos::Register;
+
+/** The arguments of GetHostViewport other than the settings and the registers. */
+struct ViewportArgs {
+  bool half_pixel_offset = true;
+  rex::u32 scale_x = 1;
+  rex::u32 scale_y = 1;
+  bool origin_bottom_left = false;
+  rex::u32 x_max = 8192;
+  rex::u32 y_max = 8192;
+  bool allow_reverse_z = true;
+  reg::RB_DEPTHCONTROL depth_control{};
+  bool convert_z_to_float24 = false;
+  bool full_float24_in_0_to_1 = false;
+  bool pixel_shader_writes_depth = false;
+};
+
+struct ViewportBase {
+  std::string name;
+  std::unique_ptr<RegisterFile> regs;
+  ViewportArgs args;
+};
+
+void SetFloat(RegisterFile& regs, Register index, float value) {
+  regs[index] = std::bit_cast<rex::u32>(value);
+}
+
+std::unique_ptr<RegisterFile> MakeViewportRegisters(DepthRenderTargetFormat depth_format,
+                                                    float z_scale, float z_offset) {
+  auto regs = std::make_unique<RegisterFile>();
+  reg::PA_CL_VTE_CNTL vte{};
+  vte.vport_x_scale_ena = 1;
+  vte.vport_x_offset_ena = 1;
+  vte.vport_y_scale_ena = 1;
+  vte.vport_y_offset_ena = 1;
+  vte.vport_z_scale_ena = 1;
+  vte.vport_z_offset_ena = 1;
+  Write(*regs, vte);
+  SetFloat(*regs, Register::PA_CL_VPORT_XSCALE, 640.0f);
+  SetFloat(*regs, Register::PA_CL_VPORT_XOFFSET, 640.0f);
+  SetFloat(*regs, Register::PA_CL_VPORT_YSCALE, -360.0f);
+  SetFloat(*regs, Register::PA_CL_VPORT_YOFFSET, 360.0f);
+  SetFloat(*regs, Register::PA_CL_VPORT_ZSCALE, z_scale);
+  SetFloat(*regs, Register::PA_CL_VPORT_ZOFFSET, z_offset);
+  reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.vtx_window_offset_enable = 1;
+  Write(*regs, mode);
+  reg::PA_SC_WINDOW_OFFSET window_offset{};
+  window_offset.window_x_offset = 16;
+  window_offset.window_y_offset = 8;
+  Write(*regs, window_offset);
+  reg::PA_SU_VTX_CNTL vtx{};
+  vtx.pix_center = rex::xenos::PixelCenter::kD3DZero;
+  Write(*regs, vtx);
+  reg::PA_CL_CLIP_CNTL clip{};
+  clip.dx_clip_space_def = 1;
+  Write(*regs, clip);
+  reg::RB_DEPTH_INFO depth_info{};
+  depth_info.depth_format = depth_format;
+  Write(*regs, depth_info);
+  return regs;
+}
+
+/**
+ * A: D24S8. B: D24FS8 with depth bounds that float24 rounds. C: a reversed depth range that the
+ * host does not allow.
+ */
+std::vector<ViewportBase> MakeViewportBases() {
+  std::vector<ViewportBase> bases;
+  ViewportArgs args;
+  args.depth_control.z_enable = 1;
+  bases.push_back({"A", MakeViewportRegisters(DepthRenderTargetFormat::kD24S8, 0.5f, 0.5f), args});
+  ViewportArgs float24_args = args;
+  float24_args.convert_z_to_float24 = true;
+  float24_args.full_float24_in_0_to_1 = true;
+  bases.push_back(
+      {"B", MakeViewportRegisters(DepthRenderTargetFormat::kD24FS8, 0.3f, 0.1f), float24_args});
+  ViewportArgs reversed_args = args;
+  reversed_args.allow_reverse_z = false;
+  bases.push_back(
+      {"C", MakeViewportRegisters(DepthRenderTargetFormat::kD24S8, -1.0f, 1.0f), reversed_args});
+  return bases;
+}
+
+draw_state::HostViewport ComputeViewport(rex::gpu::XenosSettings& settings,
+                                         const RegisterFile& regs, const ViewportArgs& args) {
+  if (!args.half_pixel_offset) {
+    REQUIRE(settings.half_pixel_offset.Set(false));
+  }
+  draw_state::HostViewport viewport{};
+  draw_state::GetHostViewport(settings, regs, args.scale_x, args.scale_y, args.origin_bottom_left,
+                              args.x_max, args.y_max, args.allow_reverse_z, args.depth_control,
+                              args.convert_z_to_float24, args.full_float24_in_0_to_1,
+                              args.pixel_shader_writes_depth, viewport);
+  if (!args.half_pixel_offset) {
+    REQUIRE(settings.half_pixel_offset.Reset());
+  }
+  return viewport;
+}
+
+draw_state::HostViewportKey KeyOf(const RegisterFile& regs, const ViewportArgs& args) {
+  return draw_state::MakeHostViewportKey(
+      args.half_pixel_offset, regs, args.scale_x, args.scale_y, args.origin_bottom_left, args.x_max,
+      args.y_max, args.allow_reverse_z, args.depth_control, args.convert_z_to_float24,
+      args.full_float24_in_0_to_1, args.pixel_shader_writes_depth);
+}
+
+bool SameViewport(const draw_state::HostViewport& a, const draw_state::HostViewport& b) {
+  using Bytes = std::array<std::byte, sizeof(draw_state::HostViewport)>;
+  return std::bit_cast<Bytes>(a) == std::bit_cast<Bytes>(b);
+}
+
+constexpr size_t kKeyWords = 17;
+static_assert(sizeof(draw_state::HostViewportKey) == kKeyWords * sizeof(rex::u32));
+constexpr rex::u32 kKeyFlagCount = 7;
+constexpr rex::u32 kAllKeyParts = (rex::u32{1} << (kKeyWords - 1 + kKeyFlagCount)) - 1;
+
+/** One bit for each key word before flags, then one for each flag bit. */
+rex::u32 ChangedKeyParts(const draw_state::HostViewportKey& a,
+                         const draw_state::HostViewportKey& b) {
+  const auto words_a = std::bit_cast<std::array<rex::u32, kKeyWords>>(a);
+  const auto words_b = std::bit_cast<std::array<rex::u32, kKeyWords>>(b);
+  rex::u32 parts = 0;
+  for (size_t i = 0; i + 1 < kKeyWords; ++i) {
+    if (words_a[i] != words_b[i]) {
+      parts |= rex::u32{1} << i;
+    }
+  }
+  return parts | ((a.flags ^ b.flags) << (kKeyWords - 1));
+}
+
+struct Perturbation {
+  std::string name;
+  std::function<void(RegisterFile&, ViewportArgs&)> apply;
+};
+
+std::vector<Perturbation> ViewportPerturbations() {
+  std::vector<Perturbation> perturbations;
+  const std::pair<Register, const char*> registers[] = {
+      {Register::PA_CL_CLIP_CNTL, "PA_CL_CLIP_CNTL"},
+      {Register::PA_CL_VTE_CNTL, "PA_CL_VTE_CNTL"},
+      {Register::PA_SU_SC_MODE_CNTL, "PA_SU_SC_MODE_CNTL"},
+      {Register::PA_SU_VTX_CNTL, "PA_SU_VTX_CNTL"},
+      {Register::PA_SC_WINDOW_OFFSET, "PA_SC_WINDOW_OFFSET"},
+      {Register::PA_CL_VPORT_XSCALE, "PA_CL_VPORT_XSCALE"},
+      {Register::PA_CL_VPORT_XOFFSET, "PA_CL_VPORT_XOFFSET"},
+      {Register::PA_CL_VPORT_YSCALE, "PA_CL_VPORT_YSCALE"},
+      {Register::PA_CL_VPORT_YOFFSET, "PA_CL_VPORT_YOFFSET"},
+      {Register::PA_CL_VPORT_ZSCALE, "PA_CL_VPORT_ZSCALE"},
+      {Register::PA_CL_VPORT_ZOFFSET, "PA_CL_VPORT_ZOFFSET"},
+      {Register::RB_DEPTH_INFO, "RB_DEPTH_INFO"},
+  };
+  for (const auto& [index, name] : registers) {
+    for (rex::u32 bit = 0; bit < 32; ++bit) {
+      perturbations.push_back(
+          {std::string(name) + " bit " + std::to_string(bit),
+           [index, bit](RegisterFile& regs, ViewportArgs&) { regs[index] ^= rex::u32{1} << bit; }});
+    }
+  }
+  for (rex::u32 bit = 0; bit < 32; ++bit) {
+    perturbations.push_back({"normalized depth control bit " + std::to_string(bit),
+                             [bit](RegisterFile&, ViewportArgs& args) {
+                               args.depth_control.value ^= rex::u32{1} << bit;
+                             }});
+  }
+  const std::pair<const char*, std::function<void(ViewportArgs&)>> arguments[] = {
+      {"half_pixel_offset", [](ViewportArgs& a) { a.half_pixel_offset = !a.half_pixel_offset; }},
+      {"scale x 2", [](ViewportArgs& a) { a.scale_x = 2; }},
+      {"scale y 2", [](ViewportArgs& a) { a.scale_y = 2; }},
+      {"origin_bottom_left", [](ViewportArgs& a) { a.origin_bottom_left = !a.origin_bottom_left; }},
+      {"x_max 512", [](ViewportArgs& a) { a.x_max = 512; }},
+      {"y_max 512", [](ViewportArgs& a) { a.y_max = 512; }},
+      {"allow_reverse_z", [](ViewportArgs& a) { a.allow_reverse_z = !a.allow_reverse_z; }},
+      {"convert_z_to_float24",
+       [](ViewportArgs& a) { a.convert_z_to_float24 = !a.convert_z_to_float24; }},
+      {"full_float24_in_0_to_1",
+       [](ViewportArgs& a) { a.full_float24_in_0_to_1 = !a.full_float24_in_0_to_1; }},
+      {"pixel_shader_writes_depth",
+       [](ViewportArgs& a) { a.pixel_shader_writes_depth = !a.pixel_shader_writes_depth; }},
+  };
+  for (const auto& [name, change] : arguments) {
+    perturbations.push_back({name, [change](RegisterFile&, ViewportArgs& args) { change(args); }});
+  }
+  return perturbations;
+}
+
+struct PerturbedViewport {
+  bool viewport_changed;
+  bool key_changed;
+};
+
+PerturbedViewport Perturb(rex::gpu::XenosSettings& settings, const ViewportBase& base,
+                          const std::function<void(RegisterFile&, ViewportArgs&)>& apply) {
+  auto regs = std::make_unique<RegisterFile>(*base.regs);
+  ViewportArgs args = base.args;
+  apply(*regs, args);
+  return {!SameViewport(ComputeViewport(settings, *base.regs, base.args),
+                        ComputeViewport(settings, *regs, args)),
+          !(KeyOf(*base.regs, base.args) == KeyOf(*regs, args))};
+}
+
+}  // namespace
+
+namespace {
+
 rex::gpu::draw_state::InterlockPixelShaderSpecialization SpecializeInterlock(
     const RegisterFile& regs, rex::u32 shader_writes_color_targets = 0) {
   return rex::gpu::draw_state::GetInterlockPixelShaderSpecialization(
@@ -530,4 +741,214 @@ REX_TEST_CASE(
   CHECK(SpecializeInterlock(*regs, 0b0001).no_blend);
   (*regs)[rt0_blend] = rex::gpu::draw_state::kBlendControlNoBlend | 0x00000100;
   CHECK_FALSE(SpecializeInterlock(*regs, 0b0001).no_blend);
+}
+
+REX_TEST_CASE("The host viewport key changes whenever an input changes the viewport",
+              "[gpu][draw_state]") {
+  XenosOwner settings;
+  REQUIRE(settings.half_pixel_offset.Get());
+  const auto bases = MakeViewportBases();
+  const auto perturbations = ViewportPerturbations();
+  auto regs = std::make_unique<RegisterFile>();
+  rex::u32 parts_that_matter = 0;
+  for (const auto& base : bases) {
+    const auto base_viewport = ComputeViewport(settings, *base.regs, base.args);
+    const auto base_key = KeyOf(*base.regs, base.args);
+    for (const auto& perturbation : perturbations) {
+      *regs = *base.regs;
+      ViewportArgs args = base.args;
+      perturbation.apply(*regs, args);
+      if (SameViewport(ComputeViewport(settings, *regs, args), base_viewport)) {
+        continue;
+      }
+      const auto key = KeyOf(*regs, args);
+      CAPTURE(base.name, perturbation.name);
+      CHECK_FALSE(key == base_key);
+      parts_that_matter |= ChangedKeyParts(base_key, key);
+    }
+  }
+  // Every key field and flag changes the viewport in some base, so none can be dropped.
+  CHECK(parts_that_matter == kAllKeyParts);
+}
+
+REX_TEST_CASE("The host viewport key holds the depth format and the half pixel offset",
+              "[gpu][draw_state]") {
+  XenosOwner settings;
+  const auto bases = MakeViewportBases();
+  const ViewportBase& d24s8 = bases[0];
+  const ViewportBase& d24fs8 = bases[1];
+  const ViewportBase& reversed = bases[2];
+  const auto depth_format = [](RegisterFile& regs, ViewportArgs&) {
+    reg::RB_DEPTH_INFO depth_info = regs.Get<reg::RB_DEPTH_INFO>();
+    depth_info.depth_format = DepthRenderTargetFormat::kD24S8;
+    Write(regs, depth_info);
+  };
+  const std::pair<const ViewportBase*, Perturbation> guards[] = {
+      {&d24fs8, {"D24FS8 to D24S8", depth_format}},
+      {&d24s8,
+       {"half_pixel_offset off",
+        [](RegisterFile&, ViewportArgs& a) { a.half_pixel_offset = false; }}},
+      {&d24fs8,
+       {"convert_z_to_float24 off",
+        [](RegisterFile&, ViewportArgs& a) { a.convert_z_to_float24 = false; }}},
+      {&d24fs8,
+       {"full_float24_in_0_to_1 off",
+        [](RegisterFile&, ViewportArgs& a) { a.full_float24_in_0_to_1 = false; }}},
+      {&reversed,
+       {"allow_reverse_z on", [](RegisterFile&, ViewportArgs& a) { a.allow_reverse_z = true; }}},
+  };
+  for (const auto& [base, guard] : guards) {
+    CAPTURE(base->name, guard.name);
+    const PerturbedViewport result = Perturb(settings, *base, guard.apply);
+    CHECK(result.viewport_changed);
+    CHECK(result.key_changed);
+  }
+}
+
+REX_TEST_CASE("A depth base change keeps the host viewport key", "[gpu][draw_state]") {
+  XenosOwner settings;
+  const auto bases = MakeViewportBases();
+  for (rex::u32 bit = 0; bit < 12; ++bit) {
+    CAPTURE(bit);
+    const PerturbedViewport result =
+        Perturb(settings, bases[0], [bit](RegisterFile& regs, ViewportArgs&) {
+          regs[Register::RB_DEPTH_INFO] ^= rex::u32{1} << bit;
+        });
+    CHECK_FALSE(result.viewport_changed);
+    CHECK_FALSE(result.key_changed);
+  }
+  // Only z_enable of the depth control is read.
+  reg::RB_DEPTHCONTROL z_enable{};
+  z_enable.z_enable = 1;
+  for (rex::u32 bit = 0; bit < 32; ++bit) {
+    if ((rex::u32{1} << bit) == z_enable.value) {
+      continue;
+    }
+    CAPTURE(bit);
+    const PerturbedViewport result =
+        Perturb(settings, bases[1], [bit](RegisterFile&, ViewportArgs& args) {
+          args.depth_control.value ^= rex::u32{1} << bit;
+        });
+    CHECK_FALSE(result.viewport_changed);
+    CHECK_FALSE(result.key_changed);
+  }
+}
+
+REX_TEST_CASE("A host viewport cache hit is bit-identical to a recomputation",
+              "[gpu][draw_state]") {
+  XenosOwner settings;
+  auto regs = MakeViewportRegisters(DepthRenderTargetFormat::kD24S8, 0.5f, 0.5f);
+  ViewportArgs args;
+  args.depth_control.z_enable = 1;
+  // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
+  std::mt19937 random(0x5EED);
+  const auto pick = [&random](rex::u32 count) {
+    return std::uniform_int_distribution<rex::u32>(0, count - 1)(random);
+  };
+  const float z_scales[] = {0.5f, 0.3f, -1.0f};
+  const float z_offsets[] = {0.5f, 0.1f, 1.0f};
+  draw_state::HostViewportCache cache;
+  rex::u32 recomputes = 0;
+  rex::u32 key_changes = 0;
+  draw_state::HostViewportKey previous_key{};
+  for (rex::u32 i = 0; i < 2000; ++i) {
+    // Change at most one input, so consecutive keys often repeat.
+    switch (pick(16)) {
+      case 0: {
+        reg::RB_DEPTH_INFO depth_info = regs->Get<reg::RB_DEPTH_INFO>();
+        depth_info.depth_format =
+            pick(2) ? DepthRenderTargetFormat::kD24FS8 : DepthRenderTargetFormat::kD24S8;
+        Write(*regs, depth_info);
+        break;
+      }
+      case 1:
+        SetFloat(*regs, Register::PA_CL_VPORT_ZSCALE, z_scales[pick(3)]);
+        break;
+      case 2:
+        SetFloat(*regs, Register::PA_CL_VPORT_ZOFFSET, z_offsets[pick(3)]);
+        break;
+      case 3: {
+        reg::PA_SC_WINDOW_OFFSET window_offset{};
+        window_offset.window_x_offset = pick(2) ? 16 : -608;
+        window_offset.window_y_offset = 8;
+        Write(*regs, window_offset);
+        break;
+      }
+      case 4: {
+        reg::PA_SU_VTX_CNTL vtx{};
+        vtx.pix_center =
+            pick(2) ? rex::xenos::PixelCenter::kD3DZero : rex::xenos::PixelCenter::kOGLHalf;
+        Write(*regs, vtx);
+        break;
+      }
+      case 5:
+        args.half_pixel_offset = pick(2) != 0;
+        REQUIRE(settings.half_pixel_offset.Set(args.half_pixel_offset));
+        break;
+      case 6:
+        args.origin_bottom_left = pick(2) != 0;
+        break;
+      case 7:
+        args.allow_reverse_z = pick(2) != 0;
+        break;
+      case 8:
+        args.depth_control.z_enable = pick(2);
+        break;
+      case 9:
+        args.convert_z_to_float24 = pick(2) != 0;
+        break;
+      case 10:
+        args.full_float24_in_0_to_1 = pick(2) != 0;
+        break;
+      case 11:
+        args.pixel_shader_writes_depth = pick(2) != 0;
+        break;
+      default:
+        break;
+    }
+    CAPTURE(i);
+    draw_state::HostViewport cached{};
+    if (cache.Get(settings, *regs, args.scale_x, args.scale_y, args.origin_bottom_left, args.x_max,
+                  args.y_max, args.allow_reverse_z, args.depth_control, args.convert_z_to_float24,
+                  args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, cached)) {
+      ++recomputes;
+    }
+    // The setting holds args.half_pixel_offset already.
+    draw_state::HostViewport fresh{};
+    draw_state::GetHostViewport(settings, *regs, args.scale_x, args.scale_y,
+                                args.origin_bottom_left, args.x_max, args.y_max,
+                                args.allow_reverse_z, args.depth_control, args.convert_z_to_float24,
+                                args.full_float24_in_0_to_1, args.pixel_shader_writes_depth, fresh);
+    CHECK(SameViewport(cached, fresh));
+    const auto key = KeyOf(*regs, args);
+    if (i != 0 && !(key == previous_key)) {
+      ++key_changes;
+    }
+    previous_key = key;
+  }
+  REQUIRE(settings.half_pixel_offset.Reset());
+  CHECK(key_changes > 100);
+  CHECK(recomputes == key_changes + 1);
+}
+
+REX_TEST_CASE("Invalidating the host viewport cache computes the viewport again",
+              "[gpu][draw_state]") {
+  XenosOwner settings;
+  const auto regs = MakeViewportRegisters(DepthRenderTargetFormat::kD24S8, 0.5f, 0.5f);
+  reg::RB_DEPTHCONTROL depth_control{};
+  depth_control.z_enable = 1;
+  draw_state::HostViewportCache cache;
+  const auto get = [&](draw_state::HostViewport& viewport) {
+    return cache.Get(settings, *regs, 1, 1, false, 8192, 8192, true, depth_control, false, false,
+                     false, viewport);
+  };
+  draw_state::HostViewport first{};
+  draw_state::HostViewport second{};
+  draw_state::HostViewport third{};
+  CHECK(get(first));
+  CHECK_FALSE(get(second));
+  cache.Invalidate();
+  CHECK(get(third));
+  CHECK(SameViewport(first, second));
+  CHECK(SameViewport(first, third));
 }

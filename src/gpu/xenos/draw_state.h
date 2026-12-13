@@ -227,6 +227,68 @@ REX_GPU_XENOS_API void GetHostViewport(const XenosSettings& settings,
                                        bool pixel_shader_writes_depth,
                                        HostViewport& viewport_info_out);
 
+/** Every input GetHostViewport reads. A missing field makes a cached host viewport stale. */
+struct REX_GPU_XENOS_API HostViewportKey {
+  static constexpr u32 kHalfPixelOffset = 1u << 0;
+  static constexpr u32 kOriginBottomLeft = 1u << 1;
+  static constexpr u32 kAllowReverseZ = 1u << 2;
+  static constexpr u32 kConvertZToFloat24 = 1u << 3;
+  static constexpr u32 kFullFloat24In0To1 = 1u << 4;
+  static constexpr u32 kPixelShaderWritesDepth = 1u << 5;
+  static constexpr u32 kZEnable = 1u << 6;
+
+  u32 pa_cl_clip_cntl;
+  u32 pa_cl_vte_cntl;
+  u32 pa_su_sc_mode_cntl;
+  u32 pa_su_vtx_cntl;
+  u32 pa_sc_window_offset;
+  /** PA_CL_VPORT_XSCALE, XOFFSET, YSCALE, YOFFSET, ZSCALE and ZOFFSET. */
+  u32 vport[6];
+  /** RB_DEPTH_INFO.depth_format alone. */
+  u32 depth_format;
+  u32 draw_resolution_scale_x;
+  u32 draw_resolution_scale_y;
+  u32 x_max;
+  u32 y_max;
+  u32 flags;
+
+  bool operator==(const HostViewportKey&) const = default;
+};
+
+/**
+ * Returns the key of the host viewport that GetHostViewport computes from the same arguments.
+ *
+ * @param half_pixel_offset The value of the half_pixel_offset setting.
+ */
+REX_GPU_XENOS_API HostViewportKey MakeHostViewportKey(
+    bool half_pixel_offset, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
+    u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
+    bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth);
+
+/** Reuses the host viewport of the previous Get while its key is unchanged. */
+class REX_GPU_XENOS_API HostViewportCache {
+ public:
+  /**
+   * Gets the host viewport that GetHostViewport would return for the same arguments.
+   *
+   * @return True when it computed the viewport, false when it reused the previous one.
+   */
+  bool Get(const XenosSettings& settings, const xenos::RegisterFile& regs,
+           u32 draw_resolution_scale_x, u32 draw_resolution_scale_y, bool origin_bottom_left,
+           u32 x_max, u32 y_max, bool allow_reverse_z,
+           xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool convert_z_to_float24,
+           bool full_float24_in_0_to_1, bool pixel_shader_writes_depth, HostViewport& viewport_out);
+
+  /** Makes the next Get compute the viewport. */
+  void Invalidate() { valid_ = false; }
+
+ private:
+  HostViewportKey key_{};
+  HostViewport viewport_{};
+  bool valid_ = false;
+};
+
 struct REX_GPU_XENOS_API Scissor {
   /** Offset from the render target origin in pixels. */
   u32 offset[2];

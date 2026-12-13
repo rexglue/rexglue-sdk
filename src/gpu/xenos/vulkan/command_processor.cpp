@@ -3710,12 +3710,15 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
 
   draw_state::HostViewport viewport_info;
   // maxViewportDimensions alone suffices since viewportBoundsRange[1] is at least twice as large.
-  draw_state::GetHostViewport(
-      GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, false,
-      device_properties.maxViewportDimensions[0], device_properties.maxViewportDimensions[1], true,
-      normalized_depth_control,
-      host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader(),
-      host_render_targets_used, pixel_shader && pixel_shader->IsDepthWritten(), viewport_info);
+  if (host_viewport_cache_.Get(
+          GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, false,
+          device_properties.maxViewportDimensions[0], device_properties.maxViewportDimensions[1],
+          true, normalized_depth_control,
+          host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader(),
+          host_render_targets_used, pixel_shader && pixel_shader->IsDepthWritten(),
+          viewport_info)) {
+    REX_PERF_INC("host_viewport_recomputed");
+  }
 
   UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control);
 

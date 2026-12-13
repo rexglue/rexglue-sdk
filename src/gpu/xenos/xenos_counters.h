@@ -68,6 +68,7 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
     {"gpu_untimed_submissions"},
     {"pm4_read_ptr_writebacks"},
     {"pm4_burst_dwords"},
+    {"host_viewport_recomputed"},
 });
 
 /**
