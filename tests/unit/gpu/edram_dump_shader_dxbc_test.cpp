@@ -20,7 +20,7 @@
 #include <rex/types.h>
 #include <rex/xenos/format.h>
 
-#include "dxbc_translate_helpers.h"
+#include "dxbc_translate_fixture.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader_dxbc.h"
