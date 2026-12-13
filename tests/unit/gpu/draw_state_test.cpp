@@ -389,98 +389,145 @@ REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to 
 
 namespace {
 
-void SetSurfaceMSAA(RegisterFile& regs, rex::xenos::MSAASamples msaa_samples) {
-  auto surface = regs.Get<reg::RB_SURFACE_INFO>();
-  surface.msaa_samples = msaa_samples;
-  Write(regs, surface);
+rex::gpu::draw_state::InterlockPixelShaderSpecialization SpecializeInterlock(
+    const RegisterFile& regs, rex::u32 shader_writes_color_targets = 0) {
+  return rex::gpu::draw_state::GetInterlockPixelShaderSpecialization(
+      regs, rex::gpu::draw_state::GetNormalizedDepthControl(regs),
+      rex::gpu::draw_state::GetNormalizedColorMask(regs, shader_writes_color_targets));
 }
 
-void SetColorFormat(RegisterFile& regs, rex::u32 rt, rex::xenos::ColorRenderTargetFormat format) {
-  reg::RB_COLOR_INFO color_info{};
-  color_info.color_format = format;
-  regs[reg::RB_COLOR_INFO::kRTRegisterIndices[rt]] = color_info.value;
-}
-
-/** Disables blending on all four render targets. */
-std::unique_ptr<RegisterFile> MakeInterlockDraw(bool z_enable, bool stencil_enable) {
-  auto regs = MakeDraw(CompareFunction::kLess, z_enable, stencil_enable);
-  for (rex::u32 rt = 0; rt < rex::xenos::kMaxColorRenderTargets; ++rt) {
-    SetColorBlend(*regs, rt, rex::xenos::BlendFactor::kOne, rex::xenos::BlendFactor::kZero);
-  }
-  return regs;
-}
-
-rex::gpu::draw_state::InterlockPixelShaderState InterlockStateFor(const RegisterFile& regs,
-                                                                  rex::u32 color_mask) {
-  return rex::gpu::draw_state::GetInterlockPixelShaderState(regs, regs.Get<reg::RB_DEPTHCONTROL>(),
-                                                            color_mask);
+bool IsInterlockDepthStencilDisabled(const RegisterFile& regs) {
+  return SpecializeInterlock(regs).depth_stencil_disabled;
 }
 
 }  // namespace
 
-REX_TEST_CASE("Interlock depth and stencil are off only when both are off", "[gpu]") {
-  CHECK(InterlockStateFor(*MakeInterlockDraw(false, false), 0xF).depth_stencil_off);
-  CHECK_FALSE(InterlockStateFor(*MakeInterlockDraw(true, false), 0xF).depth_stencil_off);
-  CHECK_FALSE(InterlockStateFor(*MakeInterlockDraw(false, true), 0xF).depth_stencil_off);
-  CHECK_FALSE(InterlockStateFor(*MakeInterlockDraw(true, true), 0xF).depth_stencil_off);
+REX_TEST_CASE(
+    "An interlock pixel shader is specialized without depth and stencil only when both "
+    "are off",
+    "[gpu]") {
+  CHECK_FALSE(IsInterlockDepthStencilDisabled(*MakeDraw(CompareFunction::kLess, true, false)));
+  CHECK_FALSE(IsInterlockDepthStencilDisabled(*MakeDraw(CompareFunction::kLess, false, true)));
+  CHECK_FALSE(IsInterlockDepthStencilDisabled(*MakeDraw(CompareFunction::kLess, true, true)));
+  CHECK(IsInterlockDepthStencilDisabled(*MakeDraw(CompareFunction::kLess, false, false)));
+
+  // A copy does not use depth and stencil whatever RB_DEPTHCONTROL says.
+  auto copy = MakeDraw(CompareFunction::kLess, true, true);
+  reg::RB_MODECONTROL mode{};
+  mode.edram_mode = EDRAMMode::kCopy;
+  Write(*copy, mode);
+  CHECK(IsInterlockDepthStencilDisabled(*copy));
+
+  // A depth test that always passes and does not write is normalized to off.
+  auto always = MakeDraw(CompareFunction::kAlways, true, false);
+  CHECK(IsInterlockDepthStencilDisabled(*always));
+  reg::RB_DEPTHCONTROL depth = always->Get<reg::RB_DEPTHCONTROL>();
+  depth.z_write_enable = 1;
+  Write(*always, depth);
+  CHECK_FALSE(IsInterlockDepthStencilDisabled(*always));
 }
 
-REX_TEST_CASE("Interlock sample counts above 4x are left to run time", "[gpu]") {
+REX_TEST_CASE("An interlock pixel shader is specialized for the guest MSAA sample count", "[gpu]") {
   using rex::xenos::MSAASamples;
-  auto regs = MakeInterlockDraw(false, false);
-  for (MSAASamples msaa_samples : {MSAASamples::k1X, MSAASamples::k2X, MSAASamples::k4X}) {
-    SetSurfaceMSAA(*regs, msaa_samples);
-    CHECK(InterlockStateFor(*regs, 0xF).msaa_samples == msaa_samples);
+  auto regs = MakeDraw(CompareFunction::kLess, true, false);
+  for (MSAASamples samples : {MSAASamples::k1X, MSAASamples::k2X, MSAASamples::k4X}) {
+    reg::RB_SURFACE_INFO surface = regs->Get<reg::RB_SURFACE_INFO>();
+    surface.msaa_samples = samples;
+    Write(*regs, surface);
+    CHECK(SpecializeInterlock(*regs).msaa_samples == samples);
   }
-  SetSurfaceMSAA(*regs, static_cast<MSAASamples>(std::to_underlying(MSAASamples::k4X) + 1));
-  CHECK_FALSE(InterlockStateFor(*regs, 0xF).msaa_samples.has_value());
+  // Register value 3 is not a sample count.
+  reg::RB_SURFACE_INFO surface = regs->Get<reg::RB_SURFACE_INFO>();
+  surface.msaa_samples = static_cast<MSAASamples>(3);
+  Write(*regs, surface);
+  CHECK_FALSE(SpecializeInterlock(*regs).msaa_samples.has_value());
 }
 
-REX_TEST_CASE("Interlock specialization takes the formats of written render targets only",
-              "[gpu]") {
+REX_TEST_CASE(
+    "An interlock pixel shader is specialized for the formats of the written render "
+    "targets",
+    "[gpu]") {
   using rex::xenos::ColorRenderTargetFormat;
-  auto regs = MakeInterlockDraw(false, false);
-  SetColorFormat(*regs, 0, ColorRenderTargetFormat::k_16_16_FLOAT);
-  SetColorFormat(*regs, 1, ColorRenderTargetFormat::k_32_FLOAT);
-  SetColorFormat(*regs, 2, ColorRenderTargetFormat::k_2_10_10_10);
-  SetColorFormat(*regs, 3, ColorRenderTargetFormat::k_32_32_FLOAT);
-  const auto state = InterlockStateFor(*regs, 0x3005);
-  CHECK(state.written_mask == 0b1001);
-  CHECK(state.formats[0] == ColorRenderTargetFormat::k_16_16_FLOAT);
-  CHECK(state.formats[1] == ColorRenderTargetFormat::k_8_8_8_8);
-  CHECK(state.formats[2] == ColorRenderTargetFormat::k_8_8_8_8);
-  CHECK(state.formats[3] == ColorRenderTargetFormat::k_32_32_FLOAT);
+  auto regs = MakeDraw(CompareFunction::kLess, true, false);
+  const ColorRenderTargetFormat formats[] = {
+      ColorRenderTargetFormat::k_8_8_8_8, ColorRenderTargetFormat::k_16_16_16_16_FLOAT,
+      ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10, ColorRenderTargetFormat::k_32_FLOAT};
+  for (rex::u32 i = 0; i < 4; ++i) {
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = formats[i];
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[i]] = color_info.value;
+  }
+  // RT1 writes no component.
+  (*regs)[rex::xenos::Register::RB_COLOR_MASK] = 0xFF0F;
+
+  const auto specialization = SpecializeInterlock(*regs, 0b1011);
+  CHECK(specialization.color_formats[0] == formats[0]);
+  CHECK_FALSE(specialization.color_formats[1].has_value());
+  // The shader does not write RT2.
+  CHECK_FALSE(specialization.color_formats[2].has_value());
+  CHECK(specialization.color_formats[3] == formats[3]);
+
+  // An invalid format never has a fixed format, whatever the mask says.
+  reg::RB_COLOR_INFO invalid{};
+  invalid.color_format = static_cast<ColorRenderTargetFormat>(9);
+  (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[0]] = invalid.value;
+  CHECK_FALSE(rex::gpu::draw_state::GetInterlockPixelShaderSpecialization(
+                  *regs, rex::gpu::draw_state::GetNormalizedDepthControl(*regs), 0xF)
+                  .color_formats[0]
+                  .has_value());
+
+  // A copy writes no render target.
+  reg::RB_MODECONTROL mode{};
+  mode.edram_mode = EDRAMMode::kCopy;
+  Write(*regs, mode);
+  for (const auto& format : SpecializeInterlock(*regs, 0b1111).color_formats) {
+    CHECK_FALSE(format.has_value());
+  }
 }
 
-REX_TEST_CASE("A render target with an empty mask neither specializes nor blocks no blending",
-              "[gpu]") {
+REX_TEST_CASE(
+    "An interlock pixel shader is specialized without blending only when no written "
+    "render target blends",
+    "[gpu]") {
   using rex::xenos::BlendFactor;
-  auto regs = MakeInterlockDraw(false, false);
-  SetColorFormat(*regs, 1, rex::xenos::ColorRenderTargetFormat::k_16_16_16_16);
-  SetColorBlend(*regs, 1, BlendFactor::kSrcAlpha, BlendFactor::kOneMinusSrcAlpha);
-  const auto unwritten = InterlockStateFor(*regs, 0x000F);
-  CHECK(unwritten.written_mask == 0b0001);
-  CHECK(unwritten.formats[1] == rex::xenos::ColorRenderTargetFormat::k_8_8_8_8);
-  CHECK(unwritten.no_blending);
-  const auto written = InterlockStateFor(*regs, 0x00FF);
-  CHECK(written.written_mask == 0b0011);
-  CHECK(written.formats[1] == rex::xenos::ColorRenderTargetFormat::k_16_16_16_16);
-  CHECK_FALSE(written.no_blending);
-}
+  using rex::xenos::BlendOp;
+  auto regs = MakeDraw(CompareFunction::kLess, true, false);
+  (*regs)[rex::xenos::Register::RB_COLOR_MASK] = 0xFFFF;
+  for (rex::u32 i = 0; i < 4; ++i) {
+    SetColorBlend(*regs, i, BlendFactor::kOne, BlendFactor::kZero);
+  }
+  CHECK(SpecializeInterlock(*regs, 0b0011).no_blend);
+  // No render target written.
+  CHECK(SpecializeInterlock(*regs, 0).no_blend);
 
-REX_TEST_CASE("A blending RT3 clears no blending", "[gpu]") {
-  auto regs = MakeInterlockDraw(false, false);
-  CHECK(InterlockStateFor(*regs, 0xF00F).no_blending);
-  SetColorBlend(*regs, 3, rex::xenos::BlendFactor::kOne, rex::xenos::BlendFactor::kOne);
-  CHECK_FALSE(InterlockStateFor(*regs, 0xF00F).no_blending);
-  CHECK(InterlockStateFor(*regs, 0x000F).no_blending);
-}
+  // An unwritten render target, or one with no written component, does not count.
+  SetColorBlend(*regs, 2, BlendFactor::kSrcAlpha, BlendFactor::kOneMinusSrcAlpha);
+  CHECK(SpecializeInterlock(*regs, 0b0011).no_blend);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0111).no_blend);
+  (*regs)[rex::xenos::Register::RB_COLOR_MASK] = 0xF0FF;
+  CHECK(SpecializeInterlock(*regs, 0b0111).no_blend);
 
-REX_TEST_CASE("Bits outside 0x1FFF1FFF of RB_BLENDCONTROL do not count as blending", "[gpu]") {
-  auto regs = MakeInterlockDraw(false, false);
-  const auto index = reg::RB_BLENDCONTROL::kRTRegisterIndices[0];
-  (*regs)[index] = rex::gpu::draw_state::kInterlockBlendControlDisabled | 0xE000E000;
-  CHECK(InterlockStateFor(*regs, 0xF).no_blending);
-  (*regs)[index] = rex::gpu::draw_state::kInterlockBlendControlDisabled | 0x00000100;
-  CHECK_FALSE(InterlockStateFor(*regs, 0xF).no_blending);
+  // MIN with ONE and ZERO is not ADD.
+  SetColorBlend(*regs, 1, BlendFactor::kOne, BlendFactor::kZero, BlendOp::kMin);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0011).no_blend);
+  // Nor is an alpha blend.
+  SetColorBlend(*regs, 1, BlendFactor::kOne, BlendFactor::kZero);
+  reg::RB_BLENDCONTROL blend =
+      regs->Get<reg::RB_BLENDCONTROL>(reg::RB_BLENDCONTROL::kRTRegisterIndices[1]);
+  blend.alpha_destblend = BlendFactor::kOne;
+  (*regs)[reg::RB_BLENDCONTROL::kRTRegisterIndices[1]] = blend.value;
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0011).no_blend);
+
+  // A blending RT3 counts.
+  SetColorBlend(*regs, 1, BlendFactor::kOne, BlendFactor::kZero);
+  SetColorBlend(*regs, 3, BlendFactor::kOne, BlendFactor::kOne);
+  CHECK(SpecializeInterlock(*regs, 0b0011).no_blend);
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b1011).no_blend);
+
+  // Bits outside kBlendControlFactorsOpsMask do not count.
+  const auto rt0_blend = reg::RB_BLENDCONTROL::kRTRegisterIndices[0];
+  (*regs)[rt0_blend] = rex::gpu::draw_state::kBlendControlNoBlend | 0xE000E000;
+  CHECK(SpecializeInterlock(*regs, 0b0001).no_blend);
+  (*regs)[rt0_blend] = rex::gpu::draw_state::kBlendControlNoBlend | 0x00000100;
+  CHECK_FALSE(SpecializeInterlock(*regs, 0b0001).no_blend);
 }

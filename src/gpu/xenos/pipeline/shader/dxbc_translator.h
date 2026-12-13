@@ -13,11 +13,14 @@
 
 #include <cstddef>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <rex/assert.h>
 #include "gpu/xenos/format/dxbc.h"
+#include <rex/xenos/format.h>
+#include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 #include "gpu/xenos/pipeline/shader/translator.h"
 #include <rex/math.h>
@@ -69,7 +72,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, increased on incompatible changes to invalidate pipeline
      * storage.
      */
-    static constexpr u32 kVersion = 0x20261207;
+    static constexpr u32 kVersion = 0x20261208;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -118,15 +121,85 @@ class DXBCShaderTranslator : public ShaderTranslator {
        */
       u32 param_gen_point : 1;
       u32 dynamic_addressable_register_count : 8;
-      /** Used without ROV only. */
+      /**
+       * Without ROV, a DepthStencilMode. With ROV, 0 for the run-time sample count, else 1 +
+       * xenos::MSAASamples, read through GetROVMSAASamples.
+       */
       DepthStencilMode depth_stencil_mode : 2;
       /** Without ROV, from draw_state::GetMinMaxSourceAlphaPremultiply. */
       u32 rt0_premultiply_color_by_source_alpha : 1;
       u32 rt0_premultiply_alpha_by_source_alpha : 1;
+      /** With ROV, set when the draw has no depth or stencil test or write. */
+      u32 rov_depth_stencil_disabled : 1;
+      /** With ROV, 0 for the run-time format, else EncodeROVColorFormat of the format. */
+      u32 rov_rt0_format : 4;
+      u32 rov_rt1_format : 4;
+      u32 rov_rt2_format : 4;
+      /** With ROV, set when every render target the draw writes has no blending. */
+      u32 rov_no_blend : 1;
     } pixel;
+
+    /** Render targets 0 to this count - 1 can have a ROV format fixed at translation. */
+    static constexpr u32 kROVColorFormatRenderTargets = 3;
+
+    /** Format 8 is not an enumerator, so the codes of the valid formats are never 0. */
+    static constexpr u32 EncodeROVColorFormat(xenos::ColorRenderTargetFormat format) {
+      REX_ASSERT(xenos::IsColorRenderTargetFormatValid(format));
+      return static_cast<u32>(format) ^ 8;
+    }
+    static constexpr std::optional<xenos::ColorRenderTargetFormat> DecodeROVColorFormat(u32 code) {
+      if (!code) {
+        return std::nullopt;
+      }
+      return static_cast<xenos::ColorRenderTargetFormat>(code ^ 8);
+    }
 
     explicit Modification(u64 modification_value = 0) : value(modification_value) {
       REX_STATIC_ASSERT_SIZE(*this, sizeof(value));
+    }
+
+    /** With ROV, the guest sample count the pixel shader is for, nullopt for the run-time one. */
+    std::optional<xenos::MSAASamples> GetROVMSAASamples() const {
+      const u32 mode = static_cast<u32>(pixel.depth_stencil_mode);
+      if (!mode) {
+        return std::nullopt;
+      }
+      return static_cast<xenos::MSAASamples>(mode - 1);
+    }
+    void SetROVMSAASamples(xenos::MSAASamples samples) {
+      REX_ASSERT(samples <= xenos::MSAASamples::k4X);
+      pixel.depth_stencil_mode = static_cast<DepthStencilMode>(static_cast<u32>(samples) + 1);
+    }
+
+    /** With ROV, the format of a render target fixed at translation, nullopt for run time. */
+    std::optional<xenos::ColorRenderTargetFormat> GetROVColorFormat(u32 rt_index) const {
+      switch (rt_index) {
+        case 0:
+          return DecodeROVColorFormat(pixel.rov_rt0_format);
+        case 1:
+          return DecodeROVColorFormat(pixel.rov_rt1_format);
+        case 2:
+          return DecodeROVColorFormat(pixel.rov_rt2_format);
+        default:
+          return std::nullopt;
+      }
+    }
+    void SetROVColorFormat(u32 rt_index, xenos::ColorRenderTargetFormat format) {
+      REX_ASSERT(rt_index < kROVColorFormatRenderTargets);
+      const u32 code = EncodeROVColorFormat(format);
+      switch (rt_index) {
+        case 0:
+          pixel.rov_rt0_format = code;
+          break;
+        case 1:
+          pixel.rov_rt1_format = code;
+          break;
+        case 2:
+          pixel.rov_rt2_format = code;
+          break;
+        default:
+          break;
+      }
     }
 
     u32 GetVertexClipDistanceCount() const {
@@ -682,7 +755,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
     return IsDSVWritingFloat24Depth() && !GetCurrentShader().IsDepthWritten();
   }
   bool IsDepthStencilSystemTempUsed() const {
-    if (edram_rov_used_) {
+    if (edram_rov_used_ && IsROVDepthStencilUsed()) {
       return true;
     }
     if (GetCurrentShader().IsDepthWritten()) {
@@ -699,11 +772,37 @@ class DXBCShaderTranslator : public ShaderTranslator {
     return depth_stencil_mode == Modification::DepthStencilMode::kFloat24Truncating ||
            depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
   }
+  /** With ROV, the guest sample count fixed at translation, 1, 2 or 4, or 0 for run time. */
+  u32 GetROVSampleCount() const {
+    if (!edram_rov_used_) {
+      return 0;
+    }
+    const std::optional<xenos::MSAASamples> samples =
+        GetDXBCShaderModification().GetROVMSAASamples();
+    return samples ? u32{1} << static_cast<u32>(*samples) : 0;
+  }
+  /** With ROV, the format of a render target fixed at translation, nullopt for run time. */
+  std::optional<xenos::ColorRenderTargetFormat> GetROVColorFormat(u32 rt_index) const {
+    if (!edram_rov_used_) {
+      return std::nullopt;
+    }
+    return GetDXBCShaderModification().GetROVColorFormat(rt_index);
+  }
+  /** Reports whether the ROV shader writes colors without blending. */
+  bool IsROVNoBlend() const {
+    REX_ASSERT(edram_rov_used_);
+    return GetDXBCShaderModification().pixel.rov_no_blend != 0;
+  }
+  /** Reports whether the ROV shader may test or write depth and stencil. */
+  bool IsROVDepthStencilUsed() const {
+    REX_ASSERT(edram_rov_used_);
+    return !GetDXBCShaderModification().pixel.rov_depth_stencil_disabled;
+  }
   /** Reports whether it is possible and worthwhile to skip running the shader for 2x2 quads. */
   bool IsROVDepthStencilEarly() const {
     REX_ASSERT(edram_rov_used_);
-    return !is_depth_only_pixel_shader_ && !GetCurrentShader().IsDepthWritten() &&
-           !GetCurrentShader().GetMemExportEMWritten();
+    return IsROVDepthStencilUsed() && !is_depth_only_pixel_shader_ &&
+           !GetCurrentShader().IsDepthWritten() && !GetCurrentShader().GetMemExportEMWritten();
   }
   /**
    * Converts the pre clamped depth to 24 bit in bits 0 to 23 with 24 to 31 zero, using the format

@@ -956,9 +956,9 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
                                           id_vector_temp_),
               spv::NoPrecision);
 
-          spv::Id rt_blend_enabled = builder_->createBinOp(
-              spv::OpINotEqual, type_bool, rt_blend_factors_equations,
-              builder_->makeUintConstant(draw_state::kInterlockBlendControlDisabled));
+          spv::Id rt_blend_enabled =
+              builder_->createBinOp(spv::OpINotEqual, type_bool, rt_blend_factors_equations,
+                                    builder_->makeUintConstant(draw_state::kBlendControlNoBlend));
           if_rt_blend_enabled.emplace(rt_blend_enabled, spv::SelectionControlDontFlattenMask,
                                       *builder_);
           spv::Id rt_color_is_fixed_point =
@@ -1372,18 +1372,22 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
 }
 
 void SPIRVShaderTranslator::SetInterlockPixelModification(
-    Modification& modification, const draw_state::InterlockPixelShaderState& state) {
-  modification.pixel_interlock.depth_stencil_off = static_cast<u32>(state.depth_stencil_off);
-  modification.pixel_interlock.msaa_samples = EncodeInterlockMSAASamples(state.msaa_samples);
-  modification.pixel_interlock.no_rt_blending = static_cast<u32>(state.no_blending);
-  const u32 baked_rts = state.written_mask & 0b111;
-  modification.pixel_interlock.rt_formats_baked = static_cast<u32>(baked_rts != 0);
+    Modification& modification,
+    const draw_state::InterlockPixelShaderSpecialization& specialization) {
+  modification.pixel_interlock.depth_stencil_off =
+      static_cast<u32>(specialization.depth_stencil_disabled);
+  modification.pixel_interlock.msaa_samples =
+      EncodeInterlockMSAASamples(specialization.msaa_samples);
+  modification.pixel_interlock.no_rt_blending = static_cast<u32>(specialization.no_blend);
+  const auto& formats = specialization.color_formats;
+  modification.pixel_interlock.rt_formats_baked =
+      static_cast<u32>(formats[0] || formats[1] || formats[2]);
   modification.pixel_interlock.rt0_format =
-      (baked_rts & 0b001) ? std::to_underlying(state.formats[0]) : 0;
+      std::to_underlying(formats[0].value_or(xenos::ColorRenderTargetFormat::k_8_8_8_8));
   modification.pixel_interlock.rt1_format =
-      (baked_rts & 0b010) ? std::to_underlying(state.formats[1]) : 0;
+      std::to_underlying(formats[1].value_or(xenos::ColorRenderTargetFormat::k_8_8_8_8));
   modification.pixel_interlock.rt2_format =
-      (baked_rts & 0b100) ? std::to_underlying(state.formats[2]) : 0;
+      std::to_underlying(formats[2].value_or(xenos::ColorRenderTargetFormat::k_8_8_8_8));
 }
 
 spv::Id SPIRVShaderTranslator::LoadMSAASamplesFromFlags() {

@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <cstdint>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -18,7 +19,6 @@
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 #include <rex/xenos/state.h>
-#include <rex/xenos/ucode.h>
 
 #include "dxbc_translate_fixture.h"
 #include "gpu/xenos/format/dxbc.h"
@@ -34,13 +34,6 @@ struct XenosOwner : rex::gpu::XenosSettings {
   XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
   ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
 };
-
-/** A pixel shader of one exec_end that exports r0 to oC0. */
-std::vector<u32> TrivialPixelUcode() {
-  namespace detail = rex::test::ucode_corpus_detail;
-  return detail::AssembleExecs(
-      {detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 0)});
-}
 
 bool StartsWithDXBC(const std::vector<u8>& bytes) {
   return bytes.size() >= 4 && std::memcmp(bytes.data(), "DXBC", 4) == 0;
@@ -77,7 +70,7 @@ std::vector<u8> HandBuiltContainer() {
 
 REX_TEST_CASE("A trivial pixel shader translates to DXBC in RTV and ROV modes", "[gpu]") {
   XenosOwner settings;
-  const std::vector<u32> ucode = TrivialPixelUcode();
+  const std::vector<u32> ucode = rex::test::BuildTrivialPixelUcode();
   const std::vector<u8> rtv =
       rex::test::TranslateDXBC(ucode, rex::xenos::ShaderType::kPixel, false, settings);
   const std::vector<u8> rov =
@@ -102,6 +95,17 @@ REX_TEST_CASE("The DXBC walker counts every instruction of the chunk", "[gpu]") 
     CHECK(stats.walked_dwords == 6);
     CHECK(stats.opcodes.at(u32{std::to_underlying(rex::gpu::dxbc::Opcode::kCustomData)}) == 1);
     CHECK(stats.opcodes.at(u32{std::to_underlying(rex::gpu::dxbc::Opcode::kRet)}) == 1);
+    CHECK(stats.sequence ==
+          std::vector<u32>{u32{std::to_underlying(rex::gpu::dxbc::Opcode::kCustomData)},
+                           u32{std::to_underlying(rex::gpu::dxbc::Opcode::kRet)}});
+    CHECK(rex::test::CountOpcode(stats, rex::gpu::dxbc::Opcode::kRet) == 1);
+    CHECK(rex::test::CountOpcode(stats, rex::gpu::dxbc::Opcode::kMul) == 0);
+    CHECK(rex::test::FirstIndexOf(
+              stats, {rex::gpu::dxbc::Opcode::kRet, rex::gpu::dxbc::Opcode::kCustomData}) == 0);
+    CHECK(rex::test::LastIndexOf(
+              stats, {rex::gpu::dxbc::Opcode::kRet, rex::gpu::dxbc::Opcode::kCustomData}) == 1);
+    CHECK(rex::test::FirstIndexOf(stats, {rex::gpu::dxbc::Opcode::kMul}) == SIZE_MAX);
+    CHECK(rex::test::LastIndexOf(stats, {rex::gpu::dxbc::Opcode::kMul}) == SIZE_MAX);
   }
 
   SECTION("translated shaders") {
@@ -144,4 +148,21 @@ REX_TEST_CASE("The DXBC walker counts every instruction of the chunk", "[gpu]") 
     CHECK(stats.instruction_count == 0);
     CHECK(stats.walked_dwords < stats.length_dwords);
   }
+}
+
+REX_TEST_CASE("A pixel shader modification edit reaches the DXBC translation", "[gpu]") {
+  XenosOwner settings;
+  const std::vector<u32> ucode = rex::test::BuildTrivialPixelUcode();
+  const rex::test::DXBCShaderStats generic = rex::test::WalkDXBCShader(
+      rex::test::TranslateDXBC(ucode, rex::xenos::ShaderType::kPixel, false, settings));
+  const rex::test::DXBCShaderStats premultiplied = rex::test::WalkDXBCShader(
+      rex::test::TranslateDXBC(ucode, rex::xenos::ShaderType::kPixel, false, settings,
+                               rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+                               [](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+                                 modification.pixel.rt0_premultiply_color_by_source_alpha = 1;
+                               }));
+  REQUIRE(generic.found);
+  REQUIRE(premultiplied.found);
+  CHECK(rex::test::CountOpcode(premultiplied, rex::gpu::dxbc::Opcode::kMul) ==
+        rex::test::CountOpcode(generic, rex::gpu::dxbc::Opcode::kMul) + 1);
 }

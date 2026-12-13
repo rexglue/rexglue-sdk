@@ -164,8 +164,7 @@ REX_TEST_CASE("SPIR-V translation of the synthetic corpus", "[gpu][benchmark]") 
   CHECK(failed.load() == 0);
 }
 
-REX_TEST_CASE("SPIR-V translation of specialized FSI pixel shaders",
-              "[gpu][shader][spirv][benchmark]") {
+REX_TEST_CASE("SPIR-V translation of specialized FSI pixel shaders", "[gpu][benchmark]") {
   using Modification = rex::gpu::SPIRVShaderTranslator::Modification;
   const std::vector<rex::u32> pixel = rex::test::BuildPixelUcode(4, 32);
   const auto generic = Prepare(pixel, Options(rex::xenos::ShaderType::kPixel, true));

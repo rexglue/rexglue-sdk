@@ -392,30 +392,33 @@ bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile& regs, u32 normali
   return uses_constant_alpha && !uses_constant_color;
 }
 
-InterlockPixelShaderState GetInterlockPixelShaderState(
+InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
     const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask) {
-  InterlockPixelShaderState state;
-  state.depth_stencil_off =
+  InterlockPixelShaderSpecialization specialization;
+  specialization.depth_stencil_disabled =
       !normalized_depth_control.z_enable && !normalized_depth_control.stencil_enable;
-  xenos::MSAASamples msaa_samples = regs.Get<xenos::reg::RB_SURFACE_INFO>().msaa_samples;
+  const xenos::MSAASamples msaa_samples = regs.Get<xenos::reg::RB_SURFACE_INFO>().msaa_samples;
   if (msaa_samples <= xenos::MSAASamples::k4X) {
-    state.msaa_samples = msaa_samples;
+    specialization.msaa_samples = msaa_samples;
   }
+  // The shader skips render targets without written components at run time.
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     if (!((normalized_color_mask >> (4 * i)) & 0b1111)) {
       continue;
     }
-    state.written_mask |= static_cast<u32>(1) << i;
-    state.formats[i] =
+    const xenos::ColorRenderTargetFormat format =
         regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i])
             .color_format;
-    if ((regs[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]] & kInterlockBlendControlMask) !=
-        kInterlockBlendControlDisabled) {
-      state.no_blending = false;
+    if (xenos::IsColorRenderTargetFormatValid(format)) {
+      specialization.color_formats[i] = format;
+    }
+    if ((regs[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]] & kBlendControlFactorsOpsMask) !=
+        kBlendControlNoBlend) {
+      specialization.no_blend = false;
     }
   }
-  return state;
+  return specialization;
 }
 
 MinMaxSourceAlphaPremultiply GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs) {

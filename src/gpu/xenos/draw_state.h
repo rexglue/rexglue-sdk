@@ -280,30 +280,32 @@ REX_GPU_XENOS_API bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile&
                                                       u32 normalized_color_mask,
                                                       u32 bound_depth_and_color_render_target_bits);
 
-/** The RB_BLENDCONTROL bits that the interlock blending reads. */
-constexpr u32 kInterlockBlendControlMask = 0x1FFF1FFF;
-/** RB_BLENDCONTROL bits within kInterlockBlendControlMask of ONE, ZERO, ADD color and alpha. */
-constexpr u32 kInterlockBlendControlDisabled = 0x00010001;
+/** The RB_BLENDCONTROL bits of the blend factors and operations. */
+constexpr u32 kBlendControlFactorsOpsMask = 0x1FFF1FFF;
+/** The RB_BLENDCONTROL factors and operations of no blending: ONE, ZERO, ADD for color and alpha.
+ */
+constexpr u32 kBlendControlNoBlend = 0x00010001;
 
-/** Draw state that interlock pixel shaders may be specialized for. */
-struct InterlockPixelShaderState {
-  /** Both depth and stencil are disabled. */
-  bool depth_stencil_off = false;
-  /** Empty when the sample count is invalid. */
+/** Fixed function state that an interlock (ROV or FSI) pixel shader can be specialized for. */
+struct InterlockPixelShaderSpecialization {
+  /** The draw neither tests nor writes depth and stencil. */
+  bool depth_stencil_disabled = false;
+  /** The guest sample count, nullopt for an invalid RB_SURFACE_INFO value. */
   std::optional<xenos::MSAASamples> msaa_samples;
-  /** Render targets with a non-zero normalized color mask. */
-  u32 written_mask = 0;
-  /** Formats of the render targets in written_mask. */
-  std::array<xenos::ColorRenderTargetFormat, xenos::kMaxColorRenderTargets> formats{};
-  /** No render target in written_mask blends. */
-  bool no_blending = true;
+  /** The format of each render target the draw writes, nullopt for the others. */
+  std::array<std::optional<xenos::ColorRenderTargetFormat>, xenos::kMaxColorRenderTargets>
+      color_formats;
+  /** No render target the draw writes blends, also true when it writes none. */
+  bool no_blend = true;
 };
 
 /**
+ * Returns the draw state that an interlock pixel shader can be specialized for.
+ *
  * @param normalized_depth_control The draw's depth control from GetNormalizedDepthControl.
  * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
  */
-REX_GPU_XENOS_API InterlockPixelShaderState GetInterlockPixelShaderState(
+REX_GPU_XENOS_API InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
     const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask);
 

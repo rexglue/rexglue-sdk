@@ -844,6 +844,23 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
       modification.pixel.rt0_premultiply_color_by_source_alpha = premultiply.color;
       modification.pixel.rt0_premultiply_alpha_by_source_alpha = premultiply.alpha;
     }
+  } else if (render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
+    // The command processor computes the same mask after the modification.
+    const draw_state::InterlockPixelShaderSpecialization specialization =
+        draw_state::GetInterlockPixelShaderSpecialization(
+            regs, normalized_depth_control,
+            draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()));
+    modification.pixel.rov_depth_stencil_disabled =
+        static_cast<u32>(specialization.depth_stencil_disabled);
+    if (specialization.msaa_samples) {
+      modification.SetROVMSAASamples(*specialization.msaa_samples);
+    }
+    for (u32 i = 0; i < DXBCShaderTranslator::Modification::kROVColorFormatRenderTargets; ++i) {
+      if (specialization.color_formats[i]) {
+        modification.SetROVColorFormat(i, *specialization.color_formats[i]);
+      }
+    }
+    modification.pixel.rov_no_blend = static_cast<u32>(specialization.no_blend);
   }
 
   return modification;
