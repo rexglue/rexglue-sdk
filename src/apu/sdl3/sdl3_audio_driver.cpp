@@ -64,6 +64,16 @@ void SDL3AudioDriver::Shutdown() {
 Result<u32> SDL3AudioDriver::OpenDevice(u32 channels, AudioFill fill) {
   CloseDevice();
   fill_ = std::move(fill);
+  // Ask the device first: opening a six-channel stream on a stereo device
+  // succeeds on some platforms (CoreAudio) and the stream then reports six
+  // channels, so the post-open check below never sees the stereo device.
+  if (channels > 2) {
+    SDL_AudioSpec device = {};
+    if (SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &device, nullptr) &&
+        device.channels <= 2) {
+      channels = 2;
+    }
+  }
   SDL_AudioSpec spec = {};
   spec.freq = static_cast<int>(kAudioSampleRate);
   spec.format = SDL_AUDIO_F32;
