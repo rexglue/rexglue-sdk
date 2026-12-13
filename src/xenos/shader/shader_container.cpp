@@ -102,25 +102,39 @@ u64 ShaderContainer::GetHash() const {
   return HashXXH3(bytes_);
 }
 
-Result<ShaderContainer> ShaderContainer::Parse(std::span<const u8> bytes) {
-  auto fail = [](const std::string& message) { return Err<ShaderContainer>(MakeError(message)); };
-
+Result<u64> ShaderContainer::GetDeclaredSize(std::span<const u8> bytes) {
   if (bytes.size() < kHeaderSize) {
-    return fail(
-        std::format("the header needs {} bytes and the data has {}", kHeaderSize, bytes.size()));
+    return Err<u64>(MakeError(
+        std::format("the header needs {} bytes and the data has {}", kHeaderSize, bytes.size())));
   }
   const Reader header_reader(bytes);
   const u32 flags = header_reader.ReadU32(0);
   if ((flags & kFlagsMask) != kFlagsMagic) {
-    return fail(std::format("the flags 0x{:08X} do not carry the container magic", flags));
+    return Err<u64>(
+        MakeError(std::format("the flags 0x{:08X} do not carry the container magic", flags)));
   }
   const u64 virtual_size = header_reader.ReadU32(4);
   const u64 physical_size = header_reader.ReadU32(8);
   const u64 data_size = virtual_size + physical_size;
   if (data_size < kHeaderSize || data_size > bytes.size()) {
-    return fail(std::format("the virtual size {} and physical size {} do not fit the {} data bytes",
-                            virtual_size, physical_size, bytes.size()));
+    return Err<u64>(MakeError(
+        std::format("the virtual size {} and physical size {} do not fit the {} data bytes",
+                    virtual_size, physical_size, bytes.size())));
   }
+  return data_size;
+}
+
+Result<ShaderContainer> ShaderContainer::Parse(std::span<const u8> bytes) {
+  auto fail = [](const std::string& message) { return Err<ShaderContainer>(MakeError(message)); };
+
+  auto declared = GetDeclaredSize(bytes);
+  if (!declared) {
+    return Err<ShaderContainer>(declared.error());
+  }
+  const u64 data_size = *declared;
+  const Reader header_reader(bytes);
+  const u32 flags = header_reader.ReadU32(0);
+  const u64 virtual_size = header_reader.ReadU32(4);
   const u32 constant_table_offset = header_reader.ReadU32(0x10);
   const u32 definition_table_offset = header_reader.ReadU32(0x14);
   const u32 shader_offset = header_reader.ReadU32(0x18);

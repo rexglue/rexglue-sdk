@@ -132,6 +132,17 @@ class ShaderContainer {
   [[nodiscard]] static Result<ShaderContainer> Parse(std::span<const u8> bytes);
 
   /**
+   * Returns the declared size of a container, which is the virtual size plus the physical size of
+   * its header. Parse and the shader hash use it, so the hash covers the same bytes the container
+   * holds.
+   *
+   * @param bytes The bytes of the container, which may be followed by other data.
+   * @return The declared size, or an error when the flags lack the container magic or the size does
+   *         not fit the header and the bytes.
+   */
+  [[nodiscard]] static Result<u64> GetDeclaredSize(std::span<const u8> bytes);
+
+  /**
    * Tests the flags word of the container without parsing anything else.
    *
    * @param bytes The bytes to test.

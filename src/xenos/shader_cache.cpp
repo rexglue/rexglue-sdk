@@ -17,8 +17,10 @@
 #include <string_view>
 #include <utility>
 
+#include <rex/hash.h>
 #include <rex/zstd.h>
 
+#include "xenos/shader/shader_container.h"
 #include "xenos/shader_codec.h"
 
 namespace rex::xenos {
@@ -88,6 +90,14 @@ u32 ReadLittleEndian32(const u8* bytes) {
 }
 
 }  // namespace
+
+Result<u64> GetShaderHash(std::span<const u8> file) {
+  auto size = ShaderContainer::GetDeclaredSize(file);
+  if (!size) {
+    return Err<u64>(size.error());
+  }
+  return HashXXH3(file.first(*size));
+}
 
 std::span<const u8> ShaderObjects::Get(const ShaderCacheEntry& entry) const noexcept {
   const u32 offset = spirv_ ? entry.spirv_offset : entry.dxil_offset;

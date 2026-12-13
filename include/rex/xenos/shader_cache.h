@@ -47,6 +47,17 @@ struct ShaderCacheEntry {
   u32 spirv_size = 0;
 };
 
+/**
+ * Returns the hash of a compiled shader file as `shadergen info` prints it. The hash covers the
+ * size the file header declares, so data after the shader does not change it. It is the `hash` of
+ * the ShaderCacheEntry of the shader.
+ *
+ * @param file The bytes of the compiled shader file, which may be followed by other data.
+ * @return The hash, or a kFormat error when the file is not a compiled shader or its header
+ *         declares a size the bytes do not hold.
+ */
+[[nodiscard]] Result<u64> GetShaderHash(std::span<const u8> file);
+
 /** The compressed objects of one target of a ShaderCache. */
 struct ShaderBlock {
   /** One zstd frame that holds the objects of all entries, empty for a target not built. */

@@ -301,7 +301,7 @@ Each float literal prints its value and its 32 bit pattern in hexadecimal, and e
 
 The layout of the bool literal list is not verified, so the command prints only its entry count.
 
-The hash is the XXH3 64 hash of the container bytes, from the first byte for the virtual size plus the physical size from the header.
+The hash is the XXH3 64 hash of the container bytes, from the first byte for the virtual size plus the physical size from the header. A project computes the same hash with [`GetShaderHash`](#shader-cache).
 
 Files in a folder that are not shader containers are skipped and counted. After a folder the command prints a summary with the number of shaders, the number that use each feature above, and the totals of the two cross checks. Files are read in path order and the output has a fixed order, so two runs can be compared with a diff.
 
@@ -390,7 +390,7 @@ if (objects) {
 
 `LoadSPIRV` and `LoadDXIL` decode every object of one target and return them as a `ShaderObjects`. A load returns an error when the embedded bytes are damaged or do not match the entries. Each call decodes the target again, and the bytes that `Get` returns are valid until the `ShaderObjects` is destroyed. A project loads a target once and keeps the result while it uses the objects.
 
-`FindEntry` returns null for a hash the cache lacks. `Get` returns an empty span for an object of a target that was not built. A project that builds no shaders does not link the file, and must not use the macro.
+`rex::xenos::GetShaderHash` returns the hash of a compiled shader file, the value `FindEntry` takes. It reads the size from the file header, so data after the shader in the same buffer does not change the hash. `FindEntry` returns null for a hash the cache lacks. `Get` returns an empty span for an object of a target that was not built. A project that builds no shaders does not link the file, and must not use the macro.
 
 ## `shadergen layout`
 

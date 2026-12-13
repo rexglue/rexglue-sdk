@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <rex/hash.h>
+#include <rex/xenos/shader_cache.h>
 
 #include "gpu/shader_container_builder.h"
 #include "xenos/shader/shader_container.h"
@@ -237,6 +238,9 @@ REX_TEST_CASE("The container hash covers the declared size only", "[gpu][shader]
   auto plain = ShaderContainer::Parse(built.bytes);
   REQUIRE(plain.has_value());
   CHECK(plain->GetHash() == rex::HashXXH3(built.bytes));
+  auto plain_file = rex::xenos::GetShaderHash(built.bytes);
+  REQUIRE(plain_file.has_value());
+  CHECK(*plain_file == plain->GetHash());
 
   std::vector<u8> padded = built.bytes;
   padded.insert(padded.end(), {0xDE, 0xAD, 0xBE, 0xEF});
@@ -244,12 +248,24 @@ REX_TEST_CASE("The container hash covers the declared size only", "[gpu][shader]
   REQUIRE(with_tail.has_value());
   CHECK(with_tail->GetSize() == built.bytes.size());
   CHECK(with_tail->GetHash() == plain->GetHash());
+  auto tail_file = rex::xenos::GetShaderHash(padded);
+  REQUIRE(tail_file.has_value());
+  CHECK(*tail_file == *plain_file);
 
   std::vector<u8> changed = built.bytes;
   changed.back() ^= 0xFF;
   auto other = ShaderContainer::Parse(changed);
   REQUIRE(other.has_value());
   CHECK(other->GetHash() != plain->GetHash());
+  auto changed_file = rex::xenos::GetShaderHash(changed);
+  REQUIRE(changed_file.has_value());
+  CHECK(*changed_file == other->GetHash());
+
+  const std::vector<u8> short_file(built.bytes.begin(), built.bytes.begin() + 8);
+  CHECK_FALSE(rex::xenos::GetShaderHash(short_file).has_value());
+  std::vector<u8> no_magic = built.bytes;
+  no_magic[0] = 0;
+  CHECK_FALSE(rex::xenos::GetShaderHash(no_magic).has_value());
 }
 
 REX_TEST_CASE("A vertex container skips the words before its lists", "[gpu][shader]") {
