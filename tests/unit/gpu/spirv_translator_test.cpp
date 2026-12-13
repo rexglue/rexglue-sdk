@@ -1438,44 +1438,62 @@ REX_TEST_CASE("The interlock encoder sets no blending from the draw state", "[gp
   CHECK(((modification.value >> 49) & 1) == 0);
 }
 
-REX_TEST_CASE("An FSI shader with no blending has no blend path", "[gpu]") {
-  std::vector<std::optional<rex::xenos::ColorRenderTargetFormat>> formats = {std::nullopt};
-  formats.insert(formats.end(), std::begin(kColorRenderTargetFormats),
-                 std::end(kColorRenderTargetFormats));
+namespace {
+
+/** Checks that an FSI shader for the draw state has a blend path only with blending. */
+void CheckFSIBlendPath(bool demote, rex::xenos::MSAASamples msaa_samples,
+                       std::optional<rex::xenos::ColorRenderTargetFormat> format,
+                       u32 depth_stencil_off) {
+  INFO("demote " << demote << ", MSAA " << std::to_underlying(msaa_samples) << ", format "
+                 << format
+                        .transform([](rex::xenos::ColorRenderTargetFormat value) {
+                          return static_cast<int>(std::to_underlying(value));
+                        })
+                        .value_or(-1)
+                 << ", depth and stencil off " << depth_stencil_off);
+  std::array<std::vector<u32>, 2> modules;
+  for (u32 no_rt_blending = 0; no_rt_blending < 2; ++no_rt_blending) {
+    modules[no_rt_blending] =
+        TranslateInterlockColor0(demote, [&](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+          BakeMSAASamples(msaa_samples)(m);
+          if (format) {
+            m.pixel_interlock.rt_formats_baked = 1;
+            m.pixel_interlock.rt0_format = std::to_underlying(*format);
+          }
+          m.pixel_interlock.no_rt_blending = no_rt_blending;
+          m.pixel_interlock.depth_stencil_off = depth_stencil_off;
+        });
+    CHECK(InterlockBeginDominatesEnd(modules[no_rt_blending]));
+    const PhiCheck phis = CheckPhis(modules[no_rt_blending]);
+    CHECK(phis.undominated_incoming == 0);
+    CHECK(phis.unused == 0);
+  }
+  CHECK(CountSwitchesWithCases(modules[0], 13) > 0);
+  CHECK(CountSwitchesWithCases(modules[1], 13) == 0);
+  CHECK(modules[1].size() < modules[0].size());
+}
+
+}  // namespace
+
+REX_TEST_CASE("An FSI shader with no blending has no blend path for every render target format",
+              "[gpu]") {
+  CheckFSIBlendPath(false, rex::xenos::MSAASamples::k4X, std::nullopt, 0);
+  for (rex::xenos::ColorRenderTargetFormat format : kColorRenderTargetFormats) {
+    CheckFSIBlendPath(false, rex::xenos::MSAASamples::k4X, format, 0);
+  }
+}
+
+REX_TEST_CASE("An FSI shader with no blending has no blend path for every sample count", "[gpu]") {
   for (bool demote : {false, true}) {
     for (rex::xenos::MSAASamples msaa_samples : kMSAASampleCounts) {
-      for (const std::optional<rex::xenos::ColorRenderTargetFormat>& format : formats) {
-        for (u32 depth_stencil_off = 0; depth_stencil_off < 2; ++depth_stencil_off) {
-          INFO("demote " << demote << ", MSAA " << std::to_underlying(msaa_samples) << ", format "
-                         << format
-                                .transform([](rex::xenos::ColorRenderTargetFormat value) {
-                                  return static_cast<int>(std::to_underlying(value));
-                                })
-                                .value_or(-1)
-                         << ", depth and stencil off " << depth_stencil_off);
-          std::array<std::vector<u32>, 2> modules;
-          for (u32 no_rt_blending = 0; no_rt_blending < 2; ++no_rt_blending) {
-            modules[no_rt_blending] = TranslateInterlockColor0(
-                demote, [&](rex::gpu::SPIRVShaderTranslator::Modification& m) {
-                  BakeMSAASamples(msaa_samples)(m);
-                  if (format) {
-                    m.pixel_interlock.rt_formats_baked = 1;
-                    m.pixel_interlock.rt0_format = std::to_underlying(*format);
-                  }
-                  m.pixel_interlock.no_rt_blending = no_rt_blending;
-                  m.pixel_interlock.depth_stencil_off = depth_stencil_off;
-                });
-            CHECK(InterlockBeginDominatesEnd(modules[no_rt_blending]));
-            const PhiCheck phis = CheckPhis(modules[no_rt_blending]);
-            CHECK(phis.undominated_incoming == 0);
-            CHECK(phis.unused == 0);
-          }
-          CHECK(CountSwitchesWithCases(modules[0], 13) > 0);
-          CHECK(CountSwitchesWithCases(modules[1], 13) == 0);
-          CHECK(modules[1].size() < modules[0].size());
-        }
+      for (u32 depth_stencil_off = 0; depth_stencil_off < 2; ++depth_stencil_off) {
+        CheckFSIBlendPath(demote, msaa_samples, std::nullopt, depth_stencil_off);
       }
     }
+  }
+  // A 64bpp format stores two words in each sample of the loop.
+  for (rex::xenos::MSAASamples msaa_samples : kMSAASampleCounts) {
+    CheckFSIBlendPath(false, msaa_samples, rex::xenos::ColorRenderTargetFormat::k_16_16_16_16, 0);
   }
 }
 
