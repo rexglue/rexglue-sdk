@@ -810,26 +810,17 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
     }
 
     case xenos::ucode::AluVectorOpcode::kMax4: {
-      u32 components_remaining = 0b0000;
-      for (u32 i = 0; i < 4; ++i) {
-        SwizzleSource swizzle_source = instr.vector_operands[0].GetComponent(i);
-        REX_ASSERT(swizzle_source >= SwizzleSource::kX && swizzle_source <= SwizzleSource::kW);
-        components_remaining |=
-            1 << (static_cast<u32>(swizzle_source) - std::to_underlying(SwizzleSource::kX));
-      }
-      REX_ASSERT(components_remaining != 0);
-      spv::Id operand = ApplyOperandModifiers(operand_storage[0], instr.vector_operands[0]);
-      u32 component;
-      rex::bit_scan_forward(components_remaining, &component);
-      components_remaining &= ~(static_cast<u32>(1) << component);
-      spv::Id result = builder_->createCompositeExtract(operand, type_float,
-                                                        static_cast<unsigned int>(component));
-      while (rex::bit_scan_forward(components_remaining, &component)) {
-        components_remaining &= ~(static_cast<u32>(1) << component);
-        result = builder_->CreateBinBuiltinCall(
-            type_float, ext_inst_glsl_std_450_, GLSLstd450NMax, result,
-            builder_->createCompositeExtract(operand, type_float,
-                                             static_cast<unsigned int>(component)));
+      // W, then Z, Y and X in turn replacing it when greater than or equal. A NaN in W is the
+      // result, NaNs in the other lanes are skipped, and the lowest of equal lanes wins. Lanes
+      // repeating a component are still compared, as they may replace an equal value between them.
+      spv::Id operand = GetOperandComponents(operand_storage[0], instr.vector_operands[0], 0b1111);
+      spv::Id result = builder_->createCompositeExtract(operand, type_float, 3);
+      for (unsigned int i = 3; i-- > 0;) {
+        spv::Id lane = builder_->createCompositeExtract(operand, type_float, i);
+        result = builder_->createTriOp(
+            spv::OpSelect, type_float,
+            builder_->createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, lane, result), lane,
+            result);
       }
       return result;
     }
