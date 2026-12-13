@@ -327,3 +327,62 @@ REX_TEST_CASE("MIN and MAX with a source alpha factor and a ONE destination pre-
   CHECK_FALSE(squared.color);
   CHECK_FALSE(squared.alpha);
 }
+
+REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",
+              "[gpu][draw_state]") {
+  using rex::xenos::DepthRenderTargetFormat;
+  using rex::xenos::Register;
+  namespace draw_state = rex::gpu::draw_state;
+  const auto make_regs = [](DepthRenderTargetFormat format, float offset) {
+    auto regs = std::make_unique<RegisterFile>();
+    reg::PA_SU_SC_MODE_CNTL mode{};
+    mode.poly_offset_front_enable = 1;
+    Write(*regs, mode);
+    (*regs)[std::to_underlying(Register::PA_SU_POLY_OFFSET_FRONT_SCALE)] =
+        std::bit_cast<rex::u32>(32.0f);
+    (*regs)[std::to_underlying(Register::PA_SU_POLY_OFFSET_FRONT_OFFSET)] =
+        std::bit_cast<rex::u32>(offset);
+    reg::RB_DEPTH_INFO depth_info{};
+    depth_info.depth_format = format;
+    Write(*regs, depth_info);
+    return regs;
+  };
+
+  auto regs = make_regs(DepthRenderTargetFormat::kD24S8, 1e-6f);
+  draw_state::D3D10DepthBias bias = draw_state::GetD3D10DepthBias(*regs, true);
+  CHECK(bias.constant ==
+        draw_state::GetD3D10IntegerPolygonOffset(DepthRenderTargetFormat::kD24S8, 1e-6f));
+  CHECK(bias.constant == 17);
+  CHECK(bias.slope_scaled == 2.0f);
+
+  regs = make_regs(DepthRenderTargetFormat::kD24FS8, 1e-6f);
+  bias = draw_state::GetD3D10DepthBias(*regs, true);
+  CHECK(bias.constant == 24);
+  CHECK(bias.constant % 8 == 0);
+  CHECK(bias.slope_scaled == 2.0f);
+
+  regs = make_regs(DepthRenderTargetFormat::kD24S8, -1e-6f);
+  CHECK(draw_state::GetD3D10DepthBias(*regs, true).constant == -17);
+
+  // A culled front face takes the back registers.
+  regs = make_regs(DepthRenderTargetFormat::kD24S8, 1e-6f);
+  reg::PA_SU_SC_MODE_CNTL back{};
+  back.cull_front = 1;
+  back.poly_offset_front_enable = 1;
+  back.poly_offset_back_enable = 1;
+  Write(*regs, back);
+  (*regs)[std::to_underlying(Register::PA_SU_POLY_OFFSET_BACK_SCALE)] =
+      std::bit_cast<rex::u32>(16.0f);
+  (*regs)[std::to_underlying(Register::PA_SU_POLY_OFFSET_BACK_OFFSET)] =
+      std::bit_cast<rex::u32>(2e-6f);
+  bias = draw_state::GetD3D10DepthBias(*regs, true);
+  CHECK(bias.constant ==
+        draw_state::GetD3D10IntegerPolygonOffset(DepthRenderTargetFormat::kD24S8, 2e-6f));
+  CHECK(bias.slope_scaled == 1.0f);
+
+  // A non-polygonal draw has no bias without poly_offset_para_enable.
+  regs = make_regs(DepthRenderTargetFormat::kD24S8, 1e-6f);
+  bias = draw_state::GetD3D10DepthBias(*regs, false);
+  CHECK(bias.constant == 0);
+  CHECK(bias.slope_scaled == 0.0f);
+}

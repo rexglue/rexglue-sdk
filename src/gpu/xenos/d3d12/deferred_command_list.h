@@ -282,6 +282,19 @@ class DeferredCommandList {
     args[1] = back_stencil_ref;
   }
 
+  /**
+   * Sets the depth bias through ID3D12GraphicsCommandList9. Only for devices with D3D12_OPTIONS16
+   * DynamicDepthBiasSupported; applies to pipelines created with
+   * D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS. Without that interface it does nothing.
+   */
+  void D3DRSSetDepthBias(FLOAT depth_bias, FLOAT depth_bias_clamp, FLOAT slope_scaled_depth_bias) {
+    auto args =
+        reinterpret_cast<FLOAT*>(WriteCommand(Command::kD3DRSSetDepthBias, sizeof(FLOAT) * 3));
+    args[0] = depth_bias;
+    args[1] = depth_bias_clamp;
+    args[2] = slope_scaled_depth_bias;
+  }
+
   void D3DResourceBarrier(UINT num_barriers, const D3D12_RESOURCE_BARRIER* barriers) {
     if (num_barriers == 0) {
       return;
@@ -487,6 +500,7 @@ class DeferredCommandList {
     kD3DOMSetRenderTargets,
     kD3DOMSetStencilRef,
     kD3DOMSetFrontAndBackStencilRef,
+    kD3DRSSetDepthBias,
     kD3DResourceBarrier,
     kRSSetScissorRect,
     kRSSetViewport,

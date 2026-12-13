@@ -42,6 +42,7 @@
 #include <rex/platform/sync.h>
 #include "gpu/xenos/primitive_processor.h"
 #include <rex/xenos/register.h>
+#include "gpu/xenos/vulkan/blend_factor_map.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include <rex/xenos/packet.h>
@@ -143,25 +144,6 @@ class VulkanPipelineCache {
     kPoint,
   };
 
-  // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-  enum class PipelineBlendFactor : u32 {
-    kZero,
-    kOne,
-    kSrcColor,
-    kOneMinusSrcColor,
-    kDstColor,
-    kOneMinusDstColor,
-    kSrcAlpha,
-    kOneMinusSrcAlpha,
-    kDstAlpha,
-    kOneMinusDstAlpha,
-    kConstantColor,
-    kOneMinusConstantColor,
-    kConstantAlpha,
-    kOneMinusConstantAlpha,
-    kSrcAlphaSaturate,
-  };
-
   // Update PipelineDescription::kVersion if anything is changed!
   REX_PACKED_STRUCT(PipelineRenderTarget, {
     PipelineBlendFactor src_color_blend_factor : 4;
@@ -212,7 +194,7 @@ class VulkanPipelineCache {
     /** Filled only for the attachments present in the render pass object. */
     PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];
 
-    static constexpr u32 kVersion = 0x20260228;
+    static constexpr u32 kVersion = 0x20261208;
     PipelineDescription() {
       Reset();
     }
@@ -324,6 +306,9 @@ class VulkanPipelineCache {
   VulkanShader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count,
                            u64 data_hash);
 
+  /** Creates a translator for this device and render target path. */
+  std::unique_ptr<SPIRVShaderTranslator> CreateShaderTranslator() const;
+
   // Can be called from multiple threads.
   bool TranslateAnalyzedShader(SPIRVShaderTranslator& translator,
                                VulkanShader::VulkanTranslation& translation);
@@ -379,6 +364,7 @@ class VulkanPipelineCache {
     size_t vector_span_offset;
     size_t vector_span_length;
   };
+  /** Guards the texture binding layouts. Taken once per new shader, not per draw. */
   std::mutex layouts_mutex_;
   std::vector<VulkanShader::TranslatedTextureBinding> texture_binding_layouts_;
   /** Keys are XXH3 hashes of layouts, collisions resolved through texture_binding_layouts_. */

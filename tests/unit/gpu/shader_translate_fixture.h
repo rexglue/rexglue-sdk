@@ -15,6 +15,7 @@
 
 #include <bit>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -63,6 +64,18 @@ class PreparedSPIRV {
 
   /** Translates the analyzed shader again, with no early return for a done translation. */
   bool Translate() { return translator_.TranslateAnalyzedShader(*translation_); }
+
+  /** Translates with another translator, which MakeTranslator built with the same options. */
+  bool Translate(rex::gpu::SPIRVShaderTranslator& translator) {
+    return translator.TranslateAnalyzedShader(*translation_);
+  }
+
+  /** Builds a translator with the options of a PreparedSPIRV. */
+  static std::unique_ptr<rex::gpu::SPIRVShaderTranslator> MakeTranslator(
+      const SPIRVTranslateOptions& options) {
+    return std::make_unique<rex::gpu::SPIRVShaderTranslator>(MakeFeatures(options), !options.fsi,
+                                                             !options.fsi, options.fsi);
+  }
 
   /** Returns the words of the last translation. */
   std::vector<rex::u32> Words() const {

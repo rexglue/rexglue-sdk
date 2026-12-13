@@ -13,15 +13,19 @@
 
 #include <catch2/benchmark/catch_benchmark.hpp>
 
+#include <algorithm>
+#include <atomic>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <rex/platform/thread.h>
 #include <rex/types.h>
 #include <rex/xenos/state.h>
 
+#include "benchmark_pool.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
@@ -108,4 +112,41 @@ REX_TEST_CASE("SPIR-V translation of the synthetic corpus", "[gpu][benchmark]") 
     CHECK(row.calls > 0);
     CHECK(row.failed == 0);
   }
+
+  // As the storage load does, each thread has its own translator and takes the next shader from a
+  // shared index. The threads start before the timing.
+  const int threads =
+      static_cast<int>(std::max<rex::u32>(rex::platform::GetLogicalProcessorCount(), 2) - 1);
+  std::vector<std::unique_ptr<rex::gpu::SPIRVShaderTranslator>> translators;
+  translators.reserve(static_cast<size_t>(threads));
+  for (int i = 0; i < threads; ++i) {
+    translators.push_back(PreparedSPIRV::MakeTranslator(Options(ShaderType::kPixel, false)));
+  }
+  std::atomic<size_t> next_shader{0};
+  std::atomic<rex::u64> failed{0};
+  rex::test::ThreadPool idle(threads, [](int, rex::test::Caller*) {});
+  rex::test::ThreadPool pool(threads, [&](int index, rex::test::Caller*) {
+    rex::gpu::SPIRVShaderTranslator& translator = *translators[static_cast<size_t>(index)];
+    for (size_t j = next_shader.fetch_add(1, std::memory_order_relaxed); j < corpus_host_rt.size();
+         j = next_shader.fetch_add(1, std::memory_order_relaxed)) {
+      if (!corpus_host_rt[j]->Translate(translator)) {
+        failed.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  });
+  BENCHMARK("baseline: N threads released and joined, no shaders") {
+    idle.Run();
+    return 0;
+  };
+  rex::u64 calls = 0;
+  BENCHMARK("corpus of 64 shaders, host RT, N threads") {
+    ++calls;
+    next_shader.store(0, std::memory_order_relaxed);
+    pool.Run();
+    return 0;
+  };
+  WARN("N = " << threads << " threads, rounds overlapped for " << pool.GetOverlap() * 100.0
+              << " percent");
+  CHECK(calls > 0);
+  CHECK(failed.load() == 0);
 }

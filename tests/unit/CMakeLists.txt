@@ -39,6 +39,7 @@ add_executable(
   gpu/shared_memory_benchmark_test.cpp
   gpu/headless_test.cpp
   gpu/draw_state_test.cpp
+  gpu/vulkan_blend_factor_test.cpp
   gpu/dxbc_operand_test.cpp
   gpu/present_policy_test.cpp
   gpu/vblank_pacing_test.cpp
@@ -47,6 +48,7 @@ add_executable(
   gpu/spirv_translator_test.cpp
   gpu/ucode_corpus_test.cpp
   gpu/spirv_translation_benchmark_test.cpp
+  gpu/translation_threads_test.cpp
   gpu/draw_path_benchmark_test.cpp
   gpu/tessellation_glsl_test.cpp
   gpu/xenos_counters_test.cpp
