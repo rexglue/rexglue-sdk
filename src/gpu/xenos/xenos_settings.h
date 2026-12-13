@@ -111,6 +111,10 @@ class XenosSettings : public SettingOwner {
               "Screen extent queries report the empty box when nothing was drawn since they began, "
               "and the full screen and Z range otherwise. Off reports the full screen with Z 0 to "
               "1 every time");
+  REX_SETTING(bool, fill_lacking_components, false,
+              "Read the components 2- and 3-component texture formats lack from their own, as the "
+              "console does: 2-component formats as RGRG, 3-component ones as RGBR",
+              kRequiresRestart);
   REX_SETTING(bool, cp_counter_vblank_only, false,
               "Advance the command processor counter only on vblank, not also on each swap");
   REX_SETTING(bool, v_counter_scanout, false,

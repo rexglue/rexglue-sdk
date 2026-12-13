@@ -21,6 +21,7 @@
 #include <rex/math.h>
 #include <rex/platform/perf.h>
 #include <rex/xenos/texture.h>
+#include "gpu/xenos/texture_lacking_components.h"
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/shared_memory_descriptor.h"
@@ -807,7 +808,11 @@ bool VulkanTextureCache::IsScaledResolveSupportedForFormat(TextureKey key) const
 }
 
 u32 VulkanTextureCache::GetHostFormatSwizzle(TextureKey key) const {
-  return GetHostFormatPair(key).swizzle;
+  u32 swizzle = GetHostFormatPair(key).swizzle;
+  if (fill_lacking_components_) {
+    swizzle = FillLackingComponents(key.format, swizzle);
+  }
+  return swizzle;
 }
 
 u32 VulkanTextureCache::GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const {
