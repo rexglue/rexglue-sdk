@@ -1248,7 +1248,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                       fetch_constant_word_4_signed, builder_->makeUintConstant(12),
                                       builder_->makeUintConstant(10))),
             builder_->makeFloatConstant(1.0f / 32.0f));
-        if (instr.attributes.use_register_lod) {
+        // A vertex shader's computed LOD without register gradients is that of zero gradients,
+        // which the register LOD doesn't bias.
+        if (instr.attributes.use_register_lod &&
+            !(instr.attributes.use_computed_lod && !use_computed_lod)) {
           lod = builder_->CreateNoContractionBinOp(
               spv::OpFAdd, type_float, builder_->createLoad(var_main_tfetch_lod_, spv::NoPrecision),
               lod);
