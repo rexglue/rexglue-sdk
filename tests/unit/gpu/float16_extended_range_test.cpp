@@ -26,7 +26,7 @@
 #include "float16_extended_range_scope.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/float16_extended_range.h"
-#include "shader_translate_helpers.h"
+#include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
 namespace {

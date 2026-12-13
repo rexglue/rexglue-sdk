@@ -19,7 +19,7 @@
 #include <rex/types.h>
 #include <rex/xenos/ucode.h>
 
-#include "dxbc_translate_helpers.h"
+#include "dxbc_translate_fixture.h"
 #include "float16_extended_range_scope.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/xenos_settings.h"

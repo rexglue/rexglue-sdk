@@ -25,7 +25,7 @@
 #include <rex/xenos/fetch.h>
 
 #include "gpu/xenos/texture_border_color.h"
-#include "shader_translate_helpers.h"
+#include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
 using rex::f32;

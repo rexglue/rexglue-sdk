@@ -20,7 +20,7 @@
 #include <rex/xenos/ucode.h>
 
 #include "alu_precision_scope.h"
-#include "dxbc_translate_helpers.h"
+#include "dxbc_translate_fixture.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "ucode_corpus.h"

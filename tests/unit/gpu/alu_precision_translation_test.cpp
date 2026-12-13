@@ -19,7 +19,7 @@
 #include <rex/xenos/ucode.h>
 
 #include "alu_precision_scope.h"
-#include "shader_translate_helpers.h"
+#include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
 namespace {

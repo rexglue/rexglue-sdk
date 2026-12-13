@@ -56,7 +56,7 @@ u64 PixelModification(const SPIRVShaderTranslator& translator, const SPIRVShader
       translator.GetDefaultPixelShaderModification(shader.GetDynamicAddressableRegisterCount(2)));
   modification.pixel.depth_stencil_mode =
       static_cast<SPIRVShaderTranslator::Modification::DepthStencilMode>(index & 3);
-  modification.pixel.rt0_premultiply_color_by_source_alpha = (index >> 2) & 1;
+  modification.pixel.premultiply_color_by_source_alpha = (index >> 2) & 1;
   return modification.value;
 }
 
