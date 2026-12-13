@@ -14,6 +14,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,6 +28,10 @@
 #include "gpu/xenos/host/vulkan/vulkan_device.h"
 
 namespace rex::gpu {
+
+namespace draw_state {
+struct InterlockPixelShaderState;
+}  // namespace draw_state
 
 class SPIRVShaderTranslator : public ShaderTranslator {
  public:
@@ -82,6 +87,30 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 rt0_premultiply_color_by_source_alpha : 1;
       u32 rt0_premultiply_alpha_by_source_alpha : 1;
     } pixel;
+    /**
+     * Pixel modification on the fragment shader interlock. The fields after param_gen_point reuse
+     * host render target fields of pixel, and 0 in them selects the generic shader.
+     */
+    struct PixelShaderInterlockModification {
+      u32 interpolator_mask : xenos::kMaxInterpolators;
+      u32 interpolators_centroid : xenos::kMaxInterpolators;
+      u32 dynamic_addressable_register_count : 8;
+      u32 param_gen_enable : 1;
+      u32 param_gen_interpolator : 4;
+      u32 param_gen_point : 1;
+      /** Begins the interlock after the shader and has no depth and stencil test. */
+      u32 depth_stencil_off : 1;
+      /** From EncodeInterlockMSAASamples, 0 to read the guest sample count from the flags. */
+      u32 msaa_samples : 2;
+      /** No render target written by the draw blends. */
+      u32 no_rt_blending : 1;
+      /** RT0 to RT2 written by the draw take the formats below rather than the system constants. */
+      u32 rt_formats_baked : 1;
+      /** xenos::ColorRenderTargetFormat values. */
+      u32 rt0_format : xenos::kColorRenderTargetFormatBits;
+      u32 rt1_format : xenos::kColorRenderTargetFormatBits;
+      u32 rt2_format : xenos::kColorRenderTargetFormatBits;
+    } pixel_interlock;
     u64 value = 0;
 
     explicit Modification(u64 modification_value = 0) : value(modification_value) {
@@ -398,6 +427,43 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                                     Modification::DepthStencilMode::kNoModifiers);
 
   /**
+   * Whether a pixel shader with the modification is executed per sample. The depth mode is read
+   * only on host render targets.
+   */
+  static bool IsSampleRateShading(Modification modification, bool edram_fragment_shader_interlock,
+                                  bool depth_written) {
+    if (edram_fragment_shader_interlock || depth_written) {
+      return false;
+    }
+    Modification::DepthStencilMode depth_stencil_mode = modification.pixel.depth_stencil_mode;
+    return depth_stencil_mode == Modification::DepthStencilMode::kFloat24Truncating ||
+           depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
+  }
+
+  /** Returns 0 for a sample count left to run time, otherwise the sample count plus 1. */
+  static constexpr u32 EncodeInterlockMSAASamples(std::optional<xenos::MSAASamples> msaa_samples) {
+    return msaa_samples ? std::to_underlying(*msaa_samples) + 1 : 0;
+  }
+  static constexpr std::optional<xenos::MSAASamples> DecodeInterlockMSAASamples(u32 field) {
+    if (!field) {
+      return std::nullopt;
+    }
+    return static_cast<xenos::MSAASamples>(field - 1);
+  }
+
+  /**
+   * Whether interlock draws may still ask for a pixel shader modification. Draws with a valid
+   * sample count build it in, so a modification without one is left only by older storage.
+   */
+  static bool IsInterlockPixelModificationRequested(Modification modification) {
+    return modification.pixel_interlock.msaa_samples != 0;
+  }
+
+  /** Specializes an interlock pixel shader modification for the draw state. */
+  static void SetInterlockPixelModification(Modification& modification,
+                                            const draw_state::InterlockPixelShaderState& state);
+
+  /**
    * Converts a color value clamped to [0, 31.875] to 7e3 float with zeros in bits 10:31,
    * rounding to nearest even.
    *
@@ -567,7 +633,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   }
   bool IsSampleRate() const {
     REX_ASSERT(IsPixelShader());
-    return IsWritingFloat24Depth() && !GetCurrentShader().IsDepthWritten();
+    return IsSampleRateShading(GetSPIRVShaderModification(), edram_fragment_shader_interlock_,
+                               GetCurrentShader().IsDepthWritten());
   }
 
   u32 GetModificationInterpolatorMask() const {
@@ -865,11 +932,54 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                           spv::Id is_all_signed);
 
   spv::Id LoadMSAASamplesFromFlags();
+  /** Reports whether the modification has no depth and stencil test. */
+  bool FSIIsDepthStencilOff() const {
+    REX_ASSERT(edram_fragment_shader_interlock_);
+    return GetSPIRVShaderModification().pixel_interlock.depth_stencil_off != 0;
+  }
+  /** The guest sample count built into an interlock pixel shader, if any. */
+  std::optional<xenos::MSAASamples> FSIBakedMSAASamples() const {
+    if (!edram_fragment_shader_interlock_ || !IsPixelShader()) {
+      return std::nullopt;
+    }
+    return DecodeInterlockMSAASamples(GetSPIRVShaderModification().pixel_interlock.msaa_samples);
+  }
+  /** Reports whether the modification leaves the render target blending out. */
+  bool FSIIsRTBlendingOff() const {
+    REX_ASSERT(edram_fragment_shader_interlock_);
+    return GetSPIRVShaderModification().pixel_interlock.no_rt_blending != 0;
+  }
+  /** The format built into an interlock pixel shader for a render target it writes, if any. */
+  std::optional<xenos::ColorRenderTargetFormat> FSIBakedRTFormat(u32 rt) const {
+    if (!edram_fragment_shader_interlock_ || !IsPixelShader() || rt >= 3 ||
+        !(GetCurrentShader().GetWritesColorTargets() & (UINT32_C(1) << rt))) {
+      return std::nullopt;
+    }
+    const Modification::PixelShaderInterlockModification modification =
+        GetSPIRVShaderModification().pixel_interlock;
+    if (!modification.rt_formats_baked) {
+      return std::nullopt;
+    }
+    const u32 formats[] = {modification.rt0_format, modification.rt1_format,
+                           modification.rt2_format};
+    return static_cast<xenos::ColorRenderTargetFormat>(formats[rt]);
+  }
+  /** The number of samples that per sample code handles. */
+  u32 FSISampleLoopCount() const {
+    std::optional<xenos::MSAASamples> msaa_samples = FSIBakedMSAASamples();
+    return msaa_samples ? UINT32_C(1) << std::to_underlying(*msaa_samples) : 4;
+  }
+  /** Returns the uint ID of the guest sample count, a constant when it is built in. */
+  spv::Id FSIMSAASamples() {
+    std::optional<xenos::MSAASamples> msaa_samples = FSIBakedMSAASamples();
+    return msaa_samples ? builder_->makeUintConstant(std::to_underlying(*msaa_samples))
+                        : LoadMSAASamplesFromFlags();
+  }
   /** Reports whether the depth and stencil test runs early. */
   bool FSIIsDepthStencilEarly() const {
     REX_ASSERT(edram_fragment_shader_interlock_);
     return !is_depth_only_fragment_shader_ && !GetCurrentShader().IsDepthWritten() &&
-           !GetCurrentShader().GetMemExportEMWritten();
+           !GetCurrentShader().GetMemExportEMWritten() && !FSIIsDepthStencilOff();
   }
   /**
    * On the Xenos 2x MSAA doubles the storage height and 4x MSAA doubles the storage width. Vulkan
@@ -912,10 +1022,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * value, and the extended range Xenos float16 is unsupported.
    *
    * @param format_with_flags Uint ID of the color format with flags.
+   * @param format The known format, to emit only its code, or empty to switch on the flags.
    */
-  std::array<spv::Id, 2> FSIClampAndPackColor(spv::Id color_float4, spv::Id format_with_flags);
-  std::array<spv::Id, 4> FSIUnpackColor(std::array<spv::Id, 2> color_packed,
-                                        spv::Id format_with_flags);
+  std::array<spv::Id, 2> FSIClampAndPackColor(
+      spv::Id color_float4, spv::Id format_with_flags,
+      std::optional<xenos::ColorRenderTargetFormat> format = std::nullopt);
+  /** As FSIClampAndPackColor, the other way. */
+  std::array<spv::Id, 4> FSIUnpackColor(
+      std::array<spv::Id, 2> color_packed, spv::Id format_with_flags,
+      std::optional<xenos::ColorRenderTargetFormat> format = std::nullopt);
   /**
    * The bounds must have the same component count as the color or alpha.
    *

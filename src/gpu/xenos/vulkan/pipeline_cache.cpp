@@ -21,6 +21,7 @@
 #include <cstring>
 #include <memory>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -40,6 +41,7 @@
 #include <rex/memory.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline_priority.h"
+#include "gpu/xenos/pipeline_storage.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/pipeline/shader/translation_threads.h"
@@ -237,6 +239,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
       size_t pipeline_storage_read_count = pipeline_stored_descriptions.size();
       size_t pipeline_storage_kept_count = 0;
       size_t pipeline_storage_skipped_unsupported_count = 0;
+      size_t pipeline_storage_skipped_generic_count = 0;
       size_t pipeline_storage_skipped_corrupted_count = 0;
       for (size_t i = 0; i < pipeline_storage_read_count; ++i) {
         const PipelineStoredDescription pipeline_stored_description =
@@ -252,6 +255,14 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
           ++pipeline_storage_skipped_unsupported_count;
           continue;
         }
+        if (edram_fragment_shader_interlock &&
+            pipeline_stored_description.description.pixel_shader_hash &&
+            !SPIRVShaderTranslator::IsInterlockPixelModificationRequested(
+                SPIRVShaderTranslator::Modification(
+                    pipeline_stored_description.description.pixel_shader_modification))) {
+          ++pipeline_storage_skipped_generic_count;
+          continue;
+        }
         pipeline_stored_descriptions[pipeline_storage_kept_count++] = pipeline_stored_description;
         shader_translations_needed.emplace(
             pipeline_stored_description.description.vertex_shader_hash,
@@ -263,12 +274,20 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
         }
       }
       pipeline_stored_descriptions.resize(pipeline_storage_kept_count);
-      if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_corrupted_count) {
+      if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_generic_count) {
+        // Truncating would keep the skipped descriptions on disk and drop later kept ones.
+        pipeline_storage::RewriteDescriptions(
+            storage_.pipeline_file, storage_.pipeline_file_path,
+            sizeof(pipeline_storage_file_header),
+            std::span<const PipelineStoredDescription>(pipeline_stored_descriptions));
+      }
+      if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_generic_count ||
+          pipeline_storage_skipped_corrupted_count) {
         REXGPU_INFO(
             "VulkanPipelineCache: Pipeline storage filtering kept {} descriptions (skipped {} "
-            "unsupported, {} corrupted)",
+            "unsupported, {} generic interlock, {} corrupted)",
             pipeline_storage_kept_count, pipeline_storage_skipped_unsupported_count,
-            pipeline_storage_skipped_corrupted_count);
+            pipeline_storage_skipped_generic_count, pipeline_storage_skipped_corrupted_count);
       }
     }
   }
@@ -739,6 +758,12 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
       modification.pixel.rt0_premultiply_color_by_source_alpha = premultiply.color;
       modification.pixel.rt0_premultiply_alpha_by_source_alpha = premultiply.alpha;
     }
+  } else {
+    SPIRVShaderTranslator::SetInterlockPixelModification(
+        modification,
+        draw_state::GetInterlockPixelShaderState(
+            regs, normalized_depth_control,
+            draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets())));
   }
 
   return modification;
@@ -1091,12 +1116,10 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
     description_out.pixel_shader_modification = pixel_shader->GetModification();
     SPIRVShaderTranslator::Modification pixel_shader_modification(
         description_out.pixel_shader_modification);
-    using DepthStencilMode = SPIRVShaderTranslator::Modification::DepthStencilMode;
-    description_out.sample_rate_shading =
-        !pixel_shader->GetShader().IsDepthWritten() &&
-        (pixel_shader_modification.pixel.depth_stencil_mode ==
-             DepthStencilMode::kFloat24Truncating ||
-         pixel_shader_modification.pixel.depth_stencil_mode == DepthStencilMode::kFloat24Rounding);
+    description_out.sample_rate_shading = SPIRVShaderTranslator::IsSampleRateShading(
+        pixel_shader_modification,
+        render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock,
+        pixel_shader->GetShader().IsDepthWritten());
   }
   description_out.render_pass_key = render_pass_key;
 

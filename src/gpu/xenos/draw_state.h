@@ -12,9 +12,11 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -277,6 +279,33 @@ GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs);
 REX_GPU_XENOS_API bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile& regs,
                                                       u32 normalized_color_mask,
                                                       u32 bound_depth_and_color_render_target_bits);
+
+/** The RB_BLENDCONTROL bits that the interlock blending reads. */
+constexpr u32 kInterlockBlendControlMask = 0x1FFF1FFF;
+/** RB_BLENDCONTROL bits within kInterlockBlendControlMask of ONE, ZERO, ADD color and alpha. */
+constexpr u32 kInterlockBlendControlDisabled = 0x00010001;
+
+/** Draw state that interlock pixel shaders may be specialized for. */
+struct InterlockPixelShaderState {
+  /** Both depth and stencil are disabled. */
+  bool depth_stencil_off = false;
+  /** Empty when the sample count is invalid. */
+  std::optional<xenos::MSAASamples> msaa_samples;
+  /** Render targets with a non-zero normalized color mask. */
+  u32 written_mask = 0;
+  /** Formats of the render targets in written_mask. */
+  std::array<xenos::ColorRenderTargetFormat, xenos::kMaxColorRenderTargets> formats{};
+  /** No render target in written_mask blends. */
+  bool no_blending = true;
+};
+
+/**
+ * @param normalized_depth_control The draw's depth control from GetNormalizedDepthControl.
+ * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
+ */
+REX_GPU_XENOS_API InterlockPixelShaderState GetInterlockPixelShaderState(
+    const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    u32 normalized_color_mask);
 
 /**
  * Converts a title 2x MSAA sample index to a host sample index.

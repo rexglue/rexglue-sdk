@@ -15,14 +15,17 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <rex/platform/thread.h>
 #include <rex/types.h>
+#include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 
 #include "benchmark_pool.h"
@@ -38,6 +41,7 @@ using rex::test::SPIRVTranslateOptions;
 struct Row {
   rex::u64 calls = 0;
   rex::u64 failed = 0;
+  size_t words = 0;
 };
 
 /** Times translating the prepared shaders as one row, and reports their word count. */
@@ -57,6 +61,7 @@ Row TimeRow(std::string_view name, std::span<const std::unique_ptr<PreparedSPIRV
     words += shader->WordCount();
   }
   WARN(name << ": " << words << " words, " << row.calls << " calls");
+  row.words = words;
   return row;
 }
 
@@ -74,6 +79,14 @@ SPIRVTranslateOptions Options(rex::xenos::ShaderType type, bool fsi) {
   SPIRVTranslateOptions options;
   options.type = type;
   options.fsi = fsi;
+  return options;
+}
+
+/** FSI pixel shader options with the modification changed by edit. */
+SPIRVTranslateOptions InterlockOptions(
+    std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit) {
+  SPIRVTranslateOptions options = Options(rex::xenos::ShaderType::kPixel, true);
+  options.edit_modification = std::move(edit);
   return options;
 }
 
@@ -149,4 +162,63 @@ REX_TEST_CASE("SPIR-V translation of the synthetic corpus", "[gpu][benchmark]") 
               << " percent");
   CHECK(calls > 0);
   CHECK(failed.load() == 0);
+}
+
+REX_TEST_CASE("SPIR-V translation of specialized FSI pixel shaders",
+              "[gpu][shader][spirv][benchmark]") {
+  using Modification = rex::gpu::SPIRVShaderTranslator::Modification;
+  const std::vector<rex::u32> pixel = rex::test::BuildPixelUcode(4, 32);
+  const auto generic = Prepare(pixel, Options(rex::xenos::ShaderType::kPixel, true));
+  const auto depth_stencil_off = Prepare(pixel, InterlockOptions([](Modification& modification) {
+                                           modification.pixel_interlock.depth_stencil_off = 1;
+                                         }));
+  auto depth_stencil_off_msaa = [&](rex::xenos::MSAASamples msaa_samples) {
+    return Prepare(pixel, InterlockOptions([msaa_samples](Modification& modification) {
+                     modification.pixel_interlock.depth_stencil_off = 1;
+                     modification.pixel_interlock.msaa_samples =
+                         rex::gpu::SPIRVShaderTranslator::EncodeInterlockMSAASamples(msaa_samples);
+                   }));
+  };
+  const auto msaa_1x = depth_stencil_off_msaa(rex::xenos::MSAASamples::k1X);
+  const auto msaa_4x = depth_stencil_off_msaa(rex::xenos::MSAASamples::k4X);
+  const auto rt0_8888 = Prepare(pixel, InterlockOptions([](Modification& modification) {
+                                  modification.pixel_interlock.depth_stencil_off = 1;
+                                  modification.pixel_interlock.msaa_samples =
+                                      rex::gpu::SPIRVShaderTranslator::EncodeInterlockMSAASamples(
+                                          rex::xenos::MSAASamples::k1X);
+                                  modification.pixel_interlock.rt_formats_baked = 1;
+                                  modification.pixel_interlock.rt0_format = std::to_underlying(
+                                      rex::xenos::ColorRenderTargetFormat::k_8_8_8_8);
+                                }));
+  const auto no_blending =
+      Prepare(pixel, InterlockOptions([](Modification& modification) {
+                modification.pixel_interlock.depth_stencil_off = 1;
+                modification.pixel_interlock.msaa_samples =
+                    rex::gpu::SPIRVShaderTranslator::EncodeInterlockMSAASamples(
+                        rex::xenos::MSAASamples::k1X);
+                modification.pixel_interlock.no_rt_blending = 1;
+                modification.pixel_interlock.rt_formats_baked = 1;
+                modification.pixel_interlock.rt0_format =
+                    std::to_underlying(rex::xenos::ColorRenderTargetFormat::k_8_8_8_8);
+              }));
+
+  rex::u64 baseline_calls = 0;
+  BENCHMARK("baseline: an empty call") {
+    return ++baseline_calls;
+  };
+  const Row old_row = TimeRow("old: PS FSI generic, 4 tfetch and 32 ALU", generic);
+  const Row new_rows[] = {
+      TimeRow("new: PS FSI, depth and stencil off", depth_stencil_off),
+      TimeRow("new: PS FSI, depth and stencil off, 1x MSAA", msaa_1x),
+      TimeRow("new: PS FSI, depth and stencil off, 4x MSAA", msaa_4x),
+      TimeRow("new: PS FSI, depth off, 1x, RT0 8_8_8_8", rt0_8888),
+      TimeRow("new: PS FSI, depth off, 1x, RT0 8_8_8_8, no blending", no_blending),
+  };
+  CHECK(old_row.calls > 0);
+  CHECK(old_row.failed == 0);
+  for (const Row& row : new_rows) {
+    CHECK(row.calls > 0);
+    CHECK(row.failed == 0);
+    CHECK(row.words < old_row.words);
+  }
 }
