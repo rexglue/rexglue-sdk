@@ -2292,6 +2292,7 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     deferred_command_list_.SetPipelineStateHandle(pipeline_handle);
     current_guest_pipeline_ = pipeline_handle;
     current_external_pipeline_ = nullptr;
+    ff_depth_bias_update_needed_ = true;
   }
 
   u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
