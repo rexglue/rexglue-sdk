@@ -623,6 +623,17 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
                 builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
                                             id_vector_temp_),
                 spv::NoPrecision));
+        // Every host pixel of a guest pixel takes that guest pixel's offset.
+        if (draw_resolution_scale_x_ > 1) {
+          alpha_to_coverage_position_x =
+              builder_->createBinOp(spv::OpUDiv, type_uint, alpha_to_coverage_position_x,
+                                    builder_->makeUintConstant(draw_resolution_scale_x_));
+        }
+        if (draw_resolution_scale_y_ > 1) {
+          alpha_to_coverage_position_y =
+              builder_->createBinOp(spv::OpUDiv, type_uint, alpha_to_coverage_position_y,
+                                    builder_->makeUintConstant(draw_resolution_scale_y_));
+        }
         spv::Id alpha_to_coverage_offset = builder_->createTriOp(
             spv::OpBitFieldUExtract, type_uint, alpha_to_mask,
             builder_->createBinOp(
@@ -693,12 +704,13 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
             host_sample_2 = 1;
             host_sample_3 = 3;
           }
+          // The thresholds rise in sample order.
           sample_mask =
-              alpha_to_coverage_apply_sample(sample_mask, 0, host_sample_0, 0.75f, 1.0f / 16.0f);
+              alpha_to_coverage_apply_sample(sample_mask, 0, host_sample_0, 0.25f, 1.0f / 16.0f);
           sample_mask =
-              alpha_to_coverage_apply_sample(sample_mask, 1, host_sample_1, 0.25f, 1.0f / 16.0f);
+              alpha_to_coverage_apply_sample(sample_mask, 1, host_sample_1, 0.5f, 1.0f / 16.0f);
           sample_mask =
-              alpha_to_coverage_apply_sample(sample_mask, 2, host_sample_2, 0.5f, 1.0f / 16.0f);
+              alpha_to_coverage_apply_sample(sample_mask, 2, host_sample_2, 0.75f, 1.0f / 16.0f);
           return alpha_to_coverage_apply_sample(sample_mask, 3, host_sample_3, 1.0f, 1.0f / 16.0f);
         };
         spv::Id alpha_to_coverage_mask =

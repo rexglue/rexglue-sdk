@@ -1113,9 +1113,15 @@ void DXBCShaderTranslator::CompletePixelShaderAlphaToMask() {
 
   in_position_used_ |= 0b0011;
   a_.OpFToU(dxbc::Dest::R(temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_));
-  a_.OpAnd(dxbc::Dest::R(temp, 0b0010), dxbc::Src::R(temp, dxbc::Src::kYYYY), dxbc::Src::LU(1));
-  a_.OpBFI(temp_x_dest, dxbc::Src::LU(1), dxbc::Src::LU(1), temp_x_src,
-           dxbc::Src::R(temp, dxbc::Src::kYYYY));
+  // Every host pixel of a guest pixel takes that guest pixel's offset.
+  if (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) {
+    a_.OpUDiv(dxbc::Dest::R(temp, 0b0011), dxbc::Dest::Null(), dxbc::Src::R(temp),
+              dxbc::Src::LU(draw_resolution_scale_x_, draw_resolution_scale_y_, 1, 1));
+  }
+  // The offset index in the quad is (x & 1) | ((y & 1) << 1).
+  a_.OpAnd(temp_x_dest, temp_x_src, dxbc::Src::LU(1));
+  a_.OpBFI(temp_x_dest, dxbc::Src::LU(1), dxbc::Src::LU(1), dxbc::Src::R(temp, dxbc::Src::kYYYY),
+           temp_x_src);
   a_.OpIShL(temp_x_dest, temp_x_src, dxbc::Src::LU(1));
   a_.OpUBFE(temp_x_dest, dxbc::Src::LU(2), temp_x_src, alpha_to_mask_constant_src);
   a_.OpUToF(temp_x_dest, temp_x_src);
@@ -1135,11 +1141,12 @@ void DXBCShaderTranslator::CompletePixelShaderAlphaToMask() {
   }
   if (!sample_count || sample_count == 4) {
     // Check sample 0 first, CompletePixelShaderAlphaToMaskSample initializes the result with it.
-    CompletePixelShaderAlphaToMaskSample(true, 0, 0.75f, temp_x_src, 1.0f / 16.0f, coverage_temp,
+    // The thresholds rise in sample order.
+    CompletePixelShaderAlphaToMaskSample(true, 0, 0.25f, temp_x_src, 1.0f / 16.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
-    CompletePixelShaderAlphaToMaskSample(false, 1, 0.25f, temp_x_src, 1.0f / 16.0f, coverage_temp,
+    CompletePixelShaderAlphaToMaskSample(false, 1, 0.5f, temp_x_src, 1.0f / 16.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
-    CompletePixelShaderAlphaToMaskSample(false, 2, 0.5f, temp_x_src, 1.0f / 16.0f, coverage_temp,
+    CompletePixelShaderAlphaToMaskSample(false, 2, 0.75f, temp_x_src, 1.0f / 16.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
     CompletePixelShaderAlphaToMaskSample(false, 3, 1.0f, temp_x_src, 1.0f / 16.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
