@@ -1038,8 +1038,6 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   if (graphics_system_) {
     graphics_system_->NotifySwap();
   }
-
-  ++counter_;
   return true;
 }
 

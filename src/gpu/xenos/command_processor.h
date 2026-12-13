@@ -414,6 +414,7 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   std::vector<u32> me_bin_;
 
+  /** Vblanks so far, which EVENT_WRITE_SHD stores when bit 31 of its initiator is set. */
   u32 counter_ = 0;
 
   u32 primary_buffer_ptr_ = 0;
