@@ -78,7 +78,12 @@ enum class ColorRenderTargetFormat : u32 {
  */
 const char* GetColorRenderTargetFormatName(ColorRenderTargetFormat format);
 
-/** Reports whether a color render target format value is one of the enumerators. */
+/**
+ * Reports whether a color render target format value is one of the enumerators.
+ *
+ * @param format Color render target format value to check.
+ * @return True when the value is a ColorRenderTargetFormat enumerator.
+ */
 constexpr bool IsColorRenderTargetFormatValid(ColorRenderTargetFormat format) {
   switch (format) {
     case ColorRenderTargetFormat::k_8_8_8_8:
