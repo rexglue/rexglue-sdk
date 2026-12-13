@@ -18,7 +18,7 @@
 #include <rex/xenos/fetch.h>
 
 #include "fake_title_context.h"
-#include "gpu_test_doubles.h"
+#include "gpu_test_double.h"
 #include "gpu/xenos/draw_range_gather.h"
 #include "test_memory.h"
 
