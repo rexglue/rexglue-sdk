@@ -22,6 +22,13 @@
 
 namespace rex::xenos {
 
+/**
+ * The format number of the shader cache files. It is part of the stamp of a manifest build, which
+ * builds the cache again when the stamp holds another number. The generated cache source asserts
+ * that it was written for this number.
+ */
+inline constexpr u32 kShaderCacheFormat = 2;
+
 /** One shader of a ShaderCache. An object that was not built for a target has size 0. */
 struct ShaderCacheEntry {
   /** The hash of the compiled shader file, as `shadergen info` prints it. */

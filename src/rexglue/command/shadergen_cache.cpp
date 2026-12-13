@@ -171,6 +171,11 @@ std::string RenderSource(const ShaderCacheFiles& files) {
   out += std::format("// Shaders: {}, DXIL bytes: {}, SPIR-V bytes: {}\n\n", files.entries.size(),
                      files.dxil_size, files.spirv_size);
   out += "#include <rex/xenos/shader_cache.h>\n\n";
+  out += std::format(
+      "static_assert(rex::xenos::kShaderCacheFormat == {},\n"
+      "              \"this shader cache source was generated for another shader cache format, run "
+      "the codegen step again\");\n\n",
+      rex::xenos::kShaderCacheFormat);
   // #embed is a C23 feature that Clang accepts in C++ as an extension.
   out += "#if defined(__clang__)\n";
   out += "#pragma clang diagnostic push\n";

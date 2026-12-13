@@ -28,12 +28,6 @@ inline constexpr const char* kShaderCacheFileName = "shader_cache.cpp";
 inline constexpr const char* kShaderCacheDXILFileName = "shader_cache_dxil.bin";
 inline constexpr const char* kShaderCacheSPIRVFileName = "shader_cache_spirv.bin";
 
-/**
- * The format number of the shader cache files. It is part of the stamp of a manifest build. A
- * manifest build whose stamp holds another number builds the cache again.
- */
-inline constexpr rex::u32 kShaderCacheFormat = 2;
-
 /** The files of a shader cache, with the entries and decoded sizes that the source states. */
 struct ShaderCacheFiles {
   /** The text of `shader_cache.cpp`. */

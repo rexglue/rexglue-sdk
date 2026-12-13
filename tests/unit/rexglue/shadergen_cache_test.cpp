@@ -235,6 +235,8 @@ REX_TEST_CASE("The cache source embeds the frame file of each target",
   CHECK(Mentions(text,
                  std::format("// Shaders: 3, DXIL bytes: 14, SPIR-V bytes: {}", files.spirv_size)));
   CHECK(Mentions(text, "#pragma clang diagnostic ignored \"-Wc23-extensions\""));
+  CHECK(Mentions(text, std::format("static_assert(rex::xenos::kShaderCacheFormat == {},",
+                                   rex::xenos::kShaderCacheFormat)));
   CHECK_FALSE(Mentions(text, "0xAA"));
 }
 

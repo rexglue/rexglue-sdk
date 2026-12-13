@@ -237,7 +237,7 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
     hooks.build = &BuildShaderCache;
     auto shaders = BuildManifestShaders(
         *summary.shaders, manifest_dir, REXGLUE_VERSION_FLOOR "-" REXGLUE_VERSION_CHANNEL,
-        kShaderCacheFormat, hooks, ignore_stamp || ctx.generate_despite_errors);
+        rex::xenos::kShaderCacheFormat, hooks, ignore_stamp || ctx.generate_despite_errors);
     if (!shaders) {
       return Err<void>(shaders.error());
     }
