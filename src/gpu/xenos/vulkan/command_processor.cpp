@@ -4050,6 +4050,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       REX_PERF_INC("viz_predicated_draws");
     }
   };
+  if (submission_history_enabled_) {
+    SubmissionSummary& summary = submission_history_.Current();
+    ++summary.draws;
+    summary.last_vertex_shader = vertex_shader->GetUcodeDataHash();
+    summary.last_pixel_shader = pixel_shader ? pixel_shader->GetUcodeDataHash() : 0;
+    summary.last_render_pass_key = draw_render_pass_key.key;
+  }
   if (primitive_processing_result.index_buffer_type ==
           PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
       shader_32bit_index_dma) {
@@ -4693,8 +4700,21 @@ void VulkanCommandProcessor::NoteZeroCopyGuestWrite(u32 address, u32 length) {
   zero_copy_pending_writes_.Add(GetGpuSubmissionOfRecordedWork(), address, length);
 }
 
+void VulkanCommandProcessor::LogSubmissionHistory() {
+  if (!submission_history_enabled_) {
+    return;
+  }
+  REXGPU_ERROR("Vulkan device lost. The last submissions, oldest first:");
+  for (const std::string& line : submission_history_.FormatLines()) {
+    REXGPU_ERROR("  {}", line);
+  }
+}
+
 bool VulkanCommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
+  if (submission_history_enabled_) {
+    ++submission_history_.Current().resolves;
+  }
 
   ReadbackResolveMode readback_mode =
       GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());
@@ -6040,6 +6060,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
   if (device_lost_) {
     gpu_completion_queue_.Cancel();
     vulkan_device->LogFaultInfo();
+    LogSubmissionHistory();
     if (graphics_system_) {
       graphics_system_->OnHostGPULossFromAnyThread(true);
     }
@@ -6177,6 +6198,10 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 
   if (!submission_open_) {
     submission_open_ = true;
+    submission_history_enabled_ = GetVulkanSettings().device_fault.Get();
+    if (submission_history_enabled_) {
+      submission_history_.Begin(GetCurrentSubmission(), frame_current_);
+    }
 
     // The deferred command buffer submits to the real one at the end, after async pipelines finish.
     deferred_command_buffer_.Reset();
@@ -6496,6 +6521,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       if (submit_result == VK_ERROR_DEVICE_LOST && !device_lost_) {
         device_lost_ = true;
         vulkan_device->LogFaultInfo();
+        LogSubmissionHistory();
         if (graphics_system_) {
           graphics_system_->OnHostGPULossFromAnyThread(true);
         }
@@ -6503,6 +6529,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       return false;
     }
     REX_PERF_INC("gpu_submissions");
+    submission_history_.End();
     u64 submission_current = GetCurrentSubmission();
     current_submission_wait_stage_masks_.clear();
     for (VkSemaphore semaphore : current_submission_wait_semaphores_) {

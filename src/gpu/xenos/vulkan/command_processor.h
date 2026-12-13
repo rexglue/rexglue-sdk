@@ -51,6 +51,7 @@
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
+#include "gpu/xenos/submission_history.h"
 #include "gpu/xenos/zpd_pass_segments.h"
 #include "gpu/xenos/zpd_query_lifecycle.h"
 
@@ -694,6 +695,11 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool frame_open_ = false;
   bool frame_used_async_placeholder_pipeline_ = false;
   u64 frame_current_ = 1;
+
+  /** The last submissions, logged when the device is lost, kept with gpu.vulkan.device_fault. */
+  SubmissionHistory submission_history_;
+  bool submission_history_enabled_ = false;
+  void LogSubmissionHistory();
   u64 frame_completed_ = 0;
   u64 closed_frame_submissions_[kMaxFramesInFlight] = {};
 
