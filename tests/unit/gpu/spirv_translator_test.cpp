@@ -1192,7 +1192,11 @@ REX_TEST_CASE("FSI shaders writing depth with a baked sample count keep a valid 
     for (const std::optional<rex::xenos::MSAASamples>& msaa_samples : counts) {
       for (u32 depth_stencil_off = 0; depth_stencil_off < 2; ++depth_stencil_off) {
         INFO("demote " << demote << ", MSAA "
-                       << (msaa_samples ? static_cast<int>(std::to_underlying(*msaa_samples)) : -1)
+                       << msaa_samples
+                              .transform([](rex::xenos::MSAASamples value) {
+                                return static_cast<int>(std::to_underlying(value));
+                              })
+                              .value_or(-1)
                        << ", depth and stencil off " << depth_stencil_off);
         rex::test::SPIRVTranslateOptions options;
         options.fsi = true;
@@ -1443,7 +1447,11 @@ REX_TEST_CASE("An FSI shader with no blending has no blend path", "[gpu]") {
       for (const std::optional<rex::xenos::ColorRenderTargetFormat>& format : formats) {
         for (u32 depth_stencil_off = 0; depth_stencil_off < 2; ++depth_stencil_off) {
           INFO("demote " << demote << ", MSAA " << std::to_underlying(msaa_samples) << ", format "
-                         << (format ? static_cast<int>(std::to_underlying(*format)) : -1)
+                         << format
+                                .transform([](rex::xenos::ColorRenderTargetFormat value) {
+                                  return static_cast<int>(std::to_underlying(value));
+                                })
+                                .value_or(-1)
                          << ", depth and stencil off " << depth_stencil_off);
           std::array<std::vector<u32>, 2> modules;
           for (u32 no_rt_blending = 0; no_rt_blending < 2; ++no_rt_blending) {
