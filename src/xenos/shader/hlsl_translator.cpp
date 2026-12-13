@@ -1108,12 +1108,6 @@ std::string HlslShaderTranslator::BuildFile() {
   out += body_;
 
   // Epilogue.
-  if (is_pixel_ && !layout_.color_output_expression.empty()) {
-    report_.color_output_expression = std::popcount(GetColorOutputMask());
-  }
-  if (!is_pixel_ && !layout_.position_output_expression.empty()) {
-    report_.position_output_expression = 1;
-  }
   for (const std::string& line : GetEpilogue(1)) {
     add(line);
   }

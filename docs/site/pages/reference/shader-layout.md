@@ -31,11 +31,6 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | `shared_push_member`, `shared_block_name`, `shared_cbuffer_register` | `SharedConstants`, `SharedConstants`, `b2, space4` | Where the constants shared by both stages live, which is the push constant member on Vulkan and the block name and register on Direct3D 12. |
 | `shared_constants_macro` | `DEFINE_SHARED_CONSTANTS` | The header macro that declares the shared constant buffer on Direct3D 12. |
 | `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the shared block. |
-| `fetch_offset_scale` | empty | An expression that scales the offset of a 2D texture fetch. See [Fetch Offset Scale](#fetch-offset-scale). |
-| `fetch_offset_scale_allow_unused` | `false` | Accepts a run in which no fetch has an offset to scale. See [Rule Checks](#rule-checks). |
-| `fetch_result_expression` | empty | A `float4` expression that takes the place of every texture fetch result. See [Hooks](#hooks). |
-| `color_output_expression` | empty | A `float4` expression each color output of a pixel shader takes at the end. See [Hooks](#hooks). |
-| `position_output_expression` | empty | A `float4` expression the position of a vertex shader takes at the end. See [Hooks](#hooks). |
 
 The float constants of each stage use a table of three keys:
 
@@ -169,22 +164,6 @@ A table in the file replaces the whole reference table.
 
 A project changes how its shaders look by naming a function in its own HLSL header and telling the layout where to call it. The rules are keys of the layout file. The tool loads no code of the project.
 
-### Fetch Offset Scale
-
-A 2D texture fetch can carry an offset in half texel steps. With `fetch_offset_scale` set, a fetch with a non-zero offset multiplies the offset by the expression. A fetch with no offset is left alone. The text `{slot}` is replaced by the index of the fetch constant, so the expression can look up a scale for each sampler.
-
-```toml
-fetch_offset_scale = "FETCH_OFFSET_SCALE({slot})"
-```
-
-A fetch with an offset of one texel to the right in the second slot then reads:
-
-```hlsl
-r1.xyzw = tfetch2D(Mask_Texture2DDescriptorIndex, Mask_SamplerDescriptorIndex, r0.xy, float2(0.5, 0.0) * FETCH_OFFSET_SCALE(2));
-```
-
-The header of the project defines `FETCH_OFFSET_SCALE`. An expression with an operator outside its brackets, such as `g_Scale * {slot}.0`, is put in parentheses.
-
 ### Compare Fetch
 
 A shader that tests a depth map compares the fetched depth with a reference depth, and the result is 0 or 1 for each sample. A project that wants a filtered result calls its own function with the coordinate of the fetch instead. A `[[compare_fetch]]` rule does that for the fetches of one sampler:
@@ -260,11 +239,9 @@ float4 c7 = float4((asfloat(0x3A800000u) * g_ShadowScale), (0.5 + (asfloat(0x3F0
 
 ### Shadow Filtering Example
 
-A project changes the shadow look of its pixel shaders in three steps. It scales the sample offsets by the size of the shadow map, it filters each depth compare in its own function, and it scales the sample spread that the shader keeps in its literals. The three rules together read like this.
+A project changes the shadow look of its pixel shaders in two steps. It filters each depth compare in its own function, and it scales the sample spread that the shader keeps in its literals. The rules together read like this.
 
 ```toml
-fetch_offset_scale = "SHADOW_OFFSET_SCALE({slot})"
-
 [[compare_fetch]]
 sampler = "ShadowMap"
 function = "shadowCompare({texture}, {uv}, {ref})"
@@ -283,7 +260,7 @@ within = 0.0029296875
 expression = "({anchor} + ({value} - {anchor}) * g_ShadowScale)"
 ```
 
-To write the rules, run `shadergen info` on the shaders. The listing of a shadow shader shows the sampler name `ShadowMap` in its texture bindings and the literal `0.0009765625 (0x3A800000)` in its float literals. The header of the project defines `SHADOW_OFFSET_SCALE`, `shadowCompare` and `g_ShadowScale`.
+To write the rules, run `shadergen info` on the shaders. The listing of a shadow shader shows the sampler name `ShadowMap` in its texture bindings and the literal `0.0009765625 (0x3A800000)` in its float literals. The header of the project defines `shadowCompare` and `g_ShadowScale`.
 
 A run over a folder then prints one line for each rule, and a rule with a misspelt sampler name fails the run with the list of the sampler names that the folder holds:
 
@@ -293,7 +270,6 @@ summary:
   files repeating a shader: 0
   shaders written: 120
   shaders refused: 0
-  rule fetch_offset_scale: 14 shaders, 22 rewrites
   rule [[compare_fetch]] number 1 (ShadowMap): 9 shaders, 36 rewrites
   rule [[literal_rule]] number 1 (equals 0x3A800000, sampler ShadowMap): 9 shaders, 9 rewrites
   rule [[literal_rule]] number 2 (near 0.5, 1 within 0.0029296875, sampler ShadowMap): 9 shaders, 41 rewrites
@@ -305,7 +281,7 @@ The command checks every rule so that a wrong name does not pass unnoticed:
 
 - A key the layout does not have, a placeholder an expression does not take and a brace that never closes are errors. The message names the key, the position of the rule in the file and the set that is allowed.
 - A rule that names a sampler no shader of the run has is an error. This holds for `sampler` and for `when_sampler`. The message lists the sampler names the run found, which catches a misspelt name.
-- A rule that matched nothing in the whole run is marked `unused` in the summary, and the command exits with an error. A rule that is meant to match nothing in some runs sets `allow_unused = true`. For `fetch_offset_scale` the key is `fetch_offset_scale_allow_unused`. A hook that is not empty is a rule too and has no such key, so a hook that applied nowhere in the run fails it.
+- A rule that matched nothing in the whole run is marked `unused` in the summary, and the command exits with an error. A rule that is meant to match nothing in some runs sets `allow_unused = true`.
 - The summary prints one line for each rule with the number of shaders it applied to and the number of rewrites it made:
 
 ```
@@ -314,40 +290,10 @@ summary:
   files repeating a shader: 0
   shaders written: 120
   shaders refused: 0
-  rule fetch_offset_scale: 14 shaders, 22 rewrites
-  rule color_output_expression: 70 shaders, 70 rewrites
   rule [[compare_fetch]] number 1 (ShadowMap): 9 shaders, 36 rewrites
 ```
 
 The names a rule needs come from `shadergen info`. For every shader it prints the sampler name of each texture binding, and each float literal with its value and its 32 bit pattern in hexadecimal.
-
-## Hooks
-
-A hook calls a function of the project's header at a fixed point of every shader, for what the host does differently from the console, such as how it stores a texture or a render target. Each hook is an expression, and an empty one leaves the shader as it is.
-
-| Key | Where it applies | Placeholders |
-|---|---|---|
-| `fetch_result_expression` | Every texture fetch result, before the result swizzle. A weights fetch is left alone. | `{value}` is the fetch, `{slot}` the index of the fetch constant. |
-| `color_output_expression` | Each color output a pixel shader writes, at the end, after the alpha test. | `{value}` is the output, `{index}` its render target index. |
-| `position_output_expression` | The position of a vertex shader, at the end, after the half pixel offset. | `{value}` is the position. |
-
-```toml
-fetch_result_expression = "applyFetchSign({value}, {slot})"
-color_output_expression = "encodeTarget({value}, {index})"
-position_output_expression = "remapPosition({value})"
-```
-
-A fetch with the first rule reads:
-
-```hlsl
-r1.x = applyFetchSign(tfetch2D(s3_Texture2DDescriptorIndex, s3_SamplerDescriptorIndex, r0.xy, float2(0.0, 0.0)), 3).w;
-```
-
-A hook that is not empty holds `{value}` exactly once. The layout fails to load with the key and the number found when it holds it more or less often.
-
-A fetch from the sampler of a [compare rule](#compare-fetch) gets `fetch_result_expression` on its stored value. The compare rewrite calls the function of the rule, which samples the texture itself, so that function applies any conversion the hook would.
-
-The fetch samples once for each `{value}` in its expression, so the expression names it once, as the argument of a function. The functions decide at run time from values the host sets, such as a mask of the slots that hold signed textures in the shared block, so one shader serves every texture and target the game binds to it.
 
 ## Names the Header Provides
 

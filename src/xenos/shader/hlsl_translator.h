@@ -93,14 +93,6 @@ class HlslShaderTranslator final : public ShaderTranslator {
      * alpha test, and the bits of every vertex input it reads.
      */
     u32 spec_mask = 0;
-    /** The fetches whose offset `fetch_offset_scale` scaled. */
-    u32 fetch_offset_scale = 0;
-    /** The fetch results `fetch_result_expression` wrapped. */
-    u32 fetch_result_expression = 0;
-    /** The color outputs `color_output_expression` wrapped. */
-    u32 color_output_expression = 0;
-    /** The positions `position_output_expression` wrapped. */
-    u32 position_output_expression = 0;
     /** For each `compare_fetch` rule, the compares it rewrote, one for each component. */
     std::vector<u32> compare_fetch;
     /** For each `compare_fetch` rule, the fetches left as they were beyond `kMaxCompareTaps`. */
@@ -275,8 +267,6 @@ class HlslShaderTranslator final : public ShaderTranslator {
   /** The statements that finish the shader, each with `indent` tabs. */
   [[nodiscard]] std::vector<std::string> GetEpilogue(u32 indent) const;
 
-  /** The color outputs, one bit each, that the shader writes or its container declares. */
-  [[nodiscard]] u32 GetColorOutputMask() const;
   /** Whether the pixel shader ends with the alpha test. */
   [[nodiscard]] bool HasAlphaTest() const;
   /** The specialization mask bits the translated shader reads. */

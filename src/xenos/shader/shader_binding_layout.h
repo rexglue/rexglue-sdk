@@ -228,39 +228,6 @@ struct ShaderBindingLayout {
   std::string pixel_position_expression =
       "float4((iPos.xy - 0.5) * float2(iFace ? 1.0 : -1.0, 1.0), 0.0, 0.0)";
 
-  /**
-   * An HLSL expression of type float or float2 that scales the offset of a 2D texture fetch, or
-   * empty for no scaling. A fetch with a non-zero offset multiplies its offset by the expression.
-   * The text "{slot}" is replaced by the index of the fetch constant.
-   */
-  std::string fetch_offset_scale;
-  /** Accepts a run in which no fetch has an offset to scale. */
-  bool fetch_offset_scale_allow_unused = false;
-
-  /**
-   * An HLSL float4 expression that takes the place of the result of every texture fetch, or empty
-   * to keep the result. The text "{value}" is replaced by the fetch and "{slot}" by the index of
-   * the fetch constant. A weights fetch is left alone. The fetch samples once for each "{value}",
-   * so an expression names it once, usually as the argument of a function of the header. A fetch
-   * from the sampler of a `compare_fetch` rule gets the expression on its stored value, but the
-   * compare rewrite calls the function of the rule, which samples the texture itself, so that
-   * function applies any conversion the expression would.
-   */
-  std::string fetch_result_expression;
-
-  /**
-   * An HLSL float4 expression that each color output of a pixel shader takes at the end, after the
-   * alpha test, or empty to keep the outputs. The text "{value}" is replaced by the output and
-   * "{index}" by its render target index.
-   */
-  std::string color_output_expression;
-
-  /**
-   * An HLSL float4 expression that the position of a vertex shader takes at the end, after the half
-   * pixel offset, or empty to keep it. The text "{value}" is replaced by the position.
-   */
-  std::string position_output_expression;
-
   /** The rules that rewrite a fetch that feeds a compare, in the order they are tried. */
   std::vector<CompareFetchRule> compare_fetch;
 

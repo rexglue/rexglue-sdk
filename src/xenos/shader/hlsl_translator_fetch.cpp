@@ -28,23 +28,6 @@ std::string ReplaceAll(std::string text, std::string_view from, const std::strin
   return text;
 }
 
-/** True when the text has an operator outside every bracket, so it needs parentheses as a factor.
- */
-bool NeedsGrouping(std::string_view text) {
-  int depth = 0;
-  for (char c : text) {
-    if (c == '(' || c == '[') {
-      ++depth;
-    } else if (c == ')' || c == ']') {
-      --depth;
-    } else if (depth == 0 &&
-               std::string_view(" +-*/%?:<>=&|!^~,").find(c) != std::string_view::npos) {
-      return true;
-    }
-  }
-  return false;
-}
-
 }  // namespace
 
 void HlslShaderTranslator::ProcessVertexFetchInstruction(
@@ -232,25 +215,12 @@ void HlslShaderTranslator::ProcessTextureFetchInstruction(
                           FormatFloat(is_1d ? 0.0f : attributes.offset_y))
             : std::format("float3({}, {}, {})", FormatFloat(attributes.offset_x),
                           FormatFloat(attributes.offset_y), FormatFloat(attributes.offset_z));
-    if (is_fetch && dimension_index == 0 && !is_1d && !layout_.fetch_offset_scale.empty() &&
-        (attributes.offset_x != 0.0f || attributes.offset_y != 0.0f)) {
-      const std::string scale = ReplaceAll(layout_.fetch_offset_scale, "{slot}",
-                                           std::to_string(instr.operands[1].storage_index));
-      offset += " * " + (NeedsGrouping(scale) ? "(" + scale + ")" : scale);
-      ++report_.fetch_offset_scale;
-    }
     expression = std::format("{}{}({}, {}, {}, {}{})", function, lod_suffix, resource, sampler,
                              coordinate, offset, lod_argument);
     // A 1D texture has weights along x only.
     if (is_1d && is_weights) {
       expression = std::format("float4({}.x, 0.0, 0.0, 0.0)", expression);
     }
-  }
-  if (is_fetch && !layout_.fetch_result_expression.empty()) {
-    expression = ReplaceAll(ReplaceAll(layout_.fetch_result_expression, "{slot}",
-                                       std::to_string(instr.operands[1].storage_index)),
-                            "{value}", expression);
-    ++report_.fetch_result_expression;
   }
 
   // A fetch from the sampler of a compare rule keeps its coordinate. The coordinate is saved before

@@ -588,22 +588,6 @@ struct RuleCount {
   [[nodiscard]] bool IsUnused() const { return rewrites == 0; }
 };
 
-/** A hook of the layout and the count of its rewrites in a translation report. */
-struct HookKey {
-  const char* name;
-  std::string rex::xenos::ShaderBindingLayout::* expression;
-  u32 rex::gpu::HlslShaderTranslator::RuleReport::* count;
-};
-
-constexpr HookKey kHookKeys[] = {
-    {"fetch_result_expression", &rex::xenos::ShaderBindingLayout::fetch_result_expression,
-     &rex::gpu::HlslShaderTranslator::RuleReport::fetch_result_expression},
-    {"color_output_expression", &rex::xenos::ShaderBindingLayout::color_output_expression,
-     &rex::gpu::HlslShaderTranslator::RuleReport::color_output_expression},
-    {"position_output_expression", &rex::xenos::ShaderBindingLayout::position_output_expression,
-     &rex::gpu::HlslShaderTranslator::RuleReport::position_output_expression},
-};
-
 /** What the hlsl verb wrote and what it refused. */
 struct HlslSummary {
   /** The shader files parsed, with the repeats of a shader counted. */
@@ -614,13 +598,6 @@ struct HlslSummary {
   u32 written = 0;
   u32 refused = 0;
   std::map<std::string, u32> refusals;
-  RuleCount fetch_offset_scale;
-  bool has_fetch_offset_scale = false;
-  /**
-   * One entry for each hook of the layout that is not empty, in the order fetch_result_expression,
-   * color_output_expression, position_output_expression.
-   */
-  std::vector<RuleCount> hooks;
   /** One entry for each `compare_fetch` rule of the layout. */
   std::vector<RuleCount> compare_fetch;
   /** One entry for each `literal_rule` of the layout. */
@@ -629,11 +606,8 @@ struct HlslSummary {
   std::set<std::string> samplers;
 
   [[nodiscard]] u32 CountUnusedRules() const {
-    u32 unused = (has_fetch_offset_scale && fetch_offset_scale.IsUnused() &&
-                  !fetch_offset_scale.allow_unused)
-                     ? 1
-                     : 0;
-    for (const auto* group : {&hooks, &compare_fetch, &literal_rules}) {
+    u32 unused = 0;
+    for (const auto* group : {&compare_fetch, &literal_rules}) {
       for (const RuleCount& rule : *group) {
         unused += (rule.IsUnused() && !rule.allow_unused) ? 1 : 0;
       }
@@ -684,12 +658,6 @@ void PrintHlslSummary(const HlslSummary& summary) {
   text += std::format("  shaders refused: {}\n", summary.refused);
   for (const auto& [feature, count] : summary.refusals) {
     text += std::format("    {}: {}\n", feature, count);
-  }
-  if (summary.has_fetch_offset_scale) {
-    PrintRuleCount(text, summary.fetch_offset_scale);
-  }
-  for (const RuleCount& rule : summary.hooks) {
-    PrintRuleCount(text, rule);
   }
   for (const RuleCount& rule : summary.compare_fetch) {
     PrintRuleCount(text, rule);
@@ -751,14 +719,6 @@ void PrintHlslSummary(const HlslSummary& summary) {
     layout = std::move(*loaded);
   }
   if (translates) {
-    hlsl_summary.has_fetch_offset_scale = !layout.fetch_offset_scale.empty();
-    hlsl_summary.fetch_offset_scale.name = "fetch_offset_scale";
-    hlsl_summary.fetch_offset_scale.allow_unused = layout.fetch_offset_scale_allow_unused;
-    for (const HookKey& hook : kHookKeys) {
-      if (!(layout.*hook.expression).empty()) {
-        hlsl_summary.hooks.emplace_back().name = hook.name;
-      }
-    }
     for (size_t i = 0; i < layout.compare_fetch.size(); ++i) {
       RuleCount& rule = hlsl_summary.compare_fetch.emplace_back();
       rule.position = std::format("[[compare_fetch]] number {}", i + 1);
@@ -873,13 +833,6 @@ void PrintHlslSummary(const HlslSummary& summary) {
               {container.GetHash(), hash, container.GetType(), report.spec_mask, std::move(*text)});
         }
         ++hlsl_summary.written;
-        hlsl_summary.fetch_offset_scale.Add(report.fetch_offset_scale);
-        size_t next_hook = 0;
-        for (const HookKey& hook : kHookKeys) {
-          if (!(layout.*hook.expression).empty()) {
-            hlsl_summary.hooks[next_hook++].Add(report.*hook.count);
-          }
-        }
         for (size_t i = 0; i < hlsl_summary.compare_fetch.size(); ++i) {
           hlsl_summary.compare_fetch[i].Add(report.compare_fetch[i]);
           hlsl_summary.compare_fetch[i].skipped += report.compare_fetch_skipped[i];

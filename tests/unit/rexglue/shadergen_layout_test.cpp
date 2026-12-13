@@ -238,85 +238,12 @@ REX_TEST_CASE("Text that is not TOML is an error", "[rexglue][shadergen]") {
   CHECK_FALSE(layout);
 }
 
-REX_TEST_CASE("The fetch offset scale is read as an expression", "[rexglue][shadergen]") {
-  auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
-fetch_offset_scale = "FETCH_OFFSET_SCALE({slot})"
-fetch_offset_scale_allow_unused = true
-)toml");
-  REQUIRE(layout);
-  CHECK(layout->fetch_offset_scale == "FETCH_OFFSET_SCALE({slot})");
-  CHECK(layout->fetch_offset_scale_allow_unused);
-
-  auto reference = rexglue::cli::ParseShaderBindingLayout("");
-  REQUIRE(reference);
-  CHECK(reference->fetch_offset_scale.empty());
-  CHECK_FALSE(reference->fetch_offset_scale_allow_unused);
-}
-
-REX_TEST_CASE("A placeholder the fetch offset scale does not have is an error that lists the set",
-              "[rexglue][shadergen]") {
-  auto layout = rexglue::cli::ParseShaderBindingLayout("fetch_offset_scale = \"SCALE({sloot})\"\n");
-  REQUIRE_FALSE(layout);
-  CHECK(Mentions(layout.error().message, "fetch_offset_scale"));
-  CHECK(Mentions(layout.error().message, "{sloot}"));
-  CHECK(Mentions(layout.error().message, "{slot}"));
-
-  auto open = rexglue::cli::ParseShaderBindingLayout("fetch_offset_scale = \"SCALE({slot\"\n");
-  REQUIRE_FALSE(open);
-  CHECK(Mentions(open.error().message, "never closed"));
-}
-
-REX_TEST_CASE("The output and fetch result hooks are read as expressions", "[rexglue][shadergen]") {
-  auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
-fetch_result_expression = "applySign({value}, {slot})"
-color_output_expression = "encodeTarget({value}, {index})"
-position_output_expression = "remap({value})"
-)toml");
-  REQUIRE(layout);
-  CHECK(layout->fetch_result_expression == "applySign({value}, {slot})");
-  CHECK(layout->color_output_expression == "encodeTarget({value}, {index})");
-  CHECK(layout->position_output_expression == "remap({value})");
-
-  auto reference = rexglue::cli::ParseShaderBindingLayout("");
-  REQUIRE(reference);
-  CHECK(reference->fetch_result_expression.empty());
-  CHECK(reference->color_output_expression.empty());
-  CHECK(reference->position_output_expression.empty());
-
-  // The position has no index, so the placeholder of the color hook is an error there.
-  auto wrong = rexglue::cli::ParseShaderBindingLayout(
-      "position_output_expression = \"remap({value}, {index})\"\n");
-  REQUIRE_FALSE(wrong);
-  CHECK(Mentions(wrong.error().message, "position_output_expression"));
-  CHECK(Mentions(wrong.error().message, "{index}"));
-}
-
-REX_TEST_CASE("A hook holds the value placeholder exactly once", "[rexglue][shadergen]") {
-  for (const char* key :
-       {"fetch_result_expression", "color_output_expression", "position_output_expression"}) {
-    auto none = rexglue::cli::ParseShaderBindingLayout(std::format("{} = \"identity()\"\n", key));
-    REQUIRE_FALSE(none);
-    CHECK(Mentions(none.error().message, key));
-    CHECK(Mentions(none.error().message, "'{value}' 0 times"));
-
-    auto twice = rexglue::cli::ParseShaderBindingLayout(
-        std::format("{} = \"mix({{value}}, {{value}})\"\n", key));
-    REQUIRE_FALSE(twice);
-    CHECK(Mentions(twice.error().message, key));
-    CHECK(Mentions(twice.error().message, "'{value}' 2 times"));
-
-    auto once =
-        rexglue::cli::ParseShaderBindingLayout(std::format("{} = \"remap({{value}})\"\n", key));
-    CHECK(once);
-  }
-}
-
 REX_TEST_CASE("An unknown key lists the keys the table is allowed to have",
               "[rexglue][shadergen]") {
-  auto layout = rexglue::cli::ParseShaderBindingLayout("fetch_offset_scal = \"x\"\n");
+  auto layout = rexglue::cli::ParseShaderBindingLayout("loop_constant_expressio = \"x\"\n");
   REQUIRE_FALSE(layout);
   CHECK(Mentions(layout.error().message, "the allowed keys are"));
-  CHECK(Mentions(layout.error().message, "fetch_offset_scale"));
+  CHECK(Mentions(layout.error().message, "loop_constant_expression"));
 }
 
 REX_TEST_CASE("A compare fetch rule is read with its sampler and function",
