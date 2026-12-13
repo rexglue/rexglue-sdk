@@ -56,6 +56,7 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
     {"textures_loaded"},
     {"texture_load_bytes"},
     {"texture_binding_resets"},
+    {"extent_estimator_vs_indices"},
     {"extent_estimator_vs_executions"},
     {"async_placeholder_draws_skipped"},
     {"frames_skipped_incomplete"},

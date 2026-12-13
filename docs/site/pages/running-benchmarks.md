@@ -74,6 +74,8 @@ The GPU cases time code of the graphics drivers on the CPU alone, with no GPU an
 | `Vulkan sampler reuse check` | The reuse check of 4 kept samplers against 4 finds in a sampler map keyed by `u32`, the lookup it skips |
 | `SPIR-V translation of specialized FSI pixel shaders` | Translation of the generic FSI pixel shader of 4 tfetch and 32 ALU against the same shader with depth and stencil off, with the MSAA sample count built in, with the RT0 format built in and with no blending |
 | `Texture requests of 16 bound textures after one or all are written` | `RequestTextures` of 16 bound textures in sync, after one is written and after all 16 are written, at resolution scales 1 and 2. Its warnings give the loads, host binding slots and write-watch locks per call. `-DREXTEST_BENCHMARK_FILTER="[texture_cache][benchmark]"` runs it alone |
+| `Analyzing the ucode of fresh corpus shaders` | `AnalyzeUcode` on 64 fresh shaders of the synthetic corpus, and with the disassembly forced on as for a shader dump, a row the build before the change does not have |
+| `CPU vertex shader extent estimate` | `EstimateVertexMaxY` on a 64x64 grid of 23814 indices, on 4096 auto-indexed vertices and on a 6-index quad |
 
 Each case starts with a baseline, `baseline: an empty call` or a similar empty body. A moved baseline shows that the machine was busy.
 
@@ -167,6 +169,7 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `texture_binding_resets` | GPU, both drivers | Texture requests that found a texture had become outdated since the previous request; each binding is then rechecked at its next use |
 | `extent_estimator_vs_executions` | GPU, both drivers | Vertices whose vertex shader ran on the CPU to estimate the extent of a draw |
 | `async_placeholder_draws_skipped` | GPU, Vulkan | Draws skipped while their pipeline compiled, with `gpu.xenos.async_shader_compilation` |
+| `extent_estimator_vs_indices` | GPU, both drivers | Indices read to estimate the extent of a draw on the CPU |
 | `frames_skipped_incomplete` | GPU, Vulkan | Frames not presented because they skipped such a draw, with `gpu.vulkan.async_skip_incomplete_frames` |
 | `cp_idle_us` | GPU, both drivers | Microseconds the command processor waited for the title in its ring buffer idle loop |
 | `gpu_wait_us` | GPU, both drivers | Microseconds the command processor waited for the GPU on submission fences |
