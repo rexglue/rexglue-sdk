@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <format>
@@ -18,6 +19,7 @@
 #include <rex/xam/language.h>
 #include <rex/xam/title_lifecycle.h>
 #include <rex/kernel/object/module_object.h>
+#include <rex/kernel/recompiled_module.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/runtime_settings.h>
@@ -91,13 +93,10 @@ std::atomic<ui::IUIControl*> g_ui_control{nullptr};
 
 }  // namespace
 
-TitleState::TitleState(TitleRuntime& owner, const ppc::PPCImage& image) : owner_(owner) {
-  image_ = image;
-  has_image_ = true;
-}
+TitleState::TitleState(TitleRuntime& owner) : owner_(owner) {}
 
 TitleState::~TitleState() {
-  Unload();
+  Unload(TitleUnloadReason::kAppStop);
 }
 
 void TitleState::ResolveRoots() {
@@ -328,6 +327,12 @@ std::optional<ppc::PPCCallUsage> TitleState::GetCallUsage(PPCFunc* host) const {
   if (func_mappings_ == nullptr || call_usage_ == nullptr || host == nullptr) {
     return std::nullopt;
   }
+  for (u32 i = 0; i < slot_count_ && slot_callers_ != nullptr; ++i) {
+    if (slot_callers_[i] == host) {
+      host = slots_[i].load(std::memory_order_relaxed);
+      break;
+    }
+  }
   for (const PPCFuncMapping* mapping = func_mappings_; mapping->address != 0; ++mapping) {
     if (mapping->host != host) {
       continue;
@@ -343,11 +348,28 @@ std::optional<ppc::PPCCallUsage> TitleState::GetCallUsage(PPCFunc* host) const {
 }
 
 Result<void> TitleState::InstallImage() {
-  const rex::ppc::PPCImage& image_info = image_;
+  const rex::ppc::PPCImage& image_info = image_->GetImage();
 
   codegen_flags_ = image_info.codegen_flags;
   func_mappings_ = image_info.func_mappings;
   call_usage_ = image_info.call_usage;
+  slots_ = image_info.slots;
+  slot_callers_ = image_info.slot_callers;
+  slot_count_ = image_info.slot_count;
+  unbound_call_ =
+      image_info.unbound_call != nullptr ? image_info.unbound_call : &ppc::ReportUnboundCall;
+  if (slots_ != nullptr && image_info.slot_functions != nullptr) {
+    for (u32 i = 0; i < slot_count_; ++i) {
+      slots_[i].store(image_info.slot_functions[i], std::memory_order_relaxed);
+    }
+  }
+  addresses_ = image_info.addresses;
+  address_count_ = image_info.address_count;
+  if (addresses_ != nullptr && image_info.address_values != nullptr) {
+    for (u32 i = 0; i < address_count_; ++i) {
+      addresses_[i]->value.store(image_info.address_values[i], std::memory_order_relaxed);
+    }
+  }
   if (image_info.recompiled_code) {
     function_dispatcher_->AddRecompiledCode(image_info.recompiled_code());
   }
@@ -451,12 +473,38 @@ void TitleState::Shutdown() {
     settings_control_->Thaw(SettingMode::kLockedInGame);
     settings_control_ = nullptr;
   }
-  TitleRuntime* self = &owner_;
-  g_active.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
+  rex::ScopeGuard clear_active(rex::MoveOnlyFunction<void()>([this] {
+    TitleRuntime* self = &owner_;
+    g_active.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
+  }));
   if (!setup_complete_ && !memory_) {
     return;
   }
   StopThreads();
+  const std::vector<ITitleEvents*> title_events = std::move(title_events_);
+  title_events_.clear();
+  const TitleUnloadReason reason = unload_reason_;
+  for (auto receiver = title_events.rbegin(); receiver != title_events.rend(); ++receiver) {
+    (*receiver)->OnTitleUnload(owner_, reason);
+  }
+  const bool finished = load_finished_;
+  load_finished_ = false;
+  if (finished) {
+    rex::MoveOnlyFunction<void()> stopped;
+    {
+      std::lock_guard lock(title_stopped_mutex_);
+      stopped = std::move(title_stopped_callback_);
+      title_stopped_callback_ = nullptr;
+    }
+    if (stopped) {
+      stopped();
+    }
+    clear_active.Reset();
+    if (image_) {
+      image_->DetachTitle(owner_);
+    }
+  }
+  clear_active.Reset();
   DetachSystems();
   DestroySubsystems();
   EndServing();
@@ -479,6 +527,30 @@ void TitleState::Shutdown() {
     title_exit_callback_ = nullptr;
     title_exit_reported_ = false;
   }
+  {
+    std::lock_guard lock(title_stopped_mutex_);
+    title_stopped_callback_ = nullptr;
+  }
+  load_finished_ = false;
+  image_ = nullptr;
+  func_mappings_ = nullptr;
+  call_usage_ = nullptr;
+  if (slots_ != nullptr) {
+    for (u32 i = 0; i < slot_count_; ++i) {
+      slots_[i].store(unbound_call_, std::memory_order_relaxed);
+    }
+  }
+  slots_ = nullptr;
+  slot_callers_ = nullptr;
+  slot_count_ = 0;
+  if (addresses_ != nullptr) {
+    for (u32 i = 0; i < address_count_; ++i) {
+      addresses_[i]->value.store(0, std::memory_order_relaxed);
+    }
+  }
+  addresses_ = nullptr;
+  address_count_ = 0;
+  codegen_flags_ = {};
 }
 
 void TitleState::SetAudioPaused(bool paused) {
@@ -507,6 +579,15 @@ Result<void> TitleState::LoadXEXImage(const std::string_view module_path) {
   }
 
   SetExecutableModule(handle);
+  XEXOptExecutionInfo* execution_info = nullptr;
+  module->OptHeader(kXEXHeaderExecutionInfo, &execution_info);
+  const u32 media_id = execution_info ? static_cast<u32>(execution_info->media_id) : 0;
+  const u32 disc_number = execution_info ? execution_info->disc_number : 0;
+  const u32 disc_count = execution_info ? execution_info->disc_count : 0;
+  if (image_ != nullptr && image_->GetImage().variant != nullptr) {
+    REXSYS_INFO("Variant {}, media ID {:08X}, disc {} of {}", image_->GetImage().variant, media_id,
+                disc_number, disc_count);
+  }
   REXSYS_DEBUG("  XEX image loaded successfully");
   return Ok();
 }
@@ -600,6 +681,21 @@ rex::ScopeGuard TitleState::OnTitleExit(rex::MoveOnlyFunction<void(TitleExitReas
   });
 }
 
+rex::ScopeGuard TitleState::OnTitleStopped(rex::MoveOnlyFunction<void()> callback) {
+  u64 serial = 0;
+  {
+    std::lock_guard lock(title_stopped_mutex_);
+    title_stopped_callback_ = std::move(callback);
+    serial = ++title_stopped_serial_;
+  }
+  return rex::ScopeGuard([this, serial] {
+    std::lock_guard lock(title_stopped_mutex_);
+    if (title_stopped_serial_ == serial) {
+      title_stopped_callback_ = nullptr;
+    }
+  });
+}
+
 KernelSettings& TitleState::GetKernelSettings() const {
   const KernelServices* services = GetKernelServices();
   REXSYS_CHECK(services, "the kernel settings exist while the kernel module is connected");
@@ -636,9 +732,6 @@ void TitleState::ReportTitleExit(TitleExitReason reason) {
 }
 
 Result<void> TitleState::Load() {
-  if (!has_image_) {
-    return Err(ErrorCategory::kRuntime, "the runtime was not built from an image");
-  }
   if (setup_complete_) {
     return Err(ErrorCategory::kRuntime, "the title is already loaded");
   }
@@ -647,17 +740,59 @@ Result<void> TitleState::Load() {
     return Err(ErrorCategory::kRuntime, std::move(message));
   };
 
-  tool_mode_ = image_.code_size == 0;
+  tool_mode_ = !selector_;
   if (auto loaded = LoadKernel(); !loaded) {
     return fail(std::format("runtime load failed, {}", loaded.error().message));
   }
   if (!tool_mode_) {
-    if (auto installed = InstallImage(); !installed) {
-      return fail(std::format("runtime load failed, {}", installed.error().message));
+    ImageQuery query;
+    std::string digest_path;
+    std::string digest_error;
+    if (const std::string entry = GetTitlePaths().entry.Get(); !entry.empty()) {
+      const std::string path = std::format("game:\\{}", entry);
+      if (GetFileSystem()->Stat(path)) {
+        digest_path = path;
+        auto found = GetKernelServices()->file_system->ReadImageDigest(*file_system_, path);
+        if (found) {
+          query.section_digest = *found;
+        } else {
+          digest_error = found.error().message;
+        }
+      }
     }
-  }
-  if (image_.register_modules) {
-    image_.register_modules(GetModuleRegistry());
+    query.digest_error = digest_error;
+    auto selected = selector_(query);
+    if (!selected) {
+      return fail(
+          std::format("selecting the recompiled code failed, {}", selected.error().message));
+    }
+    if (*selected == nullptr) {
+      return fail("the image selector returned no recompiled code");
+    }
+    image_ = *selected;
+    const std::array<u8, 0x14>& code_digest = image_->GetImage().section_digest;
+    if (image_->GetImage().code_size != 0 && !digest_path.empty() &&
+        std::ranges::any_of(code_digest, [](u8 byte) { return byte != 0; })) {
+      if (!digest_error.empty()) {
+        return fail(
+            std::format("the section digest of {} cannot be read, {}", digest_path, digest_error));
+      }
+      if (query.section_digest != code_digest) {
+        return fail(std::format(
+            "the game executable {} does not match the recompiled code, its section digest is {} "
+            "and the code was built from {}",
+            digest_path, ppc::FormatSectionDigest(query.section_digest),
+            ppc::FormatSectionDigest(code_digest)));
+      }
+    }
+    if (image_->GetImage().code_size != 0) {
+      if (auto installed = InstallImage(); !installed) {
+        return fail(std::format("runtime load failed, {}", installed.error().message));
+      }
+    }
+    if (const auto register_modules = image_->GetImage().register_modules) {
+      register_modules(GetModuleRegistry());
+    }
   }
   const TitlePaths& paths = GetTitlePaths();
   const std::string imports = paths.imports.Get();
@@ -679,18 +814,29 @@ Result<void> TitleState::Load() {
       return fail(std::format("Failed to load XEX ({}), {}", image, loaded.error().message));
     }
   }
-  if (image_.shim_heap &&
+  if (image_ && image_->GetImage().shim_heap &&
       !kernel::shim::InitHeap(rex::kernel::GetRuntimeSettings().heap_size_mb.Get(),
                               GetAddressSpace())) {
     return fail("shim heap initialization failed");
   }
+  if (image_) {
+    if (auto attached = image_->AttachTitle(owner_); !attached) {
+      return fail(std::format("AttachTitle failed, {}", attached.error().message));
+    }
+  }
+  load_finished_ = true;
   return Ok();
 }
 
 Result<void> TitleState::Launch() {
+  if (launching_ || unloading_.load()) {
+    return Err(ErrorCategory::kRuntime, "the title is launching or unloading");
+  }
   if (!IsLoaded() || running_) {
     return Err(ErrorCategory::kRuntime, "the title is not loaded or is running");
   }
+  launching_ = true;
+  const ScopeGuard launched_guard([this] { launching_ = false; });
   const KernelServices* services = GetKernelServices();
   if (!services || !services->controls) {
     return Err(ErrorCategory::kRuntime, "the kernel was given no controls");
@@ -709,20 +855,32 @@ Result<void> TitleState::Launch() {
   if (auto attached = AttachSystems(controls.Get<gpu::IGraphicsControl>(), ui, ui_control, input,
                                     audio, ui->GetVideoMode());
       !attached) {
-    Unload();
+    Unload(TitleUnloadReason::kLaunchFailed);
     return Err(ErrorCategory::kRuntime,
                std::format("runtime attach failed, {}", attached.error().message));
   }
   attached_ui_ = ui;
   if (auto attached = ui_control->AttachTitle(GetTitleInfo(), *title_context_); !attached) {
     attached_ui_ = nullptr;
-    Unload();
+    Unload(TitleUnloadReason::kLaunchFailed);
     return attached;
+  }
+  for (ITitleEvents* receiver : controls.FindAll<ITitleEvents>()) {
+    const Result<void> launched = receiver->OnTitleLaunch(owner_);
+    if (!IsLoaded()) {
+      return Err(ErrorCategory::kRuntime, "the title was unloaded during the launch");
+    }
+    if (!launched) {
+      Unload(TitleUnloadReason::kLaunchFailed);
+      return Err(ErrorCategory::kRuntime,
+                 std::format("a module failed the title launch, {}", launched.error().message));
+    }
+    title_events_.push_back(receiver);
   }
 
   const X_HANDLE main_thread = PrepareModuleLaunch();
   if (!main_thread) {
-    Unload();
+    Unload(TitleUnloadReason::kLaunchFailed);
     return Err(ErrorCategory::kRuntime, "the title's main thread could not be created");
   }
   ReportTitleLaunched();
@@ -736,15 +894,29 @@ Result<void> TitleState::Launch() {
   return Ok();
 }
 
-void TitleState::Unload() {
+void TitleState::Unload(TitleUnloadReason reason) {
+  REX_ASSERT(!attached_ui_ || attached_ui_->IsUIThread(), "Unload runs on the UI thread");
   if (!setup_complete_ && !memory_) {
     return;
   }
-  REX_ASSERT(!attached_ui_ || attached_ui_->IsUIThread(), "Unload runs on the UI thread");
+  if (unloading_.exchange(true)) {
+    return;
+  }
+  const ScopeGuard unloaded([this] { unloading_.store(false); });
+  unload_reason_ = reason;
   {
     std::lock_guard lock(title_exit_mutex_);
     title_exit_callback_ = nullptr;
   }
+  ui::IUIControl* const ui_control = ui_control_;
+  if (ui_control) {
+    ui_control->SetTitleStopping(true);
+  }
+  const ScopeGuard title_stopped([ui_control] {
+    if (ui_control) {
+      ui_control->SetTitleStopping(false);
+    }
+  });
   if (attached_ui_) {
     ui_control_->DetachTitle();
     attached_ui_ = nullptr;
@@ -762,6 +934,14 @@ Result<void> TitleState::SetGameSource(std::shared_ptr<filesystem::IFileSystemPr
     return Err(ErrorCategory::kRuntime, "the game source cannot change while a title is loaded");
   }
   game_source_ = std::move(source);
+  return Ok();
+}
+
+Result<void> TitleState::SetImageSelector(ImageSelector selector) {
+  if (IsLoaded()) {
+    return Err(ErrorCategory::kRuntime, "the image selector cannot change while a title is loaded");
+  }
+  selector_ = std::move(selector);
   return Ok();
 }
 

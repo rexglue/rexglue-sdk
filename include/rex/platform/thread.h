@@ -260,8 +260,12 @@ class REX_API Thread : public WaitHandle {
 
 namespace detail {
 
-/** Adds the calling thread to the host thread registry until it exits. */
-REX_API void RegisterCurrentThread();
+/** Counts a host thread in the registry. The creating thread calls it before the OS thread starts.
+ */
+REX_API void AddThread();
+
+/** Removes a host thread from the registry. The thread calls it before its exit signal. */
+REX_API void RemoveThread();
 
 /**
  * Counts the live registered threads.
@@ -279,13 +283,22 @@ REX_API u64 GetThreadCount();
  */
 template <typename F>
 std::jthread Spawn(std::string_view name, F&& fn) {
-  return std::jthread([thread_name = std::string(name),
-                       body = std::forward<F>(fn)](const std::stop_token& token) mutable {
-    detail::RegisterCurrentThread();
-    PrepareThreadForCrash();
-    SetCurrentThreadName(thread_name);
-    body(std::move(token));
-  });
+  struct ExitCount {
+    ~ExitCount() { detail::RemoveThread(); }
+  };
+  detail::AddThread();
+  try {
+    return std::jthread([thread_name = std::string(name),
+                         body = std::forward<F>(fn)](const std::stop_token& token) mutable {
+      ExitCount exit_count;
+      PrepareThreadForCrash();
+      SetCurrentThreadName(thread_name);
+      body(std::move(token));
+    });
+  } catch (...) {
+    detail::RemoveThread();
+    throw;
+  }
 }
 
 }  // namespace rex::platform

@@ -30,9 +30,10 @@ REX_DECLARE_PRIVATE_INTERFACE(ISettingsRegistryControl, 1)
   virtual void Freeze(SettingMode mode) = 0;
 
   /**
-   * Opens writes for a setting lifetime after a title unloads.
+   * Opens writes for a setting lifetime. kLockedInGame opens after a title unloads, kInitOnly
+   * after the modules above core unload.
    *
-   * @param mode kLockedInGame.
+   * @param mode kInitOnly or kLockedInGame.
    */
   virtual void Thaw(SettingMode mode) = 0;
 

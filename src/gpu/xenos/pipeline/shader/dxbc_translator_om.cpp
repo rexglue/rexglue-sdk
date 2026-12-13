@@ -10,6 +10,7 @@
  */
 
 #include <cstdint>
+#include <optional>
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/render_target/cache.h"
@@ -23,6 +24,7 @@ using namespace xenos::ucode;
 
 void DXBCShaderTranslator::StartPixelShaderLoadROVParameters() {
   bool any_color_targets_written = GetCurrentShader().GetWritesColorTargets() != 0;
+  const u32 sample_count = GetROVSampleCount();
 
   // system_temp_rov_params_.y is the absolute depth offset, .z 32bpp and .w 64bpp base relative.
 
@@ -30,9 +32,15 @@ void DXBCShaderTranslator::StartPixelShaderLoadROVParameters() {
 
   in_position_used_ |= 0b0011;
   a_.OpFToU(dxbc::Dest::R(system_temp_rov_params_, 0b0011), dxbc::Src::V1D(in_reg_ps_position_));
-  a_.OpIShL(dxbc::Dest::R(system_temp_rov_params_, 0b0011), dxbc::Src::R(system_temp_rov_params_),
-            LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
-                               offsetof(SystemConstants, sample_count_log2), 0b0100));
+  if (!sample_count) {
+    a_.OpIShL(dxbc::Dest::R(system_temp_rov_params_, 0b0011), dxbc::Src::R(system_temp_rov_params_),
+              LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
+                                 offsetof(SystemConstants, sample_count_log2), 0b0100));
+  } else if (sample_count > 1) {
+    // 2x doubles Y, 4x doubles X and Y.
+    a_.OpIShL(dxbc::Dest::R(system_temp_rov_params_, sample_count == 4 ? 0b0011 : 0b0010),
+              dxbc::Src::R(system_temp_rov_params_), dxbc::Src::LU(1));
+  }
   // Depth only uses full 80x16 tiles instead of 40x16 half tiles.
   u32 tile_width = xenos::kEDRAMTileWidthSamples * draw_resolution_scale_x_;
   u32 tile_or_tile_half_width = tile_width >> static_cast<u32>(any_color_targets_written);
@@ -136,23 +144,30 @@ void DXBCShaderTranslator::StartPixelShaderLoadROVParameters() {
 
   // ForcedSampleCount is 4 as 2 is unsupported on Nvidia, so 2x MSAA samples 0 and 3 become 0, 1.
 
-  a_.OpIf(true, LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
-                                   offsetof(SystemConstants, sample_count_log2), dxbc::Src::kXXXX));
-  {
+  if (!sample_count) {
+    a_.OpIf(true,
+            LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
+                               offsetof(SystemConstants, sample_count_log2), dxbc::Src::kXXXX));
+  }
+  if (sample_count == 0 || sample_count == 4) {
     a_.OpBFRev(dxbc::Dest::R(system_temp_rov_params_, 0b0001), dxbc::Src::VCoverage());
     a_.OpUShR(dxbc::Dest::R(system_temp_rov_params_, 0b0001),
               dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kXXXX), dxbc::Src::LU(29));
     a_.OpBFI(dxbc::Dest::R(system_temp_rov_params_, 0b0001), dxbc::Src::LU(2), dxbc::Src::LU(1),
              dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kXXXX), dxbc::Src::VCoverage());
   }
-  a_.OpElse();
-  {
+  if (!sample_count) {
+    a_.OpElse();
+  }
+  if (sample_count != 4) {
     a_.OpUBFE(dxbc::Dest::R(system_temp_rov_params_, 0b0001), dxbc::Src::LU(1), dxbc::Src::LU(3),
               dxbc::Src::VCoverage());
     a_.OpBFI(dxbc::Dest::R(system_temp_rov_params_, 0b0001), dxbc::Src::LU(31), dxbc::Src::LU(1),
              dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kXXXX), dxbc::Src::VCoverage());
   }
-  a_.OpEndIf();
+  if (!sample_count) {
+    a_.OpEndIf();
+  }
 }
 
 void DXBCShaderTranslator::ROVDepthStencilTest() {
@@ -170,6 +185,10 @@ void DXBCShaderTranslator::ROVDepthStencilTest() {
 
   bool shader_writes_depth = GetCurrentShader().IsDepthWritten();
   bool depth_stencil_early = IsROVDepthStencilEarly();
+  const u32 sample_count = GetROVSampleCount();
+  const u32 sample_loop_count = sample_count ? sample_count : 4;
+  u32 tile_width = xenos::kEDRAMTileWidthSamples * draw_resolution_scale_x_;
+  i32 sample_address_offset = 0;
 
   dxbc::Src z_ddx_src(dxbc::Src::LF(0.0f)), z_ddy_src(dxbc::Src::LF(0.0f));
 
@@ -211,7 +230,7 @@ void DXBCShaderTranslator::ROVDepthStencilTest() {
     a_.OpAdd(temp_z_dest, temp_z_src, in_position_z);
   }
 
-  for (u32 i = 0; i < 4; ++i) {
+  for (u32 i = 0; i < sample_loop_count; ++i) {
     // Early depth/stencil writes may defer to shader end, so write system_temp_depth_stencil_.
     dxbc::Dest sample_depth_stencil_dest(
         depth_stencil_early ? dxbc::Dest::R(system_temp_depth_stencil_, 1 << i) : temp_w_dest);
@@ -239,6 +258,11 @@ void DXBCShaderTranslator::ROVDepthStencilTest() {
     } else {
       switch (i) {
         case 0:
+          if (sample_count == 1) {
+            // A single sample is at the center.
+            a_.OpMov(sample_depth_stencil_dest, temp_z_src, true);
+            break;
+          }
           a_.OpMAd(
               sample_depth_stencil_dest, z_ddx_src,
               dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[0][0]) *
@@ -248,40 +272,43 @@ void DXBCShaderTranslator::ROVDepthStencilTest() {
               sample_depth_stencil_dest, z_ddy_src,
               dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[0][1]) *
                             (1.0f / 16.0f)),
-              sample_depth_stencil_src);
-          a_.OpMovC(
-              sample_depth_stencil_dest,
-              LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
-                                 offsetof(SystemConstants, sample_count_log2), dxbc::Src::kYYYY),
-              sample_depth_stencil_src, temp_z_src, true);
+              sample_depth_stencil_src, sample_count != 0);
+          if (!sample_count) {
+            a_.OpMovC(
+                sample_depth_stencil_dest,
+                LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
+                                   offsetof(SystemConstants, sample_count_log2), dxbc::Src::kYYYY),
+                sample_depth_stencil_src, temp_z_src, true);
+          }
           break;
         case 1:
           // With ForcedSampleCount 4 the 2x MSAA bottom sample is 3 and the 4x bottom left is 2.
-          a_.OpIf(true, LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
-                                           offsetof(SystemConstants, sample_count_log2),
-                                           dxbc::Src::kXXXX));
-          a_.OpMAd(
-              sample_depth_stencil_dest, z_ddx_src,
-              dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[2][0]) *
-                            (1.0f / 16.0f)),
-              temp_z_src);
-          a_.OpMAd(
-              sample_depth_stencil_dest, z_ddy_src,
-              dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[2][1]) *
-                            (1.0f / 16.0f)),
-              sample_depth_stencil_src, true);
-          a_.OpElse();
-          a_.OpMAd(
-              sample_depth_stencil_dest, z_ddx_src,
-              dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[3][0]) *
-                            (1.0f / 16.0f)),
-              temp_z_src);
-          a_.OpMAd(
-              sample_depth_stencil_dest, z_ddy_src,
-              dxbc::Src::LF(static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[3][1]) *
-                            (1.0f / 16.0f)),
-              sample_depth_stencil_src, true);
-          a_.OpEndIf();
+          if (!sample_count) {
+            a_.OpIf(true, LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
+                                             offsetof(SystemConstants, sample_count_log2),
+                                             dxbc::Src::kXXXX));
+          }
+          for (u32 position : {2u, 3u}) {
+            if (sample_count && sample_count != (position == 2 ? 4 : 2)) {
+              continue;
+            }
+            if (position == 3 && !sample_count) {
+              a_.OpElse();
+            }
+            a_.OpMAd(sample_depth_stencil_dest, z_ddx_src,
+                     dxbc::Src::LF(static_cast<f32>(
+                                       draw_state::kD3D10StandardSamplePositions4x[position][0]) *
+                                   (1.0f / 16.0f)),
+                     temp_z_src);
+            a_.OpMAd(sample_depth_stencil_dest, z_ddy_src,
+                     dxbc::Src::LF(static_cast<f32>(
+                                       draw_state::kD3D10StandardSamplePositions4x[position][1]) *
+                                   (1.0f / 16.0f)),
+                     sample_depth_stencil_src, true);
+          }
+          if (!sample_count) {
+            a_.OpEndIf();
+          }
           break;
         default: {
           // Samples 2 and 3 (top right and bottom right) map to Direct3D 11 samples 1 and 3.
@@ -492,11 +519,20 @@ void DXBCShaderTranslator::ROVDepthStencilTest() {
     a_.OpEndIf();
 
     // Sample offsets are +0, +(80*scale_x), +1 and +(80*scale_x+1).
-    u32 tile_width = xenos::kEDRAMTileWidthSamples * draw_resolution_scale_x_;
+    if (i + 1 < sample_loop_count) {
+      i32 sample_address_step = (i & 1) ? -static_cast<i32>(tile_width) + 2 - static_cast<i32>(i)
+                                        : static_cast<i32>(tile_width);
+      a_.OpIAdd(dxbc::Dest::R(system_temp_rov_params_, 0b0010),
+                dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY),
+                dxbc::Src::LI(sample_address_step));
+      sample_address_offset += sample_address_step;
+    }
+  }
+  // The deferred stores start from the first sample.
+  if (sample_address_offset) {
     a_.OpIAdd(dxbc::Dest::R(system_temp_rov_params_, 0b0010),
               dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY),
-              dxbc::Src::LI((i & 1) ? -static_cast<i32>(tile_width) + 2 - static_cast<i32>(i)
-                                    : static_cast<i32>(tile_width)));
+              dxbc::Src::LI(-sample_address_offset));
   }
 
   if (IsROVDepthStencilEarly()) {
@@ -520,6 +556,42 @@ void DXBCShaderTranslator::ROVDepthStencilTest() {
   PopSystemTemp();
 }
 
+namespace {
+
+/**
+ * Emits the cases of a switch over the PSI color format flags, calling emit_format with one format
+ * of each case. The default case covers k_32_FLOAT and k_32_32_FLOAT.
+ */
+template <typename EmitFormat>
+void EmitROVColorFormatCases(dxbc::Assembler& a, bool with_default, EmitFormat&& emit_format) {
+  using Format = xenos::ColorRenderTargetFormat;
+  static constexpr Format kCases[][2] = {
+      {Format::k_8_8_8_8, Format::k_8_8_8_8},
+      {Format::k_8_8_8_8_GAMMA, Format::k_8_8_8_8_GAMMA},
+      {Format::k_2_10_10_10, Format::k_2_10_10_10_AS_10_10_10_10},
+      {Format::k_2_10_10_10_FLOAT, Format::k_2_10_10_10_FLOAT_AS_16_16_16_16},
+      {Format::k_16_16, Format::k_16_16},
+      {Format::k_16_16_16_16, Format::k_16_16_16_16},
+      {Format::k_16_16_FLOAT, Format::k_16_16_FLOAT},
+      {Format::k_16_16_16_16_FLOAT, Format::k_16_16_16_16_FLOAT},
+  };
+  for (const Format* formats : kCases) {
+    a.OpCase(dxbc::Src::LU(RenderTargetCache::AddPSIColorFormatFlags(formats[0])));
+    if (formats[1] != formats[0]) {
+      a.OpCase(dxbc::Src::LU(RenderTargetCache::AddPSIColorFormatFlags(formats[1])));
+    }
+    emit_format(formats[0]);
+    a.OpBreak();
+  }
+  if (with_default) {
+    a.OpDefault();
+    emit_format(Format::k_32_FLOAT);
+    a.OpBreak();
+  }
+}
+
+}  // namespace
+
 void DXBCShaderTranslator::ROVUnpackColor(u32 rt_index, u32 packed_temp, u32 packed_temp_components,
                                           u32 color_temp, u32 temp1, u32 temp1_component, u32 temp2,
                                           u32 temp2_component) {
@@ -529,88 +601,79 @@ void DXBCShaderTranslator::ROVUnpackColor(u32 rt_index, u32 packed_temp, u32 pac
 
   a_.OpMov(dxbc::Dest::R(color_temp, 0b1100), dxbc::Src::LF(0.0f, 0.0f, 0.0f, 1.0f));
 
+  auto unpack = [&](xenos::ColorRenderTargetFormat format) {
+    using Format = xenos::ColorRenderTargetFormat;
+    switch (format) {
+      case Format::k_8_8_8_8:
+      case Format::k_8_8_8_8_GAMMA:
+        a_.OpUBFE(dxbc::Dest::R(color_temp), dxbc::Src::LU(8), dxbc::Src::LU(0, 8, 16, 24),
+                  packed_temp_low);
+        a_.OpUToF(dxbc::Dest::R(color_temp), dxbc::Src::R(color_temp));
+        a_.OpMul(dxbc::Dest::R(color_temp), dxbc::Src::R(color_temp), dxbc::Src::LF(1.0f / 255.0f));
+        if (format == Format::k_8_8_8_8_GAMMA) {
+          for (u32 j = 0; j < 3; ++j) {
+            PWLGammaToLinear(a_, color_temp, j, color_temp, j, true, temp1, temp1_component, temp2,
+                             temp2_component);
+          }
+        }
+        break;
+      case Format::k_2_10_10_10:
+      case Format::k_2_10_10_10_AS_10_10_10_10:
+        a_.OpUBFE(dxbc::Dest::R(color_temp), dxbc::Src::LU(10, 10, 10, 2),
+                  dxbc::Src::LU(0, 10, 20, 30), packed_temp_low);
+        a_.OpUToF(dxbc::Dest::R(color_temp), dxbc::Src::R(color_temp));
+        a_.OpMul(dxbc::Dest::R(color_temp), dxbc::Src::R(color_temp),
+                 dxbc::Src::LF(1.0f / 1023.0f, 1.0f / 1023.0f, 1.0f / 1023.0f, 1.0f / 3.0f));
+        break;
+      case Format::k_2_10_10_10_FLOAT:
+      case Format::k_2_10_10_10_FLOAT_AS_16_16_16_16:
+        a_.OpUBFE(dxbc::Dest::R(color_temp, 0b1000), dxbc::Src::LU(2), dxbc::Src::LU(30),
+                  packed_temp_low);
+        a_.OpUToF(dxbc::Dest::R(color_temp, 0b1000), dxbc::Src::R(color_temp, dxbc::Src::kWWWW));
+        a_.OpMul(dxbc::Dest::R(color_temp, 0b1000), dxbc::Src::R(color_temp, dxbc::Src::kWWWW),
+                 dxbc::Src::LF(1.0f / 3.0f));
+        // Process in reverse, color_temp.r holds the packed color when packed_temp is color_temp.
+        for (i32 i = 2; i >= 0; --i) {
+          Float7e3To32(a_, dxbc::Dest::R(color_temp, 1 << i), packed_temp, packed_temp_components,
+                       i * 10, color_temp, i, temp1, temp1_component);
+        }
+        break;
+      case Format::k_16_16:
+      case Format::k_16_16_16_16: {
+        dxbc::Dest color_components_dest(
+            dxbc::Dest::R(color_temp, format == Format::k_16_16_16_16 ? 0b1111 : 0b0011));
+        a_.OpIBFE(color_components_dest, dxbc::Src::LU(16), dxbc::Src::LU(0, 16, 0, 16),
+                  dxbc::Src::R(packed_temp, 0b01010000 + packed_temp_components * 0b01010101));
+        a_.OpIToF(color_components_dest, dxbc::Src::R(color_temp));
+        a_.OpMul(color_components_dest, dxbc::Src::R(color_temp), dxbc::Src::LF(32.0f / 32767.0f));
+      } break;
+      case Format::k_16_16_FLOAT:
+      case Format::k_16_16_16_16_FLOAT: {
+        dxbc::Dest color_components_dest(
+            dxbc::Dest::R(color_temp, format == Format::k_16_16_16_16_FLOAT ? 0b1111 : 0b0011));
+        a_.OpUBFE(color_components_dest, dxbc::Src::LU(16), dxbc::Src::LU(0, 16, 0, 16),
+                  dxbc::Src::R(packed_temp, 0b01010000 + packed_temp_components * 0b01010101));
+        a_.OpF16ToF32(color_components_dest, dxbc::Src::R(color_temp));
+      } break;
+      default:
+        if (packed_temp != color_temp) {
+          a_.OpMov(dxbc::Dest::R(color_temp, 0b0011),
+                   dxbc::Src::R(packed_temp, 0b0100 + packed_temp_components * 0b0101));
+        }
+        break;
+    }
+  };
+
+  const std::optional<xenos::ColorRenderTargetFormat> format = GetROVColorFormat(rt_index);
+  if (format) {
+    unpack(*format);
+    return;
+  }
+
   a_.OpSwitch(LoadSystemConstant(
       SystemConstants::Index::kEDRAMRTFormatFlags,
       offsetof(SystemConstants, edram_rt_format_flags) + sizeof(u32) * rt_index, dxbc::Src::kXXXX));
-
-  for (u32 i = 0; i < 2; ++i) {
-    a_.OpCase(dxbc::Src::LU(RenderTargetCache::AddPSIColorFormatFlags(
-        i ? xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA
-          : xenos::ColorRenderTargetFormat::k_8_8_8_8)));
-    a_.OpUBFE(dxbc::Dest::R(color_temp), dxbc::Src::LU(8), dxbc::Src::LU(0, 8, 16, 24),
-              packed_temp_low);
-    a_.OpUToF(dxbc::Dest::R(color_temp), dxbc::Src::R(color_temp));
-    a_.OpMul(dxbc::Dest::R(color_temp), dxbc::Src::R(color_temp), dxbc::Src::LF(1.0f / 255.0f));
-    if (i) {
-      for (u32 j = 0; j < 3; ++j) {
-        PWLGammaToLinear(a_, color_temp, j, color_temp, j, true, temp1, temp1_component, temp2,
-                         temp2_component);
-      }
-    }
-    a_.OpBreak();
-  }
-
-  a_.OpCase(dxbc::Src::LU(
-      RenderTargetCache::AddPSIColorFormatFlags(xenos::ColorRenderTargetFormat::k_2_10_10_10)));
-  a_.OpCase(dxbc::Src::LU(RenderTargetCache::AddPSIColorFormatFlags(
-      xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10)));
-  {
-    a_.OpUBFE(dxbc::Dest::R(color_temp), dxbc::Src::LU(10, 10, 10, 2), dxbc::Src::LU(0, 10, 20, 30),
-              packed_temp_low);
-    a_.OpUToF(dxbc::Dest::R(color_temp), dxbc::Src::R(color_temp));
-    a_.OpMul(dxbc::Dest::R(color_temp), dxbc::Src::R(color_temp),
-             dxbc::Src::LF(1.0f / 1023.0f, 1.0f / 1023.0f, 1.0f / 1023.0f, 1.0f / 3.0f));
-  }
-  a_.OpBreak();
-
-  a_.OpCase(dxbc::Src::LU(RenderTargetCache::AddPSIColorFormatFlags(
-      xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT)));
-  a_.OpCase(dxbc::Src::LU(RenderTargetCache::AddPSIColorFormatFlags(
-      xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16)));
-  {
-    a_.OpUBFE(dxbc::Dest::R(color_temp, 0b1000), dxbc::Src::LU(2), dxbc::Src::LU(30),
-              packed_temp_low);
-    a_.OpUToF(dxbc::Dest::R(color_temp, 0b1000), dxbc::Src::R(color_temp, dxbc::Src::kWWWW));
-    a_.OpMul(dxbc::Dest::R(color_temp, 0b1000), dxbc::Src::R(color_temp, dxbc::Src::kWWWW),
-             dxbc::Src::LF(1.0f / 3.0f));
-    // Process in reverse, color_temp.r holds the packed color when packed_temp is color_temp.
-    for (i32 i = 2; i >= 0; --i) {
-      Float7e3To32(a_, dxbc::Dest::R(color_temp, 1 << i), packed_temp, packed_temp_components,
-                   i * 10, color_temp, i, temp1, temp1_component);
-    }
-  }
-  a_.OpBreak();
-
-  for (u32 i = 0; i < 2; ++i) {
-    a_.OpCase(dxbc::Src::LU(
-        RenderTargetCache::AddPSIColorFormatFlags(i ? xenos::ColorRenderTargetFormat::k_16_16_16_16
-                                                    : xenos::ColorRenderTargetFormat::k_16_16)));
-    dxbc::Dest color_components_dest(dxbc::Dest::R(color_temp, i ? 0b1111 : 0b0011));
-    a_.OpIBFE(color_components_dest, dxbc::Src::LU(16), dxbc::Src::LU(0, 16, 0, 16),
-              dxbc::Src::R(packed_temp, 0b01010000 + packed_temp_components * 0b01010101));
-    a_.OpIToF(color_components_dest, dxbc::Src::R(color_temp));
-    a_.OpMul(color_components_dest, dxbc::Src::R(color_temp), dxbc::Src::LF(32.0f / 32767.0f));
-    a_.OpBreak();
-  }
-
-  for (u32 i = 0; i < 2; ++i) {
-    a_.OpCase(dxbc::Src::LU(RenderTargetCache::AddPSIColorFormatFlags(
-        i ? xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT
-          : xenos::ColorRenderTargetFormat::k_16_16_FLOAT)));
-    dxbc::Dest color_components_dest(dxbc::Dest::R(color_temp, i ? 0b1111 : 0b0011));
-    a_.OpUBFE(color_components_dest, dxbc::Src::LU(16), dxbc::Src::LU(0, 16, 0, 16),
-              dxbc::Src::R(packed_temp, 0b01010000 + packed_temp_components * 0b01010101));
-    a_.OpF16ToF32(color_components_dest, dxbc::Src::R(color_temp));
-    a_.OpBreak();
-  }
-
-  if (packed_temp != color_temp) {
-    a_.OpDefault();
-    a_.OpMov(dxbc::Dest::R(color_temp, 0b0011),
-             dxbc::Src::R(packed_temp, 0b0100 + packed_temp_components * 0b0101));
-    a_.OpBreak();
-  }
-
+  EmitROVColorFormatCases(a_, packed_temp != color_temp, unpack);
   a_.OpEndSwitch();
 }
 
@@ -631,110 +694,104 @@ void DXBCShaderTranslator::ROVPackPreClampedColor(u32 rt_index, u32 color_temp, 
 
   a_.OpMov(dxbc::Dest::R(packed_temp, 1 << (packed_temp_components + 1)), dxbc::Src::LU(0));
 
+  auto pack = [&](xenos::ColorRenderTargetFormat format) {
+    using Format = xenos::ColorRenderTargetFormat;
+    switch (format) {
+      case Format::k_8_8_8_8:
+      case Format::k_8_8_8_8_GAMMA:
+        for (u32 j = 0; j < 4; ++j) {
+          if (format == Format::k_8_8_8_8_GAMMA && j < 3) {
+            PreSaturatedLinearToPWLGamma(a_, temp1, temp1_component, color_temp, j, temp1,
+                                         temp1_component, temp2, temp2_component);
+            a_.OpMAd(temp1_dest, temp1_src, dxbc::Src::LF(255.0f), dxbc::Src::LF(0.5f));
+          } else {
+            a_.OpMAd(temp1_dest, dxbc::Src::R(color_temp).Select(j), dxbc::Src::LF(255.0f),
+                     dxbc::Src::LF(0.5f));
+          }
+          a_.OpFToU(j ? temp1_dest : packed_dest_low, temp1_src);
+          if (j) {
+            a_.OpBFI(packed_dest_low, dxbc::Src::LU(8), dxbc::Src::LU(j * 8), temp1_src,
+                     packed_src_low);
+          }
+        }
+        break;
+      case Format::k_2_10_10_10:
+      case Format::k_2_10_10_10_AS_10_10_10_10:
+        for (u32 i = 0; i < 4; ++i) {
+          a_.OpMAd(temp1_dest, dxbc::Src::R(color_temp).Select(i),
+                   dxbc::Src::LF(i < 3 ? 1023.0f : 3.0f), dxbc::Src::LF(0.5f));
+          a_.OpFToU(i ? temp1_dest : packed_dest_low, temp1_src);
+          if (i) {
+            a_.OpBFI(packed_dest_low, dxbc::Src::LU(i < 3 ? 10 : 2), dxbc::Src::LU(i * 10),
+                     temp1_src, packed_src_low);
+          }
+        }
+        break;
+      case Format::k_2_10_10_10_FLOAT:
+      case Format::k_2_10_10_10_FLOAT_AS_16_16_16_16:
+        // PreClampedFloat32To7e3 allows the destination to be the source.
+        PreClampedFloat32To7e3(a_, packed_temp, packed_temp_components, color_temp, 0, temp1,
+                               temp1_component);
+        for (u32 i = 1; i < 3; ++i) {
+          PreClampedFloat32To7e3(a_, temp1, temp1_component, color_temp, i, temp2, temp2_component);
+          a_.OpBFI(packed_dest_low, dxbc::Src::LU(10), dxbc::Src::LU(i * 10), temp1_src,
+                   packed_src_low);
+        }
+        a_.OpMAd(temp1_dest, dxbc::Src::R(color_temp, dxbc::Src::kWWWW), dxbc::Src::LF(3.0f),
+                 dxbc::Src::LF(0.5f));
+        a_.OpFToU(temp1_dest, temp1_src);
+        a_.OpBFI(packed_dest_low, dxbc::Src::LU(2), dxbc::Src::LU(30), temp1_src, packed_src_low);
+        break;
+      case Format::k_16_16:
+      case Format::k_16_16_16_16: {
+        const u32 component_count = format == Format::k_16_16_16_16 ? 4 : 2;
+        for (u32 j = 0; j < component_count; ++j) {
+          a_.OpGE(temp2_dest, dxbc::Src::R(color_temp).Select(j), dxbc::Src::LF(0.0f));
+          a_.OpMovC(temp2_dest, temp2_src, dxbc::Src::LF(0.5f), dxbc::Src::LF(-0.5f));
+          a_.OpMAd(temp1_dest, dxbc::Src::R(color_temp).Select(j), dxbc::Src::LF(32767.0f / 32.0f),
+                   temp2_src);
+          dxbc::Dest packed_dest_half(
+              dxbc::Dest::R(packed_temp, 1 << (packed_temp_components + (j >> 1))));
+          a_.OpFToI((j & 1) ? temp1_dest : packed_dest_half, temp1_src);
+          if (j & 1) {
+            a_.OpBFI(packed_dest_half, dxbc::Src::LU(16), dxbc::Src::LU(16), temp1_src,
+                     dxbc::Src::R(packed_temp).Select(packed_temp_components + (j >> 1)));
+          }
+        }
+      } break;
+      case Format::k_16_16_FLOAT:
+      case Format::k_16_16_16_16_FLOAT: {
+        const u32 component_count = format == Format::k_16_16_16_16_FLOAT ? 4 : 2;
+        for (u32 j = 0; j < component_count; ++j) {
+          dxbc::Dest packed_dest_half(
+              dxbc::Dest::R(packed_temp, 1 << (packed_temp_components + (j >> 1))));
+          a_.OpF32ToF16((j & 1) ? temp1_dest : packed_dest_half,
+                        dxbc::Src::R(color_temp).Select(j));
+          if (j & 1) {
+            a_.OpBFI(packed_dest_half, dxbc::Src::LU(16), dxbc::Src::LU(16), temp1_src,
+                     dxbc::Src::R(packed_temp).Select(packed_temp_components + (j >> 1)));
+          }
+        }
+      } break;
+      default:
+        if (packed_temp != color_temp) {
+          a_.OpMov(dxbc::Dest::R(packed_temp, 0b11 << packed_temp_components),
+                   dxbc::Src::R(color_temp, 0b0100 << (packed_temp_components * 2)));
+        }
+        break;
+    }
+  };
+
+  const std::optional<xenos::ColorRenderTargetFormat> format = GetROVColorFormat(rt_index);
+  if (format) {
+    pack(*format);
+    return;
+  }
+
   a_.OpSwitch(LoadSystemConstant(
       SystemConstants::Index::kEDRAMRTFormatFlags,
       offsetof(SystemConstants, edram_rt_format_flags) + sizeof(u32) * rt_index, dxbc::Src::kXXXX));
-
-  for (u32 i = 0; i < 2; ++i) {
-    a_.OpCase(dxbc::Src::LU(RenderTargetCache::AddPSIColorFormatFlags(
-        i ? xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA
-          : xenos::ColorRenderTargetFormat::k_8_8_8_8)));
-    for (u32 j = 0; j < 4; ++j) {
-      if (i && j < 3) {
-        PreSaturatedLinearToPWLGamma(a_, temp1, temp1_component, color_temp, j, temp1,
-                                     temp1_component, temp2, temp2_component);
-        a_.OpMAd(temp1_dest, temp1_src, dxbc::Src::LF(255.0f), dxbc::Src::LF(0.5f));
-      } else {
-        a_.OpMAd(temp1_dest, dxbc::Src::R(color_temp).Select(j), dxbc::Src::LF(255.0f),
-                 dxbc::Src::LF(0.5f));
-      }
-      a_.OpFToU(j ? temp1_dest : packed_dest_low, temp1_src);
-      if (j) {
-        a_.OpBFI(packed_dest_low, dxbc::Src::LU(8), dxbc::Src::LU(j * 8), temp1_src,
-                 packed_src_low);
-      }
-    }
-    a_.OpBreak();
-  }
-
-  a_.OpCase(dxbc::Src::LU(
-      RenderTargetCache::AddPSIColorFormatFlags(xenos::ColorRenderTargetFormat::k_2_10_10_10)));
-  a_.OpCase(dxbc::Src::LU(RenderTargetCache::AddPSIColorFormatFlags(
-      xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10)));
-  for (u32 i = 0; i < 4; ++i) {
-    a_.OpMAd(temp1_dest, dxbc::Src::R(color_temp).Select(i), dxbc::Src::LF(i < 3 ? 1023.0f : 3.0f),
-             dxbc::Src::LF(0.5f));
-    a_.OpFToU(i ? temp1_dest : packed_dest_low, temp1_src);
-    if (i) {
-      a_.OpBFI(packed_dest_low, dxbc::Src::LU(i < 3 ? 10 : 2), dxbc::Src::LU(i * 10), temp1_src,
-               packed_src_low);
-    }
-  }
-  a_.OpBreak();
-
-  a_.OpCase(dxbc::Src::LU(RenderTargetCache::AddPSIColorFormatFlags(
-      xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT)));
-  a_.OpCase(dxbc::Src::LU(RenderTargetCache::AddPSIColorFormatFlags(
-      xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16)));
-  {
-    // PreClampedFloat32To7e3 allows the destination to be the source.
-    PreClampedFloat32To7e3(a_, packed_temp, packed_temp_components, color_temp, 0, temp1,
-                           temp1_component);
-    for (u32 i = 1; i < 3; ++i) {
-      PreClampedFloat32To7e3(a_, temp1, temp1_component, color_temp, i, temp2, temp2_component);
-      a_.OpBFI(packed_dest_low, dxbc::Src::LU(10), dxbc::Src::LU(i * 10), temp1_src,
-               packed_src_low);
-    }
-    a_.OpMAd(temp1_dest, dxbc::Src::R(color_temp, dxbc::Src::kWWWW), dxbc::Src::LF(3.0f),
-             dxbc::Src::LF(0.5f));
-    a_.OpFToU(temp1_dest, temp1_src);
-    a_.OpBFI(packed_dest_low, dxbc::Src::LU(2), dxbc::Src::LU(30), temp1_src, packed_src_low);
-  }
-  a_.OpBreak();
-
-  for (u32 i = 0; i < 2; ++i) {
-    a_.OpCase(dxbc::Src::LU(
-        RenderTargetCache::AddPSIColorFormatFlags(i ? xenos::ColorRenderTargetFormat::k_16_16_16_16
-                                                    : xenos::ColorRenderTargetFormat::k_16_16)));
-    for (u32 j = 0; j < (static_cast<u32>(2) << i); ++j) {
-      a_.OpGE(temp2_dest, dxbc::Src::R(color_temp).Select(j), dxbc::Src::LF(0.0f));
-      a_.OpMovC(temp2_dest, temp2_src, dxbc::Src::LF(0.5f), dxbc::Src::LF(-0.5f));
-      a_.OpMAd(temp1_dest, dxbc::Src::R(color_temp).Select(j), dxbc::Src::LF(32767.0f / 32.0f),
-               temp2_src);
-      dxbc::Dest packed_dest_half(
-          dxbc::Dest::R(packed_temp, 1 << (packed_temp_components + (j >> 1))));
-      a_.OpFToI((j & 1) ? temp1_dest : packed_dest_half, temp1_src);
-      if (j & 1) {
-        a_.OpBFI(packed_dest_half, dxbc::Src::LU(16), dxbc::Src::LU(16), temp1_src,
-                 dxbc::Src::R(packed_temp).Select(packed_temp_components + (j >> 1)));
-      }
-    }
-    a_.OpBreak();
-  }
-
-  for (u32 i = 0; i < 2; ++i) {
-    a_.OpCase(dxbc::Src::LU(RenderTargetCache::AddPSIColorFormatFlags(
-        i ? xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT
-          : xenos::ColorRenderTargetFormat::k_16_16_FLOAT)));
-    for (u32 j = 0; j < (static_cast<u32>(2) << i); ++j) {
-      dxbc::Dest packed_dest_half(
-          dxbc::Dest::R(packed_temp, 1 << (packed_temp_components + (j >> 1))));
-      a_.OpF32ToF16((j & 1) ? temp1_dest : packed_dest_half, dxbc::Src::R(color_temp).Select(j));
-      if (j & 1) {
-        a_.OpBFI(packed_dest_half, dxbc::Src::LU(16), dxbc::Src::LU(16), temp1_src,
-                 dxbc::Src::R(packed_temp).Select(packed_temp_components + (j >> 1)));
-      }
-    }
-    a_.OpBreak();
-  }
-
-  if (packed_temp != color_temp) {
-    a_.OpDefault();
-    a_.OpMov(dxbc::Dest::R(packed_temp, 0b11 << packed_temp_components),
-             dxbc::Src::R(color_temp, 0b0100 << (packed_temp_components * 2)));
-    a_.OpBreak();
-  }
-
+  EmitROVColorFormatCases(a_, packed_temp != color_temp, pack);
   a_.OpEndSwitch();
 }
 
@@ -1033,12 +1090,17 @@ void DXBCShaderTranslator::CompletePixelShaderAlphaToMask() {
   u32 coverage_temp = edram_rov_used_ ? system_temp_rov_params_ : temp;
   u32 coverage_temp_component = edram_rov_used_ ? 0 : 2;
 
-  a_.OpIf(true, LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
-                                   offsetof(SystemConstants, sample_count_log2), dxbc::Src::kYYYY));
-  {
+  // Always 0 without ROV, where the modification field holds a DepthStencilMode.
+  const u32 sample_count = GetROVSampleCount();
+  if (!sample_count) {
+    a_.OpIf(true,
+            LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
+                               offsetof(SystemConstants, sample_count_log2), dxbc::Src::kYYYY));
     a_.OpIf(true,
             LoadSystemConstant(SystemConstants::Index::kSampleCountLog2,
                                offsetof(SystemConstants, sample_count_log2), dxbc::Src::kXXXX));
+  }
+  if (!sample_count || sample_count == 4) {
     // Check sample 0 first, CompletePixelShaderAlphaToMaskSample initializes the result with it.
     CompletePixelShaderAlphaToMaskSample(true, 0, 0.75f, temp_x_src, 1.0f / 16.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
@@ -1048,20 +1110,30 @@ void DXBCShaderTranslator::CompletePixelShaderAlphaToMask() {
                                          coverage_temp_component, temp, 1);
     CompletePixelShaderAlphaToMaskSample(false, 3, 1.0f, temp_x_src, 1.0f / 16.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
-    // Without ROV, native 2x maps top to 1 and bottom to 0, 2x as 4x maps top to 0, bottom to 3.
+  }
+  if (!sample_count) {
     a_.OpElse();
+  }
+  if (!sample_count || sample_count == 2) {
+    // Without ROV, native 2x maps top to 1 and bottom to 0, 2x as 4x maps top to 0, bottom to 3.
     CompletePixelShaderAlphaToMaskSample(true, (!edram_rov_used_ && msaa_2x_supported_) ? 1 : 0,
                                          0.5f, temp_x_src, 1.0f / 8.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
     CompletePixelShaderAlphaToMaskSample(false, edram_rov_used_ ? 1 : (msaa_2x_supported_ ? 0 : 3),
                                          1.0f, temp_x_src, 1.0f / 8.0f, coverage_temp,
                                          coverage_temp_component, temp, 1);
+  }
+  if (!sample_count) {
+    a_.OpEndIf();
+    a_.OpElse();
+  }
+  if (!sample_count || sample_count == 1) {
+    CompletePixelShaderAlphaToMaskSample(true, 0, 1.0f, temp_x_src, 1.0f / 4.0f, coverage_temp,
+                                         coverage_temp_component, temp, 1);
+  }
+  if (!sample_count) {
     a_.OpEndIf();
   }
-  a_.OpElse();
-  CompletePixelShaderAlphaToMaskSample(true, 0, 1.0f, temp_x_src, 1.0f / 4.0f, coverage_temp,
-                                       coverage_temp_component, temp, 1);
-  a_.OpEndIf();
 
   if (edram_rov_used_) {
     // The mask covers bits 0:3 and 4:7 as stencil may need writing for samples removed in 0:3.
@@ -1091,9 +1163,11 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
   dxbc::Src temp_w_src(dxbc::Src::R(temp, dxbc::Src::kWWWW));
 
   u32 tile_width = xenos::kEDRAMTileWidthSamples * draw_resolution_scale_x_;
+  const u32 sample_count = GetROVSampleCount();
+  const u32 sample_loop_count = sample_count ? sample_count : 4;
 
   if (IsROVDepthStencilEarly()) {
-    for (u32 i = 0; i < 4; ++i) {
+    for (u32 i = 0; i < sample_loop_count; ++i) {
       a_.OpAnd(temp_x_dest, dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kXXXX),
                dxbc::Src::LU(1 << (4 + i)));
       a_.OpIf(true, temp_x_src);
@@ -1107,14 +1181,14 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
       }
       a_.OpEndIf();
       // Samples are at +0, +(80*scale_x), +1 and +(80*scale_x+1).
-      if (i < 3) {
+      if (i + 1 < sample_loop_count) {
         a_.OpIAdd(dxbc::Dest::R(system_temp_rov_params_, 0b0010),
                   dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY),
                   dxbc::Src::LI((i & 1) ? -static_cast<i32>(tile_width) + 2 - static_cast<i32>(i)
                                         : static_cast<i32>(tile_width)));
       }
     }
-  } else {
+  } else if (IsROVDepthStencilUsed()) {
     ROVDepthStencilTest();
   }
 
@@ -1153,12 +1227,43 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
         SystemConstants::Index::kEDRAMRTFormatFlags,
         offsetof(SystemConstants, edram_rt_format_flags) + sizeof(u32) * i, dxbc::Src::kXXXX));
 
-    a_.OpAnd(dxbc::Dest::R(system_temp_rov_params_, 0b0010), rt_format_flags_src,
-             dxbc::Src::LU(RenderTargetCache::kPSIColorFormatFlag64bpp));
-    a_.OpMovC(dxbc::Dest::R(system_temp_rov_params_, 0b0010),
-              dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY),
-              dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kWWWW),
-              dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kZZZZ));
+    // A format known at translation has its flags tested here instead of in the shader.
+    const std::optional<xenos::ColorRenderTargetFormat> rt_format = GetROVColorFormat(i);
+    const u32 rt_format_flags =
+        rt_format ? RenderTargetCache::AddPSIColorFormatFlags(*rt_format) : 0;
+    const bool rt_64bpp = (rt_format_flags & RenderTargetCache::kPSIColorFormatFlag64bpp) != 0;
+    // Tests a format flag into flag_dest in the shader.
+    auto test_format_flag = [&](const dxbc::Dest& flag_dest, u32 flag) {
+      if (!rt_format) {
+        a_.OpAnd(flag_dest, rt_format_flags_src, dxbc::Src::LU(flag));
+      }
+    };
+    // Returns whether to emit a block for a set format flag, opening it with an if in the shader.
+    auto begin_format_flag = [&](const dxbc::Src& flag_src, u32 flag) {
+      if (rt_format) {
+        return (rt_format_flags & flag) != 0;
+      }
+      a_.OpIf(true, flag_src);
+      return true;
+    };
+    auto end_format_flag = [&]() {
+      if (!rt_format) {
+        a_.OpEndIf();
+      }
+    };
+
+    if (rt_format) {
+      a_.OpMov(
+          dxbc::Dest::R(system_temp_rov_params_, 0b0010),
+          dxbc::Src::R(system_temp_rov_params_, rt_64bpp ? dxbc::Src::kWWWW : dxbc::Src::kZZZZ));
+    } else {
+      a_.OpAnd(dxbc::Dest::R(system_temp_rov_params_, 0b0010), rt_format_flags_src,
+               dxbc::Src::LU(RenderTargetCache::kPSIColorFormatFlag64bpp));
+      a_.OpMovC(dxbc::Dest::R(system_temp_rov_params_, 0b0010),
+                dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY),
+                dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kWWWW),
+                dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kZZZZ));
+    }
     a_.OpIAdd(
         dxbc::Dest::R(system_temp_rov_params_, 0b0010),
         dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY),
@@ -1175,8 +1280,13 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
     dxbc::Src rt_clamp_vec_src(LoadSystemConstant(
         SystemConstants::Index::kEDRAMRTClamp,
         offsetof(SystemConstants, edram_rt_clamp) + sizeof(f32) * 4 * i, dxbc::Src::kXYZW));
-    a_.OpIEq(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(0x00010001));
-    a_.OpIf(true, temp_x_src);
+    // Without blending, the color is packed once for all samples.
+    const bool no_blend = IsROVNoBlend();
+    if (!no_blend) {
+      a_.OpIEq(temp_x_dest, rt_blend_factors_ops_src,
+               dxbc::Src::LU(draw_state::kBlendControlNoBlend));
+      a_.OpIf(true, temp_x_src);
+    }
     {
       a_.OpMax(dxbc::Dest::R(system_temps_color_[i]), dxbc::Src::R(system_temps_color_[i]),
                rt_clamp_vec_src.Swizzle(0b01000000));
@@ -1184,36 +1294,34 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
                rt_clamp_vec_src.Swizzle(0b11101010));
       ROVPackPreClampedColor(i, system_temps_color_[i], temp, 0, temp, 2, temp, 3);
     }
-    a_.OpElse();
-    {
-      a_.OpAnd(temp_x_dest, rt_format_flags_src,
-               dxbc::Src::LU(RenderTargetCache::kPSIColorFormatFlagFixedPointColor));
-      a_.OpIf(true, temp_x_src);
+    if (!no_blend) {
+      a_.OpElse();
       {
-        a_.OpMax(dxbc::Dest::R(system_temps_color_[i], 0b0111),
-                 dxbc::Src::R(system_temps_color_[i]), rt_clamp_vec_src.Select(0));
-        a_.OpMin(dxbc::Dest::R(system_temps_color_[i], 0b0111),
-                 dxbc::Src::R(system_temps_color_[i]), rt_clamp_vec_src.Select(2));
-      }
-      a_.OpEndIf();
+        test_format_flag(temp_x_dest, RenderTargetCache::kPSIColorFormatFlagFixedPointColor);
+        if (begin_format_flag(temp_x_src, RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
+          a_.OpMax(dxbc::Dest::R(system_temps_color_[i], 0b0111),
+                   dxbc::Src::R(system_temps_color_[i]), rt_clamp_vec_src.Select(0));
+          a_.OpMin(dxbc::Dest::R(system_temps_color_[i], 0b0111),
+                   dxbc::Src::R(system_temps_color_[i]), rt_clamp_vec_src.Select(2));
+          end_format_flag();
+        }
 
-      a_.OpAnd(temp_x_dest, rt_format_flags_src,
-               dxbc::Src::LU(RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha));
-      a_.OpIf(true, temp_x_src);
-      {
-        a_.OpMax(dxbc::Dest::R(system_temps_color_[i], 0b1000),
-                 dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
-                 rt_clamp_vec_src.Select(1));
-        a_.OpMin(dxbc::Dest::R(system_temps_color_[i], 0b1000),
-                 dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
-                 rt_clamp_vec_src.Select(3));
+        test_format_flag(temp_x_dest, RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
+        if (begin_format_flag(temp_x_src, RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha)) {
+          a_.OpMax(dxbc::Dest::R(system_temps_color_[i], 0b1000),
+                   dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
+                   rt_clamp_vec_src.Select(1));
+          a_.OpMin(dxbc::Dest::R(system_temps_color_[i], 0b1000),
+                   dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
+                   rt_clamp_vec_src.Select(3));
+          end_format_flag();
+        }
+        a_.OpMov(dxbc::Dest::R(temp, 0b0011), dxbc::Src::LU(0));
       }
       a_.OpEndIf();
-      a_.OpMov(dxbc::Dest::R(temp, 0b0011), dxbc::Src::LU(0));
     }
-    a_.OpEndIf();
 
-    for (u32 j = 0; j < 4; ++j) {
+    for (u32 j = 0; j < sample_loop_count; ++j) {
       a_.OpAnd(temp_z_dest, dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kXXXX),
                dxbc::Src::LU(1 << j));
 
@@ -1221,8 +1329,10 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
 
       a_.OpOr(temp_z_dest, keep_mask_src.SelectFromSwizzled(0),
               keep_mask_src.SelectFromSwizzled(1));
-      a_.OpMovC(temp_z_dest, temp_z_src, dxbc::Src::LU(0), rt_blend_factors_ops_src);
-      a_.OpINE(temp_z_dest, temp_z_src, dxbc::Src::LU(0x00010001));
+      if (!no_blend) {
+        a_.OpMovC(temp_z_dest, temp_z_src, dxbc::Src::LU(0), rt_blend_factors_ops_src);
+        a_.OpINE(temp_z_dest, temp_z_src, dxbc::Src::LU(draw_state::kBlendControlNoBlend));
+      }
       a_.OpIf(true, temp_z_src);
       {
         if (uav_index_edram_ == kBindingIndexUnallocated) {
@@ -1231,10 +1341,11 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
         a_.OpLdUAVTyped(temp_z_dest, dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY), 1,
                         dxbc::Src::U(uav_index_edram_, std::to_underlying(UAVRegister::kEDRAM),
                                      dxbc::Src::kXXXX));
-        a_.OpAnd(temp_w_dest, rt_format_flags_src,
-                 dxbc::Src::LU(RenderTargetCache::kPSIColorFormatFlag64bpp));
-        a_.OpIf(true, temp_w_src);
-        {
+        test_format_flag(temp_w_dest, RenderTargetCache::kPSIColorFormatFlag64bpp);
+        if (!rt_format) {
+          a_.OpIf(true, temp_w_src);
+        }
+        if (!rt_format || rt_64bpp) {
           a_.OpIAdd(temp_w_dest, dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY),
                     dxbc::Src::LU(1));
           if (uav_index_edram_ == kBindingIndexUnallocated) {
@@ -1244,9 +1355,13 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
                           dxbc::Src::U(uav_index_edram_, std::to_underlying(UAVRegister::kEDRAM),
                                        dxbc::Src::kXXXX));
         }
-        a_.OpElse();
-        { a_.OpMov(temp_w_dest, dxbc::Src::LU(0)); }
-        a_.OpEndIf();
+        if (!rt_format) {
+          a_.OpElse();
+        }
+        if (!rt_format || !rt_64bpp) {
+          a_.OpMov(temp_w_dest, dxbc::Src::LU(0));
+        }
+        end_format_flag();
 
         u32 color_temp = PushSystemTemp();
         dxbc::Dest color_temp_rgb_dest(dxbc::Dest::R(color_temp, 0b0111));
@@ -1254,188 +1369,196 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
         dxbc::Src color_temp_src(dxbc::Src::R(color_temp));
         dxbc::Src color_temp_a_src(dxbc::Src::R(color_temp, dxbc::Src::kWWWW));
 
-        a_.OpINE(dxbc::Dest::R(color_temp, 0b0001), rt_blend_factors_ops_src,
-                 dxbc::Src::LU(0x00010001));
-        a_.OpIf(true, dxbc::Src::R(color_temp, dxbc::Src::kXXXX));
-        {
-          ROVUnpackColor(i, temp, 2, color_temp, temp, 0, temp, 1);
-
-          a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (5 + 1)));
-          a_.OpIf(false, temp_x_src);
+        if (!no_blend) {
+          a_.OpINE(dxbc::Dest::R(color_temp, 0b0001), rt_blend_factors_ops_src,
+                   dxbc::Src::LU(draw_state::kBlendControlNoBlend));
+          a_.OpIf(true, dxbc::Src::R(color_temp, dxbc::Src::kXXXX));
           {
-            u32 blend_src_temp = PushSystemTemp();
-            dxbc::Dest blend_src_temp_rgb_dest(dxbc::Dest::R(blend_src_temp, 0b0111));
-            dxbc::Src blend_src_temp_src(dxbc::Src::R(blend_src_temp));
+            ROVUnpackColor(i, temp, 2, color_temp, temp, 0, temp, 1);
 
-            a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU((1 << 5) - 1));
-            a_.OpIf(true, temp_x_src);
+            a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (5 + 1)));
+            a_.OpIf(false, temp_x_src);
             {
-              a_.OpSwitch(temp_x_src);
-              ROVHandleColorBlendFactorCases(system_temps_color_[i], color_temp, blend_src_temp);
-              a_.OpEndSwitch();
-              a_.OpAnd(temp_x_dest, rt_format_flags_src,
-                       dxbc::Src::LU(RenderTargetCache::kPSIColorFormatFlagFixedPointColor));
+              u32 blend_src_temp = PushSystemTemp();
+              dxbc::Dest blend_src_temp_rgb_dest(dxbc::Dest::R(blend_src_temp, 0b0111));
+              dxbc::Src blend_src_temp_src(dxbc::Src::R(blend_src_temp));
+
+              a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU((1 << 5) - 1));
               a_.OpIf(true, temp_x_src);
               {
-                a_.OpMax(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(0));
-                a_.OpMin(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(2));
+                a_.OpSwitch(temp_x_src);
+                ROVHandleColorBlendFactorCases(system_temps_color_[i], color_temp, blend_src_temp);
+                a_.OpEndSwitch();
+                test_format_flag(temp_x_dest,
+                                 RenderTargetCache::kPSIColorFormatFlagFixedPointColor);
+                if (begin_format_flag(temp_x_src,
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
+                  a_.OpMax(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(0));
+                  a_.OpMin(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(2));
+                  end_format_flag();
+                }
+                a_.OpMul(blend_src_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]),
+                         blend_src_temp_src);
+                if (begin_format_flag(temp_x_src,
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
+                  a_.OpMax(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(0));
+                  a_.OpMin(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(2));
+                  end_format_flag();
+                }
+                a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (5 + 2)));
+                a_.OpMovC(blend_src_temp_rgb_dest, temp_x_src, -blend_src_temp_src,
+                          blend_src_temp_src);
               }
+              a_.OpElse();
+              { a_.OpMov(blend_src_temp_rgb_dest, dxbc::Src::LF(0.0f)); }
               a_.OpEndIf();
-              a_.OpMul(blend_src_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]),
-                       blend_src_temp_src);
+
+              a_.OpUBFE(temp_x_dest, dxbc::Src::LU(5), dxbc::Src::LU(8), rt_blend_factors_ops_src);
               a_.OpIf(true, temp_x_src);
               {
-                a_.OpMax(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(0));
-                a_.OpMin(blend_src_temp_rgb_dest, blend_src_temp_src, rt_clamp_vec_src.Select(2));
+                u32 blend_dest_factor_temp = PushSystemTemp();
+                dxbc::Src blend_dest_factor_temp_src(dxbc::Src::R(blend_dest_factor_temp));
+                a_.OpSwitch(temp_x_src);
+                ROVHandleColorBlendFactorCases(system_temps_color_[i], color_temp,
+                                               blend_dest_factor_temp);
+                a_.OpEndSwitch();
+                test_format_flag(temp_x_dest,
+                                 RenderTargetCache::kPSIColorFormatFlagFixedPointColor);
+                if (begin_format_flag(temp_x_src,
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
+                  a_.OpMax(dxbc::Dest::R(blend_dest_factor_temp, 0b0111),
+                           blend_dest_factor_temp_src, rt_clamp_vec_src.Select(0));
+                  a_.OpMin(dxbc::Dest::R(blend_dest_factor_temp, 0b0111),
+                           blend_dest_factor_temp_src, rt_clamp_vec_src.Select(2));
+                  end_format_flag();
+                }
+                a_.OpMul(color_temp_rgb_dest, color_temp_src, blend_dest_factor_temp_src);
+                PopSystemTemp();
+                if (begin_format_flag(temp_x_src,
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
+                  a_.OpMax(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(0));
+                  a_.OpMin(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(2));
+                  end_format_flag();
+                }
+                a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 5));
+                a_.OpMovC(temp_x_dest, temp_x_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(1.0f));
+                a_.OpMAd(color_temp_rgb_dest, color_temp_src, temp_x_src, blend_src_temp_src);
               }
+              a_.OpElse();
+              { a_.OpMov(color_temp_rgb_dest, blend_src_temp_src); }
               a_.OpEndIf();
-              a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (5 + 2)));
-              a_.OpMovC(blend_src_temp_rgb_dest, temp_x_src, -blend_src_temp_src,
-                        blend_src_temp_src);
+
+              PopSystemTemp();
+
+              a_.OpMax(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(0));
+              a_.OpMin(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(2));
             }
             a_.OpElse();
-            { a_.OpMov(blend_src_temp_rgb_dest, dxbc::Src::LF(0.0f)); }
-            a_.OpEndIf();
-
-            a_.OpUBFE(temp_x_dest, dxbc::Src::LU(5), dxbc::Src::LU(8), rt_blend_factors_ops_src);
-            a_.OpIf(true, temp_x_src);
             {
-              u32 blend_dest_factor_temp = PushSystemTemp();
-              dxbc::Src blend_dest_factor_temp_src(dxbc::Src::R(blend_dest_factor_temp));
-              a_.OpSwitch(temp_x_src);
-              ROVHandleColorBlendFactorCases(system_temps_color_[i], color_temp,
-                                             blend_dest_factor_temp);
-              a_.OpEndSwitch();
-              a_.OpAnd(temp_x_dest, rt_format_flags_src,
-                       dxbc::Src::LU(RenderTargetCache::kPSIColorFormatFlagFixedPointColor));
-              a_.OpIf(true, temp_x_src);
-              {
-                a_.OpMax(dxbc::Dest::R(blend_dest_factor_temp, 0b0111), blend_dest_factor_temp_src,
-                         rt_clamp_vec_src.Select(0));
-                a_.OpMin(dxbc::Dest::R(blend_dest_factor_temp, 0b0111), blend_dest_factor_temp_src,
-                         rt_clamp_vec_src.Select(2));
-              }
-              a_.OpEndIf();
-              a_.OpMul(color_temp_rgb_dest, color_temp_src, blend_dest_factor_temp_src);
-              PopSystemTemp();
-              a_.OpIf(true, temp_x_src);
-              {
-                a_.OpMax(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(0));
-                a_.OpMin(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(2));
-              }
-              a_.OpEndIf();
               a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 5));
-              a_.OpMovC(temp_x_dest, temp_x_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(1.0f));
-              a_.OpMAd(color_temp_rgb_dest, color_temp_src, temp_x_src, blend_src_temp_src);
+              a_.OpIf(true, temp_x_src);
+              {
+                a_.OpMax(color_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]), color_temp_src);
+              }
+              a_.OpElse();
+              {
+                a_.OpMin(color_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]), color_temp_src);
+              }
+              a_.OpEndIf();
             }
-            a_.OpElse();
-            { a_.OpMov(color_temp_rgb_dest, blend_src_temp_src); }
             a_.OpEndIf();
 
+            a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (21 + 1)));
+            a_.OpIf(false, temp_x_src);
+            {
+              a_.OpUBFE(temp_x_dest, dxbc::Src::LU(5), dxbc::Src::LU(16), rt_blend_factors_ops_src);
+              a_.OpIf(true, temp_x_src);
+              {
+                a_.OpSwitch(temp_x_src);
+                ROVHandleAlphaBlendFactorCases(system_temps_color_[i], color_temp, temp, 0);
+                a_.OpEndSwitch();
+                test_format_flag(temp_y_dest,
+                                 RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
+                if (begin_format_flag(temp_y_src,
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha)) {
+                  a_.OpMax(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(1));
+                  a_.OpMin(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(3));
+                  end_format_flag();
+                }
+                a_.OpMul(temp_x_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
+                         temp_x_src);
+                if (begin_format_flag(temp_y_src,
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha)) {
+                  a_.OpMax(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(1));
+                  a_.OpMin(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(3));
+                  end_format_flag();
+                }
+                a_.OpAnd(temp_y_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (21 + 2)));
+                a_.OpMovC(temp_x_dest, temp_y_src, -temp_x_src, temp_x_src);
+              }
+              a_.OpElse();
+              { a_.OpMov(temp_x_dest, dxbc::Src::LF(0.0f)); }
+              a_.OpEndIf();
+
+              a_.OpUBFE(temp_y_dest, dxbc::Src::LU(5), dxbc::Src::LU(24), rt_blend_factors_ops_src);
+              a_.OpIf(true, temp_y_src);
+              {
+                a_.OpSwitch(temp_y_src);
+                ROVHandleAlphaBlendFactorCases(system_temps_color_[i], color_temp, temp, 1);
+                a_.OpEndSwitch();
+                u32 alpha_is_fixed_temp = PushSystemTemp();
+                test_format_flag(dxbc::Dest::R(alpha_is_fixed_temp, 0b0001),
+                                 RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
+                if (begin_format_flag(dxbc::Src::R(alpha_is_fixed_temp, dxbc::Src::kXXXX),
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha)) {
+                  a_.OpMax(temp_y_dest, temp_y_src, rt_clamp_vec_src.Select(1));
+                  a_.OpMin(temp_y_dest, temp_y_src, rt_clamp_vec_src.Select(3));
+                  end_format_flag();
+                }
+                a_.OpMul(color_temp_a_dest, color_temp_a_src, temp_y_src);
+                const bool alpha_clamped =
+                    begin_format_flag(dxbc::Src::R(alpha_is_fixed_temp, dxbc::Src::kXXXX),
+                                      RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
+                PopSystemTemp();
+                if (alpha_clamped) {
+                  a_.OpMax(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(1));
+                  a_.OpMin(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(3));
+                  end_format_flag();
+                }
+                a_.OpAnd(temp_y_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 21));
+                a_.OpMovC(temp_y_dest, temp_y_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(1.0f));
+                a_.OpMAd(color_temp_a_dest, color_temp_a_src, temp_y_src, temp_x_src);
+              }
+              a_.OpElse();
+              { a_.OpMov(color_temp_a_dest, temp_x_src); }
+              a_.OpEndIf();
+
+              a_.OpMax(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(1));
+              a_.OpMin(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(3));
+            }
+            a_.OpElse();
+            {
+              a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 21));
+              a_.OpIf(true, temp_x_src);
+              {
+                a_.OpMax(color_temp_a_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
+                         color_temp_a_src);
+              }
+              a_.OpElse();
+              {
+                a_.OpMin(color_temp_a_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
+                         color_temp_a_src);
+              }
+              a_.OpEndIf();
+            }
+            a_.OpEndIf();
+
+            u32 color_pack_temp = PushSystemTemp();
+            ROVPackPreClampedColor(i, color_temp, temp, 0, color_pack_temp, 0, color_pack_temp, 1);
             PopSystemTemp();
-
-            a_.OpMax(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(0));
-            a_.OpMin(color_temp_rgb_dest, color_temp_src, rt_clamp_vec_src.Select(2));
-          }
-          a_.OpElse();
-          {
-            a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 5));
-            a_.OpIf(true, temp_x_src);
-            { a_.OpMax(color_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]), color_temp_src); }
-            a_.OpElse();
-            { a_.OpMin(color_temp_rgb_dest, dxbc::Src::R(system_temps_color_[i]), color_temp_src); }
-            a_.OpEndIf();
           }
           a_.OpEndIf();
-
-          a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (21 + 1)));
-          a_.OpIf(false, temp_x_src);
-          {
-            a_.OpUBFE(temp_x_dest, dxbc::Src::LU(5), dxbc::Src::LU(16), rt_blend_factors_ops_src);
-            a_.OpIf(true, temp_x_src);
-            {
-              a_.OpSwitch(temp_x_src);
-              ROVHandleAlphaBlendFactorCases(system_temps_color_[i], color_temp, temp, 0);
-              a_.OpEndSwitch();
-              a_.OpAnd(temp_y_dest, rt_format_flags_src,
-                       dxbc::Src::LU(RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha));
-              a_.OpIf(true, temp_y_src);
-              {
-                a_.OpMax(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(1));
-                a_.OpMin(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(3));
-              }
-              a_.OpEndIf();
-              a_.OpMul(temp_x_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
-                       temp_x_src);
-              a_.OpIf(true, temp_y_src);
-              {
-                a_.OpMax(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(1));
-                a_.OpMin(temp_x_dest, temp_x_src, rt_clamp_vec_src.Select(3));
-              }
-              a_.OpEndIf();
-              a_.OpAnd(temp_y_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << (21 + 2)));
-              a_.OpMovC(temp_x_dest, temp_y_src, -temp_x_src, temp_x_src);
-            }
-            a_.OpElse();
-            { a_.OpMov(temp_x_dest, dxbc::Src::LF(0.0f)); }
-            a_.OpEndIf();
-
-            a_.OpUBFE(temp_y_dest, dxbc::Src::LU(5), dxbc::Src::LU(24), rt_blend_factors_ops_src);
-            a_.OpIf(true, temp_y_src);
-            {
-              a_.OpSwitch(temp_y_src);
-              ROVHandleAlphaBlendFactorCases(system_temps_color_[i], color_temp, temp, 1);
-              a_.OpEndSwitch();
-              u32 alpha_is_fixed_temp = PushSystemTemp();
-              a_.OpAnd(dxbc::Dest::R(alpha_is_fixed_temp, 0b0001), rt_format_flags_src,
-                       dxbc::Src::LU(RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha));
-              a_.OpIf(true, dxbc::Src::R(alpha_is_fixed_temp, dxbc::Src::kXXXX));
-              {
-                a_.OpMax(temp_y_dest, temp_y_src, rt_clamp_vec_src.Select(1));
-                a_.OpMin(temp_y_dest, temp_y_src, rt_clamp_vec_src.Select(3));
-              }
-              a_.OpEndIf();
-              a_.OpMul(color_temp_a_dest, color_temp_a_src, temp_y_src);
-              a_.OpIf(true, dxbc::Src::R(alpha_is_fixed_temp, dxbc::Src::kXXXX));
-              PopSystemTemp();
-              {
-                a_.OpMax(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(1));
-                a_.OpMin(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(3));
-              }
-              a_.OpEndIf();
-              a_.OpAnd(temp_y_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 21));
-              a_.OpMovC(temp_y_dest, temp_y_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(1.0f));
-              a_.OpMAd(color_temp_a_dest, color_temp_a_src, temp_y_src, temp_x_src);
-            }
-            a_.OpElse();
-            { a_.OpMov(color_temp_a_dest, temp_x_src); }
-            a_.OpEndIf();
-
-            a_.OpMax(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(1));
-            a_.OpMin(color_temp_a_dest, color_temp_a_src, rt_clamp_vec_src.Select(3));
-          }
-          a_.OpElse();
-          {
-            a_.OpAnd(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(1 << 21));
-            a_.OpIf(true, temp_x_src);
-            {
-              a_.OpMax(color_temp_a_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
-                       color_temp_a_src);
-            }
-            a_.OpElse();
-            {
-              a_.OpMin(color_temp_a_dest, dxbc::Src::R(system_temps_color_[i], dxbc::Src::kWWWW),
-                       color_temp_a_src);
-            }
-            a_.OpEndIf();
-          }
-          a_.OpEndIf();
-
-          u32 color_pack_temp = PushSystemTemp();
-          ROVPackPreClampedColor(i, color_temp, temp, 0, color_pack_temp, 0, color_pack_temp, 1);
-          PopSystemTemp();
         }
-        a_.OpEndIf();
 
         a_.OpAnd(dxbc::Dest::R(temp, 0b1100), dxbc::Src::R(temp),
                  keep_mask_src.SwizzleSwizzled(0b0100 << 4));
@@ -1451,10 +1574,8 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
       }
       a_.OpStoreUAVTyped(dxbc::Dest::U(uav_index_edram_, std::to_underlying(UAVRegister::kEDRAM)),
                          dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY), 1, temp_x_src);
-      a_.OpAnd(temp_z_dest, rt_format_flags_src,
-               dxbc::Src::LU(RenderTargetCache::kPSIColorFormatFlag64bpp));
-      a_.OpIf(true, temp_z_src);
-      {
+      test_format_flag(temp_z_dest, RenderTargetCache::kPSIColorFormatFlag64bpp);
+      if (begin_format_flag(temp_z_src, RenderTargetCache::kPSIColorFormatFlag64bpp)) {
         // temp.x must be preserved since packing is done once for all samples when not blending.
         a_.OpIAdd(temp_z_dest, dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY),
                   dxbc::Src::LU(1));
@@ -1463,14 +1584,19 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
         }
         a_.OpStoreUAVTyped(dxbc::Dest::U(uav_index_edram_, std::to_underlying(UAVRegister::kEDRAM)),
                            temp_z_src, 1, temp_y_src);
+        end_format_flag();
       }
-      a_.OpEndIf();
 
       a_.OpEndIf();
 
       // Samples are at +0, +(80*scale_x), +dwpp and +(80*scale_x+dwpp).
-      if (j < 3) {
-        if (j & 1) {
+      if (j + 1 < sample_loop_count) {
+        if ((j & 1) && rt_format) {
+          a_.OpIAdd(dxbc::Dest::R(system_temp_rov_params_, 0b0010),
+                    dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kYYYY),
+                    dxbc::Src::LI(-static_cast<i32>(tile_width) +
+                                  (rt_64bpp ? 2 : 1) * (2 - static_cast<i32>(j))));
+        } else if (j & 1) {
           a_.OpAnd(temp_z_dest, rt_format_flags_src,
                    dxbc::Src::LU(RenderTargetCache::kPSIColorFormatFlag64bpp));
           a_.OpMovC(temp_z_dest, temp_z_src,

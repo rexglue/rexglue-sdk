@@ -225,17 +225,32 @@ class REX_APP_API App : public SettingOwner {
   [[nodiscard]] virtual Result<i32> OnToolAction(const CLIActionHit& hit);
 
   /**
-   * Init, before any module loads. Edits the module libraries rex::Init loads, in order. The
-   * default is rexfilesystem, rexhid, rexapu, rexui, rexgpu, rexxam, rexxbdm and rexkernel.
+   * Init, before any module loads. Edits the module libraries rex::Init loads above core. The
+   * needs of the modules (IModule::GetNeeds) set their start order, and modules with no need
+   * between them start in list order. The default is rexhid, rexapu, rexui and rexgpu. The core
+   * libraries rexfilesystem, rexxam, rexxbdm and rexkernel load once for the process and are not
+   * in the list.
    *
    * @param modules The library names. The driver plugins load after them.
    */
   virtual void OnModules(std::vector<std::string>& modules);
 
   /**
-   * Init, before modules connect. Register modules compiled into the program here.
+   * Init, before any module loads. Register modules compiled into the program that replace a core
+   * library of the same name and stay loaded across a reload. The modules must outlive every run
+   * and must be the same each run. The needs of the modules (IModule::GetNeeds) set their start
+   * order, and modules with no need between them start in list order.
    *
-   * @param modules Where to add them. The app does not own them.
+   * @param modules Where to add them. The app does not destroy them.
+   */
+  virtual void OnRegisterCoreModules(std::vector<IModule*>& modules);
+
+  /**
+   * Init, before modules connect. Register modules compiled into the program here. The needs of
+   * the modules (IModule::GetNeeds) set their start order, and modules with no need between them
+   * start in list order.
+   *
+   * @param modules Where to add them. The app does not destroy them.
    */
   virtual void OnRegisterModules(std::vector<IModule*>& modules);
 
@@ -259,8 +274,8 @@ class REX_APP_API App : public SettingOwner {
   virtual platform::CrashReporterOptions GetCrashOptions();
 
   /**
-   * Returns the UI system, or null while the systems are not connected and after a failed start
-   * released them.
+   * Returns the UI system, or null while the systems are not connected, after a failed start
+   * released them and after Shutdown.
    */
   rex::ui::IUISystem* FindUI();
 
@@ -289,6 +304,12 @@ class REX_APP_API App : public SettingOwner {
   /** Returns the internal interfaces of the systems, for TitleRuntime::Launch. */
   IInterfaceFactory& GetControlFactory();
 
+  /**
+   * Returns the internal interfaces of the systems, or null before the modules connect and after a
+   * failed Init.
+   */
+  IInterfaceFactory* FindControlFactory();
+
   /** Moves the app to a phase between kRunning and kTitleStop, for an app that runs a title. */
   void SetPhase(AppPhase phase);
 
@@ -300,7 +321,8 @@ class REX_APP_API App : public SettingOwner {
 };
 
 /**
- * Requests shutdown of the running app. Any thread. Later requests do not change the exit code.
+ * Requests shutdown of the running app. Any thread. A later request does not change the exit code,
+ * unless App::Shutdown accepted a reload and the later code is not 0.
  *
  * @param exit_code The exit code Shutdown returns. 0 gives the code of a failed step. A value
  *                  outside 0 to 255 gives 1.
@@ -308,12 +330,42 @@ class REX_APP_API App : public SettingOwner {
 REX_APP_API void RequestShutdown(i32 exit_code);
 
 /**
- * Requests shutdown of the running app and a new process of it once Shutdown completes. Any
- * thread.
+ * Requests shutdown of the running app and a new process of it once Shutdown completes. Any thread.
+ * A request made after App::Shutdown accepted a reload starts no new process when the reload
+ * runs.
  *
  * @param args Arguments for the new process. Empty reuses the current arguments.
  */
 REX_APP_API void RequestRestart(std::vector<std::string> args = {});
+
+/**
+ * Requests shutdown of the running app with exit code 0 and, when the entry point comes from
+ * REX_CONSOLE_APP, REX_CONSOLE_APP_MAIN or REX_TITLE_APP, a new run of the program in the same
+ * process. Shutdown unloads everything above the core modules and the entry point builds a new app.
+ * Settings values and the log file stay. Any thread. A pending RequestRestart wins and no new run
+ * starts. A tool run and a run that failed to start end the process. Shutdown accepts or refuses
+ * the reload before OnStop runs. A request that arrives later starts no new run. A failed step or a
+ * requested exit code other than 0 during OnStop, OnShutdown or OnRelease cancels an accepted
+ * reload, and the process ends with that code.
+ */
+REX_APP_API void RequestReload();
+
+/**
+ * Requests that the running title app unloads its title and launches it again, on the UI thread.
+ * Any thread. Requests that arrive before the restart runs make one restart.
+ *
+ * @return True when the restart was queued. False when no title app has launched a title, a
+ *         restart is queued, or shutdown has been requested.
+ */
+REX_APP_API bool RequestTitleRestart();
+
+/**
+ * Saves the settings to app.config_file, as ISettingsRegistry::Save does for that file. Any thread.
+ *
+ * @return Ok, or an error when no app has run Init, app.config_file is empty or the file cannot be
+ *         written.
+ */
+[[nodiscard]] REX_APP_API Result<void> SaveSettings();
 
 /**
  * Reports whether shutdown of the running app has been requested.
@@ -383,6 +435,15 @@ namespace detail {
 REX_APP_API int ReportEntryFailure(const char* what) noexcept;
 
 /**
+ * Runs an entry function, runs it again while a reload is pending, then stops the runtime.
+ *
+ * @param entry The function that builds an app, runs it and returns its exit code.
+ * @param args The command line passed to every run.
+ * @return The exit code of the last run.
+ */
+REX_APP_API int RunEntry(int (*entry)(const CLIArgList&), const CLIArgList& args);
+
+/**
  * Runs the body of an entry point and turns an escaping exception into a message on stderr.
  *
  * @tparam Fn Callable that takes no arguments and returns the exit code.
@@ -421,19 +482,20 @@ REX_APP_API CLIArgList GetWindowsCommandLine();
  * REX_DETAIL_ENTRY_POINTS(FooEntry)
  * @endcode
  */
-#define REX_DETAIL_ENTRY_POINTS(fn)                                      \
-  int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {                \
-    return ::rex::app::detail::RunGuarded(                               \
-        [] { return fn(::rex::app::detail::GetWindowsCommandLine()); }); \
-  }                                                                      \
-  int main(int argc, char** argv) {                                      \
-    return ::rex::app::detail::RunGuarded(                               \
-        [&] { return fn(::rex::CLIArgList::Parse(argc, argv)); });       \
+#define REX_DETAIL_ENTRY_POINTS(fn)                                                              \
+  int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {                                        \
+    return ::rex::app::detail::RunGuarded([] {                                                   \
+      return ::rex::app::detail::RunEntry(fn, ::rex::app::detail::GetWindowsCommandLine());      \
+    });                                                                                          \
+  }                                                                                              \
+  int main(int argc, char** argv) {                                                              \
+    return ::rex::app::detail::RunGuarded(                                                       \
+        [&] { return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv)); }); \
   }
 #else
-#define REX_DETAIL_ENTRY_POINTS(fn)                                \
-  int main(int argc, char** argv) {                                \
-    return ::rex::app::detail::RunGuarded(                         \
-        [&] { return fn(::rex::CLIArgList::Parse(argc, argv)); }); \
+#define REX_DETAIL_ENTRY_POINTS(fn)                                                              \
+  int main(int argc, char** argv) {                                                              \
+    return ::rex::app::detail::RunGuarded(                                                       \
+        [&] { return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv)); }); \
   }
 #endif

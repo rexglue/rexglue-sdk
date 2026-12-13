@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -40,11 +41,14 @@ class StubModule : public kernel::GuestModule {
   u32 GetImageSize() const override { return size_; }
   /** Returns the entry point, which is the base address. */
   u32 GetEntryPoint() const override { return base_address_; }
+  std::array<u8, 0x14> GetSectionDigest() const override { return section_digest_; }
+  void SetSectionDigest(const std::array<u8, 0x14>& digest) { section_digest_ = digest; }
 
  private:
   std::string name_{"test"};
   u32 base_address_ = 0;
   u32 size_ = 0;
+  std::array<u8, 0x14> section_digest_{};
 };
 
 class CodegenContext;

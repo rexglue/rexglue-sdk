@@ -9,7 +9,7 @@ rexglue [global options] <command> [options]
 | Command | Purpose |
 |---|---|
 | [`codegen`](#codegen) | Writes the C++ for a project. The project build runs it. |
-| [`init`](#init) | Creates a project from an entrypoint XEX. |
+| [`init`](#init) | Creates a project. |
 | [`init module`](#init-module) | Adds a DLL module to a project. |
 | [`init achievements`](#init-achievements) | Writes the achievements of a XEX to a TOML file. |
 | [`list shim`](#list-shim) | Lists the routines that the `[shim]` table accepts. |
@@ -88,7 +88,7 @@ The limits bound the analysis passes and the size of the output files.
 | `--max_vtable_iterations` | 100 | 1 to 100000 | Maximum number of passes that find functions through vtables. |
 | `--max_resolve_iterations` | 100 | 1 to 100000 | Maximum number of passes that resolve pending functions in the merge step. |
 | `--backward_scan_limit` | 64 | 1 to 10000 | Instructions scanned backward to find a jump table base. |
-| `--max_jump_table_entries` | 512 | 1 to 100000 | Largest number of entries that a jump table can have. |
+| `--max_jump_table_entries` | 512 | 1 to 100000 | Largest number of entries read from a jump table with no range check on its index. |
 | `--max_file_size_bytes` | 1048576 | 65536 to 67108864 | Largest generated source file in bytes. |
 | `--max_eh_states` | 100 | 1 to 100000 | Largest number of C++ exception states of one function. |
 | `--max_eh_try_blocks` | 50 | 1 to 100000 | Largest number of C++ try blocks of one function. |
@@ -102,7 +102,7 @@ The limits bound the analysis passes and the size of the output files.
 3. Writes the files of each analyzed binary. A file whose content is unchanged keeps its time stamp. Codegen removes the generated files that the run no longer writes.
 4. Writes the stamp files.
     - `codegen.stamp`, in each output folder, holds the fingerprint of the inputs of that binary and the list of its files. Step 1 reads it.
-    - `codegen.build.stamp`, in the entrypoint folder, holds the fingerprints of all binaries. It is the output file of the build rule.
+    - `codegen.build.stamp` holds the fingerprints of all binaries. It is in the entrypoint folder, or in the top level output folder of a manifest with [variants](manifest.md#variants). It is the output file of the build rule.
     - With `--depfile PATH`, the inputs of the run are written to that file in make syntax, as dependencies of `codegen.build.stamp`. The project build passes a file in the build folder.
 5. Scans the `src` folder next to the manifest, and lists each file and line that includes a header that this run removed.
 6. Writes the SDK version into `[project].sdk_version` and logs a summary, such as:
@@ -115,19 +115,19 @@ The limits bound the analysis passes and the size of the output files.
 
 ## `init`
 
-Creates a project from an entrypoint XEX.
+Creates a project. The entrypoint XEX can go into the project after `init`, before the first build.
 
 ```
-rexglue init --project-name NAME --xex-path PATH [options]
+rexglue init --project-name NAME [--project-root PATH] [options]
 ```
 
 | Option | Meaning |
 |---|---|
 | `--project-name NAME` | Required. Sets `[project].name`. The name starts with a letter and contains only letters, digits and `_`. |
-| `--xex-path PATH` | Required. Points to the entrypoint XEX, which must be inside the game root. |
-| `--game-root PATH` | Sets the game assets folder. The default is the XEX folder. |
-| `--project-root PATH` | Sets the folder to create the project in. The default is the current directory. |
-| `--scan-dll` | Scans the game root and its subfolders for `.dll` files and adds each one as a `[[modules]]` entry. |
+| `--xex-path PATH` | Points to an existing entrypoint XEX inside the game root. Without it, the manifest names `default.xex` in the game root, a file you copy there before the first build. |
+| `--game-root PATH` | Points to an existing game assets folder. Without it, the game root is the folder of `--xex-path`, or the `assets` folder of the project when `--xex-path` is not given. |
+| `--project-root PATH` | Sets the folder to create the project in. `init` creates the folder when it does not exist. The default is the current directory. |
+| `--scan-dll` | Scans the game root and its subfolders for `.dll` files and adds each one as a `[[modules]]` entry. The game root must exist. |
 | `--template-dir PATH` | Points to a folder of `.inja` template files. A file replaces the built in template with the same path, such as `init/manifest_module.inja`, for the files that `init` writes. For codegen, set `template_dir` in the manifest. |
 
 The manifest holds the XEX, the game root and each DLL as paths relative to the project folder. When one of them has no relative path, such as a file on another disk, `init` fails with an error that gives the file and the project folder, and writes nothing.
@@ -164,35 +164,58 @@ The presets contain no paths from your machine, and the same project builds on a
 Adds a DLL module to an existing manifest.
 
 ```
-rexglue init module --project-root PATH --xex-path PATH --guest-path PATH
+rexglue init module --xex-path PATH --guest-path PATH [--project-root PATH]
 ```
 
 | Option | Meaning |
 |---|---|
-| `--project-root PATH` | Required. Points to the project folder that contains the manifest. |
-| `--xex-path PATH` | Required. Points to the DLL file. |
+| `--project-root PATH` | Points to the project folder that contains the manifest. Without it, the command finds the manifest as [Manifest Search in Parent Folders](#manifest-search-in-parent-folders) explains. |
+| `--xex-path PATH` | Required. Points to the DLL file. A relative path starts from the current directory. |
 | `--guest-path PATH` | Required. Sets the path that guest code passes when it loads the module. |
 
-The project root must contain a manifest. The command appends a `[[modules]]` entry with `guest_path`, `file_path`, `out_directory_path` and `includes = []`.
+The command appends a `[[modules]]` entry with `guest_path`, `file_path`, `out_directory_path` and `includes = []`. The `file_path` of the DLL is relative to the manifest folder. A manifest with [variants](../codegen/variants.md) takes no DLL modules, and the command refuses it.
 
 - The output folder is `generated/` and the module name. The module name is the DLL file name without its extension, in lower case, with each `.` and space replaced by `_`. This lower case name is only the folder name. `--target` takes the [target name](#targets), which keeps the case of the file name.
 - The guest path must be unique (see [Files and Identity](manifest.md#files-and-identity)).
 - If an entry with the same `file_path` or `guest_path` exists, nothing changes.
 - `rexglue init --template-dir PATH module ...` writes the module entry with the templates of that folder.
 
+### Manifest Search in Parent Folders
+
+`init module` without `--project-root` and `init achievements` without a XEX path search the current directory for the manifest, then each parent folder up to the root folder. The search stops at the first folder with a manifest.
+
+- A `.toml` file whose name ends in `_manifest`, such as `foobar_manifest.toml`, is the manifest.
+- In a folder without one, a `.toml` file with a `[project]` table is the manifest.
+- Two such files in one folder end the command with an error.
+- A folder the command cannot read is skipped.
+
+With `--project-root`, `init module` reads only that folder.
+
 ## `init achievements`
 
 Reads the achievements that a XEX holds in its resources, and writes them with their icons.
 
 ```
-rexglue init achievements <xex_path> [output_dir] [--language ID]
+rexglue init achievements [xex_path] [output_dir] [--output-dir PATH] [--language ID]
 ```
 
 | Argument | Meaning |
 |---|---|
-| `xex_path` | Points to the XEX to read. |
-| `output_dir` | Sets the output folder. The default is the XEX folder. |
+| `xex_path` | Points to the XEX to read. Without it, the command reads the entrypoint of the project manifest, found as [Manifest Search in Parent Folders](#manifest-search-in-parent-folders) explains. A manifest with [variants](../codegen/variants.md) has no single entrypoint, and the command then asks for the XEX path. |
+| `output_dir`, `--output-dir PATH` | Sets the [output folder](#achievement-output). |
 | `--language ID` | Selects the language of the strings. The default is `1`. |
+
+When the game root of the manifest is a package or a disc image, the command reads the entrypoint inside the image.
+
+### Achievement Output
+
+The command writes `achievements.toml` and an `icons` folder into the output folder. The icons of the achievements are `icons/<image_id>.png`, and the game icon is `icons/title.png`. Existing files with the same names are overwritten.
+
+- With the XEX from the manifest, the output folder is `metadata` in the manifest folder. The project build embeds the icons from `metadata/icons` (see [`rexglue_setup_target`](cmake.md#rexglue_setup_target)).
+- With a XEX path, the output folder is `metadata` beside the XEX.
+- `output_dir` or `--output-dir` sets another folder. A relative path starts from the current directory.
+
+### Achievement Languages
 
 For an ID outside the table (10 is unused), or a language without strings in the XEX, the command uses the default language of the XEX.
 
@@ -215,6 +238,8 @@ For an ID outside the table (10 is unused), or a language without strings in the
 | 16 | Dutch |
 | 17 | Simplified Chinese |
 
+### Achievement File Format
+
 The command writes `achievements.toml` with one `[[achievements]]` table per achievement.
 
 | Key | Value |
@@ -227,8 +252,6 @@ The command writes `achievements.toml` with one `[[achievements]]` table per ach
 | `image_id` | The icon ID |
 | `icon_path` | The icon file path, `icons/<image_id>.png` |
 | `flags` | The raw flag value of the achievement entry in the XEX |
-
-The icons go to `icons/`, with the game icon as `icons/title.png`. Existing files are overwritten.
 
 ## `list shim`
 

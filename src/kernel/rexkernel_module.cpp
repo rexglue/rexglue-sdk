@@ -1,15 +1,10 @@
 #include "kernel/rexkernel_module.h"
-#include <rex/xam/language.h>
-#include <rex/xam/title_lifecycle.h>
 
 #include <array>
 #include <atomic>
 #include <span>
 
-#include <rex/apu/audio_system.h>
 #include <rex/filesystem/file_system_factory.h>
-#include <rex/gpu/graphics_system.h>
-#include <rex/hid/input_system.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/runtime_settings.h>
@@ -17,7 +12,6 @@
 #include <rex/logging/logger.h>
 #include <rex/platform/perf.h>
 #include <rex/settings_registry.h>
-#include <rex/ui/ui_system.h>
 
 #include "kernel/categories.h"
 #include "kernel/kernel_control.h"
@@ -42,15 +36,10 @@ const KernelServices* GetKernelServices() {
   return g_connected.load(std::memory_order_acquire) ? &g_services : nullptr;
 }
 
-std::string_view KernelModule::GetName() const {
-  return "rexkernel";
-}
-
-std::span<const InterfaceType> KernelModule::GetRequiredInterfaces() const {
-  static constexpr InterfaceType kRequired[] = {ISettingsRegistry::kInterface, ILogger::kInterface,
-                                                filesystem::IFileSystemFactory::kInterface,
-                                                ui::IUISystem::kInterface};
-  return kRequired;
+std::span<const InterfaceType> KernelModule::GetServedInterfaces() const {
+  return ::rex::detail::kInterfaceTypes<IKernelControl, ICoreUnload, IObjectTable, IThreadRegistry,
+                                        IModuleRegistry, INotificationBroadcaster,
+                                        IOverlappedDispatcher>;
 }
 
 void KernelModule::RegisterCounters() {
@@ -86,10 +75,6 @@ Result<void> KernelModule::Connect(IInterfaceFactory& factory) {
   RegisterCounters();
   g_services = {};
   g_services.file_system = factory.Get<filesystem::IFileSystemFactory>();
-  g_services.input = factory.Get<hid::IInputSystem>();
-  g_services.audio = factory.Get<apu::IAudioSystem>();
-  g_services.graphics = factory.Get<gpu::IGraphicsSystem>();
-  g_services.ui = factory.Get<ui::IUISystem>();
   g_services.language = factory.Get<xam::IXAMLanguage>();
   g_services.xam = factory.Get<xam::IXAMTitleLifecycle>();
   g_services.managers = factory.Get<xam::IXAMTitleServices>();
@@ -114,13 +99,18 @@ Result<void> KernelModule::Init() {
   if (!g_services.controls) {
     return Err(ErrorCategory::kModule, "the kernel was given no controls");
   }
-  g_services.graphics = factory_->Get<gpu::IGraphicsSystem>();
   if (auto* exports = g_services.controls->Get<xam::IXAMExports>()) {
     REX_TRY_VOID(BindXAMForwards(exports->GetBodies()));
     forwards_ = true;
   }
   if (auto* exports = g_services.controls->Get<::rex::xbdm::IXBDMExports>()) {
-    REX_TRY_VOID(BindXBDMForwards(exports->GetBodies()));
+    if (auto bound = BindXBDMForwards(exports->GetBodies()); !bound) {
+      if (forwards_) {
+        UnbindXAMForwards();
+        forwards_ = false;
+      }
+      return bound;
+    }
     xbdm_forwards_ = true;
   }
   RegisterPPCHooks();
@@ -144,7 +134,7 @@ void KernelModule::Shutdown() {
 }
 
 IInterface* KernelModule::QueryInterface(std::string_view name, u32 version) {
-  if (IInterface* found = FindModuleInterface<IKernelControl>(*this, name, version)) {
+  if (IInterface* found = FindModuleInterface<IKernelControl, ICoreUnload>(*this, name, version)) {
     return found;
   }
   return TitleState::FindServedInterface(name, version);
@@ -152,6 +142,12 @@ IInterface* KernelModule::QueryInterface(std::string_view name, u32 version) {
 
 void KernelModule::SetControls(IInterfaceFactory& controls) {
   g_services.controls = &controls;
+}
+
+void KernelModule::OnModulesStop(bool reload) {
+  if (TitleRuntime* runtime = TitleState::GetActive()) {
+    runtime->Unload(reload ? TitleUnloadReason::kReload : TitleUnloadReason::kAppStop);
+  }
 }
 
 Result<void> KernelModule::RegisterSettings() {

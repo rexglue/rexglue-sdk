@@ -513,11 +513,25 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
       creation_threads_.push_back(std::move(creation_thread));
     }
 
+    // With the dynamic depth bias the runtime key has no bias, so stored biased keys are loaded as
+    // that key. Storage from a dynamic device has zero bias, so a device without it misses those.
+    const bool normalize_depth_bias =
+        !edram_rov_used && command_processor_.GetD3D12Provider().IsDynamicDepthBiasSupported();
     size_t pipelines_created = 0;
     for (const PipelineStoredDescription& pipeline_stored_description :
          pipeline_stored_descriptions) {
-      const PipelineDescription& pipeline_description = pipeline_stored_description.description;
-      auto found_range = pipelines_.equal_range(pipeline_stored_description.description_hash);
+      PipelineDescription normalized_description{};
+      u64 description_hash = pipeline_stored_description.description_hash;
+      if (normalize_depth_bias) {
+        std::memcpy(&normalized_description, &pipeline_stored_description.description,
+                    sizeof(normalized_description));
+        normalized_description.depth_bias = 0;
+        normalized_description.depth_bias_slope_scaled = 0.0f;
+        description_hash = XXH3_64bits(&normalized_description, sizeof(normalized_description));
+      }
+      const PipelineDescription& pipeline_description =
+          normalize_depth_bias ? normalized_description : pipeline_stored_description.description;
+      auto found_range = pipelines_.equal_range(description_hash);
       bool pipeline_found = false;
       for (auto it = found_range.first; it != found_range.second; ++it) {
         Pipeline* found_pipeline = it->second.get();
@@ -603,8 +617,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
               : pipeline_runtime_description.description.depth_write != 0;
       new_pipeline->priority = pipeline_priority::CalculatePipelinePriority(
           bound_rts, shader_writes_color_targets, shader_writes_depth);
-      pipelines_.emplace(pipeline_stored_description.description_hash,
-                         std::move(new_pipeline_owner));
+      pipelines_.emplace(description_hash, std::move(new_pipeline_owner));
       REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
       if (!creation_threads_.empty()) {
         {
@@ -700,7 +713,8 @@ void PipelineCache::EndSubmission() {
   }
   if (!creation_threads_.empty() &&
       !command_processor_.GetXenosSettings().async_shader_compilation.Get()) {
-    CreateQueuedPipelinesOnProcessorThread();
+    [[maybe_unused]] size_t created_count = CreateQueuedPipelinesOnProcessorThread();
+    REX_PERF_ADD("pipelines_created_on_gpu_thread", static_cast<i64>(created_count));
     bool await_creation_completion_event;
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
@@ -830,6 +844,23 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
       modification.pixel.rt0_premultiply_color_by_source_alpha = premultiply.color;
       modification.pixel.rt0_premultiply_alpha_by_source_alpha = premultiply.alpha;
     }
+  } else if (render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
+    // The command processor computes the same mask after the modification.
+    const draw_state::InterlockPixelShaderSpecialization specialization =
+        draw_state::GetInterlockPixelShaderSpecialization(
+            regs, normalized_depth_control,
+            draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()));
+    modification.pixel.rov_depth_stencil_disabled =
+        static_cast<u32>(specialization.depth_stencil_disabled);
+    if (specialization.msaa_samples) {
+      modification.SetROVMSAASamples(*specialization.msaa_samples);
+    }
+    for (u32 i = 0; i < DXBCShaderTranslator::Modification::kROVColorFormatRenderTargets; ++i) {
+      if (specialization.color_formats[i]) {
+        modification.SetROVColorFormat(i, *specialization.color_formats[i]);
+      }
+    }
+    modification.pixel.rov_no_blend = static_cast<u32>(specialization.no_blend);
   }
 
   return modification;
@@ -842,9 +873,7 @@ bool PipelineCache::ConfigurePipeline(
     u32 bound_depth_and_color_render_target_bits,
     const u32* bound_depth_and_color_render_target_formats, void** pipeline_handle_out,
     ID3D12RootSignature** root_signature_out) {
-#if REXGPU_FINE_GRAINED_DRAW_SCOPES
   REX_PROFILE_SCOPE("gpu");
-#endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
 
   REX_ASSERT(pipeline_handle_out != nullptr);
   REX_ASSERT(root_signature_out != nullptr);
@@ -966,7 +995,11 @@ bool PipelineCache::ConfigurePipeline(
     }
     creation_request_cond_.notify_one();
   } else {
-    new_pipeline->state.store(CreateD3D12Pipeline(runtime_description), std::memory_order_release);
+    ID3D12PipelineState* state = CreateD3D12Pipeline(runtime_description);
+    if (state) {
+      REX_PERF_INC("pipelines_created_on_gpu_thread");
+    }
+    new_pipeline->state.store(state, std::memory_order_release);
   }
 
   if (storage_.pipeline_file.is_open()) {
@@ -1310,15 +1343,13 @@ bool PipelineCache::GetCurrentStateDescription(
     cull_front = false;
     cull_back = false;
   }
-  // With ROV the depth bias is applied in the pixel shader, as MSAA needs per sample depth.
-  if (!edram_rov_used) {
-    f32 polygon_offset, polygon_offset_scale;
-    draw_state::GetPreferredFacePolygonOffset(regs, primitive_polygonal, polygon_offset_scale,
-                                              polygon_offset);
-    description_out.depth_bias = draw_state::GetD3D10IntegerPolygonOffset(
-        regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format, polygon_offset);
-    description_out.depth_bias_slope_scaled =
-        polygon_offset_scale * xenos::kPolygonOffsetScaleSubpixelUnit;
+  // With ROV the depth bias is applied in the pixel shader, as MSAA needs per sample depth. With
+  // the dynamic depth bias, the command processor sets it and the key keeps zero.
+  if (!edram_rov_used && !command_processor_.GetD3D12Provider().IsDynamicDepthBiasSupported()) {
+    const draw_state::D3D10DepthBias depth_bias =
+        draw_state::GetD3D10DepthBias(regs, primitive_polygonal);
+    description_out.depth_bias = depth_bias.constant;
+    description_out.depth_bias_slope_scaled = depth_bias.slope_scaled;
   }
   if (tessellated && command_processor_.GetD3D12Settings().tessellation_wireframe.Get()) {
     description_out.fill_mode_wireframe = 1;
@@ -2576,6 +2607,9 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
       static_cast<f32>(std::max(render_target_cache_.GetDrawResolutionScaleX(),
                                 render_target_cache_.GetDrawResolutionScaleY()));
   state_desc.RasterizerState.DepthClipEnable = description.depth_clip ? TRUE : FALSE;
+  if (!edram_rov_used && command_processor_.GetD3D12Provider().IsDynamicDepthBiasSupported()) {
+    state_desc.Flags |= D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS;
+  }
   u32 msaa_sample_count = static_cast<u32>(1) << static_cast<u32>(description.host_msaa_samples);
   if (edram_rov_used) {
     REX_ASSERT(msaa_sample_count == 1 || msaa_sample_count == 4);
@@ -2649,7 +2683,7 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
     state_desc.BlendState.IndependentBlendEnable = TRUE;
     const bool alpha_blend_factor_supported =
         command_processor_.GetD3D12Provider().IsAlphaBlendFactorSupported();
-    const D3D12_BLEND kBlendFactorMap[] = {
+    static const D3D12_BLEND kBlendFactorMap[] = {
         D3D12_BLEND_ZERO,
         D3D12_BLEND_ONE,
         D3D12_BLEND_SRC_COLOR,
@@ -2918,8 +2952,9 @@ void PipelineCache::CreationThread(size_t thread_index) {
   }
 }
 
-void PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
+size_t PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
   REX_ASSERT(!creation_threads_.empty());
+  size_t created_count = 0;
   while (true) {
     Pipeline* pipeline_to_create;
     {
@@ -2935,9 +2970,13 @@ void PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
       pipeline_to_create->state.store(nullptr, std::memory_order_release);
       continue;
     }
-    pipeline_to_create->state.store(CreateD3D12Pipeline(runtime_description),
-                                    std::memory_order_release);
+    ID3D12PipelineState* state = CreateD3D12Pipeline(runtime_description);
+    if (state) {
+      ++created_count;
+    }
+    pipeline_to_create->state.store(state, std::memory_order_release);
   }
+  return created_count;
 }
 
 }  // namespace rex::gpu::d3d12

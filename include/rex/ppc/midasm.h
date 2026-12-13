@@ -754,6 +754,40 @@ constexpr bool IsMidAsmAddress(u64 address) {
   return address != 0 && address % 4 == 0 && address <= 0xFFFFFFFFull;
 }
 
+/**
+ * True when text is an identifier that can name an address of the [addresses] table.
+ *
+ * @return True when the text is a letter or underscore followed by letters, digits or underscores.
+ */
+constexpr bool IsMidAsmAddressName(std::string_view text) {
+  if (text.empty() || (text[0] >= '0' && text[0] <= '9')) {
+    return false;
+  }
+  for (const char c : text) {
+    const bool word =
+        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    if (!word) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Checks the address argument of REX_MIDASM_AT as written. A literal must be a nonzero multiple of
+ * 4. An identifier is accepted. Codegen resolves it per variant.
+ *
+ * @param text The argument as written.
+ * @return True when the argument is acceptable.
+ */
+constexpr bool IsMidAsmAddressText(std::string_view text) {
+  u32 value = 0;
+  if (!text.empty() && text[0] >= '0' && text[0] <= '9') {
+    return ParseMidAsmAddress(text, value) && IsMidAsmAddress(value);
+  }
+  return IsMidAsmAddressName(text);
+}
+
 constexpr std::string_view TrimMidAsmToken(std::string_view text) {
   while (!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.front() == '\n' ||
                            text.front() == '\r')) {
@@ -864,11 +898,15 @@ constexpr MidAsmAtResult CheckMidAsmAt(const MidAsmBody& body, std::string_view 
     const bool is_number = !token.empty() && token[0] >= '0' && token[0] <= '9';
     if (first && body.type == MidAsmType::kBranch) {
       if (!is_number) {
-        return MidAsmAtResult::kMissingTarget;
-      }
-      u32 target = 0;
-      if (!ParseMidAsmAddress(token, target) || !IsMidAsmAddress(target)) {
-        return MidAsmAtResult::kBadTarget;
+        if (!IsMidAsmAddressName(token) ||
+            ParseMidAsmRegister(token) != MidAsmRegisterType::kInvalid) {
+          return MidAsmAtResult::kMissingTarget;
+        }
+      } else {
+        u32 target = 0;
+        if (!ParseMidAsmAddress(token, target) || !IsMidAsmAddress(target)) {
+          return MidAsmAtResult::kBadTarget;
+        }
       }
     } else if (first && is_number) {
       return MidAsmAtResult::kUnexpectedTarget;
@@ -998,17 +1036,17 @@ constexpr MidAsmAtResult CheckMidAsmAt(const MidAsmBody& body, std::string_view 
  * does not fit its body fails to compile.
  *
  * @param name Name of the body.
- * @param address The instruction address, a literal.
+ * @param address The instruction address, a literal or a name of the [addresses] table.
  * @param placement The token before or after.
- * @param ... The branch target for a branch body, then the register tokens.
+ * @param ... The branch target for a branch body, a literal or a name, then the register tokens.
  *
  * @code
  * REX_MIDASM_AT(ExampleStep, 0x82000100, after, f10);
  * @endcode
  */
 #define REX_MIDASM_AT(name, address, placement, ...)                                           \
-  static_assert(rex::ppc::detail::IsMidAsmAddress(address),                                    \
-                "REX_MIDASM_AT address must be a nonzero multiple of 4");                      \
+  static_assert(rex::ppc::detail::IsMidAsmAddressText(#address),                               \
+                "REX_MIDASM_AT address must be a nonzero multiple of 4 or a name");            \
   REX_DETAIL_MIDASM_AT_CHECK(name, #placement, #__VA_ARGS__, kBadPlacement,                    \
                              "REX_MIDASM_AT placement must be before or after");               \
   REX_DETAIL_MIDASM_AT_CHECK(name, #placement, #__VA_ARGS__, kUnexpectedTarget,                \

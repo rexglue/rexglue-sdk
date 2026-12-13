@@ -40,13 +40,12 @@ struct XAMSettings {
 const XAMSettings& GetXAMSettings();
 
 /** The XAM module. It serves the title events, the title managers and the language detection. */
-class XAMModule final : public IModule {
+class XAMModule final : public Module {
  public:
-  REX_MODULE_SERVES(::rex::xam::IXAMTitleLifecycle, ::rex::xam::IXAMTitleServices,
-                    ::rex::xam::IXAMLanguage, ::rex::xam::IXAMExports)
+  REX_MODULE_NAME("rexxam")
+  REX_NEEDS(ISettingsRegistry, ILogger)
 
-  std::string_view GetName() const override;
-  std::span<const InterfaceType> GetRequiredInterfaces() const override;
+  std::span<const InterfaceType> GetServedInterfaces() const override;
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
   [[nodiscard]] Result<void> Init() override;

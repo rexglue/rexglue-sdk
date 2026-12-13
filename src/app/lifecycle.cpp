@@ -5,6 +5,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <rex/app/app.h>
@@ -29,7 +30,13 @@ constexpr u64 kRequestedBit = u64{1} << 32;
 std::atomic<u64> g_request{0};
 std::mutex g_state_mutex;
 rex::MoveOnlyFunction<void()> g_wake;
+rex::MoveOnlyFunction<bool()> g_title_restart;
+const void* g_title_restart_owner = nullptr;
 std::optional<std::vector<std::string>> g_restart;
+bool g_reload = false;
+bool g_reload_decided = false;
+bool g_unloaded = false;
+bool g_entry_running = false;
 detail::RelaunchFunction g_test_relaunch = nullptr;
 bool g_test_can_relaunch = true;
 const void* g_init_owner = nullptr;
@@ -85,9 +92,13 @@ void ResetTeardown() {}
 }  // namespace
 
 void RequestShutdown(i32 exit_code) {
+  const u64 request = kRequestedBit | static_cast<u32>(exit_code);
   u64 expected = 0;
-  g_request.compare_exchange_strong(expected, kRequestedBit | static_cast<u32>(exit_code));
+  const bool first = g_request.compare_exchange_strong(expected, request);
   std::lock_guard lock(g_state_mutex);
+  if (!first && exit_code != 0 && g_unloaded) {
+    g_request.compare_exchange_strong(expected, request);
+  }
   if (g_wake) {
     g_wake();
   }
@@ -97,8 +108,30 @@ void RequestRestart(std::vector<std::string> args) {
   {
     std::lock_guard lock(g_state_mutex);
     g_restart = std::move(args);
+    g_reload = false;
   }
   RequestShutdown(0);
+}
+
+void RequestReload() {
+  {
+    std::lock_guard lock(g_state_mutex);
+    if (g_reload_decided) {
+      return;
+    }
+    if (!g_restart) {
+      g_reload = true;
+    }
+  }
+  RequestShutdown(0);
+}
+
+bool RequestTitleRestart() {
+  if (IsShutdownRequested()) {
+    return false;
+  }
+  std::lock_guard lock(g_state_mutex);
+  return g_title_restart && g_title_restart();
 }
 
 bool IsShutdownRequested() {
@@ -168,7 +201,11 @@ void FinishTeardown() {}
 void ResetAppState() {
   g_request.store(0);
   std::lock_guard lock(g_state_mutex);
+  g_reload = false;
+  g_reload_decided = false;
   g_wake = {};
+  g_title_restart = {};
+  g_title_restart_owner = nullptr;
   g_restart.reset();
   ResetTeardown();
 }
@@ -178,6 +215,11 @@ void SetInitOwner(const void* owner) {
   g_init_owner = owner;
 }
 
+bool HasInitOwner() {
+  std::lock_guard lock(g_state_mutex);
+  return g_init_owner != nullptr;
+}
+
 bool ReleaseInitOwner(const void* owner) {
   std::lock_guard lock(g_state_mutex);
   if (g_init_owner != owner) {
@@ -185,6 +227,20 @@ bool ReleaseInitOwner(const void* owner) {
   }
   g_init_owner = nullptr;
   return true;
+}
+
+void SetTitleRestart(const void* owner, rex::MoveOnlyFunction<bool()> restart) {
+  std::lock_guard lock(g_state_mutex);
+  g_title_restart = std::move(restart);
+  g_title_restart_owner = owner;
+}
+
+void ClearTitleRestart(const void* owner) {
+  std::lock_guard lock(g_state_mutex);
+  if (g_title_restart_owner == owner) {
+    g_title_restart = {};
+    g_title_restart_owner = nullptr;
+  }
 }
 
 void SetShutdownWake(rex::MoveOnlyFunction<void()> wake) {
@@ -205,6 +261,41 @@ std::optional<std::vector<std::string>> TakeRestartArgs() {
   auto args = std::move(g_restart);
   g_restart.reset();
   return args;
+}
+
+bool DecideReload(bool allowed) {
+  std::lock_guard lock(g_state_mutex);
+  const u64 request = g_request.load();
+  const bool failed_code = request != 0 && static_cast<u32>(request) != 0;
+  g_reload_decided = true;
+  g_unloaded = allowed && g_reload && !g_restart && !failed_code;
+  g_reload = false;
+  return g_unloaded;
+}
+
+bool IsUnloaded() {
+  std::lock_guard lock(g_state_mutex);
+  return g_unloaded;
+}
+
+bool TakeUnloaded() {
+  std::lock_guard lock(g_state_mutex);
+  return std::exchange(g_unloaded, false);
+}
+
+void ClearUnloaded() {
+  std::lock_guard lock(g_state_mutex);
+  g_unloaded = false;
+}
+
+bool IsEntryRunning() {
+  std::lock_guard lock(g_state_mutex);
+  return g_entry_running;
+}
+
+void SetEntryRunning(bool running) {
+  std::lock_guard lock(g_state_mutex);
+  g_entry_running = running;
 }
 
 void SetRelaunchForTest(RelaunchFunction relaunch, bool can_relaunch) {

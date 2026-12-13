@@ -11,6 +11,7 @@
 #include "rex_test.h"
 
 #include <thread>
+#include <utility>
 
 #include <rex/kernel/memory_view.h>
 #include <rex/kernel/thread_state.h>
@@ -26,6 +27,7 @@ struct Pair {
 };
 
 constexpr u32 kRegion = 0x50000000;
+constexpr u32 kNamedRegion = kRegion + 0x80;
 
 }  // namespace
 
@@ -49,6 +51,15 @@ static_assert(kParenPair.GetAddress() == kRegion + 0x60);
 static_assert(
     std::is_same_v<decltype(kParenPair), const rex::kernel::GuestGlobal<Pair, kRegion + 0x60>>);
 static_assert(std::is_empty_v<decltype(kCounter)>);
+
+enum : u32 { kEnumAddress = kRegion + 0x90 };
+REX_GUEST_GLOBAL(rex::be_u32, kFromEnumerator, kEnumAddress);
+static_assert(kFromEnumerator.GetAddress() == kRegion + 0x90);
+static_assert(std::is_same_v<decltype(kFromEnumerator),
+                             const rex::kernel::GuestGlobal<rex::be_u32, kRegion + 0x90>>);
+
+REX_GUEST_GLOBAL(rex::be_u32, kFromConstant, kNamedRegion);
+static_assert(kFromConstant.GetAddress() == kRegion + 0x80);
 
 namespace {
 
@@ -102,7 +113,7 @@ REX_TEST_CASE("GuestGlobal resolves through a memory view without a bound thread
       seen = *host_pointer;
     });
     host.join();
-    CHECK(unbound == nullptr);
+    CHECK(unbound == kCounter.GetHost());
     CHECK(host_pointer == kCounter.GetHost());
     CHECK(seen == 0xBEEF);
   });
@@ -146,4 +157,152 @@ REX_TEST_CASE("GuestGlobal TryGetHost through a memory view needs no bound threa
     REQUIRE(c.Kernel("NtProtectVirtualMemory", {base_ptr, size_ptr, 0x01, old_ptr, 0}) == 0);
     CHECK(kCounter.TryGetHost(view) == nullptr);
   });
+}
+
+REX_TEST_CASE("GuestGlobal resolves on a host thread through the process runtime",
+              "[kernel][guest_global]") {
+  rex::test::KernelFixture fixture;
+  fixture.RunOnGuestThread([](rex::test::Caller& c) {
+    MapRegion(c);
+    c.Store32(kRegion + 0x10, 0xBEEF);
+    const rex::be_u32* expected = kCounter.GetHost();
+    const rex::be_u32* got = nullptr;
+    const rex::be_u32* tried = nullptr;
+    u32 seen = 0;
+    std::thread host([&] {
+      got = kCounter.GetHost();
+      tried = kCounter.TryGetHost();
+      seen = got->Get();
+    });
+    host.join();
+    CHECK(got == expected);
+    CHECK(tried == expected);
+    CHECK(seen == 0xBEEF);
+  });
+}
+
+REX_TEST_CASE("GuestGlobal TryGetHost is null on a host thread with no title loaded",
+              "[kernel][guest_global]") {
+  const rex::be_u32 sentinel{};
+  const rex::be_u32* tried = &sentinel;
+  std::thread host([&] { tried = kCounter.TryGetHost(); });
+  host.join();
+  CHECK(tried == nullptr);
+}
+
+REX_TEST_CASE("REX_GUEST_PTR and REX_GUEST_LOAD read through the process runtime on a host thread",
+              "[kernel][guest_global]") {
+  rex::test::KernelFixture fixture;
+  fixture.RunOnGuestThread([](rex::test::Caller& c) {
+    MapRegion(c);
+    c.Store32(kRegion + 0x10, 0xCAFE);
+    const u32 unmapped = kRegion + 0x20000;
+    const Pair* mapped_pair = nullptr;
+    const Pair sentinel{};
+    const Pair* unmapped_pair = &sentinel;
+    u32 mapped_load = 0;
+    u32 unmapped_load = 0;
+    std::thread host([&] {
+      mapped_pair = REX_GUEST_PTR(const Pair, kRegion + 0x20);
+      unmapped_pair = REX_GUEST_PTR(const Pair, unmapped);
+      mapped_load = REX_GUEST_LOAD(u32, kRegion + 0x10, 7);
+      unmapped_load = REX_GUEST_LOAD(u32, unmapped, 7);
+    });
+    host.join();
+    CHECK(mapped_pair == kPair.GetHost());
+    CHECK(unmapped_pair == nullptr);
+    CHECK(mapped_load == 0xCAFE);
+    CHECK(unmapped_load == 7);
+  });
+}
+
+REX_TEST_CASE("REX_GUEST_PTR refuses a value that ends past mapped memory",
+              "[kernel][guest_global]") {
+  rex::test::KernelFixture fixture;
+  fixture.RunOnGuestThread([](rex::test::Caller& c) {
+    MapRegion(c);
+    CHECK(REX_GUEST_PTR(const Pair, kRegion + 0x10000 - sizeof(Pair)) != nullptr);
+    CHECK(REX_GUEST_PTR(const Pair, kRegion + 0x10000 - 4) == nullptr);
+  });
+}
+
+namespace {
+
+struct Wide {
+  u8 bytes[0x30000];
+};
+
+struct Sixteen {
+  u8 bytes[16];
+};
+
+constexpr u32 kWideRegion = 0x51000000;
+
+void ProtectRange(rex::test::Caller& c, u32 base, u32 size, u32 protect) {
+  const u32 base_ptr = c.Alloc(4);
+  const u32 size_ptr = c.Alloc(4);
+  const u32 old_ptr = c.Alloc(4);
+  c.Store32(base_ptr, base);
+  c.Store32(size_ptr, size);
+  REQUIRE(c.Kernel("NtProtectVirtualMemory", {base_ptr, size_ptr, protect, old_ptr, 0}) == 0);
+}
+
+}  // namespace
+
+REX_TEST_CASE("REX_GUEST_PTR refuses a range with an inaccessible page in the middle",
+              "[kernel][guest_global]") {
+  rex::test::KernelFixture fixture;
+  fixture.RunOnGuestThread([](rex::test::Caller& c) {
+    const u32 base_ptr = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    c.Store32(base_ptr, kWideRegion);
+    c.Store32(size_ptr, sizeof(Wide));
+    REQUIRE(c.Kernel("NtAllocateVirtualMemory", {base_ptr, size_ptr, 0x3000, 0x04, 0}) == 0);
+    CHECK(REX_GUEST_PTR(const Wide, kWideRegion) != nullptr);
+    ProtectRange(c, kWideRegion + 0x10000, 0x10000, 0x01);
+    CHECK(REX_GUEST_PTR(const u8, kWideRegion) != nullptr);
+    CHECK(REX_GUEST_PTR(const u8, kWideRegion + 0x2FFFF) != nullptr);
+    CHECK(REX_GUEST_PTR(const Wide, kWideRegion) == nullptr);
+  });
+}
+
+REX_TEST_CASE("REX_GUEST_PTR refuses a range across 0xE0000000", "[kernel][guest_global]") {
+  rex::test::KernelFixture fixture;
+  fixture.RunOnGuestThread(
+      [](rex::test::Caller&) { CHECK(REX_GUEST_PTR(const Sixteen, 0xDFFFFFF8) == nullptr); });
+}
+
+REX_TEST_CASE("REX_GUEST_PTR needs write access for a type that is not const",
+              "[kernel][guest_global]") {
+  rex::test::KernelFixture fixture;
+  fixture.RunOnGuestThread([](rex::test::Caller& c) {
+    MapRegion(c);
+    CHECK(REX_GUEST_PTR(Pair, kRegion + 0x20) != nullptr);
+    ProtectRange(c, kRegion, 0x10000, 0x02);
+    CHECK(REX_GUEST_PTR(const Pair, kRegion + 0x20) != nullptr);
+    CHECK(REX_GUEST_PTR(Pair, kRegion + 0x20) == nullptr);
+  });
+}
+
+REX_TEST_CASE("REX_GUEST_PTR takes a type in parentheses", "[kernel][guest_global]") {
+  rex::test::KernelFixture fixture;
+  fixture.RunOnGuestThread([](rex::test::Caller& c) {
+    MapRegion(c);
+    std::pair<u32, u32>* pair = REX_GUEST_PTR((std::pair<u32, u32>), kRegion + 0x20);
+    CHECK(reinterpret_cast<const void*>(pair) == reinterpret_cast<const void*>(kPair.GetHost()));
+  });
+}
+
+REX_TEST_CASE("REX_GUEST_PTR and REX_GUEST_LOAD give null and the fallback with no title loaded",
+              "[kernel][guest_global]") {
+  const Pair sentinel{};
+  const Pair* pointer = &sentinel;
+  u32 loaded = 0;
+  std::thread host([&] {
+    pointer = REX_GUEST_PTR(const Pair, kRegion + 0x20);
+    loaded = REX_GUEST_LOAD(u32, kRegion + 0x10, 7);
+  });
+  host.join();
+  CHECK(pointer == nullptr);
+  CHECK(loaded == 7);
 }

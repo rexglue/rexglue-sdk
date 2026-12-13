@@ -14,51 +14,27 @@
 #include <span>
 #include <string_view>
 
+#include <rex/filesystem/file_system_factory.h>
 #include <rex/kernel/module.h>
 #include <rex/kernel/object/notification_broadcaster.h>
 #include <rex/kernel/object/object_table.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/kernel_settings.h>
+#include <rex/logging/logger.h>
 #include <rex/module.h>
 #include <rex/settings_registry.h>
+#include <rex/xam/language.h>
+#include <rex/xam/title_lifecycle.h>
 
+#include "base/core_unload.h"
 #include "kernel/kernel_control.h"
-
-namespace rex {
-class ILogger;
-class ISettingsRegistry;
-namespace filesystem {
-class IFileSystemFactory;
-}  // namespace filesystem
-namespace hid {
-class IInputSystem;
-}  // namespace hid
-namespace apu {
-class IAudioSystem;
-}  // namespace apu
-namespace gpu {
-class IGraphicsSystem;
-}  // namespace gpu
-namespace ui {
-class IUISystem;
-}  // namespace ui
-namespace xam {
-class IXAMLanguage;
-class IXAMTitleLifecycle;
-class IXAMTitleServices;
-}  // namespace xam
-}  // namespace rex
 
 namespace rex::kernel {
 
-/** The services the kernel module connected to. A service its module does not provide is null. */
+/** The services the kernel module connected to. Each is set while the module is connected. */
 struct KernelServices {
   filesystem::IFileSystemFactory* file_system = nullptr;
-  hid::IInputSystem* input = nullptr;
-  apu::IAudioSystem* audio = nullptr;
-  gpu::IGraphicsSystem* graphics = nullptr;
-  ui::IUISystem* ui = nullptr;
   xam::IXAMLanguage* language = nullptr;
   xam::IXAMTitleLifecycle* xam = nullptr;
   xam::IXAMTitleServices* managers = nullptr;
@@ -71,20 +47,26 @@ struct KernelServices {
 const KernelServices* GetKernelServices();
 
 /** The kernel module. The program registers one with the app or loads it from rexkernel. */
-class KernelModule final : public IModule, public IKernelControl {
+class KernelModule final : public Module, public IKernelControl, public ICoreUnload {
  public:
-  REX_MODULE_SERVES(::rex::kernel::IKernelControl, ::rex::kernel::IObjectTable,
-                    ::rex::kernel::IThreadRegistry, ::rex::kernel::IModuleRegistry,
-                    ::rex::kernel::INotificationBroadcaster, ::rex::kernel::IOverlappedDispatcher)
+  REX_MODULE_NAME("rexkernel")
+  REX_NEEDS(ISettingsRegistry, ILogger, ::rex::filesystem::IFileSystemFactory,
+            ::rex::xam::IXAMLanguage, ::rex::xam::IXAMTitleLifecycle, ::rex::xam::IXAMTitleServices)
 
-  std::string_view GetName() const override;
-  std::span<const InterfaceType> GetRequiredInterfaces() const override;
+  std::span<const InterfaceType> GetServedInterfaces() const override;
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
   IInterface* QueryInterface(std::string_view name, u32 version) override;
   void SetControls(IInterfaceFactory& controls) override;
+
+  /**
+   * Unloads the loaded title before the modules stop.
+   *
+   * @param reload True to unload with TitleUnloadReason::kReload, false for kAppStop.
+   */
+  void OnModulesStop(bool reload) override;
 
  private:
   Result<void> RegisterSettings();

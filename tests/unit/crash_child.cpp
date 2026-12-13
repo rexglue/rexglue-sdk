@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -35,6 +36,7 @@
 #include <rex/platform/process.h>
 #include <rex/ppc/seh.h>
 #include <rex/ppc/hook.h>
+#include <rex/ppc/image.h>
 #include <rex/ppc/recompiled_code.h>
 #include <rex/ppc/stack.h>
 #include <rex/kernel/heap.h>
@@ -270,6 +272,35 @@ int RunStackPushEmptyBytes() {
   return 0;
 }
 
+/** Stands for the unbound call function that codegen writes, which tail calls the report. */
+void CrashChildUnbound(PPCContext& ctx, u8* base) {
+  REX_MUSTTAIL return rex::ppc::ReportUnboundCall(ctx, base);
+}
+
+/** Stands for the host function that a slot call comes from. The barrier prevents a tail call. */
+__attribute__((noinline)) void CrashChildUnboundCaller(PPCContext& ctx, u8* base) {
+  CrashChildUnbound(ctx, base);
+  asm volatile("" ::: "memory");
+}
+
+int RunUnboundCall() {
+  PPCContext ctx{};
+  ctx.lr = 0x82000234;
+  std::printf("caller 0x%llx\n", static_cast<unsigned long long>(
+                                     reinterpret_cast<std::uintptr_t>(&CrashChildUnboundCaller)));
+  std::fflush(stdout);
+  CrashChildUnboundCaller(ctx, nullptr);
+  return 0;
+}
+
+rex::ppc::NamedAddress g_unread_address{0, "kUnreadCounter"};
+
+int RunUnreadAddress() {
+  const u32 address = rex::ppc::AddressOf(g_unread_address);
+  std::printf("read %08X\n", address);
+  return 0;
+}
+
 int RunDetourSkipsOriginal() {
   PPCContext ctx{};
   ctx.r1.u32 = 0x800;
@@ -315,36 +346,28 @@ using rex::test::crash_child::IVersioned;
 
 constexpr rex::u32 kNewerVersion = IVersioned::kInterface.version + 1;
 
-class VersionedModule final : public rex::IModule, public IVersioned {
+class VersionedModule final : public rex::Module, public IVersioned {
  public:
-  REX_MODULE_SERVES(IVersioned)
+  REX_MODULE_NAME("versioned")
+  REX_SERVES(IVersioned)
 
-  std::string_view GetName() const override { return "versioned"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<IVersioned>(*this, name, version);
-  }
   int GetValue() const override { return 1; }
 };
 
-class NewerUserModule final : public rex::IModule {
+class NewerUserModule final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "newer_user"; }
+  REX_MODULE_NAME("newer_user")
+
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     factory_ = &factory;
     return {};
   }
-  void Disconnect() override {}
   rex::Result<void> Init() override {
     if (!factory_->Find(IVersioned::kInterface.name, kNewerVersion)) {
       std::puts("module lookup returned null");
     }
     return {};
   }
-  void Shutdown() override {}
 
  private:
   rex::IInterfaceFactory* factory_ = nullptr;
@@ -454,6 +477,10 @@ int Run(std::string_view mode) {
     return RunStackPushPastLimit();
   } else if (mode == "stack-push-empty-bytes") {
     return RunStackPushEmptyBytes();
+  } else if (mode == "unbound-call") {
+    return RunUnboundCall();
+  } else if (mode == "unread-address") {
+    return RunUnreadAddress();
   } else if (mode == "detour-skips-original") {
     return RunDetourSkipsOriginal();
   } else if (mode == "detour-leaves-frame-open") {

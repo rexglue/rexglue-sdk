@@ -32,6 +32,7 @@ class ProcessLoggerControl final : public ILoggerControl {
   void ApplySettled() override;
   [[nodiscard]] Result<void> OpenFile(const std::filesystem::path& log_root,
                                       std::string_view app_name) override;
+  [[nodiscard]] bool IsFileOpen() const override;
   void EndSession() override;
 };
 

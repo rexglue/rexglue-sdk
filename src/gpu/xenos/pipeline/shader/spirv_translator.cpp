@@ -2790,7 +2790,7 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
   }
 
   if (edram_fragment_shader_interlock_ && FSIIsDepthStencilEarly()) {
-    spv::Id msaa_samples = LoadMSAASamplesFromFlags();
+    spv::Id msaa_samples = FSIMSAASamples();
     FSILoadSampleMask(msaa_samples);
     FSILoadEDRAMOffsets(msaa_samples);
     builder_->createNoResultOp(spv::OpBeginInvocationInterlockEXT);

@@ -37,6 +37,7 @@
 #include <rex/string/text.h>
 #include "gpu/xenos/host/d3d12/d3d12_provider.h"
 #include "gpu/xenos/host/d3d12/d3d12_objects.h"
+#include <rex/platform/perf.h>
 
 namespace rex::gpu::d3d12 {
 
@@ -867,6 +868,9 @@ bool D3D12RenderTargetCache::Initialize() {
   }
 
   InitializeCommon();
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  rex::platform::SetRunInfo("render_path", path_ == Path::kPixelShaderInterlock ? "rov" : "rtv");
+#endif
 
   return true;
 }
@@ -971,6 +975,7 @@ void D3D12RenderTargetCache::BeginSubmission() {
 bool D3D12RenderTargetCache::Update(bool is_rasterization_done,
                                     xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                     u32 normalized_color_mask, const Shader& vertex_shader) {
+  REX_PROFILE_SCOPE("gpu");
   if (!RenderTargetCache::Update(is_rasterization_done, normalized_depth_control,
                                  normalized_color_mask, vertex_shader)) {
     return false;
@@ -1068,6 +1073,7 @@ void D3D12RenderTargetCache::WriteEDRAMUintPow2UAVDescriptor(D3D12_CPU_DESCRIPTO
 bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory& shared_memory,
                                      D3D12TextureCache& texture_cache, u32& written_address_out,
                                      u32& written_length_out) {
+  REX_PROFILE_SCOPE("gpu");
   written_address_out = 0;
   written_length_out = 0;
 
@@ -1437,6 +1443,7 @@ DXGI_FORMAT D3D12RenderTargetCache::GetDepthSRVStencilDXGIFormat(
 
 std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateRenderTarget(
     RenderTargetKey key) {
+  REX_PROFILE_SCOPE("gpu");
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
 
   D3D12_RESOURCE_DESC resource_desc;
@@ -1570,9 +1577,47 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
   }
   device->CreateShaderResourceView(resource.Get(), &srv_desc, descriptor_srv.GetHandle());
 
-  return std::make_unique<D3D12RenderTarget>(
+  auto render_target = std::make_unique<D3D12RenderTarget>(
       key, resource.Get(), std::move(descriptor_draw), std::move(descriptor_load_separate),
       std::move(descriptor_srv), std::move(descriptor_srv_stencil), resource_state);
+  render_target->SetHostMemoryUsage(
+      device->GetResourceAllocationInfo(0, 1, &resource_desc).SizeInBytes);
+  return render_target;
+}
+
+u64 D3D12RenderTargetCache::GetRenderTargetUseFrame() const {
+  return command_processor_.GetCurrentFrame();
+}
+
+void D3D12RenderTargetCache::RenderTargetReused(RenderTarget& render_target,
+                                                [[maybe_unused]] RenderTargetKey old_key) {
+  auto& d3d12_rt = static_cast<D3D12RenderTarget&>(render_target);
+  RenderTargetKey key = d3d12_rt.GetKey();
+  {
+    std::u16string resource_name = rex::string::ToUTF16(key.GetDebugName());
+    d3d12_rt.GetResource()->SetName(reinterpret_cast<LPCWSTR>(resource_name.c_str()));
+  }
+  // It may still be bound to the command list under the old key.
+  InvalidateCommandListRenderTargets();
+  // Zeroed like a new render target.
+  DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
+  if (key.is_depth) {
+    command_processor_.PushTransitionBarrier(
+        d3d12_rt.GetResource(), d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_DEPTH_WRITE),
+        D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    command_processor_.SubmitBarriers();
+    command_list.D3DClearDepthStencilView(d3d12_rt.GetDescriptorDraw().GetHandle(),
+                                          D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.0f,
+                                          0, 0, nullptr);
+  } else {
+    command_processor_.PushTransitionBarrier(
+        d3d12_rt.GetResource(), d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_RENDER_TARGET),
+        D3D12_RESOURCE_STATE_RENDER_TARGET);
+    command_processor_.SubmitBarriers();
+    static constexpr FLOAT kZero[4] = {};
+    command_list.D3DClearRenderTargetView(d3d12_rt.GetDescriptorDraw().GetHandle(), kZero, 0,
+                                          nullptr);
+  }
 }
 
 bool D3D12RenderTargetCache::IsHostDepthEncodingDifferent(
@@ -3307,6 +3352,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
     const std::vector<Transfer>* render_target_transfers,
     const u64* render_target_resolve_clear_values,
     const Transfer::Rectangle* resolve_clear_rectangle) {
+  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();
@@ -4770,6 +4816,7 @@ bool D3D12RenderTargetCache::TryResolveCopyDirectly(const draw_state::ResolveReq
 
 bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_length_used,
                                                u32 dump_rows, u32 dump_pitch) {
+  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   GetResolveCopyRectanglesToDump(dump_base, dump_row_length_used, dump_rows, dump_pitch,

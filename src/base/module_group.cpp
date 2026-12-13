@@ -1,9 +1,16 @@
 #include "base/module_group.h"
 
 #include <algorithm>
+#include <array>
 #include <format>
+#include <atomic>
 #include <functional>
+#include <mutex>
+#include <shared_mutex>
 #include <span>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <rex/platform/dynlib.h>
 #include <rex/platform/file.h>
@@ -31,8 +38,13 @@ struct Entry {
   /** The build the library reports, or empty when the library reports none. */
   std::string build;
   std::unique_ptr<IInterfaceFactory> factory;
-  bool connected = false;
-  bool inited = false;
+  std::atomic<bool> connected = false;
+  std::atomic<bool> inited = false;
+  /**
+   * True for an entry added to a group that is running, from the add until its Init returns Ok.
+   * Lookups of other modules skip such an entry.
+   */
+  std::atomic<bool> hidden = false;
 };
 
 struct Served {
@@ -74,15 +86,82 @@ IInterface* Ask(Entry& entry, const InterfaceType& listed) {
   return entry.module->QueryInterface(listed.name, listed.version);
 }
 
+/**
+ * A need of a module waiting for Connect on another waiting module, which serves the interface or
+ * has the name the module starts after.
+ */
+struct Wait {
+  size_t server;           /**< The position of the other module among the waiting modules. */
+  InterfaceType type;      /**< The interface, with a null name for a wait on a module name. */
+  std::string_view module; /**< The module name the module starts after, empty for an interface. */
+  bool required; /**< True for a required interface, false for one the module inits after. */
+};
+
+/**
+ * Returns the message for a cycle among the waiting modules that have no place. Each of those
+ * modules waits on another. The message gives each module of the cycle and the interface it waits
+ * on.
+ *
+ * @param labels The labels of the waiting modules.
+ * @param waits The needs of each waiting module that another waiting module serves.
+ * @param placed True for each waiting module that has a place.
+ */
+std::string CycleText(std::span<const std::string> labels, std::span<const std::vector<Wait>> waits,
+                      const std::vector<bool>& placed) {
+  constexpr size_t kUnseen = static_cast<size_t>(-1);
+  size_t current = static_cast<size_t>(std::ranges::find(placed, false) - placed.begin());
+  std::vector<size_t> seen_at(labels.size(), kUnseen);
+  std::vector<size_t> path;
+  std::vector<const Wait*> steps;
+  while (seen_at[current] == kUnseen) {
+    seen_at[current] = path.size();
+    const Wait* wait = &*std::ranges::find_if(
+        waits[current], [&](const Wait& candidate) { return !placed[candidate.server]; });
+    path.push_back(current);
+    steps.push_back(wait);
+    current = wait->server;
+  }
+  const size_t first = seen_at[current];
+  std::string names;
+  std::string needs;
+  for (size_t i = first; i < path.size(); ++i) {
+    names += std::format("{}'{}'", i == first ? "" : ", ", labels[path[i]]);
+    const Wait& step = *steps[i];
+    if (!step.module.empty()) {
+      needs += std::format(", '{}' starts after module '{}'", labels[path[i]], step.module);
+    } else if (step.required) {
+      needs += std::format(", '{}' needs {} version {} from '{}'", labels[path[i]], step.type.name,
+                           step.type.version, labels[step.server]);
+    } else {
+      needs += std::format(", '{}' starts after '{}' for {} version {}", labels[path[i]],
+                           labels[step.server], step.type.name, step.type.version);
+    }
+  }
+  return std::format("the needs of modules {} form a cycle{}", names, needs);
+}
+
 }  // namespace
 
 struct ModuleGroup::State {
+  /**
+   * Guards entries, served and private_types. A lookup takes it shared. A change to a list and
+   * RebuildPrivate take it exclusive and release it before any Connect, Init, Shutdown,
+   * Disconnect or observer call, which look up interfaces themselves. The destructor takes no
+   * lock. No lookup may overlap it. QueryInterface and ReXCreateInterface run under the shared
+   * lock.
+   */
+  mutable std::shared_mutex mutex;
   std::vector<std::unique_ptr<Entry>> entries;
   std::vector<Served> served;
   std::function<void(IModule&, bool)> observer;
   std::unique_ptr<IInterfaceFactory> private_factory;
   bool connected = false;
   bool inited = false;
+  /** The number of core modules. A failed Connect or Init leaves the entries before it. */
+  size_t core = 0;
+
+  /** Hides an entry that joins a running group. Call under the exclusive lock. */
+  void HideIfRunning(Entry& entry) const { entry.hidden = connected && inited; }
 
   void StopEntry(Entry& entry) const {
     if (observer) {
@@ -245,10 +324,16 @@ struct ModuleGroup::State {
         VersionsText(others), BuildsText(Builds()));
   }
 
-  /** Calls visit for the first limit entries in list order. Stops when visit returns true. */
+  /**
+   * Calls visit for each connected entry among the first limit entries in list order. Stops when
+   * visit returns true.
+   */
   auto EachBefore(size_t limit) const {
     return [this, limit](auto&& visit) {
       for (size_t i = 0; i < limit && i < entries.size(); ++i) {
+        if (entries[i]->hidden || !entries[i]->connected) {
+          continue;
+        }
         if (visit(*entries[i])) {
           return;
         }
@@ -269,7 +354,7 @@ struct ModuleGroup::State {
           }
           continue;
         }
-        if (open && !other->connected) {
+        if (other->hidden || (open && !other->connected)) {
           continue;
         }
         if (visit(*other)) {
@@ -296,37 +381,43 @@ struct ModuleGroup::State {
     return found;
   }
 
-  void ShutdownAll() {
-    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
-      if ((*it)->inited) {
-        StopEntry(**it);
+  void ShutdownFrom(size_t first) {
+    for (size_t i = entries.size(); i-- > first;) {
+      if (entries[i]->inited) {
+        StopEntry(*entries[i]);
       }
     }
     inited = false;
   }
 
-  void DisconnectAll() {
-    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
-      if ((*it)->connected) {
-        (*it)->module->Disconnect();
-        (*it)->connected = false;
+  void DisconnectFrom(size_t first) {
+    for (size_t i = entries.size(); i-- > first;) {
+      if (entries[i]->connected) {
+        entries[i]->module->Disconnect();
+        entries[i]->connected = false;
       }
     }
     connected = false;
   }
+
+  void ShutdownAll() { ShutdownFrom(0); }
+
+  void DisconnectAll() { DisconnectFrom(0); }
 
   class Prefix final : public IInterfaceFactory {
    public:
     Prefix(State& state, const Entry& self) : state_(state), self_(self) {}
     void Open() { open_ = true; }
     IInterface* Find(std::string_view name, u32 version) override {
-      IInterface* found = Search(name, version);
+      std::shared_lock lock(state_.mutex);
+      IInterface* found = SearchLocked(name, version);
       if (!found && !state_.IsPrivate(name, version)) {
-        state_.StopOnVersionMiss(OtherVersions(name, version), name, version, &self_);
+        state_.StopOnVersionMiss(OtherVersionsLocked(name, version), name, version, &self_);
       }
       return found;
     }
     std::vector<IInterface*> FindAll(std::string_view name, u32 version) override {
+      std::shared_lock lock(state_.mutex);
       if (state_.IsPrivate(name, version)) {
         return {};
       }
@@ -341,21 +432,31 @@ struct ModuleGroup::State {
 
     /** Finds as Find does, and returns null for a name served only at other versions. */
     IInterface* Search(std::string_view name, u32 version) {
+      std::shared_lock lock(state_.mutex);
+      return SearchLocked(name, version);
+    }
+
+    /** Returns the other versions at which the host and the visible modules serve the name. */
+    std::vector<u32> OtherVersions(std::string_view name, u32 version) const {
+      std::shared_lock lock(state_.mutex);
+      return OtherVersionsLocked(name, version);
+    }
+
+   private:
+    IInterface* SearchLocked(std::string_view name, u32 version) {
       if (state_.IsPrivate(name, version)) {
         return nullptr;
       }
       return state_.FindFor(self_, open_, name, version);
     }
 
-    /** Returns the other versions at which the host and the visible modules serve the name. */
-    std::vector<u32> OtherVersions(std::string_view name, u32 version) const {
+    std::vector<u32> OtherVersionsLocked(std::string_view name, u32 version) const {
       return state_.OtherVersions(name, version, true, false, state_.EachVisible(self_, open_));
     }
 
-   private:
     State& state_;
     const Entry& self_;
-    bool open_ = false;
+    std::atomic<bool> open_ = false;
   };
 
   IInterface* FindFor(const Entry& self, bool open, std::string_view name, u32 version) {
@@ -404,12 +505,47 @@ struct ModuleGroup::State {
     return message + "\nbuilds: " + BuildsText(builds);
   }
 
+  /** True when a connected module that no lookup skips has the name. */
+  bool IsModuleConnected(std::string_view name) const {
+    return std::ranges::any_of(entries, [&](const std::unique_ptr<Entry>& entry) {
+      return entry->connected && !entry->hidden && entry->label == name;
+    });
+  }
+
+  /**
+   * Checks a name the entry starts after against the connected modules.
+   *
+   * @param entry The module that starts after the name.
+   * @param name A name no other waiting module has.
+   * @return Success when a connected module has the name, or an error that names a module that
+   *         starts after itself or a name no connected module has.
+   */
+  Result<void> CheckAfterConnected(const Entry& entry, std::string_view name) const {
+    if (IsModuleConnected(name)) {
+      return Ok();
+    }
+    if (name == entry.label) {
+      return Err(ErrorCategory::kModule,
+                 WithBuilds(std::format("module '{}' starts after itself", entry.label)));
+    }
+    return Err(ErrorCategory::kModule,
+               WithBuilds(std::format("module '{}' starts after module '{}', and no module '{}' "
+                                      "is connected",
+                                      entry.label, name, name)));
+  }
+
   Result<void> ConnectEntry(size_t index) {
     Entry& entry = *entries[index];
+    const ModuleNeeds needs = entry.module->GetNeeds();
+    for (std::string_view name : needs.after_modules) {
+      if (auto found = CheckAfterConnected(entry, name); !found) {
+        return found;
+      }
+    }
     auto prefix_owner = std::make_unique<Prefix>(*this, entry);
     Prefix& prefix = *prefix_owner;
     entry.factory = std::move(prefix_owner);
-    for (const InterfaceType& required : entry.module->GetRequiredInterfaces()) {
+    for (const InterfaceType& required : needs.required) {
       if (prefix.Search(required.name, required.version)) {
         continue;
       }
@@ -440,20 +576,154 @@ struct ModuleGroup::State {
                                         started.error().message)));
     }
     entry.inited = true;
+    entry.hidden = false;
     if (observer) {
       observer(*entry.module, true);
     }
     return Ok();
   }
 
+  /** True when the host or a connected module serves the type. */
+  bool ServedBeforeBatch(const InterfaceType& type) const {
+    const auto matches = [&](const InterfaceType& served_type) {
+      return Matches(served_type, type.name, type.version);
+    };
+    if (std::ranges::any_of(served, [&](const Served& host) { return matches(host.type); })) {
+      return true;
+    }
+    return std::ranges::any_of(entries, [&](const std::unique_ptr<Entry>& entry) {
+      return entry->connected && !entry->hidden && std::ranges::any_of(entry->types, matches);
+    });
+  }
+
+  /**
+   * Returns the positions among the waiting modules of those other than the user that list the
+   * type, at its version when exact is true and at any version otherwise.
+   *
+   * @param slots The list positions of the waiting modules.
+   * @param user The position of the needing module among the waiting modules.
+   * @param type The needed interface.
+   * @param exact True to match the version too.
+   */
+  std::vector<size_t> FindWaitingServers(std::span<const size_t> slots, size_t user,
+                                         const InterfaceType& type, bool exact) const {
+    std::vector<size_t> found;
+    for (size_t server = 0; server < slots.size(); ++server) {
+      if (server == user) {
+        continue;
+      }
+      const bool lists =
+          std::ranges::any_of(entries[slots[server]]->types, [&](const InterfaceType& listed) {
+            return exact ? Matches(listed, type.name, type.version)
+                         : std::string_view(listed.name) == type.name;
+          });
+      if (lists) {
+        found.push_back(server);
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Orders the modules that wait for Connect by their needs. A module goes after every waiting
+   * module that serves an interface it needs, unless the host or a connected module serves that
+   * interface. When no waiting module serves the version it needs, the module goes after every
+   * waiting module that serves the name at another version. A module goes after every other
+   * waiting module with a name it starts after. When no other waiting module has that name, a
+   * connected module must have it. Among the modules whose needs are met, the earliest added goes
+   * first.
+   *
+   * @return Success, or an error that lists the modules of a cycle and the need of each step, that
+   *         names a module that starts after itself, or that names a module no module has.
+   */
+  Result<void> SortPending() {
+    std::vector<size_t> slots;
+    for (size_t i = 0; i < entries.size(); ++i) {
+      if (!entries[i]->connected) {
+        slots.push_back(i);
+      }
+    }
+    const size_t count = slots.size();
+    std::vector<std::vector<Wait>> waits(count);
+    for (size_t user = 0; user < count; ++user) {
+      const ModuleNeeds needs = entries[slots[user]]->module->GetNeeds();
+      const std::array<std::pair<std::span<const InterfaceType>, bool>, 2> lists = {
+          {{needs.required, true}, {needs.init_after, false}}};
+      for (const auto& [types, required] : lists) {
+        for (const InterfaceType& type : types) {
+          if (ServedBeforeBatch(type)) {
+            continue;
+          }
+          std::vector<size_t> servers = FindWaitingServers(slots, user, type, true);
+          if (servers.empty()) {
+            servers = FindWaitingServers(slots, user, type, false);
+          }
+          for (size_t server : servers) {
+            waits[user].push_back({server, type, {}, required});
+          }
+        }
+      }
+      for (std::string_view name : needs.after_modules) {
+        const size_t before = waits[user].size();
+        for (size_t server = 0; server < count; ++server) {
+          if (server != user && entries[slots[server]]->label == name) {
+            waits[user].push_back({server, {}, name, false});
+          }
+        }
+        if (waits[user].size() == before) {
+          if (auto found = CheckAfterConnected(*entries[slots[user]], name); !found) {
+            return found;
+          }
+        }
+      }
+    }
+    std::vector<bool> placed(count, false);
+    std::vector<size_t> order;
+    order.reserve(count);
+    while (order.size() < count) {
+      size_t next = count;
+      for (size_t i = 0; i < count && next == count; ++i) {
+        if (!placed[i] &&
+            std::ranges::all_of(waits[i], [&](const Wait& wait) { return placed[wait.server]; })) {
+          next = i;
+        }
+      }
+      if (next == count) {
+        std::vector<std::string> labels;
+        labels.reserve(count);
+        for (size_t slot : slots) {
+          labels.push_back(entries[slot]->label);
+        }
+        return Err(ErrorCategory::kModule, CycleText(labels, waits, placed));
+      }
+      placed[next] = true;
+      order.push_back(next);
+    }
+    std::unique_lock lock(mutex);
+    std::vector<std::unique_ptr<Entry>> sorted;
+    sorted.reserve(count);
+    for (size_t index : order) {
+      sorted.push_back(std::move(entries[slots[index]]));
+    }
+    for (size_t i = 0; i < count; ++i) {
+      entries[slots[i]] = std::move(sorted[i]);
+    }
+    return Ok();
+  }
+
   Result<void> ConnectPending() {
+    if (auto sorted = SortPending(); !sorted) {
+      ShutdownFrom(core);
+      DisconnectFrom(core);
+      return sorted;
+    }
     for (size_t i = 0; i < entries.size(); ++i) {
       if (entries[i]->connected) {
         continue;
       }
       if (auto connected_entry = ConnectEntry(i); !connected_entry) {
-        ShutdownAll();
-        DisconnectAll();
+        ShutdownFrom(core);
+        DisconnectFrom(core);
         return connected_entry;
       }
     }
@@ -467,8 +737,8 @@ struct ModuleGroup::State {
         continue;
       }
       if (auto started = InitEntry(i); !started) {
-        ShutdownAll();
-        DisconnectAll();
+        ShutdownFrom(core);
+        DisconnectFrom(core);
         return started;
       }
     }
@@ -495,10 +765,17 @@ struct ModuleGroup::State {
           entry.connected = false;
         }
       }
-      entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(first), entries.end());
+      {
+        std::unique_lock lock(mutex);
+        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(first), entries.end());
+        RebuildPrivate();
+      }
       ::rex::detail::ForgetAppInterfaces();
       return failure;
     };
+    if (Result<void> sorted = SortPending(); !sorted) {
+      return fail(std::move(sorted));
+    }
     for (size_t i = first; i < last; ++i) {
       if (Result<void> connected_entry = ConnectEntry(i); !connected_entry) {
         return fail(std::move(connected_entry));
@@ -526,7 +803,11 @@ struct ModuleGroup::State {
       if (entries[index]->connected) {
         entries[index]->module->Disconnect();
       }
-      entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(index));
+      {
+        std::unique_lock lock(mutex);
+        entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(index));
+        RebuildPrivate();
+      }
       ::rex::detail::ForgetAppInterfaces();
     }
     return result;
@@ -557,9 +838,11 @@ ModuleGroup::ModuleGroup() : state_(std::make_unique<State>()) {
   State* state = state_.get();
   state_->private_factory = std::make_unique<PrivateFactory>(
       [state](std::string_view name, u32 version) {
+        std::shared_lock lock(state->mutex);
         return state->FindBefore(state->entries.size(), name, version, true);
       },
       [state](std::string_view name, u32 version) {
+        std::shared_lock lock(state->mutex);
         return state->FindAllEntries(name, version, true);
       });
   state_->served.push_back({&REX_SETTINGS(), ISettingsRegistry::kInterface});
@@ -579,6 +862,7 @@ ModuleGroup::~ModuleGroup() {
 }
 
 void ModuleGroup::Serve(IInterface& iface, InterfaceType type) {
+  std::unique_lock lock(state_->mutex);
   state_->served.push_back({&iface, type});
   state_->RebuildPrivate();
 }
@@ -588,38 +872,72 @@ Result<void> ModuleGroup::Add(IModule& module) {
   entry->module = &module;
   entry->types = detail::ListServedInterfaces(module);
   entry->label = std::string(module.GetName());
-  state_->entries.push_back(std::move(entry));
-  state_->RebuildPrivate();
-  Result<void> settled = state_->Settle(state_->entries.size() - 1);
-  state_->RebuildPrivate();
-  return settled;
+  size_t index = 0;
+  {
+    std::unique_lock lock(state_->mutex);
+    state_->HideIfRunning(*entry);
+    state_->entries.push_back(std::move(entry));
+    state_->RebuildPrivate();
+    index = state_->entries.size() - 1;
+  }
+  return state_->Settle(index);
 }
 
 Result<void> ModuleGroup::Add(std::span<IModule* const> modules) {
-  const size_t first = state_->entries.size();
-  for (IModule* module : modules) {
-    auto entry = std::make_unique<Entry>();
-    entry->module = module;
-    entry->types = detail::ListServedInterfaces(*module);
-    entry->label = std::string(module->GetName());
-    state_->entries.push_back(std::move(entry));
+  size_t first = 0;
+  {
+    std::unique_lock lock(state_->mutex);
+    first = state_->entries.size();
+    for (IModule* module : modules) {
+      auto entry = std::make_unique<Entry>();
+      entry->module = module;
+      entry->types = detail::ListServedInterfaces(*module);
+      entry->label = std::string(module->GetName());
+      state_->entries.push_back(std::move(entry));
+    }
+    state_->RebuildPrivate();
   }
-  state_->RebuildPrivate();
-  Result<void> settled = state_->SettleBatch(first);
-  state_->RebuildPrivate();
-  return settled;
+  return state_->SettleBatch(first);
 }
 
-size_t ModuleGroup::Mark() const {
+size_t ModuleGroup::GetModuleCount() const {
   return state_->entries.size();
 }
 
-void ModuleGroup::ShutdownAfter(size_t mark) {
-  for (size_t i = state_->entries.size(); i-- > mark;) {
-    Entry& entry = *state_->entries[i];
-    if (entry.inited) {
-      state_->StopEntry(entry);
+Result<void> ModuleGroup::ConnectCore() {
+  State& state = *state_;
+  if (auto connected = state.ConnectPending(); !connected) {
+    return connected;
+  }
+  state.core = state.entries.size();
+  state.ShutdownFrom(state.core);
+  state.DisconnectFrom(state.core);
+  return Ok();
+}
+
+void ModuleGroup::UnloadToCore(const std::function<void()>& stopped) {
+  State& state = *state_;
+  state.ShutdownFrom(state.core);
+  state.DisconnectFrom(state.core);
+  if (stopped) {
+    stopped();
+  }
+}
+
+void ModuleGroup::RemoveUnloaded() {
+  State& state = *state_;
+  std::vector<std::unique_ptr<Entry>> removed;
+  {
+    std::unique_lock lock(state.mutex);
+    while (state.entries.size() > state.core) {
+      removed.push_back(std::move(state.entries.back()));
+      state.entries.pop_back();
     }
+    state.RebuildPrivate();
+  }
+  ::rex::detail::ForgetAppInterfaces();
+  for (std::unique_ptr<Entry>& entry : removed) {
+    entry.reset();
   }
 }
 
@@ -694,14 +1012,25 @@ Result<void> ModuleGroup::Load(std::string_view module_name) {
                    std::format("module '{}' returned no {}", module_name, IModule::kInterface.name),
                    entry.get()));
   }
+  if (entry->module->GetName() != module_name) {
+    return Err(
+        ErrorCategory::kModule,
+        state_->WithBuilds(std::format("library '{}' serves module '{}', the names must match",
+                                       module_name, entry->module->GetName()),
+                           entry.get()));
+  }
   REXLOG_INFO(
       "module '{}' loaded from '{}', SDK build {}", module_name, rex::string::PathToUTF8(file),
       entry->build.empty() ? std::string_view("unknown build") : std::string_view(entry->build));
-  state_->entries.push_back(std::move(entry));
-  state_->RebuildPrivate();
-  Result<void> settled = state_->Settle(state_->entries.size() - 1);
-  state_->RebuildPrivate();
-  return settled;
+  size_t index = 0;
+  {
+    std::unique_lock lock(state_->mutex);
+    state_->HideIfRunning(*entry);
+    state_->entries.push_back(std::move(entry));
+    state_->RebuildPrivate();
+    index = state_->entries.size() - 1;
+  }
+  return state_->Settle(index);
 }
 
 Result<void> ModuleGroup::Connect() {
@@ -719,6 +1048,7 @@ void ModuleGroup::Shutdown() {
 void ModuleGroup::Disconnect() {
   state_->ShutdownAll();
   state_->DisconnectAll();
+  state_->core = 0;
 }
 
 IInterfaceFactory& ModuleGroup::GetPrivateFactory() {
@@ -726,10 +1056,12 @@ IInterfaceFactory& ModuleGroup::GetPrivateFactory() {
 }
 
 IInterface* ModuleGroup::Find(std::string_view name, u32 version) {
+  std::shared_lock lock(state_->mutex);
   return state_->FindBefore(state_->entries.size(), name, version, false);
 }
 
 std::vector<IInterface*> ModuleGroup::FindAll(std::string_view name, u32 version) {
+  std::shared_lock lock(state_->mutex);
   if (state_->IsPrivate(name, version)) {
     return {};
   }

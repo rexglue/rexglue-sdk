@@ -157,6 +157,10 @@ void UISystem::PostTask(MoveOnlyFunction<void()> fn) {
 }
 
 bool UISystem::RunSynchronous(MoveOnlyFunction<void()> fn) {
+  return RunSynchronousUnless(std::move(fn), nullptr);
+}
+
+bool UISystem::RunSynchronousUnless(MoveOnlyFunction<void()> fn, const std::atomic<bool>* refuse) {
   if (rex::detail::IsInSettingChange()) {
     REXUI_ERROR("RunSynchronous refused, the thread runs a setting change function");
     platform::detail::PushRankChecked(platform::LockRank::kLeaf);
@@ -173,21 +177,25 @@ bool UISystem::RunSynchronous(MoveOnlyFunction<void()> fn) {
     fn();
     return true;
   }
-  struct Shared {
-    std::mutex mutex;
-    std::condition_variable done_cv;
-    bool done = false;
-    MoveOnlyFunction<void()> fn;
-  };
-  auto shared = std::make_shared<Shared>();
+  auto shared = std::make_shared<SyncWait>();
   shared->fn = std::move(fn);
   {
     std::lock_guard lock(s.post_mutex);
-    if (s.stopped.load()) {
+    if (s.stopped.load() || (refuse && refuse->load())) {
       return false;
     }
     ++s.sync_calls;
+    if (refuse) {
+      s.refusable.push_back(shared);
+    }
     s.posts.push_back([shared] {
+      {
+        std::lock_guard lock(shared->mutex);
+        if (shared->cancelled) {
+          return;
+        }
+        shared->running = true;
+      }
       const auto finish = [&shared] {
         {
           std::lock_guard lock(shared->mutex);
@@ -205,16 +213,20 @@ bool UISystem::RunSynchronous(MoveOnlyFunction<void()> fn) {
     });
   }
   s.WakeLoop();
+  bool ran = false;
   {
     std::unique_lock lock(shared->mutex);
-    shared->done_cv.wait(lock, [&] { return shared->done; });
+    shared->done_cv.wait(lock,
+                         [&] { return shared->done || (shared->cancelled && !shared->running); });
+    ran = shared->done;
   }
   {
     std::lock_guard lock(s.post_mutex);
     --s.sync_calls;
+    std::erase(s.refusable, shared);
   }
   s.sync_idle.notify_all();
-  return true;
+  return ran;
 }
 
 bool UISystem::ServePosts(std::chrono::milliseconds timeout) {
@@ -526,24 +538,27 @@ bool UISystem::HasDialogs() const {
 
 void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
   State& s = *state_;
-  if (s.stopping.load() || s.dialog_count.load(std::memory_order_relaxed) == 0) {
+  if (s.stopping.load() || s.title_stopping.load() ||
+      s.dialog_count.load(std::memory_order_relaxed) == 0) {
     return;
   }
   std::lock_guard frame(s.frame_mutex);
   ImDrawData* data = nullptr;
-  (void)RunSynchronous([&s, &data] {
-    if (!s.imgui) {
-      return;
-    }
-    if (!(s.style.palette == s.applied_style.palette) ||
-        !(s.style.metrics == s.applied_style.metrics)) {
-      ui::ApplyDefaultStyle(s.imgui->GetImGuiStyle(), s.style.palette, s.style.metrics);
-      s.applied_style = s.style;
-    }
-    s.imgui->SetDisplay(s.window_width, s.window_height, s.content_scale);
-    data = s.imgui->BuildFrame();
-    s.SyncOverlayBlock();
-  });
+  (void)RunSynchronousUnless(
+      [&s, &data] {
+        if (!s.imgui) {
+          return;
+        }
+        if (!(s.style.palette == s.applied_style.palette) ||
+            !(s.style.metrics == s.applied_style.metrics)) {
+          ui::ApplyDefaultStyle(s.imgui->GetImGuiStyle(), s.style.palette, s.style.metrics);
+          s.applied_style = s.style;
+        }
+        s.imgui->SetDisplay(s.window_width, s.window_height, s.content_scale);
+        data = s.imgui->BuildFrame();
+        s.SyncOverlayBlock();
+      },
+      &s.title_stopping);
   if (data) {
     renderer.RenderOverlays(*data);
   }

@@ -2,7 +2,8 @@
 // DO NOT EDIT - this file is auto-generated
 #pragma once
 
-#include "{{ project }}_pch.h"
+#include "{{ project }}_pch.h"{% if has_variant %}
+#include "{{ project }}_image.h"{% endif %}
 
 
 {% for fn in functions %}DECLARE_REX_FUNC({{ fn.name }});

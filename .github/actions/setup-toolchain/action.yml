@@ -3,7 +3,7 @@ description: Installs the compiler, build tools and system packages that a platf
 
 inputs:
   platform:
-    description: "win-amd64 | mac-amd64 | mac-arm64 | linux-amd64 | linux-arm64"
+    description: "win-amd64 | mac-arm64 | linux-amd64 | linux-arm64"
     required: true
   vulkan-sdk-version:
     description: "Version of the LunarG Vulkan SDK to install on macOS"

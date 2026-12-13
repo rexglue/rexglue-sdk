@@ -109,18 +109,11 @@ std::unique_ptr<rex::IDriver> CreateFake() {
   return std::make_unique<FakeDriver>();
 }
 
-class FakeProvider final : public rex::IModule, public rex::IDriverModule {
+class FakeProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME("fake")
+  REX_SERVES(rex::IDriverModule)
 
-  std::string_view GetName() const override { return "fake"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-  }
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:
@@ -130,16 +123,14 @@ class FakeProvider final : public rex::IModule, public rex::IDriverModule {
 
 /** Looks the audio system up when the modules after it have disconnected, with the factory still
  * set. */
-class RetireProbe final : public rex::IModule {
+class RetireProbe final : public rex::Module {
  public:
-  std::string_view GetName() const override { return "retire_probe"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
+  REX_MODULE_NAME("retire_probe")
+
   void Disconnect() override {
     generation_at_disconnect = rex::detail::GetAppInterfaceGeneration();
     after_retire = REX_INTERFACE(rex::apu::IAudioSystem);
   }
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
 
   rex::apu::IAudioSystem* after_retire = nullptr;
   rex::u64 generation_at_disconnect = 0;
@@ -402,9 +393,18 @@ REX_TEST_CASE("mute ramps over one period and never steps", "[apu]") {
     REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 20; }));
     (void)g_device.Take();
 
+    const rex::u64 underruns = audio.GetStats().underruns;
     REQUIRE(audio.GetSettings().mute.Set(true));
-    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 10; }));
-    const auto blocks = g_device.Take();
+    std::vector<Block> blocks;
+    bool silent = false;
+    REQUIRE(WaitFor([&] {
+      for (Block& block : g_device.Take()) {
+        silent = silent || Peak(block, 6, 0) == 0.0f;
+        blocks.push_back(std::move(block));
+      }
+      return silent;
+    }));
+    REQUIRE(audio.GetStats().underruns == underruns);
 
     size_t ramp = blocks.size();
     for (size_t i = 0; i < blocks.size(); ++i) {
@@ -416,6 +416,7 @@ REX_TEST_CASE("mute ramps over one period and never steps", "[apu]") {
     REQUIRE(ramp < blocks.size());
     const Block& block = blocks[ramp];
     const rex::f32 step = 0.25f / static_cast<rex::f32>(rex::apu::kAudioChannelSamples);
+    CHECK(Near(At(block, 6, 0, 0), 0.25f - step, 1e-4f));
     for (rex::u32 n = 1; n < rex::apu::kAudioChannelSamples; ++n) {
       const rex::f32 delta = At(block, 6, 0, n - 1) - At(block, 6, 0, n);
       CHECK(delta >= -1e-6f);
@@ -442,12 +443,18 @@ REX_TEST_CASE("an unfocused window mutes only when asked", "[apu]") {
     Feeder feeder(audio, *stream, Constant(0.25f));
     REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 20; }));
 
+    const rex::u64 underruns = audio.GetStats().underruns;
     rex::test_ui::DeliverFocus(false);
     app.Pump();
     (void)g_device.Take();
-    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 10; }));
-    auto blocks = g_device.Take();
-    CHECK(Peak(blocks.back(), 6, 0) == 0.0f);
+    bool silent = false;
+    CHECK(WaitFor([&] {
+      for (const Block& block : g_device.Take()) {
+        silent = silent || Peak(block, 6, 0) == 0.0f;
+      }
+      return silent;
+    }));
+    CHECK(audio.GetStats().underruns == underruns);
 
     rex::test_ui::DeliverFocus(true);
     app.Pump();
@@ -650,7 +657,7 @@ REX_TEST_CASE("API serves the audio system only while the app runs", "[apu]") {
   CHECK(REX_INTERFACE(rex::apu::IAudioSystem) == nullptr);
 }
 
-REX_TEST_CASE("API serves the new audio system after the module retires", "[apu]") {
+REX_TEST_CASE("API serves no audio system after its module disconnects", "[apu]") {
   g_device.Reset();
   AudioApp app({{"apu.driver", "none"}});
   REQUIRE(app.Start());
@@ -659,7 +666,7 @@ REX_TEST_CASE("API serves the new audio system after the module retires", "[apu]
   CHECK(first == &app.GetAudio());
   CHECK(REX_INTERFACE(rex::apu::IAudioSystem) == first);
   app.Finish();
-  CHECK(app.probe.after_retire != nullptr);
+  CHECK(app.probe.after_retire == nullptr);
   CHECK(app.probe.generation_at_disconnect > generation);
 }
 

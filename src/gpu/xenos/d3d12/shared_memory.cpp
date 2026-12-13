@@ -18,6 +18,7 @@
 #include "gpu/xenos/d3d12/shared_memory.h"
 #include "gpu/xenos/physical_memory.h"
 #include <rex/logging/log_category.h>
+#include <rex/platform/perf.h>
 #include <rex/math.h>
 #include "gpu/xenos/host/d3d12/d3d12_objects.h"
 
@@ -32,6 +33,7 @@ D3D12SharedMemory::~D3D12SharedMemory() {
 }
 
 bool D3D12SharedMemory::Initialize() {
+  SetExactWriteInvalidation(command_processor_.GetXenosSettings().exact_write_invalidation.Get());
   InitializeCommon();
 
   const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();
@@ -294,6 +296,7 @@ bool D3D12SharedMemory::AllocateSparseHostGPUMemoryRange(u32 offset_allocations,
 }
 
 bool D3D12SharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) {
+  REX_PROFILE_SCOPE("gpu");
   if (upload_page_ranges.empty()) {
     return true;
   }

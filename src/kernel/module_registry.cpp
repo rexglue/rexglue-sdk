@@ -11,6 +11,7 @@
 
 #include "kernel/module_registry.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <mutex>
 #include <ranges>
@@ -484,6 +485,14 @@ Result<X_HANDLE> ModuleRegistry::LoadUserModule(std::string_view raw_name, bool 
               recomp->pe_name, image_info->image_base,
               image_info->image_base + image_info->image_size, xex->GetBaseAddress(),
               xex->GetBaseAddress() + xex->GetImageSize());
+        } else if (std::ranges::any_of(image_info->section_digest,
+                                       [](u8 byte) { return byte != 0; }) &&
+                   image_info->section_digest != xex->GetSectionDigest()) {
+          REXSYS_ERROR(
+              "Recompiled module '{}' was built from another executable, section digest {}, "
+              "XEX {}",
+              recomp->pe_name, ppc::FormatSectionDigest(image_info->section_digest),
+              ppc::FormatSectionDigest(xex->GetSectionDigest()));
         } else if (!StateOf(runtime_).GetFunctionDispatcher()->InitializeFunctionTable(
                        image_info->code_base, image_info->code_size, image_info->image_base,
                        image_info->image_size, /*is_entrypoint=*/false,
@@ -599,12 +608,12 @@ void ModuleRegistry::UnloadUserModule(X_HANDLE module_handle, bool call_entry) {
 
 void ModuleRegistry::RegisterRecompiledModule(const char* pe_name, const char* guest_path,
                                               const char* shared_lib_name) {
-  RecompiledModule info;
+  RecompiledLibrary info;
   info.pe_name = pe_name ? pe_name : "";
   info.guest_path = guest_path ? rex::string::NormalizeGuestPath(guest_path) : "";
   info.shared_lib_name = shared_lib_name ? shared_lib_name : "";
 
-  std::optional<RecompiledModule> duplicate;
+  std::optional<RecompiledLibrary> duplicate;
   {
     std::lock_guard lock(recompiled_mutex_);
     for (const auto& existing : recompiled_modules_) {
@@ -634,7 +643,7 @@ void ModuleRegistry::AddImportCandidate(std::string_view path) {
   import_candidates_.emplace_back(path);
 }
 
-std::optional<ModuleRegistry::RecompiledModule> ModuleRegistry::FindRecompiledModule(
+std::optional<ModuleRegistry::RecompiledLibrary> ModuleRegistry::FindRecompiledModule(
     std::string_view guest_path) {
   std::lock_guard lock(recompiled_mutex_);
   auto normalized = rex::string::NormalizeGuestPath(guest_path);

@@ -20,24 +20,25 @@
 #include <rex/driver_context.h>
 #include <rex/app_info.h>
 #include <rex/logging/log_category.h>
+#include <rex/logging/logger.h>
 #include <rex/module.h>
+#include <rex/settings_registry.h>
 
 #include "apu/audio_system.h"
 
 namespace rex::apu {
 
 /** Serves the audio system, selects its drivers at Init and stops them at Shutdown. */
-class AudioModule final : public IModule {
+class AudioModule final : public Module {
  public:
-  REX_MODULE_SERVES(::rex::apu::IAudioSystem)
+  REX_MODULE_NAME("rexapu")
+  REX_SERVES_FROM(GetOrCreateSystem(), ::rex::apu::IAudioSystem)
+  REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)
 
-  std::string_view GetName() const override { return "rexapu"; }
-  std::span<const InterfaceType> GetRequiredInterfaces() const override;
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
-  IInterface* QueryInterface(std::string_view name, u32 version) override;
 
  private:
   AudioSystem& GetOrCreateSystem();

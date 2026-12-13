@@ -91,6 +91,10 @@ Every program has these settings. Declared by `PerfSettings` in `rexbase`.
 |---|---|---|---|---|
 | `perf.profiler` | `bool` | `false` | init only | Start Tracy at startup. Needs a build with Tracy. |
 | `perf.alloc_stack_depth` | `i32` | `0` |  | Stack frames Tracy captures per allocation. 0 to 32. |
+| `perf.counters_csv` | `path` | `""` | init only | Write the per frame counters CSV to this file while the title runs. Leave it empty to write none. Works in Debug and RelWithDebInfo builds. Never written to the config file. See [Counters CSV](../running-benchmarks.md#counters-csv). |
+| `perf.exit_after_seconds` | `f64` | `0.0` | init only | End the program with exit code 0 this many seconds after the first frame. Leave it at 0 for no limit. 0.0 to 86400.0. Works in Debug and RelWithDebInfo builds. Never written to the config file. |
+| `perf.exit_after_frames` | `u32` | `0` | init only | End the program with exit code 0 after this many frames. Leave it at 0 for no limit. 0 to 100000000. Works in Debug and RelWithDebInfo builds. Never written to the config file. |
+| `perf.gpu_timing` | `bool` | `false` | init only | Measure the GPU busy time of each frame with timestamp queries. Works in Debug and RelWithDebInfo builds. Never written to the config file. See [Counters](../running-benchmarks.md#counters). |
 
 ### apu
 
@@ -238,6 +242,7 @@ Leave these at the default. Change one only to test whether it removes a renderi
 | `gpu.xenos.execute_unclipped_draw_vs_on_cpu` | `bool` | `true` |  | Run the vertex shader of an unclipped draw on the CPU. |
 | `gpu.xenos.execute_unclipped_draw_vs_on_cpu_with_scissor` | `bool` | `false` |  | Run the vertex shader of an unclipped draw on the CPU, with the scissor applied. |
 | `gpu.xenos.clear_memory_page_state` | `bool` | `true` |  | Refresh page valid state from GPU written memory each frame. Turning it off can break coherency. |
+| `gpu.xenos.exact_write_invalidation` | `bool` | `false` | requires restart | Invalidate only the pages a CPU write touches, instead of widening up to the nearest GPU written pages within 64 pages. Fewer texture reloads and uploads, more write faults. |
 | `gpu.xenos.occlusion_query_enable` | `bool` | `true` |  | Handle occlusion queries on the host. |
 | `gpu.xenos.native_2x_msaa` | `bool` | `true` |  | Use native 2x MSAA. |
 | `gpu.xenos.depth_float24_round` | `bool` | `false` |  | Round float24 depth values. |
@@ -283,7 +288,7 @@ Compatibility and debugging switches. Leave these at the default. Change one onl
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `gpu.vulkan.async_skip_incomplete_frames` | `bool` | `true` |  | With async shader compilation, skip frames that used placeholder pipelines. |
+| `gpu.vulkan.async_skip_incomplete_frames` | `bool` | `true` |  | Skip presenting frames that skipped draws whose pipelines were still being created. |
 | `gpu.vulkan.submit_on_primary_buffer_end` | `bool` | `true` |  | Submit the command buffer when a PM4 primary buffer ends. |
 | `gpu.vulkan.dynamic_rendering` | `bool` | `true` |  | Use VK_KHR_dynamic_rendering when supported. |
 | `gpu.vulkan.tessellation_wireframe` | `bool` | `false` |  | Render tessellation as wireframe. |
@@ -394,7 +399,7 @@ These settings exist while the `rexkernel` SDK module is connected. Declared by 
 | `title.game_vfs_overlay` | `path` | `""` | locked in game | Host folder, package or disc image laid over `game:` as a VFS overlay. Its files win over the game source. When empty, there is no VFS overlay. |
 | `title.game_vfs_write_overlay` | `path` | `""` | locked in game | Host folder that keeps the writes to a package or disc image `game:`. When empty, the writes go to a scratch folder that is emptied at exit. |
 | `title.game_writable` | `bool` | `false` | locked in game | Let a folder `game:` take writes in place instead of being read only. |
-| `title.update_root` | `path` | `""` | locked in game | Title update files as a folder, a package or a disc image. When empty, there is no title update. |
+| `title.update_root` | `path` | `""` | locked in game | Folder, package or disc image mounted as `update:`. When empty, there is no `update:` mount. The title update patch of the executable is read beside the executable, not from this mount (see [Load](../runtime/lifecycle.md#load)). |
 | `title.metadata_root` | `path` | `""` | locked in game | Achievement icons and other metadata. When empty, the runtime searches near `title.game_root`. |
 | `title.entry` | `string` | `"default.xex"` | locked in game | Executable under `game:` that `TitleRuntime::Load` loads. When empty, `Load` loads no executable. |
 | `title.imports` | `string` | `""` | locked in game | Files under `game:` the executable may import from, separated by `\|`. |

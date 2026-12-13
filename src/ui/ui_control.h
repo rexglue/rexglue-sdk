@@ -24,7 +24,7 @@ class IAchievementRegistry;
 namespace rex::ui {
 
 /** The UI calls of the title runtime and the app. Not part of the public API. */
-REX_DECLARE_PRIVATE_INTERFACE(IUIControl, 1)
+REX_DECLARE_PRIVATE_INTERFACE(IUIControl, 2)
 /**
  * @param achievements The achievements the overlays show.
  * @return Ok, or the error that stops the launch.
@@ -33,6 +33,16 @@ REX_DECLARE_PRIVATE_INTERFACE(IUIControl, 1)
                                                  IAchievementRegistry& achievements) = 0;
 
   virtual void DetachTitle() = 0;
+
+  /**
+   * Sets whether a title unloads. While it does, DrawOverlays builds no frame, to prevent a thread
+   * that draws overlays from waiting on a UI thread that waits for it. A DrawOverlays call that
+   * waits for its frame when the flag is set returns without one, and its posted work does not
+   * run.
+   *
+   * @param stopping True from before the guest threads stop until the unload ends.
+   */
+  virtual void SetTitleStopping(bool stopping) = 0;
 
   /** Ends the UI frame loop and wakes it. */
   virtual void EndFrameLoop() = 0;

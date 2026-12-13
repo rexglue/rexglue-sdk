@@ -20,21 +20,27 @@
 #include <utility>
 #include <vector>
 
+#include <rex/kernel/heap.h>
 #include <rex/logging/log_category.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/packet.h>
 
+#include "../kernel/kernel_fixture.h"
 #include "fake_driver_context.h"
 #include "fake_title_context.h"
+#include "gpu_test_double.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
 #include "gpu/xenos/shared_memory.h"
+#include "kernel/title_context.h"
+#include "kernel/title_state.h"
 #include "test_memory.h"
 
 namespace {
 
 using rex::test::FakeDriverContext;
 using rex::test::FakeTitleContext;
+using rex::test::TestSharedMemory;
 
 struct Fixture {
   Fixture() { rex::test::ReleaseTestMemory(); }
@@ -93,37 +99,6 @@ Ring Submit(rex::kernel::GuestAddressSpace& memory, rex::gpu::null::NullXenosGra
   driver.WriteRegister(kWritePointerRegister, ring.count);
   return ring;
 }
-
-class TestSharedMemory final : public rex::gpu::SharedMemory {
- public:
-  explicit TestSharedMemory(FakeTitleContext& title) : SharedMemory(title, title) {
-    InitializeCommon();
-  }
-
-  rex::u32 PageSizeLog2() const { return GetPageSizeLog2(); }
-
-  rex::u32 uploads = 0;
-  rex::u64 pages = 0;
-  bool record = false;
-  /** False leaves the uploaded pages invalid, so the next request uploads them again. */
-  bool mark_valid = true;
-  std::vector<std::pair<rex::u32, rex::u32>> recorded;
-
- protected:
-  bool UploadRanges(const std::vector<std::pair<rex::u32, rex::u32>>& ranges) override {
-    ++uploads;
-    for (const auto& [start, count] : ranges) {
-      pages += count;
-      if (mark_valid) {
-        MarkRangeValid(start << GetPageSizeLog2(), count << GetPageSizeLog2(), false);
-      }
-    }
-    if (record) {
-      recorded.insert(recorded.end(), ranges.begin(), ranges.end());
-    }
-    return true;
-  }
-};
 
 /** One range requested through RequestRange and through RequestRanges on fresh shared memory. */
 struct RequestOutcome {
@@ -246,6 +221,95 @@ REX_TEST_CASE_METHOD(Fixture, "a watch removed under the lock does not fire", "[
   CHECK(fired == 1);
 }
 
+REX_TEST_CASE_METHOD(Fixture,
+                     "A CPU write fault widens to GPU written pages unless invalidation is exact",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  // The shutdown of shared memory fires the watch left on page 32, so the counter outlives it.
+  int fired = 0;
+  const rex::gpu::SharedMemory::WatchCallback callback = [](void* context, void*, rex::u64, bool) {
+    ++*static_cast<int*>(context);
+  };
+  TestSharedMemory shared(title);
+  const rex::u32 page = rex::u32{1} << shared.PageSizeLog2();
+  constexpr rex::u32 kBlock = 0x04000000;
+  REQUIRE(shared.RequestRange(kBlock, 64 * page));
+  shared.RangeWrittenByGPU(kBlock + 40 * page, page);
+
+  {
+    auto lock = shared.AcquireLock();
+    REQUIRE(shared.WatchMemoryRange(lock, kBlock + 32 * page, page, callback, &fired, nullptr, 0));
+  }
+
+  rex::u32 expected_start = kBlock;
+  rex::u32 expected_pages = 40;
+  int expected_fired = 1;
+  SECTION("widening") {}
+  SECTION("exact") {
+    shared.SetExactWriteInvalidation(true);
+    expected_start = kBlock + page;
+    expected_pages = 1;
+    expected_fired = 0;
+  }
+
+  rex::PhysicalRange invalidated;
+  {
+    auto lock = shared.AcquireLock();
+    invalidated = shared.OnPhysicalWrite({kBlock + page + 8, 4}, false);
+  }
+  CHECK(invalidated.address == expected_start);
+  CHECK(invalidated.length == expected_pages * page);
+  CHECK(fired == expected_fired);
+  {
+    auto lock = shared.AcquireLock();
+    CHECK(shared.IsRangeValid(lock, kBlock + 40 * page, page));
+  }
+  const rex::u64 pages_before = shared.pages;
+  REQUIRE(shared.RequestRange(kBlock, 64 * page));
+  CHECK(shared.pages - pages_before == expected_pages);
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "GPU written data in a read only range stays valid until a CPU write after a "
+                     "protect to read write",
+                     "[gpu][xenos][shared_memory]") {
+  rex::test::KernelFixture fixture;
+  rex::kernel::GuestAddressSpace& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  // The 0xA0000000 view has 64 KiB pages, so the range is whole host pages on every host.
+  constexpr rex::u32 kSize = 0x10000;
+  constexpr rex::u32 kReadWrite =
+      rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite;
+  rex::kernel::BaseHeap* view = memory.LookupHeap(0xA0000000);
+  REQUIRE(view != nullptr);
+  rex::u32 address = 0;
+  REQUIRE(view->Alloc(kSize, kSize,
+                      rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit,
+                      kReadWrite, true, &address));
+  const rex::ScopeGuard release([&] { view->Release(address); });
+  REQUIRE(view->Protect(address, kSize, rex::kernel::kMemoryProtectRead));
+  const rex::u32 physical = memory.GetPhysicalAddress(address);
+
+  TestSharedMemory shared(context, context);
+  // A resolve into the read only range.
+  shared.RangeWrittenByGPU(physical, kSize);
+  REQUIRE(view->Protect(address, kSize, kReadWrite));
+  {
+    auto lock = shared.AcquireLock();
+    CHECK(shared.IsRangeValid(lock, physical, kSize));
+  }
+  REQUIRE(shared.RequestRange(physical, kSize));
+  CHECK(shared.uploads == 0);
+
+  CHECK(memory.HandleAccessViolation(memory.TranslateVirtual(address), true) ==
+        rex::kernel::AccessViolationResult::kResumed);
+  {
+    auto lock = shared.AcquireLock();
+    CHECK_FALSE(shared.IsRangeValid(lock, physical, kSize));
+  }
+}
+
 REX_TEST_CASE_METHOD(Fixture, "RequestRange uploads the pages RequestRanges uploads for one range",
                      "[gpu][xenos][shared_memory]") {
   auto& memory = rex::test::GetTestMemory();
@@ -326,6 +390,161 @@ REX_TEST_CASE_METHOD(Fixture, "RequestRange of valid and invalid ranges, with th
   // A request covers whole pages, so with 16 KiB host pages a 4 KiB range uploads one page.
   const rex::u32 page_size = rex::u32{1} << shared.PageSizeLog2();
   CHECK(small_pages == small_calls * ((0x1000 + page_size - 1) / page_size));
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A request allocates the sparse memory of pages a resolve made valid",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title, 16);
+
+  shared.RangeWrittenByGPU(0x200000, 0x10000);
+  CHECK(shared.sparse_allocations == 0);
+  REQUIRE(shared.RequestRange(0x200000, 0x10000));
+  CHECK(shared.sparse_allocations == 1);
+  CHECK(shared.uploads == 0);
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "RequestRanges allocates the sparse memory of every range, valid or not",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title, 16);
+
+  shared.RangeWrittenByGPU(0x400000, 0x10000);
+  shared.RangeWrittenByGPU(0x600000, 0x10000);
+  const std::pair<rex::u32, rex::u32> valid[] = {{0x400000, 0x10000}, {0x600000, 0x10000}};
+  REQUIRE(shared.RequestRanges(valid, std::size(valid)));
+  CHECK(shared.sparse_allocations == 2);
+  CHECK(shared.uploads == 0);
+
+  // The invalid range comes first, so the resolved range after it must still be allocated.
+  shared.RangeWrittenByGPU(0xA00000, 0x10000);
+  const std::pair<rex::u32, rex::u32> mixed[] = {{0x800000, 0x10000}, {0xA00000, 0x10000}};
+  REQUIRE(shared.RequestRanges(mixed, std::size(mixed)));
+  CHECK(shared.sparse_allocations == 4);
+  CHECK(shared.uploads == 1);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "An all-valid RequestRange takes no write-watch lock",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  title.SetLockingWriteWatches(true);
+  TestSharedMemory shared(title);
+
+  REQUIRE(shared.RequestRange(0x100000, 0x10000));
+  CHECK(shared.uploads == 1);
+  const rex::u64 locks = title.GetWriteWatchLockCount();
+  REQUIRE(shared.RequestRange(0x100000, 0x10000));
+  CHECK(title.GetWriteWatchLockCount() == locks);
+  CHECK(shared.uploads == 1);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "One invalid page uploads only that page",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  title.SetLockingWriteWatches(true);
+  TestSharedMemory shared(title);
+  shared.record = true;
+  const rex::u32 page_size_log2 = shared.PageSizeLog2();
+  constexpr rex::u32 kStart = 0x100000;
+
+  REQUIRE(shared.RequestRange(kStart, 16 << page_size_log2));
+  {
+    auto lock = shared.AcquireLock();
+    shared.OnPhysicalWrite({kStart + (5 << page_size_log2), 1}, true);
+  }
+  REQUIRE(shared.RequestRange(kStart, 16 << page_size_log2));
+  CHECK(shared.uploads == 2);
+  CHECK(shared.pages == 17);
+  REQUIRE(shared.recorded.size() == 2);
+  CHECK(shared.recorded[1] == std::pair<rex::u32, rex::u32>((kStart >> page_size_log2) + 5, 1));
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "An all-valid RequestRange stays valid while a neighbor page is invalidated",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  title.SetLockingWriteWatches(true);
+  TestSharedMemory shared(title);
+  const rex::u32 page_size_log2 = shared.PageSizeLog2();
+  constexpr rex::u32 kStart = 0x100000;
+  const rex::u32 length = 2 << page_size_log2;
+  // The neighbor page shares the 64-page word of valid bits with the requested pages.
+  const rex::PhysicalRange neighbor{kStart + (8 << page_size_log2), 1};
+
+  REQUIRE(shared.RequestRange(kStart, length));
+  {
+    auto lock = shared.AcquireLock();
+    shared.OnPhysicalWrite(neighbor, true);
+  }
+  const rex::u64 locks = title.GetWriteWatchLockCount();
+  REQUIRE(shared.RequestRange(kStart, length));
+  CHECK(title.GetWriteWatchLockCount() == locks);
+  CHECK(shared.uploads == 1);
+
+  std::atomic<bool> stop = false;
+  std::atomic<rex::u64> writes = 0;
+  std::thread writer([&] {
+    while (!stop.load(std::memory_order_acquire)) {
+      auto lock = shared.AcquireLock();
+      shared.OnPhysicalWrite(neighbor, true);
+      writes.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+  const bool started = WaitFor([&] { return writes.load(std::memory_order_relaxed) != 0; });
+  // Keep requesting until enough writes have landed during the requests.
+  const rex::u64 writes_before = writes.load(std::memory_order_relaxed);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  int requests = 0;
+  int failed = 0;
+  while (requests < 10000 || (writes.load(std::memory_order_relaxed) - writes_before < 100 &&
+                              std::chrono::steady_clock::now() < deadline)) {
+    failed += shared.RequestRange(kStart, length) ? 0 : 1;
+    ++requests;
+  }
+  const rex::u64 writes_during = writes.load(std::memory_order_relaxed) - writes_before;
+  stop.store(true, std::memory_order_release);
+  writer.join();
+  REQUIRE(started);
+  CHECK(writes_during > 0);
+  CHECK(failed == 0);
+  CHECK(shared.uploads == 1);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "An all-valid RequestRanges takes no write-watch lock",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  title.SetLockingWriteWatches(true);
+  TestSharedMemory shared(title);
+
+  // Overlapping, adjacent and empty ranges.
+  const std::pair<rex::u32, rex::u32> ranges[] = {
+      {0x110000, 0x10000}, {0x100000, 0x10000}, {0x108000, 0x10000}, {0x400000, 0}};
+  REQUIRE(shared.RequestRanges(ranges, std::size(ranges)));
+  CHECK(shared.uploads == 1);
+  const rex::u64 locks = title.GetWriteWatchLockCount();
+  REQUIRE(shared.RequestRanges(ranges, std::size(ranges)));
+  CHECK(title.GetWriteWatchLockCount() == locks);
+  CHECK(shared.uploads == 1);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "RequestRanges fails for an out-of-bounds range after a valid one",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  constexpr rex::u32 kSize = rex::gpu::SharedMemory::kBufferSize;
+
+  REQUIRE(shared.RequestRange(0x100000, 0x10000));
+  const std::pair<rex::u32, rex::u32> ranges[] = {{0x100000, 0x10000}, {kSize - 0x1000, 0x2000}};
+  CHECK_FALSE(shared.RequestRanges(ranges, std::size(ranges)));
+  CHECK(shared.uploads == 1);
 }
 
 namespace {
@@ -693,6 +912,287 @@ REX_TEST_CASE_METHOD(Fixture, "a scratch register in a type 0 range is written b
   ring.Append({rex::xenos::BuildPacketType0(kScratch0 - 1, 3), 0x11, 0x22, 0x33});
   REQUIRE(ring.Run());
   CHECK(Get(memory, scratch) == 0x22);
+
+  driver.DetachTitle();
+  driver.Shutdown();
+}
+
+namespace {
+
+struct WritebackRing {
+  rex::u32 base = 0;
+  rex::u32 dwords = 0;
+  rex::u32 writeback = 0;
+  rex::u32 target = 0;
+};
+
+// A ring with room for 1024 dwords, the write-back address and the MEM_WRITE targets.
+WritebackRing AllocateWritebackRing(rex::kernel::GuestAddressSpace& memory, rex::u32 size_log2) {
+  const rex::u32 block = memory.SystemHeapAlloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  WritebackRing ring;
+  ring.base = memory.GetPhysicalAddress(block);
+  ring.dwords = (1u << (size_log2 + 3)) / 4;
+  ring.writeback = ring.base + 0x1000;
+  ring.target = ring.base + 0x1100;
+  return ring;
+}
+
+// Writes `count` three-dword MEM_WRITE packets from dword `first`, wrapping at the ring end.
+void PutMemWrites(rex::kernel::GuestAddressSpace& memory, const WritebackRing& ring, rex::u32 first,
+                  rex::u32 count) {
+  const auto swap = std::to_underlying(rex::xenos::Endian::k8in32);
+  for (rex::u32 i = 0; i < count; ++i) {
+    const rex::u32 packet[] = {rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
+                               (ring.target + (i % 64) * 4) | swap, i};
+    for (rex::u32 j = 0; j < 3; ++j) {
+      Put(memory, ring.base + ((first + i * 3 + j) % ring.dwords) * 4, packet[j]);
+    }
+  }
+}
+
+std::vector<rex::u32> WritebackValues(FakeTitleContext& title, rex::u32 address) {
+  std::vector<rex::u32> values;
+  for (const auto& store : title.GetStores()) {
+    if (store.address == address) {
+      values.push_back(store.value);
+    }
+  }
+  return values;
+}
+
+// Runs 40 MEM_WRITE packets, 120 dwords, in one burst and returns the write-back stores.
+std::vector<rex::u32> RunMemWrites(rex::u32 block_size_log2) {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+  const WritebackRing ring = AllocateWritebackRing(memory, 9);
+  PutMemWrites(memory, ring, 0, 40);
+  driver.InitializeRingBuffer(ring.base, 9);
+  driver.EnableReadPointerWriteBack(ring.writeback, block_size_log2);
+  REQUIRE(WaitFor([&] { return !WritebackValues(title, ring.writeback).empty(); }));
+  driver.WriteRegister(kWritePointerRegister, 120);
+  CHECK(WaitFor([&] { return Get(memory, ring.writeback) == 120; }));
+  driver.DetachTitle();
+  driver.Shutdown();
+  return WritebackValues(title, ring.writeback);
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(Fixture, "the read pointer is written back every RB_BLKSZ block of a burst",
+                     "[gpu][xenos]") {
+  // Block log2 4 is 16 quadwords, 32 dwords: each store is at the first packet end 32 dwords on.
+  CHECK(RunMemWrites(4) == std::vector<rex::u32>{0, 33, 66, 99, 120});
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a burst shorter than RB_BLKSZ writes the read pointer back once",
+                     "[gpu][xenos]") {
+  CHECK(RunMemWrites(6) == std::vector<rex::u32>{0, 120});
+}
+
+REX_TEST_CASE_METHOD(Fixture, "the read pointer write-back steps across the end of the ring",
+                     "[gpu][xenos]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+  // 128 dwords.
+  const WritebackRing ring = AllocateWritebackRing(memory, 6);
+  PutMemWrites(memory, ring, 0, 30);
+  driver.InitializeRingBuffer(ring.base, 6);
+  driver.EnableReadPointerWriteBack(ring.writeback, 4);
+  REQUIRE(WaitFor([&] { return !WritebackValues(title, ring.writeback).empty(); }));
+  driver.WriteRegister(kWritePointerRegister, 90);
+  REQUIRE(WaitFor([&] { return Get(memory, ring.writeback) == 90; }));
+  PutMemWrites(memory, ring, 90, 30);
+  driver.WriteRegister(kWritePointerRegister, 180 % ring.dwords);
+  CHECK(WaitFor([&] { return Get(memory, ring.writeback) == 180 % ring.dwords; }));
+  driver.DetachTitle();
+  driver.Shutdown();
+  CHECK(WritebackValues(title, ring.writeback) ==
+        std::vector<rex::u32>{0, 33, 66, 90, 123, 156 % 128, 180 % 128});
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a new ring buffer restarts the read pointer write-back steps",
+                     "[gpu][xenos]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+  const WritebackRing first = AllocateWritebackRing(memory, 9);
+  PutMemWrites(memory, first, 0, 40);
+  driver.InitializeRingBuffer(first.base, 9);
+  driver.EnableReadPointerWriteBack(first.writeback, 4);
+  driver.WriteRegister(kWritePointerRegister, 120);
+  REQUIRE(WaitFor([&] { return Get(memory, first.writeback) == 120; }));
+  const size_t first_stores = WritebackValues(title, first.writeback).size();
+
+  // The write pointer stays at 120, so the new ring runs as soon as it is set up. Write-back stays
+  // enabled at the same address.
+  const WritebackRing second = AllocateWritebackRing(memory, 9);
+  PutMemWrites(memory, second, 0, 40);
+  driver.InitializeRingBuffer(second.base, 9);
+  CHECK(
+      WaitFor([&] { return WritebackValues(title, first.writeback).size() >= first_stores + 4; }));
+  driver.DetachTitle();
+  driver.Shutdown();
+  const std::vector<rex::u32> values = WritebackValues(title, first.writeback);
+  CHECK(std::vector<rex::u32>(values.begin() + static_cast<std::ptrdiff_t>(first_stores),
+                              values.end()) == std::vector<rex::u32>{33, 66, 99, 120});
+}
+
+namespace {
+
+// MEM_WRITE of the reached marker at dwords 0-2, a NOP up to dword `wait`, a WAIT_REG_MEM on the
+// gate at `wait` to `wait` + 5, then `tail` MEM_WRITEs of the first marker. Returns the dword
+// count.
+rex::u32 BuildGateRing(rex::kernel::GuestAddressSpace& memory, const WaitRings& rings,
+                       rex::u32 wait, rex::u32 tail) {
+  const auto swap = std::to_underlying(rex::xenos::Endian::k8in32);
+  std::vector<rex::u32> packets = {
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
+      rings.reached_marker | swap,
+      kReachedValue,
+  };
+  if (wait > 3) {
+    packets.push_back(rex::xenos::BuildPacketType3(rex::xenos::PM4_NOP, wait - 4));
+    packets.resize(wait, 0);
+  }
+  packets.insert(packets.end(), {rex::xenos::BuildPacketType3(rex::xenos::PM4_WAIT_REG_MEM, 5),
+                                 0x13, rings.gate | swap, 1, 0xFFFFFFFF, 0x0A});
+  for (rex::u32 i = 0; i < tail; ++i) {
+    packets.insert(packets.end(), {rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
+                                   rings.first_marker | swap, 0x11111111});
+  }
+  for (size_t i = 0; i < packets.size(); ++i) {
+    Put(memory, rings.first + static_cast<rex::u32>(i) * 4, packets[i]);
+  }
+  return static_cast<rex::u32>(packets.size());
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "a WAIT_REG_MEM writes the read pointer back before it waits, so a guest that "
+                     "waits for ring space can release it",
+                     "[gpu][xenos]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+
+  const WaitRings rings = BuildWaitRings(memory);
+  const rex::u32 count = BuildGateRing(memory, rings, 40, 1);
+  const rex::u32 writeback = rings.first + 0x1300;
+  driver.InitializeRingBuffer(rings.first, 9);
+  driver.EnableReadPointerWriteBack(writeback, 4);
+  REQUIRE(WaitFor([&] { return !WritebackValues(title, writeback).empty(); }));
+  driver.WriteRegister(kWritePointerRegister, count);
+
+  // The guest frees ring space only once the processor has read past the wait, dword 46.
+  const bool released = WaitFor([&] { return Get(memory, writeback) >= 46; });
+  CHECK(released);
+  CHECK(Get(memory, writeback) >= 46);
+  Put(memory, rings.gate, 1);
+  CHECK(WaitFor([&] { return Get(memory, rings.first_marker) == 0x11111111; }));
+
+  driver.DetachTitle();
+  driver.Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "a WAIT_REG_MEM in an indirect buffer writes the read pointer back only up to "
+                     "the INDIRECT_BUFFER packet",
+                     "[gpu][xenos]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+
+  const WaitRings rings = BuildWaitRings(memory);
+  const auto swap = std::to_underlying(rex::xenos::Endian::k8in32);
+  const rex::u32 list = rings.first + 0x1400;
+  const rex::u32 list_packets[] = {
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
+      rings.reached_marker | swap,
+      kReachedValue,
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_WAIT_REG_MEM, 5),
+      0x13,
+      rings.gate | swap,
+      1,
+      0xFFFFFFFF,
+      0x0A,
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
+      rings.second_marker | swap,
+      0x22222222,
+  };
+  for (rex::u32 i = 0; i < std::size(list_packets); ++i) {
+    Put(memory, list + i * 4, list_packets[i]);
+  }
+  // A NOP to dword 40, the INDIRECT_BUFFER at 40-42, then a MEM_WRITE at 43-45.
+  std::vector<rex::u32> packets = {rex::xenos::BuildPacketType3(rex::xenos::PM4_NOP, 39)};
+  packets.resize(40, 0);
+  packets.insert(packets.end(), {rex::xenos::BuildPacketType3(rex::xenos::PM4_INDIRECT_BUFFER, 2),
+                                 list, static_cast<rex::u32>(std::size(list_packets)),
+                                 rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
+                                 rings.first_marker | swap, 0x11111111});
+  for (size_t i = 0; i < packets.size(); ++i) {
+    Put(memory, rings.first + static_cast<rex::u32>(i) * 4, packets[i]);
+  }
+  const auto count = static_cast<rex::u32>(packets.size());
+  const rex::u32 writeback = rings.first + 0x1300;
+  driver.InitializeRingBuffer(rings.first, 9);
+  // Block log2 6 is 128 dwords, so only the wait writes back inside the burst.
+  driver.EnableReadPointerWriteBack(writeback, 6);
+  REQUIRE(WaitFor([&] { return !WritebackValues(title, writeback).empty(); }));
+  driver.WriteRegister(kWritePointerRegister, count);
+
+  REQUIRE(WaitFor([&] { return WritebackValues(title, writeback).size() >= 2; }));
+  CHECK(WritebackValues(title, writeback)[1] == 40);
+  CHECK(Get(memory, rings.second_marker) != 0x22222222);
+  Put(memory, rings.gate, 1);
+  CHECK(WaitFor([&] { return Get(memory, rings.first_marker) == 0x11111111; }));
+  CHECK(WaitFor([&] { return Get(memory, writeback) == count; }));
+  CHECK(Get(memory, rings.second_marker) == 0x22222222);
+
+  driver.DetachTitle();
+  driver.Shutdown();
+}
+
+REX_TEST_CASE_METHOD(Fixture,
+                     "a WAIT_REG_MEM at the end of the ring writes back the write pointer while it "
+                     "waits",
+                     "[gpu][xenos]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+
+  const WaitRings rings = BuildWaitRings(memory);
+  const rex::u32 count = BuildGateRing(memory, rings, 3, 0);
+  const rex::u32 writeback = rings.first + 0x1300;
+  driver.InitializeRingBuffer(rings.first, 9);
+  driver.EnableReadPointerWriteBack(writeback, 6);
+  REQUIRE(WaitFor([&] { return !WritebackValues(title, writeback).empty(); }));
+  driver.WriteRegister(kWritePointerRegister, count);
+  REQUIRE(WaitFor([&] { return Get(memory, rings.reached_marker) == kReachedValue; }));
+
+  // The processor is still blocked in the wait, yet the read pointer equals the write pointer.
+  CHECK(WaitFor([&] { return Get(memory, writeback) == count; }));
+  Put(memory, rings.gate, 1);
 
   driver.DetachTitle();
   driver.Shutdown();

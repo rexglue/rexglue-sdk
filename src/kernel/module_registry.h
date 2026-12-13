@@ -111,13 +111,13 @@ class ModuleRegistry final : public IModuleRegistry {
   void DrainLibraries();
 
  private:
-  struct RecompiledModule {
+  struct RecompiledLibrary {
     std::string pe_name;
     std::string guest_path;
     std::string shared_lib_name;
   };
 
-  std::optional<RecompiledModule> FindRecompiledModule(std::string_view guest_path);
+  std::optional<RecompiledLibrary> FindRecompiledModule(std::string_view guest_path);
 
   /**
    * Finds or loads the module that serves an import library of another module.
@@ -162,7 +162,7 @@ class ModuleRegistry final : public IModuleRegistry {
   std::vector<X_HANDLE> user_modules_;
   std::atomic<u64> generation_{1};
   std::unordered_set<string::StringKeyIgnoreCase> loading_paths_;
-  std::vector<RecompiledModule> recompiled_modules_;
+  std::vector<RecompiledLibrary> recompiled_modules_;
   std::vector<std::string> import_candidates_;
   std::unordered_map<std::string, rex::platform::DynamicLibrary> module_libraries_;
   std::vector<rex::platform::DynamicLibrary> deferred_unload_libraries_;

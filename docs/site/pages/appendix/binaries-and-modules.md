@@ -42,18 +42,18 @@ See [Modules and Interfaces](../app/modules.md#selecting-drivers) for how a syst
 
 ## Interfaces of the System Libraries {#system-libraries}
 
-`rex::Init` loads these eight libraries by name, in the order of the table. A library starts only when the SDK or an earlier library serves every interface that it requires. See [Modules and Interfaces](../app/modules.md#system-libraries) for the rules of the order.
+`rex::Init` loads these eight libraries by name. Their needs give the start order of the table. The first four are [core modules](../app/modules.md#core-modules). A library starts after every library that serves an interface it requires, and fails to start when neither the SDK nor a library serves one. `rexgpu` starts after `rexui`. See [Start Order](../app/modules.md#start-order) for the rules.
 
 | Library | Serves | Requires |
 |---|---|---|
 | `rexfilesystem` | `IFileSystemFactory` | `ILogger` |
-| `rexhid` | `IInputSystem` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
-| `rexapu` | `IAudioSystem` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
-| `rexui` | `IUISystem`, `IUIControl` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
-| `rexgpu` | `IGraphicsSystem`, `IGraphicsControl` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
 | `rexxam` | `IXAMTitleLifecycle`, `IXAMTitleServices`, `IXAMLanguage`, `IXAMExports` | `ISettingsRegistry`, `ILogger` |
 | `rexxbdm` | `IXBDMExports` | none |
-| `rexkernel` | `IKernelControl`, `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster`, `IOverlappedDispatcher` | `ISettingsRegistry`, `ILogger`, `IFileSystemFactory`, `IUISystem` |
+| `rexkernel` | `IKernelControl`, `ICoreUnload`, `IObjectTable`, `IThreadRegistry`, `IModuleRegistry`, `INotificationBroadcaster`, `IOverlappedDispatcher` | `ISettingsRegistry`, `ILogger`, `IFileSystemFactory`, `IXAMLanguage`, `IXAMTitleLifecycle`, `IXAMTitleServices` |
+| `rexhid` | `IInputSystem` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
+| `rexapu` | `IAudioSystem` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
+| `rexui` | `IUISystem`, `IUIControl`, `IUIThread` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
+| `rexgpu` | `IGraphicsSystem`, `IGraphicsControl` | `IDriverContext`, `IAppInfo`, `ISettingsRegistry`, `ILogger` |
 
-- `IUIControl`, `IGraphicsControl`, `IXAMExports`, `IXBDMExports` and `IKernelControl` are private interfaces for the app and the kernel. Their headers are under `src` and are not installed.
-- The app serves `IAppInfo` itself, from a module that is compiled into the program.
+- `IUIControl`, `IGraphicsControl`, `IXAMExports`, `IXBDMExports`, `IKernelControl` and `ICoreUnload` are private interfaces for the app and the kernel. Their headers are under `src` and are not installed.
+- The app serves `IAppInfo` itself, from a module that is compiled into the program. A `TitleApp` adds its recompiled module, which serves `IRecompiledImage`, at the first `Load`.

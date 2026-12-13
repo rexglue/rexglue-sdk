@@ -101,6 +101,7 @@ class VulkanDevice : public rex::NonCopyable {
     VkDeviceSize optimalBufferCopyOffsetAlignment = 1;
     VkDeviceSize optimalBufferCopyRowPitchAlignment = 1;
     VkDeviceSize nonCoherentAtomSize = 256;
+    f32 timestampPeriod = 0.0f;
 
     bool robustBufferAccess = false;
     bool fullDrawIndexUint32 = false;
@@ -143,6 +144,8 @@ class VulkanDevice : public rex::NonCopyable {
     // VK_KHR_driver_properties (#197, promoted to 1.2)
 
     VkDriverId driverID = static_cast<VkDriverId>(0);
+    char driverName[VK_MAX_DRIVER_NAME_SIZE] = {};
+    char driverInfo[VK_MAX_DRIVER_INFO_SIZE] = {};
 
     // VK_KHR_shader_float_controls (#198, promoted to 1.2)
 
@@ -278,6 +281,8 @@ class VulkanDevice : public rex::NonCopyable {
   struct QueueFamily {
     VkQueueFlags queue_flags = 0;
     bool may_support_presentation = false;
+    /** Bits of timestamps written on the queues, 0 when they have no timestamps. */
+    u32 timestamp_valid_bits = 0;
     std::vector<std::unique_ptr<Queue>> queues;
   };
 

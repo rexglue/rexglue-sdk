@@ -230,6 +230,62 @@ REX_TEST_CASE("XEX header delta patch runs every entry of its list", "[base][xex
   CHECK(std::memcmp(header.data() + base_size, base_header.data(), 0x10) == 0);
 }
 
+REX_TEST_CASE("XEX keeps the section digest of its security header", "[base]") {
+  XEXSpec spec;
+  spec.image = TestImage(0x1000);
+  for (size_t i = 0; i < spec.section_digest.size(); ++i) {
+    spec.section_digest[i] = static_cast<u8>(i + 1);
+  }
+  auto image = XEXImage::Parse(BuildXEX(spec));
+  REQUIRE(image);
+  CHECK(image->GetSecurity().section_digest == spec.section_digest);
+}
+
+REX_TEST_CASE("XEX header delta patch gives the section digest of the updated headers", "[base]") {
+  XEXSpec base_spec;
+  base_spec.image = TestImage(0x1000);
+  base_spec.section_digest.fill(0xAA);
+  const auto base_file = BuildXEX(base_spec);
+  auto base = XEXImage::Parse(base_file);
+  REQUIRE(base);
+  const u32 digest_offset =
+      (static_cast<u32>(base_file[0x10]) << 24 | static_cast<u32>(base_file[0x11]) << 16 |
+       static_cast<u32>(base_file[0x12]) << 8 | static_cast<u32>(base_file[0x13])) +
+      0x114;
+
+  std::array<u8, 0x14> updated{};
+  for (size_t i = 0; i < updated.size(); ++i) {
+    updated[i] = static_cast<u8>(0x40 + i);
+  }
+
+  // One entry that writes the new digest over the old one through a stored stream, then the
+  // empty entry that ends the list.
+  const auto stream = test::LZXStoredStream(updated);
+  auto descriptor = test::BuildPatchDescriptor(*base);
+  descriptor.resize(0x4C + 12, 0);
+  test::PutBE32(descriptor, 0x4C, 0);
+  test::PutBE32(descriptor, 0x4C + 4, digest_offset);
+  test::PutBE16(descriptor, 0x4C + 8, static_cast<u16>(updated.size()));
+  test::PutBE16(descriptor, 0x4C + 10, static_cast<u16>(stream.size()));
+  descriptor.insert(descriptor.end(), stream.begin(), stream.end());
+  descriptor.resize(descriptor.size() + 12, 0);
+  test::PutBE32(descriptor, 0x0, static_cast<u32>(descriptor.size()));
+
+  XEXSpec patch_spec;
+  patch_spec.module_flags = kernel::kXEXModulePatchDelta;
+  patch_spec.compression = kernel::kXEXCompressionDelta;
+  patch_spec.patch_descriptor = descriptor;
+  patch_spec.patch_body = test::BuildPatchBody();
+  auto patch = XEXImage::Parse(BuildXEX(patch_spec));
+  REQUIRE(patch);
+  REQUIRE(patch->IsPatch());
+
+  auto patched = base->ApplyHeaderDelta(*patch);
+  REQUIRE(patched);
+  CHECK((*patched)->GetSecurity().section_digest == updated);
+  CHECK(base->GetSecurity().section_digest == base_spec.section_digest);
+}
+
 REX_TEST_CASE("PE headers parse from a decoded image", "[base][xex]") {
   std::vector<u8> image(0x2000, 0);
   auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(image.data());

@@ -270,3 +270,17 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
 };
 
 }  // namespace rex::hid
+
+/**
+ * Returns the input system of the running app, the pointer REX_INTERFACE(::rex::hid::IInputSystem)
+ * returns.
+ *
+ * @return The system, or null when the app has none.
+ *
+ * @code
+ * if (rex::hid::IInputSystem* input = REX_INPUT()) {
+ *   const bool down = input->IsAnyKeyDown();
+ * }
+ * @endcode
+ */
+#define REX_INPUT() REX_INTERFACE(::rex::hid::IInputSystem)

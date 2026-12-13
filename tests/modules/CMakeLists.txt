@@ -42,6 +42,7 @@ foreach (variant a b)
     DEFS
     REX_TEST_IMAGE_BASE=0x8E000000
     $<IF:$<STREQUAL:${variant},a>,REX_TEST_RESULT=0xA1,REX_TEST_RESULT=0xB2>
+    $<IF:$<STREQUAL:${variant},a>,REX_TEST_DIGEST_FIRST=0x21,REX_TEST_DIGEST_FIRST=0>
   )
 endforeach ()
 
@@ -68,10 +69,12 @@ rex_add_test_module(rexmod-test-unwind SOURCES unwind/unwind_module.cpp LIBS rex
 
 rex_add_test_module(rexmodule-test-good SOURCES good_module.cpp LIBS rexbase)
 rex_add_test_module(rexmodule-test-dyninit SOURCES dyninit_module.cpp LIBS rexbase)
+rex_add_test_module(rexmodule-test-reload SOURCES reload_module.cpp LIBS rexbase)
 
-# One source in four variants that differ in what they report. otherbuild reports another SDK build,
-# unknownbuild reports none, needsnewer requires a version nobody serves and othermodule serves
-# another version of IModule.
+# One source in six variants that differ in what they report. otherbuild reports another SDK build,
+# unknownbuild reports none, needsnewer requires a version nobody serves, othermodule serves another
+# version of IModule, othername has a name other than its library and aftermissing starts after a
+# module that is not there.
 set(_rex_variant_sources versioned_module.cpp)
 rex_add_test_module(
   rexmodule-test-otherbuild
@@ -80,6 +83,7 @@ rex_add_test_module(
   LIBS
   rexbase
   DEFS
+  REX_TEST_MODULE_NAME="rexmodule-test-otherbuild"
   REX_TEST_BUILD="0.0.0-other"
 )
 rex_add_test_module(
@@ -89,6 +93,7 @@ rex_add_test_module(
   LIBS
   rexbase
   DEFS
+  REX_TEST_MODULE_NAME="rexmodule-test-unknownbuild"
   REX_TEST_NO_BUILD=1
 )
 rex_add_test_module(
@@ -98,6 +103,7 @@ rex_add_test_module(
   LIBS
   rexbase
   DEFS
+  REX_TEST_MODULE_NAME="rexmodule-test-needsnewer"
   REX_TEST_REQUIRES_VERSION=2
 )
 rex_add_test_module(
@@ -107,8 +113,29 @@ rex_add_test_module(
   LIBS
   rexbase
   DEFS
-  REX_TEST_MODULE_VERSION=1
+  REX_TEST_MODULE_NAME="rexmodule-test-othermodule"
+  REX_TEST_MODULE_VERSION=3
+)
+rex_add_test_module(
+  rexmodule-test-othername
+  SOURCES
+  ${_rex_variant_sources}
+  LIBS
+  rexbase
+  DEFS
+  REX_TEST_MODULE_NAME="versioned"
+)
+rex_add_test_module(
+  rexmodule-test-aftermissing
+  SOURCES
+  ${_rex_variant_sources}
+  LIBS
+  rexbase
+  DEFS
+  REX_TEST_MODULE_NAME="rexmodule-test-aftermissing"
+  REX_TEST_AFTER_MODULE="rexmodule-test-missing"
 )
 
 rexglue_audit_provider_init(rexmodule-test-good)
+rexglue_audit_provider_init(rexmodule-test-reload)
 rexglue_audit_provider_init(rexmodule-test-dyninit EXPECT_FAIL)

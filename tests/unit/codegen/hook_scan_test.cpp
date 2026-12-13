@@ -428,7 +428,6 @@ REX_TEST_CASE("hook_scan: register count, type and address problems stop", "[cod
       {"REX_MIDASM_AT(Body, 0x82000100, after, r3, r4);", "register count"},
       {"REX_MIDASM_AT(Body, 0x82000100, after, f1);", "does not fit"},
       {"REX_MIDASM_AT(Body, 0x82000102, after, r3);", "multiple of 4"},
-      {"REX_MIDASM_AT(Body, kAddress, after, r3);", "literal"},
       {"REX_MIDASM_AT(Body, 0x82000100, during, r3);", "before or after"},
       {"REX_MIDASM_AT(Body, 0x82000100, after, 0x82000110, r3);", "only a branch body"},
   };
@@ -444,6 +443,19 @@ REX_TEST_CASE("hook_scan: register count, type and address problems stop", "[cod
   }
 }
 
+REX_TEST_CASE("hook_scan: an address name is kept for the recompiler", "[codegen]") {
+  rex::test::TempFolder folder;
+  Write(folder.path / "src" / "hooks.cpp",
+        "REX_MIDASM_BRANCH(Body, (u32 value)) { return true; }\n"
+        "REX_MIDASM_AT(Body, kSite, after, kTarget, r3);\n");
+  const auto result = Scan(folder);
+  INFO(ErrorOf(result));
+  REQUIRE(result);
+  REQUIRE(Hooks(result).size() == 1);
+  CHECK(Hooks(result)[0].address_name == "kSite");
+  CHECK(Hooks(result)[0].target_name == "kTarget");
+}
+
 REX_TEST_CASE("hook_scan: a missing folder stops", "[codegen][hook_scan]") {
   rex::test::TempFolder folder;
   const auto result = Scan(folder);
@@ -453,7 +465,8 @@ REX_TEST_CASE("hook_scan: a missing folder stops", "[codegen][hook_scan]") {
 
 REX_TEST_CASE("hook_scan: a source hook converts to the hook entry", "[codegen][hook_scan]") {
   SourceMidAsmHook branch{"Name", 0x82000100, true,        0x82000110, MidAsmType::kBranch,
-                          {"r3"}, {"u32"},    "hooks.cpp", 1};
+                          {"r3"}, {"u32"},    "hooks.cpp", 1,          {},
+                          {}};
   const auto entry = rex::codegen::ToMidAsmHook(branch);
   CHECK(entry.from_source);
   CHECK(entry.after_instruction);
@@ -462,8 +475,8 @@ REX_TEST_CASE("hook_scan: a source hook converts to the hook entry", "[codegen][
   CHECK(entry.registers == std::vector<std::string>{"r3"});
   CHECK(entry.parameters == std::vector<std::string>{"u32"});
 
-  SourceMidAsmHook skip{"Skip", 0x82000100, false,       0, MidAsmType::kReturnIf,
-                        {"r3"}, {"u32"},    "hooks.cpp", 1};
+  SourceMidAsmHook skip{"Skip",      0x82000100, false, 0, MidAsmType::kReturnIf, {"r3"}, {"u32"},
+                        "hooks.cpp", 1,          {},    {}};
   const auto skip_entry = rex::codegen::ToMidAsmHook(skip);
   CHECK(skip_entry.return_on_true);
   CHECK(skip_entry.jump_address_on_true == 0);

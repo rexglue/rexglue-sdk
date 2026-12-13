@@ -15,6 +15,8 @@
 #include <bit>
 #include <cstddef>
 #include <cstring>
+#include <functional>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -27,8 +29,14 @@
 #include <rex/xenos/format.h>
 #include <rex/xenos/ucode.h>
 
+#include <SPIRV/GLSL.std.450.h>
+
 #include "gpu/xenos/pipeline/shader/spirv.h"
+#include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "shader_translate_fixture.h"
+#include "ucode_corpus.h"
 
 namespace {
 
@@ -204,24 +212,24 @@ std::set<u32> SampleMask2xSample1Sources(const std::vector<u32>& words) {
 }
 
 /**
- * Reports whether every path from the start of the function that ends the fragment shader interlock
- * passes through its begin first.
+ * Reports whether every path from the start of the first function with an instruction that the
+ * predicate accepts passes through the fragment shader interlock begin before that instruction.
  */
-bool InterlockBeginDominatesEnd(const std::vector<u32>& words) {
+bool InterlockBeginDominates(const std::vector<u32>& words,
+                             const std::function<bool(u32 opcode)>& is_target) {
   constexpr u32 kOpFunction = 54;
   constexpr u32 kOpLabel = 248;
   constexpr u32 kOpBranch = 249;
   constexpr u32 kOpBranchConditional = 250;
   constexpr u32 kOpSwitch = 251;
   constexpr u32 kOpBeginInvocationInterlock = 5364;
-  constexpr u32 kOpEndInvocationInterlock = 5365;
 
   struct Function {
     u32 entry = 0;
     std::unordered_map<u32, std::vector<u32>> successors;
     u32 begin_block = 0;
-    u32 end_block = 0;
-    bool begin_before_end_in_block = false;
+    u32 target_block = 0;
+    bool begin_before_target_in_block = false;
   };
   std::vector<Function> functions;
   u32 label = 0;
@@ -250,27 +258,29 @@ bool InterlockBeginDominatesEnd(const std::vector<u32>& words) {
       }
     } else if (opcode == kOpBeginInvocationInterlock) {
       functions.back().begin_block = label;
-    } else if (opcode == kOpEndInvocationInterlock) {
-      functions.back().end_block = label;
-      functions.back().begin_before_end_in_block = functions.back().begin_block == label;
+    } else if (!functions.empty() && !functions.back().target_block && is_target(opcode)) {
+      functions.back().target_block = label;
+      functions.back().begin_before_target_in_block = functions.back().begin_block == label;
     }
     i += count;
   }
   for (const Function& function : functions) {
-    if (!function.end_block) {
+    if (!function.target_block) {
       continue;
     }
-    REQUIRE(function.begin_block);
-    if (function.begin_block == function.end_block) {
-      return function.begin_before_end_in_block;
+    if (!function.begin_block) {
+      return false;
     }
-    // Look for the end's block without going through the begin's.
+    if (function.begin_block == function.target_block) {
+      return function.begin_before_target_in_block;
+    }
+    // Look for the target's block without going through the begin's.
     std::set<u32> visited{function.entry};
     std::vector<u32> pending{function.entry};
     while (!pending.empty()) {
       const u32 block = pending.back();
       pending.pop_back();
-      if (block == function.end_block) {
+      if (block == function.target_block) {
         return false;
       }
       if (block == function.begin_block) {
@@ -286,8 +296,37 @@ bool InterlockBeginDominatesEnd(const std::vector<u32>& words) {
     }
     return true;
   }
-  FAIL("no interlock end");
+  FAIL("no target instruction");
   return false;
+}
+
+/**
+ * Reports whether every path from the start of the function that ends the fragment shader interlock
+ * passes through its begin first.
+ */
+bool InterlockBeginDominatesEnd(const std::vector<u32>& words) {
+  constexpr u32 kOpEndInvocationInterlock = 5365;
+  return InterlockBeginDominates(words,
+                                 [](u32 opcode) { return opcode == kOpEndInvocationInterlock; });
+}
+
+/** Reports whether the first image sample instruction is after the interlock begin. */
+bool InterlockBeginDominatesImageSample(const std::vector<u32>& words) {
+  return InterlockBeginDominates(words, [](u32 opcode) {
+    switch (static_cast<spv::Op>(opcode)) {
+      case spv::OpImageSampleImplicitLod:
+      case spv::OpImageSampleExplicitLod:
+      case spv::OpImageSampleDrefImplicitLod:
+      case spv::OpImageSampleDrefExplicitLod:
+      case spv::OpImageSampleProjImplicitLod:
+      case spv::OpImageSampleProjExplicitLod:
+      case spv::OpImageSampleProjDrefImplicitLod:
+      case spv::OpImageSampleProjDrefExplicitLod:
+        return true;
+      default:
+        return false;
+    }
+  });
 }
 
 struct PhiCheck {
@@ -440,6 +479,31 @@ std::vector<u32> TranslateInterlockColor0(bool demote_to_helper_invocation) {
   return Translate(ucode, rex::xenos::ShaderType::kPixel, true, demote_to_helper_invocation);
 }
 
+/** As TranslateInterlockColor0, with the default modification changed by edit. */
+std::vector<u32> TranslateInterlockColor0(
+    bool demote_to_helper_invocation,
+    const std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)>& edit) {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 15) | (0b1111 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  rex::test::SPIRVTranslateOptions options;
+  options.fsi = true;
+  options.demote_to_helper_invocation = demote_to_helper_invocation;
+  options.edit_modification = edit;
+  return rex::test::TranslateSPIRV(ucode, options);
+}
+
+/** Translates the corpus pixel shader of 1 tfetch and 8 ALU for the interlock. */
+std::vector<u32> TranslateInterlockFetch(
+    const std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)>& edit) {
+  rex::test::SPIRVTranslateOptions options;
+  options.fsi = true;
+  options.edit_modification = edit;
+  return rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 8), options);
+}
+
 /**
  * Translates the pixel shader writing color 0, max oC0, r0, r0, for host render targets with RT0
  * multiplied by the source alpha as the modification asks.
@@ -466,6 +530,67 @@ std::vector<u32> TranslateColor0Premultiplied(bool color, bool alpha) {
   std::vector<u32> words(binary.size() / sizeof(u32));
   std::memcpy(words.data(), binary.data(), words.size() * sizeof(u32));
   return words;
+}
+
+/** Counts the OpSwitch instructions with exactly case_count literals. */
+u32 CountSwitchesWithCases(const std::vector<u32>& words, u32 case_count) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpSwitch &&
+        ((words[i] >> 16) - 3) / 2 == case_count) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+/**
+ * Counts the color format switches: those with the 8_8_8_8 format and flags literal, which no
+ * blend, stencil or sample count switch has.
+ */
+u32 CountFormatSwitches(const std::vector<u32>& words) {
+  constexpr u32 kFormat8888 = rex::gpu::RenderTargetCache::AddPSIColorFormatFlags(
+      rex::xenos::ColorRenderTargetFormat::k_8_8_8_8);
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) != spv::OpSwitch) {
+      continue;
+    }
+    for (size_t j = 3; j + 1 < (words[i] >> 16); j += 2) {
+      if (words[i + j] == kFormat8888) {
+        ++count;
+        break;
+      }
+    }
+  }
+  return count;
+}
+
+constexpr rex::xenos::ColorRenderTargetFormat kColorRenderTargetFormats[] = {
+    rex::xenos::ColorRenderTargetFormat::k_8_8_8_8,
+    rex::xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA,
+    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10,
+    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT,
+    rex::xenos::ColorRenderTargetFormat::k_16_16,
+    rex::xenos::ColorRenderTargetFormat::k_16_16_16_16,
+    rex::xenos::ColorRenderTargetFormat::k_16_16_FLOAT,
+    rex::xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT,
+    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10,
+    rex::xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16,
+    rex::xenos::ColorRenderTargetFormat::k_32_FLOAT,
+    rex::xenos::ColorRenderTargetFormat::k_32_32_FLOAT,
+};
+
+constexpr rex::xenos::MSAASamples kMSAASampleCounts[] = {
+    rex::xenos::MSAASamples::k1X, rex::xenos::MSAASamples::k2X, rex::xenos::MSAASamples::k4X};
+
+/** Sets the guest sample count built into an interlock pixel shader. */
+std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> BakeMSAASamples(
+    rex::xenos::MSAASamples msaa_samples) {
+  return [msaa_samples](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+    modification.pixel_interlock.msaa_samples =
+        rex::gpu::SPIRVShaderTranslator::EncodeInterlockMSAASamples(msaa_samples);
+  };
 }
 
 u32 CountOpcode(const std::vector<u32>& words, spv::Op opcode) {
@@ -915,4 +1040,494 @@ REX_TEST_CASE("RT0 output is multiplied by the source alpha for a MIN or MAX sou
   CHECK(CountOpcode(TranslateColor0Premultiplied(true, false), spv::OpFMul) == plain + 3);
   CHECK(CountOpcode(TranslateColor0Premultiplied(false, true), spv::OpFMul) == plain + 1);
   CHECK(CountOpcode(TranslateColor0Premultiplied(true, true), spv::OpFMul) == plain + 4);
+}
+
+REX_TEST_CASE("Only host render target modifications ask for sample rate shading", "[gpu]") {
+  using Modification = rex::gpu::SPIRVShaderTranslator::Modification;
+  Modification modification;
+  modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kFloat24Truncating;
+  CHECK(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, false, false));
+  CHECK_FALSE(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, true, false));
+  CHECK_FALSE(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, false, true));
+  modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kFloat24Rounding;
+  CHECK(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, false, false));
+  CHECK_FALSE(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, true, false));
+  modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kEarlyHint;
+  CHECK_FALSE(rex::gpu::SPIRVShaderTranslator::IsSampleRateShading(modification, false, false));
+}
+
+REX_TEST_CASE("The FSI view of the pixel modification shares the common fields", "[gpu]") {
+  rex::gpu::SPIRVShaderTranslator::Modification modification;
+  modification.pixel.interpolator_mask = 0x8421;
+  modification.pixel.interpolators_centroid = 0x0180;
+  modification.pixel.dynamic_addressable_register_count = 0xA5;
+  modification.pixel.param_gen_enable = 1;
+  modification.pixel.param_gen_interpolator = 0b1010;
+  modification.pixel.param_gen_point = 1;
+  CHECK(modification.pixel_interlock.interpolator_mask == 0x8421);
+  CHECK(modification.pixel_interlock.interpolators_centroid == 0x0180);
+  CHECK(modification.pixel_interlock.dynamic_addressable_register_count == 0xA5);
+  CHECK(modification.pixel_interlock.param_gen_enable == 1);
+  CHECK(modification.pixel_interlock.param_gen_interpolator == 0b1010);
+  CHECK(modification.pixel_interlock.param_gen_point == 1);
+  CHECK(modification.pixel_interlock.depth_stencil_off == 0);
+
+  rex::gpu::SPIRVShaderTranslator::Modification depth_stencil_off;
+  depth_stencil_off.pixel_interlock.depth_stencil_off = 1;
+  CHECK(depth_stencil_off.value == rex::u64{1} << 46);
+}
+
+REX_TEST_CASE("The interlock encoder sets depth and stencil off from the draw state", "[gpu]") {
+  rex::gpu::SPIRVShaderTranslator::Modification modification;
+  modification.pixel.interpolator_mask = 0x00FF;
+  modification.pixel.dynamic_addressable_register_count = 7;
+  const rex::u64 common = modification.value;
+  // The fields shared with host render targets, below depth_stencil_off.
+  constexpr rex::u64 kCommonMask = (rex::u64{1} << 46) - 1;
+  rex::gpu::draw_state::InterlockPixelShaderSpecialization specialization;
+  specialization.depth_stencil_disabled = true;
+  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+  CHECK(modification.pixel_interlock.depth_stencil_off == 1);
+  CHECK((modification.value & kCommonMask) == common);
+  specialization.depth_stencil_disabled = false;
+  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+  CHECK(modification.pixel_interlock.depth_stencil_off == 0);
+  CHECK((modification.value & kCommonMask) == common);
+}
+
+REX_TEST_CASE("An FSI draw without depth and stencil samples textures before the interlock",
+              "[gpu]") {
+  const std::vector<u32> generic = TranslateInterlockFetch({});
+  const std::vector<u32> off =
+      TranslateInterlockFetch([](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+        modification.pixel_interlock.depth_stencil_off = 1;
+      });
+  CHECK(InterlockBeginDominatesImageSample(generic));
+  CHECK_FALSE(InterlockBeginDominatesImageSample(off));
+  CHECK(InterlockBeginDominatesEnd(off));
+  const PhiCheck phis = CheckPhis(off);
+  CHECK(phis.undominated_incoming == 0);
+  CHECK(phis.unused == 0);
+  // The early path's quad check and the depth test's derivative are gone.
+  CHECK(CountOpcode(generic, spv::OpDPdxFine) == 1);
+  CHECK(CountOpcode(off, spv::OpDPdxFine) == 0);
+  CHECK(CountOpcode(generic, spv::OpDPdxCoarse) - CountOpcode(off, spv::OpDPdxCoarse) == 1);
+  for (bool demote : {false, true}) {
+    INFO("demote to helper invocation " << demote);
+    const std::vector<u32> color0 =
+        TranslateInterlockColor0(demote, [](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+          m.pixel_interlock.depth_stencil_off = 1;
+        });
+    CHECK(InterlockBeginDominatesEnd(color0));
+    CHECK(CheckPhis(color0).undominated_incoming == 0);
+    CHECK(CheckPhis(color0).unused == 0);
+  }
+}
+
+REX_TEST_CASE("The interlock MSAA encoding round-trips", "[gpu]") {
+  using rex::gpu::SPIRVShaderTranslator;
+  using rex::xenos::MSAASamples;
+  CHECK(SPIRVShaderTranslator::EncodeInterlockMSAASamples(std::nullopt) == 0);
+  CHECK(SPIRVShaderTranslator::EncodeInterlockMSAASamples(MSAASamples::k1X) == 1);
+  CHECK(SPIRVShaderTranslator::EncodeInterlockMSAASamples(MSAASamples::k2X) == 2);
+  CHECK(SPIRVShaderTranslator::EncodeInterlockMSAASamples(MSAASamples::k4X) == 3);
+  CHECK_FALSE(SPIRVShaderTranslator::DecodeInterlockMSAASamples(0).has_value());
+  CHECK(SPIRVShaderTranslator::DecodeInterlockMSAASamples(1) == MSAASamples::k1X);
+  CHECK(SPIRVShaderTranslator::DecodeInterlockMSAASamples(2) == MSAASamples::k2X);
+  CHECK(SPIRVShaderTranslator::DecodeInterlockMSAASamples(3) == MSAASamples::k4X);
+
+  SPIRVShaderTranslator::Modification modification;
+  auto msaa_bits = [&modification]() { return (modification.value >> 47) & 0b11; };
+  rex::gpu::draw_state::InterlockPixelShaderSpecialization specialization;
+  specialization.msaa_samples = MSAASamples::k4X;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+  CHECK(msaa_bits() == 3);
+  specialization.msaa_samples = MSAASamples::k1X;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+  CHECK(msaa_bits() == 1);
+  specialization.msaa_samples.reset();
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+  CHECK(msaa_bits() == 0);
+}
+
+REX_TEST_CASE("FSI shaders with a baked sample count have no sample count switch", "[gpu]") {
+  using rex::xenos::MSAASamples;
+  for (bool demote : {false, true}) {
+    INFO("demote to helper invocation " << demote);
+    const std::vector<u32> generic = TranslateInterlockColor0(demote);
+    CHECK(CountSwitchesWithCases(generic, 2) > 0);
+    std::array<size_t, 3> word_counts{};
+    for (MSAASamples msaa_samples : {MSAASamples::k1X, MSAASamples::k2X, MSAASamples::k4X}) {
+      INFO("MSAA " << std::to_underlying(msaa_samples));
+      const std::vector<u32> baked =
+          TranslateInterlockColor0(demote, BakeMSAASamples(msaa_samples));
+      CHECK(CountSwitchesWithCases(baked, 2) == 0);
+      CHECK(InterlockBeginDominatesEnd(baked));
+      const PhiCheck phis = CheckPhis(baked);
+      CHECK(phis.undominated_incoming == 0);
+      CHECK(phis.unused == 0);
+      word_counts[std::to_underlying(msaa_samples)] = baked.size();
+    }
+    CHECK(word_counts[0] < word_counts[2]);
+    CHECK(word_counts[2] <= generic.size());
+  }
+}
+
+REX_TEST_CASE("FSI shaders writing depth with a baked sample count keep a valid interlock",
+              "[gpu]") {
+  // The depth test after the shader: max oC0, r0, r0 then max oDepth.x, r0, r0 + kills_eq r0.w.
+  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
+  constexpr u32 kDepth = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSDepth);
+  std::array<u32, 9> ucode{};
+  ucode[0] = 1 | (2 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 15) | (0b1111 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  ucode[6] = kDepth | (1 << 15) | (0b0001 << 16) | (kKillsEq << 26);
+  ucode[8] = (kMax << 24) | (u32{0b111} << 29);
+  const std::optional<rex::xenos::MSAASamples> counts[] = {
+      std::nullopt, rex::xenos::MSAASamples::k1X, rex::xenos::MSAASamples::k2X,
+      rex::xenos::MSAASamples::k4X};
+  for (bool demote : {false, true}) {
+    for (const std::optional<rex::xenos::MSAASamples>& msaa_samples : counts) {
+      for (u32 depth_stencil_off = 0; depth_stencil_off < 2; ++depth_stencil_off) {
+        INFO("demote " << demote << ", MSAA "
+                       << msaa_samples
+                              .transform([](rex::xenos::MSAASamples value) {
+                                return static_cast<int>(std::to_underlying(value));
+                              })
+                              .value_or(-1)
+                       << ", depth and stencil off " << depth_stencil_off);
+        rex::test::SPIRVTranslateOptions options;
+        options.fsi = true;
+        options.demote_to_helper_invocation = demote;
+        options.edit_modification = [&](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+          m.pixel_interlock.msaa_samples =
+              rex::gpu::SPIRVShaderTranslator::EncodeInterlockMSAASamples(msaa_samples);
+          m.pixel_interlock.depth_stencil_off = depth_stencil_off;
+        };
+        const std::vector<u32> words = rex::test::TranslateSPIRV(ucode, options);
+        // No quad check of the early path.
+        CHECK(CountOpcode(words, spv::OpDPdxFine) == 0);
+        CHECK(InterlockBeginDominatesEnd(words));
+        const PhiCheck phis = CheckPhis(words);
+        CHECK(phis.undominated_incoming == 0);
+        CHECK(phis.unused == 0);
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("Baked 2x MSAA emulated as 4x takes guest sample 1 from host sample 3", "[gpu]") {
+  // An empty pixel shader, exec_end 1, 0.
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1;
+  ucode[1] = kExecEnd << 12;
+  rex::test::SPIRVTranslateOptions options;
+  options.fsi = true;
+  options.edit_modification = BakeMSAASamples(rex::xenos::MSAASamples::k2X);
+  CHECK(SampleMask2xSample1Sources(rex::test::TranslateSPIRV(ucode, options)) == std::set<u32>{3});
+  options.edit_modification = BakeMSAASamples(rex::xenos::MSAASamples::k1X);
+  CHECK(SampleMask2xSample1Sources(rex::test::TranslateSPIRV(ucode, options)).empty());
+}
+
+REX_TEST_CASE("The interlock encoder bakes the formats of written RT0 to RT2 only", "[gpu]") {
+  using rex::gpu::SPIRVShaderTranslator;
+  using rex::xenos::ColorRenderTargetFormat;
+  rex::gpu::draw_state::InterlockPixelShaderSpecialization specialization;
+  SPIRVShaderTranslator::Modification modification;
+  // rt_formats_baked and the formats, from bit 50 up.
+  auto format_bits = [&modification]() { return modification.value >> 50; };
+  specialization.color_formats[3] = ColorRenderTargetFormat::k_16_16_16_16;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+  CHECK(modification.pixel_interlock.rt_formats_baked == 0);
+  CHECK(format_bits() == 0);
+
+  specialization.color_formats[0] = ColorRenderTargetFormat::k_16_16;
+  specialization.color_formats[2] = ColorRenderTargetFormat::k_2_10_10_10_FLOAT;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+  CHECK(modification.pixel_interlock.rt_formats_baked == 1);
+  CHECK(modification.pixel_interlock.rt0_format ==
+        std::to_underlying(ColorRenderTargetFormat::k_16_16));
+  CHECK(modification.pixel_interlock.rt1_format == 0);
+  CHECK(modification.pixel_interlock.rt2_format ==
+        std::to_underlying(ColorRenderTargetFormat::k_2_10_10_10_FLOAT));
+  CHECK(format_bits() == (1 | (rex::u64{4} << 1) | (rex::u64{3} << 9)));
+
+  specialization.color_formats[0].reset();
+  specialization.color_formats[2] = ColorRenderTargetFormat::k_32_32_FLOAT;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+  CHECK(format_bits() == (1 | (rex::u64{15} << 9)));
+  CHECK_FALSE(modification.value >> 63);
+}
+
+namespace {
+
+/** Reports whether the module has a 32-bit float constant with the value. */
+bool HasFloatConstant(const std::vector<u32>& words, float value) {
+  constexpr u32 kOpTypeFloat = 22;
+  constexpr u32 kOpConstant = 43;
+  std::set<u32> float_types;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 opcode = words[i] & 0xFFFF;
+    if (opcode == kOpTypeFloat && words[i + 2] == 32) {
+      float_types.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && float_types.contains(words[i + 1]) &&
+               words[i + 3] == std::bit_cast<u32>(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Counts the GLSL.std.450 instructions of a kind. */
+u32 CountGLSLInstructions(const std::vector<u32>& words, GLSLstd450 instruction) {
+  constexpr u32 kOpExtInstImport = 11;
+  constexpr u32 kOpExtInst = 12;
+  constexpr char kGLSLName[] = "GLSL.std.450";
+  std::set<u32> glsl_sets;
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 opcode = words[i] & 0xFFFF;
+    if (opcode == kOpExtInstImport && (words[i] >> 16) * sizeof(u32) >= 8 + sizeof(kGLSLName) &&
+        !std::memcmp(&words[i + 2], kGLSLName, sizeof(kGLSLName))) {
+      glsl_sets.insert(words[i + 1]);
+    } else if (opcode == kOpExtInst && glsl_sets.contains(words[i + 3]) &&
+               words[i + 4] == static_cast<u32>(instruction)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+/** The pack and unpack code that a color render target format takes. */
+enum class FormatCode : rex::u8 { k8888, k8888Gamma, k10, k10Float, k16, k16Float, k32Float };
+
+FormatCode GetFormatCode(rex::xenos::ColorRenderTargetFormat format) {
+  using rex::xenos::ColorRenderTargetFormat;
+  switch (format) {
+    case ColorRenderTargetFormat::k_8_8_8_8:
+      return FormatCode::k8888;
+    case ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
+      return FormatCode::k8888Gamma;
+    case ColorRenderTargetFormat::k_2_10_10_10:
+    case ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
+      return FormatCode::k10;
+    case ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
+    case ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
+      return FormatCode::k10Float;
+    case ColorRenderTargetFormat::k_16_16:
+    case ColorRenderTargetFormat::k_16_16_16_16:
+      return FormatCode::k16;
+    case ColorRenderTargetFormat::k_16_16_FLOAT:
+    case ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
+      return FormatCode::k16Float;
+    default:
+      return FormatCode::k32Float;
+  }
+}
+
+/** Translates the color 0 shader at 1x MSAA with blending and the RT0 format built in. */
+std::vector<u32> TranslateInterlockColor0Format(rex::xenos::ColorRenderTargetFormat format) {
+  return TranslateInterlockColor0(true, [format](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+    BakeMSAASamples(rex::xenos::MSAASamples::k1X)(m);
+    m.pixel_interlock.rt_formats_baked = 1;
+    m.pixel_interlock.rt0_format = std::to_underlying(format);
+  });
+}
+
+}  // namespace
+
+REX_TEST_CASE("A baked RT0 format packs and unpacks with the code of that format", "[gpu]") {
+  using rex::xenos::ColorRenderTargetFormat;
+  const std::vector<u32> format_32 =
+      TranslateInterlockColor0Format(ColorRenderTargetFormat::k_32_FLOAT);
+  const std::vector<u32> format_32_32 =
+      TranslateInterlockColor0Format(ColorRenderTargetFormat::k_32_32_FLOAT);
+  // The second component of a 32_32 destination.
+  CHECK(CountOpcode(format_32_32, spv::OpBitcast) == CountOpcode(format_32, spv::OpBitcast) + 1);
+  // The second dword of 64bpp samples.
+  CHECK(CountOpcode(format_32_32, spv::OpStore) > CountOpcode(format_32, spv::OpStore));
+  CHECK(CountOpcode(format_32_32, spv::OpLoad) > CountOpcode(format_32, spv::OpLoad));
+  for (ColorRenderTargetFormat format : kColorRenderTargetFormats) {
+    INFO("format " << std::to_underlying(format));
+    const std::vector<u32> words = TranslateInterlockColor0Format(format);
+    const FormatCode code = GetFormatCode(format);
+    const bool is_64bpp = rex::xenos::IsColorRenderTargetFormat64bpp(format);
+    const bool is_8888 = code == FormatCode::k8888 || code == FormatCode::k8888Gamma;
+    const bool is_gamma = code == FormatCode::k8888Gamma;
+    const bool is_10 = code == FormatCode::k10 || code == FormatCode::k10Float;
+    // Pack.
+    CHECK(HasFloatConstant(words, 255.0f) == is_8888);
+    CHECK(HasFloatConstant(words, 1023.0f / 8.0f) == is_gamma);
+    CHECK(HasFloatConstant(words, 1023.0f) == (code == FormatCode::k10 || is_gamma));
+    CHECK(HasFloatConstant(words, 3.0f) == is_10);
+    CHECK(HasFloatConstant(words, 31.875f) == (code == FormatCode::k10Float));
+    CHECK(HasFloatConstant(words, 32767.0f / 32.0f) == (code == FormatCode::k16));
+    CHECK((CountGLSLInstructions(words, GLSLstd450PackHalf2x16) != 0) ==
+          (code == FormatCode::k16Float));
+    // Unpack.
+    CHECK(HasFloatConstant(words, 1.0f / 255.0f) == is_8888);
+    CHECK(HasFloatConstant(words, 255.0f * 1024.0f) == is_gamma);
+    CHECK(HasFloatConstant(words, 1.0f / 1023.0f) == (code == FormatCode::k10 || is_gamma));
+    CHECK(HasFloatConstant(words, 1.0f / 3.0f) == is_10);
+    CHECK((CountGLSLInstructions(words, GLSLstd450FindUMsb) != 0) ==
+          (code == FormatCode::k10Float));
+    CHECK(HasFloatConstant(words, 32.0f / 32767.0f) == (code == FormatCode::k16));
+    const u32 components_16 = is_64bpp ? 4 : 2;
+    CHECK(CountOpcode(words, spv::OpBitFieldSExtract) -
+              CountOpcode(format_32, spv::OpBitFieldSExtract) ==
+          (code == FormatCode::k16 ? components_16 : 0));
+    CHECK(CountGLSLInstructions(words, GLSLstd450UnpackHalf2x16) ==
+          (code == FormatCode::k16Float ? components_16 / 2 : 0));
+    // Access to the second dword.
+    const std::vector<u32>& same_size = is_64bpp ? format_32_32 : format_32;
+    CHECK(CountOpcode(words, spv::OpStore) == CountOpcode(same_size, spv::OpStore));
+    CHECK(CountOpcode(words, spv::OpLoad) == CountOpcode(same_size, spv::OpLoad));
+  }
+}
+
+REX_TEST_CASE("A baked RT0 format leaves no format switch", "[gpu]") {
+  for (rex::xenos::MSAASamples msaa_samples : kMSAASampleCounts) {
+    const std::vector<u32> generic = TranslateInterlockColor0(true, BakeMSAASamples(msaa_samples));
+    CHECK(CountFormatSwitches(generic) > 0);
+    for (rex::xenos::ColorRenderTargetFormat format : kColorRenderTargetFormats) {
+      INFO("MSAA " << std::to_underlying(msaa_samples) << ", format "
+                   << std::to_underlying(format));
+      const std::vector<u32> baked = TranslateInterlockColor0(
+          true, [msaa_samples, format](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+            BakeMSAASamples(msaa_samples)(m);
+            m.pixel_interlock.rt_formats_baked = 1;
+            m.pixel_interlock.rt0_format = std::to_underlying(format);
+          });
+      CHECK(CountFormatSwitches(baked) == 0);
+      CHECK(CountSwitchesWithCases(baked, 13) > 0);
+      CHECK(InterlockBeginDominatesEnd(baked));
+      const PhiCheck phis = CheckPhis(baked);
+      CHECK(phis.undominated_incoming == 0);
+      CHECK(phis.unused == 0);
+      CHECK(baked.size() < generic.size());
+    }
+  }
+}
+
+REX_TEST_CASE("RT3 keeps the run-time format switch", "[gpu]") {
+  rex::test::SPIRVTranslateOptions options;
+  options.fsi = true;
+  options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+    modification.pixel_interlock.rt_formats_baked = 1;
+  };
+  const std::vector<u32> rt3 = rex::test::TranslateSPIRV(
+      ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor3), options);
+  CHECK(CountFormatSwitches(rt3) > 0);
+  const std::vector<u32> rt0 = rex::test::TranslateSPIRV(
+      ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0), options);
+  CHECK(CountFormatSwitches(rt0) == 0);
+}
+
+REX_TEST_CASE("The interlock encoder sets no blending from the draw state", "[gpu]") {
+  rex::gpu::SPIRVShaderTranslator::Modification modification;
+  rex::gpu::draw_state::InterlockPixelShaderSpecialization specialization;
+  specialization.no_blend = true;
+  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+  CHECK(modification.pixel_interlock.no_rt_blending == 1);
+  CHECK(((modification.value >> 49) & 1) == 1);
+  specialization.no_blend = false;
+  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+  CHECK(modification.pixel_interlock.no_rt_blending == 0);
+  CHECK(((modification.value >> 49) & 1) == 0);
+}
+
+namespace {
+
+/** Checks that an FSI shader for the draw state has a blend path only with blending. */
+void CheckFSIBlendPath(bool demote, rex::xenos::MSAASamples msaa_samples,
+                       std::optional<rex::xenos::ColorRenderTargetFormat> format,
+                       u32 depth_stencil_off) {
+  INFO("demote " << demote << ", MSAA " << std::to_underlying(msaa_samples) << ", format "
+                 << format
+                        .transform([](rex::xenos::ColorRenderTargetFormat value) {
+                          return static_cast<int>(std::to_underlying(value));
+                        })
+                        .value_or(-1)
+                 << ", depth and stencil off " << depth_stencil_off);
+  std::array<std::vector<u32>, 2> modules;
+  for (u32 no_rt_blending = 0; no_rt_blending < 2; ++no_rt_blending) {
+    modules[no_rt_blending] =
+        TranslateInterlockColor0(demote, [&](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+          BakeMSAASamples(msaa_samples)(m);
+          if (format) {
+            m.pixel_interlock.rt_formats_baked = 1;
+            m.pixel_interlock.rt0_format = std::to_underlying(*format);
+          }
+          m.pixel_interlock.no_rt_blending = no_rt_blending;
+          m.pixel_interlock.depth_stencil_off = depth_stencil_off;
+        });
+    CHECK(InterlockBeginDominatesEnd(modules[no_rt_blending]));
+    const PhiCheck phis = CheckPhis(modules[no_rt_blending]);
+    CHECK(phis.undominated_incoming == 0);
+    CHECK(phis.unused == 0);
+  }
+  CHECK(CountSwitchesWithCases(modules[0], 13) > 0);
+  CHECK(CountSwitchesWithCases(modules[1], 13) == 0);
+  CHECK(modules[1].size() < modules[0].size());
+}
+
+}  // namespace
+
+REX_TEST_CASE("An FSI shader with no blending has no blend path for every render target format",
+              "[gpu]") {
+  CheckFSIBlendPath(false, rex::xenos::MSAASamples::k4X, std::nullopt, 0);
+  for (rex::xenos::ColorRenderTargetFormat format : kColorRenderTargetFormats) {
+    CheckFSIBlendPath(false, rex::xenos::MSAASamples::k4X, format, 0);
+  }
+}
+
+REX_TEST_CASE("An FSI shader with no blending has no blend path for every sample count", "[gpu]") {
+  for (bool demote : {false, true}) {
+    for (rex::xenos::MSAASamples msaa_samples : kMSAASampleCounts) {
+      for (u32 depth_stencil_off = 0; depth_stencil_off < 2; ++depth_stencil_off) {
+        CheckFSIBlendPath(demote, msaa_samples, std::nullopt, depth_stencil_off);
+      }
+    }
+  }
+  // A 64bpp format stores two words in each sample of the loop.
+  for (rex::xenos::MSAASamples msaa_samples : kMSAASampleCounts) {
+    CheckFSIBlendPath(false, msaa_samples, rex::xenos::ColorRenderTargetFormat::k_16_16_16_16, 0);
+  }
+}
+
+REX_TEST_CASE("Interlock draws ask only for pixel modifications with a sample count", "[gpu]") {
+  using rex::gpu::SPIRVShaderTranslator;
+  // Interlock modifications in storage from before the specialization set only the common fields.
+  SPIRVShaderTranslator::Modification modification;
+  modification.pixel.interpolator_mask = 0x00FF;
+  modification.pixel.dynamic_addressable_register_count = 7;
+  CHECK_FALSE(SPIRVShaderTranslator::IsInterlockPixelModificationRequested(modification));
+  rex::gpu::draw_state::InterlockPixelShaderSpecialization specialization;
+  for (rex::xenos::MSAASamples msaa_samples : kMSAASampleCounts) {
+    for (bool depth_stencil_disabled : {false, true}) {
+      for (bool no_blend : {false, true}) {
+        for (rex::u32 written_mask : {0b0000u, 0b0001u, 0b1000u}) {
+          INFO("MSAA " << std::to_underlying(msaa_samples) << ", depth and stencil disabled "
+                       << depth_stencil_disabled << ", no blend " << no_blend << ", written "
+                       << written_mask);
+          specialization.msaa_samples = msaa_samples;
+          specialization.depth_stencil_disabled = depth_stencil_disabled;
+          specialization.no_blend = no_blend;
+          for (rex::u32 rt = 0; rt < rex::xenos::kMaxColorRenderTargets; ++rt) {
+            specialization.color_formats[rt].reset();
+            if ((written_mask >> rt) & 1) {
+              specialization.color_formats[rt] = rex::xenos::ColorRenderTargetFormat::k_8_8_8_8;
+            }
+          }
+          SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+          CHECK(SPIRVShaderTranslator::IsInterlockPixelModificationRequested(modification));
+        }
+      }
+    }
+  }
+  specialization.msaa_samples.reset();
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+  CHECK_FALSE(SPIRVShaderTranslator::IsInterlockPixelModificationRequested(modification));
 }

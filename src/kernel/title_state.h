@@ -115,12 +115,11 @@ class TitleState : public ITitleExit,
                    public rex::NonCopyable {
  public:
   /**
-   * Creates an unloaded state for a title image.
+   * Creates an unloaded state with no image selector.
    *
    * @param owner The public object that owns this state.
-   * @param image The recompiled image the codegen header declares.
    */
-  TitleState(TitleRuntime& owner, const ppc::PPCImage& image);
+  explicit TitleState(TitleRuntime& owner);
 
   /** Unloads the title when it is loaded. */
   ~TitleState();
@@ -134,18 +133,24 @@ class TitleState : public ITitleExit,
   [[nodiscard]] Result<void> Load();
 
   /**
-   * Attaches the title to the input, audio, graphics and UI systems, starts the APU and the main
-   * thread, and freezes the settings that cannot change after launch.
+   * Attaches the title to the input, audio, graphics and UI systems, starts the APU, calls
+   * OnTitleLaunch of every module that serves ITitleEvents, starts the main thread and freezes the
+   * settings that cannot change after launch.
    *
-   * @return Ok, or an error. The runtime is unloaded after an error.
+   * @return Ok, or an error. A launch that fails after it began to attach the systems unloads the
+   *         runtime. An earlier error changes nothing, such as the error of a Launch that runs
+   *         during a Launch or an Unload.
    */
   [[nodiscard]] Result<void> Launch();
 
   /**
-   * Ends every guest thread, detaches the title, saves content and frees guest memory. After
-   * Launch it must run on the UI thread, because detaching the UI system waits for that thread.
+   * Ends every guest thread, detaches the title, saves content and frees guest memory. Does
+   * nothing when called during an Unload. After Launch it must run on the UI thread, because
+   * detaching the UI system waits for that thread.
+   *
+   * @param reason Why the title unloads.
    */
-  void Unload();
+  void Unload(TitleUnloadReason reason);
 
   /** Returns whether the title is loaded. It is true between Load and Unload. */
   bool IsLoaded() const;
@@ -163,6 +168,14 @@ class TitleState : public ITitleExit,
    * @return Ok, or kRuntime while a title is loaded.
    */
   [[nodiscard]] Result<void> SetVFSOverlays(std::vector<filesystem::MountSource> overlays);
+
+  /**
+   * Sets the function that Load calls to select the recompiled code.
+   *
+   * @param selector The function, or null for tool mode.
+   * @return Ok, or kRuntime while a title is loaded.
+   */
+  [[nodiscard]] Result<void> SetImageSelector(ImageSelector selector);
 
   /** Returns whether the title is running. It is true between Launch and Unload. */
   bool IsRunning() const;
@@ -266,7 +279,11 @@ class TitleState : public ITitleExit,
    */
   std::optional<ppc::PPCCallUsage> GetCallUsage(PPCFunc* host) const;
 
-  /** Stops the subsystems and destroys the memory and every other part the runtime owns. */
+  /**
+   * Stops the guest threads, calls OnTitleUnload of the modules that got OnTitleLaunch in reverse
+   * order, then stops the subsystems and destroys the memory and every other part the runtime
+   * holds.
+   */
   void Shutdown();
 
   /**
@@ -303,6 +320,15 @@ class TitleState : public ITitleExit,
    * @return A guard that removes the callback.
    */
   [[nodiscard]] rex::ScopeGuard OnTitleExit(rex::MoveOnlyFunction<void(TitleExitReason)> callback);
+
+  /**
+   * Sets the function Shutdown calls after StopThreads and the OnTitleUnload of the modules, for a
+   * title whose Load finished.
+   *
+   * @param callback The function. A new callback replaces the earlier one.
+   * @return A guard that removes the callback.
+   */
+  [[nodiscard]] rex::ScopeGuard OnTitleStopped(rex::MoveOnlyFunction<void()> callback);
 
   /** Reports that the title exited. Only the first report reaches the callback. */
   void ReportTitleExit(TitleExitReason reason);
@@ -443,10 +469,18 @@ class TitleState : public ITitleExit,
   rex::MoveOnlyFunction<void(TitleExitReason)> title_exit_callback_;
   u64 title_exit_serial_ = 0;
   bool title_exit_reported_ = false;
+  std::mutex title_stopped_mutex_;
+  rex::MoveOnlyFunction<void()> title_stopped_callback_;
+  u64 title_stopped_serial_ = 0;
+  bool load_finished_ = false;
   std::atomic<bool> title_launched_{false};
+  TitleUnloadReason unload_reason_ = TitleUnloadReason::kAppStop;
+  std::vector<ITitleEvents*> title_events_;
+  std::atomic<bool> unloading_{false};
+  bool launching_ = false;
 
-  ppc::PPCImage image_{};
-  bool has_image_ = false;
+  ImageSelector selector_;
+  IRecompiledImage* image_ = nullptr;
   bool running_ = false;
   std::jthread monitor_;
   rex::ui::IUISystem* attached_ui_ = nullptr;
@@ -468,6 +502,12 @@ class TitleState : public ITitleExit,
   ppc::PPCCodegenFlags codegen_flags_{};
   const PPCFuncMapping* func_mappings_ = nullptr;
   const ppc::PPCCallUsage* call_usage_ = nullptr;
+  std::atomic<PPCFunc*>* slots_ = nullptr;
+  PPCFunc* const* slot_callers_ = nullptr;
+  u32 slot_count_ = 0;
+  PPCFunc* unbound_call_ = nullptr;
+  ppc::NamedAddress* const* addresses_ = nullptr;
+  u32 address_count_ = 0;
   bool setup_complete_ = false;
   bool attached_ = false;
 

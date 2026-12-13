@@ -11,15 +11,19 @@
 
 #pragma once
 
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <vector>
 
+#include <rex/kernel/recompiled_module.h>
+#include <rex/kernel/title_runtime.h>
 #include <rex/ppc/image.h>
 #include <rex/filesystem/xex.h>
 
 #include "base/xex_builder.h"
+#include "rex_test.h"
 #include "pe/pe_image.h"
 
 namespace rex::test {
@@ -52,26 +56,54 @@ inline std::vector<u8> BuildTitleImage() {
   return image;
 }
 
-inline void WriteTitle(const std::filesystem::path& game_root) {
+inline void WriteTitle(const std::filesystem::path& game_root,
+                       const std::array<u8, 0x14>& section_digest = {}) {
   XEXSpec spec;
   spec.load_address = kTitleImageBase;
   spec.entry_point = kTitleEntry;
   spec.title_id = kTitleId;
   spec.image = BuildTitleImage();
+  spec.section_digest = section_digest;
   const auto file = BuildXEX(spec);
   std::filesystem::create_directories(game_root);
   std::ofstream(game_root / "default.xex", std::ios::binary)
       .write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
 }
 
-inline ppc::PPCImage MakeTitleImage(const PPCFuncMapping* mappings = nullptr) {
+inline ppc::PPCImage MakeTitleImage(const PPCFuncMapping* mappings = nullptr,
+                                    const std::array<u8, 0x14>& section_digest = {}) {
   ppc::PPCImage image{};
   image.code_base = kTitleEntry;
   image.code_size = 0x1000;
   image.image_base = kTitleImageBase;
   image.image_size = 0x10000;
   image.func_mappings = mappings;
+  image.section_digest = section_digest;
   return image;
 }
+
+/**
+ * Sets the selector of a runtime to code.
+ *
+ * @param title The runtime.
+ * @param code The module, which must outlive the runtime.
+ */
+inline void UseImage(kernel::TitleRuntime& title, kernel::RecompiledModule& code) {
+  REQUIRE(title.SetImageSelector(
+      [&code](const kernel::ImageQuery&) -> Result<kernel::IRecompiledImage*> {
+        return static_cast<kernel::IRecompiledImage*>(&code);
+      }));
+}
+
+/** Holds a module over an image, as a base class that builds before the app that takes it. */
+class CodeHolder {
+ public:
+  explicit CodeHolder(const ppc::PPCImage& image) : code_("test_code", image) {}
+
+  kernel::RecompiledModule& GetCode() { return code_; }
+
+ private:
+  kernel::RecompiledModule code_;
+};
 
 }  // namespace rex::test

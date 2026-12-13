@@ -42,6 +42,7 @@
 #include <rex/platform/sync.h>
 #include "gpu/xenos/primitive_processor.h"
 #include <rex/xenos/register.h>
+#include "gpu/xenos/vulkan/blend_factor_map.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include <rex/xenos/packet.h>
@@ -100,7 +101,8 @@ class VulkanPipelineCache {
       xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
       VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
       const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr);
-  bool IsCreatingPipelines() const;
+  /** Waits until the creation threads have created every queued pipeline. */
+  void AwaitPipelineCreation();
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
                                     const IPipelineLayoutProvider*& pipeline_layout_out,
                                     bool* is_placeholder_out = nullptr) const;
@@ -140,25 +142,6 @@ class VulkanPipelineCache {
     kFill,
     kLine,
     kPoint,
-  };
-
-  // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-  enum class PipelineBlendFactor : u32 {
-    kZero,
-    kOne,
-    kSrcColor,
-    kOneMinusSrcColor,
-    kDstColor,
-    kOneMinusDstColor,
-    kSrcAlpha,
-    kOneMinusSrcAlpha,
-    kDstAlpha,
-    kOneMinusDstAlpha,
-    kConstantColor,
-    kOneMinusConstantColor,
-    kConstantAlpha,
-    kOneMinusConstantAlpha,
-    kSrcAlphaSaturate,
   };
 
   // Update PipelineDescription::kVersion if anything is changed!
@@ -211,7 +194,7 @@ class VulkanPipelineCache {
     /** Filled only for the attachments present in the render pass object. */
     PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];
 
-    static constexpr u32 kVersion = 0x20260228;
+    static constexpr u32 kVersion = 0x20261208;
     PipelineDescription() {
       Reset();
     }
@@ -323,6 +306,9 @@ class VulkanPipelineCache {
   VulkanShader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count,
                            u64 data_hash);
 
+  /** Creates a translator for this device and render target path. */
+  std::unique_ptr<SPIRVShaderTranslator> CreateShaderTranslator() const;
+
   // Can be called from multiple threads.
   bool TranslateAnalyzedShader(SPIRVShaderTranslator& translator,
                                VulkanShader::VulkanTranslation& translation);
@@ -354,20 +340,16 @@ class VulkanPipelineCache {
   bool TryGetPipelineCreationArgumentsForDescription(
       const PipelineDescription& description,
       std::pair<const PipelineDescription, Pipeline>* pipeline,
-      PipelineCreationArguments& creation_arguments, bool for_placeholder = false);
+      PipelineCreationArguments& creation_arguments);
 
   /**
    * Creates the pipeline. Callable from creation threads once the shaders are translated and the
    * pipeline layout and render pass object (unless dynamic rendering is used) are available.
    *
-   * @param fragment_shader_override Replaces the fragment shader, or VK_NULL_HANDLE for none.
    * @return True on success.
    */
-  bool CreatePipeline(const PipelineCreationArguments& creation_arguments,
-                      VkShaderModule fragment_shader_override = VK_NULL_HANDLE);
+  bool CreatePipeline(const PipelineCreationArguments& creation_arguments);
   void CreationThread(size_t thread_index);
-  void CreateQueuedPipelinesOnProcessorThread();
-  void ProcessDeferredPipelineDestructions(bool force_all);
 
   VulkanCommandProcessor& command_processor_;
   const xenos::RegisterFile& register_file_;
@@ -382,6 +364,7 @@ class VulkanPipelineCache {
     size_t vector_span_offset;
     size_t vector_span_length;
   };
+  /** Guards the texture binding layouts. Taken once per new shader, not per draw. */
   std::mutex layouts_mutex_;
   std::vector<VulkanShader::TranslatedTextureBinding> texture_binding_layouts_;
   /** Keys are XXH3 hashes of layouts, collisions resolved through texture_binding_layouts_. */
@@ -402,16 +385,12 @@ class VulkanPipelineCache {
       tessellation_control_shaders_;
 
   VkShaderModule depth_only_fragment_shader_ = VK_NULL_HANDLE;
-  VkShaderModule placeholder_pixel_shader_ = VK_NULL_HANDLE;
   VkShaderModule depth_float24_truncate_fragment_shader_ = VK_NULL_HANDLE;
   VkShaderModule depth_float24_round_fragment_shader_ = VK_NULL_HANDLE;
 
   std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
 
   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
-  /** Pairs of submission index and pipeline. */
-  std::deque<std::pair<u64, VkPipeline>> deferred_destroy_pipelines_;
-  std::mutex deferred_destroy_lock_;
 
   void StorageWriteThread();
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
@@ -422,7 +401,6 @@ class VulkanPipelineCache {
                       PipelineCreationArgumentsPriorityComparator>
       creation_queue_;
   size_t creation_threads_busy_ = 0;
-  bool startup_loading_ = false;
   std::unique_ptr<rex::platform::Event> creation_completion_event_;
   bool creation_completion_set_event_ = false;
   size_t creation_threads_shutdown_from_ = SIZE_MAX;

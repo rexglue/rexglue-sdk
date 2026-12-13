@@ -538,10 +538,10 @@ namespace {
 u32 BudgetPagesFor(u32 megabytes) {
   rex::test::TitleBoot boot;
   REQUIRE(rex::kernel::GetRuntimeSettings().title_memory_mb.Set(megabytes));
-  rex::kernel::TitleRuntime runtime{rex::ppc::PPCImage{}};
+  rex::kernel::TitleRuntime runtime;
   REQUIRE(runtime.Load());
   const u32 pages = StateOf(runtime).GetAddressSpace()->GetBudgetPages();
-  runtime.Unload();
+  runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   REQUIRE(rex::kernel::GetRuntimeSettings().title_memory_mb.Reset());
   return pages;
 }

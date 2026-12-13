@@ -12,9 +12,11 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -160,6 +162,18 @@ REX_GPU_XENOS_API void GetPreferredFacePolygonOffset(const xenos::RegisterFile& 
                                                      bool primitive_polygonal, f32& scale_out,
                                                      f32& offset_out);
 
+/** Depth bias of a draw on a host with the Direct3D 10 depth bias. */
+struct D3D10DepthBias {
+  /** Integer bias in units of the depth format. */
+  i32 constant = 0;
+  /** Slope scale in pixels, before resolution scaling. */
+  f32 slope_scaled = 0.0f;
+};
+
+/** Returns the depth bias of a draw from its preferred face polygon offset. */
+REX_GPU_XENOS_API D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs,
+                                                   bool primitive_polygonal);
+
 inline bool IsCoverageAlphaDependent(xenos::reg::RB_COLORCONTROL rb_colorcontrol) {
   return (rb_colorcontrol.alpha_test_enable &&
           rb_colorcontrol.alpha_func != xenos::CompareFunction::kAlways) ||
@@ -213,6 +227,68 @@ REX_GPU_XENOS_API void GetHostViewport(const XenosSettings& settings,
                                        bool pixel_shader_writes_depth,
                                        HostViewport& viewport_info_out);
 
+/** Every input GetHostViewport reads. A missing field makes a cached host viewport stale. */
+struct REX_GPU_XENOS_API HostViewportKey {
+  static constexpr u32 kHalfPixelOffset = 1u << 0;
+  static constexpr u32 kOriginBottomLeft = 1u << 1;
+  static constexpr u32 kAllowReverseZ = 1u << 2;
+  static constexpr u32 kConvertZToFloat24 = 1u << 3;
+  static constexpr u32 kFullFloat24In0To1 = 1u << 4;
+  static constexpr u32 kPixelShaderWritesDepth = 1u << 5;
+  static constexpr u32 kZEnable = 1u << 6;
+
+  u32 pa_cl_clip_cntl;
+  u32 pa_cl_vte_cntl;
+  u32 pa_su_sc_mode_cntl;
+  u32 pa_su_vtx_cntl;
+  u32 pa_sc_window_offset;
+  /** PA_CL_VPORT_XSCALE, XOFFSET, YSCALE, YOFFSET, ZSCALE and ZOFFSET. */
+  u32 vport[6];
+  /** RB_DEPTH_INFO.depth_format alone. */
+  u32 depth_format;
+  u32 draw_resolution_scale_x;
+  u32 draw_resolution_scale_y;
+  u32 x_max;
+  u32 y_max;
+  u32 flags;
+
+  bool operator==(const HostViewportKey&) const = default;
+};
+
+/**
+ * Returns the key of the host viewport that GetHostViewport computes from the same arguments.
+ *
+ * @param half_pixel_offset The value of the half_pixel_offset setting.
+ */
+REX_GPU_XENOS_API HostViewportKey MakeHostViewportKey(
+    bool half_pixel_offset, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
+    u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
+    bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth);
+
+/** Reuses the host viewport of the previous Get while its key is unchanged. */
+class REX_GPU_XENOS_API HostViewportCache {
+ public:
+  /**
+   * Gets the host viewport that GetHostViewport would return for the same arguments.
+   *
+   * @return True when it computed the viewport, false when it reused the previous one.
+   */
+  bool Get(const XenosSettings& settings, const xenos::RegisterFile& regs,
+           u32 draw_resolution_scale_x, u32 draw_resolution_scale_y, bool origin_bottom_left,
+           u32 x_max, u32 y_max, bool allow_reverse_z,
+           xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool convert_z_to_float24,
+           bool full_float24_in_0_to_1, bool pixel_shader_writes_depth, HostViewport& viewport_out);
+
+  /** Makes the next Get compute the viewport. */
+  void Invalidate() { valid_ = false; }
+
+ private:
+  HostViewportKey key_{};
+  HostViewport viewport_{};
+  bool valid_ = false;
+};
+
 struct REX_GPU_XENOS_API Scissor {
   /** Offset from the render target origin in pixels. */
   u32 offset[2];
@@ -265,6 +341,35 @@ GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs);
 REX_GPU_XENOS_API bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile& regs,
                                                       u32 normalized_color_mask,
                                                       u32 bound_depth_and_color_render_target_bits);
+
+/** The RB_BLENDCONTROL bits of the blend factors and operations. */
+constexpr u32 kBlendControlFactorsOpsMask = 0x1FFF1FFF;
+/** The RB_BLENDCONTROL factors and operations of no blending: ONE, ZERO, ADD for color and alpha.
+ */
+constexpr u32 kBlendControlNoBlend = 0x00010001;
+
+/** Fixed function state that an interlock (ROV or FSI) pixel shader can be specialized for. */
+struct InterlockPixelShaderSpecialization {
+  /** The draw neither tests nor writes depth and stencil. */
+  bool depth_stencil_disabled = false;
+  /** The guest sample count, nullopt for an invalid RB_SURFACE_INFO value. */
+  std::optional<xenos::MSAASamples> msaa_samples;
+  /** The format of each render target the draw writes, nullopt for the others. */
+  std::array<std::optional<xenos::ColorRenderTargetFormat>, xenos::kMaxColorRenderTargets>
+      color_formats;
+  /** No render target the draw writes blends, also true when it writes none. */
+  bool no_blend = true;
+};
+
+/**
+ * Returns the draw state that an interlock pixel shader can be specialized for.
+ *
+ * @param normalized_depth_control The draw's depth control from GetNormalizedDepthControl.
+ * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
+ */
+REX_GPU_XENOS_API InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
+    const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+    u32 normalized_color_mask);
 
 /**
  * Converts a title 2x MSAA sample index to a host sample index.

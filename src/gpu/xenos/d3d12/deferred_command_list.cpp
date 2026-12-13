@@ -29,15 +29,16 @@ void DeferredCommandList::Reset() {
 
 void DeferredCommandList::Execute(ID3D12GraphicsCommandList* command_list,
                                   ID3D12GraphicsCommandList1* command_list_1) {
-#if REXGPU_FINE_GRAINED_DRAW_SCOPES
   REX_PROFILE_SCOPE("gpu");
-#endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
   const uintmax_t* stream = command_stream_.Data();
   size_t stream_remaining = command_stream_.Size();
   ID3D12PipelineState* current_pipeline_state = nullptr;
   // Queried at the first per-face stencil reference.
   Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList8> command_list_8;
   bool command_list_8_queried = false;
+  // Queried at the first depth bias.
+  Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList9> command_list_9;
+  bool command_list_9_queried = false;
   while (stream_remaining != 0) {
     const CommandHeader& header = *reinterpret_cast<const CommandHeader*>(stream);
     stream += kCommandHeaderSizeElements;
@@ -156,6 +157,16 @@ void DeferredCommandList::Execute(ID3D12GraphicsCommandList* command_list,
           command_list_8->OMSetFrontAndBackStencilRef(args[0], args[1]);
         } else {
           command_list->OMSetStencilRef(args[0]);
+        }
+      } break;
+      case Command::kD3DRSSetDepthBias: {
+        auto args = reinterpret_cast<const FLOAT*>(stream);
+        if (!command_list_9_queried) {
+          command_list->QueryInterface(IID_PPV_ARGS(&command_list_9));
+          command_list_9_queried = true;
+        }
+        if (command_list_9) {
+          command_list_9->RSSetDepthBias(args[0], args[1], args[2]);
         }
       } break;
       case Command::kD3DResourceBarrier: {

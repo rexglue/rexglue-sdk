@@ -19,8 +19,36 @@
 #include "gpu/xenos/host/d3d12/d3d12_provider.h"
 
 #include <malloc.h>
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+#include <format>
+#include <string>
+
+#include <rex/platform/perf.h>
+#include <rex/string/text.h>
+#endif
 
 namespace rex::gpu::d3d12 {
+
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+namespace {
+
+void PublishAdapterRunInfo(IDXGIAdapter* adapter, const DXGI_ADAPTER_DESC& desc) {
+  rex::platform::SetRunInfo("backend", "d3d12");
+  rex::platform::SetRunInfo("gpu", rex::string::ToUTF8(std::wstring_view{desc.Description}));
+  rex::platform::SetRunInfo("vendor_id", std::format("0x{:04X}", desc.VendorId));
+  rex::platform::SetRunInfo("device_id", std::format("0x{:04X}", desc.DeviceId));
+  LARGE_INTEGER umd_version;
+  std::string driver_version = "unknown";
+  if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd_version))) {
+    const u32 high = static_cast<u32>(umd_version.HighPart);
+    const u32 low = umd_version.LowPart;
+    driver_version = std::format("{}.{}.{}.{}", high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF);
+  }
+  rex::platform::SetRunInfo("driver_version", driver_version);
+}
+
+}  // namespace
+#endif
 
 bool D3D12Provider::IsD3D12APIAvailable() {
   HMODULE library_d3d12 = LoadLibraryW(L"D3D12.dll");
@@ -279,6 +307,9 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
     dxgi_factory->Release();
     return false;
   }
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  PublishAdapterRunInfo(adapter, adapter_desc);
+#endif
   adapter->Release();
 
   ID3D12InfoQueue* d3d12_info_queue;
@@ -407,6 +438,13 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
     independent_front_and_back_stencil_ref_mask_supported_ =
         static_cast<bool>(options14.IndependentFrontAndBackStencilRefMaskSupported);
   }
+  // RSSetDepthBias (ID3D12GraphicsCommandList9). Older runtimes fail the query.
+  dynamic_depth_bias_supported_ = false;
+  D3D12_FEATURE_DATA_D3D12_OPTIONS16 options16;
+  if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options16,
+                                            sizeof(options16)))) {
+    dynamic_depth_bias_supported_ = static_cast<bool>(options16.DynamicDepthBiasSupported);
+  }
   virtual_address_bits_per_resource_ = 0;
   D3D12_FEATURE_DATA_GPU_VIRTUAL_ADDRESS_SUPPORT virtual_address_support;
   if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT,
@@ -418,6 +456,7 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
   REXGPU_INFO(
       "Direct3D 12 device and OS features:\n"
       "* Alpha blend factor: {}\n"
+      "* Dynamic depth bias: {}\n"
       "* Independent front and back stencil reference: {}\n"
       "* Max GPU virtual address bits per resource: {}\n"
       "* Non-zeroed heap creation: {}\n"
@@ -427,7 +466,7 @@ bool D3D12Provider::Initialize(i32 adapter_index_wanted) {
       "* Resource binding: tier {}\n"
       "* Tiled resources: tier {}\n"
       "* Unaligned block-compressed textures: {}",
-      alpha_blend_factor_supported_ ? "yes" : "no",
+      alpha_blend_factor_supported_ ? "yes" : "no", dynamic_depth_bias_supported_ ? "yes" : "no",
       independent_front_and_back_stencil_ref_mask_supported_ ? "yes" : "no",
       virtual_address_bits_per_resource_,
       (heap_flag_create_not_zeroed_ & D3D12_HEAP_FLAG_CREATE_NOT_ZEROED) ? "yes" : "no",

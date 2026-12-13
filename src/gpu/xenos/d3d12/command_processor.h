@@ -42,6 +42,9 @@
 #include "gpu/xenos/host/d3d12/d3d12_settings.h"
 #include "gpu/xenos/host/d3d12/d3d12_upload_buffer_pool.h"
 #include "gpu/xenos/host/d3d12/d3d12_objects.h"
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+#include "gpu/xenos/xenos_counters.h"
+#endif
 
 namespace rex::gpu::d3d12 {
 
@@ -404,6 +407,13 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   bool InitializeOcclusionQueryResources();
   void ShutdownOcclusionQueryResources();
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  /** Creates the timestamp query heap and readback buffer when perf.gpu_timing is set. */
+  void InitializeGPUTiming();
+  void ShutdownGPUTiming();
+  /** Reads the timestamps of the submissions after first_submission up to last_submission. */
+  void CollectGPUTimestamps(u64 first_submission, u64 last_submission);
+#endif
   bool BeginGuestOcclusionQuery(u32 sample_count_address);
   bool EndGuestOcclusionQuery(xenos::DepthSampleCounts* sample_counts);
   void DisableHostOcclusionQueries();
@@ -450,23 +460,7 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   bool debug_markers_enabled_ = false;
 
-  /** Skips GetHostViewport when the affecting registers are unchanged. */
-  struct ViewportCacheKey {
-    u32 pa_cl_clip_cntl;
-    u32 pa_cl_vte_cntl;
-    u32 pa_su_sc_mode_cntl;
-    u32 pa_su_vtx_cntl;
-    u32 pa_sc_window_offset;
-    u32 normalized_depth_control;
-    /** Register order is XSCALE, XOFFSET, YSCALE, YOFFSET, ZSCALE, ZOFFSET. */
-    u32 vport_regs[6];
-    /** Packed convert_z_to_float24, full_float24 and ps_writes_depth. */
-    u32 flags;
-    bool operator==(const ViewportCacheKey&) const = default;
-  };
-  ViewportCacheKey previous_viewport_key_{};
-  draw_state::HostViewport previous_host_viewport_{};
-  bool viewport_cache_valid_ = false;
+  draw_state::HostViewportCache host_viewport_cache_;
 
   /** Bindless is much faster than bindful, where CopyDescriptorsSimple dominates UpdateBindings. */
   bool bindless_resources_used_ = false;
@@ -630,15 +624,28 @@ class D3D12CommandProcessor : public CommandProcessor {
     bool valid = false;
   } active_occlusion_query_;
 
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */
+  bool gpu_timing_ = false;
+  Microsoft::WRL::ComPtr<ID3D12QueryHeap> gpu_timestamp_heap_;
+  Microsoft::WRL::ComPtr<ID3D12Resource> gpu_timestamp_readback_;
+  GPUTimestampRing gpu_timestamp_ring_;
+  GPUTimeCounters gpu_time_counters_;
+#endif
+
   D3D12_VIEWPORT ff_viewport_;
   D3D12_RECT ff_scissor_;
   f32 ff_blend_factor_[4];
   u32 ff_stencil_ref_;
   u32 ff_stencil_ref_back_ = 0;
+  /** Set through the command list only with the dynamic depth bias. */
+  f32 ff_depth_bias_ = 0.0f;
+  f32 ff_depth_bias_slope_scaled_ = 0.0f;
   bool ff_viewport_update_needed_;
   bool ff_scissor_update_needed_;
   bool ff_blend_factor_update_needed_;
   bool ff_stencil_ref_update_needed_;
+  bool ff_depth_bias_update_needed_ = true;
 
   /**
    * The bound pipeline is either a pipeline cache graphics pipeline, possibly with deferred
@@ -717,6 +724,8 @@ class D3D12CommandProcessor : public CommandProcessor {
   D3D_PRIMITIVE_TOPOLOGY primitive_topology_;
 
   std::vector<draw_state::MemExportRange> memexport_ranges_;
+  /** The vertex fetch and memexport ranges of a draw, requested in one call. */
+  std::vector<std::pair<u32, u32>> draw_request_ranges_;
 };
 
 }  // namespace rex::gpu::d3d12

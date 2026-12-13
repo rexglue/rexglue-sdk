@@ -69,6 +69,7 @@ endforeach ()
 
 set(REXKERNEL_SOURCES
     title_runtime.cpp
+    recompiled_module.cpp
     rexkernel_module.cpp
     elf_module.cpp
     map_parser.cpp
@@ -149,6 +150,7 @@ set(REXKERNEL_SOURCES
     shim/threading.cpp
     xam/export.cpp
     xam/forward.cpp
+    xam/xam_debug_print.cpp
     xam/xam_forwards.cpp
     xam/xam_stub.cpp
 )

@@ -656,9 +656,7 @@ void D3D12TextureCache::EndFrame() {
 }
 
 void D3D12TextureCache::RequestTextures(u32 used_texture_mask) {
-#if REXGPU_FINE_GRAINED_DRAW_SCOPES
   REX_PROFILE_SCOPE("gpu");
-#endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
 
   TextureCache::RequestTextures(used_texture_mask);
 
@@ -818,11 +816,9 @@ void D3D12TextureCache::WriteActiveTextureBindfulSRV(
   }
   auto device = provider.GetDevice();
   {
-#if REXGPU_FINE_GRAINED_DRAW_SCOPES
     REX_PROFILE_SCOPE_TEXT("gpu",
                            "rex::gpu::d3d12::D3D12TextureCache::WriteActiveTextureBindfulSRV->"
                            "CopyDescriptorsSimple");
-#endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
     device->CopyDescriptorsSimple(1, handle, source_handle, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   }
 }
@@ -1433,6 +1429,7 @@ u32 D3D12TextureCache::GetMaxHostTextureDepthOrArraySize(xenos::DataDimension di
 }
 
 std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureKey key) {
+  REX_PROFILE_SCOPE("gpu");
   D3D12_RESOURCE_DESC desc;
   desc.Format = GetDXGIResourceFormat(key);
   if (desc.Format == DXGI_FORMAT_UNKNOWN) {
@@ -1472,6 +1469,7 @@ std::unique_ptr<TextureCache::Texture> D3D12TextureCache::CreateTexture(TextureK
 
 bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
                                                               bool load_mips) {
+  REX_PROFILE_SCOPE("gpu");
   D3D12Texture& d3d12_texture = static_cast<D3D12Texture&>(texture);
   TextureKey texture_key = d3d12_texture.GetKey();
 

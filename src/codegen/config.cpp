@@ -203,6 +203,28 @@ bool ApplyTOML(const toml::table& root, RecompilerConfig& cfg, const std::string
     }
   }
 
+  if (auto* addresses_table = root["addresses"].as_table()) {
+    for (const auto& [name, val] : *addresses_table) {
+      const std::string key(name.str());
+      const auto addr = val.value<i64>();
+      if (!rex::ppc::detail::IsMidAsmAddressName(key)) {
+        cfg.named_address_errors.push_back(
+            std::format("{}: [addresses] key '{}' is not an identifier", description, key));
+      } else if (!addr || *addr <= 0 || *addr > 0xFFFFFFFFll) {
+        cfg.named_address_errors.push_back(
+            std::format("{}: [addresses] {} must be a nonzero guest address that fits 32 bits",
+                        description, key));
+      } else if (auto it = cfg.named_addresses.find(key);
+                 it != cfg.named_addresses.end() && it->second != static_cast<u32>(*addr)) {
+        cfg.named_address_errors.push_back(
+            std::format("{}: [addresses] {} is 0x{:08X} here and 0x{:08X} in an earlier file",
+                        description, key, static_cast<u32>(*addr), it->second));
+      } else {
+        cfg.named_addresses[key] = static_cast<u32>(*addr);
+      }
+    }
+  }
+
   if (auto* shim_table = root["shim"].as_table()) {
     size_t added = 0;
     for (const auto& [name, val] : *shim_table) {
@@ -560,6 +582,8 @@ void RecompilerConfig::ClearAddressEntries() {
   invalid_instruction_hints.clear();
   declared_mmio_accesses.clear();
   exception_handler_func_hints.clear();
+  named_addresses.clear();
+  named_address_errors.clear();
 }
 
 namespace {
@@ -606,6 +630,14 @@ void RecompilerConfig::MergeSharedEntriesIn(const RecompilerConfig& shared, u32 
     }
   }
   std::sort(exception_handler_func_hints.begin(), exception_handler_func_hints.end());
+  for (const auto& [name, address] : shared.named_addresses) {
+    named_addresses.try_emplace(name, address);
+  }
+  for (const std::string& error : shared.named_address_errors) {
+    if (std::ranges::find(named_address_errors, error) == named_address_errors.end()) {
+      named_address_errors.push_back(error);
+    }
+  }
 }
 
 std::vector<std::string> RecompilerConfig::ListEntriesOutside(
@@ -660,6 +692,10 @@ RecompilerConfig::ValidationResult RecompilerConfig::Validate() const {
     }
   };
 
+  for (const std::string& error : named_address_errors) {
+    result.errors.push_back(error);
+    result.valid = false;
+  }
   check_alignment(longjmp_address, "longjmp");
   check_alignment(setjmp_address, "setjmp");
   if (function_table_base != 0) {

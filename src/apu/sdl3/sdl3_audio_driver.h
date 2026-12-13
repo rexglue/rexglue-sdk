@@ -46,18 +46,12 @@ class SDL3AudioDriver final : public IAudioDriver {
 };
 
 /** The module that registers the SDL3 audio driver under the name "sdl3". */
-class SDL3AudioProvider final : public IModule, public IDriverModule {
+class SDL3AudioProvider final : public Module, public IDriverModule {
  public:
-  REX_MODULE_SERVES(::rex::IDriverModule)
+  REX_MODULE_NAME("rexapu-sdl3")
+  REX_SERVES(::rex::IDriverModule)
 
-  std::string_view GetName() const override;
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
-  void Disconnect() override;
-  [[nodiscard]] Result<void> Init() override;
-  void Shutdown() override;
-  IInterface* QueryInterface(std::string_view name, u32 version) override {
-    return FindModuleInterface<IDriverModule>(*this, name, version);
-  }
   std::span<const DriverRegistration> GetDrivers() const override;
 };
 

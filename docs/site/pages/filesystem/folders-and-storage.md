@@ -43,7 +43,7 @@ The `title.*` settings choose the files of the game. They are [`kLockedInGame`](
 - `title.game_vfs_overlay` is a folder, package or disc image whose files replace those of the game. See [VFS Overlays](filesystem.md#vfs-overlays).
 - `title.game_vfs_write_overlay` is the folder that keeps what the game writes when the game is a package or a disc image. See [Writes to a Package or Disc Image](filesystem.md#writes-to-a-package-or-disc-image).
 - `title.game_writable` lets a game folder take writes in place.
-- `title.update_root` is the title update, mounted as `update:`. It is a folder, a package file or a disc image file.
+- `title.update_root` is mounted as `update:`. It is a folder, a package file or a disc image file. The title update patch of the executable is not read from it (see [Load](../runtime/lifecycle.md#load)).
 - `title.metadata_root` is the folder of the achievement metadata. See [Metadata](#metadata).
 - `title.entry` is the executable under `game:` that `TitleRuntime::Load` loads.
 - `title.imports` lists other files under `game:` that the executable can import from, separated by `|`.
@@ -105,13 +105,13 @@ The Xenos graphics drivers store the guest shaders and the pipeline descriptions
 
 | Item | Path under `app.cache_root` |
 |---|---|
-| Direct3D 12 pipeline descriptions | `shaders/shareable/<TitleID>.<variant>.d3d12.xpso` |
-| Vulkan pipeline descriptions | `shaders/shareable/<TitleID>.<variant>.vk.xpso` |
+| Direct3D 12 pipeline descriptions | `shaders/shareable/<TitleID>.<method>.d3d12.xpso` |
+| Vulkan pipeline descriptions | `shaders/shareable/<TitleID>.<method>.vk.xpso` |
 | Guest shaders | `shaders/shareable/<TitleID>.xsh` |
 
-The variant is the method that the driver uses to emulate the render targets of the console. Each method keeps its own pipeline file.
+The method is the one that the driver uses to emulate the render targets of the console. Each method keeps its own pipeline file.
 
-| Driver | Variants | Setting that chooses one | With the setting empty |
+| Driver | Methods | Setting that chooses one | With the setting empty |
 |---|---|---|---|
 | Direct3D 12 | `rov` (rasterizer ordered views), `rtv` (render target views) | `gpu.d3d12.render_target_path` | `rov` on an Intel adapter that supports it, `rtv` otherwise |
 | Vulkan | `fsi` (fragment shader interlock), `fbo` (framebuffer objects) | `gpu.vulkan.render_target_path` | `fbo` |

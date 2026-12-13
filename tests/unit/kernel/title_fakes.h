@@ -136,18 +136,11 @@ inline std::unique_ptr<rex::IDriver> CreateGraphics() {
   return std::make_unique<CountingGraphics>();
 }
 
-class CountingProvider final : public rex::IModule, public rex::IDriverModule {
+class CountingProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME("count")
+  REX_SERVES(rex::IDriverModule)
 
-  std::string_view GetName() const override { return "count"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-  }
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:
@@ -177,7 +170,7 @@ inline void UnloadWithin(rex::kernel::TitleRuntime& title, std::chrono::seconds 
       std::abort();
     }
   });
-  title.Unload();
+  title.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   watchdog.request_stop();
 }
 

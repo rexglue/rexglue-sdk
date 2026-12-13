@@ -447,6 +447,35 @@ REX_TEST_CASE("OutputDebugStringA and OutputDebugStringW join into one UTF-8 lin
   CHECK(texts == std::vector<std::string>{"one two caf\xC3\xA9"});
 }
 
+REX_TEST_CASE("RtlDebugPrint writes the level name and component before the text",
+              "[kernel][title_debug_output]") {
+  u32 result = 1;
+  const auto texts = RunCaptured([&](Caller& c) {
+    result = c.XAM("RtlDebugPrint", {1, c.AllocString("comp"), c.AllocString("value %d\n"), 7});
+  });
+  CHECK(texts == std::vector<std::string>{"ERR[comp]: value 7"});
+  CHECK(result == 0);
+}
+
+REX_TEST_CASE("RtlDebugPrint above the output level writes nothing and returns the level",
+              "[kernel][title_debug_output]") {
+  u32 result = 0;
+  const auto texts = RunCaptured([&](Caller& c) {
+    result = c.XAM("RtlDebugPrint", {3, c.AllocString("comp"), c.AllocString("hidden\n")});
+  });
+  CHECK(texts.empty());
+  CHECK(result == 3);
+}
+
+REX_TEST_CASE("RtlDebugPrint names level 0 !!! and level 2 WRN and ends each line",
+              "[kernel][title_debug_output]") {
+  const auto texts = RunCaptured([](Caller& c) {
+    c.XAM("RtlDebugPrint", {0, c.AllocString("comp"), c.AllocString("zero")});
+    c.XAM("RtlDebugPrint", {2, c.AllocString("comp"), c.AllocString("two")});
+  });
+  CHECK(texts == std::vector<std::string>{"!!![comp]: zero", "WRN[comp]: two"});
+}
+
 REX_TEST_CASE("Debug output logs every source in the category the title sets",
               "[kernel][title_debug_output]") {
   KernelFixture fixture;

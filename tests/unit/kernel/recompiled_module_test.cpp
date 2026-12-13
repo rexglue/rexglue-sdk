@@ -12,6 +12,7 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -59,6 +60,7 @@ constexpr u32 kHeaderPadding = 0x400;
 constexpr u32 kMarkerOffset = kHeaderSize + 0x10;
 constexpr u32 kMarkerSize = 0x20;
 constexpr u32 kPatchCopyOffset = kHeaderSize + 0x100;
+constexpr u8 kDigestFirstA = 0x21;
 constexpr u32 kSectionNameOffset = 0x80 + 24 + IMAGE_SIZEOF_NT_OPTIONAL_HEADER - 8;
 
 std::vector<u8> BuildPEImage() {
@@ -92,6 +94,9 @@ std::vector<u8> BuildImageFile() {
   spec.load_address = kImageBase;
   spec.page_size_4kb = false;
   spec.image = BuildPEImage();
+  for (size_t i = 0; i < spec.section_digest.size(); ++i) {
+    spec.section_digest[i] = static_cast<u8>(kDigestFirstA + i);
+  }
   return rex::test::BuildXEX(spec);
 }
 
@@ -118,6 +123,18 @@ void WriteImage(const std::filesystem::path& root, const char* name) {
 void PopulateImages(const std::filesystem::path& root) {
   WriteImage(root, "a.xex");
   WriteImage(root, "b.xex");
+}
+
+void PopulateOtherExecutable(const std::filesystem::path& root) {
+  PopulateImages(root);
+  rex::test::XEXSpec spec;
+  spec.load_address = kImageBase;
+  spec.page_size_4kb = false;
+  spec.image = BuildPEImage();
+  spec.section_digest.fill(0x77);
+  const auto file = rex::test::BuildXEX(spec);
+  std::ofstream out(root / "a.xex", std::ios::binary);
+  out.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
 }
 
 void PopulatePatched(const std::filesystem::path& root) {
@@ -158,6 +175,20 @@ REX_TEST_CASE("modules: a recompiled module loads again after it was unloaded",
     REQUIRE(second);
     CHECK(CallFunction(runtime) == kResultA);
     modules.UnloadUserModule(*second);
+  });
+}
+
+REX_TEST_CASE("A guest DLL built from another executable is refused", "[kernel]") {
+  KernelFixture fixture(PopulateOtherExecutable);
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto& runtime = c.GetRuntime();
+    RegisterImages(runtime);
+    auto& modules = runtime.GetModuleRegistry();
+    CHECK_FALSE(modules.LoadUserModule(kPathA));
+    auto other = modules.LoadUserModule(kPathB);
+    REQUIRE(other);
+    CHECK(CallFunction(runtime) == kResultB);
+    modules.UnloadUserModule(*other);
   });
 }
 

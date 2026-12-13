@@ -90,6 +90,7 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info,
                                          IAchievementRegistry& achievements) override;
   void DetachTitle() override;
+  void SetTitleStopping(bool stopping) override;
   void EndFrameLoop() override;
   void SetCloseHandler(MoveOnlyFunction<void()> handler) override;
   void SetResizeHandler(MoveOnlyFunction<void(u32, u32)> handler) override;
@@ -117,6 +118,18 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
   bool RunFrame(u32 timeout_ms) override;
 
  private:
+  /**
+   * Runs a function on the UI thread as RunSynchronous does, and refuses it when a thread other
+   * than the UI thread would wait while the flag is set. The flag is read under the lock that
+   * guards the post queue.
+   *
+   * @param fn The function.
+   * @param refuse The flag, or null for none.
+   * @return False when the function did not run.
+   */
+  [[nodiscard]] bool RunSynchronousUnless(MoveOnlyFunction<void()> fn,
+                                          const std::atomic<bool>* refuse);
+
   rex::ui::UISettings settings_;
   struct State;
   std::unique_ptr<State> state_;

@@ -95,18 +95,11 @@ std::unique_ptr<rex::IDriver> Create() {
   return std::make_unique<FakeDriver<N>>();
 }
 
-class FakeProvider final : public rex::IModule, public rex::IDriverModule {
+class FakeProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME("fake")
+  REX_SERVES(rex::IDriverModule)
 
-  std::string_view GetName() const override { return "fake"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-  }
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:

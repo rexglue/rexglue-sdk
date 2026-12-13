@@ -10,6 +10,9 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
+#include <initializer_list>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -24,17 +27,92 @@ REX_DECLARE_INTERFACE(IExample, 3)
 
 REX_DECLARE_INTERFACE(IOther, 1)};
 
+REX_DECLARE_INTERFACE(IRequired, 1)};
+
+REX_DECLARE_INTERFACE(IEarlier, 2)};
+
+REX_DECLARE_INTERFACE(IAlso, 4)};
+
 }  // namespace rex::test::module_test
 
 namespace {
 
+using rex::test::module_test::IAlso;
+using rex::test::module_test::IEarlier;
 using rex::test::module_test::IExample;
 using rex::test::module_test::IOther;
+using rex::test::module_test::IRequired;
 
 class FakeExample final : public IExample {
  public:
   int GetValue() const override { return 7; }
 };
+
+class FakeOther final : public IOther {};
+
+class DeclaredModule final : public rex::Module, public IExample, public IOther {
+ public:
+  REX_MODULE_NAME("declared")
+  REX_SERVES(IExample, IOther)
+  REX_NEEDS(IRequired, IAlso)
+  REX_INIT_AFTER(IEarlier)
+
+  int GetValue() const override { return 5; }
+};
+
+class NeedsOnlyModule final : public rex::Module {
+ public:
+  REX_MODULE_NAME("needs_only")
+  REX_NEEDS(IRequired)
+};
+
+class InitAfterOnlyModule final : public rex::Module {
+ public:
+  REX_MODULE_NAME("init_after_only")
+  REX_INIT_AFTER(IEarlier)
+};
+
+class ServedFromModule final : public rex::Module {
+ public:
+  REX_MODULE_NAME("served_from")
+  REX_SERVES_FROM(Current(), IExample)
+
+  FakeExample* current = nullptr;
+  int evaluations = 0;
+
+ private:
+  FakeExample& Current() {
+    ++evaluations;
+    return *current;
+  }
+};
+
+class RuntimeNamedModule final : public rex::Module {
+ public:
+  explicit RuntimeNamedModule(std::string_view name) : name_(name) {}
+
+  std::string_view GetName() const override { return name_; }
+  std::span<const rex::InterfaceType> GetServedInterfaces() const override {
+    static constexpr rex::InterfaceType kServed[] = {IOther::kInterface};
+    return kServed;
+  }
+  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
+    return rex::FindModuleInterface<IOther>(other_, name, version);
+  }
+
+ private:
+  std::string_view name_;
+  FakeOther other_;
+};
+
+bool SameTypes(std::span<const rex::InterfaceType> types,
+               std::initializer_list<rex::InterfaceType> expected) {
+  return std::ranges::equal(types, expected,
+                            [](const rex::InterfaceType& a, const rex::InterfaceType& b) {
+                              return std::string_view(a.name) == b.name && a.version == b.version &&
+                                     a.is_private == b.is_private;
+                            });
+}
 
 class FakeFactory final : public rex::IInterfaceFactory {
  public:
@@ -83,4 +161,63 @@ REX_TEST_CASE("the factory returns the served interface for the exact version", 
 REX_TEST_CASE("the factory returns null for another name", "[base][module]") {
   FakeFactory factory;
   CHECK(factory.Get<IOther>() == nullptr);
+}
+
+REX_TEST_CASE("a module declared with the class body macros reports its name, interfaces and needs",
+              "[base][module]") {
+  DeclaredModule module;
+  CHECK(module.GetName() == "declared");
+  CHECK(SameTypes(module.GetServedInterfaces(), {IExample::kInterface, IOther::kInterface}));
+  CHECK(module.QueryInterface(IExample::kInterface.name, IExample::kInterface.version) ==
+        static_cast<IExample*>(&module));
+  CHECK(module.QueryInterface(IOther::kInterface.name, IOther::kInterface.version) ==
+        static_cast<IOther*>(&module));
+  CHECK(module.QueryInterface(IExample::kInterface.name, IExample::kInterface.version + 1) ==
+        nullptr);
+  CHECK(module.QueryInterface(IRequired::kInterface.name, IRequired::kInterface.version) ==
+        nullptr);
+  const rex::ModuleNeeds needs = module.GetNeeds();
+  CHECK(SameTypes(needs.required, {IRequired::kInterface, IAlso::kInterface}));
+  CHECK(SameTypes(needs.init_after, {IEarlier::kInterface}));
+  FakeFactory factory;
+  CHECK(module.Connect(factory));
+  CHECK(module.Init());
+  module.Shutdown();
+  module.Disconnect();
+}
+
+REX_TEST_CASE("REX_NEEDS and REX_INIT_AFTER each fill only their own list", "[base][module]") {
+  NeedsOnlyModule needs_only;
+  CHECK(SameTypes(needs_only.GetNeeds().required, {IRequired::kInterface}));
+  CHECK(needs_only.GetNeeds().init_after.empty());
+  CHECK(needs_only.GetServedInterfaces().empty());
+  InitAfterOnlyModule init_after_only;
+  CHECK(init_after_only.GetNeeds().required.empty());
+  CHECK(SameTypes(init_after_only.GetNeeds().init_after, {IEarlier::kInterface}));
+}
+
+REX_TEST_CASE("REX_SERVES_FROM answers from the object its expression gives at each lookup",
+              "[base][module]") {
+  FakeExample first;
+  FakeExample second;
+  ServedFromModule module;
+  CHECK(SameTypes(module.GetServedInterfaces(), {IExample::kInterface}));
+  module.current = &first;
+  CHECK(module.QueryInterface(IExample::kInterface.name, IExample::kInterface.version) ==
+        static_cast<IExample*>(&first));
+  module.current = &second;
+  CHECK(module.QueryInterface(IExample::kInterface.name, IExample::kInterface.version) ==
+        static_cast<IExample*>(&second));
+  CHECK(module.evaluations == 2);
+}
+
+REX_TEST_CASE("a Module with a run time name and its own QueryInterface answers as it defines",
+              "[base][module]") {
+  RuntimeNamedModule module("named at run time");
+  CHECK(module.GetName() == "named at run time");
+  CHECK(SameTypes(module.GetServedInterfaces(), {IOther::kInterface}));
+  CHECK(module.QueryInterface(IOther::kInterface.name, IOther::kInterface.version) != nullptr);
+  CHECK(module.QueryInterface(IExample::kInterface.name, IExample::kInterface.version) == nullptr);
+  CHECK(module.GetNeeds().required.empty());
+  CHECK(module.GetNeeds().init_after.empty());
 }

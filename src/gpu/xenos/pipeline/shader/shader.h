@@ -688,16 +688,26 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
 
   bool IsUcodeAnalyzed() const { return is_ucode_analyzed_; }
   /**
-   * Analyzes the microcode and gathers the information below.
+   * Analyzes the microcode and gathers the information below. Formats the ucode disassembly only
+   * when dump_path is set or the gpu log category is enabled at kDev.
    *
    * @param ucode_disasm_buffer Scratch storage for disassembly.
    * @param dump_path Directory the microcode is dumped to, or empty to skip the dump.
    */
   void AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::string& dump_path);
+  /**
+   * Analyzes the microcode and gathers the information below.
+   *
+   * @param ucode_disasm_buffer Scratch storage for disassembly.
+   * @param dump_path Directory the microcode is dumped to, or empty to skip the dump.
+   * @param disassemble Formats the ucode disassembly; forced on when dump_path is set.
+   */
+  void AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::string& dump_path,
+                    bool disassemble);
 
   // The accessors below are valid only after AnalyzeUcode.
 
-  /** Microcode disassembly in D3D format. */
+  /** Microcode disassembly in D3D format. Empty when analyzed without disassembly. */
   const std::string& GetUcodeDisassembly() const { return ucode_disassembly_; }
 
   const std::vector<TextureBinding>& GetTextureBindings() const { return texture_bindings_; }
@@ -856,16 +866,15 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
  private:
   void GatherExecInformation(const ParsedExecInstruction& instr,
                              xenos::ucode::VertexFetchInstruction& previous_vfetch_full,
-                             u32& unique_texture_bindings,
-                             string::StringBuffer& ucode_disasm_buffer);
+                             u32& unique_texture_bindings, string::StringBuffer* ucode_disasm);
   void GatherVertexFetchInformation(const xenos::ucode::VertexFetchInstruction& op,
                                     xenos::ucode::VertexFetchInstruction& previous_vfetch_full,
-                                    string::StringBuffer& ucode_disasm_buffer);
+                                    string::StringBuffer* ucode_disasm);
   void GatherTextureFetchInformation(const xenos::ucode::TextureFetchInstruction& op,
                                      u32& unique_texture_bindings,
-                                     string::StringBuffer& ucode_disasm_buffer);
+                                     string::StringBuffer* ucode_disasm);
   void GatherALUInstructionInformation(const xenos::ucode::AluInstruction& op, u32 exec_cf_index,
-                                       string::StringBuffer& ucode_disasm_buffer);
+                                       string::StringBuffer* ucode_disasm);
   void GatherOperandInformation(const InstructionOperand& operand);
   void GatherFetchResultInformation(const InstructionResult& result);
   void GatherAluResultInformation(const InstructionResult& result, u32 exec_cf_index);

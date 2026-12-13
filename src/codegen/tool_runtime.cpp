@@ -64,7 +64,7 @@ ToolRuntime::ToolRuntime(ToolRuntime&& other) noexcept
 ToolRuntime& ToolRuntime::operator=(ToolRuntime&& other) noexcept {
   if (this != &other) {
     if (runtime_) {
-      runtime_->Unload();
+      runtime_->Unload(rex::kernel::TitleUnloadReason::kAppStop);
     }
     runtime_ = std::move(other.runtime_);
     // Runs this runtime's restore before taking the other's.
@@ -75,7 +75,7 @@ ToolRuntime& ToolRuntime::operator=(ToolRuntime&& other) noexcept {
 
 ToolRuntime::~ToolRuntime() {
   if (runtime_) {
-    runtime_->Unload();
+    runtime_->Unload(rex::kernel::TitleUnloadReason::kAppStop);
   }
 }
 
@@ -109,7 +109,7 @@ Result<void> ToolApp::Start() {
 Result<ToolRuntime> ToolApp::Open(const std::filesystem::path& game_root, std::string_view entry,
                                   std::span<const std::string> imports) {
   REX_TRY_VOID(Start());
-  auto runtime = std::make_unique<rex::kernel::TitleRuntime>(ppc::PPCImage{});
+  auto runtime = std::make_unique<rex::kernel::TitleRuntime>();
   rex::kernel::TitlePaths& title = runtime->GetTitlePaths();
   // Back as they were when the runtime ends, or now when the open fails.
   ScopeGuard restore_paths = KeepSettings({&title.game_root, &title.entry, &title.imports});

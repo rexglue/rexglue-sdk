@@ -23,7 +23,7 @@
 namespace rex::test {
 
 std::vector<u8> BuildCodeImage(std::span<const u32> words, std::span<const PDataEntry> pdata,
-                               std::span<const u32> rdata) {
+                               std::span<const u32> rdata, u32 base) {
   std::vector<u8> image(kCodeImageSize, 0);
   auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(image.data());
   dos->e_magic = IMAGE_DOS_SIGNATURE;
@@ -37,6 +37,7 @@ std::vector<u8> BuildCodeImage(std::span<const u32> words, std::span<const PData
   nt->FileHeader.Characteristics = IMAGE_FILE_32BIT_MACHINE;
   nt->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR32_MAGIC;
   nt->OptionalHeader.Subsystem = IMAGE_SUBSYSTEM_XBOX;
+  nt->OptionalHeader.ImageBase = base;
   nt->OptionalHeader.SizeOfHeaders = kCodeImageCodeOffset;
   nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].VirtualAddress =
       kCodeImagePDataOffset;

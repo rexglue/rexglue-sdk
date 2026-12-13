@@ -278,7 +278,7 @@ REX_DECLARE_INTERFACE(IUISystem, 6)
 
   /**
    * Builds one overlay frame on the UI thread and has the renderer draw it on the calling thread.
-   * Called once per presented frame. Any thread.
+   * Called once per presented frame. Any thread. Builds no frame while a title unloads.
    */
   virtual void DrawOverlays(IOverlayRenderer& renderer) = 0;
 
@@ -337,3 +337,17 @@ REX_DECLARE_INTERFACE(IUISystem, 6)
 };
 
 }  // namespace rex::ui
+
+/**
+ * Returns the UI system of the running app, the pointer REX_INTERFACE(::rex::ui::IUISystem)
+ * returns.
+ *
+ * @return The system, or null when the app has none.
+ *
+ * @code
+ * if (rex::ui::IUISystem* ui = REX_UI()) {
+ *   ui->ShowOverlay("settings", true);
+ * }
+ * @endcode
+ */
+#define REX_UI() REX_INTERFACE(::rex::ui::IUISystem)

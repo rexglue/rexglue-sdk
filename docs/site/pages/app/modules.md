@@ -41,14 +41,24 @@ The name is the qualified type name, such as `rex::kernel::IObjectTable`, so the
 
 Any code can call `REX_INTERFACE(T)` from `rex/module.h` to get an interface that a module serves, such as `REX_INTERFACE(IAudioSystem)`. It returns null in these cases:
 
-- No module lists the interface. A lookup queries only the modules that list the name with `REX_MODULE_SERVES`, so a module must list every interface it serves.
+- No module lists the interface. A lookup queries only the modules that list the name with `REX_SERVES` or `REX_SERVES_FROM`. A module must list every interface it serves.
 - The app has not connected the modules yet. This includes `App::OnConfigure`, where the `App` getters such as `GetAudio` work instead.
 - `rex::Stop` has run.
+
+Each system has a shorter macro that returns the same pointer:
+
+| Macro | Interface | Header |
+|---|---|---|
+| `REX_AUDIO()` | `rex::apu::IAudioSystem` | `rex/apu/audio_system.h` |
+| `REX_FILES()` | `rex::filesystem::IFileSystemFactory` | `rex/filesystem/file_system_factory.h` |
+| `REX_GRAPHICS()` | `rex::gpu::IGraphicsSystem` | `rex/gpu/graphics_system.h` |
+| `REX_INPUT()` | `rex::hid::IInputSystem` | `rex/hid/input_system.h` |
+| `REX_UI()` | `rex::ui::IUISystem` | `rex/ui/ui_system.h` |
 
 A lookup that finds the name only at another version stops the program. The log line gives the interface, both versions and the SDK build of the program and of each module:
 
 ```
-a lookup asked for rex::ui::IUISystem version 5, which is served only at version 6. Rebuild the program and its modules against the installed SDK. builds: host 0.14.0-dev.g1a2b3c4d, rexui 0.14.0-dev.g1a2b3c4d
+a lookup asked for rex::ui::IUISystem version 5, which is served only at version 6. Rebuild the program and its modules against the installed SDK. builds: host 0.15.0-dev.g1a2b3c4d, rexui 0.15.0-dev.g1a2b3c4d
 ```
 
 The message means that the program or one of its modules was built against SDK headers that differ from the installed SDK. Rebuild it against the installed SDK.
@@ -75,13 +85,13 @@ A lookup of one of them returns the object of the loaded game. It returns null b
 
 ### Interfaces a Module Serves
 
-A module lists the interfaces it serves, other than `IModule`, with `REX_MODULE_SERVES`, and returns them from `QueryInterface`. The functions that `REX_DECLARE_MODULE` exports read these two members:
+A module lists the interfaces it serves, other than `IModule`, with `REX_SERVES` in its class. The macro defines `QueryInterface` to return them. A module that serves an interface from another object, such as a member, lists it with `REX_SERVES_FROM(object, ...)`. The functions that `REX_DECLARE_MODULE` exports read these two members:
 
 ```mermaid
 flowchart TB
     subgraph lib["Module library"]
         subgraph mod["Module class"]
-            served["REX_MODULE_SERVES"]
+            served["REX_SERVES"]
             qi["QueryInterface"]
         end
         subgraph exports["REX_DECLARE_MODULE"]
@@ -126,8 +136,10 @@ A graphics driver also receives its window surface through `IGraphicsDriver::Set
 
 | `Config` field | Purpose |
 |---|---|
-| `modules` | The module libraries to load, in order. |
-| `code_modules` | The code modules. They come before the libraries in the list. |
+| `core_modules` | The libraries of the [core modules](#core-modules). |
+| `core_code_modules` | The code modules that are core modules. |
+| `modules` | The module libraries to load after the core modules. |
+| `code_modules` | The code modules. They come after the core modules and before the libraries in the list. |
 | `select_plugins` | A callback that returns more libraries to load once the list has connected. An `App` returns the driver modules of the selected drivers. |
 
 Each module starts in two steps. `Connect` looks up the interfaces the module needs. `Init` starts the module, and may start threads and drivers. `rex::Init` connects every module before it inits any:
@@ -139,25 +151,20 @@ sequenceDiagram
     participant M as Modules
     participant D as Drivers
     A->>I: Config
+    I->>M: Load and connect core
     I->>M: Load and connect
     I->>A: select_plugins
     A->>A: Apply settings sources
     A-->>I: Driver module names
     I->>M: Load and connect drivers
-    I->>M: Init in order
+    I->>M: Init in start order
     M->>D: Create and initialize
 ```
 
-1. `rex::Init` adds the code modules, loads the listed libraries and connects every module in list order.
+1. In the first run, `rex::Init` loads the core modules and connects them in [start order](#start-order). It then adds the code modules, loads the listed libraries and connects them in start order.
 2. `select_plugins` runs. In an `App`, the command line, the config file and the environment apply in this callback, so the driver settings hold their final values. The callback then returns the driver modules that those settings select.
 3. `rex::Init` loads the driver modules, and each one connects as it loads.
-4. `rex::Init` calls `Init` on every module in list order. Each system selects and initializes its drivers in its own `Init`.
-
-Where a module looks up an interface depends on the list order.
-
-- In `Connect`, a lookup finds the interfaces of the SDK and of the modules earlier in the list.
-- From `Init` on, a lookup finds the interfaces of every connected module. Look up an interface of a later module in `Init`.
-- A module can declare the interfaces it cannot run without in `IModule::GetRequiredInterfaces`. The app checks them before `Connect`. If one is missing or served only by a later module, the module fails to connect with an error that gives the module, the interface and its version.
+4. `rex::Init` calls `Init` on every module in start order. A core module inits only in the first run. Each system selects and initializes its drivers in its own `Init`.
 
 A driver module that fails to load does not stop `rex::Init`, which logs a warning and continues. A system that needed one of its drivers then fails in `Init`, and the error carries the load warning.
 
@@ -169,13 +176,14 @@ sequenceDiagram
     participant I as rex
     participant M as Modules
     A->>I: rex::Stop
+    I->>M: Unload loaded game
     I->>M: Shutdown in reverse
     I->>M: Disconnect in reverse
     A->>I: rex::Shutdown
     I->>M: Unload libraries
 ```
 
-- `rex::Stop` shuts down and then disconnects every module in reverse list order. After it, `REX_INTERFACE` returns null.
+- `rex::Stop` unloads a game that is loaded (see [Title Events](#title-events)), then shuts down and disconnects every module in reverse start order. After it, `REX_INTERFACE` returns null.
 - `rex::Shutdown` unloads the libraries and ends the settings and logger sessions.
 - `App::Shutdown` calls `rex::Stop`, and the `App` destructor calls `rex::Shutdown`.
 
@@ -193,25 +201,110 @@ stateDiagram-v2
     Loaded --> [*] : Unload
 ```
 
+### Start Order {#start-order}
+
+A module declares in its class the interfaces it needs and the modules it starts after, and `rex::Init` orders the modules to match. The core modules are ordered among themselves in the first run, and the modules above core in each run.
+
+- `REX_NEEDS(...)` lists the public interfaces a module cannot run without. The module starts after every module that serves one of them. When neither the SDK, a core module nor another module serves one at its name and version, the module fails to connect with an error that gives the module, the interface and its version.
+- `REX_INIT_AFTER(...)` lists interfaces whose modules start before this one when they are loaded. Nothing fails when no module serves one. `rexgpu` lists `IUISystem`. Its `Init` reads the window of the UI.
+- `REX_AFTER_MODULE("name", ...)` lists modules by name that start before this one, for an order with no interface between the modules. See [Start After a Named Module](#start-after-a-named-module) for the rules.
+- Modules with no need between them start in the order of the lists in `Config` and in the `App` hooks.
+- When the needs form a cycle, `rex::Init` fails with an error that lists each module of the cycle and the interface or the module name it waits on.
+
+Where a module looks up an interface depends on the start order.
+
+- In `Connect`, a lookup finds the interfaces of the SDK and of the modules that started before it. List each interface a module looks up in `Connect` with `REX_NEEDS`.
+- From `Init` on, a lookup finds the interfaces of every connected module.
+
+#### Start After a Named Module {#start-after-a-named-module}
+
+A module that lists `REX_AFTER_MODULE("rexui")` starts after the module named `rexui` and shuts down before it. The name is the one the other module gives in `REX_MODULE_NAME`.
+
+```cpp
+class MyModule final : public rex::Module {
+ public:
+  REX_MODULE_NAME("mymodule")
+  REX_AFTER_MODULE("rexui")
+};
+```
+
+- The order applies among the modules that start together, the core modules in the first run and the modules above core in each run.
+- A name of a module that started earlier, such as a core module listed by a module above core, changes no order and is no error.
+- A name that no module has fails `rex::Init` with an error such as `module 'mymodule' starts after module 'rexui', and no module 'rexui' is connected`.
+- A core module can list only core modules. The modules above core are not connected when the core modules start.
+- A driver module connects as it loads, after the other modules connected. Each name it lists must be the name of a module that is connected by then.
+- A module that lists its own name fails with `module 'mymodule' starts after itself`, unless another module has the same name.
+
+### Core Modules {#core-modules}
+
+The modules in `core_modules` and `core_code_modules` are core modules. They load once and stay loaded, connected and initialized until `rex::Shutdown`.
+
+`rex::UnloadToCore` from `rex/init.h` unloads a game that is loaded (see [Title Events](#title-events)), then shuts down and disconnects every module above core. The core modules, the setting values and the open log file stay. The next `rex::Init` closes the libraries of the stopped modules, then starts the modules above core again. It returns an error when its core lists differ from the loaded core. An `App` uses this for a [reload](app-lifecycle.md#reload).
+
+A code module in `core_code_modules` takes the position of the library in `core_modules` with its name. The other core code modules go before the first core module.
+
+## Title Events {#title-events}
+
+A module that serves `rex::kernel::ITitleEvents` from `rex/kernel/title_runtime.h` receives a call when a game launches and when it unloads. List the interface in `REX_SERVES`. `rex::kernel::TitleEvents` implements both events with bodies that do nothing. Derive from it and override the events your module uses.
+
+```cpp
+class MyModule final : public rex::Module, public rex::kernel::TitleEvents {
+ public:
+  REX_MODULE_NAME("mymodule")
+  REX_SERVES(rex::kernel::ITitleEvents)
+
+  rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
+    // Set up what the module keeps for this game.
+    return rex::Ok();
+  }
+
+  void OnTitleUnload(rex::kernel::TitleRuntime& title,
+                     rex::kernel::TitleUnloadReason reason) override {
+    // Release what the module holds from the game.
+  }
+};
+```
+
+| Event | Runs | Order of the modules |
+|---|---|---|
+| `OnTitleLaunch` | In `TitleRuntime::Launch`, after the systems attach the game and before its main thread starts | [Start order](#start-order) |
+| `OnTitleUnload` | In `TitleRuntime::Unload`, after every guest thread has stopped and the UI system has detached the game | Reverse start order |
+
+- In both events guest memory is mapped and `REX_RUNTIME()` returns the runtime.
+- Both events run on the thread that called `Launch` or `Unload`. In a `TitleApp` it is the UI thread.
+- `OnTitleUnload` receives the [unload reason](../runtime/lifecycle.md#unload-reasons).
+- Only a module whose `OnTitleLaunch` returned success receives `OnTitleUnload`. A game that loads and unloads with no launch, as in a tool, sends no event. A module that joins the app after the launch receives no event for that game.
+- In a `TitleApp`, the `OnTitleLaunch` hook of the app runs before the modules receive the event, and its `OnTitleUnload` hook runs after them (see [LaunchTitle](app-lifecycle.md#launchtitle)).
+- `rex::Stop` and `rex::UnloadToCore` unload a loaded game before any module stops, with the reason `kAppStop` from `rex::Stop` and `kReload` from `rex::UnloadToCore`. `OnTitleUnload` then runs before the `Shutdown` of any module. With a launched game, call both on the UI thread.
+
+When `OnTitleLaunch` returns an error, the launch fails with the message "a module failed the title launch" and the text of the error. The modules that launched before receive `OnTitleUnload` with `kLaunchFailed`. The failing module and the modules after it receive no call.
+
+Calls on the runtime from inside an event have these results:
+
+| Call | Inside | Result |
+|---|---|---|
+| `Launch` | Either event | Returns the error "the title is launching or unloading" and changes nothing. |
+| `Unload` | `OnTitleLaunch` | Unloads the game. The modules that launched before receive `OnTitleUnload` with the reason of that call, and the launch fails with "the title was unloaded during the launch". |
+| `Unload` | `OnTitleUnload` | Does nothing. |
+
 ## System Libraries
 
-An `App` loads these libraries, in this order:
+An `App` loads these libraries, and their needs give this [start order](#start-order). The first four are [core modules](#core-modules).
 
 1. `rexfilesystem`
-2. `rexhid`
-3. `rexapu`
-4. `rexui`
-5. `rexgpu`
-6. `rexxam`
-7. `rexxbdm`
-8. `rexkernel`
+2. `rexxam`
+3. `rexxbdm`
+4. `rexkernel`
+5. `rexhid`
+6. `rexapu`
+7. `rexui`
+8. `rexgpu`
 
-See [Binaries and Modules](../appendix/binaries-and-modules.md#system-libraries) for the interfaces each one serves and requires. To change the list, override `App::OnModules`.
+See [Binaries and Modules](../appendix/binaries-and-modules.md#system-libraries) for the interfaces each one serves and requires.
 
-- `rexkernel` must come last. It reads the filesystem, input, audio, UI, graphics and XAM interfaces during `Connect`, and those come only from earlier modules.
-- `rexxam` must come before `rexkernel`. A program that never launches a game can remove it. Without it, `TitleRuntime::Load` fails with "the rexxam module is not loaded, a title cannot launch without it".
-- `rexxbdm` is optional. When it is in the list, it must come before `rexkernel`. Without it, a call from the game to an XBDM function is logged and returns the same value as with the module.
-- `rexhid` can be removed when the app needs no input.
+- `App::OnModules` receives the libraries above core, `rexhid`, `rexapu`, `rexui` and `rexgpu`. `rexhid` can be removed when the app needs no input.
+- The four core libraries always load. To replace one with a module compiled into the program, add the module in `App::OnRegisterCoreModules` with the name of the library. The module takes its position.
+- `rexkernel` finds the input, audio, UI and graphics systems when a game loads, not at `Connect`.
 
 ## Selecting Drivers
 
@@ -273,7 +366,7 @@ The file name has a postfix for the build configuration, which is `d` for Debug,
 
 ## Versions and Builds
 
-The app does not check which SDK build a module comes from. A module loads when it serves `IModule` at the version the app was built with, and every interface it requires is served at the same name and version. A module that requires a version nobody serves fails with "requires X version N". When the name is served at another version, the error gives that version. A module that serves another version of `IModule` fails with a message that gives both versions.
+The app does not check which SDK build a module comes from. A module loads when it serves `IModule` at the version the app was built with, its name is the name of its library, and every interface it requires is served at the same name and version. A module that requires a version nobody serves fails with "requires X version N". When the name is served at another version, the error gives that version. A module that serves another version of `IModule` fails with a message that gives both versions. A library whose module has another name fails with a message such as `library 'rexapu-mine' serves module 'mine', the names must match`.
 
 The build a library reports is logged at info level, one line for each module with its name, its file and the SDK build, or "unknown build" when the library reports none. When loading or starting the modules fails, and the program and the loaded libraries do not all report the same build, the error ends with a line such as `builds: host 0.13.0-dev.g0b78fa33, rexhid 0.13.0-dev.g0b78fa33, rexhid-sdl3 0.13.0-dev.g351bc94d`, where `host` is the program. The error then shows that the install is only partly updated.
 
@@ -283,12 +376,12 @@ A change to an interface itself needs a new version number when it changes a fun
 
 ## Write a Module
 
-1. Derive a class with a default constructor from `IModule`, and also from `IDriverModule` if it provides drivers.
-2. List the interfaces it serves, other than `IModule`, with `REX_MODULE_SERVES`.
-3. Override `QueryInterface` to return them through `FindModuleInterface`.
+1. Derive a class with a default constructor from `rex::Module`, and from `IDriverModule` if it provides drivers. `rex::Module` gives `Connect`, `Init`, `Shutdown` and `Disconnect` bodies that do nothing. Override the ones your module uses.
+2. In the class body, name the module with `REX_MODULE_NAME` and list the interfaces it serves, other than `IModule`, with `REX_SERVES` (see [Interfaces a Module Serves](#interfaces-a-module-serves)).
+3. List the interfaces the module cannot run without with `REX_NEEDS` (see [Start Order](#start-order)).
 4. In `Connect`, release what you acquired before you return an error. A module whose `Connect` fails never receives `Disconnect`.
 5. Add `REX_DECLARE_MODULE(ModuleClass)` once in the library.
-6. Build the class into a shared library named after the module. The file name carries the postfix of the SDK build configuration, such as `rexapu-mine` for Release and `rexapu-mined` for Debug (see [Where Modules Load From](#where-modules-load-from)).
+6. Build the class into a shared library named after the module. A library whose module has another name does not load (see [Versions and Builds](#versions-and-builds)). The file name carries the postfix of the SDK build configuration, such as `rexapu-mine` for Release and `rexapu-mined` for Debug (see [Where Modules Load From](#where-modules-load-from)).
 7. Put the library in the folder of your executable.
 8. For a driver module, select the driver with its setting, here `--apu.driver=mine`. The app builds the module name `rexapu-mine` from the system and the driver name (see [Module Names](#module-names)). For any other module, add its name in `App::OnModules`.
 
@@ -300,18 +393,11 @@ std::unique_ptr<rex::IDriver> CreateDriver();
 constexpr std::array<rex::DriverRegistration, 1> kDrivers = {
     rex::DriverRegistration{rex::DriverType::kAudio, "mine", {}, &CreateDriver}};
 
-class MyModule final : public rex::IModule, public rex::IDriverModule {
+class MyModule final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME("rexapu-mine")
+  REX_SERVES(rex::IDriverModule)
 
-  std::string_view GetName() const override { return "rexapu-mine"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory& factory) override { return rex::Ok(); }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return rex::Ok(); }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-  }
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 };
 
@@ -320,7 +406,7 @@ REX_DECLARE_MODULE(MyModule)
 
 `CreateDriver` returns your driver, an object that implements the driver interface of its system, such as `rex::apu::IAudioDriver` for audio. See [Audio](../devices/audio.md), [Input](../devices/input.md), [UI](../devices/ui.md) and [Graphics](../devices/graphics.md) for each driver interface.
 
-To add a code module, add it in `App::OnRegisterModules`. Code modules connect before the libraries, and the app never loads or unloads them.
+To add a code module, add it in `App::OnRegisterModules`. Code modules connect after the core modules and before the libraries, and the app never loads or unloads them. The recompiled module of a `TitleApp` joins later. The app adds it at the first `Load`, after the libraries (see [LaunchTitle](app-lifecycle.md#launchtitle)).
 
 ```cpp
 void MyApp::OnRegisterModules(std::vector<rex::IModule*>& modules) {

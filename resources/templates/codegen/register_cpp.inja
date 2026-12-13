@@ -1,6 +1,6 @@
 // ReXGlue Generated - {{ project }} Function Registration
 
-#include "{{ project }}_init.h"
+#include "{{ init_include }}"
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/module.h>
 
@@ -20,7 +20,7 @@ DEFINE_REX_FUNC({{ fn.name }}) {
 extern "C" REX_MODULE_EXPORT
 void ReXRegisterModule(rex::kernel::IFunctionRegistrar* registrar) {
 {% else %}
-void {{ project }}_RegisterFunctions(rex::kernel::IFunctionRegistrar* registrar) {
+void {{ register_function }}(rex::kernel::IFunctionRegistrar* registrar) {
 {% endif %}
 {% for fn in functions %}{% if not fn.below_code_base or fn.is_import %}  registrar->SetFunction({{ fn.address }}, {{ fn.name }});
 {% endif %}{% endfor %}}
@@ -30,6 +30,6 @@ void {{ project }}_RegisterFunctions(rex::kernel::IFunctionRegistrar* registrar)
 // constants used by this module's REX_LOOKUP_FUNC macro.
 extern "C" REX_MODULE_EXPORT
 const rex::ppc::PPCImage* ReXGetModuleImage() {
-  return &kPPCImageConfig;
+  return &{{ image_name }};
 }
 {% endif %}

@@ -154,18 +154,11 @@ std::unique_ptr<rex::IDriver> CreatePlain() {
   return std::make_unique<PlainDriver>();
 }
 
-class FakeGraphicsProvider final : public rex::IModule, public rex::IDriverModule {
+class FakeGraphicsProvider final : public rex::Module, public rex::IDriverModule {
  public:
-  REX_MODULE_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME("fake_graphics")
+  REX_SERVES(rex::IDriverModule)
 
-  std::string_view GetName() const override { return "fake_graphics"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<rex::IDriverModule>(*this, name, version);
-  }
   std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:
@@ -398,7 +391,7 @@ REX_TEST_CASE("vd calls and registers reach a xenos driver", "[gpu]") {
 REX_TEST_CASE("GetProcessRuntime is the loaded runtime and null after Unload", "[gpu][runtime]") {
   rex::test::LoadedTitle loaded;
   CHECK(REX_RUNTIME() == &loaded.runtime);
-  loaded.runtime.Unload();
+  loaded.runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
   CHECK(REX_RUNTIME() == nullptr);
 }
 

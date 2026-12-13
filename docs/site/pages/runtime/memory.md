@@ -158,7 +158,26 @@ See `GuestMemory` in the API reference for the signatures.
 
 - `Free` needs the first address of an allocation.
 - `Protect` needs a non empty range inside one allocation with every page committed. It sets every page from the one that holds the first byte to the one that holds the last byte, in the page size of the heap.
-- In a physical view, a `Protect` to read write first calls the write listeners of the watched pages in the range.
+- In a physical view, a release or a decommit first calls the write listeners for the whole range, whether or not any page in it is watched.
+- In a physical view, a `Protect` to a writable access (read with write or write-combine) first calls the write listeners of the watched pages in the range. Pages watched while they were read only or no access are armed instead, so the first write after the `Protect` calls the listeners.
+
+### From Any Thread {#from-any-thread}
+
+Two macros from `rex/kernel/memory_view.h` read guest memory in one line from any thread, a host thread such as the UI thread included. Each returns null or the fallback when no game is loaded or the game cannot access the address.
+
+| Macro | Returns |
+|---|---|
+| `REX_GUEST_PTR(type, address)` | A host pointer to the `type` at `address`, or null. The game must have read access to every page of the value, and write access too when `type` is not const. A type with a comma goes in parentheses, such as `REX_GUEST_PTR((std::pair<u32, u32>), address)`. |
+| `REX_GUEST_LOAD(type, address, fallback)` | The number at `address` in host byte order, or `fallback`. |
+
+A pointer from `REX_GUEST_PTR` is valid until the game unloads. The fields of the structure it points to are in guest byte order, as in the `GuestItem` example above.
+
+```cpp
+if (const auto* item = REX_GUEST_PTR(const GuestItem, item_address)) {
+  rex::u32 id = item->id;
+}
+rex::u32 count = REX_GUEST_LOAD(rex::u32, count_address, 0);
+```
 
 ## Heap Calls
 

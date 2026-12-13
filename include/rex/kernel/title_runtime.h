@@ -11,9 +11,11 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 #include <vector>
 
+#include <rex/module.h>
 #include <rex/platform.h>
 #include <rex/utility.h>
 #include <rex/ppc/recompiled_code.h>
@@ -34,9 +36,6 @@ class IFileSystemProvider;
 class IXDBFTitleData;
 struct MountSource;
 }  // namespace filesystem
-namespace ppc {
-struct PPCImage;
-}  // namespace ppc
 }  // namespace rex
 
 namespace rex::kernel {
@@ -46,6 +45,7 @@ class TitlePaths;
 class RuntimeSettings;
 class KernelSettings;
 class TitleContext;
+class IRecompiledImage;
 
 class APU;
 class FunctionDispatcher;
@@ -79,23 +79,32 @@ class IAchievementManager;
 
 namespace rex::kernel {
 
+/** What Load knows about the game when it selects the recompiled code. */
+struct ImageQuery {
+  /** Section digest of the game executable, all 0 when it is missing or has none. */
+  std::array<u8, 0x14> section_digest{};
+  /** The text of the error that stopped the read of the digest, empty when it worked or the file is
+   * missing. */
+  std::string digest_error;
+};
+
+/** Returns the recompiled code that Load loads for a game. */
+using ImageSelector = rex::MoveOnlyFunction<Result<IRecompiledImage*>(const ImageQuery& query)>;
+
 /**
- * Load maps guest memory and reads the image. Launch attaches the title to the graphics, UI, input
- * and audio systems of an App and starts the main thread. Unload undoes both, so Load and Launch
- * may run again. Tools call Load only. Only one TitleRuntime is loaded at a time.
+ * Load maps guest memory, selects the recompiled code and reads the image. Launch attaches the
+ * title to the graphics, UI, input and audio systems of an App and starts the main thread. Unload
+ * undoes both, so Load and Launch may run again. Tools call Load only. Only one TitleRuntime is
+ * loaded at a time.
  *
  * The service accessors are valid from Load until Unload.
  */
 class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
  public:
-  /**
-   * Creates an unloaded runtime.
-   *
-   * @param image The recompiled image the codegen header declares.
-   */
-  explicit TitleRuntime(const ppc::PPCImage& image);
+  /** Creates an unloaded runtime with no image selector. */
+  TitleRuntime();
 
-  /** Unloads the title when it is loaded. */
+  /** Unloads a loaded title with TitleUnloadReason::kAppStop. */
   ~TitleRuntime();
 
   /**
@@ -106,18 +115,25 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
   [[nodiscard]] Result<void> Load();
 
   /**
-   * Attaches the title to the graphics, UI, input and audio systems of the app, freezes the
-   * settings that cannot change after launch and starts the main thread.
+   * Attaches the title to the graphics, UI, input and audio systems of the app, calls OnTitleLaunch
+   * of every module that serves ITitleEvents, freezes the settings that cannot change after launch
+   * and starts the main thread.
    *
-   * @return Ok, or an error. The runtime is unloaded after an error.
+   * @return Ok, or an error. A launch that fails after it began to attach the systems leaves the
+   *         runtime unloaded, with TitleUnloadReason::kLaunchFailed unless a module unloaded it
+   *         inside OnTitleLaunch. An earlier error changes nothing, such as the error of a Launch
+   *         that runs during a Launch or an Unload of the runtime.
    */
   [[nodiscard]] Result<void> Launch();
 
   /**
-   * Ends every guest thread, saves content and frees guest memory. Does nothing when not loaded.
-   * After Launch it must run on the UI thread.
+   * Ends every guest thread, calls OnTitleUnload of the modules that got OnTitleLaunch, saves
+   * content and frees guest memory. Does nothing when not loaded and when called during an Unload
+   * of the runtime. After Launch it must run on the UI thread.
+   *
+   * @param reason Why the title unloads.
    */
-  void Unload();
+  void Unload(TitleUnloadReason reason);
 
   /**
    * Sets the file tree that Load mounts as the game. It replaces title.game_root, which Load then
@@ -136,6 +152,15 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    * @return Ok, or kRuntime while a title is loaded.
    */
   [[nodiscard]] Result<void> SetVFSOverlays(std::vector<filesystem::MountSource> overlays);
+
+  /**
+   * Sets the function that Load calls to select the recompiled code. A runtime with no selector
+   * loads in tool mode, with no function table.
+   *
+   * @param selector The function, or null for tool mode.
+   * @return Ok, or kRuntime while a title is loaded.
+   */
+  [[nodiscard]] Result<void> SetImageSelector(ImageSelector selector);
 
   /**
    * @return True between Load and Unload.
@@ -178,6 +203,17 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    *         the callback.
    */
   [[nodiscard]] rex::ScopeGuard OnTitleExit(rex::MoveOnlyFunction<void(TitleExitReason)> callback);
+
+  /**
+   * Sets the function Unload calls after every guest thread has stopped and the modules that serve
+   * ITitleEvents got OnTitleUnload, before the drivers detach and guest memory is freed. It runs on
+   * the thread that called Unload. Guest memory is mapped and the service accessors work in it.
+   * Unload removes it after the call. A failed Load does not call it.
+   *
+   * @param callback The function. A new callback replaces the earlier one.
+   * @return The guard. Destroying it removes the callback.
+   */
+  [[nodiscard]] rex::ScopeGuard OnTitleStopped(rex::MoveOnlyFunction<void()> callback);
 
   GuestMemory& GetGuestMemory() const;
 
@@ -250,11 +286,49 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
 };
 
 /**
- * Returns the runtime of the process, from any thread, null before Load completes and from the
- * first step of Shutdown.
+ * The title launch and unload of every module that serves it. TitleRuntime::Launch calls the
+ * modules in start order and TitleRuntime::Unload calls them in reverse start order, on the thread
+ * that launches or unloads. Derive TitleEvents to override only the events a module uses.
+ */
+REX_DECLARE_INTERFACE(ITitleEvents, 1)
+/**
+ * Runs in TitleRuntime::Launch after the systems attach and before the main thread starts. Guest
+ * memory is mapped and REX_RUNTIME() returns the runtime. A Launch from inside it returns an error.
+ * An Unload from inside it ends the launch with an error, and the modules launched before get
+ * OnTitleUnload with the reason of that Unload.
  *
- * Valid only until Shutdown starts, because the call does not keep the runtime alive. Unlike
- * GetCurrent(), it needs no title or worker thread and never aborts.
+ * @param title The runtime that launches.
+ * @return Ok, or an error that stops the launch. The modules launched before get OnTitleUnload
+ *         with TitleUnloadReason::kLaunchFailed, and this module and the modules after it get no
+ *         call.
+ */
+  [[nodiscard]] virtual Result<void> OnTitleLaunch(TitleRuntime& title) = 0;
+
+  /**
+   * Runs in TitleRuntime::Unload for a module whose OnTitleLaunch returned Ok, after every guest
+   * thread has stopped and before the OnTitleStopped function. The UI system has detached the
+   * title. Guest memory is mapped and REX_RUNTIME() returns the runtime. A Launch from inside it
+   * returns an error, and an Unload from inside it does nothing.
+   *
+   * @param title The runtime that unloads.
+   * @param reason Why the title unloads.
+   */
+  virtual void OnTitleUnload(TitleRuntime& title, TitleUnloadReason reason) = 0;
+};
+
+/** An ITitleEvents whose events do nothing. A module overrides the events it uses. */
+class TitleEvents : public ITitleEvents {
+ public:
+  [[nodiscard]] Result<void> OnTitleLaunch(TitleRuntime&) override { return Ok(); }
+  void OnTitleUnload(TitleRuntime&, TitleUnloadReason) override {}
+};
+
+/**
+ * Returns the runtime of the process, from any thread, null before Load completes and from the
+ * image DetachTitle of Shutdown on.
+ *
+ * Valid only until the title stopped callback of Shutdown returns. The call does not keep the
+ * runtime alive. Unlike GetCurrent(), it needs no title or worker thread and never aborts.
  */
 [[nodiscard]] REX_KERNEL_API TitleRuntime* GetProcessRuntime();
 

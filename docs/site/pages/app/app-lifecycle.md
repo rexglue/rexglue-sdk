@@ -24,7 +24,8 @@ A lifecycle call is a public method of the app that the program calls. A hook is
 
 | Hook | Runs | Use it to |
 |---|---|---|
-| `OnModules` | `Init`, before the modules load | Change the list of module libraries. |
+| `OnRegisterCoreModules` | `Init`, before the modules load | Replace a [core module](modules.md#core-modules) library with a module compiled into the program. |
+| `OnModules` | `Init`, before the modules load | Change the list of module libraries above core. |
 | `OnRegisterModules` | `Init`, before the modules load | Add modules compiled into the program. |
 | `OnConfigure` | `Init`, after the modules connect and before the config file is read | Register your settings classes and set title layer values. |
 | `GetActions` | `Init`, before the command line is read | Declare command line actions. |
@@ -39,13 +40,14 @@ A lifecycle call is a public method of the app that the program calls. A hook is
 | `OnShutdown` | `Shutdown`, when `OnInit` or `OnToolAction` finished | Stop your own work. Logging and settings work. |
 | `OnRelease` | `Shutdown`, after `OnShutdown` | Release what your class created after `Init`. |
 
-`TitleApp` adds three hooks.
+`TitleApp` adds these hooks.
 
 | Hook | Runs | Use it to |
 |---|---|---|
 | `CreateGameSource` | `LaunchTitle`, first | Provide the game files from your own file tree in place of `title.game_root`. |
 | `OnTitleLaunch` | `LaunchTitle`, after the game loads and before it starts | Do work that needs the loaded game before its threads start. |
 | `OnTitleExit` | The game ends on its own | Replace the restart prompt. |
+| `OnTitleUnload` | The game unloads, after its guest threads stop and before its memory is freed | Release what your program holds in guest memory. |
 
 See `App` and `TitleApp` in the API reference for the signatures.
 
@@ -138,18 +140,21 @@ See [Exit Codes](../reference/errors.md#exit-codes) for the value that `main` re
 `App::Init` runs these steps on the UI thread:
 
 1. The app installs the signal handlers and registers its own settings `app.name`, `app.root`, `app.log_root` and `app.single_instance`. It then applies the `REX_` environment variables and the command line options for the settings that exist so far, such as `log.console` and `log.level`. The log then has the right level while the modules load. Steps 5 and 8 apply the same values again at their [layers](settings.md#layers).
-2. `OnModules` runs, so the program can change the list of module libraries, and `OnRegisterModules` runs, so it can add code modules.
-3. `rex::Init` loads and connects the modules. Each module registers its settings and log categories.
+2. Three hooks run, in this order:
+   - `OnRegisterCoreModules` replaces a [core module](modules.md#core-modules) library with a code module.
+   - `OnModules` changes the list of module libraries above core.
+   - `OnRegisterModules` adds code modules.
+3. `rex::Init` loads and connects the core modules in the first run, then the other modules. Each module registers its settings and log categories. On Windows, the first run raises the timer resolution to 1 ms.
 4. The app sets `app.name` and `app.root` at the [title layer](settings.md#layers), then calls `OnConfigure`.
 5. The app calls `GetActions` and reads the command line.
 6. `OnAction` runs once for each action given on the command line.
 7. If the config file exists, the app loads it.
 8. The app applies the `REX_` environment variables.
 9. If `app.single_instance` is not empty, the app takes the instance lock of that name.
-10. The app opens the log file.
+10. The app opens the log file, unless a run before a [reload](#reload) opened it.
 11. The app installs the crash reporter with the options from `GetCrashOptions`.
 12. The app calls `GetRequirements` and collects the driver modules that the driver settings select.
-13. `rex::Init` loads the driver modules, starts the profiler if `perf.profiler` is set, and inits every module. Each system starts its drivers. On Windows, `rex::Init` raises the timer resolution to 1 ms.
+13. `rex::Init` loads the driver modules, starts the profiler if `perf.profiler` is set, and inits every module. Each system starts its drivers.
 14. The app freezes the `kInitOnly` settings.
 15. `OnInit` runs. The systems run and the window is open.
 16. The app reports each setting name that a source set and that no settings class declares.
@@ -158,7 +163,7 @@ A program that calls `rex::Init` without `App` gets none of steps 4 to 12. `App`
 
 `App::GetCommandLine` returns the `CLIArgList` that `Init` received, with its options and positional arguments. It works from the start of `Init`, so `OnConfigure` can read a named option with `GetCommandLine().Get("name")`, and it stays valid until the app is destroyed. Before `Init` it fails a check. `GetArgs` returns only the positional arguments that the framework did not consume.
 
-The system getters such as `GetUI` work from `OnConfigure` on. A value that `OnConfigure` sets goes to the [title layer](settings.md#layers), so the config file, the environment and the command line override it. See [Sources and Precedence](settings.md#sources-and-precedence).
+The system getters such as `GetUI` work from `OnConfigure` until `Shutdown`. A value that `OnConfigure` sets goes to the [title layer](settings.md#layers), so the config file, the environment and the command line override it. See [Sources and Precedence](settings.md#sources-and-precedence).
 
 #### Ending Init Early
 
@@ -237,12 +242,24 @@ When `OnToolAction` returns an exit code, the app requests a shutdown with it an
 `TitleApp::LaunchTitle` returns success and loads nothing when a shutdown was requested. Otherwise it runs these steps:
 
 1. The app calls `CreateGameSource`. The default returns no file tree, and the game files then come from `title.game_root`, which can be a folder, a package file or a disc image file. The launch fails when that setting is empty or the path does not exist. When the hook returns a file tree, the app does not read `title.game_root`.
-2. The app calls `TitleRuntime::Load`. `Load` lays the sources of `TitleRuntime::SetVFSOverlays` and the path of `title.game_vfs_overlay` over `game:` as VFS overlays.
+2. The app calls `TitleRuntime::Load`. `Load` lays the sources of `TitleRuntime::SetVFSOverlays` and the path of `title.game_vfs_overlay` over `game:` as VFS overlays. On the first `Load`, the selector that the `TitleApp` constructor set adds the recompiled module of the app to the module group, after the system libraries, and the module connects and inits. A restart reuses it.
 3. The app registers the exit callback, which posts `TitleApp::OnTitleExit` to the UI thread.
 4. The app calls `OnTitleLaunch`. If the hook returns an error, the game unloads and the launch fails.
-5. The app calls `TitleRuntime::Launch`.
+5. The app calls `TitleRuntime::Launch`. Inside it, the modules that serve `ITitleEvents` receive `OnTitleLaunch` (see [Title Events](modules.md#title-events)).
 
 From step 5 until the game unloads, a write to a `kLockedInGame` setting such as `title.game_root` fails. See [Runtime Lifecycle](../runtime/lifecycle.md) for what `Load` and `Launch` do.
+
+### UnloadTitle
+
+`TitleApp::UnloadTitle` calls `TitleRuntime::Unload`. When every guest thread has stopped, the modules that serve `ITitleEvents` receive `OnTitleUnload` (see [Title Events](modules.md#title-events)). The app then calls its `OnTitleUnload` hook with the runtime. Guest memory is mapped and the services of the runtime work inside the hook. `DetachTitle` of the recompiled module runs after the hook returns. The drivers detach and guest memory is freed after that.
+
+`OnTitleUnload` runs each time a loaded game unloads. That covers `UnloadTitle`, a restart, `Shutdown`, and a launch that fails after the game loaded. It runs on the thread that unloads, the UI thread in each of these cases. `REX_RUNTIME()` returns the runtime inside the hook, and null from `DetachTitle` on. A call to `UnloadTitle` from inside the hook does nothing.
+
+See [Unload](../runtime/lifecycle.md#unload) for every step of an unload.
+
+### Restarting the Game {#restarting-the-game}
+
+`rex::app::RequestTitleRestart()` from `rex/app/app.h` unloads the game and launches it again on the UI thread, and the process keeps running. It works from any thread, such as a game thread that runs a settings menu. Requests that arrive before the restart runs make one restart. It returns false and does nothing when no game is launched, a restart is queued or a shutdown was requested. If the new launch fails, the app requests a shutdown with exit code 1.
 
 ## Title Exit
 
@@ -290,6 +307,7 @@ A shutdown has two parts. A request makes `Run` return, and the program then cal
 
 - `rex::app::RequestShutdown` requests a shutdown with an exit code. It works from any thread.
 - `rex::app::RequestRestart` requests a shutdown with code 0, then starts the process again with the given arguments or the original ones. Under gamescope on Linux the process does not start again.
+- `rex::app::RequestReload` requests a shutdown with code 0, then a new run of the program in the same process. See [Reload](#reload).
 - Closing the window requests a shutdown with exit code 0.
 - Ctrl+C, Ctrl+Break and closing the console window on Windows, and SIGINT and SIGTERM on Linux and macOS, request a shutdown with exit code 0.
 
@@ -297,15 +315,40 @@ A shutdown has two parts. A request makes `Run` return, and the program then cal
 
 `App::Shutdown` runs these steps:
 
-1. `OnStop` runs. `TitleApp::OnStop` ends the frame loop, cancels open prompts and calls `TitleRuntime::Unload`. Override `OnStop` to reset what your class holds from the game, such as a cached guest memory pointer. Call `TitleApp::OnStop()` first in the override. The guest threads are then stopped and guest memory is freed when the rest of the override runs.
-2. The unload waits for every guest thread to stop. See [Stopping a Thread](../runtime/kernel.md#stopping-a-thread).
-3. If `OnInit` or `OnToolAction` finished, `OnShutdown` runs. Logging and settings work here.
-4. `OnRelease` runs. `TitleApp::OnRelease` shuts down COM on Windows.
-5. The app removes its settings, releases the instance lock and calls `rex::Stop`, which shuts down and disconnects the modules.
-6. If a restart was requested, the app starts the new process.
-7. The app flushes the log and removes the signal handlers.
+1. The app accepts or refuses a requested [reload](#reload).
+2. `OnStop` runs. `TitleApp::OnStop` ends the frame loop, cancels open prompts and calls `TitleRuntime::Unload`. Override `OnStop` to reset what your class holds from the game, such as a cached guest memory pointer. Call `TitleApp::OnStop()` first in the override. The guest threads are then stopped and guest memory is freed when the rest of the override runs. Code that reads guest memory one last time belongs in `OnTitleUnload`. That hook runs inside `TitleApp::OnStop()`.
+3. The unload waits for every guest thread to stop. See [Stopping a Thread](../runtime/kernel.md#stopping-a-thread).
+4. If `OnInit` or `OnToolAction` finished, `OnShutdown` runs. Logging and settings work here.
+5. `OnRelease` runs. `TitleApp::OnRelease` shuts down COM on Windows.
+6. The app removes its settings, releases the instance lock and calls `rex::Stop`. `rex::Stop` shuts down and disconnects the modules. For a [reload](#reload), it calls `rex::UnloadToCore` in place of `rex::Stop`. `rex::UnloadToCore` shuts down and disconnects only the modules above core. Both calls first unload a loaded game (see [Title Events](modules.md#title-events)).
+7. If a restart was requested and no reload runs, the app starts the new process.
+8. The app flushes the log and removes the signal handlers.
 
-`Shutdown` returns the exit code of the process (see [Exit Codes](../reference/errors.md#exit-codes)). The `App` destructor then calls `rex::Shutdown`, which unloads the module libraries and resets the settings and the logger.
+`Shutdown` returns the exit code of the process (see [Exit Codes](../reference/errors.md#exit-codes)). The `App` destructor then calls `rex::Shutdown`, which unloads the module libraries and resets the settings and the logger. After a reload, the destructor skips it, and the entry macro calls `rex::Shutdown` when the last run ends.
+
+### Reload {#reload}
+
+`rex::app::RequestReload()` from `rex/app/app.h` ends the run and starts the program again in the same process. It works from any thread, in a program whose entry point comes from `REX_CONSOLE_APP`, `REX_CONSOLE_APP_MAIN` or `REX_TITLE_APP`.
+
+`App::Shutdown` stops every module above the core modules. The entry macro then destroys the app, constructs a new one and runs it with the same command line. The `Init` of the new app closes the libraries of the stopped modules and loads them again. Objects that the members of the old app hold from these libraries, such as a dialog, are destroyed before their libraries close. Across a reload:
+
+- The [core modules](modules.md#core-modules) stay loaded, connected and initialized.
+- Every setting keeps its value, including values set at the runtime layer. The `kInitOnly` settings can change again until the new run freezes them.
+- The log file stays open, and the new run writes to the same file.
+- The getters of the old app, such as `GetUI`, fail a check. The new app gets the systems of the new run.
+- The new run selects its [variant](../codegen/variants.md) again. A `Load` in the new run can load another variant.
+
+`App::Shutdown` accepts or refuses the reload before `OnStop` runs. It refuses the reload, and the process ends with its exit code, when one of these happened before `Shutdown`:
+
+- `RequestRestart` was called.
+- A shutdown with a code other than 0 was requested.
+- `Init` failed or [ended early](#ending-init-early), or the run was a [tool run](#tool-runs).
+
+What happens during `Shutdown` can cancel an accepted reload and cannot request a new one:
+
+- A `RequestReload` that arrives during or after `Shutdown`, for example from `OnStop` or from the `Shutdown` of a module, starts no new run.
+- A step that fails, or a `RequestShutdown` with a code other than 0, during `OnStop`, `OnShutdown` or `OnRelease` cancels an accepted reload. The process ends with that code.
+- A `RequestRestart` made after `Shutdown` accepted the reload starts no new process when the reload runs.
 
 ## Lifetimes
 

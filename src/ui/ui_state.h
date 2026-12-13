@@ -57,6 +57,17 @@ class IInputSystem;
 
 namespace rex::ui {
 
+/** A function posted to the UI thread by a caller that waits for it. */
+struct SyncWait {
+  std::mutex mutex;
+  std::condition_variable done_cv;
+  bool running = false;
+  bool done = false;
+  /** Set when the caller stops waiting. The posted function then does not run. */
+  bool cancelled = false;
+  MoveOnlyFunction<void()> fn;
+};
+
 struct UISystem::State {
   explicit State(UISystem& owner_system);
   ~State();
@@ -82,6 +93,8 @@ struct UISystem::State {
   std::atomic<bool> window_open{false};
   std::atomic<bool> focused{false};
   std::atomic<bool> stopping{false};
+  /** Set while a title unloads. DrawOverlays builds no frame while set. */
+  std::atomic<bool> title_stopping{false};
   std::atomic<bool> stopped{false};
   std::atomic<bool> quit{false};
   std::atomic<u32> dialog_count{0};
@@ -91,6 +104,8 @@ struct UISystem::State {
   std::condition_variable post_wake;
   std::deque<MoveOnlyFunction<void()>> posts;
   u32 sync_calls = 0;
+  /** The waiting calls that DrawOverlays posted. Guarded by post_mutex. */
+  std::vector<std::shared_ptr<SyncWait>> refusable;
   std::condition_variable sync_idle;
 
   std::mutex listener_mutex;

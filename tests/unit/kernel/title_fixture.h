@@ -18,6 +18,7 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -105,18 +106,23 @@ struct TitleBoot {
   KernelHost host{folder.path};
 };
 
-/** A loaded runtime over an image, tool mode when the image has no code. */
+/** A loaded runtime over an image, tool mode when there is no image. */
 struct LoadedTitle : TitleBoot {
-  explicit LoadedTitle(const ppc::PPCImage& image = {}, bool title_on_disk = false,
+  explicit LoadedTitle(const ppc::PPCImage* image = nullptr, bool title_on_disk = false,
                        const std::function<void()>& adjust = nullptr)
-      : TitleBoot(title_on_disk, adjust), runtime(image) {
+      : TitleBoot(title_on_disk, adjust) {
+    if (image) {
+      code.emplace("test_code", *image);
+      UseImage(runtime, *code);
+    }
     const auto loaded = runtime.Load();
     INFO((loaded ? std::string() : loaded.error().message));
     REQUIRE(loaded);
   }
 
-  ~LoadedTitle() { runtime.Unload(); }
+  ~LoadedTitle() { runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit); }
 
+  std::optional<rex::kernel::RecompiledModule> code;
   rex::kernel::TitleRuntime runtime;
 };
 

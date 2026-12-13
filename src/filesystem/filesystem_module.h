@@ -1,7 +1,10 @@
 #pragma once
 
+#include <array>
+#include <functional>
 #include <memory>
 #include <span>
+#include <vector>
 #include <string_view>
 
 #include <rex/filesystem/file_system.h>
@@ -21,16 +24,11 @@ REXLOG_TABLE(kFileSystemLog, filesystem)
 
 namespace rex::filesystem {
 
-class FileSystemModule final : public IModule, public IFileSystemFactory {
+class FileSystemModule final : public Module, public IFileSystemFactory {
  public:
-  REX_MODULE_SERVES(::rex::filesystem::IFileSystemFactory)
-
-  std::string_view GetName() const override { return "rexfilesystem"; }
-
-  std::span<const InterfaceType> GetRequiredInterfaces() const override {
-    static constexpr InterfaceType kRequired[] = {ILogger::kInterface};
-    return kRequired;
-  }
+  REX_MODULE_NAME("rexfilesystem")
+  REX_SERVES(::rex::filesystem::IFileSystemFactory)
+  REX_NEEDS(ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override {
     memory::SetTagName(kFilesystem, "Filesystem");
@@ -41,14 +39,6 @@ class FileSystemModule final : public IModule, public IFileSystemFactory {
   void Disconnect() override {
     logger_->RemoveCategories(log::kFileSystemLog);
     logger_ = nullptr;
-  }
-
-  [[nodiscard]] Result<void> Init() override { return {}; }
-
-  void Shutdown() override {}
-
-  IInterface* QueryInterface(std::string_view name, u32 version) override {
-    return FindModuleInterface<IFileSystemFactory>(*this, name, version);
   }
 
   std::unique_ptr<IFileSystem> Create() override { return std::make_unique<FileSystem>(); }
@@ -89,7 +79,102 @@ class FileSystemModule final : public IModule, public IFileSystemFactory {
     return ReadSTFSHeader(path);
   }
 
+  Result<std::array<u8, 0x14>> ReadImageDigest(IFileSystemProvider& source,
+                                               std::string_view entry) override {
+    auto open = [&source](std::string_view path) -> Result<HeaderSource> {
+      auto reader = source.Open(path);
+      if (!reader) {
+        return Err<HeaderSource>(reader.error());
+      }
+      std::shared_ptr<IFileReader> file = std::move(*reader);
+      return HeaderSource{file->GetSize(), [file](std::span<u8> buffer, u64 offset) {
+                            return file->Read(buffer, offset);
+                          }};
+    };
+    const std::string patch_path = std::string(entry) + "p";
+    return ReadDigest(open, entry,
+                      source.Stat(patch_path) ? std::string_view(patch_path) : std::string_view());
+  }
+
+  Result<std::array<u8, 0x14>> ReadImageDigest(IFileSystem& files, std::string_view path) override {
+    auto open = [&files](std::string_view file_path) -> Result<HeaderSource> {
+      auto opened = files.Open(file_path, OpenOptions{});
+      if (!opened) {
+        return Err<HeaderSource>(opened.error());
+      }
+      std::shared_ptr<IFile> file = std::move(opened->file);
+      return HeaderSource{file->GetInfo().size, [file](std::span<u8> buffer, u64 offset) {
+                            return file->Read(buffer, offset);
+                          }};
+    };
+    const std::string patch_path = std::string(path) + "p";
+    return ReadDigest(open, path,
+                      files.Stat(patch_path) ? std::string_view(patch_path) : std::string_view());
+  }
+
  private:
+  struct HeaderSource {
+    u64 size = 0;
+    std::function<Result<size_t>(std::span<u8> buffer, u64 offset)> read;
+  };
+
+  static Result<XEXImage> ReadHeaders(const HeaderSource& source) {
+    constexpr size_t kPrefixSize = 0x18;
+    alignas(4) std::array<u8, kPrefixSize> prefix{};
+    auto got = source.read(prefix, 0);
+    if (!got) {
+      return Err<XEXImage>(got.error());
+    }
+    if (*got < prefix.size()) {
+      return Err<XEXImage>(
+          BuildError(FileSystemError::kCorrupt, "the executable is shorter than an XEX header"));
+    }
+    const u32 header_size = reinterpret_cast<const kernel::XEXHeader*>(prefix.data())->header_size;
+    if (header_size < kPrefixSize || header_size > source.size) {
+      return Err<XEXImage>(
+          BuildError(FileSystemError::kCorrupt, "the XEX header size is out of range"));
+    }
+    std::vector<u8> header(header_size);
+    got = source.read(header, 0);
+    if (!got) {
+      return Err<XEXImage>(got.error());
+    }
+    if (*got < header.size()) {
+      return Err<XEXImage>(
+          BuildError(FileSystemError::kCorrupt, "the executable is shorter than its XEX header"));
+    }
+    return XEXImage::Parse(header);
+  }
+
+  template <typename Open>
+  static Result<std::array<u8, 0x14>> ReadDigest(Open& open, std::string_view path,
+                                                 std::string_view patch_path) {
+    auto source = open(path);
+    if (!source) {
+      return Err<std::array<u8, 0x14>>(source.error());
+    }
+    auto image = ReadHeaders(*source);
+    if (!image) {
+      return Err<std::array<u8, 0x14>>(image.error());
+    }
+    if (patch_path.empty()) {
+      return image->GetSecurity().section_digest;
+    }
+    auto patch_source = open(patch_path);
+    if (!patch_source) {
+      return Err<std::array<u8, 0x14>>(patch_source.error());
+    }
+    auto patch = ReadHeaders(*patch_source);
+    if (!patch) {
+      return Err<std::array<u8, 0x14>>(patch.error());
+    }
+    auto patched = image->ApplyHeaderDelta(*patch);
+    if (!patched) {
+      return Err<std::array<u8, 0x14>>(patched.error());
+    }
+    return (*patched)->GetSecurity().section_digest;
+  }
+
   ILogger* logger_ = nullptr;
 };
 

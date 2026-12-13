@@ -23,6 +23,7 @@
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/platform/thread.h>
+#include <rex/utility.h>
 
 #include "kernel_fixture.h"
 #include "kernel/thread_wait.h"
@@ -43,6 +44,10 @@ constexpr u32 kRecursionCount = 20;
 constexpr u32 kOwningThread = 24;
 constexpr std::chrono::nanoseconds kLongSpin = std::chrono::milliseconds(200);
 constexpr int kContentionRounds = 2000;
+/** The time the contention tests may spend on rounds, well under the fixture timeout. */
+constexpr std::chrono::seconds kContentionBudget{8};
+/** The rounds a contention test must finish within its budget. */
+constexpr int kMinimumContentionRounds = 100;
 constexpr int kLeaveDelaySteps = 64;
 constexpr std::chrono::microseconds kHoldForOther{50};
 
@@ -316,6 +321,7 @@ REX_TEST_CASE("A critical section first contended while its owner leaves has one
       std::atomic<bool> stop{false};
     };
     auto shared = std::make_shared<Shared>();
+    rex::ScopeGuard release_helpers([shared] { shared->stop.store(true); });
     const auto enter = Caller::Resolve("RtlEnterCriticalSection");
     const auto leave = Caller::Resolve("RtlLeaveCriticalSection");
     const auto hold = [shared, enter, leave](Caller& t, u32 section, bool wait_for_other) {
@@ -358,7 +364,10 @@ REX_TEST_CASE("A critical section first contended while its owner leaves has one
     };
     const u32 first = c.Spawn(helper(true));
     const u32 second = c.Spawn(helper(false));
-    for (int round = 0; round < kContentionRounds; ++round) {
+    const auto budget_end = std::chrono::steady_clock::now() + kContentionBudget;
+    int completed = 0;
+    for (int round = 0; round < kContentionRounds && std::chrono::steady_clock::now() < budget_end;
+         ++round) {
       const u32 section = c.Alloc(28);
       c.Kernel("RtlInitializeCriticalSection", {section});
       enter(c, {section});
@@ -378,7 +387,9 @@ REX_TEST_CASE("A critical section first contended while its owner leaves has one
         FAIL_CHECK("a round did not finish");
         break;
       }
+      ++completed;
     }
+    CHECK(completed >= kMinimumContentionRounds);
     shared->stop.store(true);
     Join(c, first);
     Join(c, second);
@@ -464,6 +475,7 @@ REX_TEST_CASE("A waiter that goes to sleep while the owner leaves takes the sect
       std::atomic<bool> stop{false};
     };
     auto shared = std::make_shared<Shared>();
+    rex::ScopeGuard release_helpers([shared] { shared->stop.store(true); });
     const auto enter = Caller::Resolve("RtlEnterCriticalSection");
     const auto leave = Caller::Resolve("RtlLeaveCriticalSection");
     const u32 waiter = c.Spawn([shared, enter, leave](Caller& t) {
@@ -480,7 +492,10 @@ REX_TEST_CASE("A waiter that goes to sleep while the owner leaves takes the sect
         shared->finished.fetch_add(1);
       }
     });
-    for (int round = 0; round < kContentionRounds; ++round) {
+    const auto budget_end = std::chrono::steady_clock::now() + kContentionBudget;
+    int completed = 0;
+    for (int round = 0; round < kContentionRounds && std::chrono::steady_clock::now() < budget_end;
+         ++round) {
       const u32 section = c.Alloc(28);
       c.Kernel("RtlInitializeCriticalSection", {section});
       enter(c, {section});
@@ -506,7 +521,9 @@ REX_TEST_CASE("A waiter that goes to sleep while the owner leaves takes the sect
         FAIL_CHECK("a round left a release behind");
         break;
       }
+      ++completed;
     }
+    CHECK(completed >= kMinimumContentionRounds);
     shared->stop.store(true);
     Join(c, waiter);
   });

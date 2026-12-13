@@ -123,6 +123,7 @@ An `IFileReader` has two functions. `GetSize` returns the length of the file, wh
 - `StandardMounts::provider` and `MountEntry::provider` with `ProviderType::kProvider` mount a tree directly. `MountSource::provider` lays one over a mount as a VFS overlay, and `RemoveVFSOverlay` matches it by pointer.
 - The mount lists the whole tree when it is made. `List` and `Open` receive names as `List` returned them. `Stat` can receive a name in any letter case and must match it ignoring case. A file that appears after the mount is found when the game opens it.
 - The tree is read only. Writes go to a write folder as for a package or disc image.
+- `IFileSystemFactory::ReadImageDigest(source, entry)` returns the section digest of the executable at `entry` in a provider, with its title update applied when the patch file beside it exists. It reads the headers only. An installer compares it with the digests of the releases it supports. `TitleRuntime::Load` checks the same value (see [Load](../runtime/lifecycle.md#load)).
 
 ## Writes to a Package or Disc Image
 

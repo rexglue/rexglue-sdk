@@ -10,7 +10,7 @@
 # columns of the host, so files of many machines can be appended as they are. A run writes new files
 # named after the commit, the configuration and the time, so runs never overwrite each other. The
 # cpu column is the registry value of the processor name on Windows, the first model name line of
-# /proc/cpuinfo on Linux and the sysctl brand string on macOS. The schema column is 1. Raise it
+# /proc/cpuinfo on Linux and the sysctl brand string on macOS. The schema column is 2. Raise it
 # whenever a column is added, removed or renamed.
 
 if (NOT DEFINED CMAKE_SCRIPT_MODE_FILE)
@@ -145,16 +145,17 @@ if (NOT EXISTS "${XML_FILE}")
   message(FATAL_ERROR "unit_tests wrote no XML file at ${XML_FILE}")
 endif ()
 
-# Returns the text of an XML attribute value with its entities decoded
+# Returns the text of an XML attribute value with its entities decoded. The list markers go first,
+# since the semicolon of an entity is a marker until then.
 function (decode_xml text out_var)
+  string(REPLACE "<LB>" "[" text "${text}")
+  string(REPLACE "<RB>" "]" text "${text}")
+  string(REPLACE "<SEMI>" ";" text "${text}")
   string(REPLACE "&lt;" "<" text "${text}")
   string(REPLACE "&gt;" ">" text "${text}")
   string(REPLACE "&quot;" "\"" text "${text}")
   string(REPLACE "&apos;" "'" text "${text}")
   string(REPLACE "&amp;" "&" text "${text}")
-  string(REPLACE "<LB>" "[" text "${text}")
-  string(REPLACE "<RB>" "]" text "${text}")
-  string(REPLACE "<SEMI>" ";" text "${text}")
   set(${out_var}
       "${text}"
       PARENT_SCOPE
@@ -201,7 +202,8 @@ string(REPLACE "\n" ";" XML_LINES "${XML_TEXT}")
 
 string(ASCII 10 NL)
 set(CSV_TEXT "schema,test_case,benchmark,samples,iterations,mean_ns,mean_low_ns,mean_high_ns,")
-string(APPEND CSV_TEXT "std_dev_ns,config,commit,sdk_version,compiler,os,os_version,arch,cpu,")
+string(APPEND CSV_TEXT "std_dev_ns,outlier_variance,outliers_low_severe,outliers_high_severe,")
+string(APPEND CSV_TEXT "config,commit,sdk_version,compiler,os,os_version,arch,cpu,")
 string(APPEND CSV_TEXT "logical_cores,memory_mb,run_utc${NL}")
 csv_field("${COMMIT}" CSV_COMMIT)
 csv_field("${SDK_VERSION}" CSV_SDK_VERSION)
@@ -230,6 +232,9 @@ foreach (line IN LISTS XML_LINES)
     set(BENCH_MEAN_LOW "")
     set(BENCH_MEAN_HIGH "")
     set(BENCH_STD_DEV "")
+    set(BENCH_OUTLIER_VARIANCE "")
+    set(BENCH_OUTLIERS_LOW_SEVERE "")
+    set(BENCH_OUTLIERS_HIGH_SEVERE "")
   elseif (IN_BENCHMARK AND line MATCHES "^ *<failed ")
     message(FATAL_ERROR "benchmark '${BENCH_NAME}' in '${TEST_CASE}' failed")
   elseif (IN_BENCHMARK AND line MATCHES "^ *<mean ")
@@ -238,12 +243,18 @@ foreach (line IN LISTS XML_LINES)
     read_attribute("${line}" upperBound BENCH_MEAN_HIGH)
   elseif (IN_BENCHMARK AND line MATCHES "^ *<standardDeviation ")
     read_attribute("${line}" value BENCH_STD_DEV)
+  elseif (IN_BENCHMARK AND line MATCHES "^ *<outliers ")
+    read_attribute("${line}" variance BENCH_OUTLIER_VARIANCE)
+    read_attribute("${line}" lowSevere BENCH_OUTLIERS_LOW_SEVERE)
+    read_attribute("${line}" highSevere BENCH_OUTLIERS_HIGH_SEVERE)
   elseif (IN_BENCHMARK AND line MATCHES "^ *</BenchmarkResults>")
     set(IN_BENCHMARK FALSE)
     csv_field("${TEST_CASE}" _case)
     csv_field("${BENCH_NAME}" _name)
-    string(APPEND CSV_TEXT "1,${_case},${_name},${BENCH_SAMPLES},${BENCH_ITERATIONS},")
+    string(APPEND CSV_TEXT "2,${_case},${_name},${BENCH_SAMPLES},${BENCH_ITERATIONS},")
     string(APPEND CSV_TEXT "${BENCH_MEAN},${BENCH_MEAN_LOW},${BENCH_MEAN_HIGH},${BENCH_STD_DEV},")
+    string(APPEND CSV_TEXT "${BENCH_OUTLIER_VARIANCE},${BENCH_OUTLIERS_LOW_SEVERE},")
+    string(APPEND CSV_TEXT "${BENCH_OUTLIERS_HIGH_SEVERE},")
     string(APPEND CSV_TEXT "${HOST_COLUMNS}${NL}")
     math(EXPR ROW_COUNT "${ROW_COUNT} + 1")
   endif ()

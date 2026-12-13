@@ -31,20 +31,39 @@ add_executable(
   gpu/packet_header_test.cpp
   gpu/texture_info_test.cpp
   gpu/texture_layout_test.cpp
+  gpu/texture_cache_test.cpp
   gpu/primitive_processor_simd_test.cpp
   gpu/xenos_provider_test.cpp
   gpu/imgui_overlay_test.cpp
   gpu/xenos_base_test.cpp
+  gpu/shared_memory_benchmark_test.cpp
+  gpu/texture_cache_benchmark_test.cpp
   gpu/headless_test.cpp
   gpu/draw_state_test.cpp
+  gpu/vulkan_blend_factor_test.cpp
+  gpu/draw_range_gather_test.cpp
   gpu/dxbc_operand_test.cpp
   gpu/present_policy_test.cpp
   gpu/vblank_pacing_test.cpp
   gpu/shader_interpreter_test.cpp
   gpu/shader_translation_test.cpp
   gpu/spirv_translator_test.cpp
+  gpu/ucode_corpus_test.cpp
+  gpu/spirv_translation_benchmark_test.cpp
+  gpu/translation_threads_test.cpp
   gpu/draw_path_benchmark_test.cpp
+  gpu/draw_extent_estimator_test.cpp
   gpu/tessellation_glsl_test.cpp
+  gpu/xenos_counters_test.cpp
+  gpu/gpu_timestamp_ring_test.cpp
+  gpu/vulkan_texture_descriptor_reuse_test.cpp
+  gpu/vulkan_constant_buffer_binding_test.cpp
+  gpu/vulkan_shared_memory_descriptor_test.cpp
+  gpu/vulkan_sampler_memo_test.cpp
+  gpu/vulkan_binding_benchmark_test.cpp
+  gpu/pipeline_storage_test.cpp
+  gpu/render_target_cache_test.cpp
+  gpu/register_run_test.cpp
   kernel/be_ptr_test.cpp
   kernel/exit_title_test.cpp
   kernel/xam_input_test.cpp
@@ -56,6 +75,8 @@ add_executable(
   kernel/exports_test.cpp
   kernel/title_interfaces_test.cpp
   kernel/xam_forward_test.cpp
+  kernel/kernel_module_test.cpp
+  app/reload_test.cpp
   kernel/xbdm_forward_test.cpp
   kernel/exports_visibility_test.cpp
   kernel/kernel_fixture.cpp
@@ -114,12 +135,15 @@ add_executable(
   base/high_resolution_timer_test.cpp
   base/host_alloc_test.cpp
   base/counter_test.cpp
+  base/run_info_test.cpp
+  base/run_limit_test.cpp
   base/host_alloc_module_test.cpp
   base/unwind_module_test.cpp
   base/host_alloc_forms_test.cpp
   base/interface_test.cpp
   base/module_test.cpp
   base/module_group_test.cpp
+  base/module_loader_test.cpp
   base/module_served_test.cpp
   base/locale_parse_test.cpp
   base/logger_test.cpp
@@ -192,6 +216,7 @@ add_executable(
   ppc/fpscr_flush_test.cpp
   ppc/vscr_register_test.cpp
   ppc/detour_test.cpp
+  ppc/unbound_call_test.cpp
   ppc/hook_shapes_test.cpp
   ppc/kernel_hooks_test.cpp
   ppc/midasm_macro_test.cpp
@@ -229,11 +254,13 @@ add_executable(
   kernel/setting_keys_test.cpp
   kernel/title_launch_test.cpp
   kernel/title_runtime_test.cpp
+  kernel/image_digest_test.cpp
   kernel/guest_global_test.cpp
   kernel/apu_test.cpp
   kernel/xma_decoder_test.cpp
   kernel/title_context_test.cpp
   kernel/recompiled_module_test.cpp
+  kernel/image_module_test.cpp
   ui/bind_test.cpp
   ui/console_model_test.cpp
   ui/imgui_dialog_test.cpp
@@ -275,6 +302,8 @@ add_executable(
   codegen/output_partition_test.cpp
   codegen/output_stamp_test.cpp
   codegen/project_recompiler_test.cpp
+  codegen/variant_project_test.cpp
+  codegen/variant_address_test.cpp
   codegen/seh_scope_test.cpp
   codegen/shim_config_test.cpp
   codegen/mmio_analysis_test.cpp
@@ -289,6 +318,7 @@ target_sources(
   unit_tests
   PRIVATE ${PROJECT_SOURCE_DIR}/src/gpu/xenos/null/null_command_processor.cpp
           ${PROJECT_SOURCE_DIR}/tests/code_image.cpp
+          ${PROJECT_SOURCE_DIR}/tests/variant_project.cpp
           ${PROJECT_SOURCE_DIR}/tests/object_app.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/null/null_xenos_graphics_driver.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/vulkan/tessellation_glsl.cpp
@@ -310,6 +340,28 @@ target_sources(
           $<TARGET_OBJECTS:rexui-objects>
           $<TARGET_OBJECTS:rexfilesystem-objects>
 )
+
+# The DXBC translator, which the D3D12 driver builds into its own module.
+if (REXGLUE_GPU_D3D12)
+  set(_dxbc_checksum ${PROJECT_SOURCE_DIR}/thirdparty/dxbc/DXBCChecksum.cpp)
+  target_sources(
+    unit_tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_alu.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_fetch.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_memexport.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_om.cpp
+            ${_dxbc_checksum}
+            gpu/dxbc_translator_test.cpp
+            gpu/dxbc_translation_benchmark_test.cpp
+            gpu/dxbc_rov_specialization_test.cpp
+  )
+  target_include_directories(unit_tests PRIVATE ${PROJECT_SOURCE_DIR})
+  set_source_files_properties(
+    ${_dxbc_checksum} PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS -w
+  )
+endif ()
 
 # The module object files are shared with the DLLs, so they mark the symbols of the other modules as
 # imported, and this link finds them local.
@@ -485,10 +537,13 @@ add_dependencies(
   rexmod-test-recompiled-b
   rexmodule-test-good
   rexmodule-test-dyninit
+  rexmodule-test-reload
   rexmodule-test-otherbuild
   rexmodule-test-unknownbuild
   rexmodule-test-needsnewer
   rexmodule-test-othermodule
+  rexmodule-test-othername
+  rexmodule-test-aftermissing
 )
 if (WIN32)
   add_dependencies(unit_tests rexhid-xinput)
@@ -497,6 +552,12 @@ endif ()
 target_compile_options(
   unit_tests PRIVATE -UTRACY_ENABLE -UREXGLUE_ENABLE_PROFILING -UREXGLUE_ENABLE_PERF_COUNTERS
 )
+# Tells the tests that the SDK objects they link have perf counters.
+if (REXGLUE_ENABLE_PERF_COUNTERS)
+  target_compile_definitions(
+    unit_tests PRIVATE $<$<NOT:$<CONFIG:Release>>:REX_TEST_PERF_COUNTERS_BUILD>
+  )
+endif ()
 
 set_target_properties(unit_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexkernel>)
 rexglue_link_host_allocator(unit_tests)
@@ -590,6 +651,145 @@ set_tests_properties(
   "unit.compile: midasm generated hooks run against their bodies" PROPERTIES RESOURCE_LOCK
                                                                              nested_build
 )
+set(_variants_dir ${CMAKE_CURRENT_BINARY_DIR}/variants_generated)
+set(_variants_sources ${_variants_dir}/generated/demo_variants.cpp
+                      ${_variants_dir}/generated/demo_slots.cpp
+)
+foreach (_variant IN ITEMS global asia)
+  foreach (_file IN ITEMS demo_init.cpp demo_register.cpp demo_recomp.0.cpp demo_slots.cpp)
+    list(APPEND _variants_sources ${_variants_dir}/generated/${_variant}/${_file})
+  endforeach ()
+endforeach ()
+set_source_files_properties(${_variants_sources} PROPERTIES GENERATED TRUE)
+add_library(variants-generated-code OBJECT EXCLUDE_FROM_ALL ${_variants_sources})
+target_include_directories(variants-generated-code PRIVATE ${_variants_dir}/generated)
+target_link_libraries(variants-generated-code PRIVATE rexkernel)
+if (WIN32)
+  target_compile_options(variants-generated-code PRIVATE -fasync-exceptions)
+else ()
+  target_compile_options(variants-generated-code PRIVATE -fasynchronous-unwind-tables)
+endif ()
+add_executable(
+  variants-generated-tests EXCLUDE_FROM_ALL
+  test_memory.cpp ppc/variants_generated/variants_tests.cpp
+  ppc/variants_generated/variants_hooks.cpp $<TARGET_OBJECTS:variants-generated-code>
+)
+add_executable(
+  variants-missing-function EXCLUDE_FROM_ALL
+  ppc/variants_generated/missing_hook.cpp ppc/variants_generated/variants_hooks.cpp
+  $<TARGET_OBJECTS:variants-generated-code>
+)
+add_executable(
+  variants-missing-sub-function EXCLUDE_FROM_ALL
+  ppc/variants_generated/missing_sub_hook.cpp ppc/variants_generated/variants_hooks.cpp
+  $<TARGET_OBJECTS:variants-generated-code>
+)
+# Sets the include folders, libraries and options of a test that links a generated variant tree.
+function (rex_variants_test_target _target _generated)
+  rexglue_link_host_allocator(${_target})
+  target_include_directories(
+    ${_target} PRIVATE ${_generated} ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tests
+                       ${PROJECT_SOURCE_DIR}/thirdparty ${CMAKE_CURRENT_SOURCE_DIR}
+  )
+  target_link_libraries(
+    ${_target}
+    PRIVATE rexcodegen
+            rexkernel
+            rexapp
+            rexppc
+            excrypt
+            simde
+            rexbase
+            Catch2::Catch2WithMain
+  )
+  target_compile_options(
+    ${_target} PRIVATE -UTRACY_ENABLE -UREXGLUE_ENABLE_PROFILING -UREXGLUE_ENABLE_PERF_COUNTERS
+  )
+  set_target_properties(
+    ${_target}
+    PROPERTIES EXPORT_COMPILE_COMMANDS OFF
+               REXGLUE_BUILT_BY_TEST ON
+               RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexkernel>
+  )
+  if (UNIX AND NOT APPLE)
+    rexglue_set_rpath(${_target} "$ORIGIN")
+  endif ()
+endfunction ()
+
+foreach (_target IN ITEMS variants-generated-tests variants-missing-function
+                          variants-missing-sub-function
+)
+  rex_variants_test_target(${_target} ${_variants_dir}/generated)
+endforeach ()
+set_target_properties(
+  variants-generated-code PROPERTIES EXPORT_COMPILE_COMMANDS OFF REXGLUE_BUILT_BY_TEST ON
+)
+set(_single_dir ${CMAKE_CURRENT_BINARY_DIR}/variants_single)
+set(_single_sources ${_single_dir}/generated/demo_variants.cpp
+                    ${_single_dir}/generated/demo_slots.cpp
+)
+foreach (_file IN ITEMS demo_init.cpp demo_register.cpp demo_recomp.0.cpp demo_slots.cpp)
+  list(APPEND _single_sources ${_single_dir}/generated/global/${_file})
+endforeach ()
+set_source_files_properties(${_single_sources} PROPERTIES GENERATED TRUE)
+add_library(variants-single-code OBJECT EXCLUDE_FROM_ALL ${_single_sources})
+target_include_directories(variants-single-code PRIVATE ${_single_dir}/generated)
+target_link_libraries(variants-single-code PRIVATE rexkernel)
+if (WIN32)
+  target_compile_options(variants-single-code PRIVATE -fasync-exceptions)
+else ()
+  target_compile_options(variants-single-code PRIVATE -fasynchronous-unwind-tables)
+endif ()
+add_executable(
+  variants-single-tests EXCLUDE_FROM_ALL ppc/variants_generated/single_tests.cpp
+                                         $<TARGET_OBJECTS:variants-single-code>
+)
+rex_variants_test_target(variants-single-tests ${_single_dir}/generated)
+set_target_properties(
+  variants-single-code PROPERTIES EXPORT_COMPILE_COMMANDS OFF REXGLUE_BUILT_BY_TEST ON
+)
+
+target_compile_definitions(
+  variants-generated-tests PRIVATE REX_TEST_REAL_MODULES
+                                   REX_VARIANTS_PROJECT_DIR="${_variants_dir}"
+)
+target_compile_definitions(
+  unit_tests PRIVATE REX_VARIANTS_HOOK_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ppc/variants_generated"
+)
+add_dependencies(
+  variants-generated-tests
+  rexfilesystem
+  rexapu
+  rexhid
+  rexui
+  rexgpu
+  rexxam
+  rexxbdm
+)
+add_test(
+  NAME "unit.compile: variants generated code runs against hooks"
+  COMMAND
+    ${CMAKE_COMMAND} -DUNIT_TESTS=$<TARGET_FILE:unit_tests>
+    -DUNIT_TESTS_DIR=$<TARGET_FILE_DIR:unit_tests> -DPROJECT_DIR=${_variants_dir}
+    -DBUILD_DIR=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG>
+    -DTESTS=$<TARGET_FILE:variants-generated-tests> -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/ppc/variants_generated/build_variants.cmake
+)
+set_tests_properties(
+  "unit.compile: variants generated code runs against hooks" PROPERTIES RESOURCE_LOCK nested_build
+)
+add_test(
+  NAME "unit.compile: a manifest with one variant table links and runs a hook"
+  COMMAND
+    ${CMAKE_COMMAND} -DUNIT_TESTS=$<TARGET_FILE:unit_tests>
+    -DUNIT_TESTS_DIR=$<TARGET_FILE_DIR:unit_tests> -DPROJECT_DIR=${_single_dir}
+    -DBUILD_DIR=${CMAKE_BINARY_DIR} -DCONFIG=$<CONFIG> -DTESTS=$<TARGET_FILE:variants-single-tests>
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/ppc/variants_generated/build_single.cmake
+)
+set_tests_properties(
+  "unit.compile: a manifest with one variant table links and runs a hook" PROPERTIES RESOURCE_LOCK
+                                                                                     nested_build
+)
 set(_midasm_fail_cases
     "type_mismatch|register type does not fit its parameter"
     "pointer_float_register|register type does not fit its parameter"
@@ -618,6 +818,26 @@ foreach (_entry IN LISTS _midasm_fail_cases)
   set_tests_properties(
     "unit.compile: midasm rejects ${_case}" PROPERTIES PASS_REGULAR_EXPRESSION "${_message}"
                                                        RESOURCE_LOCK nested_build
+  )
+endforeach ()
+
+foreach (_entry IN ITEMS "zero|needs a nonzero address" "misaligned|must be aligned for its type"
+                         "negative|GuestAddressMustFitIn32Bits" "wide|GuestAddressMustFitIn32Bits"
+)
+  string(REPLACE "|" ";" _parts "${_entry}")
+  list(GET _parts 0 _case)
+  list(GET _parts 1 _message)
+  set(_target guest-global-${_case})
+  add_library(${_target} OBJECT EXCLUDE_FROM_ALL kernel/guest_global_fail/${_case}.cpp)
+  target_link_libraries(${_target} PRIVATE rexkernel)
+  set_target_properties(${_target} PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
+  set(_prefix "unit.compile: a guest global with a literal address")
+  set(_test_name "${_prefix} keeps its compile time checks, ${_case}")
+  add_test(NAME "${_test_name}" COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config
+                                        $<CONFIG> --target ${_target}
+  )
+  set_tests_properties(
+    "${_test_name}" PROPERTIES PASS_REGULAR_EXPRESSION "${_message}" RESOURCE_LOCK nested_build
   )
 endforeach ()
 

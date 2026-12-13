@@ -33,6 +33,7 @@
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
+#include "gpu/xenos/vulkan/shared_memory_descriptor.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -40,6 +41,7 @@
 #include <rex/math.h>
 #include <rex/bit.h>
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
+#include <rex/platform/perf.h>
 
 namespace rex::gpu::vulkan {
 
@@ -891,6 +893,10 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
   last_update_framebuffer_ = VK_NULL_HANDLE;
 
   InitializeCommon();
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  rex::platform::SetRunInfo("render_path",
+                            path_ == Path::kPixelShaderInterlock ? "fsi" : "host_rt");
+#endif
   return true;
 }
 
@@ -974,6 +980,7 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
     dfn.vkDestroyFramebuffer(device, framebuffer_pair.second.framebuffer, nullptr);
   }
   framebuffers_.clear();
+  DestroyQueuedFramebuffers(UINT64_MAX);
 
   last_update_render_pass_ = VK_NULL_HANDLE;
   for (const auto& render_pass_pair : render_passes_) {
@@ -1021,6 +1028,7 @@ void VulkanRenderTargetCache::ClearCache() {
     dfn.vkDestroyFramebuffer(device, framebuffer_pair.second.framebuffer, nullptr);
   }
   framebuffers_.clear();
+  DestroyQueuedFramebuffers(UINT64_MAX);
 
   last_update_render_pass_ = VK_NULL_HANDLE;
   for (const auto& render_pass_pair : render_passes_) {
@@ -1035,6 +1043,21 @@ void VulkanRenderTargetCache::CompletedSubmissionUpdated() {
   if (transfer_vertex_buffer_pool_) {
     transfer_vertex_buffer_pool_->Reclaim(command_processor_.GetCompletedSubmission());
   }
+  DestroyQueuedFramebuffers(command_processor_.GetCompletedSubmission());
+}
+
+void VulkanRenderTargetCache::DestroyQueuedFramebuffers(u64 completed_submission) {
+  if (framebuffers_to_destroy_.empty()) {
+    return;
+  }
+  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+  while (!framebuffers_to_destroy_.empty() &&
+         framebuffers_to_destroy_.front().first <= completed_submission) {
+    dfn.vkDestroyFramebuffer(device, framebuffers_to_destroy_.front().second, nullptr);
+    framebuffers_to_destroy_.pop_front();
+  }
 }
 
 void VulkanRenderTargetCache::EndSubmission() {
@@ -1046,6 +1069,7 @@ void VulkanRenderTargetCache::EndSubmission() {
 bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemory& shared_memory,
                                       VulkanTextureCache& texture_cache, u32& written_address_out,
                                       u32& written_length_out) {
+  REX_PROFILE_SCOPE("gpu");
   written_address_out = 0;
   written_length_out = 0;
 
@@ -1136,27 +1160,35 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
             "VulkanRenderTargetCache: Failed to obtain the resolve destination "
             "memory region");
       } else {
-        VkDescriptorSet descriptor_set_dest = command_processor_.AllocateSingleTransientDescriptor(
-            VulkanCommandProcessor::SingleTransientDescriptorLayout ::kStorageBufferCompute);
+        bool dest_whole_shared_memory = UseWholeSharedMemoryDescriptor(
+            draw_resolution_scaled, texture_cache.GetSharedMemoryDescriptorSet() != VK_NULL_HANDLE);
+        VkDescriptorSet descriptor_set_dest =
+            dest_whole_shared_memory
+                ? texture_cache.GetSharedMemoryDescriptorSet()
+                : command_processor_.AllocateSingleTransientDescriptor(
+                      VulkanCommandProcessor::SingleTransientDescriptorLayout ::
+                          kStorageBufferCompute);
         if (descriptor_set_dest != VK_NULL_HANDLE) {
-          VkDescriptorBufferInfo write_descriptor_set_dest_buffer_info;
-          write_descriptor_set_dest_buffer_info.buffer =
-              draw_resolution_scaled ? texture_cache.GetScaledResolveBuffer()
-                                     : shared_memory.GetBuffer();
-          write_descriptor_set_dest_buffer_info.offset = copy_dest_base;
-          write_descriptor_set_dest_buffer_info.range = copy_dest_range_length;
-          VkWriteDescriptorSet write_descriptor_set_dest;
-          write_descriptor_set_dest.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-          write_descriptor_set_dest.pNext = nullptr;
-          write_descriptor_set_dest.dstSet = descriptor_set_dest;
-          write_descriptor_set_dest.dstBinding = 0;
-          write_descriptor_set_dest.dstArrayElement = 0;
-          write_descriptor_set_dest.descriptorCount = 1;
-          write_descriptor_set_dest.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-          write_descriptor_set_dest.pImageInfo = nullptr;
-          write_descriptor_set_dest.pBufferInfo = &write_descriptor_set_dest_buffer_info;
-          write_descriptor_set_dest.pTexelBufferView = nullptr;
-          dfn.vkUpdateDescriptorSets(device, 1, &write_descriptor_set_dest, 0, nullptr);
+          if (!dest_whole_shared_memory) {
+            VkDescriptorBufferInfo write_descriptor_set_dest_buffer_info;
+            write_descriptor_set_dest_buffer_info.buffer =
+                draw_resolution_scaled ? texture_cache.GetScaledResolveBuffer()
+                                       : shared_memory.GetBuffer();
+            write_descriptor_set_dest_buffer_info.offset = copy_dest_base;
+            write_descriptor_set_dest_buffer_info.range = copy_dest_range_length;
+            VkWriteDescriptorSet write_descriptor_set_dest;
+            write_descriptor_set_dest.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            write_descriptor_set_dest.pNext = nullptr;
+            write_descriptor_set_dest.dstSet = descriptor_set_dest;
+            write_descriptor_set_dest.dstBinding = 0;
+            write_descriptor_set_dest.dstArrayElement = 0;
+            write_descriptor_set_dest.descriptorCount = 1;
+            write_descriptor_set_dest.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            write_descriptor_set_dest.pImageInfo = nullptr;
+            write_descriptor_set_dest.pBufferInfo = &write_descriptor_set_dest_buffer_info;
+            write_descriptor_set_dest.pTexelBufferView = nullptr;
+            dfn.vkUpdateDescriptorSets(device, 1, &write_descriptor_set_dest, 0, nullptr);
+          }
 
           if (draw_resolution_scaled) {
             texture_cache.UseScaledResolveBufferForWrite(copy_dest_use_start, copy_dest_use_length);
@@ -1179,8 +1211,10 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
                 resolve_copy_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                 sizeof(copy_shader_constants.dest_relative), &copy_shader_constants.dest_relative);
           } else {
-            copy_shader_constants.dest_base -=
-                static_cast<u32>(write_descriptor_set_dest_buffer_info.offset);
+            // dest_base stays absolute with the whole buffer bound.
+            if (!dest_whole_shared_memory) {
+              copy_shader_constants.dest_base -= static_cast<u32>(copy_dest_base);
+            }
             command_buffer.CmdVkPushConstants(
                 resolve_copy_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                 sizeof(copy_shader_constants), &copy_shader_constants);
@@ -1276,6 +1310,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
 bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
                                      xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                      u32 normalized_color_mask, const Shader& vertex_shader) {
+  REX_PROFILE_SCOPE("gpu");
   if (!RenderTargetCache::Update(is_rasterization_done, normalized_depth_control,
                                  normalized_color_mask, vertex_shader)) {
     return false;
@@ -1740,6 +1775,7 @@ u32 VulkanRenderTargetCache::GetMaxRenderTargetHeight() const {
 
 std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::CreateRenderTarget(
     RenderTargetKey key) {
+  REX_PROFILE_SCOPE("gpu");
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
@@ -1789,9 +1825,10 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
   }
   VkImage image;
   VkDeviceMemory memory;
+  VkDeviceSize memory_size = 0;
   if (!gpu::vulkan::objects::CreateDedicatedAllocationImage(
           vulkan_device, image_create_info, gpu::vulkan::objects::MemoryPurpose::kDeviceLocal,
-          image, memory)) {
+          image, memory, nullptr, &memory_size)) {
     REXGPU_FAIL(nullptr,
                 "VulkanRenderTarget: Failed to create a {}x{} {}xMSAA {} render target "
                 "image",
@@ -1950,9 +1987,30 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
   }
   dfn.vkUpdateDescriptorSets(device, key.is_depth ? 2 : 1, descriptor_set_write, 0, nullptr);
 
-  return std::make_unique<VulkanRenderTarget>(
+  auto render_target = std::make_unique<VulkanRenderTarget>(
       key, *this, image, memory, view_depth_color, view_depth_stencil, view_stencil, view_srgb,
       view_color_transfer_separate, descriptor_set_index_transfer_source);
+  render_target->SetHostMemoryUsage(memory_size);
+  return render_target;
+}
+
+u64 VulkanRenderTargetCache::GetRenderTargetUseFrame() const {
+  return command_processor_.GetCurrentFrame();
+}
+
+void VulkanRenderTargetCache::RenderTargetReused([[maybe_unused]] RenderTarget& render_target,
+                                                 [[maybe_unused]] RenderTargetKey old_key) {
+  // Framebuffers are keyed by EDRAM bases, so one at the old base would bind the reused image.
+  if (command_processor_.IsSubmissionOpen()) {
+    command_processor_.EndRenderPass();
+  }
+  last_update_framebuffer_ = nullptr;
+  std::ranges::fill(last_update_framebuffer_attachments_, nullptr);
+  const u64 submission = command_processor_.GetCurrentSubmission();
+  for (const auto& framebuffer_pair : framebuffers_) {
+    framebuffers_to_destroy_.emplace_back(submission, framebuffer_pair.second.framebuffer);
+  }
+  framebuffers_.clear();
 }
 
 bool VulkanRenderTargetCache::IsHostDepthEncodingDifferent(
@@ -4163,6 +4221,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
     const std::vector<Transfer>* render_target_transfers,
     const u64* render_target_resolve_clear_values,
     const Transfer::Rectangle* resolve_clear_rectangle) {
+  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
@@ -5516,6 +5575,7 @@ bool VulkanRenderTargetCache::TryDirectResolve(const draw_state::ResolveRequest&
 
 bool VulkanRenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_length_used,
                                                 u32 dump_rows, u32 dump_pitch) {
+  REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   GetResolveCopyRectanglesToDump(dump_base, dump_row_length_used, dump_rows, dump_pitch,

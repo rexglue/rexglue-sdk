@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -89,6 +90,7 @@ class BinaryView : public rex::MoveOnly {
   u32 GetExceptionDirectoryAddress() const { return exception_directory_addr_; }
   u32 GetExceptionDirectorySize() const { return exception_directory_size_; }
   u32 GetExportTableAddress() const { return export_table_addr_; }
+  std::array<u8, 0x14> GetSectionDigest() const { return section_digest_; }
 
   /**
    * Returns the start of the import thunk table, or 0 when absent.
@@ -120,6 +122,7 @@ class BinaryView : public rex::MoveOnly {
   u32 exception_directory_addr_ = 0;
   u32 exception_directory_size_ = 0;
   u32 export_table_addr_ = 0;
+  std::array<u8, 0x14> section_digest_{};
   u32 import_thunk_table_start_ = 0;
   u32 import_export_range_end_ = 0;
 

@@ -21,9 +21,33 @@
 namespace rex {
 
 struct Config {
-  /** The module libraries to load, in order, such as rexhid. */
+  /**
+   * The core modules, such as rexfilesystem. They stay loaded, connected and inited until Shutdown
+   * and load once, before code_modules. The needs of the modules (IModule::GetNeeds) set their
+   * start order, and modules with no need between them start in list order. A core code module
+   * with the same name takes the place of the library. A later Init after UnloadToCore lists the
+   * same names.
+   */
+  std::vector<std::string> core_modules;
+  /**
+   * Modules compiled into the program that stay loaded, connected and inited until Shutdown. One
+   * named in core_modules takes that position. The others go before the first core module. The
+   * modules must outlive the process run, and a later Init after UnloadToCore lists the same
+   * modules. The needs of the modules (IModule::GetNeeds) set their start order, and modules with
+   * no need between them start in list order.
+   */
+  std::vector<IModule*> core_code_modules;
+  /**
+   * The module libraries to load after the core modules, such as rexhid. The needs of the modules
+   * (IModule::GetNeeds) set their start order, and modules with no need between them start in list
+   * order.
+   */
   std::vector<std::string> modules;
-  /** Modules compiled into the program. They go before the libraries. */
+  /**
+   * Modules compiled into the program. They go after the core modules and before the libraries.
+   * The needs of the modules (IModule::GetNeeds) set their start order, and modules with no need
+   * between them start in list order.
+   */
   std::vector<IModule*> code_modules;
   /**
    * Runs after every listed module connects and before any module inits. Returns the plugin
@@ -39,18 +63,34 @@ struct Config {
 };
 
 /**
- * Loads and connects the listed modules in order, loads the plugins, then inits every module. A
- * module that requires an interface only a later module serves fails at Connect. A failure shuts
- * down and disconnects the modules in reverse. After Stop, Init runs the pending Shutdown first.
+ * Loads and connects the core modules once, then loads and connects the listed modules in order,
+ * loads the plugins, then inits every module. A module that requires an interface only a later
+ * module serves fails at Connect. A failure shuts down and disconnects the modules in reverse. A
+ * failure after UnloadToCore leaves the core modules as they are. After Stop, Init runs the
+ * pending Shutdown first. After UnloadToCore, Init closes the libraries of the modules that
+ * unloaded, starts the modules above core again and refuses a config whose core lists differ from
+ * the loaded core.
  *
  * @return Success, or the reason a module could not load, connect or init.
  */
 [[nodiscard]] REX_API Result<void> Init(const Config& config);
 
 /**
- * Shuts down and disconnects every module in reverse order and makes AppInterfaces::Get return
- * null. The libraries, settings and logger stay open until Shutdown. Does nothing when called again
- * or before Init.
+ * Unloads a loaded title with TitleUnloadReason::kReload, then shuts down and disconnects every
+ * module above core, in reverse order, makes AppInterfaces::Get return null, stops the timer queue
+ * and lifts the init-only freeze of the settings. With a launched title it must run on the UI
+ * thread. The libraries
+ * of those modules stay loaded until the next Init or Shutdown closes them. The core modules, the
+ * crash reporter, the timer resolution, the profiler, every setting value and the open log file
+ * stay. Does nothing before Init, after Stop or when called again.
+ */
+REX_API void UnloadToCore();
+
+/**
+ * Unloads a loaded title with TitleUnloadReason::kAppStop, then shuts down and disconnects every
+ * module in reverse order and makes AppInterfaces::Get return null. With a launched title it must
+ * run on the UI thread. The libraries, settings and logger stay open until Shutdown. Does nothing
+ * when called again or before Init.
  */
 REX_API void Stop();
 

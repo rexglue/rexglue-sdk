@@ -17,7 +17,7 @@ Codegen writes these files into the output folder of each binary:
 | `foobar_pch.h` | The precompiled header. Defines the image constants, the configuration defines and the macros that generated code uses. |
 | `foobar_funcs.h` | Declares every function and import with `DECLARE_REX_FUNC`. |
 | `foobar_init.h` | Includes `foobar_pch.h` and `foobar_funcs.h`. The `src/main.cpp` that `rexglue init` writes includes this header. |
-| `foobar_init.cpp` | Defines `kPPCImageConfig`, the function mappings and the call usage table. |
+| `foobar_init.cpp` | Defines `kPPCImageConfig`, the function mappings, the call usage table and `GetRecompiledModule`. |
 | `foobar_register.cpp` | Defines the function that adds every recompiled function to the function table. It is `foobar_RegisterFunctions` for the entrypoint, and `ReXRegisterModule` with `ReXGetModuleImage` for a DLL module. The file defines a function for each import from another binary of the project too. |
 | `foobar_recomp.0.cpp`, `foobar_recomp.1.cpp` and up | Define the function bodies, ordered by address. |
 | `foobar_funcs.0.h`, `foobar_funcs.1.h` and up | Each declares the functions that the `.cpp` file of the same number references. |
@@ -33,6 +33,32 @@ The entrypoint folder also holds these files:
 | `codegen.build.stamp` | The file that the build step for codegen produces. The build compares it against its inputs to determine when to rerun codegen. Holds the fingerprint of each binary. |
 | `module_registry.cpp` | Registers the DLL modules with the runtime. Written only when the manifest lists `[[modules]]`. |
 | `dll_targets.cmake` | Defines a shared library target for each DLL module. Written only when the manifest lists `[[modules]]`. |
+| `rex_variants.h` | Lists the variants for the hook macros. A project without variants gets one that lists none. |
+| `foobar_addresses.h` | Defines the names of the `[addresses]` tables as constants. Written only when the manifest has such a table. |
+
+### Variants
+
+A manifest with [variant tables](../reference/manifest.md#variants) gets one generated tree per variant, in a folder with the variant name inside the top level `out_directory_path`, such as `generated/asia`. Each tree holds the files of the first table above except `foobar_pch.h`, `foobar_init.h` and `sources.cmake`. A tree adds these files:
+
+- `foobar_image.h`, the image constants of the variant, held by `foobar_pch.h` in a project without variants
+- `foobar_slots.h` and `foobar_slots.cpp`, the functions of the variant in the order of the shared slots
+- `variant_info.json`, the names and addresses of the variant, read by codegen to write the shared files
+
+The top level folder holds the files that every variant shares:
+
+| File | Purpose |
+|---|---|
+| `foobar_pch.h` | The precompiled header of every tree, without image constants. |
+| `foobar_init.h` | Declares the functions that host code calls by name and `GetRecompiledModules()`. The `src/main.cpp` includes this header. |
+| `foobar_funcs.h` | Declares the functions that host code calls by name. |
+| `foobar_slots.cpp` | Defines each of those functions as a jump to the function of the selected variant. |
+| `foobar_variants.cpp` | Defines `GetRecompiledModules()`. |
+| `foobar_addresses.h` | Declares the names of the `[addresses]` tables, set from the selected variant. Written only when the variants have such tables. |
+| `rex_variants.h` | Lists the variants for the hook macros. |
+| `sources.cmake` | Lists the `.cpp` files of every tree and of the top level folder. |
+| `codegen.build.stamp` | Marks the last codegen run of every variant for the build. |
+
+Codegen logs each named function that one variant has and another lacks. See [Variants](variants.md) for how a project uses them.
 
 ### Replacing a Template
 
@@ -97,6 +123,7 @@ Codegen names a function that is not an import by the first rule that applies:
 
 - An import of an xboxkrnl, XAM or XBDM function is `__imp__` and the export name, such as `__imp__NtCreateFile`.
 - An import from another binary of the project is `sub_` and the address of its thunk.
+- In a project with variants, every name that a tree defines takes the variant name, such as `asia_LoadConfig` with the body `__imp__asia_LoadConfig`. Kernel exports and shims keep their names.
 
 The prefix `__imp__` therefore appears in two places. It starts the body of every recompiled function, and it starts the function that the SDK defines for each kernel export.
 
@@ -188,11 +215,12 @@ Such a function never keeps non volatile registers in locals. The recompiled sou
 
 `foobar_init.cpp` connects the generated code to the runtime. It defines:
 
-- `kPPCImageConfig`, a `rex::ppc::PPCImage` that holds the image constants, the register flags and pointers to the tables below. For an entrypoint with DLL modules it also points to the function that registers them.
+- `kPPCImageConfig`, a `rex::ppc::PPCImage` that holds the image constants, the register flags and pointers to the tables below. For an entrypoint with DLL modules it also points to the function that registers them. Its `section_digest` holds the section digest of the executable that codegen read. `TitleRuntime::Load` compares it with the game executable (see [Load](../runtime/lifecycle.md#load)).
+- `GetRecompiledModule()`, the `rex::kernel::RecompiledModule` of the entrypoint, named after the project and holding `kPPCImageConfig`. A DLL module gets none. In a project with variants, the init file of each tree defines `asia_kPPCImageConfig` and `asia_GetRecompiledModule()` for the variant `asia`, with the module named `foobar-asia`. `GetRecompiledModules()` returns the modules of every variant in manifest order.
 - `kPPCFuncMappings`, the guest address and host function of every import and of every function at or above the code base, ending with `{ 0, nullptr }`.
 - `kPPCCallUsage`, the argument registers, `r3` to `r10` and `f1` to `f13`, that each function reads at entry.
 
-The `src/main.cpp` that `rexglue init` writes includes `foobar_init.h`, passes `kPPCImageConfig` to the `TitleApp` constructor, and declares the app with `REX_TITLE_APP`. [`TitleRuntime::Load`](../runtime/lifecycle.md#load) reads the mappings into the function table. For a project made with an earlier SDK, see [Updating a Project](../reference/cmake.md#updating-a-project).
+The `src/main.cpp` that `rexglue init` writes includes `foobar_init.h`, passes `GetRecompiledModule()` to the `TitleApp` constructor, and declares the app with `REX_TITLE_APP`. A project with variants passes `GetRecompiledModules()`. [`TitleRuntime::Load`](../runtime/lifecycle.md#load) reads the mappings into the function table. For a project made with an earlier SDK, see [Updating a Project](../reference/cmake.md#updating-a-project). To run code when a game loads and unloads, derive a module from `RecompiledModule`, override `AttachTitle` and `DetachTitle`, and pass a static instance of it in place of `GetRecompiledModule()`.
 
 ### Function Table
 

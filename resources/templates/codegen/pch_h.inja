@@ -5,7 +5,7 @@
 
 #define REX_CONFIG_H_INCLUDED
 
-{% if config_flags.skip_lr %}#define REX_CONFIG_SKIP_LR
+{% if not has_variant %}{% if config_flags.skip_lr %}#define REX_CONFIG_SKIP_LR
 {% endif %}{% if config_flags.ctr_as_local %}#define REX_CONFIG_CTR_AS_LOCAL
 {% endif %}{% if config_flags.xer_as_local %}#define REX_CONFIG_XER_AS_LOCAL
 {% endif %}{% if config_flags.reserved_as_local %}#define REX_CONFIG_RESERVED_AS_LOCAL
@@ -21,7 +21,7 @@
 #define REX_CODE_SIZE {{ code_size }}ull
 #define REX_THUNK_RESERVE_SIZE {{ thunk_reserve_size }}ull
 
-#define REX_SHIM_HEAP {% if shim_heap %}1{% else %}0{% endif %}
+#define REX_SHIM_HEAP {% if shim_heap %}1{% else %}0{% endif %}{% endif %}
 
 
 #include <rex/ppc/hook.h>
@@ -47,9 +47,9 @@
 #include <unordered_map>
 
 
-extern const rex::ppc::PPCImage kPPCImageConfig;
+{% if not has_variant %}extern const rex::ppc::PPCImage kPPCImageConfig;
 extern const PPCFuncMapping kPPCFuncMappings[];
-extern const rex::ppc::PPCCallUsage kPPCCallUsage[];
+extern const rex::ppc::PPCCallUsage kPPCCallUsage[];{% endif %}
 
 
 #ifndef DECLARE_REX_FUNC

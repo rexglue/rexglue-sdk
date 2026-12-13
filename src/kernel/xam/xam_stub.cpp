@@ -155,7 +155,6 @@ REX_EXPORT_STUB(__imp__RtlDebugCompactHeap);
 REX_EXPORT_STUB(__imp__RtlDebugEntry);
 REX_EXPORT_STUB(__imp__RtlDebugError);
 REX_EXPORT_STUB(__imp__RtlDebugExit);
-REX_EXPORT_STUB(__imp__RtlDebugPrint);
 REX_EXPORT_STUB(__imp__RtlDebugSetLevel);
 REX_EXPORT_STUB(__imp__RtlDebugWalkHeap);
 REX_EXPORT_STUB(__imp__RtlDestroyHeap);

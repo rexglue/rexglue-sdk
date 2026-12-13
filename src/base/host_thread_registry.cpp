@@ -17,25 +17,14 @@ namespace {
 
 constinit std::atomic<u64> g_live_count{0};
 
-struct ExitGuard {
-  bool registered = false;
-  ~ExitGuard() {
-    if (registered) {
-      g_live_count.fetch_sub(1, std::memory_order_acq_rel);
-    }
-  }
-};
-
-thread_local ExitGuard g_exit_guard;
-
 }  // namespace
 
-void RegisterCurrentThread() {
-  if (g_exit_guard.registered) {
-    return;
-  }
-  g_exit_guard.registered = true;
+void AddThread() {
   g_live_count.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void RemoveThread() {
+  g_live_count.fetch_sub(1, std::memory_order_acq_rel);
 }
 
 u64 GetThreadCount() {

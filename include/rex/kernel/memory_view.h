@@ -11,15 +11,20 @@
 #pragma once
 
 #include <cstddef>
+#include <concepts>
 #include <cstring>
 #include <optional>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include <rex/kernel/heap.h>
+#include <rex/ppc/image.h>
 #include <rex/types.h>
 #include <rex/assert.h>
+#include <rex/logging/log_category.h>
 #include <rex/kernel/thread_state.h>
+#include <rex/kernel/title_runtime.h>
 
 namespace rex::kernel {
 
@@ -192,43 +197,114 @@ class MemoryView {
 
 namespace rex::kernel {
 
+namespace detail {
+
+/** The memory view of the process runtime, nothing when no title is loaded. */
+inline std::optional<MemoryView> GetProcessView() {
+  const GuestMemory* memory = GetProcessGuestMemory();
+  if (memory == nullptr) {
+    return std::nullopt;
+  }
+  return memory->GetView();
+}
+
 /**
- * Binds a type to a guest address. Every access resolves it through guest memory.
+ * Translates a guest address through the process runtime only when the title could access every
+ * byte of a T there and the bytes are contiguous in host memory.
  *
- * @tparam T The type the title keeps at the address, laid out as the title stores it.
+ * @tparam T The type at the address, const when the caller only reads. A non const type needs
+ * write access as well as read access.
+ * @param address The guest virtual address.
+ * @return The host pointer, null when no title is loaded, or when the address is 0, misaligned for
+ * T, wraps the address space, or a page of the range is in no heap, lacks the access, or does not
+ * continue the host bytes of the page before it.
  */
-template <typename T, u32 Address>
-struct GuestGlobal {
-  static_assert(Address != 0, "A guest global needs a nonzero address");
-  static_assert(Address % alignof(T) == 0, "A guest global address must be aligned for its type");
-  static_assert(std::is_trivially_copyable_v<T>, "A guest global holds a trivially copyable type");
+template <typename T>
+T* TryGuestPointer(u32 address) {
+  const std::optional<MemoryView> view = GetProcessView();
+  if (!view) {
+    return nullptr;
+  }
+  constexpr u32 kRequired =
+      std::is_const_v<T> ? kMemoryProtectRead : kMemoryProtectRead | kMemoryProtectWrite;
+  constexpr u64 kPage = 0x1000;
+  T* pointer = view->TryTranslateVirtual<T*>(address, kRequired);
+  const u32 last = address + (static_cast<u32>(sizeof(T)) - 1);
+  if (pointer == nullptr || last < address) {
+    return nullptr;
+  }
+  const u8* first = reinterpret_cast<const u8*>(pointer);
+  for (u64 page = (address / kPage + 1) * kPage; page <= last; page += kPage) {
+    if (view->TryTranslateVirtual<const u8*>(static_cast<u32>(page), kRequired) !=
+        first + (page - address)) {
+      return nullptr;
+    }
+  }
+  return pointer;
+}
 
-  static constexpr u32 GetAddress() { return Address; }
+/**
+ * Reads a big endian value through the process runtime only when the title could read every byte.
+ *
+ * @tparam T The number to read.
+ * @param address The guest virtual address, any alignment.
+ * @param fallback The value to return when nothing could be read.
+ * @return The value in native byte order, the fallback when no title is loaded or the title could
+ * not read the address.
+ */
+template <typename T>
+  requires(GuestScalar<T>)
+T TryGuestLoad(u32 address, T fallback) {
+  const std::optional<MemoryView> view = GetProcessView();
+  return view ? view->TryLoad<T>(address).value_or(fallback) : fallback;
+}
 
-  /** Resolves the value through the guest memory of the calling thread. */
+/**
+ * Resolves a guest address that a derived global provides through GetAddress. The derived global
+ * is the template argument.
+ *
+ * @tparam T The type the title keeps at the address.
+ * @tparam Derived The global that holds the address.
+ */
+template <typename T, typename Derived>
+struct GuestGlobalAccess {
+ private:
+  GuestGlobalAccess() = default;
+  friend Derived;
+
+ public:
+  /**
+   * Resolves the value through the guest memory of the calling thread, or of the process runtime
+   * on a thread with no guest state. Stops the process when neither exists.
+   */
   T* GetHost() const {
-    auto* thread_state = rex::kernel::ThreadState::Get();
-    REX_ASSERT(thread_state != nullptr);
-    return rex::memory::GuestPtr<T*>(thread_state->GetAddressSpace()->GetVirtualMembase(), Address);
+    if (auto* thread_state = rex::kernel::ThreadState::Get()) {
+      return rex::memory::GuestPtr<T*>(thread_state->GetAddressSpace()->GetVirtualMembase(),
+                                       Derived::GetAddress());
+    }
+    const std::optional<MemoryView> view = GetProcessView();
+    REXSYS_CHECK(view.has_value(), "GetHost needs a guest thread or a loaded title");
+    return view->TranslateVirtual<T*>(Derived::GetAddress());
   }
 
   /** Resolves the value through a memory view, for a host thread with no bound runtime. */
   T* GetHost(const rex::kernel::MemoryView& view) const {
-    return view.TranslateVirtual<T*>(Address);
+    return view.TranslateVirtual<T*>(Derived::GetAddress());
   }
 
   /**
    * Like GetHost, but checks that the title could read the value.
    *
-   * @return The host pointer, null when the address is in no heap, its page is not readable, or
-   * the calling thread has no runtime.
+   * @return The host pointer, null when the address is in no heap or its page is not readable, or
+   * when the calling thread has no guest state and no title is loaded.
    */
   T* TryGetHost() const {
     auto* thread_state = rex::kernel::ThreadState::Get();
-    if (thread_state == nullptr || thread_state->GetAddressSpace() == nullptr) {
-      return nullptr;
+    if (thread_state != nullptr && thread_state->GetAddressSpace() != nullptr) {
+      return thread_state->GetAddressSpace()->TryTranslateVirtual<T*>(Derived::GetAddress());
     }
-    return thread_state->GetAddressSpace()->TryTranslateVirtual<T*>(Address);
+    const std::optional<MemoryView> view = GetProcessView();
+    return view ? view->TryTranslateVirtual<T*>(Derived::GetAddress()) : nullptr;
   }
 
   /**
@@ -237,13 +313,136 @@ struct GuestGlobal {
    * @return The host pointer, null when the address is in no heap or its page is not readable.
    */
   T* TryGetHost(const rex::kernel::MemoryView& view) const {
-    return view.TryTranslateVirtual<T*>(Address);
+    return view.TryTranslateVirtual<T*>(Derived::GetAddress());
   }
 
   T* operator->() const { return GetHost(); }
 
   T& operator*() const { return *GetHost(); }
 };
+
+}  // namespace detail
+
+/**
+ * Binds a type to a guest address. Every access resolves it through guest memory.
+ *
+ * @tparam T The type the title keeps at the address, laid out as the title stores it.
+ * @tparam Address The guest address.
+ */
+template <typename T, u32 Address>
+struct GuestGlobal : detail::GuestGlobalAccess<T, GuestGlobal<T, Address>> {
+  static_assert(Address != 0, "A guest global needs a nonzero address");
+  static_assert(Address % alignof(T) == 0, "A guest global address must be aligned for its type");
+  static_assert(std::is_trivially_copyable_v<T>, "A guest global holds a trivially copyable type");
+
+  constexpr GuestGlobal() = default;
+
+  /** Returns the address. */
+  static constexpr u32 GetAddress() { return Address; }
+};
+
+/**
+ * Binds a type to a named guest address of a project with variant tables. The address is the one of
+ * the selected variant after Load.
+ *
+ * @tparam T The type the title keeps at the address, laid out as the title stores it.
+ * @tparam Address The named address.
+ */
+template <typename T, rex::ppc::NamedAddress* Address>
+struct NamedGuestGlobal : detail::GuestGlobalAccess<T, NamedGuestGlobal<T, Address>> {
+  static_assert(std::is_trivially_copyable_v<T>, "A guest global holds a trivially copyable type");
+
+  constexpr NamedGuestGlobal() = default;
+
+  /** Returns the address. Stops the process before Load. */
+  static u32 GetAddress() {
+    const u32 address = rex::ppc::AddressOf(*Address);
+    REX_ASSERT(address % alignof(T) == 0, "A guest global address must be aligned for its type");
+    return address;
+  }
+};
+
+namespace detail {
+
+/**
+ * Stops compilation of a guest global whose address does not fit 32 bits. A constant expression
+ * cannot call it.
+ */
+void GuestAddressMustFitIn32Bits();
+
+/**
+ * Returns the value of a guest address that is a literal or a constant. An address below 0 or
+ * above 32 bits stops compilation.
+ *
+ * @tparam V The integer type of the address.
+ * @param address The address.
+ * @return The address.
+ */
+template <std::integral V>
+consteval u32 GuestAddressArgument(V address) {
+  if (!std::in_range<u32>(address)) {
+    GuestAddressMustFitIn32Bits();
+  }
+  return static_cast<u32>(address);
+}
+
+/**
+ * Returns the value of a guest address that is an enumerator. A value below 0 or above 32 bits
+ * stops compilation.
+ *
+ * @tparam E The enumeration type of the address.
+ * @param address The address.
+ * @return The address.
+ */
+template <typename E>
+  requires std::is_enum_v<E>
+consteval u32 GuestAddressArgument(E address) {
+  return GuestAddressArgument(std::to_underlying(address));
+}
+
+/**
+ * Returns the pointer to a named address for use as a template argument.
+ *
+ * @param address The named address.
+ * @return The pointer to the named address.
+ */
+constexpr rex::ppc::NamedAddress* GuestAddressArgument(rex::ppc::NamedAddress& address) {
+  return &address;
+}
+
+/**
+ * Selects the global for a template argument that is an address value.
+ *
+ * @tparam T The type at the address.
+ * @tparam Address The address value.
+ */
+template <typename T, auto Address>
+struct GuestGlobalSelect {
+  using Type = GuestGlobal<T, Address>;
+};
+
+/**
+ * Selects the global for a template argument that is the pointer to a named address.
+ *
+ * @tparam T The type at the address.
+ * @tparam Address The pointer to the named address.
+ */
+template <typename T, rex::ppc::NamedAddress* Address>
+struct GuestGlobalSelect<T, Address> {
+  using Type = NamedGuestGlobal<T, Address>;
+};
+
+}  // namespace detail
+
+/**
+ * The global type of an address argument. A value gives GuestGlobal and a named address gives
+ * NamedGuestGlobal.
+ *
+ * @tparam T The type at the address.
+ * @tparam Address The result of detail::GuestAddressArgument.
+ */
+template <typename T, auto Address>
+using GuestGlobalType = detail::GuestGlobalSelect<T, Address>::Type;
 
 }  // namespace rex::kernel
 
@@ -289,7 +488,8 @@ struct GuestGlobal {
  *
  * @param type The type of the value, bare or in parentheses.
  * @param name The name of the global.
- * @param address The guest address, a nonzero literal aligned for the type.
+ * @param address The guest address, a nonzero literal aligned for the type, a constant of
+ * <project>_addresses.h, or a NamedAddress of it.
  *
  * @code
  * REX_GUEST_GLOBAL(be_u32, kFrameCount, 0x82001234);
@@ -297,7 +497,42 @@ struct GuestGlobal {
  * REX_GUEST_GLOBAL((Pair<be_u32, be_u32>), kPairGlobal, 0x82001240);
  * @endcode
  */
-#define REX_GUEST_GLOBAL(type, name, address)                                                     \
-  inline constexpr auto name =                                                                    \
-      rex::kernel::GuestGlobal<REX_DETAIL_GUEST_GLOBAL_EXPAND(REX_DETAIL_GUEST_GLOBAL_MARK type), \
-                               address> {}
+#define REX_GUEST_GLOBAL(type, name, address)                              \
+  inline constexpr auto name =                                             \
+      rex::kernel::GuestGlobalType<REX_DETAIL_GUEST_GLOBAL_EXPAND(         \
+                                       REX_DETAIL_GUEST_GLOBAL_MARK type), \
+                                   rex::kernel::detail::GuestAddressArgument(address)> {}
+
+/**
+ * Translates a guest address through the process runtime from any thread, checking every byte of
+ * the type as TryGuestPointer does.
+ *
+ * @param type The type at the address, bare or in parentheses when it has a comma. A const type
+ * needs read access, any other type read and write access.
+ * @param address The guest virtual address.
+ * @return A pointer to the type, null when no title is loaded or the title could not access it.
+ *
+ * @code
+ * if (const auto* pad = REX_GUEST_PTR(const PadBlock, address)) { ... }
+ * if (auto* pair = REX_GUEST_PTR((std::pair<u32, u32>), address)) { ... }
+ * @endcode
+ */
+#define REX_GUEST_PTR(type, address)                                     \
+  ::rex::kernel::detail::TryGuestPointer<REX_DETAIL_GUEST_GLOBAL_EXPAND( \
+      REX_DETAIL_GUEST_GLOBAL_MARK type)>(address)
+
+/**
+ * Reads a big endian value through the process runtime from any thread, as MemoryView::TryLoad
+ * does.
+ *
+ * @param type The type of the number, such as u32.
+ * @param address The guest virtual address, any alignment.
+ * @param fallback The value to use when no title is loaded or the title could not read it.
+ * @return The value in native byte order, or the fallback.
+ *
+ * @code
+ * u32 hp = REX_GUEST_LOAD(u32, address, 0);
+ * @endcode
+ */
+#define REX_GUEST_LOAD(type, address, fallback) \
+  ::rex::kernel::detail::TryGuestLoad<type>(address, fallback)

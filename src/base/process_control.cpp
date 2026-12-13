@@ -19,6 +19,9 @@ void ProcessSettingsControl::Freeze(SettingMode mode) {
 }
 
 void ProcessSettingsControl::Thaw(SettingMode mode) {
+  if (mode == SettingMode::kInitOnly) {
+    g_startup_frozen = false;
+  }
   if (mode == SettingMode::kLockedInGame) {
     g_launch_frozen = false;
   }
@@ -47,6 +50,10 @@ void ProcessLoggerControl::ApplySettled() {
 Result<void> ProcessLoggerControl::OpenFile(const std::filesystem::path& log_root,
                                             std::string_view app_name) {
   return REX_LOGGER().OpenFile(log_root, app_name);
+}
+
+bool ProcessLoggerControl::IsFileOpen() const {
+  return REX_LOGGER().IsFileOpen();
 }
 
 void ProcessLoggerControl::EndSession() {

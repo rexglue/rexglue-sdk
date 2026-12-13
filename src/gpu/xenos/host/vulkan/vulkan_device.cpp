@@ -22,10 +22,38 @@
 #include "gpu/xenos/host/vulkan/vulkan_device.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 #include "gpu/xenos/host/vulkan/vulkan_to_string.h"
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+#include <format>
+#include <rex/platform/perf.h>
+#endif
 
 namespace rex {
 namespace gpu {
 namespace vulkan {
+
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+namespace {
+
+void PublishDeviceRunInfo(const VulkanDevice::Properties& properties, bool driver_properties) {
+  rex::platform::SetRunInfo("backend", "vulkan");
+  rex::platform::SetRunInfo("gpu", properties.deviceName);
+  rex::platform::SetRunInfo("vendor_id", std::format("0x{:04X}", properties.vendorID));
+  rex::platform::SetRunInfo("device_id", std::format("0x{:04X}", properties.deviceID));
+  rex::platform::SetRunInfo("api_version",
+                            std::format("{}.{}.{}", VK_VERSION_MAJOR(properties.apiVersion),
+                                        VK_VERSION_MINOR(properties.apiVersion),
+                                        VK_VERSION_PATCH(properties.apiVersion)));
+  rex::platform::SetRunInfo("driver_version", std::format("0x{:X}", properties.driverVersion));
+  if (driver_properties) {
+    rex::platform::SetRunInfo("driver_id",
+                              std::format("{}", static_cast<u32>(properties.driverID)));
+    rex::platform::SetRunInfo("driver_name", properties.driverName);
+    rex::platform::SetRunInfo("driver_info", properties.driverInfo);
+  }
+}
+
+}  // namespace
+#endif
 
 template <typename Structure, VkStructureType StructureType>
 struct VulkanFeatures {
@@ -346,6 +374,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     const VkQueueFamilyProperties& queue_family_properties = queue_families[queue_family_index];
 
     const VkQueueFlags queue_unsupported_flags = ~queue_family_properties.queueFlags;
+    queue_family.timestamp_valid_bits = queue_family_properties.timestampValidBits;
 
     if (!(queue_unsupported_flags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))) {
       first_queue_family_graphics_compute =
@@ -512,6 +541,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 
   if (ext_1_2_KHR_driver_properties) {
     REX_VK_ENUM_PROPERTY_2(properties_1_2_khr_driver_properties, driverID, DriverId);
+    rex::string::CopyTruncating(device->properties_.driverName,
+                                properties_1_2_khr_driver_properties.driverName,
+                                sizeof(device->properties_.driverName));
+    rex::string::CopyTruncating(device->properties_.driverInfo,
+                                properties_1_2_khr_driver_properties.driverInfo,
+                                sizeof(device->properties_.driverInfo));
     REXUI_DEBUG("* driverName: {}", properties_1_2_khr_driver_properties.driverName);
     if (properties_1_2_khr_driver_properties.driverInfo[0]) {
       REXUI_DEBUG("* driverInfo: {}", properties_1_2_khr_driver_properties.driverInfo);
@@ -558,6 +593,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   REX_VK_LIMIT(optimalBufferCopyOffsetAlignment)
   REX_VK_LIMIT(optimalBufferCopyRowPitchAlignment)
   REX_VK_LIMIT(nonCoherentAtomSize)
+  REX_VK_LIMIT(timestampPeriod)
 
   if (with_gpu_emulation) {
     REX_VK_FEATURE(robustBufferAccess)
@@ -766,6 +802,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
   }
 
+#ifdef REXGLUE_ENABLE_PERF_COUNTERS
+  PublishDeviceRunInfo(device->properties_, ext_1_2_KHR_driver_properties);
+#endif
   return device;
 }
 

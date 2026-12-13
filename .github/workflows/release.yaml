@@ -18,7 +18,6 @@ on:
         options:
           - all
           - win-amd64
-          - mac-amd64
           - mac-arm64
           - linux-amd64
           - linux-arm64
@@ -62,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.platform && inputs.platform != 'all' && format('["{0}"]', inputs.platform) || '["win-amd64","mac-amd64","mac-arm64","linux-amd64","linux-arm64"]') }}
+        platform: ${{ fromJSON(inputs.platform && inputs.platform != 'all' && format('["{0}"]', inputs.platform) || '["win-amd64","mac-arm64","linux-amd64","linux-arm64"]') }}
     permissions:
       contents: write
     uses: ./.github/workflows/_build-platform.yaml

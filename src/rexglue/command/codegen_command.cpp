@@ -104,7 +104,7 @@ struct ManifestSummary {
   return rex::Ok(ManifestSummary{
       .project_name = manifest->project_name,
       .sdk_version = manifest->sdk_version.value_or(""),
-      .entrypoint_out_dir = manifest->entrypoint.recompiler.out_directory_path,
+      .entrypoint_out_dir = manifest->GetOutDirectory(),
       .module_count = manifest->modules.size(),
   });
 }
@@ -262,8 +262,9 @@ void RegisterCodegen(CLI::App& parent, const CLIContext& ctx, DeferredAction& pe
   sub->add_option("--backward_scan_limit", args->limits.backward_scan_limit,
                   "Instructions scanned back for a jump table base")
       ->check(CLI::Range(1u, 10000u));
-  sub->add_option("--max_jump_table_entries", args->limits.max_jump_table_entries,
-                  "Jump table entries accepted")
+  sub->add_option(
+         "--max_jump_table_entries", args->limits.max_jump_table_entries,
+         "Largest number of entries read from a jump table with no range check on its index")
       ->check(CLI::Range(1u, 100000u));
 
   sub->callback([args, &ctx, &pending]() {

@@ -113,7 +113,10 @@ REX_TEST_CASE_METHOD(Fixture, "headless xenos title runs to first swap", "[gpu][
   HeadlessApp app("null");
   app.body = [](HeadlessApp& self) {
     rex::gpu::IGraphicsSystem& graphics = self.GetGraphics();
-    rex::kernel::TitleRuntime runtime(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::RecompiledModule runtime_code(
+        "test_code", rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+    rex::kernel::TitleRuntime runtime;
+    rex::test::UseImage(runtime, runtime_code);
     REQUIRE(runtime.Load());
     REQUIRE(runtime.Launch());
 
@@ -206,7 +209,10 @@ class NoDriverApp final : public rex::test::ObjectApp<rex::app::App> {
 
   rex::Result<void> OnInit() override {
     try {
-      rex::kernel::TitleRuntime runtime(rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+      rex::kernel::RecompiledModule runtime_code(
+          "test_code", rex::test::MakeTitleImage(rex::test::kDelayingEntry));
+      rex::kernel::TitleRuntime runtime;
+      rex::test::UseImage(runtime, runtime_code);
       REQUIRE(runtime.Load());
       REQUIRE(runtime.Launch());
       body(*this, runtime);

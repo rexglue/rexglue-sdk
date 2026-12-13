@@ -53,18 +53,12 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
   std::shared_ptr<State> state_;
 };
 
-class SDL3InputProvider final : public IModule, public IDriverModule {
+class SDL3InputProvider final : public Module, public IDriverModule {
  public:
-  REX_MODULE_SERVES(::rex::IDriverModule)
+  REX_MODULE_NAME("rexhid-sdl3")
+  REX_SERVES(::rex::IDriverModule)
 
-  std::string_view GetName() const override;
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
-  void Disconnect() override;
-  [[nodiscard]] Result<void> Init() override;
-  void Shutdown() override;
-  IInterface* QueryInterface(std::string_view name, u32 version) override {
-    return FindModuleInterface<IDriverModule>(*this, name, version);
-  }
   std::span<const DriverRegistration> GetDrivers() const override;
 };
 

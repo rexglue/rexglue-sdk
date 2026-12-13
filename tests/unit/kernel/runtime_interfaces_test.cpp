@@ -173,3 +173,44 @@ REX_TEST_CASE("GetProcessRuntime works on a thread with no runtime", "[kernel]")
   host.join();
   CHECK(seen == &fixture.GetRuntime());
 }
+
+REX_TEST_CASE("Shutdown keeps the process runtime and guest memory until the guest threads stop",
+              "[kernel]") {
+  struct Seen {
+    std::atomic<bool> waiting{false};
+    std::atomic<bool> finished{false};
+    std::atomic<bool> memory_during_stop{false};
+    std::atomic<bool> runtime_during_stop{false};
+  };
+  auto seen = std::make_shared<Seen>();
+  {
+    rex::test::KernelFixture fixture;
+    fixture.RunOnGuestThread([seen](rex::test::Caller& c) {
+      c.Spawn([seen](rex::test::Caller& t) {
+        struct OnStop {
+          std::shared_ptr<Seen> seen;
+          ~OnStop() {
+            seen->memory_during_stop = REX_GUEST_MEMORY() != nullptr;
+            seen->runtime_during_stop = REX_RUNTIME() != nullptr;
+            seen->finished = true;
+          }
+        } on_stop{seen};
+        const u32 handle_ptr = t.Alloc(4);
+        if (t.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 0}) != 0) {
+          return;
+        }
+        seen->waiting = true;
+        t.Kernel("NtWaitForSingleObjectEx", {t.Load32(handle_ptr), 1, 0, t.AllocQuad(-600000000)});
+      });
+      for (int i = 0; i < 2000 && !seen->waiting; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      CHECK(seen->waiting.load());
+    });
+  }
+  CHECK(seen->finished.load());
+  CHECK(seen->memory_during_stop.load());
+  CHECK(seen->runtime_during_stop.load());
+  CHECK(REX_RUNTIME() == nullptr);
+  CHECK(REX_GUEST_MEMORY() == nullptr);
+}

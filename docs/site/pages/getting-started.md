@@ -2,7 +2,7 @@
 
 Build and install the SDK, then create, build and run a project from an Xbox 360 executable.
 
-The SDK's `rexglue` command line tool has two commands for projects. `rexglue init` creates a project from a XEX, the executable file format of the Xbox 360, and `rexglue codegen` recompiles the XEX into C++. The project build runs `rexglue codegen` for you, so you call `rexglue` yourself only to create the project.
+The SDK's `rexglue` command line tool has two commands for projects. `rexglue init` creates a project, and `rexglue codegen` recompiles a XEX, the executable file format of the Xbox 360, into C++. The project build runs `rexglue codegen` for you, so you call `rexglue` yourself only to create the project.
 
 ## Install the Tools
 
@@ -93,12 +93,17 @@ See [CMake](reference/cmake.md#presets) for the other presets.
 
 A project is a folder with a CMake build that turns one XEX into a native program.
 
-1. Make a folder `foobar` for the project.
-2. Copy the game files into `foobar/assets`. The executable is then `foobar/assets/default.xex`.
-3. From inside `foobar`, run `rexglue init`.
+1. Create the project in a new folder `foobar`.
 
     ```
-    rexglue init --project-name foobar --xex-path ./assets/default.xex --project-root .
+    rexglue init --project-name foobar --project-root foobar
+    ```
+
+2. Copy the game files into `foobar/assets`. The manifest names `assets/default.xex` as the executable. For an executable with another name, change `[entrypoint].file_path` in the manifest.
+3. Change to the project folder. The commands on the rest of this page run from `foobar`.
+
+    ```
+    cd foobar
     ```
 
 `rexglue init` writes these files into `foobar`:

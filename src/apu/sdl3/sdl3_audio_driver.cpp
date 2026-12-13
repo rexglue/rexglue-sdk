@@ -121,10 +121,6 @@ void SDL3AudioDriver::Pull(SDL_AudioStream* stream, int additional_amount) {
   SDL_PutAudioStreamData(stream, scratch_.data(), static_cast<int>(count * sizeof(f32)));
 }
 
-std::string_view SDL3AudioProvider::GetName() const {
-  return "rexapu-sdl3";
-}
-
 Result<void> SDL3AudioProvider::Connect(IInterfaceFactory&) {
   rex::memory::SetTagName(rex::apu::kAPU, "APU");
   for (const char* name : {"audio_frame_latency_us", "buffer_queue_depth"}) {
@@ -134,14 +130,6 @@ Result<void> SDL3AudioProvider::Connect(IInterfaceFactory&) {
   }
   return Ok();
 }
-
-void SDL3AudioProvider::Disconnect() {}
-
-Result<void> SDL3AudioProvider::Init() {
-  return Ok();
-}
-
-void SDL3AudioProvider::Shutdown() {}
 
 std::span<const DriverRegistration> SDL3AudioProvider::GetDrivers() const {
   return kDrivers;

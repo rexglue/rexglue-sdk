@@ -1,4 +1,4 @@
-set(REXXBDM_SOURCES xbdm_bodies.cpp xbdm_module.cpp xbdm_stub.cpp)
+set(REXXBDM_SOURCES xbdm_bodies.cpp xbdm_stub.cpp)
 
 list(TRANSFORM REXXBDM_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 

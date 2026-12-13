@@ -237,6 +237,7 @@ struct Attachment {
   std::vector<std::string> arguments;
   fs::path file;
   u32 line;
+  std::string address_name;
 };
 
 std::string_view StripQualifiers(std::string_view type) {
@@ -463,17 +464,22 @@ std::optional<std::string> ReadAttachment(const fs::path& file, const Token& mac
                                           const Invocation& invocation, Scan& scan) {
   const auto& arguments = invocation.arguments;
   if (arguments.size() < 3 || !IsSingle(arguments[0], TokenType::kIdentifier) ||
-      !IsSingle(arguments[1], TokenType::kNumber) ||
+      !(IsSingle(arguments[1], TokenType::kNumber) ||
+        IsSingle(arguments[1], TokenType::kIdentifier)) ||
       !IsSingle(arguments[2], TokenType::kIdentifier)) {
-    return std::format("{} needs a body name, a literal address and a placement", macro.text);
+    return std::format("{} needs a body name, an address and a placement", macro.text);
   }
   u32 address = 0;
-  if (!midasm::ParseMidAsmAddress(arguments[1][0].text, address) ||
-      !midasm::IsMidAsmAddress(address)) {
+  std::string address_name;
+  if (IsSingle(arguments[1], TokenType::kIdentifier)) {
+    address_name = arguments[1][0].text;
+  } else if (!midasm::ParseMidAsmAddress(arguments[1][0].text, address) ||
+             !midasm::IsMidAsmAddress(address)) {
     return std::format("the address {} must be a literal that is a nonzero multiple of 4",
                        arguments[1][0].text);
   }
-  Attachment attachment{arguments[0][0].text, address, arguments[2][0].text, {}, file, macro.line};
+  Attachment attachment{arguments[0][0].text, address,     arguments[2][0].text, {}, file,
+                        macro.line,           address_name};
   for (size_t k = 3; k < arguments.size(); ++k) {
     attachment.arguments.push_back(JoinTokens(arguments[k]));
   }
@@ -585,11 +591,13 @@ Result<std::vector<SourceMidAsmHook>> ScanHookSources(std::span<const fs::path> 
       return Fail(attachment.file, attachment.line,
                   std::format("REX_MIDASM_AT {}: {}", attachment.name, DescribeResult(result)));
     }
-    const auto [claimed, inserted] = by_address.emplace(attachment.address, &attachment);
-    if (!inserted) {
-      return Fail(attachment.file, attachment.line,
-                  std::format("0x{:08X} already has a mid asm hook at {}", attachment.address,
-                              FormatLocation(claimed->second->file, claimed->second->line)));
+    if (attachment.address_name.empty()) {
+      const auto [claimed, inserted] = by_address.emplace(attachment.address, &attachment);
+      if (!inserted) {
+        return Fail(attachment.file, attachment.line,
+                    std::format("0x{:08X} already has a mid asm hook at {}", attachment.address,
+                                FormatLocation(claimed->second->file, claimed->second->line)));
+      }
     }
     SourceMidAsmHook hook{attachment.name,
                           attachment.address,
@@ -599,10 +607,14 @@ Result<std::vector<SourceMidAsmHook>> ScanHookSources(std::span<const fs::path> 
                           {},
                           body->second.types,
                           attachment.file,
-                          attachment.line};
+                          attachment.line,
+                          attachment.address_name,
+                          {}};
     size_t first = 0;
     if (hook.type == MidAsmType::kBranch) {
-      midasm::ParseMidAsmAddress(attachment.arguments[0], hook.target);
+      if (!midasm::ParseMidAsmAddress(attachment.arguments[0], hook.target)) {
+        hook.target_name = attachment.arguments[0];
+      }
       first = 1;
     }
     for (size_t k = first; k < attachment.arguments.size(); ++k) {
@@ -614,6 +626,58 @@ Result<std::vector<SourceMidAsmHook>> ScanHookSources(std::span<const fs::path> 
     return a.address < b.address;
   });
   return hooks;
+}
+
+Result<std::vector<SourceMidAsmHook>> ResolveHookSites(std::span<const SourceMidAsmHook> hooks,
+                                                       const std::map<std::string, u32>& addresses,
+                                                       std::string_view variant,
+                                                       size_t variant_count,
+                                                       const std::set<std::string>& all_names) {
+  std::vector<SourceMidAsmHook> resolved(hooks.begin(), hooks.end());
+  std::map<u32, const SourceMidAsmHook*> by_address;
+  const auto lookup = [&](const std::string& name, u32& value) -> std::optional<std::string> {
+    const auto found = addresses.find(name);
+    if (found != addresses.end()) {
+      value = found->second;
+      return std::nullopt;
+    }
+    if (all_names.contains(name)) {
+      return std::format("variant '{}' has no address name '{}'", variant, name);
+    }
+    return std::format("the address name '{}' is not in an [addresses] table", name);
+  };
+  for (SourceMidAsmHook& hook : resolved) {
+    if (variant_count > 1 && (hook.address_name.empty() ||
+                              (hook.type == MidAsmType::kBranch && hook.target_name.empty()))) {
+      return Fail(hook.file, hook.line,
+                  "a hook site needs an address name in a project with variants");
+    }
+    if (!hook.address_name.empty()) {
+      if (auto problem = lookup(hook.address_name, hook.address)) {
+        return Fail(hook.file, hook.line, *problem);
+      }
+    }
+    if (!hook.target_name.empty()) {
+      if (auto problem = lookup(hook.target_name, hook.target)) {
+        return Fail(hook.file, hook.line, *problem);
+      }
+    }
+    if (!midasm::IsMidAsmAddress(hook.address) ||
+        (hook.type == MidAsmType::kBranch && !midasm::IsMidAsmAddress(hook.target))) {
+      return Fail(hook.file, hook.line,
+                  "an address name resolves to a value that is not a multiple of 4");
+    }
+    const auto [claimed, inserted] = by_address.emplace(hook.address, &hook);
+    if (!inserted) {
+      return Fail(hook.file, hook.line,
+                  std::format("0x{:08X} already has a mid asm hook at {}", hook.address,
+                              FormatLocation(claimed->second->file, claimed->second->line)));
+    }
+  }
+  std::sort(
+      resolved.begin(), resolved.end(),
+      [](const SourceMidAsmHook& a, const SourceMidAsmHook& b) { return a.address < b.address; });
+  return resolved;
 }
 
 MidAsmHook ToMidAsmHook(const SourceMidAsmHook& hook) {

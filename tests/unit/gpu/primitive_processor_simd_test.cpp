@@ -21,6 +21,7 @@
 #include <rex/xenos/register.h>
 
 #include "fake_title_context.h"
+#include "gpu_test_double.h"
 #include "gpu/xenos/index_conversion.h"
 #include "gpu/xenos/primitive_processor.h"
 #include "gpu/xenos/shared_memory.h"
@@ -28,6 +29,9 @@
 #include "test_memory.h"
 
 namespace {
+
+using rex::test::RecordingPrimitiveProcessor;
+using rex::test::UnusedSharedMemory;
 
 constexpr std::array<u32, 6> kCounts = {0, 1, 15, 16, 17, 70};
 constexpr u16 kReset16 = 0x1234;
@@ -85,58 +89,6 @@ struct XenosOwner : rex::gpu::XenosSettings {
 struct MemoryFixture {
   MemoryFixture() { rex::test::ReleaseTestMemory(); }
   ~MemoryFixture() { rex::test::ReleaseTestMemory(); }
-};
-
-class UnusedSharedMemory final : public rex::gpu::SharedMemory {
- public:
-  explicit UnusedSharedMemory(rex::test::FakeTitleContext& title) : SharedMemory(title, title) {}
-
- protected:
-  bool UploadRanges(const std::vector<std::pair<u32, u32>>&) override { return false; }
-};
-
-class RecordingPrimitiveProcessor final : public rex::gpu::PrimitiveProcessor {
- public:
-  RecordingPrimitiveProcessor(const rex::xenos::RegisterFile& registers,
-                              const rex::gpu::XenosSettings& settings,
-                              rex::test::FakeTitleContext& title, rex::gpu::SharedMemory& shared)
-      : PrimitiveProcessor(registers, settings, title, title, shared) {}
-
-  bool Init(bool triangle_fans_supported) {
-    return InitializeCommon(true, triangle_fans_supported, true, true, true, true);
-  }
-
-  std::vector<u16> ReadIndices(const ProcessingResult& result) const {
-    const std::vector<u8>* bytes = &builtin_;
-    size_t offset = result.host_index_buffer_handle;
-    if (result.index_buffer_type == kHostConverted) {
-      bytes = &converted_[result.host_index_buffer_handle];
-      offset = 0;
-    }
-    std::vector<u16> indices(result.host_draw_vertex_count);
-    std::memcpy(indices.data(), bytes->data() + offset, indices.size() * sizeof(u16));
-    return indices;
-  }
-
- protected:
-  bool InitializeBuiltinIndexBuffer(size_t size_bytes,
-                                    std::function<void(void*)> fill_callback) override {
-    builtin_.assign(size_bytes, 0);
-    fill_callback(builtin_.data());
-    return true;
-  }
-  void* RequestHostConvertedIndexBufferForCurrentFrame(rex::xenos::IndexFormat format,
-                                                       u32 index_count, bool, u32,
-                                                       size_t& driver_handle_out) override {
-    REQUIRE(format == rex::xenos::IndexFormat::kInt16);
-    converted_.emplace_back(index_count * sizeof(u16) + 16);
-    driver_handle_out = converted_.size() - 1;
-    return converted_.back().data();
-  }
-
- private:
-  std::vector<u8> builtin_;
-  std::vector<std::vector<u8>> converted_;
 };
 
 struct TessellatedDraw {

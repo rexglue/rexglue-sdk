@@ -14,12 +14,6 @@
 
 namespace rex::ui {
 
-std::span<const InterfaceType> UIModule::GetRequiredInterfaces() const {
-  static constexpr InterfaceType kRequired[] = {IDriverContext::kInterface, IAppInfo::kInterface,
-                                                ISettingsRegistry::kInterface, ILogger::kInterface};
-  return kRequired;
-}
-
 UISystem& UIModule::GetOrCreateSystem() {
   if (!system_ || retired_) {
     system_ = std::make_unique<UISystem>();
@@ -109,11 +103,6 @@ void UIModule::Shutdown() {
     driver_->Shutdown();
     driver_.reset();
   }
-}
-
-IInterface* UIModule::QueryInterface(std::string_view name, u32 version) {
-  return FindModuleInterface<rex::ui::IUISystem, IUIControl, IUIThread>(GetOrCreateSystem(), name,
-                                                                        version);
 }
 
 }  // namespace rex::ui

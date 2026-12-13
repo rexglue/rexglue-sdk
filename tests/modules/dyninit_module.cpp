@@ -18,13 +18,11 @@ const int kMode = []() noexcept {
   return seed % 2 + 1;
 }();
 
-class DynInitModule final : public rex::IModule {
+class DynInitModule final : public rex::Module {
  public:
-  std::string_view GetName() const override { return kMode == 1 ? "dyninit" : "dyninit-other"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
+  std::string_view GetName() const override {
+    return kMode == 1 ? "rexmodule-test-dyninit" : "rexmodule-test-dyninit-other";
+  }
 };
 
 }  // namespace

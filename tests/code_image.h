@@ -52,10 +52,11 @@ struct PDataEntry {
  * @param words The instruction words of the code section.
  * @param pdata The exception directory entries, at least 1.
  * @param rdata The words of a read only data section, none to omit it.
+ * @param base The image base the headers declare.
  * @return The image bytes.
  */
 std::vector<u8> BuildCodeImage(std::span<const u32> words, std::span<const PDataEntry> pdata,
-                               std::span<const u32> rdata = {});
+                               std::span<const u32> rdata = {}, u32 base = kCodeImageBase);
 
 /** Returns the contents of every file under a folder, concatenated. */
 std::string ReadGeneratedTree(const std::filesystem::path& root);

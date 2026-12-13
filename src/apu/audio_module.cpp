@@ -7,12 +7,6 @@
 
 namespace rex::apu {
 
-std::span<const InterfaceType> AudioModule::GetRequiredInterfaces() const {
-  static constexpr InterfaceType kRequired[] = {IDriverContext::kInterface, IAppInfo::kInterface,
-                                                ISettingsRegistry::kInterface, ILogger::kInterface};
-  return kRequired;
-}
-
 AudioSystem& AudioModule::GetOrCreateSystem() {
   if (!system_ || retired_) {
     system_ = std::make_unique<AudioSystem>();
@@ -78,10 +72,6 @@ void AudioModule::Shutdown() {
     (*it)->Shutdown();
   }
   drivers_.clear();
-}
-
-IInterface* AudioModule::QueryInterface(std::string_view name, u32 version) {
-  return FindModuleInterface<rex::apu::IAudioSystem>(GetOrCreateSystem(), name, version);
 }
 
 }  // namespace rex::apu

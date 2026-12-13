@@ -15,18 +15,11 @@ namespace {
 
 using rex::test::ITestService;
 
-class GoodModule final : public rex::IModule, public ITestService {
+class GoodModule final : public rex::Module, public ITestService {
  public:
-  REX_MODULE_SERVES(ITestService)
+  REX_MODULE_NAME("rexmodule-test-good")
+  REX_SERVES(ITestService)
 
-  std::string_view GetName() const override { return "good"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<ITestService>(*this, name, version);
-  }
   int GetValue() const override { return 42; }
 };
 

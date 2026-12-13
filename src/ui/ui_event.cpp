@@ -277,6 +277,25 @@ void UISystem::State::RequestClose() {
   }
 }
 
+void UISystem::SetTitleStopping(bool stopping) {
+  State& s = *state_;
+  std::vector<std::shared_ptr<SyncWait>> waiting;
+  {
+    std::lock_guard lock(s.post_mutex);
+    s.title_stopping = stopping;
+    if (stopping) {
+      waiting = s.refusable;
+    }
+  }
+  for (const std::shared_ptr<SyncWait>& wait : waiting) {
+    {
+      std::lock_guard lock(wait->mutex);
+      wait->cancelled = true;
+    }
+    wait->done_cv.notify_all();
+  }
+}
+
 void UISystem::EndFrameLoop() {
   state_->quit = true;
   state_->WakeLoop();

@@ -357,7 +357,7 @@ The memory that XAM allocates from on behalf of the game, through `ITitleWorkspa
 
 ### Tool Mode
 
-A runtime started without recompiled game code, which tools such as `rexglue` use to read a XEX. It loads the kernel and mounts the game files, but installs no recompiled code.
+A runtime with no image selector, which tools such as `rexglue` use to read a XEX. It loads the kernel and mounts the game files, but installs no recompiled code.
 
 ### UI Thread
 
@@ -366,6 +366,10 @@ The thread that called `App::Init`.
 ### User
 
 On the input pages and in the XAM exports, one of the four controller slots, 0 to 3, that a game reads input from. Elsewhere, the person who runs the program.
+
+### Variant
+
+A release of a title whose executable differs from another release, such as a Western and an Asian release whose functions sit at other addresses. One project can build every variant into one executable. The executable runs the variant whose section digest matches the game files. See [Variants](../codegen/variants.md).
 
 ### VFS Overlay
 

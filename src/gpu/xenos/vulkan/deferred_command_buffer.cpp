@@ -32,9 +32,7 @@ void DeferredCommandBuffer::Reset() {
 }
 
 void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
-#if REXGPU_FINE_GRAINED_DRAW_SCOPES
   REX_PROFILE_SCOPE("gpu");
-#endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
 
   const gpu::vulkan::VulkanDevice::Functions& dfn =
       command_processor_.GetVulkanDevice()->GetFunctions();

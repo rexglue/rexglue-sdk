@@ -49,11 +49,10 @@ RuntimeSettings& GetRuntimeSettings() {
   return settings;
 }
 
-TitleRuntime::TitleRuntime(const ppc::PPCImage& image)
-    : state_(std::make_unique<kernel::TitleState>(*this, image)) {}
+TitleRuntime::TitleRuntime() : state_(std::make_unique<kernel::TitleState>(*this)) {}
 
 TitleRuntime::~TitleRuntime() {
-  state_->Unload();
+  state_->Unload(TitleUnloadReason::kAppStop);
   state_.reset();
 }
 
@@ -63,6 +62,10 @@ Result<void> TitleRuntime::SetGameSource(std::shared_ptr<filesystem::IFileSystem
 
 Result<void> TitleRuntime::SetVFSOverlays(std::vector<filesystem::MountSource> overlays) {
   return state_->SetVFSOverlays(std::move(overlays));
+}
+
+Result<void> TitleRuntime::SetImageSelector(ImageSelector selector) {
+  return state_->SetImageSelector(std::move(selector));
 }
 
 Result<void> TitleRuntime::Load() {
@@ -77,8 +80,8 @@ Result<void> TitleRuntime::Launch() {
   return state_->Launch();
 }
 
-void TitleRuntime::Unload() {
-  state_->Unload();
+void TitleRuntime::Unload(TitleUnloadReason reason) {
+  state_->Unload(reason);
 }
 
 bool TitleRuntime::IsLoaded() const {
@@ -111,6 +114,10 @@ bool TitleRuntime::IsAudioPaused() const {
 
 rex::ScopeGuard TitleRuntime::OnTitleExit(rex::MoveOnlyFunction<void(TitleExitReason)> callback) {
   return state_->OnTitleExit(std::move(callback));
+}
+
+rex::ScopeGuard TitleRuntime::OnTitleStopped(rex::MoveOnlyFunction<void()> callback) {
+  return state_->OnTitleStopped(std::move(callback));
 }
 
 GuestMemory& TitleRuntime::GetGuestMemory() const {

@@ -1,6 +1,7 @@
 /**
  * @file        tests/modules/versioned_module.cpp
- * @brief       Module that reports another SDK build, no build, or other interface versions
+ * @brief       Module that reports another SDK build, no build, other interface versions, another
+ *              name or a module it starts after
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -19,25 +20,21 @@ namespace {
 
 using rex::test::ITestService;
 
-class VersionedModule final : public rex::IModule, public ITestService {
+class VersionedModule final : public rex::Module, public ITestService {
  public:
-  REX_MODULE_SERVES(ITestService)
+  REX_MODULE_NAME(REX_TEST_MODULE_NAME)
+  REX_SERVES(ITestService)
+#ifdef REX_TEST_AFTER_MODULE
+  REX_AFTER_MODULE(REX_TEST_AFTER_MODULE)
+#endif
 
 #ifdef REX_TEST_REQUIRES_VERSION
-  std::span<const rex::InterfaceType> GetRequiredInterfaces() const override {
+  rex::ModuleNeeds GetNeeds() const override {
     static constexpr rex::InterfaceType kNeeded[] = {
         {ITestService::kInterface.name, REX_TEST_REQUIRES_VERSION}};
-    return kNeeded;
+    return {kNeeded, {}, {}};
   }
 #endif
-  std::string_view GetName() const override { return "versioned"; }
-  rex::Result<void> Connect(rex::IInterfaceFactory&) override { return {}; }
-  void Disconnect() override {}
-  rex::Result<void> Init() override { return {}; }
-  void Shutdown() override {}
-  rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
-    return rex::FindModuleInterface<ITestService>(*this, name, version);
-  }
   int GetValue() const override { return 7; }
 };
 

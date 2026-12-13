@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstring>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -83,16 +84,68 @@ REX_API i64 GetSnapshotCounter(CounterID id);
 REX_API void InitCounters();
 
 /**
- * Closes any open CSV log and opens a new one with a header row of counter names.
+ * Closes any open CSV log and opens a new one, empty until the first frame. The frame index starts
+ * again at 0, and the keys set with SetRunInfo are cleared.
  *
- * @param path The CSV file path. Empty closes logging.
+ * @param path The CSV file path. Its folders are created. Empty closes logging.
  */
-REX_API void SetCSVLogPath(const std::string& path);
+REX_API void SetCSVLogPath(const std::filesystem::path& path);
 
-/** Appends a row of snapshot values to the CSV log. The file is flushed every 60 rows. */
+/**
+ * Appends a row of snapshot values to the CSV log, after its frame_index. The first row after an
+ * open writes the header, which fixes the columns to the counters registered by then, and the run
+ * info file. The file is flushed every 60 rows.
+ */
 REX_API void WriteCSVFrame();
 
+/** Flushes and closes the CSV log, and rewrites its run info file when the info changed. */
 REX_API void CloseCSV();
+
+/**
+ * Sets a key of the run info file written beside the CSV log, `<csv>.info`. That file is
+ * written at the first CSV frame and again at close. Opening a CSV log clears the keys. rex::Init
+ * opens it once, before the modules init, and a reload keeps it open with its keys. Any thread.
+ *
+ * @param key The key. A repeated key replaces its value and keeps its place.
+ * @param value The value. It must hold no folder path, host name or user name.
+ */
+REX_API void SetRunInfo(std::string_view key, std::string_view value);
+
+/**
+ * A function the run limit calls once when perf.exit_after_seconds and _frames are met. The CSV
+ * log is closed before the call, so its last row is the frame that met the limit.
+ */
+using RunLimitHandler = void (*)();
+
+/**
+ * Sets the function called when the run limit is reached. Any thread.
+ *
+ * @param handler The function, called on the thread that ends the frame. Null removes it.
+ */
+REX_API void SetRunLimitHandler(RunLimitHandler handler);
+
+/** True when perf.gpu_timing is set. The command processors then write GPU timestamps. */
+REX_API bool IsGPUTimingRequested();
+
+namespace detail {
+
+/** Counts a frame end against the run limit, which Profiler::EndFrame calls. */
+REX_API void OnRunFrameEnd();
+
+/**
+ * Counts a frame end at a given time, for tests.
+ *
+ * @param now_ns A monotonic time in nanoseconds.
+ */
+REX_API void OnRunFrameEndAt(u64 now_ns);
+
+/** Clears the run limit, which reads its settings again at the next frame end. */
+REX_API void ResetRunLimit();
+
+/** True when a run limit handler is set. */
+REX_API bool HasRunLimitHandler();
+
+}  // namespace detail
 
 /** How the profiler formats the values of a plot, for REX_PROFILE_PLOT_CONFIG. */
 enum class PlotFormat : u8 {
@@ -576,7 +629,10 @@ class Profiler {
 
   static void OnThreadExit() {}
 
-  /** Ends a frame with a Tracy frame mark, a counter snapshot and a CSV row when compiled in. */
+  /**
+   * Ends a frame with a Tracy frame mark, a counter snapshot, a CSV row and the run limit check
+   * when compiled in.
+   */
   static void EndFrame() {
 #ifdef REXGLUE_ENABLE_PROFILING
     if (tracy::IsProfilerStarted()) {
@@ -586,6 +642,7 @@ class Profiler {
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
     ResetFrameCounters();
     WriteCSVFrame();
+    detail::OnRunFrameEnd();
 #endif
   }
 

@@ -25,8 +25,9 @@
 namespace rex {
 
 /**
- * Owns the modules of one app and acts as their factory. Connect and Init run in list order,
- * Shutdown and Disconnect in reverse, and libraries unload in reverse when the group is destroyed.
+ * Owns the modules of one app and acts as their factory. Connect orders the modules that wait for
+ * it by their needs (IModule::GetNeeds). Connect and Init run in list order, Shutdown and
+ * Disconnect in reverse, and libraries unload in reverse when the group is destroyed.
  */
 class REX_API ModuleGroup final : public IInterfaceFactory {
  public:
@@ -48,8 +49,9 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
   IInterfaceFactory& GetPrivateFactory();
 
   /**
-   * Adds a module compiled into the program. A module added after Connect connects at once, and
-   * inits too when the group is inited.
+   * Adds a module compiled into the program at the end of the list. A module added after Connect
+   * connects immediately where it is added, and inits too when the group is inited. It fails there
+   * for a module name it starts after that no connected module has.
    *
    * @param module The module, which must outlive the group.
    * @return Success, or why the module could not connect or init.
@@ -57,27 +59,29 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
   [[nodiscard]] Result<void> Add(IModule& module);
 
   /**
-   * Adds modules compiled into the program as one batch. When the group is connected, the batch
-   * connects in list order and then inits in list order. At Connect a module finds only the host
-   * interfaces and the modules before it, at Init every connected module. A failure shuts down and
-   * disconnects the batch and everything loaded since, in reverse, and removes them.
+   * Adds modules compiled into the program at the end of the list. When the group is connected,
+   * they are ordered among themselves by their needs as Connect orders, connect in that order and
+   * then init in that order. At Connect a module finds only the host interfaces and the modules
+   * before it, at Init every connected module. A failure shuts down and disconnects the batch and
+   * everything loaded since, in reverse, and removes them.
    *
    * @param modules The modules, which must outlive the group.
-   * @return Success, or why a module could not connect or init.
+   * @return Success, why a module could not connect or init, or an error of the order as Connect
+   *         returns.
    */
   [[nodiscard]] Result<void> Add(std::span<IModule* const> modules);
 
   /**
-   * Loads one module by name from the executable folder, then from the install library folder. A
-   * loaded module is not loaded again. The build the library reports is logged, one line for
-   * each module, and not compared: a module loads on the interface names and versions it serves
+   * Loads one module by name from the folder rexbase was loaded from, then from the executable
+   * folder. A loaded module is not loaded again. The build the library reports is logged, one line
+   * for each module, and not compared: a module loads on the interface names and versions it serves
    * and requires.
    *
    * @param module_name The module name without postfix or extension, such as rexapu-sdl3.
    * @return Success, or an error naming the module when it is missing, exports no module
-   *         symbols, serves no IModule or another version of it, or fails to connect or init. An
-   *         error ends with a line that names the build of the host and of each loaded library
-   *         when they are not all the same.
+   *         symbols, serves no IModule or another version of it, holds a module whose name differs
+   *         from module_name, or fails to connect or init. An error ends with a line that names
+   *         the build of the host and of each loaded library when they are not all the same.
    */
   [[nodiscard]] Result<void> Load(std::string_view module_name);
 
@@ -88,19 +92,51 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
    */
   void Observe(std::function<void(IModule&, bool inited)> observer);
 
-  /** Returns the number of modules in the list. It is the mark for ShutdownAfter. */
-  [[nodiscard]] size_t Mark() const;
-
-  /** Shuts down every inited module added after a mark, last added first. */
-  void ShutdownAfter(size_t mark);
+  /** Returns the number of modules in the list. */
+  [[nodiscard]] size_t GetModuleCount() const;
 
   /**
-   * Connects every unconnected module in list order. A required interface that the host and the
-   * earlier modules do not serve fails the module, and the error gives the versions they serve
-   * when they serve the name at another version. A failure disconnects the earlier modules in
-   * reverse.
+   * Orders the unconnected modules by their needs, connects them in that order and holds the
+   * modules added so far as the core. A failed Connect or Init afterwards leaves the core
+   * connected. The modules above the core then wait for the next Connect, and the group is neither
+   * connected nor inited.
    *
-   * @return Success, or the error of the first module that failed.
+   * @return Success, the error of the first module that failed to connect, or an error of the
+   *         order as Connect returns.
+   */
+  [[nodiscard]] Result<void> ConnectCore();
+
+  /**
+   * Shuts down every inited module above the core, then disconnects every connected one, in
+   * reverse list order. The modules stay in the list with their libraries open, and lookups skip
+   * them. The group is then neither connected nor inited. Call RemoveUnloaded before Add or Load.
+   *
+   * @param stopped Called after the last Disconnect.
+   */
+  void UnloadToCore(const std::function<void()>& stopped = {});
+
+  /**
+   * Removes every module above the core and closes their libraries, in reverse list order. The
+   * modules must be disconnected.
+   */
+  void RemoveUnloaded();
+
+  /**
+   * Orders the unconnected modules by their needs and connects them in that order. A module goes
+   * after every unconnected module that serves an interface it requires or inits after, unless the
+   * host or a connected module serves that interface. When no unconnected module serves the
+   * version it needs, the module goes after every unconnected module that serves the name at
+   * another version. A module goes after every other unconnected module with a name it starts
+   * after. When no other unconnected module has that name, a connected module must have it. Among
+   * the modules whose needs are met, the earliest added goes first. A required interface that the
+   * host and the earlier modules do not serve fails the module, and the error gives the versions
+   * they serve when they serve the name at another version. A failure disconnects the earlier
+   * modules in reverse.
+   *
+   * @return Success, the error of the first module that failed, or an error of the order. That
+   *         error lists the modules whose needs form a cycle with the interface or module name
+   *         each one waits on, or gives a module that starts after itself or after a name no
+   *         module has.
    */
   [[nodiscard]] Result<void> Connect();
 
@@ -112,14 +148,14 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
    */
   [[nodiscard]] Result<void> Init();
 
-  /** Shuts down every inited module, last added first. */
+  /** Shuts down every inited module in reverse list order. */
   void Shutdown();
 
-  /** Disconnects every connected module, last added first. */
+  /** Disconnects every connected module in reverse list order. */
   void Disconnect();
 
   /**
-   * The host interfaces come first, then each module in list order.
+   * The host interfaces come first, then each connected module in list order.
    *
    * @param version The version, matched exactly.
    * @return The interface, or null when nothing serves the name. A name served only at other
@@ -128,7 +164,7 @@ class REX_API ModuleGroup final : public IInterfaceFactory {
   IInterface* Find(std::string_view name, u32 version) override;
 
   /**
-   * Finds the interface of every module that serves it.
+   * Finds the interface of every connected module that serves it.
    *
    * @param version The version, matched exactly.
    * @return The interfaces in list order. When none serves the asked version and a module serves

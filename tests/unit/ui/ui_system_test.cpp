@@ -804,6 +804,85 @@ REX_TEST_CASE("Shutdown joins a worker that waits on the UI thread with a dialog
   CHECK_FALSE(worker.joinable());
 }
 
+REX_TEST_CASE("DrawOverlays returns while a title unloads and builds frames again after", "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  ui.ShowPrompt({.title = "Prompt", .body = "Body"}, [](const rex::ui::PromptResult&) {});
+  Frames(app, ui, renderer, 3);
+  REQUIRE(ui.HasDialogs());
+  app.GetUIControl()->SetTitleStopping(true);
+  std::atomic<bool> finished{false};
+  std::thread worker([&] {
+    NullRenderer worker_renderer;
+    ui.DrawOverlays(worker_renderer);
+    finished = true;
+  });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!finished.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  const bool returned = finished.load();
+  while (!finished.load() && app.GetUIControl()->ServePosts(std::chrono::milliseconds(2))) {}
+  worker.join();
+  CHECK(returned);
+
+  app.GetUIControl()->SetTitleStopping(false);
+  struct CountingRenderer final : rex::IOverlayRenderer {
+    void RenderOverlays(ImDrawData& draw_data) override {
+      ++frames;
+      inner.RenderOverlays(draw_data);
+    }
+    NullRenderer inner;
+    int frames = 0;
+  } counting;
+  ui.DrawOverlays(counting);
+  CHECK(counting.frames == 1);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("SetTitleStopping wakes a waiting DrawOverlays and runs no other post", "[ui]") {
+  UIApp app;
+  REQUIRE(app.Start());
+  rex::ui::IUISystem& ui = app.GetUI();
+  NullRenderer renderer;
+  ui.ShowPrompt({.title = "Prompt", .body = "Body"}, [](const rex::ui::PromptResult&) {});
+  Frames(app, ui, renderer, 3);
+  REQUIRE(ui.HasDialogs());
+  bool unrelated_ran = false;
+  ui.PostTask([&] { unrelated_ran = true; });
+  std::atomic<bool> finished{false};
+  std::atomic<int> frames{0};
+  std::thread worker([&] {
+    struct CountingRenderer final : rex::IOverlayRenderer {
+      void RenderOverlays(ImDrawData&) override { ++frames; }
+      std::atomic<int> frames{0};
+    } counting;
+    ui.DrawOverlays(counting);
+    frames = counting.frames.load();
+    finished = true;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  REQUIRE_FALSE(finished.load());
+  app.GetUIControl()->SetTitleStopping(true);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!finished.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  const bool returned = finished.load();
+  CHECK_FALSE(unrelated_ran);
+  while (!finished.load() && app.GetUIControl()->ServePosts(std::chrono::milliseconds(2))) {}
+  worker.join();
+  CHECK(returned);
+  CHECK(frames == 0);
+  app.GetUIControl()->SetTitleStopping(false);
+  CHECK_FALSE(unrelated_ran);
+  CHECK(app.GetUIControl()->ServePosts(std::chrono::milliseconds(0)));
+  CHECK(unrelated_ran);
+  app.Shutdown();
+}
+
 REX_TEST_CASE("a worker in RunSynchronous runs its work on the UI thread while Shutdown waits",
               "[ui]") {
   UIApp app;

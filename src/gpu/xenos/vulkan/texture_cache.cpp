@@ -23,6 +23,7 @@
 #include <rex/xenos/texture.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
+#include "gpu/xenos/vulkan/shared_memory_descriptor.h"
 #include "gpu/xenos/vulkan/texture_cache.h"
 #include <rex/math.h>
 #include "gpu/xenos/host/vulkan/vulkan_mem_alloc.h"
@@ -395,6 +396,11 @@ VulkanTextureCache::~VulkanTextureCache() {
 
   ShutdownScaledResolveBuffer();
 
+  shared_memory_descriptor_set_ = VK_NULL_HANDLE;
+  if (shared_memory_descriptor_pool_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyDescriptorPool(device, shared_memory_descriptor_pool_, nullptr);
+  }
+
   if (null_image_view_3d_ != VK_NULL_HANDLE) {
     dfn.vkDestroyImageView(device, null_image_view_3d_, nullptr);
   }
@@ -497,9 +503,7 @@ void VulkanTextureCache::EndFrame() {
 }
 
 void VulkanTextureCache::RequestTextures(u32 used_texture_mask) {
-#if REXGPU_FINE_GRAINED_DRAW_SCOPES
   REX_PROFILE_SCOPE("gpu");
-#endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
 
   TextureCache::RequestTextures(used_texture_mask);
 
@@ -1044,6 +1048,7 @@ u32 VulkanTextureCache::GetMaxHostTextureDepthOrArraySize(xenos::DataDimension d
 }
 
 std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(TextureKey key) {
+  REX_PROFILE_SCOPE("gpu");
   VkFormat formats[] = {VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
   const HostFormatPair& host_format = GetHostFormatPair(key);
   if (host_format.format_signed.format == VK_FORMAT_UNDEFINED) {
@@ -1137,6 +1142,7 @@ bool VulkanTextureCache::CommitScaledResolveMemory(u32 start_unscaled, u32 lengt
 
 bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
                                                                bool load_mips) {
+  REX_PROFILE_SCOPE("gpu");
   VulkanTexture& vulkan_texture = static_cast<VulkanTexture&>(texture);
   TextureKey texture_key = vulkan_texture.GetKey();
 
@@ -1313,7 +1319,17 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
   VkDescriptorSet descriptor_set_source_mips = VK_NULL_HANDLE;
   VkDescriptorBufferInfo write_descriptor_set_source_base_buffer_info;
   VkDescriptorBufferInfo write_descriptor_set_source_mips_buffer_info;
-  if (level_first == 0) {
+  bool source_whole_shared_memory = UseWholeSharedMemoryDescriptor(
+      texture_key.scaled_resolve, shared_memory_descriptor_set_ != VK_NULL_HANDLE);
+  if (level_first == 0 && source_whole_shared_memory) {
+    u64 source_base_range = rex::RoundUpPow2(static_cast<u64>(vulkan_texture.GetGuestBaseSize()),
+                                             static_cast<u64>(source_length_alignment));
+    if (source_base_range >
+        static_cast<u64>(SharedMemory::kBufferSize) - (u64{texture_key.base_page} << 12)) {
+      return false;
+    }
+    descriptor_set_source_base = shared_memory_descriptor_set_;
+  } else if (level_first == 0) {
     descriptor_set_source_base = command_processor_.AllocateSingleTransientDescriptor(
         VulkanCommandProcessor::SingleTransientDescriptorLayout ::kStorageBufferCompute);
     if (!descriptor_set_source_base) {
@@ -1353,7 +1369,15 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
     write_descriptor_set_source_base.pBufferInfo = &write_descriptor_set_source_base_buffer_info;
     write_descriptor_set_source_base.pTexelBufferView = nullptr;
   }
-  if (level_last != 0) {
+  if (level_last != 0 && source_whole_shared_memory) {
+    u64 source_mips_range = rex::RoundUpPow2(static_cast<u64>(vulkan_texture.GetGuestMipsSize()),
+                                             static_cast<u64>(source_length_alignment));
+    if (source_mips_range >
+        static_cast<u64>(SharedMemory::kBufferSize) - (u64{texture_key.mip_page} << 12)) {
+      return false;
+    }
+    descriptor_set_source_mips = shared_memory_descriptor_set_;
+  } else if (level_last != 0) {
     descriptor_set_source_mips = command_processor_.AllocateSingleTransientDescriptor(
         VulkanCommandProcessor::SingleTransientDescriptorLayout ::kStorageBufferCompute);
     if (!descriptor_set_source_mips) {
@@ -1437,6 +1461,9 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
     }
 
     load_constants.guest_offset = 0;
+    if (source_whole_shared_memory) {
+      load_constants.guest_offset = (is_base ? texture_key.base_page : texture_key.mip_page) << 12;
+    }
     if (!is_base) {
       load_constants.guest_offset += guest_layout.mip_offsets_bytes[level] *
                                      (texture_resolution_scale_x * texture_resolution_scale_y);
@@ -2604,6 +2631,55 @@ bool VulkanTextureCache::Initialize() {
   if (dfn.vkCreatePipelineLayout(device, &load_pipeline_layout_create_info, nullptr,
                                  &load_pipeline_layout_)) {
     REXGPU_FAIL(false, "VulkanTextureCache: Failed to create the texture load pipeline layout");
+  }
+
+  // Unscaled loads and resolves address shared memory through one set, or through transient sets
+  // without it.
+  if (CanBindWholeSharedMemory(device_properties.maxStorageBufferRange,
+                               SharedMemory::kBufferSize)) {
+    VkDescriptorPoolSize shared_memory_descriptor_pool_size;
+    shared_memory_descriptor_pool_size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    shared_memory_descriptor_pool_size.descriptorCount = 1;
+    VkDescriptorPoolCreateInfo shared_memory_descriptor_pool_create_info;
+    shared_memory_descriptor_pool_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    shared_memory_descriptor_pool_create_info.pNext = nullptr;
+    shared_memory_descriptor_pool_create_info.flags = 0;
+    shared_memory_descriptor_pool_create_info.maxSets = 1;
+    shared_memory_descriptor_pool_create_info.poolSizeCount = 1;
+    shared_memory_descriptor_pool_create_info.pPoolSizes = &shared_memory_descriptor_pool_size;
+    if (dfn.vkCreateDescriptorPool(device, &shared_memory_descriptor_pool_create_info, nullptr,
+                                   &shared_memory_descriptor_pool_) == VK_SUCCESS) {
+      VkDescriptorSetAllocateInfo shared_memory_descriptor_set_allocate_info;
+      shared_memory_descriptor_set_allocate_info.sType =
+          VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+      shared_memory_descriptor_set_allocate_info.pNext = nullptr;
+      shared_memory_descriptor_set_allocate_info.descriptorPool = shared_memory_descriptor_pool_;
+      shared_memory_descriptor_set_allocate_info.descriptorSetCount = 1;
+      shared_memory_descriptor_set_allocate_info.pSetLayouts =
+          &load_descriptor_set_layout_storage_buffer;
+      VkDescriptorSet shared_memory_descriptor_set;
+      if (dfn.vkAllocateDescriptorSets(device, &shared_memory_descriptor_set_allocate_info,
+                                       &shared_memory_descriptor_set) == VK_SUCCESS) {
+        VkDescriptorBufferInfo shared_memory_descriptor_buffer_info;
+        shared_memory_descriptor_buffer_info.buffer =
+            static_cast<VulkanSharedMemory&>(GetSharedMemory()).GetBuffer();
+        shared_memory_descriptor_buffer_info.offset = 0;
+        shared_memory_descriptor_buffer_info.range = SharedMemory::kBufferSize;
+        VkWriteDescriptorSet shared_memory_descriptor_write;
+        shared_memory_descriptor_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        shared_memory_descriptor_write.pNext = nullptr;
+        shared_memory_descriptor_write.dstSet = shared_memory_descriptor_set;
+        shared_memory_descriptor_write.dstBinding = 0;
+        shared_memory_descriptor_write.dstArrayElement = 0;
+        shared_memory_descriptor_write.descriptorCount = 1;
+        shared_memory_descriptor_write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        shared_memory_descriptor_write.pImageInfo = nullptr;
+        shared_memory_descriptor_write.pBufferInfo = &shared_memory_descriptor_buffer_info;
+        shared_memory_descriptor_write.pTexelBufferView = nullptr;
+        dfn.vkUpdateDescriptorSets(device, 1, &shared_memory_descriptor_write, 0, nullptr);
+        shared_memory_descriptor_set_ = shared_memory_descriptor_set;
+      }
+    }
   }
 
   bool load_shaders_needed[kLoadShaderCount] = {};

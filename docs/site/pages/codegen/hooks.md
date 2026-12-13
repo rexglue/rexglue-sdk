@@ -18,6 +18,8 @@ Every generated function has two symbols. The body is `__imp__name`, and `name` 
 
 Guest code calls `name`, in direct calls and in indirect calls through the [function table](generated-code.md#function-table). When your code defines `name`, the linker uses your definition in place of the weak one. Every call then reaches your hook, and your hook can call the original as `__imp__name`.
 
+In a project with [variants](variants.md), each tree has its own pair of symbols, and the hook macros define your hook for every variant. See [Hooks and Host Code](variants.md#hooks-and-host-code).
+
 !!! note "Hooks go in an object library"
     A hook built into a static library is never called, and the build gives no error. The linker takes an object file out of a static library only to resolve an undefined symbol, and the weak `name` from the generated code has defined it. Build hook sources as an `OBJECT` library. The `CMakeLists.txt` that `rexglue init` writes builds `src/foobar_hooks.cpp` into the object library `foobar_common`.
 
@@ -250,8 +252,8 @@ In C++, declare the body with one of three macros and attach it to an address wi
 | `REX_MIDASM_AT` | | Attaches the body to the address. |
 
 - The body macros take the body name and the parameter list in parentheses.
-- `REX_MIDASM_AT` takes the body name, a literal address, `before` or `after`, and one register for each parameter.
-- For a `REX_MIDASM_BRANCH` body, `REX_MIDASM_AT` also takes the jump target, a numeric literal, before the registers, as in `REX_MIDASM_AT(Skip, 0x82000100, before, 0x82000210, r3)`.
+- `REX_MIDASM_AT` takes the body name, the address, `before` or `after`, and one register for each parameter. The address is a literal or a name from an [`[addresses]`](../reference/manifest.md#addresses) table. A project with [variants](variants.md#named-addresses) uses names.
+- For a `REX_MIDASM_BRANCH` body, `REX_MIDASM_AT` takes the jump target, a literal or a name, before the registers, as in `REX_MIDASM_AT(Skip, 0x82000100, before, 0x82000210, r3)`.
 
 ```cpp
 #include <rex/ppc/midasm.h>

@@ -3,23 +3,30 @@
  */
 
 #include <rex/app/title_app.h>
+#include <rex/assert.h>
 #include <rex/exit_code.h>
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <filesystem>
 #include <format>
 #include <string>
 #include <system_error>
+#include <tuple>
 
 #include <rex/platform.h>
 #include <rex/platform/file.h>
 #include <rex/platform/process.h>
 #include <rex/string/text.h>
+#include <rex/kernel/recompiled_module.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_exit.h>
 #include <rex/ui/ui_system.h>
 
 #include "app/lifecycle.h"
+#include "base/module_loader.h"
 #include "ui/ui_control.h"
 
 #if REX_PLATFORM_WIN32
@@ -82,21 +89,105 @@ std::string ExitMessage(rex::kernel::TitleExitReason reason) {
 }  // namespace
 
 struct TitleApp::State {
-  explicit State(const ppc::PPCImage& image) : runtime(image) {}
+  explicit State(rex::kernel::RecompiledModule& module) : single{&module}, variants(single) {}
+  explicit State(std::span<rex::kernel::RecompiledModule* const> modules) : variants(modules) {}
 
   rex::kernel::TitleRuntime runtime;
+  std::array<rex::kernel::RecompiledModule*, 1> single{};
+  std::span<rex::kernel::RecompiledModule* const> variants;
+  rex::kernel::RecompiledModule* added = nullptr;
   ScopeGuard exit_guard;
+  ScopeGuard stopped_guard;
   bool com_initialized = false;
   bool unloading = false;
   bool stopped = false;
+  /** Counts the launches. A title exit posted by an earlier launch is discarded. */
+  std::atomic<u32> launch_count{0};
+  std::atomic<bool> restart_queued{false};
 };
 
-TitleApp::TitleApp(std::string_view app_name, const ppc::PPCImage& image)
-    : App(app_name), state_(std::make_unique<State>(image)) {
+TitleApp::TitleApp(std::string_view app_name, kernel::RecompiledModule& code)
+    : App(app_name), state_(std::make_unique<State>(code)) {
+  InstallImageSelector();
+}
+
+TitleApp::TitleApp(std::string_view app_name, std::span<kernel::RecompiledModule* const> variants)
+    : App(app_name), state_(std::make_unique<State>(variants)) {
+  REX_ASSERT(!variants.empty(), "TitleApp needs at least one recompiled module");
+  InstallImageSelector();
+}
+
+void TitleApp::InstallImageSelector() {
+  std::ignore = state_->runtime.SetImageSelector([this](const kernel::ImageQuery& query)
+                                                     -> Result<kernel::IRecompiledImage*> {
+    const auto name_of = [](const kernel::RecompiledModule& module) {
+      const char* variant = module.GetImage().variant;
+      return variant != nullptr ? std::string(variant) : std::string(module.GetName());
+    };
+    if (state_->variants.empty()) {
+      return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,
+                                            "TitleApp has no recompiled module");
+    }
+    kernel::RecompiledModule* selected = state_->variants.front();
+    if (state_->variants.size() > 1) {
+      const auto fail = [](std::string message) {
+        return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime, std::move(message));
+      };
+      const auto is_zero =
+          std::ranges::all_of(query.section_digest, [](u8 byte) { return byte == 0; });
+      if (!query.digest_error.empty()) {
+        return fail(std::format("the variant cannot be selected, {}", query.digest_error));
+      }
+      if (is_zero) {
+        return fail(
+            "the variant cannot be selected, the game executable is missing or has no "
+            "section digest");
+      }
+      selected = nullptr;
+      for (kernel::RecompiledModule* module : state_->variants) {
+        if (module->GetImage().section_digest == query.section_digest) {
+          selected = module;
+          break;
+        }
+      }
+      if (selected == nullptr) {
+        std::string listed;
+        for (kernel::RecompiledModule* module : state_->variants) {
+          listed += std::format("{}{} ({})", listed.empty() ? "" : ", ", name_of(*module),
+                                rex::ppc::FormatSectionDigest(module->GetImage().section_digest));
+        }
+        return fail(std::format("no variant has the section digest {}, the variants are {}",
+                                rex::ppc::FormatSectionDigest(query.section_digest), listed));
+      }
+      if (state_->added != nullptr && state_->added != selected) {
+        return fail(std::format(
+            "variant {} cannot load, variant {} was selected earlier in this run, request a "
+            "reload to switch",
+            name_of(*selected), name_of(*state_->added)));
+      }
+    }
+    if (state_->added == nullptr) {
+      IInterfaceFactory* controls = FindControlFactory();
+      if (!controls) {
+        return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime, "the app is not running");
+      }
+      IModuleLoader* loader = controls->Get<IModuleLoader>();
+      if (!loader) {
+        return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,
+                                              "the app serves no module loader");
+      }
+      if (auto added = loader->Add(*selected); !added) {
+        return std::unexpected(added.error());
+      }
+      state_->added = selected;
+    }
+    return static_cast<kernel::IRecompiledImage*>(selected);
+  });
   state_->com_initialized = ::rex::app::detail::InitializeCOM();
 }
 
 TitleApp::~TitleApp() {
+  detail::ClearTitleRestart(this);
   if (state_->com_initialized) {
     ::rex::app::detail::ShutdownCOM();
   }
@@ -155,32 +246,61 @@ Result<void> TitleApp::LaunchTitle() {
   }
 
   SetPhase(AppPhase::kTitleLaunch);
+  ++state_->launch_count;
   const auto launched = [&]() -> Result<void> {
     if (auto loaded = title.Load(); !loaded) {
       return failure(loaded.error().message);
     }
     state_->exit_guard = title.OnTitleExit([this](rex::kernel::TitleExitReason reason) {
-      GetUI().PostTask([this, reason] { OnTitleExit(reason); });
+      const u32 launch = state_->launch_count.load();
+      GetUI().PostTask([this, reason, launch] {
+        if (launch == state_->launch_count.load()) {
+          OnTitleExit(reason);
+        }
+      });
     });
+    state_->stopped_guard = title.OnTitleStopped([this, &title] { OnTitleUnload(title); });
     if (auto hooked = OnTitleLaunch(title); !hooked) {
-      title.Unload();
+      title.Unload(rex::kernel::TitleUnloadReason::kLaunchFailed);
       return Fail("OnTitleLaunch", hooked.error());
     }
     if (auto started = title.Launch(); !started) {
-      title.Unload();
+      title.Unload(rex::kernel::TitleUnloadReason::kLaunchFailed);
       return failure(started.error().message);
     }
     return Ok();
   }();
   SetPhase(launched ? AppPhase::kTitleRunning : AppPhase::kRunning);
+  if (launched) {
+    detail::SetTitleRestart(this, [this] {
+      if (state_->restart_queued.exchange(true)) {
+        return false;
+      }
+      GetUI().PostTask([this] {
+        state_->restart_queued = false;
+        RestartTitle();
+      });
+      return true;
+    });
+  }
   return launched;
 }
 
 void TitleApp::UnloadTitle() {
+  UnloadTitle(rex::kernel::TitleUnloadReason::kTitleExit);
+}
+
+void TitleApp::UnloadTitle(rex::kernel::TitleUnloadReason reason) {
+  if (state_->unloading) {
+    return;
+  }
+  detail::ClearTitleRestart(this);
   state_->unloading = true;
   SetPhase(AppPhase::kTitleStop);
-  GetUI().CancelPrompts();
-  state_->runtime.Unload();
+  if (rex::ui::IUISystem* ui = FindUI()) {
+    ui->CancelPrompts();
+  }
+  state_->runtime.Unload(reason);
   SetPhase(AppPhase::kRunning);
   state_->unloading = false;
 }
@@ -189,7 +309,7 @@ void TitleApp::RestartTitle() {
   if (IsShutdownRequested() || state_->unloading || state_->stopped) {
     return;
   }
-  UnloadTitle();
+  UnloadTitle(rex::kernel::TitleUnloadReason::kRestart);
   if (auto launched = LaunchTitle(); !launched) {
     ::rex::app::RequestShutdown(static_cast<i32>(ExitCode::kFailure));
   }
@@ -225,6 +345,8 @@ void TitleApp::OnTitleExit(rex::kernel::TitleExitReason reason) {
       });
 }
 
+void TitleApp::OnTitleUnload(rex::kernel::TitleRuntime&) {}
+
 void TitleApp::ReportError(std::string_view message) {
   App::ReportError(message);
   if (rex::ui::IUISystem* ui = FindUI(); ui && ui->HasWindow()) {
@@ -243,11 +365,15 @@ platform::CrashReporterOptions TitleApp::GetCrashOptions() {
 
 void TitleApp::OnStop() {
   state_->stopped = true;
+  detail::ClearTitleRestart(this);
   if (rex::ui::IUISystem* ui = FindUI()) {
     GetControlFactory().Get<ui::IUIControl>()->EndFrameLoop();
     ui->CancelPrompts();
   }
-  state_->runtime.Unload();
+  state_->unloading = true;
+  state_->runtime.Unload(detail::IsUnloaded() ? rex::kernel::TitleUnloadReason::kReload
+                                              : rex::kernel::TitleUnloadReason::kAppStop);
+  state_->unloading = false;
 }
 
 void TitleApp::OnRelease() {
