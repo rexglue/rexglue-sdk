@@ -190,6 +190,25 @@ REX_TEST_CASE("The command processor writes the guard band adjust reset values w
   rex::test::ReleaseTestMemory();
 }
 
+REX_TEST_CASE("With clipping off a viewport as wide as the host maps to the identity",
+              "[gpu][draw_state][guard_band]") {
+  XenosOwner settings;
+  // 41 is one of the widths where dividing once and multiplying rounds the scale away from 1.
+  for (const u32 width : {41u, 1280u}) {
+    auto regs = MakeClippedDraw();
+    SetClip(*regs, true);
+    WriteFloat(*regs, Register::PA_CL_VPORT_XSCALE, static_cast<f32>(width) * 0.5f);
+    WriteFloat(*regs, Register::PA_CL_VPORT_XOFFSET, static_cast<f32>(width) * 0.5f);
+    HostViewport viewport{};
+    rex::gpu::draw_state::GetHostViewport(settings, *regs, 1, 1, false, width, kMaxViewport, true,
+                                          reg::RB_DEPTHCONTROL{}, false, false, false, viewport,
+                                          rex::xenos::MSAASamples::k1X, DrawClippingHost{});
+    CAPTURE(width);
+    CHECK(viewport.xy_extent[0] == width);
+    CHECK(viewport.ndc_scale[0] == 1.0f);
+  }
+}
+
 REX_TEST_CASE("Without the guard band clip_disable alone decides the clipping",
               "[gpu][draw_state][guard_band]") {
   for (PrimitiveType type :

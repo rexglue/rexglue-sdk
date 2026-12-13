@@ -235,10 +235,10 @@ void ComputeHostViewport(bool half_pixel_offset, const xenos::RegisterFile& regs
       viewport_info_out.xy_extent[i] =
           extent_axis_unscaled * (i ? draw_resolution_scale_y : draw_resolution_scale_x);
       f32 extent_axis_unscaled_float = static_cast<f32>(extent_axis_unscaled);
-      f32 pixels_to_ndc_axis = 2.0f / extent_axis_unscaled_float;
-      ndc_scale[i] = scale_xy[i] * pixels_to_ndc_axis;
+      // One rounding, so matching guest and host bounds are an exact identity.
+      ndc_scale[i] = scale_xy[i] * 2.0f / extent_axis_unscaled_float;
       ndc_offset[i] = (offset_base_xy[i] - extent_axis_unscaled_float * 0.5f + offset_add_xy[i]) *
-                      pixels_to_ndc_axis;
+                      2.0f / extent_axis_unscaled_float;
     }
 
     z_min = 0.0f;
