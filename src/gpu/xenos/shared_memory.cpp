@@ -117,6 +117,11 @@ void SharedMemory::SetSystemPageFlagsValidWithGPUDataWritten() {
   }
 }
 
+void SharedMemory::SetExactWriteInvalidation(bool exact) {
+  auto lock = AcquireLock();
+  exact_write_invalidation_ = exact;
+}
+
 void SharedMemory::ClearCache() {
   // GPU written data is kept, so the watches fire as GPU invalidations.
   FireWatches(0, (kBufferSize - 1) >> page_size_log2_, true);
@@ -574,7 +579,7 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
   u32 block_first = page_first >> 6;
   u32 block_last = page_last >> 6;
 
-  if (!exact_range) {
+  if (!exact_range && !exact_write_invalidation_) {
     if (page_first & 63) {
       u64 gpu_written_start = system_page_flags_valid_and_gpu_written_[block_first];
       gpu_written_start &= (static_cast<u64>(1) << (page_first & 63)) - 1;
@@ -589,6 +594,10 @@ PhysicalRange SharedMemory::OnPhysicalWrite(PhysicalRange range, bool exact_rang
   }
 
   REX_PERF_INC("shared_memory_write_invalidations");
+  // Only an access violation passes an inexact range.
+  if (!exact_range) {
+    REX_PERF_INC("shared_memory_write_faults");
+  }
   for (u32 i = block_first; i <= block_last; ++i) {
     u64 invalidate_bits = UINT64_MAX;
     if (i == block_first) {

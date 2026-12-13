@@ -45,6 +45,7 @@ inline constexpr auto kXenosCounters = std::to_array<XenosCounter>({
     {"shared_memory_upload_bytes"},
     {"shared_memory_upload_ranges"},
     {"shared_memory_write_invalidations"},
+    {"shared_memory_write_faults"},
     {"vertex_fetch_range_requests"},
     {"pipelines_created_on_gpu_thread"},
     {"gpu_submissions"},

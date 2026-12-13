@@ -102,6 +102,61 @@ u32 AllocViewRange(rex::kernel::PhysicalHeap& view) {
   return address;
 }
 
+struct Invalidations {
+  u32 count = 0;
+  u32 start = 0;
+  u32 length = 0;
+};
+
+std::pair<u32, u32> CountInvalidation(void* context, u32 physical_address_start, u32 length, bool) {
+  auto& invalidations = *static_cast<Invalidations*>(context);
+  ++invalidations.count;
+  invalidations.start = physical_address_start;
+  invalidations.length = length;
+  return {physical_address_start, length};
+}
+
+/** A 64 KiB range in the 0xA0000000 view, whose pages are whole host pages on every host. */
+class CachedViewRange {
+ public:
+  CachedViewRange() {
+    view_ = static_cast<rex::kernel::PhysicalHeap*>(GetTestMemory().LookupHeap(0xA0000000));
+    REQUIRE(view_ != nullptr);
+    REQUIRE(view_->Alloc(kViewRangeSize, kViewRangeSize, kViewReserveCommit, kViewReadWrite, true,
+                         &address_));
+    handle_ = GetTestMemory().RegisterPhysicalMemoryInvalidationCallback(CountInvalidation,
+                                                                         &invalidations_);
+  }
+  ~CachedViewRange() {
+    GetTestMemory().UnregisterPhysicalMemoryInvalidationCallback(handle_);
+    if (address_) {
+      view_->Release(address_);
+    }
+  }
+  CachedViewRange(const CachedViewRange&) = delete;
+  CachedViewRange& operator=(const CachedViewRange&) = delete;
+
+  rex::kernel::PhysicalHeap& View() { return *view_; }
+  u32 Address() const { return address_; }
+  u32 Physical() const { return view_->GetPhysicalAddress(address_); }
+  const Invalidations& Seen() const { return invalidations_; }
+
+  /** Releases the range with the callback still registered. */
+  bool Release() {
+    const bool released = view_->Release(address_);
+    if (released) {
+      address_ = 0;
+    }
+    return released;
+  }
+
+ private:
+  rex::kernel::PhysicalHeap* view_ = nullptr;
+  u32 address_ = 0;
+  void* handle_ = nullptr;
+  Invalidations invalidations_;
+};
+
 rex::kernel::HeapAllocation QueryRegion(rex::kernel::BaseHeap& heap, u32 address) {
   rex::kernel::HeapAllocation info{};
   REQUIRE(heap.QueryRegionInfo(address, &info));
@@ -757,6 +812,107 @@ REX_TEST_CASE("A physical view protect holds off a commit until both heaps are p
   REQUIRE(parent.QueryProtect(view.GetPhysicalAddress(address), &parent_protect));
   CHECK(view_protect == parent_protect);
   CHECK(view.Release(address));
+}
+
+REX_TEST_CASE("A protect to read only write-combine invalidates a watched physical range",
+              "[kernel][physical]") {
+  auto& memory = GetTestMemory();
+  rex::kernel::PhysicalHeap& view = WriteCombinedView();
+  const u32 address = AllocViewRange(view);
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  const rex::ScopeGuard cleanup([&] {
+    memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+    view.Release(address);
+  });
+
+  view.EnableAccessCallbacks(view.GetPhysicalAddress(address), kViewRangeSize, true, false);
+  REQUIRE(view.Protect(address, kViewRangeSize,
+                       rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWriteCombine));
+  CHECK(invalidations.count == 1);
+}
+
+REX_TEST_CASE("A protect to write-combine without read does not invalidate a watched range",
+              "[kernel][physical]") {
+  auto& memory = GetTestMemory();
+  rex::kernel::PhysicalHeap& view = WriteCombinedView();
+  const u32 address = AllocViewRange(view);
+  Invalidations invalidations;
+  void* handle =
+      memory.RegisterPhysicalMemoryInvalidationCallback(CountInvalidation, &invalidations);
+  const rex::ScopeGuard cleanup([&] {
+    memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
+    view.Release(address);
+  });
+
+  view.EnableAccessCallbacks(view.GetPhysicalAddress(address), kViewRangeSize, true, false);
+  // The host pages get no access, so no CPU write can reach them.
+  REQUIRE(view.Protect(address, kViewRangeSize, rex::kernel::kMemoryProtectWriteCombine));
+  CHECK(invalidations.count == 0);
+}
+
+REX_TEST_CASE("A decommit invalidates an unwatched physical range", "[kernel][physical]") {
+  CachedViewRange range;
+  REQUIRE(range.View().Decommit(range.Address(), kViewRangeSize));
+  CHECK(range.Seen().count == 1);
+  CHECK(range.Seen().start == range.Physical());
+  CHECK(range.Seen().length == kViewRangeSize);
+}
+
+REX_TEST_CASE("A release invalidates an unwatched physical range", "[kernel][physical]") {
+  CachedViewRange range;
+  const u32 physical = range.Physical();
+  REQUIRE(range.Release());
+  CHECK(range.Seen().count == 1);
+  CHECK(range.Seen().start == physical);
+  CHECK(range.Seen().length == kViewRangeSize);
+}
+
+REX_TEST_CASE("A protect to read write keeps the other watched host pages of its page read only",
+              "[kernel][physical]") {
+  CachedViewRange range;
+  range.View().EnableAccessCallbacks(range.Physical(), kViewRangeSize, true, false);
+  // One byte invalidates its host page only, but the protect sets the whole 64 KiB page.
+  REQUIRE(range.View().Protect(range.Address(), 1, kViewReadWrite));
+  CHECK(range.Seen().count == 1);
+
+  auto* host = GetTestMemory().TranslateVirtual<u8*>(range.Address());
+  const u32 host_page_size = static_cast<u32>(rex::memory::GetPageSize());
+  const auto host_access = [](u8* page) {
+    size_t length = 1;
+    rex::memory::PageAccess access = rex::memory::PageAccess::kNoAccess;
+    REQUIRE(rex::memory::QueryProtect(page, length, access));
+    return access;
+  };
+  CHECK(host_access(host) == rex::memory::PageAccess::kReadWrite);
+  CHECK(host_access(host + host_page_size) == rex::memory::PageAccess::kReadOnly);
+  CHECK(host_access(host + kViewRangeSize - host_page_size) == rex::memory::PageAccess::kReadOnly);
+  CHECK(GetTestMemory().HandleAccessViolation(host + host_page_size, true) ==
+        rex::kernel::AccessViolationResult::kResumed);
+  CHECK(range.Seen().count == 2);
+  CHECK(range.Seen().start == range.Physical() + host_page_size);
+}
+
+REX_TEST_CASE("A protect to read write arms a physical range watched while read only",
+              "[kernel][physical]") {
+  CachedViewRange range;
+  REQUIRE(range.View().Protect(range.Address(), kViewRangeSize, rex::kernel::kMemoryProtectRead));
+  // A read only page is not armed.
+  range.View().EnableAccessCallbacks(range.Physical(), kViewRangeSize, true, false);
+  REQUIRE(range.View().Protect(range.Address(), kViewRangeSize, kViewReadWrite));
+  CHECK(range.Seen().count == 0);
+
+  auto* host = GetTestMemory().TranslateVirtual<u8*>(range.Address());
+  size_t length = kViewRangeSize;
+  rex::memory::PageAccess access = rex::memory::PageAccess::kNoAccess;
+  REQUIRE(rex::memory::QueryProtect(host, length, access));
+  CHECK(access == rex::memory::PageAccess::kReadOnly);
+  CHECK(GetTestMemory().HandleAccessViolation(host, true) ==
+        rex::kernel::AccessViolationResult::kResumed);
+  CHECK(range.Seen().count == 1);
+  CHECK(range.Seen().start == range.Physical());
+  CHECK(range.Seen().length == static_cast<u32>(rex::memory::GetPageSize()));
 }
 
 REX_TEST_CASE("LookupHeapByType selects correct heap", "[kernel][heap]") {

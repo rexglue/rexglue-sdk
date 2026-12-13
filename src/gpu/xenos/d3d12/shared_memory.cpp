@@ -33,6 +33,7 @@ D3D12SharedMemory::~D3D12SharedMemory() {
 }
 
 bool D3D12SharedMemory::Initialize() {
+  SetExactWriteInvalidation(command_processor_.GetXenosSettings().exact_write_invalidation.Get());
   InitializeCommon();
 
   const gpu::d3d12::D3D12Provider& provider = command_processor_.GetD3D12Provider();

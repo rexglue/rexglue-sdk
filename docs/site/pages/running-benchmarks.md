@@ -64,7 +64,7 @@ The GPU cases time code of the graphics drivers on the CPU alone, with no GPU an
 | Case | What it times |
 | --- | --- |
 | `Shared memory requests of valid ranges and one invalid page` | `RequestRange` of valid ranges and of ranges with one invalid page that uploads, in one batch and one by one |
-| `Shared memory write invalidations with watched pages` | CPU writes that invalidate pages, with and without watches |
+| `Shared memory write invalidations with watched pages` | CPU writes that invalidate pages, with and without watches, and with exact invalidation |
 | `Shared memory requests while other threads take write faults` | Range requests on one thread while three other threads take write faults |
 | `SPIR-V translation of the synthetic corpus` | Translation of a vertex shader, of a pixel shader for host render targets and for fragment shader interlock (FSI), of a loop pixel shader for FSI, and of a corpus of 64 shaders on one thread and on N threads, with a baseline that releases and joins N idle threads |
 | `DXBC translation of the synthetic corpus` | Translation of a vertex shader, of a pixel shader for render target views (RTV) and rasterizer ordered views (ROV), and of a loop pixel shader for ROV, and of a ROV pixel shader specialized for no depth, 1x MSAA, an 8_8_8_8 RT0 and no blending against one with depth, 4x MSAA, a 16_16_16_16_FLOAT RT0 and blending |
@@ -156,6 +156,7 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `shared_memory_upload_bytes` | GPU, both drivers | Bytes of guest memory uploaded to the GPU copy of guest memory |
 | `shared_memory_upload_ranges` | GPU, both drivers | Ranges of those uploads |
 | `shared_memory_write_invalidations` | GPU, both drivers | CPU writes that invalidated pages of the GPU copy of guest memory |
+| `shared_memory_write_faults` | GPU, both drivers | CPU write faults on watched pages that invalidated the GPU copy of guest memory |
 | `vertex_fetch_range_requests` | GPU, both drivers | Requests of vertex buffer ranges for draws |
 | `pipelines_created_on_gpu_thread` | GPU, both drivers | Pipelines created on the command processor thread while it waits for them. Pipelines loaded from the pipeline storage at startup are not counted |
 | `gpu_submissions` | GPU, both drivers | Submissions to the GPU queue |

@@ -60,7 +60,8 @@ class IPhysicalMemory {
   [[nodiscard]] virtual Result<void> CopyFromPhysical(u32 address, std::span<std::byte> out) = 0;
 
   /**
-   * Copies a buffer into guest physical memory and notifies the listeners of watched pages.
+   * Copies a buffer into guest physical memory and notifies the listeners of watched pages, also
+   * of pages watched while the title could not write them.
    *
    * @param data The bytes to copy.
    * @return Ok, or an error when the range is outside physical memory.
