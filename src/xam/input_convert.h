@@ -77,8 +77,8 @@ inline rex::xam::X_INPUT_KEYSTROKE ToXInputKeystroke(const rex::hid::PadKeystrok
  * @param flags The query flags: kXInputFlagGamepad and kXInputFlagKeyboard select the devices,
  * kXInputFlagAnyUser takes the keystroke from any user.
  * @param out The keystroke struct, zeroed first.
- * @return X_ERROR_SUCCESS, X_ERROR_EMPTY when a user is connected and no keystroke waits, else
- * X_ERROR_DEVICE_NOT_CONNECTED.
+ * @return X_ERROR_SUCCESS, X_ERROR_EMPTY when a requested device is connected and no keystroke
+ * waits, else X_ERROR_DEVICE_NOT_CONNECTED.
  */
 inline rex::kernel::X_RESULT TakeInputKeystroke(rex::hid::IInputSystem& input, u32& user, u32 flags,
                                                 rex::xam::X_INPUT_KEYSTROKE& out) {
@@ -106,8 +106,14 @@ inline rex::kernel::X_RESULT TakeInputKeystroke(rex::hid::IInputSystem& input, u
   }
   const u32 first = any_user ? 0 : query;
   const u32 last = any_user ? rex::hid::IInputSystem::kMaxUsers : query + 1;
+  const bool want_gamepad = (flags & rex::xam::kXInputFlagGamepad) != 0;
+  const bool want_keyboard = (flags & rex::xam::kXInputFlagKeyboard) != 0;
+  const bool keyboard_attached = want_keyboard && input.GetSettings().mnk_passthrough.Get();
   for (u32 candidate = first; candidate < last; ++candidate) {
-    if (input.GetState(candidate)) {
+    if (want_gamepad && input.GetState(candidate)) {
+      return rex::kernel::X_ERROR_EMPTY;
+    }
+    if (keyboard_attached && candidate == 0 && input.GetState(candidate)) {
       return rex::kernel::X_ERROR_EMPTY;
     }
   }
