@@ -1483,8 +1483,9 @@ bool PipelineCache::GetCurrentStateDescription(
   // With ROV the depth bias is applied in the pixel shader, as MSAA needs per sample depth. With
   // the dynamic depth bias, the command processor sets it and the key keeps zero.
   if (!edram_rov_used && !command_processor_.GetD3D12Provider().IsDynamicDepthBiasSupported()) {
-    const draw_state::D3D10DepthBias depth_bias =
-        draw_state::GetD3D10DepthBias(regs, primitive_polygonal);
+    const draw_state::D3D10DepthBias depth_bias = draw_state::GetD3D10DepthBias(
+        regs, primitive_polygonal,
+        static_cast<f32>(command_processor_.GetXenosSettings().depth_bias_decal_clamp.Get()));
     description_out.depth_bias = depth_bias.constant;
     description_out.depth_bias_slope_scaled = depth_bias.slope_scaled;
   }

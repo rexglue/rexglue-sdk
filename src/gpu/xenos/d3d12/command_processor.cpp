@@ -4179,8 +4179,9 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
 
     // Guest pipelines have the dynamic depth bias flag here, and the pipeline is already bound.
     if (GetD3D12Provider().IsDynamicDepthBiasSupported()) {
-      const draw_state::D3D10DepthBias depth_bias =
-          draw_state::GetD3D10DepthBias(regs, primitive_polygonal);
+      const draw_state::D3D10DepthBias depth_bias = draw_state::GetD3D10DepthBias(
+          regs, primitive_polygonal,
+          static_cast<f32>(GetXenosSettings().depth_bias_decal_clamp.Get()));
       const f32 depth_bias_constant = static_cast<f32>(depth_bias.constant);
       // The values the pipeline cache bakes without the dynamic depth bias.
       const f32 depth_bias_slope_scaled =

@@ -590,6 +590,43 @@ REX_TEST_CASE("MIN and MAX pre-multiply undoes the 16-bit fixed divide by 32 on 
   CHECK(std::max(host_source, 0.1f / 32.0f) * 32.0f == Catch::Approx(0.4f));
 }
 
+REX_TEST_CASE("The decal clamp raises only small positive polygon offsets", "[gpu][draw_state]") {
+  namespace draw_state = rex::gpu::draw_state;
+  const auto clamp = [](float min_offset, float scale, float offset) {
+    draw_state::ClampDecalPolygonOffset(min_offset, scale, offset);
+    return std::pair{scale, offset};
+  };
+  // A small positive offset is raised, and a negative scale with it goes to 0.
+  CHECK(clamp(0.01f, -4.0f, 0.00005f) == std::pair{0.0f, 0.01f});
+  CHECK(clamp(0.01f, 4.0f, 0.00005f) == std::pair{4.0f, 0.01f});
+  // Offsets at or above the clamp, zero and negative ones stay.
+  CHECK(clamp(0.01f, -4.0f, 0.02f) == std::pair{-4.0f, 0.02f});
+  CHECK(clamp(0.01f, -4.0f, 0.01f) == std::pair{-4.0f, 0.01f});
+  CHECK(clamp(0.01f, -4.0f, 0.0f) == std::pair{-4.0f, 0.0f});
+  CHECK(clamp(0.01f, -4.0f, -0.00005f) == std::pair{-4.0f, -0.00005f});
+  // A clamp of 0 changes nothing.
+  CHECK(clamp(0.0f, -4.0f, 0.00005f) == std::pair{-4.0f, 0.00005f});
+}
+
+REX_TEST_CASE("The decal clamp reaches the D3D10 depth bias and is off by default",
+              "[gpu][draw_state]") {
+  using rex::xenos::Register;
+  namespace draw_state = rex::gpu::draw_state;
+  XenosOwner settings;
+  CHECK(settings.depth_bias_decal_clamp.Get() == 0.0);
+  auto regs = std::make_unique<RegisterFile>();
+  reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.poly_offset_front_enable = 1;
+  Write(*regs, mode);
+  (*regs)[std::to_underlying(Register::PA_SU_POLY_OFFSET_FRONT_OFFSET)] =
+      std::bit_cast<rex::u32>(1e-6f);
+  const auto unclamped = draw_state::GetD3D10DepthBias(*regs, true);
+  const auto clamped = draw_state::GetD3D10DepthBias(*regs, true, 1e-4f);
+  CHECK(clamped.constant > unclamped.constant);
+  CHECK(clamped.constant == draw_state::GetD3D10IntegerPolygonOffset(
+                                regs->Get<reg::RB_DEPTH_INFO>().depth_format, 1e-4f));
+}
+
 REX_TEST_CASE("The D3D10 depth bias rounds the offset and converts the slope to pixels",
               "[gpu][draw_state]") {
   using rex::xenos::DepthRenderTargetFormat;

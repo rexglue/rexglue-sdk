@@ -357,10 +357,20 @@ inline i32 GetD3D10IntegerPolygonOffset(xenos::DepthRenderTargetFormat depth_for
  *
  * @param scale_out Receives the polygon offset scale.
  * @param offset_out Receives the polygon offset.
+ * @param decal_offset_clamp Passed to ClampDecalPolygonOffset, 0 to leave the offset as is.
  */
 REX_GPU_XENOS_API void GetPreferredFacePolygonOffset(const xenos::RegisterFile& regs,
                                                      bool primitive_polygonal, f32& scale_out,
-                                                     f32& offset_out);
+                                                     f32& offset_out,
+                                                     f32 decal_offset_clamp = 0.0f);
+
+/**
+ * Raises a positive polygon offset below min_offset to min_offset, and then a negative scale to 0,
+ * so near-coplanar projected decals don't fight with the surface under them.
+ *
+ * @param min_offset The smallest positive offset, gpu.xenos.depth_bias_decal_clamp. 0 does nothing.
+ */
+REX_GPU_XENOS_API void ClampDecalPolygonOffset(f32 min_offset, f32& scale, f32& offset);
 
 /** Depth bias of a draw on a host with the Direct3D 10 depth bias. */
 struct D3D10DepthBias {
@@ -372,7 +382,8 @@ struct D3D10DepthBias {
 
 /** Returns the depth bias of a draw from its preferred face polygon offset. */
 REX_GPU_XENOS_API D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs,
-                                                   bool primitive_polygonal);
+                                                   bool primitive_polygonal,
+                                                   f32 decal_offset_clamp = 0.0f);
 
 inline bool IsCoverageAlphaDependent(xenos::reg::RB_COLORCONTROL rb_colorcontrol) {
   return (rb_colorcontrol.alpha_test_enable &&

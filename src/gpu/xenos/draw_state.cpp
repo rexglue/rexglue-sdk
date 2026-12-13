@@ -88,8 +88,17 @@ xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(const xenos::RegisterFile&
 const i8 kD3D10StandardSamplePositions2x[2][2] = {{4, 4}, {-4, -4}};
 const i8 kD3D10StandardSamplePositions4x[4][2] = {{-2, -6}, {6, -2}, {-6, 2}, {2, 6}};
 
+void ClampDecalPolygonOffset(f32 min_offset, f32& scale, f32& offset) {
+  if (min_offset > 0.0f && offset > 0.0f && offset < min_offset) {
+    offset = min_offset;
+    if (scale < 0.0f) {
+      scale = 0.0f;
+    }
+  }
+}
+
 void GetPreferredFacePolygonOffset(const xenos::RegisterFile& regs, bool primitive_polygonal,
-                                   f32& scale_out, f32& offset_out) {
+                                   f32& scale_out, f32& offset_out, f32 decal_offset_clamp) {
   f32 scale = 0.0f, offset = 0.0f;
   auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
   if (primitive_polygonal) {
@@ -108,13 +117,15 @@ void GetPreferredFacePolygonOffset(const xenos::RegisterFile& regs, bool primiti
       offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_OFFSET);
     }
   }
+  ClampDecalPolygonOffset(decal_offset_clamp, scale, offset);
   scale_out = scale;
   offset_out = offset;
 }
 
-D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive_polygonal) {
+D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive_polygonal,
+                                 f32 decal_offset_clamp) {
   f32 scale, offset;
-  GetPreferredFacePolygonOffset(regs, primitive_polygonal, scale, offset);
+  GetPreferredFacePolygonOffset(regs, primitive_polygonal, scale, offset, decal_offset_clamp);
   D3D10DepthBias bias;
   bias.constant =
       GetD3D10IntegerPolygonOffset(regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format, offset);
