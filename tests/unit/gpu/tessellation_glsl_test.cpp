@@ -19,7 +19,7 @@
 #include "gpu/xenos/vulkan/tessellation_glsl.h"
 #include <rex/xenos/format.h>
 
-#include "shader_translate_helpers.h"
+#include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
 using rex::gpu::Shader;

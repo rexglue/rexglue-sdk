@@ -21,7 +21,7 @@
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 
-#include "dxbc_translate_helpers.h"
+#include "dxbc_translate_fixture.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/xenos_settings.h"

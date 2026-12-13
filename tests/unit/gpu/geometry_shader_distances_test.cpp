@@ -21,7 +21,7 @@
 
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/vulkan/geometry_shader_distances.h"
-#include "shader_translate_helpers.h"
+#include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
 using rex::f32;

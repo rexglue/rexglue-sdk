@@ -26,7 +26,7 @@
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 
-#include "dxbc_translate_helpers.h"
+#include "dxbc_translate_fixture.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
@@ -34,7 +34,7 @@
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/vulkan/blend_factor_map.h"
 #include "gpu/xenos/xenos_settings.h"
-#include "shader_translate_helpers.h"
+#include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
 namespace {
