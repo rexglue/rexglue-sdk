@@ -39,6 +39,9 @@ Result<void> SDL3AudioDriver::Initialize(IDriverContext& context) {
   Result<void> result = Ok();
   const Result<void> ran = context.RunOnUIThread([&result] {
     SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
+    // One guest frame per device period: titles that advance their mixer by
+    // wall clock break continuity when callbacks arrive in bursts.
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
       result = Err(ErrorCategory::kPlatform,
                    std::format("SDL_InitSubSystem(SDL_INIT_AUDIO) failed: {}", SDL_GetError()));
