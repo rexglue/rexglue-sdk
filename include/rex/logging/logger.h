@@ -75,6 +75,12 @@ REX_API std::string_view LevelColor(Level level);
  */
 REX_API char LevelLetter(Level level);
 
+/** Advances the frame number that the %w pattern flag writes. Called once per guest swap. */
+REX_API void AdvanceFrameNumber();
+
+/** Returns the frame number that the %w pattern flag writes: the guest swaps so far. */
+REX_API u32 GetFrameNumber();
+
 }  // namespace rex::log
 
 namespace rex::log {
@@ -231,8 +237,8 @@ class REX_API Logger final : public SettingOwner, public ILogger {
               "Bytes of old log files to keep. When 0, the logger keeps all of them",
               Range{0, 9007199254740992.0}, kInitOnly);
   REX_SETTING(std::string, pattern, "%^%Y-%m-%d %H:%M:%S.%e %Q %-10n %j %v%$",
-              "Layout of each line, an spdlog pattern with %Q for the level letter and %j for the "
-              "thread",
+              "Layout of each line, an spdlog pattern with %Q for the level letter, %j for the "
+              "thread and %w for the frame number",
               kInitOnly);
   REX_SETTING(bool, color, false, "Color the console", kInitOnly);
 
