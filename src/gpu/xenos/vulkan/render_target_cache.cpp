@@ -3812,23 +3812,23 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
                 spv::OpBitcast, type_int,
                 builder.createBinOp(
                     spv::OpIAdd, type_uint,
-                    builder.createBinOp(
-                        spv::OpIMul, type_uint,
-                        builder.makeUintConstant(
-                            tile_width_samples >>
-                            static_cast<u32>(key.source_msaa_samples >= xenos::MSAASamples::k4X)),
-                        host_depth_source_tile_index_x),
+                    builder.createBinOp(spv::OpIMul, type_uint,
+                                        builder.makeUintConstant(
+                                            tile_width_samples >>
+                                            static_cast<u32>(key.host_depth_source_msaa_samples >=
+                                                             xenos::MSAASamples::k4X)),
+                                        host_depth_source_tile_index_x),
                     host_depth_source_tile_pixel_x));
             spv::Id host_depth_source_pixel_y_int = builder.createUnaryOp(
                 spv::OpBitcast, type_int,
                 builder.createBinOp(
                     spv::OpIAdd, type_uint,
-                    builder.createBinOp(
-                        spv::OpIMul, type_uint,
-                        builder.makeUintConstant(
-                            tile_height_samples >>
-                            static_cast<u32>(key.source_msaa_samples >= xenos::MSAASamples::k2X)),
-                        host_depth_source_tile_index_y),
+                    builder.createBinOp(spv::OpIMul, type_uint,
+                                        builder.makeUintConstant(
+                                            tile_height_samples >>
+                                            static_cast<u32>(key.host_depth_source_msaa_samples >=
+                                                             xenos::MSAASamples::k2X)),
+                                        host_depth_source_tile_index_y),
                     host_depth_source_tile_pixel_y));
             spv::Builder::TextureParameters host_depth_source_texture_parameters = {};
             host_depth_source_texture_parameters.sampler =
