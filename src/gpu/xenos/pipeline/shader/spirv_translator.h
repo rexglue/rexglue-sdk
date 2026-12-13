@@ -30,7 +30,7 @@
 namespace rex::gpu {
 
 namespace draw_state {
-struct InterlockPixelShaderState;
+struct InterlockPixelShaderSpecialization;
 }  // namespace draw_state
 
 class SPIRVShaderTranslator : public ShaderTranslator {
@@ -459,9 +459,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     return modification.pixel_interlock.msaa_samples != 0;
   }
 
-  /** Specializes an interlock pixel shader modification for the draw state. */
-  static void SetInterlockPixelModification(Modification& modification,
-                                            const draw_state::InterlockPixelShaderState& state);
+  /**
+   * Specializes an interlock pixel shader modification for the draw state.
+   *
+   * @param modification Receives the interlock fields. The common pixel fields keep their values.
+   * @param specialization The draw state from GetInterlockPixelShaderSpecialization.
+   */
+  static void SetInterlockPixelModification(
+      Modification& modification,
+      const draw_state::InterlockPixelShaderSpecialization& specialization);
 
   /**
    * Converts a color value clamped to [0, 31.875] to 7e3 float with zeros in bits 10:31,

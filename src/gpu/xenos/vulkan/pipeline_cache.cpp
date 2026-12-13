@@ -761,7 +761,7 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
   } else {
     SPIRVShaderTranslator::SetInterlockPixelModification(
         modification,
-        draw_state::GetInterlockPixelShaderState(
+        draw_state::GetInterlockPixelShaderSpecialization(
             regs, normalized_depth_control,
             draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets())));
   }

@@ -1084,13 +1084,13 @@ REX_TEST_CASE("The interlock encoder sets depth and stencil off from the draw st
   const rex::u64 common = modification.value;
   // The fields shared with host render targets, below depth_stencil_off.
   constexpr rex::u64 kCommonMask = (rex::u64{1} << 46) - 1;
-  rex::gpu::draw_state::InterlockPixelShaderState state;
-  state.depth_stencil_off = true;
-  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  rex::gpu::draw_state::InterlockPixelShaderSpecialization specialization;
+  specialization.depth_stencil_disabled = true;
+  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK(modification.pixel_interlock.depth_stencil_off == 1);
   CHECK((modification.value & kCommonMask) == common);
-  state.depth_stencil_off = false;
-  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  specialization.depth_stencil_disabled = false;
+  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK(modification.pixel_interlock.depth_stencil_off == 0);
   CHECK((modification.value & kCommonMask) == common);
 }
@@ -1138,15 +1138,15 @@ REX_TEST_CASE("The interlock MSAA encoding round-trips", "[gpu]") {
 
   SPIRVShaderTranslator::Modification modification;
   auto msaa_bits = [&modification]() { return (modification.value >> 47) & 0b11; };
-  rex::gpu::draw_state::InterlockPixelShaderState state;
-  state.msaa_samples = MSAASamples::k4X;
-  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  rex::gpu::draw_state::InterlockPixelShaderSpecialization specialization;
+  specialization.msaa_samples = MSAASamples::k4X;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK(msaa_bits() == 3);
-  state.msaa_samples = MSAASamples::k1X;
-  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  specialization.msaa_samples = MSAASamples::k1X;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK(msaa_bits() == 1);
-  state.msaa_samples.reset();
-  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  specialization.msaa_samples.reset();
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK(msaa_bits() == 0);
 }
 
@@ -1230,20 +1230,18 @@ REX_TEST_CASE("Baked 2x MSAA emulated as 4x takes guest sample 1 from host sampl
 REX_TEST_CASE("The interlock encoder bakes the formats of written RT0 to RT2 only", "[gpu]") {
   using rex::gpu::SPIRVShaderTranslator;
   using rex::xenos::ColorRenderTargetFormat;
-  rex::gpu::draw_state::InterlockPixelShaderState state;
-  state.formats = {ColorRenderTargetFormat::k_16_16, ColorRenderTargetFormat::k_32_FLOAT,
-                   ColorRenderTargetFormat::k_2_10_10_10_FLOAT,
-                   ColorRenderTargetFormat::k_16_16_16_16};
+  rex::gpu::draw_state::InterlockPixelShaderSpecialization specialization;
   SPIRVShaderTranslator::Modification modification;
   // rt_formats_baked and the formats, from bit 50 up.
   auto format_bits = [&modification]() { return modification.value >> 50; };
-  state.written_mask = 0b1000;
-  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  specialization.color_formats[3] = ColorRenderTargetFormat::k_16_16_16_16;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK(modification.pixel_interlock.rt_formats_baked == 0);
   CHECK(format_bits() == 0);
 
-  state.written_mask = 0b0101;
-  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  specialization.color_formats[0] = ColorRenderTargetFormat::k_16_16;
+  specialization.color_formats[2] = ColorRenderTargetFormat::k_2_10_10_10_FLOAT;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK(modification.pixel_interlock.rt_formats_baked == 1);
   CHECK(modification.pixel_interlock.rt0_format ==
         std::to_underlying(ColorRenderTargetFormat::k_16_16));
@@ -1252,9 +1250,9 @@ REX_TEST_CASE("The interlock encoder bakes the formats of written RT0 to RT2 onl
         std::to_underlying(ColorRenderTargetFormat::k_2_10_10_10_FLOAT));
   CHECK(format_bits() == (1 | (rex::u64{4} << 1) | (rex::u64{3} << 9)));
 
-  state.written_mask = 0b0100;
-  state.formats[2] = ColorRenderTargetFormat::k_32_32_FLOAT;
-  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  specialization.color_formats[0].reset();
+  specialization.color_formats[2] = ColorRenderTargetFormat::k_32_32_FLOAT;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK(format_bits() == (1 | (rex::u64{15} << 9)));
   CHECK_FALSE(modification.value >> 63);
 }
@@ -1425,13 +1423,13 @@ REX_TEST_CASE("RT3 keeps the run-time format switch", "[gpu]") {
 
 REX_TEST_CASE("The interlock encoder sets no blending from the draw state", "[gpu]") {
   rex::gpu::SPIRVShaderTranslator::Modification modification;
-  rex::gpu::draw_state::InterlockPixelShaderState state;
-  state.no_blending = true;
-  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  rex::gpu::draw_state::InterlockPixelShaderSpecialization specialization;
+  specialization.no_blend = true;
+  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK(modification.pixel_interlock.no_rt_blending == 1);
   CHECK(((modification.value >> 49) & 1) == 1);
-  state.no_blending = false;
-  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  specialization.no_blend = false;
+  rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK(modification.pixel_interlock.no_rt_blending == 0);
   CHECK(((modification.value >> 49) & 1) == 0);
 }
@@ -1480,25 +1478,30 @@ REX_TEST_CASE("Interlock draws ask only for pixel modifications with a sample co
   modification.pixel.interpolator_mask = 0x00FF;
   modification.pixel.dynamic_addressable_register_count = 7;
   CHECK_FALSE(SPIRVShaderTranslator::IsInterlockPixelModificationRequested(modification));
-  rex::gpu::draw_state::InterlockPixelShaderState state;
+  rex::gpu::draw_state::InterlockPixelShaderSpecialization specialization;
   for (rex::xenos::MSAASamples msaa_samples : kMSAASampleCounts) {
-    for (bool depth_stencil_off : {false, true}) {
-      for (bool no_blending : {false, true}) {
+    for (bool depth_stencil_disabled : {false, true}) {
+      for (bool no_blend : {false, true}) {
         for (rex::u32 written_mask : {0b0000u, 0b0001u, 0b1000u}) {
-          INFO("MSAA " << std::to_underlying(msaa_samples) << ", depth and stencil off "
-                       << depth_stencil_off << ", no blending " << no_blending << ", written "
+          INFO("MSAA " << std::to_underlying(msaa_samples) << ", depth and stencil disabled "
+                       << depth_stencil_disabled << ", no blend " << no_blend << ", written "
                        << written_mask);
-          state.msaa_samples = msaa_samples;
-          state.depth_stencil_off = depth_stencil_off;
-          state.no_blending = no_blending;
-          state.written_mask = written_mask;
-          SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+          specialization.msaa_samples = msaa_samples;
+          specialization.depth_stencil_disabled = depth_stencil_disabled;
+          specialization.no_blend = no_blend;
+          for (rex::u32 rt = 0; rt < rex::xenos::kMaxColorRenderTargets; ++rt) {
+            specialization.color_formats[rt].reset();
+            if ((written_mask >> rt) & 1) {
+              specialization.color_formats[rt] = rex::xenos::ColorRenderTargetFormat::k_8_8_8_8;
+            }
+          }
+          SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
           CHECK(SPIRVShaderTranslator::IsInterlockPixelModificationRequested(modification));
         }
       }
     }
   }
-  state.msaa_samples.reset();
-  SPIRVShaderTranslator::SetInterlockPixelModification(modification, state);
+  specialization.msaa_samples.reset();
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK_FALSE(SPIRVShaderTranslator::IsInterlockPixelModificationRequested(modification));
 }
