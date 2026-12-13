@@ -778,9 +778,29 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
       }
       REX_ASSERT(id_vector_temp_.size() == used_result_component_count);
       if (used_result_components & 0b0100) {
+        // Like mul: a zero gives +0, an overflow the largest finite value of its sign, and a NaN
+        // keeps its bits.
         spv::Id& ma2 = id_vector_temp_[rex::BitCount(used_result_components & ((1 << 2) - 1))];
+        spv::Id ma = ma2;
         ma2 = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float,
-                                                 builder_->makeFloatConstant(2.0f), ma2);
+                                                 builder_->makeFloatConstant(2.0f), ma);
+        ma2 = builder_->createTriOp(
+            spv::OpSelect, type_float,
+            builder_->createBinOp(
+                spv::OpLogicalAnd, type_bool, builder_->createUnaryOp(spv::OpIsInf, type_bool, ma2),
+                builder_->createUnaryOp(spv::OpLogicalNot, type_bool,
+                                        builder_->createUnaryOp(spv::OpIsInf, type_bool, ma))),
+            builder_->createTriOp(
+                spv::OpSelect, type_float,
+                builder_->createBinOp(spv::OpFOrdLessThan, type_bool, ma, const_float_0),
+                builder_->makeFloatConstant(-FLT_MAX), builder_->makeFloatConstant(FLT_MAX)),
+            ma2);
+        ma2 = builder_->createTriOp(
+            spv::OpSelect, type_float,
+            builder_->createBinOp(spv::OpFOrdEqual, type_bool, ma, const_float_0), const_float_0,
+            ma2);
+        ma2 = builder_->createTriOp(spv::OpSelect, type_float,
+                                    builder_->createUnaryOp(spv::OpIsNan, type_bool, ma), ma, ma2);
       }
       if (used_result_component_count == 1) {
         return id_vector_temp_[0];
@@ -1070,31 +1090,14 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
     case xenos::ucode::AluScalarOpcode::kMulsPrev2: {
       // Compute the condition before OpSelectionMerge, which must be the penultimate instruction.
       spv::Id ps = builder_->createLoad(var_main_previous_scalar_, spv::NoPrecision);
+      // ps > -FLT_MAX and src0.b > 0: a NaN or -Inf ps or a NaN src0.b fails, a +Inf one passes.
       spv::Id const_float_max_neg = builder_->makeFloatConstant(-FLT_MAX);
-      spv::Id condition =
-          builder_->createBinOp(spv::OpFUnordNotEqual, type_bool, ps, const_float_max_neg);
       spv::Id ps_abs =
           builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs, ps);
-      spv::Id ps_abs_neg = builder_->CreateNoContractionUnaryOp(spv::OpFNegate, type_float, ps_abs);
-      condition =
-          builder_->createBinOp(spv::OpLogicalAnd, type_bool, condition,
-                                builder_->createBinOp(spv::OpFOrdGreaterThanEqual, type_bool,
-                                                      ps_abs_neg, const_float_max_neg));
       spv::Id b = GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0010);
-      spv::Id b_abs_neg = b;
-      if (!instr.scalar_operands[0].is_absolute_value) {
-        b_abs_neg = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
-                                                     GLSLstd450FAbs, b_abs_neg);
-      }
-      if (!instr.scalar_operands[0].is_absolute_value || !instr.scalar_operands[0].is_negated) {
-        b_abs_neg = builder_->CreateNoContractionUnaryOp(spv::OpFNegate, type_float, b_abs_neg);
-      }
-      condition =
-          builder_->createBinOp(spv::OpLogicalAnd, type_bool, condition,
-                                builder_->createBinOp(spv::OpFOrdGreaterThanEqual, type_bool,
-                                                      b_abs_neg, const_float_max_neg));
-      condition = builder_->createBinOp(
-          spv::OpLogicalAnd, type_bool, condition,
+      spv::Id condition = builder_->createBinOp(
+          spv::OpLogicalAnd, type_bool,
+          builder_->createBinOp(spv::OpFOrdGreaterThan, type_bool, ps, const_float_max_neg),
           builder_->createBinOp(spv::OpFOrdGreaterThan, type_bool, b, const_float_0));
       SPIRVBuilder::IfBuilder multiply_if(condition, spv::SelectionControlMaskNone, *builder_);
       spv::Id product;

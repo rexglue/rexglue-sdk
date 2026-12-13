@@ -13,7 +13,9 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cfloat>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <span>
 #include <utility>
@@ -458,4 +460,40 @@ REX_TEST_CASE("With the setting, a scalar op beside a two source vector op still
     CHECK(ParseCoIssuedScalar(vector_opcode, AluScalarOpcode::kAdds) ==
           std::pair{SwizzleSource::kW, SwizzleSource::kX});
   }
+}
+
+REX_TEST_CASE("muls_prev2 multiplies when ps > -FLT_MAX and src0.b > 0",
+              "[gpu][shader][interpreter]") {
+  using rex::gpu::ShaderInterpreter;
+  const f32 inf = std::numeric_limits<f32>::infinity();
+  const f32 nan = std::numeric_limits<f32>::quiet_NaN();
+  CHECK(ShaderInterpreter::MulsPrev2Multiplies(1.0f, 1.0f));
+  // A +Inf ps or src0.b passes.
+  CHECK(ShaderInterpreter::MulsPrev2Multiplies(inf, 1.0f));
+  CHECK(ShaderInterpreter::MulsPrev2Multiplies(1.0f, inf));
+  CHECK(ShaderInterpreter::MulsPrev2Multiplies(-FLT_MAX / 2.0f, FLT_MIN));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(-FLT_MAX, 1.0f));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(-inf, 1.0f));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(nan, 1.0f));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(1.0f, 0.0f));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(1.0f, -0.0f));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(1.0f, -1.0f));
+  CHECK_FALSE(ShaderInterpreter::MulsPrev2Multiplies(1.0f, nan));
+}
+
+REX_TEST_CASE("cube doubles the major axis like mul", "[gpu][shader][interpreter]") {
+  using rex::gpu::ShaderInterpreter;
+  const f32 inf = std::numeric_limits<f32>::infinity();
+  CHECK(ShaderInterpreter::CubeMajorAxisTimes2(1.5f) == 3.0f);
+  CHECK(ShaderInterpreter::CubeMajorAxisTimes2(-1.5f) == -3.0f);
+  // A zero of either sign gives +0.
+  CHECK(std::bit_cast<rex::u32>(ShaderInterpreter::CubeMajorAxisTimes2(-0.0f)) == 0u);
+  // An overflow gives the largest finite value of its sign, an infinity stays.
+  CHECK(ShaderInterpreter::CubeMajorAxisTimes2(FLT_MAX) == FLT_MAX);
+  CHECK(ShaderInterpreter::CubeMajorAxisTimes2(-FLT_MAX) == -FLT_MAX);
+  CHECK(ShaderInterpreter::CubeMajorAxisTimes2(inf) == inf);
+  CHECK(ShaderInterpreter::CubeMajorAxisTimes2(-inf) == -inf);
+  // A NaN keeps its bits.
+  CHECK(std::bit_cast<rex::u32>(ShaderInterpreter::CubeMajorAxisTimes2(
+            std::bit_cast<f32>(0x7FC12345u))) == 0x7FC12345u);
 }
