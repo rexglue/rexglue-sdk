@@ -1283,7 +1283,8 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
     // Without blending, the color is packed once for all samples.
     const bool no_blend = IsROVNoBlend();
     if (!no_blend) {
-      a_.OpIEq(temp_x_dest, rt_blend_factors_ops_src, dxbc::Src::LU(0x00010001));
+      a_.OpIEq(temp_x_dest, rt_blend_factors_ops_src,
+               dxbc::Src::LU(draw_state::kBlendControlNoBlend));
       a_.OpIf(true, temp_x_src);
     }
     {
@@ -1330,7 +1331,7 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
               keep_mask_src.SelectFromSwizzled(1));
       if (!no_blend) {
         a_.OpMovC(temp_z_dest, temp_z_src, dxbc::Src::LU(0), rt_blend_factors_ops_src);
-        a_.OpINE(temp_z_dest, temp_z_src, dxbc::Src::LU(0x00010001));
+        a_.OpINE(temp_z_dest, temp_z_src, dxbc::Src::LU(draw_state::kBlendControlNoBlend));
       }
       a_.OpIf(true, temp_z_src);
       {
@@ -1370,7 +1371,7 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
 
         if (!no_blend) {
           a_.OpINE(dxbc::Dest::R(color_temp, 0b0001), rt_blend_factors_ops_src,
-                   dxbc::Src::LU(0x00010001));
+                   dxbc::Src::LU(draw_state::kBlendControlNoBlend));
           a_.OpIf(true, dxbc::Src::R(color_temp, dxbc::Src::kXXXX));
           {
             ROVUnpackColor(i, temp, 2, color_temp, temp, 0, temp, 1);
