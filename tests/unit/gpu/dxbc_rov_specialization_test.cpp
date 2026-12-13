@@ -103,7 +103,7 @@ std::vector<DepthAccess> DepthAccesses(const rex::test::DXBCShaderStats& stats) 
 }  // namespace
 
 REX_TEST_CASE("ROV pixel shaders of draws without depth and stencil have no depth or stencil work",
-              "[gpu][shader][dxbc]") {
+              "[gpu]") {
   XenosOwner settings;
   const std::vector<u32> trivial = rex::test::BuildTrivialPixelUcode();
   const rex::test::DXBCShaderStats generic = TranslateROV(trivial, settings);
@@ -150,7 +150,7 @@ REX_TEST_CASE("ROV pixel shaders of draws without depth and stencil have no dept
   }
 }
 
-REX_TEST_CASE("ROV sample work follows the guest MSAA sample count", "[gpu][shader][dxbc]") {
+REX_TEST_CASE("ROV sample work follows the guest MSAA sample count", "[gpu]") {
   using rex::xenos::MSAASamples;
   SECTION("the modification keeps the sample count") {
     Modification modification;
@@ -225,7 +225,7 @@ REX_TEST_CASE("ROV sample work follows the guest MSAA sample count", "[gpu][shad
         std::vector<DepthAccess>{{kLd, 0}, {kSt, 0}, {kLd, kRow}, {kSt, kRow}});
 }
 
-REX_TEST_CASE("RTV pixel shaders ignore the ROV sample count", "[gpu][shader][dxbc]") {
+REX_TEST_CASE("RTV pixel shaders ignore the ROV sample count", "[gpu]") {
   using DepthStencilMode = Modification::DepthStencilMode;
   XenosOwner settings;
   const std::vector<u32> trivial = rex::test::BuildTrivialPixelUcode();
@@ -283,8 +283,7 @@ std::vector<u32> RT0AndRT3PixelUcode() {
 
 }  // namespace
 
-REX_TEST_CASE("ROV color packing is fixed for a known render target format",
-              "[gpu][shader][dxbc]") {
+REX_TEST_CASE("ROV color packing is fixed for a known render target format", "[gpu]") {
   SECTION("the modification keeps the format of render targets 0 to 2") {
     CHECK_FALSE(Modification::DecodeROVColorFormat(0).has_value());
     for (const rex::xenos::ColorRenderTargetFormat format : kColorFormats) {
@@ -336,8 +335,7 @@ REX_TEST_CASE("ROV color packing is fixed for a known render target format",
   }
 }
 
-REX_TEST_CASE("ROV pixel shaders of draws that do not blend have no blend code",
-              "[gpu][shader][dxbc]") {
+REX_TEST_CASE("ROV pixel shaders of draws that do not blend have no blend code", "[gpu]") {
   using rex::xenos::ColorRenderTargetFormat;
   XenosOwner settings;
   const std::vector<u32> trivial = rex::test::BuildTrivialPixelUcode();

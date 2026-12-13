@@ -150,8 +150,7 @@ REX_TEST_CASE("The DXBC walker counts every instruction of the chunk", "[gpu]") 
   }
 }
 
-REX_TEST_CASE("A pixel shader modification edit reaches the DXBC translation",
-              "[gpu][shader][dxbc]") {
+REX_TEST_CASE("A pixel shader modification edit reaches the DXBC translation", "[gpu]") {
   XenosOwner settings;
   const std::vector<u32> ucode = rex::test::BuildTrivialPixelUcode();
   const rex::test::DXBCShaderStats generic = rex::test::WalkDXBCShader(
