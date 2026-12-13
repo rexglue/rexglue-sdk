@@ -10,13 +10,14 @@
  */
 
 #include <bit>
-#include <bitset>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
 #include <string_view>
+#include <utility>
 
 #include <format>
 
@@ -79,16 +80,60 @@ u32 LoadAcquire(IPhysicalMemory& memory, u32 address) {
   return value ? rex::byte_swap(*value) : 0;
 }
 
-// GetRegisterInfo is a switch over every register; this is one bit per register.
-bool IsKnownRegister(u32 index) {
-  static const std::bitset<xenos::RegisterFile::kRegisterCount> kKnown = [] {
-    std::bitset<xenos::RegisterFile::kRegisterCount> bits;
-    for (u32 i = 0; i < xenos::RegisterFile::kRegisterCount; ++i) {
-      bits[i] = xenos::RegisterFile::GetRegisterInfo(i) != nullptr;
+constexpr u32 kRegisterCount = static_cast<u32>(xenos::RegisterFile::kRegisterCount);
+
+using RegisterBits = std::array<u64, (kRegisterCount + 63) / 64>;
+
+struct RegisterRunMasks {
+  RegisterBits unknown{};
+  /** Registers WriteRegister must see one at a time: handlers with side effects and constants. */
+  RegisterBits per_register{};
+};
+
+// GetRegisterInfo is a switch over every register; these are one bit per register.
+const RegisterRunMasks& GetRegisterRunMasks() {
+  static const RegisterRunMasks kMasks = [] {
+    RegisterRunMasks masks;
+    const auto set = [](RegisterBits& bits, u32 index) {
+      bits[index >> 6] |= u64{1} << (index & 63);
+    };
+    for (u32 i = 0; i < kRegisterCount; ++i) {
+      if (xenos::RegisterFile::GetRegisterInfo(i) == nullptr) {
+        set(masks.unknown, i);
+      }
     }
-    return bits;
+    constexpr std::pair<xenos::Register, xenos::Register> kPerRegister[] = {
+        {xenos::Register::SCRATCH_REG0, xenos::Register::SCRATCH_REG7},
+        {xenos::Register::COHER_STATUS_HOST, xenos::Register::COHER_STATUS_HOST},
+        {xenos::Register::DC_LUT_RW_INDEX, xenos::Register::DC_LUT_30_COLOR},
+        {xenos::Register::SHADER_CONSTANT_000_X, xenos::Register::SHADER_CONSTANT_511_W},
+        {xenos::Register::SHADER_CONSTANT_FETCH_00_0, xenos::Register::SHADER_CONSTANT_FETCH_31_5},
+        {xenos::Register::SHADER_CONSTANT_BOOL_000_031, xenos::Register::SHADER_CONSTANT_LOOP_31},
+    };
+    for (const auto& [first, last] : kPerRegister) {
+      for (u32 i = std::to_underlying(first); i <= std::to_underlying(last); ++i) {
+        set(masks.per_register, i);
+      }
+    }
+    return masks;
   }();
-  return kKnown[index];
+  return kMasks;
+}
+
+bool IsKnownRegister(u32 index) {
+  return ((GetRegisterRunMasks().unknown[index >> 6] >> (index & 63)) & 1) == 0;
+}
+
+/** The first index in [index, end) whose bit is set, or end. */
+u32 FindNextRegister(const RegisterBits& bits, u32 index, u32 end) {
+  while (index < end) {
+    const u64 word = bits[index >> 6] >> (index & 63);
+    if (word != 0) {
+      return std::min(end, index + static_cast<u32>(std::countr_zero(word)));
+    }
+    index = (index | 63) + 1;
+  }
+  return end;
 }
 
 }  // namespace
@@ -311,11 +356,14 @@ void CommandProcessor::WorkerThreadMain() {
     }
     REX_ASSERT(read_ptr_index_ != write_ptr_index);
 
+    if (primary_buffer_size_ != 0) {
+      // The ring size is a power of two.
+      REX_PERF_ADD("pm4_burst_dwords",
+                   (write_ptr_index - read_ptr_index_) & (primary_buffer_size_ / 4 - 1));
+    }
     read_ptr_index_ = ExecutePrimaryBuffer(read_ptr_index_, write_ptr_index);
 
-    if (read_ptr_writeback_ptr_) {
-      StoreReleaseHost(physical_memory_, read_ptr_writeback_ptr_, read_ptr_index_);
-    }
+    PublishReadPointer(read_ptr_index_);
   }
 
   RunPendingFns();
@@ -331,6 +379,7 @@ void CommandProcessor::ShutdownContext() {}
 void CommandProcessor::InitializeRingBuffer(u32 ptr, u32 size_log2) {
   CallInThreadNoWait([this, ptr, size_log2]() {
     read_ptr_index_ = 0;
+    read_ptr_published_ = 0;
     primary_buffer_ptr_ = ptr;
     primary_buffer_size_ = static_cast<u32>(1) << (size_log2 + 3);
   });
@@ -339,11 +388,19 @@ void CommandProcessor::InitializeRingBuffer(u32 ptr, u32 size_log2) {
 void CommandProcessor::EnableReadPointerWriteBack(u32 ptr, u32 block_size_log2) {
   CallInThreadNoWait([this, ptr, block_size_log2]() {
     read_ptr_writeback_ptr_ = ptr;
-    read_ptr_update_freq_ = static_cast<u32>(1) << block_size_log2 >> 2;
-    if (read_ptr_writeback_ptr_) {
-      StoreReleaseHost(physical_memory_, read_ptr_writeback_ptr_, read_ptr_index_);
-    }
+    // RB_BLKSZ is log2 of quadwords, at most 19.
+    read_ptr_update_freq_ = (UINT32_C(1) << std::min<u32>(block_size_log2, 19)) * 2;
+    PublishReadPointer(read_ptr_index_);
   });
+}
+
+void CommandProcessor::PublishReadPointer(u32 index) {
+  if (!read_ptr_writeback_ptr_) {
+    return;
+  }
+  StoreReleaseHost(physical_memory_, read_ptr_writeback_ptr_, index);
+  read_ptr_published_ = index;
+  REX_PERF_INC("pm4_read_ptr_writebacks");
 }
 
 void CommandProcessor::UpdateWritePointer(u32 value) {
@@ -500,9 +557,32 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
 }
 
 void CommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) {
-  for (u32 i = 0; i < num_registers; ++i) {
-    u32 data = memory::load<be_u32>(base + i);
-    WriteRegister(start_index + i, data);
+  const RegisterRunMasks& masks = GetRegisterRunMasks();
+  const u32 end = start_index + num_registers;
+  const u32 file_end = std::min(end, kRegisterCount);
+  u32 index = start_index;
+  // In register order, so a handler sees the earlier registers of the run and not the later ones.
+  // The copy is not volatile: the WAIT_REG_MEM poll rereads after out-of-line calls, and guest MMIO
+  // writes to the file were never ordered by the volatile store in WriteRegister.
+  while (index < file_end) {
+    const u32 next = FindNextRegister(masks.per_register, index, file_end);
+    if (next != index) {
+      memory::copy_and_swap(register_file_->values + index, base + (index - start_index),
+                            next - index);
+      for (u32 i = FindNextRegister(masks.unknown, index, next); i < next;
+           i = FindNextRegister(masks.unknown, i + 1, next)) {
+        REXGPU_WARN_ONCE(unknown_write_once_, i, "GPU: Write to unknown register ({:04X} = {:08X})",
+                         i, register_file_->values[i]);
+      }
+      index = next;
+    }
+    if (index < file_end) {
+      WriteRegister(index, memory::load<be_u32>(base + (index - start_index)));
+      ++index;
+    }
+  }
+  for (; index < end; ++index) {
+    WriteRegister(index, memory::load<be_u32>(base + (index - start_index)));
   }
 }
 
@@ -616,13 +696,24 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
   memory::RingBuffer reader(primary_buffer, primary_buffer_size_);
   reader.SetReadOffset(read_index * sizeof(u32));
   reader.SetWriteOffset(write_index * sizeof(u32));
+  const u32 ring_mask = static_cast<u32>(primary_buffer_size_ / sizeof(u32)) - 1;
+  primary_reader_ = &reader;
   do {
+    primary_packet_start_ = static_cast<u32>(reader.GetReadOffset() / sizeof(u32));
     if (!ExecutePacket(&reader)) {
       REXGPU_ERROR("primary ring buffer failed to execute a packet");
       REX_ASSERT_ALWAYS();
       break;
     }
+    // Between packets every dword up to the read offset has been consumed.
+    if (read_ptr_writeback_ptr_) {
+      const auto index = static_cast<u32>(reader.GetReadOffset() / sizeof(u32));
+      if (((index - read_ptr_published_) & ring_mask) >= read_ptr_update_freq_) {
+        PublishReadPointer(index);
+      }
+    }
   } while (reader.GetReadCount());
+  primary_reader_ = nullptr;
 
   OnPrimaryBufferEnd();
 
@@ -1033,6 +1124,13 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
         break;
     }
     if (!matched) {
+      // The guest may wait for ring space before it writes what this packet waits on. A wait in an
+      // indirect buffer publishes only up to the primary packet that started the buffer.
+      if (attempts == 0 && primary_reader_ != nullptr) {
+        PublishReadPointer(reader == primary_reader_
+                               ? static_cast<u32>(reader->GetReadOffset() / sizeof(u32))
+                               : primary_packet_start_);
+      }
       PrepareForWait(is_memory, poll_reg_addr, attempts);
       back_off();
       if (wait >= 0x100) {

@@ -76,6 +76,7 @@ The GPU cases time code of the graphics drivers on the CPU alone, with no GPU an
 | `Texture requests of 16 bound textures after one or all are written` | `RequestTextures` of 16 bound textures in sync, after one is written and after all 16 are written, at resolution scales 1 and 2. Its warnings give the loads, host binding slots and write-watch locks per call. `-DREXTEST_BENCHMARK_FILTER="[texture_cache][benchmark]"` runs it alone |
 | `Analyzing the ucode of fresh corpus shaders` | `AnalyzeUcode` on 64 fresh shaders of the synthetic corpus, and with the disassembly forced on as for a shader dump, a row the build before the change does not have |
 | `CPU vertex shader extent estimate` | `EstimateVertexMaxY` on a 64x64 grid of 23814 indices, on 4096 auto-indexed vertices and on a 6-index quad |
+| `register runs through WriteRegistersFromMem, one at a time and in bulk` | A reference loop of one `WriteRegister` call per register, in the `old:` rows, against `WriteRegistersFromMem`, in the `new:` rows, for 39 known registers at 0x2300-0x2326, 16 known and 48 unknown registers at 0x2000-0x203F, the whole 0x2000-0x23FF context block, and 0x0570-0x058F across the scratch registers. The `old:` rows are a fixed reference, so only the `new:` rows should move. To run only this case, configure with `-DREXTEST_BENCHMARK_FILTER="[register_run][benchmark]"` |
 
 Each case starts with a baseline, `baseline: an empty call` or a similar empty body. A moved baseline shows that the machine was busy.
 
@@ -177,6 +178,8 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `gpu_busy_us` | GPU, both drivers | With `perf.gpu_timing`, microseconds the GPU was busy with timed submissions |
 | `gpu_timed_submissions` | GPU, both drivers | With `perf.gpu_timing`, submissions whose GPU time is in `gpu_busy_us` |
 | `gpu_untimed_submissions` | GPU, both drivers | With `perf.gpu_timing`, submissions left out of `gpu_busy_us` |
+| `pm4_read_ptr_writebacks` | GPU, both drivers | Stores of the ring buffer read pointer to the title's write-back address, including the store when the title enables write-back |
+| `pm4_burst_dwords` | GPU, both drivers | Dwords the command processor read from the primary ring buffer, not counting indirect buffers |
 | `xma_frames_decoded` | kernel | XMA audio decode passes that did work |
 | `functions_dispatched` | kernel | Guest functions the host called |
 | `interrupt_dispatches` | kernel | Guest interrupt callbacks run |

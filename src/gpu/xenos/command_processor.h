@@ -237,6 +237,13 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    */
   virtual void WriteRegister(u32 index, u32 value);
   u32 ReadRegisterValue(u32 index) const;
+  /**
+   * Writes a run of registers in order. The scratch, COHER_STATUS_HOST and DC_LUT registers and
+   * the shader constants go through WriteRegister; the rest are copied. A backend that hooks
+   * another register in WriteRegister must add it to the per-register set in the .cpp.
+   *
+   * @param base The values, big endian.
+   */
   virtual void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers);
   virtual void WriteRegisterRangeFromRing(memory::RingBuffer* ring, u32 base, u32 num_registers);
   void WriteALURangeFromRing(memory::RingBuffer* ring, u32 base, u32 num_registers);
@@ -413,8 +420,11 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   u32 primary_buffer_size_ = 0;
 
   u32 read_ptr_index_ = 0;
+  /** Dwords read between read pointer write-backs, from RB_BLKSZ. */
   u32 read_ptr_update_freq_ = 0;
   u32 read_ptr_writeback_ptr_ = 0;
+  /** The read pointer last stored to the write-back address. */
+  u32 read_ptr_published_ = 0;
 
   std::unique_ptr<rex::platform::Event> write_ptr_index_event_;
   std::atomic<u32> write_ptr_index_;
@@ -434,6 +444,14 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   const Setting<bool>* driver_readback_memexport_ = nullptr;
 
  private:
+  /** Stores the ring read pointer to the write-back address, when write-back is enabled. */
+  void PublishReadPointer(u32 index);
+
+  /** The reader of the primary ring while ExecutePrimaryBuffer runs, otherwise null. */
+  memory::RingBuffer* primary_reader_ = nullptr;
+  /** The primary ring dword index where the packet ExecutePrimaryBuffer is running starts. */
+  u32 primary_packet_start_ = 0;
+
   xenos::reg::DC_LUT_30_COLOR gamma_ramp_256_entry_table_[256] = {};
   xenos::reg::DC_LUT_PWL_DATA gamma_ramp_pwl_rgb_[128][3] = {};
   u32 gamma_ramp_rw_component_ = 0;
