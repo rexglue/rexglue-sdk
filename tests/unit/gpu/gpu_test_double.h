@@ -137,6 +137,12 @@ class RecordingPrimitiveProcessor final : public rex::gpu::PrimitiveProcessor {
     return indices;
   }
 
+  /** Host index buffers requested for conversions so far. */
+  size_t Conversions() const { return converted_.size(); }
+
+  /** Runs inside each conversion, after its host buffer is requested and before it is filled. */
+  std::function<void()> on_convert;
+
  protected:
   bool InitializeBuiltinIndexBuffer(size_t size_bytes,
                                     std::function<void(void*)> fill_callback) override {
@@ -150,6 +156,9 @@ class RecordingPrimitiveProcessor final : public rex::gpu::PrimitiveProcessor {
     REQUIRE(format == rex::xenos::IndexFormat::kInt16);
     converted_.emplace_back(index_count * sizeof(rex::u16) + 16);
     driver_handle_out = converted_.size() - 1;
+    if (on_convert) {
+      on_convert();
+    }
     return converted_.back().data();
   }
 

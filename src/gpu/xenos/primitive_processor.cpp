@@ -925,6 +925,7 @@ PrimitiveProcessor::CacheTransaction::CacheTransaction(PrimitiveProcessor& proce
       // Inhibits storing the result if the range is modified during processing outside the lock.
       processor_.cache_pending_base_ = key_.base;
       processor_.cache_pending_size_bytes_ = size_bytes;
+      processor_.cache_pending_written_ = false;
     }
   }
   if (result_type_ != ResultType::kExisting) {
@@ -944,11 +945,13 @@ void PrimitiveProcessor::CacheTransaction::Commit() {
 
   std::lock_guard<std::mutex> cache_lock(processor_.cache_mutex_);
 
+  const bool written = processor_.cache_pending_written_;
   processor_.cache_pending_base_ = 0;
   processor_.cache_pending_size_bytes_ = 0;
+  processor_.cache_pending_written_ = false;
   committed_ = true;
 
-  if (result_type_ == ResultType::kNewSet) {
+  if (result_type_ == ResultType::kNewSet && !written) {
     const bool from_free_list = processor_.cache_bucket_free_first_entry_ != SIZE_MAX;
     size_t new_entry_index;
     if (from_free_list) {
@@ -999,6 +1002,7 @@ PrimitiveProcessor::CacheTransaction::~CacheTransaction() {
   std::lock_guard<std::mutex> cache_lock(processor_.cache_mutex_);
   processor_.cache_pending_base_ = 0;
   processor_.cache_pending_size_bytes_ = 0;
+  processor_.cache_pending_written_ = false;
 }
 
 PhysicalRange PrimitiveProcessor::OnPhysicalWrite(PhysicalRange range, bool exact_range) {
@@ -1022,6 +1026,10 @@ PhysicalRange PrimitiveProcessor::OnPhysicalWrite(PhysicalRange range, bool exac
   u32 bucket_l2_bits_index_first = bucket_index_first >> 12;
   u32 bucket_l2_bits_index_last = bucket_index_last >> 12;
   std::lock_guard<std::mutex> cache_lock(cache_mutex_);
+  if (cache_pending_size_bytes_ && cache_pending_base_ < physical_address_end &&
+      cache_pending_base_ + cache_pending_size_bytes_ > physical_address_start) {
+    cache_pending_written_ = true;
+  }
   for (u32 bucket_l2_bits_index = bucket_l2_bits_index_first;
        bucket_l2_bits_index <= bucket_l2_bits_index_last; ++bucket_l2_bits_index) {
     u64 bucket_l2_bits_mask = UINT64_MAX;
