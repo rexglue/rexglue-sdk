@@ -73,6 +73,7 @@ The GPU cases time code of the graphics drivers on the CPU alone, with no GPU an
 | `Vulkan constant buffer binding update` | The update of the 5 guest constant buffer bindings when only their offsets change and when their page changes |
 | `Vulkan sampler reuse check` | The reuse check of 4 kept samplers against 4 finds in a sampler map keyed by `u32`, the lookup it skips |
 | `SPIR-V translation of specialized FSI pixel shaders` | Translation of the generic FSI pixel shader of 4 tfetch and 32 ALU against the same shader with depth and stencil off, with the MSAA sample count built in, with the RT0 format built in and with no blending |
+| `Texture requests of 16 bound textures after one or all are written` | `RequestTextures` of 16 bound textures in sync, after one is written and after all 16 are written, at resolution scales 1 and 2. Its warnings give the loads, host binding slots and write-watch locks per call. `-DREXTEST_BENCHMARK_FILTER="[texture_cache][benchmark]"` runs it alone |
 
 Each case starts with a baseline, `baseline: an empty call` or a similar empty body. A moved baseline shows that the machine was busy.
 
@@ -161,7 +162,7 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `render_targets_live` | GPU, both drivers | Gauge. Host render targets that exist |
 | `textures_loaded` | GPU, both drivers | Textures loaded from guest memory |
 | `texture_load_bytes` | GPU, both drivers | Bytes of those loads |
-| `texture_binding_resets` | GPU, both drivers | Resets of every texture binding after a texture became outdated |
+| `texture_binding_resets` | GPU, both drivers | Texture requests that found a texture had become outdated since the previous request; each binding is then rechecked at its next use |
 | `extent_estimator_vs_executions` | GPU, both drivers | Vertices whose vertex shader ran on the CPU to estimate the extent of a draw |
 | `async_placeholder_draws_skipped` | GPU, Vulkan | Draws skipped while their pipeline compiled, with `gpu.xenos.async_shader_compilation` |
 | `frames_skipped_incomplete` | GPU, Vulkan | Frames not presented because they skipped such a draw, with `gpu.vulkan.async_skip_incomplete_frames` |

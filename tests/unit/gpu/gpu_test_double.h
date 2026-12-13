@@ -13,6 +13,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <bit>
 #include <cstddef>
 #include <cstring>
 #include <functional>
@@ -22,6 +23,7 @@
 
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
+#include <rex/xenos/format.h>
 #include <rex/xenos/register.h>
 
 #include "fake_title_context.h"
@@ -31,6 +33,31 @@
 #include "gpu/xenos/xenos_settings.h"
 
 namespace rex::test {
+
+/** A tiled 2D 8_8_8_8 texture with one level. */
+inline rex::xenos::TextureFetch MakeTextureFetch2D(rex::u32 address, rex::u32 width,
+                                                   rex::u32 height) {
+  rex::xenos::TextureFetch fetch{};
+  fetch.type = rex::xenos::FetchConstantType::kTexture;
+  fetch.format = rex::xenos::TextureFormat::k_8_8_8_8;
+  fetch.endianness = rex::xenos::Endian::k8in32;
+  fetch.tiled = 1;
+  fetch.pitch = width >> 5;
+  fetch.base_address = address >> 12;
+  fetch.size_2d.width = width - 1;
+  fetch.size_2d.height = height - 1;
+  fetch.dimension = rex::xenos::DataDimension::k2DOrStacked;
+  fetch.swizzle = rex::xenos::REXGPU_SWIZZLE_RGBA;
+  return fetch;
+}
+
+inline void SetTextureFetch(rex::xenos::RegisterFile& registers, rex::u32 index,
+                            const rex::xenos::TextureFetch& fetch) {
+  std::memcpy(
+      &registers.values[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0) +
+                        (sizeof(fetch) / sizeof(rex::u32)) * index],
+      &fetch, sizeof(fetch));
+}
 
 class TestSharedMemory final : public rex::gpu::SharedMemory {
  public:
@@ -136,12 +163,29 @@ class TestTextureCache final : public rex::gpu::TextureCache {
                      draw_resolution_scale_y) {}
 
   using TextureCache::GetTextureKeyFromFetchConstant;
+  using TextureCache::Texture;
   using TextureCache::TextureKey;
 
   rex::u32 loads = 0;
   rex::u64 load_bytes = 0;
   std::vector<rex::u32> binding_masks;
+  /** Fetch constant slots passed to UpdateHostTextureBindings, summed over all calls. */
+  rex::u64 binding_slots = 0;
+  /** False stops binding_masks from growing, for benchmarks. */
+  bool record_binding_masks = true;
   bool scaled_resolve_supported = false;
+  /** Calls of CreateTexture, failed ones included. */
+  rex::u32 creates = 0;
+  /** True makes CreateTexture fail. */
+  bool fail_creation = false;
+
+  /** The texture bound to the fetch constant by the latest request, or null. */
+  const Texture* BoundTexture(rex::u32 index) const {
+    const TextureBinding* binding = GetValidTextureBinding(index);
+    return binding ? binding->texture : nullptr;
+  }
+
+  bool CommitScaledResolveMemory(rex::u32, rex::u32, rex::u32) override { return true; }
 
  protected:
   class TestTexture final : public Texture {
@@ -165,6 +209,10 @@ class TestTextureCache final : public rex::gpu::TextureCache {
     return rex::xenos::kTexture3DMaxDepth;
   }
   std::unique_ptr<Texture> CreateTexture(TextureKey key) override {
+    ++creates;
+    if (fail_creation) {
+      return nullptr;
+    }
     return std::make_unique<TestTexture>(*this, key);
   }
   bool LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
@@ -179,7 +227,10 @@ class TestTextureCache final : public rex::gpu::TextureCache {
     return true;
   }
   void UpdateHostTextureBindings(rex::u32 fetch_constant_mask) override {
-    binding_masks.push_back(fetch_constant_mask);
+    binding_slots += static_cast<rex::u64>(std::popcount(fetch_constant_mask));
+    if (record_binding_masks) {
+      binding_masks.push_back(fetch_constant_mask);
+    }
   }
 };
 
