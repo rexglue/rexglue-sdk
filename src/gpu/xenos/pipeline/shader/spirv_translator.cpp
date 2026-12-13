@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -643,6 +644,26 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
     function_main_->addBlock(main_loop_continue_);
     builder_->setBuildPoint(main_loop_continue_);
     if (has_main_switch) {
+      // The builder drops blocks no flow reaches, such as guest code after an exece, when it writes
+      // the module, so an OpPhi naming them would make the module invalid.
+      std::unordered_set<spv::Id> reachable_blocks;
+      spv::inReadableOrder(
+          function_main_->getEntryBlock(),
+          [&reachable_blocks](spv::Block* block, spv::ReachReason reason, spv::Block*) {
+            if (reason == spv::ReachViaControlFlow) {
+              reachable_blocks.insert(block->getId());
+            }
+          });
+      size_t reachable_operand_count = 0;
+      for (size_t i = 0; i + 1 < main_switch_next_pc_phi_operands_.size(); i += 2) {
+        if (reachable_blocks.contains(main_switch_next_pc_phi_operands_[i + 1])) {
+          main_switch_next_pc_phi_operands_[reachable_operand_count++] =
+              main_switch_next_pc_phi_operands_[i];
+          main_switch_next_pc_phi_operands_[reachable_operand_count++] =
+              main_switch_next_pc_phi_operands_[i + 1];
+        }
+      }
+      main_switch_next_pc_phi_operands_.resize(reachable_operand_count);
       // OpPhi must be first in the block, and program counter -1 selects no switch case.
       if (main_switch_next_pc_phi_operands_.empty()) {
         main_switch_next_pc_phi_operands_.push_back(builder_->makeIntConstant(-1));
