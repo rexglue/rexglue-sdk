@@ -60,6 +60,9 @@ REX_TEST_CASE("Each Xenos counter keeps or resets its value by its type", "[gpu]
   for (const XenosCounter& counter : kXenosCounters) {
     INFO(counter.name);
     const auto id = FindCounter(counter.name);
+    if (!id) {
+      FAIL("the counter is not registered");
+    }
     const bool gauge = counter.type == rex::platform::CounterType::kGauge;
     CHECK(rex::platform::GetCounter(*id) == (gauge ? 7 : 0));
     CHECK(rex::platform::GetSnapshotCounter(*id) == 7);

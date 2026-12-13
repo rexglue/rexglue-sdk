@@ -340,8 +340,9 @@ REX_TEST_CASE("The CPU vertex shader runs once per distinct clamped index", "[gp
   // Every index read is counted, and only the distinct ones run the shader.
   const auto vs_indices = rex::platform::FindCounter("extent_estimator_vs_indices");
   const auto vs_executions = rex::platform::FindCounter("extent_estimator_vs_executions");
-  REQUIRE(vs_indices);
-  REQUIRE(vs_executions);
+  if (!vs_indices || !vs_executions) {
+    FAIL("the extent estimator counters are not registered");
+  }
   const rex::i64 indices_before = rex::platform::GetCounter(*vs_indices);
   const rex::i64 executions_before = rex::platform::GetCounter(*vs_executions);
   draw.Draw(indices);
