@@ -39,6 +39,7 @@
 #include "gpu/xenos/host/d3d12/d3d12_presenter.h"
 #include "gpu/xenos/host/present_policy.h"
 #include "gpu/xenos/host/d3d12/d3d12_objects.h"
+#include "gpu/xenos/debug_markers.h"
 #include "gpu/xenos/host/renderdoc_api.h"
 
 namespace rex::gpu::d3d12 {
@@ -2348,7 +2349,7 @@ Shader* D3D12CommandProcessor::LoadShader(xenos::ShaderType shader_type,
   return pipeline_cache_->LoadShader(shader_type, host_address, dword_count);
 }
 
-bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType primitive_type,
+bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                                       [[maybe_unused]] u32 index_count,
                                       IndexBuffer* index_buffer_info,
                                       [[maybe_unused]] bool major_mode_explicit) {
@@ -2721,6 +2722,13 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     }
   };
 
+  if (debug_markers_enabled_) {
+    InsertDebugMarker("%s",
+                      debug_markers::DrawLabel(primitive_type, primitive_processing_result,
+                                               vertex_shader->GetUcodeDataHash(),
+                                               pixel_shader ? pixel_shader->GetUcodeDataHash() : 0)
+                          .c_str());
+  }
   if (primitive_processing_result.index_buffer_type ==
       PrimitiveProcessor::ProcessedIndexBufferType::kNone) {
     if (memexport_used) {
@@ -3318,6 +3326,14 @@ bool D3D12CommandProcessor::IssueCopy() {
   if (!BeginSubmission(true)) {
     return false;
   }
+  struct DebugMarkerScope {
+    D3D12CommandProcessor& processor;
+    ~DebugMarkerScope() { processor.PopDebugMarker(); }
+  };
+  if (debug_markers_enabled_) {
+    PushDebugMarker("%s", debug_markers::ResolveLabel(*register_file_).c_str());
+  }
+  DebugMarkerScope debug_marker_scope{*this};
   if (readback_mode == ReadbackResolveMode::kDisabled) {
     u32 written_address, written_length;
     if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,

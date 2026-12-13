@@ -82,6 +82,10 @@ class VulkanSettings : public SettingOwner {
               "clip distances: auto on devices without cull distances, always on every device "
               "with clip distances",
               Allowed("off", "auto", "always"));
+  REX_SETTING(bool, debug_markers, false,
+              "Label the command buffers with VK_EXT_debug_utils for tools like RenderDoc. Turns "
+              "on when RenderDoc is detected",
+              kInitOnly);
   REX_SETTING(
       bool, device_fault, false,
       "Enable VK_EXT_device_fault when the device supports it and log the driver's fault "

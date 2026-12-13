@@ -696,6 +696,15 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool frame_used_async_placeholder_pipeline_ = false;
   u64 frame_current_ = 1;
 
+  /**
+   * Command buffer labels for frame capture tools, with gpu.vulkan.debug_markers or under
+   * RenderDoc, when the instance has VK_EXT_debug_utils.
+   */
+  bool debug_markers_enabled_ = false;
+  void PushDebugMarker(std::string_view label);
+  void PopDebugMarker();
+  void InsertDebugMarker(std::string_view label);
+
   /** The last submissions, logged when the device is lost, kept with gpu.vulkan.device_fault. */
   SubmissionHistory submission_history_;
   bool submission_history_enabled_ = false;

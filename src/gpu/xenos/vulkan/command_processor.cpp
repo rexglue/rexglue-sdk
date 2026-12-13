@@ -39,6 +39,9 @@
 #include <rex/title.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
+
+#include "gpu/xenos/debug_markers.h"
+#include "gpu/xenos/host/renderdoc_api.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/zero_copy_policy.h"
@@ -740,6 +743,12 @@ bool VulkanCommandProcessor::SetupContext() {
   InvalidateAllVertexBufferResidency();
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  debug_markers_enabled_ =
+      vulkan_device->GetVulkanInstance()->GetExtensions().ext_EXT_debug_utils &&
+      (GetVulkanSettings().debug_markers.Get() || RenderDocAPI::CreateIfConnected());
+  if (debug_markers_enabled_) {
+    REXGPU_INFO("Vulkan command buffers are labeled for frame capture tools");
+  }
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
   const gpu::vulkan::VulkanDevice::Properties& device_properties = vulkan_device->GetProperties();
@@ -4050,6 +4059,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       REX_PERF_INC("viz_predicated_draws");
     }
   };
+  if (debug_markers_enabled_) {
+    InsertDebugMarker(debug_markers::DrawLabel(
+        prim_type, primitive_processing_result, vertex_shader->GetUcodeDataHash(),
+        pixel_shader ? pixel_shader->GetUcodeDataHash() : 0));
+  }
   if (submission_history_enabled_) {
     SubmissionSummary& summary = submission_history_.Current();
     ++summary.draws;
@@ -4700,6 +4714,24 @@ void VulkanCommandProcessor::NoteZeroCopyGuestWrite(u32 address, u32 length) {
   zero_copy_pending_writes_.Add(GetGpuSubmissionOfRecordedWork(), address, length);
 }
 
+void VulkanCommandProcessor::PushDebugMarker(std::string_view label) {
+  if (debug_markers_enabled_) {
+    deferred_command_buffer_.CmdVkBeginDebugUtilsLabel(label);
+  }
+}
+
+void VulkanCommandProcessor::PopDebugMarker() {
+  if (debug_markers_enabled_) {
+    deferred_command_buffer_.CmdVkEndDebugUtilsLabel();
+  }
+}
+
+void VulkanCommandProcessor::InsertDebugMarker(std::string_view label) {
+  if (debug_markers_enabled_) {
+    deferred_command_buffer_.CmdVkInsertDebugUtilsLabel(label);
+  }
+}
+
 void VulkanCommandProcessor::LogSubmissionHistory() {
   if (!submission_history_enabled_) {
     return;
@@ -4728,6 +4760,13 @@ bool VulkanCommandProcessor::IssueCopy() {
   if (!BeginSubmission(true)) {
     return false;
   }
+  struct DebugMarkerScope {
+    VulkanCommandProcessor& processor;
+    ~DebugMarkerScope() { processor.PopDebugMarker(); }
+  };
+  PushDebugMarker(debug_markers_enabled_ ? debug_markers::ResolveLabel(*register_file_)
+                                         : std::string());
+  DebugMarkerScope debug_marker_scope{*this};
 
   if (readback_mode == ReadbackResolveMode::kDisabled) {
     u32 written_address, written_length;

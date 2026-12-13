@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 #include <vector>
 
 #include <rex/assert.h>
@@ -32,6 +33,15 @@ class DeferredCommandBuffer {
 
   void Reset();
   void Execute(VkCommandBuffer command_buffer);
+
+  /** Debug utils labels, which Execute drops when the instance lacks VK_EXT_debug_utils. */
+  void CmdVkBeginDebugUtilsLabel(std::string_view label) {
+    WriteDebugUtilsLabel(Command::kVkBeginDebugUtilsLabel, label);
+  }
+  void CmdVkEndDebugUtilsLabel() { WriteCommand(Command::kVkEndDebugUtilsLabel, 0); }
+  void CmdVkInsertDebugUtilsLabel(std::string_view label) {
+    WriteDebugUtilsLabel(Command::kVkInsertDebugUtilsLabel, label);
+  }
 
   // render_pass_begin->pNext must be null. sample_locations, for the subpass and the initial
   // layout of the depth attachment 0 if has_depth_attachment, must outlive the execution.
@@ -464,7 +474,23 @@ class DeferredCommandBuffer {
     kVkSetViewport,
     kVkBeginConditionalRendering,
     kVkEndConditionalRendering,
+    kVkBeginDebugUtilsLabel,
+    kVkEndDebugUtilsLabel,
+    kVkInsertDebugUtilsLabel,
   };
+
+  /** A label's length, followed by its characters and a terminating zero. */
+  struct ArgsDebugUtilsLabel {
+    u32 length;
+  };
+
+  void WriteDebugUtilsLabel(Command command, std::string_view label) {
+    u8* args_ptr = reinterpret_cast<u8*>(
+        WriteCommand(command, sizeof(ArgsDebugUtilsLabel) + label.size() + 1));
+    reinterpret_cast<ArgsDebugUtilsLabel*>(args_ptr)->length = static_cast<u32>(label.size());
+    std::memcpy(args_ptr + sizeof(ArgsDebugUtilsLabel), label.data(), label.size());
+    args_ptr[sizeof(ArgsDebugUtilsLabel) + label.size()] = 0;
+  }
 
   using Stream = gpu::DeferredStream<Command>;
   using CommandHeader = Stream::Header;
