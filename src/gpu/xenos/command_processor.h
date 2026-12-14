@@ -413,6 +413,12 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   bool ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, u32 packet, u32 count);
   bool ExecutePacketType3_INDIRECT_BUFFER(memory::RingBuffer* reader, u32 packet, u32 count);
   bool ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reader, u32 packet, u32 count);
+  /**
+   * Waits until the masked register or memory value compares with the reference as WAIT_REG_MEM's
+   * function 0 to 7 does, or until the worker stops.
+   */
+  void WaitForRegisterOrMemory(memory::RingBuffer* reader, bool is_memory, u32 poll_reg_addr,
+                               u32 wait_function, u32 ref, u32 mask, u32 wait);
   bool ExecutePacketType3_REG_RMW(memory::RingBuffer* reader, u32 packet, u32 count);
   bool ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader, u32 packet, u32 count);
   bool ExecutePacketType3_MEM_WRITE(memory::RingBuffer* reader, u32 packet, u32 count);
