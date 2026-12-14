@@ -14,6 +14,7 @@
 #include <array>
 #include <bit>
 #include <memory>
+#include <vector>
 
 #include <rex/settings_registry.h>
 #include <rex/xenos/format.h>
@@ -164,10 +165,18 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
   }
   ~TestRenderTargetCache() override { ShutdownCommon(); }
 
+  using RenderTargetCache::GetResolveCopyRectanglesToDump;
+  using RenderTargetCache::PixelShaderInterlockFullEDRAMBarrierPlaced;
   using RenderTargetCache::RenderTargetKey;
+  using RenderTargetCache::ResolveCopyDumpRectangle;
+  using RenderTargetCache::SetWindowOffsetInEDRAMBase;
   using RenderTargetCache::Transfer;
 
   Path GetPath() const override { return path_; }
+
+  u64 frame = 1;
+  /** RequestPixelShaderInterlockBarrier calls, each placing a full barrier. */
+  u32 barriers = 0;
 
  protected:
   bool IsGammaFormatHostStorageSeparate() const override { return false; }
@@ -178,6 +187,11 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
   }
   bool IsHostDepthEncodingDifferent(rex::xenos::DepthRenderTargetFormat) const override {
     return false;
+  }
+  u64 GetRenderTargetUseFrame() const override { return frame; }
+  void RequestPixelShaderInterlockBarrier() override {
+    ++barriers;
+    PixelShaderInterlockFullEDRAMBarrierPlaced();
   }
 
  private:
@@ -191,6 +205,53 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
 
 using RenderTargetKey = TestRenderTargetCache::RenderTargetKey;
 using Transfer = TestRenderTargetCache::Transfer;
+using ResolveCopyDumpRectangle = TestRenderTargetCache::ResolveCopyDumpRectangle;
+using Path = TestRenderTargetCache::Path;
+
+/** A tile drawn with a render target cache, with clipping disabled so the extent is the scissor. */
+struct CacheFixture {
+  XenosOwner settings;
+  rex::test::FakeTitleContext memory{rex::test::GetTestMemory()};
+  Tile tile;
+  AnalyzedShader shader{rex::xenos::ShaderType::kVertex, 1, kUcode.data(), kUcode.size()};
+  TestRenderTargetCache cache;
+
+  CacheFixture(Tile tile_in, Path path, bool window_offset_in_edram_base = true)
+      : tile(std::move(tile_in)), cache(*tile.regs, settings, memory, path) {
+    cache.SetWindowOffsetInEDRAMBase(window_offset_in_edram_base);
+    reg::PA_CL_CLIP_CNTL clip{};
+    clip.clip_disable = 1;
+    Write(*tile.regs, clip);
+  }
+
+  /** Draws to the color render targets in color_mask, testing depth at depth_base if set. */
+  bool Draw(u32 color_mask, bool depth = false, u32 depth_base = 0) {
+    reg::RB_DEPTHCONTROL depth_control{};
+    depth_control.z_enable = depth;
+    reg::RB_DEPTH_INFO depth_info{};
+    depth_info.depth_base = depth_base;
+    Write(*tile.regs, depth_info);
+    return cache.Update(true, depth_control, color_mask, shader);
+  }
+
+  /** The owners of rows of tiles from base, row_length tiles long. */
+  std::vector<ResolveCopyDumpRectangle> Owners(u32 base, u32 rows, u32 row_length = 32) const {
+    std::vector<ResolveCopyDumpRectangle> rectangles;
+    cache.GetResolveCopyRectanglesToDump(base, row_length, rows, row_length, rectangles);
+    return rectangles;
+  }
+
+  /** The key of the only owner of rows of tiles from base, which own all of them. */
+  RenderTargetKey Owner(u32 base, u32 rows, u32 row_length = 32) const {
+    std::vector<ResolveCopyDumpRectangle> owners = Owners(base, rows, row_length);
+    REQUIRE(owners.size() == 1);
+    CHECK(owners[0].row_first == 0);
+    CHECK(owners[0].rows == rows);
+    CHECK(owners[0].row_first_start == 0);
+    CHECK(owners[0].row_last_end == row_length);
+    return owners[0].render_target->GetKey();
+  }
+};
 
 /** A 1280 pixel 4x MSAA render target key, 32 tiles a row at 32bpp. */
 RenderTargetKey Key(u32 base_tiles, ColorRenderTargetFormat format, bool next_period = false) {
@@ -475,4 +536,173 @@ REX_TEST_CASE("Render targets in the next period hold their tiles a period of ro
     CHECK(rectangles[i].width_pixels == separate[i].width_pixels);
     CHECK(rectangles[i].height_pixels == separate[i].height_pixels);
   }
+}
+
+REX_TEST_CASE("Window offsets stay in the viewport unless the backend allows the EDRAM bases",
+              "[gpu][window_offset]") {
+  CacheFixture fixture(Tile(0, -240, 240, 480), Path::kHostRenderTargets, false);
+  REQUIRE(fixture.Draw(0xF, true, 960));
+  CHECK(fixture.cache.GetLastUpdateWindowOffsetTiles() == 0);
+  // The 240 rows of the window from the bases.
+  RenderTargetKey color = fixture.Owner(0, 30);
+  CHECK(color.base_tiles == 0);
+  CHECK_FALSE(color.is_depth);
+  RenderTargetKey depth = fixture.Owner(960, 30);
+  CHECK(depth.base_tiles == 960);
+  CHECK(depth.is_depth);
+}
+
+REX_TEST_CASE("The window offset in the EDRAM bases moves the render targets back from the tile",
+              "[gpu][window_offset]") {
+  CacheFixture fixture(Tile(0, -240, 240, 480), Path::kHostRenderTargets);
+  REQUIRE(fixture.Draw(0xF, true, 960));
+  CHECK(fixture.cache.GetLastUpdateWindowOffsetTiles() == -960);
+  // Bases 960 tiles back, owning the tiles of rows [30, 60) from there, the same EDRAM.
+  RenderTargetKey color = fixture.Owner(0, 30);
+  CHECK(color.base_tiles == 1088);
+  CHECK_FALSE(color.is_depth);
+  CHECK_FALSE(color.next_period);
+  RenderTargetKey depth = fixture.Owner(960, 30);
+  CHECK(depth.base_tiles == 0);
+  CHECK(depth.is_depth);
+  // Nothing between a base and the scissor top.
+  CHECK(fixture.Owners(1920, 4).empty());
+  CHECK(fixture.cache.GetLastUpdateBoundRenderTargets() == 0b11);
+
+  // A draw without the offset is at the guest bases again.
+  Write(*fixture.tile.regs, reg::PA_SC_WINDOW_OFFSET{});
+  fixture.tile.SetScissor(0, 0, 1280, 240);
+  REQUIRE(fixture.Draw(0xF));
+  CHECK(fixture.cache.GetLastUpdateWindowOffsetTiles() == 0);
+  CHECK(fixture.Owner(0, 30).base_tiles == 0);
+}
+
+REX_TEST_CASE("Render targets with the window offset in the EDRAM bases alias by guest bases",
+              "[gpu][window_offset]") {
+  // 32bpp and 64bpp at one guest base, at 896 and 1792 with the offset in the bases.
+  {
+    CacheFixture same_guest(Tile(0, -288, 288, 432), Path::kHostRenderTargets);
+    same_guest.tile.SetColor(1, 0, ColorRenderTargetFormat::k_16_16_16_16);
+    REQUIRE(same_guest.Draw(0xFF));
+    CHECK(same_guest.cache.GetLastUpdateWindowOffsetTiles() == -1152);
+    CHECK(same_guest.cache.GetLastUpdateBoundRenderTargets() == 0b010);
+  }
+  // Apart, both at 896 with the offset in the bases.
+  {
+    CacheFixture same_moved(Tile(0, -288, 288, 432), Path::kHostRenderTargets);
+    same_moved.tile.SetColor(1, 1152, ColorRenderTargetFormat::k_16_16_16_16);
+    REQUIRE(same_moved.Draw(0xFF));
+    CHECK(same_moved.cache.GetLastUpdateWindowOffsetTiles() == -1152);
+    CHECK(same_moved.cache.GetLastUpdateBoundRenderTargets() == 0b110);
+  }
+}
+
+REX_TEST_CASE("A tile keeps its window offset in the viewport until a frame passes without it",
+              "[gpu][window_offset]") {
+  // The third tile's rows end past the period of a host render target.
+  CacheFixture fixture(Tile(0, -480, 480, 720), Path::kHostRenderTargets);
+  REQUIRE(fixture.Draw(0xF));
+  CHECK(fixture.cache.GetLastUpdateWindowOffsetTiles() == 0);
+  CHECK(fixture.Owner(0, 30).base_tiles == 0);
+
+  // Ending 64 rows down, the tile could take the bases, but stays as it was.
+  fixture.tile.SetScreenScissorBottom(32);
+  REQUIRE(fixture.Draw(0xF));
+  CHECK(fixture.cache.GetLastUpdateWindowOffsetTiles() == 0);
+  fixture.cache.frame = 2;
+  REQUIRE(fixture.Draw(0xF));
+  CHECK(fixture.cache.GetLastUpdateWindowOffsetTiles() == 0);
+
+  // Another tile is unaffected.
+  Write(*fixture.tile.regs, [] {
+    reg::PA_SC_WINDOW_OFFSET window_offset{};
+    window_offset.window_y_offset = -240;
+    return window_offset;
+  }());
+  fixture.tile.SetScissor(0, 240, 1280, 480);
+  REQUIRE(fixture.Draw(0xF));
+  CHECK(fixture.cache.GetLastUpdateWindowOffsetTiles() == -960);
+
+  // Frame 3 has no draw of the third tile.
+  Write(*fixture.tile.regs, [] {
+    reg::PA_SC_WINDOW_OFFSET window_offset{};
+    window_offset.window_y_offset = -480;
+    return window_offset;
+  }());
+  fixture.tile.SetScissor(0, 480, 1280, 720);
+  fixture.cache.frame = 4;
+  REQUIRE(fixture.Draw(0xF));
+  CHECK(fixture.cache.GetLastUpdateWindowOffsetTiles() == -1920);
+  CHECK(fixture.Owner(0, 2).base_tiles == 128);
+}
+
+REX_TEST_CASE(
+    "64bpp rows in the next period with the window offset in the bases are another render "
+    "target",
+    "[gpu][window_offset]") {
+  // Rows [36, 54) of 64 tiles, from 2304 to 3456 tiles past the base 2304 tiles back.
+  CacheFixture fixture(Tile(0, -288, 288, 432), Path::kHostRenderTargets);
+  fixture.tile.SetColor(0, 0, ColorRenderTargetFormat::k_16_16_16_16);
+  REQUIRE(fixture.Draw(0xF));
+  CHECK(fixture.cache.GetLastUpdateWindowOffsetTiles() == -1152);
+  RenderTargetKey color = fixture.Owner(0, 18, 64);
+  CHECK(color.base_tiles == 1792);
+  CHECK(color.next_period);
+  CHECK(fixture.Owners(1152, 14, 64).empty());
+}
+
+REX_TEST_CASE("A different window offset in the bases places an interlock barrier",
+              "[gpu][window_offset]") {
+  for (bool window_offset_in_edram_base : {false, true}) {
+    INFO("window offset in EDRAM base " << window_offset_in_edram_base);
+    // Row 1 from 32 tiles back, and 32 tiles left of row 0, with one key and range.
+    CacheFixture fixture(Tile(0, -8, 8, 16), Path::kPixelShaderInterlock,
+                         window_offset_in_edram_base);
+    fixture.tile.SetColor(0, 64, ColorRenderTargetFormat::k_8_8_8_8);
+    auto set_offset = [&](bool x) {
+      reg::PA_SC_WINDOW_OFFSET window_offset{};
+      if (x) {
+        window_offset.window_x_offset = -1280;
+        fixture.tile.SetScissor(1280, 0, 2560, 8);
+      } else {
+        window_offset.window_y_offset = -8;
+        fixture.tile.SetScissor(0, 8, 1280, 16);
+      }
+      Write(*fixture.tile.regs, window_offset);
+    };
+    REQUIRE(fixture.Draw(0xF));
+    CHECK(fixture.cache.GetLastUpdateWindowOffsetTiles() ==
+          (window_offset_in_edram_base ? -32 : 0));
+    CHECK(fixture.cache.barriers == 0);
+    set_offset(true);
+    REQUIRE(fixture.Draw(0xF));
+    CHECK(fixture.cache.GetLastUpdateWindowOffsetTiles() ==
+          (window_offset_in_edram_base ? -32 : 0));
+    CHECK(fixture.cache.barriers == (window_offset_in_edram_base ? 1 : 0));
+    REQUIRE(fixture.Draw(0xF));
+    CHECK(fixture.cache.barriers == (window_offset_in_edram_base ? 1 : 0));
+    set_offset(false);
+    REQUIRE(fixture.Draw(0xF));
+    CHECK(fixture.cache.barriers == (window_offset_in_edram_base ? 2 : 0));
+    // Not after a full barrier.
+    fixture.cache.PixelShaderInterlockFullEDRAMBarrierPlaced();
+    set_offset(true);
+    REQUIRE(fixture.Draw(0xF));
+    CHECK(fixture.cache.barriers == (window_offset_in_edram_base ? 2 : 0));
+  }
+}
+
+REX_TEST_CASE("Interlock ranges with the window offset in the bases run past the period",
+              "[gpu][window_offset]") {
+  // The third tile, 960 tiles from the moved base 1920 tiles in, at the guest base 0.
+  CacheFixture fixture(Tile(0, -480, 480, 720), Path::kPixelShaderInterlock);
+  REQUIRE(fixture.Draw(0xF));
+  CHECK(fixture.cache.GetLastUpdateWindowOffsetTiles() == -1920);
+  CHECK(fixture.cache.barriers == 0);
+  // One row of the tile at the guest base 900, under another key, overlaps it.
+  fixture.tile.SetColor(0, 900, ColorRenderTargetFormat::k_8_8_8_8);
+  fixture.tile.SetScissor(0, 480, 1280, 488);
+  REQUIRE(fixture.Draw(0xF));
+  CHECK(fixture.cache.GetLastUpdateWindowOffsetTiles() == -1920);
+  CHECK(fixture.cache.barriers == 1);
 }

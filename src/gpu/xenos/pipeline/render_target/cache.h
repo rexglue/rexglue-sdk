@@ -162,6 +162,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   bool IsDrawDepthFloat24Converted() const { return last_update_depth_float24_converted_; }
 
+  /** Whether updates may put window offsets in the EDRAM bases. */
+  bool IsWindowOffsetInEDRAMBase() const { return window_offset_in_edram_base_; }
+  /**
+   * Returns the window offset in tiles the last update put in the EDRAM bases, from
+   * draw_state::GetWindowOffsetTiles, or 0 when the draw keeps it in the viewport and the scissor.
+   */
+  i32 GetLastUpdateWindowOffsetTiles() const { return last_update_window_offset_tiles_; }
+
  protected:
   RenderTargetCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
                     IPhysicalMemory& memory, u32 draw_resolution_scale_x,
@@ -177,6 +185,12 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
 
   const xenos::RegisterFile& GetRegisterFile() const { return register_file_; }
   const XenosSettings& GetXenosSettings() const { return settings_; }
+
+  /**
+   * Lets updates put whole tile window offsets in the EDRAM bases, for a backend that draws with
+   * GetLastUpdateWindowOffsetTiles.
+   */
+  void SetWindowOffsetInEDRAMBase(bool enabled) { window_offset_in_edram_base_ = enabled; }
 
   virtual bool IsGammaFormatHostStorageSeparate() const = 0;
 
@@ -645,6 +659,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     return xenos::GetStorageColorFormat(format);
   }
 
+  /**
+   * Returns draw_state::GetWindowOffsetTiles for the draw. After a draw keeps its offset in the
+   * viewport, later draws with the same offset, surface pitch and MSAA do too, until a frame passes
+   * without one.
+   */
+  i32 GetWindowOffsetTiles(xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                           u32 normalized_color_mask);
+
   RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
   /**
    * Gives a missing key the render target of the same size and format that has been unused the
@@ -757,6 +779,22 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   std::vector<Transfer> last_update_transfers_[1 + xenos::kMaxColorRenderTargets];
   /** See IsDrawDepthFloat24Converted. */
   bool last_update_depth_float24_converted_ = false;
+
+  bool window_offset_in_edram_base_ = false;
+  i32 last_update_window_offset_tiles_ = 0;
+  /**
+   * PA_SC_WINDOW_OFFSET of the last interlock draw with the offset in the EDRAM bases, 0 for one
+   * with it in the viewport, UINT32_MAX after a full barrier. Bits 15 and 31 are unused.
+   */
+  u32 interlock_last_window_offset_ = UINT32_MAX;
+  /** A tile with its window offset kept in the viewport, and the last frame drawing it. */
+  struct WindowOffsetKeptInViewport {
+    u32 window_offset;
+    u32 surface_pitch;
+    xenos::MSAASamples msaa_samples;
+    u64 frame;
+  };
+  std::vector<WindowOffsetKeptInViewport> window_offsets_kept_in_viewport_;
 };
 
 }  // namespace rex::gpu
