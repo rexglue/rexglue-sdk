@@ -223,6 +223,11 @@ class XenosSettings : public SettingOwner {
               "restore the host pixel's place within the guest texel for fetches at that position "
               "from scaled resolves the size of the scissor. Vulkan only",
               kRequiresRestart);
+  REX_SETTING(bool, resolution_scale_param_gen_texel_fraction, false,
+              "With draw resolution scaling, keep a fraction of a guest texel added to the "
+              "PsParamGen position within the host texel in fetches mapping the host pixels to the "
+              "host texels one to one, instead of scaling it to host texels. Vulkan only",
+              kRequiresRestart);
   REX_SETTING(bool, texture_packed_mip_2x1_along_x, false,
               "Place the packed mip tail levels of 2x1 textures along X like square textures, "
               "instead of along Y as XGraphics does",

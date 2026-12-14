@@ -515,6 +515,18 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     return resolution_scale_param_gen_guest_pixel_;
   }
 
+  /**
+   * Keeps a fraction of a guest texel added to the PsParamGen position at the host pixel within the
+   * host texel, for 2D fetches at coordinates only from the position that step by one host texel
+   * per host pixel at resolution scale.
+   */
+  void SetResolutionScaleParamGenTexelFraction(bool enabled) {
+    resolution_scale_param_gen_texel_fraction_ = enabled;
+  }
+  bool IsResolutionScaleParamGenTexelFraction() const {
+    return resolution_scale_param_gen_texel_fraction_;
+  }
+
   static constexpr u32 GetSharedMemoryStorageBufferCountLog2(u32 max_storage_buffer_range) {
     if (max_storage_buffer_range >= 512 * 1024 * 1024) {
       return 0;
@@ -1542,6 +1554,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool register_gradient_aniso_ = false;
   /** Set by SetResolutionScaleParamGenGuestPixel. */
   bool resolution_scale_param_gen_guest_pixel_ = false;
+  /** Set by SetResolutionScaleParamGenTexelFraction. */
+  bool resolution_scale_param_gen_texel_fraction_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */
   bool alu_result_rounding_sensitive_ = false;
   spv::Id var_main_memexport_address_;

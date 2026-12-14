@@ -50,6 +50,8 @@ struct SPIRVTranslateOptions {
   rex::u32 draw_resolution_scale = 1;
   /** Gives pixel shaders rounding the PsParamGen position the guest pixel's position. */
   bool resolution_scale_param_gen_guest_pixel = false;
+  /** Keeps texel fractions added to the PsParamGen position within the host texel. */
+  bool resolution_scale_param_gen_texel_fraction = false;
 };
 
 /** A translator, an analyzed shader and its translation, built once and translated many times. */
@@ -114,6 +116,8 @@ class PreparedSPIRV {
     translator.SetMemExportConsoleConversion(options.memexport_console_conversion);
     translator.SetRegisterGradientAniso(options.register_gradient_aniso);
     translator.SetResolutionScaleParamGenGuestPixel(options.resolution_scale_param_gen_guest_pixel);
+    translator.SetResolutionScaleParamGenTexelFraction(
+        options.resolution_scale_param_gen_texel_fraction);
   }
 
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(

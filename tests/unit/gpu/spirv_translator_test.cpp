@@ -2722,3 +2722,57 @@ REX_TEST_CASE("Only fetches at the guest pixel position read textures_scissor_si
                              "textures_scissor_sized")
           .empty());
 }
+
+namespace {
+
+/** Counts the instructions of the opcode. */
+size_t CountOps(const std::vector<u32>& words, spv::Op op) {
+  size_t count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    count += static_cast<spv::Op>(words[i] & 0xFFFF) == op;
+  }
+  return count;
+}
+
+}  // namespace
+
+REX_TEST_CASE(
+    "resolution_scale_param_gen_texel_fraction keeps a fetch at the host pixel position "
+    "within the host texel",
+    "[gpu][texture]") {
+  // The OpDPdxCoarse and OpDPdyCoarse counts with the setting off and on.
+  const auto derivatives = [](const std::vector<u32>& ucode,
+                              rex::test::SPIRVTranslateOptions options) {
+    std::array<size_t, 4> counts;
+    for (u32 i = 0; i < 2; ++i) {
+      options.resolution_scale_param_gen_texel_fraction = i != 0;
+      const std::vector<u32> words = rex::test::TranslateSPIRV(ucode, options);
+      counts[size_t{i} * 2] = CountOps(words, spv::OpDPdxCoarse);
+      counts[size_t{i} * 2 + 1] = CountOps(words, spv::OpDPdyCoarse);
+    }
+    return counts;
+  };
+  // tfetch2D r3, r1, tf0 at the unrounded position, whether X and Y step by one host texel per
+  // host pixel.
+  const std::vector<u32> ucode = corpus::AssembleExecs({
+      corpus::TextureFetch2D(3, 1, 0),
+      corpus::Export(kColor0, 3),
+  });
+  const std::array<size_t, 4> at_position = derivatives(ucode, ParamGenOptions(2));
+  CHECK(at_position[2] == at_position[0] + 2);
+  CHECK(at_position[3] == at_position[1] + 2);
+  // Not at an interpolant, the guest pixel position, or without resolution scale.
+  const std::array<size_t, 4> at_interpolant =
+      derivatives(BuildRoundedPositionFetchUcode(0), ParamGenOptions(2));
+  CHECK(at_interpolant[2] == at_interpolant[0]);
+  CHECK(at_interpolant[3] == at_interpolant[1]);
+  rex::test::SPIRVTranslateOptions guest_pixel = ParamGenOptions(2);
+  guest_pixel.resolution_scale_param_gen_guest_pixel = true;
+  const std::array<size_t, 4> at_guest_pixel =
+      derivatives(BuildRoundedPositionFetchUcode(1), guest_pixel);
+  CHECK(at_guest_pixel[2] == at_guest_pixel[0]);
+  CHECK(at_guest_pixel[3] == at_guest_pixel[1]);
+  const std::array<size_t, 4> unscaled = derivatives(ucode, ParamGenOptions(1));
+  CHECK(unscaled[2] == unscaled[0]);
+  CHECK(unscaled[3] == unscaled[1]);
+}
