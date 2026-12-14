@@ -100,7 +100,9 @@ constexpr rex::u32 kCopyDestBase = 0x200000;
 
 rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, rex::u32 x0,
                                              rex::u32 dest_base,
-                                             reg::RB_COPY_CONTROL copy_control = {}) {
+                                             reg::RB_COPY_CONTROL copy_control = {},
+                                             rex::u32 scale = 1,
+                                             bool whole_guest_pixels_covered = false) {
   XenosOwner settings;
   rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
   const std::array<float, 6> vertices{float(x0), 0.0f, float(x0 + 32), 0.0f, float(x0 + 32), 32.0f};
@@ -139,7 +141,8 @@ rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, r
   Write(*regs, copy_control);
 
   rex::gpu::draw_state::ResolveRequest info;
-  REQUIRE(rex::gpu::draw_state::GetResolveInfo(settings, *regs, memory, 1, 1, false, false, info));
+  REQUIRE(rex::gpu::draw_state::GetResolveInfo(settings, *regs, memory, scale, scale, false, false,
+                                               info, whole_guest_pixels_covered));
   return info;
 }
 
@@ -1517,4 +1520,16 @@ REX_TEST_CASE("A null copy command ignores a destination format it does not writ
       Resolve(rex::xenos::TextureFormat::k_DXT1, 0, kCopyDestBase, copy_control);
   CHECK(info.rb_copy_control.depth_clear_enable == 1);
   CHECK(info.copy_dest_extent_length == 0);
+}
+
+REX_TEST_CASE("Resolves skip the half pixel offset fill when draws cover whole guest pixels",
+              "[gpu]") {
+  using rex::xenos::TextureFormat;
+  for (rex::u32 scale = 1; scale <= 3; ++scale) {
+    CAPTURE(scale);
+    const auto filled = Resolve(TextureFormat::k_8_8_8_8, 0, kCopyDestBase, {}, scale, false);
+    CHECK(filled.color_edram_info.fill_half_pixel_offset == (scale > 1 ? 1u : 0u));
+    const auto covered = Resolve(TextureFormat::k_8_8_8_8, 0, kCopyDestBase, {}, scale, true);
+    CHECK(covered.color_edram_info.fill_half_pixel_offset == 0u);
+  }
 }

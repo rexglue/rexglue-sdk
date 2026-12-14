@@ -1197,10 +1197,11 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
   bool draw_resolution_scaled = IsDrawResolutionScaled();
 
   draw_state::ResolveRequest resolve_info;
-  if (!draw_state::GetResolveInfo(GetXenosSettings(), GetRegisterFile(), memory,
-                                  GetDrawResolutionScaleX(), GetDrawResolutionScaleY(),
-                                  IsFixedRG16TruncatedToMinus1To1(),
-                                  IsFixedRGBA16TruncatedToMinus1To1(), resolve_info)) {
+  if (!draw_state::GetResolveInfo(
+          GetXenosSettings(), GetRegisterFile(), memory, GetDrawResolutionScaleX(),
+          GetDrawResolutionScaleY(), IsFixedRG16TruncatedToMinus1To1(),
+          IsFixedRGBA16TruncatedToMinus1To1(), resolve_info,
+          command_processor_.GetVulkanSettings().cover_whole_guest_pixels.Get())) {
     return false;
   }
 
