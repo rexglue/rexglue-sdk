@@ -181,3 +181,70 @@ REX_TEST_CASE_METHOD(Fixture, "XE_SWAP advances the counter when not vblank only
   constexpr rex::u32 kSwaps = 64;
   CHECK(CounterAdvanceAcrossSwaps(false, kSwaps) >= kSwaps);
 }
+
+REX_TEST_CASE_METHOD(Fixture, "A stop during WAIT_REG_MEM runs no later packet", "[gpu][pm4]") {
+  constexpr rex::u32 kStarted = 0x57A27ED0;
+  constexpr rex::u32 kAfter = 0xAF7E20D0;
+
+  auto& memory = rex::test::GetTestMemory();
+  rex::test::FakeTitleContext title(memory);
+  rex::test::FakeDriverContext context;
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+
+  const rex::u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  REQUIRE(block != 0);
+  const rex::u32 ring = memory.GetPhysicalAddress(block);
+  const rex::u32 indirect = ring + 0x1000;
+  const rex::u32 flag = ring + 0x2000;
+  const rex::u32 started = ring + 0x2004;
+  const rex::u32 after_wait = ring + 0x2008;
+  const rex::u32 after_indirect = ring + 0x200C;
+
+  // Waits for the flag in memory to become 1, which never happens.
+  const std::vector<rex::u32> indirect_packets = {
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_WAIT_REG_MEM, 5),
+      0x10 | 0x3,
+      flag,
+      1,
+      0xFFFFFFFF,
+      0x100,
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
+      after_wait,
+      kAfter,
+  };
+  for (rex::u32 i = 0; i < indirect_packets.size(); ++i) {
+    *memory.TranslatePhysical<be_u32*>(indirect + i * 4) = indirect_packets[i];
+  }
+  const std::vector<rex::u32> packets = {
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
+      started,
+      kStarted,
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_INDIRECT_BUFFER, 2),
+      indirect,
+      static_cast<rex::u32>(indirect_packets.size()),
+      rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
+      after_indirect,
+      kAfter,
+  };
+  for (rex::u32 i = 0; i < packets.size(); ++i) {
+    *memory.TranslatePhysical<be_u32*>(ring + i * 4) = packets[i];
+  }
+  driver.InitializeRingBuffer(ring, 9);
+  driver.WriteRegister(kWritePointerRegister, static_cast<rex::u32>(packets.size()));
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (GetNativeAcquire(memory, started) != kStarted &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE(GetNativeAcquire(memory, started) == kStarted);
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+  // Stops the command processor while it waits.
+  driver.DetachTitle();
+  CHECK(GetNative(memory, after_wait) != kAfter);
+  CHECK(GetNative(memory, after_indirect) != kAfter);
+  driver.Shutdown();
+}

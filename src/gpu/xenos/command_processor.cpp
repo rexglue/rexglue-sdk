@@ -770,7 +770,7 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
         PublishReadPointer(index);
       }
     }
-  } while (reader.GetReadCount());
+  } while (reader.GetReadCount() && worker_running_);
   primary_reader_ = nullptr;
 
   OnPrimaryBufferEnd();
@@ -794,7 +794,7 @@ void CommandProcessor::ExecuteIndirectBuffer(u32 ptr, u32 count) {
       REX_ASSERT_ALWAYS();
       break;
     }
-  } while (reader.GetReadCount());
+  } while (reader.GetReadCount() && worker_running_);
 }
 
 void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
@@ -811,7 +811,7 @@ void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
       REX_ASSERT_ALWAYS();
       break;
     }
-  } while (reader.GetReadCount());
+  } while (reader.GetReadCount() && worker_running_);
 }
 
 bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
@@ -1217,7 +1217,8 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
       }
       ReturnFromWait(is_memory, poll_reg_addr, attempts);
       if (!worker_running_) {
-        return false;
+        // The packets after the wait rely on what it waited for, so the loops end here.
+        return true;
       }
     }
   } while (!matched);
