@@ -1970,6 +1970,17 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
             component);
       };
       switch (shader_modification.vertex.host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+          store_register_component(0, 0, load_tess_coord_component(0));
+          store_register_component(0, 1, load_patch_control_point_index(0));
+          store_register_component(0, 2, load_patch_control_point_index(1));
+          break;
+        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+          // r0.y holds the patch vertex order, 0.0 is identity.
+          store_register_component(0, 0, load_tess_coord_component(0));
+          store_register_component(0, 1, const_float_0);
+          store_register_component(0, 2, load_patch_control_point_index(0));
+          break;
         case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
           store_register_component(0, 0, load_tess_coord_component(2));
           store_register_component(0, 1, load_tess_coord_component(1));
