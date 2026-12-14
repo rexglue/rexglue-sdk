@@ -884,14 +884,27 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
   if (base_page == 0 && mip_page == 0) {
     return;
   }
+  u32 pitch = fetch.pitch;
   if (fetch.dimension == xenos::DataDimension::k1D) {
     bool is_invalid_1d = false;
     if (width_minus_1 >= xenos::kTexture2DCubeMaxWidthHeight) {
-      REXGPU_ERROR(
-          "1D texture is too wide ({}) and is ignored. Report the title to ReXGlue "
-          "developers",
-          width_minus_1 + 1);
-      is_invalid_1d = true;
+      // Rows of kTexture2DCubeMaxWidthHeight texels hold the base level, without mips.
+      if (IsWide1DTextureSupported() && base_page != 0 &&
+          xenos::FormatInfo::Get(fetch.format)->block_height == 1) {
+        u32 row_count = std::min((width_minus_1 >> xenos::kTexture2DCubeMaxWidthHeightLog2) + 1,
+                                 xenos::kTexture1DWideMaxRows);
+        width_minus_1 = xenos::kTexture2DCubeMaxWidthHeight - 1;
+        height_minus_1 = row_count - 1;
+        pitch = xenos::kTexture2DCubeMaxWidthHeight >> 5;
+        mip_page = 0;
+        mip_max_level = 0;
+      } else {
+        REXGPU_ERROR(
+            "1D texture is too wide ({}) and is ignored. Report the title to ReXGlue "
+            "developers",
+            width_minus_1 + 1);
+        is_invalid_1d = true;
+      }
     }
     REX_ASSERT(!fetch.tiled);
     if (fetch.tiled) {
@@ -922,7 +935,7 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
   key_out.width_minus_1 = width_minus_1;
   key_out.height_minus_1 = height_minus_1;
   key_out.depth_or_array_size_minus_1 = depth_or_array_size_minus_1;
-  key_out.pitch = fetch.pitch;
+  key_out.pitch = pitch;
   key_out.mip_max_level = mip_max_level;
   key_out.tiled = fetch.tiled;
   key_out.packed_mips = fetch.packed_mips;

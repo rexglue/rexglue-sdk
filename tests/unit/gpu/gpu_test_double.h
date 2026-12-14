@@ -206,6 +206,8 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   /** False stops binding_masks from growing, for benchmarks. */
   bool record_binding_masks = true;
   bool scaled_resolve_supported = false;
+  /** True keeps 1D textures wider than 8192 texels as rows of 8192 texels. */
+  bool wide_1d_texture_supported = false;
   /** The swizzle from the host format's components to the guest format's. */
   rex::u32 host_format_swizzle = rex::xenos::REXGPU_SWIZZLE_RGBA;
   /** Calls of CreateTexture, failed ones included. */
@@ -247,6 +249,7 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   bool IsScaledResolveSupportedForFormat(TextureKey) const override {
     return scaled_resolve_supported;
   }
+  bool IsWide1DTextureSupported() const override { return wide_1d_texture_supported; }
   rex::u32 GetHostFormatSwizzle(TextureKey) const override { return host_format_swizzle; }
   /** The largest guest limits, so no guest texture is reduced. */
   rex::u32 GetMaxHostTextureWidthHeight(rex::xenos::DataDimension) const override {

@@ -196,6 +196,8 @@ constexpr u32 kTexture1DMaxWidthLog2 = 24;
 constexpr u32 kTexture1DMaxWidth = 1 << kTexture1DMaxWidthLog2;
 constexpr u32 kTexture2DCubeMaxWidthHeightLog2 = 13;
 constexpr u32 kTexture2DCubeMaxWidthHeight = 1 << kTexture2DCubeMaxWidthHeightLog2;
+/** Most rows of kTexture2DCubeMaxWidthHeight texels a wider 1D texture is loaded into. */
+constexpr u32 kTexture1DWideMaxRows = 128;
 constexpr u32 kTexture2DMaxStackDepthLog2 = 6;
 constexpr u32 kTexture2DMaxStackDepth = 1 << kTexture2DMaxStackDepthLog2;
 constexpr u32 kTexture3DMaxWidthHeightLog2 = 11;

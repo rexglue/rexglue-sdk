@@ -442,6 +442,11 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    */
   virtual bool IsScaledResolveSupportedForFormat(TextureKey /*key*/) const { return false; }
   /**
+   * Reports whether the shaders fetch a 1D texture wider than kTexture2DCubeMaxWidthHeight from a
+   * 2D texture of rows of that many texels. Wider 1D textures are ignored otherwise.
+   */
+  virtual bool IsWide1DTextureSupported() const { return false; }
+  /**
    * Formats with fewer than 4 components replicate the last component into the missing ones (.xxxx,
    * .xyyy, .xyzz, .xyzw), and DXT3A and DXT5A use RRRR.
    *

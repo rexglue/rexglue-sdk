@@ -35,6 +35,7 @@ add_executable(
   gpu/texture_info_test.cpp
   gpu/texture_layout_test.cpp
   gpu/texture_cache_test.cpp
+  gpu/texture_wide_1d_test.cpp
   gpu/texture_host_extent_test.cpp
   gpu/texture_host_formats_test.cpp
   gpu/texture_upload_blit_test.cpp
