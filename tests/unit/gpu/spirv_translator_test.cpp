@@ -39,6 +39,7 @@
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "gpu/xenos/texture_tri_clamp.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
@@ -2398,6 +2399,9 @@ class SPIRVValueGraph {
       case spv::OpShiftRightLogical:
       case spv::OpBitwiseAnd:
       case spv::OpINotEqual:
+      case spv::OpIEqual:
+      case spv::OpLogicalAnd:
+      case spv::OpVectorExtractDynamic:
       case spv::OpBitFieldSExtract:
       case spv::OpBitFieldUExtract:
       case spv::OpPhi:
@@ -3331,4 +3335,177 @@ REX_TEST_CASE("resolution_scale_param_gen_texel_fraction keeps guest texels with
   const std::vector<u32> words = rex::test::TranslateSPIRV(ucode, options);
   CHECK(CountOps(words, spv::OpDPdxCoarse) == CountOps(plain, spv::OpDPdxCoarse));
   CHECK(CountOps(words, spv::OpDPdyCoarse) == CountOps(plain, spv::OpDPdyCoarse));
+}
+
+namespace {
+
+/** A tfetch r1, r0, tf0 exported to oC0 or the position, with the mip filter and LOD source. */
+struct TriClampUcodeOptions {
+  rex::xenos::ShaderType type = rex::xenos::ShaderType::kPixel;
+  rex::xenos::FetchOpDimension dimension = rex::xenos::FetchOpDimension::k2D;
+  rex::xenos::TextureFilter mip_filter = rex::xenos::TextureFilter::kUseFetchConst;
+  bool use_computed_lod = false;
+  bool use_register_gradients = false;
+};
+
+std::vector<u32> BuildTriClampUcode(const TriClampUcodeOptions& options) {
+  namespace detail = rex::test::ucode_corpus_detail;
+  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+  fetch.words[1] = (fetch.words[1] & ~(u32{0b11} << 16) & ~(u32{1} << 28)) |
+                   (std::to_underlying(options.mip_filter) << 16) |
+                   (u32{options.use_computed_lod} << 28);
+  fetch.words[2] = (fetch.words[2] & ~(u32{0b11} << 14)) | u32{options.use_register_gradients} |
+                   (std::to_underlying(options.dimension) << 14);
+  const auto export_register = options.type == rex::xenos::ShaderType::kVertex
+                                   ? rex::xenos::ucode::ExportRegister::kVSPosition
+                                   : rex::xenos::ucode::ExportRegister::kPSColor0;
+  return detail::AssembleExecs({fetch, detail::Export(std::to_underlying(export_register), 1)});
+}
+
+std::vector<u32> TranslateTriClamp(const TriClampUcodeOptions& options, bool tri_clamp,
+                                   bool register_gradient_aniso = false) {
+  rex::test::SPIRVTranslateOptions translate_options;
+  translate_options.type = options.type;
+  translate_options.texture_tri_clamp = tri_clamp;
+  translate_options.register_gradient_aniso = register_gradient_aniso;
+  return rex::test::TranslateSPIRV(BuildTriClampUcode(options), translate_options);
+}
+
+/** tri_clamp, bits 3:4 of word 5. */
+std::set<u32> TriClampFields(const SPIRVValueGraph& graph) {
+  return graph.BitFieldExtracts(spv::OpBitFieldUExtract, 3, 2);
+}
+
+/** The fetch constant's mip filter, bits 23:24 of word 3. */
+std::set<u32> MipFilterFields(const SPIRVValueGraph& graph) {
+  return graph.BitFieldExtracts(spv::OpBitFieldUExtract, 23, 2);
+}
+
+/** The constituents, as bits, of every vector OpVectorExtractDynamic indexes by a value. */
+std::vector<std::vector<u32>> DynamicallyIndexedConstants(const std::vector<u32>& words,
+                                                          const std::set<u32>& indices) {
+  constexpr u32 kOpConstantComposite = 44;
+  const SPIRVValueGraph graph(words);
+  std::unordered_map<u32, std::vector<u32>> composites;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if ((words[i] & 0xFFFF) == kOpConstantComposite) {
+      std::vector<u32>& constituents = composites[words[i + 2]];
+      for (size_t j = i + 3; j < i + (words[i] >> 16); ++j) {
+        constituents.push_back(graph.ConstantBits(words[j]).value_or(UINT32_MAX));
+      }
+    }
+  }
+  std::vector<std::vector<u32>> vectors;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpVectorExtractDynamic &&
+        indices.contains(words[i + 4])) {
+      const auto it = composites.find(words[i + 3]);
+      vectors.push_back(it != composites.end() ? it->second : std::vector<u32>());
+    }
+  }
+  return vectors;
+}
+
+std::vector<u32> FloatBits(const std::array<f32, 4>& values) {
+  std::vector<u32> bits;
+  bits.reserve(values.size());
+  for (f32 value : values) {
+    bits.push_back(std::bit_cast<u32>(value));
+  }
+  return bits;
+}
+
+}  // namespace
+
+REX_TEST_CASE("texture_tri_clamp is off by default", "[gpu][texture]") {
+  XenosOwner settings;
+  CHECK_FALSE(settings.texture_tri_clamp.Get());
+  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
+                                             true, false);
+  CHECK_FALSE(translator.IsTextureTriClamp());
+}
+
+REX_TEST_CASE("texture_tri_clamp remaps an explicit LOD by the tri_clamp of word 5",
+              "[gpu][texture]") {
+  // An explicit LOD in a pixel shader, and a vertex shader's computed LOD of zero gradients.
+  TriClampUcodeOptions pixel;
+  TriClampUcodeOptions vertex;
+  vertex.type = rex::xenos::ShaderType::kVertex;
+  vertex.use_computed_lod = true;
+  for (const TriClampUcodeOptions& options : {pixel, vertex}) {
+    CAPTURE(std::to_underlying(options.type));
+    const std::vector<u32> host = TranslateTriClamp(options, false);
+    const std::vector<u32> words = TranslateTriClamp(options, true);
+    const SPIRVValueGraph host_graph(host);
+    const SPIRVValueGraph graph(words);
+    CHECK(TriClampFields(host_graph).empty());
+    CHECK(MipFilterFields(host_graph).empty());
+    const std::set<u32> tri_clamp = TriClampFields(graph);
+    const std::set<u32> mip_filter = MipFilterFields(graph);
+    REQUIRE(tri_clamp.size() == 1);
+    REQUIRE(mip_filter.size() == 1);
+    // The scale and offset of the fraction, by the tri_clamp.
+    const std::vector<std::vector<u32>> remaps = DynamicallyIndexedConstants(words, tri_clamp);
+    REQUIRE(remaps.size() == 2);
+    CHECK(remaps[0] == FloatBits(rex::gpu::kTextureTriClampScales));
+    CHECK(remaps[1] == FloatBits(rex::gpu::kTextureTriClampOffsets));
+    const std::vector<std::pair<u32, u32>> samples = SampleCoordinatesAndLODs(words);
+    REQUIRE(!samples.empty());
+    for (const auto& [coordinates, lod] : samples) {
+      CHECK(graph.DependsOn(lod, tri_clamp));
+      CHECK(graph.DependsOn(lod, mip_filter));
+    }
+    const std::vector<std::pair<u32, u32>> host_samples = SampleCoordinatesAndLODs(host);
+    CHECK(host_samples.size() == samples.size());
+  }
+}
+
+REX_TEST_CASE("A linear mip filter of the instruction takes no mip filter from word 3",
+              "[gpu][texture]") {
+  TriClampUcodeOptions options;
+  options.mip_filter = rex::xenos::TextureFilter::kLinear;
+  const std::vector<u32> words = TranslateTriClamp(options, true);
+  const SPIRVValueGraph graph(words);
+  const std::set<u32> tri_clamp = TriClampFields(graph);
+  REQUIRE(tri_clamp.size() == 1);
+  CHECK(MipFilterFields(graph).empty());
+  const std::vector<std::pair<u32, u32>> samples = SampleCoordinatesAndLODs(words);
+  REQUIRE(!samples.empty());
+  for (const auto& [coordinates, lod] : samples) {
+    CHECK(graph.DependsOn(lod, tri_clamp));
+  }
+}
+
+REX_TEST_CASE("texture_tri_clamp leaves fetches whose mip filter is point or base map",
+              "[gpu][texture]") {
+  for (const auto mip_filter :
+       {rex::xenos::TextureFilter::kPoint, rex::xenos::TextureFilter::kBaseMap}) {
+    for (const bool use_computed_lod : {false, true}) {
+      CAPTURE(std::to_underlying(mip_filter), use_computed_lod);
+      TriClampUcodeOptions options;
+      options.mip_filter = mip_filter;
+      options.use_computed_lod = use_computed_lod;
+      CHECK(TranslateTriClamp(options, true) == TranslateTriClamp(options, false));
+    }
+  }
+}
+
+REX_TEST_CASE("texture_tri_clamp remaps the LOD of the register gradient anisotropic taps",
+              "[gpu][texture]") {
+  TriClampUcodeOptions options;
+  options.use_computed_lod = true;
+  options.use_register_gradients = true;
+  const std::vector<u32> host = TranslateTriClamp(options, false, true);
+  const std::vector<u32> words = TranslateTriClamp(options, true, true);
+  CHECK(TriClampFields(SPIRVValueGraph(host)).empty());
+  const SPIRVValueGraph graph(words);
+  const std::set<u32> tri_clamp = TriClampFields(graph);
+  REQUIRE(tri_clamp.size() == 1);
+  const std::vector<std::pair<u32, u32>> samples = SampleCoordinatesAndLODs(words);
+  REQUIRE(!samples.empty());
+  for (const auto& [coordinates, lod] : samples) {
+    CHECK(graph.DependsOn(lod, tri_clamp));
+    // The taps along the major axis keep their coordinates.
+    CHECK_FALSE(graph.DependsOn(coordinates, tri_clamp));
+  }
 }

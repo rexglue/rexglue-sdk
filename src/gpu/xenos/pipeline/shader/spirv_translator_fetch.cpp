@@ -26,6 +26,7 @@
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/texture_register_gradient_aniso.h"
 #include "gpu/xenos/texture_resolution_scale.h"
+#include "gpu/xenos/texture_tri_clamp.h"
 #include <rex/bit.h>
 
 namespace rex::gpu {
@@ -1600,6 +1601,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             builder_->createUnaryOp(spv::OpBitcast, type_int, fetch_constant_word_4);
 
         spv::Id lod = TextureFetchLOD(instr, fetch_constant_word_4_signed);
+        // The threshold of an explicit LOD or that of the anisotropic taps.
+        const TextureTriClamp tri_clamp = !use_computed_lod || register_gradient_aniso
+                                              ? LoadTextureTriClamp(instr, fetch_constant_word_3)
+                                              : TextureTriClamp();
 
         spv::Id gradients_h = spv::NoResult, gradients_v = spv::NoResult;
         if (use_computed_lod) {
@@ -1877,7 +1882,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             use_computed_lod ? spv::ImageOperandsGradMask : spv::ImageOperandsLodMask;
         spv::Id sample_result_unsigned, sample_result_signed;
         if (!use_computed_lod) {
-          texture_parameters.lod = lod;
+          texture_parameters.lod =
+              tri_clamp.active != spv::NoResult ? TextureTriClampLOD(tri_clamp, lod) : lod;
         }
         if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
           REX_ASSERT(data_is_3d != spv::NoResult);
@@ -2344,7 +2350,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           spv::Builder::TextureParameters tap_parameters = texture_parameters;
           tap_parameters.gradX = spv::NoResult;
           tap_parameters.gradY = spv::NoResult;
-          tap_parameters.lod = tap_lod;
+          tap_parameters.lod =
+              tri_clamp.active != spv::NoResult ? TextureTriClampLOD(tri_clamp, tap_lod) : tap_lod;
 
           spv::Id var_tap_sums[2];
           for (u32 i = 0; i < 2; ++i) {
@@ -3058,6 +3065,70 @@ spv::Id SPIRVShaderTranslator::TextureFetchLOD(const ParsedTextureFetchInstructi
         spv::OpFAdd, type_float, lod, builder_->makeFloatConstant(instr.attributes.lod_bias));
   }
   return lod;
+}
+
+SPIRVShaderTranslator::TextureTriClamp SPIRVShaderTranslator::LoadTextureTriClamp(
+    const ParsedTextureFetchInstruction& instr, spv::Id fetch_constant_word_3) {
+  TextureTriClamp tri_clamp;
+  xenos::TextureFilter mip_filter = instr.attributes.mip_filter;
+  if (!texture_tri_clamp_ || (mip_filter != xenos::TextureFilter::kLinear &&
+                              mip_filter != xenos::TextureFilter::kUseFetchConst)) {
+    return tri_clamp;
+  }
+  u32 fetch_constant_word_5_index = 6 * instr.operands[1].storage_index + 5;
+  id_vector_temp_.clear();
+  id_vector_temp_.push_back(const_int_0_);
+  id_vector_temp_.push_back(builder_->makeIntConstant(int(fetch_constant_word_5_index >> 2)));
+  id_vector_temp_.push_back(builder_->makeIntConstant(int(fetch_constant_word_5_index & 3)));
+  spv::Id tri_clamp_value = builder_->createTriOp(
+      spv::OpBitFieldUExtract, type_uint,
+      builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
+                                                       uniform_fetch_constants_, id_vector_temp_),
+                           spv::NoPrecision),
+      builder_->makeUintConstant(kTextureTriClampShift),
+      builder_->makeUintConstant(kTextureTriClampBits));
+  tri_clamp.active =
+      builder_->createBinOp(spv::OpINotEqual, type_bool, tri_clamp_value, const_uint_0_);
+  if (mip_filter == xenos::TextureFilter::kUseFetchConst) {
+    tri_clamp.active = builder_->createBinOp(
+        spv::OpLogicalAnd, type_bool, tri_clamp.active,
+        builder_->createBinOp(
+            spv::OpIEqual, type_bool,
+            builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, fetch_constant_word_3,
+                                  builder_->makeUintConstant(kTextureMipFilterShift),
+                                  builder_->makeUintConstant(kTextureMipFilterBits)),
+            builder_->makeUintConstant(std::to_underlying(xenos::TextureFilter::kLinear))));
+  }
+  auto select_value = [&](const std::array<f32, 4>& values) {
+    id_vector_temp_.clear();
+    for (f32 value : values) {
+      id_vector_temp_.push_back(builder_->makeFloatConstant(value));
+    }
+    return builder_->createVectorExtractDynamic(
+        builder_->makeCompositeConstant(type_float4, id_vector_temp_), type_float, tri_clamp_value);
+  };
+  tri_clamp.scale = select_value(kTextureTriClampScales);
+  tri_clamp.offset = select_value(kTextureTriClampOffsets);
+  return tri_clamp;
+}
+
+spv::Id SPIRVShaderTranslator::TextureTriClampLOD(const TextureTriClamp& tri_clamp, spv::Id lod) {
+  REX_ASSERT(tri_clamp.active != spv::NoResult);
+  spv::Id level =
+      builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450Floor, lod);
+  spv::Id weight = builder_->CreateTriBuiltinCall(
+      type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp,
+      builder_->CreateNoContractionBinOp(
+          spv::OpFSub, type_float,
+          builder_->CreateNoContractionBinOp(
+              spv::OpFMul, type_float,
+              builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, lod, level),
+              tri_clamp.scale),
+          tri_clamp.offset),
+      const_float_0, const_float_1);
+  return builder_->createTriOp(
+      spv::OpSelect, type_float, tri_clamp.active,
+      builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, level, weight), lod);
 }
 
 void SPIRVShaderTranslator::TextureBorderColorFrac(const ParsedTextureFetchInstruction& instr,

@@ -232,6 +232,11 @@ class XenosSettings : public SettingOwner {
               "Fetch point sampled normalized 2D textures at the center of the texel the "
               "coordinates fall in, instead of with a 1.5/1024 texel rounding offset. Vulkan only",
               kRequiresRestart);
+  REX_SETTING(bool, texture_tri_clamp, false,
+              "Apply the trilinear threshold of the fetch constant (tri_clamp) to linear mip "
+              "filtered texture fetches: within 1/6, 1/4 or 3/8 of a level only that level is "
+              "sampled, and the levels are blended only between those ranges. Vulkan only",
+              kRequiresRestart);
   REX_SETTING(bool, resolution_scale_mips, false,
               "With draw resolution scaling, generate the mips of a scaled texture from its base "
               "where the title did not resolve them, instead of loading unresolved memory");

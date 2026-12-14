@@ -593,6 +593,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void SetTexturePointSnap(bool enabled) { texture_point_snap_ = enabled; }
   bool IsTexturePointSnap() const { return texture_point_snap_; }
   /**
+   * Applies the trilinear threshold of the fetch constant's tri_clamp, as GetTriClampLOD in
+   * gpu/xenos/texture_tri_clamp.h, to tfetch instructions whose mip filter may be linear.
+   */
+  void SetTextureTriClamp(bool enabled) { texture_tri_clamp_ = enabled; }
+  bool IsTextureTriClamp() const { return texture_tri_clamp_; }
+  /**
    * With draw resolution scaling, fetches of resolution scaled textures take their offsets in host
    * texels and getWeights its weights between host texels, as GetTextureResolutionScaleAxes. On by
    * default.
@@ -1276,6 +1282,24 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                       u32 result_components, spv::Id (&result)[4]);
   spv::Id TextureFetchLOD(const ParsedTextureFetchInstruction& instr,
                           spv::Id fetch_constant_word_4_signed);
+  /** The trilinear threshold of a fetch, as GetTextureFetchTriClamp. */
+  struct TextureTriClamp {
+    /** Bool ID, true with a linear mip filter and a nonzero tri_clamp. */
+    spv::Id active = spv::NoResult;
+    /** Float IDs of the scale and offset of the fraction in GetTriClampLOD. */
+    spv::Id scale = spv::NoResult;
+    spv::Id offset = spv::NoResult;
+  };
+  /**
+   * Loads the tri_clamp of the fetch constant with SetTextureTriClamp, leaving it inactive without
+   * the setting or when the instruction's mip filter is neither linear nor the fetch constant's.
+   *
+   * @param fetch_constant_word_3 Word 3 of the fetch constant as an unsigned integer ID.
+   */
+  TextureTriClamp LoadTextureTriClamp(const ParsedTextureFetchInstruction& instr,
+                                      spv::Id fetch_constant_word_3);
+  /** Returns the float ID of the LOD with the threshold where it is active, as GetTriClampLOD. */
+  spv::Id TextureTriClampLOD(const TextureTriClamp& tri_clamp, spv::Id lod);
   /**
    * Computes getBCF from the coordinates, filters, clamp modes and size, like
    * GetTextureBorderColorFrac in gpu/xenos/texture_border_color_frac.h.
@@ -1697,6 +1721,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool texture_fixed_guest_values_ = false;
   /** Set by SetTexturePointSnap. */
   bool texture_point_snap_ = false;
+  /** Set by SetTextureTriClamp. */
+  bool texture_tri_clamp_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */
   bool alu_result_rounding_sensitive_ = false;
   spv::Id var_main_memexport_address_;
