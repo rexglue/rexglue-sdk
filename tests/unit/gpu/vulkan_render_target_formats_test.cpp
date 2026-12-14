@@ -26,9 +26,9 @@ REX_TEST_CASE("Vulkan color render targets keep the guest channel widths", "[gpu
   CHECK(GetColorRenderTargetVulkanFormat(ColorRenderTargetFormat::k_8_8_8_8_GAMMA, options) ==
         VK_FORMAT_R8G8B8A8_UNORM);
   CHECK(GetColorRenderTargetVulkanFormat(ColorRenderTargetFormat::k_2_10_10_10, options) ==
-        VK_FORMAT_A8B8G8R8_UNORM_PACK32);
+        VK_FORMAT_A2B10G10R10_UNORM_PACK32);
   CHECK(GetColorRenderTargetVulkanFormat(ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10,
-                                         options) == VK_FORMAT_A8B8G8R8_UNORM_PACK32);
+                                         options) == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
   CHECK(GetColorRenderTargetVulkanFormat(ColorRenderTargetFormat::k_2_10_10_10_FLOAT, options) ==
         VK_FORMAT_R16G16B16A16_SFLOAT);
   CHECK(GetColorRenderTargetVulkanFormat(ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16,
