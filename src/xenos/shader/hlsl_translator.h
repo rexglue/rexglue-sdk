@@ -179,6 +179,8 @@ class HlslShaderTranslator final : public ShaderTranslator {
     u32 rule = 0;
     /** The index of the coordinate in the array of the rule. */
     u32 index = 0;
+    /** The descriptor index of the texture the fetch read. */
+    std::string texture;
     /** The condition the fetch ran under. A compare under the same condition can use the tap. */
     ExecCondition condition;
   };
@@ -282,7 +284,6 @@ class HlslShaderTranslator final : public ShaderTranslator {
   [[nodiscard]] std::string AddressFrom(const std::string& value, bool add_half) const;
 
   // Compare fetch rules, in hlsl_translator_fetch.cpp.
-  [[nodiscard]] const xenos::ShaderConstant* FindSamplerConstant(u32 fetch_constant) const;
   /** Forgets the fetches that wrote components of a register, given as a mask. */
   void ForgetCompareTaps(u32 register_index, u32 component_mask);
   void ForgetAllCompareTaps();
@@ -338,6 +339,8 @@ class HlslShaderTranslator final : public ShaderTranslator {
   bool exec_is_predicated_ = false;
   /** For each literal rule, whether it applies to this shader. */
   std::vector<bool> literal_rule_active_;
+  /** For each compare rule, whether it applies to this shader. */
+  std::vector<bool> compare_rule_active_;
   /** For each literal rule, the literal components it rewrote, as register times four plus index.
    */
   std::vector<std::set<u32>> literal_rewritten_;

@@ -573,8 +573,8 @@ struct RuleCount {
   std::string name;
   /** The table and position of the rule in the file, for an error. */
   std::string position;
-  /** The sampler the rule names, or empty. */
-  std::string sampler;
+  /** The container hashes the rule lists. */
+  std::vector<u64> listed;
   /** The rule has `allow_unused` set. */
   bool allow_unused = false;
   u32 shaders = 0;
@@ -603,8 +603,8 @@ struct HlslSummary {
   std::vector<RuleCount> compare_fetch;
   /** One entry for each `literal_rule` of the layout. */
   std::vector<RuleCount> literal_rules;
-  /** The sampler names of every shader the run parsed. */
-  std::set<std::string> samplers;
+  /** The hashes of every shader the run parsed. */
+  std::set<u64> hashes;
 
   [[nodiscard]] u32 CountUnusedRules() const {
     u32 unused = 0;
@@ -616,22 +616,20 @@ struct HlslSummary {
     return unused;
   }
 
-  /** The rules that name a sampler no shader of the run has, as lines of an error. */
-  [[nodiscard]] std::vector<std::string> GetUnknownSamplers() const {
-    std::string found;
-    for (const std::string& name : samplers) {
-      found += (found.empty() ? "" : ", ") + name;
-    }
-    if (found.empty()) {
-      found = "none";
-    }
+  /** The listed hashes of rules without `allow_unused` that no shader of the run has, as lines of
+   * an error. */
+  [[nodiscard]] std::vector<std::string> GetUnknownShaders() const {
     std::vector<std::string> lines;
     for (const auto* group : {&compare_fetch, &literal_rules}) {
       for (const RuleCount& rule : *group) {
-        if (!rule.sampler.empty() && !samplers.count(rule.sampler)) {
-          lines.push_back(std::format(
-              "{}: the sampler '{}' is in no shader of the run; the samplers the run found are {}",
-              rule.position, rule.sampler, found));
+        if (rule.allow_unused) {
+          continue;
+        }
+        for (const u64 hash : rule.listed) {
+          if (!hashes.count(hash)) {
+            lines.push_back(std::format("{}: the shader {} is in no file of the run", rule.position,
+                                        FormatHash(hash)));
+          }
         }
       }
     }
@@ -723,29 +721,18 @@ void PrintHlslSummary(const HlslSummary& summary) {
     for (size_t i = 0; i < layout.compare_fetch.size(); ++i) {
       RuleCount& rule = hlsl_summary.compare_fetch.emplace_back();
       rule.position = std::format("[[compare_fetch]] number {}", i + 1);
-      rule.name = std::format("{} ({})", rule.position, layout.compare_fetch[i].sampler);
-      rule.sampler = layout.compare_fetch[i].sampler;
+      rule.name =
+          std::format("{} (register r{})", rule.position, layout.compare_fetch[i].register_index);
+      rule.listed = layout.compare_fetch[i].shaders;
       rule.allow_unused = layout.compare_fetch[i].allow_unused;
     }
     for (size_t i = 0; i < layout.literal_rules.size(); ++i) {
       const rex::xenos::LiteralRule& literal = layout.literal_rules[i];
       RuleCount& rule = hlsl_summary.literal_rules.emplace_back();
       rule.position = std::format("[[literal_rule]] number {}", i + 1);
-      std::string match;
-      if (literal.has_equals) {
-        match = std::format("equals 0x{:08X}", literal.equals);
-      } else {
-        match = "near";
-        for (size_t k = 0; k < literal.anchors.size(); ++k) {
-          match += std::format("{} {}", k ? "," : "", literal.anchors[k]);
-        }
-        match += std::format(" within {}", literal.within);
-      }
-      if (!literal.when_sampler.empty()) {
-        match += ", sampler " + literal.when_sampler;
-      }
-      rule.name = std::format("{} ({})", rule.position, match);
-      rule.sampler = literal.when_sampler;
+      rule.name = std::format("{} (register c{}, component {})", rule.position,
+                              literal.register_index, "xyzw"[literal.component & 3]);
+      rule.listed = literal.shaders;
       rule.allow_unused = literal.allow_unused;
     }
     std::error_code error;
@@ -814,11 +801,7 @@ void PrintHlslSummary(const HlslSummary& summary) {
     const ShaderContainer& container = *parsed;
     const std::string hash = FormatHash(container.GetHash());
     if (translates) {
-      for (const auto& constant : container.GetConstants()) {
-        if (constant.register_set == ConstantRegisterSet::kSampler) {
-          hlsl_summary.samplers.insert(std::string(constant.name));
-        }
-      }
+      hlsl_summary.hashes.insert(container.GetHash());
       rex::gpu::HlslShaderTranslator::RuleReport report;
       auto text = rex::gpu::HlslShaderTranslator::Translate(container, layout, &report);
       ++hlsl_summary.read;
@@ -967,7 +950,7 @@ void PrintHlslSummary(const HlslSummary& summary) {
                                       summary.failed + hlsl_summary.refused, files.size()));
   }
   if (translates) {
-    const std::vector<std::string> unknown = hlsl_summary.GetUnknownSamplers();
+    const std::vector<std::string> unknown = hlsl_summary.GetUnknownShaders();
     if (!unknown.empty()) {
       std::string text;
       for (const std::string& line : unknown) {
@@ -976,7 +959,7 @@ void PrintHlslSummary(const HlslSummary& summary) {
       Print(text);
       return rex::Err<void>(
           rex::ErrorCategory::kConfig,
-          std::format("{} layout rules name a sampler no shader has", unknown.size()));
+          std::format("{} listed shaders are in no file of the run", unknown.size()));
     }
   }
   if (const u32 unused = hlsl_summary.CountUnusedRules()) {

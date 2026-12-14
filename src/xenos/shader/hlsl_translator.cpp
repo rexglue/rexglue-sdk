@@ -106,6 +106,7 @@ HlslShaderTranslator::HlslShaderTranslator(const xenos::ShaderContainer& contain
   compare_tap_counts_.assign(layout.compare_fetch.size(), 0);
   report_.literal_rule.assign(layout.literal_rules.size(), 0);
   literal_rule_active_.assign(layout.literal_rules.size(), false);
+  compare_rule_active_.assign(layout.compare_fetch.size(), false);
   literal_rewritten_.resize(layout.literal_rules.size());
 }
 
@@ -388,34 +389,16 @@ bool HlslShaderTranslator::GetLiteralComponent(u32 register_index, u32 component
 }
 
 std::string HlslShaderTranslator::RewriteLiteral(u32 register_index, u32 component, u32 bits) {
-  const f32 value = std::bit_cast<f32>(bits);
   for (size_t i = 0; i < layout_.literal_rules.size(); ++i) {
-    if (!literal_rule_active_[i]) {
-      continue;
-    }
     const xenos::LiteralRule& rule = layout_.literal_rules[i];
-    std::string anchor_text;
-    bool matched = false;
-    if (rule.has_equals) {
-      matched = bits == rule.equals;
-    } else {
-      for (const f32 anchor : rule.anchors) {
-        const f32 distance = value > anchor ? value - anchor : anchor - value;
-        if (value != anchor && distance <= rule.within) {
-          matched = true;
-          anchor_text = FormatFloat(anchor);
-          break;
-        }
-      }
-    }
-    if (!matched) {
+    if (!literal_rule_active_[i] || rule.register_index != register_index ||
+        rule.component != component) {
       continue;
     }
     if (literal_rewritten_[i].insert(register_index * 4 + component).second) {
       ++report_.literal_rule[i];
     }
-    return ReplaceAll(ReplaceAll(rule.expression, "{value}", std::format("asfloat(0x{:X}u)", bits)),
-                      "{anchor}", anchor_text);
+    return ReplaceAll(rule.expression, "{value}", std::format("asfloat(0x{:X}u)", bits));
   }
   return {};
 }
@@ -691,19 +674,14 @@ void HlslShaderTranslator::StartTranslation() {
   is_exact_ = layout_.exact_arithmetic;
   hash_ = container_.GetHash();
 
+  const auto lists_shader = [this](const std::vector<u64>& shaders) {
+    return std::find(shaders.begin(), shaders.end(), hash_) != shaders.end();
+  };
   for (size_t i = 0; i < layout_.literal_rules.size(); ++i) {
-    const xenos::LiteralRule& rule = layout_.literal_rules[i];
-    bool applies = rule.stage == xenos::LiteralRuleStage::kAny ||
-                   (rule.stage == xenos::LiteralRuleStage::kPixel) == is_pixel_;
-    if (applies && !rule.when_sampler.empty()) {
-      applies =
-          std::any_of(container_.GetConstants().begin(), container_.GetConstants().end(),
-                      [&](const xenos::ShaderConstant& constant) {
-                        return constant.register_set == xenos::ConstantRegisterSet::kSampler &&
-                               constant.name == rule.when_sampler;
-                      });
-    }
-    literal_rule_active_[i] = applies;
+    literal_rule_active_[i] = lists_shader(layout_.literal_rules[i].shaders);
+  }
+  for (size_t i = 0; i < layout_.compare_fetch.size(); ++i) {
+    compare_rule_active_[i] = lists_shader(layout_.compare_fetch[i].shaders);
   }
 
   if (GetCurrentShader().HasRegisterDynamicAddressing()) {

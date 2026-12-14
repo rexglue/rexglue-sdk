@@ -295,7 +295,7 @@ For each shader the command prints the hash, the type (vertex or pixel) and the 
 - Whether the shader uses mini fetch, memory export, kill, depth write, point size write, call or return, loops, predicated exec, predicated break or dynamic register indexing.
 - Two cross checks against the container. They count the float registers the microcode reads that have no constant table entry and no literal, and the vertex fetches whose address has no vertex element.
 
-Each float literal prints its value and its 32 bit pattern in hexadecimal, and each texture binding prints its sampler name. A [layout rule](shader-layout.md#look-rules) refers to both.
+Each float literal prints its register, its value and its 32 bit pattern in hexadecimal. A [layout rule](shader-layout.md#look-rules) names a shader by its hash and a literal by its register and component.
 
 The layout of the bool literal list is not verified, so the command prints only its entry count.
 

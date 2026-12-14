@@ -142,16 +142,19 @@ struct InterpolatorSignature {
 };
 
 /**
- * A rule that rewrites the texture fetches of one sampler that feed a compare. The fetch stores
- * the coordinate it was made at, and a greater-than or greater-or-equal compare of the fetched
- * values calls the function once for each component, with the coordinate and the other operand.
+ * A rule that rewrites the texture fetches that store into one register of the listed shaders and
+ * feed a compare. The fetch stores the coordinate it was made at, and a greater-than or
+ * greater-or-equal compare of the fetched values calls the function once for each component, with
+ * the coordinate and the other operand.
  */
 struct CompareFetchRule {
-  /** The name of the sampler in the shader container. */
-  std::string sampler;
+  /** The container hashes of the shaders the rule applies to, ShaderContainer::GetHash. */
+  std::vector<u64> shaders;
+  /** The index of the register that the fetch stores its result in. */
+  u32 register_index = 0;
   /**
    * The HLSL expression of one compare. The text "{texture}" is replaced by the texture
-   * descriptor index of the sampler, "{uv}" by the coordinate of the fetch as a float2 and
+   * descriptor index of the fetch, "{uv}" by the coordinate of the fetch as a float2 and
    * "{ref}" by the component of the other operand. The value is the float result of the compare.
    */
   std::string function;
@@ -161,32 +164,20 @@ struct CompareFetchRule {
   bool operator==(const CompareFetchRule&) const = default;
 };
 
-/** The stages a literal rule applies to. */
-enum class LiteralRuleStage : u8 { kAny, kVertex, kPixel };
-
 /**
- * A rule that rewrites the float literals of a shader. A literal is matched by its 32 bit pattern
- * or by being near an anchor, and the expression takes its place in the emitted code.
+ * A rule that rewrites one float literal component of the listed shaders. The expression takes
+ * the place of the literal in the emitted code.
  */
 struct LiteralRule {
-  /** Applies the rule only to shaders that have a sampler with this name, or to all when empty. */
-  std::string when_sampler;
-  /** The stage the rule applies to. */
-  LiteralRuleStage stage = LiteralRuleStage::kAny;
-  /** The rule matches the literal with the 32 bit pattern in `equals`. */
-  bool has_equals = false;
-  /** The 32 bit pattern of the literal to match. */
-  u32 equals = 0;
-  /**
-   * The rule matches a literal that differs from an anchor by at most `within` and is not equal to
-   * it. The first anchor that matches is used.
-   */
-  std::vector<f32> anchors;
-  /** The largest distance from an anchor. */
-  f32 within = 0.0f;
+  /** The container hashes of the shaders the rule applies to, ShaderContainer::GetHash. */
+  std::vector<u64> shaders;
+  /** The index of the float constant register that holds the literal. */
+  u32 register_index = 0;
+  /** The component of the register, 0 for x to 3 for w. */
+  u32 component = 0;
   /**
    * The HLSL expression that replaces the literal. The text "{value}" is replaced by the literal as
-   * an exact float, and "{anchor}" by the anchor that matched.
+   * an exact float.
    */
   std::string expression;
   /** Accepts a run in which the rule rewrites nothing. */

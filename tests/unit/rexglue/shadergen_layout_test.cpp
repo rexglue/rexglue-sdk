@@ -298,23 +298,27 @@ REX_TEST_CASE("A shared constant table that cannot be laid out is an error that 
   CHECK(Mentions(tables.error().message, "overlaps the descriptor tables"));
 }
 
-REX_TEST_CASE("A compare fetch rule is read with its sampler and function",
+REX_TEST_CASE("A compare fetch rule is read with its shaders, register and function",
               "[rexglue][shadergen]") {
   auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[compare_fetch]]
-sampler = "ShadowMap"
+shaders = ["0x00112233AABBCCDD", "44556677"]
+register = 3
 function = "shadowCompare({texture}, {uv}, {ref})"
 
 [[compare_fetch]]
-sampler = "CascadeMap"
+shaders = ["0x00112233AABBCCDD"]
+register = 4
 function = "cascadeCompare({texture}, {uv}, {ref})"
 allow_unused = true
 )toml");
   REQUIRE(layout);
   REQUIRE(layout->compare_fetch.size() == 2);
-  CHECK(layout->compare_fetch[0].sampler == "ShadowMap");
+  CHECK(layout->compare_fetch[0].shaders == std::vector<rex::u64>{0x00112233AABBCCDD, 0x44556677});
+  CHECK(layout->compare_fetch[0].register_index == 3);
   CHECK(layout->compare_fetch[0].function == "shadowCompare({texture}, {uv}, {ref})");
   CHECK_FALSE(layout->compare_fetch[0].allow_unused);
+  CHECK(layout->compare_fetch[1].register_index == 4);
   CHECK(layout->compare_fetch[1].allow_unused);
 
   auto reference = rexglue::cli::ParseShaderBindingLayout("");
@@ -326,32 +330,63 @@ REX_TEST_CASE("A compare fetch rule with a wrong key names the rule and the allo
               "[rexglue][shadergen]") {
   auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[compare_fetch]]
-sampler = "A"
+shaders = ["1"]
+register = 1
 function = "f({uv})"
 
 [[compare_fetch]]
-sampler = "B"
+shaders = ["1"]
+register = 2
 function = "f({uv})"
 funtion = "g"
 )toml");
   REQUIRE_FALSE(layout);
   CHECK(Mentions(layout.error().message, "[[compare_fetch]] number 2"));
   CHECK(Mentions(layout.error().message, "funtion"));
-  CHECK(Mentions(layout.error().message, "sampler, function, allow_unused"));
+  CHECK(Mentions(layout.error().message, "shaders, register, function, allow_unused"));
 }
 
-REX_TEST_CASE("A compare fetch rule needs a sampler and a function", "[rexglue][shadergen]") {
-  auto no_sampler = rexglue::cli::ParseShaderBindingLayout(R"toml(
+REX_TEST_CASE("A compare fetch rule needs shaders, a register and a function",
+              "[rexglue][shadergen]") {
+  auto no_shaders = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[compare_fetch]]
+register = 1
 function = "f({uv})"
 )toml");
-  REQUIRE_FALSE(no_sampler);
-  CHECK(Mentions(no_sampler.error().message, "[[compare_fetch]] number 1"));
-  CHECK(Mentions(no_sampler.error().message, "'sampler' is required"));
+  REQUIRE_FALSE(no_shaders);
+  CHECK(Mentions(no_shaders.error().message, "[[compare_fetch]] number 1"));
+  CHECK(Mentions(no_shaders.error().message, "'shaders' must be a list of hashes"));
+
+  auto empty_shaders = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[compare_fetch]]
+shaders = []
+register = 1
+function = "f({uv})"
+)toml");
+  REQUIRE_FALSE(empty_shaders);
+  CHECK(Mentions(empty_shaders.error().message, "'shaders' must be a list of hashes"));
+
+  auto bad_hash = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[compare_fetch]]
+shaders = ["xyz"]
+register = 1
+function = "f({uv})"
+)toml");
+  REQUIRE_FALSE(bad_hash);
+  CHECK(Mentions(bad_hash.error().message, "'shaders' must be a hexadecimal hash"));
+
+  auto no_register = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[compare_fetch]]
+shaders = ["1"]
+function = "f({uv})"
+)toml");
+  REQUIRE_FALSE(no_register);
+  CHECK(Mentions(no_register.error().message, "'register' is required"));
 
   auto no_function = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[compare_fetch]]
-sampler = "A"
+shaders = ["1"]
+register = 1
 )toml");
   REQUIRE_FALSE(no_function);
   CHECK(Mentions(no_function.error().message, "'function' is required"));
@@ -361,7 +396,8 @@ REX_TEST_CASE("A placeholder a compare fetch function does not take is an error"
               "[rexglue][shadergen]") {
   auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[compare_fetch]]
-sampler = "A"
+shaders = ["1"]
+register = 1
 function = "f({tex}, {uv})"
 )toml");
   REQUIRE_FALSE(layout);
@@ -370,144 +406,155 @@ function = "f({tex}, {uv})"
   CHECK(Mentions(layout.error().message, "{texture}, {uv}, {ref}"));
 }
 
-REX_TEST_CASE("Two compare fetch rules for one sampler are an error", "[rexglue][shadergen]") {
+REX_TEST_CASE("Two compare fetch rules for one shader and register are an error",
+              "[rexglue][shadergen]") {
   auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[compare_fetch]]
-sampler = "A"
+shaders = ["1", "2"]
+register = 1
 function = "f({uv})"
 
 [[compare_fetch]]
-sampler = "A"
+shaders = ["2", "3"]
+register = 1
 function = "g({uv})"
 )toml");
   REQUIRE_FALSE(layout);
   CHECK(Mentions(layout.error().message, "[[compare_fetch]] number 2"));
   CHECK(Mentions(layout.error().message, "number 1"));
+
+  auto other_register = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[compare_fetch]]
+shaders = ["1"]
+register = 1
+function = "f({uv})"
+
+[[compare_fetch]]
+shaders = ["1"]
+register = 2
+function = "g({uv})"
+)toml");
+  CHECK(other_register);
 }
 
-REX_TEST_CASE("A literal rule is read with its match, expression and limits",
+REX_TEST_CASE("A literal rule is read with its shaders, register, component and expression",
               "[rexglue][shadergen]") {
   auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[literal_rule]]
-when_sampler = "ShadowMap"
-stage = "pixel"
-equals = 0x3A800000
+shaders = ["0x00112233AABBCCDD"]
+register = 7
+component = "x"
 expression = "({value} * g_Scale)"
 
 [[literal_rule]]
-near = [0.5, 1]
-within = 0.0029296875
-expression = "({anchor} + ({value} - {anchor}) * g_Scale)"
+shaders = ["0x00112233AABBCCDD", "5"]
+register = 7
+component = "w"
+expression = "({value} + g_Scale)"
 allow_unused = true
 )toml");
   REQUIRE(layout);
   REQUIRE(layout->literal_rules.size() == 2);
-  const auto& stride = layout->literal_rules[0];
-  CHECK(stride.when_sampler == "ShadowMap");
-  CHECK(stride.stage == rex::xenos::LiteralRuleStage::kPixel);
-  CHECK(stride.has_equals);
-  CHECK(stride.equals == 0x3A800000u);
-  CHECK_FALSE(stride.allow_unused);
-  const auto& kernel = layout->literal_rules[1];
-  CHECK(kernel.when_sampler.empty());
-  CHECK(kernel.stage == rex::xenos::LiteralRuleStage::kAny);
-  CHECK_FALSE(kernel.has_equals);
-  REQUIRE(kernel.anchors.size() == 2);
-  CHECK(kernel.anchors[0] == 0.5f);
-  CHECK(kernel.anchors[1] == 1.0f);
-  CHECK(kernel.within == 0.0029296875f);
-  CHECK(kernel.allow_unused);
+  const auto& first = layout->literal_rules[0];
+  CHECK(first.shaders == std::vector<rex::u64>{0x00112233AABBCCDD});
+  CHECK(first.register_index == 7);
+  CHECK(first.component == 0);
+  CHECK(first.expression == "({value} * g_Scale)");
+  CHECK_FALSE(first.allow_unused);
+  const auto& second = layout->literal_rules[1];
+  CHECK(second.shaders.size() == 2);
+  CHECK(second.component == 3);
+  CHECK(second.allow_unused);
 }
 
-REX_TEST_CASE("A literal rule with equals and near is an error that names the rule",
+REX_TEST_CASE("A literal rule needs its shaders, register, component and expression",
               "[rexglue][shadergen]") {
-  auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
+  auto no_component = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[literal_rule]]
-equals = 1
-near = [0.5]
-within = 0.1
+shaders = ["1"]
+register = 1
 expression = "{value}"
 )toml");
-  REQUIRE_FALSE(layout);
-  CHECK(Mentions(layout.error().message, "[[literal_rule]] number 1"));
-  CHECK(Mentions(layout.error().message, "'equals' and 'near'"));
-}
+  REQUIRE_FALSE(no_component);
+  CHECK(Mentions(no_component.error().message, "[[literal_rule]] number 1"));
+  CHECK(Mentions(no_component.error().message, "'component' is required"));
+  CHECK(Mentions(no_component.error().message,
+                 "shaders, register, component, expression, allow_unused"));
 
-REX_TEST_CASE("A literal rule needs a match and an expression", "[rexglue][shadergen]") {
-  auto no_match = rexglue::cli::ParseShaderBindingLayout(R"toml(
+  auto wrong_component = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[literal_rule]]
+shaders = ["1"]
+register = 1
+component = "v"
 expression = "{value}"
 )toml");
-  REQUIRE_FALSE(no_match);
-  CHECK(Mentions(no_match.error().message, "one of 'equals' or 'near' is required"));
-  CHECK(Mentions(no_match.error().message, "when_sampler, stage, equals, near, within"));
+  REQUIRE_FALSE(wrong_component);
+  CHECK(Mentions(wrong_component.error().message, "'component' must be"));
 
   auto no_expression = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[literal_rule]]
-equals = 1
+shaders = ["1"]
+register = 1
+component = "x"
 )toml");
   REQUIRE_FALSE(no_expression);
   CHECK(Mentions(no_expression.error().message, "'expression' is required"));
 
-  auto no_within = rexglue::cli::ParseShaderBindingLayout(R"toml(
+  auto no_shaders = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[literal_rule]]
-near = [0.5]
+register = 1
+component = "x"
 expression = "{value}"
 )toml");
-  REQUIRE_FALSE(no_within);
-  CHECK(Mentions(no_within.error().message, "'within' is required with 'near'"));
-
-  auto within_with_equals = rexglue::cli::ParseShaderBindingLayout(R"toml(
-[[literal_rule]]
-equals = 1
-within = 0.1
-expression = "{value}"
-)toml");
-  REQUIRE_FALSE(within_with_equals);
-  CHECK(Mentions(within_with_equals.error().message, "'within' goes with 'near'"));
-}
-
-REX_TEST_CASE("A literal rule placeholder follows the type of the rule", "[rexglue][shadergen]") {
-  auto anchor_with_equals = rexglue::cli::ParseShaderBindingLayout(R"toml(
-[[literal_rule]]
-equals = 1
-expression = "{anchor} + {value}"
-)toml");
-  REQUIRE_FALSE(anchor_with_equals);
-  CHECK(Mentions(anchor_with_equals.error().message, "{anchor}"));
-  CHECK(Mentions(anchor_with_equals.error().message, "allowed placeholders are {value}"));
-
-  auto misspelt = rexglue::cli::ParseShaderBindingLayout(R"toml(
-[[literal_rule]]
-near = [0.5]
-within = 0.1
-expression = "{anchor} + {valu}"
-)toml");
-  REQUIRE_FALSE(misspelt);
-  CHECK(Mentions(misspelt.error().message, "{valu}"));
-  CHECK(Mentions(misspelt.error().message, "{value}, {anchor}"));
+  REQUIRE_FALSE(no_shaders);
+  CHECK(Mentions(no_shaders.error().message, "'shaders' must be a list of hashes"));
 }
 
 REX_TEST_CASE(
-    "A literal rule with a stage that is not known or a key that is not known is an error",
+    "A literal rule placeholder that is not known is an error and a key that is not "
+    "known is an error",
     "[rexglue][shadergen]") {
-  auto stage = rexglue::cli::ParseShaderBindingLayout(R"toml(
+  auto misspelt = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[literal_rule]]
-stage = "geometry"
-equals = 1
-expression = "{value}"
+shaders = ["1"]
+register = 1
+component = "x"
+expression = "{anchor} + {valu}"
 )toml");
-  REQUIRE_FALSE(stage);
-  CHECK(Mentions(stage.error().message, "'stage' must be"));
+  REQUIRE_FALSE(misspelt);
+  CHECK(Mentions(misspelt.error().message, "{anchor}"));
+  CHECK(Mentions(misspelt.error().message, "allowed placeholders are {value}"));
 
   auto key = rexglue::cli::ParseShaderBindingLayout(R"toml(
 [[literal_rule]]
-equals = 1
+shaders = ["1"]
+register = 1
+component = "x"
 expresion = "{value}"
 )toml");
   REQUIRE_FALSE(key);
   CHECK(Mentions(key.error().message, "expresion"));
   CHECK(Mentions(key.error().message, "the allowed keys are"));
+}
+
+REX_TEST_CASE("Two literal rules for one shader, register and component are an error",
+              "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[literal_rule]]
+shaders = ["1"]
+register = 2
+component = "y"
+expression = "{value}"
+
+[[literal_rule]]
+shaders = ["1", "9"]
+register = 2
+component = "y"
+expression = "{value} + 1.0"
+)toml");
+  REQUIRE_FALSE(layout);
+  CHECK(Mentions(layout.error().message, "[[literal_rule]] number 2"));
+  CHECK(Mentions(layout.error().message, "number 1"));
 }
 
 namespace {
@@ -581,8 +628,8 @@ REX_TEST_CASE("The tables that are empty by default appear as examples that pars
   CHECK(layout->compare_fetch.size() == 1);
   CHECK(layout->literal_rules.size() == 2);
   CHECK(layout->vertex_input_overrides.size() == 1);
-  CHECK(layout->literal_rules[0].has_equals);
-  CHECK_FALSE(layout->literal_rules[1].has_equals);
+  CHECK(layout->literal_rules[0].component == 0);
+  CHECK(layout->literal_rules[1].component == 1);
 }
 
 REX_TEST_CASE("Writing the layout template refuses to overwrite a file unless forced",

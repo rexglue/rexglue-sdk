@@ -78,16 +78,6 @@ void HlslShaderTranslator::ProcessVertexFetchInstruction(
   }
 }
 
-const xenos::ShaderConstant* HlslShaderTranslator::FindSamplerConstant(u32 fetch_constant) const {
-  for (const xenos::ShaderConstant& constant : container_.GetConstants()) {
-    if (constant.register_set == xenos::ConstantRegisterSet::kSampler &&
-        constant.register_index == fetch_constant) {
-      return &constant;
-    }
-  }
-  return nullptr;
-}
-
 void HlslShaderTranslator::ForgetCompareTaps(u32 register_index, u32 component_mask) {
   if (compare_taps_.empty()) {
     return;
@@ -227,13 +217,12 @@ void HlslShaderTranslator::ProcessTextureFetchInstruction(
   // the fetch, because the shader can write the fetched value over the register it came from.
   u32 rule_index = 0;
   bool is_tap = false;
-  const xenos::ShaderConstant* sampler_constant =
-      FindSamplerConstant(instr.operands[1].storage_index);
   if (is_fetch && dimension_index == 0 && !is_1d && !instr.is_predicated && !exec_is_predicated_ &&
-      sampler_constant && attributes.offset_x == 0.0f && attributes.offset_y == 0.0f &&
+      attributes.offset_x == 0.0f && attributes.offset_y == 0.0f &&
       instr.result.storage_target == InstructionStorageTarget::kRegister) {
     for (; rule_index < layout_.compare_fetch.size(); ++rule_index) {
-      if (layout_.compare_fetch[rule_index].sampler == sampler_constant->name) {
+      if (compare_rule_active_[rule_index] &&
+          layout_.compare_fetch[rule_index].register_index == instr.result.storage_index) {
         break;
       }
     }
@@ -264,7 +253,7 @@ void HlslShaderTranslator::ProcessTextureFetchInstruction(
         if ((instr.result.GetUsedWriteMask() & (1u << i)) &&
             instr.result.components[i] == SwizzleSource::kX) {
           compare_taps_[instr.result.storage_index * 4 + i] = {
-              rule_index, compare_tap_counts_[rule_index], exec_condition_};
+              rule_index, compare_tap_counts_[rule_index], resource, exec_condition_};
         }
       }
       ++compare_tap_counts_[rule_index];
@@ -334,16 +323,6 @@ bool HlslShaderTranslator::TryEmitCompareFetch(const ParsedALUInstruction& instr
   }
 
   const xenos::CompareFetchRule& rule = layout_.compare_fetch[rule_index];
-  std::string texture;
-  for (const auto& [slot, use] : samplers_used_) {
-    const xenos::ShaderConstant* constant = FindSamplerConstant(slot);
-    if (constant && constant->name == rule.sampler) {
-      texture = use.name + "_Texture2DDescriptorIndex";
-    }
-  }
-  if (texture.empty()) {
-    return false;
-  }
   std::string components[4];
   for (u32 c = 0; c < 4; ++c) {
     if (!taps[c]) {
@@ -352,7 +331,7 @@ bool HlslShaderTranslator::TryEmitCompareFetch(const ParsedALUInstruction& instr
     }
     // The tap register stays read, so the fetch that wrote it and its saved coordinate stay.
     (void)GetOperandComponent(tap_operand, c);
-    std::string call = ReplaceAll(rule.function, "{texture}", texture);
+    std::string call = ReplaceAll(rule.function, "{texture}", taps[c]->texture);
     call = ReplaceAll(call, "{uv}", std::format("compareUV{}[{}]", rule_index, taps[c]->index));
     call = ReplaceAll(call, "{ref}", GetOperandComponent(ref_operand, c));
     components[c] = std::move(call);

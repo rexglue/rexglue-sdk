@@ -206,23 +206,27 @@ A project changes how its shaders look by naming a function in its own HLSL head
 
 ### Compare Fetch
 
-A shader that tests a depth map compares the fetched depth with a reference depth, and the result is 0 or 1 for each sample. A project that wants a filtered result calls its own function with the coordinate of the fetch instead. A `[[compare_fetch]]` rule does that for the fetches of one sampler:
+A shader that tests a depth map compares the fetched depth with a reference depth, and the result is 0 or 1 for each sample. A project that wants a filtered result calls its own function with the coordinate of the fetch instead. A `[[compare_fetch]]` rule does that for the 2D fetches that write one register in the shaders the rule lists:
 
 ```toml
 [[compare_fetch]]
-sampler = "ShadowMap"
+shaders = ["0x00112233AABBCCDD"]
+register = 1
 function = "shadowCompare({texture}, {uv}, {ref})"
 ```
 
 | Key | Default | Meaning |
 |---|---|---|
-| `sampler` | required | The name of the sampler in the shader container. `shadergen info` prints the names. |
-| `function` | required | The expression of one compare, with a float result. `{texture}` is the texture descriptor index of the sampler, `{uv}` the coordinate of the fetch as a `float2`, and `{ref}` the component of the other operand. |
+| `shaders` | required | The hashes of the shaders the rule applies to, in hexadecimal as `shadergen info` prints them, with or without `0x`. |
+| `register` | required | The index of the temporary register the texture fetch writes, as `shadergen disasm` prints it, such as 1 for `r1`. |
+| `function` | required | The expression of one compare, with a float result. `{texture}` is the texture descriptor index of the fetch, `{uv}` the coordinate of the fetch as a `float2`, and `{ref}` the component of the other operand. |
 | `allow_unused` | `false` | Accepts a run in which the rule rewrites nothing. |
 
-The back end follows the fetches and the compares of one shader in program order:
+Two rules for the same register that list the same shader are an error.
 
-- A 2D fetch from the sampler stores its coordinate when it is not predicated, has a zero offset and stores the x component of the result in a register. The component of the register now holds a tap.
+The back end follows the fetches and the compares of one listed shader in program order:
+
+- A 2D fetch stores its coordinate when it writes the register of the rule, is not predicated, has a zero offset and stores the x component of the result in that register. The component of the register now holds a tap.
 - A fetch stores the condition it ran under, which is none for an unconditional exec block, or the bool constant and its polarity for a conditional one. A fetch in a block under the predicate stores no tap, because the predicate changes while the shader runs.
 - Any other write to a component of that register forgets the tap. A label, a jump, a loop start and a loop end forget every tap, because the tap is not stored on every path that reaches the compare.
 - A compare uses a tap when the tap has no condition, or when the block of the compare has the same bool constant and polarity as the block of the fetch. Otherwise the compare is emitted as it is, and the tap stays for a later block.
@@ -244,65 +248,52 @@ The coordinate is saved before the fetch, because the shader can write the fetch
 
 ### Literal Rules
 
-A shader keeps constants in its own literal table, and a look change sometimes needs one of them to depend on a value of the project. A `[[literal_rule]]` replaces a float literal with an expression. A rule matches a literal by its 32 bit pattern with `equals`, or by its distance from a list of anchors with `near`:
+A shader keeps constants in its own literal table, and a look change sometimes needs one of them to depend on a value of the project. A `[[literal_rule]]` replaces one component of a literal register with an expression in the shaders the rule lists:
 
 ```toml
 [[literal_rule]]
-when_sampler = "ShadowMap"
-stage = "pixel"
-equals = 0x3A800000
+shaders = ["0x00112233AABBCCDD"]
+register = 7
+component = "x"
 expression = "({value} * g_ShadowScale)"
-
-[[literal_rule]]
-when_sampler = "ShadowMap"
-stage = "pixel"
-near = [0.5, 1.0]
-within = 0.0029296875
-expression = "({anchor} + ({value} - {anchor}) * g_ShadowScale)"
 ```
 
 | Key | Default | Meaning |
 |---|---|---|
-| `when_sampler` | empty | Applies the rule only to shaders that have a sampler with this name. Empty applies it to every shader. |
-| `stage` | both | `"vertex"` or `"pixel"`. |
-| `equals` | one of `equals` and `near` | The 32 bit pattern of the literal, for example `0x3A800000`. |
-| `near` | one of `equals` and `near` | A list of anchors. A literal matches when it differs from an anchor by at most `within` and is not equal to the anchor. The first anchor that matches is used. |
-| `within` | required with `near` | The largest distance from an anchor. |
-| `expression` | required | The HLSL expression that takes the place of the literal. `{value}` is the literal as an exact float, written `asfloat(0x...u)`. `{anchor}` is the anchor that matched, and only a `near` rule takes it. |
+| `shaders` | required | The hashes of the shaders the rule applies to, as for `[[compare_fetch]]`. |
+| `register` | required | The index of the float constant register that holds the literal. |
+| `component` | required | The component of the register, `"x"`, `"y"`, `"z"` or `"w"`. |
+| `expression` | required | The HLSL expression that takes the place of the literal. `{value}` is the literal as an exact float, written `asfloat(0x...u)`. |
 | `allow_unused` | `false` | Accepts a run in which the rule rewrites nothing. |
 
-The rules are tried in file order, and the first one that matches a literal component rewrites it. Each component of a literal is matched on its own, and a shader that reads the same component many times counts one rewrite. A literal that is equal to an anchor keeps its value, so a rule with the anchors 0.5 and 1.0 leaves those two numbers as they are. The rewrite applies to the literal wherever the shader reads it, with the negation or absolute value of the operand kept outside the expression. A literal table entry with a rewritten component is declared as a `float4` of expressions:
+Two rules for the same register and component that list the same shader are an error.
+
+The rewrite applies to the literal wherever the shader reads it, with the negation or absolute value of the operand kept outside the expression. A shader that reads the same component many times counts one rewrite. A literal table entry with a rewritten component is declared as a `float4` of expressions:
 
 ```hlsl
-float4 c7 = float4((asfloat(0x3A800000u) * g_ShadowScale), (0.5 + (asfloat(0x3F004000u) - 0.5) * g_ShadowScale), asfloat(0x3F000000u), asfloat(0x40000000u));
+float4 c7 = float4((asfloat(0x3A800000u) * g_ShadowScale), asfloat(0x3F004000u), asfloat(0x3F000000u), asfloat(0x40000000u));
 ```
 
 ### Shadow Filtering Example
 
-A project changes the shadow look of its pixel shaders in two steps. It filters each depth compare in its own function, and it scales the sample spread that the shader keeps in its literals. The rules together read like this.
+A project changes the shadow look of its pixel shaders in two steps. It filters each depth compare in its own function, and it scales the sample spread that the shader keeps in a literal. The rules together read like this.
 
 ```toml
 [[compare_fetch]]
-sampler = "ShadowMap"
+shaders = ["0x00112233AABBCCDD", "0x8899AABBCCDDEEFF"]
+register = 1
 function = "shadowCompare({texture}, {uv}, {ref})"
 
 [[literal_rule]]
-when_sampler = "ShadowMap"
-stage = "pixel"
-equals = 0x3A800000
+shaders = ["0x00112233AABBCCDD", "0x8899AABBCCDDEEFF"]
+register = 7
+component = "x"
 expression = "({value} * g_ShadowScale)"
-
-[[literal_rule]]
-when_sampler = "ShadowMap"
-stage = "pixel"
-near = [0.5, 1.0]
-within = 0.0029296875
-expression = "({anchor} + ({value} - {anchor}) * g_ShadowScale)"
 ```
 
-To write the rules, run `shadergen info` on the shaders. The listing of a shadow shader shows the sampler name `ShadowMap` in its texture bindings and the literal `0.0009765625 (0x3A800000)` in its float literals. The header of the project defines `shadowCompare` and `g_ShadowScale`.
+To write the rules, run `shadergen info` and `shadergen disasm` on the shaders. The listing of each shadow shader gives its hash and the literal `0.0009765625 (0x3A800000)` as the first float of register 7, and the disassembly shows the fetch from the shadow map that writes `r1`. The header of the project defines `shadowCompare` and `g_ShadowScale`.
 
-A run over a folder then prints one line for each rule, and a rule with a misspelt sampler name fails the run with the list of the sampler names that the folder holds:
+A run over a folder then prints one line for each rule:
 
 ```
 summary:
@@ -310,30 +301,20 @@ summary:
   files repeating a shader: 0
   shaders written: 120
   shaders refused: 0
-  rule [[compare_fetch]] number 1 (ShadowMap): 9 shaders, 36 rewrites
-  rule [[literal_rule]] number 1 (equals 0x3A800000, sampler ShadowMap): 9 shaders, 9 rewrites
-  rule [[literal_rule]] number 2 (near 0.5, 1 within 0.0029296875, sampler ShadowMap): 9 shaders, 41 rewrites
+  rule [[compare_fetch]] number 1 (register r1): 2 shaders, 8 rewrites
+  rule [[literal_rule]] number 1 (register c7, component x): 2 shaders, 2 rewrites
 ```
 
 ### Rule Checks
 
-The command checks every rule so that a wrong name does not pass unnoticed:
+The command checks every rule to catch a wrong hash or register:
 
 - A key the layout does not have, a placeholder an expression does not take and a brace that never closes are errors. The message names the key, the position of the rule in the file and the set that is allowed.
-- A rule that names a sampler no shader of the run has is an error. This holds for `sampler` and for `when_sampler`. The message lists the sampler names the run found, which catches a misspelt name.
+- A rule that lists a hash that no file of the run holds is an error, unless the rule sets `allow_unused`. The message gives the position of the rule and the hash.
 - A rule that matched nothing in the whole run is marked `unused` in the summary, and the command exits with an error. A rule that is meant to match nothing in some runs sets `allow_unused = true`.
-- The summary prints one line for each rule with the number of shaders it applied to and the number of rewrites it made:
+- The summary prints one line for each rule with the number of shaders it applied to and the number of rewrites it made, as in the example above.
 
-```
-summary:
-  files read: 120
-  files repeating a shader: 0
-  shaders written: 120
-  shaders refused: 0
-  rule [[compare_fetch]] number 1 (ShadowMap): 9 shaders, 36 rewrites
-```
-
-The names a rule needs come from `shadergen info`. For every shader it prints the sampler name of each texture binding, and each float literal with its value and its 32 bit pattern in hexadecimal.
+The hashes and registers a rule needs come from `shadergen info` and `shadergen disasm`. `info` prints the hash of every shader and each float literal with its value and its 32 bit pattern in hexadecimal, four floats to a register in the order x, y, z, w from the first register of the entry.
 
 ## Names the Header Provides
 
