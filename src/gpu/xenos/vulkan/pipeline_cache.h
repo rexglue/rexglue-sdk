@@ -226,12 +226,14 @@ class VulkanPipelineCache {
     xenos::StencilOp stencil_back_depth_fail_op : 3;
     xenos::CompareFunction stencil_back_compare_op : 3;
     u32 sample_rate_shading : 1;
-    u32 padding : 19;
+    /** Converts the depth to float24 in the depth-only fragment shader without a pixel shader. */
+    u32 depth_float24_convert : 1;
+    u32 padding : 18;
 
     /** Filled only for the attachments present in the render pass object. */
     PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];
 
-    static constexpr u32 kVersion = 0x20261208;
+    static constexpr u32 kVersion = 0x20261213;
     PipelineDescription() {
       Reset();
     }

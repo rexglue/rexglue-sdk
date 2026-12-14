@@ -227,6 +227,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   void RenderTargetReused(RenderTarget& render_target, RenderTargetKey old_key) override;
 
   bool IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat format) const override;
+  bool IsDepthFloat24ConversionSupported() const override {
+    return depth_float24_conversion_supported_;
+  }
 
   bool IsGammaFormatHostStorageSeparate() const override;
 
@@ -778,6 +781,8 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   bool depth_unorm24_vulkan_format_supported_ = false;
   bool depth_float24_round_ = false;
   bool depth_float24_convert_in_pixel_shader_ = false;
+  /** The float24 conversion shades per sample, which needs sampleRateShading. */
+  bool depth_float24_conversion_supported_ = false;
 
   bool msaa_2x_attachments_supported_ = false;
   bool msaa_2x_no_attachments_supported_ = false;

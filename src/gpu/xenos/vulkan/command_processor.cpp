@@ -3685,6 +3685,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       draw_state::IsAsyncPipelineCreationAllowed(*vertex_shader, pixel_shader,
                                                  GetXenosSettings().async_memexport_sync.Get());
   bool shader_translation_deferred = false;
+  // The pixel shader modification is first made with the float24 depth conversion of the last
+  // update.
+  const bool depth_float24_converted_before_update =
+      render_target_cache_->IsDrawDepthFloat24Converted();
 
   // 2 iterations because awaiting a submission on sampler overflow invalidates earlier updates.
   for (u32 i = 0; i < 2; ++i) {
@@ -3829,6 +3833,19 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                     normalized_color_mask, *vertex_shader)) {
     return draw_fail("render_target_update");
   }
+  // The update decides whether the depth is converted to float24. The sampler bindings don't
+  // depend on the modification.
+  if (pixel_shader && render_target_cache_->IsDrawDepthFloat24Converted() !=
+                          depth_float24_converted_before_update) {
+    SPIRVShaderTranslator::Modification updated_pixel_shader_modification =
+        pipeline_cache_->GetCurrentPixelShaderModification(
+            *pixel_shader, interpolator_mask, ps_param_gen_pos, normalized_depth_control);
+    if (updated_pixel_shader_modification.value != pixel_shader_modification.value) {
+      pixel_shader_modification = updated_pixel_shader_modification;
+      pixel_shader_translation = static_cast<VulkanShader::VulkanTranslation*>(
+          pixel_shader->GetOrCreateTranslation(pixel_shader_modification.value));
+    }
+  }
 
   // The pipeline needs the render target cache render pass and translates the shaders.
   VkPipeline pipeline;
@@ -3923,7 +3940,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
           GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, false,
           device_properties.maxViewportDimensions[0], device_properties.maxViewportDimensions[1],
           true, normalized_depth_control,
-          host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader(),
+          host_render_targets_used &&
+              (render_target_cache_->IsDepthFloat24ConvertedInPixelShader() ||
+               render_target_cache_->IsDrawDepthFloat24Converted()),
           host_render_targets_used, pixel_shader && pixel_shader->IsDepthWritten(), viewport_info,
           sample_positions_msaa, pipeline_cache_->GetDrawClippingHost())) {
     REX_PERF_INC("host_viewport_recomputed");

@@ -598,6 +598,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     depth_float24_round_ = command_processor_.GetXenosSettings().depth_float24_round.Get();
     depth_float24_convert_in_pixel_shader_ =
         command_processor_.GetXenosSettings().depth_float24_convert_in_pixel_shader.Get();
+    depth_float24_conversion_supported_ = device_properties.sampleRateShading;
 
     VkDescriptorSetLayout host_depth_store_descriptor_set_layouts[] = {
         descriptor_set_layout_storage_buffer_,
