@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -2957,6 +2958,62 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
       builder_->getBuildPoint()->addInstruction(std::move(composite_construct_op));
     }
     builder_->createStore(position, position_ptr);
+  }
+
+  // PA_SU_SC_MODE_CNTL::persp_corr_dis: the position and the clip distances divided by |W|, for
+  // interpolation in screen space with the clipping unchanged.
+  if (shader_modification.vertex.persp_corr_dis) {
+    spv::Id output_position = builder_->createLoad(position_ptr, spv::NoPrecision);
+    spv::Id output_w = builder_->createCompositeExtract(output_position, type_float, 3);
+    spv::Id output_w_abs = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                            GLSLstd450FAbs, output_w);
+    // Zero, denormal, infinite and NaN W, as for a killed vertex, are kept.
+    spv::Id output_w_scaled = builder_->createBinOp(
+        spv::OpLogicalAnd, type_bool,
+        builder_->createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, output_w_abs,
+                              builder_->makeFloatConstant(std::numeric_limits<f32>::min())),
+        builder_->createBinOp(spv::OpFOrdLessThanEqual, type_bool, output_w_abs,
+                              builder_->makeFloatConstant(std::numeric_limits<f32>::max())));
+    spv::Id divisor = builder_->createTriOp(spv::OpSelect, type_float, output_w_scaled,
+                                            output_w_abs, const_float_1);
+    uint_vector_temp_.clear();
+    uint_vector_temp_.push_back(0);
+    uint_vector_temp_.push_back(1);
+    uint_vector_temp_.push_back(2);
+    spv::Id output_xyz_scaled = builder_->CreateNoContractionBinOp(
+        spv::OpFDiv, type_float3,
+        builder_->createRvalueSwizzle(spv::NoPrecision, type_float3, output_position,
+                                      uint_vector_temp_),
+        builder_->smearScalar(spv::NoPrecision, divisor, type_float3));
+    spv::Id output_w_sign =
+        builder_->createTriOp(spv::OpSelect, type_float, output_w_scaled,
+                              builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                               GLSLstd450FSign, output_w),
+                              output_w);
+    {
+      // Vectors can be concatenated by createCompositeConstruct despite its assertion.
+      std::unique_ptr<spv::Instruction> composite_construct_op = std::make_unique<spv::Instruction>(
+          builder_->getUniqueId(), type_float4, spv::OpCompositeConstruct);
+      composite_construct_op->addIdOperand(output_xyz_scaled);
+      composite_construct_op->addIdOperand(output_w_sign);
+      output_position = composite_construct_op->getResultId();
+      builder_->getBuildPoint()->addInstruction(std::move(composite_construct_op));
+    }
+    builder_->createStore(output_position, position_ptr);
+    // Culling distances written as clip distances scale too, which keeps their clipping.
+    const u32 clip_distance_count = shader_modification.GetVertexClipDistanceCount();
+    for (u32 i = 0; i < clip_distance_count; ++i) {
+      id_vector_temp_.clear();
+      id_vector_temp_.push_back(
+          builder_->makeIntConstant(static_cast<int>(output_per_vertex_member_clip_distance_)));
+      id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
+      spv::Id clip_distance_ptr =
+          builder_->createAccessChain(spv::StorageClassOutput, output_per_vertex_, id_vector_temp_);
+      builder_->createStore(builder_->CreateNoContractionBinOp(
+                                spv::OpFDiv, type_float,
+                                builder_->createLoad(clip_distance_ptr, spv::NoPrecision), divisor),
+                            clip_distance_ptr);
+    }
   }
 }
 

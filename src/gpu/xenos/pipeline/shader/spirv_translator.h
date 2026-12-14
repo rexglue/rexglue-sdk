@@ -104,6 +104,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        * write the vertex index before the base offset, masked to 24 bits, to r2.x.
        */
       u32 gen_index_vtx : 1;
+      /**
+       * Bit 47, PA_SU_SC_MODE_CNTL::persp_corr_dis. Divides the position and the clip distances
+       * by |W|, so the host interpolates in screen space and clips in the same place.
+       */
+      u32 persp_corr_dis : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;

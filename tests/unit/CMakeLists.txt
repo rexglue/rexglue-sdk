@@ -112,6 +112,7 @@ add_executable(
   gpu/fragment_barycentric_test.cpp
   gpu/flat_interpolation_test.cpp
   gpu/vertex_gen_index_test.cpp
+  gpu/screen_space_interpolation_test.cpp
   gpu/vulkan_binding_benchmark_test.cpp
   gpu/geometry_shader_distances_test.cpp
   gpu/pipeline_storage_test.cpp

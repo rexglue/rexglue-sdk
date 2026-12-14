@@ -140,6 +140,10 @@ class VulkanSettings : public SettingOwner {
               "Write a vertex serial number to r2.x of vertex shaders for draws that set "
               "SQ_PROGRAM_CNTL gen_index_vtx: the vertex index before the base offset, masked to "
               "24 bits. Not in tessellation domain shaders");
+  REX_SETTING(bool, screen_space_interpolation, false,
+              "Interpolate the pixel shader inputs linearly in screen space for draws that set "
+              "PA_SU_SC_MODE_CNTL persp_corr_dis, by dividing each vertex position and its clip "
+              "distances by |W|");
   REX_SETTING(std::string, cull_distance_emulation, "off",
               "Cull primitives by vertex kill with AND and by cull-only user clip planes with "
               "clip distances: auto on devices without cull distances, always on every device "

@@ -196,6 +196,15 @@ inline bool IsVertexGenIndexWritten(const xenos::RegisterFile& regs, bool enable
          !Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
 }
 
+/**
+ * Whether the vertex shader divides its position by |W| for PA_SU_SC_MODE_CNTL::persp_corr_dis,
+ * which only changes draws with interpolators.
+ */
+inline bool IsPerspectiveCorrectionDisabled(const xenos::RegisterFile& regs, bool enabled,
+                                            u32 interpolator_mask) {
+  return enabled && interpolator_mask && regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().persp_corr_dis;
+}
+
 /** Host clip and cull distances are limited to 8 in total. */
 inline constexpr u32 kMaxHostClipAndCullDistances = 8;
 

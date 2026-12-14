@@ -896,6 +896,9 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
   modification.vertex.gen_index_vtx = static_cast<u32>(draw_state::IsVertexGenIndexWritten(
       regs, command_processor_.GetVulkanSettings().vertex_gen_index.Get(),
       host_vertex_shader_type));
+  modification.vertex.persp_corr_dis = static_cast<u32>(draw_state::IsPerspectiveCorrectionDisabled(
+      regs, command_processor_.GetVulkanSettings().screen_space_interpolation.Get(),
+      interpolator_mask));
 
   return modification;
 }
