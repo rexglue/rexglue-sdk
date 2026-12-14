@@ -193,9 +193,11 @@ class TestTextureCache final : public rex::gpu::TextureCache {
 
   using TextureCache::GetHostExtent;
   using TextureCache::GetScaledResolveMipGenerationMask;
+  using TextureCache::GetScaledResolveRuns;
   using TextureCache::GetTextureKeyFromFetchConstant;
   using TextureCache::IsRangeScaledResolved;
   using TextureCache::LoadTextureData;
+  using TextureCache::ScaledResolveRun;
   using TextureCache::SetFixedGuestValues;
   using TextureCache::SetPointSnap;
   using TextureCache::Texture;

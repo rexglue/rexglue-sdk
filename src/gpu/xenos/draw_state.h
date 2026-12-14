@@ -1334,6 +1334,9 @@ struct REX_GPU_XENOS_API ResolveRequest {
                                        ResolveCopyShaderConstants& constants_out,
                                        u32& group_count_x_out, u32& group_count_y_out) const;
 
+  /** Log2 of the bytes per pixel of the copy destination format. */
+  u32 GetCopyDestPixelSizeLog2() const;
+
   bool IsClearingDepth() const { return rb_copy_control.depth_clear_enable != 0; }
 
   bool IsClearingColor() const {

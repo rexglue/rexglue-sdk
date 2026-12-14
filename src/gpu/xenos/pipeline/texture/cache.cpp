@@ -63,6 +63,7 @@ TextureCache::TextureCache(const xenos::RegisterFile& register_file, const Xenos
     constexpr u32 kScaledResolvePageDwordCount = SharedMemory::kBufferSize / 4096 / 32;
     scaled_resolve_pages_ = std::make_unique<u32[]>(kScaledResolvePageDwordCount);
     std::memset(scaled_resolve_pages_l2_, 0, sizeof(scaled_resolve_pages_l2_));
+    scaled_resolve_page_pixel_sizes_log2_ = std::make_unique<u8[]>(SharedMemory::kBufferSize >> 12);
     scaled_resolve_global_watch_handle_ =
         shared_memory.RegisterGlobalWatch(ScaledResolveGlobalWatchCallbackThunk, this);
   }
@@ -142,7 +143,8 @@ void TextureCache::BeginFrame() {
   ResetTextureBindings();
 }
 
-void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled) {
+void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled,
+                                       u32 pixel_size_log2) {
   if (length_unscaled == 0) {
     return;
   }
@@ -155,6 +157,8 @@ void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled) 
     u32 block_first = page_first >> 5;
     u32 block_last = page_last >> 5;
     auto watch_lock = GetSharedMemory().AcquireLock();
+    std::fill_n(scaled_resolve_page_pixel_sizes_log2_.get() + page_first,
+                page_last - page_first + 1, static_cast<u8>(pixel_size_log2));
     for (u32 i = block_first; i <= block_last; ++i) {
       u32 add_bits = UINT32_MAX;
       if (i == block_first) {
@@ -1232,7 +1236,9 @@ void TextureCache::UpdateTexturesTotalHostMemoryUsage(u64 add, u64 subtract) {
       static_cast<u32>((textures_total_host_memory_usage_ + ((UINT32_C(1) << 20) - 1)) >> 20));
 }
 
-bool TextureCache::IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled) {
+template <typename PageFunction>
+bool TextureCache::ForEachScaledResolvePage(u32 start_unscaled, u32 length_unscaled,
+                                            PageFunction&& page_function) {
   if (!IsDrawResolutionScaled()) {
     return false;
   }
@@ -1262,19 +1268,45 @@ bool TextureCache::IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled
     while (rex::bit_scan_forward(l2_block, &block_relative_index)) {
       l2_block &= ~(UINT64_C(1) << block_relative_index);
       u32 block_index = (i << 6) + block_relative_index;
-      u32 check_bits = UINT32_MAX;
+      u32 block = scaled_resolve_pages_[block_index];
       if (block_index == block_first) {
-        check_bits &= ~((UINT32_C(1) << (page_first & 31)) - 1);
+        block &= ~((UINT32_C(1) << (page_first & 31)) - 1);
       }
       if (block_index == block_last && (page_last & 31) != 31) {
-        check_bits &= (UINT32_C(1) << ((page_last & 31) + 1)) - 1;
+        block &= (UINT32_C(1) << ((page_last & 31) + 1)) - 1;
       }
-      if (scaled_resolve_pages_[block_index] & check_bits) {
-        return true;
+      u32 page_relative_index;
+      while (rex::bit_scan_forward(block, &page_relative_index)) {
+        block &= ~(UINT32_C(1) << page_relative_index);
+        if (!page_function((block_index << 5) + page_relative_index)) {
+          return true;
+        }
       }
     }
   }
   return false;
+}
+
+bool TextureCache::IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled) {
+  return ForEachScaledResolvePage(start_unscaled, length_unscaled, [](u32) { return false; });
+}
+
+void TextureCache::GetScaledResolveRuns(u32 start_unscaled, u32 length_unscaled,
+                                        std::vector<ScaledResolveRun>& runs_out) {
+  runs_out.clear();
+  ForEachScaledResolvePage(start_unscaled, length_unscaled, [&](u32 page) {
+    u32 pixel_size_log2 = scaled_resolve_page_pixel_sizes_log2_[page];
+    if (!runs_out.empty()) {
+      ScaledResolveRun& run = runs_out.back();
+      if (run.start_unscaled + run.length_unscaled == page << 12 &&
+          run.pixel_size_log2 == pixel_size_log2) {
+        run.length_unscaled += 4096;
+        return true;
+      }
+    }
+    runs_out.push_back({page << 12, 4096, pixel_size_log2});
+    return true;
+  });
 }
 
 u32 TextureCache::GetScaledResolveMipGenerationMask(const Texture& texture) {

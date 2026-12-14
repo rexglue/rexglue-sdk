@@ -80,7 +80,11 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   virtual void BeginSubmission(u64 new_submission_index);
   virtual void BeginFrame();
 
-  void MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled);
+  /**
+   * @param pixel_size_log2 Log2 of the bytes per resolved pixel, which scaled pages keep for
+   *        loading textures over them at 1x.
+   */
+  void MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled, u32 pixel_size_log2 = 2);
   /**
    * Records that the shared memory buffer also holds the output of a scaled resolve, scaled down,
    * so a CPU write into any of it unmarks all of it and textures over it load from shared memory.
@@ -592,6 +596,20 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * @param length_unscaled Length in bytes, unscaled.
    */
   bool IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled);
+  /** Whole pages holding scaled resolve data, all of one resolved pixel size. */
+  struct ScaledResolveRun {
+    u32 start_unscaled;
+    u32 length_unscaled;
+    u32 pixel_size_log2;
+
+    bool operator==(const ScaledResolveRun&) const = default;
+  };
+  /**
+   * Replaces runs_out with the runs of pages within the range that hold scaled resolve data, in
+   * ascending order, split where the resolved pixel size changes.
+   */
+  void GetScaledResolveRuns(u32 start_unscaled, u32 length_unscaled,
+                            std::vector<ScaledResolveRun>& runs_out);
   /**
    * The mips of a scaled resolve texture to generate on the host from the level above each, as no
    * resolve wrote them, as a mask of levels. Always 0 with gpu.xenos.resolution_scale_mips off, and
@@ -640,6 +658,13 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
                                         bool invalidated_by_gpu);
   /** Clears the scaled marks of the pages under the watch lock, returning whether any was set. */
   bool UnmarkScaledResolvePages(u32 page_first, u32 page_last);
+  /**
+   * Calls page_function with each page within the range holding scaled resolve data, in ascending
+   * order, under the watch lock, until it returns false. Returns whether it did.
+   */
+  template <typename PageFunction>
+  bool ForEachScaledResolvePage(u32 start_unscaled, u32 length_unscaled,
+                                PageFunction&& page_function);
 
   const xenos::RegisterFile& register_file_;
   const XenosSettings& settings_;
@@ -663,6 +688,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * words and 6 for level 2 words.
    */
   u64 scaled_resolve_pages_l2_[SharedMemory::kBufferSize >> (12 + 5 + 6)];
+  /** Log2 of the pixel size of the resolve whose scaled data each 4 KB page holds. */
+  std::unique_ptr<u8[]> scaled_resolve_page_pixel_sizes_log2_;
   /**
    * First to last page of each scaled resolve the shared memory buffer also holds, by first page.
    * Under the watch lock.

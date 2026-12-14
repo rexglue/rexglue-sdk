@@ -1866,6 +1866,13 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
   return true;
 }
 
+u32 ResolveRequest::GetCopyDestPixelSizeLog2() const {
+  return rex::log2_floor(
+      xenos::FormatInfo::Get(static_cast<xenos::TextureFormat>(copy_dest_info.copy_dest_format))
+          ->bits_per_pixel >>
+      3);
+}
+
 ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x,
                                                      u32 draw_resolution_scale_y,
                                                      ResolveCopyShaderConstants& constants_out,
