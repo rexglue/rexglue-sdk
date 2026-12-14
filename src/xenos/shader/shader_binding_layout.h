@@ -20,6 +20,7 @@
 
 #include <rex/result.h>
 #include <rex/types.h>
+#include <rex/xenos/format.h>
 
 #include "xenos/shader/shader_container.h"
 
@@ -103,21 +104,99 @@ struct VertexInputBinding {
   ShaderUsage usage = ShaderUsage::kPosition;
   /** The usage index of the vertex element the entry matches. */
   u8 usage_index = 0;
+  /** The format of the vertex element the title declares for the usage. */
+  VertexFormat format = VertexFormat::k_32_32_32_32_FLOAT;
+  /** The element is signed. A float format is never signed. */
+  bool is_signed = false;
+  /** The element is an integer. Clear means a normalized fraction. A float format is never one. */
+  bool is_integer = false;
   /**
-   * The HLSL type of the host attribute, for example "float4" or "uint4". A type that starts with
-   * "uint" or "int" is read with asfloat when `wrapper` is empty.
+   * The four selectors of the element, each one of x, y, z, w, 0 or 1. They pick what the shader
+   * reads for each component of the vertex fetch.
    */
-  std::string type = "float4";
+  std::string swizzle = "xyzw";
+  /** The byte order of the element, k8in32 or k8in16. */
+  Endian128 endian = Endian128::k8in32;
   /** The Vulkan location of the host attribute. */
   u32 location = 0;
   /**
    * Text that wraps every read of the input, or empty for a plain read. The text "{value}" is
-   * replaced by the input and "{index}" by the usage index. The wrapper returns a float4.
+   * replaced by the converted element as a float4 and "{index}" by the usage index. The wrapper
+   * returns a float4.
    */
   std::string wrapper;
 
   bool operator==(const VertexInputBinding&) const = default;
 };
+
+/** How a vertex element reaches the shader. */
+enum class VertexInputClass : u8 {
+  kFloat,
+  kUnsignedInteger,
+  kSignedInteger,
+  kUnsignedNormalized,
+  kSignedNormalized,
+};
+
+/**
+ * Finds a vertex format by its name, which is the enumerator name without the k_ prefix.
+ *
+ * @param name The name, for example "16_16" or "32_32_FLOAT".
+ * @param format Receives the format.
+ * @return False when the name is not a vertex format.
+ */
+[[nodiscard]] bool FindVertexFormat(std::string_view name, VertexFormat& format);
+
+/**
+ * @param format A vertex format.
+ * @return The name FindVertexFormat takes, or empty for a format the layout does not know.
+ */
+[[nodiscard]] std::string_view GetVertexFormatName(VertexFormat format);
+
+/**
+ * @return The names of every vertex format the layout takes, separated by commas.
+ */
+[[nodiscard]] std::string GetVertexFormatNames();
+
+/**
+ * @param input A vertex input that passed CheckVertexInput.
+ * @return How the element reaches the shader.
+ */
+[[nodiscard]] VertexInputClass GetVertexInputClass(const VertexInputBinding& input);
+
+/**
+ * @param input A vertex input with a format the layout knows.
+ * @return The number of components of the format, 1 to 4.
+ */
+[[nodiscard]] u32 GetVertexInputComponentCount(const VertexInputBinding& input);
+
+/**
+ * @param input A vertex input with a format the layout knows.
+ * @return The bits of one component, or 0 for a packed format.
+ */
+[[nodiscard]] u32 GetVertexInputComponentBits(const VertexInputBinding& input);
+
+/**
+ * @param input A vertex input that passed CheckVertexInput.
+ * @return The HLSL type of the host attribute, for example "float2", "uint4" or "int".
+ */
+[[nodiscard]] std::string GetVertexInputType(const VertexInputBinding& input);
+
+/**
+ * Checks a vertex input. The host binds each element with the format of the same bit layout, so a
+ * combination with no such format on Direct3D 12 or Vulkan is refused. A swizzle is checked after
+ * the flip of an element with the endian 8in16, and selects only components the format has.
+ *
+ * @param input The vertex input.
+ * @return An error that names what is wrong, or success.
+ */
+[[nodiscard]] Result<void> CheckVertexInput(const VertexInputBinding& input);
+
+/**
+ * @param input A vertex input that passed CheckVertexInput.
+ * @return The four selectors of the element after the flip of an 8in16 element.
+ */
+[[nodiscard]] std::string GetVertexInputSelectors(const VertexInputBinding& input);
 
 /** Vertex inputs for the one shader with a hash, replacing the table entries they name. */
 struct VertexInputOverride {

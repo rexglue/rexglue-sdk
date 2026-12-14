@@ -81,12 +81,21 @@ const SubKeys& GetVertexInputKeys() {
        "TexCoord, Tangent, Binormal, TessFactor, Color and the other names of the shader "
        "container."},
       {"index", "The usage index of the vertex element."},
-      {"type",
-       "The HLSL type of the host attribute. A type that starts with uint or int is read with "
-       "asfloat when wrapper is empty."},
+      {"format",
+       "The vertex format of the element the title declares, the name of the Xenos vertex format "
+       "without the k_ prefix, for example 16_16, 8_8_8_8 or 32_32_FLOAT."},
+      {"signed", "The element is signed. A float format is never signed."},
+      {"integer",
+       "The element is an integer. When false it is a normalized fraction. A float format is never "
+       "an integer."},
+      {"swizzle",
+       "Four selectors from x, y, z, w, 0 and 1 that pick what the shader reads for each component "
+       "of the element."},
+      {"endian", "The byte order of the element, 8in32 or 8in16."},
       {"location", "The Vulkan location of the host attribute."},
       {"wrapper",
-       "An expression that turns the input into a float4, or empty for a plain read.",
+       "An expression that turns the converted element, a float4, into the value the shader reads, "
+       "or empty for a plain read.",
        {"value", "index"}},
   };
   return kKeys;
@@ -414,11 +423,32 @@ Result<void> ReadVertexInput(const toml::table& table, const std::string& contex
                              VertexInputBinding& input) {
   REX_TRY_VOID(CheckKeys(table, context, GetVertexInputKeys()));
   REX_TRY_VOID(ReadUsageAndIndex(table, context, input.usage, input.usage_index));
-  REX_TRY_VOID(ReadString(table, "type", context, input.type));
+  std::string format = std::string(rex::xenos::GetVertexFormatName(input.format));
+  REX_TRY_VOID(ReadString(table, "format", context, format));
+  if (!rex::xenos::FindVertexFormat(format, input.format)) {
+    return Fail(std::format("{}'format' must be one of {}, not '{}'", context,
+                            rex::xenos::GetVertexFormatNames(), format));
+  }
+  REX_TRY_VOID(ReadBool(table, "signed", context, input.is_signed));
+  REX_TRY_VOID(ReadBool(table, "integer", context, input.is_integer));
+  REX_TRY_VOID(ReadString(table, "swizzle", context, input.swizzle));
+  std::string endian = input.endian == rex::xenos::Endian128::k8in16 ? "8in16" : "8in32";
+  REX_TRY_VOID(ReadString(table, "endian", context, endian));
+  if (endian == "8in16") {
+    input.endian = rex::xenos::Endian128::k8in16;
+  } else if (endian == "8in32") {
+    input.endian = rex::xenos::Endian128::k8in32;
+  } else {
+    return Fail(
+        std::format("{}'endian' must be \"8in32\" or \"8in16\", not \"{}\"", context, endian));
+  }
   REX_TRY_VOID(ReadU32(table, "location", context, input.location));
   REX_TRY_VOID(ReadString(table, "wrapper", context, input.wrapper));
   REX_TRY_VOID(CheckPlaceholders(input.wrapper, context, "wrapper",
                                  FindSubKey(GetVertexInputKeys(), "wrapper").placeholders));
+  if (auto checked = rex::xenos::CheckVertexInput(input); !checked) {
+    return Fail(context + checked.error().message);
+  }
   return {};
 }
 
@@ -977,7 +1007,11 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
       for (const VertexInputBinding& input : reference.vertex_inputs) {
         AddEntry(out, "[[vertex_input]]", GetVertexInputKeys(),
                  {Quote(UsageStem(input.usage)), std::to_string(input.usage_index),
-                  Quote(input.type), std::to_string(input.location), Quote(input.wrapper)},
+                  Quote(rex::xenos::GetVertexFormatName(input.format)),
+                  input.is_signed ? "true" : "false", input.is_integer ? "true" : "false",
+                  Quote(input.swizzle),
+                  Quote(input.endian == rex::xenos::Endian128::k8in16 ? "8in16" : "8in32"),
+                  std::to_string(input.location), Quote(input.wrapper)},
                  first);
         first = false;
         out += '\n';
@@ -1045,7 +1079,11 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
       AddExample(out, GetVertexInputKeys(), "[[vertex_input_override.input]]",
                  {{"usage", Quote("Position")},
                   {"index", "0"},
-                  {"type", Quote("uint4")},
+                  {"format", Quote("8_8_8_8")},
+                  {"signed", "false"},
+                  {"integer", "true"},
+                  {"swizzle", Quote("xyzw")},
+                  {"endian", Quote("8in32")},
                   {"location", "4"},
                   {"wrapper", Quote("")}});
       out += '\n';

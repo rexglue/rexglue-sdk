@@ -864,7 +864,8 @@ std::string HlslShaderTranslator::BuildFile() {
       std::string_view stem;
       xenos::GetUsageNames(use->binding->usage, semantic, stem);
       parameters.push_back(std::format("\t[[vk::location({})]] in {} {} : {}{}",
-                                       use->binding->location, use->binding->type, use->name,
+                                       use->binding->location,
+                                       xenos::GetVertexInputType(*use->binding), use->name,
                                        semantic, use->binding->usage_index));
     }
     parameters.push_back("\tout float4 oPos : SV_Position");

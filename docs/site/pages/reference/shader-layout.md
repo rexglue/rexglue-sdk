@@ -140,32 +140,62 @@ The command fixes only these arguments. They are `-E main`, the profile with `-T
 
 ## Vertex Inputs
 
-A compiled vertex shader names its vertex elements by usage and usage index. The layout maps each pair to a host type and an input location. The table is for the whole title.
+A compiled vertex shader names its vertex elements by usage and usage index. The layout states for each pair the format the title declares and the location of the host attribute. The table is for the whole title, and a [per shader override](#per-shader-override) changes it for one shader.
 
 ```toml
 [[vertex_input]]
 usage = "Position"
 index = 0
-type = "float4"
+format = "32_32_32_FLOAT"
+swizzle = "xyz1"
 location = 0
 
 [[vertex_input]]
 usage = "TexCoord"
 index = 0
-type = "uint4"
+format = "16_16"
+signed = true
+swizzle = "xy01"
 location = 7
-wrapper = "unpackHalf({value})"
 ```
 
 | Key | Default | Meaning |
 |---|---|---|
 | `usage` | required | `Position`, `BlendWeight`, `BlendIndices`, `Normal`, `PointSize`, `Color`, `TexCoord`, `Tangent`, `Binormal`, `TessFactor` and the other names the shader container uses, ignoring case. |
 | `index` | `0` | The usage index. |
-| `type` | `float4` | The HLSL type of the input. An input of an integer type is read with `asfloat` when `wrapper` is empty. |
-| `location` | `0` | The input location. |
-| `wrapper` | empty | An expression that turns the input into a `float4`. `{value}` is the input and `{index}` the usage index. |
+| `format` | `32_32_32_32_FLOAT` | The Xenos vertex format of the element, without the `k_` prefix, such as `16_16`, `8_8_8_8` or `32_32_FLOAT`. An unknown name is an error that lists the names. |
+| `signed` | `false` | The element is signed. |
+| `integer` | `false` | The element is an integer. A format that is not floating point is otherwise a normalized fraction. |
+| `swizzle` | `xyzw` | Four selectors from `x`, `y`, `z`, `w`, `0` and `1` that pick what the shader reads for each component. |
+| `endian` | `8in32` | The byte order of the element, `8in32` or `8in16`. |
+| `location` | `0` | The input location of the host attribute. |
+| `wrapper` | empty | An expression that turns the converted element, a `float4`, into the value the shader reads. `{value}` is the converted element and `{index}` the usage index. |
 
-A table in the file replaces the whole reference table. A shader that fetches an element the table lacks is refused.
+A table in the file replaces the whole reference table. The reference table gives every entry the format `32_32_32_32_FLOAT` and a location of its own, and `shadergen layout` writes it out. A shader that fetches an element the table lacks is refused.
+
+### Host Attributes
+
+The host swaps each vertex buffer by 32 bit word and binds each element with the host format of the same bit layout, in memory order after that swap. The host does not reorder components, and the shader does every reorder. The number class of the element picks the type of the host format, such as `R16G16_SINT` for a signed integer `16_16`, and the conversion:
+
+| Element | HLSL input type | Host format type | Conversion in the shader |
+|---|---|---|---|
+| Floating point format | `float` | `FLOAT` | none |
+| Unsigned normalized | `float` | `UNORM` | none |
+| Unsigned integer | `uint` | `UINT` | to float |
+| Signed integer | `int` | `SINT` | to float |
+| Signed normalized | `int` | `SINT` | to float, then scaled by the signed mode of the fetch |
+
+The HLSL input has one component for each component of the format. A signed normalized element is scaled to the range -1 to 1 by the signed mode of the fetch instruction, either dividing by the largest value and clamping at -1, or as `(2 * value + 1) / (2^bits - 1)`. A fetch with an exponent adjust then multiplies the value by 2 to that power.
+
+The swizzle picks the components last. With `8in16` the selectors `x` and `y` trade places, and so do `z` and `w`, before the swizzle applies. The console Direct3D applies the same rule to an `8in16` element when it binds a vertex declaration. The layout states one format for each input of a shader.
+
+The command refuses an entry with
+
+- the format `10_11_11` or `11_11_10`, because the host formats with these bits are floating point
+- the signed format `2_10_10_10`, which has no Direct3D 12 host format
+- an unsigned normalized format with 32 bit components
+- a floating point format marked `signed` or `integer`
+- a swizzle that selects a component the format lacks, after the byte order
 
 ### Per Shader Override
 
@@ -177,7 +207,8 @@ shader = "0x00112233AABBCCDD"
 
 [[vertex_input_override.input]]
 usage = "Position"
-type = "uint4"
+format = "16_16_16_16"
+signed = true
 location = 4
 ```
 

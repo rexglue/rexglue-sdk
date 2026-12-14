@@ -229,12 +229,17 @@ struct VtxFetchFields {
   bool predicated = false;
   bool predicate_condition = false;
   u32 stride = 0;
+  i32 exp_adjust = 0;
+  /** The signed_rf_mode bit, 1 for the mode without a zero. */
+  u32 signed_rf_mode = 0;
 };
 
 inline std::array<u32, 3> Encode(const VtxFetchFields& f) {
   std::array<u32, 3> w{};
   w[0] = 0 | (f.source << 5) | (f.destination << 12) | (1u << 19) | (f.constant_group << 20);
-  w[1] = f.destination_swizzle | ((f.mini ? 1u : 0u) << 30) | ((f.predicated ? 1u : 0u) << 31);
+  w[1] = f.destination_swizzle | (f.signed_rf_mode << 14) |
+         ((static_cast<u32>(f.exp_adjust) & 0x3F) << 24) | ((f.mini ? 1u : 0u) << 30) |
+         ((f.predicated ? 1u : 0u) << 31);
   w[2] = f.stride | ((f.predicate_condition ? 1u : 0u) << 31);
   return w;
 }

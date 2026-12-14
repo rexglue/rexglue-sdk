@@ -285,6 +285,20 @@ class HlslShaderTranslator final : public ShaderTranslator {
 
   // Compare fetch rules, in hlsl_translator_fetch.cpp.
   /** Forgets the fetches that wrote components of a register, given as a mask. */
+  /**
+   * Converts a vertex element to a float4 by its layout entry. Declares a temporary when the
+   * element swizzle needs one.
+   *
+   * @param binding The layout entry of the element.
+   * @param input The name of the host input.
+   * @param address The address of the vertex fetch, which names the temporary.
+   * @param attributes The attributes of the fetch, which hold the exponent adjust and the signed
+   *     fraction mode.
+   * @return The expression of the float4.
+   */
+  std::string GetVertexElementValue(const xenos::VertexInputBinding& binding,
+                                    const std::string& input, u32 address,
+                                    const ParsedVertexFetchInstruction::Attributes& attributes);
   void ForgetCompareTaps(u32 register_index, u32 component_mask);
   void ForgetAllCompareTaps();
   /** Emits the compare as calls of the rule function, or returns false to emit it as it is. */

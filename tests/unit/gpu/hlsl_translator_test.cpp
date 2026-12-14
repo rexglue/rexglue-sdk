@@ -1537,7 +1537,8 @@ REX_TEST_CASE("A shader override replaces the vertex input for one hash only",
   rex::xenos::VertexInputBinding input;
   input.usage = ShaderUsage::kPosition;
   input.usage_index = 0;
-  input.type = "uint4";
+  input.format = rex::xenos::VertexFormat::k_8_8_8_8;
+  input.is_integer = true;
   input.location = 21;
   input.wrapper = "decodePosition({value}, {index})";
   override_entry.inputs.push_back(input);
@@ -1546,7 +1547,7 @@ REX_TEST_CASE("A shader override replaces the vertex input for one hash only",
   const Emitted overridden = Emit(program, fixture, layout);
   REQUIRE(overridden.ok);
   CHECK_HAS(overridden.text, "[[vk::location(21)]] in uint4 iPosition0 : POSITION0");
-  CHECK_HAS(overridden.text, "r1.xyzw = decodePosition(iPosition0, 0);");
+  CHECK_HAS(overridden.text, "r1.xyzw = decodePosition(((float4)iPosition0), 0);");
 
   // Another shader keeps the table entry.
   Program other = program;
@@ -1557,23 +1558,141 @@ REX_TEST_CASE("A shader override replaces the vertex input for one hash only",
   CHECK_LACKS(table.text, "decodePosition");
 }
 
-REX_TEST_CASE("A host input of an integer type is read as float bits", "[gpu][shader][hlsl]") {
+namespace {
+
+/** Emits a vertex shader with one fetch of the normal and the layout entry for it. */
+Emitted EmitVertexElement(const rex::xenos::VertexInputBinding& element, VtxFetchFields fetch) {
   Fixture fixture;
   fixture.elements = {{ShaderUsage::kNormal, 0, 1}};
   ShaderBindingLayout layout = MakeReferenceLayout();
   for (auto& input : layout.vertex_inputs) {
     if (input.usage == ShaderUsage::kNormal) {
-      input.type = "uint4";
+      const u32 location = input.location;
+      input = element;
+      input.usage = ShaderUsage::kNormal;
+      input.usage_index = 0;
+      input.location = location;
     }
   }
-  VtxFetchFields fetch;
   fetch.destination = 1;
   Program program;
   program.Add(Exec(0, 1, Sequence({true}), true));
   program.AddBody(fetch);
-  const Emitted emitted = Emit(program, fixture, layout);
+  return Emit(program, fixture, layout);
+}
+
+rex::xenos::VertexInputBinding MakeElement(
+    rex::xenos::VertexFormat format, bool is_signed, bool is_integer, std::string swizzle = "xyzw",
+    rex::xenos::Endian128 endian = rex::xenos::Endian128::k8in32) {
+  rex::xenos::VertexInputBinding element;
+  element.format = format;
+  element.is_signed = is_signed;
+  element.is_integer = is_integer;
+  element.swizzle = std::move(swizzle);
+  element.endian = endian;
+  return element;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A float element is read as it is", "[gpu][shader][hlsl]") {
+  const Emitted emitted = EmitVertexElement(
+      MakeElement(rex::xenos::VertexFormat::k_32_32_32_FLOAT, false, false, "xyz1"), {});
   REQUIRE(emitted.ok);
-  CHECK_HAS(emitted.text, "r1.xyzw = asfloat(iNormal0);");
+  CHECK_HAS(emitted.text, "in float3 iNormal0 : NORMAL0");
+  CHECK_HAS(emitted.text, "const float3 element1 = iNormal0;");
+  CHECK_HAS(emitted.text, "r1.xyzw = float4(element1.x, element1.y, element1.z, 1.0);");
+}
+
+REX_TEST_CASE("An integer element is converted to float by value", "[gpu][shader][hlsl]") {
+  const Emitted unsigned_integer =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_8_8_8_8, false, true), {});
+  REQUIRE(unsigned_integer.ok);
+  CHECK_HAS(unsigned_integer.text, "in uint4 iNormal0 : NORMAL0");
+  CHECK_HAS(unsigned_integer.text, "r1.xyzw = ((float4)iNormal0);");
+
+  const Emitted signed_integer =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_16_16_16_16, true, true), {});
+  REQUIRE(signed_integer.ok);
+  CHECK_HAS(signed_integer.text, "in int4 iNormal0 : NORMAL0");
+  CHECK_HAS(signed_integer.text, "r1.xyzw = ((float4)iNormal0);");
+}
+
+REX_TEST_CASE("An unsigned normalized element arrives as float", "[gpu][shader][hlsl]") {
+  const Emitted emitted =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_8_8_8_8, false, false), {});
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "in float4 iNormal0 : NORMAL0");
+  CHECK_HAS(emitted.text, "r1.xyzw = iNormal0;");
+}
+
+REX_TEST_CASE("A signed normalized element is normalized by the signed fraction mode of the fetch",
+              "[gpu][shader][hlsl]") {
+  const auto element = MakeElement(rex::xenos::VertexFormat::k_16_16_16_16, true, false);
+  const Emitted clamped = EmitVertexElement(element, {});
+  REQUIRE(clamped.ok);
+  CHECK_HAS(clamped.text, "in int4 iNormal0 : NORMAL0");
+  CHECK_HAS(clamped.text, "r1.xyzw = max((((float4)iNormal0) * 3.051850945e-05), -1.0);");
+
+  VtxFetchFields no_zero;
+  no_zero.signed_rf_mode = 1;
+  const Emitted unbiased = EmitVertexElement(element, no_zero);
+  REQUIRE(unbiased.ok);
+  CHECK_HAS(unbiased.text, "r1.xyzw = (((float4)iNormal0) * 3.051804379e-05 + 1.525902189e-05);");
+}
+
+REX_TEST_CASE("The exponent adjust applies after the conversion of an integer",
+              "[gpu][shader][hlsl]") {
+  VtxFetchFields fetch;
+  fetch.exp_adjust = -3;
+  const Emitted emitted =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_8_8_8_8, false, true), fetch);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "r1.xyzw = (((float4)iNormal0) * 1.250000000e-01);");
+}
+
+REX_TEST_CASE("A two component float element fetched into xyzw reads x, y, 0, 1",
+              "[gpu][shader][hlsl]") {
+  const Emitted emitted = EmitVertexElement(
+      MakeElement(rex::xenos::VertexFormat::k_32_32_FLOAT, false, false, "xy01"), {});
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "in float2 iNormal0 : NORMAL0");
+  CHECK_HAS(emitted.text, "r1.xyzw = float4(element1.x, element1.y, 0.0, 1.0);");
+}
+
+REX_TEST_CASE("An 8in16 element trades x with y and z with w and keeps the constants",
+              "[gpu][shader][hlsl]") {
+  const Emitted four = EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_16_16_16_16, false,
+                                                     true, "xyzw", rex::xenos::Endian128::k8in16),
+                                         {});
+  REQUIRE(four.ok);
+  CHECK_HAS(four.text, "r1.xyzw = float4(element1.y, element1.x, element1.w, element1.z);");
+
+  const Emitted two = EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_16_16, false, true,
+                                                    "xy01", rex::xenos::Endian128::k8in16),
+                                        {});
+  REQUIRE(two.ok);
+  CHECK_HAS(two.text, "r1.xyzw = float4(element1.y, element1.x, 0.0, 1.0);");
+}
+
+REX_TEST_CASE("The destination swizzle of the fetch applies after the element swizzle",
+              "[gpu][shader][hlsl]") {
+  VtxFetchFields fetch;
+  fetch.destination_swizzle = FetchSwizzle(1, 0, 4, 5);
+  const Emitted emitted = EmitVertexElement(
+      MakeElement(rex::xenos::VertexFormat::k_32_32_FLOAT, false, false, "xy01"), fetch);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "float4(element1.x, element1.y, 0.0, 1.0).yx;");
+}
+
+REX_TEST_CASE("A vertex input the host has no format for is refused with the reason",
+              "[gpu][shader][hlsl]") {
+  const Emitted packed =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_10_11_11, false, false), {});
+  CHECK_FALSE(packed.ok);
+  const Emitted unsigned_32 =
+      EmitVertexElement(MakeElement(rex::xenos::VertexFormat::k_32, false, false, "x001"), {});
+  CHECK_FALSE(unsigned_32.ok);
 }
 
 REX_TEST_CASE(

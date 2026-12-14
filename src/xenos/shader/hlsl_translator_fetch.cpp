@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 
 #include "xenos/shader/hlsl_translator.h"
@@ -57,25 +58,76 @@ void HlslShaderTranslator::ProcessVertexFetchInstruction(
     return;
   }
 
+  if (auto checked = xenos::CheckVertexInput(*binding); !checked) {
+    Refuse(std::format("the vertex input {}{} of the layout: {}", stem, element->usage_index,
+                       checked.error().message));
+    return;
+  }
+
   const u32 key = (static_cast<u32>(element->usage) << 8) | element->usage_index;
   InputUse& use = inputs_used_[key];
   use.binding = binding;
   use.name = std::format("i{}{}", stem, element->usage_index);
 
-  std::string value = use.name;
-  if (!binding->wrapper.empty()) {
-    value = ReplaceAll(ReplaceAll(binding->wrapper, "{value}", use.name), "{index}",
-                       std::to_string(element->usage_index));
-  } else if (binding->type.rfind("uint", 0) == 0 || binding->type.rfind("int", 0) == 0) {
-    value = std::format("asfloat({})", use.name);
-  }
-
   BeginInstructionPredicate(instr.is_predicated, instr.predicate_condition);
+  std::string value = GetVertexElementValue(*binding, use.name, address, instr.attributes);
+  if (!binding->wrapper.empty()) {
+    value = ReplaceAll(ReplaceAll(binding->wrapper, "{value}", value), "{index}",
+                       std::to_string(element->usage_index));
+  }
   StoreResult(instr.result, value);
   EndInstructionPredicate(instr.is_predicated);
   if (instr.result.storage_target == InstructionStorageTarget::kRegister) {
     ForgetCompareTaps(instr.result.storage_index, instr.result.GetUsedWriteMask());
   }
+}
+
+std::string HlslShaderTranslator::GetVertexElementValue(
+    const xenos::VertexInputBinding& binding, const std::string& input, u32 address,
+    const ParsedVertexFetchInstruction::Attributes& attributes) {
+  const u32 count = xenos::GetVertexInputComponentCount(binding);
+  const u32 bits = xenos::GetVertexInputComponentBits(binding);
+  const std::string float_type = count == 1 ? "float" : std::format("float{}", count);
+  const auto number = [](double value) { return std::format("{:.9e}", value); };
+
+  std::string converted = input;
+  const xenos::VertexInputClass type = xenos::GetVertexInputClass(binding);
+  if (type == xenos::VertexInputClass::kUnsignedInteger ||
+      type == xenos::VertexInputClass::kSignedInteger ||
+      type == xenos::VertexInputClass::kSignedNormalized) {
+    converted = std::format("(({}){})", float_type, input);
+  }
+  if (type == xenos::VertexInputClass::kSignedNormalized) {
+    if (attributes.signed_rf_mode == xenos::SignedRepeatingFractionMode::kZeroClampMinusOne) {
+      const double scale = 1.0 / static_cast<double>((u64{1} << (bits - 1)) - 1);
+      converted = std::format("({} * {})", converted, number(static_cast<f32>(scale)));
+      if (bits < 32) {
+        converted = std::format("max({}, -1.0)", converted);
+      }
+    } else {
+      const double zero = 1.0 / static_cast<double>((u64{1} << bits) - 1);
+      converted = std::format("({} * {} + {})", converted, number(static_cast<f32>(2.0 * zero)),
+                              number(static_cast<f32>(zero)));
+    }
+  }
+  if (attributes.exp_adjust) {
+    converted = std::format("({} * {})", converted, number(std::ldexp(1.0, attributes.exp_adjust)));
+  }
+
+  const std::string selectors = xenos::GetVertexInputSelectors(binding);
+  if (count == 4 && selectors == "xyzw") {
+    return converted;
+  }
+  const std::string element = std::format("element{}", address);
+  Line(std::format("const {} {} = {};", float_type, element, converted));
+  std::string components;
+  for (const char selector : selectors) {
+    components += components.empty() ? "" : ", ";
+    components += selector == '0'   ? "0.0"
+                  : selector == '1' ? "1.0"
+                                    : std::format("{}.{}", element, selector);
+  }
+  return std::format("float4({})", components);
 }
 
 void HlslShaderTranslator::ForgetCompareTaps(u32 register_index, u32 component_mask) {

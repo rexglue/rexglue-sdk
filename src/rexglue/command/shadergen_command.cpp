@@ -124,43 +124,9 @@ const char* GetDimensionName(rex::xenos::FetchOpDimension dimension) {
   return "unknown";
 }
 
-std::string GetVertexFormatName(rex::xenos::VertexFormat format) {
-  using rex::xenos::VertexFormat;
-  switch (format) {
-    case VertexFormat::kUndefined:
-      return "undefined";
-    case VertexFormat::k_8_8_8_8:
-      return "8_8_8_8";
-    case VertexFormat::k_2_10_10_10:
-      return "2_10_10_10";
-    case VertexFormat::k_10_11_11:
-      return "10_11_11";
-    case VertexFormat::k_11_11_10:
-      return "11_11_10";
-    case VertexFormat::k_16_16:
-      return "16_16";
-    case VertexFormat::k_16_16_16_16:
-      return "16_16_16_16";
-    case VertexFormat::k_16_16_FLOAT:
-      return "16_16_FLOAT";
-    case VertexFormat::k_16_16_16_16_FLOAT:
-      return "16_16_16_16_FLOAT";
-    case VertexFormat::k_32:
-      return "32";
-    case VertexFormat::k_32_32:
-      return "32_32";
-    case VertexFormat::k_32_32_32_32:
-      return "32_32_32_32";
-    case VertexFormat::k_32_FLOAT:
-      return "32_FLOAT";
-    case VertexFormat::k_32_32_FLOAT:
-      return "32_32_FLOAT";
-    case VertexFormat::k_32_32_32_32_FLOAT:
-      return "32_32_32_32_FLOAT";
-    case VertexFormat::k_32_32_32_FLOAT:
-      return "32_32_32_FLOAT";
-  }
-  return std::format("unknown {}", static_cast<u32>(format));
+std::string GetVertexFormatText(rex::xenos::VertexFormat format) {
+  const std::string_view name = rex::xenos::GetVertexFormatName(format);
+  return name.empty() ? std::format("unknown {}", static_cast<u32>(format)) : std::string(name);
 }
 
 /** The name the container gives the sampler of a fetch constant, or "none". */
@@ -419,7 +385,7 @@ Analysis Analyze(const ShaderContainer& container) {
         text += "        format not set\n";
       } else {
         text += std::format("        format {} offset {}\n",
-                            GetVertexFormatName(attributes.data_format), attributes.offset);
+                            GetVertexFormatText(attributes.data_format), attributes.offset);
       }
     }
   }

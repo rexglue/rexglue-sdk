@@ -24,6 +24,42 @@ constexpr std::array<std::string_view, 12> kSharedConstantTypes = {
     "uint3", "uint4",  "int",    "int2",   "int3", "int4",
 };
 
+struct VertexFormatInfo {
+  VertexFormat format;
+  std::string_view name;
+  u32 component_count;
+  /** The bits of one component, or 0 for a packed format. */
+  u32 component_bits;
+  bool is_float;
+};
+
+constexpr std::array<VertexFormatInfo, 15> kVertexFormats = {{
+    {VertexFormat::k_8_8_8_8, "8_8_8_8", 4, 8, false},
+    {VertexFormat::k_2_10_10_10, "2_10_10_10", 4, 0, false},
+    {VertexFormat::k_10_11_11, "10_11_11", 3, 0, false},
+    {VertexFormat::k_11_11_10, "11_11_10", 3, 0, false},
+    {VertexFormat::k_16_16, "16_16", 2, 16, false},
+    {VertexFormat::k_16_16_16_16, "16_16_16_16", 4, 16, false},
+    {VertexFormat::k_16_16_FLOAT, "16_16_FLOAT", 2, 16, true},
+    {VertexFormat::k_16_16_16_16_FLOAT, "16_16_16_16_FLOAT", 4, 16, true},
+    {VertexFormat::k_32, "32", 1, 32, false},
+    {VertexFormat::k_32_32, "32_32", 2, 32, false},
+    {VertexFormat::k_32_32_32_32, "32_32_32_32", 4, 32, false},
+    {VertexFormat::k_32_FLOAT, "32_FLOAT", 1, 32, true},
+    {VertexFormat::k_32_32_FLOAT, "32_32_FLOAT", 2, 32, true},
+    {VertexFormat::k_32_32_32_32_FLOAT, "32_32_32_32_FLOAT", 4, 32, true},
+    {VertexFormat::k_32_32_32_FLOAT, "32_32_32_FLOAT", 3, 32, true},
+}};
+
+const VertexFormatInfo* FindVertexFormatInfo(VertexFormat format) {
+  for (const VertexFormatInfo& info : kVertexFormats) {
+    if (info.format == format) {
+      return &info;
+    }
+  }
+  return nullptr;
+}
+
 struct UsageNames {
   std::string_view semantic;
   std::string_view stem;
@@ -352,6 +388,125 @@ Result<void> CheckSharedConstants(const ShaderBindingLayout& layout) {
         return fail(
             std::format("'{}' at offset {} overlaps '{}'", name, constant.offset, other.name));
       }
+    }
+  }
+  return {};
+}
+
+bool FindVertexFormat(std::string_view name, VertexFormat& format) {
+  for (const VertexFormatInfo& info : kVertexFormats) {
+    if (info.name == name) {
+      format = info.format;
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string_view GetVertexFormatName(VertexFormat format) {
+  const VertexFormatInfo* info = FindVertexFormatInfo(format);
+  return info ? info->name : std::string_view();
+}
+
+std::string GetVertexFormatNames() {
+  std::string names;
+  for (const VertexFormatInfo& info : kVertexFormats) {
+    names += (names.empty() ? "" : ", ");
+    names += info.name;
+  }
+  return names;
+}
+
+VertexInputClass GetVertexInputClass(const VertexInputBinding& input) {
+  const VertexFormatInfo* info = FindVertexFormatInfo(input.format);
+  if (!info || info->is_float) {
+    return VertexInputClass::kFloat;
+  }
+  if (input.is_integer) {
+    return input.is_signed ? VertexInputClass::kSignedInteger : VertexInputClass::kUnsignedInteger;
+  }
+  return input.is_signed ? VertexInputClass::kSignedNormalized
+                         : VertexInputClass::kUnsignedNormalized;
+}
+
+u32 GetVertexInputComponentCount(const VertexInputBinding& input) {
+  const VertexFormatInfo* info = FindVertexFormatInfo(input.format);
+  return info ? info->component_count : 4;
+}
+
+u32 GetVertexInputComponentBits(const VertexInputBinding& input) {
+  const VertexFormatInfo* info = FindVertexFormatInfo(input.format);
+  return info ? info->component_bits : 0;
+}
+
+std::string GetVertexInputType(const VertexInputBinding& input) {
+  const VertexFormatInfo* info = FindVertexFormatInfo(input.format);
+  const u32 count = info ? info->component_count : 4;
+  std::string_view base = "float";
+  switch (GetVertexInputClass(input)) {
+    case VertexInputClass::kUnsignedInteger:
+      base = "uint";
+      break;
+    case VertexInputClass::kSignedInteger:
+    case VertexInputClass::kSignedNormalized:
+      base = "int";
+      break;
+    default:
+      break;
+  }
+  return count == 1 ? std::string(base) : std::format("{}{}", base, count);
+}
+
+std::string GetVertexInputSelectors(const VertexInputBinding& input) {
+  std::string selectors = input.swizzle;
+  if (input.endian == Endian128::k8in16) {
+    for (char& selector : selectors) {
+      const size_t index = std::string_view("xyzw").find(selector);
+      if (index != std::string_view::npos) {
+        selector = "xyzw"[index ^ 1];
+      }
+    }
+  }
+  return selectors;
+}
+
+Result<void> CheckVertexInput(const VertexInputBinding& input) {
+  const auto fail = [](const std::string& message) {
+    return Err<void>(ErrorCategory::kConfig, message);
+  };
+  const VertexFormatInfo* info = FindVertexFormatInfo(input.format);
+  if (!info) {
+    return fail(std::format("the vertex format is not one of {}", GetVertexFormatNames()));
+  }
+  const std::string_view name = info->name;
+  if (info->is_float) {
+    if (input.is_signed || input.is_integer) {
+      return fail(std::format("the float format {} is neither signed nor integer", name));
+    }
+  } else if (info->format == VertexFormat::k_10_11_11 || info->format == VertexFormat::k_11_11_10) {
+    return fail(
+        std::format("the format {} has no host format, the host formats with these bits "
+                    "are floating point",
+                    name));
+  } else if (info->format == VertexFormat::k_2_10_10_10 && input.is_signed) {
+    return fail("the signed format 2_10_10_10 has no Direct3D 12 host format");
+  } else if (info->component_bits == 32 && !input.is_signed && !input.is_integer) {
+    return fail(std::format("the unsigned normalized format {} has no host format", name));
+  }
+  if (input.swizzle.size() != 4 || input.swizzle.find_first_not_of("xyzw01") != std::string::npos) {
+    return fail(std::format("the swizzle '{}' must be four characters from x, y, z, w, 0 and 1",
+                            input.swizzle));
+  }
+  if (input.endian != Endian128::k8in32 && input.endian != Endian128::k8in16) {
+    return fail("the endian must be 8in32 or 8in16");
+  }
+  const std::string selectors = GetVertexInputSelectors(input);
+  for (const char selector : selectors) {
+    const size_t index = std::string_view("xyzw").find(selector);
+    if (index != std::string_view::npos && index >= info->component_count) {
+      return fail(std::format(
+          "the swizzle '{}' selects {} after the byte order, and the format {} has {} components",
+          input.swizzle, selector, name, info->component_count));
     }
   }
   return {};

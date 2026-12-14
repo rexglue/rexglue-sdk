@@ -108,7 +108,9 @@ REX_TEST_CASE("A vertex input table in the file replaces the reference table",
 [[vertex_input]]
 usage = "texcoord"
 index = 2
-type = "uint4"
+format = "8_8_8_8"
+integer = true
+endian = "8in16"
 location = 9
 wrapper = "unpack({value}, {index})"
 
@@ -120,11 +122,16 @@ location = 0
   REQUIRE(layout->vertex_inputs.size() == 2);
   CHECK(layout->vertex_inputs[0].usage == ShaderUsage::kTexCoord);
   CHECK(layout->vertex_inputs[0].usage_index == 2);
-  CHECK(layout->vertex_inputs[0].type == "uint4");
+  CHECK(layout->vertex_inputs[0].format == rex::xenos::VertexFormat::k_8_8_8_8);
+  CHECK(layout->vertex_inputs[0].is_integer);
+  CHECK_FALSE(layout->vertex_inputs[0].is_signed);
+  CHECK(layout->vertex_inputs[0].swizzle == "xyzw");
+  CHECK(layout->vertex_inputs[0].endian == rex::xenos::Endian128::k8in16);
   CHECK(layout->vertex_inputs[0].location == 9);
   CHECK(layout->vertex_inputs[0].wrapper == "unpack({value}, {index})");
   CHECK(layout->vertex_inputs[1].usage == ShaderUsage::kPosition);
-  CHECK(layout->vertex_inputs[1].type == "float4");
+  CHECK(layout->vertex_inputs[1].format == rex::xenos::VertexFormat::k_32_32_32_32_FLOAT);
+  CHECK(layout->vertex_inputs[1].endian == rex::xenos::Endian128::k8in32);
 }
 
 REX_TEST_CASE("A shader override in the file wins for its hash only", "[rexglue][shadergen]") {
@@ -138,17 +145,21 @@ shader = "0x00112233AABBCCDD"
 
 [[vertex_input_override.input]]
 usage = "Position"
-type = "uint4"
+format = "16_16"
+signed = true
+swizzle = "xy01"
 location = 4
 )toml");
   REQUIRE(layout);
   const auto* overridden = layout->FindVertexInput(0x00112233AABBCCDD, ShaderUsage::kPosition, 0);
   REQUIRE(overridden != nullptr);
-  CHECK(overridden->type == "uint4");
+  CHECK(overridden->format == rex::xenos::VertexFormat::k_16_16);
+  CHECK(overridden->is_signed);
+  CHECK(overridden->swizzle == "xy01");
   CHECK(overridden->location == 4);
   const auto* other = layout->FindVertexInput(0x1, ShaderUsage::kPosition, 0);
   REQUIRE(other != nullptr);
-  CHECK(other->type == "float4");
+  CHECK(other->format == rex::xenos::VertexFormat::k_32_32_32_32_FLOAT);
   CHECK(other->location == 0);
   CHECK(layout->FindVertexInput(0x00112233AABBCCDD, ShaderUsage::kNormal, 0) == nullptr);
 }
@@ -203,6 +214,92 @@ location = 1
   REQUIRE_FALSE(layout);
   CHECK(Mentions(layout.error().message, "Luminance"));
   CHECK(Mentions(layout.error().message, "[[vertex_input]] number 1"));
+}
+
+REX_TEST_CASE("A vertex input with a format the host cannot bind is an error that names the input",
+              "[rexglue][shadergen]") {
+  auto unknown = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[vertex_input]]
+usage = "Position"
+format = "8_8"
+)toml");
+  REQUIRE_FALSE(unknown);
+  CHECK(Mentions(unknown.error().message, "[[vertex_input]] number 1"));
+  CHECK(Mentions(unknown.error().message, "'8_8'"));
+  CHECK(Mentions(unknown.error().message, "32_32_FLOAT"));
+
+  auto packed = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[vertex_input]]
+usage = "Position"
+format = "10_11_11"
+)toml");
+  REQUIRE_FALSE(packed);
+  CHECK(Mentions(packed.error().message, "10_11_11"));
+
+  auto signed_packed = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[vertex_input]]
+usage = "Position"
+format = "2_10_10_10"
+signed = true
+)toml");
+  REQUIRE_FALSE(signed_packed);
+  CHECK(Mentions(signed_packed.error().message, "Direct3D 12"));
+
+  auto unsigned_32 = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[vertex_input]]
+usage = "Position"
+format = "32_32"
+swizzle = "xy01"
+)toml");
+  REQUIRE_FALSE(unsigned_32);
+  CHECK(Mentions(unsigned_32.error().message, "unsigned normalized"));
+
+  auto signed_float = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[vertex_input]]
+usage = "Position"
+format = "32_FLOAT"
+signed = true
+swizzle = "x001"
+)toml");
+  REQUIRE_FALSE(signed_float);
+  CHECK(Mentions(signed_float.error().message, "neither signed nor integer"));
+}
+
+REX_TEST_CASE("A vertex input swizzle selects only components the format has",
+              "[rexglue][shadergen]") {
+  auto missing = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[vertex_input]]
+usage = "Position"
+format = "32_32_FLOAT"
+)toml");
+  REQUIRE_FALSE(missing);
+  CHECK(Mentions(missing.error().message, "selects z"));
+
+  auto flipped = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[vertex_input]]
+usage = "Position"
+format = "32_32_32_FLOAT"
+swizzle = "xyz1"
+endian = "8in16"
+)toml");
+  REQUIRE_FALSE(flipped);
+  CHECK(Mentions(flipped.error().message, "selects w"));
+
+  auto not_a_selector = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[vertex_input]]
+usage = "Position"
+swizzle = "xyzq"
+)toml");
+  REQUIRE_FALSE(not_a_selector);
+  CHECK(Mentions(not_a_selector.error().message, "x, y, z, w, 0 and 1"));
+
+  auto endian = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[vertex_input]]
+usage = "Position"
+endian = "16in32"
+)toml");
+  REQUIRE_FALSE(endian);
+  CHECK(Mentions(endian.error().message, "'endian'"));
 }
 
 REX_TEST_CASE("An override with a bad hash is an error", "[rexglue][shadergen]") {
