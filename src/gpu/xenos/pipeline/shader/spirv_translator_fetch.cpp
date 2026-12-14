@@ -779,6 +779,31 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           }
         } break;
       }
+      // Unnormalized coordinates address the texels of the mip a fetch constant locks the sampler
+      // to with an equal minimum and maximum level, so its size is the denominator.
+      spv::Id locked_mip_level = spv::NoResult;
+      spv::Id mip_locked = spv::NoResult;
+      if (instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
+          instr.dimension == xenos::FetchOpDimension::k2D &&
+          instr.attributes.unnormalized_coordinates) {
+        id_vector_temp_.clear();
+        id_vector_temp_.push_back(const_int_0_);
+        id_vector_temp_.push_back(
+            builder_->makeIntConstant(int((fetch_constant_word_0_index + 4) >> 2)));
+        id_vector_temp_.push_back(
+            builder_->makeIntConstant(int((fetch_constant_word_0_index + 4) & 3)));
+        spv::Id fetch_constant_word_4_mips = builder_->createLoad(
+            builder_->createAccessChain(spv::StorageClassUniform, uniform_fetch_constants_,
+                                        id_vector_temp_),
+            spv::NoPrecision);
+        locked_mip_level =
+            builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, fetch_constant_word_4_mips,
+                                  builder_->makeUintConstant(2), builder_->makeUintConstant(4));
+        mip_locked = builder_->createBinOp(
+            spv::OpIEqual, type_bool, locked_mip_level,
+            builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, fetch_constant_word_4_mips,
+                                  builder_->makeUintConstant(6), builder_->makeUintConstant(4)));
+      }
       {
         u32 size_remaining_components = size_needed_components;
         u32 size_component_index;
@@ -787,6 +812,16 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           spv::Id& size_component_ref = size[size_component_index];
           size_component_ref = builder_->createBinOp(spv::OpIAdd, type_uint, size_component_ref,
                                                      builder_->makeUintConstant(1));
+          if (mip_locked != spv::NoResult) {
+            size_component_ref = builder_->createTriOp(
+                spv::OpSelect, type_uint, mip_locked,
+                builder_->CreateBinBuiltinCall(
+                    type_uint, ext_inst_glsl_std_450_, GLSLstd450UMax,
+                    builder_->createBinOp(spv::OpShiftRightLogical, type_uint, size_component_ref,
+                                          locked_mip_level),
+                    builder_->makeUintConstant(1)),
+                size_component_ref);
+          }
           size_component_ref =
               builder_->createUnaryOp(spv::OpConvertUToF, type_float, size_component_ref);
         }

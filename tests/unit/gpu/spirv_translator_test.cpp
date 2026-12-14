@@ -2105,3 +2105,44 @@ REX_TEST_CASE("A call enters the main loop at its target and returns after itsel
   // The return goes to the stacked address, or to 5 after itself outside a call.
   CHECK(selects.contains({-1, 5}));
 }
+
+namespace {
+
+/** The bit offsets of the OpBitFieldUExtract instructions with a constant offset and count of 4. */
+std::multiset<u32> UnsignedFourBitFieldOffsets(const std::vector<u32>& words) {
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpBitFieldUExtract = 203;
+  std::unordered_map<u32, u32> constant_bits;
+  std::multiset<u32> offsets;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (opcode == kOpConstant && count == 4) {
+      constant_bits[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpBitFieldUExtract && count == 6) {
+      const auto offset = constant_bits.find(words[i + 4]);
+      const auto bits = constant_bits.find(words[i + 5]);
+      if (offset != constant_bits.end() && bits != constant_bits.end() && bits->second == 4) {
+        offsets.insert(offset->second);
+      }
+    }
+  }
+  return offsets;
+}
+
+}  // namespace
+
+REX_TEST_CASE("An unnormalized 2D fetch reads the mip levels its fetch constant locks", "[gpu]") {
+  std::vector<u32> ucode = rex::test::BuildPixelUcode(1, 1);
+  const std::multiset<u32> normalized =
+      UnsignedFourBitFieldOffsets(rex::test::TranslateSPIRV(ucode));
+  CHECK(!normalized.contains(2));
+  CHECK(!normalized.contains(6));
+  // The tfetch is the first instruction, after one control flow pair. Bit 25 is
+  // UnnormalizedTextureCoords.
+  ucode[3] |= u32{1} << 25;
+  const std::multiset<u32> unnormalized =
+      UnsignedFourBitFieldOffsets(rex::test::TranslateSPIRV(ucode));
+  CHECK(unnormalized.count(2) == 1);
+  CHECK(unnormalized.count(6) == 1);
+}
