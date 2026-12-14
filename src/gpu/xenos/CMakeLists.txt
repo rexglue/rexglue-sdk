@@ -23,6 +23,7 @@ set(REXGPU_XENOS_BASE_SOURCES
 # SPIR-V shader translation
 set(REXGPU_XENOS_SPIRV_SOURCES
     pipeline/shader/spirv_builder.cpp
+    pipeline/shader/spirv_guest_pixel_snap.cpp
     pipeline/shader/spirv.cpp
     pipeline/shader/spirv_translator.cpp
     pipeline/shader/spirv_translator_alu.cpp

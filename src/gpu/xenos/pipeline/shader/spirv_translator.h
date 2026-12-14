@@ -87,7 +87,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 z_clip_near_at_minus_w : 1;
       u32 guard_band_clip_distances : 1;
       u32 discard_band_cull_distances : 1;
-      u32 : 1;
+      /**
+       * kRectangleListAsTriangleStrip only, moves the edges of screen-aligned rectangles to guest
+       * pixel boundaries with the snap system constants.
+       */
+      u32 guest_pixel_snap : 1;
       /**
        * Writes a copy of every interpolator after the other outputs, for the Flat inputs of
        * PixelShaderModification::interpolators_flat. Rectangle lists copy the first guest vertex to
@@ -456,6 +460,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * 16-bit fixed render target may take without the remap.
      */
     alignas(16) f32 color_alpha_exp_bias[4];
+
+    /** GuestPixelSnapConstants, all zero when the draw is not snapped. */
+    alignas(16) f32 snap_ndc_to_guest_scale[2];
+    f32 snap_ndc_to_guest_offset[2];
+    f32 snap_quantization;
+    f32 snap_center_offset;
 
     /**
      * With SetInterlockZpdCounter, the zpd_interlock_counter slot the draw adds its samples to,
@@ -1821,6 +1831,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantGuardBandAdj,
     kSystemConstantColorFloat16Bits,
     kSystemConstantColorAlphaExpBias,
+    kSystemConstantSnapNDCToGuestScale,
+    kSystemConstantSnapNDCToGuestOffset,
+    kSystemConstantSnapQuantization,
+    kSystemConstantSnapCenterOffset,
     kSystemConstantZpdCounterIndex,
     kSystemConstantColorUnormMax,
     kSystemConstantParamGenWindowOffset,

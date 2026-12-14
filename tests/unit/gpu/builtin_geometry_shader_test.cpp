@@ -11,8 +11,12 @@
 
 #include "rex_test.h"
 
+#include <cstddef>
+#include <string>
+#include <utility>
 #include <vector>
 
+#include <SPIRV/GLSL.std.450.h>
 #include <SPIRV/spirv.hpp>
 
 #include <rex/types.h>
@@ -70,6 +74,90 @@ bool Contains(const std::vector<u32>& values, u32 value) {
   return false;
 }
 
+/** Count of an opcode in the module. */
+u32 CountOpcode(const std::vector<unsigned int>& words, spv::Op opcode) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 word_count = words[i] >> 16;
+    if (!word_count) {
+      break;
+    }
+    count += (words[i] & 0xFFFFu) == u32(opcode);
+    i += word_count;
+  }
+  return count;
+}
+
+/** Count of a GLSL.std.450 instruction in the module. */
+u32 CountGLSLStd450(const std::vector<unsigned int>& words, u32 instruction) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 word_count = words[i] >> 16;
+    if (!word_count) {
+      break;
+    }
+    count +=
+        (words[i] & 0xFFFFu) == spv::OpExtInst && word_count >= 5 && words[i + 4] == instruction;
+    i += word_count;
+  }
+  return count;
+}
+
+/** The Offset decorations of the members of the struct named XeSystemConstants, by member name. */
+std::vector<std::pair<std::string, u32>> GetSystemConstantOffsets(
+    const std::vector<unsigned int>& words) {
+  u32 struct_id = 0;
+  std::vector<std::pair<u32, std::string>> member_names;
+  std::vector<std::pair<u32, u32>> member_offsets;
+  auto read_string = [&](size_t first, size_t end) {
+    std::string string;
+    for (size_t i = first; i < end; ++i) {
+      for (u32 j = 0; j < 4; ++j) {
+        char c = char((words[i] >> (8 * j)) & 0xFF);
+        if (!c) {
+          return string;
+        }
+        string.push_back(c);
+      }
+    }
+    return string;
+  };
+  for (size_t i = 5; i < words.size();) {
+    const u32 word_count = words[i] >> 16;
+    if (!word_count) {
+      break;
+    }
+    const u32 opcode = words[i] & 0xFFFFu;
+    if (opcode == spv::OpName && read_string(i + 2, i + word_count) == "XeSystemConstants") {
+      struct_id = words[i + 1];
+    }
+    i += word_count;
+  }
+  for (size_t i = 5; i < words.size();) {
+    const u32 word_count = words[i] >> 16;
+    if (!word_count) {
+      break;
+    }
+    const u32 opcode = words[i] & 0xFFFFu;
+    if (opcode == spv::OpMemberName && words[i + 1] == struct_id) {
+      member_names.emplace_back(words[i + 2], read_string(i + 3, i + word_count));
+    } else if (opcode == spv::OpMemberDecorate && words[i + 1] == struct_id &&
+               words[i + 3] == spv::DecorationOffset) {
+      member_offsets.emplace_back(words[i + 2], words[i + 4]);
+    }
+    i += word_count;
+  }
+  std::vector<std::pair<std::string, u32>> offsets;
+  for (const auto& [member, name] : member_names) {
+    for (const auto& [offset_member, offset] : member_offsets) {
+      if (offset_member == member) {
+        offsets.emplace_back(name, offset);
+      }
+    }
+  }
+  return offsets;
+}
+
 GeometryShaderKey MakeKey(PipelineGeometryShader type, u32 interpolator_count,
                           u32 user_clip_plane_count) {
   GeometryShaderKey key;
@@ -121,4 +209,31 @@ REX_TEST_CASE("Vulkan built-in geometry shaders follow the SPIR-V version and fl
   REQUIRE(words_1_5.size() > 5);
   CHECK(words_1_5[1] == 0x00010500u);
   CHECK(Contains(GetExecutionModes(words_1_5), spv::ExecutionModeRoundingModeRTE));
+}
+
+REX_TEST_CASE("A snapping rectangle list geometry shader rounds its 4 vertices to guest pixels",
+              "[gpu][vulkan]") {
+  for (u32 user_clip_plane_count : {0u, 2u}) {
+    CAPTURE(user_clip_plane_count);
+    GeometryShaderKey key =
+        MakeKey(PipelineGeometryShader::kRectangleList, 3, user_clip_plane_count);
+    const std::vector<unsigned int> unsnapped =
+        BuildGeometryShader(key, SPIRVShaderTranslator::Features(true));
+    CHECK(CountOpcode(unsnapped, spv::OpExtInstImport) == 0);
+    CHECK(GetSystemConstantOffsets(unsnapped).empty());
+    key.guest_pixel_snap = 1;
+    const std::vector<unsigned int> snapped =
+        BuildGeometryShader(key, SPIRVShaderTranslator::Features(true));
+    CHECK(CountGLSLStd450(snapped, GLSLstd450RoundEven) == 4);
+    CHECK(CountGLSLStd450(snapped, GLSLstd450Ceil) == 4);
+    CHECK(CountOpcode(snapped, spv::OpEmitVertex) == 4);
+    using Constants = SPIRVShaderTranslator::SystemConstants;
+    const std::vector<std::pair<std::string, u32>> expected_offsets = {
+        {"snap_ndc_to_guest_scale", u32(offsetof(Constants, snap_ndc_to_guest_scale))},
+        {"snap_ndc_to_guest_offset", u32(offsetof(Constants, snap_ndc_to_guest_offset))},
+        {"snap_quantization", u32(offsetof(Constants, snap_quantization))},
+        {"snap_center_offset", u32(offsetof(Constants, snap_center_offset))},
+    };
+    CHECK(GetSystemConstantOffsets(snapped) == expected_offsets);
+  }
 }

@@ -800,6 +800,12 @@ draw_state::DrawClippingHost VulkanPipelineCache::GetDrawClippingHost() const {
                                       device_properties.shaderCullDistance != 0};
 }
 
+bool VulkanPipelineCache::IsGuestPixelSnapEnabled() const {
+  return command_processor_.GetVulkanSettings().cover_whole_guest_pixels.Get() &&
+         (render_target_cache_.GetDrawResolutionScaleX() > 1 ||
+          render_target_cache_.GetDrawResolutionScaleY() > 1);
+}
+
 bool VulkanPipelineCache::IsGeometryShaderUsed(
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result) {
   if (primitive_processing_result.IsTessellated() ||
@@ -883,6 +889,10 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
       static_cast<u32>(clipping.discard_band_cull_distances);
   modification.vertex.fetch_2d_as_3d = static_cast<u32>(
       shader_translator_->IsFetch2DAs3DPossible(false) && IsShaderFetching2DFrom3D(shader, regs));
+
+  modification.vertex.guest_pixel_snap = static_cast<u32>(
+      host_vertex_shader_type == Shader::HostVertexShaderType::kRectangleListAsTriangleStrip &&
+      IsGuestPixelSnapEnabled());
 
   if (host_vertex_shader_type == Shader::HostVertexShaderType::kPointListAsTriangleStrip) {
     modification.vertex.output_point_parameters = static_cast<u32>(ps_param_gen_used);
@@ -1631,6 +1641,7 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
         case xenos::PrimitiveType::kRectangleList:
           geometry_shader = PipelineGeometryShader::kRectangleList;
           primitive_topology = PipelinePrimitiveTopology::kTriangleList;
+          description_out.guest_pixel_snap = static_cast<u32>(IsGuestPixelSnapEnabled());
           break;
         case xenos::PrimitiveType::kQuadList:
           geometry_shader = PipelineGeometryShader::kQuadList;
@@ -1772,7 +1783,8 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
       command_processor_.GetVulkanDevice()->GetProperties();
 
   if (!device_properties.geometryShader &&
-      description.geometry_shader != PipelineGeometryShader::kNone) {
+      (description.geometry_shader != PipelineGeometryShader::kNone ||
+       description.guest_pixel_snap)) {
     return false;
   }
 
@@ -1947,7 +1959,7 @@ VkShaderModule VulkanPipelineCache::GetTessellationControlShader(
 }
 
 bool VulkanPipelineCache::GetGeometryShaderKey(
-    PipelineGeometryShader geometry_shader_type,
+    PipelineGeometryShader geometry_shader_type, bool guest_pixel_snap,
     SPIRVShaderTranslator::Modification vertex_shader_modification,
     SPIRVShaderTranslator::Modification pixel_shader_modification, GeometryShaderKey& key_out) {
   if (geometry_shader_type == PipelineGeometryShader::kNone) {
@@ -1974,6 +1986,7 @@ bool VulkanPipelineCache::GetGeometryShaderKey(
   key.z_clip_distances = vertex_shader_modification.vertex.z_clip_distances;
   key.guard_band_clip_distances = vertex_shader_modification.vertex.guard_band_clip_distances;
   key.discard_band_cull_distances = vertex_shader_modification.vertex.discard_band_cull_distances;
+  key.guest_pixel_snap = static_cast<u32>(guest_pixel_snap);
   key_out = key;
   return true;
 }
@@ -2085,8 +2098,9 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
 
   VkShaderModule geometry_shader = VK_NULL_HANDLE;
   GeometryShaderKey geometry_shader_key;
-  if (GetGeometryShaderKey(description.geometry_shader, vertex_shader_modification,
-                           pixel_shader_modification, geometry_shader_key)) {
+  if (GetGeometryShaderKey(description.geometry_shader, description.guest_pixel_snap != 0,
+                           vertex_shader_modification, pixel_shader_modification,
+                           geometry_shader_key)) {
     geometry_shader = GetGeometryShader(geometry_shader_key);
     if (geometry_shader == VK_NULL_HANDLE) {
       return fail("geometry_shader_unavailable");

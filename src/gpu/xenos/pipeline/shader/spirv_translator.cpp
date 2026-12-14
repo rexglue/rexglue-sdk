@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <unordered_set>
@@ -25,6 +26,7 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/shader/spirv.h"
+#include "gpu/xenos/pipeline/shader/spirv_guest_pixel_snap.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/math.h>
 #include <rex/bit.h>
@@ -338,6 +340,11 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"guard_band_adj", offsetof(SystemConstants, guard_band_adj), type_float4},
       {"color_float16_bits", offsetof(SystemConstants, color_float16_bits), type_uint},
       {"color_alpha_exp_bias", offsetof(SystemConstants, color_alpha_exp_bias), type_float4},
+      {"snap_ndc_to_guest_scale", offsetof(SystemConstants, snap_ndc_to_guest_scale), type_float2},
+      {"snap_ndc_to_guest_offset", offsetof(SystemConstants, snap_ndc_to_guest_offset),
+       type_float2},
+      {"snap_quantization", offsetof(SystemConstants, snap_quantization), type_float},
+      {"snap_center_offset", offsetof(SystemConstants, snap_center_offset), type_float},
       {"zpd_counter_index", offsetof(SystemConstants, zpd_counter_index), type_uint},
       {"color_unorm_max", offsetof(SystemConstants, color_unorm_max), type_uint4},
       {"param_gen_window_offset", offsetof(SystemConstants, param_gen_window_offset), type_float2},
@@ -1024,6 +1031,66 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
                   builder_->createTriOp(spv::OpSelect, type, is_1, value_1, value_2));
             };
 
+        // With the guest pixel snap, values move by the NDC change of the host vertex.
+        std::optional<SPIRVGuestPixelSnap> snap;
+        spv::Id snap_ndc_delta = spv::NoResult;
+        auto select_rectangle_host_vertex =
+            [this, &select_rectangle_vertex_component, rectangle_host_vertex_is_synthetic](
+                const std::array<spv::Id, 4>& values, spv::Id type) {
+              spv::Id is_synthetic = rectangle_host_vertex_is_synthetic;
+              int component_count = builder_->getNumTypeComponents(type);
+              if (component_count > 1) {
+                is_synthetic = builder_->smearScalar(spv::NoPrecision, is_synthetic,
+                                                     type_bool_vectors[component_count - 1]);
+              }
+              return builder_->createTriOp(
+                  spv::OpSelect, type, is_synthetic, values[3],
+                  select_rectangle_vertex_component(values[0], values[1], values[2], type));
+            };
+        if (shader_modification.vertex.guest_pixel_snap) {
+          std::array<spv::Id, 4> strip_positions;
+          for (u32 i = 0; i < 3; ++i) {
+            id_vector_temp_.clear();
+            id_vector_temp_.push_back(rectangle_vertex_indices[i]);
+            strip_positions[i] = builder_->createLoad(
+                builder_->createAccessChain(spv::StorageClassFunction,
+                                            var_main_rectangle_per_vertex_, id_vector_temp_),
+                spv::NoPrecision);
+          }
+          strip_positions[3] = builder_->CreateNoContractionBinOp(
+              spv::OpFAdd, type_float4,
+              builder_->CreateNoContractionBinOp(spv::OpFSub, type_float4, strip_positions[1],
+                                                 strip_positions[0]),
+              strip_positions[2]);
+          auto load_snap_constant = [this](SystemConstantIndex index) {
+            id_vector_temp_.clear();
+            id_vector_temp_.push_back(builder_->makeIntConstant(index));
+            return builder_->createLoad(
+                builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                            id_vector_temp_),
+                spv::NoPrecision);
+          };
+          GuestPixelSnapSPIRVConstants snap_constants;
+          snap_constants.ndc_to_guest_scale =
+              load_snap_constant(kSystemConstantSnapNDCToGuestScale);
+          snap_constants.ndc_to_guest_offset =
+              load_snap_constant(kSystemConstantSnapNDCToGuestOffset);
+          snap_constants.quantization = load_snap_constant(kSystemConstantSnapQuantization);
+          snap_constants.center_offset = load_snap_constant(kSystemConstantSnapCenterOffset);
+          snap.emplace(*builder_, ext_inst_glsl_std_450_, snap_constants, 4, strip_positions);
+          snap_ndc_delta =
+              select_rectangle_host_vertex({snap->GetNDCDelta(0), snap->GetNDCDelta(1),
+                                            snap->GetNDCDelta(2), snap->GetNDCDelta(3)},
+                                           type_float2);
+        }
+        auto snap_rectangle_value = [&snap, snap_ndc_delta](spv::Id type, spv::Id value_0,
+                                                            spv::Id value_1, spv::Id value_2,
+                                                            spv::Id value) {
+          return snap ? snap->SnapValue(type, snap->GetGradients(type, {value_0, value_1, value_2}),
+                                        value, snap_ndc_delta)
+                      : value;
+        };
+
         interpolators_remaining = GetModificationInterpolatorMask();
         while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
           interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
@@ -1054,11 +1121,13 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
                                                  interpolator_0),
               interpolator_2);
           builder_->createStore(
-              builder_->createTriOp(
-                  spv::OpSelect, type_float4,
-                  builder_->smearScalar(spv::NoPrecision, rectangle_host_vertex_is_synthetic,
-                                        type_bool4),
-                  interpolator_synthetic, interpolator_original),
+              snap_rectangle_value(
+                  type_float4, interpolator_0, interpolator_1, interpolator_2,
+                  builder_->createTriOp(
+                      spv::OpSelect, type_float4,
+                      builder_->smearScalar(spv::NoPrecision, rectangle_host_vertex_is_synthetic,
+                                            type_bool4),
+                      interpolator_synthetic, interpolator_original)),
               input_output_interpolators_[interpolator_index]);
         }
 
@@ -1102,19 +1171,23 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
             builder_->CreateNoContractionBinOp(spv::OpFSub, type_float4, position_1, position_0),
             position_2);
         builder_->createStore(
-            builder_->createTriOp(
-                spv::OpSelect, type_float4,
-                builder_->smearScalar(spv::NoPrecision, rectangle_host_vertex_is_synthetic,
-                                      type_bool4),
-                position_synthetic, position_original),
+            snap ? select_rectangle_host_vertex({snap->GetPosition(0), snap->GetPosition(1),
+                                                 snap->GetPosition(2), snap->GetPosition(3)},
+                                                type_float4)
+                 : builder_->createTriOp(
+                       spv::OpSelect, type_float4,
+                       builder_->smearScalar(spv::NoPrecision, rectangle_host_vertex_is_synthetic,
+                                             type_bool4),
+                       position_synthetic, position_original),
             rectangle_position_ptr);
 
         // From culling_first, the synthetic vertex is outside only if all 3 others are, as in the
         // geometry shader, since cull distances written as clip distances do not extrapolate.
+        // Only distances that clip move with the snap, culling stays on the original vertices.
         auto write_rectangle_distance_member =
             [this, &select_rectangle_vertex_component, rectangle_host_vertex_is_synthetic,
-             &load_rectangle_vertex_value, rectangle_vertex_indices](
-                u32 member_index, u32 component_count, u32 culling_first,
+             &load_rectangle_vertex_value, rectangle_vertex_indices, &snap_rectangle_value](
+                u32 member_index, u32 component_count, u32 culling_first, bool clipping,
                 const std::array<spv::Id, kMaxRectanglePerVertexDistances>& variables) {
               for (u32 i = 0; i < component_count; ++i) {
                 spv::Id value_0 =
@@ -1146,12 +1219,15 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
                 id_vector_temp_.push_back(
                     builder_->makeIntConstant(static_cast<int>(member_index)));
                 id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
+                spv::Id value = builder_->createTriOp(spv::OpSelect, type_float,
+                                                      rectangle_host_vertex_is_synthetic,
+                                                      value_synthetic, value_original);
+                if (clipping && i < culling_first) {
+                  value = snap_rectangle_value(type_float, value_0, value_1, value_2, value);
+                }
                 builder_->createStore(
-                    builder_->createTriOp(spv::OpSelect, type_float,
-                                          rectangle_host_vertex_is_synthetic, value_synthetic,
-                                          value_original),
-                    builder_->createAccessChain(spv::StorageClassOutput, output_per_vertex_,
-                                                id_vector_temp_));
+                    value, builder_->createAccessChain(spv::StorageClassOutput, output_per_vertex_,
+                                                       id_vector_temp_));
               }
             };
 
@@ -1160,11 +1236,11 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
               output_per_vertex_member_clip_distance_, clip_distance_count,
               shader_modification.vertex.cull_distances_as_clip ? GetOutputCullingDistanceFirst()
                                                                 : clip_distance_count,
-              var_main_rectangle_clip_distances_);
+              true, var_main_rectangle_clip_distances_);
         }
         if (cull_distance_count && output_per_vertex_member_cull_distance_ != UINT32_MAX) {
           write_rectangle_distance_member(output_per_vertex_member_cull_distance_,
-                                          cull_distance_count, cull_distance_count,
+                                          cull_distance_count, cull_distance_count, false,
                                           var_main_rectangle_cull_distances_);
         }
       }

@@ -48,6 +48,8 @@ union GeometryShaderKey {
     u32 z_clip_distances : 1;
     u32 guard_band_clip_distances : 1;
     u32 discard_band_cull_distances : 1;
+    /** Moves the edges of screen-aligned rectangles to guest pixel boundaries. */
+    u32 guest_pixel_snap : 1;
   };
 
   GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }

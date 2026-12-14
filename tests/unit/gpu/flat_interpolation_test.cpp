@@ -217,7 +217,11 @@ REX_TEST_CASE("Flat interpolator modification bits take free bits",
 
   Modification vertex;
   vertex.vertex.flat_interpolator_copies = 1;
+  // After guest_pixel_snap, the last vertex field.
   CHECK(vertex.value == u64{1} << 44);
+  CHECK(vertex.vertex.guest_pixel_snap == 0);
+  vertex.vertex.guest_pixel_snap = 1;
+  CHECK(vertex.value == ((u64{1} << 44) | (u64{1} << 43)));
 }
 
 REX_TEST_CASE("Pixel shaders read a Flat copy of every interpolator after the others",
