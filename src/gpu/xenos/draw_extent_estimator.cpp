@@ -51,7 +51,8 @@ void DrawExtentEstimator::PositionYExportSink::Export(xenos::ucode::ExportRegist
   }
 }
 
-u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader) {
+u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader,
+                                            bool window_offset_in_edram_base) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = register_file_;
@@ -211,7 +212,7 @@ u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader) {
   if (regs.Get<xenos::reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero) {
     max_y_24p8 += 128;
   }
-  if (pa_su_sc_mode_cntl.vtx_window_offset_enable) {
+  if (pa_su_sc_mode_cntl.vtx_window_offset_enable && !window_offset_in_edram_base) {
     max_y_24p8 += regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>().window_y_offset * 256;
   }
   // Top left rule, so the 0.5 sample is exclusive without MSAA and the 1.0 sample with MSAA.
@@ -222,7 +223,8 @@ u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader) {
 }
 
 u32 DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
-                                      const Shader& vertex_shader) {
+                                      const Shader& vertex_shader,
+                                      bool window_offset_in_edram_base) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = register_file_;
@@ -233,12 +235,17 @@ u32 DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
   auto pa_sc_window_scissor_br = regs.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_BR>();
   i32 scissor_bottom = static_cast<i32>(pa_sc_window_scissor_br.br_y);
   bool scissor_window_offset =
-      !regs.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_TL>().window_offset_disable;
+      !regs.Get<xenos::reg::PA_SC_WINDOW_SCISSOR_TL>().window_offset_disable &&
+      !window_offset_in_edram_base;
+  auto pa_sc_screen_scissor_br = regs.Get<xenos::reg::PA_SC_SCREEN_SCISSOR_BR>();
+  i32 screen_scissor_bottom = static_cast<i32>(pa_sc_screen_scissor_br.br_y);
   if (scissor_window_offset) {
     scissor_bottom += window_y_offset;
+  } else if (window_offset_in_edram_base) {
+    // The screen scissor is in window coordinates.
+    screen_scissor_bottom -= window_y_offset;
   }
-  auto pa_sc_screen_scissor_br = regs.Get<xenos::reg::PA_SC_SCREEN_SCISSOR_BR>();
-  scissor_bottom = std::min(scissor_bottom, static_cast<i32>(pa_sc_screen_scissor_br.br_y));
+  scissor_bottom = std::min(scissor_bottom, screen_scissor_bottom);
   u32 max_y = static_cast<u32>(std::max(scissor_bottom, static_cast<i32>(0)));
 
   const bool guard_band = settings_.guard_band.Get();
@@ -252,17 +259,20 @@ u32 DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
         estimate_vertex_max_y = false;
         if (scissor_bottom >= static_cast<i32>(xenos::kTexture2DCubeMaxWidthHeight)) {
           i32 scissor_right = static_cast<i32>(pa_sc_window_scissor_br.br_x);
+          i32 screen_scissor_right = static_cast<i32>(pa_sc_screen_scissor_br.br_x);
           if (scissor_window_offset) {
             scissor_right += pa_sc_window_offset.window_x_offset;
+          } else if (window_offset_in_edram_base) {
+            screen_scissor_right -= pa_sc_window_offset.window_x_offset;
           }
-          scissor_right = std::min(scissor_right, static_cast<i32>(pa_sc_screen_scissor_br.br_x));
+          scissor_right = std::min(scissor_right, screen_scissor_right);
           if (scissor_right >= static_cast<i32>(xenos::kTexture2DCubeMaxWidthHeight)) {
             estimate_vertex_max_y = true;
           }
         }
       }
       if (estimate_vertex_max_y) {
-        max_y = std::min(max_y, EstimateVertexMaxY(vertex_shader));
+        max_y = std::min(max_y, EstimateVertexMaxY(vertex_shader, window_offset_in_edram_base));
       }
     }
   } else if (guard_band) {
@@ -270,7 +280,8 @@ u32 DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
     // XY/W or W as 1/W the guard band doesn't bound the window position, only the scissor does.
     if (!pa_cl_vte_cntl.vtx_xy_fmt && pa_cl_vte_cntl.vtx_w0_fmt) {
       f32 guard_band_bottom = 0.0f;
-      if (regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable) {
+      if (regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable &&
+          !window_offset_in_edram_base) {
         guard_band_bottom += static_cast<f32>(window_y_offset);
       }
       if (regs.Get<xenos::reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero) {
@@ -291,7 +302,8 @@ u32 DrawExtentEstimator::EstimateMaxY(bool try_to_estimate_vertex_max_y,
     }
   } else {
     f32 viewport_bottom = 0.0f;
-    if (regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable) {
+    if (regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable &&
+        !window_offset_in_edram_base) {
       viewport_bottom += static_cast<f32>(window_y_offset);
     }
     if (regs.Get<xenos::reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero) {

@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <array>
 #include <bit>
 #include <memory>
 
@@ -19,13 +20,19 @@
 #include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
 
+#include "gpu/xenos/draw_extent_estimator.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/xenos_settings.h"
+#include "fake_title_context.h"
+#include "test_memory.h"
 
 namespace {
 
+using rex::f32;
 using rex::i32;
 using rex::u32;
+using rex::u64;
 using rex::xenos::ColorRenderTargetFormat;
 using rex::xenos::MSAASamples;
 using rex::xenos::RegisterFile;
@@ -109,6 +116,42 @@ struct Tile {
     return scissor;
   }
 };
+
+class AnalyzedShader final : public rex::gpu::Shader {
+ public:
+  using Shader::Shader;
+
+ protected:
+  std::unique_ptr<Translation> CreateTranslationInstance(u64 modification) override {
+    return std::make_unique<Translation>(*this, modification);
+  }
+};
+
+constexpr std::array<u32, 6> kUcode{0, 0, 0, 0, 0, 0};
+
+/** EstimateMaxY of the tile without running the vertex shader. */
+u32 EstimateMaxY(const Tile& tile, bool window_offset_in_edram_base, bool guard_band = false) {
+  XenosOwner settings;
+  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.guard_band", guard_band ? "true" : "false"));
+  rex::test::FakeTitleContext memory{rex::test::GetTestMemory()};
+  AnalyzedShader shader{rex::xenos::ShaderType::kVertex, 1, kUcode.data(), kUcode.size()};
+  rex::gpu::DrawExtentEstimator estimator(*tile.regs, settings, memory);
+  u32 max_y = estimator.EstimateMaxY(false, shader, window_offset_in_edram_base);
+  CHECK(REX_SETTINGS().Reset("gpu.xenos.guard_band"));
+  return max_y;
+}
+
+/** Enables the Y viewport scale and offset, 360 each. */
+void SetViewportY(RegisterFile& regs) {
+  reg::PA_CL_VTE_CNTL vte{};
+  vte.vport_y_scale_ena = 1;
+  vte.vport_y_offset_ena = 1;
+  vte.vtx_w0_fmt = 1;
+  Write(regs, vte);
+  regs[rex::xenos::Register::PA_CL_VPORT_YSCALE] = std::bit_cast<u32>(360.0f);
+  regs[rex::xenos::Register::PA_CL_VPORT_YOFFSET] = std::bit_cast<u32>(360.0f);
+  regs[rex::xenos::Register::PA_CL_GB_VERT_CLIP_ADJ] = std::bit_cast<u32>(1.0f);
+}
 
 void CheckScissor(const draw_state::Scissor& scissor, u32 x, u32 y, u32 width, u32 height) {
   CHECK(scissor.offset[0] == x);
@@ -315,4 +358,30 @@ REX_TEST_CASE("The host viewport key and cache follow the window offset in the E
   CHECK(get(true));
   CHECK_FALSE(get(true));
   CHECK(get(false));
+}
+
+REX_TEST_CASE("The scissor extent with the window offset in the EDRAM bases is at window offset 0",
+              "[gpu][window_offset]") {
+  Tile tile(0, -480, 480, 720);
+  reg::PA_CL_CLIP_CNTL clip{};
+  clip.clip_disable = 1;
+  Write(*tile.regs, clip);
+  CHECK(EstimateMaxY(tile, false) == 240);
+  CHECK(EstimateMaxY(tile, true) == 720);
+  // The screen scissor is in window coordinates.
+  tile.SetScreenScissorBottom(200);
+  CHECK(EstimateMaxY(tile, false) == 200);
+  CHECK(EstimateMaxY(tile, true) == 680);
+}
+
+REX_TEST_CASE("The viewport extent with the window offset in the EDRAM bases is at window offset 0",
+              "[gpu][window_offset]") {
+  Tile tile(0, -480, 480, 8000);
+  SetViewportY(*tile.regs);
+  // 360 + 360 + 0.5 for the pixel center, and the offset.
+  CHECK(EstimateMaxY(tile, false) == 240);
+  CHECK(EstimateMaxY(tile, true) == 720);
+  // The guard band of 1 times the scale, to the rows with their centers above it.
+  CHECK(EstimateMaxY(tile, false, true) == 240);
+  CHECK(EstimateMaxY(tile, true, true) == 720);
 }
