@@ -276,3 +276,35 @@ REX_TEST_CASE_METHOD(Fixture, "A 3D texture over a scaled resolve loads at 1x wh
     CHECK(scaled.Skip() == TestTextureCache::ScaledResolveSkip::k3D);
   }
 }
+
+REX_TEST_CASE_METHOD(
+    Fixture, "A stacked texture with two slices from one scaled resolve loads at 1x when set",
+    "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  rex::xenos::TextureFetch fetch = MakeFetch(rex::xenos::TextureFormat::k_8_8_8_8, 64, 64);
+  fetch.stacked = 1;
+  fetch.size_2d.stack_depth = 4 - 1;
+  ScaledCache scaled(settings, fetch);
+  REQUIRE(scaled.Key().GetDepthOrArraySize() == 4);
+  const u32 slice_bytes = scaled.Key().GetGuestLayout().base.array_layer_stride_bytes;
+  REQUIRE(slice_bytes == 64 * 64 * 4);
+
+  SECTION("Off") {
+    scaled.cache.MarkRangeAsResolved(kAddress, 2 * slice_bytes, 2);
+    CHECK(scaled.IsBoundScaled());
+  }
+  SECTION("On, one resolve over the first two slices") {
+    UnfitAt1x unfit_at_1x;
+    scaled.cache.MarkRangeAsResolved(kAddress, 2 * slice_bytes, 2);
+    CHECK_FALSE(scaled.IsBoundScaled());
+    CHECK(scaled.Skip() == TestTextureCache::ScaledResolveSkip::kStackedTable);
+  }
+  SECTION("On, a resolve into each slice") {
+    UnfitAt1x unfit_at_1x;
+    for (u32 slice = 0; slice < 4; ++slice) {
+      scaled.cache.MarkRangeAsResolved(kAddress + slice * slice_bytes, slice_bytes, 2);
+    }
+    CHECK(scaled.IsBoundScaled());
+    CHECK(scaled.Skip() == TestTextureCache::ScaledResolveSkip::kNone);
+  }
+}

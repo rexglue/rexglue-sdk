@@ -629,6 +629,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    */
   void FindNewestScaledResolve(u32 start_unscaled, u32 length_unscaled, u32& sequence,
                                u32& pixel_size_log2);
+  /** Whether the pages at both addresses hold scaled data of one resolve. */
+  bool AreScaledResolvePagesFromOneResolve(u32 address_a, u32 address_b);
   /**
    * The mips of a scaled resolve texture to generate on the host from the level above each, as no
    * resolve wrote them, as a mask of levels. Always 0 with gpu.xenos.resolution_scale_mips off, and
@@ -641,6 +643,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     kNone,
     kPackedBlock,
     k3D,
+    kStackedTable,
     kPixelSize,
   };
   /**

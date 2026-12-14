@@ -918,6 +918,8 @@ const char* TextureCache::GetScaledResolveSkipReason(ScaledResolveSkip skip) {
       return "its format packs texels in blocks";
     case ScaledResolveSkip::k3D:
       return "it is 3D";
+    case ScaledResolveSkip::kStackedTable:
+      return "one resolve wrote its first two slices";
     case ScaledResolveSkip::kPixelSize:
       return "the newest resolve under it has pixels of another size";
     default:
@@ -936,6 +938,12 @@ TextureCache::ScaledResolveSkip TextureCache::GetScaledResolveSkip(
   }
   if (key.dimension == xenos::DataDimension::k3D) {
     return ScaledResolveSkip::k3D;
+  }
+  // A table built in slices, like a color grading one.
+  if (key.dimension == xenos::DataDimension::k2DOrStacked && key.GetDepthOrArraySize() > 1 &&
+      AreScaledResolvePagesFromOneResolve(
+          key.base_page << 12, (key.base_page << 12) + layout.base.array_layer_stride_bytes)) {
+    return ScaledResolveSkip::kStackedTable;
   }
   // The pixel size of the newest resolve, not of older ones past its end.
   u32 newest_sequence = 0;
@@ -1368,6 +1376,19 @@ void TextureCache::FindNewestScaledResolve(u32 start_unscaled, u32 length_unscal
     }
     return true;
   });
+}
+
+bool TextureCache::AreScaledResolvePagesFromOneResolve(u32 address_a, u32 address_b) {
+  if (!IsDrawResolutionScaled() || address_a >= SharedMemory::kBufferSize ||
+      address_b >= SharedMemory::kBufferSize) {
+    return false;
+  }
+  u32 page_a = address_a >> 12;
+  u32 page_b = address_b >> 12;
+  auto watch_lock = GetSharedMemory().AcquireLock();
+  return ((scaled_resolve_pages_[page_a >> 5] >> (page_a & 31)) & 1) &&
+         ((scaled_resolve_pages_[page_b >> 5] >> (page_b & 31)) & 1) &&
+         scaled_resolve_page_sequences_[page_a] == scaled_resolve_page_sequences_[page_b];
 }
 
 u32 TextureCache::GetScaledResolveMipGenerationMask(const Texture& texture) {
