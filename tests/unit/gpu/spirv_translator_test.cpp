@@ -2394,6 +2394,7 @@ class SPIRVValueGraph {
       case spv::OpFMul:
       case spv::OpFDiv:
       case spv::OpVectorTimesScalar:
+      case spv::OpDot:
       case spv::OpSelect:
       case spv::OpShiftLeftLogical:
       case spv::OpShiftRightLogical:
@@ -2402,6 +2403,7 @@ class SPIRVValueGraph {
       case spv::OpIEqual:
       case spv::OpLogicalAnd:
       case spv::OpVectorExtractDynamic:
+      case spv::OpImageQueryLod:
       case spv::OpBitFieldSExtract:
       case spv::OpBitFieldUExtract:
       case spv::OpPhi:
@@ -3346,11 +3348,13 @@ struct TriClampUcodeOptions {
   rex::xenos::TextureFilter mip_filter = rex::xenos::TextureFilter::kUseFetchConst;
   bool use_computed_lod = false;
   bool use_register_gradients = false;
+  rex::xenos::ucode::FetchOpcode opcode = rex::xenos::ucode::FetchOpcode::kTextureFetch;
 };
 
 std::vector<u32> BuildTriClampUcode(const TriClampUcodeOptions& options) {
   namespace detail = rex::test::ucode_corpus_detail;
   detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+  fetch.words[0] = (fetch.words[0] & ~u32{0b11111}) | std::to_underlying(options.opcode);
   fetch.words[1] = (fetch.words[1] & ~(u32{0b11} << 16) & ~(u32{1} << 28)) |
                    (std::to_underlying(options.mip_filter) << 16) |
                    (u32{options.use_computed_lod} << 28);
@@ -3507,5 +3511,149 @@ REX_TEST_CASE("texture_tri_clamp remaps the LOD of the register gradient anisotr
     CHECK(graph.DependsOn(lod, tri_clamp));
     // The taps along the major axis keep their coordinates.
     CHECK_FALSE(graph.DependsOn(coordinates, tri_clamp));
+  }
+}
+
+namespace {
+
+/** The OpImageQueryLod results. */
+std::set<u32> LODQueries(const SPIRVValueGraph& graph) {
+  return graph.Results(spv::OpImageQueryLod, [](const u32*) { return true; });
+}
+
+/** The size of a 2D texture, bits 0:12 and 13:25 of word 2. */
+std::set<u32> Size2DFields(const SPIRVValueGraph& graph) {
+  std::set<u32> fields = graph.BitFieldExtracts(spv::OpBitFieldUExtract, 0, 13);
+  fields.merge(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 13, 13));
+  return fields;
+}
+
+}  // namespace
+
+REX_TEST_CASE("texture_tri_clamp scales implicit gradients to the queried LOD's threshold",
+              "[gpu][texture]") {
+  TriClampUcodeOptions options;
+  options.use_computed_lod = true;
+  const std::vector<u32> host = TranslateTriClamp(options, false);
+  const std::vector<u32> words = TranslateTriClamp(options, true);
+  // The LOD of the unsigned or the signed image.
+  CHECK(CountOp(words, spv::OpImageQueryLod) == CountOp(host, spv::OpImageQueryLod) + 2);
+  const SPIRVValueGraph graph(words);
+  const std::set<u32> tri_clamp = TriClampFields(graph);
+  REQUIRE(tri_clamp.size() == 1);
+  const std::set<u32> mip_filter = MipFilterFields(graph);
+  REQUIRE(mip_filter.size() == 1);
+  const std::set<u32> queries = LODQueries(graph);
+  REQUIRE(queries.size() == 2);
+  // The isotropic LOD in texels and the exponent biases move the queried LOD.
+  const std::set<u32> size = Size2DFields(graph);
+  CHECK(size.size() == 2);
+  const std::set<u32> exp_adjust_h = graph.BitFieldExtracts(spv::OpBitFieldSExtract, 22, 5);
+  const std::set<u32> exp_adjust_v = graph.BitFieldExtracts(spv::OpBitFieldSExtract, 27, 5);
+  REQUIRE(exp_adjust_h.size() == 1);
+  REQUIRE(exp_adjust_v.size() == 1);
+  const std::vector<std::pair<u32, u32>> gradients = SampleGradients(words);
+  REQUIRE(!gradients.empty());
+  CHECK(gradients.size() == SampleGradients(host).size());
+  for (const auto& [x, y] : gradients) {
+    for (const u32 gradient : {x, y}) {
+      CHECK(graph.DependsOn(gradient, tri_clamp));
+      CHECK(graph.DependsOn(gradient, mip_filter));
+      CHECK(graph.DependsOn(gradient, queries));
+      CHECK(graph.DependsOn(gradient, size));
+      CHECK(graph.DependsOn(gradient, exp_adjust_h));
+      CHECK(graph.DependsOn(gradient, exp_adjust_v));
+    }
+  }
+  // Without the threshold, the gradients keep their scale of 1.
+  const std::set<u32> unscaled = graph.Results(spv::OpPhi, [&](const u32* phi) {
+    return graph.ConstantBits(phi[5]) == std::bit_cast<u32>(1.0f);
+  });
+  CHECK(unscaled.size() == 1);
+}
+
+REX_TEST_CASE("texture_tri_clamp scales register gradients to their isotropic LOD's threshold",
+              "[gpu][texture]") {
+  for (const auto type : {rex::xenos::ShaderType::kPixel, rex::xenos::ShaderType::kVertex}) {
+    CAPTURE(std::to_underlying(type));
+    TriClampUcodeOptions options;
+    options.type = type;
+    options.use_computed_lod = true;
+    options.use_register_gradients = true;
+    const std::vector<u32> host = TranslateTriClamp(options, false);
+    const std::vector<u32> words = TranslateTriClamp(options, true);
+    CHECK(CountOp(words, spv::OpImageQueryLod) == 0);
+    const SPIRVValueGraph host_graph(host);
+    const SPIRVValueGraph graph(words);
+    const std::set<u32> tri_clamp = TriClampFields(graph);
+    REQUIRE(tri_clamp.size() == 1);
+    const std::set<u32> size = Size2DFields(graph);
+    CHECK(size.size() == 2);
+    const std::set<u32> gradient_h = {graph.Named("xe_var_tfetch_gradients_h")};
+    const std::set<u32> gradient_v = {graph.Named("xe_var_tfetch_gradients_v")};
+    const std::vector<std::pair<u32, u32>> gradients = SampleGradients(words);
+    REQUIRE(!gradients.empty());
+    for (const auto& [x, y] : gradients) {
+      for (const u32 gradient : {x, y}) {
+        CHECK(graph.DependsOn(gradient, tri_clamp));
+        CHECK(graph.DependsOn(gradient, size));
+        // The LOD is that of the longer gradient.
+        CHECK(graph.DependsOn(gradient, gradient_h));
+        CHECK(graph.DependsOn(gradient, gradient_v));
+      }
+    }
+    for (const auto& [x, y] : SampleGradients(host)) {
+      CHECK_FALSE(host_graph.DependsOn(x, {host_graph.Named("xe_var_tfetch_gradients_v")}));
+      CHECK_FALSE(host_graph.DependsOn(x, Size2DFields(host_graph)));
+    }
+  }
+}
+
+REX_TEST_CASE("texture_tri_clamp scales the gradients of every fetch dimension", "[gpu][texture]") {
+  using rex::xenos::FetchOpDimension;
+  struct Case {
+    FetchOpDimension dimension;
+    bool use_register_gradients;
+    u32 queries;
+  };
+  // 3D and stacked textures query each image.
+  const Case cases[] = {
+      {FetchOpDimension::k1D, false, 2},          {FetchOpDimension::k1D, true, 0},
+      {FetchOpDimension::k3DOrStacked, false, 4}, {FetchOpDimension::k3DOrStacked, true, 0},
+      {FetchOpDimension::kCube, false, 2},        {FetchOpDimension::kCube, true, 0},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(std::to_underlying(c.dimension), c.use_register_gradients);
+    TriClampUcodeOptions options;
+    options.dimension = c.dimension;
+    options.use_computed_lod = true;
+    options.use_register_gradients = c.use_register_gradients;
+    const std::vector<u32> host = TranslateTriClamp(options, false);
+    const std::vector<u32> words = TranslateTriClamp(options, true);
+    CHECK(CountOp(words, spv::OpImageQueryLod) == CountOp(host, spv::OpImageQueryLod) + c.queries);
+    const SPIRVValueGraph graph(words);
+    const std::set<u32> tri_clamp = TriClampFields(graph);
+    REQUIRE(tri_clamp.size() == 1);
+    const std::vector<std::pair<u32, u32>> gradients = SampleGradients(words);
+    REQUIRE(!gradients.empty());
+    for (const auto& [x, y] : gradients) {
+      CHECK(graph.DependsOn(x, tri_clamp));
+      CHECK(graph.DependsOn(y, tri_clamp));
+    }
+  }
+}
+
+REX_TEST_CASE("getCompTexLOD translates the same with texture_tri_clamp", "[gpu][texture]") {
+  for (const auto dimension :
+       {rex::xenos::FetchOpDimension::k2D, rex::xenos::FetchOpDimension::k3DOrStacked,
+        rex::xenos::FetchOpDimension::kCube}) {
+    CAPTURE(std::to_underlying(dimension));
+    TriClampUcodeOptions options;
+    options.dimension = dimension;
+    options.use_computed_lod = true;
+    options.opcode = rex::xenos::ucode::FetchOpcode::kGetTextureComputedLOD;
+    const std::vector<u32> host = TranslateTriClamp(options, false);
+    CHECK(TranslateTriClamp(options, true) == host);
+    CHECK(CountOp(host, spv::OpImageQueryLod) != 0);
   }
 }

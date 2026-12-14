@@ -594,7 +594,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool IsTexturePointSnap() const { return texture_point_snap_; }
   /**
    * Applies the trilinear threshold of the fetch constant's tri_clamp, as GetTriClampLOD in
-   * gpu/xenos/texture_tri_clamp.h, to tfetch instructions whose mip filter may be linear.
+   * gpu/xenos/texture_tri_clamp.h, to tfetch instructions whose mip filter may be linear: to an
+   * explicit LOD, and to the host's LOD of the gradients of a computed one by scaling them as
+   * GetTriClampGradientScale.
    */
   void SetTextureTriClamp(bool enabled) { texture_tri_clamp_ = enabled; }
   bool IsTextureTriClamp() const { return texture_tri_clamp_; }
@@ -1244,6 +1246,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id QueryTextureLOD(spv::Builder::TextureParameters& texture_parameters,
                           spv::Id image_unsigned, spv::Id image_signed, spv::Id sampler,
                           spv::Id is_all_signed);
+  /**
+   * Returns the float ID of the LOD the host computes from the implicit derivatives of the
+   * coordinates of a fetch of the dimension: of the 3D image or the stacked one by data_is_3d.
+   */
+  spv::Id QueryTextureFetchLOD(xenos::FetchOpDimension dimension, const spv::Id (&coordinates)[3],
+                               spv::Id image_2d_array_or_cube_unsigned,
+                               spv::Id image_2d_array_or_cube_signed, spv::Id image_3d_unsigned,
+                               spv::Id image_3d_signed, spv::Id sampler, spv::Id data_is_3d,
+                               spv::Id is_all_signed);
   /** Reports whether a texture fetch takes its LOD from implicit or register gradients. */
   bool TextureFetchUsesComputedLOD(const ParsedTextureFetchInstruction& instr) const {
     return instr.attributes.use_computed_lod &&
@@ -1282,6 +1293,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                       u32 result_components, spv::Id (&result)[4]);
   spv::Id TextureFetchLOD(const ParsedTextureFetchInstruction& instr,
                           spv::Id fetch_constant_word_4_signed);
+  /** Whether SetTextureTriClamp may change a fetch: a tfetch whose mip filter may be linear. */
+  bool IsTextureTriClampPossible(const ParsedTextureFetchInstruction& instr) const {
+    return texture_tri_clamp_ && instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
+           (instr.attributes.mip_filter == xenos::TextureFilter::kLinear ||
+            instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst);
+  }
   /** The trilinear threshold of a fetch, as GetTextureFetchTriClamp. */
   struct TextureTriClamp {
     /** Bool ID, true with a linear mip filter and a nonzero tri_clamp. */
