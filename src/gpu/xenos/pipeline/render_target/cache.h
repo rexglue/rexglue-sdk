@@ -122,6 +122,19 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     return GetDrawResolutionScaleX() > 1 || GetDrawResolutionScaleY() > 1;
   }
 
+  /**
+   * Reports whether render targets of this pitch and sample count stay at 1x with
+   * draw_resolution_scale_threshold. Depends only on render target key fields.
+   *
+   * @param pitch_tiles_at_32bpp Pitch in 32bpp tiles, as in RenderTargetKey.
+   */
+  bool IsScaleNativeForPitch(u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples) const;
+  /** IsScaleNativeForPitch for the surface in RB_SURFACE_INFO. */
+  bool IsDrawScaleNative() const;
+  /** Resolution scale of the current draw, 1 when IsDrawScaleNative. */
+  u32 GetDrawScaleX() const { return IsDrawScaleNative() ? 1 : GetDrawResolutionScaleX(); }
+  u32 GetDrawScaleY() const { return IsDrawScaleNative() ? 1 : GetDrawResolutionScaleY(); }
+
   /** Destroys the render targets that no EDRAM ownership range references. */
   virtual void ClearCache();
 
@@ -208,6 +221,16 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   void SetAliasedDepthReadOnly(bool enabled) { aliased_depth_read_only_ = enabled; }
 
+  /**
+   * Keeps host render targets at most this many pixels wide, with the pitch aligned to EDRAM tiles,
+   * at 1x, for a backend that creates, draws, transfers and resolves them at their own scale. 0
+   * scales every render target.
+   */
+  void SetDrawResolutionScaleThreshold(u32 threshold_pixels) {
+    draw_resolution_scale_threshold_ = threshold_pixels;
+  }
+  u32 GetDrawResolutionScaleThreshold() const { return draw_resolution_scale_threshold_; }
+
   virtual bool IsGammaFormatHostStorageSeparate() const = 0;
 
   /** Initializes the EDRAM ownership ranges as a single empty range. */
@@ -234,6 +257,11 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
        * first period at the same base are another render target.
        */
       u32 next_period : 1;
+      /**
+       * Kept at 1x by draw_resolution_scale_threshold. A native and a scaled render target at the
+       * same base are separate render targets.
+       */
+      u32 scale_native : 1;
     };
 
     RenderTargetKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
@@ -283,11 +311,19 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     u32 GetWidth() const { return GetWidth(pitch_tiles_at_32bpp, msaa_samples); }
 
     std::string GetDebugName() const {
-      return std::format("RT @ {}t, <{}t>, {}xMSAA, {}{}", base_tiles, GetPitchTiles(),
+      return std::format("RT @ {}t, <{}t>, {}xMSAA, {}{}{}", base_tiles, GetPitchTiles(),
                          static_cast<u32>(1) << static_cast<u32>(msaa_samples), GetFormatName(),
-                         next_period ? ", next period" : "");
+                         next_period ? ", next period" : "", scale_native ? ", native" : "");
     }
   };
+
+  /** Resolution scale the render target is created and drawn at. */
+  u32 GetKeyScaleX(RenderTargetKey key) const {
+    return key.scale_native ? 1 : GetDrawResolutionScaleX();
+  }
+  u32 GetKeyScaleY(RenderTargetKey key) const {
+    return key.scale_native ? 1 : GetDrawResolutionScaleY();
+  }
 
   class RenderTarget : public rex::NonCopyable {
    public:
@@ -568,6 +604,13 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
                                       std::vector<ResolveCopyDumpRectangle>& rectangles_out) const;
 
   /**
+   * Reports whether every render target owning the tiles of a resolve span is kept at 1x by
+   * draw_resolution_scale_threshold, so the resolve can copy at 1x into shared memory. False when
+   * nothing owns the span. Arguments as in GetResolveCopyRectanglesToDump.
+   */
+  bool IsResolveSourceNativeOnly(u32 base, u32 row_length, u32 rows, u32 pitch) const;
+
+  /**
    * Decides whether a resolve can go from the host render targets owning its source straight into
    * shared memory, or with resolution scaling and direct_host_resolve_scaled into the scaled
    * resolve memory, skipping the EDRAM buffer round trip. See ClassifyDirectResolve.
@@ -826,6 +869,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   bool window_offset_in_edram_base_ = false;
   bool aliased_depth_read_only_ = false;
   i32 last_update_window_offset_tiles_ = 0;
+  /** See SetDrawResolutionScaleThreshold. */
+  u32 draw_resolution_scale_threshold_ = 0;
   /**
    * PA_SC_WINDOW_OFFSET of the last interlock draw with the offset in the EDRAM bases, 0 for one
    * with it in the viewport, UINT32_MAX after a full barrier. Bits 15 and 31 are unused.

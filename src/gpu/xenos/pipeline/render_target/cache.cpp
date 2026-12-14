@@ -380,6 +380,30 @@ void RenderTargetCache::BeginFrame() {
   ResetAccumulatedRenderTargets();
 }
 
+bool RenderTargetCache::IsScaleNativeForPitch(u32 pitch_tiles_at_32bpp,
+                                              xenos::MSAASamples msaa_samples) const {
+  if (!draw_resolution_scale_threshold_ || !IsDrawResolutionScaled() ||
+      GetPath() != Path::kHostRenderTargets) {
+    return false;
+  }
+  // By the pitch, which every render target of a draw shares.
+  u32 width_tile_aligned = RenderTargetKey::GetWidth(pitch_tiles_at_32bpp, msaa_samples);
+  return width_tile_aligned && width_tile_aligned <= draw_resolution_scale_threshold_;
+}
+
+bool RenderTargetCache::IsDrawScaleNative() const {
+  if (!draw_resolution_scale_threshold_) {
+    return false;
+  }
+  auto rb_surface_info = GetRegisterFile().Get<xenos::reg::RB_SURFACE_INFO>();
+  // As in Update.
+  u32 pitch_tiles_at_32bpp = ((rb_surface_info.surface_pitch << static_cast<u32>(
+                                   rb_surface_info.msaa_samples >= xenos::MSAASamples::k4X)) +
+                              (xenos::kEDRAMTileWidthSamples - 1)) /
+                             xenos::kEDRAMTileWidthSamples;
+  return IsScaleNativeForPitch(pitch_tiles_at_32bpp, rb_surface_info.msaa_samples);
+}
+
 i32 RenderTargetCache::GetWindowOffsetTiles(xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                             u32 normalized_color_mask) {
   const xenos::RegisterFile& regs = GetRegisterFile();
@@ -451,10 +475,11 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   u32 pitch_tiles_at_32bpp =
       ((pitch_pixels << msaa_samples_x_log2) + (xenos::kEDRAMTileWidthSamples - 1)) /
       xenos::kEDRAMTileWidthSamples;
+  bool scale_native = IsScaleNativeForPitch(pitch_tiles_at_32bpp, msaa_samples);
   if (!interlock_barrier_only) {
     u32 pitch_pixels_tile_aligned_scaled = pitch_tiles_at_32bpp *
                                            (xenos::kEDRAMTileWidthSamples >> msaa_samples_x_log2) *
-                                           GetDrawResolutionScaleX();
+                                           (scale_native ? 1 : GetDrawResolutionScaleX());
     u32 max_render_target_width = GetMaxRenderTargetWidth();
     if (pitch_pixels_tile_aligned_scaled > max_render_target_width) {
       REXGPU_FAIL(false,
@@ -676,6 +701,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     rt_key.msaa_samples = msaa_samples;
     rt_key.is_depth = rt_bit_index == 0;
     rt_key.resource_format = resource_formats[rt_bit_index];
+    rt_key.scale_native = static_cast<u32>(scale_native);
     u32 rt_is_64bpp = (rts_are_64bpp >> rt_bit_index) & 1;
     u32 range_start_tiles = 0;
     u32 range_end_tiles = 0;
@@ -1021,6 +1047,20 @@ void RenderTargetCache::GetResolveCopyRectanglesToDump(
   }
 }
 
+bool RenderTargetCache::IsResolveSourceNativeOnly(u32 base, u32 row_length, u32 rows,
+                                                  u32 pitch) const {
+  if (!draw_resolution_scale_threshold_ || !IsDrawResolutionScaled() ||
+      GetPath() != Path::kHostRenderTargets) {
+    return false;
+  }
+  std::vector<ResolveCopyDumpRectangle> rectangles;
+  GetResolveCopyRectanglesToDump(base, row_length, rows, pitch, rectangles);
+  return !rectangles.empty() &&
+         std::ranges::all_of(rectangles, [](const ResolveCopyDumpRectangle& rectangle) {
+           return rectangle.render_target->GetKey().scale_native != 0;
+         });
+}
+
 DirectResolveEligibility RenderTargetCache::GetDirectResolveEligibility(
     const draw_state::ResolveRequest& resolve_info, draw_state::ResolveCopyShaderIndex copy_shader,
     std::vector<ResolveCopyDumpRectangle>& rectangles_out) const {
@@ -1100,7 +1140,8 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
                 xenos::kTexture2DCubeMaxWidthHeight);
   }
   u32 pitch_pixels = pitch_tiles_at_32bpp * (xenos::kEDRAMTileWidthSamples >> msaa_samples_x_log2);
-  u32 pitch_pixels_scaled = pitch_pixels * GetDrawResolutionScaleX();
+  bool scale_native = IsScaleNativeForPitch(pitch_tiles_at_32bpp, msaa_samples);
+  u32 pitch_pixels_scaled = pitch_pixels * (scale_native ? 1 : GetDrawResolutionScaleX());
   u32 max_render_target_width = GetMaxRenderTargetWidth();
   if (pitch_pixels_scaled > max_render_target_width) {
     REXGPU_FAIL(false,
@@ -1191,6 +1232,7 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
     depth_render_target_key.msaa_samples = msaa_samples;
     depth_render_target_key.is_depth = 1;
     depth_render_target_key.resource_format = resolve_info.depth_edram_info.format;
+    depth_render_target_key.scale_native = static_cast<u32>(scale_native);
     depth_render_target = GetOrCreateRenderTarget(depth_render_target_key);
     if (!depth_render_target) {
       depth_render_target_key = RenderTargetKey();
@@ -1206,6 +1248,7 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
     color_render_target_key.is_depth = 0;
     color_render_target_key.resource_format = static_cast<u32>(GetColorResourceFormat(
         static_cast<xenos::ColorRenderTargetFormat>(resolve_info.color_edram_info.format)));
+    color_render_target_key.scale_native = static_cast<u32>(scale_native);
     color_render_target = GetOrCreateRenderTarget(color_render_target_key);
     if (!color_render_target) {
       color_render_target_key = RenderTargetKey();
@@ -1416,7 +1459,10 @@ void RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_ba
   if (length_tiles == 0) {
     return;
   }
-  bool host_depth_encoding_different = dest.is_depth && GetPath() == Path::kHostRenderTargets &&
+  // Ranges a native depth render target takes keep their host depth owners, so host depth is only
+  // ever at the draw resolution scale.
+  bool host_depth_encoding_different = dest.is_depth && !dest.scale_native &&
+                                       GetPath() == Path::kHostRenderTargets &&
                                        IsHostDepthEncodingDifferent(dest.GetDepthFormat());
   bool float24_guest_precision_tracked =
       !resolve_clear_cutout && IsFloat24GuestPrecisionTracked(dest);
@@ -1579,7 +1625,7 @@ bool RenderTargetCache::AreDepthBitsCurrent(RenderTargetKey depth_target,
 }
 
 bool RenderTargetCache::IsFloat24GuestPrecisionTracked(RenderTargetKey depth_target) const {
-  return depth_target.is_depth &&
+  return depth_target.is_depth && !depth_target.scale_native &&
          depth_target.GetDepthFormat() == xenos::DepthRenderTargetFormat::kD24FS8 &&
          GetPath() == Path::kHostRenderTargets && settings_.depth_float24_guest_precision.Get() &&
          IsDepthFloat24ConversionSupported() &&
