@@ -14,12 +14,15 @@
 #include <cstddef>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
 #include <rex/types.h>
+#include <rex/xenos/register.h>
 
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/spirv.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "shader_translate_fixture.h"
@@ -309,4 +312,84 @@ REX_TEST_CASE("Expanded rectangles and points write the flat interpolator copies
     CAPTURE(name);
     CHECK(point.stored.contains(name));
   }
+}
+
+namespace {
+
+using rex::xenos::PrimitiveType;
+using rex::xenos::RegisterFile;
+namespace reg = rex::xenos::reg;
+
+/** Flat interpolators of a draw of the type with the param_shade bits. */
+u32 FlatCopies(u32 interpolator_mask, u32 param_shade, PrimitiveType type,
+               const rex::gpu::draw_state::FlatInterpolationHost& host) {
+  auto regs = std::make_unique<RegisterFile>();
+  reg::VGT_DRAW_INITIATOR initiator{};
+  initiator.prim_type = type;
+  (*regs)[reg::VGT_DRAW_INITIATOR::kRegisterIndex] = initiator.value;
+  reg::SQ_INTERPOLATOR_CNTL interpolator_cntl{};
+  interpolator_cntl.param_shade = param_shade;
+  // The sampling pattern does not decide flat shading.
+  interpolator_cntl.sampling_pattern = 0xFFFF;
+  (*regs)[reg::SQ_INTERPOLATOR_CNTL::kRegisterIndex] = interpolator_cntl.value;
+  return rex::gpu::draw_state::GetFlatInterpolatorCopies(*regs, interpolator_mask, host);
+}
+
+/** MoltenVK on Apple GPUs: 124 vertex output and fragment input components. */
+constexpr rex::gpu::draw_state::FlatInterpolationHost kHost = {
+    .copies_supported = true,
+    .geometry_shader = false,
+    .max_output_locations = 31,
+    .max_input_locations = 31,
+};
+
+}  // namespace
+
+REX_TEST_CASE("Flat interpolators are those read with a clear param_shade bit",
+              "[gpu][vulkan][flat_interpolation]") {
+  for (const PrimitiveType type :
+       {PrimitiveType::kTriangleList, PrimitiveType::kTriangleStrip, PrimitiveType::kTriangleFan,
+        PrimitiveType::kLineList, PrimitiveType::kLineStrip, PrimitiveType::kLineLoop,
+        PrimitiveType::kQuadList, PrimitiveType::kRectangleList}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK(FlatCopies(0b1011, 0xFFFF, type, kHost) == 0);
+    CHECK(FlatCopies(0b1011, 0xFFFE, type, kHost) == 0b0001);
+    CHECK(FlatCopies(0b1011, 0xFFF0, type, kHost) == 0b1011);
+    // Interpolators the pixel shader does not read stay out.
+    CHECK(FlatCopies(0b1011, 0x0000, type, kHost) == 0b1011);
+    CHECK(FlatCopies(0b0000, 0x0000, type, kHost) == 0);
+  }
+}
+
+REX_TEST_CASE("Points, geometry shaders and the interlock keep flat interpolators interpolated",
+              "[gpu][vulkan][flat_interpolation]") {
+  // Every corner of a point sprite has the same interpolators.
+  CHECK(FlatCopies(0b1, 0, PrimitiveType::kPointList, kHost) == 0);
+  rex::gpu::draw_state::FlatInterpolationHost geometry_shader = kHost;
+  geometry_shader.geometry_shader = true;
+  CHECK(FlatCopies(0b1, 0, PrimitiveType::kRectangleList, geometry_shader) == 0);
+  CHECK(FlatCopies(0b1, 0, PrimitiveType::kQuadList, geometry_shader) == 0);
+  rex::gpu::draw_state::FlatInterpolationHost interlock = kHost;
+  interlock.copies_supported = false;
+  CHECK(FlatCopies(0b1, 0, PrimitiveType::kTriangleList, interlock) == 0);
+}
+
+REX_TEST_CASE("Flat interpolator copies must fit in the host interpolator locations",
+              "[gpu][vulkan][flat_interpolation]") {
+  // 15 interpolators and their copies fit in 30 locations, 16 do not fit in 31.
+  CHECK(FlatCopies(0x7FFF, 0xFFFE, PrimitiveType::kTriangleList, kHost) == 0b1);
+  CHECK(FlatCopies(0xFFFF, 0xFFFE, PrimitiveType::kTriangleList, kHost) == 0);
+  // The Vulkan minimum of 64 components holds 8 interpolators with their copies.
+  rex::gpu::draw_state::FlatInterpolationHost minimum = kHost;
+  minimum.max_output_locations = 16;
+  minimum.max_input_locations = 16;
+  CHECK(FlatCopies(0x00FF, 0, PrimitiveType::kTriangleList, minimum) == 0x00FF);
+  CHECK(FlatCopies(0x01FF, 0, PrimitiveType::kTriangleList, minimum) == 0);
+  // Either stage limits.
+  rex::gpu::draw_state::FlatInterpolationHost output = kHost;
+  output.max_output_locations = 15;
+  CHECK(FlatCopies(0xFF, 0, PrimitiveType::kTriangleList, output) == 0);
+  rex::gpu::draw_state::FlatInterpolationHost input = kHost;
+  input.max_input_locations = 15;
+  CHECK(FlatCopies(0xFF, 0, PrimitiveType::kTriangleList, input) == 0);
 }

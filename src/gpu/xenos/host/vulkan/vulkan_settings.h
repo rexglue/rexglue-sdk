@@ -126,6 +126,10 @@ class VulkanSettings : public SettingOwner {
               "subgroup votes, as the console decides them for each vector of 64 pixels or "
               "vertices, in the shader stages where the device supports subgroup votes",
               kRequiresRestart);
+  REX_SETTING(bool, flat_interpolation, false,
+              "Flat shade the pixel shader inputs with a clear SQ_INTERPOLATOR_CNTL param_shade "
+              "bit from the first vertex of each primitive, through Flat copies of the "
+              "interpolators. Not on the fragment shader interlock");
   REX_SETTING(std::string, cull_distance_emulation, "off",
               "Cull primitives by vertex kill with AND and by cull-only user clip planes with "
               "clip distances: auto on devices without cull distances, always on every device "

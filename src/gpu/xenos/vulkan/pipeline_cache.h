@@ -100,6 +100,15 @@ class VulkanPipelineCache {
 
   /** Host features the guard band clipping of draws may use, for the viewport and the shaders. */
   draw_state::DrawClippingHost GetDrawClippingHost() const;
+
+  /**
+   * Returns the interpolators of interpolator_mask the draw flat shades from their Flat copies with
+   * gpu.vulkan.flat_interpolation, 0 for none. Draws with any pass true to the shader
+   * modifications.
+   */
+  u32 GetCurrentFlatInterpolators(
+      const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+      u32 interpolator_mask) const;
   /** Whether translated shaders of the type fetch 3D textures of 2D fetches as 3D. */
   bool IsFetch2DAs3DPossible(bool is_pixel_shader) const {
     return shader_translator_->IsFetch2DAs3DPossible(is_pixel_shader);
@@ -108,10 +117,10 @@ class VulkanPipelineCache {
   // The shader must have microcode analyzed.
   SPIRVShaderTranslator::Modification GetCurrentVertexShaderModification(
       const Shader& shader, Shader::HostVertexShaderType host_vertex_shader_type,
-      u32 interpolator_mask, bool ps_param_gen_used) const;
+      u32 interpolator_mask, bool ps_param_gen_used, bool flat_interpolator_copies) const;
   SPIRVShaderTranslator::Modification GetCurrentPixelShaderModification(
       const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
-      xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const;
+      xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool interpolators_flat) const;
 
   /**
    * With translation_deferred_out, shaders not yet translated may be left to the pipeline creation
@@ -388,6 +397,9 @@ class VulkanPipelineCache {
 
   bool IsPipelineSupported(const PipelineDescription& description) const;
 
+  /** Whether a built-in geometry shader expands the primitives, as GetCurrentStateDescription. */
+  static bool IsGeometryShaderUsed(
+      const PrimitiveProcessor::ProcessingResult& primitive_processing_result);
   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
                                    SPIRVShaderTranslator::Modification vertex_shader_modification,
                                    SPIRVShaderTranslator::Modification pixel_shader_modification,

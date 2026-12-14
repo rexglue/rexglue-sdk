@@ -130,6 +130,38 @@ inline bool IsRasterizedAsFilledTriangles(const xenos::RegisterFile& regs, bool 
           pa_su_sc_mode_cntl.polymode_back_ptype >= xenos::PolygonType::kTriangles);
 }
 
+/** Host side of GetFlatInterpolatorCopies. */
+struct FlatInterpolationHost {
+  /** The pixel shader modification has a bit for the copies, which the interlock lacks. */
+  bool copies_supported = false;
+  /** A built-in geometry shader, which does not pass the copies, expands the primitives. */
+  bool geometry_shader = false;
+  /** Interpolator locations of the stage before the rasterizer and of the pixel shader. */
+  u32 max_output_locations = 0;
+  u32 max_input_locations = 0;
+};
+
+/**
+ * Returns the interpolators of interpolator_mask with a clear SQ_INTERPOLATOR_CNTL::param_shade
+ * bit, which the pixel shader takes from Flat copies after the other interpolators, or 0 when the
+ * draw keeps them interpolated: for points, whose host vertices share the interpolators, and when
+ * the copies do not fit in the host locations.
+ */
+inline u32 GetFlatInterpolatorCopies(const xenos::RegisterFile& regs, u32 interpolator_mask,
+                                     const FlatInterpolationHost& host) {
+  const u32 flat = interpolator_mask &
+                   ~static_cast<u32>(regs.Get<xenos::reg::SQ_INTERPOLATOR_CNTL>().param_shade);
+  if (!flat || !host.copies_supported || host.geometry_shader ||
+      regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList) {
+    return 0;
+  }
+  const u32 locations = 2 * static_cast<u32>(std::popcount(interpolator_mask));
+  if (locations > host.max_output_locations || locations > host.max_input_locations) {
+    return 0;
+  }
+  return flat;
+}
+
 /** Host clip and cull distances are limited to 8 in total. */
 inline constexpr u32 kMaxHostClipAndCullDistances = 8;
 

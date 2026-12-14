@@ -789,9 +789,45 @@ draw_state::DrawClippingHost VulkanPipelineCache::GetDrawClippingHost() const {
                                       device_properties.shaderCullDistance != 0};
 }
 
+bool VulkanPipelineCache::IsGeometryShaderUsed(
+    const PrimitiveProcessor::ProcessingResult& primitive_processing_result) {
+  if (primitive_processing_result.IsTessellated() ||
+      primitive_processing_result.host_vertex_shader_type !=
+          Shader::HostVertexShaderType::kVertex) {
+    return false;
+  }
+  switch (primitive_processing_result.host_primitive_type) {
+    case xenos::PrimitiveType::kPointList:
+    case xenos::PrimitiveType::kRectangleList:
+    case xenos::PrimitiveType::kQuadList:
+      return true;
+    default:
+      return false;
+  }
+}
+
+u32 VulkanPipelineCache::GetCurrentFlatInterpolators(
+    const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+    u32 interpolator_mask) const {
+  if (!command_processor_.GetVulkanSettings().flat_interpolation.Get()) {
+    return 0;
+  }
+  const auto& device_properties = command_processor_.GetVulkanDevice()->GetProperties();
+  draw_state::FlatInterpolationHost host;
+  host.copies_supported =
+      render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets;
+  host.geometry_shader = IsGeometryShaderUsed(primitive_processing_result);
+  host.max_output_locations = (primitive_processing_result.IsTessellated()
+                                   ? device_properties.maxTessellationEvaluationOutputComponents
+                                   : device_properties.maxVertexOutputComponents) /
+                              4;
+  host.max_input_locations = device_properties.maxFragmentInputComponents / 4;
+  return draw_state::GetFlatInterpolatorCopies(register_file_, interpolator_mask, host);
+}
+
 SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderModification(
     const Shader& shader, Shader::HostVertexShaderType host_vertex_shader_type,
-    u32 interpolator_mask, bool ps_param_gen_used) const {
+    u32 interpolator_mask, bool ps_param_gen_used, bool flat_interpolator_copies) const {
   REX_ASSERT(shader.GetType() == xenos::ShaderType::kVertex);
   REX_ASSERT(shader.IsUcodeAnalyzed());
   const auto& regs = register_file_;
@@ -845,12 +881,14 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
         regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList);
   }
 
+  modification.vertex.flat_interpolator_copies = static_cast<u32>(flat_interpolator_copies);
+
   return modification;
 }
 
 SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderModification(
     const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const {
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool interpolators_flat) const {
   REX_ASSERT(shader.GetType() == xenos::ShaderType::kPixel);
   REX_ASSERT(shader.IsUcodeAnalyzed());
   const auto& regs = register_file_;
@@ -924,6 +962,7 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
             !render_target_cache_.IsFixedRG16TruncatedToMinus1To1(),
             !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1(),
             render_target_cache_.IsFixed16RemapPerChannel()));
+    modification.pixel.interpolators_flat = static_cast<u32>(interpolators_flat);
     modification.pixel.fetch_2d_as_3d = static_cast<u32>(
         shader_translator_->IsFetch2DAs3DPossible(true) && IsShaderFetching2DFrom3D(shader, regs));
   } else {
@@ -1740,6 +1779,26 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
       SPIRVShaderTranslator::Modification(description.pixel_shader_modification)
           .pixel.rt0_dual_source_blend) {
     return false;
+  }
+
+  // Stored flat interpolator copies must fit this device and come from the vertex shader.
+  if (description.pixel_shader_hash) {
+    const SPIRVShaderTranslator::Modification pixel_shader_modification(
+        description.pixel_shader_modification);
+    if (SPIRVShaderTranslator::AreInterpolatorsFlat(
+            pixel_shader_modification,
+            render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock)) {
+      const u32 locations = 2 * rex::BitCount(pixel_shader_modification.pixel.interpolator_mask);
+      const u32 max_output_components =
+          vertex_shader_stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT
+              ? device_properties.maxTessellationEvaluationOutputComponents
+              : device_properties.maxVertexOutputComponents;
+      if (description.geometry_shader != PipelineGeometryShader::kNone ||
+          locations > max_output_components / 4 ||
+          locations > device_properties.maxFragmentInputComponents / 4) {
+        return false;
+      }
+    }
   }
 
   if (!device_properties.constantAlphaColorBlendFactors) {

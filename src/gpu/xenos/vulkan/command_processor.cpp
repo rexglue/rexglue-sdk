@@ -3657,6 +3657,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                               : 0;
 
   PrimitiveProcessor::ProcessingResult primitive_processing_result;
+  u32 interpolators_flat = 0;
   SPIRVShaderTranslator::Modification vertex_shader_modification;
   SPIRVShaderTranslator::Modification pixel_shader_modification;
   VulkanShader::VulkanTranslation* vertex_shader_translation;
@@ -3720,13 +3721,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                   static_cast<u32>(host_vertex_shader_type));
     }
 
+    interpolators_flat = pipeline_cache_->GetCurrentFlatInterpolators(primitive_processing_result,
+                                                                      interpolator_mask);
     vertex_shader_modification = pipeline_cache_->GetCurrentVertexShaderModification(
         *vertex_shader, primitive_processing_result.host_vertex_shader_type, interpolator_mask,
-        ps_param_gen_pos != UINT32_MAX);
-    pixel_shader_modification = pixel_shader ? pipeline_cache_->GetCurrentPixelShaderModification(
-                                                   *pixel_shader, interpolator_mask,
-                                                   ps_param_gen_pos, normalized_depth_control)
-                                             : SPIRVShaderTranslator::Modification(0);
+        ps_param_gen_pos != UINT32_MAX, interpolators_flat != 0);
+    pixel_shader_modification = pixel_shader
+                                    ? pipeline_cache_->GetCurrentPixelShaderModification(
+                                          *pixel_shader, interpolator_mask, ps_param_gen_pos,
+                                          normalized_depth_control, interpolators_flat != 0)
+                                    : SPIRVShaderTranslator::Modification(0);
 
     // Translate the shaders now to obtain the sampler bindings.
     vertex_shader_translation = static_cast<VulkanShader::VulkanTranslation*>(
@@ -3840,7 +3844,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                           depth_float24_converted_before_update) {
     SPIRVShaderTranslator::Modification updated_pixel_shader_modification =
         pipeline_cache_->GetCurrentPixelShaderModification(
-            *pixel_shader, interpolator_mask, ps_param_gen_pos, normalized_depth_control);
+            *pixel_shader, interpolator_mask, ps_param_gen_pos, normalized_depth_control,
+            interpolators_flat != 0);
     if (updated_pixel_shader_modification.value != pixel_shader_modification.value) {
       pixel_shader_modification = updated_pixel_shader_modification;
       pixel_shader_translation = static_cast<VulkanShader::VulkanTranslation*>(
@@ -3985,6 +3990,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   UpdateSystemConstantValues(primitive_polygonal, primitive_processing_result,
                              shader_32bit_index_dma, 0, viewport_info, used_texture_mask,
                              normalized_depth_control, normalized_color_mask, window_offset_tiles);
+  // Read only by pixel shaders with flat interpolator copies.
+  if (interpolators_flat && system_constants_.interpolators_flat != interpolators_flat) {
+    system_constants_.interpolators_flat = interpolators_flat;
+    current_constant_buffers_up_to_date_ &=
+        ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferSystem);
+  }
 
   // Uniform buffers and descriptor sets update after binding the pipeline with the new layout.
   if (!UpdateBindings(vertex_shader, pixel_shader)) {
