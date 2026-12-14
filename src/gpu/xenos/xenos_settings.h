@@ -228,6 +228,11 @@ class XenosSettings : public SettingOwner {
               "PsParamGen position within the host texel in fetches mapping the host pixels to the "
               "host texels one to one, instead of scaling it to host texels. Vulkan only",
               kRequiresRestart);
+  REX_SETTING(bool, resolution_scale_vertex_fetch_guest_center, false,
+              "With draw resolution scaling, take pixel shader interpolants that may reach a "
+              "vertex fetch address at the guest pixel center instead of the host pixel. Vulkan "
+              "only",
+              kRequiresRestart);
   REX_SETTING(bool, texture_packed_mip_2x1_along_x, false,
               "Place the packed mip tail levels of 2x1 textures along X like square textures, "
               "instead of along Y as XGraphics does",

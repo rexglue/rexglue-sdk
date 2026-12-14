@@ -52,6 +52,8 @@ struct SPIRVTranslateOptions {
   bool resolution_scale_param_gen_guest_pixel = false;
   /** Keeps texel fractions added to the PsParamGen position within the host texel. */
   bool resolution_scale_param_gen_texel_fraction = false;
+  /** Takes interpolants reaching a vertex fetch address at the guest pixel center. */
+  bool resolution_scale_vertex_fetch_guest_center = false;
 };
 
 /** A translator, an analyzed shader and its translation, built once and translated many times. */
@@ -118,6 +120,8 @@ class PreparedSPIRV {
     translator.SetResolutionScaleParamGenGuestPixel(options.resolution_scale_param_gen_guest_pixel);
     translator.SetResolutionScaleParamGenTexelFraction(
         options.resolution_scale_param_gen_texel_fraction);
+    translator.SetResolutionScaleVertexFetchGuestCenter(
+        options.resolution_scale_vertex_fetch_guest_center);
   }
 
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(

@@ -2776,3 +2776,61 @@ REX_TEST_CASE(
   CHECK(unscaled[2] == unscaled[0]);
   CHECK(unscaled[3] == unscaled[1]);
 }
+
+namespace {
+
+/** The literal components of every OpVectorShuffle of two float4 vectors. */
+std::vector<std::array<u32, 4>> Float4Shuffles(const std::vector<u32>& words) {
+  std::vector<std::array<u32, 4>> shuffles;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpVectorShuffle && (words[i] >> 16) == 9) {
+      shuffles.push_back({words[i + 5], words[i + 6], words[i + 7], words[i + 8]});
+    }
+  }
+  return shuffles;
+}
+
+/** mul r2.x, r0.y, c0 then a vertex fetch indexed by r2.x, with r0 and r1 interpolated. */
+std::vector<u32> BuildInterpolatedVertexFetchUcode() {
+  corpus::Instruction mul =
+      corpus::Alu(Vector::kMul, 2, false, 0b0001, {0, true}, {0, false}, {0, true});
+  // X of source 1 from its Y.
+  mul.words[1] |= u32{1} << 16;
+  return corpus::AssembleExecs({
+      mul,
+      corpus::VertexFetchPosition(3, 2),
+      corpus::Alu(Vector::kAdd, 3, false, 0b1111, {3, true}, {1, true}, {0, true}),
+      corpus::Export(kColor0, 3),
+  });
+}
+
+}  // namespace
+
+REX_TEST_CASE(
+    "resolution_scale_vertex_fetch_guest_center takes interpolants reaching a vertex "
+    "fetch address at the guest pixel center",
+    "[gpu]") {
+  rex::test::SPIRVTranslateOptions options;
+  options.draw_resolution_scale = 2;
+  options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+    modification.pixel.interpolator_mask = 0b11;
+  };
+  const std::vector<u32> off =
+      rex::test::TranslateSPIRV(BuildInterpolatedVertexFetchUcode(), options);
+  CHECK(CountOps(off, spv::OpDPdx) == 0);
+  options.resolution_scale_vertex_fetch_guest_center = true;
+  const std::vector<u32> on =
+      rex::test::TranslateSPIRV(BuildInterpolatedVertexFetchUcode(), options);
+  // Only r0, with Y from the guest pixel center.
+  CHECK(CountOps(on, spv::OpDPdx) == 1);
+  CHECK(CountOps(on, spv::OpDPdy) == 1);
+  size_t guest_center_shuffles = 0;
+  for (const std::array<u32, 4>& shuffle : Float4Shuffles(on)) {
+    guest_center_shuffles += shuffle == std::array<u32, 4>{0, 5, 2, 3};
+  }
+  CHECK(guest_center_shuffles == 1);
+  // Without resolution scale.
+  options.draw_resolution_scale = 1;
+  CHECK(CountOps(rex::test::TranslateSPIRV(BuildInterpolatedVertexFetchUcode(), options),
+                 spv::OpDPdx) == 0);
+}

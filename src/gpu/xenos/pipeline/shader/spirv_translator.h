@@ -527,6 +527,18 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     return resolution_scale_param_gen_texel_fraction_;
   }
 
+  /**
+   * Takes the pixel shader interpolant components that may reach a vertex fetch address at the
+   * guest pixel center through their derivatives at resolution scale, rather than at the host
+   * pixel.
+   */
+  void SetResolutionScaleVertexFetchGuestCenter(bool enabled) {
+    resolution_scale_vertex_fetch_guest_center_ = enabled;
+  }
+  bool IsResolutionScaleVertexFetchGuestCenter() const {
+    return resolution_scale_vertex_fetch_guest_center_;
+  }
+
   static constexpr u32 GetSharedMemoryStorageBufferCountLog2(u32 max_storage_buffer_range) {
     if (max_storage_buffer_range >= 512 * 1024 * 1024) {
       return 0;
@@ -823,6 +835,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * may be calculated only from the PsParamGen position, on axes with resolution scale.
    */
   u32 GetParamGenTextureFetchAxes(const ParsedTextureFetchInstruction& instr) const;
+  /** Whether interpolants that may reach a vertex fetch address are taken at the guest center. */
+  bool IsGuestPixelCenterVertexFetchNeeded() const;
 
   /** Starts a new block when the last instruction, such as OpBranch, terminated the current one. */
   void StartNewBlockIfTerminated();
@@ -1556,6 +1570,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool resolution_scale_param_gen_guest_pixel_ = false;
   /** Set by SetResolutionScaleParamGenTexelFraction. */
   bool resolution_scale_param_gen_texel_fraction_ = false;
+  /** Set by SetResolutionScaleVertexFetchGuestCenter. */
+  bool resolution_scale_vertex_fetch_guest_center_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */
   bool alu_result_rounding_sensitive_ = false;
   spv::Id var_main_memexport_address_;

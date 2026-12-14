@@ -82,7 +82,9 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
       resolution_scale_param_gen_guest_pixel_(
           command_processor.GetXenosSettings().resolution_scale_param_gen_guest_pixel.Get()),
       resolution_scale_param_gen_texel_fraction_(
-          command_processor.GetXenosSettings().resolution_scale_param_gen_texel_fraction.Get()) {}
+          command_processor.GetXenosSettings().resolution_scale_param_gen_texel_fraction.Get()),
+      resolution_scale_vertex_fetch_guest_center_(
+          command_processor.GetXenosSettings().resolution_scale_vertex_fetch_guest_center.Get()) {}
 
 void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
   if (shader.IsUcodeAnalyzed()) {
@@ -110,6 +112,7 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
   translator->SetRegisterGradientAniso(register_gradient_aniso_);
   translator->SetResolutionScaleParamGenGuestPixel(resolution_scale_param_gen_guest_pixel_);
   translator->SetResolutionScaleParamGenTexelFraction(resolution_scale_param_gen_texel_fraction_);
+  translator->SetResolutionScaleVertexFetchGuestCenter(resolution_scale_vertex_fetch_guest_center_);
   return translator;
 }
 
