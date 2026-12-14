@@ -56,6 +56,13 @@ Instruction PredicatedAlu(Instruction instruction, bool condition) {
   return instruction;
 }
 
+/** Predicates a texture fetch on p0 == condition. */
+Instruction PredicatedTextureFetch(Instruction instruction, bool condition) {
+  instruction.words[1] |= u32{1} << 31;
+  instruction.words[2] |= u32{condition} << 31;
+  return instruction;
+}
+
 /** Control flow and the instructions placed after it. */
 class Program {
  public:
@@ -144,6 +151,14 @@ std::vector<u32> PredicatedCallProgram(bool predicate) {
       .Exec(true, {detail::Export(kPSColor0, 1)})
       .Exec(false, {Add(1, 1)})
       .ControlFlow(0, OpcodeBits(ucode::ControlFlowOpcode::kReturn))
+      .Words();
+}
+
+/** exec_end of (p0 == predicate) tfetch2D r1, r0.xy, tf0 with the computed LOD, exporting r1. */
+std::vector<u32> PredicatedTextureFetchProgram(ShaderType type, bool predicate) {
+  return Program(1)
+      .Exec(true, {PredicatedTextureFetch(detail::TextureFetch2D(1, 0, 0), predicate),
+                   detail::Export(type == ShaderType::kPixel ? kPSColor0 : kVSPosition, 1)})
       .Words();
 }
 
@@ -347,6 +362,31 @@ REX_TEST_CASE("A predicated call is made if the predicate passes in any lane",
 
     const PredicateDecisions per_lane =
         TranslateAndAnalyze(PredicatedCallProgram(predicate), ShaderType::kPixel, false);
+    CheckNoVotes(per_lane);
+    CHECK(per_lane.per_lane_branches == 1);
+  }
+}
+
+REX_TEST_CASE("A predicated pixel shader fetch with a computed LOD runs for the whole subgroup",
+              "[gpu][shader][spirv]") {
+  for (const bool predicate : {true, false}) {
+    CAPTURE(predicate);
+    // The fetch runs if any lane passes, and only the passing lanes store the result.
+    const PredicateDecisions pixel = TranslateAndAnalyze(
+        PredicatedTextureFetchProgram(ShaderType::kPixel, predicate), ShaderType::kPixel, true);
+    CHECK(pixel.vote_capability);
+    CHECK(pixel.any == (predicate ? 1 : 0));
+    CHECK(pixel.any_inverted == (predicate ? 0 : 1));
+    CHECK(pixel.all + pixel.all_inverted + pixel.other_votes == 0);
+    CHECK(pixel.per_lane_branches == 1);
+    // A vertex shader fetch takes an explicit LOD, so it stays per lane.
+    const PredicateDecisions vertex = TranslateAndAnalyze(
+        PredicatedTextureFetchProgram(ShaderType::kVertex, predicate), ShaderType::kVertex, true);
+    CheckNoVotes(vertex);
+    CHECK(vertex.per_lane_branches == 1);
+
+    const PredicateDecisions per_lane = TranslateAndAnalyze(
+        PredicatedTextureFetchProgram(ShaderType::kPixel, predicate), ShaderType::kPixel, false);
     CheckNoVotes(per_lane);
     CHECK(per_lane.per_lane_branches == 1);
   }

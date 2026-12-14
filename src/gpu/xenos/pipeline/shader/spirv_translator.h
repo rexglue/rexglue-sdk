@@ -1189,6 +1189,21 @@ class SPIRVShaderTranslator : public ShaderTranslator {
            (IsPixelShader() || instr.attributes.use_register_gradients);
   }
   /**
+   * With subgroup votes, whether a predicated pixel shader texture fetch taking gradients runs for
+   * the whole subgroup if any lane passes, so the gradients come from the whole quad.
+   */
+  bool IsTextureFetchRunForSubgroup(const ParsedTextureFetchInstruction& instr) const {
+    return instr.is_predicated && IsPixelShader() && UsesSubgroupVotes() &&
+           (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureGradients ||
+            ((instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch ||
+              instr.opcode == xenos::ucode::FetchOpcode::kGetTextureComputedLOD ||
+              instr.opcode == xenos::ucode::FetchOpcode::kGetTextureBorderColorFrac) &&
+             TextureFetchUsesComputedLOD(instr)));
+  }
+  /** Stores a texture fetch result, only where the predicate passes when run for the subgroup. */
+  void StoreTextureFetchResult(const ParsedTextureFetchInstruction& instr, spv::Id value,
+                               bool run_for_subgroup);
+  /**
    * Returns the explicit LOD, or the bias of a computed one: the LOD bias of the fetch constant,
    * the register LOD and the LOD bias of the instruction.
    *

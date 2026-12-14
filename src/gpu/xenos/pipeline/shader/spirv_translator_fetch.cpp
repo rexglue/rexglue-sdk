@@ -448,7 +448,9 @@ u32 SPIRVShaderTranslator::GetParamGenTextureFetchAxes(
 
 void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
     const ParsedTextureFetchInstruction& instr) {
-  UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
+  const bool run_for_subgroup = IsTextureFetchRunForSubgroup(instr);
+  UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition,
+                               run_for_subgroup ? PredicateVote::kAny : PredicateVote::kPerLane);
 
   StartNewBlockIfTerminated();
 
@@ -497,7 +499,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
   u32 used_result_component_count = rex::BitCount(used_result_components);
   if (!used_result_nonzero_components) {
     if (used_result_components) {
-      StoreResult(instr.result, const_float_vectors_0[used_result_component_count - 1]);
+      StoreTextureFetchResult(instr, const_float_vectors_0[used_result_component_count - 1],
+                              run_for_subgroup);
     }
     return;
   }
@@ -546,7 +549,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           "getCompTexLOD used with explicit LOD or gradients - contradicts "
           "MSDN",
           false);
-      StoreResult(instr.result, const_float_vectors_0[used_result_component_count - 1]);
+      StoreTextureFetchResult(instr, const_float_vectors_0[used_result_component_count - 1],
+                              run_for_subgroup);
       return;
     }
     // A 2D fetch with register gradients takes the console's anisotropic taps.
@@ -605,7 +609,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         }
       }
       if (!bindings_set_up) {
-        StoreResult(instr.result, const_float_vectors_0[used_result_component_count - 1]);
+        StoreTextureFetchResult(instr, const_float_vectors_0[used_result_component_count - 1],
+                                run_for_subgroup);
         return;
       }
       sampler = builder_->createLoad(sampler_bindings_[sampler_index].variable, spv::NoPrecision);
@@ -2556,7 +2561,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
     rex::bit_scan_forward(used_result_components, &result_component_index);
     result_vector = result[result_component_index];
   }
-  StoreResult(instr.result, result_vector);
+  StoreTextureFetchResult(instr, result_vector, run_for_subgroup);
 }
 
 size_t SPIRVShaderTranslator::FindOrAddTextureBinding(u32 fetch_constant,

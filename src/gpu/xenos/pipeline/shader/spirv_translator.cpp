@@ -3616,6 +3616,21 @@ void SPIRVShaderTranslator::UpdateInstructionPredication(bool predicated, bool c
   builder_->setBuildPoint(&predicated_block);
 }
 
+void SPIRVShaderTranslator::StoreTextureFetchResult(const ParsedTextureFetchInstruction& instr,
+                                                    spv::Id value, bool run_for_subgroup) {
+  if (!run_for_subgroup) {
+    StoreResult(instr.result, value);
+    return;
+  }
+  spv::Id predicate = builder_->createLoad(var_main_predicate_, spv::NoPrecision);
+  if (!instr.predicate_condition) {
+    predicate = builder_->createUnaryOp(spv::OpLogicalNot, type_bool, predicate);
+  }
+  SPIRVBuilder::IfBuilder predicate_if(predicate, spv::SelectionControlMaskNone, *builder_);
+  StoreResult(instr.result, value);
+  predicate_if.MakeEndIf();
+}
+
 void SPIRVShaderTranslator::CloseInstructionPredication() {
   if (!cf_instruction_predicate_merge_) {
     return;
