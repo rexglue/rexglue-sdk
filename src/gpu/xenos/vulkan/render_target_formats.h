@@ -1,0 +1,68 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Copyright 2022 Ben Vanik. All rights reserved.                             *
+ * Released under the BSD license - see LICENSE in the root for more details. *
+ ******************************************************************************
+ *
+ * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+ *
+ * @modified    Rien Gupta, 2026 - Split out of vulkan/render_target_cache
+ */
+
+#pragma once
+
+#include <rex/xenos/format.h>
+
+// The same core header configuration as gpu/xenos/host/vulkan/api.h, without the platform headers.
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#ifndef VK_ENABLE_BETA_EXTENSIONS
+#define VK_ENABLE_BETA_EXTENSIONS
+#endif
+#include <vulkan/vulkan_core.h>
+
+namespace rex::gpu::vulkan {
+
+/** Device and settings choices that pick the host format of a guest color render target. */
+struct ColorRenderTargetFormatOptions {
+  bool gamma_as_unorm16 = false;
+  bool rg16_fallback_to_float = false;
+  bool rgba16_fallback_to_float = false;
+};
+
+/** Host format of a guest color render target, or VK_FORMAT_UNDEFINED for an unknown format. */
+constexpr VkFormat GetColorRenderTargetVulkanFormat(xenos::ColorRenderTargetFormat format,
+                                                    const ColorRenderTargetFormatOptions& options) {
+  switch (format) {
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8:
+      return VK_FORMAT_R8G8B8A8_UNORM;
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
+      return options.gamma_as_unorm16 ? VK_FORMAT_R16G16B16A16_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
+      return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
+      return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case xenos::ColorRenderTargetFormat::k_16_16:
+      return options.rg16_fallback_to_float ? VK_FORMAT_R16G16_SFLOAT : VK_FORMAT_R16G16_SNORM;
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16:
+      return options.rgba16_fallback_to_float ? VK_FORMAT_R16G16B16A16_SFLOAT
+                                              : VK_FORMAT_R16G16B16A16_SNORM;
+    case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
+      return VK_FORMAT_R16G16_SFLOAT;
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
+      return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case xenos::ColorRenderTargetFormat::k_32_FLOAT:
+      return VK_FORMAT_R32_SFLOAT;
+    case xenos::ColorRenderTargetFormat::k_32_32_FLOAT:
+      return VK_FORMAT_R32G32_SFLOAT;
+    default:
+      return VK_FORMAT_UNDEFINED;
+  }
+}
+
+}  // namespace rex::gpu::vulkan

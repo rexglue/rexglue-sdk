@@ -34,6 +34,7 @@
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
+#include "gpu/xenos/vulkan/render_target_formats.h"
 #include "gpu/xenos/vulkan/sample_locations.h"
 #include "gpu/xenos/vulkan/rendering_attachments.h"
 #include "gpu/xenos/vulkan/shared_memory_descriptor.h"
@@ -1692,36 +1693,13 @@ bool VulkanRenderTargetCache::IsColor16FormatFloatLike(
 
 VkFormat VulkanRenderTargetCache::GetColorVulkanFormat(
     xenos::ColorRenderTargetFormat format) const {
-  switch (format) {
-    case xenos::ColorRenderTargetFormat::k_8_8_8_8:
-      return VK_FORMAT_R8G8B8A8_UNORM;
-    case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
-      return gamma_render_target_as_unorm16_ ? VK_FORMAT_R16G16B16A16_UNORM
-                                             : VK_FORMAT_R8G8B8A8_UNORM;
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10:
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
-      return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
-    case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
-      return VK_FORMAT_R16G16B16A16_SFLOAT;
-    case xenos::ColorRenderTargetFormat::k_16_16:
-      return color_rg16_draw_format_fallback_to_float_ ? VK_FORMAT_R16G16_SFLOAT
-                                                       : VK_FORMAT_R16G16_SNORM;
-    case xenos::ColorRenderTargetFormat::k_16_16_16_16:
-      return color_rgba16_draw_format_fallback_to_float_ ? VK_FORMAT_R16G16B16A16_SFLOAT
-                                                         : VK_FORMAT_R16G16B16A16_SNORM;
-    case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
-      return VK_FORMAT_R16G16_SFLOAT;
-    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
-      return VK_FORMAT_R16G16B16A16_SFLOAT;
-    case xenos::ColorRenderTargetFormat::k_32_FLOAT:
-      return VK_FORMAT_R32_SFLOAT;
-    case xenos::ColorRenderTargetFormat::k_32_32_FLOAT:
-      return VK_FORMAT_R32G32_SFLOAT;
-    default:
-      REX_UNHANDLED_CASE(format);
-      return VK_FORMAT_UNDEFINED;
+  VkFormat vulkan_format = GetColorRenderTargetVulkanFormat(
+      format, {gamma_render_target_as_unorm16_, color_rg16_draw_format_fallback_to_float_,
+               color_rgba16_draw_format_fallback_to_float_});
+  if (vulkan_format == VK_FORMAT_UNDEFINED) {
+    REX_UNHANDLED_CASE(format);
   }
+  return vulkan_format;
 }
 
 VkFormat VulkanRenderTargetCache::GetColorOwnershipTransferVulkanFormat(

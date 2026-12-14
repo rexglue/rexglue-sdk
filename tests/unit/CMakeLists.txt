@@ -63,6 +63,7 @@ add_executable(
   gpu/guard_band_test.cpp
   gpu/point_sprite_test.cpp
   gpu/vulkan_blend_factor_test.cpp
+  gpu/vulkan_render_target_formats_test.cpp
   gpu/immediate_index_draw_test.cpp
   gpu/early_submission_test.cpp
   gpu/late_bound_pipeline_test.cpp
