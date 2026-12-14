@@ -2035,3 +2035,73 @@ REX_TEST_CASE("A computed LOD fetch scales its gradients by the per-axis exponen
   CHECK(offsets.count(22) == 1);
   CHECK(offsets.count(27) == 1);
 }
+
+namespace {
+
+/** The case literals of every OpSwitch. */
+std::set<u32> SwitchCaseLiterals(const std::vector<u32>& words) {
+  constexpr u32 kOpSwitch = 251;
+  std::set<u32> literals;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if ((words[i] & 0xFFFF) == kOpSwitch) {
+      const u32 count = words[i] >> 16;
+      // Selector and default, then literal and label pairs.
+      for (u32 j = 3; j + 1 < count; j += 2) {
+        literals.insert(words[i + j]);
+      }
+    }
+  }
+  return literals;
+}
+
+/**
+ * The constant pairs of the OpSelect instructions that an OpPhi takes, as (value if true, value if
+ * false), with -1 for an operand that is not a constant.
+ */
+std::set<std::pair<int, int>> PhiSelectConstants(const std::vector<u32>& words) {
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpSelect = 169;
+  constexpr u32 kOpPhi = 245;
+  std::unordered_map<u32, u32> constant_bits;
+  std::unordered_map<u32, std::pair<u32, u32>> selects;
+  std::set<u32> phi_values;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (opcode == kOpConstant && count == 4) {
+      constant_bits[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpSelect) {
+      selects[words[i + 2]] = {words[i + 4], words[i + 5]};
+    } else if (opcode == kOpPhi) {
+      for (u32 j = 3; j < count; j += 2) {
+        phi_values.insert(words[i + j]);
+      }
+    }
+  }
+  auto constant = [&](u32 id) {
+    const auto it = constant_bits.find(id);
+    return it != constant_bits.end() ? static_cast<int>(it->second) : -1;
+  };
+  std::set<std::pair<int, int>> pairs;
+  for (u32 value : phi_values) {
+    const auto select = selects.find(value);
+    if (select != selects.end()) {
+      pairs.insert({constant(select->second.first), constant(select->second.second)});
+    }
+  }
+  return pairs;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A call enters the main loop at its target and returns after itself", "[gpu]") {
+  const std::vector<u32> words = rex::test::TranslateSPIRV(rex::test::BuildCallPixelUcode());
+  const std::set<u32> literals = SwitchCaseLiterals(words);
+  CHECK(literals.contains(2));
+  CHECK(literals.contains(3));
+  const std::set<std::pair<int, int>> selects = PhiSelectConstants(words);
+  // The call goes to 3, or to 2 after itself when the stack is full.
+  CHECK(selects.contains({3, 2}));
+  // The return goes to the stacked address, or to 5 after itself outside a call.
+  CHECK(selects.contains({-1, 5}));
+}

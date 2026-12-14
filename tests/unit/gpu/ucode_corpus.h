@@ -257,6 +257,37 @@ inline std::vector<rex::u32> BuildLoopPixelUcode() {
   return ucode;
 }
 
+/**
+ * Builds a pixel shader that calls a subroutine: add r1, r0, r0, then call L3, then an exec_end
+ * exporting r1 to oC0, and at L3 add r1, r1, r1 followed by ret.
+ */
+inline std::vector<rex::u32> BuildCallPixelUcode() {
+  namespace detail = ucode_corpus_detail;
+  using rex::u32;
+  constexpr u32 kCondCall = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kCondCall);
+  constexpr u32 kReturn = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kReturn);
+  // 6 control flow instructions in 3 pairs, then the instructions from address 3.
+  std::vector<u32> ucode(size_t{3 + 3} * 3);
+  detail::WriteExec(ucode, 0, false, 3, 1, 0b00);
+  // Unconditional call to control flow instruction 3.
+  detail::WriteControlFlow(ucode, 1, 3 | (u32{1} << 13), kCondCall << 12);
+  detail::WriteExec(ucode, 2, true, 4, 1, 0b00);
+  detail::WriteExec(ucode, 3, false, 5, 1, 0b00);
+  detail::WriteControlFlow(ucode, 4, 0, kReturn << 12);
+  const detail::Instruction instructions[] = {
+      detail::Alu(rex::xenos::ucode::AluVectorOpcode::kAdd, 1, false, 0b1111, {0, true}, {0, true},
+                  {0, true}),
+      detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1),
+      detail::Alu(rex::xenos::ucode::AluVectorOpcode::kAdd, 1, false, 0b1111, {1, true}, {1, true},
+                  {0, true}),
+  };
+  for (size_t i = 0; i < std::size(instructions); ++i) {
+    std::copy(instructions[i].words.begin(), instructions[i].words.end(),
+              ucode.begin() + static_cast<std::ptrdiff_t>(3 + i) * 3);
+  }
+  return ucode;
+}
+
 /** How the second eA write of BuildMemExportVertexUcode gets its stream. */
 enum class SecondMemExportStream : rex::u8 {
   kConstant,        /**< mad eA, r0, c0, c6. */

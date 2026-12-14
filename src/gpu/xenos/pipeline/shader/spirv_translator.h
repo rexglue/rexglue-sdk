@@ -650,6 +650,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * break if (loop_count == 0 || [!]p0).
    */
   void ProcessLoopEndInstruction(const ParsedLoopEndInstruction& instr) override;
+  void ProcessCallInstruction(const ParsedCallInstruction& instr) override;
+  void ProcessReturnInstruction(const ParsedReturnInstruction& instr) override;
+  /** Creates the call stack variables of main on the first call or return. */
+  void CreateCallStackVariables();
   void ProcessJumpInstruction(const ParsedJumpInstruction& instr) override;
   void ProcessAllocInstruction(const ParsedAllocInstruction& instr, u8 export_em) override;
 
@@ -1447,6 +1451,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_predicate_;
   spv::Id var_main_loop_count_;
   spv::Id var_main_loop_address_;
+  /** int4 return addresses of the calls in progress, created by the first call or return. */
+  spv::Id var_main_call_return_addresses_;
+  /** int count of the calls in progress, up to 4, created with the return addresses. */
+  spv::Id var_main_call_depth_;
   spv::Id var_main_address_register_;
   spv::Id var_main_previous_scalar_;
   /** int, `base + index * stride` in dwords from the last vfetch_full, needed by vfetch_mini. */

@@ -159,6 +159,8 @@ void SPIRVShaderTranslator::Reset() {
   var_main_kill_pixel_ = spv::NoResult;
   var_main_fragment_depth_ = spv::NoResult;
   var_main_fsi_color_written_ = spv::NoResult;
+  var_main_call_return_addresses_ = spv::NoResult;
+  var_main_call_depth_ = spv::NoResult;
 
   main_switch_op_.reset();
   main_switch_next_pc_phi_operands_.clear();
@@ -1485,6 +1487,95 @@ void SPIRVShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruc
   id_vector_temp_.push_back(const_int_0_);
   builder_->createStore(builder_->createCompositeConstruct(type_int4, id_vector_temp_),
                         var_main_loop_address_);
+}
+
+void SPIRVShaderTranslator::ProcessCallInstruction(const ParsedCallInstruction& instr) {
+  ParsedExecInstruction::Type type;
+  if (instr.type == ParsedCallInstruction::Type::kConditional) {
+    type = ParsedExecInstruction::Type::kConditional;
+  } else if (instr.type == ParsedCallInstruction::Type::kPredicated) {
+    type = ParsedExecInstruction::Type::kPredicated;
+  } else {
+    type = ParsedExecInstruction::Type::kUnconditional;
+  }
+  UpdateExecConditionals(type, instr.bool_constant_index, instr.condition);
+
+  CloseInstructionPredication();
+
+  if (builder_->getBuildPoint()->isTerminated()) {
+    return;
+  }
+  CreateCallStackVariables();
+  spv::Id type_int = builder_->makeIntType(32);
+  spv::Id type_bool = builder_->makeBoolType();
+  // The stack has 4 entries, and a call with none free is skipped.
+  spv::Id depth = builder_->createLoad(var_main_call_depth_, spv::NoPrecision);
+  spv::Id can_call =
+      builder_->createBinOp(spv::OpSLessThan, type_bool, depth, builder_->makeIntConstant(4));
+  id_vector_temp_.clear();
+  id_vector_temp_.push_back(builder_->CreateBinBuiltinCall(
+      type_int, ext_inst_glsl_std_450_, GLSLstd450SMin, depth, builder_->makeIntConstant(3)));
+  spv::Id slot = builder_->createAccessChain(spv::StorageClassFunction,
+                                             var_main_call_return_addresses_, id_vector_temp_);
+  spv::Id return_address = builder_->makeIntConstant(static_cast<int>(instr.dword_index + 1));
+  builder_->createStore(builder_->createTriOp(spv::OpSelect, type_int, can_call, return_address,
+                                              builder_->createLoad(slot, spv::NoPrecision)),
+                        slot);
+  builder_->createStore(
+      builder_->createTriOp(
+          spv::OpSelect, type_int, can_call,
+          builder_->createBinOp(spv::OpIAdd, type_int, depth, builder_->makeIntConstant(1)), depth),
+      var_main_call_depth_);
+  main_switch_next_pc_phi_operands_.push_back(builder_->createTriOp(
+      spv::OpSelect, type_int, can_call,
+      builder_->makeIntConstant(static_cast<int>(instr.target_address)), return_address));
+  main_switch_next_pc_phi_operands_.push_back(builder_->getBuildPoint()->getId());
+  builder_->createBranch(main_loop_continue_);
+}
+
+void SPIRVShaderTranslator::ProcessReturnInstruction(const ParsedReturnInstruction& instr) {
+  UpdateExecConditionals(ParsedExecInstruction::Type::kUnconditional, 0, false);
+
+  CloseInstructionPredication();
+
+  if (builder_->getBuildPoint()->isTerminated()) {
+    return;
+  }
+  CreateCallStackVariables();
+  spv::Id type_int = builder_->makeIntType(32);
+  spv::Id type_bool = builder_->makeBoolType();
+  // A return outside a call is skipped.
+  spv::Id depth = builder_->createLoad(var_main_call_depth_, spv::NoPrecision);
+  spv::Id in_call = builder_->createBinOp(spv::OpSGreaterThan, type_bool, depth, const_int_0_);
+  spv::Id depth_after = builder_->CreateBinBuiltinCall(
+      type_int, ext_inst_glsl_std_450_, GLSLstd450SMax,
+      builder_->createBinOp(spv::OpISub, type_int, depth, builder_->makeIntConstant(1)),
+      const_int_0_);
+  id_vector_temp_.clear();
+  id_vector_temp_.push_back(depth_after);
+  spv::Id return_address = builder_->createLoad(
+      builder_->createAccessChain(spv::StorageClassFunction, var_main_call_return_addresses_,
+                                  id_vector_temp_),
+      spv::NoPrecision);
+  builder_->createStore(depth_after, var_main_call_depth_);
+  main_switch_next_pc_phi_operands_.push_back(
+      builder_->createTriOp(spv::OpSelect, type_int, in_call, return_address,
+                            builder_->makeIntConstant(static_cast<int>(instr.dword_index + 1))));
+  main_switch_next_pc_phi_operands_.push_back(builder_->getBuildPoint()->getId());
+  builder_->createBranch(main_loop_continue_);
+}
+
+void SPIRVShaderTranslator::CreateCallStackVariables() {
+  if (var_main_call_depth_ != spv::NoResult) {
+    return;
+  }
+  var_main_call_return_addresses_ =
+      builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction,
+                               builder_->makeVectorType(builder_->makeIntType(32), 4),
+                               "xe_var_call_return_addresses", const_int4_0_);
+  var_main_call_depth_ =
+      builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction,
+                               builder_->makeIntType(32), "xe_var_call_depth", const_int_0_);
 }
 
 void SPIRVShaderTranslator::ProcessJumpInstruction(const ParsedJumpInstruction& instr) {
