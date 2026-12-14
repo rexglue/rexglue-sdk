@@ -680,6 +680,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       REX_VK_FEATURE_2(features_khr_portability_subset, pointPolygons)
       REX_VK_FEATURE_2(features_khr_portability_subset, separateStencilMaskRef)
       REX_VK_FEATURE_2(features_khr_portability_subset, shaderSampleRateInterpolationFunctions)
+      REX_VK_FEATURE_2(features_khr_portability_subset, tessellationIsolines)
     }
   } else {
     REX_VK_FEATURE_IMPLIED(constantAlphaColorBlendFactors)
@@ -688,6 +689,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     REX_VK_FEATURE_IMPLIED(pointPolygons)
     REX_VK_FEATURE_IMPLIED(separateStencilMaskRef)
     REX_VK_FEATURE_IMPLIED(shaderSampleRateInterpolationFunctions)
+    REX_VK_FEATURE_IMPLIED(tessellationIsolines)
   }
 
   if (creation.ext_1_2_KHR_shader_float_controls) {

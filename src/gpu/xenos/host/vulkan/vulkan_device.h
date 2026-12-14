@@ -160,6 +160,7 @@ class VulkanDevice : public rex::NonCopyable {
     bool pointPolygons = false;
     bool separateStencilMaskRef = false;
     bool shaderSampleRateInterpolationFunctions = false;
+    bool tessellationIsolines = false;
 
     // VK_KHR_driver_properties (#197, promoted to 1.2)
 
