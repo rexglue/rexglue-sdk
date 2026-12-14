@@ -889,6 +889,7 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
           rectangle_load_vertex_index_if.MakeEndIf();
           rectangle_vertex_index = rectangle_load_vertex_index_if.CreateMergePhi(
               rectangle_loaded_vertex_index, rectangle_vertex_index);
+          StoreVertexGenIndex(rectangle_vertex_index);
 
           id_vector_temp_.clear();
           id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantVertexBaseIndex));
@@ -2324,6 +2325,7 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
         return builder_->createUnaryOp(spv::OpConvertUToF, type_float, index);
       };
       spv::Id vertex_index_float = remap_vertex_index_to_float(vertex_index);
+      StoreVertexGenIndex(vertex_index);
       if (IsSPIRVComputeShader()) {
         auto load_compute_vertex_index_float = [this, compute_load_vertex_index,
                                                 compute_vertex_index_is_32bit,
@@ -2484,6 +2486,21 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
       }
     }
   }
+}
+
+void SPIRVShaderTranslator::StoreVertexGenIndex(spv::Id vertex_index) {
+  if (!GetSPIRVShaderModification().vertex.gen_index_vtx || GetRegisterCount() <= 2) {
+    return;
+  }
+  id_vector_temp_.clear();
+  id_vector_temp_.push_back(builder_->makeIntConstant(2));
+  id_vector_temp_.push_back(const_int_0_);
+  builder_->createStore(
+      builder_->createUnaryOp(
+          spv::OpConvertUToF, type_float,
+          builder_->createBinOp(spv::OpBitwiseAnd, type_uint, vertex_index,
+                                builder_->makeUintConstant(xenos::kVertexIndexMask))),
+      builder_->createAccessChain(spv::StorageClassFunction, var_main_registers_, id_vector_temp_));
 }
 
 spv::Id SPIRVShaderTranslator::MakeCullingDistanceAsClip(spv::Id is_outside) {

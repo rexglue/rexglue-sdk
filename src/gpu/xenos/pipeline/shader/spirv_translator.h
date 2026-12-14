@@ -99,6 +99,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
        * fetches are 3D ones with Z from the third source component.
        */
       u32 fetch_2d_as_3d : 1;
+      /**
+       * Bit 46, SQ_PROGRAM_CNTL::gen_index_vtx. Vertex shaders and memory export compute shaders
+       * write the vertex index before the base offset, masked to 24 bits, to r2.x.
+       */
+      u32 gen_index_vtx : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
@@ -1073,6 +1078,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * left, bottom left, top right, bottom right.
    */
   void CompleteVertexOrTessEvalShaderInMain();
+  /** Writes r2.x with Modification::gen_index_vtx from the uint vertex index before the base. */
+  void StoreVertexGenIndex(spv::Id vertex_index);
   /** Clip distance of a culling distance with Modification::cull_distances_as_clip. */
   spv::Id MakeCullingDistanceAsClip(spv::Id is_outside);
   /** gl_PerVertex member and first component of the culling distances, or UINT32_MAX. */

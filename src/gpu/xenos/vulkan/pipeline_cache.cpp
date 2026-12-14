@@ -893,6 +893,10 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
 
   modification.vertex.flat_interpolator_copies = static_cast<u32>(flat_interpolator_copies);
 
+  modification.vertex.gen_index_vtx = static_cast<u32>(draw_state::IsVertexGenIndexWritten(
+      regs, command_processor_.GetVulkanSettings().vertex_gen_index.Get(),
+      host_vertex_shader_type));
+
   return modification;
 }
 
@@ -994,7 +998,8 @@ bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vert
                  xenos::VertexShaderExportMode::kPosition2VectorsEdge &&
              register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
                  xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
-  REX_ASSERT(!(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx));
+  REX_ASSERT(!(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx) ||
+             command_processor_.GetVulkanSettings().vertex_gen_index.Get());
   if (translation_deferred_out) {
     *translation_deferred_out = false;
     // Read once: the draw is skipped on this snapshot even if a creation thread finishes now.

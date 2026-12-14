@@ -136,6 +136,10 @@ class VulkanSettings : public SettingOwner {
               "bit from the first vertex of each primitive, or the last with PA_SU_SC_MODE_CNTL "
               "provoking_vtx_last and VK_EXT_provoking_vertex, through Flat copies of the "
               "interpolators. Not on the fragment shader interlock");
+  REX_SETTING(bool, vertex_gen_index, false,
+              "Write a vertex serial number to r2.x of vertex shaders for draws that set "
+              "SQ_PROGRAM_CNTL gen_index_vtx: the vertex index before the base offset, masked to "
+              "24 bits. Not in tessellation domain shaders");
   REX_SETTING(std::string, cull_distance_emulation, "off",
               "Cull primitives by vertex kill with AND and by cull-only user clip planes with "
               "clip distances: auto on devices without cull distances, always on every device "

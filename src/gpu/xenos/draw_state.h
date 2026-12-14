@@ -186,6 +186,16 @@ inline bool IsHostProvokingVertexLast(const xenos::RegisterFile& regs, bool inte
   }
 }
 
+/**
+ * Whether the vertex shader writes the serial number of SQ_PROGRAM_CNTL::gen_index_vtx to r2.x.
+ * Domain shaders have no vertex index and keep r2.x at 0.
+ */
+inline bool IsVertexGenIndexWritten(const xenos::RegisterFile& regs, bool enabled,
+                                    Shader::HostVertexShaderType host_vertex_shader_type) {
+  return enabled && regs.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx &&
+         !Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
+}
+
 /** Host clip and cull distances are limited to 8 in total. */
 inline constexpr u32 kMaxHostClipAndCullDistances = 8;
 
