@@ -613,3 +613,14 @@ REX_TEST_CASE_METHOD(TestMemoryFixture,
   CHECK_FALSE(cache.IsRangeScaledResolved(kAddress, 4 * 4096));
   CHECK(cache.IsRangeScaledResolved(kAddress + 8 * 4096, 4096));
 }
+
+REX_TEST_CASE("The draw resolution scale threshold is 0 unless set",
+              "[gpu][render_target][resolution_scale][settings]") {
+  XenosOwner settings;
+  CHECK(settings.draw_resolution_scale_threshold.Get() == 0);
+  CHECK(settings.draw_resolution_scale_threshold.GetDefaultText() == "0");
+  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.draw_resolution_scale_threshold", "640"));
+  CHECK(settings.draw_resolution_scale_threshold.Get() == 640);
+  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.draw_resolution_scale_threshold"));
+  CHECK(settings.draw_resolution_scale_threshold.Get() == 0);
+}

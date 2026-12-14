@@ -209,6 +209,16 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
   SetWindowOffsetInEDRAMBase(
       command_processor_.GetXenosSettings().window_offset_in_edram_base.Get());
   SetAliasedDepthReadOnly(command_processor_.GetXenosSettings().aliased_depth_read_only.Get());
+  u32 draw_resolution_scale_threshold =
+      command_processor_.GetXenosSettings().draw_resolution_scale_threshold.Get();
+  if (draw_resolution_scale_threshold &&
+      (path_ != Path::kHostRenderTargets || !IsDrawResolutionScaled())) {
+    REXGPU_WARN(
+        "VulkanRenderTargetCache: draw_resolution_scale_threshold needs host render targets and "
+        "draw resolution scaling, ignoring it");
+    draw_resolution_scale_threshold = 0;
+  }
+  SetDrawResolutionScaleThreshold(draw_resolution_scale_threshold);
 
   constexpr VkFormatFeatureFlags kUsedDepthFormatFeatures =
       VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;

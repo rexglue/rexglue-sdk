@@ -248,6 +248,11 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, direct_host_resolve_scaled, false,
               "With direct_host_resolve and draw resolution scaling, also resolve from host "
               "render targets straight into the resolution-scaled resolve memory");
+  REX_SETTING(u32, draw_resolution_scale_threshold, 0,
+              "With draw resolution scaling, keep render targets whose pitch, aligned to EDRAM "
+              "tiles, is at most this many pixels at 1x, such as small bloom or depth of field "
+              "surfaces. 0 scales every render target. Vulkan host render targets only",
+              Range{0, 8192}, kRequiresRestart);
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
   REX_SETTING(bool, draw_resolution_scaled_texture_offsets, true,
               "With draw resolution scaling, take the texture fetch offsets and getWeights of "
