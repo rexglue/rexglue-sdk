@@ -592,6 +592,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetTexturePointSnap(bool enabled) { texture_point_snap_ = enabled; }
   bool IsTexturePointSnap() const { return texture_point_snap_; }
+  /**
+   * With draw resolution scaling, fetches of resolution scaled textures take their offsets in host
+   * texels and getWeights its weights between host texels, as GetTextureResolutionScaleAxes. On by
+   * default.
+   */
+  void SetScaledTextureOffsets(bool enabled) { scaled_texture_offsets_ = enabled; }
+  bool IsScaledTextureOffsets() const { return scaled_texture_offsets_; }
   /** Whether SetFetch2DAs3D applies to shaders of the type on this render target path. */
   bool IsFetch2DAs3DPossible(bool is_pixel_shader) const {
     return fetch_2d_as_3d_ && (!is_pixel_shader || !edram_fragment_shader_interlock_);
@@ -1684,6 +1691,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool subgroup_vote_control_flow_ = false;
   /** Set by SetFetch2DAs3D. */
   bool fetch_2d_as_3d_ = false;
+  /** Set by SetScaledTextureOffsets. */
+  bool scaled_texture_offsets_ = true;
   /** Set by SetTextureFixedGuestValues. */
   bool texture_fixed_guest_values_ = false;
   /** Set by SetTexturePointSnap. */

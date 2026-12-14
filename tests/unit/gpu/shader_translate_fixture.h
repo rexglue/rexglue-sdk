@@ -62,6 +62,8 @@ struct SPIRVTranslateOptions {
   bool texture_fixed_guest_values = false;
   /** Fetches point sampled normalized 2D textures at texel centers. */
   bool texture_point_snap = false;
+  /** Texture offsets and getWeights in host texels for resolution scaled textures. */
+  bool scaled_texture_offsets = true;
 };
 
 /** A translator, an analyzed shader and its translation, built once and translated many times. */
@@ -136,6 +138,7 @@ class PreparedSPIRV {
     translator.SetFetch2DAs3D(options.fetch_2d_as_3d);
     translator.SetTextureFixedGuestValues(options.texture_fixed_guest_values);
     translator.SetTexturePointSnap(options.texture_point_snap);
+    translator.SetScaledTextureOffsets(options.scaled_texture_offsets);
   }
 
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(

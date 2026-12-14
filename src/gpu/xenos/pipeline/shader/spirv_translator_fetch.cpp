@@ -25,6 +25,7 @@
 #include "gpu/xenos/texture_fetch_2d_as_3d.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/texture_register_gradient_aniso.h"
+#include "gpu/xenos/texture_resolution_scale.h"
 #include <rex/bit.h>
 
 namespace rex::gpu {
@@ -581,13 +582,17 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
     // 2D fetch coordinate axes from only the PsParamGen position. At the guest pixel, they restore
     // the host pixel's place within the guest texel in a texture the size of the scissor. At the
     // host pixel, they keep a fraction of a guest texel added to the position within the host
-    // texel.
+    // texel, on the axes with offsets in host texels.
     const u32 param_gen_axes = GetParamGenTextureFetchAxes(instr);
     const bool param_gen_guest_pixel = param_gen_axes && IsPSParamGenPositionGuestPixel();
     const u32 guest_pixel_axes =
         param_gen_guest_pixel && resolution_scale_param_gen_guest_pixel_ ? param_gen_axes : 0;
     const u32 host_pixel_axes =
-        !param_gen_guest_pixel && resolution_scale_param_gen_texel_fraction_ ? param_gen_axes : 0;
+        !param_gen_guest_pixel && resolution_scale_param_gen_texel_fraction_
+            ? param_gen_axes & GetTextureResolutionScaleAxes(scaled_texture_offsets_,
+                                                             draw_resolution_scale_x_,
+                                                             draw_resolution_scale_y_)
+            : 0;
 
     spv::Id sampler = spv::NoResult;
     spv::Id image_2d_array_or_cube_unsigned = spv::NoResult;
@@ -918,8 +923,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       coordinates[coordinate_component_index] = coordinates_operand;
     }
     spv::Id texture_resolution_scaled = spv::NoResult;
-    u32 revert_resolution_scale_axes = static_cast<u32>(draw_resolution_scale_x_ > 1) |
-                                       (static_cast<u32>(draw_resolution_scale_y_ > 1) << 1);
+    u32 revert_resolution_scale_axes = GetTextureResolutionScaleAxes(
+        scaled_texture_offsets_, draw_resolution_scale_x_, draw_resolution_scale_y_);
     spv::Id const_texture_resolution_scale[] = {spv::NoResult, spv::NoResult};
     spv::Id const_texture_resolution_scale_reciprocal[] = {spv::NoResult, spv::NoResult};
     if (revert_resolution_scale_axes) {
