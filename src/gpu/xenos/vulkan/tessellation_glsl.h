@@ -17,6 +17,12 @@
 
 namespace rex::gpu::vulkan {
 
+constexpr bool IsLineDomainHostVertexShaderType(
+    Shader::HostVertexShaderType host_vertex_shader_type) {
+  return host_vertex_shader_type == Shader::HostVertexShaderType::kLineDomainCPIndexed ||
+         host_vertex_shader_type == Shader::HostVertexShaderType::kLineDomainPatchIndexed;
+}
+
 constexpr bool IsTriangleDomainHostVertexShaderType(
     Shader::HostVertexShaderType host_vertex_shader_type) {
   return host_vertex_shader_type == Shader::HostVertexShaderType::kTriangleDomainCPIndexed ||
@@ -31,7 +37,8 @@ constexpr bool IsQuadDomainHostVertexShaderType(
 
 constexpr bool IsPatchIndexedHostVertexShaderType(
     Shader::HostVertexShaderType host_vertex_shader_type) {
-  return host_vertex_shader_type == Shader::HostVertexShaderType::kTriangleDomainPatchIndexed ||
+  return host_vertex_shader_type == Shader::HostVertexShaderType::kLineDomainPatchIndexed ||
+         host_vertex_shader_type == Shader::HostVertexShaderType::kTriangleDomainPatchIndexed ||
          host_vertex_shader_type == Shader::HostVertexShaderType::kQuadDomainPatchIndexed;
 }
 
@@ -48,6 +55,10 @@ constexpr u32 GetTessellationInputControlPointCount(
     case xenos::TessellationMode::kDiscrete:
     case xenos::TessellationMode::kContinuous:
       switch (host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+          return 2;
+        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+          return 1;
         case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
           return 3;
         case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
@@ -61,6 +72,8 @@ constexpr u32 GetTessellationInputControlPointCount(
       }
     case xenos::TessellationMode::kAdaptive:
       switch (host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+          return 1;
         case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
           return 3;
         case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:

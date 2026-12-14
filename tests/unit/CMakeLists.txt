@@ -95,6 +95,7 @@ add_executable(
   gpu/draw_path_benchmark_test.cpp
   gpu/draw_extent_estimator_test.cpp
   gpu/tessellation_glsl_test.cpp
+  gpu/line_tessellation_test.cpp
   gpu/xenos_counters_test.cpp
   gpu/gpu_timestamp_ring_test.cpp
   gpu/vulkan_texture_descriptor_reuse_test.cpp
