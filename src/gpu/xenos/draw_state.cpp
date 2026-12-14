@@ -1370,8 +1370,10 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
   auto rb_copy_control = regs.Get<xenos::reg::RB_COPY_CONTROL>();
   info_out.rb_copy_control = rb_copy_control;
 
+  // The null command only clears, with no write to memory.
+  const bool copy_null = rb_copy_control.copy_command == xenos::CopyCommand::kNull;
   if (rb_copy_control.copy_command != xenos::CopyCommand::kRaw &&
-      rb_copy_control.copy_command != xenos::CopyCommand::kConvert) {
+      rb_copy_control.copy_command != xenos::CopyCommand::kConvert && !copy_null) {
     REXGPU_ERROR(
         "Unsupported resolve copy command {}. Report the title to ReXGlue "
         "developers",
@@ -1514,7 +1516,10 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
       (copy_dest_height + (xenos::kTextureTileWidthHeight - 1)) >>
       xenos::kTextureTileWidthHeightLog2;
   const xenos::FormatInfo& dest_format_info = *xenos::FormatInfo::Get(dest_format);
-  if (is_depth || dest_format_info.type == xenos::FormatType::kResolvable) {
+  if (copy_null) {
+    copy_dest_extent_start = copy_dest_base_adjusted;
+    copy_dest_extent_end = copy_dest_base_adjusted;
+  } else if (is_depth || dest_format_info.type == xenos::FormatType::kResolvable) {
     u32 bpp_log2 = rex::log2_floor(dest_format_info.bits_per_pixel >> 3);
     u32 dest_base_relative_x_mask =
         (UINT32_C(1) << xenos::GetTextureTiledXBaseGranularityLog2(
