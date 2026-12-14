@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/settings_registry.h>
 #include <rex/string/text.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
@@ -37,6 +38,7 @@
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "gpu/xenos/xenos_settings.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
@@ -2368,5 +2370,159 @@ REX_TEST_CASE("A 2D fetch scales each register gradient by the exponent bias of 
     CHECK(graph.DependsOn(y, exp_adjust_v));
     CHECK_FALSE(graph.DependsOn(y, gradient_h));
     CHECK_FALSE(graph.DependsOn(y, exp_adjust_h));
+  }
+}
+
+namespace {
+
+struct XenosOwner : rex::gpu::XenosSettings {
+  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
+};
+
+/** A tfetch r1, r0, tf0 with UseRegisterGradients, exported to oC0 or the position. */
+struct RegisterGradientUcodeOptions {
+  rex::xenos::ShaderType type = rex::xenos::ShaderType::kPixel;
+  rex::xenos::FetchOpDimension dimension = rex::xenos::FetchOpDimension::k2D;
+  rex::xenos::AnisoFilter aniso_filter = rex::xenos::AnisoFilter::kUseFetchConst;
+  bool use_computed_lod = true;
+  bool use_register_gradients = true;
+};
+
+std::vector<u32> BuildRegisterGradientUcode(const RegisterGradientUcodeOptions& options) {
+  namespace detail = rex::test::ucode_corpus_detail;
+  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+  fetch.words[1] = (fetch.words[1] & ~(u32{0b111} << 18) & ~(u32{1} << 28)) |
+                   (std::to_underlying(options.aniso_filter) << 18) |
+                   (u32{options.use_computed_lod} << 28);
+  fetch.words[2] = (fetch.words[2] & ~(u32{0b11} << 14)) | u32{options.use_register_gradients} |
+                   (std::to_underlying(options.dimension) << 14);
+  const auto export_register = options.type == rex::xenos::ShaderType::kVertex
+                                   ? rex::xenos::ucode::ExportRegister::kVSPosition
+                                   : rex::xenos::ucode::ExportRegister::kPSColor0;
+  return detail::AssembleExecs({fetch, detail::Export(std::to_underlying(export_register), 1)});
+}
+
+std::vector<u32> TranslateRegisterGradients(const RegisterGradientUcodeOptions& options,
+                                            bool register_gradient_aniso) {
+  rex::test::SPIRVTranslateOptions translate_options;
+  translate_options.type = options.type;
+  translate_options.register_gradient_aniso = register_gradient_aniso;
+  return rex::test::TranslateSPIRV(BuildRegisterGradientUcode(options), translate_options);
+}
+
+u32 CountOp(const std::vector<u32>& words, spv::Op op) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    count += static_cast<spv::Op>(words[i] & 0xFFFF) == op;
+  }
+  return count;
+}
+
+/** The coordinate and LOD operands of every OpImageSampleExplicitLod with only the Lod operand. */
+std::vector<std::pair<u32, u32>> SampleCoordinatesAndLODs(const std::vector<u32>& words) {
+  std::vector<std::pair<u32, u32>> samples;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpImageSampleExplicitLod &&
+        (words[i] >> 16) == 7 && words[i + 5] == static_cast<u32>(spv::ImageOperandsLodMask)) {
+      samples.emplace_back(words[i + 4], words[i + 6]);
+    }
+  }
+  return samples;
+}
+
+}  // namespace
+
+REX_TEST_CASE("texture_register_gradient_aniso is off by default", "[gpu][texture]") {
+  XenosOwner settings;
+  CHECK_FALSE(settings.texture_register_gradient_aniso.Get());
+  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
+                                             true, false);
+  CHECK_FALSE(translator.IsRegisterGradientAniso());
+}
+
+REX_TEST_CASE("A 2D register gradient fetch walks its anisotropic taps with an explicit LOD",
+              "[gpu][texture]") {
+  for (const auto type : {rex::xenos::ShaderType::kPixel, rex::xenos::ShaderType::kVertex}) {
+    CAPTURE(std::to_underlying(type));
+    RegisterGradientUcodeOptions options;
+    options.type = type;
+    const std::vector<u32> host = TranslateRegisterGradients(options, false);
+    const std::vector<u32> words = TranslateRegisterGradients(options, true);
+    CHECK(CountOp(words, spv::OpLoopMerge) == CountOp(host, spv::OpLoopMerge) + 1);
+    CHECK(SampleCoordinatesAndLODs(host).empty());
+    CHECK(SampleGradients(words).empty());
+    const SPIRVValueGraph graph(words);
+    // Neither gradient exponent bias.
+    CHECK(graph.BitFieldExtracts(spv::OpBitFieldSExtract, 22, 5).empty());
+    CHECK(graph.BitFieldExtracts(spv::OpBitFieldSExtract, 27, 5).empty());
+    const std::set<u32> gradient_h = {graph.Named("xe_var_tfetch_gradients_h")};
+    const std::set<u32> gradient_v = {graph.Named("xe_var_tfetch_gradients_v")};
+    // The anisotropy of word 3, the aniso bias of word 5 and the LOD bias of word 4.
+    const std::set<u32> anisotropy = graph.BitFieldExtracts(spv::OpBitFieldUExtract, 25, 3);
+    const std::set<u32> aniso_bias = graph.BitFieldExtracts(spv::OpBitFieldUExtract, 5, 4);
+    const std::set<u32> lod_bias = graph.BitFieldExtracts(spv::OpBitFieldSExtract, 12, 10);
+    REQUIRE(anisotropy.size() == 1);
+    REQUIRE(aniso_bias.size() == 1);
+    REQUIRE(lod_bias.size() == 1);
+    // The mag or min aniso walk bit of word 4 by the LOD.
+    const std::set<u32> walk_bit_offsets = graph.Results(spv::OpSelect, [&](const u32* select) {
+      return graph.ConstantBits(select[4]) == 11u && graph.ConstantBits(select[5]) == 10u;
+    });
+    CHECK(walk_bit_offsets.size() == 1);
+    const std::vector<std::pair<u32, u32>> samples = SampleCoordinatesAndLODs(words);
+    REQUIRE(!samples.empty());
+    for (const auto& [coordinates, lod] : samples) {
+      CHECK(graph.DependsOn(coordinates, gradient_h));
+      CHECK(graph.DependsOn(coordinates, gradient_v));
+      CHECK(graph.DependsOn(coordinates, anisotropy));
+      CHECK(graph.DependsOn(lod, gradient_h));
+      CHECK(graph.DependsOn(lod, gradient_v));
+      CHECK(graph.DependsOn(lod, anisotropy));
+      CHECK(graph.DependsOn(lod, aniso_bias));
+      CHECK(graph.DependsOn(lod, lod_bias));
+    }
+  }
+}
+
+REX_TEST_CASE("The anisotropy of a register gradient fetch instruction is a constant tap limit",
+              "[gpu][texture]") {
+  RegisterGradientUcodeOptions options;
+  options.aniso_filter = rex::xenos::AnisoFilter::kMax41;
+  const std::vector<u32> words = TranslateRegisterGradients(options, true);
+  const SPIRVValueGraph graph(words);
+  CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 25, 3).empty());
+  const std::vector<std::pair<u32, u32>> samples = SampleCoordinatesAndLODs(words);
+  REQUIRE(!samples.empty());
+  // log2 of the 4 taps of 4:1, subtracted from log2 of the major axis.
+  const std::set<u32> anisotropy_lod = graph.Results(spv::OpFSub, [&](const u32* sub) {
+    return graph.ConstantBits(sub[4]) == std::bit_cast<u32>(2.0f);
+  });
+  CHECK(anisotropy_lod.size() == 1);
+  for (const auto& [coordinates, lod] : samples) {
+    CHECK(graph.DependsOn(lod, anisotropy_lod));
+  }
+}
+
+REX_TEST_CASE("texture_register_gradient_aniso leaves other fetches to the host",
+              "[gpu][texture]") {
+  std::vector<RegisterGradientUcodeOptions> cases;
+  for (const auto dimension :
+       {rex::xenos::FetchOpDimension::k1D, rex::xenos::FetchOpDimension::k3DOrStacked,
+        rex::xenos::FetchOpDimension::kCube}) {
+    RegisterGradientUcodeOptions options;
+    options.dimension = dimension;
+    cases.push_back(options);
+  }
+  RegisterGradientUcodeOptions implicit_gradients;
+  implicit_gradients.use_register_gradients = false;
+  cases.push_back(implicit_gradients);
+  RegisterGradientUcodeOptions explicit_lod;
+  explicit_lod.use_computed_lod = false;
+  cases.push_back(explicit_lod);
+  for (const RegisterGradientUcodeOptions& options : cases) {
+    CAPTURE(std::to_underlying(options.dimension), options.use_register_gradients,
+            options.use_computed_lod);
+    CHECK(TranslateRegisterGradients(options, true) == TranslateRegisterGradients(options, false));
   }
 }

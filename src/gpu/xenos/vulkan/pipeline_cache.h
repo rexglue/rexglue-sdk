@@ -454,6 +454,7 @@ class VulkanPipelineCache {
   // Read once so every translator and draw agree.
   bool unknown_memexport_streams_written_;
   bool memexport_console_conversion_;
+  bool register_gradient_aniso_;
 
   string::StringBuffer ucode_disasm_buffer_;
   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;

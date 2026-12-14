@@ -481,6 +481,14 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                              Shader::HostVertexShaderType::kVertex) const override;
   u64 GetDefaultPixelShaderModification(u32 dynamic_addressable_register_count) const override;
 
+  /**
+   * Filters 2D texture fetches with register gradients and a computed LOD with the console's
+   * anisotropic taps, each sampled with an explicit LOD, as GetRegisterGradientAnisoTaps in
+   * gpu/xenos/texture_register_gradient_aniso.h. Off, the host filters them with the gradients.
+   */
+  void SetRegisterGradientAniso(bool enabled) { register_gradient_aniso_ = enabled; }
+  bool IsRegisterGradientAniso() const { return register_gradient_aniso_; }
+
   static constexpr u32 GetSharedMemoryStorageBufferCountLog2(u32 max_storage_buffer_range) {
     if (max_storage_buffer_range >= 512 * 1024 * 1024) {
       return 0;
@@ -1493,6 +1501,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool float16_extended_range_ = false;
   /** Taken from IsFloat16ExtendedRangeRenderTargets when the translation starts. */
   bool float16_extended_range_render_targets_ = false;
+  /** Set by SetRegisterGradientAniso. */
+  bool register_gradient_aniso_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */
   bool alu_result_rounding_sensitive_ = false;
   spv::Id var_main_memexport_address_;
