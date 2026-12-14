@@ -254,6 +254,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR>
       features_khr_fragment_shader_barycentric;
+  VulkanFeatures<VkPhysicalDeviceProvokingVertexFeaturesEXT,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT>
+      features_ext_provoking_vertex;
+  auto properties_ext_provoking_vertex =
+      objects::BuildStructure<VkPhysicalDeviceProvokingVertexPropertiesEXT>(
+          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT);
   VulkanFeatures<VkPhysicalDeviceFaultFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT>
       features_ext_device_fault;
@@ -326,6 +332,11 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_KHR_fragment_shader_barycentric) {
       features_khr_fragment_shader_barycentric.Link(supported_features_2, device_create_info);
+    }
+    if (device->extensions_.ext_EXT_provoking_vertex) {
+      features_ext_provoking_vertex.Link(supported_features_2, device_create_info);
+      properties_ext_provoking_vertex.pNext = properties_2.pNext;
+      properties_2.pNext = &properties_ext_provoking_vertex;
     }
     if (device->extensions_.ext_EXT_device_fault) {
       features_ext_device_fault.Link(supported_features_2, device_create_info);
@@ -755,6 +766,13 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   if (device->extensions_.ext_KHR_fragment_shader_barycentric) {
     if (with_gpu_emulation && IsFragmentShaderBarycentricUsable(device->properties_.driverID)) {
       REX_VK_FEATURE_2(features_khr_fragment_shader_barycentric, fragmentShaderBarycentric)
+    }
+  }
+
+  if (device->extensions_.ext_EXT_provoking_vertex) {
+    if (with_gpu_emulation) {
+      REX_VK_FEATURE_2(features_ext_provoking_vertex, provokingVertexLast)
+      REX_VK_PROPERTY_2(properties_ext_provoking_vertex, provokingVertexModePerPipeline)
     }
   }
 

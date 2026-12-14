@@ -162,6 +162,27 @@ inline u32 GetFlatInterpolatorCopies(const xenos::RegisterFile& regs, u32 interp
   return flat;
 }
 
+/**
+ * Whether the host takes the Flat interpolator copies from the last vertex of each primitive, for
+ * PA_SU_SC_MODE_CNTL::provoking_vtx_last, rather than from the first. Triangle fans and quad lists,
+ * which become triangle lists, and rectangle lists keep the first vertex.
+ */
+inline bool IsHostProvokingVertexLast(const xenos::RegisterFile& regs, bool interpolators_flat,
+                                      bool host_provoking_vertex_last) {
+  if (!interpolators_flat || !host_provoking_vertex_last ||
+      !regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().provoking_vtx_last) {
+    return false;
+  }
+  switch (regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type) {
+    case xenos::PrimitiveType::kTriangleFan:
+    case xenos::PrimitiveType::kQuadList:
+    case xenos::PrimitiveType::kRectangleList:
+      return false;
+    default:
+      return true;
+  }
+}
+
 /** Host clip and cull distances are limited to 8 in total. */
 inline constexpr u32 kMaxHostClipAndCullDistances = 8;
 

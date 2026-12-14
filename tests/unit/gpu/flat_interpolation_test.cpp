@@ -393,3 +393,42 @@ REX_TEST_CASE("Flat interpolator copies must fit in the host interpolator locati
   input.max_input_locations = 15;
   CHECK(FlatCopies(0xFF, 0, PrimitiveType::kTriangleList, input) == 0);
 }
+
+namespace {
+
+bool ProvokingVertexLast(bool provoking_vtx_last, bool interpolators_flat, bool host_last,
+                         PrimitiveType type = PrimitiveType::kTriangleList) {
+  auto regs = std::make_unique<RegisterFile>();
+  reg::VGT_DRAW_INITIATOR initiator{};
+  initiator.prim_type = type;
+  (*regs)[reg::VGT_DRAW_INITIATOR::kRegisterIndex] = initiator.value;
+  reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.provoking_vtx_last = provoking_vtx_last;
+  (*regs)[reg::PA_SU_SC_MODE_CNTL::kRegisterIndex] = mode.value;
+  return rex::gpu::draw_state::IsHostProvokingVertexLast(*regs, interpolators_flat, host_last);
+}
+
+}  // namespace
+
+REX_TEST_CASE("The host takes the last vertex for flat interpolators with provoking_vtx_last",
+              "[gpu][vulkan][flat_interpolation]") {
+  for (const PrimitiveType type :
+       {PrimitiveType::kTriangleList, PrimitiveType::kTriangleStrip, PrimitiveType::kLineList,
+        PrimitiveType::kLineStrip, PrimitiveType::kLineLoop}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK(ProvokingVertexLast(true, true, true, type));
+  }
+  // The first vertex, as Direct3D, without the register bit.
+  CHECK_FALSE(ProvokingVertexLast(false, true, true));
+  // Only draws with flat interpolator copies change the pipeline.
+  CHECK_FALSE(ProvokingVertexLast(true, false, true));
+  // Hosts without VK_EXT_provoking_vertex per pipeline keep the first vertex.
+  CHECK_FALSE(ProvokingVertexLast(true, true, false));
+  // Triangle lists from fans and quads have the last guest vertex elsewhere, and expanded
+  // rectangles copy their first guest vertex to every corner.
+  for (const PrimitiveType type :
+       {PrimitiveType::kTriangleFan, PrimitiveType::kQuadList, PrimitiveType::kRectangleList}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK_FALSE(ProvokingVertexLast(true, true, true, type));
+  }
+}

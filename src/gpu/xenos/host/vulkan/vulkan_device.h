@@ -231,6 +231,16 @@ class VulkanDevice : public rex::NonCopyable {
 
     bool fragmentShaderBarycentric = false;
 
+    // VK_EXT_provoking_vertex (#255)
+
+    bool provokingVertexLast = false;
+    bool provokingVertexModePerPipeline = false;
+
+    /** Whether pipelines in one render pass may mix the first and the last provoking vertex. */
+    bool SupportsProvokingVertexLastPerPipeline() const {
+      return provokingVertexLast && provokingVertexModePerPipeline;
+    }
+
     // VK_EXT_device_fault (#342)
 
     bool deviceFault = false;
@@ -279,6 +289,8 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_EXT_sample_locations = false;
     // Optional features need their own flags.
     bool ext_KHR_fragment_shader_barycentric = false;
+    // Optional features need their own flags.
+    bool ext_EXT_provoking_vertex = false;
     // Requested only with gpu.vulkan.device_fault, usable when Properties::deviceFault is set.
     bool ext_EXT_device_fault = false;
     // Usable when Functions::vkGetMemoryHostPointerPropertiesEXT is loaded.

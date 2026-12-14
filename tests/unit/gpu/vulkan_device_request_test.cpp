@@ -64,6 +64,7 @@ constexpr const char* kOtherRequested[] = {
     "VK_EXT_depth_bias_control",
     "VK_EXT_sample_locations",
     "VK_KHR_fragment_shader_barycentric",
+    "VK_EXT_provoking_vertex",
     "VK_KHR_spirv_1_4",
 };
 
@@ -146,6 +147,7 @@ void CheckOtherFlags(const DeviceRequest& request, const u32 api, const bool all
   CHECK(e.ext_EXT_depth_bias_control == all);
   CHECK(e.ext_EXT_sample_locations == all);
   CHECK(e.ext_KHR_fragment_shader_barycentric == all);
+  CHECK(e.ext_EXT_provoking_vertex == all);
   CHECK(e.ext_1_2_KHR_spirv_1_4 == (all || api >= kApi12));
   CHECK(e.ext_1_2_EXT_host_query_reset == (all || api >= kApi12));
   CHECK(e.ext_EXT_conditional_rendering == all);
@@ -202,6 +204,7 @@ REX_TEST_CASE("The other Vulkan device extension requests are unchanged", "[gpu]
       "VK_EXT_depth_bias_control",
       "VK_EXT_sample_locations",
       "VK_KHR_fragment_shader_barycentric",
+      "VK_EXT_provoking_vertex",
   };
   std::set<std::string> enabled_12 = enabled_13;
   enabled_12.insert({"VK_KHR_maintenance4", "VK_EXT_shader_demote_to_helper_invocation"});

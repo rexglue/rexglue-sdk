@@ -237,7 +237,9 @@ class VulkanPipelineCache {
     u32 sample_rate_shading : 1;
     /** Converts the depth to float24 in the depth-only fragment shader without a pixel shader. */
     u32 depth_float24_convert : 1;
-    u32 padding : 18;
+    /** Flat interpolators take the last vertex of each primitive, from VK_EXT_provoking_vertex. */
+    u32 provoking_vertex_last : 1;
+    u32 padding : 17;
 
     /** Filled only for the attachments present in the render pass object. */
     PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];

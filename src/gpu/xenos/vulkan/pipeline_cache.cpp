@@ -1620,6 +1620,13 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
   description_out.geometry_shader = geometry_shader;
   description_out.primitive_topology = primitive_topology;
   description_out.primitive_restart = primitive_processing_result.host_primitive_reset_enabled;
+  description_out.provoking_vertex_last = static_cast<u32>(draw_state::IsHostProvokingVertexLast(
+      regs,
+      pixel_shader &&
+          SPIRVShaderTranslator::AreInterpolatorsFlat(
+              SPIRVShaderTranslator::Modification(description_out.pixel_shader_modification),
+              render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock),
+      device_properties.SupportsProvokingVertexLastPerPipeline()));
 
   description_out.depth_clamp_enable =
       device_properties.depthClamp &&
@@ -1751,6 +1758,11 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
   }
 
   if (description.primitive_topology == PipelinePrimitiveTopology::kTriangleFan) {
+    return false;
+  }
+
+  if (description.provoking_vertex_last &&
+      !device_properties.SupportsProvokingVertexLastPerPipeline()) {
     return false;
   }
 
@@ -3391,6 +3403,15 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
           ? VK_TRUE
           : VK_FALSE;
   rasterization_state.lineWidth = 1.0f;
+  VkPipelineRasterizationProvokingVertexStateCreateInfoEXT rasterization_provoking_vertex_state =
+      {};
+  if (description.provoking_vertex_last) {
+    rasterization_provoking_vertex_state.sType =
+        VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT;
+    rasterization_provoking_vertex_state.provokingVertexMode =
+        VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
+    rasterization_state.pNext = &rasterization_provoking_vertex_state;
+  }
 
   bool subpass_has_attachments =
       !edram_fragment_shader_interlock && description.render_pass_key.depth_and_color_used != 0;
