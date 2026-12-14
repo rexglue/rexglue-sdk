@@ -3682,3 +3682,42 @@ REX_TEST_CASE("getCompTexLOD translates the same with texture_tri_clamp", "[gpu]
     CHECK(CountOp(host, spv::OpImageQueryLod) != 0);
   }
 }
+
+namespace {
+
+/** Counts the module's member decorations of the given kind. */
+u32 CountMemberDecorations(const std::vector<u32>& words, spv::Decoration decoration) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 word_count = words[i] >> 16;
+    if (!word_count) {
+      break;
+    }
+    count += (words[i] & 0xFFFFu) == spv::OpMemberDecorate && words[i + 3] == decoration;
+    i += word_count;
+  }
+  return count;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A SPIR-V memexport shader translates without store support",
+              "[gpu][shader][memexport]") {
+  for (bool pixel : {false, true}) {
+    for (bool all_other_features : {false, true}) {
+      CAPTURE(pixel, all_other_features);
+      rex::gpu::SPIRVShaderTranslator::Features features(all_other_features);
+      features.vertex_pipeline_stores_and_atomics = false;
+      features.fragment_stores_and_atomics = false;
+      rex::test::SPIRVTranslateOptions options;
+      options.type = pixel ? rex::xenos::ShaderType::kPixel : rex::xenos::ShaderType::kVertex;
+      options.features = features;
+      const std::vector<u32> words = rex::test::TranslateSPIRV(
+          rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant, pixel),
+          options);
+      // The shared memory stays read only.
+      CHECK(CountMemberDecorations(words, spv::DecorationNonWritable) == 1);
+      CHECK(CheckPhis(words).undominated_incoming == 0);
+    }
+  }
+}

@@ -1617,6 +1617,10 @@ void SPIRVShaderTranslator::ProcessAllocInstruction(const ParsedAllocInstruction
   if (export_em || start_memexport) {
     CloseExecConditionals();
   }
+  // The export variables exist only with memory export support.
+  if (!IsMemoryExportUsed()) {
+    return;
+  }
 
   if (export_em) {
     ExportToMemory(export_em);
