@@ -131,6 +131,11 @@ class VulkanDevice : public rex::NonCopyable {
       return dualSrcBlend && maxFragmentDualSrcAttachments >= 1;
     }
 
+    // Vulkan 1.1 subgroup properties
+
+    VkShaderStageFlags subgroupSupportedStages = 0;
+    VkSubgroupFeatureFlags subgroupSupportedOperations = 0;
+
     // VK_KHR_sampler_mirror_clamp_to_edge (#15, promoted to 1.2)
 
     bool samplerMirrorClampToEdge = false;

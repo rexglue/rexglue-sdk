@@ -469,6 +469,33 @@ REX_TEST_CASE("Vulkan attachmentless dynamic rendering is single sampled only on
   }
 }
 
+REX_TEST_CASE("Vulkan fine derivatives are taken as per pixel except on MoltenVK",
+              "[gpu][vulkan]") {
+  using rex::gpu::vulkan::AreFineDerivativesPerPixel;
+  CHECK_FALSE(AreFineDerivativesPerPixel(VK_DRIVER_ID_MOLTENVK));
+  for (const VkDriverId driver :
+       {VkDriverId(0), VK_DRIVER_ID_NVIDIA_PROPRIETARY, VK_DRIVER_ID_MESA_RADV,
+        VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS,
+        VK_DRIVER_ID_MESA_HONEYKRISP}) {
+    CAPTURE(static_cast<u32>(driver));
+    CHECK(AreFineDerivativesPerPixel(driver));
+  }
+}
+
+REX_TEST_CASE("Vulkan fragment quad swaps need quad operations in fragment shaders",
+              "[gpu][vulkan]") {
+  using rex::gpu::vulkan::AreFragmentQuadSwapsSupported;
+  CHECK(
+      AreFragmentQuadSwapsSupported(VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+                                    VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_QUAD_BIT));
+  CHECK_FALSE(AreFragmentQuadSwapsSupported(
+      VK_SHADER_STAGE_COMPUTE_BIT, VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_QUAD_BIT));
+  CHECK_FALSE(AreFragmentQuadSwapsSupported(
+      VK_SHADER_STAGE_FRAGMENT_BIT, VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT));
+  CHECK_FALSE(AreFragmentQuadSwapsSupported(0, 0));
+  CHECK(rex::gpu::vulkan::VulkanDevice::Properties().subgroupSupportedOperations == 0);
+}
+
 REX_TEST_CASE("Vulkan device fault is requested only with its setting and properties2",
               "[gpu][vulkan]") {
   constexpr const char* kDeviceFault = "VK_EXT_device_fault";

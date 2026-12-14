@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <span>
@@ -1209,6 +1210,61 @@ REX_TEST_CASE("The interlock sample mask after alpha to coverage is defined on e
 REX_TEST_CASE("Alpha to coverage changes the interlock sample mask with demote to helper",
               "[gpu]") {
   CHECK(CheckPhis(TranslateInterlockColor0(true)).unused == 0);
+}
+
+namespace {
+
+/** Whether the module declares the capability. */
+bool HasCapability(const std::vector<u32>& words, spv::Capability capability) {
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpCapability &&
+        words[i + 1] == static_cast<u32>(capability)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Execution scope and direction constants of each OpGroupNonUniformQuadSwap, in order. */
+std::vector<std::pair<u32, u32>> QuadSwapScopesAndDirections(const std::vector<u32>& words) {
+  std::map<u32, u32> constants;
+  std::vector<std::pair<u32, u32>> swaps;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
+    if (op == spv::OpConstant) {
+      constants[words[i + 2]] = words[i + 3];
+    } else if (op == spv::OpGroupNonUniformQuadSwap) {
+      swaps.emplace_back(constants.at(words[i + 3]), constants.at(words[i + 5]));
+    }
+  }
+  return swaps;
+}
+
+}  // namespace
+
+REX_TEST_CASE("The early interlock depth test keeps quads executing with quad swaps when set",
+              "[gpu]") {
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = (1 << 15) | (0b1111 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  rex::gpu::SPIRVShaderTranslator::Features features(true);
+  CHECK_FALSE(features.interlock_quad_swaps);
+  const std::vector<u32> derivatives =
+      Translate(features, ucode, rex::xenos::ShaderType::kPixel, true);
+  CHECK(CountOpcode(derivatives, spv::OpDPdxFine) == 1);
+  CHECK(QuadSwapScopesAndDirections(derivatives).empty());
+  CHECK_FALSE(HasCapability(derivatives, spv::CapabilityGroupNonUniformQuad));
+
+  features.interlock_quad_swaps = true;
+  const std::vector<u32> quad_swaps =
+      Translate(features, ucode, rex::xenos::ShaderType::kPixel, true);
+  CHECK(CountOpcode(quad_swaps, spv::OpDPdxFine) == 0);
+  const std::vector<std::pair<u32, u32>> expected = {{spv::ScopeSubgroup, 0},
+                                                     {spv::ScopeSubgroup, 1}};
+  CHECK(QuadSwapScopesAndDirections(quad_swaps) == expected);
+  CHECK(HasCapability(quad_swaps, spv::CapabilityGroupNonUniformQuad));
 }
 
 REX_TEST_CASE("Relative register and constant indices are bounded before they index", "[gpu]") {

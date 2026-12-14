@@ -93,9 +93,10 @@ VulkanPipelineCache::~VulkanPipelineCache() {
 }
 
 std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslator() const {
+  SPIRVShaderTranslator::Features features(command_processor_.GetVulkanDevice());
+  features.interlock_quad_swaps = render_target_cache_.IsPixelShaderInterlockQuadSwapUsed();
   auto translator = std::make_unique<SPIRVShaderTranslator>(
-      SPIRVShaderTranslator::Features(command_processor_.GetVulkanDevice()),
-      render_target_cache_.IsMSAA2xAttachmentsSupported(),
+      features, render_target_cache_.IsMSAA2xAttachmentsSupported(),
       render_target_cache_.IsMSAA2xNoAttachmentsSupported(),
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock,
       render_target_cache_.GetDrawResolutionScaleX(),

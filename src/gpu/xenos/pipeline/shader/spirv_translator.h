@@ -464,6 +464,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     bool sample_rate_shading;
 
     bool fragment_shader_barycentric;
+
+    /**
+     * Keeps whole quads executing after the early interlock depth test with quad swaps rather than
+     * fine derivatives. Configuration, off in both constructors.
+     */
+    bool interlock_quad_swaps;
   };
 
   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,

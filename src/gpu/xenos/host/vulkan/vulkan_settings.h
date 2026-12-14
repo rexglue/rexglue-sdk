@@ -86,7 +86,9 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, sparse_shared_memory, true, "Use sparse shared memory", kRequiresRestart);
   REX_SETTING(bool, moltenvk_interlock_workarounds, false,
               "On MoltenVK, draw the fragment shader interlock path with render passes rather "
-              "than dynamic rendering, which MoltenVK rasterizes at 1 sample without attachments",
+              "than dynamic rendering, which MoltenVK rasterizes at 1 sample without attachments, "
+              "and keep whole quads executing after the early depth test with quad swaps rather "
+              "than fine derivatives",
               kInitOnly);
   REX_SETTING(bool, depth_bias_control, false,
               "Apply the depth bias in constant units with VK_EXT_depth_bias_control when the "

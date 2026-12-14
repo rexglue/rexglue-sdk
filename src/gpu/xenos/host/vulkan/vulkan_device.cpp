@@ -203,6 +203,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDevicePortabilitySubsetFeaturesKHR,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR>
       features_khr_portability_subset;
+  auto properties_1_1_subgroup = objects::BuildStructure<VkPhysicalDeviceSubgroupProperties>(
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES);
   VkPhysicalDeviceDriverPropertiesKHR properties_1_2_khr_driver_properties = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
       .pNext = nullptr,
@@ -260,6 +262,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
           VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT);
 
   if (get_physical_device_properties2_supported) {
+    if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
+      properties_1_1_subgroup.pNext = properties_2.pNext;
+      properties_2.pNext = &properties_1_1_subgroup;
+    }
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
       features_1_2.Link(supported_features_2, device_create_info);
     }
@@ -544,6 +550,15 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                 properties_1_2_khr_driver_properties.conformanceVersion.minor,
                 properties_1_2_khr_driver_properties.conformanceVersion.subminor,
                 properties_1_2_khr_driver_properties.conformanceVersion.patch);
+  }
+
+  if (get_physical_device_properties2_supported &&
+      properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
+    device->properties_.subgroupSupportedStages = properties_1_1_subgroup.supportedStages;
+    device->properties_.subgroupSupportedOperations = properties_1_1_subgroup.supportedOperations;
+    REXUI_DEBUG("* subgroupSupportedStages: {:#x}", properties_1_1_subgroup.supportedStages);
+    REXUI_DEBUG("* subgroupSupportedOperations: {:#x}",
+                properties_1_1_subgroup.supportedOperations);
   }
 
   REX_VK_LIMIT(maxImageDimension2D)

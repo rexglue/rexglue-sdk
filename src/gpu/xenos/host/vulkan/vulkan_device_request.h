@@ -264,6 +264,23 @@ inline bool IsAttachmentlessDynamicRenderingMultisampled(const VkDriverId driver
   return driver_id != VK_DRIVER_ID_MOLTENVK;
 }
 
+/**
+ * Whether fine derivatives tell apart the pixels of a quad, as the early interlock depth test needs
+ * to keep whole quads executing. SPIRV-Cross lowers them to Metal's dfdx and dfdy, with which
+ * pixels of a quad stop executing on MoltenVK.
+ */
+inline bool AreFineDerivativesPerPixel(const VkDriverId driver_id) {
+  return driver_id != VK_DRIVER_ID_MOLTENVK;
+}
+
+/** Whether fragment shaders may use OpGroupNonUniformQuadSwap. */
+inline bool AreFragmentQuadSwapsSupported(
+    const VkShaderStageFlags subgroup_supported_stages,
+    const VkSubgroupFeatureFlags subgroup_supported_operations) {
+  return (subgroup_supported_stages & VK_SHADER_STAGE_FRAGMENT_BIT) &&
+         (subgroup_supported_operations & VK_SUBGROUP_FEATURE_QUAD_BIT);
+}
+
 }  // namespace vulkan
 }  // namespace gpu
 }  // namespace rex

@@ -45,7 +45,8 @@ SPIRVShaderTranslator::Features::Features(bool all)
       fragment_shader_sample_interlock(all),
       demote_to_helper_invocation(all),
       sample_rate_shading(all),
-      fragment_shader_barycentric(all) {}
+      fragment_shader_barycentric(all),
+      interlock_quad_swaps(false) {}
 
 SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const vulkan_device)
     : max_storage_buffer_range(vulkan_device->GetProperties().maxStorageBufferRange),
@@ -64,7 +65,8 @@ SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const
           vulkan_device->GetProperties().fragmentShaderSampleInterlock),
       demote_to_helper_invocation(vulkan_device->GetProperties().shaderDemoteToHelperInvocation),
       sample_rate_shading(vulkan_device->GetProperties().sampleRateShading),
-      fragment_shader_barycentric(vulkan_device->GetProperties().fragmentShaderBarycentric) {
+      fragment_shader_barycentric(vulkan_device->GetProperties().fragmentShaderBarycentric),
+      interlock_quad_swaps(false) {
   const u32 vulkan_api_version = vulkan_device->GetProperties().apiVersion;
   if (vulkan_api_version >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
     spirv_version = spv::Spv_1_5;
@@ -3088,25 +3090,42 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
     if (!is_depth_only_fragment_shader_) {
       spv::Id quad_needs_execution =
           builder_->createBinOp(spv::OpINotEqual, type_bool, main_fsi_sample_mask_, const_uint_0_);
-      builder_->addCapability(spv::CapabilityDerivativeControl);
-      quad_needs_execution = builder_->createBinOp(
-          spv::OpLogicalOr, type_bool, quad_needs_execution,
-          builder_->createBinOp(
-              spv::OpFOrdNotEqual, type_bool,
-              builder_->createUnaryOp(
-                  spv::OpDPdxFine, type_float,
-                  builder_->createTriOp(spv::OpSelect, type_float, quad_needs_execution,
-                                        const_float_1, const_float_0)),
-              const_float_0));
-      quad_needs_execution = builder_->createBinOp(
-          spv::OpLogicalOr, type_bool, quad_needs_execution,
-          builder_->createBinOp(
-              spv::OpFOrdNotEqual, type_bool,
-              builder_->createUnaryOp(
-                  spv::OpDPdyCoarse, type_float,
-                  builder_->createTriOp(spv::OpSelect, type_float, quad_needs_execution,
-                                        const_float_1, const_float_0)),
-              const_float_0));
+      if (features_.interlock_quad_swaps) {
+        // Any pixel of the quad, through the horizontal then the vertical neighbor.
+        builder_->addCapability(spv::CapabilityGroupNonUniformQuad);
+        spv::Id quad_pixels_executed =
+            builder_->createTriOp(spv::OpSelect, type_uint, quad_needs_execution,
+                                  builder_->makeUintConstant(1), const_uint_0_);
+        spv::Id scope_subgroup = builder_->makeUintConstant(spv::ScopeSubgroup);
+        for (u32 direction = 0; direction < 2; ++direction) {
+          quad_pixels_executed = builder_->createBinOp(
+              spv::OpBitwiseOr, type_uint, quad_pixels_executed,
+              builder_->createTriOp(spv::OpGroupNonUniformQuadSwap, type_uint, scope_subgroup,
+                                    quad_pixels_executed, builder_->makeUintConstant(direction)));
+        }
+        quad_needs_execution =
+            builder_->createBinOp(spv::OpINotEqual, type_bool, quad_pixels_executed, const_uint_0_);
+      } else {
+        builder_->addCapability(spv::CapabilityDerivativeControl);
+        quad_needs_execution = builder_->createBinOp(
+            spv::OpLogicalOr, type_bool, quad_needs_execution,
+            builder_->createBinOp(
+                spv::OpFOrdNotEqual, type_bool,
+                builder_->createUnaryOp(
+                    spv::OpDPdxFine, type_float,
+                    builder_->createTriOp(spv::OpSelect, type_float, quad_needs_execution,
+                                          const_float_1, const_float_0)),
+                const_float_0));
+        quad_needs_execution = builder_->createBinOp(
+            spv::OpLogicalOr, type_bool, quad_needs_execution,
+            builder_->createBinOp(
+                spv::OpFOrdNotEqual, type_bool,
+                builder_->createUnaryOp(
+                    spv::OpDPdyCoarse, type_float,
+                    builder_->createTriOp(spv::OpSelect, type_float, quad_needs_execution,
+                                          const_float_1, const_float_0)),
+                const_float_0));
+      }
       spv::Block& main_fsi_early_depth_stencil_execute_quad = builder_->makeNewBlock();
       main_fsi_early_depth_stencil_execute_quad_merge_ = &builder_->makeNewBlock();
       builder_->createSelectionMerge(main_fsi_early_depth_stencil_execute_quad_merge_,
