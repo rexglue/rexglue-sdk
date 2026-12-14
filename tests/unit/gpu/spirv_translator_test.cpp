@@ -2146,3 +2146,59 @@ REX_TEST_CASE("An unnormalized 2D fetch reads the mip levels its fetch constant 
   CHECK(unnormalized.count(2) == 1);
   CHECK(unnormalized.count(6) == 1);
 }
+
+namespace {
+
+/**
+ * Translates a pixel shader at 2x resolution scale with PsParamGen in r1 and counts the Floor
+ * instructions taking a position already divided by 2.
+ */
+u32 CountParamGenPositionsDividedBy2(std::span<const u32> ucode) {
+  constexpr u32 kOpExtInst = 12;
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpFDiv = 136;
+  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
+                                             true, false, 2, 2);
+  rex::gpu::SPIRVShader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
+                               std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, "");
+  rex::gpu::SPIRVShaderTranslator::Modification modification(
+      translator.GetDefaultPixelShaderModification(shader.GetDynamicAddressableRegisterCount(4)));
+  modification.pixel.interpolator_mask = 0b11;
+  modification.pixel.param_gen_enable = 1;
+  modification.pixel.param_gen_interpolator = 1;
+  rex::gpu::Shader::Translation* translation = shader.GetOrCreateTranslation(modification.value);
+  REQUIRE(translator.TranslateAnalyzedShader(*translation));
+  const std::vector<rex::u8>& binary = translation->GetTranslatedBinary();
+  std::vector<u32> words(binary.size() / sizeof(u32));
+  std::memcpy(words.data(), binary.data(), words.size() * sizeof(u32));
+
+  std::unordered_map<u32, u32> constant_bits;
+  std::set<u32> divided_by_2;
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 word_count = words[i] >> 16;
+    if (opcode == kOpConstant && word_count == 4) {
+      constant_bits[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpFDiv) {
+      const auto divisor = constant_bits.find(words[i + 4]);
+      if (divisor != constant_bits.end() && divisor->second == std::bit_cast<u32>(2.0f)) {
+        divided_by_2.insert(words[i + 2]);
+      }
+    } else if (opcode == kOpExtInst && word_count == 6 && words[i + 4] == GLSLstd450Floor &&
+               divided_by_2.contains(words[i + 5])) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A memory exporting pixel shader gets the guest pixel position at scale", "[gpu]") {
+  CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildMemExportVertexUcode(
+            rex::test::SecondMemExportStream::kConstant, true)) == 2);
+  CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildPixelUcode(1, 1)) == 0);
+}

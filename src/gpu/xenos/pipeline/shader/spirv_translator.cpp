@@ -3244,21 +3244,32 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
     // OpFNegate flips the sign bit of 0.0 only since SPIR-V 1.5 revision 2, so use OpBitwiseXor.
     spv::Id const_sign_bit = builder_->makeUintConstant(UINT32_C(1) << 31);
     REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
-    id_vector_temp_.clear();
-    id_vector_temp_.push_back(const_int_0_);
-    spv::Id param_gen_x = builder_->CreateUnaryBuiltinCall(
-        type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
-        builder_->createLoad(
-            builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
-                                        id_vector_temp_),
-            spv::NoPrecision));
-    if (draw_resolution_scale_x_ > 1) {
-      param_gen_x = builder_->CreateNoContractionBinOp(
-          spv::OpFMul, type_float, param_gen_x,
-          builder_->makeFloatConstant(1.0f / static_cast<f32>(draw_resolution_scale_x_)));
-    }
-    param_gen_x = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
-                                                   GLSLstd450FAbs, param_gen_x);
+    // A memory exporting shader gets the guest pixel's position, as each of its host pixels
+    // exports for it. Others keep the host pixel's place within the guest pixel.
+    const bool param_gen_guest_pixel = IsMemoryExportUsed();
+    auto param_gen_position = [&](int component, u32 scale) {
+      id_vector_temp_.clear();
+      id_vector_temp_.push_back(builder_->makeIntConstant(component));
+      spv::Id position = builder_->createLoad(
+          builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
+                                      id_vector_temp_),
+          spv::NoPrecision);
+      if (scale > 1 && param_gen_guest_pixel) {
+        position = builder_->CreateNoContractionBinOp(
+            spv::OpFDiv, type_float, position,
+            builder_->makeFloatConstant(static_cast<f32>(scale)));
+      }
+      position = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                  GLSLstd450Floor, position);
+      if (scale > 1 && !param_gen_guest_pixel) {
+        position = builder_->CreateNoContractionBinOp(
+            spv::OpFMul, type_float, position,
+            builder_->makeFloatConstant(1.0f / static_cast<f32>(scale)));
+      }
+      return builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs,
+                                              position);
+    };
+    spv::Id param_gen_x = param_gen_position(0, draw_resolution_scale_x_);
     if (!modification.pixel.param_gen_point) {
       REX_ASSERT(input_front_facing_ != spv::NoResult);
       param_gen_x = builder_->createTriOp(
@@ -3278,21 +3289,7 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
                                     builder_->createUnaryOp(spv::OpBitcast, type_uint, param_gen_x),
                                     const_sign_bit)));
     }
-    id_vector_temp_.clear();
-    id_vector_temp_.push_back(builder_->makeIntConstant(1));
-    spv::Id param_gen_y = builder_->CreateUnaryBuiltinCall(
-        type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
-        builder_->createLoad(
-            builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
-                                        id_vector_temp_),
-            spv::NoPrecision));
-    if (draw_resolution_scale_y_ > 1) {
-      param_gen_y = builder_->CreateNoContractionBinOp(
-          spv::OpFMul, type_float, param_gen_y,
-          builder_->makeFloatConstant(1.0f / static_cast<f32>(draw_resolution_scale_y_)));
-    }
-    param_gen_y = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
-                                                   GLSLstd450FAbs, param_gen_y);
+    spv::Id param_gen_y = param_gen_position(1, draw_resolution_scale_y_);
     if (modification.pixel.param_gen_point) {
       param_gen_y = builder_->createUnaryOp(
           spv::OpBitcast, type_float,
