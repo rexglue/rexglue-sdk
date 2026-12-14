@@ -304,6 +304,9 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
        (alu_precision.exact_scalar_estimates || alu_precision.round_toward_zero))) {
     GatherAluRoundingSensitivity();
   }
+  if (GetType() == xenos::ShaderType::kPixel) {
+    GatherTextureFetchCoordinateSources();
+  }
   GatherMemExportAddressSteps();
 
   is_ucode_analyzed_ = true;
@@ -636,6 +639,153 @@ RoundingSensitiveValues GatherEntryRoundingSensitivity(const u32* ucode_dwords,
   return cf_index_count ? values_before[0] : RoundingSensitiveValues();
 }
 
+/** Fetch results may vary between pixels like any interpolant, see CoordinateSourceValues. */
+constexpr u32 kFetchResultCoordinateSources = UINT32_C(0xFFFF0000);
+
+/**
+ * The values on entry that may reach each temporary register component and the previous scalar
+ * result: bit r for the X or Y of temporary register r below 16, bit 16 + r for its Z or W, and
+ * bits 16 to 31 for fetch results.
+ */
+struct CoordinateSourceValues {
+  u32 registers[xenos::kMaxShaderTempRegisters][4] = {};
+  u32 previous_scalar = 0;
+
+  bool operator==(const CoordinateSourceValues& other) const {
+    return !std::memcmp(registers, other.registers, sizeof(registers)) &&
+           previous_scalar == other.previous_scalar;
+  }
+  void Merge(const CoordinateSourceValues& other) {
+    for (u32 i = 0; i < xenos::kMaxShaderTempRegisters; ++i) {
+      for (u32 j = 0; j < 4; ++j) {
+        registers[i][j] |= other.registers[i][j];
+      }
+    }
+    previous_scalar |= other.previous_scalar;
+  }
+
+  // aL-relative addressing may access any register.
+  u32 GetOperandComponent(const InstructionOperand& operand, u32 component_index) const {
+    if (operand.storage_source != InstructionStorageSource::kRegister) {
+      return 0;
+    }
+    const SwizzleSource component = operand.GetComponent(component_index);
+    if (component > SwizzleSource::kW) {
+      return 0;
+    }
+    if (operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute) {
+      return registers[operand.storage_index][static_cast<u32>(component)];
+    }
+    u32 any_register = 0;
+    for (const u32(&register_components)[4] : registers) {
+      any_register |= register_components[static_cast<u32>(component)];
+    }
+    return any_register;
+  }
+  /** Takes the sources of the result components before swizzling. */
+  void SetResult(const InstructionResult& result, const u32 (&result_sources)[4],
+                 bool is_predicated) {
+    if (result.storage_target != InstructionStorageTarget::kRegister) {
+      return;
+    }
+    const u32 used_write_mask = result.GetUsedWriteMask();
+    for (u32 i = 0; i < 4; ++i) {
+      if (!(used_write_mask & (1 << i))) {
+        continue;
+      }
+      const SwizzleSource component = result.components[i];
+      const u32 sources =
+          component <= SwizzleSource::kW ? result_sources[static_cast<u32>(component)] : 0;
+      if (result.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+        // The register written is not known, so all may vary.
+        for (u32(&register_components)[4] : registers) {
+          register_components[i] |= sources | kFetchResultCoordinateSources;
+        }
+        continue;
+      }
+      u32& register_component = registers[result.storage_index][i];
+      register_component = is_predicated ? register_component | sources : sources;
+    }
+  }
+};
+
+/**
+ * Goes forward over an instruction from the values on entry that may reach the registers before
+ * it, and gathers those reaching the coordinates if it is a 2D texture fetch.
+ */
+void GatherInstructionCoordinateSources(const u32* op_ptr, bool is_fetch,
+                                        xenos::ShaderType shader_type,
+                                        CoordinateSourceValues& values, u64& coordinate_sources) {
+  static constexpr u32 kFetchResultSources[4] = {
+      kFetchResultCoordinateSources, kFetchResultCoordinateSources, kFetchResultCoordinateSources,
+      kFetchResultCoordinateSources};
+  if (is_fetch) {
+    const auto& op = *reinterpret_cast<const FetchInstruction*>(op_ptr);
+    if (op.GetOpcode() == FetchOpcode::kVertexFetch) {
+      ParsedVertexFetchInstruction instr;
+      ParseVertexFetchInstruction(op.GetVertexFetch(), op.GetVertexFetch(), instr);
+      values.SetResult(instr.result, kFetchResultSources, instr.is_predicated);
+    } else {
+      ParsedTextureFetchInstruction instr;
+      ParseTextureFetchInstruction(op.GetTextureFetch(), instr);
+      if (instr.opcode == FetchOpcode::kTextureFetch &&
+          instr.dimension == xenos::FetchOpDimension::k2D) {
+        coordinate_sources |= values.GetOperandComponent(instr.operands[0], 0) |
+                              (u64{values.GetOperandComponent(instr.operands[0], 1)} << 32);
+      }
+      values.SetResult(instr.result, kFetchResultSources, instr.is_predicated);
+    }
+    return;
+  }
+
+  ParsedALUInstruction instr;
+  ParseAluInstruction(*reinterpret_cast<const AluInstruction*>(op_ptr), shader_type, instr);
+
+  u32 vector_sources[4] = {};
+  const u32 vector_result_components = instr.vector_and_constant_result.GetUsedResultComponents();
+  for (u32 i = 0; i < 4; ++i) {
+    if (!(vector_result_components & (1 << i))) {
+      continue;
+    }
+    for (u32 j = 0; j < instr.vector_operand_count; ++j) {
+      const u32 operand_components =
+          GetAluVectorOpNeededSourceComponents(instr.vector_opcode, j + 1, UINT32_C(1) << i);
+      for (u32 k = 0; k < 4; ++k) {
+        if (operand_components & (1 << k)) {
+          vector_sources[i] |= values.GetOperandComponent(instr.vector_operands[j], k);
+        }
+      }
+    }
+  }
+
+  u32 scalar_sources = 0;
+  for (u32 i = 0; i < instr.scalar_operand_count; ++i) {
+    const InstructionOperand& operand = instr.scalar_operands[i];
+    for (u32 j = 0; j < operand.component_count; ++j) {
+      scalar_sources |= values.GetOperandComponent(operand, j);
+    }
+  }
+  switch (instr.scalar_opcode) {
+    case AluScalarOpcode::kAddsPrev:
+    case AluScalarOpcode::kMulsPrev:
+    case AluScalarOpcode::kMulsPrev2:
+    case AluScalarOpcode::kSubsPrev:
+    case AluScalarOpcode::kRetainPrev:
+      scalar_sources |= values.previous_scalar;
+      break;
+    default:
+      break;
+  }
+
+  // Both operations read their operands before either writes its result.
+  values.SetResult(instr.vector_and_constant_result, vector_sources, instr.is_predicated);
+  const u32 scalar_result_sources[4] = {scalar_sources, scalar_sources, scalar_sources,
+                                        scalar_sources};
+  values.SetResult(instr.scalar_result, scalar_result_sources, instr.is_predicated);
+  values.previous_scalar =
+      instr.is_predicated ? values.previous_scalar | scalar_sources : scalar_sources;
+}
+
 }  // namespace
 
 /**
@@ -654,6 +804,68 @@ void Shader::GatherAluRoundingSensitivity() {
     std::memcpy(entry_rounding_sensitive_registers_, entry_values.registers,
                 sizeof(entry_rounding_sensitive_registers_));
   }
+}
+
+/**
+ * Gathers the values on entry that may reach the coordinates of each 2D texture fetch, by forward
+ * data flow over the control flow graph.
+ */
+void Shader::GatherTextureFetchCoordinateSources() {
+  ControlFlowGraph graph;
+  GatherControlFlowGraph(ucode_dwords_.data(), cf_pair_index_bound_, graph);
+  const u32 cf_index_count = static_cast<u32>(graph.execs.size());
+  std::vector<std::vector<u32>> predecessors(cf_index_count);
+  for (u32 cf_index = 0; cf_index < cf_index_count; ++cf_index) {
+    for (u32 successor : graph.successors[cf_index]) {
+      predecessors[successor].push_back(cf_index);
+    }
+  }
+
+  CoordinateSourceValues values_on_entry;
+  for (u32 i = 0; i < 16; ++i) {
+    values_on_entry.registers[i][0] = UINT32_C(1) << i;
+    values_on_entry.registers[i][1] = UINT32_C(1) << i;
+    values_on_entry.registers[i][2] = UINT32_C(1) << (16 + i);
+    values_on_entry.registers[i][3] = UINT32_C(1) << (16 + i);
+  }
+
+  std::vector<u64> coordinate_sources(ucode_dwords_.size() / 3, 0);
+  std::vector<CoordinateSourceValues> values_after(cf_index_count);
+  bool values_changed;
+  do {
+    values_changed = false;
+    for (u32 cf_index = 0; cf_index < cf_index_count; ++cf_index) {
+      CoordinateSourceValues values;
+      if (!cf_index) {
+        values = values_on_entry;
+      }
+      for (u32 predecessor : predecessors[cf_index]) {
+        values.Merge(values_after[predecessor]);
+      }
+      if (graph.is_exec[cf_index]) {
+        const ParsedExecInstruction& exec = graph.execs[cf_index];
+        const CoordinateSourceValues values_if_skipped = values;
+        for (u32 i = 0; i < exec.instruction_count; ++i) {
+          const u32 address = exec.instruction_address + i;
+          if (address >= coordinate_sources.size()) {
+            continue;
+          }
+          GatherInstructionCoordinateSources(ucode_dwords_.data() + size_t{address} * 3,
+                                             ((exec.sequence >> (i * 2)) & 0b01) != 0, GetType(),
+                                             values, coordinate_sources[address]);
+        }
+        if (exec.type != ParsedExecInstruction::Type::kUnconditional) {
+          values.Merge(values_if_skipped);
+        }
+      }
+      if (!(values == values_after[cf_index])) {
+        values_after[cf_index] = values;
+        values_changed = true;
+      }
+    }
+  } while (values_changed);
+
+  texture_fetch_coordinate_sources_ = std::move(coordinate_sources);
 }
 
 /**

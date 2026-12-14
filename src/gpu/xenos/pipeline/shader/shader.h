@@ -909,6 +909,25 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   u32 GetEntryRoundingSensitiveComponents(u32 reg) const {
     return GetEntryRegisterComponents(entry_rounding_sensitive_registers_, reg);
   }
+  /**
+   * Returns the coordinate axes, bit 0 for X and bit 1 for Y, of the 2D texture fetch at the
+   * address that may be calculated only from the X and Y of the temporary register on entry, such
+   * as the PsParamGen position, and from nothing else varying between pixels, like interpolants or
+   * fetch results. Pixel shaders only.
+   */
+  u32 GetTextureFetchAxesFromEntryXY(u32 address, u32 reg) const {
+    if (address >= texture_fetch_coordinate_sources_.size() || reg >= 16) {
+      return 0;
+    }
+    const u64 sources = texture_fetch_coordinate_sources_[address];
+    u32 axes = 0;
+    for (u32 i = 0; i < 2; ++i) {
+      if (static_cast<u32>(sources >> (i * 32)) == UINT32_C(1) << reg) {
+        axes |= UINT32_C(1) << i;
+      }
+    }
+    return axes;
+  }
 
   /** Mask of color render targets written on any execution path. */
   u32 GetWritesColorTargets() const { return writes_color_targets_; }
@@ -994,6 +1013,13 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   std::vector<u8> alu_rounding_sensitive_results_;
   /** 4 bits per register, see GetEntryRoundingSensitiveComponents. */
   u64 entry_rounding_sensitive_registers_[xenos::kMaxShaderTempRegisters / 16] = {};
+  /**
+   * Per instruction address, the values on entry that may reach the X (bits 0:31) and the Y (bits
+   * 32:63) coordinates of a 2D texture fetch there: bit r for the X or Y of temporary register r
+   * below 16, bit 16 + r for its Z or W, and bits 16:31 for fetch results, see
+   * GetTextureFetchAxesFromEntryXY.
+   */
+  std::vector<u64> texture_fetch_coordinate_sources_;
 
   std::unordered_map<u64, std::unique_ptr<Translation>> translations_;
 
@@ -1033,6 +1059,7 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
     return static_cast<u32>(registers[reg >> 4] >> ((reg & 15) * 4)) & 0b1111;
   }
   void GatherAluRoundingSensitivity();
+  void GatherTextureFetchCoordinateSources();
   void GatherMemExportAddressSteps();
 };
 

@@ -142,4 +142,53 @@ REX_TEST_CASE(
   }
 }
 
+/** tfetch2D r<dest>, r<src>.xy, tf0 */
+corpus::Instruction Fetch(u32 dest, u32 src) {
+  return corpus::TextureFetch2D(dest, src, 0);
+}
+
+REX_TEST_CASE("2D fetch coordinates from only the X and Y of a pixel shader input are found",
+              "[gpu]") {
+  // The instructions of AssembleExecs start at address 1.
+  // tfetch at r1 directly, and at r1 * c0 + c1.
+  {
+    const AnalyzedPixelShader analyzed(corpus::AssembleExecs({
+        Fetch(2, 1),
+        corpus::Alu(Vector::kMad, 3, false, 0b1111, {1, true}, {0, false}, {1, false}),
+        Fetch(4, 3),
+        corpus::Alu(Vector::kAdd, 2, false, 0b1111, {2, true}, {4, true}, {0, true}),
+        corpus::Export(kColor0, 2),
+    }));
+    CHECK(analyzed.shader.GetTextureFetchAxesFromEntryXY(1, 1) == 0b11);
+    CHECK(analyzed.shader.GetTextureFetchAxesFromEntryXY(1, 0) == 0);
+    CHECK(analyzed.shader.GetTextureFetchAxesFromEntryXY(3, 1) == 0b11);
+    // Not a fetch.
+    CHECK(analyzed.shader.GetTextureFetchAxesFromEntryXY(2, 1) == 0);
+  }
+  // Y replaced by the interpolant r0, and the fetch result used as coordinates.
+  {
+    const AnalyzedPixelShader analyzed(corpus::AssembleExecs({
+        corpus::Alu(Vector::kMax, 3, false, 0b1111, {1, true}, {1, true}, {0, true}),
+        corpus::Alu(Vector::kMax, 3, false, 0b0010, {0, true}, {0, true}, {0, true}),
+        Fetch(4, 3),
+        Fetch(5, 4),
+        corpus::Alu(Vector::kAdd, 2, false, 0b1111, {5, true}, {4, true}, {0, true}),
+        corpus::Export(kColor0, 2),
+    }));
+    CHECK(analyzed.shader.GetTextureFetchAxesFromEntryXY(3, 1) == 0b01);
+    CHECK(analyzed.shader.GetTextureFetchAxesFromEntryXY(4, 1) == 0);
+  }
+  // r1.x + r1.z, Z and W of the input are not the position.
+  {
+    const AnalyzedPixelShader analyzed(corpus::AssembleExecs({
+        WithSourceSwizzle(
+            corpus::Alu(Vector::kAdd, 3, false, 0b1111, {1, true}, {1, true}, {0, true}), 2,
+            {2, 1, 2, 3}),
+        Fetch(4, 3),
+        corpus::Export(kColor0, 4),
+    }));
+    CHECK(analyzed.shader.GetTextureFetchAxesFromEntryXY(2, 1) == 0b10);
+  }
+}
+
 }  // namespace
