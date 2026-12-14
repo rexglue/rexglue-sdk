@@ -1263,8 +1263,19 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
 
         spv::Id gradients_h = spv::NoResult, gradients_v = spv::NoResult;
         if (use_computed_lod) {
-          spv::Id lod_gradient_scale = builder_->CreateUnaryBuiltinCall(
-              type_float, ext_inst_glsl_std_450_, GLSLstd450Exp2, lod);
+          // The gradient exponent biases of word 4 scale each axis's gradients by a power of 2.
+          auto gradient_scale = [&](u32 exp_adjust_offset) {
+            spv::Id exp_adjust = builder_->createUnaryOp(
+                spv::OpConvertSToF, type_float,
+                builder_->createTriOp(
+                    spv::OpBitFieldSExtract, type_int, fetch_constant_word_4_signed,
+                    builder_->makeUintConstant(exp_adjust_offset), builder_->makeUintConstant(5)));
+            return builder_->CreateUnaryBuiltinCall(
+                type_float, ext_inst_glsl_std_450_, GLSLstd450Exp2,
+                builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, lod, exp_adjust));
+          };
+          spv::Id lod_gradient_scale_h = gradient_scale(22);
+          spv::Id lod_gradient_scale_v = gradient_scale(27);
           switch (instr.dimension) {
             case xenos::FetchOpDimension::k1D: {
               spv::Id gradient_h_1d, gradient_v_1d;
@@ -1293,10 +1304,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                 gradient_v_1d =
                     builder_->createUnaryOp(spv::OpDPdyCoarse, type_float, coordinates[0]);
               }
-              gradient_h_1d = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float,
-                                                                 gradient_h_1d, lod_gradient_scale);
-              gradient_v_1d = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float,
-                                                                 gradient_v_1d, lod_gradient_scale);
+              gradient_h_1d = builder_->CreateNoContractionBinOp(
+                  spv::OpFMul, type_float, gradient_h_1d, lod_gradient_scale_h);
+              gradient_v_1d = builder_->CreateNoContractionBinOp(
+                  spv::OpFMul, type_float, gradient_v_1d, lod_gradient_scale_v);
               id_vector_temp_.clear();
               id_vector_temp_.push_back(gradient_h_1d);
               id_vector_temp_.push_back(const_float_0);
@@ -1342,9 +1353,9 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                                       gradient_coordinate_vector);
               }
               gradients_h = builder_->CreateNoContractionBinOp(
-                  spv::OpVectorTimesScalar, type_float2, gradients_h, lod_gradient_scale);
+                  spv::OpVectorTimesScalar, type_float2, gradients_h, lod_gradient_scale_h);
               gradients_v = builder_->CreateNoContractionBinOp(
-                  spv::OpVectorTimesScalar, type_float2, gradients_v, lod_gradient_scale);
+                  spv::OpVectorTimesScalar, type_float2, gradients_v, lod_gradient_scale_v);
             } break;
             case xenos::FetchOpDimension::k3DOrStacked: {
               if (instr.attributes.use_register_gradients) {
@@ -1377,9 +1388,9 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                                       gradient_coordinate_vector);
               }
               gradients_h = builder_->CreateNoContractionBinOp(
-                  spv::OpVectorTimesScalar, type_float3, gradients_h, lod_gradient_scale);
+                  spv::OpVectorTimesScalar, type_float3, gradients_h, lod_gradient_scale_h);
               gradients_v = builder_->CreateNoContractionBinOp(
-                  spv::OpVectorTimesScalar, type_float3, gradients_v, lod_gradient_scale);
+                  spv::OpVectorTimesScalar, type_float3, gradients_v, lod_gradient_scale_v);
             } break;
             case xenos::FetchOpDimension::kCube: {
               if (instr.attributes.use_register_gradients) {
@@ -1399,9 +1410,9 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                                       gradient_coordinate_vector);
               }
               gradients_h = builder_->CreateNoContractionBinOp(
-                  spv::OpVectorTimesScalar, type_float3, gradients_h, lod_gradient_scale);
+                  spv::OpVectorTimesScalar, type_float3, gradients_h, lod_gradient_scale_h);
               gradients_v = builder_->CreateNoContractionBinOp(
-                  spv::OpVectorTimesScalar, type_float3, gradients_v, lod_gradient_scale);
+                  spv::OpVectorTimesScalar, type_float3, gradients_v, lod_gradient_scale_v);
             } break;
           }
         }

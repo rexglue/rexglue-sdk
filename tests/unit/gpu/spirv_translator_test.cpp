@@ -2001,3 +2001,37 @@ REX_TEST_CASE("The SPIR-V memexport console conversion is emitted only when aske
   CHECK(console.trunc);
   CHECK(console.nan_saturate);
 }
+
+namespace {
+
+/** The bit offsets of the OpBitFieldSExtract instructions with a constant offset and count of 5. */
+std::multiset<u32> SignedFiveBitFieldOffsets(const std::vector<u32>& words) {
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpBitFieldSExtract = 202;
+  std::unordered_map<u32, u32> constant_bits;
+  std::multiset<u32> offsets;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (opcode == kOpConstant && count == 4) {
+      constant_bits[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpBitFieldSExtract && count == 6) {
+      const auto offset = constant_bits.find(words[i + 4]);
+      const auto bits = constant_bits.find(words[i + 5]);
+      if (offset != constant_bits.end() && bits != constant_bits.end() && bits->second == 5) {
+        offsets.insert(offset->second);
+      }
+    }
+  }
+  return offsets;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A computed LOD fetch scales its gradients by the per-axis exponent biases",
+              "[gpu]") {
+  const std::multiset<u32> offsets =
+      SignedFiveBitFieldOffsets(rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 1)));
+  CHECK(offsets.count(22) == 1);
+  CHECK(offsets.count(27) == 1);
+}
