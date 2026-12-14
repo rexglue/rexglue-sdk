@@ -911,16 +911,18 @@ bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vert
             command_processor_.GetVulkanSettings().async_shader_translation.Get(),
             command_processor_.GetXenosSettings().async_shader_compilation.Get() &&
                 !IsStorageWarmUpRunning(),
-            !creation_threads_.empty(), pixel_shader != nullptr, vertex_shader_translated,
-            pixel_shader_translated)) {
+            !creation_threads_.empty(), AreAsyncPipelineShadersAllowed(vertex_shader, pixel_shader),
+            vertex_shader_translated, pixel_shader_translated)) {
       if ((vertex_shader_translated && !vertex_shader->IsValid()) ||
-          (pixel_shader_translated && !pixel_shader->IsValid())) {
+          (pixel_shader && pixel_shader_translated && !pixel_shader->IsValid())) {
         return false;
       }
       vertex_shader->GetShader().AnalyzeUcode(
           ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
-      pixel_shader->GetShader().AnalyzeUcode(
-          ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+      if (pixel_shader) {
+        pixel_shader->GetShader().AnalyzeUcode(
+            ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+      }
       *translation_deferred_out = true;
       return true;
     }
@@ -950,6 +952,15 @@ bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vert
   return true;
 }
 
+bool VulkanPipelineCache::AreAsyncPipelineShadersAllowed(
+    const VulkanShader::VulkanTranslation* vertex_shader,
+    const VulkanShader::VulkanTranslation* pixel_shader) const {
+  REX_ASSERT(vertex_shader->GetShader().IsUcodeAnalyzed());
+  return draw_state::AreAsyncPipelineShadersAllowed(
+      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
+      command_processor_.GetVulkanSettings().async_vertex_only_pipelines.Get());
+}
+
 bool VulkanPipelineCache::TranslateClaimed(SPIRVShaderTranslator& translator,
                                            VulkanShader::VulkanTranslation& translation) {
   translation_claims_.TranslateOnce(&translation.GetShader(), translation,
@@ -966,7 +977,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
     bool translation_deferred, bool skip_allowed) {
   REX_PROFILE_SCOPE("gpu");
 
-  REX_ASSERT(!translation_deferred || pixel_shader != nullptr);
+  REX_ASSERT(!translation_deferred || pixel_shader != nullptr ||
+             !vertex_shader->GetShader().GetMemExportEMWritten());
   if (!translation_deferred && !TranslateShaders(vertex_shader, pixel_shader)) {
     return false;
   }
@@ -1076,7 +1088,8 @@ bool VulkanPipelineCache::ConfigurePipeline(
   // A draw that cannot be skipped creates its pipeline now.
   bool use_async = translation_deferred ||
                    (xenos_settings.async_shader_compilation.Get() && !creation_threads_.empty() &&
-                    pixel_shader && !IsStorageWarmUpRunning() && skip_allowed && async_allowed);
+                    AreAsyncPipelineShadersAllowed(vertex_shader, pixel_shader) &&
+                    !IsStorageWarmUpRunning() && skip_allowed && async_allowed);
   u8 async_priority = pipeline_priority::kPriorityLowest;
   if (use_async) {
     u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);

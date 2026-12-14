@@ -854,6 +854,22 @@ inline bool IsAsyncPipelineCreationAllowed(const Shader& vertex_shader, const Sh
 }
 
 /**
+ * Whether the shaders of a pipeline let it be created on a background thread, its draws skipped
+ * until then. Without a pixel shader only with vertex_only, and never for a vertex shader that
+ * exports to memory, as a skipped draw loses its guest memory writes. Needs analyzed ucode.
+ *
+ * @param pixel_shader The pixel shader of the pipeline, or null.
+ * @param vertex_only The async_vertex_only_pipelines setting.
+ */
+inline bool AreAsyncPipelineShadersAllowed(const Shader& vertex_shader, const Shader* pixel_shader,
+                                           bool vertex_only) {
+  if (pixel_shader) {
+    return true;
+  }
+  return vertex_only && !vertex_shader.GetMemExportEMWritten();
+}
+
+/**
  * Whether two byte ranges of a buffer may overlap, with addresses wrapping at the buffer size.
  *
  * @param buffer_size Power of two size the addresses wrap at.

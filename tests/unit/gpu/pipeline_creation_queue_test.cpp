@@ -23,6 +23,7 @@
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 
+#include "gpu/xenos/host/vulkan/vulkan_settings.h"
 #include "gpu/xenos/pipeline_creation_queue.h"
 #include "gpu/xenos/xenos_settings.h"
 
@@ -201,4 +202,14 @@ TEST_CASE("Async expedite is off by default", "[gpu][async][settings]") {
   XenosOwner settings;
   CHECK_FALSE(settings.async_expedite.Get());
   CHECK_FALSE(settings.async_memexport_sync.Get());
+}
+
+struct VulkanOwner : rex::gpu::vulkan::VulkanSettings {
+  VulkanOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~VulkanOwner() { REX_SETTINGS().Unregister(*this); }
+};
+
+TEST_CASE("Vertex-only async pipelines are off by default", "[gpu][async][settings]") {
+  VulkanOwner settings;
+  CHECK_FALSE(settings.async_vertex_only_pipelines.Get());
 }

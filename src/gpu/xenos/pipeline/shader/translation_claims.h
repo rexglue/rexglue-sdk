@@ -72,12 +72,14 @@ class ShaderTranslationClaims {
 /**
  * Whether a draw leaves translating its shaders to a pipeline creation thread and is skipped until
  * the pipeline exists. Only draws that would create their pipeline asynchronously qualify.
+ *
+ * @param async_shaders From draw_state::AreAsyncPipelineShadersAllowed.
  */
 constexpr bool ShouldDeferShaderTranslation(bool async_translation, bool async_compilation,
-                                            bool has_creation_threads, bool has_pixel_shader,
+                                            bool has_creation_threads, bool async_shaders,
                                             bool vertex_shader_translated,
                                             bool pixel_shader_translated) {
-  return async_translation && async_compilation && has_creation_threads && has_pixel_shader &&
+  return async_translation && async_compilation && has_creation_threads && async_shaders &&
          !(vertex_shader_translated && pixel_shader_translated);
 }
 

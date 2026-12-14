@@ -427,6 +427,9 @@ class VulkanPipelineCache {
   void CreationThread(size_t thread_index);
   /** Whether a draw may skip a pipeline still being created instead of waiting for it. */
   bool MayDrawSkipPendingPipeline() const;
+  /** draw_state::AreAsyncPipelineShadersAllowed with gpu.vulkan.async_vertex_only_pipelines. */
+  bool AreAsyncPipelineShadersAllowed(const VulkanShader::VulkanTranslation* vertex_shader,
+                                      const VulkanShader::VulkanTranslation* pixel_shader) const;
   /**
    * Creates a pending pipeline on the command processor thread if no creation thread took it yet,
    * else waits for that thread. The draw's shaders must be translated.
