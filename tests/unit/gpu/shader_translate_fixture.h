@@ -54,6 +54,8 @@ struct SPIRVTranslateOptions {
   bool resolution_scale_param_gen_texel_fraction = false;
   /** Takes interpolants reaching a vertex fetch address at the guest pixel center. */
   bool resolution_scale_vertex_fetch_guest_center = false;
+  /** Decides predicated control flow for the whole subgroup where the features allow. */
+  bool subgroup_vote_control_flow = false;
 };
 
 /** A translator, an analyzed shader and its translation, built once and translated many times. */
@@ -122,6 +124,7 @@ class PreparedSPIRV {
         options.resolution_scale_param_gen_texel_fraction);
     translator.SetResolutionScaleVertexFetchGuestCenter(
         options.resolution_scale_vertex_fetch_guest_center);
+    translator.SetSubgroupVoteControlFlow(options.subgroup_vote_control_flow);
   }
 
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(

@@ -462,6 +462,7 @@ class VulkanPipelineCache {
   bool resolution_scale_param_gen_guest_pixel_;
   bool resolution_scale_param_gen_texel_fraction_;
   bool resolution_scale_vertex_fetch_guest_center_;
+  bool subgroup_vote_control_flow_;
 
   string::StringBuffer ucode_disasm_buffer_;
   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;

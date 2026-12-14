@@ -105,6 +105,11 @@ class VulkanSettings : public SettingOwner {
               "Interpolate pixel shader inputs from their vertex values with "
               "VK_KHR_fragment_shader_barycentric when the device supports it, so inputs equal "
               "at every vertex of a triangle stay exactly equal");
+  REX_SETTING(bool, subgroup_vote_control_flow, false,
+              "Decide predicated execs, calls, jumps and loop breaks for the whole subgroup with "
+              "subgroup votes, as the console decides them for each vector of 64 pixels or "
+              "vertices, in the shader stages where the device supports subgroup votes",
+              kRequiresRestart);
   REX_SETTING(std::string, cull_distance_emulation, "off",
               "Cull primitives by vertex kill with AND and by cull-only user clip planes with "
               "clip distances: auto on devices without cull distances, always on every device "

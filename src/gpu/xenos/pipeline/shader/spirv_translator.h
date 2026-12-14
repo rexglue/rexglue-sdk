@@ -476,6 +476,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * fine derivatives. Configuration, off in both constructors.
      */
     bool interlock_quad_swaps;
+    /** Host shader stages with subgroup votes, from GetSubgroupVoteStages. */
+    VkShaderStageFlags subgroup_vote_stages;
   };
 
   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
@@ -537,6 +539,23 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   }
   bool IsResolutionScaleVertexFetchGuestCenter() const {
     return resolution_scale_vertex_fetch_guest_center_;
+  }
+
+  /**
+   * Decides predicated execs, calls, jumps and loop breaks for the whole subgroup with subgroup
+   * votes, as the console decides them for each vector of 64 invocations, in the stages of
+   * Features::subgroup_vote_stages. Off, each invocation decides them alone.
+   */
+  void SetSubgroupVoteControlFlow(bool enabled) { subgroup_vote_control_flow_ = enabled; }
+  bool IsSubgroupVoteControlFlow() const { return subgroup_vote_control_flow_; }
+
+  /** Host shader stages with subgroup votes, none below SPIR-V 1.3 or without vote operations. */
+  static constexpr VkShaderStageFlags GetSubgroupVoteStages(
+      unsigned int spirv_version, VkSubgroupFeatureFlags supported_operations,
+      VkShaderStageFlags supported_stages) {
+    return (spirv_version >= spv::Spv_1_3 && (supported_operations & VK_SUBGROUP_FEATURE_VOTE_BIT))
+               ? supported_stages
+               : 0;
   }
 
   static constexpr u32 GetSharedMemoryStorageBufferCountLog2(u32 max_storage_buffer_range) {
@@ -897,16 +916,32 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    *
    * @param bool_constant_index Index of the bool constant for a bool conditional.
    * @param condition Condition the exec requires.
+   * @param is_jump With subgroup votes, a predicated jump is taken only if all lanes pass, and
+   * other predicated control flow runs if any lane passes.
    */
   void UpdateExecConditionals(ParsedExecInstruction::Type type, u32 bool_constant_index,
-                              bool condition);
+                              bool condition, bool is_jump = false);
+  /** Which lanes pass a predicate check. */
+  enum class PredicateVote : u8 {
+    /** Each lane where the predicate matches. */
+    kPerLane,
+    /** The whole subgroup if the predicate matches in any lane. */
+    kAny,
+    /** The whole subgroup only if the predicate matches in all lanes. */
+    kAll,
+  };
   /**
    * Opens or reopens the predicate check conditional that a non control flow instruction is
    * emitted in.
    *
    * @param condition Predicate value the instruction requires.
    */
-  void UpdateInstructionPredication(bool predicated, bool condition);
+  void UpdateInstructionPredication(bool predicated, bool condition,
+                                    PredicateVote vote = PredicateVote::kPerLane);
+  /** Whether predicated control flow of the current shader is decided for the whole subgroup. */
+  bool UsesSubgroupVotes() const;
+  /** Whether the predicate equals the condition in any or in all lanes of the subgroup. */
+  spv::Id SubgroupVotePredicate(bool condition, bool all);
   /** Closes the instruction level predicate conditional so control flow code is not predicated. */
   void CloseInstructionPredication();
   /** Closes conditionals opened by exec and the instructions within it, but not by labels. */
@@ -1572,6 +1607,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool resolution_scale_param_gen_texel_fraction_ = false;
   /** Set by SetResolutionScaleVertexFetchGuestCenter. */
   bool resolution_scale_vertex_fetch_guest_center_ = false;
+  /** Set by SetSubgroupVoteControlFlow. */
+  bool subgroup_vote_control_flow_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */
   bool alu_result_rounding_sensitive_ = false;
   spv::Id var_main_memexport_address_;
@@ -1665,8 +1702,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   static constexpr u32 kCFExecBoolConstantPredicate = UINT32_MAX;
   /** With cf_exec_conditional_merge_ set, the expected bool constant or predicate value. */
   bool cf_exec_condition_;
+  /** Which lanes pass the exec conditional when it is based on the predicate. */
+  PredicateVote cf_exec_predicate_vote_ = PredicateVote::kPerLane;
   /** With cf_instruction_predicate_merge_ set, the expected predicate value. */
   bool cf_instruction_predicate_condition_;
+  /** Which lanes pass the instruction level conditional when it is open. */
+  PredicateVote cf_instruction_predicate_vote_ = PredicateVote::kPerLane;
   /**
    * True when a `setp` occurred in the current exec before the current instruction, so the
    * instruction level predicate can differ from the exec level one and two execs with the same
