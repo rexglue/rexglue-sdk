@@ -1,6 +1,6 @@
 /**
  * @file        tests/unit/kernel/read_watch_files_test.cpp
- * @brief       Kernel file reads and writes and host copies over read watched guest memory
+ * @brief       Kernel file reads and writes, host copies and title context read watches
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.
@@ -199,4 +199,49 @@ REX_TEST_CASE("A copy to physical memory over a read watch lands over its edge p
   CHECK(block.Byte(kGuestPage / 2) == 0x5A);
   CHECK(block.Byte(kGuestPage / 2 + 2 * kGuestPage - 1) == 0x5A);
   CHECK(block.Byte(kGuestPage / 2 + 2 * kGuestPage) == kProvided);
+}
+
+namespace {
+
+struct RecordingReadListener final : rex::IPhysicalReadListener {
+  void OnPhysicalRead(rex::PhysicalRange range, PhysicalReadAccess access) override {
+    calls.push_back({range.address, range.length, access});
+  }
+  struct Call {
+    u32 address = 0;
+    u32 length = 0;
+    PhysicalReadAccess access = PhysicalReadAccess::kRead;
+    bool operator==(const Call&) const = default;
+  };
+  std::vector<Call> calls;
+};
+
+}  // namespace
+
+REX_TEST_CASE("The title context arms read watches and calls its read listeners",
+              "[kernel][read_watch]") {
+  KernelFixture fixture;
+  rex::kernel::TitleContext context(fixture.GetRuntime());
+  auto& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
+  rex::IPhysicalWriteWatch& write_watch = context;
+  REQUIRE(write_watch.GetReadWatch() == static_cast<rex::IPhysicalReadWatch*>(&context));
+  const auto host_page = static_cast<u32>(rex::memory::GetPageSize());
+  const u32 address =
+      memory.SystemHeapAlloc(host_page, host_page, rex::kernel::kSystemHeapPhysical);
+  REQUIRE(address != 0);
+  const u32 physical = memory.GetPhysicalAddress(address);
+  RecordingReadListener listener;
+  {
+    const rex::ScopeGuard guard = context.AddReadListener(listener);
+    context.WatchPhysicalReads({physical, host_page});
+    CHECK(memory.HandleAccessViolation(memory.TranslateVirtual(address), false) ==
+          rex::kernel::AccessViolationResult::kResumed);
+    const RecordingReadListener::Call read{physical, host_page, PhysicalReadAccess::kRead};
+    CHECK(listener.calls == std::vector<RecordingReadListener::Call>{read, read});
+    context.WatchPhysicalReads({physical, host_page});
+  }
+  CHECK(memory.HandleAccessViolation(memory.TranslateVirtual(address), false) ==
+        rex::kernel::AccessViolationResult::kResumed);
+  CHECK(listener.calls.size() == 2);
+  memory.SystemHeapFree(address);
 }

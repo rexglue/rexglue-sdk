@@ -126,9 +126,48 @@ class IPhysicalMemory {
   }
 };
 
+class IPhysicalReadListener {
+ public:
+  virtual ~IPhysicalReadListener() = default;
+
+  /**
+   * Called before an access of a read watched range through a guest view proceeds, on the accessing
+   * thread, so the listener may write the range through GetWritablePhysicalSpan first. A fault
+   * calls it twice, first without the write watch lock, where it may wait for work that needs other
+   * threads, then under it, where it may wait only for work that needs no other thread. A write, a
+   * release or an allocation that ends a watch calls it under the lock, discards first.
+   *
+   * @param range The accessed range, in whole host pages, which may include pages not watched.
+   * @param access How the range is accessed.
+   */
+  virtual void OnPhysicalRead(PhysicalRange range, PhysicalReadAccess access) = 0;
+};
+
+class IPhysicalReadWatch {
+ public:
+  virtual ~IPhysicalReadWatch() = default;
+
+  /**
+   * Adds a read listener.
+   *
+   * @param listener The listener, which must outlive the guard.
+   * @return The guard, destroyed to remove the listener once its calls without the lock return.
+   */
+  [[nodiscard]] virtual ScopeGuard AddReadListener(IPhysicalReadListener& listener) = 0;
+
+  /**
+   * Makes a range, snapped to whole host pages, no access in every guest view until its next access
+   * there, which calls the read listeners first. Pages the title cannot access are not watched.
+   */
+  virtual void WatchPhysicalReads(PhysicalRange range) = 0;
+};
+
 class IPhysicalWriteWatch {
  public:
   virtual ~IPhysicalWriteWatch() = default;
+
+  /** Returns the read watch of the same memory, or null when it has none. */
+  virtual IPhysicalReadWatch* GetReadWatch() { return nullptr; }
 
   /**
    * Adds a write listener.

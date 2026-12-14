@@ -56,6 +56,11 @@ std::pair<u32, u32> WriteThunk(void* context, u32 start, u32 length, bool exact)
   return {unwatch.address, unwatch.length};
 }
 
+void ReadThunk(void* context, u32 start, u32 length, PhysicalReadAccess access) {
+  static_cast<IPhysicalReadListener*>(context)->OnPhysicalRead(PhysicalRange{start, length},
+                                                               access);
+}
+
 }  // namespace
 
 TitleContext::TitleContext(TitleRuntime& runtime) : runtime_(runtime) {}
@@ -218,6 +223,24 @@ void TitleContext::WatchPhysicalWrites(PhysicalRange range) {
   }
   StateOf(runtime_).GetAddressSpace()->EnablePhysicalMemoryAccessCallbacks(
       range.address, range.length, true, false);
+}
+
+ScopeGuard TitleContext::AddReadListener(IPhysicalReadListener& listener) {
+  kernel::GuestAddressSpace* memory = StateOf(runtime_).GetAddressSpace();
+  void* registration = memory->RegisterPhysicalMemoryReadCallback(&ReadThunk, &listener);
+  AddHandle();
+  return ScopeGuard([this, memory, registration]() {
+    memory->UnregisterPhysicalMemoryReadCallback(registration);
+    ReleaseHandle();
+  });
+}
+
+void TitleContext::WatchPhysicalReads(PhysicalRange range) {
+  if (!InPhysical(range.address, range.length)) {
+    return;
+  }
+  StateOf(runtime_).GetAddressSpace()->EnablePhysicalMemoryAccessCallbacks(
+      range.address, range.length, false, true);
 }
 
 ScopeGuard TitleContext::LockWriteWatches() {
