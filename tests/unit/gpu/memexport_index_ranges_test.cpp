@@ -13,7 +13,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstddef>
+#include <initializer_list>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -21,8 +23,12 @@
 #include <rex/string/text.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
+#include <rex/xenos/format.h>
+#include <rex/xenos/register.h>
 #include <rex/xenos/ucode.h>
 
+#include "gpu/xenos/draw_range_gather.h"
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "ucode_corpus.h"
 
@@ -30,10 +36,16 @@ namespace {
 
 using rex::u32;
 using rex::gpu::Shader;
+using rex::gpu::VertexIndexRange;
+using rex::gpu::draw_state::MemExportRange;
 using rex::test::ucode_corpus_detail::Instruction;
+using rex::xenos::ColorFormat;
+using rex::xenos::MemExportStream;
+using rex::xenos::RegisterFile;
 namespace detail = rex::test::ucode_corpus_detail;
 namespace ucode = rex::xenos::ucode;
 using Vector = ucode::AluVectorOpcode;
+using Scalar = ucode::AluScalarOpcode;
 using Step = Shader::MemExportAddressStep;
 
 constexpr u32 kEA = std::to_underlying(ucode::ExportRegister::kExportAddress);
@@ -352,4 +364,355 @@ REX_TEST_CASE("A loop the index does not depend on keeps the memexport address s
                        detail::Export(kPosition, 0)})
           .Analyze();
   CHECK(shader->GetMemExportAddressSteps().size() == 2);
+}
+
+namespace {
+
+constexpr u32 kBaseDwords = 0x1000;
+constexpr u32 kIndexCount = 64;
+
+/** A stream constant as GPU_SET_MEMEXPORT_STREAM_CONSTANT builds it. */
+MemExportStream MakeStream(ColorFormat format = ColorFormat::k_8_8_8_8,
+                           u32 base_dwords = kBaseDwords, u32 index_count = kIndexCount) {
+  MemExportStream stream{};
+  stream.dword_0 = (u32{1} << 30) | base_dwords;
+  stream.dword_1 = 0x4B000000;
+  stream.dword_2 = (u32{0x4B0} << 20) | (std::to_underlying(format) << 8);
+  stream.dword_3 = (u32{0x96} << 23) | index_count;
+  return stream;
+}
+
+u32 FloatConstantRegister(u32 constant, u32 component) {
+  return std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_000_X) + 4 * constant + component;
+}
+
+void WriteStream(RegisterFile& regs, u32 constant, const MemExportStream& stream) {
+  regs[FloatConstantRegister(constant, 0)] = stream.dword_0;
+  regs[FloatConstantRegister(constant, 1)] = stream.dword_1;
+  regs[FloatConstantRegister(constant, 2)] = stream.dword_2;
+  regs[FloatConstantRegister(constant, 3)] = stream.dword_3;
+}
+
+void WriteFloat(RegisterFile& regs, u32 constant, u32 component, float value) {
+  regs[FloatConstantRegister(constant, component)] = std::bit_cast<u32>(value);
+}
+
+void WriteLoopConstant(RegisterFile& regs, u32 loop_constant, u32 count, u32 start, rex::i32 step) {
+  regs[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_LOOP_00) + loop_constant] =
+      count | (start << 8) | ((static_cast<u32>(step) & 0xFF) << 16);
+}
+
+/** Registers with c0 the const0100 multiplier and the stream of c5. */
+std::unique_ptr<RegisterFile> MakeRegisters() {
+  auto regs = std::make_unique<RegisterFile>();
+  WriteFloat(*regs, 0, 1, 1.0f);
+  WriteStream(*regs, 5, MakeStream());
+  return regs;
+}
+
+std::vector<MemExportRange> Ranges(const RegisterFile& regs, const Shader& shader,
+                                   const VertexIndexRange* indices) {
+  std::vector<MemExportRange> ranges;
+  rex::gpu::draw_state::AddMemExportRanges(regs, shader, ranges, indices);
+  return ranges;
+}
+
+/** Whether ranges are exactly the expected base and size pairs, in bytes, in order. */
+bool RangesAre(const std::vector<MemExportRange>& ranges,
+               const std::vector<std::pair<u32, u32>>& expected) {
+  if (ranges.size() != expected.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < ranges.size(); ++i) {
+    if ((ranges[i].base_address_dwords << 2) != expected[i].first ||
+        ranges[i].size_bytes != expected[i].second) {
+      return false;
+    }
+  }
+  return true;
+}
+
+constexpr u32 kBase = kBaseDwords << 2;
+
+/** eA from r0.x into the stream of c5, exporting r3 to the eM# in em. */
+std::unique_ptr<Shader> IndexIsVertexIndex(std::initializer_list<u32> em = {kEM0}) {
+  std::vector<Instruction> body{WriteEAFromX(0, 5)};
+  for (u32 export_register : em) {
+    body.push_back(ExportData(export_register, 3));
+  }
+  body.push_back(detail::Export(kPosition, 0));
+  return Program(1).Exec(true, body).Analyze();
+}
+
+}  // namespace
+
+REX_TEST_CASE("A memexport range is bounded by the vertex indices of the draw",
+              "[gpu][memexport]") {
+  auto regs = MakeRegisters();
+
+  SECTION("an index of r0.x") {
+    const VertexIndexRange indices{10, 19};
+    CHECK(RangesAre(Ranges(*regs, *IndexIsVertexIndex(), &indices), {{kBase + 10 * 4, 40}}));
+  }
+  SECTION("eM1 writes the element after the index") {
+    const VertexIndexRange indices{10, 19};
+    CHECK(RangesAre(Ranges(*regs, *IndexIsVertexIndex({kEM0, kEM1}), &indices),
+                    {{kBase + 10 * 4, 44}}));
+    CHECK(RangesAre(Ranges(*regs, *IndexIsVertexIndex({kEM1}), &indices), {{kBase + 11 * 4, 40}}));
+  }
+  SECTION("the elements end at the index count") {
+    const VertexIndexRange indices{60, 70};
+    CHECK(RangesAre(Ranges(*regs, *IndexIsVertexIndex(), &indices), {{kBase + 60 * 4, 16}}));
+  }
+  SECTION("no element in the stream adds nothing") {
+    const VertexIndexRange indices{64, 70};
+    CHECK(Ranges(*regs, *IndexIsVertexIndex(), &indices).empty());
+  }
+  SECTION("an element size below a dword starts at the dword") {
+    WriteStream(*regs, 5, MakeStream(ColorFormat::k_16));
+    const VertexIndexRange indices{3, 6};
+    CHECK(RangesAre(Ranges(*regs, *IndexIsVertexIndex(), &indices), {{kBase + 4, 10}}));
+  }
+  SECTION("an unset stream adds nothing") {
+    WriteStream(*regs, 5, MemExportStream{});
+    const VertexIndexRange indices{10, 19};
+    CHECK(Ranges(*regs, *IndexIsVertexIndex(), &indices).empty());
+  }
+}
+
+REX_TEST_CASE("A memexport index follows the ALU operations and float constants",
+              "[gpu][memexport]") {
+  auto regs = MakeRegisters();
+  const VertexIndexRange indices{10, 19};
+
+  SECTION("mad of constants") {
+    WriteFloat(*regs, 1, 0, 2.0f);
+    WriteFloat(*regs, 2, 0, 3.0f);
+    // 2 * 10 + 3 to 2 * 19 + 3.
+    CHECK(RangesAre(Ranges(*regs, *IndexFromVertexIndex(), &indices), {{kBase + 23 * 4, 76}}));
+  }
+  SECTION("a negative multiplier") {
+    WriteFloat(*regs, 1, 0, -2.0f);
+    WriteFloat(*regs, 2, 0, 50.0f);
+    // 50 - 2 * 19 to 50 - 2 * 10.
+    CHECK(RangesAre(Ranges(*regs, *IndexFromVertexIndex(), &indices), {{kBase + 12 * 4, 76}}));
+  }
+  SECTION("mul then floor") {
+    WriteFloat(*regs, 1, 0, 0.25f);
+    const auto shader =
+        Program(1)
+            .Exec(true,
+                  {ReplicateSource(ReplicateSource(detail::Alu(Vector::kMul, 1, false, 0b1111,
+                                                               {0, true}, {1, false}, {0, true}),
+                                                   1, 0),
+                                   2, 0),
+                   detail::Alu(Vector::kFloor, 2, false, 0b1111, {1, true}, {0, true}, {0, true}),
+                   WriteEA(2, 5), ExportData(kEM0, 3), detail::Export(kPosition, 0)})
+            .Analyze();
+    // floor(2.5) to floor(4.75).
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {{kBase + 2 * 4, 12}}));
+  }
+  SECTION("saturation") {
+    WriteFloat(*regs, 1, 0, 0.1f);
+    Instruction mul = ReplicateSource(
+        ReplicateSource(
+            detail::Alu(Vector::kMul, 1, false, 0b1111, {0, true}, {1, false}, {0, true}), 1, 0),
+        2, 0);
+    const auto unclamped =
+        Program(1)
+            .Exec(true, {mul, WriteEA(1, 5), ExportData(kEM0, 3), detail::Export(kPosition, 0)})
+            .Analyze();
+    // 1 to 1.9 widened by the rounding.
+    CHECK(RangesAre(Ranges(*regs, *unclamped, &indices), {{kBase, 16}}));
+    mul.words[0] |= u32{1} << 24;
+    const auto clamped =
+        Program(1)
+            .Exec(true, {mul, WriteEA(1, 5), ExportData(kEM0, 3), detail::Export(kPosition, 0)})
+            .Analyze();
+    CHECK(RangesAre(Ranges(*regs, *clamped, &indices), {{kBase, 8}}));
+  }
+  SECTION("a scalar operation and the previous scalar") {
+    // adds r5.w = r0.x + r0.x, then retain_prev r1.y.
+    const Instruction adds =
+        ReplicateSource(detail::Alu(Vector::kMax, 0, false, 0b0000, {0, true}, {0, true}, {0, true},
+                                    Scalar::kAdds, 5, 0b1000),
+                        3, 0);
+    const Instruction retain = detail::Alu(Vector::kMax, 0, false, 0b0000, {0, true}, {0, true},
+                                           {0, true}, Scalar::kRetainPrev, 1, 0b0010);
+    const auto shader = Program(1)
+                            .Exec(true, {adds, retain, WriteEA(1, 5), ExportData(kEM0, 3),
+                                         detail::Export(kPosition, 0)})
+                            .Analyze();
+    REQUIRE(shader->GetMemExportAddressSteps().size() == 3);
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {{kBase + 20 * 4, 76}}));
+  }
+}
+
+REX_TEST_CASE("A memexport index the CPU cannot follow keeps the whole stream",
+              "[gpu][memexport]") {
+  auto regs = MakeRegisters();
+  const VertexIndexRange indices{10, 19};
+  // An index the CPU follows is bounded.
+  REQUIRE(RangesAre(Ranges(*regs, *IndexIsVertexIndex(), &indices), {{kBase + 10 * 4, 40}}));
+
+  SECTION("an index from r0.y") {
+    const auto shader =
+        Program(1)
+            .Exec(true, {WriteEA(0, 5), ExportData(kEM0, 3), detail::Export(kPosition, 0)})
+            .Analyze();
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {{kBase, kIndexCount * 4}}));
+  }
+  SECTION("an index from a vertex fetch") {
+    const auto shader = Program(1)
+                            .Exec(true, {VertexFetch(1, 0), WriteEA(1, 5), ExportData(kEM0, 3),
+                                         detail::Export(kPosition, 0)})
+                            .Analyze();
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {{kBase, kIndexCount * 4}}));
+  }
+  SECTION("an operation that is not followed") {
+    const auto shader =
+        Program(1)
+            .Exec(true,
+                  {detail::Alu(Vector::kDp4, 1, false, 0b1111, {0, true}, {1, false}, {0, true}),
+                   WriteEA(1, 5), ExportData(kEM0, 3), detail::Export(kPosition, 0)})
+            .Analyze();
+    REQUIRE_FALSE(shader->GetMemExportAddressSteps().empty());
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {{kBase, kIndexCount * 4}}));
+  }
+  SECTION("eA in a conditional exec") {
+    const auto shader = Program(2)
+                            .Exec(false, {WriteEAFromX(0, 5), ExportData(kEM0, 3)}, true)
+                            .Exec(true, {detail::Export(kPosition, 0)})
+                            .Analyze();
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {{kBase, kIndexCount * 4}}));
+  }
+}
+
+REX_TEST_CASE("Without vertex indices memexport ranges are the whole streams", "[gpu][memexport]") {
+  auto regs = MakeRegisters();
+  WriteStream(*regs, 6, MakeStream(ColorFormat::k_8_8_8_8, kBaseDwords, kIndexCount / 2));
+  const auto shader = Program(1)
+                          .Exec(true, {WriteEAFromX(0, 5), ExportData(kEM0, 3), WriteEAFromX(0, 6),
+                                       ExportData(kEM0, 3), detail::Export(kPosition, 0)})
+                          .Analyze();
+  REQUIRE_FALSE(shader->GetMemExportAddressSteps().empty());
+  const VertexIndexRange indices{1, 2};
+  REQUIRE(RangesAre(Ranges(*regs, *shader, &indices), {{kBase + 4, 8}}));
+  CHECK(RangesAre(Ranges(*regs, *shader, nullptr), {{kBase, kIndexCount * 4}}));
+}
+
+REX_TEST_CASE("aL relative writes in a loop make the registers they reach unknown",
+              "[gpu][memexport]") {
+  auto regs = MakeRegisters();
+  WriteFloat(*regs, 1, 0, 1.0f);
+  // r3 = r0.x, then add r[aL+1] in a loop of i3, then eA from r3.
+  const auto shader =
+      Program(5)
+          .Exec(false, {MadX(3, 0, 1, 2)})
+          .LoopStart(3, 4)
+          .Exec(false, {VectorDestRelative(detail::Alu(Vector::kAdd, 1, false, 0b1111, {0, true},
+                                                       {0, true}, {0, true}))})
+          .LoopEnd(3, 2)
+          .Exec(true, {WriteEA(3, 5), ExportData(kEM0, 3), detail::Export(kPosition, 0)})
+          .Analyze();
+  REQUIRE(shader->GetMemExportAddressSteps().size() == 3);
+  const VertexIndexRange indices{10, 19};
+  constexpr std::pair<u32, u32> kBounded{kBase + 10 * 4, 40};
+  constexpr std::pair<u32, u32> kWhole{kBase, kIndexCount * 4};
+  // Loop constant 0 runs no iterations.
+  REQUIRE(RangesAre(Ranges(*regs, *shader, &indices), {kBounded}));
+
+  SECTION("aL 1 and 2 reach r2 and r3") {
+    WriteLoopConstant(*regs, 3, 2, 1, 1);
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {kWhole}));
+  }
+  SECTION("aL 5 and 6 reach r6 and r7") {
+    WriteLoopConstant(*regs, 3, 2, 5, 1);
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {kBounded}));
+  }
+  SECTION("aL counting down from 4 reaches r3 last") {
+    WriteLoopConstant(*regs, 3, 3, 4, -1);
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {kWhole}));
+    WriteLoopConstant(*regs, 3, 2, 4, -1);
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {kBounded}));
+  }
+  SECTION("aL 66 wraps to r3") {
+    WriteLoopConstant(*regs, 3, 1, 66, 0);
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {kWhole}));
+  }
+  SECTION("a loop of no iterations writes nothing") {
+    WriteLoopConstant(*regs, 3, 0, 2, 1);
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {kBounded}));
+  }
+}
+
+REX_TEST_CASE("Bounded memexport ranges merge when they overlap or touch", "[gpu][memexport]") {
+  auto regs = MakeRegisters();
+  const auto shader = Program(1)
+                          .Exec(true, {WriteEAFromX(0, 5), ExportData(kEM0, 3), WriteEAFromX(0, 6),
+                                       ExportData(kEM0, 3), detail::Export(kPosition, 0)})
+                          .Analyze();
+  // Elements 0 to 9 of each stream, 40 bytes.
+  const VertexIndexRange indices{0, 9};
+
+  SECTION("touching") {
+    WriteStream(*regs, 6, MakeStream(ColorFormat::k_8_8_8_8, kBaseDwords + 10));
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {{kBase, 80}}));
+  }
+  SECTION("overlapping") {
+    WriteStream(*regs, 6, MakeStream(ColorFormat::k_8_8_8_8, kBaseDwords + 5));
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {{kBase, 60}}));
+  }
+  SECTION("the same base") {
+    WriteStream(*regs, 6, MakeStream(ColorFormat::k_16_16_16_16));
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {{kBase, 80}}));
+  }
+  SECTION("apart") {
+    WriteStream(*regs, 6, MakeStream(ColorFormat::k_8_8_8_8, kBaseDwords + 11));
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {{kBase, 40}, {kBase + 44, 40}}));
+  }
+  SECTION("with ranges already gathered, bridging two of them") {
+    WriteStream(*regs, 6, MakeStream(ColorFormat::k_8_8_8_8, kBaseDwords));
+    std::vector<MemExportRange> ranges;
+    ranges.emplace_back(kBaseDwords + 11, 8);
+    ranges.emplace_back(kBaseDwords + 9, 8);
+    ranges.emplace_back(kBaseDwords + 100, 4);
+    rex::gpu::draw_state::AddMemExportRanges(*regs, *shader, ranges, &indices);
+    CHECK(RangesAre(ranges, {{kBase + 400, 4}, {kBase, 52}}));
+  }
+}
+
+REX_TEST_CASE("A bounded memexport range holds every element the host may write",
+              "[gpu][memexport]") {
+  auto regs = std::make_unique<RegisterFile>();
+  WriteFloat(*regs, 0, 1, 1.0f);
+  WriteStream(*regs, 5, MakeStream(ColorFormat::k_8_8_8_8, kBaseDwords, 0x10000));
+  const auto shader = IndexFromVertexIndex();
+  const VertexIndexRange indices{3, 1000};
+  for (const auto [multiplier, addend] :
+       {std::pair{1.0f / 3.0f, 0.5f}, std::pair{7.1f, -3.3f}, std::pair{0.999999f, 0.000001f}}) {
+    WriteFloat(*regs, 1, 0, multiplier);
+    WriteFloat(*regs, 2, 0, addend);
+    const std::vector<MemExportRange> ranges = Ranges(*regs, *shader, &indices);
+    REQUIRE(ranges.size() == 1);
+    const u32 first = ((ranges[0].base_address_dwords << 2) - kBase) / 4;
+    const u32 end = first + ranges[0].size_bytes / 4;
+    CHECK(end - first < 0x10000);
+    for (u32 i = indices.first; i <= indices.last; ++i) {
+      const float vertex_index = static_cast<float>(i);
+      // The product rounded or exact, then 2^23 added as the const0100 MAD does.
+      const float product = vertex_index * multiplier;
+      const float rounded_product_value = product + addend;
+      for (const float value :
+           {rounded_product_value, std::fma(vertex_index, multiplier, addend)}) {
+        const float ea_y = std::fma(value, 1.0f, 0x1p23f);
+        if (ea_y < 0x1p23f || ea_y >= 0x1p24f) {
+          continue;
+        }
+        const u32 element = (std::bit_cast<u32>(ea_y) & 0x7FFFFF);
+        CHECK(element >= first);
+        CHECK(element < end);
+      }
+    }
+  }
 }

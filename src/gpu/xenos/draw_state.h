@@ -35,6 +35,10 @@
 #include <rex/memory.h>
 #include <rex/guest.h>
 
+namespace rex::gpu {
+struct VertexIndexRange;
+}  // namespace rex::gpu
+
 namespace rex::gpu::draw_state {
 
 /**
@@ -769,12 +773,21 @@ REX_GPU_XENOS_API bool IsMemExportStreamWritten(const xenos::MemExportStream& st
  * Stream constants that are not set up are skipped, as the export may not be on the control flow
  * path taken by the shader.
  *
+ * With vertex_indices, a vertex shader with memexport address steps has each stream bounded to the
+ * elements its exports can write: eA Y is followed through the steps from the vertex index range
+ * in r0.x and the float constants, rounded outward as the host may round. aL relative register
+ * writes follow the SPIR-V shaders.
+ *
  * @param shader Shader with analyzed ucode.
- * @param ranges_out Receives the ranges, extended in place when the base address repeats, with the
- *                   bases masked to physical memory.
+ * @param ranges_out Receives the ranges with the bases masked to physical memory. A bounded range
+ *                   is merged with the ranges it overlaps or touches, others are extended in place
+ *                   when the base address repeats.
+ * @param vertex_indices The vertex indices the host vertex shader starts with in r0.x, or null to
+ *                       add whole streams.
  */
 REX_GPU_XENOS_API void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
-                                          std::vector<MemExportRange>& ranges_out);
+                                          std::vector<MemExportRange>& ranges_out,
+                                          const VertexIndexRange* vertex_indices = nullptr);
 
 /**
  * Whether AddMemExportRanges sees every stream the host shader may write through. The host checks
