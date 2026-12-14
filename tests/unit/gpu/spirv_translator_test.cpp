@@ -3721,3 +3721,33 @@ REX_TEST_CASE("A SPIR-V memexport shader translates without store support",
     }
   }
 }
+
+REX_TEST_CASE("A SPIR-V memexport vertex shader as compute skips its position export",
+              "[gpu][shader][memexport]") {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+    modification.vertex.host_vertex_shader_type =
+        rex::gpu::Shader::HostVertexShaderType::kMemExportCompute;
+  };
+  const std::vector<u32> words = rex::test::TranslateSPIRV(
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant), options);
+  u32 execution_model = UINT32_MAX;
+  u32 output_variables = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 word_count = words[i] >> 16;
+    if (!word_count) {
+      break;
+    }
+    const auto opcode = static_cast<spv::Op>(words[i] & 0xFFFFu);
+    if (opcode == spv::OpEntryPoint) {
+      execution_model = words[i + 1];
+    } else if (opcode == spv::OpVariable && words[i + 3] == spv::StorageClassOutput) {
+      ++output_variables;
+    }
+    i += word_count;
+  }
+  CHECK(execution_model == spv::ExecutionModelGLCompute);
+  CHECK(output_variables == 0);
+  CHECK(CheckPhis(words).undominated_incoming == 0);
+}

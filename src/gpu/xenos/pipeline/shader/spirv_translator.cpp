@@ -3868,6 +3868,10 @@ void SPIRVShaderTranslator::StoreResult(const InstructionResult& result, spv::Id
     } break;
     case InstructionStorageTarget::kPosition: {
       REX_ASSERT(IsVertexShader());
+      // A vertex shader as compute has no position output.
+      if (IsSPIRVComputeShader()) {
+        break;
+      }
       id_vector_inner_temp_.clear();
       id_vector_inner_temp_.push_back(builder_->makeIntConstant(kOutputPerVertexMemberPosition));
       target_pointer = builder_->createAccessChain(spv::StorageClassOutput, output_per_vertex_,
