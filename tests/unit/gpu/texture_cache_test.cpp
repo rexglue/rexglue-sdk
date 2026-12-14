@@ -1286,3 +1286,26 @@ REX_TEST_CASE_METHOD(Fixture, "Bindings pack the fixed-point conversion with fix
   CHECK(cache.GetActiveIntegerScaleBits(0) ==
         (4u | (5u << 6) | (4u << 12) | (4u << 18) | (1u << 24) | (1u << 26)));
 }
+
+REX_TEST_CASE_METHOD(Fixture, "Point snap marks the point sampled fetch constants of bindings",
+                     "[gpu][texture]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  // An integer 6_5_5 texture with the point filters of MakeTextureFetch2D, and a linear one.
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.format = rex::xenos::TextureFormat::k_6_5_5;
+  fetch.num_format = 1;
+  SetTextureFetch(registers, 0, fetch);
+  fetch.base_address = 0x00200000 >> 12;
+  fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+  SetTextureFetch(registers, 1, fetch);
+  TestTextureCache cache(registers, settings, shared);
+  cache.SetPointSnap(true);
+  cache.RequestTextures(0b11);
+  constexpr rex::u32 kScale = 4u | (4u << 5) | (5u << 10) | (5u << 15);
+  CHECK(cache.GetActiveIntegerScaleBits(0) == (kScale | (1u << 26)));
+  CHECK(cache.GetActiveIntegerScaleBits(1) == kScale);
+}

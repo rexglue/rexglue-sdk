@@ -60,6 +60,8 @@ struct SPIRVTranslateOptions {
   bool fetch_2d_as_3d = false;
   /** Converts fixed-point fetches to the console's values. */
   bool texture_fixed_guest_values = false;
+  /** Fetches point sampled normalized 2D textures at texel centers. */
+  bool texture_point_snap = false;
 };
 
 /** A translator, an analyzed shader and its translation, built once and translated many times. */
@@ -133,6 +135,7 @@ class PreparedSPIRV {
     translator.SetSubgroupVoteControlFlow(options.subgroup_vote_control_flow);
     translator.SetFetch2DAs3D(options.fetch_2d_as_3d);
     translator.SetTextureFixedGuestValues(options.texture_fixed_guest_values);
+    translator.SetTexturePointSnap(options.texture_point_snap);
   }
 
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(

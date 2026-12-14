@@ -571,6 +571,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                    instr.dimension == xenos::FetchOpDimension::k2D &&
                                    use_computed_lod && instr.attributes.use_register_gradients;
 
+    // Texel centers rather than the rounding offset, with the epsilon added back later when the
+    // fetch constant isn't point sampled.
+    bool point_snap = texture_point_snap_ && instr.IsTexelCenterSnapPossible(use_computed_lod);
+
     u32 fetch_constant_index = instr.operands[1].storage_index;
     u32 fetch_constant_word_0_index = 6 * fetch_constant_index;
 
@@ -647,26 +651,26 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
 
     f32 offset_values[3] = {};
     if (instr.opcode != xenos::ucode::FetchOpcode::kGetTextureComputedLOD) {
-      constexpr f32 kRoundingOffset = 1.5f / 1024.0f;
+      const f32 rounding_offset = point_snap ? 0.0f : kTextureCoordinateRoundingOffset;
       switch (instr.dimension) {
         case xenos::FetchOpDimension::k1D:
-          offset_values[0] = instr.attributes.offset_x + kRoundingOffset;
+          offset_values[0] = instr.attributes.offset_x + rounding_offset;
           if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights) {
             offset_values[0] -= 0.5f;
           }
           break;
         case xenos::FetchOpDimension::k2D:
-          offset_values[0] = instr.attributes.offset_x + kRoundingOffset;
-          offset_values[1] = instr.attributes.offset_y + kRoundingOffset;
+          offset_values[0] = instr.attributes.offset_x + rounding_offset;
+          offset_values[1] = instr.attributes.offset_y + rounding_offset;
           if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights) {
             offset_values[0] -= 0.5f;
             offset_values[1] -= 0.5f;
           }
           break;
         case xenos::FetchOpDimension::k3DOrStacked:
-          offset_values[0] = instr.attributes.offset_x + kRoundingOffset;
-          offset_values[1] = instr.attributes.offset_y + kRoundingOffset;
-          offset_values[2] = instr.attributes.offset_z + kRoundingOffset;
+          offset_values[0] = instr.attributes.offset_x + rounding_offset;
+          offset_values[1] = instr.attributes.offset_y + rounding_offset;
+          offset_values[2] = instr.attributes.offset_z + rounding_offset;
           if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights) {
             offset_values[0] -= 0.5f;
             offset_values[1] -= 0.5f;
@@ -674,8 +678,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           }
           break;
         case xenos::FetchOpDimension::kCube:
-          offset_values[0] = instr.attributes.offset_x + kRoundingOffset;
-          offset_values[1] = instr.attributes.offset_y + kRoundingOffset;
+          offset_values[0] = instr.attributes.offset_x + rounding_offset;
+          offset_values[1] = instr.attributes.offset_y + rounding_offset;
           if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureWeights) {
             offset_values[0] -= 0.5f;
             offset_values[1] -= 0.5f;
@@ -719,7 +723,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         case xenos::FetchOpDimension::k2D:
           // The size also gives the register gradients in texels.
           if (instr.attributes.unnormalized_coordinates || register_gradient_aniso ||
-              guest_pixel_axes || host_pixel_axes) {
+              guest_pixel_axes || host_pixel_axes || point_snap) {
             size_needed_components |= 0b0011;
           }
           break;
@@ -1786,7 +1790,83 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               spv::NoPrecision);
         };
         spv::Id integer_scale_bits_packed =
-            texture_fixed_guest_values_ ? load_integer_scale_bits() : spv::NoResult;
+            texture_fixed_guest_values_ || point_snap ? load_integer_scale_bits() : spv::NoResult;
+        if (point_snap) {
+          // The center of the texel in host texels for a point sampled fetch constant, the
+          // rounding offset otherwise, in the texels of the instruction offsets. Uniform, so
+          // branching.
+          spv::Id size_host[2] = {size[0], size[1]};
+          spv::Id size_offset[2] = {size[0], size[1]};
+          if (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) {
+            spv::Id resolution_scaled = texture_resolution_scaled;
+            if (resolution_scaled == spv::NoResult) {
+              id_vector_temp_.clear();
+              id_vector_temp_.push_back(
+                  builder_->makeIntConstant(kSystemConstantTexturesResolutionScaled));
+              resolution_scaled = builder_->createBinOp(
+                  spv::OpINotEqual, type_bool,
+                  builder_->createBinOp(
+                      spv::OpBitwiseAnd, type_uint,
+                      builder_->createLoad(
+                          builder_->createAccessChain(spv::StorageClassUniform,
+                                                      uniform_system_constants_, id_vector_temp_),
+                          spv::NoPrecision),
+                      builder_->makeUintConstant(UINT32_C(1) << fetch_constant_index)),
+                  const_uint_0_);
+            }
+            for (u32 i = 0; i < 2; ++i) {
+              u32 axis_scale = i ? draw_resolution_scale_y_ : draw_resolution_scale_x_;
+              if (axis_scale <= 1) {
+                continue;
+              }
+              size_host[i] = builder_->createTriOp(
+                  spv::OpSelect, type_float, resolution_scaled,
+                  builder_->CreateNoContractionBinOp(
+                      spv::OpFMul, type_float, size[i],
+                      builder_->makeFloatConstant(static_cast<f32>(axis_scale))),
+                  size[i]);
+              if (revert_resolution_scale_axes & (UINT32_C(1) << i)) {
+                size_offset[i] = size_host[i];
+              }
+            }
+          }
+          SPIRVBuilder::IfBuilder if_snap(
+              builder_->createBinOp(
+                  spv::OpINotEqual, type_bool,
+                  builder_->createBinOp(
+                      spv::OpBitwiseAnd, type_uint, integer_scale_bits_packed,
+                      builder_->makeUintConstant(kTextureConversionPointSampledBit)),
+                  const_uint_0_),
+              spv::SelectionControlDontFlattenMask, *builder_);
+          spv::Id coordinates_snapped[2];
+          for (u32 i = 0; i < 2; ++i) {
+            REX_ASSERT(size[i] != spv::NoResult);
+            coordinates_snapped[i] = builder_->CreateNoContractionBinOp(
+                spv::OpFDiv, type_float,
+                builder_->CreateNoContractionBinOp(
+                    spv::OpFAdd, type_float,
+                    builder_->CreateUnaryBuiltinCall(
+                        type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
+                        builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, coordinates[i],
+                                                           size_host[i])),
+                    builder_->makeFloatConstant(0.5f)),
+                size_host[i]);
+          }
+          if_snap.MakeBeginElse();
+          spv::Id coordinates_rounding_offset[2];
+          for (u32 i = 0; i < 2; ++i) {
+            coordinates_rounding_offset[i] = builder_->CreateNoContractionBinOp(
+                spv::OpFAdd, type_float, coordinates[i],
+                builder_->CreateNoContractionBinOp(
+                    spv::OpFDiv, type_float,
+                    builder_->makeFloatConstant(kTextureCoordinateRoundingOffset), size_offset[i]));
+          }
+          if_snap.MakeEndIf();
+          for (u32 i = 0; i < 2; ++i) {
+            coordinates[i] =
+                if_snap.CreateMergePhi(coordinates_snapped[i], coordinates_rounding_offset[i]);
+          }
+        }
 
         spv::ImageOperandsMask image_operands_mask =
             use_computed_lod ? spv::ImageOperandsGradMask : spv::ImageOperandsLodMask;
@@ -2535,7 +2615,13 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           }
           // Uniform early out: zero means leave the sample alone.
           spv::Id integer_scale_active = builder_->createBinOp(
-              spv::OpINotEqual, type_bool, integer_scale_bits_packed, const_uint_0_);
+              spv::OpINotEqual, type_bool,
+              texture_point_snap_
+                  ? builder_->createBinOp(
+                        spv::OpBitwiseAnd, type_uint, integer_scale_bits_packed,
+                        builder_->makeUintConstant(kTextureConversionPointSampledBit - 1))
+                  : integer_scale_bits_packed,
+              const_uint_0_);
           SPIRVBuilder::IfBuilder if_integer_scale(integer_scale_active,
                                                    spv::SelectionControlMaskNone, *builder_);
           spv::Id scaled_result[4] = {};

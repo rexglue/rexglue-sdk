@@ -406,7 +406,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Integer num_format on fixed-point textures, accessed as uint4[8] (std140). Each dword
      * packs the scale that turns normalized host samples back into guest integer values,
      * 5 bits per component: bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
-     * With SetTextureFixedGuestValues, the conversion of GetTextureFixedConversionBits.
+     * With SetTextureFixedGuestValues, the conversion of GetTextureFixedConversionBits. With
+     * SetTexturePointSnap, kTextureConversionPointSampledBit for a point sampled fetch constant.
      */
     alignas(16) u32 texture_integer_scale_bits[32];
 
@@ -583,6 +584,14 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetTextureFixedGuestValues(bool enabled) { texture_fixed_guest_values_ = enabled; }
   bool IsTextureFixedGuestValues() const { return texture_fixed_guest_values_; }
+  /**
+   * Fetches normalized 2D textures with point sampled fetch constants, by
+   * kTextureConversionPointSampledBit in texture_integer_scale_bits, at the center of the texel
+   * their coordinates fall in rather than with kTextureCoordinateRoundingOffset. Only for fetch
+   * instructions that may point sample.
+   */
+  void SetTexturePointSnap(bool enabled) { texture_point_snap_ = enabled; }
+  bool IsTexturePointSnap() const { return texture_point_snap_; }
   /** Whether SetFetch2DAs3D applies to shaders of the type on this render target path. */
   bool IsFetch2DAs3DPossible(bool is_pixel_shader) const {
     return fetch_2d_as_3d_ && (!is_pixel_shader || !edram_fragment_shader_interlock_);
@@ -1677,6 +1686,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool fetch_2d_as_3d_ = false;
   /** Set by SetTextureFixedGuestValues. */
   bool texture_fixed_guest_values_ = false;
+  /** Set by SetTexturePointSnap. */
+  bool texture_point_snap_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */
   bool alu_result_rounding_sensitive_ = false;
   spv::Id var_main_memexport_address_;

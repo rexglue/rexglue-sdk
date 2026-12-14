@@ -90,7 +90,8 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
           command_processor.GetVulkanSettings().subgroup_vote_control_flow.Get()),
       fetch_2d_as_3d_(command_processor.GetXenosSettings().texture_fetch_2d_as_3d.Get()),
       texture_fixed_guest_values_(
-          command_processor.GetXenosSettings().texture_fixed_guest_values.Get()) {}
+          command_processor.GetXenosSettings().texture_fixed_guest_values.Get()),
+      texture_point_snap_(command_processor.GetXenosSettings().texture_point_snap.Get()) {}
 
 void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
   if (shader.IsUcodeAnalyzed()) {
@@ -122,6 +123,7 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
   translator->SetSubgroupVoteControlFlow(subgroup_vote_control_flow_);
   translator->SetFetch2DAs3D(fetch_2d_as_3d_);
   translator->SetTextureFixedGuestValues(texture_fixed_guest_values_);
+  translator->SetTexturePointSnap(texture_point_snap_);
   return translator;
 }
 

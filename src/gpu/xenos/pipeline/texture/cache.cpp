@@ -409,6 +409,9 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
           fixed_guest_values_ ? GetTextureFixedConversionBits(fetch, binding.swizzled_signs)
                               : GetIntegerScaleBits(fetch.format, fetch.num_format, fetch.swizzle,
                                                     binding.swizzled_signs);
+      if (point_snap_ && IsTextureFetchPointSampled(fetch)) {
+        binding.integer_scale_bits |= kTextureConversionPointSampledBit;
+      }
 
       bool key_changed = binding.key != old_key;
       bool any_sign_was_not_signed = xenos::HasNonSignedComponent(old_swizzled_signs);

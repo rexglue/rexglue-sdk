@@ -196,6 +196,7 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   using TextureCache::IsRangeScaledResolved;
   using TextureCache::LoadTextureData;
   using TextureCache::SetFixedGuestValues;
+  using TextureCache::SetPointSnap;
   using TextureCache::Texture;
   using TextureCache::TextureKey;
 

@@ -224,6 +224,10 @@ class XenosSettings : public SettingOwner {
               "results rounded to 16 fractional bits, unsigned-biased components decoded as "
               "signed offset binary, and point sampled integer results rounded. Vulkan only",
               kRequiresRestart);
+  REX_SETTING(bool, texture_point_snap, false,
+              "Fetch point sampled normalized 2D textures at the center of the texel the "
+              "coordinates fall in, instead of with a 1.5/1024 texel rounding offset. Vulkan only",
+              kRequiresRestart);
   REX_SETTING(bool, resolution_scale_mips, false,
               "With draw resolution scaling, generate the mips of a scaled texture from its base "
               "where the title did not resolve them, instead of loading unresolved memory");

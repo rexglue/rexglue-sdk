@@ -433,7 +433,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     TextureKey key;
     /**
      * Packed integer num_format scale, 5 bits per component (see GetIntegerScaleBits), or
-     * GetTextureFixedConversionBits with SetFixedGuestValues.
+     * GetTextureFixedConversionBits with SetFixedGuestValues. With SetPointSnap,
+     * kTextureConversionPointSampledBit for a point sampled fetch constant.
      */
     u32 integer_scale_bits;
     u32 host_swizzle;
@@ -546,6 +547,11 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * shaders translated with SPIRVShaderTranslator::SetTextureFixedGuestValues.
    */
   void SetFixedGuestValues(bool enabled) { fixed_guest_values_ = enabled; }
+  /**
+   * Sets kTextureConversionPointSampledBit for point sampled fetch constants in the bindings, for
+   * shaders translated with SPIRVShaderTranslator::SetTexturePointSnap.
+   */
+  void SetPointSnap(bool enabled) { point_snap_ = enabled; }
   bool LoadTextureData(Texture& texture);
   /**
    * Loads the base level, the mips or both from the shared memory or the scaled resolve memory.
@@ -642,6 +648,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   u32 draw_resolution_scale_y_;
   /** Set by SetFixedGuestValues. */
   bool fixed_guest_values_ = false;
+  /** Set by SetPointSnap. */
+  bool point_snap_ = false;
 
   static const LoadShaderInfo kLoadShaderInfo[kLoadShaderCount];
 
