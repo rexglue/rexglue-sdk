@@ -49,7 +49,7 @@ trim_output = false
 alpha_test = false
 alpha_test_spec_mask = 8
 loop_constant_expression = "g_Loops[{index}]"
-descriptor_table_bytes = 128
+descriptor_table_bytes = 32
 
 [vertex_constants]
 push_member = "VertexBlock"
@@ -63,7 +63,7 @@ cbuffer_register = "b3, space1"
   CHECK_FALSE(layout->alpha_test);
   CHECK(layout->alpha_test_spec_mask == 8);
   CHECK(layout->loop_constant_expression == "g_Loops[{index}]");
-  CHECK(layout->descriptor_table_bytes == 128);
+  CHECK(layout->descriptor_table_bytes == 32);
   CHECK(layout->vertex_constants.push_member == "VertexBlock");
   CHECK(layout->vertex_constants.block_name == "VertexBlockBuffer");
   CHECK(layout->vertex_constants.cbuffer_register == "b3, space1");
@@ -244,6 +244,73 @@ REX_TEST_CASE("An unknown key lists the keys the table is allowed to have",
   REQUIRE_FALSE(layout);
   CHECK(Mentions(layout.error().message, "the allowed keys are"));
   CHECK(Mentions(layout.error().message, "loop_constant_expression"));
+}
+
+REX_TEST_CASE("A shared constant table in the file replaces the reference table",
+              "[rexglue][shadergen]") {
+  auto reference = rexglue::cli::ParseShaderBindingLayout("");
+  REQUIRE(reference);
+  REQUIRE(reference->shared_constants.size() == 4);
+  CHECK(reference->shared_constants[0].name == "g_BooleansArray");
+  CHECK(reference->shared_constants[0].type == rex::xenos::SharedConstantType::kUint4);
+  CHECK(reference->shared_constants[0].offset == 256);
+  CHECK(reference->shared_constants[0].count == 2);
+  CHECK(reference->FindSharedConstant("g_AlphaTestFunction")->offset == 300);
+
+  auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
+[[shared_constant]]
+name = "g_Scale"
+type = "float3"
+offset = 260
+
+[[shared_constant]]
+name = "g_Rows"
+type = "int2"
+offset = 272
+count = 3
+)toml");
+  REQUIRE(layout);
+  REQUIRE(layout->shared_constants.size() == 2);
+  CHECK(layout->shared_constants[0].type == rex::xenos::SharedConstantType::kFloat3);
+  CHECK(layout->shared_constants[0].count == 0);
+  CHECK(layout->shared_constants[1].count == 3);
+  CHECK(layout->FindSharedConstant("g_BooleansArray") == nullptr);
+}
+
+REX_TEST_CASE("A shared constant table that cannot be laid out is an error that names the entry",
+              "[rexglue][shadergen]") {
+  struct Case {
+    const char* entries;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {"name = \"a\"\ntype = \"float\"\noffset = 256\n"
+       "[[shared_constant]]\nname = \"a\"\ntype = \"float\"\noffset = 260\n",
+       "'a' is declared twice"},
+      {"name = \"a\"\ntype = \"float4\"\noffset = 256\n"
+       "[[shared_constant]]\nname = \"b\"\ntype = \"float\"\noffset = 268\n",
+       "'b' at offset 268 overlaps 'a'"},
+      {"name = \"a\"\ntype = \"float\"\noffset = 258\n", "not a multiple of 4"},
+      {"name = \"a\"\ntype = \"float2\"\noffset = 268\n", "crosses a 16 byte row"},
+      {"name = \"a\"\ntype = \"float4\"\noffset = 264\n", "crosses a 16 byte row"},
+      {"name = \"a\"\ntype = \"float\"\noffset = 264\ncount = 2\n", "not a multiple of 16"},
+      {"name = \"a\"\ntype = \"float\"\noffset = 252\n", "overlaps the descriptor tables"},
+      {"name = \"1a\"\ntype = \"float\"\noffset = 256\n", "is not an HLSL identifier"},
+      {"name = \"a\"\ntype = \"float5\"\noffset = 256\n", "the type 'float5' is not known"},
+      {"name = \"a\"\noffset = 256\n", "'type' is required"},
+      {"name = \"a\"\ntype = \"float\"\n", "'offset' is required"},
+  };
+  for (const Case& test : cases) {
+    INFO(test.expected);
+    auto layout =
+        rexglue::cli::ParseShaderBindingLayout(std::string("[[shared_constant]]\n") + test.entries);
+    REQUIRE_FALSE(layout);
+    CHECK(Mentions(layout.error().message, test.expected));
+  }
+
+  auto tables = rexglue::cli::ParseShaderBindingLayout("descriptor_table_bytes = 128\n");
+  REQUIRE_FALSE(tables);
+  CHECK(Mentions(tables.error().message, "overlaps the descriptor tables"));
 }
 
 REX_TEST_CASE("A compare fetch rule is read with its sampler and function",

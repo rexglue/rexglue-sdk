@@ -12,6 +12,7 @@ add_library(
   command/dxc_tool.cpp
   command/run_process.cpp
   command/shadergen_cache.cpp
+  command/shadergen_shared.cpp
   command/manifest_shaders.cpp
 )
 target_include_directories(

@@ -30,6 +30,7 @@
 #include "rexglue/command/shadergen_build.h"
 #include "rexglue/command/shadergen_cache.h"
 #include "rexglue/command/shadergen_layout.h"
+#include "rexglue/command/shadergen_shared.h"
 #include "temp_folder.h"
 #include "xenos/shader/hlsl_translator.h"
 #include "xenos/shader/shader_container.h"
@@ -564,6 +565,9 @@ REX_TEST_CASE(
   rex::test::WriteText(run.folder.path / rex::xenos::kReferenceShaderHeaderName,
                        std::string(rex::xenos::GetReferenceShaderHeader()));
   const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  auto shared = rexglue::cli::RenderSharedConstantsShader(layout);
+  REQUIRE(shared);
+  rex::test::WriteText(run.folder.path / rex::xenos::kSharedConstantsShaderName, *shared);
   struct Stage {
     const char* name;
     ShaderContainerType type;

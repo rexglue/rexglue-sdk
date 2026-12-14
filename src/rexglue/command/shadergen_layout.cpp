@@ -36,11 +36,13 @@ using rex::u64;
 using rex::u8;
 using rex::xenos::CompareFetchRule;
 using rex::xenos::CompileArguments;
+using rex::xenos::GetSharedConstantTypeName;
 using rex::xenos::InterpolatorSignature;
 using rex::xenos::LiteralRule;
 using rex::xenos::LiteralRuleStage;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderUsage;
+using rex::xenos::SharedConstant;
 using rex::xenos::StageConstantBlock;
 using rex::xenos::VertexInputBinding;
 using rex::xenos::VertexInputOverride;
@@ -89,6 +91,19 @@ const SubKeys& GetVertexInputKeys() {
        {"value", "index"}},
       {"spec_mask",
        "The specialization mask bits a shader reads when it reads this input, or 0 for none."},
+  };
+  return kKeys;
+}
+
+const SubKeys& GetSharedConstantKeys() {
+  static const SubKeys kKeys = {
+      {"name",
+       "The HLSL identifier of the value, which is also the member name in the C++ header."},
+      {"type",
+       "float, float2, float3, float4, uint, uint2, uint3, uint4, int, int2, int3 or int4. For an "
+       "array, the type of one row."},
+      {"offset", "The offset in bytes from the start of the shared block."},
+      {"count", "The number of rows of an array, each 16 bytes. Leave out for a single value."},
   };
   return kKeys;
 }
@@ -488,6 +503,46 @@ Result<void> ReadVertexInputs(const toml::table& root, ShaderBindingLayout& layo
   return {};
 }
 
+Result<void> ReadSharedConstants(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::array* array = nullptr;
+  REX_TRY_VOID(GetTableArray(root, "shared_constant", array));
+  if (!array) {
+    return {};
+  }
+  layout.shared_constants.clear();
+  for (size_t i = 0; i < array->size(); ++i) {
+    const toml::table* table = array->get(i)->as_table();
+    const std::string context = std::format("[[shared_constant]] number {}: ", i + 1);
+    if (!table) {
+      return Fail(std::format("{}it must be a table", context));
+    }
+    REX_TRY_VOID(CheckKeys(*table, context, GetSharedConstantKeys()));
+    SharedConstant constant;
+    std::string type_text;
+    REX_TRY_VOID(ReadString(*table, "name", context, constant.name));
+    REX_TRY_VOID(ReadString(*table, "type", context, type_text));
+    REX_TRY_VOID(ReadU32(*table, "offset", context, constant.offset));
+    REX_TRY_VOID(ReadU32(*table, "count", context, constant.count));
+    if (constant.name.empty()) {
+      return Fail(std::format("{}'name' is required", context));
+    }
+    if (type_text.empty()) {
+      return Fail(std::format("{}'type' is required", context));
+    }
+    if (!rex::xenos::FindSharedConstantType(type_text, constant.type)) {
+      return Fail(
+          std::format("{}the type '{}' is not known; the types are float, float2, float3, "
+                      "float4, uint, uint2, uint3, uint4, int, int2, int3 and int4",
+                      context, type_text));
+    }
+    if (!table->contains("offset")) {
+      return Fail(std::format("{}'offset' is required", context));
+    }
+    layout.shared_constants.push_back(std::move(constant));
+  }
+  return {};
+}
+
 Result<void> ReadVertexInputOverrides(const toml::table& root, ShaderBindingLayout& layout) {
   const toml::array* array = nullptr;
   REX_TRY_VOID(GetTableArray(root, "vertex_input_override", array));
@@ -865,20 +920,19 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
                              "The int4 expression for a loop constant the shader does not define "
                              "as a literal. Empty refuses such a shader.",
                              &ShaderBindingLayout::loop_constant_expression, {"index"}));
-    list.push_back(BoolKey("alpha_test", "Adds the alpha test at the end of a pixel shader.",
-                           &ShaderBindingLayout::alpha_test));
+    list.push_back(BoolKey(
+        "alpha_test",
+        "Adds the alpha test at the end of a pixel shader. The test reads the shared constant "
+        "g_AlphaTestReference.",
+        &ShaderBindingLayout::alpha_test));
     list.push_back(U32Key("alpha_test_spec_mask",
                           "The specialization mask bit that turns the alpha test on.",
                           &ShaderBindingLayout::alpha_test_spec_mask));
-    list.push_back(StringKey("alpha_threshold",
-                             "The float the alpha of the first colour output is compared against.",
-                             &ShaderBindingLayout::alpha_threshold));
-    list.push_back(BoolKey("half_pixel_offset",
-                           "Adds the half pixel offset at the end of a vertex shader.",
-                           &ShaderBindingLayout::half_pixel_offset));
-    list.push_back(StringKey("half_pixel_offset_value",
-                             "The float2 the half pixel offset is read from.",
-                             &ShaderBindingLayout::half_pixel_offset_value));
+    list.push_back(BoolKey(
+        "half_pixel_offset",
+        "Adds the half pixel offset at the end of a vertex shader. The offset reads the shared "
+        "constant g_HalfPixelOffset.",
+        &ShaderBindingLayout::half_pixel_offset));
     list.push_back(
         StringKey("pixel_position_expression",
                   "The float4 expression for the register the shader header names for the pixel "
@@ -895,10 +949,6 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
         StringKey("shared_cbuffer_register",
                   "The constant buffer register and space of the shared block (Direct3D 12).",
                   &ShaderBindingLayout::shared_cbuffer_register));
-    list.push_back(StringKey(
-        "shared_constants_macro",
-        "The header macro that declares the rest of the shared constant buffer (Direct3D 12).",
-        &ShaderBindingLayout::shared_constants_macro));
     list.push_back(
         U32Key("descriptor_table_bytes",
                "The size in bytes of one table of texture or sampler indexes in the shared block.",
@@ -964,6 +1014,31 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
       }
     };
     list.push_back(std::move(interpolator));
+
+    LayoutKey shared_constant;
+    shared_constant.name = "shared_constant";
+    shared_constant.comment =
+        "The values of the shared block that follow the descriptor index tables. shadergen writes "
+        "an HLSL include and a C++ header from this table. A table here replaces the whole "
+        "reference table.";
+    shared_constant.is_table = true;
+    shared_constant.read = ReadSharedConstants;
+    shared_constant.render = [comment = shared_constant.comment](
+                                 const ShaderBindingLayout& reference, std::string& out) {
+      AddComment(out, comment);
+      bool first = true;
+      for (const SharedConstant& constant : reference.shared_constants) {
+        AddEntry(
+            out, "[[shared_constant]]", GetSharedConstantKeys(),
+            {Quote(constant.name), Quote(std::string(GetSharedConstantTypeName(constant.type))),
+             std::to_string(constant.offset),
+             constant.count ? std::to_string(constant.count) : std::string()},
+            first);
+        first = false;
+        out += '\n';
+      }
+    };
+    list.push_back(std::move(shared_constant));
 
     LayoutKey override_key;
     override_key.name = "vertex_input_override";
@@ -1096,6 +1171,10 @@ Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text) {
     if (auto status = key.read(root, layout); !status) {
       return Err<ShaderBindingLayout>(status.error());
     }
+  }
+  if (auto status = rex::xenos::CheckSharedConstants(layout); !status) {
+    return Err<ShaderBindingLayout>(status.error().category,
+                                    std::format("shader layout: {}", status.error().message));
   }
   return layout;
 }

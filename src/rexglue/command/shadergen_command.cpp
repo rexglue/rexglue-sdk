@@ -23,6 +23,7 @@
 #include "shadergen_build.h"
 #include "shadergen_cache.h"
 #include "shadergen_layout.h"
+#include "shadergen_shared.h"
 #include "xenos/shader/hlsl_translator.h"
 #include "xenos/shader/shader.h"
 #include "xenos/shader/shader_binding_layout.h"
@@ -768,6 +769,19 @@ void PrintHlslSummary(const HlslSummary& summary) {
           rex::ErrorCategory::kIO,
           std::format("the header cannot be written to {}", header_path.generic_string()));
     }
+    if (writes_hlsl) {
+      auto shared = RenderSharedConstantsShader(layout);
+      if (!shared) {
+        return rex::Err<void>(shared.error());
+      }
+      const fs::path shared_path =
+          hlsl_folder / std::string(rex::xenos::kSharedConstantsShaderName);
+      if (!WriteTextFile(shared_path, *shared)) {
+        return rex::Err<void>(rex::ErrorCategory::kIO,
+                              std::format("the shared constants cannot be written to {}",
+                                          shared_path.generic_string()));
+      }
+    }
     build_input.layout = layout;
   }
 
@@ -933,6 +947,10 @@ void PrintHlslSummary(const HlslSummary& summary) {
       if (!cache) {
         return rex::Err<void>(cache.error());
       }
+      auto shared_header = RenderSharedConstantsHeader(layout);
+      if (!shared_header) {
+        return rex::Err<void>(shared_header.error());
+      }
       // An object file of a target that was not built is written empty, so no stale objects stay.
       const std::pair<fs::path, std::string_view> writes[] = {
           {output / kShaderCacheDXILFileName,
@@ -940,6 +958,7 @@ void PrintHlslSummary(const HlslSummary& summary) {
           {output / kShaderCacheSPIRVFileName,
            {reinterpret_cast<const char*>(cache->spirv.data()), cache->spirv.size()}},
           {output / kShaderCacheFileName, cache->source},
+          {output / kSharedConstantsHeaderFileName, *shared_header},
       };
       for (const auto& [path, bytes] : writes) {
         if (!WriteTextFile(path, std::string(bytes))) {

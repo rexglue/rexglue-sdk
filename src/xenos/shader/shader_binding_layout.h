@@ -18,6 +18,7 @@
 #include <string_view>
 #include <vector>
 
+#include <rex/result.h>
 #include <rex/types.h>
 
 #include "xenos/shader/shader_container.h"
@@ -26,6 +27,75 @@ namespace rex::xenos {
 
 /** The file name of the reference header, which is the default header of a layout. */
 inline constexpr std::string_view kReferenceShaderHeaderName = "rexglue_shader.hlsli";
+
+/**
+ * The file name of the HLSL include that `rexglue shadergen` writes from the shared constant
+ * table. The reference header includes it.
+ */
+inline constexpr std::string_view kSharedConstantsShaderName = "shared_constants.hlsli";
+
+/** The type of one value of the shared block. */
+enum class SharedConstantType : u8 {
+  kFloat,
+  kFloat2,
+  kFloat3,
+  kFloat4,
+  kUint,
+  kUint2,
+  kUint3,
+  kUint4,
+  kInt,
+  kInt2,
+  kInt3,
+  kInt4,
+};
+
+/** One named value of the shared block, which every shader of a project reads. */
+struct SharedConstant {
+  /** The HLSL identifier of the value, which is also the member name of the C++ struct. */
+  std::string name;
+  /** The type of the value, or of one row of an array. */
+  SharedConstantType type = SharedConstantType::kFloat;
+  /** The offset in bytes from the start of the shared block. */
+  u32 offset = 0;
+  /** The number of rows of an array, each 16 bytes, or 0 for a single value. */
+  u32 count = 0;
+
+  bool operator==(const SharedConstant&) const = default;
+};
+
+/**
+ * Returns the HLSL name of a shared constant type.
+ *
+ * @param type The type.
+ * @return The name, for example "float3".
+ */
+[[nodiscard]] std::string_view GetSharedConstantTypeName(SharedConstantType type);
+
+/**
+ * Finds a shared constant type by its HLSL name.
+ *
+ * @param name The name, for example "uint4".
+ * @param type Receives the type when the name is known.
+ * @return True when the name is known.
+ */
+[[nodiscard]] bool FindSharedConstantType(std::string_view name, SharedConstantType& type);
+
+/**
+ * Returns the number of 32 bit components of a shared constant type.
+ *
+ * @param type The type.
+ * @return The component count, 1 to 4.
+ */
+[[nodiscard]] u32 GetSharedConstantWidth(SharedConstantType type);
+
+/**
+ * Returns the size in bytes a shared constant takes in the block.
+ *
+ * @param constant The constant.
+ * @return The size of the value, or count times 16 for an array.
+ */
+[[nodiscard]] u32 GetSharedConstantSize(const SharedConstant& constant);
 
 /** One vertex shader input and the host attribute that feeds it. */
 struct VertexInputBinding {
@@ -187,11 +257,6 @@ struct ShaderBindingLayout {
   /** The constant buffer register and space of the shared block (Direct3D 12). */
   std::string shared_cbuffer_register = "b2, space4";
   /**
-   * The macro that declares the rest of the shared constant buffer, after the descriptor index
-   * tables. The header defines it.
-   */
-  std::string shared_constants_macro = "DEFINE_SHARED_CONSTANTS";
-  /**
    * The size in bytes of one table of descriptor indexes in the shared block. The tables for the
    * 2D, 3D and cube textures and the table for the samplers follow each other from offset 0, each
    * with one 4 byte slot per fetch constant.
@@ -209,17 +274,19 @@ struct ShaderBindingLayout {
    */
   std::string loop_constant_expression;
 
-  /** Adds the alpha test at the end of a pixel shader. */
+  /**
+   * Adds the alpha test at the end of a pixel shader. The test reads the shared constant
+   * `g_AlphaTestReference`.
+   */
   bool alpha_test = true;
   /** The specialization constant mask that turns the alpha test on. */
   u32 alpha_test_spec_mask = 1u << 1;
-  /** The float the alpha test compares the alpha of the first colour output against. */
-  std::string alpha_threshold = "g_AlphaThreshold";
 
-  /** Adds the half pixel offset at the end of a vertex shader. */
+  /**
+   * Adds the half pixel offset at the end of a vertex shader. The offset reads the shared constant
+   * `g_HalfPixelOffset`.
+   */
   bool half_pixel_offset = true;
-  /** The float2 that the offset is read from. */
-  std::string half_pixel_offset_value = "g_HalfPixelOffset";
 
   /**
    * The float4 expression for the register that the shader header names for the pixel position.
@@ -227,6 +294,12 @@ struct ShaderBindingLayout {
    */
   std::string pixel_position_expression =
       "float4((iPos.xy - 0.5) * float2(iFace ? 1.0 : -1.0, 1.0), 0.0, 0.0)";
+
+  /**
+   * The values of the shared block that follow the descriptor index tables. `rexglue shadergen`
+   * writes an HLSL include and a C++ header from this table.
+   */
+  std::vector<SharedConstant> shared_constants;
 
   /** The rules that rewrite a fetch that feeds a compare, in the order they are tried. */
   std::vector<CompareFetchRule> compare_fetch;
@@ -267,8 +340,26 @@ struct ShaderBindingLayout {
   [[nodiscard]] const VertexInputBinding* FindVertexInput(u64 shader_hash, ShaderUsage usage,
                                                           u8 usage_index) const;
 
+  /**
+   * Finds a shared constant by name.
+   *
+   * @param name The HLSL identifier.
+   * @return The entry, or null when the table has none with this name.
+   */
+  [[nodiscard]] const SharedConstant* FindSharedConstant(std::string_view name) const;
+
   bool operator==(const ShaderBindingLayout&) const = default;
 };
+
+/**
+ * Checks the shared constant table of a layout. The names are distinct HLSL identifiers, every
+ * offset is a multiple of 4, a single value does not cross a 16 byte row, an array starts at a
+ * multiple of 16, no two entries overlap, and no entry reaches into the descriptor index tables.
+ *
+ * @param layout The layout.
+ * @return An error that names the entry that is wrong, or success.
+ */
+[[nodiscard]] Result<void> CheckSharedConstants(const ShaderBindingLayout& layout);
 
 /** Returns the layout that reproduces the shape of the XenosRecomp output. */
 [[nodiscard]] ShaderBindingLayout MakeReferenceLayout();

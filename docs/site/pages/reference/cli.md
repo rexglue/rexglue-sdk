@@ -336,7 +336,7 @@ rexglue shadergen hlsl <path> --output FOLDER [--layout FILE]
 | `--output FOLDER` | Writes the results to this folder. Required. |
 | `--layout FILE` | Reads the shader binding layout from this TOML file. Without it the command uses the reference layout. See [Shader Binding Layout](shader-layout.md). |
 
-The command writes one `.hlsl` file per shader, named by its hash, and the reference header `rexglue_shader.hlsli` beside them. Each file includes the header that the `header` key of the layout names. Files that are not shader containers are skipped.
+The command writes one `.hlsl` file per shader, named by its hash, and beside them the reference header `rexglue_shader.hlsli` and the [shared constants](shader-layout.md#shared-constants) file `shared_constants.hlsli`. Each file includes the header that the `header` key of the layout names. Files that are not shader containers are skipped.
 
 A shader that uses a feature the back end does not translate is refused, and the command prints one line with the hash, the path and the feature. A folder can hold one shader in several files. The command translates and writes a shader once for each hash, and the files that repeat it are skipped. When two files have the same hash and a different content, the command names both files and fails. After the run the command prints a summary with the number of files read, the number of files that repeat a shader, the number of distinct shaders written, the number refused and a count for each feature. The exit code is nonzero when a shader is refused or a file cannot be parsed or written.
 
@@ -353,12 +353,12 @@ rexglue shadergen build <path> --output FOLDER [--layout FILE] [--include-direct
 | Argument | Meaning |
 |---|---|
 | `path` | Points to a shader file, or to a folder that is searched recursively. |
-| `--output FOLDER` | Receives `shader_cache.cpp`, the C++ file of the [shader cache](#shader-cache), and its two object files. Required. |
+| `--output FOLDER` | Receives `shader_cache.cpp`, the C++ file of the [shader cache](#shader-cache), its two object files and `shared_constants.h`, the C++ header of the [shared constants](shader-layout.md#shared-constants). Required. |
 | `--layout FILE` | Reads the shader binding layout from this TOML file. Without it the command uses the reference layout. The `[compile]` tables of the layout set the profiles and the DXC arguments. See [Compile](shader-layout.md#compile). |
 | `--include-directory DIR` | A folder DXC searches for `#include` files. Repeat the option for more folders. |
 | `--target TARGET` | `dxil` or `spirv`. Repeat the option for both. Without it both are built. |
 | `--dxc-directory DIR` | The folder searched first for the `dxc` executable. |
-| `--emit-hlsl FOLDER` | Keeps the translated HLSL files, named by hash, and the reference header `rexglue_shader.hlsli` in this folder. |
+| `--emit-hlsl FOLDER` | Keeps the translated HLSL files, named by hash, the reference header `rexglue_shader.hlsli` and `shared_constants.hlsli` in this folder. |
 
 The command serves the reference header when no include directory holds a file of that name. See the [`header` key](shader-layout.md#keys).
 

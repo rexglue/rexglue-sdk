@@ -132,6 +132,10 @@ Result<std::string> HlslShaderTranslator::Translate(const xenos::ShaderContainer
       }
       return Err<std::string>(ErrorCategory::kNotImplemented, message);
     }
+    if (const std::string_view missing = translator.GetMissingSharedConstant(); !missing.empty()) {
+      return Err<std::string>(ErrorCategory::kNotImplemented,
+                              std::format("the layout has no shared constant {}", missing));
+    }
     if (collected) {
       *collected = translator.usage_;
     }
@@ -845,7 +849,7 @@ std::string HlslShaderTranslator::BuildFile() {
                       offset / 16, kComponentLetters[(offset % 16) / 4]));
     }
   }
-  add(std::format("\t{}();", layout_.shared_constants_macro));
+  add("\tREX_SHARED_CONSTANT_MEMBERS");
   add("};");
   add("#endif");
   add("");

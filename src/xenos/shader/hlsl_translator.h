@@ -40,9 +40,13 @@ namespace rex::gpu {
  * names, and the tool writes a reference header that defines all of them.
  * - `REX_FLT_MAX`, `SPEC_CONSTANT_ALPHA_TEST`, `REX_MAX_CUBE_MAP_DIRECTIONS`.
  * - On Vulkan, `g_PushConstants` with one 64 bit address member for each push member of the layout,
- *   `g_Booleans(word)`, `g_HalfPixelOffset`, `g_AlphaThreshold` and the specialization constant
- *   `g_SpecConstants`. On Direct3D 12, the macro named by `shared_constants_macro`, which declares
- * the rest of the shared constant buffer and the same names, and the function `g_SpecConstants()`.
+ *   `g_Booleans(word)` and the specialization constant `g_SpecConstants`. On Direct3D 12, the
+ *   function `g_SpecConstants()` and `g_Booleans(word)`.
+ * - The file `shared_constants.hlsli`, which `rexglue shadergen` writes from the shared constant
+ *   table of the layout. It follows the declaration of `g_PushConstants`. It defines each entry of
+ *   the table on Vulkan and the macro `REX_SHARED_CONSTANT_MEMBERS` on Direct3D 12, which the
+ *   shader places in its shared constant buffer. A vertex shader reads the entry
+ *   `g_HalfPixelOffset`, and a layout without it refuses the shader.
  * - The macro named by `bool_macro`, which tests a bool by its index in the unified file of 256
  *   bools (vertex 0 to 127, pixel 128 to 255).
  * - The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`,
@@ -100,6 +104,10 @@ class HlslShaderTranslator final : public ShaderTranslator {
     /** For each `literal_rule`, the literal components it rewrote. */
     std::vector<u32> literal_rule;
   };
+
+  /** The names of the shared constants the translator reads. */
+  static constexpr std::string_view kHalfPixelOffset = "g_HalfPixelOffset";
+  static constexpr std::string_view kAlphaTestReference = "g_AlphaTestReference";
 
   /** The most fetches one `compare_fetch` rule stores in one shader. */
   static constexpr u32 kMaxCompareTaps = 8;
@@ -269,6 +277,8 @@ class HlslShaderTranslator final : public ShaderTranslator {
 
   /** Whether the pixel shader ends with the alpha test. */
   [[nodiscard]] bool HasAlphaTest() const;
+  /** The first shared constant the shader needs that the layout lacks, or empty. */
+  [[nodiscard]] std::string_view GetMissingSharedConstant() const;
   /** The specialization mask bits the translated shader reads. */
   [[nodiscard]] u32 GetSpecMask() const;
 

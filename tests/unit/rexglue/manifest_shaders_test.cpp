@@ -19,6 +19,7 @@
 
 #include "rexglue/command/manifest_shaders.h"
 #include "rexglue/command/shadergen_cache.h"
+#include "rexglue/command/shadergen_shared.h"
 
 namespace {
 
@@ -67,6 +68,7 @@ struct Project {
       rex::test::WriteText(job.output / rexglue::cli::kShaderCacheFileName, "cache");
       rex::test::WriteText(job.output / rexglue::cli::kShaderCacheDXILFileName, "");
       rex::test::WriteText(job.output / rexglue::cli::kShaderCacheSPIRVFileName, "spirv");
+      rex::test::WriteText(job.output / rexglue::cli::kSharedConstantsHeaderFileName, "header");
       report.dxc_version = dxc_version;
       report.includes.insert(includes_to_report.begin(), includes_to_report.end());
       return {};
@@ -215,6 +217,16 @@ REX_TEST_CASE("A missing object file builds again", "[rexglue][shadergen][manife
   Project project;
   REQUIRE(project.Run());
   fs::remove(project.folder.path / "out" / rexglue::cli::kShaderCacheSPIRVFileName);
+  auto again = project.Run();
+  REQUIRE(again);
+  CHECK(again->built);
+  CHECK(project.builds == 2);
+}
+
+REX_TEST_CASE("A missing shared constants header builds again", "[rexglue][shadergen][manifest]") {
+  Project project;
+  REQUIRE(project.Run());
+  fs::remove(project.folder.path / "out" / rexglue::cli::kSharedConstantsHeaderFileName);
   auto again = project.Run();
   REQUIRE(again);
   CHECK(again->built);

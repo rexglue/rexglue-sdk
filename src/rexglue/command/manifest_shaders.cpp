@@ -17,6 +17,7 @@
 
 #include "codegen/output_stamp.h"
 #include "shadergen_cache.h"
+#include "shadergen_shared.h"
 
 namespace rexglue::cli {
 
@@ -154,7 +155,8 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
   const std::optional<Stamp> previous = LoadStamp(stamp_path);
   if (!force && previous && previous->fingerprint == fingerprint_of(previous->includes) &&
       fs::exists(cache_path, error) && fs::exists(job.output / kShaderCacheDXILFileName, error) &&
-      fs::exists(job.output / kShaderCacheSPIRVFileName, error)) {
+      fs::exists(job.output / kShaderCacheSPIRVFileName, error) &&
+      fs::exists(job.output / kSharedConstantsHeaderFileName, error)) {
     result.built = false;
     result.inputs = SortedUnique([&] {
       std::vector<fs::path> all = inputs;

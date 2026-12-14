@@ -19,6 +19,7 @@
 #include <thread>
 
 #include "dxc_tool.h"
+#include "shadergen_shared.h"
 
 namespace rexglue::cli {
 
@@ -198,6 +199,14 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
   // include directory wins.
   if (!WriteFile(header_folder / std::string(rex::xenos::kReferenceShaderHeaderName),
                  rex::xenos::GetReferenceShaderHeader())) {
+    return rex::Err<void>(rex::ErrorCategory::kIO, std::format("the header cannot be written to {}",
+                                                               header_folder.generic_string()));
+  }
+  auto shared = RenderSharedConstantsShader(input.layout);
+  if (!shared) {
+    return rex::Err<void>(shared.error());
+  }
+  if (!WriteFile(header_folder / std::string(rex::xenos::kSharedConstantsShaderName), *shared)) {
     return rex::Err<void>(rex::ErrorCategory::kIO, std::format("the header cannot be written to {}",
                                                                header_folder.generic_string()));
   }

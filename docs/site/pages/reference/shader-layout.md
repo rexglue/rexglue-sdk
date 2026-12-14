@@ -22,14 +22,11 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index in the unified file of 256 bools. Vertex bools are 0 to 127 and pixel bools 128 to 255. |
 | `spec_constants_function` | `g_SpecConstants` | The function that returns the specialization constant mask. |
 | `loop_constant_expression` | empty | The `int4` expression for a loop constant the shader does not define as a literal. `{index}` is replaced by the register index. When empty, a shader that reads such a loop constant is refused. |
-| `alpha_test` | `true` | Adds the alpha test at the end of a pixel shader. |
+| `alpha_test` | `true` | Adds the alpha test at the end of a pixel shader. The test reads `g_AlphaTestReference` from the [shared constants](#shared-constants). |
 | `alpha_test_spec_mask` | `2` | The specialization mask bit that turns the alpha test on. |
-| `alpha_threshold` | `g_AlphaThreshold` | The float the alpha of the first colour output is compared against. |
-| `half_pixel_offset` | `true` | Adds the half pixel offset at the end of a vertex shader. |
-| `half_pixel_offset_value` | `g_HalfPixelOffset` | The `float2` the offset is read from. |
+| `half_pixel_offset` | `true` | Adds the half pixel offset at the end of a vertex shader. The offset reads `g_HalfPixelOffset` from the [shared constants](#shared-constants). |
 | `pixel_position_expression` | see the reference header | The `float4` expression for the register the shader header names for the pixel position. `iPos` and `iFace` are the position and front face inputs. |
 | `shared_push_member`, `shared_block_name`, `shared_cbuffer_register` | `SharedConstants`, `SharedConstants`, `b2, space4` | Where the constants shared by both stages live, which is the push constant member on Vulkan and the block name and register on Direct3D 12. |
-| `shared_constants_macro` | `DEFINE_SHARED_CONSTANTS` | The header macro that declares the shared constant buffer on Direct3D 12. |
 | `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the shared block. |
 
 The float constants of each stage use a table of three keys:
@@ -45,6 +42,57 @@ push_member = "PixelShaderConstants"
 block_name = "PixelShaderConstants"
 cbuffer_register = "b1, space4"
 ```
+
+## Shared Constants
+
+The shared block holds the values that both stages read. It starts with four tables of texture and sampler indexes, each `descriptor_table_bytes` long. The `[[shared_constant]]` entries place the other values after the tables:
+
+```toml
+[[shared_constant]]
+name = "g_BooleansArray"
+type = "uint4"
+offset = 256
+count = 2
+
+[[shared_constant]]
+name = "g_HalfPixelOffset"
+type = "float2"
+offset = 288
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | required | The HLSL identifier of the value. The member of the C++ struct has the same name. |
+| `type` | required | A `float`, `uint` or `int` scalar, or a vector of two to four of them such as `float2` or `uint4`. For an array, the type of one row. |
+| `offset` | required | The offset in bytes from the start of the shared block. |
+| `count` | a single value | The number of rows of an array, each 16 bytes. |
+
+The reference table holds these values:
+
+| Name | Type | Offset in bytes | Rows |
+|---|---|---|---|
+| `g_BooleansArray` | `uint4` | 256 | 2 |
+| `g_HalfPixelOffset` | `float2` | 288 | single value |
+| `g_AlphaTestReference` | `float` | 296 | single value |
+| `g_AlphaTestFunction` | `uint` | 300 | single value |
+
+A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, and the command refuses it when the table lacks the value.
+
+The command refuses a table with an entry that
+
+- has a name that is not an HLSL identifier, or a name another entry has
+- starts at an offset that is not a multiple of 4
+- is a single value that crosses a 16 byte row
+- is an array at an offset that is not a multiple of 16
+- starts inside the descriptor tables, below four times `descriptor_table_bytes`
+- overlaps another entry
+
+The message gives the name of the entry.
+
+The command writes two files from the table, one for the shaders and one for the host code:
+
+- `shared_constants.hlsli`, which the reference header includes. `shadergen hlsl` writes it beside the reference header, and `shadergen build` serves it to DXC. On Vulkan it reads each value from the address in `g_PushConstants`. On Direct3D 12 it defines `REX_SHARED_CONSTANT_MEMBERS`, the members that each shader places in its shared constant buffer.
+- `shared_constants.h`, which `shadergen build` writes to its output folder. It declares the struct `rex::shader::SharedConstants` with each value at its offset, checked with `static_assert`, and a constant `k<Usage><Index>Location` with the location of each entry of the [`[[vertex_input]]`](#vertex-inputs) table, such as `kPosition0Location`. A project includes it by its path from the project folder, such as `generated/shaders/shared_constants.h`.
 
 ## Compile
 
@@ -300,9 +348,11 @@ The names a rule needs come from `shadergen info`. For every shader it prints th
 The emitted files rely on these names, and the reference header defines all of them:
 
 - `REX_FLT_MAX`, `SPEC_CONSTANT_ALPHA_TEST` and `REX_MAX_CUBE_MAP_DIRECTIONS`.
-- For Vulkan, `g_PushConstants` with one 64 bit address member for each push member, `g_Booleans(word)`, `g_HalfPixelOffset`, `g_AlphaThreshold` and the specialization constant `g_SpecConstants`.
-- For Direct3D 12, the macro named by `shared_constants_macro`, and the function `g_SpecConstants()`.
-- The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`, `g_TextureCubeDescriptorHeap` and `g_SamplerDescriptorHeap`.
+- For Vulkan, `g_PushConstants` with one 64 bit address member for each push member, declared before the header includes `shared_constants.hlsli`, and the specialization constant `g_SpecConstants`.
+- For Direct3D 12, the function `g_SpecConstants()`.
+- The values of the [shared constants](#shared-constants), through `shared_constants.hlsli`. A project header that replaces the reference header includes that file itself.
+- `g_Booleans(word)` and the macro named by `bool_macro`, `BOOL_BIT` in the reference header.
+- The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`, `g_TextureCubeDescriptorHeap` and `g_SamplerDescriptorHeap`, and the functions `getTexture2DDimensions` and `getTexture3DDimensions`.
 - `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D` and `getWeights3D`, the struct `CubeMapData` and the function `cube`.
 - `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which take an explicit LOD as their last argument, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which take a bias of the computed LOD. See [Texture LOD](#texture-lod).
 

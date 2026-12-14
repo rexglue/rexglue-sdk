@@ -305,6 +305,16 @@ bool HlslShaderTranslator::HasAlphaTest() const {
   return is_pixel_ && layout_.alpha_test && writes_colour_0;
 }
 
+std::string_view HlslShaderTranslator::GetMissingSharedConstant() const {
+  if (!is_pixel_ && layout_.half_pixel_offset && !layout_.FindSharedConstant(kHalfPixelOffset)) {
+    return kHalfPixelOffset;
+  }
+  if (HasAlphaTest() && !layout_.FindSharedConstant(kAlphaTestReference)) {
+    return kAlphaTestReference;
+  }
+  return {};
+}
+
 u32 HlslShaderTranslator::GetSpecMask() const {
   u32 mask = HasAlphaTest() ? layout_.alpha_test_spec_mask : 0;
   for (const auto& [key, use] : inputs_used_) {
@@ -322,13 +332,12 @@ std::vector<std::string> HlslShaderTranslator::GetEpilogue(u32 indent) const {
                                          layout_.spec_constants_function,
                                          layout_.alpha_test_spec_mask));
       lines.push_back(tabs + "{");
-      lines.push_back(tabs + std::format("\tclip(oC0.w - {});", layout_.alpha_threshold));
+      lines.push_back(tabs + std::format("\tclip(oC0.w - {});", kAlphaTestReference));
       lines.push_back(tabs + "}");
     }
   } else {
     if (layout_.half_pixel_offset) {
-      lines.push_back(tabs +
-                      std::format("oPos.xy += {} * oPos.w;", layout_.half_pixel_offset_value));
+      lines.push_back(tabs + std::format("oPos.xy += {} * oPos.w;", kHalfPixelOffset));
     }
   }
   return lines;

@@ -10,11 +10,19 @@
 
 #include "xenos/shader/shader_binding_layout.h"
 
+#include <algorithm>
 #include <array>
+#include <cctype>
+#include <format>
 
 namespace rex::xenos {
 
 namespace {
+
+constexpr std::array<std::string_view, 12> kSharedConstantTypes = {
+    "float", "float2", "float3", "float4", "uint", "uint2",
+    "uint3", "uint4",  "int",    "int2",   "int3", "int4",
+};
 
 struct UsageNames {
   std::string_view semantic;
@@ -61,20 +69,19 @@ struct PushConstants
 
 [[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants;
 
-#define g_Booleans(i) vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 256 + (i) * 4)
-#define g_HalfPixelOffset vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 288)
-#define g_AlphaThreshold vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 296)
+#endif
+
+#include "shared_constants.hlsli"
+
+#ifdef __spirv__
+
+#define g_Booleans(i) (g_BooleansArray((i) / 4)[(i) % 4])
 
 [[vk::constant_id(0)]] const uint g_SpecConstants = 0;
 
 #define g_SpecConstants() g_SpecConstants
 
 #else
-
-#define DEFINE_SHARED_CONSTANTS() \
-    uint4 g_BooleansArray[2] : packoffset(c16); \
-    float2 g_HalfPixelOffset : packoffset(c18.x); \
-    float g_AlphaThreshold : packoffset(c18.z);
 
 #define g_Booleans(i) (g_BooleansArray[(i) / 4][(i) % 4])
 
@@ -258,6 +265,88 @@ void GetUsageNames(ShaderUsage usage, std::string_view& semantic, std::string_vi
   stem = names.stem;
 }
 
+std::string_view GetSharedConstantTypeName(SharedConstantType type) {
+  return kSharedConstantTypes[static_cast<size_t>(type)];
+}
+
+bool FindSharedConstantType(std::string_view name, SharedConstantType& type) {
+  for (size_t i = 0; i < kSharedConstantTypes.size(); ++i) {
+    if (kSharedConstantTypes[i] == name) {
+      type = static_cast<SharedConstantType>(i);
+      return true;
+    }
+  }
+  return false;
+}
+
+u32 GetSharedConstantWidth(SharedConstantType type) {
+  const std::string_view name = GetSharedConstantTypeName(type);
+  const char last = name.back();
+  return (last >= '2' && last <= '4') ? static_cast<u32>(last - '0') : 1;
+}
+
+u32 GetSharedConstantSize(const SharedConstant& constant) {
+  return constant.count ? constant.count * 16 : GetSharedConstantWidth(constant.type) * 4;
+}
+
+const SharedConstant* ShaderBindingLayout::FindSharedConstant(std::string_view name) const {
+  for (const SharedConstant& constant : shared_constants) {
+    if (constant.name == name) {
+      return &constant;
+    }
+  }
+  return nullptr;
+}
+
+Result<void> CheckSharedConstants(const ShaderBindingLayout& layout) {
+  const auto fail = [](const std::string& message) {
+    return Err<void>(ErrorCategory::kConfig, "shared constant " + message);
+  };
+  const u64 tables_end = u64{layout.descriptor_table_bytes} * 4;
+  for (size_t i = 0; i < layout.shared_constants.size(); ++i) {
+    const SharedConstant& constant = layout.shared_constants[i];
+    const std::string& name = constant.name;
+    const bool is_identifier =
+        !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) &&
+        std::all_of(name.begin(), name.end(),
+                    [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
+    if (!is_identifier) {
+      return fail(std::format("'{}' is not an HLSL identifier", name));
+    }
+    for (size_t j = 0; j < i; ++j) {
+      if (layout.shared_constants[j].name == name) {
+        return fail(std::format("'{}' is declared twice", name));
+      }
+    }
+    if (constant.offset % 4 != 0) {
+      return fail(
+          std::format("'{}' is at offset {}, which is not a multiple of 4", name, constant.offset));
+    }
+    if (constant.count && constant.offset % 16 != 0) {
+      return fail(std::format("'{}' is an array at offset {}, which is not a multiple of 16", name,
+                              constant.offset));
+    }
+    const u32 size = GetSharedConstantSize(constant);
+    if (!constant.count && constant.offset % 16 + size > 16) {
+      return fail(std::format("'{}' at offset {} with {} bytes crosses a 16 byte row", name,
+                              constant.offset, size));
+    }
+    if (constant.offset < tables_end) {
+      return fail(std::format("'{}' at offset {} overlaps the descriptor tables, which end at {}",
+                              name, constant.offset, tables_end));
+    }
+    for (size_t j = 0; j < i; ++j) {
+      const SharedConstant& other = layout.shared_constants[j];
+      const u64 other_end = u64{other.offset} + GetSharedConstantSize(other);
+      if (constant.offset < other_end && other.offset < u64{constant.offset} + size) {
+        return fail(
+            std::format("'{}' at offset {} overlaps '{}'", name, constant.offset, other.name));
+      }
+    }
+  }
+  return {};
+}
+
 const VertexInputBinding* ShaderBindingLayout::FindVertexInput(u64 shader_hash, ShaderUsage usage,
                                                                u8 usage_index) const {
   for (const VertexInputOverride& override_entry : vertex_input_overrides) {
@@ -282,6 +371,12 @@ ShaderBindingLayout MakeReferenceLayout() {
   ShaderBindingLayout layout;
   layout.vertex_constants = {"VertexShaderConstants", "VertexShaderConstants", "b0, space4"};
   layout.pixel_constants = {"PixelShaderConstants", "PixelShaderConstants", "b1, space4"};
+  layout.shared_constants = {
+      {"g_BooleansArray", SharedConstantType::kUint4, 256, 2},
+      {"g_HalfPixelOffset", SharedConstantType::kFloat2, 288, 0},
+      {"g_AlphaTestReference", SharedConstantType::kFloat, 296, 0},
+      {"g_AlphaTestFunction", SharedConstantType::kUint, 300, 0},
+  };
 
   u32 location = 0;
   AddInput(layout, ShaderUsage::kPosition, 0, location++);

@@ -215,10 +215,9 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "REX_MAX_CUBE_MAP_DIRECTIONS",
                            "g_PushConstants",
                            "g_Booleans",
-                           "g_HalfPixelOffset",
-                           "g_AlphaThreshold",
+                           "g_BooleansArray",
+                           "shared_constants.hlsli",
                            "g_SpecConstants",
-                           "DEFINE_SHARED_CONSTANTS",
                            "BOOL_BIT",
                            "g_Texture2DDescriptorHeap",
                            "g_Texture3DDescriptorHeap",
@@ -246,7 +245,6 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
   CHECK_HAS(header, layout.vertex_constants.push_member);
   CHECK_HAS(header, layout.pixel_constants.push_member);
   CHECK_HAS(header, layout.shared_push_member);
-  CHECK_HAS(header, layout.shared_constants_macro);
   CHECK_HAS(header, layout.bool_macro);
 }
 
@@ -983,7 +981,7 @@ REX_TEST_CASE("An end that is not the last instruction finishes the shader itsel
   REQUIRE(pixel.ok);
   CHECK(InOrder(pixel.text,
                 {"if (!BOOL_BIT(1))", "{", "r2.xyzw = v;", "[branch] if (g_SpecConstants() & 0x2)",
-                 "{", "clip(oC0.w - g_AlphaThreshold);", "}", "return;", "}"}));
+                 "{", "clip(oC0.w - g_AlphaTestReference);", "}", "return;", "}"}));
 }
 
 REX_TEST_CASE("A jump backwards has no structured form and runs in the program counter loop",
@@ -1287,7 +1285,7 @@ REX_TEST_CASE("A 2D texture fetch names its descriptors and applies the offsets"
             "#define Mask_Texture2DDescriptorIndex vk::RawBufferLoad<uint>"
             "(g_PushConstants.SharedConstants + 12)");
   CHECK_HAS(emitted.text, "uint Mask_SamplerDescriptorIndex : packoffset(c12.w);");
-  CHECK_HAS(emitted.text, "DEFINE_SHARED_CONSTANTS();");
+  CHECK_HAS(emitted.text, "REX_SHARED_CONSTANT_MEMBERS");
 }
 
 REX_TEST_CASE("A 2D texture fetch passes its offset to the fetch function", "[gpu][shader][hlsl]") {
@@ -1787,7 +1785,28 @@ REX_TEST_CASE("A pixel shader writes the colour outputs of its output mask and t
   CHECK_HAS(emitted.text, "oC0.xyzw = v;");
   CHECK_HAS(emitted.text, "oDepth = v.x;");
   CHECK_HAS(emitted.text, "[branch] if (g_SpecConstants() & 0x2)");
-  CHECK_HAS(emitted.text, "clip(oC0.w - g_AlphaThreshold);");
+  CHECK_HAS(emitted.text, "clip(oC0.w - g_AlphaTestReference);");
+}
+
+REX_TEST_CASE("A layout without the shared constant a shader reads is refused",
+              "[gpu][shader][hlsl]") {
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.shared_constants.clear();
+
+  const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  CHECK_FALSE(vertex.ok);
+  CHECK_HAS(vertex.error, "the layout has no shared constant g_HalfPixelOffset");
+
+  Alu colour = VectorOp(AluVectorOpcode::kAdd, 0);
+  colour.export_data = true;
+  const Emitted pixel = Emit(One(colour), Pixel(), layout);
+  CHECK_FALSE(pixel.ok);
+  CHECK_HAS(pixel.error, "the layout has no shared constant g_AlphaTestReference");
+
+  layout.half_pixel_offset = false;
+  layout.alpha_test = false;
+  CHECK(Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout).ok);
+  CHECK(Emit(One(colour), Pixel(), layout).ok);
 }
 
 REX_TEST_CASE("The layout can turn the alpha test off", "[gpu][shader][hlsl]") {
