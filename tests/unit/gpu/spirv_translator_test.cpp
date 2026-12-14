@@ -2202,3 +2202,171 @@ REX_TEST_CASE("A memory exporting pixel shader gets the guest pixel position at 
             rex::test::SecondMemExportStream::kConstant, true)) == 2);
   CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildPixelUcode(1, 1)) == 0);
 }
+
+namespace {
+
+/** The value instructions of a SPIR-V module by result ID, to follow their operands. */
+class SPIRVValueGraph {
+ public:
+  explicit SPIRVValueGraph(const std::vector<u32>& words) : words_(words) {
+    constexpr u32 kOpName = 5;
+    constexpr u32 kOpConstant = 43;
+    for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+      const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
+      const u32 count = words[i] >> 16;
+      if (static_cast<u32>(op) == kOpName) {
+        names_[NameString(words, i + 2, i + count)] = words[i + 1];
+      } else if (static_cast<u32>(op) == kOpConstant && count == 4) {
+        constant_bits_[words[i + 2]] = words[i + 3];
+      }
+      if (FirstOperand(op) && count >= 3) {
+        definitions_.emplace(words[i + 2], i);
+      }
+    }
+  }
+
+  u32 Named(const std::string& name) const {
+    const auto it = names_.find(name);
+    return it != names_.end() ? it->second : 0;
+  }
+
+  std::optional<u32> ConstantBits(u32 id) const {
+    const auto it = constant_bits_.find(id);
+    return it != constant_bits_.end() ? std::optional<u32>(it->second) : std::nullopt;
+  }
+
+  /** The results of the instructions of an opcode whose operand words pass the filter. */
+  std::set<u32> Results(spv::Op op, const std::function<bool(const u32* words)>& filter) const {
+    std::set<u32> results;
+    for (const auto& [id, index] : definitions_) {
+      if (static_cast<spv::Op>(words_[index] & 0xFFFF) == op && filter(&words_[index])) {
+        results.insert(id);
+      }
+    }
+    return results;
+  }
+
+  /** The OpBitFieldSExtract or OpBitFieldUExtract results with a constant offset and count. */
+  std::set<u32> BitFieldExtracts(spv::Op op, u32 offset, u32 count) const {
+    return Results(op, [&](const u32* words) {
+      return ConstantBits(words[4]) == offset && ConstantBits(words[5]) == count;
+    });
+  }
+
+  /** Whether the value is one of the targets or computed from one. */
+  bool DependsOn(u32 id, const std::set<u32>& targets) const {
+    std::set<u32> visited;
+    std::vector<u32> pending = {id};
+    while (!pending.empty()) {
+      const u32 current = pending.back();
+      pending.pop_back();
+      if (targets.contains(current)) {
+        return true;
+      }
+      if (!visited.insert(current).second) {
+        continue;
+      }
+      const auto it = definitions_.find(current);
+      if (it == definitions_.end()) {
+        continue;
+      }
+      const size_t index = it->second;
+      const auto op = static_cast<spv::Op>(words_[index] & 0xFFFF);
+      const size_t end = index + (words_[index] >> 16);
+      const size_t first = index + FirstOperand(op);
+      // Literals follow the IDs of these.
+      size_t last = end;
+      if (op == spv::OpLoad || op == spv::OpCompositeExtract) {
+        last = first + 1;
+      } else if (op == spv::OpVectorShuffle) {
+        last = first + 2;
+      }
+      for (size_t i = first; i < last; ++i) {
+        pending.push_back(words_[i]);
+      }
+    }
+    return false;
+  }
+
+ private:
+  /** The word of the first ID operand of a value instruction, 0 for an unfollowed opcode. */
+  static u32 FirstOperand(spv::Op op) {
+    switch (op) {
+      case spv::OpExtInst:
+        return 5;
+      case spv::OpLoad:
+      case spv::OpAccessChain:
+      case spv::OpCompositeConstruct:
+      case spv::OpCompositeExtract:
+      case spv::OpVectorShuffle:
+      case spv::OpConvertUToF:
+      case spv::OpConvertSToF:
+      case spv::OpBitcast:
+      case spv::OpFNegate:
+      case spv::OpIAdd:
+      case spv::OpISub:
+      case spv::OpFAdd:
+      case spv::OpFSub:
+      case spv::OpFMul:
+      case spv::OpFDiv:
+      case spv::OpVectorTimesScalar:
+      case spv::OpSelect:
+      case spv::OpShiftLeftLogical:
+      case spv::OpShiftRightLogical:
+      case spv::OpBitwiseAnd:
+      case spv::OpBitFieldSExtract:
+      case spv::OpBitFieldUExtract:
+      case spv::OpPhi:
+        return 3;
+      default:
+        return 0;
+    }
+  }
+
+  const std::vector<u32>& words_;
+  std::unordered_map<u32, size_t> definitions_;
+  std::unordered_map<std::string, u32> names_;
+  std::unordered_map<u32, u32> constant_bits_;
+};
+
+/** The gradient operands of every OpImageSampleExplicitLod with only the Grad operands. */
+std::vector<std::pair<u32, u32>> SampleGradients(const std::vector<u32>& words) {
+  std::vector<std::pair<u32, u32>> gradients;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpImageSampleExplicitLod &&
+        (words[i] >> 16) == 8 && words[i + 5] == static_cast<u32>(spv::ImageOperandsGradMask)) {
+      gradients.emplace_back(words[i + 6], words[i + 7]);
+    }
+  }
+  return gradients;
+}
+
+}  // namespace
+
+REX_TEST_CASE("A 2D fetch scales each register gradient by the exponent bias of its axis",
+              "[gpu]") {
+  std::vector<u32> ucode = rex::test::BuildPixelUcode(1, 1);
+  // The tfetch is the first instruction, after one control flow pair. Bit 0 of its third word is
+  // UseRegisterGradients.
+  ucode[5] |= 1;
+  const std::vector<u32> words = rex::test::TranslateSPIRV(ucode);
+  const SPIRVValueGraph graph(words);
+  const std::set<u32> gradient_h = {graph.Named("xe_var_tfetch_gradients_h")};
+  const std::set<u32> gradient_v = {graph.Named("xe_var_tfetch_gradients_v")};
+  const std::set<u32> exp_adjust_h = graph.BitFieldExtracts(spv::OpBitFieldSExtract, 22, 5);
+  const std::set<u32> exp_adjust_v = graph.BitFieldExtracts(spv::OpBitFieldSExtract, 27, 5);
+  REQUIRE(exp_adjust_h.size() == 1);
+  REQUIRE(exp_adjust_v.size() == 1);
+  const std::vector<std::pair<u32, u32>> gradients = SampleGradients(words);
+  REQUIRE(!gradients.empty());
+  for (const auto& [x, y] : gradients) {
+    CHECK(graph.DependsOn(x, gradient_h));
+    CHECK(graph.DependsOn(x, exp_adjust_h));
+    CHECK_FALSE(graph.DependsOn(x, gradient_v));
+    CHECK_FALSE(graph.DependsOn(x, exp_adjust_v));
+    CHECK(graph.DependsOn(y, gradient_v));
+    CHECK(graph.DependsOn(y, exp_adjust_v));
+    CHECK_FALSE(graph.DependsOn(y, gradient_h));
+    CHECK_FALSE(graph.DependsOn(y, exp_adjust_h));
+  }
+}

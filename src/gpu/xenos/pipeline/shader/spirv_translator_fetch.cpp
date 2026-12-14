@@ -1425,7 +1425,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               if (instr.attributes.use_register_gradients) {
                 for (u32 i = 0; i < 2; ++i) {
                   spv::Id register_gradient_3d = builder_->createLoad(
-                      i ? var_main_tfetch_gradients_h_ : var_main_tfetch_gradients_v_,
+                      i ? var_main_tfetch_gradients_v_ : var_main_tfetch_gradients_h_,
                       spv::NoPrecision);
                   spv::Id register_gradient_x =
                       builder_->createCompositeExtract(register_gradient_3d, type_float, 0);
