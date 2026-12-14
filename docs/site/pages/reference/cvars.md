@@ -307,6 +307,7 @@ These settings exist while the Vulkan driver is initialized. Declared by `Vulkan
 | `gpu.vulkan.allow_present_mode_mailbox` | `bool` | `true` |  | Allow the mailbox present mode, which gives triple buffering. |
 | `gpu.vulkan.allow_present_mode_fifo_relaxed` | `bool` | `true` |  | Allow the FIFO relaxed present mode. |
 | `gpu.vulkan.pipeline_creation_threads` | `i32` | `-1` | requires restart | Pipeline creation threads. When -1, the driver chooses the count. -1 to 32. |
+| `gpu.vulkan.pipeline_cache_storage` | `bool` | `false` | requires restart | Keep the driver's Vulkan pipeline cache (`VkPipelineCache` data) next to the shader storage, as `<title>.<fbo or fsi>.vk.pcache`, loaded when the storage opens and written when it closes. Pipelines an earlier run created, such as those of the storage warm-up, are then created faster. The driver ignores data from another driver or device. |
 | `gpu.vulkan.async_shader_translation` | `bool` | `false` |  | Translate the shaders of a new pipeline on the pipeline creation threads instead of the draw thread. Its draws are skipped until the pipeline exists. Needs `gpu.xenos.async_shader_compilation`; draws without a pixel shader still translate on the draw thread. |
 
 #### Vulkan Readback

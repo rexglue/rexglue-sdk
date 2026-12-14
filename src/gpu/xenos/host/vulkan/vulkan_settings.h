@@ -42,6 +42,10 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(i32, pipeline_creation_threads, -1,
               "Number of pipeline creation threads for async pipeline creation, -1 for auto",
               Range{-1, 32}, kRequiresRestart);
+  REX_SETTING(bool, pipeline_cache_storage, false,
+              "Keep the driver's Vulkan pipeline cache with the shader storage, so pipelines "
+              "created in an earlier run are created faster",
+              kRequiresRestart);
   REX_SETTING(bool, async_shader_translation, false,
               "Translate the shaders of a new pipeline on the pipeline creation threads, skipping "
               "its draws until the pipeline exists. Needs gpu.xenos.async_shader_compilation");

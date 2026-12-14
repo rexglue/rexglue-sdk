@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <iterator>
 #include <memory>
 #include <set>
@@ -213,6 +214,13 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
 
   bool edram_fragment_shader_interlock =
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
+
+  if (command_processor_.GetVulkanSettings().pipeline_cache_storage.Get()) {
+    pipeline_cache_file_path_ = shader_storage_shareable_root /
+                                std::format("{:08X}.{}.vk.pcache", title_id,
+                                            edram_fragment_shader_interlock ? "fsi" : "fbo");
+    LoadPipelineCacheFile();
+  }
 
   std::vector<PipelineStoredDescription> pipeline_stored_descriptions;
   std::set<std::pair<u64, u64>> shader_translations_needed;
@@ -539,6 +547,76 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
 
 void VulkanPipelineCache::ShutdownShaderStorage() {
   storage_.Shutdown();
+  SavePipelineCacheFile();
+}
+
+void VulkanPipelineCache::LoadPipelineCacheFile() {
+  std::ifstream file(pipeline_cache_file_path_, std::ios::binary);
+  if (!file) {
+    return;
+  }
+  std::vector<char> data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  if (data.empty()) {
+    return;
+  }
+  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+  VkPipelineCacheCreateInfo pipeline_cache_create_info = {};
+  pipeline_cache_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+  pipeline_cache_create_info.initialDataSize = data.size();
+  pipeline_cache_create_info.pInitialData = data.data();
+  VkPipelineCache loaded_cache;
+  if (dfn.vkCreatePipelineCache(device, &pipeline_cache_create_info, nullptr, &loaded_cache) !=
+      VK_SUCCESS) {
+    REXGPU_WARN("VulkanPipelineCache: Failed to load the Vulkan pipeline cache from {}",
+                rex::string::PathToUTF8(pipeline_cache_file_path_));
+    return;
+  }
+  AwaitPipelineCreation();
+  if (vk_pipeline_cache_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyPipelineCache(device, vk_pipeline_cache_, nullptr);
+  }
+  vk_pipeline_cache_ = loaded_cache;
+  REXGPU_INFO("Loaded {} bytes of Vulkan pipeline cache from {}", data.size(),
+              rex::string::PathToUTF8(pipeline_cache_file_path_));
+}
+
+void VulkanPipelineCache::SavePipelineCacheFile() {
+  if (pipeline_cache_file_path_.empty() || vk_pipeline_cache_ == VK_NULL_HANDLE) {
+    pipeline_cache_file_path_.clear();
+    return;
+  }
+  const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+  size_t data_size = 0;
+  std::vector<char> data;
+  if (dfn.vkGetPipelineCacheData(device, vk_pipeline_cache_, &data_size, nullptr) == VK_SUCCESS &&
+      data_size) {
+    data.resize(data_size);
+    if (dfn.vkGetPipelineCacheData(device, vk_pipeline_cache_, &data_size, data.data()) !=
+        VK_SUCCESS) {
+      data.clear();
+    }
+    data.resize(std::min(data.size(), data_size));
+  }
+  if (!data.empty()) {
+    // Written aside first, so a run ending midway keeps the previous file.
+    std::filesystem::path temp_path = pipeline_cache_file_path_;
+    temp_path += ".tmp";
+    {
+      std::ofstream file(temp_path, std::ios::binary | std::ios::trunc);
+      file.write(data.data(), static_cast<std::streamsize>(data.size()));
+    }
+    std::error_code rename_ec;
+    std::filesystem::rename(temp_path, pipeline_cache_file_path_, rename_ec);
+    if (rename_ec) {
+      REXGPU_WARN("VulkanPipelineCache: Failed to save the Vulkan pipeline cache to {}: {}",
+                  rex::string::PathToUTF8(pipeline_cache_file_path_), rename_ec.message());
+    }
+  }
+  pipeline_cache_file_path_.clear();
 }
 
 void VulkanPipelineCache::EndSubmission() {
