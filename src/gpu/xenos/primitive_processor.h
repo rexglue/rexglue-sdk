@@ -51,6 +51,8 @@ namespace rex::gpu {
  * - Quads are not reproducible with line lists with adjacency without geometry shaders on some
  *   Vulkan implementations and are hard to debug in PIX due to "catastrophic failures", so they
  *   convert to triangle lists.
+ * - Quad strips and polygons, drawn only with convert_quad_strips_and_polygons, convert to
+ *   triangle lists, polygons as triangle fans.
  * - Vulkan requires a 0xFFFF primitive restart index for 16 bit indices and 0xFFFFFFFF for 32 bit.
  *   Direct3D 12 allows 0xFFFF for 32 bit, which is of no use as guest indices are usually big
  *   endian. The guest uses only the low 24 bits of the vertex index, so the upper 8 bits are masked
@@ -178,6 +180,8 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
    *   primitive, adding a vertex, so the absolute limit is UINT16_MAX + 1, or 0x10000.
    * - Quad lists to triangle lists process vertices in groups of four, each converted to six
    *   vertices, so the limit is 1.5 * 0xFFFC, or 0x17FFA.
+   * - Quad strips to triangle lists convert every two vertices from the third to six, so the limit
+   *   is 6 * ((UINT16_MAX - 2) / 2), or 0x2FFF4.
    *
    * The maximum vertex count is therefore set by triangle fan to list conversion. It also includes
    * padding for coalignment of the source and the destination for SIMD.
@@ -378,6 +382,37 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
   }
 
   /**
+   * Returns the index count of a quad strip as a triangle list. Quad i is (v2i, v2i+1, v2i+3,
+   * v2i+2), split as quad lists are, and a trailing odd vertex is ignored.
+   */
+  static constexpr u32 GetQuadStripTriangleListIndexCount(u32 quad_strip_index_count) {
+    return quad_strip_index_count >= 4 ? (quad_strip_index_count - 2) / 2 * 6 : 0;
+  }
+  template <typename Index, typename IndexTransform>
+  static void QuadStripToTriangleList(Index* dest, const Index* source, u32 source_index_count,
+                                      const IndexTransform& index_transform) {
+    if (source_index_count < 4) {
+      // To match GetQuadStripTriangleListIndexCount.
+      return;
+    }
+    u32 quad_count = (source_index_count - 2) / 2;
+    Index index_0 = index_transform(source[0]);
+    Index index_1 = index_transform(source[1]);
+    for (u32 i = 0; i < quad_count; ++i) {
+      Index index_2 = index_transform(source[2 * i + 2]);
+      Index index_3 = index_transform(source[2 * i + 3]);
+      *(dest++) = index_0;
+      *(dest++) = index_1;
+      *(dest++) = index_3;
+      *(dest++) = index_0;
+      *(dest++) = index_3;
+      *(dest++) = index_2;
+      index_0 = index_2;
+      index_1 = index_3;
+    }
+  }
+
+  /**
    * Gathering the ranges first lets the same functions convert with and without reset, and keeps
    * the post conversion index count in sync if the guest changes reset indices meanwhile.
    */
@@ -437,6 +472,14 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
              ++range_it) {
           QuadListToTriangleList(dest_write_ptr, source + range_it->guest_offset,
                                  range_it->guest_index_count, index_transform);
+          dest_write_ptr += range_it->host_index_count;
+        }
+        break;
+      case xenos::PrimitiveType::kQuadStrip:
+        for (PrimitiveRangeIterator range_it = ranges_beginning; range_it != ranges_end;
+             ++range_it) {
+          QuadStripToTriangleList(dest_write_ptr, source + range_it->guest_offset,
+                                  range_it->guest_index_count, index_transform);
           dest_write_ptr += range_it->host_index_count;
         }
         break;

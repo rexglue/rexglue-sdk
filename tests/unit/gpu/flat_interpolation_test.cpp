@@ -424,10 +424,11 @@ REX_TEST_CASE("The host takes the last vertex for flat interpolators with provok
   CHECK_FALSE(ProvokingVertexLast(true, false, true));
   // Hosts without VK_EXT_provoking_vertex per pipeline keep the first vertex.
   CHECK_FALSE(ProvokingVertexLast(true, true, false));
-  // Triangle lists from fans and quads have the last guest vertex elsewhere, and expanded
-  // rectangles copy their first guest vertex to every corner.
+  // Triangle lists from fans, polygons and quads have the last guest vertex elsewhere, and
+  // expanded rectangles copy their first guest vertex to every corner.
   for (const PrimitiveType type :
-       {PrimitiveType::kTriangleFan, PrimitiveType::kQuadList, PrimitiveType::kRectangleList}) {
+       {PrimitiveType::kTriangleFan, PrimitiveType::kPolygon, PrimitiveType::kQuadList,
+        PrimitiveType::kQuadStrip, PrimitiveType::kRectangleList}) {
     CAPTURE(static_cast<u32>(type));
     CHECK_FALSE(ProvokingVertexLast(true, true, true, type));
   }

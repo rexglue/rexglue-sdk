@@ -46,6 +46,7 @@ add_executable(
   gpu/host_render_target_unorm_test.cpp
   gpu/texture_register_gradient_aniso_test.cpp
   gpu/primitive_processor_simd_test.cpp
+  gpu/primitive_conversion_test.cpp
   gpu/xenos_provider_test.cpp
   gpu/imgui_overlay_test.cpp
   gpu/xenos_base_test.cpp

@@ -74,6 +74,8 @@ class XenosSettings : public SettingOwner {
               "Force convert quad lists to triangle lists");
   REX_SETTING(bool, force_convert_triangle_fans_to_lists, false,
               "Force convert triangle fans to lists");
+  REX_SETTING(bool, convert_quad_strips_and_polygons, false,
+              "Draw quad strips and polygons as triangle lists instead of dropping them");
   REX_SETTING(i32, primitive_processor_cache_min_indices, 0,
               "Minimum indices for primitive processor cache", Range{0, 1000000});
   REX_SETTING(bool, half_pixel_offset, true, "Enable half pixel offset");

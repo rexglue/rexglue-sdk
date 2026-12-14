@@ -162,12 +162,19 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
 
   // VGT_OUTPUT_PATH_CNTL only applies in the explicit major mode, titles leave it set otherwise.
-  xenos::PrimitiveType guest_primitive_type = vgt_draw_initiator.prim_type;
-  xenos::PrimitiveType host_primitive_type = guest_primitive_type;
   bool tessellation_enabled =
       xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type) &&
       regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
           xenos::VGTOutputPath::kTessellationEnable;
+  const bool convert_quad_strips_and_polygons = settings_.convert_quad_strips_and_polygons.Get();
+  // The type the guest indices are processed as.
+  xenos::PrimitiveType guest_primitive_type = vgt_draw_initiator.prim_type;
+  if (!tessellation_enabled && convert_quad_strips_and_polygons &&
+      guest_primitive_type == xenos::PrimitiveType::kPolygon) {
+    // A convex polygon, drawn as a fan.
+    guest_primitive_type = xenos::PrimitiveType::kTriangleFan;
+  }
+  xenos::PrimitiveType host_primitive_type = guest_primitive_type;
   xenos::TessellationMode tessellation_mode = regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode;
   const bool adaptive_tessellation =
       tessellation_enabled && tessellation_mode == xenos::TessellationMode::kAdaptive;
@@ -252,6 +259,12 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           host_primitive_type = xenos::PrimitiveType::kTriangleList;
         }
         break;
+      case xenos::PrimitiveType::kQuadStrip:
+        if (convert_quad_strips_and_polygons) {
+          host_primitive_type = xenos::PrimitiveType::kTriangleList;
+          break;
+        }
+        [[fallthrough]];
       default:
         REXGPU_ERROR(
             "Primitive processor: Unsupported primitive type {}. Report the "
@@ -416,6 +429,29 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           REX_ASSERT(builtin_ib_offset_quad_lists_to_triangle_lists_ != SIZE_MAX);
           cacheable.host_index_buffer_handle = builtin_ib_offset_quad_lists_to_triangle_lists_;
           break;
+        case xenos::PrimitiveType::kQuadStrip:
+          REX_ASSERT(host_primitive_type == xenos::PrimitiveType::kTriangleList);
+          cacheable.host_draw_vertex_count =
+              GetQuadStripTriangleListIndexCount(cacheable.host_draw_vertex_count);
+          if (cacheable.host_draw_vertex_count) {
+            cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
+            auto host_indices =
+                reinterpret_cast<u16*>(RequestHostConvertedIndexBufferForCurrentFrame(
+                    xenos::IndexFormat::kInt16, cacheable.host_draw_vertex_count, false, 0,
+                    cacheable.host_index_buffer_handle));
+            if (!host_indices) {
+              return false;
+            }
+            for (u32 i = 3; i < guest_draw_vertex_count; i += 2) {
+              *(host_indices++) = static_cast<u16>(i - 3);
+              *(host_indices++) = static_cast<u16>(i - 2);
+              *(host_indices++) = static_cast<u16>(i);
+              *(host_indices++) = static_cast<u16>(i - 3);
+              *(host_indices++) = static_cast<u16>(i);
+              *(host_indices++) = static_cast<u16>(i - 1);
+            }
+          }
+          break;
         default:
           REX_ASSERT_ALWAYS();
           return false;
@@ -532,6 +568,9 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
             break;
           case xenos::PrimitiveType::kQuadList:
             host_index_count_getter = GetQuadListTriangleListIndexCount;
+            break;
+          case xenos::PrimitiveType::kQuadStrip:
+            host_index_count_getter = GetQuadStripTriangleListIndexCount;
             break;
           default:
             REX_UNHANDLED_CASE(guest_primitive_type);
@@ -778,7 +817,7 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
     }
   }
 
-  result_out.guest_primitive_type = guest_primitive_type;
+  result_out.guest_primitive_type = vgt_draw_initiator.prim_type;
   result_out.host_primitive_type = host_primitive_type;
   result_out.host_vertex_shader_type = host_vertex_shader_type;
   result_out.tessellation_mode = tessellation_mode;
@@ -831,6 +870,7 @@ REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleFanToList)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleStripToList)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH(LineLoopToStrip)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadListToTriangleList)
+REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadStripToTriangleList)
 #undef REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH
 #undef REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION
 

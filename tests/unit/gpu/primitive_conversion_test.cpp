@@ -1,0 +1,309 @@
+/**
+ * @file        tests/unit/gpu/primitive_conversion_test.cpp
+ * @brief       Host indices of quad strips and polygons from the primitive processor.
+ *
+ * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <cstring>
+#include <memory>
+#include <vector>
+
+#include <rex/settings_registry.h>
+#include <rex/types.h>
+#include <rex/xenos/format.h>
+#include <rex/xenos/register.h>
+#include <rex/xenos/state.h>
+
+#include "fake_title_context.h"
+#include "gpu_test_double.h"
+#include "gpu/xenos/primitive_processor.h"
+#include "gpu/xenos/xenos_settings.h"
+#include "test_memory.h"
+
+namespace {
+
+using rex::gpu::PrimitiveProcessor;
+using rex::test::RecordingPrimitiveProcessor;
+using rex::test::UnusedSharedMemory;
+using rex::xenos::Endian;
+using rex::xenos::IndexFormat;
+using rex::xenos::PrimitiveType;
+using rex::xenos::SourceSelect;
+
+constexpr u32 kIndexBase = 0x3000;
+constexpr u32 kReset16 = 0xFFFF;
+constexpr u32 kReset32 = 0x123456;
+
+struct XenosOwner : rex::gpu::XenosSettings {
+  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
+};
+
+struct MemoryFixture {
+  MemoryFixture() { rex::test::ReleaseTestMemory(); }
+  ~MemoryFixture() { rex::test::ReleaseTestMemory(); }
+};
+
+struct Draw {
+  PrimitiveType type = PrimitiveType::kNone;
+  SourceSelect source = SourceSelect::kDMA;
+  IndexFormat format = IndexFormat::kInt16;
+  Endian endian = Endian::kNone;
+  /** Host values of DMA indices, swapped by endian in guest memory. */
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated initializers leave it out
+  std::vector<u32> indices = {};
+  /** Auto indexed vertex count. */
+  u32 count = 0;
+  bool reset = false;
+  u32 reset_index = kReset16;
+  bool convert = true;
+  bool fans_supported = false;
+  bool full_32bit_indices = true;
+};
+
+struct Outcome {
+  bool processed = false;
+  PrimitiveProcessor::ProcessingResult result{};
+  /** Host indices, sequential for auto indexed draws without an index buffer. */
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated initializers leave it out
+  std::vector<u32> indices = {};
+};
+
+std::vector<u32> ReadHostIndices(const RecordingPrimitiveProcessor& processor,
+                                 const PrimitiveProcessor::ProcessingResult& result,
+                                 const rex::kernel::GuestAddressSpace& memory) {
+  // NOLINTNEXTLINE(readability-redundant-member-init): designated initializers leave it out
+  std::vector<u32> indices = {};
+  switch (result.index_buffer_type) {
+    case PrimitiveProcessor::kNone:
+      for (u32 i = 0; i < result.host_draw_vertex_count; ++i) {
+        indices.push_back(i);
+      }
+      break;
+    case PrimitiveProcessor::kGuestDMA:
+      for (u32 i = 0; i < result.host_draw_vertex_count; ++i) {
+        if (result.host_index_format == IndexFormat::kInt16) {
+          indices.push_back(
+              rex::xenos::GPUSwap(memory.TranslatePhysical<const u16*>(result.guest_index_base)[i],
+                                  result.host_shader_index_endian));
+        } else {
+          indices.push_back(
+              rex::xenos::GPUSwap(memory.TranslatePhysical<const u32*>(result.guest_index_base)[i],
+                                  result.host_shader_index_endian));
+        }
+      }
+      break;
+    case PrimitiveProcessor::kHostConverted:
+      if (result.host_index_format == IndexFormat::kInt32) {
+        for (const u32 index : processor.ReadConvertedIndices32(result)) {
+          indices.push_back(rex::xenos::GPUSwap(index, result.host_shader_index_endian) & 0xFFFFFF);
+        }
+        break;
+      }
+      [[fallthrough]];
+    default:
+      for (const u16 index : processor.ReadIndices(result)) {
+        indices.push_back(index);
+      }
+      break;
+  }
+  return indices;
+}
+
+/** Processes each draw in order with one processor, so later draws may reuse cached indices. */
+std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conversions = nullptr) {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  rex::test::FakeTitleContext title(memory);
+  UnusedSharedMemory shared(title);
+  auto registers = std::make_unique<rex::xenos::RegisterFile>();
+  RecordingPrimitiveProcessor processor(*registers, settings, title, shared);
+  processor.allow_32bit_conversions = true;
+  REQUIRE(processor.Init(draws.front().fans_supported, draws.front().full_32bit_indices));
+
+  std::vector<Outcome> outcomes;
+  for (const Draw& draw : draws) {
+    REQUIRE(settings.convert_quad_strips_and_polygons.Set(draw.convert));
+    if (draw.format == IndexFormat::kInt16) {
+      auto* guest = memory.TranslatePhysical<u16*>(kIndexBase);
+      for (size_t i = 0; i < draw.indices.size(); ++i) {
+        guest[i] = rex::xenos::GPUSwap(static_cast<u16>(draw.indices[i]), draw.endian);
+      }
+    } else {
+      auto* guest = memory.TranslatePhysical<u32*>(kIndexBase);
+      for (size_t i = 0; i < draw.indices.size(); ++i) {
+        guest[i] = rex::xenos::GPUSwap(draw.indices[i], draw.endian);
+      }
+    }
+    const u32 count =
+        draw.source == SourceSelect::kDMA ? static_cast<u32>(draw.indices.size()) : draw.count;
+    rex::xenos::reg::VGT_DRAW_INITIATOR initiator{};
+    initiator.prim_type = draw.type;
+    initiator.source_select = draw.source;
+    initiator.major_mode = rex::xenos::MajorMode::kExplicit;
+    initiator.index_size = draw.format;
+    initiator.num_indices = count;
+    (*registers)[rex::xenos::Register::VGT_DRAW_INITIATOR] = initiator.value;
+    rex::xenos::reg::VGT_DMA_SIZE dma_size{};
+    dma_size.num_words = count;
+    dma_size.swap_mode = draw.endian;
+    (*registers)[rex::xenos::Register::VGT_DMA_SIZE] = dma_size.value;
+    (*registers)[rex::xenos::Register::VGT_DMA_BASE] = kIndexBase;
+    rex::xenos::reg::PA_SU_SC_MODE_CNTL mode{};
+    mode.multi_prim_ib_ena = draw.reset;
+    (*registers)[rex::xenos::Register::PA_SU_SC_MODE_CNTL] = mode.value;
+    rex::xenos::reg::VGT_MULTI_PRIM_IB_RESET_INDX reset{};
+    reset.reset_indx = draw.reset_index;
+    (*registers)[rex::xenos::Register::VGT_MULTI_PRIM_IB_RESET_INDX] = reset.value;
+
+    Outcome& outcome = outcomes.emplace_back();
+    outcome.processed = processor.Process(outcome.result);
+    if (outcome.processed) {
+      outcome.indices = ReadHostIndices(processor, outcome.result, memory);
+    }
+  }
+  if (conversions) {
+    *conversions = processor.Conversions();
+  }
+  return outcomes;
+}
+
+Outcome ProcessDraw(const Draw& draw) {
+  return ProcessDraws({draw}).front();
+}
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(MemoryFixture,
+                     "An auto indexed quad strip is drawn as a triangle list of its quads",
+                     "[gpu][primitive_processor]") {
+  // Quad i is (2i, 2i + 1, 2i + 3, 2i + 2), and the seventh vertex starts no quad.
+  const Outcome outcome = ProcessDraw(
+      {.type = PrimitiveType::kQuadStrip, .source = SourceSelect::kAutoIndex, .count = 7});
+  REQUIRE(outcome.processed);
+  CHECK(outcome.result.guest_primitive_type == PrimitiveType::kQuadStrip);
+  CHECK(outcome.result.host_primitive_type == PrimitiveType::kTriangleList);
+  CHECK(outcome.result.host_vertex_shader_type == rex::gpu::Shader::HostVertexShaderType::kVertex);
+  CHECK(outcome.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
+  CHECK_FALSE(outcome.result.host_primitive_reset_enabled);
+  CHECK(outcome.indices == std::vector<u32>{0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4});
+
+  // Fewer than four vertices make no quad.
+  for (const u32 count : {0u, 1u, 2u, 3u}) {
+    CAPTURE(count);
+    const Outcome empty = ProcessDraw(
+        {.type = PrimitiveType::kQuadStrip, .source = SourceSelect::kAutoIndex, .count = count});
+    REQUIRE(empty.processed);
+    CHECK(empty.result.host_draw_vertex_count == 0);
+  }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture,
+                     "A 16 bit quad strip is converted per primitive between reset indices",
+                     "[gpu][primitive_processor]") {
+  const Outcome plain =
+      ProcessDraw({.type = PrimitiveType::kQuadStrip, .indices = {10, 11, 12, 13, 14, 15}});
+  REQUIRE(plain.processed);
+  CHECK(plain.result.host_primitive_type == PrimitiveType::kTriangleList);
+  CHECK(plain.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
+  CHECK(plain.result.host_index_format == IndexFormat::kInt16);
+  CHECK(plain.indices == std::vector<u32>{10, 11, 13, 10, 13, 12, 12, 13, 15, 12, 15, 14});
+
+  // The three index strip between the resets makes no quad, and the odd tail is dropped.
+  const Outcome reset =
+      ProcessDraw({.type = PrimitiveType::kQuadStrip,
+                   .indices = {10, 11, 12, 13, kReset16, 20, 21, 22, kReset16, 30, 31, 32, 33, 34},
+                   .reset = true});
+  REQUIRE(reset.processed);
+  CHECK_FALSE(reset.result.host_primitive_reset_enabled);
+  CHECK(reset.indices == std::vector<u32>{10, 11, 13, 10, 13, 12, 30, 31, 33, 30, 33, 32});
+
+  // Without multi_prim_ib_ena, 0xFFFF is a vertex index.
+  const Outcome no_reset =
+      ProcessDraw({.type = PrimitiveType::kQuadStrip, .indices = {10, 11, 12, kReset16, 14, 15}});
+  REQUIRE(no_reset.processed);
+  CHECK(no_reset.indices ==
+        std::vector<u32>{10, 11, kReset16, 10, kReset16, 12, 12, kReset16, 15, 12, 15, 14});
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture,
+                     "A 32 bit quad strip is converted with the reset index in the low 24 bits",
+                     "[gpu][primitive_processor]") {
+  const std::vector<u32> indices = {
+      0x10000, 0x10001, 0x10002, 0x10003, 0x10004, 0x10005, 0xFF000000 | kReset32,
+      0x20000, 0x20001, 0x20002, 0x20003};
+  const std::vector<u32> want = {0x10000, 0x10001, 0x10003, 0x10000, 0x10003, 0x10002,
+                                 0x10002, 0x10003, 0x10005, 0x10002, 0x10005, 0x10004,
+                                 0x20000, 0x20001, 0x20003, 0x20000, 0x20003, 0x20002};
+  for (const bool full_32bit_indices : {true, false}) {
+    for (const Endian endian : {Endian::kNone, Endian::k8in32, Endian::k16in32}) {
+      CAPTURE(full_32bit_indices, static_cast<u32>(endian));
+      const Outcome outcome = ProcessDraw({.type = PrimitiveType::kQuadStrip,
+                                           .format = IndexFormat::kInt32,
+                                           .endian = endian,
+                                           .indices = indices,
+                                           .reset = true,
+                                           .reset_index = kReset32,
+                                           .full_32bit_indices = full_32bit_indices});
+      REQUIRE(outcome.processed);
+      CHECK(outcome.result.host_primitive_type == PrimitiveType::kTriangleList);
+      CHECK(outcome.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
+      CHECK(outcome.result.host_index_format == IndexFormat::kInt32);
+      CHECK(outcome.indices == want);
+    }
+  }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture, "A polygon is drawn as a triangle fan",
+                     "[gpu][primitive_processor]") {
+  const Outcome auto_indexed = ProcessDraw(
+      {.type = PrimitiveType::kPolygon, .source = SourceSelect::kAutoIndex, .count = 5});
+  REQUIRE(auto_indexed.processed);
+  CHECK(auto_indexed.result.guest_primitive_type == PrimitiveType::kPolygon);
+  CHECK(auto_indexed.result.host_primitive_type == PrimitiveType::kTriangleList);
+  CHECK(auto_indexed.result.index_buffer_type == PrimitiveProcessor::kHostBuiltinForAuto);
+  CHECK(auto_indexed.indices == std::vector<u32>{1, 2, 0, 2, 3, 0, 3, 4, 0});
+
+  const Outcome reset = ProcessDraw({.type = PrimitiveType::kPolygon,
+                                     .indices = {10, 11, 12, 13, kReset16, 20, 21, 22},
+                                     .reset = true});
+  REQUIRE(reset.processed);
+  CHECK(reset.result.host_primitive_type == PrimitiveType::kTriangleList);
+  CHECK(reset.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
+  CHECK_FALSE(reset.result.host_primitive_reset_enabled);
+  CHECK(reset.indices == std::vector<u32>{11, 12, 10, 12, 13, 10, 21, 22, 20});
+
+  // A host that draws fans draws the polygon as one.
+  const Outcome host_fan = ProcessDraw({.type = PrimitiveType::kPolygon,
+                                        .source = SourceSelect::kAutoIndex,
+                                        .count = 5,
+                                        .fans_supported = true});
+  REQUIRE(host_fan.processed);
+  CHECK(host_fan.result.host_primitive_type == PrimitiveType::kTriangleFan);
+  CHECK(host_fan.result.index_buffer_type == PrimitiveProcessor::kNone);
+  CHECK(host_fan.result.host_draw_vertex_count == 5);
+}
+
+#ifdef NDEBUG
+// Debug asserts on unsupported primitive types.
+REX_TEST_CASE_METHOD(
+    MemoryFixture, "Quad strips and polygons are dropped without convert_quad_strips_and_polygons",
+    "[gpu][primitive_processor]") {
+  for (const PrimitiveType type : {PrimitiveType::kQuadStrip, PrimitiveType::kPolygon}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK_FALSE(
+        ProcessDraw(
+            {.type = type, .source = SourceSelect::kAutoIndex, .count = 6, .convert = false})
+            .processed);
+    CHECK_FALSE(
+        ProcessDraw({.type = type, .indices = {0, 1, 2, 3, 4, 5}, .convert = false}).processed);
+  }
+}
+#endif
