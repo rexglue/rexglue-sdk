@@ -58,6 +58,10 @@ class XenosSettings : public SettingOwner {
               Range{128, 8192}, kRequiresRestart);
   REX_SETTING(i32, texture_cache_memory_limit_soft_lifetime, 30,
               "Soft texture cache memory limit lifetime (seconds)", Range{1, 3600});
+  REX_SETTING(bool, texture_compare_texels, false,
+              "Hash the texels of a texture that a CPU write outdates and keep the loaded texture "
+              "when they are unchanged, as after a write to other data in its pages. Ranges the "
+              "GPU wrote and scaled resolves always load. Off with zero_copy_shared_memory");
   REX_SETTING(bool, pre_mask_resolve_l2_block, true,
               "Mask scaled resolve L2 blocks to the write range before iterating");
   REX_SETTING(bool, force_convert_line_loops_to_strips, false,

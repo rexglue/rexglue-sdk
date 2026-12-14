@@ -232,6 +232,7 @@ Copies of GPU results back to guest memory, for games that read what they render
 | `gpu.xenos.texture_cache_memory_limit_soft` | `i32` | `384` | requires restart | The soft texture cache memory limit in MB. 64 to 4096. |
 | `gpu.xenos.texture_cache_memory_limit_hard` | `i32` | `768` | requires restart | The hard texture cache memory limit in MB. 128 to 8192. |
 | `gpu.xenos.texture_cache_memory_limit_soft_lifetime` | `i32` | `30` |  | How many seconds a texture may exceed the soft limit before it is removed. 1 to 3600. |
+| `gpu.xenos.texture_compare_texels` | `bool` | `false` |  | When a CPU write outdates a texture, hash its texels in guest memory and keep the loaded texture if they hash as the loaded ones. A write to a page outdates every texture over that page, also when it changes only other data there, such as the padding of small mips. The base level and the mips are compared separately, and their texels are hashed from their second load on, so the first such write after a texture is created still loads it. Ranges that hold data the GPU wrote, by a resolve or memory export, now or since the last load, and scaled resolves always load. Has no effect with `gpu.xenos.zero_copy_shared_memory`, where the GPU reads guest memory when its commands run. Both drivers. |
 | `gpu.xenos.primitive_processor_cache_min_indices` | `i32` | `0` |  | The smallest index count for which the primitive processor caches a result. 0 to 1000000. |
 
 #### Compatibility Switches

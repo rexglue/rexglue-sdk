@@ -19,6 +19,7 @@
 #include <memory>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <rex/assert.h>
@@ -222,6 +223,21 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     }
     void UpdateAndWatch(const ScopeGuard& watch_lock);
 
+    /**
+     * Returns whether the texels of the outdated base or mips can be compared with the loaded
+     * ones: loaded from guest memory before, not a scaled resolve, and with no page of the range
+     * written by the GPU now or since it was last made up to date.
+     */
+    bool IsContentComparable(const ScopeGuard& watch_lock, bool is_mips) const;
+    /**
+     * Returns whether the outdated base or mips need a load, false when their texels in guest
+     * memory hash as the loaded ones. Called once the range is requested from shared memory, with
+     * no other range requested before the load.
+     *
+     * @param comparable The result of IsContentComparable, false to always load.
+     */
+    bool PrepareContentLoad(bool is_mips, bool comparable);
+
     void WatchCallback(bool is_mip);
 
     /** Updates the last usage and moves the texture to the end of the LRU usage queue. */
@@ -276,6 +292,35 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     std::atomic<u32> outdated_mask_{0};
     SharedMemory::WatchHandle base_watch_handle_ = nullptr;
     SharedMemory::WatchHandle mips_watch_handle_ = nullptr;
+
+    /** Byte ranges of texels, as offset from the base or mip address and length. */
+    using ContentRuns = std::vector<std::pair<u32, u32>>;
+    /**
+     * Gets the blocks the load reads, none for tiled 3D data, blocks of other than a power of 2
+     * bytes, or too many runs.
+     */
+    void GetContentRuns(bool is_mips, ContentRuns& runs_out) const;
+    struct ContentState {
+      /** Built at the first comparison. */
+      ContentRuns runs;
+      bool are_runs_built = false;
+      /** Hash of the loaded texels. */
+      u64 hash = 0;
+      /** Hash of the texels being loaded, the hash once they are watched. */
+      u64 hash_pending = 0;
+      /** SharedMemory::GetGPUWriteCount when last made up to date. */
+      u64 gpu_write_count = 0;
+      bool loaded = false;
+      bool is_hash_valid = false;
+      bool is_hash_pending = false;
+    };
+    /** Updates the state of a part made up to date under the watch lock. */
+    void UpdateContent(const ScopeGuard& watch_lock, bool is_mips);
+    /**
+     * Of the base and the mips, on the thread loading textures. loaded and gpu_write_count are
+     * written under the watch lock.
+     */
+    std::array<ContentState, 2> content_;
   };
 
   /**
@@ -544,6 +589,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     Texture* texture;
     bool load_base;
     bool load_mips;
+    bool base_comparable;
+    bool mips_comparable;
   };
   struct PendingSharedMemoryRange {
     u32 start;
@@ -555,6 +602,10 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   bool CommitPreparedTextureLoad(const PendingTextureLoad& pending_load);
   /** Reports whether the binding holds an outdated texture or lacks one it needs. */
   bool IsTextureBindingOutdated(const TextureBinding& binding) const;
+  /** gpu.xenos.texture_compare_texels, off with zero copy shared memory. */
+  bool IsTexelComparisonEnabled() const {
+    return settings_.texture_compare_texels.Get() && !settings_.zero_copy_shared_memory.Get();
+  }
 
   void UpdateTexturesTotalHostMemoryUsage(u64 add, u64 subtract);
 
