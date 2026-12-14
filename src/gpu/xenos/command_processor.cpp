@@ -1025,6 +1025,24 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
       result = true;
       break;
     }
+    case PM4_WAIT_REG_EQ:
+    case PM4_WAIT_REG_GTE: {
+      if (count < 4) {
+        reader->AdvanceRead(count * sizeof(u32));
+        result = true;
+        break;
+      }
+      u32 poll_reg_addr = reader->ReadAndSwap<u32>() & 0x7FFF;
+      u32 ref = reader->ReadAndSwap<u32>();
+      u32 mask = reader->ReadAndSwap<u32>();
+      u32 wait = reader->ReadAndSwap<u32>() & 0xFFFF;
+      reader->AdvanceRead((count - 4) * sizeof(u32));
+      // WAIT_REG_MEM's equal and greater or equal functions on a register.
+      WaitForRegisterOrMemory(reader, false, poll_reg_addr, opcode == PM4_WAIT_REG_EQ ? 0x3 : 0x5,
+                              ref, mask, wait);
+      result = true;
+      break;
+    }
     case PM4_WAIT_IB_PFD_COMPLETE: {
       // Indirect buffers run synchronously, so earlier IB_PFD writes are done.
       reader->AdvanceRead(count * sizeof(u32));
