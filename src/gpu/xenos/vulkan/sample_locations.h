@@ -72,6 +72,27 @@ inline u32 GetXenosSampleLocations(const VulkanDevice::Properties& properties,
   return host_sample_count;
 }
 
+/**
+ * Writes host_sample_count (2 or 4) locations at the pixel center, for draws that clear
+ * PA_SU_SC_MODE_CNTL::msaa_enable.
+ *
+ * @return The host sample count, 0 when the device can't program them or vary them between the
+ *         pipelines of a subpass.
+ */
+inline u32 GetCenterSampleLocations(const VulkanDevice::Properties& properties,
+                                    u32 host_sample_count,
+                                    VkSampleLocationEXT (&locations_out)[4]) {
+  for (u32 i = 0; i < host_sample_count; ++i) {
+    locations_out[i].x = 0.5f;
+    locations_out[i].y = 0.5f;
+  }
+  if (!properties.variableSampleLocations ||
+      !AreSampleLocationsSupported(properties, host_sample_count, locations_out)) {
+    return 0;
+  }
+  return host_sample_count;
+}
+
 /** Sample locations info for one pixel, pointing to the locations, which must stay valid. */
 inline VkSampleLocationsInfoEXT MakeSampleLocationsInfo(const VkSampleLocationEXT* locations,
                                                         u32 host_sample_count) {

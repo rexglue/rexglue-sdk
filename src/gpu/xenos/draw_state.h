@@ -205,6 +205,16 @@ inline bool IsPerspectiveCorrectionDisabled(const xenos::RegisterFile& regs, boo
   return enabled && interpolator_mask && regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().persp_corr_dis;
 }
 
+/**
+ * Whether a draw into a multisampled render target clears PA_SU_SC_MODE_CNTL::msaa_enable, which
+ * takes every sample at the pixel center.
+ */
+inline bool AreSamplesAtPixelCenter(const xenos::RegisterFile& regs,
+                                    xenos::MSAASamples msaa_samples) {
+  return msaa_samples != xenos::MSAASamples::k1X &&
+         !regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().msaa_enable;
+}
+
 /** Host clip and cull distances are limited to 8 in total. */
 inline constexpr u32 kMaxHostClipAndCullDistances = 8;
 

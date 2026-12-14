@@ -4002,8 +4002,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   const VulkanRenderTargetCache::RenderPassKey draw_render_pass_key =
       render_target_cache_->GetLastUpdateRenderPassKey();
   const xenos::MSAASamples sample_positions_msaa =
-      render_target_cache_->GetSampleLocationsInfo(draw_render_pass_key.msaa_samples,
-                                                   draw_render_pass_key.depth_and_color_used != 0)
+      !render_target_cache_->IsDrawAtPixelCenter(regs, draw_render_pass_key) &&
+              render_target_cache_->GetSampleLocationsInfo(
+                  draw_render_pass_key.msaa_samples, draw_render_pass_key.depth_and_color_used != 0)
           ? draw_render_pass_key.msaa_samples
           : xenos::MSAASamples::k1X;
 

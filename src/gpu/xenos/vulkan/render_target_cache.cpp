@@ -988,6 +988,34 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     }
   }
 
+  // Pixel center locations for draws that clear msaa_enable, by host sample count.
+  for (u32 i = 0; i < 2; ++i) {
+    // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): set before use
+    center_sample_locations_info_[i] = {};
+  }
+  if (path_ == Path::kHostRenderTargets &&
+      command_processor_.GetVulkanSettings().center_sample_locations.Get()) {
+    if (vulkan_device->GetExtensions().ext_EXT_sample_locations) {
+      for (u32 i = 0; i < 2; ++i) {
+        const u32 host_sample_count = gpu::vulkan::GetCenterSampleLocations(
+            device_properties, i ? 4 : 2, center_sample_locations_[i]);
+        if (!host_sample_count) {
+          REXGPU_WARN(
+              "VulkanRenderTargetCache: Pixel center sample locations at {} samples are not "
+              "supported, draws without msaa_enable keep the MSAA sample locations",
+              i ? 4 : 2);
+          continue;
+        }
+        center_sample_locations_info_[i] =
+            gpu::vulkan::MakeSampleLocationsInfo(center_sample_locations_[i], host_sample_count);
+      }
+    } else {
+      REXGPU_WARN(
+          "VulkanRenderTargetCache: VK_EXT_sample_locations is not supported, draws without "
+          "msaa_enable keep the MSAA sample locations");
+    }
+  }
+
   last_update_render_pass_key_ = RenderPassKey();
   last_update_render_pass_ = VK_NULL_HANDLE;
   last_update_framebuffer_pitch_tiles_at_32bpp_ = 0;
@@ -1892,8 +1920,9 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
     image_create_info.format = GetDepthVulkanFormat(key.GetDepthFormat());
     transfer_format = image_create_info.format;
     image_create_info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-    if (GetSampleLocationsInfo(key.msaa_samples, true)) {
-      // Depth drawn at Xenos locations, which every transition of it must also use.
+    if (GetSampleLocationsInfo(key.msaa_samples, true) ||
+        AreCenterSampleLocationsUsed(key.msaa_samples, true)) {
+      // Depth drawn at Xenos locations, which its transitions also use, or at the pixel center.
       image_create_info.flags |= VK_IMAGE_CREATE_SAMPLE_LOCATIONS_COMPATIBLE_DEPTH_BIT_EXT;
     }
   } else {

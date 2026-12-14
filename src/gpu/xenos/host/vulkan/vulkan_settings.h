@@ -102,6 +102,11 @@ class VulkanSettings : public SettingOwner {
               "Rasterize 2x and 4x MSAA host render targets at the Xenos sample positions with "
               "VK_EXT_sample_locations when the device supports it",
               kInitOnly);
+  REX_SETTING(bool, center_sample_locations, false,
+              "Rasterize draws that clear PA_SU_SC_MODE_CNTL msaa_enable into 2x and 4x MSAA host "
+              "render targets with every sample at the pixel center, with "
+              "VK_EXT_sample_locations when the device supports variable sample locations",
+              kInitOnly);
   REX_SETTING(bool, dual_source_blend, false,
               "Blend a single 16-bit fixed RT0 with source factors from a second pixel shader "
               "output, undoing the divide by 32 of the -32 to 32 range, when the device supports "

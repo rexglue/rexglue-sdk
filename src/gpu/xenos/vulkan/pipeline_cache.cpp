@@ -1660,6 +1660,8 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
     description_out.rasterizer_discard = 1;
     return true;
   }
+  description_out.center_sample_locations =
+      static_cast<u32>(render_target_cache_.IsDrawAtPixelCenter(regs, render_pass_key));
   if (primitive_polygonal) {
     // A polygon mode serves both faces, the lowest type (points lowest, triangles highest) wins.
     bool cull_front = pa_su_sc_mode_cntl.cull_front;
@@ -3458,14 +3460,18 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
     multisample_state.sampleShadingEnable = VK_TRUE;
     multisample_state.minSampleShading = 1.0f;
   }
-  // Xenos sample locations for host render targets, matching the render pass and depth barriers.
+  // Xenos sample locations for host render targets, matching the render pass and depth barriers,
+  // or the pixel center for draws that clear msaa_enable.
   // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): set before use
   VkPipelineSampleLocationsStateCreateInfoEXT sample_locations_state = {};
-  const VkSampleLocationsInfoEXT* const sample_locations_info =
-      description.rasterizer_discard
-          ? nullptr
-          : render_target_cache_.GetSampleLocationsInfo(description.render_pass_key.msaa_samples,
-                                                        subpass_has_attachments);
+  const VkSampleLocationsInfoEXT* sample_locations_info = nullptr;
+  if (description.center_sample_locations) {
+    sample_locations_info =
+        render_target_cache_.GetCenterSampleLocationsInfo(multisample_state.rasterizationSamples);
+  } else if (!description.rasterizer_discard) {
+    sample_locations_info = render_target_cache_.GetSampleLocationsInfo(
+        description.render_pass_key.msaa_samples, subpass_has_attachments);
+  }
   if (sample_locations_info &&
       sample_locations_info->sampleLocationsPerPixel == multisample_state.rasterizationSamples) {
     sample_locations_state.sType =

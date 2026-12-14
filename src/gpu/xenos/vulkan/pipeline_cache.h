@@ -239,7 +239,9 @@ class VulkanPipelineCache {
     u32 depth_float24_convert : 1;
     /** Flat interpolators take the last vertex of each primitive, from VK_EXT_provoking_vertex. */
     u32 provoking_vertex_last : 1;
-    u32 padding : 17;
+    /** Every sample at the pixel center, for a clear PA_SU_SC_MODE_CNTL::msaa_enable. */
+    u32 center_sample_locations : 1;
+    u32 padding : 16;
 
     /** Filled only for the attachments present in the render pass object. */
     PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];

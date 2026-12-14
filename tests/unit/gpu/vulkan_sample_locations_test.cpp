@@ -11,6 +11,9 @@
 
 #include "rex_test.h"
 
+#include <memory>
+
+#include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
 
 #include "gpu/xenos/draw_state.h"
@@ -19,6 +22,7 @@
 namespace draw_state = rex::gpu::draw_state;
 using rex::f32;
 using rex::u32;
+using rex::gpu::vulkan::GetCenterSampleLocations;
 using rex::gpu::vulkan::GetXenosSampleLocations;
 using rex::gpu::vulkan::MakeSampleLocationsInfo;
 using rex::xenos::MSAASamples;
@@ -122,4 +126,72 @@ REX_TEST_CASE("Vulkan Xenos sample locations need device support for the exact l
   narrow.sampleLocationCoordinateRange[1] = 0.75f;
   CHECK(GetXenosSampleLocations(narrow, MSAASamples::k4X, true, locations) == 0);
   CHECK(GetXenosSampleLocations(narrow, MSAASamples::k2X, true, locations) == 2);
+}
+
+REX_TEST_CASE("Vulkan center sample locations put every host sample at the pixel center",
+              "[gpu][vulkan][sample_positions][msaa_enable]") {
+  Properties properties = SupportingProperties();
+  properties.variableSampleLocations = true;
+  for (const u32 host_sample_count : {2u, 4u}) {
+    CAPTURE(host_sample_count);
+    VkSampleLocationEXT locations[4] = {};
+    REQUIRE(GetCenterSampleLocations(properties, host_sample_count, locations) ==
+            host_sample_count);
+    for (u32 i = 0; i < host_sample_count; ++i) {
+      CAPTURE(i);
+      CHECK(locations[i].x == 0.5f);
+      CHECK(locations[i].y == 0.5f);
+    }
+    const VkSampleLocationsInfoEXT info = MakeSampleLocationsInfo(locations, host_sample_count);
+    CHECK(static_cast<u32>(info.sampleLocationsPerPixel) == host_sample_count);
+    CHECK(info.sampleLocationsCount == host_sample_count);
+  }
+}
+
+REX_TEST_CASE("Vulkan center sample locations need variable sample locations",
+              "[gpu][vulkan][sample_positions][msaa_enable]") {
+  VkSampleLocationEXT locations[4] = {};
+  // Pipelines of a subpass mix them with the MSAA locations.
+  CHECK(GetCenterSampleLocations(SupportingProperties(), 4, locations) == 0);
+  CHECK(GetCenterSampleLocations(Properties(), 4, locations) == 0);
+
+  Properties variable = SupportingProperties();
+  variable.variableSampleLocations = true;
+  Properties no_2x = variable;
+  no_2x.sampleLocationSampleCounts = VK_SAMPLE_COUNT_4_BIT;
+  CHECK(GetCenterSampleLocations(no_2x, 2, locations) == 0);
+  CHECK(GetCenterSampleLocations(no_2x, 4, locations) == 4);
+
+  // The checks of the Xenos locations apply too.
+  Properties coarse = variable;
+  coarse.sampleLocationSubPixelBits = 1;
+  CHECK(GetCenterSampleLocations(coarse, 4, locations) == 0);
+  Properties low = variable;
+  low.sampleLocationCoordinateRange[1] = 0.4375f;
+  CHECK(GetCenterSampleLocations(low, 4, locations) == 0);
+}
+
+namespace {
+
+bool SamplesAtPixelCenter(bool msaa_enable, MSAASamples msaa_samples) {
+  auto regs = std::make_unique<rex::xenos::RegisterFile>();
+  rex::xenos::reg::PA_SU_SC_MODE_CNTL mode_cntl{};
+  mode_cntl.msaa_enable = msaa_enable;
+  (*regs)[rex::xenos::reg::PA_SU_SC_MODE_CNTL::kRegisterIndex] = mode_cntl.value;
+  return draw_state::AreSamplesAtPixelCenter(*regs, msaa_samples);
+}
+
+}  // namespace
+
+REX_TEST_CASE("Draws that clear msaa_enable into MSAA targets take the pixel center",
+              "[gpu][vulkan][sample_positions][msaa_enable]") {
+  rex::xenos::reg::PA_SU_SC_MODE_CNTL mode_cntl{};
+  mode_cntl.msaa_enable = 1;
+  CHECK(mode_cntl.value == UINT32_C(1) << 15);
+  CHECK(SamplesAtPixelCenter(false, MSAASamples::k2X));
+  CHECK(SamplesAtPixelCenter(false, MSAASamples::k4X));
+  CHECK_FALSE(SamplesAtPixelCenter(true, MSAASamples::k2X));
+  CHECK_FALSE(SamplesAtPixelCenter(true, MSAASamples::k4X));
+  // A single sample is at the center either way.
+  CHECK_FALSE(SamplesAtPixelCenter(false, MSAASamples::k1X));
 }
