@@ -857,3 +857,42 @@ REX_TEST_CASE_METHOD(Fixture, "An 8-bit alias format shares the texture of the f
   CHECK(cache.BoundTexture(3) == cache.BoundTexture(2));
   CHECK(cache.BoundTexture(4) == cache.BoundTexture(2));
 }
+
+REX_TEST_CASE_METHOD(Fixture, "Integer fetch scales take each lane's width from the guest format",
+                     "[gpu]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  // k_6_5_5 stores 5, 5 and 6 bits in R, G and B.
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.format = rex::xenos::TextureFormat::k_6_5_5;
+  fetch.num_format = 1;
+  SetTextureFetch(registers, 0, fetch);
+  TestTextureCache cache(registers, settings, shared);
+  // A host format holding the guest components in reverse order.
+  cache.host_format_swizzle = REXGPU_SWIZZLE(B, G, R, A);
+
+  cache.RequestTextures(1);
+  // Bits 0:3 of each 5-bit lane are the width minus 1. W reads B, the last stored component.
+  CHECK(cache.GetActiveIntegerScaleBits(0) == (4u | (4u << 5) | (5u << 10) | (5u << 15)));
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Integer fetch scales of one-component formats cover every lane",
+                     "[gpu]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.format = rex::xenos::TextureFormat::k_16;
+  fetch.num_format = 1;
+  SetTextureFetch(registers, 0, fetch);
+  TestTextureCache cache(registers, settings, shared);
+  cache.host_format_swizzle = rex::xenos::REXGPU_SWIZZLE_RRRR;
+
+  cache.RequestTextures(1);
+  CHECK(cache.GetActiveIntegerScaleBits(0) == (15u | (15u << 5) | (15u << 10) | (15u << 15)));
+}

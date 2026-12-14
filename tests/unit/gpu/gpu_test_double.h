@@ -206,6 +206,8 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   /** False stops binding_masks from growing, for benchmarks. */
   bool record_binding_masks = true;
   bool scaled_resolve_supported = false;
+  /** The swizzle from the host format's components to the guest format's. */
+  rex::u32 host_format_swizzle = rex::xenos::REXGPU_SWIZZLE_RGBA;
   /** Calls of CreateTexture, failed ones included. */
   rex::u32 creates = 0;
   /** True makes CreateTexture fail. */
@@ -245,9 +247,7 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   bool IsScaledResolveSupportedForFormat(TextureKey) const override {
     return scaled_resolve_supported;
   }
-  rex::u32 GetHostFormatSwizzle(TextureKey) const override {
-    return rex::xenos::REXGPU_SWIZZLE_RGBA;
-  }
+  rex::u32 GetHostFormatSwizzle(TextureKey) const override { return host_format_swizzle; }
   /** The largest guest limits, so no guest texture is reduced. */
   rex::u32 GetMaxHostTextureWidthHeight(rex::xenos::DataDimension) const override {
     return rex::xenos::kTexture2DCubeMaxWidthHeight;
