@@ -3733,7 +3733,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   // Shaders left to a creation thread: the draw is skipped, so samplers and textures are not set
   // up. Not for a draw that must not be skipped.
   const bool shader_translation_deferral_allowed =
-      skip_allowed &&
+      skip_allowed && !draw_translation_deferral_blocked_ &&
       draw_state::IsAsyncPipelineCreationAllowed(*vertex_shader, pixel_shader,
                                                  GetXenosSettings().async_memexport_sync.Get());
   bool shader_translation_deferred = false;
@@ -3903,6 +3903,21 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
   }
 
+  // A skipped draw is drawn again only in a pass drawn every frame.
+  bool draw_skip_allowed = skip_allowed;
+  if (GetVulkanSettings().async_await_kept_targets.Get() &&
+      render_target_cache_->TrackLastUpdateDrawTarget(frame_current_) !=
+          PendingPipelineWait::kNone) {
+    draw_skip_allowed = false;
+    if (shader_translation_deferred) {
+      // Issued again with the shaders translated here, as a deferred draw is skipped.
+      draw_translation_deferral_blocked_ = true;
+      bool reissued = IssueDraw(prim_type, index_count, index_buffer_info, major_mode_explicit);
+      draw_translation_deferral_blocked_ = false;
+      return reissued;
+    }
+  }
+
   // The pipeline needs the render target cache render pass and translates the shaders.
   VkPipeline pipeline;
   void* pipeline_handle = nullptr;
@@ -3911,7 +3926,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
           vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
           normalized_depth_control, normalized_color_mask,
           render_target_cache_->GetLastUpdateRenderPassKey(), pipeline, pipeline_layout_provider,
-          &pipeline_handle, shader_translation_deferred, skip_allowed)) {
+          &pipeline_handle, shader_translation_deferred, draw_skip_allowed)) {
     return draw_fail("configure_pipeline");
   }
   // A memexport draw may also await its pipeline outside a query.
