@@ -191,6 +191,12 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * GetLastUpdateWindowOffsetTiles.
    */
   void SetWindowOffsetInEDRAMBase(bool enabled) { window_offset_in_edram_base_ = enabled; }
+  /**
+   * Lets updates on the host render target path keep the depth render target bound read-only
+   * under color render targets at its EDRAM base writing none of its depth bits. Set before the
+   * first update.
+   */
+  void SetAliasedDepthReadOnly(bool enabled) { aliased_depth_read_only_ = enabled; }
 
   virtual bool IsGammaFormatHostStorageSeparate() const = 0;
 
@@ -602,6 +608,12 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     /** Last using render target, a key as pixel shader interlock has no host render targets. */
     RenderTargetKey render_target;
     /**
+     * Render target holding the latest depth bits (8:31) of the range, tracked only with
+     * SetAliasedDepthReadOnly on the host render target path. Color render targets writing none
+     * of them leave it unchanged.
+     */
+    RenderTargetKey depth_bits_target;
+    /**
      * Last host depth render target of the range, tracked only when the host encodes depth
      * differently. Empty when the range is unused (render_target.IsEmpty() == true).
      */
@@ -617,6 +629,7 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
                    RenderTargetKey host_depth_render_target_float24)
         : end_tiles(end_tiles),
           render_target(render_target),
+          depth_bits_target(render_target),
           host_depth_render_target_unorm24(host_depth_render_target_unorm24),
           host_depth_render_target_float24(host_depth_render_target_float24) {}
     const RenderTargetKey& GetHostDepthRenderTarget(
@@ -644,6 +657,7 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
     bool AreOwnersSame(const OwnershipRange& other_range) const {
       return render_target == other_range.render_target &&
+             depth_bits_target == other_range.depth_bits_target &&
              host_depth_render_target_unorm24 == other_range.host_depth_render_target_unorm24 &&
              host_depth_render_target_float24 == other_range.host_depth_render_target_float24 &&
              float24_guest_precision == other_range.float24_guest_precision;
@@ -695,10 +709,23 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * @param length_tiles Tile count of the range.
    * @param transfers_append_out Receives the transfers, may be null.
    * @param resolve_clear_cutout Area excluded from transfers, may be null.
+   * @param keep_depth_bits True for a color render target writing none of the depth bits, which
+   *        leaves the depth_bits_target of the ranges unchanged.
    */
   void ChangeOwnership(RenderTargetKey dest, u32 start_tiles_base_relative, u32 length_tiles,
                        std::vector<Transfer>* transfers_append_out,
-                       const Transfer::Rectangle* resolve_clear_cutout = nullptr);
+                       const Transfer::Rectangle* resolve_clear_cutout = nullptr,
+                       bool keep_depth_bits = false);
+  /**
+   * Reports whether a depth render target holds the latest depth bits of every range in the
+   * extent, with the host precision where float24 guest precision is tracked.
+   *
+   * @param depth_target Depth render target the extent is relative to.
+   * @param start_tiles_base_relative First tile, relative to the base.
+   * @param length_tiles Tile count of the extent.
+   */
+  bool AreDepthBitsCurrent(RenderTargetKey depth_target, u32 start_tiles_base_relative,
+                           u32 length_tiles) const;
 
   /**
    * Reports whether ranges of a depth render target track float24_guest_precision, with
@@ -728,8 +755,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
                                 const Transfer::Rectangle* cutout = nullptr);
 
   /**
-   * Calls function(RenderTargetKey) for each render target of each ownership range, host depth
-   * ones included. A key owning several ranges is passed once for each of them.
+   * Calls function(RenderTargetKey) for each render target of each ownership range, depth bits
+   * and host depth ones included. A key owning several ranges is passed once for each of them.
    */
   template <typename Function>
   void ForEachEDRAMOwner(Function function) const {
@@ -737,6 +764,9 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
       const OwnershipRange& ownership_range = ownership_range_pair.second;
       if (!ownership_range.render_target.IsEmpty()) {
         function(ownership_range.render_target);
+      }
+      if (!ownership_range.depth_bits_target.IsEmpty()) {
+        function(ownership_range.depth_bits_target);
       }
       if (!ownership_range.host_depth_render_target_unorm24.IsEmpty()) {
         function(ownership_range.host_depth_render_target_unorm24);
@@ -781,6 +811,7 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   bool last_update_depth_float24_converted_ = false;
 
   bool window_offset_in_edram_base_ = false;
+  bool aliased_depth_read_only_ = false;
   i32 last_update_window_offset_tiles_ = 0;
   /**
    * PA_SC_WINDOW_OFFSET of the last interlock draw with the offset in the EDRAM bases, 0 for one

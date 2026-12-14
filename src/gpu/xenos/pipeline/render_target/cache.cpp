@@ -33,6 +33,11 @@
 
 namespace rex::gpu {
 
+namespace {
+/** The depth bits of a 32bpp depth and stencil sample, above the stencil byte. */
+constexpr u32 kDepthBitsMask = 0xFFFFFF00u;
+}  // namespace
+
 void RenderTargetCache::GetPSIColorClampsAndKeepMasks(xenos::ColorRenderTargetFormat format,
                                                       u32 write_mask, f32& clamp_rgb_low,
                                                       f32& clamp_alpha_low, f32& clamp_rgb_high,
@@ -458,6 +463,9 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   u32 guest_bases[1 + xenos::kMaxColorRenderTargets];
   u32 resource_formats[1 + xenos::kMaxColorRenderTargets];
   u32 rts_are_64bpp = 0;
+  bool depth_bits_tracked = aliased_depth_read_only_ && !interlock_barrier_only;
+  // Color render targets writing none of the depth bits of 32bpp samples.
+  u32 rts_keep_depth_bits = 0;
   if (is_rasterization_done) {
     if (normalized_depth_control.z_enable || normalized_depth_control.stencil_enable) {
       depth_and_color_rts_used_bits |= 1;
@@ -494,11 +502,49 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
         color_resource_format = GetColorResourceFormat(xenos::GetStorageColorFormat(color_format));
       }
       resource_formats[rt_bit_index] = static_cast<u32>(color_resource_format);
+      if (depth_bits_tracked && !is_64bpp) {
+        f32 clamps[4];
+        u32 keep_mask_low, keep_mask_high;
+        GetPSIColorClampsAndKeepMasks(color_format, (normalized_color_mask >> (4 * i)) & 0b1111,
+                                      clamps[0], clamps[1], clamps[2], clamps[3], keep_mask_low,
+                                      keep_mask_high);
+        if ((keep_mask_low & kDepthBitsMask) == kDepthBitsMask) {
+          rts_keep_depth_bits |= static_cast<u32>(1) << rt_bit_index;
+        }
+      }
     }
   }
 
   u32 rts_remaining;
   u32 rt_index;
+
+  // Depth tested without writes stays bound read-only under color at its base writing none of its
+  // depth bits, such as data in the stencil byte. The color owns the range.
+  bool depth_kept_read_only = false;
+  if (depth_bits_tracked && (depth_and_color_rts_used_bits & 1) &&
+      normalized_depth_control.z_enable && !normalized_depth_control.z_write_enable &&
+      !normalized_depth_control.stencil_enable) {
+    for (u32 i = 1; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
+      if (!(depth_and_color_rts_used_bits & (static_cast<u32>(1) << i)) ||
+          guest_bases[i] != guest_bases[0]) {
+        continue;
+      }
+      depth_kept_read_only = (rts_keep_depth_bits >> i) & 1;
+      if (!depth_kept_read_only) {
+        break;
+      }
+    }
+  }
+  // Depth written by the same draw replaces the depth bits of color at its base.
+  if (depth_bits_tracked && (depth_and_color_rts_used_bits & 1) &&
+      normalized_depth_control.z_write_enable) {
+    for (u32 i = 1; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
+      if ((depth_and_color_rts_used_bits & (static_cast<u32>(1) << i)) &&
+          guest_bases[i] == guest_bases[0]) {
+        rts_keep_depth_bits &= ~(static_cast<u32>(1) << i);
+      }
+    }
+  }
 
   rts_remaining = depth_and_color_rts_used_bits & ~(static_cast<u32>(1));
   while (rex::bit_scan_forward(rts_remaining, &rt_index)) {
@@ -510,7 +556,8 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     u32 rt_other_index;
     while (rex::bit_scan_forward(rts_other_remaining, &rt_other_index)) {
       rts_other_remaining &= ~(static_cast<u32>(1) << rt_other_index);
-      if (guest_bases[rt_other_index] == guest_base) {
+      if (guest_bases[rt_other_index] == guest_base &&
+          !(rt_other_index == 0 && depth_kept_read_only)) {
         depth_and_color_rts_used_bits &= ~(static_cast<u32>(1) << rt_other_index);
       }
     }
@@ -556,7 +603,8 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
 
   std::pair<u32, u32> edram_bases_sorted[1 + xenos::kMaxColorRenderTargets];
   u32 edram_bases_sorted_count = 0;
-  rts_remaining = depth_and_color_rts_used_bits;
+  // Depth kept read-only takes no range.
+  rts_remaining = depth_and_color_rts_used_bits & ~static_cast<u32>(depth_kept_read_only);
   while (rex::bit_scan_forward(rts_remaining, &rt_index)) {
     rts_remaining &= ~(static_cast<u32>(1) << rt_index);
     edram_bases_sorted[edram_bases_sorted_count++] =
@@ -662,6 +710,34 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     }
   }
 
+  if (depth_kept_read_only) {
+    // The depth must hold the latest depth bits of the range of the color at its base.
+    depth_kept_read_only = false;
+    for (u32 i = 0; i < edram_bases_sorted_count; ++i) {
+      u32 rt_bit_index = edram_bases_sorted[i].second;
+      if (guest_bases[rt_bit_index] != guest_bases[0]) {
+        continue;
+      }
+      RenderTargetKey& depth_key = rt_keys[0];
+      depth_key = rt_keys[rt_bit_index];
+      depth_key.is_depth = 1;
+      depth_key.resource_format = resource_formats[0];
+      if (AreDepthBitsCurrent(depth_key, rt_starts_tiles[i], rt_lengths_tiles[i])) {
+        rts[0] = GetOrCreateRenderTarget(depth_key);
+        if (!rts[0]) {
+          return false;
+        }
+        depth_kept_read_only = true;
+      }
+      break;
+    }
+    if (!depth_kept_read_only) {
+      depth_and_color_rts_used_bits &= ~static_cast<u32>(1);
+      // Unbinds depth accumulated from earlier draws too.
+      are_accumulated_render_targets_valid_ = false;
+    }
+  }
+
   if (interlock_barrier_only) {
     // The full barrier may clear the ownership map, so check for an overlap needing it first. A
     // different window offset in the bases than the last draw's can bring two pixels to one word
@@ -687,7 +763,8 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
     const std::pair<u32, u32>& rt_base_index = edram_bases_sorted[i];
     u32 rt_bit_index = rt_base_index.second;
     ChangeOwnership(rt_keys[rt_bit_index], rt_starts_tiles[i], rt_lengths_tiles[i],
-                    interlock_barrier_only ? nullptr : &last_update_transfers_[rt_bit_index]);
+                    interlock_barrier_only ? nullptr : &last_update_transfers_[rt_bit_index],
+                    nullptr, (rts_keep_depth_bits >> rt_bit_index) & 1);
   }
 
   if (interlock_barrier_only) {
@@ -1315,7 +1392,8 @@ bool RenderTargetCache::WouldOwnershipChangeRequireTransfers(RenderTargetKey des
 void RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_base_relative,
                                         u32 length_tiles,
                                         std::vector<Transfer>* transfers_append_out,
-                                        const Transfer::Rectangle* resolve_clear_cutout) {
+                                        const Transfer::Rectangle* resolve_clear_cutout,
+                                        bool keep_depth_bits) {
   // xenos::kEDRAMTileCount with length 0 is valid when both start and end are clamped to it.
   REX_ASSERT(start_tiles_base_relative <=
              (xenos::kEDRAMTileCount - static_cast<u32>(length_tiles != 0)));
@@ -1327,12 +1405,18 @@ void RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_ba
                                        IsHostDepthEncodingDifferent(dest.GetDepthFormat());
   bool float24_guest_precision_tracked =
       !resolve_clear_cutout && IsFloat24GuestPrecisionTracked(dest);
+  bool depth_bits_tracked = aliased_depth_read_only_ && GetPath() == Path::kHostRenderTargets;
+  bool dest_writes_depth_bits = depth_bits_tracked && (dest.is_depth || !keep_depth_bits);
+  // A range the destination already owns is claimed too if its depth bits change.
+  auto is_claim_needed = [&](const OwnershipRange& range) {
+    return !range.IsOwnedBy(dest, host_depth_encoding_different) ||
+           (dest_writes_depth_bits && range.depth_bits_target != dest);
+  };
   auto change_ownership_in_extent = [&](u32 extent_start, u32 extent_end) {
     auto it = ownership_ranges_.lower_bound(extent_start);
     if (it != ownership_ranges_.begin()) {
       auto it_pre = std::prev(it);
-      if (it_pre->second.end_tiles > extent_start &&
-          !it_pre->second.IsOwnedBy(dest, host_depth_encoding_different)) {
+      if (it_pre->second.end_tiles > extent_start && is_claim_needed(it_pre->second)) {
         ownership_ranges_.emplace(extent_start, it_pre->second);
         it_pre->second.end_tiles = extent_start;
         it = std::next(it_pre);
@@ -1342,7 +1426,7 @@ void RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_ba
       if (it->first >= extent_end) {
         break;
       }
-      if (it->second.IsOwnedBy(dest, host_depth_encoding_different)) {
+      if (!is_claim_needed(it->second)) {
         ++it;
         continue;
       }
@@ -1366,9 +1450,11 @@ void RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_ba
             }
             // Depth from anything but float24 depth, such as color, may have only the guest's
             // precision. Update keeps or drops this for the draw.
+            RenderTargetKey depth_bits_source =
+                depth_bits_tracked ? it->second.depth_bits_target : transfer_source;
             if (float24_guest_precision_tracked &&
-                !(transfer_source.is_depth &&
-                  transfer_source.GetDepthFormat() == xenos::DepthRenderTargetFormat::kD24FS8)) {
+                !(depth_bits_source.is_depth &&
+                  depth_bits_source.GetDepthFormat() == xenos::DepthRenderTargetFormat::kD24FS8)) {
               it->second.float24_guest_precision = true;
             }
             if (!transfers_append_out->empty() &&
@@ -1404,6 +1490,9 @@ void RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_ba
         }
       }
       it->second.render_target = dest;
+      if (dest_writes_depth_bits) {
+        it->second.depth_bits_target = dest;
+      }
       if (host_depth_encoding_different) {
         it->second.GetHostDepthRenderTarget(dest.GetDepthFormat()) = dest;
       }
@@ -1437,6 +1526,41 @@ void RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_ba
   if (end_tiles > xenos::kEDRAMTileCount) {
     change_ownership_in_extent(0, std::min(end_tiles & (xenos::kEDRAMTileCount - 1), start_tiles));
   }
+}
+
+bool RenderTargetCache::AreDepthBitsCurrent(RenderTargetKey depth_target,
+                                            u32 start_tiles_base_relative, u32 length_tiles) const {
+  REX_ASSERT(depth_target.is_depth);
+  REX_ASSERT(length_tiles <= xenos::kEDRAMTileCount);
+  if (!length_tiles) {
+    return false;
+  }
+  bool host_precision_needed = IsFloat24GuestPrecisionTracked(depth_target);
+  auto are_current_in_extent = [&](u32 extent_start, u32 extent_end) -> bool {
+    auto it = ownership_ranges_.lower_bound(extent_start);
+    if (it != ownership_ranges_.begin()) {
+      auto it_pre = std::prev(it);
+      if (it_pre->second.end_tiles > extent_start) {
+        it = it_pre;
+      }
+    }
+    for (; it != ownership_ranges_.end() && it->first < extent_end; ++it) {
+      if (it->second.depth_bits_target != depth_target ||
+          (host_precision_needed && it->second.float24_guest_precision)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  // start_tiles_base_relative may be in the next 11 bit period, so wrap the start tile.
+  u32 start_tiles =
+      (depth_target.base_tiles + start_tiles_base_relative) & (xenos::kEDRAMTileCount - 1);
+  u32 end_tiles = start_tiles + length_tiles;
+  if (!are_current_in_extent(start_tiles, std::min(end_tiles, xenos::kEDRAMTileCount))) {
+    return false;
+  }
+  return end_tiles <= xenos::kEDRAMTileCount ||
+         are_current_in_extent(0, std::min(end_tiles & (xenos::kEDRAMTileCount - 1), start_tiles));
 }
 
 bool RenderTargetCache::IsFloat24GuestPrecisionTracked(RenderTargetKey depth_target) const {
