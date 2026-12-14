@@ -901,6 +901,15 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
            (alu_rounding_sensitive_results_[address] & 0b10);
   }
 
+  /**
+   * Returns the components of the temporary register whose values on entry may reach a
+   * rounding-sensitive use, such as a pixel shader taking the parity of the PsParamGen position,
+   * which relies on the position being whole. Pixel shaders only.
+   */
+  u32 GetEntryRoundingSensitiveComponents(u32 reg) const {
+    return GetEntryRegisterComponents(entry_rounding_sensitive_registers_, reg);
+  }
+
   /** Mask of color render targets written on any execution path. */
   u32 GetWritesColorTargets() const { return writes_color_targets_; }
   bool IsColorTargetWritten(u32 i) const {
@@ -983,6 +992,8 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
    * IsAluVectorResultRoundingSensitive.
    */
   std::vector<u8> alu_rounding_sensitive_results_;
+  /** 4 bits per register, see GetEntryRoundingSensitiveComponents. */
+  u64 entry_rounding_sensitive_registers_[xenos::kMaxShaderTempRegisters / 16] = {};
 
   std::unordered_map<u64, std::unique_ptr<Translation>> translations_;
 
@@ -1013,6 +1024,14 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   bool vfetch_full_fetched_with_vertex_index_ = false;
   u32 vfetch_full_exec_cf_index_ = 0;
   bool vfetch_full_exec_is_unconditional_ = false;
+  /** The 4 components of the register in 4 bits per register. */
+  static u32 GetEntryRegisterComponents(const u64 (&registers)[xenos::kMaxShaderTempRegisters / 16],
+                                        u32 reg) {
+    if (reg >= xenos::kMaxShaderTempRegisters) {
+      return 0;
+    }
+    return static_cast<u32>(registers[reg >> 4] >> ((reg & 15) * 4)) & 0b1111;
+  }
   void GatherAluRoundingSensitivity();
   void GatherMemExportAddressSteps();
 };

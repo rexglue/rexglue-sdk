@@ -299,8 +299,9 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
   }
 
   const alu::Precision alu_precision = GetAluPrecision();
-  if (GetType() == xenos::ShaderType::kVertex &&
-      (alu_precision.exact_scalar_estimates || alu_precision.round_toward_zero)) {
+  if (GetType() == xenos::ShaderType::kPixel ||
+      (GetType() == xenos::ShaderType::kVertex &&
+       (alu_precision.exact_scalar_estimates || alu_precision.round_toward_zero))) {
     GatherAluRoundingSensitivity();
   }
   GatherMemExportAddressSteps();
@@ -406,6 +407,7 @@ struct RoundingSensitiveValues {
  * and marks its ALU operations whose results may reach one.
  */
 void GatherInstructionRoundingSensitivity(const u32* op_ptr, bool is_fetch,
+                                          xenos::ShaderType shader_type,
                                           RoundingSensitiveValues& values, u8& alu_results) {
   if (is_fetch) {
     const auto& op = *reinterpret_cast<const FetchInstruction*>(op_ptr);
@@ -429,8 +431,7 @@ void GatherInstructionRoundingSensitivity(const u32* op_ptr, bool is_fetch,
   }
 
   ParsedALUInstruction instr;
-  ParseAluInstruction(*reinterpret_cast<const AluInstruction*>(op_ptr), xenos::ShaderType::kVertex,
-                      instr);
+  ParseAluInstruction(*reinterpret_cast<const AluInstruction*>(op_ptr), shader_type, instr);
 
   const u32 vector_sensitive = values.GetResultComponents(instr.vector_and_constant_result);
   // Result components whose operands are needed, also for the operation's own rounding-sensitive
@@ -509,26 +510,29 @@ void GatherInstructionRoundingSensitivity(const u32* op_ptr, bool is_fetch,
   }
 }
 
-}  // namespace
+/** The exec of each control flow instruction that is one, and where control may go after each. */
+struct ControlFlowGraph {
+  std::vector<ParsedExecInstruction> execs;
+  std::vector<bool> is_exec;
+  std::vector<std::vector<u32>> successors;
+};
 
-/**
- * Marks the vertex shader ALU results that may reach a rounding-sensitive use, by backward data
- * flow over the control flow graph, with subroutines returning to after any call.
- */
-void Shader::GatherAluRoundingSensitivity() {
-  const u32 cf_index_count = cf_pair_index_bound_ * 2;
-  std::vector<ParsedExecInstruction> execs(cf_index_count);
-  std::vector<bool> is_exec(cf_index_count, false);
-  std::vector<std::vector<u32>> successors(cf_index_count);
+/** Gathers the control flow graph, with subroutines returning to after any call. */
+void GatherControlFlowGraph(const u32* ucode_dwords, u32 cf_pair_index_bound,
+                            ControlFlowGraph& graph) {
+  const u32 cf_index_count = cf_pair_index_bound * 2;
+  graph.execs.assign(cf_index_count, ParsedExecInstruction());
+  graph.is_exec.assign(cf_index_count, false);
+  graph.successors.assign(cf_index_count, std::vector<u32>());
   std::vector<u32> returns;
   std::vector<u32> return_targets;
-  for (u32 i = 0; i < cf_pair_index_bound_; ++i) {
+  for (u32 i = 0; i < cf_pair_index_bound; ++i) {
     ControlFlowInstruction cf_ab[2];
-    UnpackControlFlowInstructions(ucode_dwords_.data() + size_t{i} * 3, cf_ab);
+    UnpackControlFlowInstructions(ucode_dwords + size_t{i} * 3, cf_ab);
     for (u32 j = 0; j < 2; ++j) {
       const u32 cf_index = i * 2 + j;
       const ControlFlowInstruction& cf = cf_ab[j];
-      std::vector<u32>& cf_successors = successors[cf_index];
+      std::vector<u32>& cf_successors = graph.successors[cf_index];
       auto add_successor = [&](u32 successor) {
         if (successor < cf_index_count) {
           cf_successors.push_back(successor);
@@ -538,21 +542,21 @@ void Shader::GatherAluRoundingSensitivity() {
       switch (cf.GetOpcode()) {
         case ControlFlowOpcode::kExec:
         case ControlFlowOpcode::kExecEnd:
-          ParseControlFlowExec(cf.exec, cf_index, execs[cf_index]);
-          is_exec[cf_index] = true;
+          ParseControlFlowExec(cf.exec, cf_index, graph.execs[cf_index]);
+          graph.is_exec[cf_index] = true;
           next_is_successor = cf.GetOpcode() != ControlFlowOpcode::kExecEnd;
           break;
         case ControlFlowOpcode::kCondExec:
         case ControlFlowOpcode::kCondExecEnd:
         case ControlFlowOpcode::kCondExecPredClean:
         case ControlFlowOpcode::kCondExecPredCleanEnd:
-          ParseControlFlowCondExec(cf.cond_exec, cf_index, execs[cf_index]);
-          is_exec[cf_index] = true;
+          ParseControlFlowCondExec(cf.cond_exec, cf_index, graph.execs[cf_index]);
+          graph.is_exec[cf_index] = true;
           break;
         case ControlFlowOpcode::kCondExecPred:
         case ControlFlowOpcode::kCondExecPredEnd:
-          ParseControlFlowCondExecPred(cf.cond_exec_pred, cf_index, execs[cf_index]);
-          is_exec[cf_index] = true;
+          ParseControlFlowCondExecPred(cf.cond_exec_pred, cf_index, graph.execs[cf_index]);
+          graph.is_exec[cf_index] = true;
           break;
         case ControlFlowOpcode::kLoopStart:
           add_successor(cf.loop_start.GetAddress());
@@ -583,32 +587,41 @@ void Shader::GatherAluRoundingSensitivity() {
   for (u32 cf_index : returns) {
     for (u32 return_target : return_targets) {
       if (return_target < cf_index_count) {
-        successors[cf_index].push_back(return_target);
+        graph.successors[cf_index].push_back(return_target);
       }
     }
   }
+}
 
-  alu_rounding_sensitive_results_.assign(ucode_dwords_.size() / 3, 0);
+/**
+ * Backward data flow over the control flow graph from the rounding-sensitive uses. Marks the ALU
+ * results that may reach one and returns the values on entry that may.
+ */
+RoundingSensitiveValues GatherEntryRoundingSensitivity(const u32* ucode_dwords,
+                                                       xenos::ShaderType shader_type,
+                                                       const ControlFlowGraph& graph,
+                                                       std::vector<u8>& alu_results) {
+  const u32 cf_index_count = static_cast<u32>(graph.execs.size());
   std::vector<RoundingSensitiveValues> values_before(cf_index_count);
   bool values_changed;
   do {
     values_changed = false;
     for (u32 cf_index = cf_index_count; cf_index-- > 0;) {
       RoundingSensitiveValues values;
-      for (u32 successor : successors[cf_index]) {
+      for (u32 successor : graph.successors[cf_index]) {
         values.Merge(values_before[successor]);
       }
-      if (is_exec[cf_index]) {
-        const ParsedExecInstruction& exec = execs[cf_index];
+      if (graph.is_exec[cf_index]) {
+        const ParsedExecInstruction& exec = graph.execs[cf_index];
         const RoundingSensitiveValues values_if_skipped = values;
         for (u32 i = exec.instruction_count; i-- > 0;) {
           const u32 address = exec.instruction_address + i;
-          if (address >= alu_rounding_sensitive_results_.size()) {
+          if (address >= alu_results.size()) {
             continue;
           }
-          GatherInstructionRoundingSensitivity(ucode_dwords_.data() + size_t{address} * 3,
-                                               ((exec.sequence >> (i * 2)) & 0b01) != 0, values,
-                                               alu_rounding_sensitive_results_[address]);
+          GatherInstructionRoundingSensitivity(ucode_dwords + size_t{address} * 3,
+                                               ((exec.sequence >> (i * 2)) & 0b01) != 0,
+                                               shader_type, values, alu_results[address]);
         }
         if (exec.type != ParsedExecInstruction::Type::kUnconditional) {
           values.Merge(values_if_skipped);
@@ -620,6 +633,27 @@ void Shader::GatherAluRoundingSensitivity() {
       }
     }
   } while (values_changed);
+  return cf_index_count ? values_before[0] : RoundingSensitiveValues();
+}
+
+}  // namespace
+
+/**
+ * Marks the vertex shader ALU results that may reach a rounding-sensitive use, and gathers the
+ * pixel shader registers whose values on entry may.
+ */
+void Shader::GatherAluRoundingSensitivity() {
+  ControlFlowGraph graph;
+  GatherControlFlowGraph(ucode_dwords_.data(), cf_pair_index_bound_, graph);
+  std::vector<u8> alu_results(ucode_dwords_.size() / 3, 0);
+  const RoundingSensitiveValues entry_values =
+      GatherEntryRoundingSensitivity(ucode_dwords_.data(), GetType(), graph, alu_results);
+  if (GetType() == xenos::ShaderType::kVertex) {
+    alu_rounding_sensitive_results_ = std::move(alu_results);
+  } else if (GetType() == xenos::ShaderType::kPixel) {
+    std::memcpy(entry_rounding_sensitive_registers_, entry_values.registers,
+                sizeof(entry_rounding_sensitive_registers_));
+  }
 }
 
 /**
