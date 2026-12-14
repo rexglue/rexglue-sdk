@@ -91,6 +91,24 @@ uint g_SpecConstants();
 
 #define BOOL_BIT(n) ((g_Booleans((n) / 32u) & (1u << ((n) & 31u))) != 0)
 
+void rexAlphaTestCompare(uint function, float reference, float alpha)
+{
+    if (function == 7u)
+    {
+        return;
+    }
+    bool less = alpha < reference;
+    bool equal = alpha == reference;
+    bool greater = alpha > reference;
+    bool pass = function == 5u ? !equal : (((function & 1u) != 0 && less) || ((function & 2u) != 0 && equal) || ((function & 4u) != 0 && greater));
+    if (!pass)
+    {
+        discard;
+    }
+}
+
+#define rexAlphaTest(alpha) rexAlphaTestCompare(g_AlphaTestFunction, g_AlphaTestReference, (alpha))
+
 Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
 Texture3D<float4> g_Texture3DDescriptorHeap[] : register(t0, space1);
 TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(t0, space2);

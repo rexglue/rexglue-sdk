@@ -275,8 +275,8 @@ struct ShaderBindingLayout {
   std::string loop_constant_expression;
 
   /**
-   * Adds the alpha test at the end of a pixel shader. The test reads the shared constant
-   * `g_AlphaTestReference`.
+   * Adds the alpha test at the end of a pixel shader, as a call of `rexAlphaTest` with the alpha
+   * of the first color output.
    */
   bool alpha_test = true;
   /** The specialization constant mask that turns the alpha test on. */

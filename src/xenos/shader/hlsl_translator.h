@@ -47,6 +47,9 @@ namespace rex::gpu {
  *   the table on Vulkan and the macro `REX_SHARED_CONSTANT_MEMBERS` on Direct3D 12, which the
  *   shader places in its shared constant buffer. A vertex shader reads the entry
  *   `g_HalfPixelOffset`, and a layout without it refuses the shader.
+ * - The function `rexAlphaTest(alpha)`, which a pixel shader with the alpha test calls with the
+ *   alpha of the first color output. It discards the pixel that fails the compare function in
+ *   `g_AlphaTestFunction` against `g_AlphaTestReference`.
  * - The macro named by `bool_macro`, which tests a bool by its index in the unified file of 256
  *   bools (vertex 0 to 127, pixel 128 to 255).
  * - The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`,
@@ -105,9 +108,8 @@ class HlslShaderTranslator final : public ShaderTranslator {
     std::vector<u32> literal_rule;
   };
 
-  /** The names of the shared constants the translator reads. */
+  /** The name of the shared constant the translator reads. */
   static constexpr std::string_view kHalfPixelOffset = "g_HalfPixelOffset";
-  static constexpr std::string_view kAlphaTestReference = "g_AlphaTestReference";
 
   /** The most fetches one `compare_fetch` rule stores in one shader. */
   static constexpr u32 kMaxCompareTaps = 8;

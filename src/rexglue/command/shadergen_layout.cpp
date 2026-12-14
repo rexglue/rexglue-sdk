@@ -922,8 +922,8 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
                              &ShaderBindingLayout::loop_constant_expression, {"index"}));
     list.push_back(BoolKey(
         "alpha_test",
-        "Adds the alpha test at the end of a pixel shader. The test reads the shared constant "
-        "g_AlphaTestReference.",
+        "Adds the alpha test at the end of a pixel shader, as a call of rexAlphaTest with the "
+        "alpha of the first color output.",
         &ShaderBindingLayout::alpha_test));
     list.push_back(U32Key("alpha_test_spec_mask",
                           "The specialization mask bit that turns the alpha test on.",

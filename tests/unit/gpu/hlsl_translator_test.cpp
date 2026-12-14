@@ -216,6 +216,9 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "g_PushConstants",
                            "g_Booleans",
                            "g_BooleansArray",
+                           "rexAlphaTest",
+                           "g_AlphaTestFunction",
+                           "g_AlphaTestReference",
                            "shared_constants.hlsli",
                            "g_SpecConstants",
                            "BOOL_BIT",
@@ -246,6 +249,18 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
   CHECK_HAS(header, layout.pixel_constants.push_member);
   CHECK_HAS(header, layout.shared_push_member);
   CHECK_HAS(header, layout.bool_macro);
+}
+
+REX_TEST_CASE(
+    "The reference header text of the alpha test holds the exact compares and the not equal case",
+    "[gpu][shader][hlsl]") {
+  const std::string header(rex::xenos::GetReferenceShaderHeader());
+  CHECK_HAS(header, "bool less = alpha < reference;");
+  CHECK_HAS(header, "bool equal = alpha == reference;");
+  CHECK_HAS(header, "bool greater = alpha > reference;");
+  CHECK_HAS(header, "function == 5u ? !equal :");
+  CHECK_HAS(header, "if (function == 7u)");
+  CHECK_LACKS(header, "0.001");
 }
 
 REX_TEST_CASE("A vector add writes the components of its write mask", "[gpu][shader][hlsl]") {
@@ -981,7 +996,7 @@ REX_TEST_CASE("An end that is not the last instruction finishes the shader itsel
   REQUIRE(pixel.ok);
   CHECK(InOrder(pixel.text,
                 {"if (!BOOL_BIT(1))", "{", "r2.xyzw = v;", "[branch] if (g_SpecConstants() & 0x2)",
-                 "{", "clip(oC0.w - g_AlphaTestReference);", "}", "return;", "}"}));
+                 "{", "rexAlphaTest(oC0.w);", "}", "return;", "}"}));
 }
 
 REX_TEST_CASE("A jump backwards has no structured form and runs in the program counter loop",
@@ -1785,10 +1800,10 @@ REX_TEST_CASE("A pixel shader writes the colour outputs of its output mask and t
   CHECK_HAS(emitted.text, "oC0.xyzw = v;");
   CHECK_HAS(emitted.text, "oDepth = v.x;");
   CHECK_HAS(emitted.text, "[branch] if (g_SpecConstants() & 0x2)");
-  CHECK_HAS(emitted.text, "clip(oC0.w - g_AlphaTestReference);");
+  CHECK_HAS(emitted.text, "rexAlphaTest(oC0.w);");
 }
 
-REX_TEST_CASE("A layout without the shared constant a shader reads is refused",
+REX_TEST_CASE("A layout without the half pixel offset constant refuses a vertex shader",
               "[gpu][shader][hlsl]") {
   ShaderBindingLayout layout = MakeReferenceLayout();
   layout.shared_constants.clear();
@@ -1797,16 +1812,8 @@ REX_TEST_CASE("A layout without the shared constant a shader reads is refused",
   CHECK_FALSE(vertex.ok);
   CHECK_HAS(vertex.error, "the layout has no shared constant g_HalfPixelOffset");
 
-  Alu colour = VectorOp(AluVectorOpcode::kAdd, 0);
-  colour.export_data = true;
-  const Emitted pixel = Emit(One(colour), Pixel(), layout);
-  CHECK_FALSE(pixel.ok);
-  CHECK_HAS(pixel.error, "the layout has no shared constant g_AlphaTestReference");
-
   layout.half_pixel_offset = false;
-  layout.alpha_test = false;
   CHECK(Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout).ok);
-  CHECK(Emit(One(colour), Pixel(), layout).ok);
 }
 
 REX_TEST_CASE("The layout can turn the alpha test off", "[gpu][shader][hlsl]") {

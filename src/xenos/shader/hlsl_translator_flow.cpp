@@ -309,9 +309,6 @@ std::string_view HlslShaderTranslator::GetMissingSharedConstant() const {
   if (!is_pixel_ && layout_.half_pixel_offset && !layout_.FindSharedConstant(kHalfPixelOffset)) {
     return kHalfPixelOffset;
   }
-  if (HasAlphaTest() && !layout_.FindSharedConstant(kAlphaTestReference)) {
-    return kAlphaTestReference;
-  }
   return {};
 }
 
@@ -332,7 +329,7 @@ std::vector<std::string> HlslShaderTranslator::GetEpilogue(u32 indent) const {
                                          layout_.spec_constants_function,
                                          layout_.alpha_test_spec_mask));
       lines.push_back(tabs + "{");
-      lines.push_back(tabs + std::format("\tclip(oC0.w - {});", kAlphaTestReference));
+      lines.push_back(tabs + "\trexAlphaTest(oC0.w);");
       lines.push_back(tabs + "}");
     }
   } else {

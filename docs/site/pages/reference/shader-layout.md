@@ -22,7 +22,7 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index in the unified file of 256 bools. Vertex bools are 0 to 127 and pixel bools 128 to 255. |
 | `spec_constants_function` | `g_SpecConstants` | The function that returns the specialization constant mask. |
 | `loop_constant_expression` | empty | The `int4` expression for a loop constant the shader does not define as a literal. `{index}` is replaced by the register index. When empty, a shader that reads such a loop constant is refused. |
-| `alpha_test` | `true` | Adds the alpha test at the end of a pixel shader. The test reads `g_AlphaTestReference` from the [shared constants](#shared-constants). |
+| `alpha_test` | `true` | Adds the [alpha test](#alpha-test) at the end of a pixel shader that writes the first color output. |
 | `alpha_test_spec_mask` | `2` | The specialization mask bit that turns the alpha test on. |
 | `half_pixel_offset` | `true` | Adds the half pixel offset at the end of a vertex shader. The offset reads `g_HalfPixelOffset` from the [shared constants](#shared-constants). |
 | `pixel_position_expression` | see the reference header | The `float4` expression for the register the shader header names for the pixel position. `iPos` and `iFace` are the position and front face inputs. |
@@ -76,7 +76,7 @@ The reference table holds these values:
 | `g_AlphaTestReference` | `float` | 296 | single value |
 | `g_AlphaTestFunction` | `uint` | 300 | single value |
 
-A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, and the command refuses it when the table lacks the value.
+A table in the file replaces the whole reference table. The reference header reads `g_BooleansArray`, `g_AlphaTestReference` and `g_AlphaTestFunction`. A vertex shader with `half_pixel_offset` reads `g_HalfPixelOffset`, and the command refuses it when the table lacks the value.
 
 The command refuses a table with an entry that
 
@@ -93,6 +93,23 @@ The command writes two files from the table, one for the shaders and one for the
 
 - `shared_constants.hlsli`, which the reference header includes. `shadergen hlsl` writes it beside the reference header, and `shadergen build` serves it to DXC. On Vulkan it reads each value from the address in `g_PushConstants`. On Direct3D 12 it defines `REX_SHARED_CONSTANT_MEMBERS`, the members that each shader places in its shared constant buffer.
 - `shared_constants.h`, which `shadergen build` writes to its output folder. It declares the struct `rex::shader::SharedConstants` with each value at its offset, checked with `static_assert`, and a constant `k<Usage><Index>Location` with the location of each entry of the [`[[vertex_input]]`](#vertex-inputs) table, such as `kPosition0Location`. A project includes it by its path from the project folder, such as `generated/shaders/shared_constants.h`.
+
+## Alpha Test
+
+A pixel shader that writes the first color output calls `rexAlphaTest` at the end with the alpha of that output. The reference header compares the alpha with `g_AlphaTestReference` by the function in `g_AlphaTestFunction` and discards the pixel when the compare fails. The functions are those of the console:
+
+| `g_AlphaTestFunction` | The pixel passes when |
+|---|---|
+| 0 | never |
+| 1 | the alpha is less than the reference |
+| 2 | the alpha equals the reference |
+| 3 | the alpha is less than or equal to the reference |
+| 4 | the alpha is greater than the reference |
+| 5 | the alpha differs from the reference or is NaN |
+| 6 | the alpha is greater than or equal to the reference |
+| 7 | always |
+
+The compare is exact. A host with the alpha test off writes 7. A host that leaves the shared block at zero gets every pixel of these shaders discarded.
 
 ## Compile
 
@@ -352,6 +369,7 @@ The emitted files rely on these names, and the reference header defines all of t
 - For Direct3D 12, the function `g_SpecConstants()`.
 - The values of the [shared constants](#shared-constants), through `shared_constants.hlsli`. A project header that replaces the reference header includes that file itself.
 - `g_Booleans(word)` and the macro named by `bool_macro`, `BOOL_BIT` in the reference header.
+- `rexAlphaTest(alpha)`, which runs the [alpha test](#alpha-test).
 - The descriptor heaps `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`, `g_TextureCubeDescriptorHeap` and `g_SamplerDescriptorHeap`, and the functions `getTexture2DDimensions` and `getTexture3DDimensions`.
 - `tfetch2D`, `tfetch3D`, `tfetchCube`, `getWeights2D` and `getWeights3D`, the struct `CubeMapData` and the function `cube`.
 - `tfetch2DLod`, `tfetch3DLod` and `tfetchCubeLod`, which take an explicit LOD as their last argument, and `tfetch2DBias`, `tfetch3DBias` and `tfetchCubeBias`, which take a bias of the computed LOD. See [Texture LOD](#texture-lod).
