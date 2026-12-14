@@ -90,7 +90,10 @@ struct ScaledCache {
     return key;
   }
   u32 BaseBytes() const { return Key().GetGuestLayout().base.level_data_extent_bytes; }
-  TestTextureCache::ScaledResolveSkip Skip() { return cache.GetScaledResolveSkip(Key()); }
+  TestTextureCache::ScaledResolveSkip Skip() {
+    TestTextureCache::TextureKey key = Key();
+    return cache.GetScaledResolveSkip(key, key.GetGuestLayout());
+  }
 
   /** Whether the texture bound by a request is a scaled resolve. */
   bool IsBoundScaled() {
@@ -213,4 +216,41 @@ REX_TEST_CASE_METHOD(Fixture, "A texture the scaled layout fits loads scaled whe
   scaled.cache.MarkRangeAsResolved(kAddress, scaled.BaseBytes(), 2);
   CHECK(scaled.IsBoundScaled());
   CHECK(scaled.Skip() == TestTextureCache::ScaledResolveSkip::kNone);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A texture over a resolve of another pixel size loads at 1x when set",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  // 4-byte elements over 8-byte resolved pixels.
+  ScaledCache scaled(settings, MakeFetch(rex::xenos::TextureFormat::k_8_8_8_8, 64, 64));
+  scaled.cache.MarkRangeAsResolved(kAddress, scaled.BaseBytes(), 3);
+
+  SECTION("Off") {
+    CHECK(scaled.IsBoundScaled());
+  }
+  SECTION("On") {
+    UnfitAt1x unfit_at_1x;
+    CHECK_FALSE(scaled.IsBoundScaled());
+    CHECK(scaled.Skip() == TestTextureCache::ScaledResolveSkip::kPixelSize);
+  }
+}
+
+REX_TEST_CASE_METHOD(Fixture, "The newest resolve under a texture decides whether it loads scaled",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  UnfitAt1x unfit_at_1x;
+  ScaledCache scaled(settings, MakeFetch(rex::xenos::TextureFormat::k_8_8_8_8, 128, 128));
+  const u32 bytes = scaled.BaseBytes();
+  REQUIRE(bytes == 16 * kPage);
+
+  // A narrower 32bpp resolve over an older 64bpp one leaves 64bpp pages past its end.
+  scaled.cache.MarkRangeAsResolved(kAddress, bytes, 3);
+  scaled.cache.MarkRangeAsResolved(kAddress, bytes / 2, 2);
+  CHECK(scaled.IsBoundScaled());
+  CHECK(scaled.Skip() == TestTextureCache::ScaledResolveSkip::kNone);
+
+  // A newer 64bpp one over its last page.
+  scaled.cache.MarkRangeAsResolved(kAddress + bytes - kPage, kPage, 3);
+  CHECK_FALSE(scaled.IsBoundScaled());
+  CHECK(scaled.Skip() == TestTextureCache::ScaledResolveSkip::kPixelSize);
 }

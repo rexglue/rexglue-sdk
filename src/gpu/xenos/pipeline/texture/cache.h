@@ -624,6 +624,12 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   void GetScaledResolveRuns(u32 start_unscaled, u32 length_unscaled,
                             std::vector<ScaledResolveRun>& runs_out);
   /**
+   * If the newest resolve with scaled data within the range is newer than the one numbered
+   * sequence, or pixel_size_log2 is UINT32_MAX, replaces them with its number and pixel size log2.
+   */
+  void FindNewestScaledResolve(u32 start_unscaled, u32 length_unscaled, u32& sequence,
+                               u32& pixel_size_log2);
+  /**
    * The mips of a scaled resolve texture to generate on the host from the level above each, as no
    * resolve wrote them, as a mask of levels. Always 0 with gpu.xenos.resolution_scale_mips off, and
    * for a texture with a shared signed view once fetched signed, as mips are filtered unsigned.
@@ -634,12 +640,14 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   enum class ScaledResolveSkip : u8 {
     kNone,
     kPackedBlock,
+    kPixelSize,
   };
   /**
    * Returns why a tiled texture over scaled resolve data, of a format that can load scaled, loads
    * at 1x, or kNone when it loads scaled.
    */
-  ScaledResolveSkip GetScaledResolveSkip(const TextureKey& key);
+  ScaledResolveSkip GetScaledResolveSkip(const TextureKey& key,
+                                         const xenos::GuestTextureLayout& layout);
   static const char* GetScaledResolveSkipReason(ScaledResolveSkip skip);
 
  private:
@@ -713,8 +721,10 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * words and 6 for level 2 words.
    */
   u64 scaled_resolve_pages_l2_[SharedMemory::kBufferSize >> (12 + 5 + 6)];
-  /** Log2 of the pixel size of the resolve whose scaled data each 4 KB page holds. */
+  /** Log2 of the pixel size and number of the resolve whose scaled data each 4 KB page holds. */
   std::unique_ptr<u8[]> scaled_resolve_page_pixel_sizes_log2_;
+  std::unique_ptr<u32[]> scaled_resolve_page_sequences_;
+  u32 scaled_resolve_sequence_ = 0;
   /**
    * First to last page of each scaled resolve the shared memory buffer also holds, by first page.
    * Under the watch lock.

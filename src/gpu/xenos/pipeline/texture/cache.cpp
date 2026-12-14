@@ -64,6 +64,7 @@ TextureCache::TextureCache(const xenos::RegisterFile& register_file, const Xenos
     scaled_resolve_pages_ = std::make_unique<u32[]>(kScaledResolvePageDwordCount);
     std::memset(scaled_resolve_pages_l2_, 0, sizeof(scaled_resolve_pages_l2_));
     scaled_resolve_page_pixel_sizes_log2_ = std::make_unique<u8[]>(SharedMemory::kBufferSize >> 12);
+    scaled_resolve_page_sequences_ = std::make_unique<u32[]>(SharedMemory::kBufferSize >> 12);
     scaled_resolve_global_watch_handle_ =
         shared_memory.RegisterGlobalWatch(ScaledResolveGlobalWatchCallbackThunk, this);
   }
@@ -159,6 +160,8 @@ void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled,
     auto watch_lock = GetSharedMemory().AcquireLock();
     std::fill_n(scaled_resolve_page_pixel_sizes_log2_.get() + page_first,
                 page_last - page_first + 1, static_cast<u8>(pixel_size_log2));
+    std::fill_n(scaled_resolve_page_sequences_.get() + page_first, page_last - page_first + 1,
+                ++scaled_resolve_sequence_);
     for (u32 i = block_first; i <= block_last; ++i) {
       u32 add_bits = UINT32_MAX;
       if (i == block_first) {
@@ -913,17 +916,32 @@ const char* TextureCache::GetScaledResolveSkipReason(ScaledResolveSkip skip) {
   switch (skip) {
     case ScaledResolveSkip::kPackedBlock:
       return "its format packs texels in blocks";
+    case ScaledResolveSkip::kPixelSize:
+      return "the newest resolve under it has pixels of another size";
     default:
       return "it fits";
   }
 }
 
-TextureCache::ScaledResolveSkip TextureCache::GetScaledResolveSkip(const TextureKey& key) {
+TextureCache::ScaledResolveSkip TextureCache::GetScaledResolveSkip(
+    const TextureKey& key, const xenos::GuestTextureLayout& layout) {
   if (!IsLoadingUnfitScaledResolvesAt1x()) {
     return ScaledResolveSkip::kNone;
   }
-  if (xenos::FormatInfo::Get(key.format)->type == xenos::FormatType::kCompressed) {
+  const xenos::FormatInfo* format_info = xenos::FormatInfo::Get(key.format);
+  if (format_info->type == xenos::FormatType::kCompressed) {
     return ScaledResolveSkip::kPackedBlock;
+  }
+  // The pixel size of the newest resolve, not of older ones past its end.
+  u32 newest_sequence = 0;
+  u32 newest_pixel_size_log2 = UINT32_MAX;
+  FindNewestScaledResolve(key.base_page << 12, layout.base.level_data_extent_bytes, newest_sequence,
+                          newest_pixel_size_log2);
+  FindNewestScaledResolve(key.mip_page << 12, layout.mips_total_extent_bytes, newest_sequence,
+                          newest_pixel_size_log2);
+  if (newest_pixel_size_log2 != UINT32_MAX &&
+      (UINT32_C(1) << newest_pixel_size_log2) != format_info->GetBytesPerBlock()) {
+    return ScaledResolveSkip::kPixelSize;
   }
   return ScaledResolveSkip::kNone;
 }
@@ -939,7 +957,7 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
         (scaled_resolve_guest_layout.mips_total_extent_bytes &&
          IsRangeScaledResolved(key.mip_page << 12,
                                scaled_resolve_guest_layout.mips_total_extent_bytes))) {
-      scaled_resolve_skip = GetScaledResolveSkip(key);
+      scaled_resolve_skip = GetScaledResolveSkip(key, scaled_resolve_guest_layout);
       key.scaled_resolve = scaled_resolve_skip == ScaledResolveSkip::kNone;
     }
   }
@@ -1330,6 +1348,19 @@ void TextureCache::GetScaledResolveRuns(u32 start_unscaled, u32 length_unscaled,
       }
     }
     runs_out.push_back({page << 12, 4096, pixel_size_log2});
+    return true;
+  });
+}
+
+void TextureCache::FindNewestScaledResolve(u32 start_unscaled, u32 length_unscaled, u32& sequence,
+                                           u32& pixel_size_log2) {
+  ForEachScaledResolvePage(start_unscaled, length_unscaled, [&](u32 page) {
+    // Compared as a difference, as the numbers wrap.
+    u32 page_sequence = scaled_resolve_page_sequences_[page];
+    if (pixel_size_log2 == UINT32_MAX || static_cast<i32>(page_sequence - sequence) > 0) {
+      sequence = page_sequence;
+      pixel_size_log2 = scaled_resolve_page_pixel_sizes_log2_[page];
+    }
     return true;
   });
 }
