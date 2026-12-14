@@ -114,10 +114,24 @@ REX_TEST_CASE("The vertex fetch gatherer fails on a texture fetch constant", "[g
   Ranges ranges;
   u64 gathered[2] = {};
   const auto result =
-      GatherVertexFetchRanges(bitmap, in_sync, true, constants.Getter(), ranges, gathered);
+      GatherVertexFetchRanges(bitmap, in_sync, false, constants.Getter(), ranges, gathered);
   CHECK(result.error == VertexFetchGatherError::kNotVertex);
   CHECK(result.index == 40);
   CHECK(ranges.empty());
+}
+
+REX_TEST_CASE("The vertex fetch gatherer reads a texture constant as a vertex one when allowed",
+              "[gpu][xenos]") {
+  Constants constants;
+  constants.fetches[40].type = FetchConstantType::kTexture;
+  const u32 bitmap[3] = {0, 1u << (40 - 32), 0};
+  const u64 in_sync[2] = {};
+  Ranges ranges;
+  u64 gathered[2] = {};
+  const auto result =
+      GatherVertexFetchRanges(bitmap, in_sync, true, constants.Getter(), ranges, gathered);
+  CHECK(result.error == VertexFetchGatherError::kNone);
+  CHECK(ranges == Ranges{RangeOf(constants.fetches[40])});
 }
 
 REX_TEST_CASE("The vertex fetch gatherer shifts the address and size from dwords to bytes",

@@ -53,7 +53,8 @@ struct VertexFetchGatherResult {
  * @param bitmap The vertex fetch constants the vertex shader reads, 32 per word.
  * @param pixel_bitmap The vertex fetch constants the pixel shader reads, 32 per word.
  * @param in_sync The constants whose ranges are already requested, 64 per word.
- * @param allow_invalid True to gather constants with the invalid vertex type.
+ * @param allow_invalid True to gather constants with the invalid vertex type, and texture
+ *     constants as vertex ones.
  * @param get_fetch Returns the vertex fetch constant of an index.
  * @param narrow Called as narrow(index, start, length) with the byte range of a constant; may
  *     shrink it and returns true if it did. A narrowed constant is not marked as gathered, so the
@@ -93,6 +94,10 @@ VertexFetchGatherResult GatherVertexFetchRanges(const u32 (&bitmap)[3],
           }
           return {VertexFetchGatherError::kInvalidType, index, fetch};
         default:
+          // A texture constant is read as a vertex one too when invalid constants are allowed.
+          if (allow_invalid) {
+            break;
+          }
           return {VertexFetchGatherError::kNotVertex, index, fetch};
       }
       // The shaders mask the address too.
