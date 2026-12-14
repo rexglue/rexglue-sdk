@@ -36,6 +36,7 @@ set(REXGPU_XENOS_SPIRV_SOURCES
 set(REXGPU_XENOS_VULKAN_SOURCES
     vulkan/vulkan_xenos_graphics_driver.cpp
     vulkan/vulkan_xenos_provider.cpp
+    vulkan/builtin_geometry_shader.cpp
     vulkan/deferred_command_buffer.cpp
     vulkan/command_processor.cpp
     vulkan/pipeline_cache.cpp

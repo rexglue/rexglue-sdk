@@ -118,6 +118,7 @@ add_executable(
   gpu/screen_space_interpolation_test.cpp
   gpu/vulkan_binding_benchmark_test.cpp
   gpu/geometry_shader_distances_test.cpp
+  gpu/builtin_geometry_shader_test.cpp
   gpu/pipeline_storage_test.cpp
   gpu/pipeline_storage_warmup_test.cpp
   gpu/pipeline_creation_failure_test.cpp
@@ -409,6 +410,7 @@ target_sources(
           ${PROJECT_SOURCE_DIR}/tests/variant_project.cpp
           ${PROJECT_SOURCE_DIR}/tests/object_app.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/null/null_xenos_graphics_driver.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/vulkan/builtin_geometry_shader.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/vulkan/tessellation_glsl.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_builder.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv.cpp

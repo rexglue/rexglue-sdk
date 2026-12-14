@@ -50,6 +50,7 @@
 #include "gpu/xenos/primitive_processor.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/blend_factor_map.h"
+#include "gpu/xenos/vulkan/builtin_geometry_shader.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include <rex/xenos/packet.h>
@@ -166,14 +167,6 @@ class VulkanPipelineCache {
 
     static constexpr u32 kVersion = 0x20261017;
   });
-
-  // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-  enum class PipelineGeometryShader : u32 {
-    kNone,
-    kPointList,
-    kRectangleList,
-    kQuadList,
-  };
 
   // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
   enum class PipelinePrimitiveTopology : u32 {
@@ -353,33 +346,6 @@ class VulkanPipelineCache {
     bool operator==(const TessellationControlShaderKey& other_key) const {
       return key == other_key.key;
     }
-  };
-
-  union GeometryShaderKey {
-    u32 key;
-    struct {
-      PipelineGeometryShader type : 2;
-      u32 interpolator_count : 5;
-      u32 user_clip_plane_count : 3;
-      u32 user_clip_plane_cull : 1;
-      u32 has_vertex_kill_and : 1;
-      u32 has_point_size : 1;
-      u32 has_point_coordinates : 1;
-      /** PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
-      u32 point_ps_ucp_mode : 2;
-      /** The culling distances are input after the clip distances in gl_ClipDistance. */
-      u32 cull_distances_as_clip : 1;
-      /** Raw position clip and cull distances, see SPIRVShaderTranslator::Modification. */
-      u32 z_clip_distances : 1;
-      u32 guard_band_clip_distances : 1;
-      u32 discard_band_cull_distances : 1;
-    };
-
-    GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
-
-    using Hasher = rex::KeyHasher<GeometryShaderKey>;
-    bool operator==(const GeometryShaderKey& other_key) const { return key == other_key.key; }
-    bool operator!=(const GeometryShaderKey& other_key) const { return !(*this == other_key); }
   };
 
   VulkanShader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count,
