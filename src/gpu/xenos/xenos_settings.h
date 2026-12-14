@@ -275,6 +275,11 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, resolution_scale_mips, false,
               "With draw resolution scaling, generate the mips of a scaled texture from its base "
               "where the title did not resolve them, instead of loading unresolved memory");
+  REX_SETTING(bool, resolution_scale_unfit_textures_at_1x, false,
+              "With draw resolution scaling, load at 1x the textures over scaled resolve data "
+              "that the scaled layout does not fit, such as packed-block ones, from the center "
+              "sample of each resolved pixel, instead of loading them scaled or from memory the "
+              "resolve did not write. Vulkan only");
   REX_SETTING(bool, resolution_scale_param_gen_guest_pixel, false,
               "With draw resolution scaling, give pixel shaders that round the X or Y of the "
               "PsParamGen position the guest pixel's position instead of the host pixel's, and "

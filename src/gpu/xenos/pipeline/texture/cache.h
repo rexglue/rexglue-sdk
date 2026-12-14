@@ -497,6 +497,19 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    */
   virtual bool IsScaledResolveSupportedForFormat(TextureKey /*key*/) const { return false; }
   /**
+   * Reports whether the implementation can load a texture over scaled resolve data at 1x, from one
+   * sample of each resolved pixel.
+   */
+  virtual bool CanLoadScaledResolvesAt1x() const { return false; }
+  /**
+   * gpu.xenos.resolution_scale_unfit_textures_at_1x on an implementation that can load at 1x. The
+   * textures over scaled resolve data its layout does not fit load at 1x then.
+   */
+  bool IsLoadingUnfitScaledResolvesAt1x() const {
+    return IsDrawResolutionScaled() && settings_.resolution_scale_unfit_textures_at_1x.Get() &&
+           CanLoadScaledResolvesAt1x();
+  }
+  /**
    * Reports whether the shaders fetch a 1D texture wider than kTexture2DCubeMaxWidthHeight from a
    * 2D texture of rows of that many texels. Wider 1D textures are ignored otherwise.
    */
@@ -616,6 +629,18 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * for a texture with a shared signed view once fetched signed, as mips are filtered unsigned.
    */
   u32 GetScaledResolveMipGenerationMask(const Texture& texture);
+
+  /** Why a texture over scaled resolve data loads at 1x. */
+  enum class ScaledResolveSkip : u8 {
+    kNone,
+    kPackedBlock,
+  };
+  /**
+   * Returns why a tiled texture over scaled resolve data, of a format that can load scaled, loads
+   * at 1x, or kNone when it loads scaled.
+   */
+  ScaledResolveSkip GetScaledResolveSkip(const TextureKey& key);
+  static const char* GetScaledResolveSkipReason(ScaledResolveSkip skip);
 
  private:
   // Trivial, so the request arrays are not cleared on each call.

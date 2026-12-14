@@ -3482,11 +3482,12 @@ VulkanCommandProcessor::ScratchBufferAcquisition VulkanCommandProcessor::Acquire
   VkDeviceMemory new_scratch_buffer_memory;
   VkBuffer new_scratch_buffer;
   // VK_BUFFER_USAGE_TRANSFER_SRC_BIT and _STORAGE_BUFFER_BIT serve texture loading,
-  // _INDEX_BUFFER_BIT the guest DMA index snapshots of memexporting draws.
+  // _TRANSFER_DST_BIT the 1x sources of textures over scaled resolves, _INDEX_BUFFER_BIT the guest
+  // DMA index snapshots of memexporting draws.
   if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
           vulkan_device, size,
-          VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-              VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+          VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
           gpu::vulkan::objects::MemoryPurpose::kDeviceLocal, new_scratch_buffer,
           new_scratch_buffer_memory)) {
     REXGPU_FAIL(ScratchBufferAcquisition(),
@@ -5662,6 +5663,78 @@ bool VulkanCommandProcessor::MirrorResolveDownscale(u32 written_address, u32 len
   deferred_command_buffer_.CmdVkCopyBuffer(resolve_downscale_buffer_, shared_memory_->GetBuffer(),
                                            1, &mirror_region);
   texture_cache_->MarkScaledResolveMirrored(written_address, length);
+  return true;
+}
+
+bool VulkanCommandProcessor::DispatchResolveDownscale(const ResolveDownscaleSetup& setup,
+                                                      u64 scaled_offset, u32 tile_count,
+                                                      VkBuffer dest_buffer,
+                                                      VkDeviceSize dest_offset) {
+  VkBuffer scaled_buffer = texture_cache_->GetScaledResolveBuffer();
+  if (resolve_downscale_pipeline_ == VK_NULL_HANDLE || scaled_buffer == VK_NULL_HANDLE) {
+    return false;
+  }
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+  u64 source_alignment = std::max(
+      static_cast<u64>(vulkan_device->GetProperties().minStorageBufferOffsetAlignment), u64(4));
+  REX_ASSERT(!(dest_offset & (source_alignment - 1)));
+  u32 tile_size = GetResolveDownscaleTileSize(setup.pixel_size_log2);
+  u64 tile_size_scaled = u64(tile_size) * setup.scale_x * setup.scale_y;
+  // Every device has at least 65535 groups along X. One more tile covers the source alignment.
+  u32 max_dispatch_tiles = static_cast<u32>(std::min(
+      u64(65535), vulkan_device->GetProperties().maxStorageBufferRange / tile_size_scaled - 1));
+  while (tile_count) {
+    u32 dispatch_tiles = std::min(tile_count, max_dispatch_tiles);
+    u64 source_start = scaled_offset & ~(source_alignment - 1);
+    u64 source_end = scaled_offset + dispatch_tiles * tile_size_scaled;
+    if (source_end > texture_cache_->GetScaledResolveBufferSize()) {
+      return false;
+    }
+    VkDescriptorSet descriptor_set = AllocateSingleTransientDescriptor(
+        SingleTransientDescriptorLayout::kStorageBufferPairCompute);
+    if (descriptor_set == VK_NULL_HANDLE) {
+      return false;
+    }
+    VkDescriptorBufferInfo buffer_infos[2] = {};
+    buffer_infos[0].buffer = scaled_buffer;
+    buffer_infos[0].offset = source_start;
+    buffer_infos[0].range = source_end - source_start;
+    buffer_infos[1].buffer = dest_buffer;
+    buffer_infos[1].offset = dest_offset;
+    buffer_infos[1].range = VkDeviceSize(dispatch_tiles) * tile_size;
+    VkWriteDescriptorSet descriptor_writes[2] = {};
+    for (u32 i = 0; i < 2; ++i) {
+      descriptor_writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      descriptor_writes[i].dstSet = descriptor_set;
+      descriptor_writes[i].dstBinding = i;
+      descriptor_writes[i].descriptorCount = 1;
+      descriptor_writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      descriptor_writes[i].pBufferInfo = &buffer_infos[i];
+    }
+    dfn.vkUpdateDescriptorSets(device, 2, descriptor_writes, 0, nullptr);
+
+    BindExternalComputePipeline(resolve_downscale_pipeline_);
+    ResolveDownscaleConstants constants;
+    constants.scale_x = setup.scale_x;
+    constants.scale_y = setup.scale_y;
+    constants.pixel_size_log2 = setup.pixel_size_log2;
+    constants.tile_count = dispatch_tiles;
+    constants.source_offset_bytes = u32(scaled_offset - source_start) + setup.source_offset;
+    constants.half_pixel_offset = setup.half_pixel_offset;
+    deferred_command_buffer_.CmdVkPushConstants(resolve_downscale_pipeline_layout_,
+                                                VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants),
+                                                &constants);
+    deferred_command_buffer_.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE,
+                                                     resolve_downscale_pipeline_layout_, 0, 1,
+                                                     &descriptor_set, 0, nullptr);
+    deferred_command_buffer_.CmdVkDispatch(dispatch_tiles, 1, 1);
+
+    tile_count -= dispatch_tiles;
+    scaled_offset = source_end;
+    dest_offset += VkDeviceSize(dispatch_tiles) * tile_size;
+  }
   return true;
 }
 

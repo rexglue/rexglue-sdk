@@ -909,8 +909,28 @@ u32 TextureCache::GetIntegerScaleBits(xenos::TextureFormat guest_format, u32 num
   return scale_bits;
 }
 
+const char* TextureCache::GetScaledResolveSkipReason(ScaledResolveSkip skip) {
+  switch (skip) {
+    case ScaledResolveSkip::kPackedBlock:
+      return "its format packs texels in blocks";
+    default:
+      return "it fits";
+  }
+}
+
+TextureCache::ScaledResolveSkip TextureCache::GetScaledResolveSkip(const TextureKey& key) {
+  if (!IsLoadingUnfitScaledResolvesAt1x()) {
+    return ScaledResolveSkip::kNone;
+  }
+  if (xenos::FormatInfo::Get(key.format)->type == xenos::FormatType::kCompressed) {
+    return ScaledResolveSkip::kPackedBlock;
+  }
+  return ScaledResolveSkip::kNone;
+}
+
 TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
   REX_PROFILE_SCOPE("gpu");
+  ScaledResolveSkip scaled_resolve_skip = ScaledResolveSkip::kNone;
   if (IsDrawResolutionScaled() && key.tiled && IsScaledResolveSupportedForFormat(key)) {
     xenos::GuestTextureLayout scaled_resolve_guest_layout = key.GetGuestLayout();
     if ((scaled_resolve_guest_layout.base.level_data_extent_bytes &&
@@ -919,7 +939,8 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
         (scaled_resolve_guest_layout.mips_total_extent_bytes &&
          IsRangeScaledResolved(key.mip_page << 12,
                                scaled_resolve_guest_layout.mips_total_extent_bytes))) {
-      key.scaled_resolve = 1;
+      scaled_resolve_skip = GetScaledResolveSkip(key);
+      key.scaled_resolve = scaled_resolve_skip == ScaledResolveSkip::kNone;
     }
   }
 
@@ -1013,6 +1034,10 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
   }
   REX_PROFILE_PLOT("gpu/texture_cache/textures", textures_.size());
   texture->LogAction("Created");
+  if (scaled_resolve_skip != ScaledResolveSkip::kNone) {
+    REXGPU_TRACE("It loads at 1x over scaled resolve data, as {}",
+                 GetScaledResolveSkipReason(scaled_resolve_skip));
+  }
   return texture;
 }
 

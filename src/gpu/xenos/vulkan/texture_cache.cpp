@@ -21,6 +21,7 @@
 #include <rex/math.h>
 #include <rex/platform/perf.h>
 #include <rex/xenos/texture.h>
+#include "gpu/xenos/pipeline/texture/resolve_downscale.h"
 #include "gpu/xenos/texture_lacking_components.h"
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
@@ -793,6 +794,10 @@ bool VulkanTextureCache::IsSignedVersionSeparateForFormat(TextureKey key) const 
   return !host_format_pair.unsigned_signed_compatible;
 }
 
+bool VulkanTextureCache::CanLoadScaledResolvesAt1x() const {
+  return command_processor_.CanDispatchResolveDownscale();
+}
+
 bool VulkanTextureCache::IsScaledResolveSupportedForFormat(TextureKey key) const {
   if (!IsDrawResolutionScaled()) {
     return false;
@@ -1132,9 +1137,63 @@ bool VulkanTextureCache::LoadHostTextureLevelsFromResidentMemory(VulkanTexture& 
         level_guest_z_extent_texels;
     host_buffer_size += level_host_layout.layer_size_bytes * array_size;
   }
+  // A texture over scaled resolve data loading at 1x reads a copy of its memory placed after the
+  // host data, with the center sample of each resolved pixel written over the scaled pages.
+  struct NativeSource {
+    u32 guest_address = 0;
+    u32 guest_size = 0;
+    VkDeviceSize scratch_offset = 0;
+    std::vector<ScaledResolveRun> runs;
+  };
+  // The base and the mips.
+  std::array<NativeSource, 2> native_sources;
+  bool native_from_scaled = false;
+  VkDeviceSize scratch_buffer_size = host_buffer_size;
+  // Tiles holding the ends of runs past their whole tiles, one per such run.
+  constexpr u32 kOverflowTileSize = GetResolveDownscaleTileSize(3);
+  VkDeviceSize overflow_offset = 0;
+  if (!texture_key.scaled_resolve && IsLoadingUnfitScaledResolvesAt1x()) {
+    for (u32 i = 0; i < 2; ++i) {
+      bool is_base = i == 0;
+      if (is_base ? level_first != 0 : level_last == 0) {
+        continue;
+      }
+      NativeSource& native_source = native_sources[i];
+      native_source.guest_address = (is_base ? texture_key.base_page : texture_key.mip_page) << 12;
+      native_source.guest_size =
+          is_base ? vulkan_texture.GetGuestBaseSize() : vulkan_texture.GetGuestMipsSize();
+      GetScaledResolveRuns(native_source.guest_address, native_source.guest_size,
+                           native_source.runs);
+      native_from_scaled |= !native_source.runs.empty();
+    }
+    if (native_from_scaled) {
+      u32 overflow_tile_count = 0;
+      for (NativeSource& native_source : native_sources) {
+        if (!native_source.guest_size) {
+          continue;
+        }
+        // Whole pages, as the downscale writes them.
+        native_source.scratch_offset = rex::RoundUpPow2(scratch_buffer_size, VkDeviceSize(4096));
+        scratch_buffer_size = native_source.scratch_offset +
+                              rex::RoundUpPow2(native_source.guest_size, UINT32_C(4096));
+        for (const ScaledResolveRun& run : native_source.runs) {
+          if (GetResolveDownscaleRunPlan(run.length_unscaled, run.pixel_size_log2,
+                                         GetDrawResolutionScaleX(), GetDrawResolutionScaleY(), true)
+                  .remainder) {
+            ++overflow_tile_count;
+          }
+        }
+      }
+      overflow_offset = rex::RoundUpPow2(scratch_buffer_size, VkDeviceSize(4096));
+      scratch_buffer_size = overflow_offset + VkDeviceSize(overflow_tile_count) * kOverflowTileSize;
+    }
+  }
   VulkanCommandProcessor::ScratchBufferAcquisition scratch_buffer_acquisition(
       command_processor_.AcquireScratchGPUBuffer(
-          host_buffer_size, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT));
+          scratch_buffer_size,
+          native_from_scaled ? VK_PIPELINE_STAGE_TRANSFER_BIT
+                             : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+          native_from_scaled ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_SHADER_WRITE_BIT));
   VkBuffer scratch_buffer = scratch_buffer_acquisition.GetBuffer();
   if (scratch_buffer == VK_NULL_HANDLE) {
     return false;
@@ -1175,8 +1234,10 @@ bool VulkanTextureCache::LoadHostTextureLevelsFromResidentMemory(VulkanTexture& 
   VkDescriptorSet descriptor_set_source_mips = VK_NULL_HANDLE;
   VkDescriptorBufferInfo write_descriptor_set_source_base_buffer_info;
   VkDescriptorBufferInfo write_descriptor_set_source_mips_buffer_info;
-  bool source_whole_shared_memory = UseWholeSharedMemoryDescriptor(
-      texture_key.scaled_resolve, shared_memory_descriptor_set_ != VK_NULL_HANDLE);
+  bool source_whole_shared_memory =
+      !native_from_scaled &&
+      UseWholeSharedMemoryDescriptor(texture_key.scaled_resolve,
+                                     shared_memory_descriptor_set_ != VK_NULL_HANDLE);
   if (level_first == 0 && source_whole_shared_memory) {
     u64 source_base_range = rex::RoundUpPow2(static_cast<u64>(vulkan_texture.GetGuestBaseSize()),
                                              static_cast<u64>(source_length_alignment));
@@ -1194,7 +1255,12 @@ bool VulkanTextureCache::LoadHostTextureLevelsFromResidentMemory(VulkanTexture& 
     u32 source_base_start_unscaled = texture_key.base_page << 12;
     u64 source_base_start;
     u64 source_base_range;
-    if (texture_key.scaled_resolve) {
+    if (native_from_scaled) {
+      source_base_start = native_sources[0].scratch_offset;
+      source_base_range = rex::RoundUpPow2(static_cast<u64>(vulkan_texture.GetGuestBaseSize()),
+                                           static_cast<u64>(source_length_alignment));
+      write_descriptor_set_source_base_buffer_info.buffer = scratch_buffer;
+    } else if (texture_key.scaled_resolve) {
       if (!GetScaledResolveRange(source_base_start_unscaled, vulkan_texture.GetGuestBaseSize(),
                                  load_shader_info.source_bpe_log2, source_base_start,
                                  source_base_range)) {
@@ -1242,7 +1308,12 @@ bool VulkanTextureCache::LoadHostTextureLevelsFromResidentMemory(VulkanTexture& 
     u32 source_mips_start_unscaled = texture_key.mip_page << 12;
     u64 source_mips_start;
     u64 source_mips_range;
-    if (texture_key.scaled_resolve) {
+    if (native_from_scaled) {
+      source_mips_start = native_sources[1].scratch_offset;
+      source_mips_range = rex::RoundUpPow2(static_cast<u64>(vulkan_texture.GetGuestMipsSize()),
+                                           static_cast<u64>(source_length_alignment));
+      write_descriptor_set_source_mips_buffer_info.buffer = scratch_buffer;
+    } else if (texture_key.scaled_resolve) {
       if (!GetScaledResolveRange(source_mips_start_unscaled, vulkan_texture.GetGuestMipsSize(),
                                  load_shader_info.source_bpe_log2, source_mips_start,
                                  source_mips_range)) {
@@ -1277,13 +1348,95 @@ bool VulkanTextureCache::LoadHostTextureLevelsFromResidentMemory(VulkanTexture& 
     dfn.vkUpdateDescriptorSets(device, write_descriptor_set_count, write_descriptor_sets.data(), 0,
                                nullptr);
   }
-  if (texture_key.scaled_resolve) {
+  if (texture_key.scaled_resolve || native_from_scaled) {
     UseScaledResolveBufferForRead();
-  } else {
+  }
+  if (!texture_key.scaled_resolve) {
     vulkan_shared_memory.Use(VulkanSharedMemory::Usage::kRead);
   }
 
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
+
+  if (native_from_scaled) {
+    std::array<VkBufferCopy, 2> copy_regions;
+    u32 copy_region_count = 0;
+    for (const NativeSource& native_source : native_sources) {
+      if (!native_source.guest_size) {
+        continue;
+      }
+      u32 copy_size = rex::RoundUpPow2(native_source.guest_size, UINT32_C(16));
+      if (copy_size > SharedMemory::kBufferSize - native_source.guest_address) {
+        return false;
+      }
+      VkBufferCopy& copy_region = copy_regions[copy_region_count++];
+      copy_region.srcOffset = native_source.guest_address;
+      copy_region.dstOffset = native_source.scratch_offset;
+      copy_region.size = copy_size;
+    }
+    command_processor_.SubmitBarriers(true);
+    command_buffer.CmdVkCopyBuffer(vulkan_shared_memory.GetBuffer(), scratch_buffer,
+                                   copy_region_count, copy_regions.data());
+    command_processor_.PushBufferMemoryBarrier(
+        scratch_buffer, 0, VK_WHOLE_SIZE,
+        scratch_buffer_acquisition.SetStageMask(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT),
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        scratch_buffer_acquisition.SetAccessMask(VK_ACCESS_SHADER_WRITE_BIT),
+        VK_ACCESS_SHADER_WRITE_BIT);
+    command_processor_.SubmitBarriers(true);
+    u32 scale_x = GetDrawResolutionScaleX();
+    u32 scale_y = GetDrawResolutionScaleY();
+    u64 scale_area = u64(scale_x) * scale_y;
+    std::vector<VkBufferCopy> overflow_copy_regions;
+    for (const NativeSource& native_source : native_sources) {
+      for (const ScaledResolveRun& run : native_source.runs) {
+        ResolveDownscaleRunPlan plan = GetResolveDownscaleRunPlan(
+            run.length_unscaled, run.pixel_size_log2, scale_x, scale_y, true);
+        u32 tile_size = GetResolveDownscaleTileSize(plan.setup.pixel_size_log2);
+        u32 whole_tiles_size = plan.tile_count * tile_size;
+        if (!CommitScaledResolveMemory(run.start_unscaled,
+                                       whole_tiles_size + (plan.remainder ? tile_size : 0))) {
+          return false;
+        }
+        VkDeviceSize dest_offset =
+            native_source.scratch_offset + (run.start_unscaled - native_source.guest_address);
+        if (!command_processor_.DispatchResolveDownscale(
+                plan.setup, run.start_unscaled * scale_area, plan.tile_count, scratch_buffer,
+                dest_offset)) {
+          return false;
+        }
+        if (plan.remainder) {
+          VkBufferCopy& overflow_copy_region = overflow_copy_regions.emplace_back();
+          overflow_copy_region.srcOffset =
+              overflow_offset + (overflow_copy_regions.size() - 1) * kOverflowTileSize;
+          overflow_copy_region.dstOffset = dest_offset + whole_tiles_size;
+          overflow_copy_region.size = plan.remainder;
+          if (!command_processor_.DispatchResolveDownscale(
+                  plan.setup, (run.start_unscaled + whole_tiles_size) * scale_area, 1,
+                  scratch_buffer, overflow_copy_region.srcOffset)) {
+            return false;
+          }
+        }
+      }
+    }
+    constexpr VkPipelineStageFlags kWriteStages =
+        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    constexpr VkAccessFlags kWriteAccess =
+        VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    if (!overflow_copy_regions.empty()) {
+      command_processor_.PushBufferMemoryBarrier(
+          scratch_buffer, 0, VK_WHOLE_SIZE, kWriteStages, VK_PIPELINE_STAGE_TRANSFER_BIT,
+          kWriteAccess, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+      command_processor_.SubmitBarriers(true);
+      command_buffer.CmdVkCopyBuffer(scratch_buffer, scratch_buffer,
+                                     static_cast<u32>(overflow_copy_regions.size()),
+                                     overflow_copy_regions.data());
+    }
+    command_processor_.PushBufferMemoryBarrier(
+        scratch_buffer, 0, VK_WHOLE_SIZE, kWriteStages, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        kWriteAccess, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    scratch_buffer_acquisition.SetStageMask(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    scratch_buffer_acquisition.SetAccessMask(VK_ACCESS_SHADER_WRITE_BIT);
+  }
 
   command_processor_.BindExternalComputePipeline(pipeline);
 

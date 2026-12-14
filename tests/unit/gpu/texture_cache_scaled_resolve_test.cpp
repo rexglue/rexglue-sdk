@@ -12,6 +12,7 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <vector>
 
 #include <rex/memory.h>
@@ -54,6 +55,56 @@ u32 HostPage() {
 void WriteFromCpu(TestSharedMemory& shared, u32 address, u32 length) {
   auto lock = shared.AcquireLock();
   shared.OnPhysicalWrite({address, length}, true);
+}
+
+/** Turns gpu.xenos.resolution_scale_unfit_textures_at_1x on while it lives. */
+struct UnfitAt1x {
+  UnfitAt1x() {
+    REQUIRE(REX_SETTINGS().SetText("gpu.xenos.resolution_scale_unfit_textures_at_1x", "true"));
+  }
+  ~UnfitAt1x() {
+    if (!REX_SETTINGS().Reset("gpu.xenos.resolution_scale_unfit_textures_at_1x")) {
+      std::fprintf(stderr, "resolution_scale_unfit_textures_at_1x reset failed\n");
+    }
+  }
+};
+
+/** A cache at 2x2 that can load textures scaled and at 1x, with one texture fetch. */
+struct ScaledCache {
+  FakeTitleContext title{rex::test::GetTestMemory()};
+  TestSharedMemory shared{title};
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache;
+
+  ScaledCache(const rex::gpu::XenosSettings& settings, const rex::xenos::TextureFetch& fetch)
+      : cache(registers, settings, shared, 2, 2) {
+    rex::test::SetTextureFetch(registers, 0, fetch);
+    cache.scaled_resolve_supported = true;
+    cache.scaled_resolves_at_1x = true;
+  }
+
+  TestTextureCache::TextureKey Key() const {
+    TestTextureCache::TextureKey key;
+    cache.GetTextureKeyFromFetchConstant(registers.GetTextureFetch(0), key, nullptr);
+    REQUIRE(key.is_valid);
+    return key;
+  }
+  u32 BaseBytes() const { return Key().GetGuestLayout().base.level_data_extent_bytes; }
+  TestTextureCache::ScaledResolveSkip Skip() { return cache.GetScaledResolveSkip(Key()); }
+
+  /** Whether the texture bound by a request is a scaled resolve. */
+  bool IsBoundScaled() {
+    cache.RequestTextures(1);
+    const TestTextureCache::Texture* texture = cache.BoundTexture(0);
+    REQUIRE(texture != nullptr);
+    return texture->GetKey().scaled_resolve != 0;
+  }
+};
+
+rex::xenos::TextureFetch MakeFetch(rex::xenos::TextureFormat format, u32 width, u32 height) {
+  rex::xenos::TextureFetch fetch = rex::test::MakeTextureFetch2D(kAddress, width, height);
+  fetch.format = format;
+  return fetch;
 }
 
 }  // namespace
@@ -123,4 +174,43 @@ REX_TEST_CASE_METHOD(Fixture, "Unscaled resolves leave no scaled resolve runs",
   cache.MarkRangeAsResolved(kAddress, kPage, 2);
   cache.GetScaledResolveRuns(kAddress, kPage, runs);
   CHECK(runs.empty());
+}
+
+REX_TEST_CASE("Loading unfit textures over scaled resolves at 1x is off unless set",
+              "[gpu][texture_cache][resolution_scale][settings]") {
+  XenosOwner settings;
+  CHECK_FALSE(settings.resolution_scale_unfit_textures_at_1x.Get());
+  CHECK(settings.resolution_scale_unfit_textures_at_1x.GetDefaultText() == "false");
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A packed-block texture over a scaled resolve loads at 1x when set",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  // DXT1 blocks are 8 bytes, like the pixels of a 64bpp resolve.
+  ScaledCache scaled(settings, MakeFetch(rex::xenos::TextureFormat::k_DXT1, 128, 128));
+  scaled.cache.MarkRangeAsResolved(kAddress, scaled.BaseBytes(), 3);
+
+  SECTION("Off") {
+    CHECK(scaled.IsBoundScaled());
+  }
+  SECTION("On") {
+    UnfitAt1x unfit_at_1x;
+    CHECK_FALSE(scaled.IsBoundScaled());
+    CHECK(scaled.Skip() == TestTextureCache::ScaledResolveSkip::kPackedBlock);
+  }
+  SECTION("On, on a backend that cannot load at 1x") {
+    UnfitAt1x unfit_at_1x;
+    scaled.cache.scaled_resolves_at_1x = false;
+    CHECK(scaled.IsBoundScaled());
+  }
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A texture the scaled layout fits loads scaled when set",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  UnfitAt1x unfit_at_1x;
+  ScaledCache scaled(settings, MakeFetch(rex::xenos::TextureFormat::k_8_8_8_8, 64, 64));
+  scaled.cache.MarkRangeAsResolved(kAddress, scaled.BaseBytes(), 2);
+  CHECK(scaled.IsBoundScaled());
+  CHECK(scaled.Skip() == TestTextureCache::ScaledResolveSkip::kNone);
 }
