@@ -2211,12 +2211,14 @@ namespace {
  * Translates a pixel shader at 2x resolution scale with PsParamGen in r1 and counts the Floor
  * instructions taking a position already divided by 2.
  */
-u32 CountParamGenPositionsDividedBy2(std::span<const u32> ucode) {
+u32 CountParamGenPositionsDividedBy2(std::span<const u32> ucode,
+                                     bool param_gen_guest_pixel = false) {
   constexpr u32 kOpExtInst = 12;
   constexpr u32 kOpConstant = 43;
   constexpr u32 kOpFDiv = 136;
   rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
                                              true, false, 2, 2);
+  translator.SetResolutionScaleParamGenGuestPixel(param_gen_guest_pixel);
   rex::gpu::SPIRVShader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
                                std::endian::native);
   rex::string::StringBuffer disassembly;
@@ -2259,6 +2261,29 @@ REX_TEST_CASE("A memory exporting pixel shader gets the guest pixel position at 
   CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildMemExportVertexUcode(
             rex::test::SecondMemExportStream::kConstant, true)) == 2);
   CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildPixelUcode(1, 1)) == 0);
+}
+
+REX_TEST_CASE(
+    "resolution_scale_param_gen_guest_pixel gives a pixel shader rounding the position "
+    "the guest pixel position",
+    "[gpu]") {
+  namespace corpus = rex::test::ucode_corpus_detail;
+  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  constexpr u32 kColor0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0);
+  // frc r2.xy, r1, as when taking the parity of the position.
+  const std::vector<u32> frc_xy = corpus::AssembleExecs({
+      corpus::Alu(Vector::kFrc, 2, false, 0b0011, {1, true}, {1, true}, {0, true}),
+      corpus::Export(kColor0, 2),
+  });
+  CHECK(CountParamGenPositionsDividedBy2(frc_xy, true) == 2);
+  CHECK(CountParamGenPositionsDividedBy2(frc_xy, false) == 0);
+  // Rounding only Z and W, not the position, keeps the host pixel's place.
+  const std::vector<u32> frc_zw = corpus::AssembleExecs({
+      corpus::Alu(Vector::kFrc, 2, false, 0b1100, {1, true}, {1, true}, {0, true}),
+      corpus::Export(kColor0, 2),
+  });
+  CHECK(CountParamGenPositionsDividedBy2(frc_zw, true) == 0);
+  CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildPixelUcode(1, 1), true) == 0);
 }
 
 namespace {

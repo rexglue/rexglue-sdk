@@ -495,6 +495,17 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void SetRegisterGradientAniso(bool enabled) { register_gradient_aniso_ = enabled; }
   bool IsRegisterGradientAniso() const { return register_gradient_aniso_; }
 
+  /**
+   * Gives pixel shaders whose PsParamGen position X or Y may reach a rounding-sensitive use the
+   * guest pixel's position at resolution scale. Off, only memory exporting shaders get it.
+   */
+  void SetResolutionScaleParamGenGuestPixel(bool enabled) {
+    resolution_scale_param_gen_guest_pixel_ = enabled;
+  }
+  bool IsResolutionScaleParamGenGuestPixel() const {
+    return resolution_scale_param_gen_guest_pixel_;
+  }
+
   static constexpr u32 GetSharedMemoryStorageBufferCountLog2(u32 max_storage_buffer_range) {
     if (max_storage_buffer_range >= 512 * 1024 * 1024) {
       return 0;
@@ -781,6 +792,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * PsParamGen need not be written.
    */
   u32 GetPSParamGenInterpolator() const;
+  /**
+   * Whether the PsParamGen position is the guest pixel's, rather than keeping the host pixel's
+   * place within the guest pixel.
+   */
+  bool IsPSParamGenPositionGuestPixel() const;
 
   /** Starts a new block when the last instruction, such as OpBranch, terminated the current one. */
   void StartNewBlockIfTerminated();
@@ -1509,6 +1525,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool float16_extended_range_render_targets_ = false;
   /** Set by SetRegisterGradientAniso. */
   bool register_gradient_aniso_ = false;
+  /** Set by SetResolutionScaleParamGenGuestPixel. */
+  bool resolution_scale_param_gen_guest_pixel_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */
   bool alu_result_rounding_sensitive_ = false;
   spv::Id var_main_memexport_address_;

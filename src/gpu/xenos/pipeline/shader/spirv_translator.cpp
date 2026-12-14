@@ -1656,6 +1656,17 @@ u32 SPIRVShaderTranslator::GetPSParamGenInterpolator() const {
              : UINT32_MAX;
 }
 
+bool SPIRVShaderTranslator::IsPSParamGenPositionGuestPixel() const {
+  // One host pixel does the memory export of its guest pixel, and rounding the position relies on
+  // it being whole.
+  const u32 param_gen_interpolator = GetPSParamGenInterpolator();
+  return param_gen_interpolator != UINT32_MAX &&
+         (IsMemoryExportUsed() ||
+          (resolution_scale_param_gen_guest_pixel_ &&
+           (GetCurrentShader().GetEntryRoundingSensitiveComponents(param_gen_interpolator) &
+            0b0011)));
+}
+
 void SPIRVShaderTranslator::StartNewBlockIfTerminated() {
   if (!builder_->getBuildPoint()->isTerminated()) {
     return;
@@ -3263,9 +3274,9 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
     // OpFNegate flips the sign bit of 0.0 only since SPIR-V 1.5 revision 2, so use OpBitwiseXor.
     spv::Id const_sign_bit = builder_->makeUintConstant(UINT32_C(1) << 31);
     REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
-    // A memory exporting shader gets the guest pixel's position, as each of its host pixels
-    // exports for it. Others keep the host pixel's place within the guest pixel.
-    const bool param_gen_guest_pixel = IsMemoryExportUsed();
+    // The guest pixel's position is truncated after the resolution scale inversion, otherwise
+    // truncating before it keeps the host pixel's place within the guest pixel.
+    const bool param_gen_guest_pixel = IsPSParamGenPositionGuestPixel();
     auto param_gen_position = [&](int component, u32 scale) {
       id_vector_temp_.clear();
       id_vector_temp_.push_back(builder_->makeIntConstant(component));

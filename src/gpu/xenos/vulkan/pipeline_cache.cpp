@@ -78,7 +78,9 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
       memexport_console_conversion_(
           command_processor.GetXenosSettings().memexport_console_conversion.Get()),
       register_gradient_aniso_(
-          command_processor.GetXenosSettings().texture_register_gradient_aniso.Get()) {}
+          command_processor.GetXenosSettings().texture_register_gradient_aniso.Get()),
+      resolution_scale_param_gen_guest_pixel_(
+          command_processor.GetXenosSettings().resolution_scale_param_gen_guest_pixel.Get()) {}
 
 void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
   if (shader.IsUcodeAnalyzed()) {
@@ -104,6 +106,7 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
   translator->SetUnknownMemExportStreamsWritten(unknown_memexport_streams_written_);
   translator->SetMemExportConsoleConversion(memexport_console_conversion_);
   translator->SetRegisterGradientAniso(register_gradient_aniso_);
+  translator->SetResolutionScaleParamGenGuestPixel(resolution_scale_param_gen_guest_pixel_);
   return translator;
 }
 

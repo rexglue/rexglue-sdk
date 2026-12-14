@@ -455,6 +455,7 @@ class VulkanPipelineCache {
   bool unknown_memexport_streams_written_;
   bool memexport_console_conversion_;
   bool register_gradient_aniso_;
+  bool resolution_scale_param_gen_guest_pixel_;
 
   string::StringBuffer ucode_disasm_buffer_;
   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;
