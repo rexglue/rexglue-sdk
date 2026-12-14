@@ -981,8 +981,13 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkImageView current_transfer_dest_view_ = VK_NULL_HANDLE;
   bool in_render_pass_ = false;
 
-  /** Exactly one of the title and external graphics pipelines is bound, the other is null. */
+  /**
+   * Exactly one of the title and external graphics pipelines is bound, the other is null. A title
+   * pipeline bound late is current_guest_graphics_pipeline_late_ instead, with both null.
+   */
   VkPipeline current_guest_graphics_pipeline_;
+  /** Pipeline cache handle of the late bound title pipeline. */
+  void* current_guest_graphics_pipeline_late_ = nullptr;
   VkPipeline current_external_graphics_pipeline_;
   VkPipeline current_external_compute_pipeline_;
 

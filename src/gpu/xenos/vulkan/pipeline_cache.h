@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/late_bound_pipeline.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/pipeline/shader/translation_claims.h"
 #include "gpu/xenos/pipeline_creation_queue.h"
@@ -125,9 +126,15 @@ class VulkanPipelineCache {
   u64 GetDrawPipelineAwaitCount() const { return draw_pipeline_awaits_; }
   /** Whether the background storage warm-up still has stored pipelines to create. */
   bool IsStorageWarmUpRunning() const { return storage_warmup_.IsRunning(); }
+  /** late_bound_out: the pipeline is still being created, and the draw binds it late. */
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
                                     const IPipelineLayoutProvider*& pipeline_layout_out,
-                                    bool* is_placeholder_out = nullptr) const;
+                                    bool* is_placeholder_out = nullptr,
+                                    bool* late_bound_out = nullptr) const;
+  /** What a late bound pipeline holds once created, for DeferredCommandBuffer. */
+  static const std::atomic<VkPipeline>* GetLateBoundPipelineByHandle(void* handle) {
+    return &reinterpret_cast<const Pipeline*>(handle)->pipeline;
+  }
 
  private:
   REX_PACKED_STRUCT(ShaderStoredHeader, {
@@ -253,6 +260,8 @@ class VulkanPipelineCache {
     std::atomic<bool> creation_taken{false};
     /** Set when creation failed, so draws stop retrying it. */
     PipelineCreationFailure failure;
+    /** The submission that binds it late, which waits for it. Draw thread only. */
+    u64 late_bound_submission = 0;
     Pipeline() = default;
     Pipeline(const IPipelineLayoutProvider* pipeline_layout_provider)
         : pipeline_layout(pipeline_layout_provider) {}
@@ -261,7 +270,8 @@ class VulkanPipelineCache {
           pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
           is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
           creation_taken(other.creation_taken.load(std::memory_order_acquire)),
-          failure(other.failure) {}
+          failure(other.failure),
+          late_bound_submission(other.late_bound_submission) {}
     Pipeline& operator=(const Pipeline& other) {
       if (this == &other) {
         return *this;
@@ -274,6 +284,7 @@ class VulkanPipelineCache {
       creation_taken.store(other.creation_taken.load(std::memory_order_acquire),
                            std::memory_order_release);
       failure = other.failure;
+      late_bound_submission = other.late_bound_submission;
       return *this;
     }
   };
@@ -419,8 +430,11 @@ class VulkanPipelineCache {
   /**
    * Creates a pending pipeline on the command processor thread if no creation thread took it yet,
    * else waits for that thread. The draw's shaders must be translated.
+   *
+   * @param count_await Counted in GetDrawPipelineAwaitCount.
    */
-  void AwaitPendingPipeline(std::pair<const PipelineDescription, Pipeline>& pipeline);
+  void AwaitPendingPipeline(std::pair<const PipelineDescription, Pipeline>& pipeline,
+                            bool count_await = true);
   /** Creation priority of a stored pipeline. The pixel shader ucode must be analyzed. */
   static u8 GetStoredPipelinePriority(const PipelineDescription& description,
                                       const PipelineCreationArguments& creation_arguments);
@@ -483,6 +497,11 @@ class VulkanPipelineCache {
 
   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
   u64 draw_pipeline_awaits_ = 0;
+  /** Bound late by the open submission, which EndSubmission waits for. */
+  std::vector<std::pair<const PipelineDescription, Pipeline>*> late_bound_pipelines_;
+  /** Has the open submission wait for a pending pipeline, created ahead of the other queued ones.
+   */
+  void BindPendingPipelineLate(std::pair<const PipelineDescription, Pipeline>& pipeline);
 
   void StorageWriteThread();
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;

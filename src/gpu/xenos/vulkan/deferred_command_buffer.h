@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -114,6 +115,19 @@ class DeferredCommandBuffer {
   void CmdVkBindPipeline(VkPipelineBindPoint pipeline_bind_point, VkPipeline pipeline) {
     auto& args = *reinterpret_cast<ArgsVkBindPipeline*>(
         WriteCommand(Command::kVkBindPipeline, sizeof(ArgsVkBindPipeline)));
+    args.pipeline_bind_point = pipeline_bind_point;
+    args.pipeline = pipeline;
+  }
+
+  /**
+   * Binds what |pipeline| holds when the commands are executed, by which time it must be final.
+   * Draws are dropped until the next bind if it holds VK_NULL_HANDLE, which a failed creation
+   * leaves.
+   */
+  void CmdVkBindPipelineLate(VkPipelineBindPoint pipeline_bind_point,
+                             const std::atomic<VkPipeline>* pipeline) {
+    auto& args = *reinterpret_cast<ArgsVkBindPipelineLate*>(
+        WriteCommand(Command::kVkBindPipelineLate, sizeof(ArgsVkBindPipelineLate)));
     args.pipeline_bind_point = pipeline_bind_point;
     args.pipeline = pipeline;
   }
@@ -446,6 +460,7 @@ class DeferredCommandBuffer {
     kVkBindDescriptorSets,
     kVkBindIndexBuffer,
     kVkBindPipeline,
+    kVkBindPipelineLate,
     kVkBindVertexBuffers,
     kVkBlitImage,
     kVkClearAttachments,
@@ -551,6 +566,11 @@ class DeferredCommandBuffer {
   struct ArgsVkBindPipeline {
     VkPipelineBindPoint pipeline_bind_point;
     VkPipeline pipeline;
+  };
+
+  struct ArgsVkBindPipelineLate {
+    VkPipelineBindPoint pipeline_bind_point;
+    const std::atomic<VkPipeline>* pipeline;
   };
 
   struct ArgsVkBindVertexBuffers {

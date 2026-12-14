@@ -51,6 +51,10 @@ class VulkanSettings : public SettingOwner {
               "Keep the driver's Vulkan pipeline cache with the shader storage, so pipelines "
               "created in an earlier run are created faster",
               kRequiresRestart);
+  REX_SETTING(bool, late_bind_awaited_pipelines, false,
+              "Create the pipelines of draws that cannot be skipped on the pipeline creation "
+              "threads, binding them when the submission is executed, instead of creating each "
+              "one on the draw thread");
   REX_SETTING(bool, async_shader_translation, false,
               "Translate the shaders of a new pipeline on the pipeline creation threads, skipping "
               "its draws until the pipeline exists. Needs gpu.xenos.async_shader_compilation");

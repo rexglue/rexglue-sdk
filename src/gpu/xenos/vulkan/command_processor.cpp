@@ -3471,6 +3471,7 @@ void VulkanCommandProcessor::BindExternalGraphicsPipeline(VkPipeline pipeline,
   deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
   current_external_graphics_pipeline_ = pipeline;
   current_guest_graphics_pipeline_ = VK_NULL_HANDLE;
+  current_guest_graphics_pipeline_late_ = nullptr;
   current_guest_graphics_pipeline_layout_ = VK_NULL_HANDLE;
 }
 
@@ -3814,21 +3815,33 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     zpd_lifecycle_.CountPipelineAwait();
   }
   bool pipeline_is_placeholder = false;
+  bool pipeline_late_bound = false;
   // Reload the handle state to see creation that finished or failed since configuration.
   pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
-                                                &pipeline_is_placeholder);
+                                                &pipeline_is_placeholder, &pipeline_late_bound);
   // A deferred draw stays skipped even if its pipeline was created since, as it set up no samplers.
-  if (pipeline_is_placeholder || shader_translation_deferred) {
+  if ((pipeline_is_placeholder && !pipeline_late_bound) || shader_translation_deferred) {
     REX_PERF_INC("async_placeholder_draws_skipped");
     frame_used_async_placeholder_pipeline_ = true;
     return true;
   }
-  if (pipeline == VK_NULL_HANDLE || pipeline_layout_provider == nullptr) {
+  if ((!pipeline_late_bound && pipeline == VK_NULL_HANDLE) || pipeline_layout_provider == nullptr) {
     return draw_fail("pipeline_lookup");
   }
-  if (current_guest_graphics_pipeline_ != pipeline) {
+  // A pipeline still being created is bound when the submission is executed, which waits for it.
+  if (pipeline_late_bound) {
+    if (current_guest_graphics_pipeline_late_ != pipeline_handle) {
+      deferred_command_buffer_.CmdVkBindPipelineLate(
+          VK_PIPELINE_BIND_POINT_GRAPHICS,
+          VulkanPipelineCache::GetLateBoundPipelineByHandle(pipeline_handle));
+      current_guest_graphics_pipeline_ = VK_NULL_HANDLE;
+      current_guest_graphics_pipeline_late_ = pipeline_handle;
+      current_external_graphics_pipeline_ = VK_NULL_HANDLE;
+    }
+  } else if (current_guest_graphics_pipeline_ != pipeline) {
     deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     current_guest_graphics_pipeline_ = pipeline;
+    current_guest_graphics_pipeline_late_ = nullptr;
     current_external_graphics_pipeline_ = VK_NULL_HANDLE;
   }
 
@@ -6291,6 +6304,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
     in_render_pass_ = false;
     in_guest_render_pass_ = false;
     current_guest_graphics_pipeline_ = VK_NULL_HANDLE;
+    current_guest_graphics_pipeline_late_ = nullptr;
     current_external_graphics_pipeline_ = VK_NULL_HANDLE;
     current_external_compute_pipeline_ = VK_NULL_HANDLE;
     current_guest_graphics_pipeline_layout_ = nullptr;
