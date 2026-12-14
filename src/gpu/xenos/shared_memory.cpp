@@ -485,6 +485,14 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
       const std::pair<u32, u32>& range = merged[merged_index];
       u32 page_first = range.first >> page_size_log2_;
       u32 page_last = (range.first + range.second - 1) >> page_size_log2_;
+      // A page shared with an earlier range is queued once.
+      if (!upload_ranges_.empty()) {
+        page_first =
+            std::max(page_first, upload_ranges_.back().first + upload_ranges_.back().second);
+        if (page_first > page_last) {
+          continue;
+        }
+      }
       u32 block_first = page_first >> 6;
       u32 block_last = page_last >> 6;
       u32 range_start = UINT32_MAX;
