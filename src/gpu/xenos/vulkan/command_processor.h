@@ -56,6 +56,7 @@
 #endif
 #include "gpu/xenos/submission_history.h"
 #include "gpu/xenos/zpd_pass_segments.h"
+#include "gpu/xenos/zpd_interlock_counter.h"
 #include "gpu/xenos/zpd_query_lifecycle.h"
 
 namespace rex::gpu::vulkan {
@@ -147,6 +148,8 @@ class VulkanCommandProcessor : public CommandProcessor {
                                bool blocking) override;
 
   const VulkanSettings& GetVulkanSettings() const;
+  /** Whether interlock draws count occlusion samples in the shader counter buffer. */
+  bool IsZpdInterlockCounterUsed() const { return zpd_counter_buffer_ != VK_NULL_HANDLE; }
 
   /**
    * Whether render target cache passes use dynamic rendering rather than render passes. Render
@@ -584,6 +587,23 @@ class VulkanCommandProcessor : public CommandProcessor {
   void WriteGuestOcclusionResult(u32 sample_count_address, u32 samples);
   /** Makes the occlusion query readback visible to the host on non-coherent memory. */
   void InvalidateOcclusionQueryReadback();
+  /** Bytes of the occlusion query readback buffer. */
+  VkDeviceSize GetOcclusionQueryReadbackSize() const {
+    return VkDeviceSize{IsZpdInterlockCounterUsed() ? zpd_interlock_counter::kReadbackSlotBytes
+                                                    : static_cast<u32>(sizeof(u64))} *
+           kMaxOcclusionQueries;
+  }
+  /**
+   * Begins a host occlusion query outside a render pass: the query of the pool, or with the
+   * interlock counter, the cleared counter slot that the following draws add to.
+   *
+   * @param reset_on_host Whether the pool query was reset on the host.
+   */
+  void BeginZpdHostQuery(u32 host_index, bool reset_on_host);
+  /** Ends a host occlusion query outside a render pass, with copy copying its result back. */
+  void EndZpdHostQuery(u32 host_index, bool copy);
+  /** The samples of a host occlusion query copied back, after its submission completed. */
+  u64 GetZpdHostQueryResult(u32 host_index) const;
   /** Adapts host queries to ZpdQueryLifecycle. */
   class ZpdHost;
   /** Runs one EVENT_WRITE_ZPD through zpd_lifecycle_. */
@@ -998,6 +1018,11 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkDeviceSize occlusion_query_readback_memory_size_ = 0;
   u8* occlusion_query_readback_mapping_ = nullptr;
   bool occlusion_query_resources_available_ = false;
+  // With gpu.xenos.zpd_interlock_counter on the interlock path, the zpd_interlock_counter slots.
+  VkBuffer zpd_counter_buffer_ = VK_NULL_HANDLE;
+  VkDeviceMemory zpd_counter_memory_ = VK_NULL_HANDLE;
+  // The slot the draws add to now, zpd_interlock_counter::kNoSlot for none.
+  u32 zpd_counter_slot_ = UINT32_MAX;
   struct ActiveOcclusionQuery {
     u32 sample_count_address = 0;
     u32 host_index = UINT32_MAX;

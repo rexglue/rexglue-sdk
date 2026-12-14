@@ -35,6 +35,7 @@
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/early_submission.h"
 #include "gpu/xenos/occlusion_samples.h"
+#include "gpu/xenos/zpd_interlock_counter.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/texture_fetch_2d_as_3d.h"
@@ -954,7 +955,22 @@ bool VulkanCommandProcessor::SetupContext() {
 
   bool edram_fragment_shader_interlock =
       render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
-  VkDescriptorSetLayoutBinding shared_memory_and_edram_descriptor_set_layout_bindings[2];
+  // The interlock draws count occlusion samples in their own counter slots.
+  if (edram_fragment_shader_interlock && GetXenosSettings().zpd_interlock_counter.Get() &&
+      !gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
+          vulkan_device, VkDeviceSize{zpd_interlock_counter::kSlotBytes} * kMaxOcclusionQueries,
+          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+              VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+          gpu::vulkan::objects::MemoryPurpose::kDeviceLocal, zpd_counter_buffer_,
+          zpd_counter_memory_)) {
+    REXGPU_WARN(
+        "VulkanCommandProcessor: Failed to create the interlock occlusion sample counter buffer, "
+        "counting with host occlusion queries");
+    zpd_counter_buffer_ = VK_NULL_HANDLE;
+    zpd_counter_memory_ = VK_NULL_HANDLE;
+  }
+  zpd_counter_slot_ = zpd_interlock_counter::kNoSlot;
+  VkDescriptorSetLayoutBinding shared_memory_and_edram_descriptor_set_layout_bindings[3];
   shared_memory_and_edram_descriptor_set_layout_bindings[0].binding = 0;
   shared_memory_and_edram_descriptor_set_layout_bindings[0].descriptorType =
       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -978,6 +994,16 @@ bool VulkanCommandProcessor::SetupContext() {
         VK_SHADER_STAGE_FRAGMENT_BIT;
     shared_memory_and_edram_descriptor_set_layout_bindings[1].pImmutableSamplers = nullptr;
     shared_memory_and_edram_descriptor_set_layout_create_info.bindingCount = 2;
+    if (IsZpdInterlockCounterUsed()) {
+      shared_memory_and_edram_descriptor_set_layout_bindings[2].binding = 2;
+      shared_memory_and_edram_descriptor_set_layout_bindings[2].descriptorType =
+          VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      shared_memory_and_edram_descriptor_set_layout_bindings[2].descriptorCount = 1;
+      shared_memory_and_edram_descriptor_set_layout_bindings[2].stageFlags =
+          VK_SHADER_STAGE_FRAGMENT_BIT;
+      shared_memory_and_edram_descriptor_set_layout_bindings[2].pImmutableSamplers = nullptr;
+      shared_memory_and_edram_descriptor_set_layout_create_info.bindingCount = 3;
+    }
   } else {
     shared_memory_and_edram_descriptor_set_layout_create_info.bindingCount = 1;
   }
@@ -1005,8 +1031,9 @@ bool VulkanCommandProcessor::SetupContext() {
 
   VkDescriptorPoolSize descriptor_pool_sizes[1];
   descriptor_pool_sizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-  descriptor_pool_sizes[0].descriptorCount =
-      shared_memory_binding_count + static_cast<u32>(edram_fragment_shader_interlock);
+  descriptor_pool_sizes[0].descriptorCount = shared_memory_binding_count +
+                                             static_cast<u32>(edram_fragment_shader_interlock) +
+                                             static_cast<u32>(IsZpdInterlockCounterUsed());
   VkDescriptorPoolCreateInfo descriptor_pool_create_info;
   descriptor_pool_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
   descriptor_pool_create_info.pNext = nullptr;
@@ -1043,7 +1070,7 @@ bool VulkanCommandProcessor::SetupContext() {
     shared_memory_descriptor_buffer_info.offset = shared_memory_binding_range * i;
     shared_memory_descriptor_buffer_info.range = shared_memory_binding_range;
   }
-  VkWriteDescriptorSet write_descriptor_sets[2];
+  VkWriteDescriptorSet write_descriptor_sets[3];
   VkWriteDescriptorSet& write_descriptor_set_shared_memory = write_descriptor_sets[0];
   write_descriptor_set_shared_memory.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
   write_descriptor_set_shared_memory.pNext = nullptr;
@@ -1072,7 +1099,26 @@ bool VulkanCommandProcessor::SetupContext() {
     write_descriptor_set_edram.pBufferInfo = &edram_descriptor_buffer_info;
     write_descriptor_set_edram.pTexelBufferView = nullptr;
   }
-  dfn.vkUpdateDescriptorSets(device, 1 + static_cast<u32>(edram_fragment_shader_interlock),
+  VkDescriptorBufferInfo zpd_counter_descriptor_buffer_info;
+  if (IsZpdInterlockCounterUsed()) {
+    zpd_counter_descriptor_buffer_info.buffer = zpd_counter_buffer_;
+    zpd_counter_descriptor_buffer_info.offset = 0;
+    zpd_counter_descriptor_buffer_info.range = VK_WHOLE_SIZE;
+    VkWriteDescriptorSet& write_descriptor_set_zpd_counter = write_descriptor_sets[2];
+    write_descriptor_set_zpd_counter.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write_descriptor_set_zpd_counter.pNext = nullptr;
+    write_descriptor_set_zpd_counter.dstSet = shared_memory_and_edram_descriptor_set_;
+    write_descriptor_set_zpd_counter.dstBinding = 2;
+    write_descriptor_set_zpd_counter.dstArrayElement = 0;
+    write_descriptor_set_zpd_counter.descriptorCount = 1;
+    write_descriptor_set_zpd_counter.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write_descriptor_set_zpd_counter.pImageInfo = nullptr;
+    write_descriptor_set_zpd_counter.pBufferInfo = &zpd_counter_descriptor_buffer_info;
+    write_descriptor_set_zpd_counter.pTexelBufferView = nullptr;
+  }
+  dfn.vkUpdateDescriptorSets(device,
+                             1 + static_cast<u32>(edram_fragment_shader_interlock) +
+                                 static_cast<u32>(IsZpdInterlockCounterUsed()),
                              write_descriptor_sets, 0, nullptr);
 
   gamma_ramp_256_entry_table_current_frame_ = UINT32_MAX;
@@ -1822,6 +1868,7 @@ bool VulkanCommandProcessor::SetupContext() {
 
   // Not to expose uninitialized memory.
   std::memset(&system_constants_, 0, sizeof(system_constants_));
+  system_constants_.zpd_counter_index = zpd_interlock_counter::kNoSlot;
 
   return true;
 }
@@ -1969,6 +2016,8 @@ void VulkanCommandProcessor::ShutdownContext() {
 
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyDescriptorPool, device,
                                              shared_memory_and_edram_descriptor_pool_);
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, zpd_counter_buffer_);
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, zpd_counter_memory_);
 
   texture_cache_.reset();
 
@@ -6045,7 +6094,7 @@ bool VulkanCommandProcessor::InitializeOcclusionQueryResources() {
   }
 
   if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
-          vulkan_device, sizeof(u64) * kMaxOcclusionQueries, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+          vulkan_device, GetOcclusionQueryReadbackSize(), VK_BUFFER_USAGE_TRANSFER_DST_BIT,
           gpu::vulkan::objects::MemoryPurpose::kReadback, occlusion_query_readback_buffer_,
           occlusion_query_readback_memory_, &occlusion_query_readback_memory_type_,
           &occlusion_query_readback_memory_size_)) {
@@ -6186,7 +6235,7 @@ void VulkanCommandProcessor::DisableHostOcclusionQueries() {
     if (BeginSubmission(true)) {
       // The query began outside a render pass, so it must end outside one.
       EndRenderPass();
-      deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_, host_index);
+      EndZpdHostQuery(host_index, false);
       EndSubmission(false);
     }
   } else {
@@ -6226,14 +6275,7 @@ bool VulkanCommandProcessor::BeginGuestOcclusionQuery(u32 sample_count_address) 
 
   EndRenderPass();
 
-  DeferredCommandBuffer& command_buffer = GetDeferredCommandBuffer();
-  if (!reset_on_host) {
-    command_buffer.CmdVkResetQueryPool(occlusion_query_pool_, host_index, 1);
-  }
-  // Guests read exact sample counts, which only the precise bit guarantees.
-  command_buffer.CmdVkBeginQuery(
-      occlusion_query_pool_, host_index,
-      GetVulkanDevice()->GetProperties().occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+  BeginZpdHostQuery(host_index, reset_on_host);
   active_occlusion_query_.sample_count_address = sample_count_address;
   active_occlusion_query_.host_index = host_index;
   active_occlusion_query_.valid = true;
@@ -6256,14 +6298,7 @@ bool VulkanCommandProcessor::EndGuestOcclusionQuery(u32 sample_count_address) {
 
   EndRenderPass();
 
-  DeferredCommandBuffer& command_buffer = GetDeferredCommandBuffer();
-  command_buffer.CmdVkEndQuery(occlusion_query_pool_, host_index);
-  command_buffer.CmdVkCopyQueryPoolResults(
-      occlusion_query_pool_, host_index, 1, occlusion_query_readback_buffer_,
-      sizeof(u64) * host_index, sizeof(u64), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-  PushBufferMemoryBarrier(occlusion_query_readback_buffer_, sizeof(u64) * host_index, sizeof(u64),
-                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-                          VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+  EndZpdHostQuery(host_index, true);
 
   if (!EndSubmission(false)) {
     return false;
@@ -6274,10 +6309,9 @@ bool VulkanCommandProcessor::EndGuestOcclusionQuery(u32 sample_count_address) {
 
   InvalidateOcclusionQueryReadback();
 
-  const u64* results = reinterpret_cast<const u64*>(occlusion_query_readback_mapping_);
   u32 scale_x = texture_cache_ ? texture_cache_->GetDrawResolutionScaleX() : 1;
   u32 scale_y = texture_cache_ ? texture_cache_->GetDrawResolutionScaleY() : 1;
-  u32 samples = NormalizeOcclusionSamples(results[host_index], scale_x, scale_y);
+  u32 samples = NormalizeOcclusionSamples(GetZpdHostQueryResult(host_index), scale_x, scale_y);
   WriteGuestOcclusionResult(sample_count_address, samples);
   return true;
 }
@@ -6293,11 +6327,88 @@ void VulkanCommandProcessor::InvalidateOcclusionQueryReadback() {
     memory_range.memory = occlusion_query_readback_memory_;
     memory_range.offset = 0;
     memory_range.size =
-        std::min(rex::RoundUpNonZero(static_cast<VkDeviceSize>(sizeof(u64) * kMaxOcclusionQueries),
+        std::min(rex::RoundUpNonZero(GetOcclusionQueryReadbackSize(),
                                      vulkan_device->GetProperties().nonCoherentAtomSize),
                  occlusion_query_readback_memory_size_);
     dfn.vkInvalidateMappedMemoryRanges(device, 1, &memory_range);
   }
+}
+
+void VulkanCommandProcessor::BeginZpdHostQuery(u32 host_index, bool reset_on_host) {
+  if (IsZpdInterlockCounterUsed()) {
+    const VkDeviceSize offset = VkDeviceSize{zpd_interlock_counter::kSlotBytes} * host_index;
+    // After the shader adds and readback copies of the slot's earlier use.
+    PushBufferMemoryBarrier(zpd_counter_buffer_, offset, zpd_interlock_counter::kSlotBytes,
+                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT,
+                            VK_ACCESS_TRANSFER_WRITE_BIT);
+    SubmitBarriers(true);
+    deferred_command_buffer_.CmdVkFillBuffer(zpd_counter_buffer_, offset,
+                                             zpd_interlock_counter::kSlotBytes, 0);
+    PushBufferMemoryBarrier(zpd_counter_buffer_, offset, zpd_interlock_counter::kSlotBytes,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                            VK_ACCESS_TRANSFER_WRITE_BIT,
+                            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    zpd_counter_slot_ = host_index;
+    return;
+  }
+  if (!reset_on_host) {
+    deferred_command_buffer_.CmdVkResetQueryPool(occlusion_query_pool_, host_index, 1);
+  }
+  // Guests read exact sample counts, which only the precise bit guarantees.
+  deferred_command_buffer_.CmdVkBeginQuery(
+      occlusion_query_pool_, host_index,
+      GetVulkanDevice()->GetProperties().occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
+}
+
+void VulkanCommandProcessor::EndZpdHostQuery(u32 host_index, bool copy) {
+  if (IsZpdInterlockCounterUsed()) {
+    zpd_counter_slot_ = zpd_interlock_counter::kNoSlot;
+    if (!copy) {
+      return;
+    }
+    const VkDeviceSize offset = VkDeviceSize{zpd_interlock_counter::kSlotBytes} * host_index;
+    PushBufferMemoryBarrier(zpd_counter_buffer_, offset, zpd_interlock_counter::kSlotBytes,
+                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    SubmitBarriers(true);
+    const auto copies = zpd_interlock_counter::GetReadbackCopies(host_index);
+    VkBufferCopy* regions = deferred_command_buffer_.CmdVkCopyBufferEmplace(
+        zpd_counter_buffer_, occlusion_query_readback_buffer_, static_cast<u32>(copies.size()));
+    for (size_t i = 0; i < copies.size(); ++i) {
+      regions[i].srcOffset = copies[i].source_offset;
+      regions[i].dstOffset = copies[i].dest_offset;
+      regions[i].size = sizeof(u32);
+    }
+    PushBufferMemoryBarrier(occlusion_query_readback_buffer_,
+                            VkDeviceSize{zpd_interlock_counter::kReadbackSlotBytes} * host_index,
+                            zpd_interlock_counter::kReadbackSlotBytes,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+    return;
+  }
+  deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_, host_index);
+  if (!copy) {
+    return;
+  }
+  deferred_command_buffer_.CmdVkCopyQueryPoolResults(
+      occlusion_query_pool_, host_index, 1, occlusion_query_readback_buffer_,
+      sizeof(u64) * host_index, sizeof(u64), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+  PushBufferMemoryBarrier(occlusion_query_readback_buffer_, sizeof(u64) * host_index, sizeof(u64),
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                          VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+}
+
+u64 VulkanCommandProcessor::GetZpdHostQueryResult(u32 host_index) const {
+  if (IsZpdInterlockCounterUsed()) {
+    return zpd_interlock_counter::SumReadbackSlot(
+        std::span<const u32, zpd_interlock_counter::kCopies>(
+            reinterpret_cast<const u32*>(occlusion_query_readback_mapping_) +
+                std::size_t{host_index} * zpd_interlock_counter::kCopies,
+            zpd_interlock_counter::kCopies));
+  }
+  return reinterpret_cast<const u64*>(occlusion_query_readback_mapping_)[host_index];
 }
 
 void VulkanCommandProcessor::InitializeVizQueryResources() {
@@ -6400,14 +6511,7 @@ class VulkanCommandProcessor::ZpdHost {
     }
     // Begun outside a render pass, the query may span several.
     cp_.EndRenderPass();
-    DeferredCommandBuffer& command_buffer = cp_.GetDeferredCommandBuffer();
-    if (!reset_on_host) {
-      command_buffer.CmdVkResetQueryPool(cp_.occlusion_query_pool_, host_index, 1);
-    }
-    command_buffer.CmdVkBeginQuery(cp_.occlusion_query_pool_, host_index,
-                                   cp_.GetVulkanDevice()->GetProperties().occlusionQueryPrecise
-                                       ? VK_QUERY_CONTROL_PRECISE_BIT
-                                       : 0);
+    cp_.BeginZpdHostQuery(host_index, reset_on_host);
     return true;
   }
 
@@ -6424,17 +6528,7 @@ class VulkanCommandProcessor::ZpdHost {
       return;
     }
     cp_.EndRenderPass();
-    command_buffer.CmdVkEndQuery(cp_.occlusion_query_pool_, host_index);
-    if (!keep) {
-      return;
-    }
-    command_buffer.CmdVkCopyQueryPoolResults(
-        cp_.occlusion_query_pool_, host_index, 1, cp_.occlusion_query_readback_buffer_,
-        sizeof(u64) * host_index, sizeof(u64), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-    cp_.PushBufferMemoryBarrier(cp_.occlusion_query_readback_buffer_, sizeof(u64) * host_index,
-                                sizeof(u64), VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                                VK_ACCESS_HOST_READ_BIT);
+    cp_.EndZpdHostQuery(host_index, keep);
   }
 
   bool Resolve(std::span<const u32> host_indices, u64& host_samples) {
@@ -6442,10 +6536,9 @@ class VulkanCommandProcessor::ZpdHost {
       return false;
     }
     cp_.InvalidateOcclusionQueryReadback();
-    const u64* results = reinterpret_cast<const u64*>(cp_.occlusion_query_readback_mapping_);
     host_samples = 0;
     for (u32 host_index : host_indices) {
-      host_samples += std::min(results[host_index], ~host_samples);
+      host_samples += std::min(cp_.GetZpdHostQueryResult(host_index), ~host_samples);
     }
     return true;
   }
@@ -6603,7 +6696,7 @@ void VulkanCommandProcessor::AbandonGuestOcclusionQuery() {
   active_occlusion_query_ = {};
   if (submission_open_ && occlusion_query_pool_ != VK_NULL_HANDLE) {
     EndRenderPass();
-    deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_, host_index);
+    EndZpdHostQuery(host_index, false);
   }
 }
 
@@ -6657,15 +6750,15 @@ void VulkanCommandProcessor::RetireZpdResult(const ZpdRetire& retire, bool compl
     return;
   }
   InvalidateOcclusionQueryReadback();
-  const u64* results = reinterpret_cast<const u64*>(occlusion_query_readback_mapping_);
   u64 host_samples = 0;
   for (u32 host_index : retire.host_indices) {
-    host_samples += std::min(results[host_index], ~host_samples);
+    host_samples += std::min(GetZpdHostQueryResult(host_index), ~host_samples);
   }
   // Completed, so the slots may be reset on the host for their next use.
   const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
-  const bool reset = vulkan_device->GetProperties().hostQueryReset && dfn.vkResetQueryPool &&
+  const bool reset = !IsZpdInterlockCounterUsed() &&
+                     vulkan_device->GetProperties().hostQueryReset && dfn.vkResetQueryPool &&
                      occlusion_query_pool_ != VK_NULL_HANDLE;
   if (reset) {
     for (u32 host_index : retire.host_indices) {
@@ -6685,7 +6778,8 @@ void VulkanCommandProcessor::RetireZpdResult(const ZpdRetire& retire, bool compl
 }
 
 bool VulkanCommandProcessor::ZpdInPassSegmentsEnabled() const {
-  return GetVulkanSettings().zpd_in_pass_segments.Get() &&
+  // Interlock counter slots measure across render passes.
+  return !IsZpdInterlockCounterUsed() && GetVulkanSettings().zpd_in_pass_segments.Get() &&
          GetXenosSettings().zpd_query_lifecycle.Get() &&
          GetXenosSettings().occlusion_query_enable.Get() && occlusion_query_resources_available_ &&
          occlusion_query_pool_ != VK_NULL_HANDLE && occlusion_query_readback_mapping_ != nullptr &&
@@ -7244,8 +7338,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
 
     // The query began outside a render pass, so it must end outside one.
     if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {
-      deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_,
-                                             active_occlusion_query_.host_index);
+      EndZpdHostQuery(active_occlusion_query_.host_index, false);
       active_occlusion_query_ = {};
     }
 
@@ -8186,6 +8279,9 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
       rb_colorcontrol.alpha_to_mask_enable ? (rb_colorcontrol.value >> 24) | (UINT32_C(1) << 8) : 0;
   dirty |= system_constants_.alpha_to_mask != alpha_to_mask;
   system_constants_.alpha_to_mask = alpha_to_mask;
+
+  dirty |= system_constants_.zpd_counter_index != zpd_counter_slot_;
+  system_constants_.zpd_counter_index = zpd_counter_slot_;
 
   u32 edram_tile_dwords_scaled = xenos::kEDRAMTileWidthSamples * xenos::kEDRAMTileHeightSamples *
                                  (draw_resolution_scale_x * draw_resolution_scale_y);

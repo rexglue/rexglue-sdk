@@ -112,6 +112,11 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, zpd_running_counter, false,
               "With zpd_query_lifecycle, write every occlusion report with a running sample count "
               "measured between reports, so overlapping queries each get their own count");
+  REX_SETTING(bool, zpd_interlock_counter, false,
+              "On the interlock render target path, count occlusion query samples that pass the "
+              "depth and stencil test in the pixel shader instead of with host occlusion queries, "
+              "which count samples whatever the test. Vulkan only",
+              kRequiresRestart);
   REX_SETTING(bool, viz_predication, false,
               "Measure visibility query surveys with host occlusion queries and skip the draws "
               "conditional on an ID they found not visible, on the GPU. Off draws them all");

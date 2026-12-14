@@ -3162,6 +3162,127 @@ REX_TEST_CASE("A run time format takes the 10-bit blend for the fixed point form
 
 namespace {
 
+/** The index of the first instruction with the opcode, or SIZE_MAX. */
+size_t FindOpcode(const std::vector<u32>& words, spv::Op opcode) {
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == opcode) {
+      return i;
+    }
+  }
+  return SIZE_MAX;
+}
+
+/** Counts the variables decorated with the binding. */
+u32 CountBindingDecorations(const std::vector<u32>& words, u32 binding) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpDecorate && (words[i] >> 16) == 4 &&
+        words[i + 2] == static_cast<u32>(spv::DecorationBinding) && words[i + 3] == binding) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+/** Translates a pixel shader for the interlock with the ZPD counter and the modification edit. */
+std::vector<u32> TranslateInterlockZpd(
+    std::span<const u32> ucode, bool zpd_counter, bool demote_to_helper_invocation,
+    const std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)>& edit) {
+  rex::test::SPIRVTranslateOptions options;
+  options.fsi = true;
+  options.interlock_zpd_counter = zpd_counter;
+  options.demote_to_helper_invocation = demote_to_helper_invocation;
+  options.edit_modification = edit;
+  return rex::test::TranslateSPIRV(ucode, options);
+}
+
+/** max eM0, r0, r0 with kills_eq r0.w, which tests depth late, after the shader. */
+std::array<u32, 6> KillMemExportUcode() {
+  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
+  constexpr u32 kExportData0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kExportData0);
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = kExportData0 | (1 << 15) | (0b1111 << 16) | (kKillsEq << 26);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  return ucode;
+}
+
+/** Checks one atomic add after the interlock ends, of a bit count, with the counter bound. */
+void CheckZpdCounterAdd(const std::vector<u32>& words) {
+  CHECK(CountOpcode(words, spv::OpAtomicIAdd) == 1);
+  CHECK(FindOpcode(words, spv::OpAtomicIAdd) > FindOpcode(words, spv::OpEndInvocationInterlockEXT));
+  CHECK(FindOpcode(words, spv::OpBitCount) < FindOpcode(words, spv::OpEndInvocationInterlockEXT));
+  CHECK(CountBindingDecorations(words, 2) == 1);
+  CHECK(InterlockBeginDominatesEnd(words));
+  const PhiCheck phis = CheckPhis(words);
+  CHECK(phis.undominated_incoming == 0);
+  CHECK(phis.unused == 0);
+}
+
+}  // namespace
+
+REX_TEST_CASE("zpd_interlock_counter is off by default", "[gpu]") {
+  XenosOwner settings;
+  CHECK_FALSE(settings.zpd_interlock_counter.Get());
+  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
+                                             true, true);
+  CHECK_FALSE(translator.IsInterlockZpdCounter());
+}
+
+REX_TEST_CASE("Interlock shaders add the samples that pass to the ZPD counter after the interlock",
+              "[gpu]") {
+  const std::array<u32, 6> color_0 = ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0);
+  const std::array<u32, 6> kill_memexport = KillMemExportUcode();
+  for (bool demote : {false, true}) {
+    for (rex::xenos::MSAASamples msaa_samples : kMSAASampleCounts) {
+      for (u32 depth_stencil_off = 0; depth_stencil_off < 2; ++depth_stencil_off) {
+        auto edit = [&](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+          BakeMSAASamples(msaa_samples)(m);
+          m.pixel_interlock.depth_stencil_off = depth_stencil_off;
+        };
+        INFO("demote " << demote << ", MSAA " << std::to_underlying(msaa_samples)
+                       << ", depth and stencil off " << depth_stencil_off);
+        // The early depth test, then the late one.
+        for (std::span<const u32> ucode :
+             {std::span<const u32>(color_0), std::span<const u32>(kill_memexport)}) {
+          const std::vector<u32> off = TranslateInterlockZpd(ucode, false, demote, edit);
+          CHECK(CountOpcode(off, spv::OpAtomicIAdd) == 0);
+          CHECK(CountBindingDecorations(off, 2) == 0);
+          CheckZpdCounterAdd(TranslateInterlockZpd(ucode, true, demote, edit));
+        }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("The interlock depth-only shader adds its samples to the ZPD counter", "[gpu]") {
+  for (bool zpd_counter : {false, true}) {
+    INFO("ZPD counter " << zpd_counter);
+    rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true),
+                                               false, false, true);
+    translator.SetInterlockZpdCounter(zpd_counter);
+    const std::vector<rex::u8> bytes = translator.CreateDepthOnlyFragmentShader();
+    std::vector<u32> words(bytes.size() / sizeof(u32));
+    std::memcpy(words.data(), bytes.data(), words.size() * sizeof(u32));
+    if (zpd_counter) {
+      CheckZpdCounterAdd(words);
+    } else {
+      CHECK(CountOpcode(words, spv::OpAtomicIAdd) == 0);
+    }
+  }
+}
+
+REX_TEST_CASE("Host render target shaders translate the same with the ZPD counter", "[gpu]") {
+  const std::array<u32, 6> color_0 = ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0);
+  rex::test::SPIRVTranslateOptions options;
+  const std::vector<u32> off = rex::test::TranslateSPIRV(color_0, options);
+  options.interlock_zpd_counter = true;
+  CHECK(rex::test::TranslateSPIRV(color_0, options) == off);
+}
+
+namespace {
+
 /** A fetch of the opcode into r1 from r0.xyw and tf0, exported to oC0 or the position. */
 std::vector<u32> BuildFetch2DAs3DUcode(
     rex::xenos::ShaderType type,

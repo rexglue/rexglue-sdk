@@ -349,6 +349,15 @@ class DeferredCommandBuffer {
 
   void CmdVkEndRenderPass() { WriteCommand(Command::kVkEndRenderPass, 0); }
 
+  void CmdVkFillBuffer(VkBuffer dst_buffer, VkDeviceSize dst_offset, VkDeviceSize size, u32 data) {
+    auto& args = *reinterpret_cast<ArgsVkFillBuffer*>(
+        WriteCommand(Command::kVkFillBuffer, sizeof(ArgsVkFillBuffer)));
+    args.dst_buffer = dst_buffer;
+    args.dst_offset = dst_offset;
+    args.size = size;
+    args.data = data;
+  }
+
   // Requires VK_KHR_dynamic_rendering or Vulkan 1.3.
   void CmdVkBeginRendering(const VkRenderingInfo* rendering_info);
   void CmdVkEndRendering() { WriteCommand(Command::kVkEndRendering, 0); }
@@ -474,6 +483,7 @@ class DeferredCommandBuffer {
     kVkDrawIndexed,
     kVkEndQuery,
     kVkEndRenderPass,
+    kVkFillBuffer,
     kVkBeginRendering,
     kVkEndRendering,
     kVkPipelineBarrier,
@@ -644,6 +654,13 @@ class DeferredCommandBuffer {
     VkDeviceSize dst_offset;
     VkDeviceSize stride;
     VkQueryResultFlags flags;
+  };
+
+  struct ArgsVkFillBuffer {
+    VkBuffer dst_buffer;
+    VkDeviceSize dst_offset;
+    VkDeviceSize size;
+    u32 data;
   };
 
   struct ArgsVkDispatch {
