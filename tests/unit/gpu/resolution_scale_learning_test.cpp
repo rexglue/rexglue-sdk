@@ -12,18 +12,22 @@
 #include "rex_test.h"
 
 #include <array>
+#include <cstdio>
 #include <memory>
 #include <vector>
 
 #include <rex/settings_registry.h>
+#include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
 
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "fake_title_context.h"
+#include "gpu_test_double.h"
 #include "test_memory.h"
 
 namespace {
@@ -71,6 +75,7 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
 
   using RenderTargetCache::GetLastUpdateAccumulatedRenderTargets;
   using RenderTargetCache::GetLastUpdateTransfers;
+  using RenderTargetCache::LearnResolveFillingVolumeSlices;
   using RenderTargetCache::RenderTarget;
   using RenderTargetCache::SetDrawResolutionScaleThreshold;
   using RenderTargetCache::SetNativePitchClassLearning;
@@ -251,4 +256,187 @@ REX_TEST_CASE("Learned pitch classes and the threshold both keep render targets 
   CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(3, MSAASamples::k1X));
   CHECK(f.render_targets.IsScaleNativeForPitch(16, MSAASamples::k1X));
   CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(17, MSAASamples::k1X));
+}
+
+namespace {
+
+using rex::test::TestTextureCache;
+
+constexpr u32 kAddress = 0x01000000;
+constexpr const char* kLearnVolumesSetting = "gpu.xenos.draw_resolution_scale_learn_volumes";
+
+/** Releases the test memory around a test, as the texture cache tests do. */
+struct TestMemoryFixture {
+  TestMemoryFixture() { rex::test::ReleaseTestMemory(); }
+  ~TestMemoryFixture() { rex::test::ReleaseTestMemory(); }
+};
+
+/** Turns gpu.xenos.draw_resolution_scale_learn_volumes on while it lives. */
+struct LearnVolumes {
+  LearnVolumes() { REQUIRE(REX_SETTINGS().SetText(kLearnVolumesSetting, "true")); }
+  ~LearnVolumes() {
+    if (!REX_SETTINGS().Reset(kLearnVolumesSetting)) {
+      std::fprintf(stderr, "draw_resolution_scale_learn_volumes reset failed\n");
+    }
+  }
+};
+
+/** A CacheFixture with a texture cache at its scale reading its registers. */
+struct TextureFixture : CacheFixture {
+  rex::test::TestSharedMemory shared{memory};
+  TestTextureCache textures;
+
+  explicit TextureFixture(u32 scale = 2)
+      : CacheFixture(scale), textures(*regs, settings, shared, scale, scale) {
+    textures.scaled_resolve_supported = true;
+  }
+
+  /** Sets fetch constant 0 to a texture, marks its base resolved scaled and requests it. */
+  void RequestScaled(const rex::xenos::TextureFetch& fetch) {
+    rex::test::SetTextureFetch(*regs, 0, fetch);
+    textures.TextureFetchConstantWritten(0);
+    TestTextureCache::TextureKey key;
+    textures.GetTextureKeyFromFetchConstant(regs->GetTextureFetch(0), key, nullptr);
+    REQUIRE(key.is_valid);
+    textures.MarkRangeAsResolved(key.base_page << 12,
+                                 key.GetGuestLayout().base.level_data_extent_bytes, 2);
+    textures.RequestTextures(1);
+    REQUIRE(textures.BoundTexture(0) != nullptr);
+  }
+};
+
+rex::xenos::TextureFetch MakeTexture3D(u32 address, u32 width, u32 height, u32 depth) {
+  rex::xenos::TextureFetch fetch = rex::test::MakeTextureFetch2D(address, width, height);
+  fetch.dimension = rex::xenos::DataDimension::k3D;
+  fetch.size_3d.width = width - 1;
+  fetch.size_3d.height = height - 1;
+  fetch.size_3d.depth = depth - 1;
+  return fetch;
+}
+
+rex::xenos::TextureFetch MakeTextureStacked(u32 address, u32 width, u32 height, u32 depth) {
+  rex::xenos::TextureFetch fetch = rex::test::MakeTextureFetch2D(address, width, height);
+  fetch.stacked = 1;
+  fetch.size_2d.stack_depth = depth - 1;
+  return fetch;
+}
+
+/** A color resolve of width by height pixels to an address, from a 1x MSAA surface. */
+rex::gpu::draw_state::ResolveRequest MakeResolve(u32 address, u32 pitch_tiles, u32 width,
+                                                 u32 height, bool is_64bpp = false) {
+  rex::gpu::draw_state::ResolveRequest request{};
+  request.color_edram_info.pitch_tiles = pitch_tiles;
+  request.color_edram_info.msaa_samples = MSAASamples::k1X;
+  request.color_edram_info.format_is_64bpp = is_64bpp;
+  request.coordinate_info.width_div_8 = width / 8;
+  request.height_div_8 = height / 8;
+  request.copy_dest_extent_start = address;
+  return request;
+}
+
+}  // namespace
+
+REX_TEST_CASE("Learning from resolves filling volume slices is off unless set",
+              "[gpu][render_target][resolution_scale][settings]") {
+  XenosOwner settings;
+  CHECK_FALSE(settings.draw_resolution_scale_learn_volumes.Get());
+  CHECK(settings.draw_resolution_scale_learn_volumes.GetDefaultText() == "false");
+  {
+    LearnVolumes learn_volumes;
+    CHECK(settings.draw_resolution_scale_learn_volumes.Get());
+  }
+  CHECK_FALSE(settings.draw_resolution_scale_learn_volumes.Get());
+}
+
+REX_TEST_CASE_METHOD(
+    TestMemoryFixture,
+    "A scaled resolve filling two slices of a 3D texture learns its source's class",
+    "[gpu][render_target][texture_cache][resolution_scale]") {
+  TextureFixture f;
+  LearnVolumes learn_volumes;
+  f.RequestScaled(MakeTexture3D(kAddress, 32, 32, 4));
+  // At its base, at most as wide as a slice and at least two slices tall.
+  CHECK(f.textures.IsResolveFillingVolumeSlices(kAddress, 32, 64));
+  CHECK(f.textures.IsResolveFillingVolumeSlices(kAddress, 8, 128));
+  CHECK_FALSE(f.textures.IsResolveFillingVolumeSlices(kAddress, 32, 56));
+  CHECK_FALSE(f.textures.IsResolveFillingVolumeSlices(kAddress, 40, 64));
+  CHECK_FALSE(f.textures.IsResolveFillingVolumeSlices(kAddress + 4096, 32, 64));
+
+  // A resolve into one slice is a screen image.
+  f.render_targets.LearnResolveFillingVolumeSlices(MakeResolve(kAddress, 4, 32, 32), f.textures);
+  CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(4, MSAASamples::k1X));
+  TestRenderTargetCache::RenderTarget* scaled = f.DrawColor(0, 320, 64);
+  REQUIRE(scaled != nullptr);
+  CHECK(scaled->GetKey().scale_native == 0);
+
+  f.render_targets.LearnResolveFillingVolumeSlices(MakeResolve(kAddress, 4, 32, 64), f.textures);
+  CHECK(f.render_targets.IsScaleNativeForPitch(4, MSAASamples::k1X));
+  CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(8, MSAASamples::k1X));
+  TestRenderTargetCache::RenderTarget* native = f.DrawColor(0, 320, 64);
+  REQUIRE(native != nullptr);
+  CHECK(native->GetKey().scale_native == 1);
+}
+
+REX_TEST_CASE_METHOD(
+    TestMemoryFixture,
+    "Resolves filling volume slices learn the class of their 64bpp or depth source",
+    "[gpu][render_target][texture_cache][resolution_scale]") {
+  TextureFixture f;
+  LearnVolumes learn_volumes;
+  f.RequestScaled(MakeTexture3D(kAddress, 32, 32, 4));
+  // 64bpp pitches are in 64bpp tiles, twice the 32bpp ones.
+  f.render_targets.LearnResolveFillingVolumeSlices(MakeResolve(kAddress, 8, 32, 64, true),
+                                                   f.textures);
+  CHECK(f.render_targets.IsScaleNativeForPitch(4, MSAASamples::k1X));
+  CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(8, MSAASamples::k1X));
+
+  rex::gpu::draw_state::ResolveRequest depth = MakeResolve(kAddress, 0, 32, 64);
+  depth.rb_copy_control.copy_src_select = rex::xenos::kMaxColorRenderTargets;
+  depth.depth_edram_info.pitch_tiles = 6;
+  depth.depth_edram_info.msaa_samples = MSAASamples::k2X;
+  f.render_targets.LearnResolveFillingVolumeSlices(depth, f.textures);
+  CHECK(f.render_targets.IsScaleNativeForPitch(6, MSAASamples::k2X));
+  CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(6, MSAASamples::k1X));
+}
+
+REX_TEST_CASE_METHOD(TestMemoryFixture,
+                     "Stacked textures of two or more slices over scaled resolves are volumes",
+                     "[gpu][texture_cache][resolution_scale]") {
+  TextureFixture f;
+  LearnVolumes learn_volumes;
+  constexpr u32 kAddress2D = kAddress + 0x100000;
+  f.RequestScaled(MakeTextureStacked(kAddress, 64, 64, 4));
+  f.RequestScaled(rex::test::MakeTextureFetch2D(kAddress2D, 64, 64));
+  CHECK(f.textures.IsResolveFillingVolumeSlices(kAddress, 64, 128));
+  CHECK_FALSE(f.textures.IsResolveFillingVolumeSlices(kAddress, 64, 120));
+  CHECK_FALSE(f.textures.IsResolveFillingVolumeSlices(kAddress2D, 64, 128));
+  // Not over scaled resolve data.
+  constexpr u32 kAddressUnscaled = kAddress + 0x200000;
+  rex::test::SetTextureFetch(*f.regs, 0, MakeTexture3D(kAddressUnscaled, 32, 32, 4));
+  f.textures.TextureFetchConstantWritten(0);
+  f.textures.RequestTextures(1);
+  REQUIRE(f.textures.BoundTexture(0) != nullptr);
+  CHECK(f.textures.BoundTexture(0)->GetKey().scaled_resolve == 0);
+  CHECK_FALSE(f.textures.IsResolveFillingVolumeSlices(kAddressUnscaled, 32, 64));
+}
+
+REX_TEST_CASE_METHOD(TestMemoryFixture, "Nothing is learned from volume resolves unless set",
+                     "[gpu][render_target][texture_cache][resolution_scale]") {
+  {
+    TextureFixture f;
+    f.RequestScaled(MakeTexture3D(kAddress, 32, 32, 4));
+    CHECK_FALSE(f.textures.IsResolveFillingVolumeSlices(kAddress, 32, 64));
+    f.render_targets.LearnResolveFillingVolumeSlices(MakeResolve(kAddress, 4, 32, 64), f.textures);
+    CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(4, MSAASamples::k1X));
+  }
+  // The texture cache tracks the volume, but the render target cache doesn't learn from it.
+  {
+    TextureFixture f;
+    LearnVolumes learn_volumes;
+    f.render_targets.SetNativePitchClassLearning(false, true);
+    f.RequestScaled(MakeTexture3D(kAddress, 32, 32, 4));
+    REQUIRE(f.textures.IsResolveFillingVolumeSlices(kAddress, 32, 64));
+    f.render_targets.LearnResolveFillingVolumeSlices(MakeResolve(kAddress, 4, 32, 64), f.textures);
+    CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(4, MSAASamples::k1X));
+  }
 }

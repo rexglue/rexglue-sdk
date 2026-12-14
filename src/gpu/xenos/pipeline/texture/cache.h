@@ -151,6 +151,17 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   /** Returns the textures in the mask that are 2D scaled resolves of width by height. */
   u32 GetActiveScaledTexturesSized(u32 fetch_constant_mask, u32 width, u32 height) const;
 
+  /**
+   * Reports whether a resolve of width by height guest pixels at start fills two or more slices of
+   * a 3D or stacked texture loaded from scaled resolve data there, at most as wide as its slices
+   * and at least twice as tall. Only with gpu.xenos.draw_resolution_scale_learn_volumes.
+   */
+  bool IsResolveFillingVolumeSlices(u32 start_unscaled, u32 width, u32 height) const {
+    auto it = scaled_resolve_volumes_.find(start_unscaled);
+    return it != scaled_resolve_volumes_.end() && width <= it->second.width &&
+           height >= it->second.height * 2;
+  }
+
  protected:
   struct TextureKey {
     /** Physical 4 KB page of the base mip, without the A/C/E address range prefix. */
@@ -661,6 +672,15 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   static const char* GetScaledResolveSkipReason(ScaledResolveSkip skip);
 
  private:
+  /** The largest slice of the 3D and stacked textures over scaled resolve data at an address. */
+  struct ScaledResolveVolume {
+    u32 width = 0;
+    u32 height = 0;
+  };
+  /** For IsResolveFillingVolumeSlices, by base address, cleared past kMaxScaledResolveVolumes. */
+  std::map<u32, ScaledResolveVolume> scaled_resolve_volumes_;
+  static constexpr size_t kMaxScaledResolveVolumes = 256;
+
   // Trivial, so the request arrays are not cleared on each call.
   struct PendingTextureLoad {
     Texture* texture;

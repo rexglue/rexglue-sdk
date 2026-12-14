@@ -989,6 +989,17 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
         (scaled_resolve_guest_layout.mips_total_extent_bytes &&
          IsRangeScaledResolved(key.mip_page << 12,
                                scaled_resolve_guest_layout.mips_total_extent_bytes))) {
+      if (settings_.draw_resolution_scale_learn_volumes.Get() &&
+          (key.dimension == xenos::DataDimension::k3D ||
+           (key.dimension == xenos::DataDimension::k2DOrStacked &&
+            key.GetDepthOrArraySize() > 1))) {
+        ScaledResolveVolume& volume = scaled_resolve_volumes_[key.base_page << 12];
+        volume.width = std::max(volume.width, key.GetWidth());
+        volume.height = std::max(volume.height, key.GetHeight());
+        if (scaled_resolve_volumes_.size() > kMaxScaledResolveVolumes) {
+          scaled_resolve_volumes_.clear();
+        }
+      }
       scaled_resolve_skip = GetScaledResolveSkip(key, scaled_resolve_guest_layout);
       key.scaled_resolve = scaled_resolve_skip == ScaledResolveSkip::kNone;
     }

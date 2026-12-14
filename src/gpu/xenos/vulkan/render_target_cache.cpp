@@ -219,6 +219,15 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     draw_resolution_scale_threshold = 0;
   }
   SetDrawResolutionScaleThreshold(draw_resolution_scale_threshold);
+  bool learn_volumes =
+      command_processor_.GetXenosSettings().draw_resolution_scale_learn_volumes.Get();
+  if (learn_volumes && (path_ != Path::kHostRenderTargets || !IsDrawResolutionScaled())) {
+    REXGPU_WARN(
+        "VulkanRenderTargetCache: draw_resolution_scale_learn_volumes needs host render targets "
+        "and draw resolution scaling, ignoring it");
+    learn_volumes = false;
+  }
+  SetNativePitchClassLearning(learn_volumes, false);
 
   constexpr VkFormatFeatureFlags kUsedDepthFormatFeatures =
       VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
@@ -621,8 +630,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
 
   // Resolves only from render targets at 1x copy unscaled into shared memory, with the push
   // constants including the destination base.
-  if (draw_resolution_scaled && path_ == Path::kHostRenderTargets &&
-      GetDrawResolutionScaleThreshold()) {
+  if (IsDrawScaleNativePossible()) {
     resolve_copy_push_constant_range.size = sizeof(draw_state::ResolveCopyShaderConstants);
     if (dfn.vkCreatePipelineLayout(device, &resolve_copy_pipeline_layout_create_info, nullptr,
                                    &resolve_copy_native_pipeline_layout_) != VK_SUCCESS) {
@@ -1456,6 +1464,9 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
             copied = true;
           }
         }
+      }
+      if (copied && copy_dest_scaled) {
+        LearnResolveFillingVolumeSlices(resolve_info, texture_cache);
       }
     }
   } else {

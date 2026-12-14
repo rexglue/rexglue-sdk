@@ -39,6 +39,8 @@
 
 namespace rex::gpu {
 
+class TextureCache;
+
 class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
  public:
   /** Output merger emulation path. */
@@ -647,6 +649,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * GetResolveCopyRectanglesToDump.
    */
   bool IsResolveSourceNativeOnly(u32 base, u32 row_length, u32 rows, u32 pitch) const;
+
+  /**
+   * After a resolve copied into the scaled resolve memory, learns the pitch class of its source if
+   * the resolve filled two or more slices of a 3D or stacked texture, from
+   * TextureCache::IsResolveFillingVolumeSlices.
+   */
+  void LearnResolveFillingVolumeSlices(const draw_state::ResolveRequest& resolve_info,
+                                       const TextureCache& texture_cache);
 
   /**
    * Decides whether a resolve can go from the host render targets owning its source straight into

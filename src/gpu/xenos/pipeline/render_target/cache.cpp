@@ -24,6 +24,7 @@
 #include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
 #include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
+#include "gpu/xenos/pipeline/texture/cache.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -1086,6 +1087,21 @@ bool RenderTargetCache::IsResolveSourceNativeOnly(u32 base, u32 row_length, u32 
          std::ranges::all_of(rectangles, [](const ResolveCopyDumpRectangle& rectangle) {
            return rectangle.render_target->GetKey().scale_native != 0;
          });
+}
+
+void RenderTargetCache::LearnResolveFillingVolumeSlices(
+    const draw_state::ResolveRequest& resolve_info, const TextureCache& texture_cache) {
+  if (!IsLearningNativePitchClasses(NativePitchClassReason::kVolumeSlices) ||
+      !texture_cache.IsResolveFillingVolumeSlices(resolve_info.copy_dest_extent_start,
+                                                  resolve_info.coordinate_info.width_div_8 * 8,
+                                                  resolve_info.height_div_8 * 8)) {
+    return;
+  }
+  const draw_state::ResolveEDRAMLayout& edram_info =
+      resolve_info.IsCopyingDepth() ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
+  LearnNativePitchClass(
+      edram_info.format_is_64bpp ? edram_info.pitch_tiles >> 1 : edram_info.pitch_tiles,
+      edram_info.msaa_samples, NativePitchClassReason::kVolumeSlices);
 }
 
 DirectResolveEligibility RenderTargetCache::GetDirectResolveEligibility(
