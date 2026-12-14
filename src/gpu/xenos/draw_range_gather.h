@@ -21,6 +21,7 @@
 #include <rex/bit.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
+#include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
 
 #include "gpu/xenos/physical_memory.h"
@@ -196,6 +197,53 @@ constexpr bool IsVertexIndexInR0X(Shader::HostVertexShaderType host_vertex_shade
   return host_vertex_shader_type == Shader::HostVertexShaderType::kVertex ||
          host_vertex_shader_type == Shader::HostVertexShaderType::kPointListAsTriangleStrip ||
          host_vertex_shader_type == Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
+}
+
+/**
+ * Returns the range of the vertex indices of the draw in the registers, see
+ * GetDrawVertexIndexRange.
+ *
+ * @param range_out The range, written only when the function returns true.
+ * @return False also when VGT_MIN_VTX_INDX or VGT_MAX_VTX_INDX has bits above the 24 bit index:
+ *     Vulkan passes the whole registers and D3D12 the 24 bit fields, which agree only without them.
+ */
+inline bool GetRegisterVertexIndexRange(const xenos::RegisterFile& regs,
+                                        VertexIndexRange& range_out) {
+  const u32 min_index = regs.Get<u32>(xenos::Register::VGT_MIN_VTX_INDX);
+  const u32 max_index = regs.Get<u32>(xenos::Register::VGT_MAX_VTX_INDX);
+  if ((min_index | max_index) > xenos::kVertexIndexMask) {
+    return false;
+  }
+  const auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
+  return GetDrawVertexIndexRange(
+      min_index, max_index, regs.Get<xenos::reg::VGT_INDX_OFFSET>().indx_offset,
+      vgt_draw_initiator.source_select == xenos::SourceSelect::kAutoIndex,
+      vgt_draw_initiator.num_indices, range_out);
+}
+
+/**
+ * Gets the vertex indices for bounding the memory export ranges of the vertex shader of a draw,
+ * from the registers before primitive processing. A tessellated draw starts its vertex shader with
+ * other values in r0.
+ *
+ * @param enabled The memexport_index_ranges setting.
+ * @param range_out The range, written only when the function returns true.
+ * @return False when not enabled, for a tessellated draw, or when the registers give no usable
+ *     range.
+ */
+inline bool GetMemExportVertexIndexRange(const xenos::RegisterFile& regs, bool enabled,
+                                         VertexIndexRange& range_out) {
+  if (!enabled) {
+    return false;
+  }
+  // As in the primitive processor.
+  const auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
+  if (xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type) &&
+      regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
+          xenos::VGTOutputPath::kTessellationEnable) {
+    return false;
+  }
+  return GetRegisterVertexIndexRange(regs, range_out);
 }
 
 /**

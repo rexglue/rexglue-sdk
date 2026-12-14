@@ -165,6 +165,11 @@ class XenosSettings : public SettingOwner {
               "and swap_rb makes 32_FLOAT export alpha and 32_32_FLOAT red and alpha. Off uses the "
               "Direct3D conversion rules",
               kRequiresRestart);
+  REX_SETTING(bool, memexport_index_ranges, false,
+              "Bound the memory export ranges of a vertex shader to the elements the draw can "
+              "write, when the shader computes the export index from the vertex index outside "
+              "conditions and loops. Less guest memory is requested, marked GPU written and read "
+              "back. Vulkan only");
   REX_SETTING(
       bool, async_shader_compilation, true,
       "Compile shaders and create pipelines asynchronously in background threads. This reduces "

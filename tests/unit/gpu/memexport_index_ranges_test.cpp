@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/settings_registry.h>
 #include <rex/string/text.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
@@ -30,11 +31,13 @@
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
+#include "gpu/xenos/xenos_settings.h"
 #include "ucode_corpus.h"
 
 namespace {
 
 using rex::u32;
+using rex::gpu::GetMemExportVertexIndexRange;
 using rex::gpu::Shader;
 using rex::gpu::VertexIndexRange;
 using rex::gpu::draw_state::MemExportRange;
@@ -715,4 +718,102 @@ REX_TEST_CASE("A bounded memexport range holds every element the host may write"
       }
     }
   }
+}
+
+namespace {
+
+struct XenosOwner : rex::gpu::XenosSettings {
+  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
+};
+
+/** A triangle list draw in the implicit major mode. */
+std::unique_ptr<RegisterFile> MakeDraw(u32 min_index, u32 max_index, bool auto_index,
+                                       u32 index_count, u32 index_offset = 0) {
+  auto regs = std::make_unique<RegisterFile>();
+  (*regs)[rex::xenos::Register::VGT_MIN_VTX_INDX] = min_index;
+  (*regs)[rex::xenos::Register::VGT_MAX_VTX_INDX] = max_index;
+  rex::xenos::reg::VGT_INDX_OFFSET offset{};
+  offset.indx_offset = index_offset;
+  (*regs)[rex::xenos::Register::VGT_INDX_OFFSET] = offset.value;
+  rex::xenos::reg::VGT_DRAW_INITIATOR initiator{};
+  initiator.prim_type = rex::xenos::PrimitiveType::kTriangleList;
+  initiator.source_select =
+      auto_index ? rex::xenos::SourceSelect::kAutoIndex : rex::xenos::SourceSelect::kDMA;
+  initiator.major_mode = rex::xenos::MajorMode::kImplicit;
+  initiator.num_indices = index_count;
+  (*regs)[rex::xenos::Register::VGT_DRAW_INITIATOR] = initiator.value;
+  return regs;
+}
+
+void SetTessellation(RegisterFile& regs, rex::xenos::MajorMode major_mode) {
+  auto initiator = regs.Get<rex::xenos::reg::VGT_DRAW_INITIATOR>();
+  initiator.major_mode = major_mode;
+  regs[rex::xenos::Register::VGT_DRAW_INITIATOR] = initiator.value;
+  rex::xenos::reg::VGT_OUTPUT_PATH_CNTL path{};
+  path.path_select = rex::xenos::VGTOutputPath::kTessellationEnable;
+  regs[rex::xenos::Register::VGT_OUTPUT_PATH_CNTL] = path.value;
+}
+
+}  // namespace
+
+REX_TEST_CASE("memexport_index_ranges is off by default", "[gpu][memexport]") {
+  XenosOwner settings;
+  CHECK_FALSE(settings.memexport_index_ranges.Get());
+}
+
+REX_TEST_CASE("The memexport vertex indices of a draw follow the setting and the registers",
+              "[gpu][memexport]") {
+  VertexIndexRange range{};
+
+  SECTION("off gives none") {
+    const auto regs = MakeDraw(10, 19, false, 30);
+    CHECK_FALSE(GetMemExportVertexIndexRange(*regs, false, range));
+    REQUIRE(GetMemExportVertexIndexRange(*regs, true, range));
+    CHECK(range.first == 10);
+    CHECK(range.last == 19);
+  }
+  SECTION("auto indices") {
+    const auto regs = MakeDraw(0, 0xFFFFFF, true, 5, 10);
+    REQUIRE(GetMemExportVertexIndexRange(*regs, true, range));
+    CHECK(range.first == 10);
+    CHECK(range.last == 14);
+  }
+  SECTION("a tessellated draw gives none") {
+    const auto regs = MakeDraw(10, 19, false, 30);
+    SetTessellation(*regs, rex::xenos::MajorMode::kExplicit);
+    CHECK_FALSE(GetMemExportVertexIndexRange(*regs, true, range));
+  }
+  SECTION("the output path does not apply in the implicit major mode") {
+    const auto regs = MakeDraw(10, 19, false, 30);
+    SetTessellation(*regs, rex::xenos::MajorMode::kImplicit);
+    REQUIRE(GetMemExportVertexIndexRange(*regs, true, range));
+    CHECK(range.first == 10);
+    CHECK(range.last == 19);
+  }
+  SECTION("clamp registers past 24 bits give none") {
+    const auto regs = MakeDraw(0, 0x1000000, false, 30);
+    CHECK_FALSE(GetMemExportVertexIndexRange(*regs, true, range));
+  }
+  SECTION("a minimum above the maximum gives none") {
+    const auto regs = MakeDraw(20, 19, false, 30);
+    CHECK_FALSE(GetMemExportVertexIndexRange(*regs, true, range));
+  }
+}
+
+REX_TEST_CASE("Memexport ranges from the vertex indices of a draw", "[gpu][memexport]") {
+  auto regs = MakeDraw(10, 19, false, 30);
+  WriteFloat(*regs, 0, 1, 1.0f);
+  WriteStream(*regs, 5, MakeStream());
+  const auto shader = IndexIsVertexIndex();
+  auto ranges_for = [&](bool enabled) {
+    VertexIndexRange range{};
+    return Ranges(*regs, *shader,
+                  GetMemExportVertexIndexRange(*regs, enabled, range) ? &range : nullptr);
+  };
+  CHECK(RangesAre(ranges_for(true), {{kBase + 10 * 4, 40}}));
+  // Off adds the whole stream as before.
+  CHECK(RangesAre(ranges_for(false), {{kBase, kIndexCount * 4}}));
+  SetTessellation(*regs, rex::xenos::MajorMode::kExplicit);
+  CHECK(RangesAre(ranges_for(true), {{kBase, kIndexCount * 4}}));
 }
