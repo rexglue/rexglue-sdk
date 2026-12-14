@@ -13,6 +13,9 @@
 
 #include <array>
 #include <memory>
+#include <set>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <rex/settings_registry.h>
@@ -22,7 +25,9 @@
 
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
+#include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "fake_title_context.h"
 #include "test_memory.h"
@@ -365,4 +370,106 @@ REX_TEST_CASE("Native float24 depth is not converted for the guest precision",
                         DepthRenderTargetFormat::kD24FS8) == depth);
     CHECK(f.cache.IsDrawDepthFloat24Converted() == (pitch == 1280));
   }
+}
+
+namespace {
+
+using rex::gpu::BuildEDRAMDumpShaderSPIRV;
+using rex::gpu::EDRAMDumpShaderKey;
+using rex::gpu::EDRAMDumpShaderOptions;
+
+EDRAMDumpShaderKey DumpKey(u32 format, MSAASamples msaa_samples, bool is_depth = false) {
+  EDRAMDumpShaderKey key;
+  key.msaa_samples = msaa_samples;
+  key.resource_format = format;
+  key.is_depth = is_depth;
+  return key;
+}
+
+/** Unsigned integer divisions of the module by each constant divisor. */
+std::multiset<u32> UDivConstants(const std::vector<u32>& words) {
+  std::unordered_map<u32, u32> constants;
+  std::multiset<u32> divisors;
+  REQUIRE(words.size() > 5);
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    spv::Op op = static_cast<spv::Op>(words[i] & 0xFFFF);
+    u32 word_count = words[i] >> 16;
+    if (op == spv::OpConstant && word_count == 4) {
+      constants[words[i + 2]] = words[i + 3];
+    } else if (op == spv::OpUDiv) {
+      auto divisor = constants.find(words[i + 4]);
+      if (divisor != constants.end()) {
+        divisors.insert(divisor->second);
+      }
+    }
+  }
+  return divisors;
+}
+
+constexpr std::array<std::pair<u32, bool>, 4> kDumpFormats{{
+    {static_cast<u32>(ColorRenderTargetFormat::k_8_8_8_8), false},
+    {static_cast<u32>(ColorRenderTargetFormat::k_16_16_16_16), false},
+    {static_cast<u32>(ColorRenderTargetFormat::k_32_32_FLOAT), false},
+    {static_cast<u32>(DepthRenderTargetFormat::kD24FS8), true},
+}};
+
+}  // namespace
+
+REX_TEST_CASE("Native render targets dumped in the scaled layout fill each guest pixel",
+              "[gpu][edram_dump][resolution_scale]") {
+  EDRAMDumpShaderOptions scaled;
+  scaled.resolution_scale_x = 3;
+  scaled.resolution_scale_y = 2;
+  for (MSAASamples msaa : {MSAASamples::k1X, MSAASamples::k2X, MSAASamples::k4X}) {
+    for (const auto& [format, is_depth] : kDumpFormats) {
+      CAPTURE(format, is_depth, static_cast<u32>(msaa));
+      EDRAMDumpShaderKey key = DumpKey(format, msaa, is_depth);
+      std::multiset<u32> scaled_divisors = UDivConstants(BuildEDRAMDumpShaderSPIRV(key, scaled));
+      key.source_scale_native = 1;
+      std::multiset<u32> native_divisors = UDivConstants(BuildEDRAMDumpShaderSPIRV(key, scaled));
+      // The source pixel divided by the scale on each axis, after the tiles.
+      CHECK(native_divisors.count(3) == scaled_divisors.count(3) + 1);
+      CHECK(native_divisors.count(2) == scaled_divisors.count(2) + 1);
+      CHECK(native_divisors.size() == scaled_divisors.size() + 2);
+      // Nothing to divide at 1x.
+      CHECK(BuildEDRAMDumpShaderSPIRV(key, EDRAMDumpShaderOptions()) ==
+            BuildEDRAMDumpShaderSPIRV(DumpKey(format, msaa, is_depth), EDRAMDumpShaderOptions()));
+    }
+  }
+}
+
+REX_TEST_CASE("Native render targets dumped in the 1x layout dump as without scaling",
+              "[gpu][edram_dump][resolution_scale]") {
+  EDRAMDumpShaderOptions scaled;
+  scaled.resolution_scale_x = 3;
+  scaled.resolution_scale_y = 2;
+  for (MSAASamples msaa : {MSAASamples::k1X, MSAASamples::k2X, MSAASamples::k4X}) {
+    for (const auto& [format, is_depth] : kDumpFormats) {
+      CAPTURE(format, is_depth, static_cast<u32>(msaa));
+      EDRAMDumpShaderKey key = DumpKey(format, msaa, is_depth);
+      key.source_scale_native = 1;
+      key.native_layout = 1;
+      CHECK(BuildEDRAMDumpShaderSPIRV(key, scaled) ==
+            BuildEDRAMDumpShaderSPIRV(DumpKey(format, msaa, is_depth), EDRAMDumpShaderOptions()));
+    }
+  }
+}
+
+REX_TEST_CASE("Only native render target dumps take the 1x layout, and no direct resolve does",
+              "[gpu][edram_dump][resolution_scale]") {
+  EDRAMDumpShaderOptions scaled;
+  scaled.resolution_scale_x = 2;
+  scaled.resolution_scale_y = 2;
+  EDRAMDumpShaderKey key =
+      DumpKey(static_cast<u32>(ColorRenderTargetFormat::k_8_8_8_8), MSAASamples::k1X);
+  key.native_layout = 1;
+  CHECK(BuildEDRAMDumpShaderSPIRV(key, scaled).empty());
+  key.source_scale_native = 1;
+  CHECK_FALSE(BuildEDRAMDumpShaderSPIRV(key, scaled).empty());
+  key.direct_resolve = 1;
+  CHECK(BuildEDRAMDumpShaderSPIRV(key, scaled).empty());
+  key.native_layout = 0;
+  CHECK(BuildEDRAMDumpShaderSPIRV(key, scaled).empty());
+  key.source_scale_native = 0;
+  CHECK_FALSE(BuildEDRAMDumpShaderSPIRV(key, scaled).empty());
 }

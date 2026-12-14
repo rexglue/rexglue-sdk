@@ -46,6 +46,13 @@ union EDRAMDumpShaderKey {
      * unused.
      */
     u32 direct_resolve : 1;
+    /**
+     * The source render target is at 1x, kept there by draw_resolution_scale_threshold, so with
+     * resolution scaling each of its pixels fills every host pixel of the guest pixel. Dumps only.
+     */
+    u32 source_scale_native : 1;
+    /** Dumps the source_scale_native source in the 1x layout. Dumps only. */
+    u32 native_layout : 1;
   };
 
   EDRAMDumpShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
