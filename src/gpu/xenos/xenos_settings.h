@@ -212,6 +212,11 @@ class XenosSettings : public SettingOwner {
               "precision, such as depth loaded from a color render target, to float24 in the pixel "
               "shader, so the same geometry compares equal. Vulkan only",
               kRequiresRestart);
+  REX_SETTING(bool, window_offset_in_edram_base, false,
+              "Put whole tile negative window offsets, which predicated tiling sets for each "
+              "tile, in the render target EDRAM bases and draw at window offset 0, so every tile "
+              "rasterizes like a full surface pass. Vulkan only",
+              kRequiresRestart);
   REX_SETTING(bool, depth_transfer_not_equal_test, true,
               "Use the not equal test for depth transfer");
   REX_SETTING(bool, gamma_render_target_as_unorm16, true,

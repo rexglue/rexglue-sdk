@@ -3923,6 +3923,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
 
   bool host_render_targets_used =
       render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets;
+  // The vertices and the scissor are at window offset 0 with the offset in the EDRAM bases.
+  const i32 window_offset_tiles = render_target_cache_->GetLastUpdateWindowOffsetTiles();
   u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
   u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
 
@@ -3945,12 +3947,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
               (render_target_cache_->IsDepthFloat24ConvertedInPixelShader() ||
                render_target_cache_->IsDrawDepthFloat24Converted()),
           host_render_targets_used, pixel_shader && pixel_shader->IsDepthWritten(), viewport_info,
-          sample_positions_msaa, pipeline_cache_->GetDrawClippingHost())) {
+          sample_positions_msaa, pipeline_cache_->GetDrawClippingHost(),
+          window_offset_tiles != 0)) {
     REX_PERF_INC("host_viewport_recomputed");
   }
 
   UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control,
-                     normalized_color_mask);
+                     normalized_color_mask, window_offset_tiles != 0);
 
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
 
@@ -3981,7 +3984,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
 
   UpdateSystemConstantValues(primitive_polygonal, primitive_processing_result,
                              shader_32bit_index_dma, 0, viewport_info, used_texture_mask,
-                             normalized_depth_control, normalized_color_mask);
+                             normalized_depth_control, normalized_color_mask, window_offset_tiles);
 
   // Uniform buffers and descriptor sets update after binding the pipeline with the new layout.
   if (!UpdateBindings(vertex_shader, pixel_shader)) {
@@ -7626,7 +7629,8 @@ void VulkanCommandProcessor::DestroySwapFXAASourceImage() {
 
 void VulkanCommandProcessor::UpdateDynamicState(
     const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask) {
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
+    bool window_offset_in_edram_base) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = *register_file_;
@@ -7653,7 +7657,7 @@ void VulkanCommandProcessor::UpdateDynamicState(
   SetViewport(viewport);
 
   draw_state::Scissor scissor;
-  draw_state::GetScissor(regs, scissor);
+  draw_state::GetScissor(regs, scissor, true, window_offset_in_edram_base);
   scissor.offset[0] *= draw_resolution_scale_x;
   scissor.offset[1] *= draw_resolution_scale_y;
   scissor.extent[0] *= draw_resolution_scale_x;
@@ -7820,7 +7824,8 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     bool shader_32bit_index_dma, u32 compute_memexport_vertex_count,
     const draw_state::HostViewport& viewport_info, u32 used_texture_mask,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask) {
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
+    i32 window_offset_tiles) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = *register_file_;
@@ -8072,6 +8077,18 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     system_constants_.ndc_offset[i] = viewport_info.ndc_offset[i];
   }
 
+  // The window offset the EDRAM bases carry, for PsParamGen.
+  f32 param_gen_window_offset[2] = {};
+  if (window_offset_tiles) {
+    auto pa_sc_window_offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
+    param_gen_window_offset[0] = static_cast<f32>(pa_sc_window_offset.window_x_offset);
+    param_gen_window_offset[1] = static_cast<f32>(pa_sc_window_offset.window_y_offset);
+  }
+  for (u32 i = 0; i < 2; ++i) {
+    dirty |= system_constants_.param_gen_window_offset[i] != param_gen_window_offset[i];
+    system_constants_.param_gen_window_offset[i] = param_gen_window_offset[i];
+  }
+
   if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
     draw_state::PointSizeConstants point_size =
         draw_state::GetPointSizeConstants(regs, GetXenosSettings().point_size_by_export_mode.Get());
@@ -8218,7 +8235,11 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
       dirty |= system_constants_.edram_rt_keep_mask[i][1] != rt_keep_masks[i][1];
       system_constants_.edram_rt_keep_mask[i][1] = rt_keep_masks[i][1];
       if (rt_keep_masks[i][0] != UINT32_MAX || rt_keep_masks[i][1] != UINT32_MAX) {
-        u32 rt_base_dwords_scaled = color_info.color_base * edram_tile_dwords_scaled;
+        u32 rt_base_dwords_scaled =
+            draw_state::AddWindowOffsetToEDRAMBase(
+                color_info.color_base, window_offset_tiles,
+                xenos::IsColorRenderTargetFormat64bpp(color_info.color_format)) *
+            edram_tile_dwords_scaled;
         dirty |= system_constants_.edram_rt_base_dwords_scaled[i] != rt_base_dwords_scaled;
         system_constants_.edram_rt_base_dwords_scaled[i] = rt_base_dwords_scaled;
         u32 format_flags = RenderTargetCache::AddPSIColorFormatFlags(color_info.color_format);
@@ -8236,7 +8257,9 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   }
 
   if (edram_fragment_shader_interlock) {
-    u32 depth_base_dwords_scaled = rb_depth_info.depth_base * edram_tile_dwords_scaled;
+    u32 depth_base_dwords_scaled = draw_state::AddWindowOffsetToEDRAMBase(
+                                       rb_depth_info.depth_base, window_offset_tiles, false) *
+                                   edram_tile_dwords_scaled;
     dirty |= system_constants_.edram_depth_base_dwords_scaled != depth_base_dwords_scaled;
     system_constants_.edram_depth_base_dwords_scaled = depth_base_dwords_scaled;
 
