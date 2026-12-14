@@ -731,6 +731,86 @@ REX_TEST_CASE_METHOD(Fixture, "IsRangeValid is false for a requested range after
   }
 }
 
+REX_TEST_CASE_METHOD(Fixture, "IsRangeGPUWritten is true for GPU written pages until a CPU write",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  const rex::u32 page = 1u << shared.PageSizeLog2();
+  constexpr rex::u32 kUploaded = 0x100000;
+  constexpr rex::u32 kResolved = 0x200000;
+  REQUIRE(shared.RequestRange(kUploaded, 4 * page));
+  shared.RangeWrittenByGPU(kResolved + page, page);
+
+  {
+    auto lock = shared.AcquireLock();
+    CHECK_FALSE(shared.IsRangeGPUWritten(lock, kUploaded, 4 * page));
+    CHECK(shared.IsRangeGPUWritten(lock, kResolved + page, page));
+    CHECK(shared.IsRangeGPUWritten(lock, kResolved, 4 * page));
+    CHECK(shared.IsRangeGPUWritten(lock, kResolved + 2 * page - 1, 2));
+    CHECK_FALSE(shared.IsRangeGPUWritten(lock, kResolved, page));
+    CHECK_FALSE(shared.IsRangeGPUWritten(lock, kResolved + 2 * page, page));
+    CHECK_FALSE(shared.IsRangeGPUWritten(lock, kResolved + page, 0));
+    CHECK_FALSE(shared.IsRangeGPUWritten(lock, rex::gpu::SharedMemory::kBufferSize, page));
+  }
+
+  title.listeners[0]->OnPhysicalWrite({kResolved + page + 0x10, 0x10}, true);
+  {
+    auto lock = shared.AcquireLock();
+    CHECK_FALSE(shared.IsRangeGPUWritten(lock, kResolved, 4 * page));
+  }
+}
+
+REX_TEST_CASE_METHOD(Fixture, "WasRangeWrittenByGPUSince tells the GPU writes after a count",
+                     "[gpu][xenos][shared_memory]") {
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  const rex::u32 page = 1u << shared.PageSizeLog2();
+  constexpr rex::u32 kUntouched = 0x100000;
+  constexpr rex::u32 kResolved = 0x200000;
+  constexpr rex::u32 kElsewhere = 0x300000;
+  constexpr rex::u32 kHistorySize = 4096;
+  auto written_since = [&](rex::u64 count, rex::u32 start, rex::u32 length) {
+    auto lock = shared.AcquireLock();
+    return shared.WasRangeWrittenByGPUSince(lock, count, start, length);
+  };
+  auto write_count = [&] {
+    auto lock = shared.AcquireLock();
+    return shared.GetGPUWriteCount(lock);
+  };
+
+  const rex::u64 before = write_count();
+  shared.RangeWrittenByGPU(kResolved, page);
+  const rex::u64 after = write_count();
+  CHECK(after == before + 1);
+  CHECK(written_since(before, kResolved, page));
+  CHECK(written_since(before, kResolved - page, 2 * page));
+  CHECK_FALSE(written_since(before, kResolved + page, page));
+  CHECK_FALSE(written_since(before, kUntouched, page));
+  CHECK_FALSE(written_since(before, kResolved, 0));
+  CHECK_FALSE(written_since(after, kResolved, page));
+
+  // A CPU write over the pages leaves the record.
+  title.listeners[0]->OnPhysicalWrite({kResolved, page}, true);
+  CHECK(written_since(before, kResolved, page));
+
+  for (rex::u32 i = 1; i < kHistorySize; ++i) {
+    shared.RangeWrittenByGPU(kElsewhere, page);
+  }
+  CHECK(written_since(before, kResolved, page));
+  CHECK_FALSE(written_since(before, kUntouched, page));
+  // Past the history, any range may have been written.
+  shared.RangeWrittenByGPU(kElsewhere, page);
+  CHECK(written_since(before, kUntouched, page));
+  CHECK_FALSE(written_since(after, kUntouched, page));
+
+  // ClearCache keeps GPU written data, as a GPU write over all of it.
+  const rex::u64 before_clear = write_count();
+  shared.ClearCache();
+  CHECK(written_since(before_clear, kUntouched, page));
+}
+
 namespace {
 
 // 1 << (9 + 3) bytes, 1024 dwords.
