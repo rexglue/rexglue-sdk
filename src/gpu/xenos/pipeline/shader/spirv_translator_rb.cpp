@@ -626,16 +626,19 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
                 builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
                                             id_vector_temp_),
                 spv::NoPrecision));
-        // Every host pixel of a guest pixel takes that guest pixel's offset.
+        // Every host pixel of a guest pixel takes that guest pixel's offset, other than in draws
+        // at 1x.
         if (draw_resolution_scale_x_ > 1) {
-          alpha_to_coverage_position_x =
+          alpha_to_coverage_position_x = SelectResolutionScaleNative(
+              type_uint, alpha_to_coverage_position_x,
               builder_->createBinOp(spv::OpUDiv, type_uint, alpha_to_coverage_position_x,
-                                    builder_->makeUintConstant(draw_resolution_scale_x_));
+                                    builder_->makeUintConstant(draw_resolution_scale_x_)));
         }
         if (draw_resolution_scale_y_ > 1) {
-          alpha_to_coverage_position_y =
+          alpha_to_coverage_position_y = SelectResolutionScaleNative(
+              type_uint, alpha_to_coverage_position_y,
               builder_->createBinOp(spv::OpUDiv, type_uint, alpha_to_coverage_position_y,
-                                    builder_->makeUintConstant(draw_resolution_scale_y_));
+                                    builder_->makeUintConstant(draw_resolution_scale_y_)));
         }
         spv::Id alpha_to_coverage_offset = builder_->createTriOp(
             spv::OpBitFieldUExtract, type_uint, alpha_to_mask,

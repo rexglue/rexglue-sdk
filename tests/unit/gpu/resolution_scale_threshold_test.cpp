@@ -12,8 +12,10 @@
 #include "rex_test.h"
 
 #include <array>
+#include <map>
 #include <memory>
 #include <set>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -30,7 +32,9 @@
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "fake_title_context.h"
+#include "shader_translate_fixture.h"
 #include "test_memory.h"
+#include "ucode_corpus.h"
 
 namespace {
 
@@ -472,4 +476,75 @@ REX_TEST_CASE("Only native render target dumps take the 1x layout, and no direct
   CHECK(BuildEDRAMDumpShaderSPIRV(key, scaled).empty());
   key.source_scale_native = 0;
   CHECK_FALSE(BuildEDRAMDumpShaderSPIRV(key, scaled).empty());
+}
+
+namespace {
+
+/**
+ * Translates a memory exporting pixel shader with PsParamGen in r1, at a resolution scale on both
+ * axes, with or without SetResolutionScaleNativeDraws.
+ */
+std::vector<u32> TranslateParamGenMemExport(u32 scale, bool native_draws, bool fsi = false) {
+  rex::test::SPIRVTranslateOptions options;
+  options.draw_resolution_scale = scale;
+  options.fsi = fsi;
+  options.resolution_scale_native_draws = native_draws;
+  options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+    m.pixel.interpolator_mask = 0b11;
+    m.pixel.param_gen_enable = 1;
+    m.pixel.param_gen_interpolator = 1;
+  };
+  return rex::test::TranslateSPIRV(
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant, true),
+      options);
+}
+
+/** Instructions taking the draw_resolution_scale_native system constant as a bool, by opcode. */
+std::map<spv::Op, u32> NativeDrawUses(const std::vector<u32>& words) {
+  // The member index, the constants, the access chains to the member, the loads and the bools.
+  u32 member = UINT32_MAX;
+  std::unordered_map<u32, u32> constants;
+  std::set<u32> pointers, loads, bools;
+  std::map<spv::Op, u32> uses;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    spv::Op op = static_cast<spv::Op>(words[i] & 0xFFFF);
+    u32 word_count = words[i] >> 16;
+    if (op == spv::OpMemberName && std::string_view(reinterpret_cast<const char*>(&words[i + 3])) ==
+                                       "draw_resolution_scale_native") {
+      member = words[i + 2];
+    } else if (op == spv::OpConstant && word_count == 4) {
+      constants[words[i + 2]] = words[i + 3];
+    } else if (op == spv::OpAccessChain && word_count == 5) {
+      auto index = constants.find(words[i + 4]);
+      if (index != constants.end() && index->second == member) {
+        pointers.insert(words[i + 2]);
+      }
+    } else if (op == spv::OpLoad && pointers.contains(words[i + 3])) {
+      loads.insert(words[i + 2]);
+    } else if (op == spv::OpINotEqual && loads.contains(words[i + 3])) {
+      bools.insert(words[i + 2]);
+    } else if ((op == spv::OpSelect && bools.contains(words[i + 3])) ||
+               (op == spv::OpLogicalOr &&
+                (bools.contains(words[i + 3]) || bools.contains(words[i + 4])))) {
+      ++uses[op];
+    }
+  }
+  return uses;
+}
+
+}  // namespace
+
+REX_TEST_CASE("Pixel shaders of draws at 1x take positions in guest pixels",
+              "[gpu][shader][resolution_scale]") {
+  for (u32 scale : {2u, 3u}) {
+    CAPTURE(scale);
+    CHECK(NativeDrawUses(TranslateParamGenMemExport(scale, false)).empty());
+    // PsParamGen X and Y and the alpha to coverage dither X and Y take the 1x positions, and every
+    // pixel exports memory.
+    CHECK(NativeDrawUses(TranslateParamGenMemExport(scale, true)) ==
+          std::map<spv::Op, u32>{{spv::OpSelect, 4}, {spv::OpLogicalOr, 1}});
+  }
+  // Nothing to take without resolution scaling, or on the interlock path.
+  CHECK(TranslateParamGenMemExport(1, true) == TranslateParamGenMemExport(1, false));
+  CHECK(TranslateParamGenMemExport(2, true, true) == TranslateParamGenMemExport(2, false, true));
 }

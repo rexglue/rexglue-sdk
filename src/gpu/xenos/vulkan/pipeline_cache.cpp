@@ -129,6 +129,7 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
   translator->SetResolutionScaleParamGenGuestPixel(resolution_scale_param_gen_guest_pixel_);
   translator->SetResolutionScaleParamGenTexelFraction(resolution_scale_param_gen_texel_fraction_);
   translator->SetResolutionScaleVertexFetchGuestCenter(resolution_scale_vertex_fetch_guest_center_);
+  translator->SetResolutionScaleNativeDraws(render_target_cache_.IsDrawScaleNativePossible());
   translator->SetFloat16RenderTargetBits(render_target_cache_.IsFloat16RenderTargetBitsUsed());
   translator->SetFixed16S5Point10(render_target_cache_.IsFixed16S5Point10());
   translator->SetFixed16RemapPerChannel(render_target_cache_.IsFixed16RemapPerChannel());

@@ -1151,11 +1151,14 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                       spv::OpFAdd, type_float, host_subpixel,
                       builder_->makeFloatConstant(0.5f - 0.5f * static_cast<f32>(axis_scale))),
                   size_host));
-          coordinates[i] = builder_->createTriOp(
-              spv::OpSelect, type_float, is_scissor_sized,
-              builder_->createTriOp(spv::OpSelect, type_float, is_point_sampled, coordinate_point,
-                                    coordinate_filtered),
-              coordinates[i]);
+          // Draws at 1x keep the coordinates.
+          coordinates[i] = SelectResolutionScaleNative(
+              type_float, coordinates[i],
+              builder_->createTriOp(
+                  spv::OpSelect, type_float, is_scissor_sized,
+                  builder_->createTriOp(spv::OpSelect, type_float, is_point_sampled,
+                                        coordinate_point, coordinate_filtered),
+                  coordinates[i]));
         }
       }
       // A fraction of a guest texel added to the host pixel's PsParamGen position, such as half a
@@ -1225,12 +1228,14 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                       spv::OpFMul, type_float, guest_texel_fraction,
                       builder_->makeFloatConstant(axis_scale - 1.0f)),
                   size_offset));
-          coordinates[i] = builder_->createTriOp(
-              spv::OpSelect, type_float,
-              builder_->createBinOp(spv::OpLogicalAnd, type_bool, is_one_to_one,
-                                    builder_->createBinOp(spv::OpFOrdGreaterThan, type_bool,
-                                                          guest_texel_fraction, tolerance)),
-              coordinate_kept, coordinates[i]);
+          coordinates[i] = SelectResolutionScaleNative(
+              type_float, coordinates[i],
+              builder_->createTriOp(
+                  spv::OpSelect, type_float,
+                  builder_->createBinOp(spv::OpLogicalAnd, type_bool, is_one_to_one,
+                                        builder_->createBinOp(spv::OpFOrdGreaterThan, type_bool,
+                                                              guest_texel_fraction, tolerance)),
+                  coordinate_kept, coordinates[i]));
         }
       }
       // A 1D texture wider than kTexture2DCubeMaxWidthHeight is fetched from rows that wide.

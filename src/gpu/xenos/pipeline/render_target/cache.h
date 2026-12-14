@@ -131,6 +131,11 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   bool IsScaleNativeForPitch(u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples) const;
   /** IsScaleNativeForPitch for the surface in RB_SURFACE_INFO. */
   bool IsDrawScaleNative() const;
+  /** Whether draws may be kept at 1x by draw_resolution_scale_threshold. */
+  bool IsDrawScaleNativePossible() const {
+    return draw_resolution_scale_threshold_ && IsDrawResolutionScaled() &&
+           GetPath() == Path::kHostRenderTargets;
+  }
   /** Resolution scale of the current draw, 1 when IsDrawScaleNative. */
   u32 GetDrawScaleX() const { return IsDrawScaleNative() ? 1 : GetDrawResolutionScaleX(); }
   u32 GetDrawScaleY() const { return IsDrawScaleNative() ? 1 : GetDrawResolutionScaleY(); }

@@ -4000,8 +4000,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets;
   // The vertices and the scissor are at window offset 0 with the offset in the EDRAM bases.
   const i32 window_offset_tiles = render_target_cache_->GetLastUpdateWindowOffsetTiles();
-  u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
-  u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
+  // 1x for render targets kept there by draw_resolution_scale_threshold.
+  u32 draw_resolution_scale_x = render_target_cache_->GetDrawScaleX();
+  u32 draw_resolution_scale_y = render_target_cache_->GetDrawScaleY();
 
   // Host samples at Xenos locations keep a sub-pixel viewport shift onto them unscaled.
   const VulkanRenderTargetCache::RenderPassKey draw_render_pass_key =
@@ -7832,8 +7833,8 @@ void VulkanCommandProcessor::UpdateDynamicState(
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = *register_file_;
-  u32 draw_resolution_scale_x = texture_cache_ ? texture_cache_->GetDrawResolutionScaleX() : 1;
-  u32 draw_resolution_scale_y = texture_cache_ ? texture_cache_->GetDrawResolutionScaleY() : 1;
+  u32 draw_resolution_scale_x = render_target_cache_->GetDrawScaleX();
+  u32 draw_resolution_scale_y = render_target_cache_->GetDrawScaleY();
 
   // Window parameters follow r200UpdateWindow in Mesa's r200_state.c.
 
@@ -8063,8 +8064,8 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
 
   bool edram_fragment_shader_interlock =
       render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
-  u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
-  u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
+  u32 draw_resolution_scale_x = render_target_cache_->GetDrawScaleX();
+  u32 draw_resolution_scale_y = render_target_cache_->GetDrawScaleY();
 
   // Overlapping render targets stay because shaders may pick one with dynamic control flow.
   xenos::reg::RB_COLOR_INFO color_infos[xenos::kMaxColorRenderTargets];
@@ -8415,6 +8416,10 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
 
   dirty |= system_constants_.zpd_counter_index != zpd_counter_slot_;
   system_constants_.zpd_counter_index = zpd_counter_slot_;
+
+  u32 draw_resolution_scale_native = static_cast<u32>(render_target_cache_->IsDrawScaleNative());
+  dirty |= system_constants_.draw_resolution_scale_native != draw_resolution_scale_native;
+  system_constants_.draw_resolution_scale_native = draw_resolution_scale_native;
 
   u32 edram_tile_dwords_scaled = xenos::kEDRAMTileWidthSamples * xenos::kEDRAMTileHeightSamples *
                                  (draw_resolution_scale_x * draw_resolution_scale_y);

@@ -346,6 +346,8 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"snap_quantization", offsetof(SystemConstants, snap_quantization), type_float},
       {"snap_center_offset", offsetof(SystemConstants, snap_center_offset), type_float},
       {"zpd_counter_index", offsetof(SystemConstants, zpd_counter_index), type_uint},
+      {"draw_resolution_scale_native", offsetof(SystemConstants, draw_resolution_scale_native),
+       type_uint},
       {"color_unorm_max", offsetof(SystemConstants, color_unorm_max), type_uint4},
       {"param_gen_window_offset", offsetof(SystemConstants, param_gen_window_offset), type_float2},
   };
@@ -503,6 +505,18 @@ void SPIRVShaderTranslator::StartTranslation() {
       builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
                                                        uniform_system_constants_, id_vector_temp_),
                            spv::NoPrecision);
+  main_draw_resolution_scale_native_ = spv::NoResult;
+  if (IsResolutionScaleNativeDrawPossible()) {
+    id_vector_temp_.clear();
+    id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantDrawResolutionScaleNative));
+    main_draw_resolution_scale_native_ = builder_->createBinOp(
+        spv::OpINotEqual, type_bool,
+        builder_->createLoad(
+            builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                        id_vector_temp_),
+            spv::NoPrecision),
+        const_uint_0_);
+  }
 
   if (!is_depth_only_fragment_shader_) {
     var_main_predicate_ =
@@ -3480,6 +3494,11 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
                                 : position_is_center;
       }
       REX_ASSERT(memexport_allowed != spv::NoResult);
+      // Every pixel of a draw at 1x is a guest pixel.
+      if (main_draw_resolution_scale_native_ != spv::NoResult) {
+        memexport_allowed = builder_->createBinOp(spv::OpLogicalOr, type_bool, memexport_allowed,
+                                                  main_draw_resolution_scale_native_);
+      }
       main_memexport_allowed_ =
           main_memexport_allowed_ != spv::NoResult
               ? builder_->createBinOp(spv::OpLogicalAnd, type_bool, main_memexport_allowed_,
@@ -3557,8 +3576,9 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
                                                      pixel_scale)),
               builder_->makeFloatConstant(0.5f)),
           pixel_scale);
-      guest_pixel_center_offsets[i] =
-          builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, guest_center, host_position);
+      guest_pixel_center_offsets[i] = SelectResolutionScaleNative(
+          type_float, const_float_0,
+          builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, guest_center, host_position));
     }
   }
 
@@ -3663,10 +3683,11 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
     auto param_gen_position = [&](int component, u32 scale) {
       id_vector_temp_.clear();
       id_vector_temp_.push_back(builder_->makeIntConstant(component));
-      spv::Id position = builder_->createLoad(
+      spv::Id host_position = builder_->createLoad(
           builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
                                       id_vector_temp_),
           spv::NoPrecision);
+      spv::Id position = host_position;
       if (scale > 1 && param_gen_guest_pixel) {
         position = builder_->CreateNoContractionBinOp(
             spv::OpFDiv, type_float, position,
@@ -3678,6 +3699,14 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
         position = builder_->CreateNoContractionBinOp(
             spv::OpFMul, type_float, position,
             builder_->makeFloatConstant(1.0f / static_cast<f32>(scale)));
+      }
+      // A draw at 1x is at guest pixels.
+      if (scale > 1) {
+        position = SelectResolutionScaleNative(
+            type_float,
+            builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
+                                             host_position),
+            position);
       }
       return builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs,
                                               position);

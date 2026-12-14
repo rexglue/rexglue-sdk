@@ -54,6 +54,8 @@ struct SPIRVTranslateOptions {
   bool resolution_scale_param_gen_texel_fraction = false;
   /** Takes interpolants reaching a vertex fetch address at the guest pixel center. */
   bool resolution_scale_vertex_fetch_guest_center = false;
+  /** Lets pixel shaders take the positions of draws at 1x in guest pixels. */
+  bool resolution_scale_native_draws = false;
   /** Host render targets: writes float16 bits to the targets the system constants select. */
   bool float16_render_target_bits = false;
   /** 16-bit fixed render target components with 10 fraction bits. */
@@ -150,6 +152,7 @@ class PreparedSPIRV {
         options.resolution_scale_param_gen_texel_fraction);
     translator.SetResolutionScaleVertexFetchGuestCenter(
         options.resolution_scale_vertex_fetch_guest_center);
+    translator.SetResolutionScaleNativeDraws(options.resolution_scale_native_draws);
     translator.SetFloat16RenderTargetBits(options.float16_render_target_bits);
     translator.SetFixed16S5Point10(options.fixed16_s5_10);
     translator.SetFixed16RemapPerChannel(options.fixed16_remap_per_channel);

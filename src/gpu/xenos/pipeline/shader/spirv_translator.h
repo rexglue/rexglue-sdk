@@ -472,6 +472,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * zpd_interlock_counter::kNoSlot for none.
      */
     u32 zpd_counter_index;
+    /**
+     * With SetResolutionScaleNativeDraws, 1 for a draw at 1x, kept there by
+     * draw_resolution_scale_threshold, whose positions are in guest pixels.
+     */
+    u32 draw_resolution_scale_native;
     /** With SetHostRenderTargetExactUnorm, host_render_target_unorm::GetColorUnormMax per RT. */
     alignas(16) u32 color_unorm_max[4];
 
@@ -618,6 +623,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool IsResolutionScaleVertexFetchGuestCenter() const {
     return resolution_scale_vertex_fetch_guest_center_;
   }
+
+  /**
+   * With resolution scaling, lets host render target pixel shaders take the positions of draws at
+   * 1x, which SystemConstants::draw_resolution_scale_native flags, in guest pixels: the PsParamGen
+   * position, the memory export host pixel, the guest pixel center of vertex fetch interpolants,
+   * the PsParamGen fetch adjustments and the alpha to coverage dither.
+   */
+  void SetResolutionScaleNativeDraws(bool enabled) { resolution_scale_native_draws_ = enabled; }
+  bool IsResolutionScaleNativeDraws() const { return resolution_scale_native_draws_; }
 
   /**
    * Host render targets: the pixel shader writes the float16 bits of the color, divided by 65535,
@@ -1008,6 +1022,22 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     REX_ASSERT(IsPixelShader());
     return IsSampleRateShading(GetSPIRVShaderModification(), edram_fragment_shader_interlock_,
                                GetCurrentShader().IsDepthWritten());
+  }
+
+  /** Whether the shader may be of a draw at 1x, with SetResolutionScaleNativeDraws. */
+  bool IsResolutionScaleNativeDrawPossible() const {
+    return resolution_scale_native_draws_ && IsPixelShader() && !edram_fragment_shader_interlock_ &&
+           !is_depth_only_fragment_shader_ &&
+           (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);
+  }
+  /** native_value in draws at 1x with SetResolutionScaleNativeDraws, scaled_value otherwise. */
+  spv::Id SelectResolutionScaleNative(spv::Id type, spv::Id native_value,
+                                      spv::Id scaled_value) const {
+    if (main_draw_resolution_scale_native_ == spv::NoResult) {
+      return scaled_value;
+    }
+    return builder_->createTriOp(spv::OpSelect, type, main_draw_resolution_scale_native_,
+                                 native_value, scaled_value);
   }
 
   u32 GetModificationInterpolatorMask() const {
@@ -1836,6 +1866,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantSnapQuantization,
     kSystemConstantSnapCenterOffset,
     kSystemConstantZpdCounterIndex,
+    kSystemConstantDrawResolutionScaleNative,
     kSystemConstantColorUnormMax,
     kSystemConstantParamGenWindowOffset,
   };
@@ -1919,6 +1950,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   std::vector<spv::Id> main_interface_;
   spv::Function* function_main_;
   spv::Id main_system_constant_flags_;
+  /** Bool, whether SystemConstants::draw_resolution_scale_native is set, or NoResult. */
+  spv::Id main_draw_resolution_scale_native_;
   spv::Id var_main_predicate_;
   spv::Id var_main_loop_count_;
   spv::Id var_main_loop_address_;
@@ -1950,6 +1983,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool resolution_scale_param_gen_texel_fraction_ = false;
   /** Set by SetResolutionScaleVertexFetchGuestCenter. */
   bool resolution_scale_vertex_fetch_guest_center_ = false;
+  /** Set by SetResolutionScaleNativeDraws. */
+  bool resolution_scale_native_draws_ = false;
   /** Set by SetFloat16RenderTargetBits. */
   bool float16_render_target_bits_ = false;
   /** Set by SetFixed16S5Point10. */
