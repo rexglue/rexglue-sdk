@@ -479,3 +479,103 @@ REX_TEST_CASE_METHOD(TestMemoryFixture,
   REQUIRE(f.textures.BoundTexture(0)->GetKey().scaled_resolve == 0);
   CHECK_FALSE(f.textures.IsActiveScaledColorTextureLargerThan(1, 640, 360));
 }
+
+namespace {
+
+constexpr const char* kLearnDownsamplesSetting =
+    "gpu.xenos.draw_resolution_scale_learn_downsamples";
+
+}  // namespace
+
+REX_TEST_CASE("Learning from downsampling draws is off unless set",
+              "[gpu][render_target][resolution_scale][settings]") {
+  XenosOwner settings;
+  CHECK_FALSE(settings.draw_resolution_scale_learn_downsamples.Get());
+  CHECK(settings.draw_resolution_scale_learn_downsamples.GetDefaultText() == "false");
+  REQUIRE(REX_SETTINGS().SetText(kLearnDownsamplesSetting, "true"));
+  CHECK(settings.draw_resolution_scale_learn_downsamples.Get());
+  REQUIRE(REX_SETTINGS().Reset(kLearnDownsamplesSetting));
+  CHECK_FALSE(settings.draw_resolution_scale_learn_downsamples.Get());
+}
+
+REX_TEST_CASE_METHOD(
+    TestMemoryFixture,
+    "A draw downsampling a scaled color texture learns its class at the next update",
+    "[gpu][render_target][texture_cache][resolution_scale]") {
+  TextureFixture f;
+  // The widest surface drawn with color, 720 tiles.
+  REQUIRE(f.DrawColor(0, 1280, 720) != nullptr);
+  f.RequestScaled(rex::test::MakeTextureFetch2D(kAddress, 1280, 720));
+  // A quarter of it, 320 pixels in 4 tiles.
+  TestRenderTargetCache::RenderTarget* scaled = f.DrawColor(1024, 320, 180);
+  REQUIRE(scaled != nullptr);
+  CHECK(scaled->GetKey().scale_native == 0);
+  f.render_targets.LearnDownsamplingDraw(f.textures, 1);
+  // The draw stays scaled.
+  CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(4, MSAASamples::k1X));
+  CHECK_FALSE(f.render_targets.IsDrawScaleNative());
+
+  TestRenderTargetCache::RenderTarget* native = f.DrawColor(1024, 320, 180);
+  REQUIRE(native != nullptr);
+  CHECK(native->GetKey().scale_native == 1);
+  CHECK(f.render_targets.IsScaleNativeForPitch(4, MSAASamples::k1X));
+  CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(4, MSAASamples::k2X));
+  CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(16, MSAASamples::k1X));
+  REQUIRE(f.DrawColor(0, 1280, 720) != nullptr);
+  CHECK_FALSE(f.render_targets.IsDrawScaleNative());
+}
+
+REX_TEST_CASE_METHOD(TestMemoryFixture,
+                     "Surfaces at least half as wide as the widest drawn with color keep scaling",
+                     "[gpu][render_target][texture_cache][resolution_scale]") {
+  TextureFixture f;
+  REQUIRE(f.DrawColor(0, 1280, 720) != nullptr);
+  // A wider draw without color writes doesn't count.
+  f.SetSurface(2560, 64);
+  REQUIRE(f.render_targets.Update(true, reg::RB_DEPTHCONTROL{}, 0, f.shader));
+  f.RequestScaled(rex::test::MakeTextureFetch2D(kAddress, 1280, 720));
+
+  REQUIRE(f.DrawColor(1024, 640, 360) != nullptr);
+  f.render_targets.LearnDownsamplingDraw(f.textures, 1);
+  TestRenderTargetCache::RenderTarget* half = f.DrawColor(1024, 640, 360);
+  REQUIRE(half != nullptr);
+  CHECK(half->GetKey().scale_native == 0);
+  CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(8, MSAASamples::k1X));
+
+  // Narrower, in the same 8 tiles.
+  REQUIRE(f.DrawColor(1024, 639, 360) != nullptr);
+  f.render_targets.LearnDownsamplingDraw(f.textures, 1);
+  TestRenderTargetCache::RenderTarget* narrower = f.DrawColor(1024, 639, 360);
+  REQUIRE(narrower != nullptr);
+  CHECK(narrower->GetKey().scale_native == 1);
+  CHECK(f.render_targets.IsScaleNativeForPitch(8, MSAASamples::k1X));
+}
+
+REX_TEST_CASE_METHOD(TestMemoryFixture,
+                     "Draws learn nothing from smaller or unfetched textures or with learning off",
+                     "[gpu][render_target][texture_cache][resolution_scale]") {
+  TextureFixture f;
+  REQUIRE(f.DrawColor(0, 1280, 720) != nullptr);
+  // 400 * 2 < 320 * 3.
+  f.RequestScaled(rex::test::MakeTextureFetch2D(kAddress, 400, 300));
+  REQUIRE(f.DrawColor(1024, 320, 180) != nullptr);
+  f.render_targets.LearnDownsamplingDraw(f.textures, 1);
+  REQUIRE(f.DrawColor(1024, 320, 180) != nullptr);
+  CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(4, MSAASamples::k1X));
+
+  f.RequestScaled(rex::test::MakeTextureFetch2D(kAddress, 1280, 720));
+  REQUIRE(f.DrawColor(1024, 320, 180) != nullptr);
+  f.render_targets.LearnDownsamplingDraw(f.textures, 0b10);
+  REQUIRE(f.DrawColor(1024, 320, 180) != nullptr);
+  CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(4, MSAASamples::k1X));
+
+  f.render_targets.SetNativePitchClassLearning(true, false);
+  f.render_targets.LearnDownsamplingDraw(f.textures, 1);
+  REQUIRE(f.DrawColor(1024, 320, 180) != nullptr);
+  CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(4, MSAASamples::k1X));
+
+  f.render_targets.SetNativePitchClassLearning(true, true);
+  f.render_targets.LearnDownsamplingDraw(f.textures, 1);
+  REQUIRE(f.DrawColor(1024, 320, 180) != nullptr);
+  CHECK(f.render_targets.IsScaleNativeForPitch(4, MSAASamples::k1X));
+}

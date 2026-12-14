@@ -161,6 +161,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   void LearnNativePitchClass(u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples,
                              NativePitchClassReason reason);
+  /**
+   * After the update of a draw, learns its pitch class at the next update if it downsamples a
+   * scaled color texture, from TextureCache::IsActiveScaledColorTextureLargerThan with its scissor.
+   * Only for surfaces narrower than half of the widest drawn with color.
+   *
+   * @param pixel_texture_mask Textures the pixel shader fetches, requested before the update.
+   */
+  void LearnDownsamplingDraw(const TextureCache& texture_cache, u32 pixel_texture_mask);
   /** Resolution scale of the current draw, 1 when IsDrawScaleNative. */
   u32 GetDrawScaleX() const { return IsDrawScaleNative() ? 1 : GetDrawResolutionScaleX(); }
   u32 GetDrawScaleY() const { return IsDrawScaleNative() ? 1 : GetDrawResolutionScaleY(); }
@@ -923,6 +931,10 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   u32 native_pitch_class_learning_ = 0;
   /** Bit pitch_tiles_at_32bpp * 3 + MSAA samples log2 for each learned class. */
   std::array<u64, (256 * 3 + 63) / 64> native_pitch_classes_learned_{};
+  /** Class index from LearnDownsamplingDraw to learn at the next update, or UINT32_MAX. */
+  u32 native_pitch_class_to_learn_ = UINT32_MAX;
+  /** The widest surface pitch in pixels drawn with color, when learning from downsamples. */
+  u32 widest_color_surface_pitch_ = 0;
   /**
    * PA_SC_WINDOW_OFFSET of the last interlock draw with the offset in the EDRAM bases, 0 for one
    * with it in the viewport, UINT32_MAX after a full barrier. Bits 15 and 31 are unused.

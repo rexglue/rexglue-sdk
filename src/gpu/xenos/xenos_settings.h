@@ -258,6 +258,12 @@ class XenosSettings : public SettingOwner {
               "3D or stacked texture, such as a color grading table, keep the render targets of "
               "the pitch and sample count of its source at 1x. Vulkan host render targets only",
               kRequiresRestart);
+  REX_SETTING(bool, draw_resolution_scale_learn_downsamples, false,
+              "With draw resolution scaling, once a draw reads a scaled color texture at least 1.5 "
+              "times its size, as blur and luminance chains do, keep the render targets of its "
+              "pitch and sample count at 1x from the next draw on, if they are narrower than half "
+              "of the widest drawn with color. Vulkan host render targets only",
+              kRequiresRestart);
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
   REX_SETTING(bool, draw_resolution_scaled_texture_offsets, true,
               "With draw resolution scaling, take the texture fetch offsets and getWeights of "

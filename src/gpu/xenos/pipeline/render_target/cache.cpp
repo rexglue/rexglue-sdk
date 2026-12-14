@@ -420,6 +420,35 @@ void RenderTargetCache::LearnNativePitchClass(u32 pitch_tiles_at_32bpp,
                   : "as a resolve from them filled slices of a 3D or stacked texture");
 }
 
+void RenderTargetCache::LearnDownsamplingDraw(const TextureCache& texture_cache,
+                                              u32 pixel_texture_mask) {
+  if (!pixel_texture_mask || !IsLearningNativePitchClasses(NativePitchClassReason::kDownsample) ||
+      IsDrawScaleNative()) {
+    return;
+  }
+  auto rb_surface_info = GetRegisterFile().Get<xenos::reg::RB_SURFACE_INFO>();
+  // Only surfaces narrower than half of the widest drawn with color.
+  if (static_cast<u32>(rb_surface_info.surface_pitch) * 2 >= widest_color_surface_pitch_ ||
+      rb_surface_info.msaa_samples > xenos::MSAASamples::k4X) {
+    return;
+  }
+  draw_state::Scissor scissor;
+  draw_state::GetScissor(GetRegisterFile(), scissor);
+  if (!scissor.extent[0] || !scissor.extent[1] ||
+      !texture_cache.IsActiveScaledColorTextureLargerThan(pixel_texture_mask, scissor.extent[0],
+                                                          scissor.extent[1])) {
+    return;
+  }
+  // As in Update.
+  u32 pitch_tiles_at_32bpp = ((rb_surface_info.surface_pitch << static_cast<u32>(
+                                   rb_surface_info.msaa_samples >= xenos::MSAASamples::k4X)) +
+                              (xenos::kEDRAMTileWidthSamples - 1)) /
+                             xenos::kEDRAMTileWidthSamples;
+  // Learned at the next update.
+  native_pitch_class_to_learn_ =
+      pitch_tiles_at_32bpp * 3 + static_cast<u32>(rb_surface_info.msaa_samples);
+}
+
 bool RenderTargetCache::IsDrawScaleNative() const {
   if (!IsDrawScaleNativePossible()) {
     return false;
@@ -473,6 +502,12 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
                                xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                u32 normalized_color_mask, const Shader& vertex_shader) {
   const xenos::RegisterFile& regs = GetRegisterFile();
+  if (native_pitch_class_to_learn_ != UINT32_MAX) {
+    LearnNativePitchClass(native_pitch_class_to_learn_ / 3,
+                          static_cast<xenos::MSAASamples>(native_pitch_class_to_learn_ % 3),
+                          NativePitchClassReason::kDownsample);
+    native_pitch_class_to_learn_ = UINT32_MAX;
+  }
   bool interlock_barrier_only = GetPath() == Path::kPixelShaderInterlock;
   last_update_depth_float24_converted_ = false;
   last_update_draw_target_ = RenderTargetKey();
@@ -492,6 +527,9 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   }
   u32 msaa_samples_x_log2 = static_cast<u32>(msaa_samples >= xenos::MSAASamples::k4X);
   u32 pitch_pixels = rb_surface_info.surface_pitch;
+  if (normalized_color_mask && IsLearningNativePitchClasses(NativePitchClassReason::kDownsample)) {
+    widest_color_surface_pitch_ = std::max(widest_color_surface_pitch_, pitch_pixels);
+  }
   REX_ASSERT(pitch_pixels || !is_rasterization_done);
   if (!pitch_pixels) {
     is_rasterization_done = false;

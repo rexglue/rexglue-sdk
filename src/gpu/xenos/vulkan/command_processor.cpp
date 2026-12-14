@@ -3891,6 +3891,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                     normalized_color_mask, *vertex_shader)) {
     return draw_fail("render_target_update");
   }
+  // A draw downsampling a scaled image renders its pitch class at 1x from the next draw on.
+  if (pixel_shader && !shader_translation_deferred) {
+    render_target_cache_->LearnDownsamplingDraw(*texture_cache_,
+                                                pixel_shader->GetUsedTextureMaskAfterTranslation());
+  }
   // The update decides whether the depth is converted to float24. The sampler bindings don't
   // depend on the modification.
   if (pixel_shader && render_target_cache_->IsDrawDepthFloat24Converted() !=

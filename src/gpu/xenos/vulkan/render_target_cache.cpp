@@ -221,13 +221,18 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
   SetDrawResolutionScaleThreshold(draw_resolution_scale_threshold);
   bool learn_volumes =
       command_processor_.GetXenosSettings().draw_resolution_scale_learn_volumes.Get();
-  if (learn_volumes && (path_ != Path::kHostRenderTargets || !IsDrawResolutionScaled())) {
+  bool learn_downsamples =
+      command_processor_.GetXenosSettings().draw_resolution_scale_learn_downsamples.Get();
+  if ((learn_volumes || learn_downsamples) &&
+      (path_ != Path::kHostRenderTargets || !IsDrawResolutionScaled())) {
     REXGPU_WARN(
-        "VulkanRenderTargetCache: draw_resolution_scale_learn_volumes needs host render targets "
-        "and draw resolution scaling, ignoring it");
+        "VulkanRenderTargetCache: draw_resolution_scale_learn_volumes and "
+        "draw_resolution_scale_learn_downsamples need host render targets and draw resolution "
+        "scaling, ignoring them");
     learn_volumes = false;
+    learn_downsamples = false;
   }
-  SetNativePitchClassLearning(learn_volumes, false);
+  SetNativePitchClassLearning(learn_volumes, learn_downsamples);
 
   constexpr VkFormatFeatureFlags kUsedDepthFormatFeatures =
       VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
