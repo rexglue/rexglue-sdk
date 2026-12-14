@@ -106,6 +106,13 @@ class VulkanPipelineCache {
    * gpu.vulkan.cover_whole_guest_pixels and draw resolution scaling.
    */
   bool IsGuestPixelSnapEnabled() const;
+  /**
+   * Whether the triangles of a draw with the vertices of one quad are moved to guest pixel
+   * boundaries in a geometry shader.
+   */
+  bool IsQuadGuestPixelSnapped(
+      const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+      bool geometry_shader_supported) const;
 
   /**
    * Returns the interpolators of interpolator_mask the draw flat shades from their Flat copies with
@@ -239,7 +246,10 @@ class VulkanPipelineCache {
     u32 sample_rate_shading : 1;
     /** Converts the depth to float24 in the depth-only fragment shader without a pixel shader. */
     u32 depth_float24_convert : 1;
-    /** The geometry shader moves the edges of screen-aligned primitives to guest pixels. */
+    /**
+     * The geometry shader moves the edges of screen-aligned primitives to guest pixels. Triangles
+     * without a geometry shader of their own get a kSnappedTriangles one.
+     */
     u32 guest_pixel_snap : 1;
     /** Flat interpolators take the last vertex of each primitive, from VK_EXT_provoking_vertex. */
     u32 provoking_vertex_last : 1;

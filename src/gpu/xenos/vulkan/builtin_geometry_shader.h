@@ -28,12 +28,17 @@ enum class PipelineGeometryShader : u32 {
   kPointList,
   kRectangleList,
   kQuadList,
+  /**
+   * Only in geometry shader keys, for triangles of a single quad with
+   * PipelineDescription::guest_pixel_snap.
+   */
+  kSnappedTriangles,
 };
 
 union GeometryShaderKey {
   u32 key;
   struct {
-    PipelineGeometryShader type : 2;
+    PipelineGeometryShader type : 3;
     u32 interpolator_count : 5;
     u32 user_clip_plane_count : 3;
     u32 user_clip_plane_cull : 1;
@@ -48,7 +53,7 @@ union GeometryShaderKey {
     u32 z_clip_distances : 1;
     u32 guard_band_clip_distances : 1;
     u32 discard_band_cull_distances : 1;
-    /** Moves the edges of screen-aligned rectangles to guest pixel boundaries. */
+    /** Moves the edges of screen-aligned rectangles and triangles to guest pixel boundaries. */
     u32 guest_pixel_snap : 1;
   };
 

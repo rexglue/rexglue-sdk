@@ -8260,9 +8260,10 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
         point_screen_diameter_to_ndc_radius_y;
   }
 
-  // Guest pixel mapping for moving the edges of screen-aligned rectangles to guest pixels.
+  // Guest pixel mapping for moving the edges of rectangles and single quads to guest pixels.
   GuestPixelSnapConstants snap_constants = {};
-  if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kRectangleList &&
+  if ((vgt_draw_initiator.prim_type == xenos::PrimitiveType::kRectangleList ||
+       primitive_processing_result.IsQuadSized()) &&
       pipeline_cache_->IsGuestPixelSnapEnabled()) {
     snap_constants = GetGuestPixelSnapConstants(viewport_info.xy_offset, viewport_info.xy_extent,
                                                 draw_resolution_scale_x, draw_resolution_scale_y,

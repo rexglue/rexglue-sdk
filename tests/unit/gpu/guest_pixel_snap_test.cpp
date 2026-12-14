@@ -24,6 +24,7 @@
 #include <rex/xenos/state.h>
 
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
+#include "gpu/xenos/primitive_processor.h"
 #include "gpu/xenos/pipeline/shader/spirv_guest_pixel_snap.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "shader_translate_fixture.h"
@@ -584,4 +585,35 @@ REX_TEST_CASE("A snapping rectangle list vertex shader rounds the 4 strip vertic
     CHECK(CountGLSLStd450(snapped, GLSLstd450Ceil) ==
           CountGLSLStd450(unsnapped, GLSLstd450Ceil) + 4);
   }
+}
+
+REX_TEST_CASE("Draws with the vertices of one quad are quad sized", "[gpu]") {
+  using rex::xenos::PrimitiveType;
+  struct Case {
+    PrimitiveType type;
+    u32 vertex_count;
+    bool quad_sized;
+  };
+  const Case cases[] = {
+      {PrimitiveType::kTriangleStrip, 4, true}, {PrimitiveType::kTriangleStrip, 5, false},
+      {PrimitiveType::kTriangleFan, 4, true},   {PrimitiveType::kQuadList, 4, true},
+      {PrimitiveType::kQuadList, 8, false},     {PrimitiveType::kTriangleList, 6, true},
+      {PrimitiveType::kTriangleList, 3, false}, {PrimitiveType::kRectangleList, 3, false},
+      {PrimitiveType::kLineStrip, 4, false},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(static_cast<u32>(c.type), c.vertex_count);
+    rex::gpu::PrimitiveProcessor::ProcessingResult result = {};
+    result.guest_primitive_type = c.type;
+    result.host_vertex_shader_type = rex::gpu::Shader::HostVertexShaderType::kVertex;
+    result.guest_draw_vertex_count = c.vertex_count;
+    CHECK(result.IsQuadSized() == c.quad_sized);
+  }
+  // Tessellated quad lists are not.
+  rex::gpu::PrimitiveProcessor::ProcessingResult tessellated = {};
+  tessellated.guest_primitive_type = PrimitiveType::kQuadList;
+  tessellated.host_vertex_shader_type =
+      rex::gpu::Shader::HostVertexShaderType::kQuadDomainCPIndexed;
+  tessellated.guest_draw_vertex_count = 4;
+  CHECK_FALSE(tessellated.IsQuadSized());
 }

@@ -52,6 +52,12 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
       output_primitive_execution_mode = spv::ExecutionModeOutputTriangleStrip;
       output_max_vertices = 4;
       break;
+    case PipelineGeometryShader::kSnappedTriangles:
+      input_primitive_execution_mode = spv::ExecutionModeTriangles;
+      input_primitive_vertex_count = 3;
+      output_primitive_execution_mode = spv::ExecutionModeOutputTriangleStrip;
+      output_max_vertices = 3;
+      break;
     case PipelineGeometryShader::kQuadList:
       input_primitive_execution_mode = spv::ExecutionModeInputLinesAdjacency;
       input_primitive_vertex_count = 4;
@@ -1128,7 +1134,26 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
       builder.createNoResultOp(spv::OpEndPrimitive);
     } break;
 
+    case PipelineGeometryShader::kSnappedTriangles: {
+      // In the input order, keeping the winding and the provoking vertex.
+      std::array<VertexValues, 4> vertices;
+      for (u32 i = 0; i < 3; ++i) {
+        vertices[i] = load_vertex_values(builder.makeIntConstant(static_cast<i32>(i)));
+      }
+      emit_snapped_strip(vertices, 3);
+    } break;
+
     case PipelineGeometryShader::kQuadList: {
+      if (key.guest_pixel_snap) {
+        // Strip order 0, 1, 3, 2, with vertex 3 of the strip completing the rectangle.
+        std::array<VertexValues, 4> strip_vertices;
+        for (u32 i = 0; i < 4; ++i) {
+          strip_vertices[i] =
+              load_vertex_values(builder.makeIntConstant(static_cast<i32>(i ^ (i >> 1))));
+        }
+        emit_snapped_strip(strip_vertices, 4);
+        break;
+      }
       spv::Id const_point_coordinates_zero = spv::NoResult;
       if (key.has_point_coordinates) {
         spv::Id const_float_0 = builder.makeFloatConstant(0.0f);

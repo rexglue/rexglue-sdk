@@ -141,9 +141,9 @@ class VulkanSettings : public SettingOwner {
               "vertices, in the shader stages where the device supports subgroup votes",
               kRequiresRestart);
   REX_SETTING(bool, cover_whole_guest_pixels, false,
-              "With draw resolution scaling, move the edges of screen-aligned rectangle lists, "
-              "such as full-screen passes, to guest pixel boundaries so they cover whole guest "
-              "pixels");
+              "With draw resolution scaling, move the edges of screen-aligned rectangle lists "
+              "and, with geometry shaders, of draws of a single quad, such as full-screen passes, "
+              "to guest pixel boundaries so they cover whole guest pixels");
   REX_SETTING(bool, flat_interpolation, false,
               "Flat shade the pixel shader inputs with a clear SQ_INTERPOLATOR_CNTL param_shade "
               "bit from the first vertex of each primitive, or the last with PA_SU_SC_MODE_CNTL "

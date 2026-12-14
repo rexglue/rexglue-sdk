@@ -132,6 +132,25 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
     bool IsTessellated() const {
       return Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type);
     }
+    /**
+     * Whether the guest draw has the vertices of one quad, as full-screen passes do: 4 of a
+     * triangle strip, a triangle fan or a quad list, or 6 of a triangle list.
+     */
+    bool IsQuadSized() const {
+      if (IsTessellated()) {
+        return false;
+      }
+      switch (guest_primitive_type) {
+        case xenos::PrimitiveType::kTriangleStrip:
+        case xenos::PrimitiveType::kTriangleFan:
+        case xenos::PrimitiveType::kQuadList:
+          return guest_draw_vertex_count == 4;
+        case xenos::PrimitiveType::kTriangleList:
+          return guest_draw_vertex_count == 6;
+        default:
+          return false;
+      }
+    }
   };
 
   /**

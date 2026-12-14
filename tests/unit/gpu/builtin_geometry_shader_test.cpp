@@ -237,3 +237,34 @@ REX_TEST_CASE("A snapping rectangle list geometry shader rounds its 4 vertices t
     CHECK(GetSystemConstantOffsets(snapped) == expected_offsets);
   }
 }
+
+REX_TEST_CASE("Snapping single quad geometry shaders round each vertex to guest pixels",
+              "[gpu][vulkan]") {
+  struct Case {
+    PipelineGeometryShader type;
+    spv::ExecutionMode input;
+    u32 vertex_count;
+  };
+  const Case cases[] = {
+      {PipelineGeometryShader::kSnappedTriangles, spv::ExecutionModeTriangles, 3},
+      {PipelineGeometryShader::kQuadList, spv::ExecutionModeInputLinesAdjacency, 4},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(static_cast<u32>(c.type));
+    GeometryShaderKey key = MakeKey(c.type, 2, 1);
+    key.guest_pixel_snap = 1;
+    const std::vector<unsigned int> words =
+        BuildGeometryShader(key, SPIRVShaderTranslator::Features(true));
+    const std::vector<u32> modes = GetExecutionModes(words);
+    CHECK(Contains(modes, c.input));
+    CHECK(Contains(modes, spv::ExecutionModeOutputTriangleStrip));
+    CHECK(CountGLSLStd450(words, GLSLstd450RoundEven) == c.vertex_count);
+    CHECK(CountGLSLStd450(words, GLSLstd450Ceil) == c.vertex_count);
+    CHECK(CountOpcode(words, spv::OpEmitVertex) == c.vertex_count);
+    CHECK(GetSystemConstantOffsets(words).size() == 4);
+  }
+  // The quad list one snaps only with the bit.
+  const std::vector<unsigned int> unsnapped = BuildGeometryShader(
+      MakeKey(PipelineGeometryShader::kQuadList, 2, 1), SPIRVShaderTranslator::Features(true));
+  CHECK(CountOpcode(unsnapped, spv::OpExtInstImport) == 0);
+}
