@@ -19,11 +19,13 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include <rex/guest.h>
 #include <rex/platform.h>
 #include <rex/memory/mapped_ptr.h>
 #include <rex/memory/virtual_memory.h>
@@ -408,6 +410,22 @@ class REX_KERNEL_API BaseHeap {
   virtual bool IsHostPageWriteWatched([[maybe_unused]] u32 host_page_number) const { return false; }
 
   /**
+   * Reports whether a host page is read watched, so SyncHostPageAccess and ProtectLocked must give
+   * no access to it. Only PhysicalHeap tracks this.
+   *
+   * @return True when the page is watched.
+   */
+  virtual bool IsHostPageReadWatched([[maybe_unused]] u32 host_page_number) const { return false; }
+
+  /**
+   * Narrows the access a host page gets from guest protection by its watches.
+   *
+   * @param access The access guest protection allows.
+   */
+  rex::memory::PageAccess ApplyHostPageWatches(u32 host_page_number,
+                                               rex::memory::PageAccess access) const;
+
+  /**
    * Counts a page as committed and reports it to the profiler memory pool of the heap.
    */
   void OnPageCommitted(u32 page_number);
@@ -543,10 +561,11 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   bool Protect(u32 address, u32 size, u32 protect, u32* old_protect = nullptr) override;
 
   /**
-   * Enables write invalidation notifications for the system pages of a physical range.
+   * Enables access notifications for the system pages of a physical range.
    *
    * @param enable_invalidation_notifications True to notify when the title writes the range.
-   * @param enable_data_providers True to enable data providers, which are unsupported.
+   * @param enable_data_providers True to arm a one shot read watch, which makes the host pages no
+   * access until the title next accesses them. Pages the title cannot access are not armed.
    */
   void EnableAccessCallbacks(u32 physical_address, u32 length,
                              bool enable_invalidation_notifications, bool enable_data_providers);
@@ -555,20 +574,37 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    *
    * @param unwatch_exact_range True to unwatch only the requested range.
    * @param unprotect True to restore host write access.
+   * @param contents_discarded True when a write made the old contents of the range irrelevant.
    * @return True when any page in the range was watched.
    */
   bool TriggerCallbacks(u32 virtual_address, u32 length, bool is_write, bool unwatch_exact_range,
-                        bool unprotect = true);
+                        bool unprotect = true, bool contents_discarded = false);
 
   /**
-   * Same as TriggerCallbacks, called with the watch lock held.
+   * Same as TriggerCallbacks, called with the watch lock held. A read ends the read watches of the
+   * range after calling the read callbacks. A write ends the read watches of the range after
+   * calling the read callbacks, before the invalidation callbacks, with kDiscard for the whole 4
+   * KiB pages of the range when contents_discarded and kWrite for the rest.
    *
    * @param invalidate_unwatched True to call the callbacks even when no page in the range is
    * watched.
+   * @param contents_discarded True when a write made the old contents of the range irrelevant.
    */
   bool TriggerCallbacksLocked(u32 virtual_address, u32 length, bool is_write,
                               bool unwatch_exact_range, bool unprotect = true,
-                              bool invalidate_unwatched = false);
+                              bool invalidate_unwatched = false, bool contents_discarded = false);
+
+  /**
+   * Calls the read callbacks for the read watched pages of a range with the watch lock released,
+   * so a callback may wait for work that needs other threads. The watches stay armed, and the lock
+   * is held again on return, so TriggerCallbacksLocked still decides the access.
+   *
+   * @param watch_lock The held watch lock.
+   * @param is_write True to call the callbacks with kWrite, false for kRead.
+   * @return True when a page of the range was read watched and the callbacks ran.
+   */
+  bool ProvideReadWatchedPages(std::unique_lock<rex::platform::RankedMutex>& watch_lock,
+                               u32 virtual_address, u32 length, bool is_write);
 
   /**
    * Reports whether a page in a range is watched, or was watched while the title could not write
@@ -577,8 +613,13 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   bool IsWriteWatchRequestedLocked(u32 virtual_address, u32 length) const;
 
   /**
+   * Reports whether a page in a range is read watched. Called with the watch lock held.
+   */
+  bool IsReadWatchedLocked(u32 virtual_address, u32 length) const;
+
+  /**
    * Ends the watches of the pages in a range without calling the callbacks, and restores host
-   * write access to the watched pages the title can write. Called with the watch lock held.
+   * access to the watched pages the title can access. Called with the watch lock held.
    *
    * @return True when any page in the range was watched.
    */
@@ -593,6 +634,7 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
 
  protected:
   bool IsHostPageWriteWatched(u32 host_page_number) const override;
+  bool IsHostPageReadWatched(u32 host_page_number) const override;
 
   /**
    * Takes the memory watch lock when this heap or its parent has guest pages smaller than host
@@ -654,6 +696,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
      * makes them writable arms their watch.
      */
     u64 notify_on_write_enable;
+    /** Set bits mark the no access pages whose next access triggers the read callbacks. */
+    u64 notify_on_read;
   };
 
   /**
@@ -664,14 +708,51 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
   bool GetSystemPageRange(u32 virtual_address, u32 length, u32* out_first, u32* out_last) const;
 
   /**
-   * Clears the watch flags of a run of host pages, first restoring host write access to the
-   * watched pages the title can write when unprotect is true.
+   * Converts a run of host pages to the physical range they map, clamped to the heap.
+   *
+   * @return The physical address and length.
    */
-  void UnwatchSystemPagesLocked(u32 system_page_first, u32 system_page_last, bool unprotect);
+  std::pair<u32, u32> GetSystemPagesPhysicalRange(u32 system_page_first,
+                                                  u32 system_page_last) const;
+
+  /**
+   * Clears the watch flags of a run of host pages, first restoring host access to the watched
+   * pages the title can access when unprotect is true. Read watches end only in
+   * [read_first, read_last], and pages that stay read watched stay no access.
+   */
+  void UnwatchSystemPagesLocked(u32 system_page_first, u32 system_page_last, bool unprotect,
+                                u32 read_first, u32 read_last);
+
+  /**
+   * Ends the read watches of a run of host pages and, when unprotect is true, gives them the access
+   * of the title, read only where a write watch stays.
+   */
+  void EndReadWatchesLocked(u32 system_page_first, u32 system_page_last, bool unprotect);
+
+  /**
+   * Calls the read callbacks for the read watched pages in a run of host pages a write ends,
+   * before the write proceeds. Called with the watch lock held.
+   *
+   * @param virtual_address The written range, whose whole 4 KiB pages get kDiscard when
+   * contents_discarded.
+   */
+  void NotifyEndedReadWatchesLocked(u32 virtual_address, u32 length, u32 system_page_first,
+                                    u32 system_page_last, bool contents_discarded);
+
+  /** Calls every read callback for a physical range. Called with the watch lock held. */
+  void CallReadCallbacksLocked(u32 physical_address, u32 length, PhysicalReadAccess access) const;
 
   /** Reports whether one of the flags is set for a host page in a range. */
   bool AnySystemPageFlag(u64 SystemPageFlagsBlock::* flags, u32 system_page_first,
                          u32 system_page_last) const;
+
+  /**
+   * Finds the first and the last host page in a range with one of the flags set.
+   *
+   * @return False when no page of the range has it.
+   */
+  bool FindSystemPageFlags(u64 SystemPageFlagsBlock::* flags, u32 system_page_first,
+                           u32 system_page_last, u32* out_first, u32* out_last) const;
 
   /** Guarded by GuestAddressSpace::LockWatches(). */
   std::vector<SystemPageFlagsBlock> system_page_flags_;
@@ -864,7 +945,42 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
   void UnregisterPhysicalMemoryInvalidationCallback(void* callback_handle);
 
   /**
-   * Enables physical memory access callbacks for a memory range, snapped to system page boundaries.
+   * Callback for read watches, armed with EnablePhysicalMemoryAccessCallbacks with data providers.
+   * It runs before the first access of a watched page through a guest virtual view proceeds, so it
+   * may write the page through the raw physical view. A fault calls it twice, first without the
+   * watch lock, where it may wait for work that needs other threads, then under it, where it may
+   * wait only for work that needs no other thread. A write, a release or an allocation that ends a
+   * read watch calls it under the watch lock, discards before writes. The range covers whole host
+   * pages, and may include pages that were not watched.
+   *
+   * @param context_ptr The context given at registration.
+   * @param physical_address_start The first byte of the range.
+   * @param length The length of the range in bytes.
+   * @param access How the range is accessed.
+   */
+  using PhysicalMemoryReadCallback = void (*)(void* context_ptr, u32 physical_address_start,
+                                              u32 length, PhysicalReadAccess access);
+  /**
+   * Registers a read watch callback.
+   *
+   * @return A handle for unregistering.
+   */
+  void* RegisterPhysicalMemoryReadCallback(PhysicalMemoryReadCallback callback,
+                                           void* callback_context);
+  /**
+   * Unregisters a callback added with RegisterPhysicalMemoryReadCallback, waiting for the calls
+   * made without the watch lock to return.
+   *
+   * @param callback_handle The handle returned at registration.
+   */
+  void UnregisterPhysicalMemoryReadCallback(void* callback_handle);
+
+  /**
+   * Enables physical memory access callbacks for a memory range, snapped to system page boundaries,
+   * in every guest view of physical memory.
+   *
+   * @param enable_invalidation_notifications True to notify when the title writes the range.
+   * @param enable_data_providers True to arm a one shot read watch.
    */
   void EnablePhysicalMemoryAccessCallbacks(u32 physical_address, u32 length,
                                            bool enable_invalidation_notifications,
@@ -1034,6 +1150,11 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
   rex::platform::RankedMutex watch_mutex_{rex::platform::LockRank::kLeaf};
   std::vector<std::unique_ptr<std::pair<PhysicalMemoryInvalidationCallback, void*>>>
       physical_memory_invalidation_callbacks_;
+  /** Guarded by watch_mutex_. */
+  std::vector<std::unique_ptr<std::pair<PhysicalMemoryReadCallback, void*>>>
+      physical_memory_read_callbacks_;
+  /** Held shared across read callbacks called without the watch lock. */
+  std::shared_mutex read_callback_calls_mutex_;
   std::atomic<u32> title_pages_{0};
   std::unique_ptr<KernelPool> pool_;
   std::atomic<u32> budget_pages_{0};

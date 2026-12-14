@@ -19,6 +19,7 @@ add_executable(
   hid/virtual_key_test.cpp
   kernel/heap_allocation_test.cpp
   kernel/access_violation_test.cpp
+  kernel/read_watch_test.cpp
   kernel/memory_budget_test.cpp
   kernel/kernel_pool_test.cpp
   base/byte_swap_test.cpp

@@ -28,6 +28,15 @@ struct PhysicalRange {
   u32 length = 0;
 };
 
+/** How a read watched physical range is accessed. */
+enum class PhysicalReadAccess : u8 {
+  kRead,
+  /** May change only part of the contents, so the rest has to be current first. */
+  kWrite,
+  /** Makes the old contents irrelevant, as an allocation, a release or a host write does. */
+  kDiscard,
+};
+
 class IPhysicalWriteListener {
  public:
   virtual ~IPhysicalWriteListener() = default;
