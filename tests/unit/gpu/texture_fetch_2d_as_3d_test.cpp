@@ -142,3 +142,17 @@ REX_TEST_CASE("A shader fetches 2D from 3D when a 2D fetch constant holds a 3D o
   rex::test::SetTextureFetch(registers, 0, Make3D());
   CHECK(rex::gpu::IsShaderFetching2DFrom3D(shader.Get(), registers));
 }
+
+REX_TEST_CASE("Only 1D fetches keep the slice 0 copy of 3D textures when 2D fetches are 3D",
+              "[gpu][texture]") {
+  const FetchShader shader(
+      {Fetch(FetchOpcode::kTextureFetch, FetchOpDimension::k1D, 0),
+       Fetch(FetchOpcode::kTextureFetch, FetchOpDimension::k2D, 1),
+       Fetch(FetchOpcode::kGetTextureComputedLOD, FetchOpDimension::k2D, 2),
+       Fetch(FetchOpcode::kTextureFetch, FetchOpDimension::k3DOrStacked, 3),
+       Fetch(FetchOpcode::kTextureFetch, FetchOpDimension::kCube, 4),
+       Fetch(FetchOpcode::kGetTextureWeights, FetchOpDimension::k2D, 5),
+       Fetch(FetchOpcode::kGetTextureBorderColorFrac, FetchOpDimension::k1D, 6)});
+  CHECK(rex::gpu::GetShaderTextures3DAs2DMask(shader.Get(), false) == 0b0000111);
+  CHECK(rex::gpu::GetShaderTextures3DAs2DMask(shader.Get(), true) == 0b0000001);
+}

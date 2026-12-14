@@ -44,4 +44,27 @@ inline bool IsShaderFetching2DFrom3D(const Shader& shader, const xenos::Register
   return false;
 }
 
+/**
+ * The fetch constants whose 3D textures a shader may sample through its 2D array binding, which
+ * texture_3d_to_2d gives a copy of slice 0: those of its 1D fetches, and of its 2D fetches unless
+ * it fetches 2D as 3D. Only tfetch and getCompTexLOD sample.
+ *
+ * @param fetch_2d_as_3d Whether SPIRVShaderTranslator::IsFetch2DAs3DPossible for the shader.
+ */
+inline u32 GetShaderTextures3DAs2DMask(const Shader& shader, bool fetch_2d_as_3d) {
+  u32 mask = 0;
+  for (const Shader::TextureBinding& binding : shader.GetTextureBindings()) {
+    const ParsedTextureFetchInstruction& instr = binding.fetch_instr;
+    if (instr.opcode != xenos::ucode::FetchOpcode::kTextureFetch &&
+        instr.opcode != xenos::ucode::FetchOpcode::kGetTextureComputedLOD) {
+      continue;
+    }
+    if (instr.dimension == xenos::FetchOpDimension::k1D ||
+        (instr.dimension == xenos::FetchOpDimension::k2D && !fetch_2d_as_3d)) {
+      mask |= UINT32_C(1) << binding.fetch_constant;
+    }
+  }
+  return mask;
+}
+
 }  // namespace rex::gpu

@@ -295,13 +295,14 @@ void VulkanTextureCache::EndFrame() {
   }
 }
 
-void VulkanTextureCache::RequestTextures(u32 used_texture_mask) {
+void VulkanTextureCache::RequestTextures(u32 used_texture_mask, u32 textures_3d_as_2d_mask) {
   REX_PROFILE_SCOPE("gpu");
 
   TextureCache::RequestTextures(used_texture_mask);
 
+  textures_3d_as_2d_mask_ = textures_3d_as_2d_mask & used_texture_mask;
   if (command_processor_.GetXenosSettings().texture_3d_to_2d.Get()) {
-    u32 textures_3d = used_texture_mask;
+    u32 textures_3d = textures_3d_as_2d_mask_;
     u32 index_3d;
     while (rex::bit_scan_forward(textures_3d, &index_3d)) {
       textures_3d &= ~(static_cast<u32>(1) << index_3d);
@@ -380,12 +381,15 @@ VkImageView VulkanTextureCache::GetActiveBindingOrNullImageView(u32 fetch_consta
         binding->key.dimension == xenos::DataDimension::k3D &&
         (dimension == xenos::FetchOpDimension::k1D || dimension == xenos::FetchOpDimension::k2D);
     if (force_special_view) {
+      // Outside the mask, the shaders sample the 3D texture through the 3D binding.
       Texture* texture = nullptr;
       bool use_signed = is_signed && xenos::HasSignedComponent(binding->swizzled_signs);
-      if (use_signed && IsSignedVersionSeparateForFormat(binding->key)) {
-        texture = binding->texture_signed;
-      } else {
-        texture = binding->texture;
+      if (textures_3d_as_2d_mask_ & (UINT32_C(1) << fetch_constant_index)) {
+        if (use_signed && IsSignedVersionSeparateForFormat(binding->key)) {
+          texture = binding->texture_signed;
+        } else {
+          texture = binding->texture;
+        }
       }
       if (texture) {
         image_view = static_cast<VulkanTexture*>(texture)->GetOrCreate3DAs2DImageView(
