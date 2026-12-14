@@ -922,8 +922,13 @@ void VulkanImmediateDrawer::DestroyTextureResource(VulkanOverlayTexture::Resourc
 void VulkanImmediateDrawer::OnImmediateTextureDestroyed(VulkanOverlayTexture& texture) {
   size_t pending_upload_index = texture.pending_upload_index;
   if (pending_upload_index != SIZE_MAX) {
+    PendingTextureUpload& pending_upload = texture_uploads_pending_[pending_upload_index];
+    // Frees the upload buffer of the copy not yet recorded.
+    const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
+    const VkDevice device = vulkan_device_->GetDevice();
+    objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device, pending_upload.buffer);
+    objects::DestroyAndNullHandle(dfn.vkFreeMemory, device, pending_upload.buffer_memory);
     if (pending_upload_index + 1 < texture_uploads_pending_.size()) {
-      PendingTextureUpload& pending_upload = texture_uploads_pending_[pending_upload_index];
       pending_upload = texture_uploads_pending_.back();
       if (pending_upload.texture) {
         pending_upload.texture->pending_upload_index = pending_upload_index;
