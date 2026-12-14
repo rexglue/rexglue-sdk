@@ -456,6 +456,19 @@ REX_TEST_CASE("Vulkan fragment shader barycentric stays off on MoltenVK", "[gpu]
   CHECK_FALSE(rex::gpu::vulkan::VulkanDevice::Properties().fragmentShaderBarycentric);
 }
 
+REX_TEST_CASE("Vulkan attachmentless dynamic rendering is single sampled only on MoltenVK",
+              "[gpu][vulkan]") {
+  using rex::gpu::vulkan::IsAttachmentlessDynamicRenderingMultisampled;
+  CHECK_FALSE(IsAttachmentlessDynamicRenderingMultisampled(VK_DRIVER_ID_MOLTENVK));
+  for (const VkDriverId driver :
+       {VkDriverId(0), VK_DRIVER_ID_NVIDIA_PROPRIETARY, VK_DRIVER_ID_MESA_RADV,
+        VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS,
+        VK_DRIVER_ID_MESA_HONEYKRISP}) {
+    CAPTURE(static_cast<u32>(driver));
+    CHECK(IsAttachmentlessDynamicRenderingMultisampled(driver));
+  }
+}
+
 REX_TEST_CASE("Vulkan device fault is requested only with its setting and properties2",
               "[gpu][vulkan]") {
   constexpr const char* kDeviceFault = "VK_EXT_device_fault";

@@ -255,6 +255,15 @@ inline bool IsFragmentShaderBarycentricUsable(const VkDriverId driver_id) {
   return driver_id != VK_DRIVER_ID_MOLTENVK;
 }
 
+/**
+ * Whether dynamic rendering without attachments rasterizes at the sample count of the pipeline.
+ * MoltenVK rasterizes it at 1 sample, and a render pass without attachments at the sample count of
+ * the pipeline last created for it.
+ */
+inline bool IsAttachmentlessDynamicRenderingMultisampled(const VkDriverId driver_id) {
+  return driver_id != VK_DRIVER_ID_MOLTENVK;
+}
+
 }  // namespace vulkan
 }  // namespace gpu
 }  // namespace rex

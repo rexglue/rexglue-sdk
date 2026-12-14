@@ -43,6 +43,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
 #include <rex/bit.h>
+#include "gpu/xenos/host/vulkan/vulkan_device_request.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 #include <rex/platform/perf.h>
 
@@ -866,6 +867,16 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     fsi_framebuffer_create_info.layers = 1;
 
     fsi_variable_multisample_rate_ = device_properties.variableMultisampleRate;
+    fsi_render_pass_only_ = false;
+    if (!gpu::vulkan::IsAttachmentlessDynamicRenderingMultisampled(device_properties.driverID)) {
+      if (command_processor_.GetVulkanSettings().moltenvk_interlock_workarounds.Get()) {
+        fsi_render_pass_only_ = true;
+      } else {
+        REXGPU_WARN(
+            "VulkanRenderTargetCache: The fragment shader interlock path needs "
+            "gpu.vulkan.moltenvk_interlock_workarounds to draw right on MoltenVK");
+      }
+    }
     const u32 fsi_pass_count =
         gpu::vulkan::GetInterlockRenderPassCount(fsi_variable_multisample_rate_);
     for (u32 i = 0; i < fsi_pass_count; ++i) {

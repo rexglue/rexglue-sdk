@@ -609,7 +609,8 @@ const VulkanSettings& VulkanCommandProcessor::GetVulkanSettings() const {
 bool VulkanCommandProcessor::IsDynamicRenderingUsed() const {
   return GetVulkanSettings().dynamic_rendering.Get() &&
          GetVulkanDevice()->GetProperties().dynamicRendering &&
-         !(render_target_cache_ && render_target_cache_->AreSampleLocationsRenderPassOnly());
+         !(render_target_cache_ && (render_target_cache_->AreSampleLocationsRenderPassOnly() ||
+                                    render_target_cache_->IsPixelShaderInterlockRenderPassOnly()));
 }
 
 void VulkanCommandProcessor::ClearCaches() {

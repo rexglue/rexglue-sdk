@@ -176,6 +176,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    * can't be used, as the device lacks variableSampleLocations.
    */
   bool AreSampleLocationsRenderPassOnly() const { return sample_locations_render_pass_only_; }
+  /**
+   * Whether the interlock path needs render passes, as dynamic rendering without attachments
+   * doesn't rasterize at the sample count of the pipeline on the driver.
+   */
+  bool IsPixelShaderInterlockRenderPassOnly() const { return fsi_render_pass_only_; }
 
   /**
    * A render pass managed by the render target cache may be ended and resumed at any time, to allow
@@ -839,6 +844,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   std::array<VkRenderPass, 2> fsi_render_passes_ = {};
   std::array<Framebuffer, 2> fsi_framebuffers_;
   bool fsi_variable_multisample_rate_ = true;
+  bool fsi_render_pass_only_ = false;
 
   VkPipelineLayout resolve_fsi_clear_pipeline_layout_ = VK_NULL_HANDLE;
   VkPipeline resolve_fsi_clear_32bpp_pipeline_ = VK_NULL_HANDLE;

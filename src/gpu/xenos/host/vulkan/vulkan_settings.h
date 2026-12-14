@@ -84,6 +84,10 @@ class VulkanSettings : public SettingOwner {
               "Render target implementation path. When empty, the driver uses host framebuffers",
               Allowed("", "fbo", "fsi"), kInitOnly);
   REX_SETTING(bool, sparse_shared_memory, true, "Use sparse shared memory", kRequiresRestart);
+  REX_SETTING(bool, moltenvk_interlock_workarounds, false,
+              "On MoltenVK, draw the fragment shader interlock path with render passes rather "
+              "than dynamic rendering, which MoltenVK rasterizes at 1 sample without attachments",
+              kInitOnly);
   REX_SETTING(bool, depth_bias_control, false,
               "Apply the depth bias in constant units with VK_EXT_depth_bias_control when the "
               "device supports it, so the bias keeps its size at every depth on float depth");
