@@ -283,6 +283,11 @@ class XenosSettings : public SettingOwner {
               "LOD and taps along the major axis, each sampled with an explicit LOD, instead of "
               "the host's anisotropic filtering. Vulkan only",
               kRequiresRestart);
+  REX_SETTING(bool, interlock_fixed_point_blend, false,
+              "On the interlock render target path, blend 8_8_8_8, 8_8_8_8_GAMMA, 2_10_10_10 and "
+              "2_10_10_10_AS_10_10_10_10 in 10-bit integers as the console's render backend does, "
+              "and convert unblended writes to them exactly, instead of in floats. Vulkan only",
+              kRequiresRestart);
   REX_SETTING(bool, scalar_b_from_z_with_3src_vector, false,
               "Read the second component of a two component scalar operation from the Z swizzle "
               "instead of X when the co-issued vector operation reads three sources",

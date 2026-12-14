@@ -46,6 +46,10 @@ class SPIRVBuilder : public spv::Builder {
   spv::Id CreateTriBuiltinCall(spv::Id result_type, spv::Id builtins, int entry_point,
                                spv::Id operand1, spv::Id operand2, spv::Id operand3);
 
+  /** Makes a uint or int scalar or vector constant of the type with every component the value. */
+  spv::Id SmearUintConstant(u32 value, spv::Id value_type);
+  spv::Id SmearIntConstant(i32 value, spv::Id value_type);
+
   /** Builds nested if-then-else control flow, extending SpvBuilder::If. */
   class IfBuilder : public rex::NonCopyable {
    public:

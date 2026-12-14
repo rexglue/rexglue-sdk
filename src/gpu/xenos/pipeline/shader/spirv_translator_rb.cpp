@@ -22,6 +22,7 @@
 #include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/interlock_fixed_blend.h"
 #include <rex/bit.h>
 
 namespace rex::gpu {
@@ -1075,25 +1076,51 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
                                     builder_->makeUintConstant(draw_state::kBlendControlNoBlend));
           if_rt_blend_enabled.emplace(rt_blend_enabled, spv::SelectionControlDontFlattenMask,
                                       *builder_);
-          spv::Id rt_color_is_fixed_point =
-              rt_has_format_flag(RenderTargetCache::kPSIColorFormatFlagFixedPointColor);
-          spv::Id rt_alpha_is_fixed_point =
-              rt_has_format_flag(RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
-          id_vector_temp_.clear();
-          id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantEDRAMRTClamp));
-          id_vector_temp_.push_back(const_int_rt_index);
-          spv::Id rt_clamp = builder_->createLoad(
-              builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
-                                          id_vector_temp_),
-              spv::NoPrecision);
-          spv::Id rt_clamp_color_min = builder_->smearScalar(
-              spv::NoPrecision, builder_->createCompositeExtract(rt_clamp, type_float, 0),
-              type_float3);
-          spv::Id rt_clamp_alpha_min = builder_->createCompositeExtract(rt_clamp, type_float, 1);
-          spv::Id rt_clamp_color_max = builder_->smearScalar(
-              spv::NoPrecision, builder_->createCompositeExtract(rt_clamp, type_float, 2),
-              type_float3);
-          spv::Id rt_clamp_alpha_max = builder_->createCompositeExtract(rt_clamp, type_float, 3);
+          // The FSIBlendsInFixed10 formats blend in 10-bit integers, the others in floats.
+          const bool rt_baked_fixed10 = rt_baked_format && FSIBlendsInFixed10(*rt_baked_format);
+          spv::Id rt_is_fixed10 = spv::NoResult;
+          if (!rt_baked_format && interlock_fixed_point_blend_) {
+            for (xenos::ColorRenderTargetFormat format :
+                 {xenos::ColorRenderTargetFormat::k_8_8_8_8,
+                  xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA,
+                  xenos::ColorRenderTargetFormat::k_2_10_10_10,
+                  xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10}) {
+              spv::Id is_format = builder_->createBinOp(
+                  spv::OpIEqual, type_bool, rt_format_with_flags,
+                  builder_->makeUintConstant(RenderTargetCache::AddPSIColorFormatFlags(format)));
+              rt_is_fixed10 =
+                  rt_is_fixed10 != spv::NoResult
+                      ? builder_->createBinOp(spv::OpLogicalOr, type_bool, rt_is_fixed10, is_format)
+                      : is_format;
+            }
+          }
+          spv::Id rt_color_is_fixed_point = spv::NoResult;
+          spv::Id rt_alpha_is_fixed_point = spv::NoResult;
+          spv::Id rt_clamp_color_min = spv::NoResult;
+          spv::Id rt_clamp_alpha_min = spv::NoResult;
+          spv::Id rt_clamp_color_max = spv::NoResult;
+          spv::Id rt_clamp_alpha_max = spv::NoResult;
+          if (!rt_baked_fixed10) {
+            rt_color_is_fixed_point =
+                rt_has_format_flag(RenderTargetCache::kPSIColorFormatFlagFixedPointColor);
+            rt_alpha_is_fixed_point =
+                rt_has_format_flag(RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha);
+            id_vector_temp_.clear();
+            id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantEDRAMRTClamp));
+            id_vector_temp_.push_back(const_int_rt_index);
+            spv::Id rt_clamp = builder_->createLoad(
+                builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                            id_vector_temp_),
+                spv::NoPrecision);
+            rt_clamp_color_min = builder_->smearScalar(
+                spv::NoPrecision, builder_->createCompositeExtract(rt_clamp, type_float, 0),
+                type_float3);
+            rt_clamp_alpha_min = builder_->createCompositeExtract(rt_clamp, type_float, 1);
+            rt_clamp_color_max = builder_->smearScalar(
+                spv::NoPrecision, builder_->createCompositeExtract(rt_clamp, type_float, 2),
+                type_float3);
+            rt_clamp_alpha_max = builder_->createCompositeExtract(rt_clamp, type_float, 3);
+          }
 
           spv::Id blend_factor_width = builder_->makeUintConstant(5);
           spv::Id blend_equation_width = builder_->makeUintConstant(3);
@@ -1122,31 +1149,57 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
               builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
                                           id_vector_temp_),
               spv::NoPrecision);
-          uint_vector_temp_.clear();
-          uint_vector_temp_.push_back(0);
-          uint_vector_temp_.push_back(1);
-          uint_vector_temp_.push_back(2);
-          spv::Id blend_constant_color_unclamped = builder_->createRvalueSwizzle(
-              spv::NoPrecision, type_float3, blend_constant_unclamped, uint_vector_temp_);
-          spv::Id blend_constant_color_clamped = FSIFlushNaNAndClampForBlending(
-              blend_constant_color_unclamped, rt_color_is_fixed_point, rt_clamp_color_min,
-              rt_clamp_color_max);
-          spv::Id blend_constant_alpha_clamped = FSIFlushNaNAndClampForBlending(
-              builder_->createCompositeExtract(blend_constant_unclamped, type_float, 3),
-              rt_alpha_is_fixed_point, rt_clamp_alpha_min, rt_clamp_alpha_max);
+          spv::Id blend_constant_color_clamped = spv::NoResult;
+          spv::Id blend_constant_alpha_clamped = spv::NoResult;
+          spv::Id source_color_clamped = spv::NoResult;
+          spv::Id source_alpha_clamped = spv::NoResult;
+          if (!rt_baked_fixed10) {
+            uint_vector_temp_.clear();
+            uint_vector_temp_.push_back(0);
+            uint_vector_temp_.push_back(1);
+            uint_vector_temp_.push_back(2);
+            spv::Id blend_constant_color_unclamped = builder_->createRvalueSwizzle(
+                spv::NoPrecision, type_float3, blend_constant_unclamped, uint_vector_temp_);
+            blend_constant_color_clamped = FSIFlushNaNAndClampForBlending(
+                blend_constant_color_unclamped, rt_color_is_fixed_point, rt_clamp_color_min,
+                rt_clamp_color_max);
+            blend_constant_alpha_clamped = FSIFlushNaNAndClampForBlending(
+                builder_->createCompositeExtract(blend_constant_unclamped, type_float, 3),
+                rt_alpha_is_fixed_point, rt_clamp_alpha_min, rt_clamp_alpha_max);
 
-          uint_vector_temp_.clear();
-          uint_vector_temp_.push_back(0);
-          uint_vector_temp_.push_back(1);
-          uint_vector_temp_.push_back(2);
-          spv::Id source_color_unclamped = builder_->createRvalueSwizzle(
-              spv::NoPrecision, type_float3, color, uint_vector_temp_);
-          spv::Id source_color_clamped =
-              FSIFlushNaNAndClampForBlending(source_color_unclamped, rt_color_is_fixed_point,
-                                             rt_clamp_color_min, rt_clamp_color_max);
-          spv::Id source_alpha_clamped = FSIFlushNaNAndClampForBlending(
-              builder_->createCompositeExtract(color, type_float, 3), rt_alpha_is_fixed_point,
-              rt_clamp_alpha_min, rt_clamp_alpha_max);
+            uint_vector_temp_.clear();
+            uint_vector_temp_.push_back(0);
+            uint_vector_temp_.push_back(1);
+            uint_vector_temp_.push_back(2);
+            spv::Id source_color_unclamped = builder_->createRvalueSwizzle(
+                spv::NoPrecision, type_float3, color, uint_vector_temp_);
+            source_color_clamped =
+                FSIFlushNaNAndClampForBlending(source_color_unclamped, rt_color_is_fixed_point,
+                                               rt_clamp_color_min, rt_clamp_color_max);
+            source_alpha_clamped = FSIFlushNaNAndClampForBlending(
+                builder_->createCompositeExtract(color, type_float, 3), rt_alpha_is_fixed_point,
+                rt_clamp_alpha_min, rt_clamp_alpha_max);
+          }
+
+          // The 10-bit source and constant, the same for every sample.
+          spv::Id source_fixed10 = spv::NoResult;
+          spv::Id constant_fixed10 = spv::NoResult;
+          if (rt_baked_fixed10) {
+            source_fixed10 = FSISourceToFixed10(color, *rt_baked_format);
+            constant_fixed10 = FSIFloatToUnorm(blend_constant_unclamped, 10);
+          } else if (rt_is_fixed10 != spv::NoResult) {
+            SPIRVBuilder::IfBuilder if_fixed10(rt_is_fixed10, spv::SelectionControlDontFlattenMask,
+                                               *builder_);
+            spv::Id source_fixed10_converted = FSIFixed10FormatSwitch(
+                rt_format_with_flags, type_uint4, [&](xenos::ColorRenderTargetFormat format) {
+                  return FSISourceToFixed10(color, format);
+                });
+            spv::Id constant_fixed10_converted = FSIFloatToUnorm(blend_constant_unclamped, 10);
+            if_fixed10.MakeEndIf();
+            source_fixed10 = if_fixed10.CreateMergePhi(source_fixed10_converted, const_uint4_0_);
+            constant_fixed10 =
+                if_fixed10.CreateMergePhi(constant_fixed10_converted, const_uint4_0_);
+          }
 
           std::array<spv::Id, 2> rt_replace_mask;
           for (u32 i = 0; i < 2; ++i) {
@@ -1187,38 +1240,74 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
               if_64bpp.MakeEndIf();
               dest_packed[1] = if_64bpp.CreateMergePhi(dest_packed_64bpp_high, const_uint_0_);
             }
-            std::array<spv::Id, 4> dest_unpacked =
-                FSIUnpackColor(dest_packed, rt_format_with_flags, rt_baked_format);
-            id_vector_temp_.clear();
-            id_vector_temp_.push_back(dest_unpacked[0]);
-            id_vector_temp_.push_back(dest_unpacked[1]);
-            id_vector_temp_.push_back(dest_unpacked[2]);
-            spv::Id dest_color = builder_->createCompositeConstruct(type_float3, id_vector_temp_);
+            std::array<spv::Id, 2> result_packed;
+            if (rt_baked_fixed10) {
+              result_packed[0] = FSIPackFixed10(
+                  FSIBlendFixed10(source_fixed10,
+                                  FSIUnpackToFixed10(dest_packed[0], *rt_baked_format),
+                                  constant_fixed10, rt_color_equation, rt_color_source_factor,
+                                  rt_color_dest_factor, rt_alpha_equation, rt_alpha_source_factor,
+                                  rt_alpha_dest_factor),
+                  *rt_baked_format);
+              result_packed[1] = const_uint_0_;
+            } else {
+              std::optional<SPIRVBuilder::IfBuilder> if_fixed10;
+              spv::Id result_fixed10_packed = spv::NoResult;
+              if (rt_is_fixed10 != spv::NoResult) {
+                if_fixed10.emplace(rt_is_fixed10, spv::SelectionControlDontFlattenMask, *builder_);
+                spv::Id dest_fixed10 = FSIFixed10FormatSwitch(
+                    rt_format_with_flags, type_uint4, [&](xenos::ColorRenderTargetFormat format) {
+                      return FSIUnpackToFixed10(dest_packed[0], format);
+                    });
+                spv::Id result_fixed10 = FSIBlendFixed10(
+                    source_fixed10, dest_fixed10, constant_fixed10, rt_color_equation,
+                    rt_color_source_factor, rt_color_dest_factor, rt_alpha_equation,
+                    rt_alpha_source_factor, rt_alpha_dest_factor);
+                result_fixed10_packed = FSIFixed10FormatSwitch(
+                    rt_format_with_flags, type_uint, [&](xenos::ColorRenderTargetFormat format) {
+                      return FSIPackFixed10(result_fixed10, format);
+                    });
+                if_fixed10->MakeBeginElse();
+              }
+              std::array<spv::Id, 4> dest_unpacked =
+                  FSIUnpackColor(dest_packed, rt_format_with_flags, rt_baked_format);
+              id_vector_temp_.clear();
+              id_vector_temp_.push_back(dest_unpacked[0]);
+              id_vector_temp_.push_back(dest_unpacked[1]);
+              id_vector_temp_.push_back(dest_unpacked[2]);
+              spv::Id dest_color = builder_->createCompositeConstruct(type_float3, id_vector_temp_);
 
-            spv::Id result_color = FSIBlendColorOrAlphaWithUnclampedResult(
-                rt_color_is_fixed_point, rt_clamp_color_min, rt_clamp_color_max,
-                source_color_clamped, source_alpha_clamped, dest_color, dest_unpacked[3],
-                blend_constant_color_clamped, blend_constant_alpha_clamped, rt_color_equation,
-                rt_color_source_factor, rt_color_dest_factor);
-            spv::Id result_alpha = FSIBlendColorOrAlphaWithUnclampedResult(
-                rt_alpha_is_fixed_point, rt_clamp_alpha_min, rt_clamp_alpha_max, spv::NoResult,
-                source_alpha_clamped, spv::NoResult, dest_unpacked[3], spv::NoResult,
-                blend_constant_alpha_clamped, rt_alpha_equation, rt_alpha_source_factor,
-                rt_alpha_dest_factor);
+              spv::Id result_color = FSIBlendColorOrAlphaWithUnclampedResult(
+                  rt_color_is_fixed_point, rt_clamp_color_min, rt_clamp_color_max,
+                  source_color_clamped, source_alpha_clamped, dest_color, dest_unpacked[3],
+                  blend_constant_color_clamped, blend_constant_alpha_clamped, rt_color_equation,
+                  rt_color_source_factor, rt_color_dest_factor);
+              spv::Id result_alpha = FSIBlendColorOrAlphaWithUnclampedResult(
+                  rt_alpha_is_fixed_point, rt_clamp_alpha_min, rt_clamp_alpha_max, spv::NoResult,
+                  source_alpha_clamped, spv::NoResult, dest_unpacked[3], spv::NoResult,
+                  blend_constant_alpha_clamped, rt_alpha_equation, rt_alpha_source_factor,
+                  rt_alpha_dest_factor);
 
-            // Vectors can be concatenated by createCompositeConstruct despite its assertion.
-            spv::Id result_float4;
-            {
-              std::unique_ptr<spv::Instruction> result_composite_construct_op =
-                  std::make_unique<spv::Instruction>(builder_->getUniqueId(), type_float4,
-                                                     spv::OpCompositeConstruct);
-              result_composite_construct_op->addIdOperand(result_color);
-              result_composite_construct_op->addIdOperand(result_alpha);
-              result_float4 = result_composite_construct_op->getResultId();
-              builder_->getBuildPoint()->addInstruction(std::move(result_composite_construct_op));
+              // Vectors can be concatenated by createCompositeConstruct despite its assertion.
+              spv::Id result_float4;
+              {
+                std::unique_ptr<spv::Instruction> result_composite_construct_op =
+                    std::make_unique<spv::Instruction>(builder_->getUniqueId(), type_float4,
+                                                       spv::OpCompositeConstruct);
+                result_composite_construct_op->addIdOperand(result_color);
+                result_composite_construct_op->addIdOperand(result_alpha);
+                result_float4 = result_composite_construct_op->getResultId();
+                builder_->getBuildPoint()->addInstruction(std::move(result_composite_construct_op));
+              }
+              result_packed =
+                  FSIClampAndPackColor(result_float4, rt_format_with_flags, rt_baked_format);
+              if (if_fixed10) {
+                if_fixed10->MakeEndIf();
+                result_packed[0] =
+                    if_fixed10->CreateMergePhi(result_fixed10_packed, result_packed[0]);
+                result_packed[1] = if_fixed10->CreateMergePhi(const_uint_0_, result_packed[1]);
+              }
             }
-            std::array<spv::Id, 2> result_packed =
-                FSIClampAndPackColor(result_float4, rt_format_with_flags, rt_baked_format);
             builder_->createStore(
                 builder_->createBinOp(spv::OpBitwiseOr, type_uint,
                                       builder_->createBinOp(spv::OpBitwiseAnd, type_uint,
@@ -2410,6 +2499,9 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
   spv::Id unorm_round_offset_float4 = builder_->makeCompositeConstant(type_float4, id_vector_temp_);
 
   auto pack_8_8_8_8 = [&]() -> spv::Id {
+    if (interlock_fixed_point_blend_) {
+      return FSIPackUnitColor(color_float4, xenos::ColorRenderTargetFormat::k_8_8_8_8);
+    }
     spv::Id color_scaled = builder_->CreateNoContractionBinOp(
         spv::OpVectorTimesScalar, type_float4,
         builder_->CreateTriBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450NClamp,
@@ -2429,6 +2521,9 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
   };
 
   auto pack_8_8_8_8_gamma = [&]() -> spv::Id {
+    if (interlock_fixed_point_blend_) {
+      return FSIPackUnitColor(color_float4, xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA);
+    }
     uint_vector_temp_.clear();
     uint_vector_temp_.push_back(0);
     uint_vector_temp_.push_back(1);
@@ -2467,6 +2562,9 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
   };
 
   auto pack_2_10_10_10 = [&]() -> spv::Id {
+    if (interlock_fixed_point_blend_) {
+      return FSIPackUnitColor(color_float4, xenos::ColorRenderTargetFormat::k_2_10_10_10);
+    }
     spv::Id color_clamped =
         builder_->CreateTriBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450NClamp,
                                        color_float4, const_float4_0, const_float4_1);
@@ -2588,8 +2686,11 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
       case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
         return {pack_8_8_8_8_gamma(), const_uint_0_};
       case xenos::ColorRenderTargetFormat::k_2_10_10_10:
-      case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
         return {pack_2_10_10_10(), const_uint_0_};
+      case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10:
+        return {interlock_fixed_point_blend_ ? FSIPackUnitColor(color_float4, *format)
+                                             : pack_2_10_10_10(),
+                const_uint_0_};
       case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
       case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16:
         return {pack_2_10_10_10_float(), const_uint_0_};
@@ -2608,6 +2709,9 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
   spv::Block& block_format_8_8_8_8 = builder_->makeNewBlock();
   spv::Block& block_format_8_8_8_8_gamma = builder_->makeNewBlock();
   spv::Block& block_format_2_10_10_10 = builder_->makeNewBlock();
+  // AS_10_10_10_10 converts its alpha differently with the fixed point blend.
+  spv::Block& block_format_2_10_10_10_as_10_10_10_10 =
+      interlock_fixed_point_blend_ ? builder_->makeNewBlock() : block_format_2_10_10_10;
   spv::Block& block_format_2_10_10_10_float = builder_->makeNewBlock();
   spv::Block& block_format_16 = builder_->makeNewBlock();
   spv::Block& block_format_16_float = builder_->makeNewBlock();
@@ -2632,7 +2736,7 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
     format_switch_op->addImmediateOperand(
         static_cast<i32>(RenderTargetCache::AddPSIColorFormatFlags(
             xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10)));
-    format_switch_op->addIdOperand(block_format_2_10_10_10.getId());
+    format_switch_op->addIdOperand(block_format_2_10_10_10_as_10_10_10_10.getId());
     format_switch_op->addImmediateOperand(
         static_cast<i32>(RenderTargetCache::AddPSIColorFormatFlags(
             xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT)));
@@ -2659,6 +2763,9 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
   block_format_8_8_8_8.addPredecessor(&block_format_head);
   block_format_8_8_8_8_gamma.addPredecessor(&block_format_head);
   block_format_2_10_10_10.addPredecessor(&block_format_head);
+  if (interlock_fixed_point_blend_) {
+    block_format_2_10_10_10_as_10_10_10_10.addPredecessor(&block_format_head);
+  }
   block_format_2_10_10_10_float.addPredecessor(&block_format_head);
   block_format_16.addPredecessor(&block_format_head);
   block_format_16_float.addPredecessor(&block_format_head);
@@ -2678,6 +2785,16 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
   spv::Id packed_2_10_10_10 = pack_2_10_10_10();
   builder_->createBranch(&block_format_merge);
   spv::Block& block_format_2_10_10_10_end = *builder_->getBuildPoint();
+
+  spv::Id packed_2_10_10_10_as_10_10_10_10 = spv::NoResult;
+  spv::Block* block_format_2_10_10_10_as_10_10_10_10_end = nullptr;
+  if (interlock_fixed_point_blend_) {
+    builder_->setBuildPoint(&block_format_2_10_10_10_as_10_10_10_10);
+    packed_2_10_10_10_as_10_10_10_10 =
+        FSIPackUnitColor(color_float4, xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10);
+    builder_->createBranch(&block_format_merge);
+    block_format_2_10_10_10_as_10_10_10_10_end = builder_->getBuildPoint();
+  }
 
   builder_->setBuildPoint(&block_format_2_10_10_10_float);
   spv::Id packed_2_10_10_10_float = pack_2_10_10_10_float();
@@ -2701,7 +2818,7 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
 
   builder_->setBuildPoint(&block_format_merge);
   std::array<spv::Id, 2> packed;
-  id_vector_temp_.reserve(size_t{2} * 7);
+  id_vector_temp_.reserve(size_t{2} * 8);
   id_vector_temp_.clear();
   id_vector_temp_.push_back(packed_8_8_8_8);
   id_vector_temp_.push_back(block_format_8_8_8_8_end.getId());
@@ -2709,6 +2826,10 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
   id_vector_temp_.push_back(block_format_8_8_8_8_gamma_end.getId());
   id_vector_temp_.push_back(packed_2_10_10_10);
   id_vector_temp_.push_back(block_format_2_10_10_10_end.getId());
+  if (block_format_2_10_10_10_as_10_10_10_10_end) {
+    id_vector_temp_.push_back(packed_2_10_10_10_as_10_10_10_10);
+    id_vector_temp_.push_back(block_format_2_10_10_10_as_10_10_10_10_end->getId());
+  }
   id_vector_temp_.push_back(packed_2_10_10_10_float);
   id_vector_temp_.push_back(block_format_2_10_10_10_float_end.getId());
   id_vector_temp_.push_back(packed_16[0]);
@@ -2725,6 +2846,10 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
   id_vector_temp_.push_back(block_format_8_8_8_8_gamma_end.getId());
   id_vector_temp_.push_back(const_uint_0_);
   id_vector_temp_.push_back(block_format_2_10_10_10_end.getId());
+  if (block_format_2_10_10_10_as_10_10_10_10_end) {
+    id_vector_temp_.push_back(const_uint_0_);
+    id_vector_temp_.push_back(block_format_2_10_10_10_as_10_10_10_10_end->getId());
+  }
   id_vector_temp_.push_back(const_uint_0_);
   id_vector_temp_.push_back(block_format_2_10_10_10_float_end.getId());
   id_vector_temp_.push_back(packed_16[1]);
@@ -3491,6 +3616,422 @@ spv::Id SPIRVShaderTranslator::FSIBlendColorOrAlphaWithUnclampedResult(
   id_vector_temp_.push_back(result_max);
   id_vector_temp_.push_back(block_equation_max.getId());
   return builder_->createOp(spv::OpPhi, value_type, id_vector_temp_);
+}
+
+bool SPIRVShaderTranslator::FSIBlendsInFixed10(xenos::ColorRenderTargetFormat format) const {
+  return interlock_fixed_point_blend_ && interlock_fixed_blend::IsFixed10Format(format);
+}
+
+spv::Id SPIRVShaderTranslator::FSIFloatToUnorm(spv::Id value, u32 bits) {
+  spv::Id float_type = builder_->getTypeId(value);
+  u32 component_count = static_cast<u32>(builder_->getNumTypeConstituents(float_type));
+  spv::Id uint_type = type_uint_vectors[component_count - 1];
+  spv::Id bool_type = type_bool_vectors[component_count - 1];
+  spv::Id float_0 = const_float_vectors_0[component_count - 1];
+  spv::Id float_1 = const_float_vectors_1[component_count - 1];
+
+  spv::Id negative = builder_->createBinOp(
+      spv::OpINotEqual, bool_type,
+      builder_->createBinOp(spv::OpShiftRightLogical, uint_type,
+                            builder_->createUnaryOp(spv::OpBitcast, uint_type, value),
+                            builder_->SmearUintConstant(31, uint_type)),
+      builder_->SmearUintConstant(0, uint_type));
+  value = builder_->createTriOp(
+      spv::OpSelect, float_type, builder_->createUnaryOp(spv::OpIsNan, bool_type, value),
+      builder_->createTriOp(spv::OpSelect, float_type, negative, float_0, float_1), value);
+  // x * 2^23 is exact, so the conversion truncates to 23 fraction bits.
+  spv::Id truncated = builder_->createUnaryOp(
+      spv::OpConvertFToU, uint_type,
+      builder_->CreateNoContractionBinOp(
+          component_count == 1 ? spv::OpFMul : spv::OpVectorTimesScalar, float_type,
+          builder_->CreateTriBuiltinCall(float_type, ext_inst_glsl_std_450_, GLSLstd450FClamp,
+                                         value, float_0, float_1),
+          builder_->makeFloatConstant(8388608.0f)));
+  // floor(truncated * max / 2^23 + 1/2) in 32 bits, truncated split at bit 12.
+  spv::Id max_value = builder_->SmearUintConstant((UINT32_C(1) << bits) - 1, uint_type);
+  spv::Id high =
+      builder_->createBinOp(spv::OpIMul, uint_type,
+                            builder_->createBinOp(spv::OpShiftRightLogical, uint_type, truncated,
+                                                  builder_->SmearUintConstant(12, uint_type)),
+                            max_value);
+  spv::Id low = builder_->createBinOp(
+      spv::OpShiftRightLogical, uint_type,
+      builder_->createBinOp(
+          spv::OpIAdd, uint_type,
+          builder_->createBinOp(
+              spv::OpIMul, uint_type,
+              builder_->createBinOp(spv::OpBitwiseAnd, uint_type, truncated,
+                                    builder_->SmearUintConstant(0xFFF, uint_type)),
+              max_value),
+          builder_->SmearUintConstant(UINT32_C(1) << 22, uint_type)),
+      builder_->SmearUintConstant(12, uint_type));
+  return builder_->createBinOp(spv::OpShiftRightLogical, uint_type,
+                               builder_->createBinOp(spv::OpIAdd, uint_type, high, low),
+                               builder_->SmearUintConstant(11, uint_type));
+}
+
+spv::Id SPIRVShaderTranslator::FSIWiden8To10(spv::Id value) {
+  spv::Id type = builder_->getTypeId(value);
+  return builder_->createBinOp(spv::OpBitwiseOr, type,
+                               builder_->createBinOp(spv::OpShiftLeftLogical, type, value,
+                                                     builder_->SmearUintConstant(2, type)),
+                               builder_->createBinOp(spv::OpShiftRightLogical, type, value,
+                                                     builder_->SmearUintConstant(6, type)));
+}
+
+spv::Id SPIRVShaderTranslator::FSILinearToGamma8(spv::Id linear) {
+  auto segment = [&](u32 shift, u32 offset) {
+    return builder_->createBinOp(
+        spv::OpIAdd, type_uint3,
+        builder_->createBinOp(spv::OpShiftRightLogical, type_uint3, linear,
+                              builder_->SmearUintConstant(shift, type_uint3)),
+        builder_->SmearUintConstant(offset, type_uint3));
+  };
+  auto below = [&](u32 threshold) {
+    return builder_->createBinOp(spv::OpULessThan, type_bool3, linear,
+                                 builder_->SmearUintConstant(threshold, type_uint3));
+  };
+  spv::Id gamma = segment(3, 128);
+  gamma = builder_->createTriOp(spv::OpSelect, type_uint3, below(512), segment(2, 64), gamma);
+  gamma = builder_->createTriOp(spv::OpSelect, type_uint3, below(128), segment(1, 32), gamma);
+  return builder_->createTriOp(spv::OpSelect, type_uint3, below(64), linear, gamma);
+}
+
+spv::Id SPIRVShaderTranslator::FSIGamma8ToLinear10(spv::Id gamma) {
+  auto below = [&](u32 threshold) {
+    return builder_->createBinOp(spv::OpULessThan, type_bool3, gamma,
+                                 builder_->SmearUintConstant(threshold, type_uint3));
+  };
+  spv::Id below_64 = below(64);
+  spv::Id below_96 = below(96);
+  spv::Id below_192 = below(192);
+  auto select = [&](u32 value_64, u32 value_96, u32 value_192, u32 value_256) {
+    spv::Id value = builder_->createTriOp(spv::OpSelect, type_uint3, below_192,
+                                          builder_->SmearUintConstant(value_192, type_uint3),
+                                          builder_->SmearUintConstant(value_256, type_uint3));
+    value = builder_->createTriOp(spv::OpSelect, type_uint3, below_96,
+                                  builder_->SmearUintConstant(value_96, type_uint3), value);
+    return builder_->createTriOp(spv::OpSelect, type_uint3, below_64,
+                                 builder_->SmearUintConstant(value_64, type_uint3), value);
+  };
+  // Each segment scaled back by its shift, plus the bits the shift dropped.
+  spv::Id shift = select(0, 1, 2, 3);
+  spv::Id linear = builder_->createBinOp(
+      spv::OpISub, type_uint3,
+      builder_->createBinOp(spv::OpShiftLeftLogical, type_uint3, gamma, shift),
+      select(0, 64, 256, 1024));
+  return builder_->createBinOp(
+      spv::OpIAdd, type_uint3, linear,
+      builder_->createBinOp(
+          spv::OpShiftRightLogical, type_uint3,
+          builder_->createBinOp(spv::OpShiftLeftLogical, type_uint3, linear, shift),
+          builder_->SmearUintConstant(10, type_uint3)));
+}
+
+spv::Id SPIRVShaderTranslator::FSISourceToFixed10(spv::Id color,
+                                                  xenos::ColorRenderTargetFormat format) {
+  REX_ASSERT(interlock_fixed_blend::IsFixed10Format(format));
+  uint_vector_temp_.clear();
+  uint_vector_temp_.push_back(0);
+  uint_vector_temp_.push_back(1);
+  uint_vector_temp_.push_back(2);
+  spv::Id rgb =
+      builder_->createRvalueSwizzle(spv::NoPrecision, type_float3, color, uint_vector_temp_);
+  spv::Id alpha = builder_->createCompositeExtract(color, type_float, 3);
+  spv::Id rgb10;
+  spv::Id alpha10;
+  switch (format) {
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8:
+      rgb10 = FSIWiden8To10(FSIFloatToUnorm(rgb, 8));
+      alpha10 = FSIWiden8To10(FSIFloatToUnorm(alpha, 8));
+      break;
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
+      // Through the stored gamma, then back to linear.
+      rgb10 = FSIGamma8ToLinear10(FSILinearToGamma8(FSIFloatToUnorm(rgb, 10)));
+      alpha10 = FSIWiden8To10(FSIFloatToUnorm(alpha, 8));
+      break;
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10:
+      rgb10 = FSIFloatToUnorm(rgb, 10);
+      alpha10 = builder_->createBinOp(spv::OpIMul, type_uint, FSIFloatToUnorm(alpha, 2),
+                                      builder_->makeUintConstant(0x155));
+      break;
+    default:
+      // AS_10_10_10_10 keeps the source alpha at 10 bits.
+      rgb10 = FSIFloatToUnorm(rgb, 10);
+      alpha10 = FSIFloatToUnorm(alpha, 10);
+      break;
+  }
+  id_vector_temp_.clear();
+  for (u32 i = 0; i < 3; ++i) {
+    id_vector_temp_.push_back(builder_->createCompositeExtract(rgb10, type_uint, i));
+  }
+  id_vector_temp_.push_back(alpha10);
+  return builder_->createCompositeConstruct(type_uint4, id_vector_temp_);
+}
+
+spv::Id SPIRVShaderTranslator::FSIUnpackToFixed10(spv::Id packed,
+                                                  xenos::ColorRenderTargetFormat format) {
+  REX_ASSERT(interlock_fixed_blend::IsFixed10Format(format));
+  bool is_8bpc = interlock_fixed_blend::Is8bpc(format);
+  u32 width = is_8bpc ? 8 : 10;
+  spv::Id width_id = builder_->makeUintConstant(width);
+  id_vector_temp_.clear();
+  for (u32 i = 0; i < 3; ++i) {
+    id_vector_temp_.push_back(builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, packed,
+                                                    builder_->makeUintConstant(width * i),
+                                                    width_id));
+  }
+  spv::Id rgb = builder_->createCompositeConstruct(type_uint3, id_vector_temp_);
+  spv::Id alpha = builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, packed,
+                                        builder_->makeUintConstant(is_8bpc ? 24 : 30),
+                                        builder_->makeUintConstant(is_8bpc ? 8 : 2));
+  if (format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
+    rgb = FSIGamma8ToLinear10(rgb);
+  } else if (is_8bpc) {
+    rgb = FSIWiden8To10(rgb);
+  }
+  alpha = is_8bpc ? FSIWiden8To10(alpha)
+                  : builder_->createBinOp(spv::OpIMul, type_uint, alpha,
+                                          builder_->makeUintConstant(0x155));
+  id_vector_temp_.clear();
+  for (u32 i = 0; i < 3; ++i) {
+    id_vector_temp_.push_back(builder_->createCompositeExtract(rgb, type_uint, i));
+  }
+  id_vector_temp_.push_back(alpha);
+  return builder_->createCompositeConstruct(type_uint4, id_vector_temp_);
+}
+
+spv::Id SPIRVShaderTranslator::FSIBlendFactorFixed10(spv::Id factor, bool is_alpha, spv::Id source,
+                                                     spv::Id dest, spv::Id constant) {
+  spv::Id type = is_alpha ? type_uint : type_uint3;
+  spv::Id max_value = builder_->SmearUintConstant(1023, type);
+  auto color_of = [&](spv::Id operand) {
+    if (is_alpha) {
+      return builder_->createCompositeExtract(operand, type_uint, 3);
+    }
+    uint_vector_temp_.clear();
+    uint_vector_temp_.push_back(0);
+    uint_vector_temp_.push_back(1);
+    uint_vector_temp_.push_back(2);
+    return builder_->createRvalueSwizzle(spv::NoPrecision, type_uint3, operand, uint_vector_temp_);
+  };
+  auto alpha_of = [&](spv::Id operand) {
+    spv::Id alpha = builder_->createCompositeExtract(operand, type_uint, 3);
+    return is_alpha ? alpha : builder_->smearScalar(spv::NoPrecision, alpha, type_uint3);
+  };
+  auto one_minus = [&](spv::Id value) {
+    return builder_->createBinOp(spv::OpISub, type, max_value, value);
+  };
+
+  SPIRVBuilder::SwitchBuilder factor_switch(factor, spv::SelectionControlDontFlattenMask,
+                                            *builder_);
+  std::vector<spv::Id> phi_operands;
+  // Called at the end of the case, for the phi parent.
+  auto add_case = [&](spv::Id value) {
+    phi_operands.push_back(value);
+    phi_operands.push_back(builder_->getBuildPoint()->getId());
+  };
+  // kOne and anything unknown.
+  factor_switch.MakeBeginDefault();
+  add_case(max_value);
+  factor_switch.MakeBeginCase(std::to_underlying(xenos::BlendFactor::kZero));
+  add_case(builder_->SmearUintConstant(0, type));
+  const std::array<spv::Id, 3> operands = {source, dest, constant};
+  const std::array<std::array<xenos::BlendFactor, 4>, 3> operand_factors = {{
+      {xenos::BlendFactor::kSrcColor, xenos::BlendFactor::kOneMinusSrcColor,
+       xenos::BlendFactor::kSrcAlpha, xenos::BlendFactor::kOneMinusSrcAlpha},
+      {xenos::BlendFactor::kDstColor, xenos::BlendFactor::kOneMinusDstColor,
+       xenos::BlendFactor::kDstAlpha, xenos::BlendFactor::kOneMinusDstAlpha},
+      {xenos::BlendFactor::kConstantColor, xenos::BlendFactor::kOneMinusConstantColor,
+       xenos::BlendFactor::kConstantAlpha, xenos::BlendFactor::kOneMinusConstantAlpha},
+  }};
+  for (u32 i = 0; i < 3; ++i) {
+    factor_switch.MakeBeginCase(std::to_underlying(operand_factors[i][0]));
+    add_case(color_of(operands[i]));
+    factor_switch.MakeBeginCase(std::to_underlying(operand_factors[i][1]));
+    add_case(one_minus(color_of(operands[i])));
+    factor_switch.MakeBeginCase(std::to_underlying(operand_factors[i][2]));
+    add_case(alpha_of(operands[i]));
+    factor_switch.MakeBeginCase(std::to_underlying(operand_factors[i][3]));
+    add_case(one_minus(alpha_of(operands[i])));
+  }
+  // min(source alpha, 1 - destination alpha), for the alpha too.
+  factor_switch.MakeBeginCase(std::to_underlying(xenos::BlendFactor::kSrcAlphaSaturate));
+  add_case(builder_->CreateBinBuiltinCall(type, ext_inst_glsl_std_450_, GLSLstd450UMin,
+                                          alpha_of(source), one_minus(alpha_of(dest))));
+  factor_switch.MakeEndSwitch();
+  return builder_->createOp(spv::OpPhi, type, phi_operands);
+}
+
+spv::Id SPIRVShaderTranslator::FSIBlendFixed10(spv::Id source, spv::Id dest, spv::Id constant,
+                                               spv::Id color_equation, spv::Id color_source_factor,
+                                               spv::Id color_dest_factor, spv::Id alpha_equation,
+                                               spv::Id alpha_source_factor,
+                                               spv::Id alpha_dest_factor) {
+  auto blend = [&](bool is_alpha, spv::Id equation, spv::Id source_factor, spv::Id dest_factor) {
+    spv::Id uint_type = is_alpha ? type_uint : type_uint3;
+    spv::Id int_type = is_alpha ? type_int : type_int3;
+    auto operand = [&](spv::Id value) {
+      if (is_alpha) {
+        return builder_->createCompositeExtract(value, type_uint, 3);
+      }
+      uint_vector_temp_.clear();
+      uint_vector_temp_.push_back(0);
+      uint_vector_temp_.push_back(1);
+      uint_vector_temp_.push_back(2);
+      return builder_->createRvalueSwizzle(spv::NoPrecision, type_uint3, value, uint_vector_temp_);
+    };
+    // A factor x applies as x + (x >> 9), so 1023 is an exact 1.0.
+    auto term = [&](spv::Id value, spv::Id factor) {
+      spv::Id factor_10 = FSIBlendFactorFixed10(factor, is_alpha, source, dest, constant);
+      return builder_->createUnaryOp(
+          spv::OpBitcast, int_type,
+          builder_->createBinOp(
+              spv::OpIMul, uint_type, operand(value),
+              builder_->createBinOp(
+                  spv::OpIAdd, uint_type, factor_10,
+                  builder_->createBinOp(spv::OpShiftRightLogical, uint_type, factor_10,
+                                        builder_->SmearUintConstant(9, uint_type)))));
+    };
+    spv::Id source_term = term(source, source_factor);
+    spv::Id dest_term = term(dest, dest_factor);
+
+    SPIRVBuilder::SwitchBuilder equation_switch(equation, spv::SelectionControlDontFlattenMask,
+                                                *builder_);
+    std::vector<spv::Id> phi_operands;
+    auto add_case = [&](spv::Id value) {
+      phi_operands.push_back(value);
+      phi_operands.push_back(builder_->getBuildPoint()->getId());
+    };
+    // kAdd and anything unknown.
+    equation_switch.MakeBeginDefault();
+    add_case(builder_->createBinOp(spv::OpIAdd, int_type, source_term, dest_term));
+    equation_switch.MakeBeginCase(std::to_underlying(xenos::BlendOp::kSubtract));
+    add_case(builder_->createBinOp(spv::OpISub, int_type, source_term, dest_term));
+    equation_switch.MakeBeginCase(std::to_underlying(xenos::BlendOp::kRevSubtract));
+    add_case(builder_->createBinOp(spv::OpISub, int_type, dest_term, source_term));
+    // The factors apply before MIN and MAX too.
+    equation_switch.MakeBeginCase(std::to_underlying(xenos::BlendOp::kMin));
+    add_case(builder_->CreateBinBuiltinCall(int_type, ext_inst_glsl_std_450_, GLSLstd450SMin,
+                                            source_term, dest_term));
+    equation_switch.MakeBeginCase(std::to_underlying(xenos::BlendOp::kMax));
+    add_case(builder_->CreateBinBuiltinCall(int_type, ext_inst_glsl_std_450_, GLSLstd450SMax,
+                                            source_term, dest_term));
+    equation_switch.MakeEndSwitch();
+    spv::Id result = builder_->createOp(spv::OpPhi, int_type, phi_operands);
+    // One shift for the whole sum, then clamped to 10 bits.
+    return builder_->createUnaryOp(
+        spv::OpBitcast, uint_type,
+        builder_->CreateTriBuiltinCall(
+            int_type, ext_inst_glsl_std_450_, GLSLstd450SClamp,
+            builder_->createBinOp(spv::OpShiftRightArithmetic, int_type, result,
+                                  builder_->SmearIntConstant(10, int_type)),
+            builder_->SmearIntConstant(0, int_type), builder_->SmearIntConstant(1023, int_type)));
+  };
+  spv::Id rgb = blend(false, color_equation, color_source_factor, color_dest_factor);
+  spv::Id alpha = blend(true, alpha_equation, alpha_source_factor, alpha_dest_factor);
+  id_vector_temp_.clear();
+  for (u32 i = 0; i < 3; ++i) {
+    id_vector_temp_.push_back(builder_->createCompositeExtract(rgb, type_uint, i));
+  }
+  id_vector_temp_.push_back(alpha);
+  return builder_->createCompositeConstruct(type_uint4, id_vector_temp_);
+}
+
+spv::Id SPIRVShaderTranslator::FSIPackFixedFields(spv::Id rgb, spv::Id alpha,
+                                                  xenos::ColorRenderTargetFormat format) {
+  bool is_8bpc = interlock_fixed_blend::Is8bpc(format);
+  u32 width = is_8bpc ? 8 : 10;
+  spv::Id width_id = builder_->makeUintConstant(width);
+  spv::Id packed = builder_->createCompositeExtract(rgb, type_uint, 0);
+  for (u32 i = 1; i < 3; ++i) {
+    packed = builder_->CreateQuadOp(spv::OpBitFieldInsert, type_uint, packed,
+                                    builder_->createCompositeExtract(rgb, type_uint, i),
+                                    builder_->makeUintConstant(width * i), width_id);
+  }
+  return builder_->CreateQuadOp(spv::OpBitFieldInsert, type_uint, packed, alpha,
+                                builder_->makeUintConstant(width * 3),
+                                builder_->makeUintConstant(is_8bpc ? 8 : 2));
+}
+
+spv::Id SPIRVShaderTranslator::FSIPackFixed10(spv::Id value,
+                                              xenos::ColorRenderTargetFormat format) {
+  REX_ASSERT(interlock_fixed_blend::IsFixed10Format(format));
+  bool is_8bpc = interlock_fixed_blend::Is8bpc(format);
+  uint_vector_temp_.clear();
+  uint_vector_temp_.push_back(0);
+  uint_vector_temp_.push_back(1);
+  uint_vector_temp_.push_back(2);
+  spv::Id rgb =
+      builder_->createRvalueSwizzle(spv::NoPrecision, type_uint3, value, uint_vector_temp_);
+  if (format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
+    rgb = FSILinearToGamma8(rgb);
+  } else if (is_8bpc) {
+    rgb = builder_->createBinOp(spv::OpShiftRightLogical, type_uint3, rgb,
+                                builder_->SmearUintConstant(2, type_uint3));
+  }
+  spv::Id alpha = builder_->createBinOp(spv::OpShiftRightLogical, type_uint,
+                                        builder_->createCompositeExtract(value, type_uint, 3),
+                                        builder_->makeUintConstant(is_8bpc ? 2 : 8));
+  return FSIPackFixedFields(rgb, alpha, format);
+}
+
+spv::Id SPIRVShaderTranslator::FSIPackUnitColor(spv::Id color,
+                                                xenos::ColorRenderTargetFormat format) {
+  REX_ASSERT(interlock_fixed_blend::IsFixed10Format(format));
+  uint_vector_temp_.clear();
+  uint_vector_temp_.push_back(0);
+  uint_vector_temp_.push_back(1);
+  uint_vector_temp_.push_back(2);
+  spv::Id rgb =
+      builder_->createRvalueSwizzle(spv::NoPrecision, type_float3, color, uint_vector_temp_);
+  spv::Id alpha = builder_->createCompositeExtract(color, type_float, 3);
+  switch (format) {
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8:
+      rgb = FSIFloatToUnorm(rgb, 8);
+      alpha = FSIFloatToUnorm(alpha, 8);
+      break;
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
+      // Rounded to 10-bit linear first, then through the curve.
+      rgb = FSILinearToGamma8(FSIFloatToUnorm(rgb, 10));
+      alpha = FSIFloatToUnorm(alpha, 8);
+      break;
+    case xenos::ColorRenderTargetFormat::k_2_10_10_10:
+      rgb = FSIFloatToUnorm(rgb, 10);
+      alpha = FSIFloatToUnorm(alpha, 2);
+      break;
+    default:
+      // AS_10_10_10_10 converts the alpha to 10 bits and stores the top 2.
+      rgb = FSIFloatToUnorm(rgb, 10);
+      alpha = builder_->createBinOp(spv::OpShiftRightLogical, type_uint, FSIFloatToUnorm(alpha, 10),
+                                    builder_->makeUintConstant(8));
+      break;
+  }
+  return FSIPackFixedFields(rgb, alpha, format);
+}
+
+spv::Id SPIRVShaderTranslator::FSIFixed10FormatSwitch(
+    spv::Id format_with_flags, spv::Id result_type,
+    const std::function<spv::Id(xenos::ColorRenderTargetFormat)>& emit) {
+  SPIRVBuilder::SwitchBuilder format_switch(format_with_flags, spv::SelectionControlDontFlattenMask,
+                                            *builder_);
+  std::vector<spv::Id> phi_operands;
+  auto add_case = [&](xenos::ColorRenderTargetFormat format) {
+    spv::Id value = emit(format);
+    phi_operands.push_back(value);
+    phi_operands.push_back(builder_->getBuildPoint()->getId());
+  };
+  format_switch.MakeBeginDefault();
+  add_case(xenos::ColorRenderTargetFormat::k_8_8_8_8);
+  for (xenos::ColorRenderTargetFormat format :
+       {xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA,
+        xenos::ColorRenderTargetFormat::k_2_10_10_10,
+        xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10}) {
+    format_switch.MakeBeginCase(RenderTargetCache::AddPSIColorFormatFlags(format));
+    add_case(format);
+  }
+  format_switch.MakeEndSwitch();
+  return builder_->createOp(spv::OpPhi, result_type, phi_operands);
 }
 
 }  // namespace rex::gpu

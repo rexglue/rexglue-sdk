@@ -64,6 +64,8 @@ struct SPIRVTranslateOptions {
   bool subgroup_vote_control_flow = false;
   /** Adds the window offset in the EDRAM bases to the PsParamGen position. */
   bool window_offset_in_edram_base = false;
+  /** Blends the fixed point formats in 10-bit integers on the interlock path. */
+  bool interlock_fixed_point_blend = false;
   /** Binds 3D textures for 2D fetches, fetched as 3D in modifications with fetch_2d_as_3d. */
   bool fetch_2d_as_3d = false;
   /** Converts fixed-point fetches to the console's values. */
@@ -149,6 +151,7 @@ class PreparedSPIRV {
     translator.SetFixed16RemapPerChannel(options.fixed16_remap_per_channel);
     translator.SetSubgroupVoteControlFlow(options.subgroup_vote_control_flow);
     translator.SetWindowOffsetInEDRAMBase(options.window_offset_in_edram_base);
+    translator.SetInterlockFixedPointBlend(options.interlock_fixed_point_blend);
     translator.SetFetch2DAs3D(options.fetch_2d_as_3d);
     translator.SetTextureFixedGuestValues(options.texture_fixed_guest_values);
     translator.SetTexturePointSnap(options.texture_point_snap);

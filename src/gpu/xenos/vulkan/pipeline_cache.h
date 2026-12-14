@@ -483,6 +483,7 @@ class VulkanPipelineCache {
   bool resolution_scale_param_gen_texel_fraction_;
   bool resolution_scale_vertex_fetch_guest_center_;
   bool subgroup_vote_control_flow_;
+  bool interlock_fixed_point_blend_;
   bool fetch_2d_as_3d_;
   bool texture_fixed_guest_values_;
   bool texture_point_snap_;
