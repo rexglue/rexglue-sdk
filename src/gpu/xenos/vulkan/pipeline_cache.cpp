@@ -149,6 +149,17 @@ bool VulkanPipelineCache::Initialize() {
     }
   }
 
+  {
+    VkPipelineCacheCreateInfo pipeline_cache_create_info = {};
+    pipeline_cache_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    if (vulkan_device->GetFunctions().vkCreatePipelineCache(vulkan_device->GetDevice(),
+                                                            &pipeline_cache_create_info, nullptr,
+                                                            &vk_pipeline_cache_) != VK_SUCCESS) {
+      REXGPU_WARN("VulkanPipelineCache: Failed to create the Vulkan pipeline cache");
+      vk_pipeline_cache_ = VK_NULL_HANDLE;
+    }
+  }
+
   u32 logical_processor_count = rex::platform::GetLogicalProcessorCount();
   if (!logical_processor_count) {
     logical_processor_count = 6;
@@ -592,6 +603,8 @@ void VulkanPipelineCache::Shutdown() {
     }
   }
   pipelines_.clear();
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipelineCache, device,
+                                             vk_pipeline_cache_);
 
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyShaderModule, device,
                                              depth_only_fragment_shader_);
@@ -3354,7 +3367,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
   VkPipeline pipeline;
-  VkResult create_result = dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
+  VkResult create_result = dfn.vkCreateGraphicsPipelines(device, vk_pipeline_cache_, 1,
                                                          &pipeline_create_info, nullptr, &pipeline);
   if (create_result != VK_SUCCESS) {
     u64 ps_hash = creation_arguments.pixel_shader

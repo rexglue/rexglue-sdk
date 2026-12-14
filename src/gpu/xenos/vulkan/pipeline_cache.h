@@ -469,6 +469,8 @@ class VulkanPipelineCache {
       tessellation_control_shaders_;
 
   VkShaderModule depth_only_fragment_shader_ = VK_NULL_HANDLE;
+  /** Shared by every thread creating guest pipelines, or null if it could not be created. */
+  VkPipelineCache vk_pipeline_cache_ = VK_NULL_HANDLE;
   VkShaderModule depth_float24_truncate_fragment_shader_ = VK_NULL_HANDLE;
   VkShaderModule depth_float24_round_fragment_shader_ = VK_NULL_HANDLE;
 
