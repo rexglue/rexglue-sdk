@@ -47,6 +47,7 @@
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/pipeline/shader/translation_threads.h"
+#include "gpu/xenos/texture_fetch_2d_as_3d.h"
 #include <rex/string/text.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
@@ -86,7 +87,8 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
       resolution_scale_vertex_fetch_guest_center_(
           command_processor.GetXenosSettings().resolution_scale_vertex_fetch_guest_center.Get()),
       subgroup_vote_control_flow_(
-          command_processor.GetVulkanSettings().subgroup_vote_control_flow.Get()) {}
+          command_processor.GetVulkanSettings().subgroup_vote_control_flow.Get()),
+      fetch_2d_as_3d_(command_processor.GetXenosSettings().texture_fetch_2d_as_3d.Get()) {}
 
 void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
   if (shader.IsUcodeAnalyzed()) {
@@ -116,6 +118,7 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
   translator->SetResolutionScaleParamGenTexelFraction(resolution_scale_param_gen_texel_fraction_);
   translator->SetResolutionScaleVertexFetchGuestCenter(resolution_scale_vertex_fetch_guest_center_);
   translator->SetSubgroupVoteControlFlow(subgroup_vote_control_flow_);
+  translator->SetFetch2DAs3D(fetch_2d_as_3d_);
   return translator;
 }
 
@@ -817,6 +820,8 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
       static_cast<u32>(clipping.guard_band_clip_distances);
   modification.vertex.discard_band_cull_distances =
       static_cast<u32>(clipping.discard_band_cull_distances);
+  modification.vertex.fetch_2d_as_3d = static_cast<u32>(
+      shader_translator_->IsFetch2DAs3DPossible(false) && IsShaderFetching2DFrom3D(shader, regs));
 
   if (host_vertex_shader_type == Shader::HostVertexShaderType::kPointListAsTriangleStrip) {
     modification.vertex.output_point_parameters = static_cast<u32>(ps_param_gen_used);
@@ -898,6 +903,8 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
             regs, shader.GetWritesColorTargets(),
             !render_target_cache_.IsFixedRG16TruncatedToMinus1To1(),
             !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1()));
+    modification.pixel.fetch_2d_as_3d = static_cast<u32>(
+        shader_translator_->IsFetch2DAs3DPossible(true) && IsShaderFetching2DFrom3D(shader, regs));
   } else {
     SPIRVShaderTranslator::SetInterlockPixelModification(
         modification,

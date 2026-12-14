@@ -100,6 +100,10 @@ class VulkanPipelineCache {
 
   /** Host features the guard band clipping of draws may use, for the viewport and the shaders. */
   draw_state::DrawClippingHost GetDrawClippingHost() const;
+  /** Whether translated shaders of the type fetch 3D textures of 2D fetches as 3D. */
+  bool IsFetch2DAs3DPossible(bool is_pixel_shader) const {
+    return shader_translator_->IsFetch2DAs3DPossible(is_pixel_shader);
+  }
 
   // The shader must have microcode analyzed.
   SPIRVShaderTranslator::Modification GetCurrentVertexShaderModification(
@@ -463,6 +467,7 @@ class VulkanPipelineCache {
   bool resolution_scale_param_gen_texel_fraction_;
   bool resolution_scale_vertex_fetch_guest_center_;
   bool subgroup_vote_control_flow_;
+  bool fetch_2d_as_3d_;
 
   string::StringBuffer ucode_disasm_buffer_;
   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;

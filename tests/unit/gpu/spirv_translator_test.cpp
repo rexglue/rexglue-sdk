@@ -2834,3 +2834,187 @@ REX_TEST_CASE(
   CHECK(CountOps(rex::test::TranslateSPIRV(BuildInterpolatedVertexFetchUcode(), options),
                  spv::OpDPdx) == 0);
 }
+
+namespace {
+
+/** A fetch of the opcode into r1 from r0.xyw and tf0, exported to oC0 or the position. */
+std::vector<u32> BuildFetch2DAs3DUcode(
+    rex::xenos::ShaderType type,
+    rex::xenos::ucode::FetchOpcode opcode = rex::xenos::ucode::FetchOpcode::kTextureFetch) {
+  namespace detail = rex::test::ucode_corpus_detail;
+  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
+  // The source swizzle takes the third component from W.
+  fetch.words[0] = (fetch.words[0] & ~u32{0b11111} & ~(u32{0b111111} << 26)) |
+                   std::to_underlying(opcode) | (u32{0b11'01'00} << 26);
+  const auto export_register = type == rex::xenos::ShaderType::kVertex
+                                   ? rex::xenos::ucode::ExportRegister::kVSPosition
+                                   : rex::xenos::ucode::ExportRegister::kPSColor0;
+  return detail::AssembleExecs({fetch, detail::Export(std::to_underlying(export_register), 1)});
+}
+
+rex::test::SPIRVTranslateOptions Fetch2DAs3DOptions(rex::xenos::ShaderType type, bool setting,
+                                                    bool modification_bit, bool fsi = false) {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = type;
+  options.fsi = fsi;
+  options.fetch_2d_as_3d = setting;
+  options.edit_modification = [type,
+                               modification_bit](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+    if (type == rex::xenos::ShaderType::kVertex) {
+      m.vertex.fetch_2d_as_3d = modification_bit;
+    } else {
+      m.pixel.fetch_2d_as_3d = modification_bit;
+    }
+  };
+  return options;
+}
+
+using TextureBindingTuple = std::tuple<u32, rex::xenos::FetchOpDimension, bool>;
+
+std::vector<TextureBindingTuple> TranslatedTextureBindings(
+    const rex::test::PreparedSPIRV& prepared) {
+  std::vector<TextureBindingTuple> bindings;
+  for (const auto& binding : prepared.GetShader().GetTextureBindingsAfterTranslation()) {
+    bindings.emplace_back(binding.fetch_constant, binding.dimension, binding.is_signed != 0);
+  }
+  return bindings;
+}
+
+/** The OpLoad results of a variable. */
+std::set<u32> LoadsOf(const std::vector<u32>& words, u32 variable) {
+  std::set<u32> loads;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpLoad && words[i + 3] == variable) {
+      loads.insert(words[i + 2]);
+    }
+  }
+  return loads;
+}
+
+/** The component literals of every OpVectorShuffle selecting three components. */
+std::set<std::array<u32, 3>> ThreeComponentShuffles(const std::vector<u32>& words) {
+  std::set<std::array<u32, 3>> shuffles;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpVectorShuffle && (words[i] >> 16) == 8) {
+      shuffles.insert({words[i + 5], words[i + 6], words[i + 7]});
+    }
+  }
+  return shuffles;
+}
+
+}  // namespace
+
+REX_TEST_CASE("texture_fetch_2d_as_3d is off by default", "[gpu][texture]") {
+  XenosOwner settings;
+  CHECK_FALSE(settings.texture_fetch_2d_as_3d.Get());
+  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
+                                             true, false);
+  CHECK_FALSE(translator.IsFetch2DAs3D());
+  CHECK_FALSE(translator.IsFetch2DAs3DPossible(false));
+  CHECK_FALSE(translator.IsFetch2DAs3DPossible(true));
+}
+
+REX_TEST_CASE("Pixel shaders on the interlock path don't fetch 2D as 3D", "[gpu][texture]") {
+  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), false,
+                                             false, true);
+  translator.SetFetch2DAs3D(true);
+  CHECK(translator.IsFetch2DAs3DPossible(false));
+  CHECK_FALSE(translator.IsFetch2DAs3DPossible(true));
+}
+
+REX_TEST_CASE("2D fetches bind the 3D textures of their fetch constant in every modification",
+              "[gpu][texture]") {
+  using rex::xenos::FetchOpDimension;
+  const std::vector<TextureBindingTuple> bindings_2d = {{0, FetchOpDimension::k2D, false},
+                                                        {0, FetchOpDimension::k2D, true}};
+  std::vector<TextureBindingTuple> bindings_2d_3d = bindings_2d;
+  bindings_2d_3d.emplace_back(0, FetchOpDimension::k3DOrStacked, false);
+  bindings_2d_3d.emplace_back(0, FetchOpDimension::k3DOrStacked, true);
+  for (const auto type : {rex::xenos::ShaderType::kPixel, rex::xenos::ShaderType::kVertex}) {
+    for (const bool modification_bit : {false, true}) {
+      CAPTURE(std::to_underlying(type), modification_bit);
+      const std::vector<u32> ucode = BuildFetch2DAs3DUcode(type);
+      rex::test::PreparedSPIRV with(ucode, Fetch2DAs3DOptions(type, true, modification_bit));
+      REQUIRE(with.Translate());
+      CHECK(TranslatedTextureBindings(with) == bindings_2d_3d);
+      rex::test::PreparedSPIRV without(ucode, Fetch2DAs3DOptions(type, false, modification_bit));
+      REQUIRE(without.Translate());
+      CHECK(TranslatedTextureBindings(without) == bindings_2d);
+    }
+  }
+  // A pixel shader on the interlock path keeps only the 2D bindings.
+  rex::test::PreparedSPIRV fsi(
+      BuildFetch2DAs3DUcode(rex::xenos::ShaderType::kPixel),
+      Fetch2DAs3DOptions(rex::xenos::ShaderType::kPixel, true, false, true));
+  REQUIRE(fsi.Translate());
+  CHECK(TranslatedTextureBindings(fsi) == bindings_2d);
+}
+
+REX_TEST_CASE("A fetch_2d_as_3d modification fetches 2D as 3D with Z from the third source swizzle",
+              "[gpu][texture]") {
+  for (const auto type : {rex::xenos::ShaderType::kPixel, rex::xenos::ShaderType::kVertex}) {
+    CAPTURE(std::to_underlying(type));
+    const std::vector<u32> ucode = BuildFetch2DAs3DUcode(type);
+    const std::vector<u32> words_2d =
+        rex::test::TranslateSPIRV(ucode, Fetch2DAs3DOptions(type, true, false));
+    const std::vector<u32> words_3d =
+        rex::test::TranslateSPIRV(ucode, Fetch2DAs3DOptions(type, true, true));
+    const SPIRVValueGraph graph_2d(words_2d);
+    const SPIRVValueGraph graph_3d(words_3d);
+    // The 3D images are bound in both but loaded only for the 3D fetch.
+    REQUIRE(graph_2d.Named("xe_texture0_3d_u") != 0);
+    REQUIRE(graph_3d.Named("xe_texture0_3d_u") != 0);
+    CHECK(LoadsOf(words_2d, graph_2d.Named("xe_texture0_3d_u")).empty());
+    CHECK(LoadsOf(words_2d, graph_2d.Named("xe_texture0_3d_s")).empty());
+    CHECK(LoadsOf(words_3d, graph_3d.Named("xe_texture0_3d_u")).size() == 1);
+    CHECK(LoadsOf(words_3d, graph_3d.Named("xe_texture0_3d_s")).size() == 1);
+    // The coordinates are r0.xyw, and word 5 bits 9:10 choose between 3D and stacked.
+    const std::array<u32, 3> xyw = {0, 1, 3};
+    CHECK_FALSE(ThreeComponentShuffles(words_2d).contains(xyw));
+    CHECK(ThreeComponentShuffles(words_3d).contains(xyw));
+    CHECK(graph_2d.BitFieldExtracts(spv::OpBitFieldUExtract, 9, 2).empty());
+    CHECK(graph_3d.BitFieldExtracts(spv::OpBitFieldUExtract, 9, 2).size() == 1);
+  }
+}
+
+REX_TEST_CASE("getCompTexLOD2D of a fetch_2d_as_3d modification queries the LOD of the 3D image",
+              "[gpu][texture]") {
+  const std::vector<u32> ucode = BuildFetch2DAs3DUcode(
+      rex::xenos::ShaderType::kPixel, rex::xenos::ucode::FetchOpcode::kGetTextureComputedLOD);
+  const std::vector<u32> words_2d = rex::test::TranslateSPIRV(
+      ucode, Fetch2DAs3DOptions(rex::xenos::ShaderType::kPixel, true, false));
+  const std::vector<u32> words_3d = rex::test::TranslateSPIRV(
+      ucode, Fetch2DAs3DOptions(rex::xenos::ShaderType::kPixel, true, true));
+  const SPIRVValueGraph graph_2d(words_2d);
+  const SPIRVValueGraph graph_3d(words_3d);
+  CHECK(LoadsOf(words_2d, graph_2d.Named("xe_texture0_3d_u")).empty());
+  CHECK(LoadsOf(words_3d, graph_3d.Named("xe_texture0_3d_u")).size() == 1);
+  // Signed and unsigned, of the 2D array, and of the 3D image and the stacked 2D array.
+  CHECK(CountOp(words_2d, spv::OpImageQueryLod) == 2);
+  CHECK(CountOp(words_3d, spv::OpImageQueryLod) == 4);
+}
+
+REX_TEST_CASE("Without texture_fetch_2d_as_3d the modification bit changes nothing",
+              "[gpu][texture]") {
+  for (const auto type : {rex::xenos::ShaderType::kPixel, rex::xenos::ShaderType::kVertex}) {
+    CAPTURE(std::to_underlying(type));
+    const std::vector<u32> ucode = BuildFetch2DAs3DUcode(type);
+    CHECK(rex::test::TranslateSPIRV(ucode, Fetch2DAs3DOptions(type, false, true)) ==
+          rex::test::TranslateSPIRV(ucode, Fetch2DAs3DOptions(type, false, false)));
+  }
+}
+
+REX_TEST_CASE("fetch_2d_as_3d takes bit 45 of vertex and bit 61 of pixel modifications",
+              "[gpu][texture]") {
+  using Modification = rex::gpu::SPIRVShaderTranslator::Modification;
+  Modification modification;
+  modification.vertex.fetch_2d_as_3d = 1;
+  CHECK(modification.value == rex::u64{1} << 45);
+  modification.value = 0;
+  modification.pixel.fetch_2d_as_3d = 1;
+  CHECK(modification.value == rex::u64{1} << 61);
+  // The 2 bit depth mode keeps the pixel fields after it below bit 61.
+  modification.value = 0;
+  modification.pixel.depth_stencil_mode = Modification::DepthStencilMode::kFloat24Rounding;
+  CHECK(modification.value == rex::u64{3} << 46);
+}

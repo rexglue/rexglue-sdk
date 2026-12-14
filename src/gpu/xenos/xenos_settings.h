@@ -214,6 +214,10 @@ class XenosSettings : public SettingOwner {
               "With direct_host_resolve and draw resolution scaling, also resolve from host "
               "render targets straight into the resolution-scaled resolve memory");
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
+  REX_SETTING(bool, texture_fetch_2d_as_3d, false,
+              "Fetch 3D and stacked textures of 2D texture fetches as 3D fetches with Z from the "
+              "third source component, instead of from a copy of slice 0. Vulkan only",
+              kRequiresRestart);
   REX_SETTING(bool, resolution_scale_mips, false,
               "With draw resolution scaling, generate the mips of a scaled texture from its base "
               "where the title did not resolve them, instead of loading unresolved memory");

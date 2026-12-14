@@ -52,6 +52,7 @@ add_executable(
   gpu/debug_markers_test.cpp
   gpu/submission_history_test.cpp
   gpu/texture_lacking_components_test.cpp
+  gpu/texture_fetch_2d_as_3d_test.cpp
   gpu/shared_memory_benchmark_test.cpp
   gpu/texture_cache_benchmark_test.cpp
   gpu/headless_test.cpp
