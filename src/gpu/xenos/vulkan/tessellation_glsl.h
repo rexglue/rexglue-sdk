@@ -35,6 +35,64 @@ constexpr bool IsPatchIndexedHostVertexShaderType(
          host_vertex_shader_type == Shader::HostVertexShaderType::kQuadDomainPatchIndexed;
 }
 
+/**
+ * Returns the control points of a host patch, read from the guest indices: the vertices of a
+ * primitive, the index of a patch, or the edge factors of an adaptive patch.
+ *
+ * @return 0 when the domain is not drawn with the mode.
+ */
+constexpr u32 GetTessellationInputControlPointCount(
+    Shader::HostVertexShaderType host_vertex_shader_type,
+    xenos::TessellationMode tessellation_mode) {
+  switch (tessellation_mode) {
+    case xenos::TessellationMode::kDiscrete:
+    case xenos::TessellationMode::kContinuous:
+      switch (host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
+          return 3;
+        case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
+          return 1;
+        case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
+          return 4;
+        case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
+          return 1;
+        default:
+          return 0;
+      }
+    case xenos::TessellationMode::kAdaptive:
+      switch (host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
+          return 3;
+        case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
+          return 4;
+        default:
+          return 0;
+      }
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Returns the control points the tessellation control shader writes per patch.
+ *
+ * @return 0 when the domain is not drawn with the mode.
+ */
+constexpr u32 GetTessellationOutputControlPointCount(
+    Shader::HostVertexShaderType host_vertex_shader_type,
+    xenos::TessellationMode tessellation_mode) {
+  u32 input_control_points =
+      GetTessellationInputControlPointCount(host_vertex_shader_type, tessellation_mode);
+  if (!input_control_points) {
+    return 0;
+  }
+  if (tessellation_mode == xenos::TessellationMode::kAdaptive ||
+      IsPatchIndexedHostVertexShaderType(host_vertex_shader_type)) {
+    return 1;
+  }
+  return input_control_points;
+}
+
 // Guest index endian swap, shared by the GLSL helper (stringized) and the C++ reference below.
 // 8-in-16 for 8-in-16 and 8-in-32, 16-in-32 for 8-in-32 and 16-in-32.
 #define REXGPU_TESSELLATION_ENDIAN_SWAP_32_BODY                            \

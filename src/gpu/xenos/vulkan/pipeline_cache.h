@@ -408,9 +408,6 @@ class VulkanPipelineCache {
                                    SPIRVShaderTranslator::Modification vertex_shader_modification,
                                    SPIRVShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);
-  static u32 GetTessellationPatchControlPointCount(
-      Shader::HostVertexShaderType host_vertex_shader_type,
-      xenos::TessellationMode tessellation_mode);
   VkShaderModule GetTessellationVertexShader(bool adaptive);
   VkShaderModule GetTessellationControlShader(Shader::HostVertexShaderType host_vertex_shader_type,
                                               xenos::TessellationMode tessellation_mode);

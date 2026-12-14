@@ -213,3 +213,41 @@ REX_TEST_CASE("the discrete and continuous control shaders use the factor range 
     CHECK(triangle.find("fractional_even_spacing") == std::string::npos);
   }
 }
+
+REX_TEST_CASE("tessellation patches take the control points the guest indices hold",
+              "[gpu][tessellation]") {
+  using HostType = Shader::HostVertexShaderType;
+  using rex::xenos::TessellationMode;
+  for (TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
+    CAPTURE(static_cast<int>(mode));
+    CHECK(GetTessellationInputControlPointCount(HostType::kTriangleDomainCPIndexed, mode) == 3);
+    CHECK(GetTessellationOutputControlPointCount(HostType::kTriangleDomainCPIndexed, mode) == 3);
+    CHECK(GetTessellationInputControlPointCount(HostType::kQuadDomainCPIndexed, mode) == 4);
+    CHECK(GetTessellationOutputControlPointCount(HostType::kQuadDomainCPIndexed, mode) == 4);
+    // A patch is drawn from its index alone.
+    for (HostType type :
+         {HostType::kTriangleDomainPatchIndexed, HostType::kQuadDomainPatchIndexed}) {
+      CAPTURE(static_cast<int>(type));
+      CHECK(GetTessellationInputControlPointCount(type, mode) == 1);
+      CHECK(GetTessellationOutputControlPointCount(type, mode) == 1);
+    }
+  }
+  // An adaptive patch reads the factor of each edge.
+  CHECK(GetTessellationInputControlPointCount(HostType::kTriangleDomainPatchIndexed,
+                                              TessellationMode::kAdaptive) == 3);
+  CHECK(GetTessellationOutputControlPointCount(HostType::kTriangleDomainPatchIndexed,
+                                               TessellationMode::kAdaptive) == 1);
+  CHECK(GetTessellationInputControlPointCount(HostType::kQuadDomainPatchIndexed,
+                                              TessellationMode::kAdaptive) == 4);
+  CHECK(GetTessellationOutputControlPointCount(HostType::kQuadDomainPatchIndexed,
+                                               TessellationMode::kAdaptive) == 1);
+  for (HostType type :
+       {HostType::kTriangleDomainCPIndexed, HostType::kQuadDomainCPIndexed, HostType::kVertex}) {
+    CAPTURE(static_cast<int>(type));
+    CHECK(GetTessellationInputControlPointCount(type, TessellationMode::kAdaptive) == 0);
+    CHECK(GetTessellationOutputControlPointCount(type, TessellationMode::kAdaptive) == 0);
+  }
+  CHECK(GetTessellationInputControlPointCount(HostType::kVertex, TessellationMode::kDiscrete) == 0);
+  CHECK(GetTessellationOutputControlPointCount(HostType::kVertex, TessellationMode::kDiscrete) ==
+        0);
+}
