@@ -165,15 +165,40 @@ u32 RenderTargetCache::Transfer::GetRangeRectangles(u32 start_tiles, u32 end_til
   if (start_tiles == end_tiles) {
     return 0;
   }
+  u32 local_offset = start_tiles < base_tiles ? xenos::kEDRAMTileCount : 0;
+  return GetLocalRangeRectangles(local_offset + start_tiles - base_tiles,
+                                 local_offset + end_tiles - base_tiles, pitch_tiles, msaa_samples,
+                                 is_64bpp, rectangles_out, cutout);
+}
+
+u32 RenderTargetCache::Transfer::GetRangeRectangles(u32 start_tiles, u32 end_tiles,
+                                                    RenderTargetKey key, Rectangle* rectangles_out,
+                                                    const Rectangle* cutout) {
+  REX_ASSERT(start_tiles < xenos::kEDRAMTileCount);
+  REX_ASSERT(end_tiles <= xenos::kEDRAMTileCount);
+  REX_ASSERT(start_tiles <= end_tiles);
+  REX_ASSERT(start_tiles >= key.base_tiles || end_tiles <= key.base_tiles);
+  if (start_tiles == end_tiles) {
+    return 0;
+  }
+  u32 local_start = key.GetRowsTileIndex(start_tiles);
+  return GetLocalRangeRectangles(local_start, local_start + (end_tiles - start_tiles),
+                                 key.GetPitchTiles(), key.msaa_samples, key.Is64bpp(),
+                                 rectangles_out, cutout);
+}
+
+u32 RenderTargetCache::Transfer::GetLocalRangeRectangles(u32 local_start, u32 local_end,
+                                                         u32 pitch_tiles,
+                                                         xenos::MSAASamples msaa_samples,
+                                                         bool is_64bpp, Rectangle* rectangles_out,
+                                                         const Rectangle* cutout) {
+  REX_ASSERT(pitch_tiles != 0);
   u32 tile_width =
       xenos::kEDRAMTileWidthSamples >>
       (static_cast<u32>(msaa_samples >= xenos::MSAASamples::k4X) + static_cast<u32>(is_64bpp));
   u32 tile_height =
       xenos::kEDRAMTileHeightSamples >> static_cast<u32>(msaa_samples >= xenos::MSAASamples::k2X);
   u32 rectangle_count = 0;
-  u32 local_offset = start_tiles < base_tiles ? xenos::kEDRAMTileCount : 0;
-  u32 local_start = local_offset + start_tiles - base_tiles;
-  u32 local_end = local_offset + end_tiles - base_tiles;
   // Inclusive.
   u32 rows_start = local_start / pitch_tiles;
   // Exclusive.
@@ -1080,8 +1105,10 @@ RenderTargetCache::RenderTarget* RenderTargetCache::ReuseRenderTarget(RenderTarg
   if (!frame) {
     return nullptr;
   }
+  // The host size and format don't depend on the base.
   RenderTargetKey shape = key;
   shape.base_tiles = 0;
+  shape.next_period = 0;
   auto is_bound = [this](const RenderTarget* render_target) {
     return std::ranges::find(last_update_used_render_targets_, render_target) !=
                std::end(last_update_used_render_targets_) ||
@@ -1098,6 +1125,7 @@ RenderTargetCache::RenderTarget* RenderTargetCache::ReuseRenderTarget(RenderTarg
     }
     RenderTargetKey candidate_shape = it->first;
     candidate_shape.base_tiles = 0;
+    candidate_shape.next_period = 0;
     if (candidate_shape != shape) {
       continue;
     }
@@ -1193,8 +1221,6 @@ void RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_ba
   if (length_tiles == 0) {
     return;
   }
-  u32 dest_pitch_tiles = dest.GetPitchTiles();
-  bool dest_is_64bpp = dest.Is64bpp();
   bool host_depth_encoding_different = dest.is_depth && GetPath() == Path::kHostRenderTargets &&
                                        IsHostDepthEncodingDifferent(dest.GetDepthFormat());
   bool float24_guest_precision_tracked =
@@ -1227,9 +1253,8 @@ void RenderTargetCache::ChangeOwnership(RenderTargetKey dest, u32 start_tiles_ba
         if (!transfer_source.IsEmpty() && transfer_source != dest) {
           u32 transfer_end_tiles = std::min(it->second.end_tiles, extent_end);
           if (!resolve_clear_cutout ||
-              Transfer::GetRangeRectangles(it->first, transfer_end_tiles, dest.base_tiles,
-                                           dest_pitch_tiles, dest.msaa_samples, dest_is_64bpp,
-                                           nullptr, resolve_clear_cutout)) {
+              Transfer::GetRangeRectangles(it->first, transfer_end_tiles, dest, nullptr,
+                                           resolve_clear_cutout)) {
             RenderTargetKey transfer_host_depth_source =
                 host_depth_encoding_different
                     ? it->second.GetHostDepthRenderTarget(dest.GetDepthFormat())
@@ -1357,7 +1382,6 @@ void RenderTargetCache::SetFloat24GuestPrecision(RenderTargetKey depth_target,
                                                  u32 start_tiles_base_relative, u32 length_tiles,
                                                  bool value, const Transfer::Rectangle* cutout) {
   REX_ASSERT(length_tiles <= xenos::kEDRAMTileCount);
-  u32 pitch_tiles = depth_target.GetPitchTiles();
   auto set_in_extent = [&](u32 extent_start, u32 extent_end) {
     auto it = ownership_ranges_.lower_bound(extent_start);
     if (it != ownership_ranges_.begin()) {
@@ -1368,10 +1392,9 @@ void RenderTargetCache::SetFloat24GuestPrecision(RenderTargetKey depth_target,
     }
     while (it != ownership_ranges_.end() && it->first < extent_end) {
       if (it->second.float24_guest_precision == value ||
-          (cutout && Transfer::GetRangeRectangles(
-                         std::max(it->first, extent_start),
-                         std::min(it->second.end_tiles, extent_end), depth_target.base_tiles,
-                         pitch_tiles, depth_target.msaa_samples, false, nullptr, cutout))) {
+          (cutout && Transfer::GetRangeRectangles(std::max(it->first, extent_start),
+                                                  std::min(it->second.end_tiles, extent_end),
+                                                  depth_target, nullptr, cutout))) {
         ++it;
         continue;
       }

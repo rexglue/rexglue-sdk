@@ -22,6 +22,7 @@
 
 #include "gpu/xenos/draw_extent_estimator.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "fake_title_context.h"
@@ -151,6 +152,55 @@ void SetViewportY(RegisterFile& regs) {
   regs[rex::xenos::Register::PA_CL_VPORT_YSCALE] = std::bit_cast<u32>(360.0f);
   regs[rex::xenos::Register::PA_CL_VPORT_YOFFSET] = std::bit_cast<u32>(360.0f);
   regs[rex::xenos::Register::PA_CL_GB_VERT_CLIP_ADJ] = std::bit_cast<u32>(1.0f);
+}
+
+/** Host render target cache with device-free render targets. */
+class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
+ public:
+  TestRenderTargetCache(const RegisterFile& regs, const rex::gpu::XenosSettings& settings,
+                        rex::IPhysicalMemory& memory, Path path = Path::kHostRenderTargets)
+      : RenderTargetCache(regs, settings, memory, 1, 1), path_(path) {
+    InitializeCommon();
+  }
+  ~TestRenderTargetCache() override { ShutdownCommon(); }
+
+  using RenderTargetCache::RenderTargetKey;
+  using RenderTargetCache::Transfer;
+
+  Path GetPath() const override { return path_; }
+
+ protected:
+  bool IsGammaFormatHostStorageSeparate() const override { return false; }
+  u32 GetMaxRenderTargetWidth() const override { return 16384; }
+  u32 GetMaxRenderTargetHeight() const override { return 16384; }
+  std::unique_ptr<RenderTarget> CreateRenderTarget(RenderTargetKey key) override {
+    return std::make_unique<TestRenderTarget>(key);
+  }
+  bool IsHostDepthEncodingDifferent(rex::xenos::DepthRenderTargetFormat) const override {
+    return false;
+  }
+
+ private:
+  class TestRenderTarget final : public RenderTarget {
+   public:
+    explicit TestRenderTarget(RenderTargetKey key) : RenderTarget(key) {}
+  };
+
+  Path path_;
+};
+
+using RenderTargetKey = TestRenderTargetCache::RenderTargetKey;
+using Transfer = TestRenderTargetCache::Transfer;
+
+/** A 1280 pixel 4x MSAA render target key, 32 tiles a row at 32bpp. */
+RenderTargetKey Key(u32 base_tiles, ColorRenderTargetFormat format, bool next_period = false) {
+  RenderTargetKey key;
+  key.base_tiles = base_tiles;
+  key.pitch_tiles_at_32bpp = 32;
+  key.msaa_samples = MSAASamples::k4X;
+  key.resource_format = static_cast<u32>(format);
+  key.next_period = next_period;
+  return key;
 }
 
 void CheckScissor(const draw_state::Scissor& scissor, u32 x, u32 y, u32 width, u32 height) {
@@ -384,4 +434,45 @@ REX_TEST_CASE("The viewport extent with the window offset in the EDRAM bases is 
   // The guard band of 1 times the scale, to the rows with their centers above it.
   CHECK(EstimateMaxY(tile, false, true) == 240);
   CHECK(EstimateMaxY(tile, true, true) == 720);
+}
+
+REX_TEST_CASE("Render targets in the next period hold their tiles a period of rows down",
+              "[gpu][window_offset]") {
+  RenderTargetKey first = Key(1792, ColorRenderTargetFormat::k_16_16_16_16);
+  RenderTargetKey next = Key(1792, ColorRenderTargetFormat::k_16_16_16_16, true);
+  CHECK(first != next);
+  CHECK(first.GetDebugName() == "RT @ 1792t, <64t>, 4xMSAA, k_16_16_16_16");
+  CHECK(next.GetDebugName() == "RT @ 1792t, <64t>, 4xMSAA, k_16_16_16_16, next period");
+
+  CHECK(first.GetUnwrappedTileIndex(1800) == 1800);
+  CHECK(first.GetUnwrappedTileIndex(100) == 2148);
+  CHECK(first.GetRowsTileIndex(1800) == 8);
+  CHECK(first.GetRowsTileIndex(100) == 356);
+  CHECK(next.GetUnwrappedTileIndex(100) == 2148);
+  CHECK(next.GetRowsTileIndex(100) == 2404);
+
+  // Tiles [0, 128) are rows [4, 6) of 64 tiles from 256, 20 pixels wide at 4x MSAA, 8 tall.
+  Transfer::Rectangle rectangles[Transfer::kMaxRectanglesWithoutCutout];
+  REQUIRE(Transfer::GetRangeRectangles(0, 128, first, rectangles) == 1);
+  CHECK(rectangles[0].x_pixels == 0);
+  CHECK(rectangles[0].y_pixels == 32);
+  CHECK(rectangles[0].width_pixels == 1280);
+  CHECK(rectangles[0].height_pixels == 16);
+  // A period further, rows [36, 38).
+  REQUIRE(Transfer::GetRangeRectangles(0, 128, next, rectangles) == 1);
+  CHECK(rectangles[0].x_pixels == 0);
+  CHECK(rectangles[0].y_pixels == 288);
+  CHECK(rectangles[0].width_pixels == 1280);
+  CHECK(rectangles[0].height_pixels == 16);
+  // The same as with the separate parameters in the first period.
+  Transfer::Rectangle separate[Transfer::kMaxRectanglesWithoutCutout];
+  REQUIRE(Transfer::GetRangeRectangles(1800, 1900, first, rectangles) == 2);
+  REQUIRE(Transfer::GetRangeRectangles(1800, 1900, 1792, 64, MSAASamples::k4X, true, separate) ==
+          2);
+  for (u32 i = 0; i < 2; ++i) {
+    CHECK(rectangles[i].x_pixels == separate[i].x_pixels);
+    CHECK(rectangles[i].y_pixels == separate[i].y_pixels);
+    CHECK(rectangles[i].width_pixels == separate[i].width_pixels);
+    CHECK(rectangles[i].height_pixels == separate[i].height_pixels);
+  }
 }

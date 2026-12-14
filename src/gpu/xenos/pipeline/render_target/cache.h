@@ -199,6 +199,11 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
       u32 is_depth : 1;
       u32 resource_format
           : xenos::kRenderTargetFormatBits; /**< Ignores blending precision and sRGB. */
+      /**
+       * The rows are one EDRAM addressing period past the base, for 64bpp color. The rows in the
+       * first period at the same base are another render target.
+       */
+      u32 next_period : 1;
     };
 
     RenderTargetKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
@@ -232,6 +237,15 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
 
     u32 GetPitchTiles() const { return pitch_tiles_at_32bpp << static_cast<u32>(Is64bpp()); }
+    /** Returns the tile index, past the tile count for a tail wrapped around the end of EDRAM. */
+    u32 GetUnwrappedTileIndex(u32 tile_index) const {
+      return tile_index + (tile_index < base_tiles ? xenos::kEDRAMTileCount : 0);
+    }
+    /** Returns the index of an EDRAM tile in the render target's rows, from its base. */
+    u32 GetRowsTileIndex(u32 tile_index) const {
+      return GetUnwrappedTileIndex(tile_index) - base_tiles +
+             (static_cast<u32>(next_period) << xenos::kEDRAMBaseTilesBits);
+    }
     static constexpr u32 GetWidth(u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples) {
       return pitch_tiles_at_32bpp * (xenos::kEDRAMTileWidthSamples >>
                                      static_cast<u32>(msaa_samples >= xenos::MSAASamples::k4X));
@@ -239,8 +253,9 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     u32 GetWidth() const { return GetWidth(pitch_tiles_at_32bpp, msaa_samples); }
 
     std::string GetDebugName() const {
-      return std::format("RT @ {}t, <{}t>, {}xMSAA, {}", base_tiles, GetPitchTiles(),
-                         static_cast<u32>(1) << static_cast<u32>(msaa_samples), GetFormatName());
+      return std::format("RT @ {}t, <{}t>, {}xMSAA, {}{}", base_tiles, GetPitchTiles(),
+                         static_cast<u32>(1) << static_cast<u32>(msaa_samples), GetFormatName(),
+                         next_period ? ", next period" : "");
     }
   };
 
@@ -307,11 +322,18 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     static u32 GetRangeRectangles(u32 start_tiles, u32 end_tiles, u32 base_tiles, u32 pitch_tiles,
                                   xenos::MSAASamples msaa_samples, bool is_64bpp,
                                   Rectangle* rectangles_out, const Rectangle* cutout = nullptr);
+    /** GetRangeRectangles in a render target, whose rows may be in the next period. */
+    static u32 GetRangeRectangles(u32 start_tiles, u32 end_tiles, RenderTargetKey key,
+                                  Rectangle* rectangles_out, const Rectangle* cutout = nullptr);
     u32 GetRectangles(u32 base_tiles, u32 pitch_tiles, xenos::MSAASamples msaa_samples,
                       bool is_64bpp, Rectangle* rectangles_out,
                       const Rectangle* cutout = nullptr) const {
       return GetRangeRectangles(start_tiles, end_tiles, base_tiles, pitch_tiles, msaa_samples,
                                 is_64bpp, rectangles_out, cutout);
+    }
+    u32 GetRectangles(RenderTargetKey key, Rectangle* rectangles_out,
+                      const Rectangle* cutout = nullptr) const {
+      return GetRangeRectangles(start_tiles, end_tiles, key, rectangles_out, cutout);
     }
     bool AreSourcesSame(const Transfer& other_transfer) const {
       return source == other_transfer.source &&
@@ -319,6 +341,10 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
 
    private:
+    /** Rectangles of tiles [local_start, local_end) counted from the render target's origin. */
+    static u32 GetLocalRangeRectangles(u32 local_start, u32 local_end, u32 pitch_tiles,
+                                       xenos::MSAASamples msaa_samples, bool is_64bpp,
+                                       Rectangle* rectangles_out, const Rectangle* cutout);
     static u32 AddRectangle(const Rectangle& rectangle, Rectangle* rectangles_out,
                             const Rectangle* cutout = nullptr);
   };
