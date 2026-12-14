@@ -357,6 +357,11 @@ TEST_CASE("EDRAM dump pitches and offsets pack where the shader extracts them",
   offsets.source_base_tiles = xenos::kEDRAMTileCount - 1;
   CHECK(offsets.offsets == ((xenos::kEDRAMTileCount + 5) |
                             ((xenos::kEDRAMTileCount - 1) << (xenos::kEDRAMBaseTilesBits + 1))));
+  // A source in the next period, above the fields the DXBC shaders extract.
+  offsets.source_next_period = 1;
+  CHECK(offsets.offsets == ((xenos::kEDRAMTileCount + 5) |
+                            ((xenos::kEDRAMTileCount - 1) << (xenos::kEDRAMBaseTilesBits + 1)) |
+                            (1u << (xenos::kEDRAMBaseTilesBits * 2 + 1))));
 
   EDRAMDumpShaderKey key =
       DepthKey(xenos::DepthRenderTargetFormat::kD24FS8, xenos::MSAASamples::k4X);
@@ -484,4 +489,46 @@ TEST_CASE("EDRAM dump and direct resolve shaders share every push constant offse
   }
   // Below the 128 bytes Vulkan guarantees.
   CHECK(sizeof(u32) * rex::gpu::kEDRAMDumpShaderPushConstantCount <= 128);
+}
+
+namespace {
+
+/** Whether the module extracts one bit at the offset with OpBitFieldUExtract. */
+bool ExtractsBit(const std::vector<u32>& words, u32 offset) {
+  std::map<u32, u32> constant_values;
+  for (const Instruction& instruction : Parse(words)) {
+    if (instruction.op == spv::OpConstant && instruction.operands.size() == 3) {
+      constant_values[instruction.operands[1]] = instruction.operands[2];
+    }
+  }
+  for (const Instruction& instruction : Parse(words)) {
+    if (instruction.op == spv::OpBitFieldUExtract && instruction.operands.size() == 5 &&
+        constant_values.contains(instruction.operands[3]) &&
+        constant_values.contains(instruction.operands[4]) &&
+        constant_values[instruction.operands[3]] == offset &&
+        constant_values[instruction.operands[4]] == 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+TEST_CASE("EDRAM dump shader reads the source next period bit", "[gpu][edram_dump]") {
+  EDRAMDumpShaderOptions options;
+  constexpr u32 kNextPeriodShift = xenos::kEDRAMBaseTilesBits * 2 + 1;
+  CHECK(ExtractsBit(
+      BuildEDRAMDumpShaderSPIRV(
+          ColorKey(xenos::ColorRenderTargetFormat::k_16_16_16_16, xenos::MSAASamples::k4X),
+          options),
+      kNextPeriodShift));
+  CHECK(ExtractsBit(
+      BuildEDRAMDumpShaderSPIRV(DepthKey(xenos::DepthRenderTargetFormat::kD24S8), options),
+      kNextPeriodShift));
+  // Direct resolves don't take sources in the next period.
+  CHECK_FALSE(
+      ExtractsBit(BuildEDRAMDumpShaderSPIRV(
+                      Direct(ColorKey(xenos::ColorRenderTargetFormat::k_16_16_16_16)), options),
+                  kNextPeriodShift));
 }

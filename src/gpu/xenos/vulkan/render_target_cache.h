@@ -466,7 +466,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     u32 padding_1 : 10;
 
     u32 color_3_base_tiles : xenos::kEDRAMBaseTilesBits;
-    u32 padding_2 : 21;
+    /** RenderTargetKey::next_period of each color render target. */
+    u32 color_next_periods : xenos::kMaxColorRenderTargets;
+    u32 padding_2 : 21 - xenos::kMaxColorRenderTargets;
 
     FramebufferKey() { Reset(); }
     bool operator==(const FramebufferKey& key) const {
@@ -648,11 +650,12 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       u32 source_pitch : xenos::kEDRAMPitchTilesBits;
       /**
        * Destination base minus source base, not vice versa, because this transforms the
-       * coordinate system rather than addresses. Has one extra bit as a signed difference
-       * between two EDRAM bases. 0 for host_depth_source_is_copy, where it is ignored as
-       * destination equals source.
+       * coordinate system rather than addresses, wrapped like the sum in the shader. 0 for
+       * host_depth_source_is_copy, where it is ignored as destination equals source.
        */
-      i32 source_to_dest : xenos::kEDRAMBaseTilesBits + 1;
+      u32 source_to_dest : xenos::kEDRAMBaseTilesBits;
+      /** The source's rows are a period past its base, for 64bpp color. */
+      u32 source_next_period : 1;
     };
     TransferAddressConstant() : constant(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(constant)); }
     bool operator==(const TransferAddressConstant& other_constant) const {
