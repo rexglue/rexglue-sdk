@@ -197,7 +197,20 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
         break;
       case xenos::PrimitiveType::kQuadList:
         switch (tessellation_mode) {
-          // Quad strips would need conversion to quad lists and are unsupported.
+          case xenos::TessellationMode::kDiscrete:
+          case xenos::TessellationMode::kContinuous:
+            host_vertex_shader_type = Shader::HostVertexShaderType::kQuadDomainCPIndexed;
+            break;
+          default:
+            break;
+        }
+        break;
+      case xenos::PrimitiveType::kQuadStrip:
+        if (!convert_quad_strips_and_polygons) {
+          break;
+        }
+        host_primitive_type = xenos::PrimitiveType::kQuadList;
+        switch (tessellation_mode) {
           case xenos::TessellationMode::kDiscrete:
           case xenos::TessellationMode::kContinuous:
             host_vertex_shader_type = Shader::HostVertexShaderType::kQuadDomainCPIndexed;
@@ -429,10 +442,12 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           REX_ASSERT(builtin_ib_offset_quad_lists_to_triangle_lists_ != SIZE_MAX);
           cacheable.host_index_buffer_handle = builtin_ib_offset_quad_lists_to_triangle_lists_;
           break;
-        case xenos::PrimitiveType::kQuadStrip:
-          REX_ASSERT(host_primitive_type == xenos::PrimitiveType::kTriangleList);
+        case xenos::PrimitiveType::kQuadStrip: {
+          const bool to_quad_list = host_primitive_type == xenos::PrimitiveType::kQuadList;
+          REX_ASSERT(to_quad_list || host_primitive_type == xenos::PrimitiveType::kTriangleList);
           cacheable.host_draw_vertex_count =
-              GetQuadStripTriangleListIndexCount(cacheable.host_draw_vertex_count);
+              to_quad_list ? GetQuadStripQuadListIndexCount(cacheable.host_draw_vertex_count)
+                           : GetQuadStripTriangleListIndexCount(cacheable.host_draw_vertex_count);
           if (cacheable.host_draw_vertex_count) {
             cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
             auto host_indices =
@@ -446,12 +461,15 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
               *(host_indices++) = static_cast<u16>(i - 3);
               *(host_indices++) = static_cast<u16>(i - 2);
               *(host_indices++) = static_cast<u16>(i);
-              *(host_indices++) = static_cast<u16>(i - 3);
-              *(host_indices++) = static_cast<u16>(i);
+              if (!to_quad_list) {
+                *(host_indices++) = static_cast<u16>(i - 3);
+                *(host_indices++) = static_cast<u16>(i);
+              }
               *(host_indices++) = static_cast<u16>(i - 1);
             }
           }
           break;
+        }
         default:
           REX_ASSERT_ALWAYS();
           return false;
@@ -544,7 +562,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
       // Reset and swap happen in conversion, as indirection only reads shared memory.
       CacheTransaction cache_transaction(
           *this, CacheKey(guest_index_base, guest_draw_vertex_count, guest_index_format,
-                          guest_index_endian, guest_primitive_reset_enabled, guest_primitive_type));
+                          guest_index_endian, guest_primitive_reset_enabled, guest_primitive_type,
+                          false, false, host_primitive_type == xenos::PrimitiveType::kQuadList));
       if (cache_transaction.GetFoundResult()) {
         cacheable = *cache_transaction.GetFoundResult();
       } else {
@@ -570,7 +589,9 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
             host_index_count_getter = GetQuadListTriangleListIndexCount;
             break;
           case xenos::PrimitiveType::kQuadStrip:
-            host_index_count_getter = GetQuadStripTriangleListIndexCount;
+            host_index_count_getter = host_primitive_type == xenos::PrimitiveType::kQuadList
+                                          ? GetQuadStripQuadListIndexCount
+                                          : GetQuadStripTriangleListIndexCount;
             break;
           default:
             REX_UNHANDLED_CASE(guest_primitive_type);
@@ -596,9 +617,10 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           if (!host_indices) {
             return false;
           }
-          ConvertSinglePrimitiveRanges(
-              host_indices, guest_indices, guest_primitive_type, PassthroughIndexTransform(),
-              single_primitive_ranges_.cbegin(), single_primitive_ranges_.cend());
+          ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
+                                       host_primitive_type, PassthroughIndexTransform(),
+                                       single_primitive_ranges_.cbegin(),
+                                       single_primitive_ranges_.cend());
         } else {
           auto guest_indices = reinterpret_cast<const u32*>(guest_indices_ptr);
           if (guest_primitive_reset_enabled &&
@@ -623,34 +645,35 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
           auto single_primitive_ranges_beginning = single_primitive_ranges_.cbegin();
           auto single_primitive_ranges_end = single_primitive_ranges_.cend();
           if (full_32bit_vertex_indices_used_) {
-            ConvertSinglePrimitiveRanges(
-                host_indices, guest_indices, guest_primitive_type, PassthroughIndexTransform(),
-                single_primitive_ranges_beginning, single_primitive_ranges_end);
+            ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
+                                         host_primitive_type, PassthroughIndexTransform(),
+                                         single_primitive_ranges_beginning,
+                                         single_primitive_ranges_end);
           } else {
             switch (guest_index_endian) {
               case xenos::Endian::kNone:
                 ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
-                                             To24NonSwappingIndexTransform(),
+                                             host_primitive_type, To24NonSwappingIndexTransform(),
                                              single_primitive_ranges_beginning,
                                              single_primitive_ranges_end);
                 break;
               case xenos::Endian::k8in16:
                 ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
-                                             To24Swapping8In16IndexTransform(),
+                                             host_primitive_type, To24Swapping8In16IndexTransform(),
                                              single_primitive_ranges_beginning,
                                              single_primitive_ranges_end);
                 break;
               case xenos::Endian::k8in32:
                 ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
-                                             To24Swapping8In32IndexTransform(),
+                                             host_primitive_type, To24Swapping8In32IndexTransform(),
                                              single_primitive_ranges_beginning,
                                              single_primitive_ranges_end);
                 break;
               case xenos::Endian::k16in32:
-                ConvertSinglePrimitiveRanges(host_indices, guest_indices, guest_primitive_type,
-                                             To24Swapping16In32IndexTransform(),
-                                             single_primitive_ranges_beginning,
-                                             single_primitive_ranges_end);
+                ConvertSinglePrimitiveRanges(
+                    host_indices, guest_indices, guest_primitive_type, host_primitive_type,
+                    To24Swapping16In32IndexTransform(), single_primitive_ranges_beginning,
+                    single_primitive_ranges_end);
                 break;
               default:
                 REX_UNHANDLED_CASE(guest_index_endian);
@@ -871,6 +894,7 @@ REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleStripToList)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH(LineLoopToStrip)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadListToTriangleList)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadStripToTriangleList)
+REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadStripToQuadList)
 #undef REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH
 #undef REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION
 

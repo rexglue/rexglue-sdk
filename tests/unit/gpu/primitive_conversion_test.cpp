@@ -36,6 +36,7 @@ using rex::xenos::Endian;
 using rex::xenos::IndexFormat;
 using rex::xenos::PrimitiveType;
 using rex::xenos::SourceSelect;
+using rex::xenos::TessellationMode;
 
 constexpr u32 kIndexBase = 0x3000;
 constexpr u32 kReset16 = 0xFFFF;
@@ -66,6 +67,8 @@ struct Draw {
   bool convert = true;
   bool fans_supported = false;
   bool full_32bit_indices = true;
+  bool tessellated = false;
+  TessellationMode mode = TessellationMode::kDiscrete;
 };
 
 struct Outcome {
@@ -162,6 +165,13 @@ std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conver
     rex::xenos::reg::VGT_MULTI_PRIM_IB_RESET_INDX reset{};
     reset.reset_indx = draw.reset_index;
     (*registers)[rex::xenos::Register::VGT_MULTI_PRIM_IB_RESET_INDX] = reset.value;
+    rex::xenos::reg::VGT_OUTPUT_PATH_CNTL path{};
+    path.path_select = draw.tessellated ? rex::xenos::VGTOutputPath::kTessellationEnable
+                                        : rex::xenos::VGTOutputPath::kVertexReuse;
+    (*registers)[rex::xenos::Register::VGT_OUTPUT_PATH_CNTL] = path.value;
+    rex::xenos::reg::VGT_HOS_CNTL hos{};
+    hos.tess_mode = draw.mode;
+    (*registers)[rex::xenos::Register::VGT_HOS_CNTL] = hos.value;
 
     Outcome& outcome = outcomes.emplace_back();
     outcome.processed = processor.Process(outcome.result);
@@ -291,6 +301,76 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A polygon is drawn as a triangle fan",
   CHECK(host_fan.result.host_draw_vertex_count == 5);
 }
 
+REX_TEST_CASE_METHOD(MemoryFixture, "A tessellated quad strip is drawn as a quad list of its quads",
+                     "[gpu][primitive_processor][tessellation]") {
+  using HostVertexShaderType = rex::gpu::Shader::HostVertexShaderType;
+  for (const TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
+    CAPTURE(static_cast<u32>(mode));
+    const Outcome auto_indexed = ProcessDraw({.type = PrimitiveType::kQuadStrip,
+                                              .source = SourceSelect::kAutoIndex,
+                                              .count = 7,
+                                              .tessellated = true,
+                                              .mode = mode});
+    REQUIRE(auto_indexed.processed);
+    CHECK(auto_indexed.result.guest_primitive_type == PrimitiveType::kQuadStrip);
+    CHECK(auto_indexed.result.host_primitive_type == PrimitiveType::kQuadList);
+    CHECK(auto_indexed.result.host_vertex_shader_type ==
+          HostVertexShaderType::kQuadDomainCPIndexed);
+    CHECK(auto_indexed.result.tessellation_mode == mode);
+    CHECK(auto_indexed.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
+    CHECK(auto_indexed.indices == std::vector<u32>{0, 1, 3, 2, 2, 3, 5, 4});
+
+    const Outcome reset = ProcessDraw(
+        {.type = PrimitiveType::kQuadStrip,
+         .indices = {10, 11, 12, 13, kReset16, 20, 21, 22, kReset16, 30, 31, 32, 33, 34},
+         .reset = true,
+         .tessellated = true,
+         .mode = mode});
+    REQUIRE(reset.processed);
+    CHECK(reset.result.host_primitive_type == PrimitiveType::kQuadList);
+    CHECK_FALSE(reset.result.host_primitive_reset_enabled);
+    CHECK(reset.indices == std::vector<u32>{10, 11, 13, 12, 30, 31, 33, 32});
+
+    for (const bool full_32bit_indices : {true, false}) {
+      CAPTURE(full_32bit_indices);
+      const Outcome wide =
+          ProcessDraw({.type = PrimitiveType::kQuadStrip,
+                       .format = IndexFormat::kInt32,
+                       .endian = Endian::k8in32,
+                       .indices = {0x10000, 0x10001, 0x10002, 0x10003, 0x10004, 0x10005,
+                                   0xFF000000 | kReset32, 0x20000, 0x20001, 0x20002, 0x20003},
+                       .reset = true,
+                       .reset_index = kReset32,
+                       .full_32bit_indices = full_32bit_indices,
+                       .tessellated = true,
+                       .mode = mode});
+      REQUIRE(wide.processed);
+      CHECK(wide.result.host_index_format == IndexFormat::kInt32);
+      CHECK(wide.indices == std::vector<u32>{0x10000, 0x10001, 0x10003, 0x10002, 0x10002, 0x10003,
+                                             0x10005, 0x10004, 0x20000, 0x20001, 0x20003, 0x20002});
+    }
+  }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture,
+                     "A quad strip drawn with and without tessellation is converted for each",
+                     "[gpu][primitive_processor][tessellation]") {
+  const std::vector<u32> indices = {10, 11, 12, 13, 14, 15};
+  size_t conversions = 0;
+  const std::vector<Outcome> outcomes =
+      ProcessDraws({{.type = PrimitiveType::kQuadStrip, .indices = indices, .tessellated = true},
+                    {.type = PrimitiveType::kQuadStrip, .indices = indices},
+                    {.type = PrimitiveType::kQuadStrip, .indices = indices, .tessellated = true}},
+                   &conversions);
+  for (const Outcome& outcome : outcomes) {
+    REQUIRE(outcome.processed);
+  }
+  CHECK(outcomes[0].indices == std::vector<u32>{10, 11, 13, 12, 12, 13, 15, 14});
+  CHECK(outcomes[1].indices == std::vector<u32>{10, 11, 13, 10, 13, 12, 12, 13, 15, 12, 15, 14});
+  CHECK(outcomes[2].indices == outcomes[0].indices);
+  CHECK(conversions == 2);
+}
+
 #ifdef NDEBUG
 // Debug asserts on unsupported primitive types.
 REX_TEST_CASE_METHOD(
@@ -305,5 +385,26 @@ REX_TEST_CASE_METHOD(
     CHECK_FALSE(
         ProcessDraw({.type = type, .indices = {0, 1, 2, 3, 4, 5}, .convert = false}).processed);
   }
+  CHECK_FALSE(ProcessDraw({.type = PrimitiveType::kQuadStrip,
+                           .indices = {0, 1, 2, 3, 4, 5},
+                           .convert = false,
+                           .tessellated = true})
+                  .processed);
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture, "Adaptive tessellation of quad strips and polygons is dropped",
+                     "[gpu][primitive_processor][tessellation]") {
+  // Per edge factors come only with patches.
+  CHECK_FALSE(ProcessDraw({.type = PrimitiveType::kQuadStrip,
+                           .format = IndexFormat::kInt32,
+                           .indices = {0x3F800000, 0x3F800000, 0x3F800000, 0x3F800000},
+                           .tessellated = true,
+                           .mode = TessellationMode::kAdaptive})
+                  .processed);
+  CHECK_FALSE(ProcessDraw({.type = PrimitiveType::kPolygon,
+                           .source = SourceSelect::kAutoIndex,
+                           .count = 5,
+                           .tessellated = true})
+                  .processed);
 }
 #endif
