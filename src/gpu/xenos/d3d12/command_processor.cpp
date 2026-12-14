@@ -2576,9 +2576,12 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   }
   draw_request_ranges_.clear();
   u64 vfetch_gathered[2] = {};
+  // Pixel shaders fetch vertices too, at indices they compute, so their ranges are not narrowed.
+  constexpr u32 kNoPixelFetches[3] = {};
   const VertexFetchGatherResult vfetch_gather = GatherVertexFetchRanges(
-      constant_map_vertex.vertex_fetch_bitmap, vertex_buffers_in_sync_,
-      GetXenosSettings().allow_invalid_fetch_constants.Get(),
+      constant_map_vertex.vertex_fetch_bitmap,
+      pixel_shader ? pixel_shader->GetConstantRegisterMap().vertex_fetch_bitmap : kNoPixelFetches,
+      vertex_buffers_in_sync_, GetXenosSettings().allow_invalid_fetch_constants.Get(),
       [&regs](u32 index) { return regs.GetVertexFetch(index); }, vfetch_narrower,
       draw_request_ranges_, vfetch_gathered);
   switch (vfetch_gather.error) {
