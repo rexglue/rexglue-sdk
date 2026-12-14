@@ -8171,6 +8171,13 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     system_constants_.edram_32bpp_tile_pitch_dwords_scaled = edram_32bpp_tile_pitch_dwords_scaled;
   }
 
+  const u32 color_float16_bits =
+      edram_fragment_shader_interlock
+          ? 0
+          : render_target_cache_->GetLastUpdateRenderPassKey().color_float16_bits;
+  dirty |= system_constants_.color_float16_bits != color_float16_bits;
+  system_constants_.color_float16_bits = color_float16_bits;
+
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     xenos::reg::RB_COLOR_INFO color_info = color_infos[i];
     // Exponent bias is in bits 20:25 of RB_COLOR_INFO.

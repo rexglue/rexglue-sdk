@@ -123,6 +123,7 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
   translator->SetResolutionScaleParamGenGuestPixel(resolution_scale_param_gen_guest_pixel_);
   translator->SetResolutionScaleParamGenTexelFraction(resolution_scale_param_gen_texel_fraction_);
   translator->SetResolutionScaleVertexFetchGuestCenter(resolution_scale_vertex_fetch_guest_center_);
+  translator->SetFloat16RenderTargetBits(render_target_cache_.IsFloat16RenderTargetBitsUsed());
   translator->SetSubgroupVoteControlFlow(subgroup_vote_control_flow_);
   translator->SetFetch2DAs3D(fetch_2d_as_3d_);
   translator->SetTextureFixedGuestValues(texture_fixed_guest_values_);
@@ -1723,6 +1724,11 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
   }
 
   REX_ASSERT(device_properties.independentBlend);
+
+  if (description.render_pass_key.color_float16_bits &&
+      !render_target_cache_.IsFloat16RenderTargetBitsUsed()) {
+    return false;
+  }
 
   if (!device_properties.SupportsDualSourceBlend() && description.pixel_shader_hash &&
       render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
@@ -3525,12 +3531,9 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
 
     const auto& key = description.render_pass_key;
     u32 color_attachment_count = GetRenderingColorAttachmentCount(key.depth_and_color_used);
-    xenos::ColorRenderTargetFormat color_formats[] = {
-        key.color_0_view_format, key.color_1_view_format, key.color_2_view_format,
-        key.color_3_view_format};
     for (u32 i = 0; i < color_attachment_count; ++i) {
       if (key.depth_and_color_used & (1 << (1 + i))) {
-        color_attachment_formats[i] = render_target_cache_.GetColorVulkanFormat(color_formats[i]);
+        color_attachment_formats[i] = render_target_cache_.GetRenderPassColorVulkanFormat(key, i);
       }
     }
     pipeline_rendering_create_info.colorAttachmentCount = color_attachment_count;

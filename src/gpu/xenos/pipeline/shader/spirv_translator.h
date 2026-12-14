@@ -418,6 +418,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
     /** PA_CL_GB_HORZ_CLIP_ADJ, PA_CL_GB_VERT_CLIP_ADJ, PA_CL_GB_HORZ_DISC_ADJ, VERT_DISC_ADJ. */
     alignas(16) f32 guard_band_adj[4];
+
+    /**
+     * Host render targets with SetFloat16RenderTargetBits, a bit per 16-bit float render target
+     * that the draw writes as float16 bits through its 16-bit unorm view.
+     */
+    u32 color_float16_bits;
   };
 
   enum ConstantBuffer : u8 {
@@ -556,6 +562,16 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool IsResolutionScaleVertexFetchGuestCenter() const {
     return resolution_scale_vertex_fetch_guest_center_;
   }
+
+  /**
+   * Host render targets: the pixel shader writes the float16 bits of the color, divided by 65535,
+   * to the 16-bit float render targets that SystemConstants::color_float16_bits selects, which are
+   * attached through a 16-bit unorm view. They are converted as on the fragment shader interlock.
+   */
+  void SetFloat16RenderTargetBits(bool enabled) { float16_render_target_bits_ = enabled; }
+  bool IsFloat16RenderTargetBitsUsed() const { return float16_render_target_bits_; }
+  /** The float16 bits are multiplied by it for the 16-bit unorm view. */
+  static constexpr f32 kFloat16BitsUnorm16Scale = 1.0f / 65535.0f;
 
   /**
    * Decides predicated execs, calls, jumps and loop breaks for the whole subgroup with subgroup
@@ -1434,6 +1450,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   std::array<spv::Id, 2> FSIClampAndPackColor(
       spv::Id color_float4, spv::Id format_with_flags,
       std::optional<xenos::ColorRenderTargetFormat> format = std::nullopt);
+  /**
+   * Packs a float4 color to float16 as two uints, as FSIClampAndPackColor does, with NaN as 0 and
+   * clamped to the IEEE or, with float16_extended_range_render_targets, the extended range.
+   */
+  std::array<spv::Id, 2> PackColorFloat16(spv::Id color_float4);
   /** As FSIClampAndPackColor, the other way. */
   std::array<spv::Id, 4> FSIUnpackColor(
       std::array<spv::Id, 2> color_packed, spv::Id format_with_flags,
@@ -1625,6 +1646,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureIntegerScaleBits,
     kSystemConstantGuardBandAdj,
+    kSystemConstantColorFloat16Bits,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;
@@ -1733,6 +1755,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool resolution_scale_param_gen_texel_fraction_ = false;
   /** Set by SetResolutionScaleVertexFetchGuestCenter. */
   bool resolution_scale_vertex_fetch_guest_center_ = false;
+  /** Set by SetFloat16RenderTargetBits. */
+  bool float16_render_target_bits_ = false;
   /** Set by SetSubgroupVoteControlFlow. */
   bool subgroup_vote_control_flow_ = false;
   /** Set by SetFetch2DAs3D. */

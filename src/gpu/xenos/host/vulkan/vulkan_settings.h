@@ -101,6 +101,11 @@ class VulkanSettings : public SettingOwner {
               "Blend a single 16-bit fixed RT0 with source factors from a second pixel shader "
               "output, undoing the divide by 32 of the -32 to 32 range, when the device supports "
               "dual-source blending");
+  REX_SETTING(bool, float16_render_target_bits, false,
+              "Write 16_16_FLOAT and 16_16_16_16_FLOAT render targets that a draw doesn't blend as "
+              "float16 bits through a 16-bit unorm view, converted as on fsi, instead of with the "
+              "host's float16 conversion, when the device supports the views",
+              kRequiresRestart);
   REX_SETTING(bool, fragment_barycentric, false,
               "Interpolate pixel shader inputs from their vertex values with "
               "VK_KHR_fragment_shader_barycentric when the device supports it, so inputs equal "

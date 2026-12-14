@@ -76,6 +76,7 @@ add_executable(
   gpu/alu_precision_translation_test.cpp
   gpu/pixel_input_analysis_test.cpp
   gpu/float16_extended_range_test.cpp
+  gpu/float16_render_target_bits_test.cpp
   gpu/shader_interpreter_test.cpp
   gpu/shader_translation_test.cpp
   gpu/spirv_translator_test.cpp

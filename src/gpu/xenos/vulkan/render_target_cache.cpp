@@ -595,6 +595,16 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
   if (path_ == Path::kHostRenderTargets) {
     gamma_render_target_as_unorm16_ = gamma_render_target_as_unorm16_requested;
 
+    // The 16-bit unorm views take the sampled usage of the images too.
+    VkFormatProperties color_rg16_unorm_properties;
+    ifn.vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R16G16_UNORM,
+                                            &color_rg16_unorm_properties);
+    float16_render_target_bits_ =
+        command_processor_.GetVulkanSettings().float16_render_target_bits.Get() &&
+        (color_rg16_unorm_properties.optimalTilingFeatures & kUsedColorFormatFeatures) ==
+            kUsedColorFormatFeatures &&
+        color_rgba16_unorm_supported;
+
     depth_float24_round_ = command_processor_.GetXenosSettings().depth_float24_round.Get();
     depth_float24_convert_in_pixel_shader_ =
         command_processor_.GetXenosSettings().depth_float24_convert_in_pixel_shader.Get();
@@ -1436,6 +1446,16 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
         render_pass_key.color_3_view_format =
             depth_and_color_render_targets[4]->GetKey().GetColorFormat();
       }
+      if (float16_render_target_bits_) {
+        for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+          const RenderTarget* rt = depth_and_color_render_targets[1 + i];
+          if (rt && IsColorRenderTargetFloat16BitsDrawn(
+                        rt->GetKey().GetColorFormat(), normalized_color_mask >> (4 * i),
+                        GetRegisterFile()[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]])) {
+            render_pass_key.color_float16_bits |= UINT32_C(1) << i;
+          }
+        }
+      }
 
       const Framebuffer* framebuffer = last_update_framebuffer_;
       VkRenderPass render_pass = last_update_render_pass_key_ == render_pass_key
@@ -1522,7 +1542,10 @@ void VulkanRenderTargetCache::GetLastUpdateRenderingAttachments(
   }
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     if (rts[1 + i]) {
-      views.color[i] = static_cast<const VulkanRenderTarget*>(rts[1 + i])->GetViewDepthColor();
+      const auto* vulkan_rt = static_cast<const VulkanRenderTarget*>(rts[1 + i]);
+      views.color[i] = ((last_update_render_pass_key_.color_float16_bits >> i) & 1)
+                           ? vulkan_rt->GetViewColorFloat16Bits()
+                           : vulkan_rt->GetViewDepthColor();
     }
   }
   *color_attachment_count_out = BuildRenderingAttachments(
@@ -1569,12 +1592,6 @@ VkRenderPass VulkanRenderTargetCache::GetHostRenderTargetsRenderPass(RenderPassK
     attachment.finalLayout = VulkanRenderTarget::kDepthDrawLayout;
   }
   VkAttachmentReference color_attachments[xenos::kMaxColorRenderTargets];
-  xenos::ColorRenderTargetFormat color_formats[] = {
-      key.color_0_view_format,
-      key.color_1_view_format,
-      key.color_2_view_format,
-      key.color_3_view_format,
-  };
   for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
     VkAttachmentReference& color_attachment = color_attachments[i];
     color_attachment.layout = VulkanRenderTarget::kColorDrawLayout;
@@ -1587,10 +1604,7 @@ VkRenderPass VulkanRenderTargetCache::GetHostRenderTargetsRenderPass(RenderPassK
     color_attachment.attachment = attachment_index;
     VkAttachmentDescription& attachment = attachments[attachment_index];
     attachment.flags = 0;
-    xenos::ColorRenderTargetFormat color_format = color_formats[i];
-    attachment.format = key.color_rts_use_transfer_formats
-                            ? GetColorOwnershipTransferVulkanFormat(color_format, key.msaa_samples)
-                            : GetColorVulkanFormat(color_format);
+    attachment.format = GetRenderPassColorVulkanFormat(key, i);
     attachment.samples = samples;
     attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
     attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -1763,6 +1777,24 @@ VkFormat VulkanRenderTargetCache::GetColorOwnershipTransferVulkanFormat(
   }
 }
 
+VkFormat VulkanRenderTargetCache::GetRenderPassColorVulkanFormat(RenderPassKey key,
+                                                                 u32 color_rt_index) const {
+  const xenos::ColorRenderTargetFormat color_formats[] = {
+      key.color_0_view_format,
+      key.color_1_view_format,
+      key.color_2_view_format,
+      key.color_3_view_format,
+  };
+  const xenos::ColorRenderTargetFormat color_format = color_formats[color_rt_index];
+  if (key.color_rts_use_transfer_formats) {
+    return GetColorOwnershipTransferVulkanFormat(color_format, key.msaa_samples);
+  }
+  if ((key.color_float16_bits >> color_rt_index) & 1) {
+    return GetColorRenderTargetFloat16BitsVulkanFormat(color_format);
+  }
+  return GetColorVulkanFormat(color_format);
+}
+
 VulkanRenderTargetCache::VulkanRenderTarget::~VulkanRenderTarget() {
   const gpu::vulkan::VulkanDevice* const vulkan_device =
       render_target_cache_.command_processor_.GetVulkanDevice();
@@ -1772,6 +1804,9 @@ VulkanRenderTargetCache::VulkanRenderTarget::~VulkanRenderTarget() {
       GetKey().is_depth ? *render_target_cache_.descriptor_set_pool_sampled_image_x2_
                         : *render_target_cache_.descriptor_set_pool_sampled_image_;
   descriptor_set_pool.Free(descriptor_set_index_transfer_source_);
+  if (view_color_float16_bits_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyImageView(device, view_color_float16_bits_, nullptr);
+  }
   if (view_color_transfer_separate_ != VK_NULL_HANDLE) {
     dfn.vkDestroyImageView(device, view_color_transfer_separate_, nullptr);
   }
@@ -1832,6 +1867,7 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
   image_create_info.pQueueFamilyIndices = nullptr;
   image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   VkFormat transfer_format;
+  VkFormat float16_bits_format = VK_FORMAT_UNDEFINED;
   bool is_srgb_view_needed = false;
   if (key.is_depth) {
     image_create_info.format = GetDepthVulkanFormat(key.GetDepthFormat());
@@ -1845,8 +1881,12 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
     xenos::ColorRenderTargetFormat color_format = key.GetColorFormat();
     image_create_info.format = GetColorVulkanFormat(color_format);
     transfer_format = GetColorOwnershipTransferVulkanFormat(color_format, key.msaa_samples);
+    if (float16_render_target_bits_) {
+      float16_bits_format = GetColorRenderTargetFloat16BitsVulkanFormat(color_format);
+    }
     is_srgb_view_needed = false;
-    if (image_create_info.format != transfer_format || is_srgb_view_needed) {
+    if (image_create_info.format != transfer_format || is_srgb_view_needed ||
+        float16_bits_format != VK_FORMAT_UNDEFINED) {
       image_create_info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     }
     image_create_info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -1897,6 +1937,7 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
   VkImageView view_stencil = VK_NULL_HANDLE;
   VkImageView view_srgb = VK_NULL_HANDLE;
   VkImageView view_color_transfer_separate = VK_NULL_HANDLE;
+  VkImageView view_color_float16_bits = VK_NULL_HANDLE;
   if (key.is_depth) {
     view_create_info.subresourceRange.aspectMask =
         VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -1961,6 +2002,27 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
         return nullptr;
       }
     }
+    if (float16_bits_format != VK_FORMAT_UNDEFINED) {
+      view_create_info.format = float16_bits_format;
+      if (dfn.vkCreateImageView(device, &view_create_info, nullptr, &view_color_float16_bits) !=
+          VK_SUCCESS) {
+        REXGPU_ERROR(
+            "VulkanRenderTarget: Failed to create a 16-bit unorm view for a {}x{} "
+            "{}xMSAA {} render target",
+            image_create_info.extent.width, image_create_info.extent.height,
+            static_cast<u32>(1) << static_cast<u32>(key.msaa_samples), key.GetFormatName());
+        if (view_color_transfer_separate != VK_NULL_HANDLE) {
+          dfn.vkDestroyImageView(device, view_color_transfer_separate, nullptr);
+        }
+        if (view_srgb != VK_NULL_HANDLE) {
+          dfn.vkDestroyImageView(device, view_srgb, nullptr);
+        }
+        dfn.vkDestroyImageView(device, view_depth_color, nullptr);
+        dfn.vkDestroyImage(device, image, nullptr);
+        dfn.vkFreeMemory(device, memory, nullptr);
+        return nullptr;
+      }
+    }
   }
 
   gpu::vulkan::SingleLayoutDescriptorSetPool& descriptor_set_pool =
@@ -1971,6 +2033,9 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
         "VulkanRenderTargetCache: Failed to allocate sampled image descriptors "
         "for a {} render target",
         key.is_depth ? "depth/stencil" : "color");
+    if (view_color_float16_bits != VK_NULL_HANDLE) {
+      dfn.vkDestroyImageView(device, view_color_float16_bits, nullptr);
+    }
     if (view_color_transfer_separate != VK_NULL_HANDLE) {
       dfn.vkDestroyImageView(device, view_color_transfer_separate, nullptr);
     }
@@ -2021,7 +2086,7 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
 
   auto render_target = std::make_unique<VulkanRenderTarget>(
       key, *this, image, memory, view_depth_color, view_depth_stencil, view_stencil, view_srgb,
-      view_color_transfer_separate, descriptor_set_index_transfer_source);
+      view_color_transfer_separate, view_color_float16_bits, descriptor_set_index_transfer_source);
   render_target->SetHostMemoryUsage(memory_size);
   return render_target;
 }
@@ -2228,8 +2293,13 @@ VulkanRenderTargetCache::GetHostRenderTargetsFramebuffer(
         *static_cast<const VulkanRenderTarget*>(depth_and_color_render_targets[rt_index]);
     VkImageView attachment;
     if (rt_index) {
-      attachment = render_pass_key.color_rts_use_transfer_formats ? vulkan_rt.GetViewColorTransfer()
-                                                                  : vulkan_rt.GetViewDepthColor();
+      if (render_pass_key.color_rts_use_transfer_formats) {
+        attachment = vulkan_rt.GetViewColorTransfer();
+      } else if ((render_pass_key.color_float16_bits >> (rt_index - 1)) & 1) {
+        attachment = vulkan_rt.GetViewColorFloat16Bits();
+      } else {
+        attachment = vulkan_rt.GetViewDepthColor();
+      }
     } else {
       attachment = vulkan_rt.GetViewDepthStencil();
     }

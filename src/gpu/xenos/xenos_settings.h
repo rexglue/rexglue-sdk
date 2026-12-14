@@ -298,8 +298,9 @@ class XenosSettings : public SettingOwner {
               kRequiresRestart);
   REX_SETTING(bool, float16_extended_range_render_targets, false,
               "With float16_extended_range, also use the extended range for float16 render "
-              "targets on the interlock path. Resolves that convert, average or bias the data "
-              "still read the largest exponent as infinity or NaN",
+              "targets on the interlock path, and in Vulkan draws that "
+              "gpu.vulkan.float16_render_target_bits writes as bits. Resolves that convert, "
+              "average or bias the data still read the largest exponent as infinity or NaN",
               kRequiresRestart);
   REX_SETTING(bool, guard_band, false,
               "Clip X and Y at the guest guard band rather than at the viewport, cull past the "
