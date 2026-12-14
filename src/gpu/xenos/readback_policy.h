@@ -28,6 +28,11 @@ enum class ReadbackResolveMode : u8 {
   kFast,
   kSome,
   kFull,
+  /**
+   * Output stays in GPU memory until the CPU accesses its destination. A backend without read
+   * watches reads it back as kFast.
+   */
+  kOnAccess,
 };
 
 namespace readback {
@@ -41,6 +46,9 @@ inline ReadbackResolveMode ParseResolveMode(std::string_view value) {
   }
   if (value == "full") {
     return ReadbackResolveMode::kFull;
+  }
+  if (value == "on_access") {
+    return ReadbackResolveMode::kOnAccess;
   }
   return ReadbackResolveMode::kDisabled;
 }
@@ -106,7 +114,8 @@ struct ResolveReadPlan {
 /**
  * Chooses where a resolve readback reads from. Fast and some read the previous result of the
  * same resolve; a slot whose write is still pending is never read without awaiting it. A pending
- * write in the open submission cannot be awaited alone, so that falls back to a full await.
+ * write in the open submission cannot be awaited alone, so that falls back to a full await. A
+ * backend reading back on_access resolves plans them as fast.
  */
 constexpr ResolveReadPlan PlanResolveRead(ReadbackResolveMode mode, const SlotView& previous,
                                           u32 length, u64 submission_completed,
@@ -118,6 +127,7 @@ constexpr ResolveReadPlan PlanResolveRead(ReadbackResolveMode mode, const SlotVi
       return {ResolveReadSource::kWrittenSlot, 0};
     case ReadbackResolveMode::kFast:
     case ReadbackResolveMode::kSome:
+    case ReadbackResolveMode::kOnAccess:
       break;
   }
   if (!SlotHoldsWrite(previous, length)) {

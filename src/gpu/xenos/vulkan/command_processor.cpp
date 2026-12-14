@@ -1821,6 +1821,11 @@ bool VulkanCommandProcessor::SetupContext() {
 
 void VulkanCommandProcessor::ShutdownContext() {
   AwaitAllQueueOperationsCompletion();
+  // Waits for read watch callbacks running without the lock, which may be copying.
+  resolve_read_listener_guard_.Reset();
+  resolve_read_watch_.reset();
+  resolve_read_listener_.watch = nullptr;
+  DestroyResolveFaultCopy();
   InvalidateAllVertexBufferResidency();
   ShutdownVizQueryResources();
   ShutdownOcclusionQueryResources();
@@ -2213,6 +2218,9 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
   REX_PROFILE_SCOPE("gpu");
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
+  if (resolve_read_watch_) {
+    resolve_read_watch_->NoteFrame();
+  }
 
   if (!graphics_system_)
     return;
@@ -4705,6 +4713,7 @@ void VulkanCommandProcessor::FlushDeferredMemexportBeforeGuestRead(
 }
 
 void VulkanCommandProcessor::OnGuestSync(readback::GuestSync sync) {
+  SubmitResolveOutput();
   if (memexport_deferred_.ShouldFlush(sync)) {
     FlushDeferredMemexportReadback();
   }
@@ -4720,6 +4729,11 @@ void VulkanCommandProcessor::OnGuestSync(readback::GuestSync sync) {
       CheckSubmissionFenceAndDeviceLoss(GetGpuSubmissionOfRecordedWork());
     }
   }
+}
+
+void VulkanCommandProcessor::SubmitBeforeGuestWrite() {
+  // Before the guest can learn the GPU got past a resolve, so an access can copy its output.
+  SubmitResolveOutput();
 }
 
 void VulkanCommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 attempt) {
@@ -4785,6 +4799,15 @@ void VulkanCommandProcessor::LogSubmissionHistory() {
 }
 
 bool VulkanCommandProcessor::IssueCopy() {
+  const bool result = IssueResolve();
+  // A destination the CPU read recently is submitted now, outside the debug marker.
+  if (resolve_read_watch_ && resolve_read_watch_->TakeSubmitRequest()) {
+    SubmitResolveOutput();
+  }
+  return result;
+}
+
+bool VulkanCommandProcessor::IssueResolve() {
   REX_PROFILE_SCOPE("gpu");
   if (submission_history_enabled_) {
     ++submission_history_.Current().resolves;
@@ -4825,10 +4848,242 @@ bool VulkanCommandProcessor::IssueCopy() {
     return true;
   }
 
+  if (readback_mode == ReadbackResolveMode::kOnAccess && write_watch_.GetReadWatch()) {
+    return IssueCopyOnAccessPath();
+  }
   if (shared_memory_->IsZeroCopy()) {
     return IssueCopyZeroCopyPath(readback_mode);
   }
   return IssueCopyReadbackResolvePath();
+}
+
+bool VulkanCommandProcessor::IssueCopyOnAccessPath() {
+  u32 written_address, written_length;
+  if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
+                                     written_address, written_length)) {
+    return false;
+  }
+  if (!written_length || !GetPhysicalForWrite(physical_memory_, written_address, written_length)) {
+    return true;
+  }
+  // A scaled resolve reaches the shared memory buffer through its downscale, in whole 1x tiles.
+  u32 copied_length = written_length;
+  if (texture_cache_->IsDrawResolutionScaled()) {
+    if (!RecordResolveDownscale(written_address, written_length, nullptr, 0, copied_length) ||
+        !MirrorResolveDownscale(written_address, copied_length)) {
+      copied_length = 0;
+    }
+  }
+  if (shared_memory_->IsZeroCopy()) {
+    if (copied_length) {
+      NoteZeroCopyGuestWrite(written_address, copied_length);
+    }
+    AwaitZeroCopyOutput(zero_copy::GetResolveAwait(ReadbackResolveMode::kOnAccess));
+  }
+  NoteResolveForAccess(written_address, copied_length ? copied_length : written_length,
+                       copied_length != 0);
+  return true;
+}
+
+void VulkanCommandProcessor::NoteResolveForAccess(u32 address, u32 length, bool copyable) {
+  IPhysicalReadWatch* read_watch = write_watch_.GetReadWatch();
+  if (!resolve_read_watch_) {
+    resolve_read_watch_ = std::make_unique<ResolveReadWatch>(
+        SharedMemory::kBufferSize,
+        [this](std::span<const PhysicalRange> ranges) { return CopyResolveOutputToGuest(ranges); });
+    resolve_read_listener_.watch = resolve_read_watch_.get();
+    resolve_read_listener_guard_ = read_watch->AddReadListener(resolve_read_listener_);
+  }
+  resolve_read_watch_->NoteResolve(address, length, GetCurrentSubmission(), copyable);
+  // Armed only once the output is recorded, so an access on the previous watch takes the new one.
+  read_watch->WatchPhysicalReads({address, length});
+}
+
+void VulkanCommandProcessor::SubmitResolveOutput() {
+  if (resolve_read_watch_ && resolve_read_watch_->HasUnsubmittedOutput() && submission_open_) {
+    EndSubmission(false);
+  }
+}
+
+bool VulkanCommandProcessor::CopyResolveOutputToGuest(std::span<const PhysicalRange> ranges) {
+  if (ranges.empty()) {
+    return false;
+  }
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+  if (resolve_fault_command_pool_ == VK_NULL_HANDLE) {
+    VkCommandPoolCreateInfo command_pool_create_info = {};
+    command_pool_create_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    command_pool_create_info.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+    command_pool_create_info.queueFamilyIndex = vulkan_device->GetQueueFamilyGraphicsCompute();
+    if (dfn.vkCreateCommandPool(device, &command_pool_create_info, nullptr,
+                                &resolve_fault_command_pool_) != VK_SUCCESS) {
+      REXGPU_ERROR("Failed to create the Vulkan resolve output copy command pool");
+      resolve_fault_command_pool_ = VK_NULL_HANDLE;
+      return false;
+    }
+    VkCommandBufferAllocateInfo command_buffer_allocate_info = {};
+    command_buffer_allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    command_buffer_allocate_info.commandPool = resolve_fault_command_pool_;
+    command_buffer_allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    command_buffer_allocate_info.commandBufferCount = 1;
+    VkFenceCreateInfo fence_create_info = {};
+    fence_create_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    if (dfn.vkAllocateCommandBuffers(device, &command_buffer_allocate_info,
+                                     &resolve_fault_command_buffer_) != VK_SUCCESS ||
+        dfn.vkCreateFence(device, &fence_create_info, nullptr, &resolve_fault_fence_) !=
+            VK_SUCCESS) {
+      REXGPU_ERROR("Failed to create the Vulkan resolve output copy command buffer");
+      DestroyResolveFaultCopy();
+      return false;
+    }
+  }
+
+  // With zero copy the resolve wrote guest memory itself, so the copy only waits for it.
+  const bool zero_copy = shared_memory_->IsZeroCopy();
+  u32 readback_size = 0;
+  if (!zero_copy) {
+    for (const PhysicalRange& range : ranges) {
+      readback_size += range.length;
+    }
+    if (readback_size > resolve_fault_readback_size_) {
+      // No copy into the old buffer is in flight, as every copy is awaited.
+      if (resolve_fault_readback_memory_ != VK_NULL_HANDLE && resolve_fault_readback_mapping_) {
+        dfn.vkUnmapMemory(device, resolve_fault_readback_memory_);
+      }
+      gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
+                                                 resolve_fault_readback_buffer_);
+      gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device,
+                                                 resolve_fault_readback_memory_);
+      resolve_fault_readback_mapping_ = nullptr;
+      resolve_fault_readback_size_ = 0;
+      const u32 buffer_size = AlignReadbackBufferSize(readback_size);
+      if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
+              vulkan_device, buffer_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+              gpu::vulkan::objects::MemoryPurpose::kReadback, resolve_fault_readback_buffer_,
+              resolve_fault_readback_memory_)) {
+        REXGPU_ERROR("Failed to create a {} MB Vulkan resolve output readback buffer",
+                     buffer_size >> 20);
+        return false;
+      }
+      if (dfn.vkMapMemory(device, resolve_fault_readback_memory_, 0, VK_WHOLE_SIZE, 0,
+                          &resolve_fault_readback_mapping_) != VK_SUCCESS) {
+        REXGPU_ERROR("Failed to map the Vulkan resolve output readback buffer");
+        resolve_fault_readback_mapping_ = nullptr;
+        return false;
+      }
+      resolve_fault_readback_size_ = buffer_size;
+    }
+  }
+
+  if (dfn.vkResetCommandPool(device, resolve_fault_command_pool_, 0) != VK_SUCCESS) {
+    return false;
+  }
+  VkCommandBufferBeginInfo begin_info = {};
+  begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  if (dfn.vkBeginCommandBuffer(resolve_fault_command_buffer_, &begin_info) != VK_SUCCESS) {
+    return false;
+  }
+  // Barriers order across submissions in submission order, so this one orders the copy after the
+  // resolve, and after everything else, as this thread cannot know what is in flight.
+  VkMemoryBarrier memory_barrier = {};
+  memory_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+  memory_barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+  if (zero_copy) {
+    memory_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    dfn.vkCmdPipelineBarrier(resolve_fault_command_buffer_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &memory_barrier, 0, nullptr, 0,
+                             nullptr);
+  } else {
+    memory_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    dfn.vkCmdPipelineBarrier(resolve_fault_command_buffer_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &memory_barrier, 0, nullptr, 0,
+                             nullptr);
+    resolve_fault_copy_regions_.clear();
+    VkDeviceSize readback_offset = 0;
+    for (const PhysicalRange& range : ranges) {
+      VkBufferCopy& region = resolve_fault_copy_regions_.emplace_back();
+      region.srcOffset = range.address;
+      region.dstOffset = readback_offset;
+      region.size = range.length;
+      readback_offset += range.length;
+    }
+    dfn.vkCmdCopyBuffer(
+        resolve_fault_command_buffer_, shared_memory_->GetBuffer(), resolve_fault_readback_buffer_,
+        static_cast<u32>(resolve_fault_copy_regions_.size()), resolve_fault_copy_regions_.data());
+    // Later submissions writing the shared memory buffer wait for the copy to read it.
+    memory_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    memory_barrier.dstAccessMask =
+        VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+    dfn.vkCmdPipelineBarrier(resolve_fault_command_buffer_, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 1,
+                             &memory_barrier, 0, nullptr, 0, nullptr);
+  }
+  if (dfn.vkEndCommandBuffer(resolve_fault_command_buffer_) != VK_SUCCESS) {
+    return false;
+  }
+  VkSubmitInfo submit_info = {};
+  submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+  submit_info.commandBufferCount = 1;
+  submit_info.pCommandBuffers = &resolve_fault_command_buffer_;
+  VkResult submit_result;
+  {
+    gpu::vulkan::VulkanDevice::Queue::Acquisition queue_acquisition =
+        vulkan_device->AcquireQueue(vulkan_device->GetQueueFamilyGraphicsCompute(), 0);
+    submit_result =
+        dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 1, &submit_info, resolve_fault_fence_);
+  }
+  if (submit_result != VK_SUCCESS) {
+    return false;
+  }
+  const VkResult wait_result =
+      dfn.vkWaitForFences(device, 1, &resolve_fault_fence_, VK_TRUE, UINT64_MAX);
+  dfn.vkResetFences(device, 1, &resolve_fault_fence_);
+  if (wait_result != VK_SUCCESS) {
+    return false;
+  }
+  if (zero_copy) {
+    return true;
+  }
+  VkMappedMemoryRange readback_memory_range = {};
+  readback_memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+  readback_memory_range.memory = resolve_fault_readback_memory_;
+  readback_memory_range.offset = 0;
+  readback_memory_range.size = VK_WHOLE_SIZE;
+  dfn.vkInvalidateMappedMemoryRanges(device, 1, &readback_memory_range);
+  const u8* readback_bytes = static_cast<const u8*>(resolve_fault_readback_mapping_);
+  for (const PhysicalRange& range : ranges) {
+    // Through the raw physical view, which no watch protects.
+    if (u8* destination = GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(),
+                                                  range.address, range.length)) {
+      std::memcpy(destination, readback_bytes, range.length);
+    }
+    readback_bytes += range.length;
+  }
+  return true;
+}
+
+void VulkanCommandProcessor::DestroyResolveFaultCopy() {
+  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+  const VkDevice device = vulkan_device->GetDevice();
+  // Every copy is awaited, so nothing is in flight.
+  if (resolve_fault_readback_memory_ != VK_NULL_HANDLE && resolve_fault_readback_mapping_) {
+    dfn.vkUnmapMemory(device, resolve_fault_readback_memory_);
+  }
+  resolve_fault_readback_mapping_ = nullptr;
+  resolve_fault_readback_size_ = 0;
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyBuffer, device,
+                                             resolve_fault_readback_buffer_);
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkFreeMemory, device,
+                                             resolve_fault_readback_memory_);
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyFence, device, resolve_fault_fence_);
+  // Frees the command buffer with it.
+  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyCommandPool, device,
+                                             resolve_fault_command_pool_);
+  resolve_fault_command_buffer_ = VK_NULL_HANDLE;
 }
 
 bool VulkanCommandProcessor::IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode) {
@@ -6623,6 +6878,14 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     command_buffers_writable_.pop_back();
     submissions_in_flight_fences_.push_back(fence);
     fences_free_.pop_back();
+    // Resolve output recorded into the submission can be copied on access now, so the watches
+    // accesses used up before are armed again.
+    if (resolve_read_watch_) {
+      IPhysicalReadWatch* read_watch = write_watch_.GetReadWatch();
+      for (const PhysicalRange& range : resolve_read_watch_->OnSubmitted(submission_current)) {
+        read_watch->WatchPhysicalReads(range);
+      }
+    }
 
     submission_open_ = false;
   }

@@ -272,10 +272,16 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    */
   virtual void AwaitGpuCompletions() { gpu_completion_queue_.Cancel(); }
   /**
+   * Called before the command stream writes guest memory or raises an interrupt, where the guest
+   * may learn the GPU got past earlier work. The default does nothing.
+   */
+  virtual void SubmitBeforeGuestWrite() {}
+  /**
    * Before the command stream writes guest memory or raises an interrupt: completion work writes
    * guest memory first, as the GPU orders those writes.
    */
   void AwaitGpuCompletionsBeforeGuestWrite() {
+    SubmitBeforeGuestWrite();
     if (HasPendingGpuCompletions()) {
       AwaitGpuCompletions();
     }

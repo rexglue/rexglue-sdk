@@ -32,7 +32,7 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, present_allow_overscan_cutoff, false, "Allow cutting off overscan");
   REX_SETTING(std::string, readback_resolve, "none",
               "Controls CPU readback of render to texture resolve results",
-              Allowed("none", "fast", "some", "full"));
+              Allowed("none", "fast", "some", "full", "on_access"));
   REX_SETTING(bool, readback_memexport, true,
               "Enable CPU readback of shader memexport writes. Keeps guest memory coherent and "
               "adds GPU and CPU sync cost");
