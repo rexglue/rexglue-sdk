@@ -1032,11 +1032,18 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
       break;
     }
 
-    default:
-      REXGPU_DEV("Unimplemented GPU opcode 0x{:02X} with count {}\n", opcode, count);
-      REX_ASSERT_ALWAYS();
+    default: {
+      // Skipped whole, so the packets after it still run.
+      u64& logged = unknown_opcodes_logged_[opcode >> 6];
+      const u64 bit = u64{1} << (opcode & 63);
+      if (!(logged & bit)) {
+        logged |= bit;
+        REXGPU_WARN("Skipping unimplemented GPU opcode 0x{:02X} with count {}", opcode, count);
+      }
       reader->AdvanceRead(count * sizeof(u32));
+      result = true;
       break;
+    }
   }
 
   REX_ASSERT(reader->GetReadOffset() ==

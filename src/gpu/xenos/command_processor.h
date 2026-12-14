@@ -532,6 +532,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   u64 bin_select_ = 0xFFFFFFFFull;
   u64 bin_mask_ = 0xFFFFFFFFull;
+  /** Unhandled type 3 opcodes already logged, one bit per opcode. */
+  u64 unknown_opcodes_logged_[2] = {};
   ScreenExtentTracker screen_extent_;
 
   Shader* active_vertex_shader_ = nullptr;
