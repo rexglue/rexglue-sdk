@@ -85,6 +85,7 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
 
   bool float24_encoding_different = true;
   bool conversion_supported = true;
+  bool rounded = false;
 
  protected:
   bool IsGammaFormatHostStorageSeparate() const override { return false; }
@@ -97,6 +98,7 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
     return format == DepthRenderTargetFormat::kD24FS8 && float24_encoding_different;
   }
   bool IsDepthFloat24ConversionSupported() const override { return conversion_supported; }
+  bool IsDepthFloat24ConversionRounded() const override { return rounded; }
 
  private:
   class TestRenderTarget final : public RenderTarget {
@@ -237,6 +239,43 @@ REX_TEST_CASE("Depth loaded from color converts the draws testing it to float24"
   CHECK(f.DepthTransfers().empty());
   REQUIRE(f.DrawDepth(32, CompareFunction::kLessEqual, true) == depth);
   CHECK(f.cache.IsDrawDepthFloat24Converted());
+}
+
+REX_TEST_CASE("Float24 depth tests independent of the truncation are not converted",
+              "[gpu][render_target][depth_float24]") {
+  struct Expectation {
+    CompareFunction zfunc;
+    bool converted_truncating;
+  };
+  // Truncation gives the float24 value at or below the depth, so only kLess and kGreaterEqual
+  // against float24 depth pass for the same samples without the conversion.
+  constexpr std::array<Expectation, 7> kExpectations{{
+      {CompareFunction::kNever, true},
+      {CompareFunction::kLess, false},
+      {CompareFunction::kEqual, true},
+      {CompareFunction::kLessEqual, true},
+      {CompareFunction::kGreater, true},
+      {CompareFunction::kNotEqual, true},
+      {CompareFunction::kGreaterEqual, false},
+  }};
+  for (bool rounded : {false, true}) {
+    for (const Expectation& expectation : kExpectations) {
+      u32 zfunc = static_cast<u32>(expectation.zfunc);
+      CAPTURE(rounded, zfunc);
+      CacheFixture f;
+      f.cache.rounded = rounded;
+      TestRenderTargetCache::RenderTarget* depth = f.DrawDepth(64, CompareFunction::kLess, true);
+      REQUIRE(depth != nullptr);
+      REQUIRE(f.DrawColor(64) != nullptr);
+      REQUIRE(f.DrawDepth(64, expectation.zfunc, true) == depth);
+      CHECK(f.cache.IsDrawDepthFloat24Converted() == (rounded || expectation.converted_truncating));
+      // The guest's depth is loaded either way, and stays tracked for the next draws.
+      REQUIRE(f.DepthTransfers().size() == 1);
+      CHECK(f.DepthTransfers()[0].host_depth_source == nullptr);
+      REQUIRE(f.DrawDepth(64, CompareFunction::kEqual, false) == depth);
+      CHECK(f.cache.IsDrawDepthFloat24Converted());
+    }
+  }
 }
 
 REX_TEST_CASE("A draw overwriting the depth goes back to the host precision",

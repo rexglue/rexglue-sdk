@@ -230,6 +230,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   bool IsDepthFloat24ConversionSupported() const override {
     return depth_float24_conversion_supported_;
   }
+  bool IsDepthFloat24ConversionRounded() const override { return depth_float24_round_; }
 
   bool IsGammaFormatHostStorageSeparate() const override;
 

@@ -154,7 +154,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
 
   /**
    * Reports whether the last updated draw must convert its depth to float24 in the pixel shader, as
-   * the float24 depth it tests holds only the guest's precision.
+   * the float24 depth it tests holds only the guest's precision and its depth test depends on the
+   * conversion.
    */
   bool IsDrawDepthFloat24Converted() const { return last_update_depth_float24_converted_; }
 
@@ -464,6 +465,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   virtual bool IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat format) const = 0;
   /** Reports whether draws can convert their depth to float24 for IsDrawDepthFloat24Converted. */
   virtual bool IsDepthFloat24ConversionSupported() const { return false; }
+  /** Reports whether depth converted to float24 is rounded to the nearest even, not truncated. */
+  virtual bool IsDepthFloat24ConversionRounded() const { return false; }
 
   void ResetAccumulatedRenderTargets() { are_accumulated_render_targets_valid_ = false; }
   RenderTarget* const* GetLastUpdateAccumulatedRenderTargets() const {
