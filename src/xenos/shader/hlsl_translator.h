@@ -38,10 +38,9 @@ namespace rex::gpu {
  *
  * The emitted file includes the header named by the layout. The header must provide the following
  * names, and the tool writes a reference header that defines all of them.
- * - `REX_FLT_MAX`, `SPEC_CONSTANT_ALPHA_TEST`, `REX_MAX_CUBE_MAP_DIRECTIONS`.
- * - On Vulkan, `g_PushConstants` with one 64 bit address member for each push member of the layout,
- *   `g_Booleans(word)` and the specialization constant `g_SpecConstants`. On Direct3D 12, the
- *   function `g_SpecConstants()` and `g_Booleans(word)`.
+ * - `REX_FLT_MAX` and `REX_MAX_CUBE_MAP_DIRECTIONS`.
+ * - On Vulkan, `g_PushConstants` with one 64 bit address member for each push member of the layout.
+ * - `g_Booleans(word)`.
  * - The file `shared_constants.hlsli`, which `rexglue shadergen` writes from the shared constant
  *   table of the layout. It follows the declaration of `g_PushConstants`. It defines each entry of
  *   the table on Vulkan and the macro `REX_SHARED_CONSTANT_MEMBERS` on Direct3D 12, which the
@@ -95,11 +94,6 @@ class HlslShaderTranslator final : public ShaderTranslator {
 
   /** What a translation reports besides the text. */
   struct RuleReport {
-    /**
-     * The specialization mask bits the shader reads: the alpha test bit when the shader has the
-     * alpha test, and the bits of every vertex input it reads.
-     */
-    u32 spec_mask = 0;
     /** For each `compare_fetch` rule, the compares it rewrote, one for each component. */
     std::vector<u32> compare_fetch;
     /** For each `compare_fetch` rule, the fetches left as they were beyond `kMaxCompareTaps`. */
@@ -134,8 +128,7 @@ class HlslShaderTranslator final : public ShaderTranslator {
    *
    * @param container The container to translate.
    * @param layout Where the emitted code finds its inputs.
-   * @param report Receives the specialization mask of the shader and how often each rule of the
-   * layout rewrote it, or null.
+   * @param report Receives how often each rule of the layout rewrote the shader, or null.
    * @return The HLSL text, or an error that names the feature the shader needs that the back end
    * refuses.
    */
@@ -281,8 +274,6 @@ class HlslShaderTranslator final : public ShaderTranslator {
   [[nodiscard]] bool HasAlphaTest() const;
   /** The first shared constant the shader needs that the layout lacks, or empty. */
   [[nodiscard]] std::string_view GetMissingSharedConstant() const;
-  /** The specialization mask bits the translated shader reads. */
-  [[nodiscard]] u32 GetSpecMask() const;
 
   // ALU, in hlsl_translator_alu.cpp.
   void EmitVectorOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);

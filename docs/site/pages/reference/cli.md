@@ -277,13 +277,12 @@ rexglue list shim [--group NAME] [--json]
 Reads compiled Xbox 360 shader files and prints what each one holds. A compiled shader file is a container that carries the microcode, a constant table, literal definitions and the vertex and interpolator lists.
 
 ```
-rexglue shadergen info <path> [--layout FILE]
+rexglue shadergen info <path>
 ```
 
 | Argument | Meaning |
 |---|---|
 | `path` | Points to a shader file, or to a folder that is searched recursively. |
-| `--layout FILE` | Reads the shader binding layout from this TOML file. Without it the command uses the reference layout. It decides the specialization mask of each shader. See [Shader Binding Layout](shader-layout.md). |
 
 For each shader the command prints the hash, the type (vertex or pixel) and the container tables. It then prints what the analysis of the microcode found:
 
@@ -295,7 +294,6 @@ For each shader the command prints the hash, the type (vertex or pixel) and the 
 - How many vertex fetches are not bound to a declaration. A compiled vertex shader carries no format, offset or stride in its fetch instructions, because the game fills them in when it binds the shader to a vertex declaration, so an unbound fetch prints "format not set" and its binding has stride 0.
 - Whether the shader uses mini fetch, memory export, kill, depth write, point size write, call or return, loops, predicated exec, predicated break or dynamic register indexing.
 - Two cross checks against the container. They count the float registers the microcode reads that have no constant table entry and no literal, and the vertex fetches whose address has no vertex element.
-- The specialization mask, which holds the bits the translated shader reads, as the layout defines them. A shader the translation refuses prints the reason in place of the mask. See [Specialization Mask](shader-layout.md#specialization-mask).
 
 Each float literal prints its value and its 32 bit pattern in hexadecimal, and each texture binding prints its sampler name. A [layout rule](shader-layout.md#look-rules) refers to both.
 
@@ -366,11 +364,11 @@ The command runs the `dxc` executable as a separate process, as many at a time a
 
 Each process gets the translated HLSL as a file in a temporary folder inside the output folder, and the command removes the folder at the end. The object comes back through `-Fo`. DXC writes only the list of included files when it is given `-MF`, so each shader and target runs `dxc` twice, one after the other, once for the object and once for the list. A process that crashes, runs longer than ten minutes or exits with an error fails that shader, and the message names the hash, the target and the exit status or the output of `dxc`.
 
-The command prints the text of `dxc --version`, the path of the `dxc` that ran, the targets, the number of shaders compiled and the specialization mask of each shader. The cache holds one entry for each hash, and the summary counts the files read and the distinct shaders separately. A shader that DXC refuses is reported with its hash, the target and the diagnostics of DXC, and the command goes on with the others. The exit code is nonzero when a shader is refused by the translation or by DXC.
+The command prints the text of `dxc --version`, the path of the `dxc` that ran, the targets, the number of shaders compiled and the hash and stage of each shader. The cache holds one entry for each hash, and the summary counts the files read and the distinct shaders separately. A shader that DXC refuses is reported with its hash, the target and the diagnostics of DXC, and the command goes on with the others. The exit code is nonzero when a shader is refused by the translation or by DXC.
 
 ### Shader Cache
 
-`shader_cache.cpp` defines the shader cache declared in `rex/xenos/shader_cache.h`. It holds one entry for each shader that compiled. An entry holds the hash, the stage, the specialization mask and the offset and size of each decoded object. The entries are sorted by hash, and each decoded object starts at a multiple of 4 bytes.
+`shader_cache.cpp` defines the shader cache declared in `rex/xenos/shader_cache.h`. It holds one entry for each shader that compiled. An entry holds the hash, the stage and the offset and size of each decoded object. The entries are sorted by hash, and each decoded object starts at a multiple of 4 bytes.
 
 The objects themselves are in two binary files beside it, `shader_cache_dxil.bin` and `shader_cache_spirv.bin`. The source pulls them in with `#embed`. Each file is compressed with zstd, and the SPIR-V objects are encoded with smol-v before that (see [Third Party](../appendix/third-party.md)). The build decodes each encoded SPIR-V object, and fails when the result differs from the output of DXC. A target that was not built has an empty file. The compiler lists both files as dependencies of the source, so a build recompiles the cache when they change. One version of `rexglue` gives the same three files for the same shaders, and a project keeps them together. The source checks the cache format of the SDK it compiles against, and a source from a `rexglue` with another format fails to compile with a message to run codegen again.
 

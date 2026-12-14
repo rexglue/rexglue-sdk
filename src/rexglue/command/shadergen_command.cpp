@@ -712,7 +712,7 @@ void PrintHlslSummary(const HlslSummary& summary) {
     build_input.dxc_directory = options.dxc_directory;
     build_input.work_directory = output;
   }
-  if ((translates || mode == Mode::kInfo) && !options.layout.empty()) {
+  if (translates && !options.layout.empty()) {
     auto loaded = LoadShaderBindingLayout(options.layout);
     if (!loaded) {
       return rex::Err<void>(loaded.error());
@@ -844,7 +844,7 @@ void PrintHlslSummary(const HlslSummary& summary) {
       } else {
         if (mode == Mode::kBuild) {
           build_input.shaders.push_back(
-              {container.GetHash(), hash, container.GetType(), report.spec_mask, std::move(*text)});
+              {container.GetHash(), hash, container.GetType(), std::move(*text)});
         }
         ++hlsl_summary.written;
         for (size_t i = 0; i < hlsl_summary.compare_fetch.size(); ++i) {
@@ -858,13 +858,6 @@ void PrintHlslSummary(const HlslSummary& summary) {
       continue;
     }
     const Analysis analysis = Analyze(container);
-    std::string mask_line;
-    if (mode == Mode::kInfo) {
-      rex::gpu::HlslShaderTranslator::RuleReport report;
-      auto text = rex::gpu::HlslShaderTranslator::Translate(container, layout, &report);
-      mask_line = text ? std::format("specialization mask: 0x{:X}\n", report.spec_mask)
-                       : std::format("specialization mask: unknown, {}\n", text.error().message);
-    }
 
     ++summary.shaders;
     ++(container.GetType() == ShaderContainerType::kVertex ? summary.vertex : summary.pixel);
@@ -881,7 +874,7 @@ void PrintHlslSummary(const HlslSummary& summary) {
     if (mode == Mode::kInfo) {
       Print(std::format("shader {} {} {}\n{}", hash,
                         container.GetType() == ShaderContainerType::kVertex ? "vertex" : "pixel",
-                        display, analysis.info + mask_line));
+                        display, analysis.info));
     } else if (options.output.empty()) {
       Print(std::format("// shader {} {}\n{}\n", hash, display, analysis.disassembly));
     } else {
@@ -926,9 +919,8 @@ void PrintHlslSummary(const HlslSummary& summary) {
     std::sort(by_hash.begin(), by_hash.end(),
               [](const BuildShader* a, const BuildShader* b) { return a->hash < b->hash; });
     for (const BuildShader* shader : by_hash) {
-      text += std::format("  shader {} {}: specialization mask 0x{:X}\n", shader->name,
-                          shader->type == ShaderContainerType::kVertex ? "vertex" : "pixel",
-                          shader->spec_mask);
+      text += std::format("  shader {} {}\n", shader->name,
+                          shader->type == ShaderContainerType::kVertex ? "vertex" : "pixel");
     }
     for (const std::string& failure : build_output.failures) {
       text += std::format("error: {}\n", failure);
@@ -1033,11 +1025,6 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
   info->add_option("path", info_options->path, "A shader file or a folder searched recursively")
       ->required()
       ->check(CLI::ExistingPath);
-  info->add_option("--layout", info_options->layout,
-                   "A TOML file that lists where the shader finds its inputs. It decides the "
-                   "specialization mask each shader reads. Without it the reference layout is used")
-      ->check(CLI::ExistingFile)
-      ->type_name("FILE");
   info->callback([info_options, &pending]() {
     pending = [info_options]() { return Run(Mode::kInfo, *info_options); };
   });

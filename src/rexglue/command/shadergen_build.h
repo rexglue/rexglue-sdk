@@ -46,13 +46,11 @@ enum class ShaderTarget : rex::u8 {
 
 /**
  * Builds the DXC arguments of one shader: the entry point, the profile, the include directories,
- * for SPIR-V the -spirv argument, then the arguments of the layout for the target and the stage. A
- * DXIL shader with a specialization mask that is not zero gets the `variant_profile` of the layout
- * when it is set, and no entry point, because a library profile has none.
+ * for SPIR-V the -spirv argument, then the arguments of the layout for the target and the stage.
  */
 [[nodiscard]] std::vector<std::string> MakeCompileArguments(
     const rex::xenos::ShaderBindingLayout& layout, ShaderTarget target,
-    rex::xenos::ShaderContainerType type, rex::u32 spec_mask,
+    rex::xenos::ShaderContainerType type,
     const std::vector<std::filesystem::path>& include_directories);
 
 /** A translated shader waiting to be compiled. */
@@ -61,8 +59,6 @@ struct BuildShader {
   /** The hash as the tool prints it. */
   std::string name;
   rex::xenos::ShaderContainerType type = rex::xenos::ShaderContainerType::kVertex;
-  /** The specialization mask bits the shader reads. */
-  rex::u32 spec_mask = 0;
   /** The translated HLSL. */
   std::string text;
 };
@@ -86,8 +82,6 @@ struct BuildInput {
 struct CompiledShader {
   rex::u64 hash = 0;
   rex::xenos::ShaderContainerType type = rex::xenos::ShaderContainerType::kVertex;
-  /** The specialization mask bits the shader reads. */
-  rex::u32 spec_mask = 0;
   std::vector<rex::u8> dxil;
   std::vector<rex::u8> spirv;
 };

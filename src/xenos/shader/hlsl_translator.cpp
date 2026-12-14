@@ -141,7 +141,6 @@ Result<std::string> HlslShaderTranslator::Translate(const xenos::ShaderContainer
     }
     if (report) {
       *report = translator.report_;
-      report->spec_mask = translator.GetSpecMask();
     }
     const std::vector<u8>& bytes = translation->GetTranslatedBinary();
     return std::string(bytes.begin(), bytes.end());

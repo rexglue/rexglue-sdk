@@ -27,7 +27,7 @@ namespace rex::xenos {
  * builds the cache again when the stamp holds another number. The generated cache source asserts
  * that it was written for this number.
  */
-inline constexpr u32 kShaderCacheFormat = 2;
+inline constexpr u32 kShaderCacheFormat = 3;
 
 /** One shader of a ShaderCache. An object that was not built for a target has size 0. */
 struct ShaderCacheEntry {
@@ -35,8 +35,6 @@ struct ShaderCacheEntry {
   u64 hash = 0;
   /** The stage of the shader. */
   ShaderType type = ShaderType::kVertex;
-  /** The specialization mask bits the shader reads. */
-  u32 spec_mask = 0;
   /** The offset of the DXIL object in the decoded DXIL objects. */
   u32 dxil_offset = 0;
   /** The size of the decoded DXIL object. */

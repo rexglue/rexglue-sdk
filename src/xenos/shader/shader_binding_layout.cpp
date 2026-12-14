@@ -52,8 +52,6 @@ constexpr std::string_view kReferenceShaderHeader = R"HLSL(#ifndef REXGLUE_SHADE
 #define REX_FLT_MAX asfloat(0x7f7fffff)
 #define REX_INFINITY asfloat(0x7f800000)
 
-#define SPEC_CONSTANT_ALPHA_TEST (1 << 1)
-
 #ifndef REX_MAX_CUBE_MAP_DIRECTIONS
 #define REX_MAX_CUBE_MAP_DIRECTIONS 8
 #endif
@@ -77,15 +75,9 @@ struct PushConstants
 
 #define g_Booleans(i) (g_BooleansArray((i) / 4)[(i) % 4])
 
-[[vk::constant_id(0)]] const uint g_SpecConstants = 0;
-
-#define g_SpecConstants() g_SpecConstants
-
 #else
 
 #define g_Booleans(i) (g_BooleansArray[(i) / 4][(i) % 4])
-
-uint g_SpecConstants();
 
 #endif
 

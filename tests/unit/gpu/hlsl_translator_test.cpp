@@ -211,7 +211,6 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
   const std::string header(rex::xenos::GetReferenceShaderHeader());
   const ShaderBindingLayout layout = MakeReferenceLayout();
   for (const char* name : {"REX_FLT_MAX",
-                           "SPEC_CONSTANT_ALPHA_TEST",
                            "REX_MAX_CUBE_MAP_DIRECTIONS",
                            "g_PushConstants",
                            "g_Booleans",
@@ -220,7 +219,6 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "g_AlphaTestFunction",
                            "g_AlphaTestReference",
                            "shared_constants.hlsli",
-                           "g_SpecConstants",
                            "BOOL_BIT",
                            "g_Texture2DDescriptorHeap",
                            "g_Texture3DDescriptorHeap",
@@ -994,9 +992,8 @@ REX_TEST_CASE("An end that is not the last instruction finishes the shader itsel
   Fixture fixture = Pixel();
   const Emitted pixel = Emit(program, fixture);
   REQUIRE(pixel.ok);
-  CHECK(InOrder(pixel.text,
-                {"if (!BOOL_BIT(1))", "{", "r2.xyzw = v;", "[branch] if (g_SpecConstants() & 0x2)",
-                 "{", "rexAlphaTest(oC0.w);", "}", "return;", "}"}));
+  CHECK(InOrder(pixel.text, {"if (!BOOL_BIT(1))", "{", "r2.xyzw = v;", "rexAlphaTest(oC0.w);",
+                             "return;", "}"}));
 }
 
 REX_TEST_CASE("A jump backwards has no structured form and runs in the program counter loop",
@@ -1579,95 +1576,19 @@ REX_TEST_CASE("A host input of an integer type is read as float bits", "[gpu][sh
   CHECK_HAS(emitted.text, "r1.xyzw = asfloat(iNormal0);");
 }
 
-REX_TEST_CASE("A shader reports the specialization bits of the vertex inputs it reads",
-              "[gpu][shader][hlsl]") {
-  Fixture fixture;
-  fixture.elements = {{ShaderUsage::kPosition, 0, 1}, {ShaderUsage::kTexCoord, 1, 1}};
-  VtxFetchFields position;
-  position.destination = 1;
-  Program program;
-  program.Add(Exec(0, 1, Sequence({true}), true));
-  program.AddBody(position);
-
-  ShaderBindingLayout layout = MakeReferenceLayout();
-  layout.trim_output = false;
-  for (auto& input : layout.vertex_inputs) {
-    if (input.usage == ShaderUsage::kPosition) {
-      input.spec_mask = 0x10;
-    }
-    if (input.usage == ShaderUsage::kTexCoord) {
-      input.spec_mask = 0x40;
-    }
-  }
-  HlslShaderTranslator::RuleReport report;
-  const Emitted emitted = EmitWith(program, fixture, layout, &report);
-  REQUIRE(emitted.ok);
-  // Only the input the shader fetches counts.
-  CHECK(report.spec_mask == 0x10);
-
-  // An input with no bits adds none.
-  ShaderBindingLayout reference = MakeReferenceLayout();
-  reference.trim_output = false;
-  const Emitted plain = EmitWith(program, fixture, reference, &report);
-  REQUIRE(plain.ok);
-  CHECK(report.spec_mask == 0);
-}
-
-REX_TEST_CASE("A shader override carries its own specialization bits", "[gpu][shader][hlsl]") {
-  Fixture fixture;
-  fixture.elements = {{ShaderUsage::kPosition, 0, 1}};
-  VtxFetchFields fetch;
-  fetch.destination = 1;
-  Program program;
-  program.Add(Exec(0, 1, Sequence({true}), true));
-  program.AddBody(fetch);
-
-  fixture.microcode = program.Words();
-  const Built built = Build(fixture);
-  auto container = rex::xenos::ShaderContainer::Parse(built.bytes);
-  REQUIRE(container.has_value());
-
-  ShaderBindingLayout layout = MakeReferenceLayout();
-  rex::xenos::VertexInputOverride override_entry;
-  override_entry.shader_hash = container->GetHash();
-  rex::xenos::VertexInputBinding input;
-  input.usage = ShaderUsage::kPosition;
-  input.usage_index = 0;
-  input.type = "uint4";
-  input.location = 21;
-  input.spec_mask = 0x4;
-  override_entry.inputs.push_back(input);
-  layout.vertex_input_overrides.push_back(override_entry);
-  layout.trim_output = false;
-
-  HlslShaderTranslator::RuleReport report;
-  const Emitted emitted = EmitWith(program, fixture, layout, &report);
-  REQUIRE(emitted.ok);
-  CHECK(report.spec_mask == 0x4);
-}
-
-REX_TEST_CASE("A pixel shader with the alpha test reports the alpha test bit",
-              "[gpu][shader][hlsl]") {
+REX_TEST_CASE(
+    "The alpha test is added to a pixel shader that writes color 0 and to no other shader",
+    "[gpu][shader][hlsl]") {
   Alu colour = VectorOp(AluVectorOpcode::kAdd, 0);
   colour.export_data = true;
-  ShaderBindingLayout layout = MakeReferenceLayout();
-  layout.alpha_test_spec_mask = 0x20;
-
-  HlslShaderTranslator::RuleReport report;
-  const Emitted with_test = EmitWith(One(colour), Pixel(), layout, &report);
+  const Emitted with_test = Emit(One(colour), Pixel());
   REQUIRE(with_test.ok);
-  CHECK(report.spec_mask == 0x20);
+  CHECK_HAS(with_test.text, "rexAlphaTest(oC0.w);");
+  CHECK_LACKS(with_test.text, "g_SpecConstants");
 
-  layout.alpha_test = false;
-  const Emitted without_test = EmitWith(One(colour), Pixel(), layout, &report);
-  REQUIRE(without_test.ok);
-  CHECK(report.spec_mask == 0);
-
-  // A vertex shader never has the alpha test.
-  layout.alpha_test = true;
-  const Emitted vertex = EmitWith(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout, &report);
+  const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)));
   REQUIRE(vertex.ok);
-  CHECK(report.spec_mask == 0);
+  CHECK_LACKS(vertex.text, "rexAlphaTest");
 }
 
 REX_TEST_CASE("A vertex fetch with no vertex element is refused", "[gpu][shader][hlsl]") {
@@ -1799,7 +1720,6 @@ REX_TEST_CASE("A pixel shader writes the colour outputs of its output mask and t
   CHECK_HAS(emitted.text, "out float oDepth : SV_Depth");
   CHECK_HAS(emitted.text, "oC0.xyzw = v;");
   CHECK_HAS(emitted.text, "oDepth = v.x;");
-  CHECK_HAS(emitted.text, "[branch] if (g_SpecConstants() & 0x2)");
   CHECK_HAS(emitted.text, "rexAlphaTest(oC0.w);");
 }
 
@@ -1823,7 +1743,7 @@ REX_TEST_CASE("The layout can turn the alpha test off", "[gpu][shader][hlsl]") {
   layout.alpha_test = false;
   const Emitted emitted = Emit(One(colour), Pixel(), layout);
   REQUIRE(emitted.ok);
-  CHECK_LACKS(emitted.text, "clip(");
+  CHECK_LACKS(emitted.text, "rexAlphaTest");
 }
 
 REX_TEST_CASE("A vertex shader exports the position and the interpolators", "[gpu][shader][hlsl]") {

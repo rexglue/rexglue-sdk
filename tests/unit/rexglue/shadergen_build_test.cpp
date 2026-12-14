@@ -150,51 +150,26 @@ vertex_arguments = ["-fvk-invert-y"]
   const std::vector<fs::path> directories = {"first", "second"};
 
   const auto dxil_vertex = rexglue::cli::MakeCompileArguments(
-      *layout, ShaderTarget::kDXIL, ShaderContainerType::kVertex, 0, directories);
+      *layout, ShaderTarget::kDXIL, ShaderContainerType::kVertex, directories);
   CHECK(dxil_vertex == std::vector<std::string>{"-E", "main", "-T", "vs_6_0", "-I", "first", "-I",
                                                 "second", "-HV", "2021", "-Zi"});
   CHECK_FALSE(Has(dxil_vertex, "-spirv"));
 
   const auto dxil_pixel = rexglue::cli::MakeCompileArguments(
-      *layout, ShaderTarget::kDXIL, ShaderContainerType::kPixel, 0, directories);
+      *layout, ShaderTarget::kDXIL, ShaderContainerType::kPixel, directories);
   CHECK(Has(dxil_pixel, "-Qstrip_reflect"));
   CHECK_FALSE(Has(dxil_pixel, "-Zi"));
   CHECK(Has(dxil_pixel, "ps_6_0"));
 
   const auto spirv_vertex = rexglue::cli::MakeCompileArguments(
-      *layout, ShaderTarget::kSPIRV, ShaderContainerType::kVertex, 0, directories);
+      *layout, ShaderTarget::kSPIRV, ShaderContainerType::kVertex, directories);
   CHECK(spirv_vertex == std::vector<std::string>{"-E", "main", "-T", "vs_6_0", "-I", "first", "-I",
                                                  "second", "-spirv", "-fvk-use-dx-layout",
                                                  "-fvk-invert-y"});
   const auto spirv_pixel = rexglue::cli::MakeCompileArguments(
-      *layout, ShaderTarget::kSPIRV, ShaderContainerType::kPixel, 0, directories);
+      *layout, ShaderTarget::kSPIRV, ShaderContainerType::kPixel, directories);
   CHECK_FALSE(Has(spirv_pixel, "-fvk-invert-y"));
   CHECK(Has(spirv_pixel, "-spirv"));
-}
-
-REX_TEST_CASE("A shader that reads specialization bits gets the variant profile for DXIL only",
-              "[rexglue][shadergen]") {
-  auto layout = rexglue::cli::ParseShaderBindingLayout("variant_profile = \"lib_6_3\"\n");
-  REQUIRE(layout);
-  const std::vector<fs::path> directories = {"first"};
-
-  const auto variant = rexglue::cli::MakeCompileArguments(
-      *layout, ShaderTarget::kDXIL, ShaderContainerType::kPixel, 2, directories);
-  CHECK(variant == std::vector<std::string>{"-T", "lib_6_3", "-I", "first"});
-
-  const auto plain = rexglue::cli::MakeCompileArguments(
-      *layout, ShaderTarget::kDXIL, ShaderContainerType::kPixel, 0, directories);
-  CHECK(plain == std::vector<std::string>{"-E", "main", "-T", "ps_6_0", "-I", "first"});
-
-  const auto spirv = rexglue::cli::MakeCompileArguments(
-      *layout, ShaderTarget::kSPIRV, ShaderContainerType::kPixel, 2, directories);
-  CHECK(spirv == std::vector<std::string>{"-E", "main", "-T", "ps_6_0", "-I", "first", "-spirv"});
-
-  auto none = rexglue::cli::ParseShaderBindingLayout("");
-  REQUIRE(none);
-  const auto unset = rexglue::cli::MakeCompileArguments(
-      *none, ShaderTarget::kDXIL, ShaderContainerType::kPixel, 2, directories);
-  CHECK(Has(unset, "ps_6_0"));
 }
 
 REX_TEST_CASE("The targets are read once each in a fixed order", "[rexglue][shadergen]") {
@@ -558,8 +533,8 @@ std::string MakePixelFixture() {
 }  // namespace
 
 REX_TEST_CASE(
-    "A translated vertex shader compiles to DXIL, both stages compile to valid SPIR-V, "
-    "and both read back from the cache",
+    "A translated vertex shader and pixel shader compile to DXIL and valid SPIR-V and read back "
+    "from the cache",
     "[rexglue][shadergen][dxc]") {
   DxcRun run;
   rex::test::WriteText(run.folder.path / rex::xenos::kReferenceShaderHeaderName,
@@ -572,11 +547,10 @@ REX_TEST_CASE(
     const char* name;
     ShaderContainerType type;
     std::string text;
-    bool dxil;
   };
   const Stage stages[] = {
-      {"vertex", ShaderContainerType::kVertex, MakeVertexFixture(), true},
-      {"pixel", ShaderContainerType::kPixel, MakePixelFixture(), false},
+      {"vertex", ShaderContainerType::kVertex, MakeVertexFixture()},
+      {"pixel", ShaderContainerType::kPixel, MakePixelFixture()},
   };
   CHECK(Mentions(stages[0].text, "float4 g_Matrix[4] : packoffset(c10);"));
   CHECK(Mentions(stages[0].text, "g_Matrix[min((uint)(INDEX), 245u)]"));
@@ -597,20 +571,18 @@ REX_TEST_CASE(
     INFO(stage.name);
     INFO(stage.text);
     rexglue::cli::CompiledShader shader;
-    if (stage.dxil) {
-      const std::string dxil_name = std::string(stage.name) + "_dxil";
-      const rexglue::cli::DxcOutput dxil =
-          run.Compile(stage.text,
-                      rexglue::cli::MakeCompileArguments(layout, ShaderTarget::kDXIL, stage.type, 0,
-                                                         {run.folder.path}),
-                      dxil_name.c_str());
-      INFO(dxil.diagnostics);
-      REQUIRE(dxil.ok);
-      shader.dxil = dxil.object;
-    }
+    const std::string dxil_name = std::string(stage.name) + "_dxil";
+    const rexglue::cli::DxcOutput dxil =
+        run.Compile(stage.text,
+                    rexglue::cli::MakeCompileArguments(layout, ShaderTarget::kDXIL, stage.type,
+                                                       {run.folder.path}),
+                    dxil_name.c_str());
+    INFO(dxil.diagnostics);
+    REQUIRE(dxil.ok);
+    shader.dxil = dxil.object;
     const rexglue::cli::DxcOutput spirv =
         run.Compile(stage.text,
-                    rexglue::cli::MakeCompileArguments(layout, ShaderTarget::kSPIRV, stage.type, 0,
+                    rexglue::cli::MakeCompileArguments(layout, ShaderTarget::kSPIRV, stage.type,
                                                        {run.folder.path}),
                     stage.name);
     INFO(spirv.diagnostics);

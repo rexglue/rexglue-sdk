@@ -89,8 +89,6 @@ const SubKeys& GetVertexInputKeys() {
       {"wrapper",
        "An expression that turns the input into a float4, or empty for a plain read.",
        {"value", "index"}},
-      {"spec_mask",
-       "The specialization mask bits a shader reads when it reads this input, or 0 for none."},
   };
   return kKeys;
 }
@@ -426,7 +424,6 @@ Result<void> ReadVertexInput(const toml::table& table, const std::string& contex
   REX_TRY_VOID(ReadString(table, "wrapper", context, input.wrapper));
   REX_TRY_VOID(CheckPlaceholders(input.wrapper, context, "wrapper",
                                  FindSubKey(GetVertexInputKeys(), "wrapper").placeholders));
-  REX_TRY_VOID(ReadU32(table, "spec_mask", context, input.spec_mask));
   return {};
 }
 
@@ -913,9 +910,6 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
         "bool_macro",
         "The macro that tests a bool constant by its index in the unified file of 256 bools.",
         &ShaderBindingLayout::bool_macro));
-    list.push_back(StringKey("spec_constants_function",
-                             "The function that returns the specialization constant mask.",
-                             &ShaderBindingLayout::spec_constants_function));
     list.push_back(StringKey("loop_constant_expression",
                              "The int4 expression for a loop constant the shader does not define "
                              "as a literal. Empty refuses such a shader.",
@@ -925,9 +919,6 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
         "Adds the alpha test at the end of a pixel shader, as a call of rexAlphaTest with the "
         "alpha of the first color output.",
         &ShaderBindingLayout::alpha_test));
-    list.push_back(U32Key("alpha_test_spec_mask",
-                          "The specialization mask bit that turns the alpha test on.",
-                          &ShaderBindingLayout::alpha_test_spec_mask));
     list.push_back(BoolKey(
         "half_pixel_offset",
         "Adds the half pixel offset at the end of a vertex shader. The offset reads the shared "
@@ -958,12 +949,6 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
                              &ShaderBindingLayout::vertex_profile));
     list.push_back(StringKey("pixel_profile", "The DXC profile of a pixel shader.",
                              &ShaderBindingLayout::pixel_profile));
-    list.push_back(StringKey("variant_profile",
-                             "The DXIL profile of a shader that reads specialization bits, a "
-                             "library profile such as lib_6_3 for a project that links the "
-                             "variants itself. Empty compiles every shader with its stage "
-                             "profile.",
-                             &ShaderBindingLayout::variant_profile));
 
     list.push_back(ConstantBlockKey("vertex_constants", "The float constants of the vertex stage.",
                                     &ShaderBindingLayout::vertex_constants));
@@ -982,11 +967,10 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
       AddComment(out, comment);
       bool first = true;
       for (const VertexInputBinding& input : reference.vertex_inputs) {
-        AddEntry(
-            out, "[[vertex_input]]", GetVertexInputKeys(),
-            {Quote(UsageStem(input.usage)), std::to_string(input.usage_index), Quote(input.type),
-             std::to_string(input.location), Quote(input.wrapper), std::to_string(input.spec_mask)},
-            first);
+        AddEntry(out, "[[vertex_input]]", GetVertexInputKeys(),
+                 {Quote(UsageStem(input.usage)), std::to_string(input.usage_index),
+                  Quote(input.type), std::to_string(input.location), Quote(input.wrapper)},
+                 first);
         first = false;
         out += '\n';
       }
@@ -1055,8 +1039,7 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
                   {"index", "0"},
                   {"type", Quote("uint4")},
                   {"location", "4"},
-                  {"wrapper", Quote("")},
-                  {"spec_mask", "0"}});
+                  {"wrapper", Quote("")}});
       out += '\n';
     };
     list.push_back(std::move(override_key));

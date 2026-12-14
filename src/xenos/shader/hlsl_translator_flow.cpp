@@ -312,25 +312,12 @@ std::string_view HlslShaderTranslator::GetMissingSharedConstant() const {
   return {};
 }
 
-u32 HlslShaderTranslator::GetSpecMask() const {
-  u32 mask = HasAlphaTest() ? layout_.alpha_test_spec_mask : 0;
-  for (const auto& [key, use] : inputs_used_) {
-    mask |= use.binding->spec_mask;
-  }
-  return mask;
-}
-
 std::vector<std::string> HlslShaderTranslator::GetEpilogue(u32 indent) const {
   const std::string tabs(indent, '\t');
   std::vector<std::string> lines;
   if (is_pixel_) {
     if (HasAlphaTest()) {
-      lines.push_back(tabs + std::format("[branch] if ({}() & 0x{:X})",
-                                         layout_.spec_constants_function,
-                                         layout_.alpha_test_spec_mask));
-      lines.push_back(tabs + "{");
-      lines.push_back(tabs + "\trexAlphaTest(oC0.w);");
-      lines.push_back(tabs + "}");
+      lines.push_back(tabs + "rexAlphaTest(oC0.w);");
     }
   } else {
     if (layout_.half_pixel_offset) {

@@ -75,15 +75,10 @@ rex::Result<std::vector<ShaderTarget>> ParseShaderTargets(const std::vector<std:
 
 std::vector<std::string> MakeCompileArguments(const rex::xenos::ShaderBindingLayout& layout,
                                               ShaderTarget target, ShaderContainerType type,
-                                              u32 spec_mask,
                                               const std::vector<fs::path>& include_directories) {
   const bool vertex = type == ShaderContainerType::kVertex;
-  std::vector<std::string> arguments;
-  if (target == ShaderTarget::kDXIL && spec_mask != 0 && !layout.variant_profile.empty()) {
-    arguments = {"-T", layout.variant_profile};
-  } else {
-    arguments = {"-E", "main", "-T", vertex ? layout.vertex_profile : layout.pixel_profile};
-  }
+  std::vector<std::string> arguments = {"-E", "main", "-T",
+                                        vertex ? layout.vertex_profile : layout.pixel_profile};
   for (const fs::path& directory : include_directories) {
     arguments.push_back("-I");
     arguments.push_back(PathToUTF8(directory));
@@ -238,8 +233,8 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
       const BuildShader& shader = input.shaders[job.shader];
       DxcRequest request;
       request.source = source_folder / (shader.name + ".hlsl");
-      request.arguments = MakeCompileArguments(input.layout, job.target, shader.type,
-                                               shader.spec_mask, input.include_directories);
+      request.arguments =
+          MakeCompileArguments(input.layout, job.target, shader.type, input.include_directories);
       request.arguments.push_back("-I");
       request.arguments.push_back(PathToUTF8(header_folder));
       const std::string stem = std::format("{}.{}", shader.name, GetShaderTargetName(job.target));
@@ -305,7 +300,6 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
     CompiledShader compiled;
     compiled.hash = input.shaders[shader_index].hash;
     compiled.type = input.shaders[shader_index].type;
-    compiled.spec_mask = input.shaders[shader_index].spec_mask;
     for (size_t i = 0; i < jobs.size(); ++i) {
       if (jobs[i].shader != shader_index) {
         continue;

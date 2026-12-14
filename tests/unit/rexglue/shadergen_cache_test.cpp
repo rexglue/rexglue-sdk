@@ -81,12 +81,11 @@ std::vector<u8> MakeNamedModule(u32 variant, u32 count) {
   return ToBytes(words);
 }
 
-CompiledShader MakeShader(rex::u64 hash, ShaderContainerType type, u32 mask, std::vector<u8> dxil,
+CompiledShader MakeShader(rex::u64 hash, ShaderContainerType type, std::vector<u8> dxil,
                           std::vector<u8> spirv) {
   CompiledShader shader;
   shader.hash = hash;
   shader.type = type;
-  shader.spec_mask = mask;
   shader.dxil = std::move(dxil);
   shader.spirv = std::move(spirv);
   return shader;
@@ -94,11 +93,11 @@ CompiledShader MakeShader(rex::u64 hash, ShaderContainerType type, u32 mask, std
 
 std::vector<CompiledShader> MakeShaders() {
   return {
-      MakeShader(0x30, ShaderContainerType::kPixel, 0x2, {1, 2, 3, 4, 5, 6},
+      MakeShader(0x30, ShaderContainerType::kPixel, {1, 2, 3, 4, 5, 6},
                  MakeModule(3, {kCapabilityShader})),
-      MakeShader(0x10, ShaderContainerType::kVertex, 0, {0xAA, 0xBB, 0xCC, 0xDD},
+      MakeShader(0x10, ShaderContainerType::kVertex, {0xAA, 0xBB, 0xCC, 0xDD},
                  MakeModule(1, {kCapabilityShader})),
-      MakeShader(0x20, ShaderContainerType::kPixel, 0x6, {0x11},
+      MakeShader(0x20, ShaderContainerType::kPixel, {0x11},
                  MakeModule(2, {kCapabilityShader, kCapabilityGeometry})),
   };
 }
@@ -201,13 +200,13 @@ REX_TEST_CASE("The cache sorts the entries by hash and aligns the decoded object
   const u32 module_30 = static_cast<u32>(MakeModule(3, {kCapabilityShader}).size());
 
   // The DXIL objects are 4, 1 and 6 bytes in hash order, each starting at a multiple of 4.
-  CHECK(Mentions(text, std::format("{{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0x0, 0, "
+  CHECK(Mentions(text, std::format("{{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0, "
                                    "4, 0, {}}},",
                                    module_10)));
-  CHECK(Mentions(text, std::format("{{0x0000000000000020, rex::xenos::ShaderType::kPixel, 0x6, 4, "
+  CHECK(Mentions(text, std::format("{{0x0000000000000020, rex::xenos::ShaderType::kPixel, 4, "
                                    "1, {}, {}}},",
                                    module_10, module_20)));
-  CHECK(Mentions(text, std::format("{{0x0000000000000030, rex::xenos::ShaderType::kPixel, 0x2, 8, "
+  CHECK(Mentions(text, std::format("{{0x0000000000000030, rex::xenos::ShaderType::kPixel, 8, "
                                    "6, {}, {}}},",
                                    module_10 + module_20, module_30)));
   CHECK(text.find("0000000000000010") < text.find("0000000000000020"));
@@ -274,8 +273,8 @@ REX_TEST_CASE("A module whose encoding is not a multiple of 4 is padded before t
   }
   REQUIRE_FALSE(odd.empty());
   const std::vector<CompiledShader> shaders = {
-      MakeShader(0x10, ShaderContainerType::kVertex, 0, {1}, odd),
-      MakeShader(0x20, ShaderContainerType::kPixel, 0, {2}, MakeNamedModule(7, 4)),
+      MakeShader(0x10, ShaderContainerType::kVertex, {1}, odd),
+      MakeShader(0x20, ShaderContainerType::kPixel, {2}, MakeNamedModule(7, 4)),
   };
   const ShaderCacheFiles files = Render(shaders, Both());
   auto spirv = MakeCache(files).LoadSPIRV();
@@ -288,9 +287,9 @@ REX_TEST_CASE("A module whose encoding is not a multiple of 4 is padded before t
 REX_TEST_CASE("A last DXIL object of size 0 after an unaligned one reads back empty",
               "[rexglue][shadergen][cache]") {
   const std::vector<CompiledShader> shaders = {
-      MakeShader(0x10, ShaderContainerType::kVertex, 0, {1, 2, 3, 4, 5},
+      MakeShader(0x10, ShaderContainerType::kVertex, {1, 2, 3, 4, 5},
                  MakeModule(1, {kCapabilityShader})),
-      MakeShader(0x20, ShaderContainerType::kPixel, 0, {}, MakeModule(2, {kCapabilityShader})),
+      MakeShader(0x20, ShaderContainerType::kPixel, {}, MakeModule(2, {kCapabilityShader})),
   };
   const ShaderCacheFiles files = Render(shaders, Both());
   REQUIRE(files.entries.size() == 2);
@@ -322,8 +321,8 @@ REX_TEST_CASE("A shader with no SPIR-V module reads back empty from a built SPIR
 REX_TEST_CASE("A target that was not built has an empty file and loads empty",
               "[rexglue][shadergen][cache]") {
   const ShaderCacheFiles files = Render(MakeShaders(), {ShaderTarget::kDXIL});
-  CHECK(Mentions(files.source,
-                 "{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0x0, 0, 4, 0, 0},"));
+  CHECK(
+      Mentions(files.source, "{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0, 4, 0, 0},"));
   CHECK(Mentions(files.source, "constexpr u8 kSPIRV[1] = {0};"));
   CHECK_FALSE(Mentions(files.source, "shader_cache_spirv.bin"));
   CHECK(files.spirv.empty());
@@ -383,7 +382,7 @@ REX_TEST_CASE("A damaged SPIR-V stream is refused with the name of the target",
   const std::vector<u8> encoded = Encode(module);
   const u32 size = static_cast<u32>(module.size());
   const std::vector<ShaderCacheEntry> entries = {
-      {0x10, rex::xenos::ShaderType::kVertex, 0, 0, 0, 0, size}};
+      {0x10, rex::xenos::ShaderType::kVertex, 0, 0, 0, size}};
   const auto load = [&entries](const std::vector<u8>& stream, u32 spirv_size) {
     const std::vector<u8> frame = MakeFrame(stream);
     return ShaderCache(entries, ShaderBlock{}, ShaderBlock{frame, spirv_size}).LoadSPIRV();
@@ -440,7 +439,7 @@ REX_TEST_CASE("A SPIR-V stream that does not match its entries is refused with t
     return ShaderCache(entries, ShaderBlock{}, ShaderBlock{frame, spirv_size}).LoadSPIRV();
   };
   const std::vector<ShaderCacheEntry> single = {
-      {0x10, rex::xenos::ShaderType::kVertex, 0, 0, 0, 0, size}};
+      {0x10, rex::xenos::ShaderType::kVertex, 0, 0, 0, size}};
   REQUIRE(load(single, one, size));
 
   std::vector<u8> oversized = one;
@@ -448,19 +447,19 @@ REX_TEST_CASE("A SPIR-V stream that does not match its entries is refused with t
   CheckRefused(load(single, oversized, size), "SPIR-V", "more than 1 modules");
 
   const std::vector<ShaderCacheEntry> two = {
-      {0x10, rex::xenos::ShaderType::kVertex, 0, 0, 0, 0, size},
-      {0x20, rex::xenos::ShaderType::kPixel, 0, 0, 0, size, size}};
+      {0x10, rex::xenos::ShaderType::kVertex, 0, 0, 0, size},
+      {0x20, rex::xenos::ShaderType::kPixel, 0, 0, size, size}};
   CheckRefused(load(two, one, size * 2), "SPIR-V",
                "ends before the module of shader 0000000000000020");
 
   const std::vector<u8> larger = MakeModule(1, {kCapabilityShader, kCapabilityGeometry});
   const std::vector<ShaderCacheEntry> larger_entry = {
-      {0x10, rex::xenos::ShaderType::kVertex, 0, 0, 0, 0, static_cast<u32>(larger.size())}};
+      {0x10, rex::xenos::ShaderType::kVertex, 0, 0, 0, static_cast<u32>(larger.size())}};
   CheckRefused(load(larger_entry, one, static_cast<u32>(larger.size())), "SPIR-V",
                std::format("has a module of {} bytes for shader 0000000000000010", size).c_str());
 
   const std::vector<ShaderCacheEntry> past_size = {
-      {0x10, rex::xenos::ShaderType::kVertex, 0, 0, 0, 4, size}};
+      {0x10, rex::xenos::ShaderType::kVertex, 0, 0, 4, size}};
   CheckRefused(load(past_size, one, size), "SPIR-V",
                std::format("its entries end at {}", size + 4).c_str());
 }
@@ -535,8 +534,8 @@ REX_TEST_CASE("Near identical modules compress below the sum of their sizes",
   std::vector<CompiledShader> shaders;
   size_t total = 0;
   for (u32 i = 0; i < 20; ++i) {
-    shaders.push_back(MakeShader(0x100 + i, ShaderContainerType::kPixel, 0, {1, 2, 3, 4},
-                                 MakeNamedModule(i, 24)));
+    shaders.push_back(
+        MakeShader(0x100 + i, ShaderContainerType::kPixel, {1, 2, 3, 4}, MakeNamedModule(i, 24)));
     total += shaders.back().spirv.size();
   }
   const ShaderCacheFiles files = Render(shaders, {ShaderTarget::kSPIRV});
@@ -565,16 +564,16 @@ REX_TEST_CASE("Two threads load the same target into two objects", "[rexglue][sh
 
 REX_TEST_CASE("The cache view finds a shader by hash", "[rexglue][shadergen][cache]") {
   static constexpr ShaderCacheEntry kEntries[] = {
-      {0x10, rex::xenos::ShaderType::kVertex, 0, 0, 4, 0, 4},
-      {0x20, rex::xenos::ShaderType::kPixel, 6, 4, 1, 4, 4},
-      {0x40, rex::xenos::ShaderType::kPixel, 0, 0, 0, 0, 0},
+      {0x10, rex::xenos::ShaderType::kVertex, 0, 4, 0, 4},
+      {0x20, rex::xenos::ShaderType::kPixel, 4, 1, 4, 4},
+      {0x40, rex::xenos::ShaderType::kPixel, 0, 0, 0, 0},
   };
   static constexpr ShaderCache kCache(kEntries, ShaderBlock{}, ShaderBlock{});
 
   CHECK(kCache.GetEntries().size() == 3);
   const ShaderCacheEntry* found = kCache.FindEntry(0x20);
   REQUIRE(found != nullptr);
-  CHECK(found->spec_mask == 6);
+  CHECK(found->dxil_size == 1);
   CHECK(kCache.FindEntry(0x10) == &kEntries[0]);
   CHECK(kCache.FindEntry(0x40) == &kEntries[2]);
   CHECK(kCache.FindEntry(0x05) == nullptr);

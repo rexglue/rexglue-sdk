@@ -47,7 +47,6 @@ header = "title.hlsli"
 exact_arithmetic = true
 trim_output = false
 alpha_test = false
-alpha_test_spec_mask = 8
 loop_constant_expression = "g_Loops[{index}]"
 descriptor_table_bytes = 32
 
@@ -61,7 +60,6 @@ cbuffer_register = "b3, space1"
   CHECK(layout->exact_arithmetic);
   CHECK_FALSE(layout->trim_output);
   CHECK_FALSE(layout->alpha_test);
-  CHECK(layout->alpha_test_spec_mask == 8);
   CHECK(layout->loop_constant_expression == "g_Loops[{index}]");
   CHECK(layout->descriptor_table_bytes == 32);
   CHECK(layout->vertex_constants.push_member == "VertexBlock");
@@ -113,7 +111,6 @@ index = 2
 type = "uint4"
 location = 9
 wrapper = "unpack({value}, {index})"
-spec_mask = 0x24
 
 [[vertex_input]]
 usage = "Position"
@@ -126,20 +123,8 @@ location = 0
   CHECK(layout->vertex_inputs[0].type == "uint4");
   CHECK(layout->vertex_inputs[0].location == 9);
   CHECK(layout->vertex_inputs[0].wrapper == "unpack({value}, {index})");
-  CHECK(layout->vertex_inputs[0].spec_mask == 0x24);
   CHECK(layout->vertex_inputs[1].usage == ShaderUsage::kPosition);
   CHECK(layout->vertex_inputs[1].type == "float4");
-  CHECK(layout->vertex_inputs[1].spec_mask == 0);
-}
-
-REX_TEST_CASE("The variant profile is empty unless the file sets it", "[rexglue][shadergen]") {
-  auto none = rexglue::cli::ParseShaderBindingLayout("");
-  REQUIRE(none);
-  CHECK(none->variant_profile.empty());
-
-  auto set = rexglue::cli::ParseShaderBindingLayout("variant_profile = \"lib_6_3\"\n");
-  REQUIRE(set);
-  CHECK(set->variant_profile == "lib_6_3");
 }
 
 REX_TEST_CASE("A shader override in the file wins for its hash only", "[rexglue][shadergen]") {

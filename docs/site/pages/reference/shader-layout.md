@@ -20,10 +20,8 @@ Every key is optional. A key that is missing keeps its reference value, and a ke
 | `exact_arithmetic` | `false` | Selects the console rules for multiply, max, min, reciprocal, reciprocal square root and log. The default emits plain HLSL. With `true` the shaders call `rexMul`, `rexMax`, `rexMin`, `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsqc`, `rexRsqf` and `rexAddress` from the header. |
 | `trim_output` | `true` | Leaves out registers and components nothing reads, constants nothing uses and the temporaries of an instruction that writes one value. The shader computes the same values. `false` emits every instruction as the hardware executes it, for comparing outputs. |
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index in the unified file of 256 bools. Vertex bools are 0 to 127 and pixel bools 128 to 255. |
-| `spec_constants_function` | `g_SpecConstants` | The function that returns the specialization constant mask. |
 | `loop_constant_expression` | empty | The `int4` expression for a loop constant the shader does not define as a literal. `{index}` is replaced by the register index. When empty, a shader that reads such a loop constant is refused. |
 | `alpha_test` | `true` | Adds the [alpha test](#alpha-test) at the end of a pixel shader that writes the first color output. |
-| `alpha_test_spec_mask` | `2` | The specialization mask bit that turns the alpha test on. |
 | `half_pixel_offset` | `true` | Adds the half pixel offset at the end of a vertex shader. The offset reads `g_HalfPixelOffset` from the [shared constants](#shared-constants). |
 | `pixel_position_expression` | see the reference header | The `float4` expression for the register the shader header names for the pixel position. `iPos` and `iFace` are the position and front face inputs. |
 | `shared_push_member`, `shared_block_name`, `shared_cbuffer_register` | `SharedConstants`, `SharedConstants`, `b2, space4` | Where the constants shared by both stages live, which is the push constant member on Vulkan and the block name and register on Direct3D 12. |
@@ -140,28 +138,6 @@ vertex_arguments = ["-fvk-invert-y"]
 
 The command fixes only these arguments. They are `-E main`, the profile with `-T`, one `-I` for each include directory, and `-spirv` for the SPIR-V target. Everything else comes from the lists, in the order of the file.
 
-## Specialization Mask
-
-A project specializes a shader at run time with a mask of bits, which the emitted code reads through `spec_constants_function`. The translator reports which bits one shader reads, as the union of two sources:
-
-- The alpha test bit, `alpha_test_spec_mask`, when a pixel shader ends with the alpha test.
-- The `spec_mask` of every vertex input the shader fetches. The key is part of a `[[vertex_input]]` entry and of the entries of a per shader override, and it defaults to 0.
-
-`shadergen info` prints the mask of each shader, and the summary of `shadergen build` prints it with the hash.
-
-| Key | Default | Meaning |
-|---|---|---|
-| `variant_profile` | empty | The DXIL profile of a shader whose mask is not zero, for a project that builds those shaders as library variants and links them itself, for example `lib_6_3`. The shader is compiled without `-E`, because a library profile has no entry point. Empty compiles every shader with the profile of its stage. SPIR-V is not affected. |
-
-```toml
-variant_profile = "lib_6_3"
-
-[[vertex_input]]
-usage = "Position"
-location = 0
-spec_mask = 0x10
-```
-
 ## Vertex Inputs
 
 A compiled vertex shader names its vertex elements by usage and usage index. The layout maps each pair to a host type and an input location. The table is for the whole title.
@@ -188,7 +164,6 @@ wrapper = "unpackHalf({value})"
 | `type` | `float4` | The HLSL type of the input. An input of an integer type is read with `asfloat` when `wrapper` is empty. |
 | `location` | `0` | The input location. |
 | `wrapper` | empty | An expression that turns the input into a `float4`. `{value}` is the input and `{index}` the usage index. |
-| `spec_mask` | `0` | The specialization mask bits a shader reads when it fetches this input. See [Specialization Mask](#specialization-mask). |
 
 A table in the file replaces the whole reference table. A shader that fetches an element the table lacks is refused.
 
@@ -364,9 +339,8 @@ The names a rule needs come from `shadergen info`. For every shader it prints th
 
 The emitted files rely on these names, and the reference header defines all of them:
 
-- `REX_FLT_MAX`, `SPEC_CONSTANT_ALPHA_TEST` and `REX_MAX_CUBE_MAP_DIRECTIONS`.
-- For Vulkan, `g_PushConstants` with one 64 bit address member for each push member, declared before the header includes `shared_constants.hlsli`, and the specialization constant `g_SpecConstants`.
-- For Direct3D 12, the function `g_SpecConstants()`.
+- `REX_FLT_MAX` and `REX_MAX_CUBE_MAP_DIRECTIONS`.
+- For Vulkan, `g_PushConstants` with one 64 bit address member for each push member, declared before the header includes `shared_constants.hlsli`.
 - The values of the [shared constants](#shared-constants), through `shared_constants.hlsli`. A project header that replaces the reference header includes that file itself.
 - `g_Booleans(word)` and the macro named by `bool_macro`, `BOOL_BIT` in the reference header.
 - `rexAlphaTest(alpha)`, which runs the [alpha test](#alpha-test).

@@ -115,8 +115,6 @@ struct VertexInputBinding {
    * replaced by the input and "{index}" by the usage index. The wrapper returns a float4.
    */
   std::string wrapper;
-  /** The specialization mask bits a shader reads when it reads this input. */
-  u32 spec_mask = 0;
 
   bool operator==(const VertexInputBinding&) const = default;
 };
@@ -265,8 +263,6 @@ struct ShaderBindingLayout {
 
   /** The macro that tests a bool constant by its index in the file of 256 bools. */
   std::string bool_macro = "BOOL_BIT";
-  /** The function that returns the specialization constant mask. */
-  std::string spec_constants_function = "g_SpecConstants";
   /**
    * The expression for the loop constant with an index that the shader does not define as a
    * literal, as an int4 expression. The text "{index}" is replaced by the register index. Empty
@@ -279,8 +275,6 @@ struct ShaderBindingLayout {
    * of the first color output.
    */
   bool alpha_test = true;
-  /** The specialization constant mask that turns the alpha test on. */
-  u32 alpha_test_spec_mask = 1u << 1;
 
   /**
    * Adds the half pixel offset at the end of a vertex shader. The offset reads the shared constant
@@ -319,11 +313,6 @@ struct ShaderBindingLayout {
   std::string vertex_profile = "vs_6_0";
   /** The DXC profile of a pixel shader. */
   std::string pixel_profile = "ps_6_0";
-  /**
-   * The DXIL profile of a shader whose specialization mask is not zero, or empty for the profile of
-   * its stage. SPIR-V is not affected.
-   */
-  std::string variant_profile;
   /** The arguments of the DXIL compile. */
   CompileArguments dxil;
   /** The arguments of the SPIR-V compile, which the tool starts with -spirv. */
