@@ -910,6 +910,14 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
     return GetEntryRegisterComponents(entry_rounding_sensitive_registers_, reg);
   }
   /**
+   * Returns the components of the temporary register whose values on entry may reach the address
+   * of a vertex fetch, such as an interpolant a pixel shader selects the vertex to fetch with.
+   * Pixel shaders only.
+   */
+  u32 GetEntryVertexFetchAddressComponents(u32 reg) const {
+    return GetEntryRegisterComponents(entry_vertex_fetch_address_registers_, reg);
+  }
+  /**
    * Returns the coordinate axes, bit 0 for X and bit 1 for Y, of the 2D texture fetch at the
    * address that may be calculated only from the X and Y of the temporary register on entry, such
    * as the PsParamGen position, and from nothing else varying between pixels, like interpolants or
@@ -1013,6 +1021,8 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   std::vector<u8> alu_rounding_sensitive_results_;
   /** 4 bits per register, see GetEntryRoundingSensitiveComponents. */
   u64 entry_rounding_sensitive_registers_[xenos::kMaxShaderTempRegisters / 16] = {};
+  /** 4 bits per register, see GetEntryVertexFetchAddressComponents. */
+  u64 entry_vertex_fetch_address_registers_[xenos::kMaxShaderTempRegisters / 16] = {};
   /**
    * Per instruction address, the values on entry that may reach the X (bits 0:31) and the Y (bits
    * 32:63) coordinates of a 2D texture fetch there: bit r for the X or Y of temporary register r

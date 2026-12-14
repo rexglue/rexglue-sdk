@@ -191,4 +191,36 @@ REX_TEST_CASE("2D fetch coordinates from only the X and Y of a pixel shader inpu
   }
 }
 
+REX_TEST_CASE("Pixel shader inputs that reach a vertex fetch address are found", "[gpu]") {
+  // mul r2.x, r0.x, c0 then floor r3.x, r2.x indexes a vertex fetch, and frc r4, r1 is exported.
+  const AnalyzedPixelShader analyzed(corpus::AssembleExecs({
+      corpus::Alu(Vector::kMul, 2, false, 0b0001, {0, true}, {0, false}, {0, true}),
+      corpus::Alu(Vector::kFloor, 3, false, 0b0001, {2, true}, {2, true}, {0, true}),
+      corpus::VertexFetchPosition(5, 3),
+      corpus::Alu(Vector::kFrc, 4, false, 0b1111, {1, true}, {1, true}, {0, true}),
+      corpus::Alu(Vector::kAdd, 5, false, 0b1111, {5, true}, {4, true}, {0, true}),
+      corpus::Export(kColor0, 5),
+  }));
+  CHECK(analyzed.shader.GetEntryVertexFetchAddressComponents(0) == 0b0001);
+  CHECK(analyzed.shader.GetEntryRoundingSensitiveComponents(0) == 0b0001);
+  // The frc is rounding-sensitive, but reaches no vertex fetch.
+  CHECK(analyzed.shader.GetEntryVertexFetchAddressComponents(1) == 0);
+  CHECK(analyzed.shader.GetEntryRoundingSensitiveComponents(1) == 0b1111);
+}
+
+REX_TEST_CASE(
+    "Pixel shader inputs that reach a0 or memory export data are not vertex fetch "
+    "addresses",
+    "[gpu]") {
+  const AnalyzedPixelShader analyzed(corpus::AssembleExecs({
+      corpus::Alu(Vector::kMaxA, 2, false, 0, {1, true}, {1, true}, {0, true}),
+      corpus::Alu(Vector::kMax, kExportData0, true, 0b1111, {0, true}, {0, true}, {0, true}),
+      corpus::Export(kColor0, 3),
+  }));
+  CHECK(analyzed.shader.GetEntryRoundingSensitiveComponents(1) == 0b1000);
+  CHECK(analyzed.shader.GetEntryRoundingSensitiveComponents(0) == 0b1111);
+  CHECK(analyzed.shader.GetEntryVertexFetchAddressComponents(1) == 0);
+  CHECK(analyzed.shader.GetEntryVertexFetchAddressComponents(0) == 0);
+}
+
 }  // namespace

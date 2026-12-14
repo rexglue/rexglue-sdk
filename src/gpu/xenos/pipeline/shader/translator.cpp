@@ -362,8 +362,9 @@ struct RoundingSensitiveValues {
     }
   }
 
-  // Components of an ALU result that may reach a rounding-sensitive use.
-  u32 GetResultComponents(const InstructionResult& result) const {
+  // Components of an ALU result that may reach a rounding-sensitive use, or only a vertex fetch
+  // address.
+  u32 GetResultComponents(const InstructionResult& result, bool vertex_fetch_addresses_only) const {
     const u32 components = result.GetUsedResultComponents();
     switch (result.storage_target) {
       case InstructionStorageTarget::kRegister:
@@ -373,11 +374,11 @@ struct RoundingSensitiveValues {
             components);
       case InstructionStorageTarget::kExportAddress:
       case InstructionStorageTarget::kExportData:
-        return components;
+        return vertex_fetch_addresses_only ? 0 : components;
       case InstructionStorageTarget::kPosition:
         // Z and W are clipped exactly at the near and far planes, so geometry on a plane must not
         // round past it.
-        return components & 0b1100;
+        return vertex_fetch_addresses_only ? 0 : components & 0b1100;
       default:
         return 0;
     }
@@ -407,10 +408,11 @@ struct RoundingSensitiveValues {
 
 /**
  * Goes back over an instruction from the values that may reach a rounding-sensitive use after it,
- * and marks its ALU operations whose results may reach one.
+ * or only a vertex fetch address, and marks its ALU operations whose results may reach one.
  */
 void GatherInstructionRoundingSensitivity(const u32* op_ptr, bool is_fetch,
                                           xenos::ShaderType shader_type,
+                                          bool vertex_fetch_addresses_only,
                                           RoundingSensitiveValues& values, u8& alu_results) {
   if (is_fetch) {
     const auto& op = *reinterpret_cast<const FetchInstruction*>(op_ptr);
@@ -436,40 +438,46 @@ void GatherInstructionRoundingSensitivity(const u32* op_ptr, bool is_fetch,
   ParsedALUInstruction instr;
   ParseAluInstruction(*reinterpret_cast<const AluInstruction*>(op_ptr), shader_type, instr);
 
-  const u32 vector_sensitive = values.GetResultComponents(instr.vector_and_constant_result);
+  const u32 vector_sensitive =
+      values.GetResultComponents(instr.vector_and_constant_result, vertex_fetch_addresses_only);
   // Result components whose operands are needed, also for the operation's own rounding-sensitive
   // use of them.
   u32 vector_operands_used_for = vector_sensitive;
   bool vector_operands_used = vector_sensitive != 0;
-  switch (instr.vector_opcode) {
-    case AluVectorOpcode::kFrc:
-    case AluVectorOpcode::kTrunc:
-    case AluVectorOpcode::kFloor:
-      vector_operands_used_for |= instr.vector_and_constant_result.GetUsedResultComponents();
-      vector_operands_used = vector_operands_used_for != 0;
-      break;
-    case AluVectorOpcode::kMaxA:
-      // a0 is set from W of the first operand.
-      vector_operands_used = true;
-      break;
-    default:
-      break;
+  if (!vertex_fetch_addresses_only) {
+    switch (instr.vector_opcode) {
+      case AluVectorOpcode::kFrc:
+      case AluVectorOpcode::kTrunc:
+      case AluVectorOpcode::kFloor:
+        vector_operands_used_for |= instr.vector_and_constant_result.GetUsedResultComponents();
+        vector_operands_used = vector_operands_used_for != 0;
+        break;
+      case AluVectorOpcode::kMaxA:
+        // a0 is set from W of the first operand.
+        vector_operands_used = true;
+        break;
+      default:
+        break;
+    }
   }
 
   // Retaining also passes the previous scalar result on.
   const bool scalar_sensitive =
-      values.GetResultComponents(instr.scalar_result) != 0 || values.previous_scalar;
+      values.GetResultComponents(instr.scalar_result, vertex_fetch_addresses_only) != 0 ||
+      values.previous_scalar;
   bool scalar_operands_used = scalar_sensitive;
-  switch (instr.scalar_opcode) {
-    case AluScalarOpcode::kMaxAs:
-    case AluScalarOpcode::kMaxAsf:
-    case AluScalarOpcode::kFrcs:
-    case AluScalarOpcode::kTruncs:
-    case AluScalarOpcode::kFloors:
-      scalar_operands_used = true;
-      break;
-    default:
-      break;
+  if (!vertex_fetch_addresses_only) {
+    switch (instr.scalar_opcode) {
+      case AluScalarOpcode::kMaxAs:
+      case AluScalarOpcode::kMaxAsf:
+      case AluScalarOpcode::kFrcs:
+      case AluScalarOpcode::kTruncs:
+      case AluScalarOpcode::kFloors:
+        scalar_operands_used = true;
+        break;
+      default:
+        break;
+    }
   }
 
   // Both operations read their operands before either writes its result.
@@ -597,12 +605,14 @@ void GatherControlFlowGraph(const u32* ucode_dwords, u32 cf_pair_index_bound,
 }
 
 /**
- * Backward data flow over the control flow graph from the rounding-sensitive uses. Marks the ALU
- * results that may reach one and returns the values on entry that may.
+ * Backward data flow over the control flow graph from the rounding-sensitive uses, or only the
+ * vertex fetch addresses. Marks the ALU results that may reach one and returns the values on entry
+ * that may.
  */
 RoundingSensitiveValues GatherEntryRoundingSensitivity(const u32* ucode_dwords,
                                                        xenos::ShaderType shader_type,
                                                        const ControlFlowGraph& graph,
+                                                       bool vertex_fetch_addresses_only,
                                                        std::vector<u8>& alu_results) {
   const u32 cf_index_count = static_cast<u32>(graph.execs.size());
   std::vector<RoundingSensitiveValues> values_before(cf_index_count);
@@ -622,9 +632,9 @@ RoundingSensitiveValues GatherEntryRoundingSensitivity(const u32* ucode_dwords,
           if (address >= alu_results.size()) {
             continue;
           }
-          GatherInstructionRoundingSensitivity(ucode_dwords + size_t{address} * 3,
-                                               ((exec.sequence >> (i * 2)) & 0b01) != 0,
-                                               shader_type, values, alu_results[address]);
+          GatherInstructionRoundingSensitivity(
+              ucode_dwords + size_t{address} * 3, ((exec.sequence >> (i * 2)) & 0b01) != 0,
+              shader_type, vertex_fetch_addresses_only, values, alu_results[address]);
         }
         if (exec.type != ParsedExecInstruction::Type::kUnconditional) {
           values.Merge(values_if_skipped);
@@ -790,19 +800,23 @@ void GatherInstructionCoordinateSources(const u32* op_ptr, bool is_fetch,
 
 /**
  * Marks the vertex shader ALU results that may reach a rounding-sensitive use, and gathers the
- * pixel shader registers whose values on entry may.
+ * pixel shader registers whose values on entry may, or may reach a vertex fetch address.
  */
 void Shader::GatherAluRoundingSensitivity() {
   ControlFlowGraph graph;
   GatherControlFlowGraph(ucode_dwords_.data(), cf_pair_index_bound_, graph);
   std::vector<u8> alu_results(ucode_dwords_.size() / 3, 0);
   const RoundingSensitiveValues entry_values =
-      GatherEntryRoundingSensitivity(ucode_dwords_.data(), GetType(), graph, alu_results);
+      GatherEntryRoundingSensitivity(ucode_dwords_.data(), GetType(), graph, false, alu_results);
   if (GetType() == xenos::ShaderType::kVertex) {
     alu_rounding_sensitive_results_ = std::move(alu_results);
   } else if (GetType() == xenos::ShaderType::kPixel) {
     std::memcpy(entry_rounding_sensitive_registers_, entry_values.registers,
                 sizeof(entry_rounding_sensitive_registers_));
+    const RoundingSensitiveValues entry_vertex_fetch_address_values =
+        GatherEntryRoundingSensitivity(ucode_dwords_.data(), GetType(), graph, true, alu_results);
+    std::memcpy(entry_vertex_fetch_address_registers_, entry_vertex_fetch_address_values.registers,
+                sizeof(entry_vertex_fetch_address_registers_));
   }
 }
 
