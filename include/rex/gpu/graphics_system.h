@@ -37,6 +37,9 @@ class REX_GPU_API GraphicsSettings final : public SettingOwner {
       "elsewhere",
       kInitOnly);
   REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
+  REX_SETTING(bool, precise_pacing, false,
+              "Wake the guest vblank and the frame limit waits on time by spinning their last "
+              "quarter millisecond. Costs some CPU");
   REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",
               Range{0.0, 1000.0});
   REX_SETTING(f64, vblank_rate, 0.0,

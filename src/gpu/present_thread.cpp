@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <thread>
 
+#include <rex/platform/thread.h>
+
 #include "gpu/graphics_state.h"
 
 namespace rex::gpu {
@@ -22,10 +24,15 @@ constexpr u32 kFrameWaitMs = 100;
 constexpr auto kSkipDelay = std::chrono::milliseconds(5);
 constexpr auto kSleepStep = std::chrono::milliseconds(20);
 
-void SleepUntil(std::chrono::steady_clock::time_point deadline, const std::stop_token& stop) {
+void SleepUntil(std::chrono::steady_clock::time_point deadline, const std::stop_token& stop,
+                bool precise = false) {
   while (!stop.stop_requested()) {
     const auto now = std::chrono::steady_clock::now();
     if (now >= deadline) {
+      return;
+    }
+    if (precise && deadline - now <= kSleepStep) {
+      rex::platform::SleepUntilPrecise(deadline);
       return;
     }
     std::this_thread::sleep_for(
@@ -78,7 +85,7 @@ void GraphicsSystem::State::PresentLoop(const std::stop_token& stop) {
       if (next_present + period < now) {
         next_present = now;
       }
-      SleepUntil(next_present, stop);
+      SleepUntil(next_present, stop, owner.GetSettings().precise_pacing.Get());
     } else {
       next_present = now;
     }
