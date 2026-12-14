@@ -193,6 +193,12 @@ struct CacheFixture {
 
 }  // namespace
 
+REX_TEST_CASE("Aliased depth read-only is off unless set", "[gpu][render_target][aliased_depth]") {
+  XenosOwner settings;
+  CHECK_FALSE(settings.aliased_depth_read_only.Get());
+  CHECK(settings.aliased_depth_read_only.GetDefaultText() == "false");
+}
+
 REX_TEST_CASE("Depth tested under color writing only its stencil byte stays bound read-only",
               "[gpu][render_target][aliased_depth]") {
   CacheFixture f;

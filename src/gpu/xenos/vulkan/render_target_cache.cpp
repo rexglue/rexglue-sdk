@@ -207,6 +207,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
   }
   SetWindowOffsetInEDRAMBase(
       command_processor_.GetXenosSettings().window_offset_in_edram_base.Get());
+  SetAliasedDepthReadOnly(command_processor_.GetXenosSettings().aliased_depth_read_only.Get());
 
   constexpr VkFormatFeatureFlags kUsedDepthFormatFeatures =
       VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
