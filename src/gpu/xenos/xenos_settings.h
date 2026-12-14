@@ -46,6 +46,10 @@ class XenosSettings : public SettingOwner {
               "Keep compiled shaders on disk and load them on later runs to avoid stutter");
   REX_SETTING(bool, mrt_edram_used_range_clamp_to_min, true,
               "Clamp MRT EDRAM used range to minimum");
+  REX_SETTING(bool, render_target_ranges_from_scissor_top, false,
+              "Start the EDRAM range a draw takes in each render target at the window scissor top "
+              "when the scissor starts below the top row, without clamping it to the next render "
+              "target's base, instead of at the render target's base");
   REX_SETTING(bool, execute_unclipped_draw_vs_on_cpu_for_psi_render_backend, true,
               "Execute the unclipped draw vertex shader on the CPU for the pixel shader interlock "
               "render backend");

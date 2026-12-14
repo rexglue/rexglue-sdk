@@ -79,6 +79,7 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
   using RenderTargetCache::GetDirectResolveEligibility;
   using RenderTargetCache::GetLastUpdateAccumulatedRenderTargets;
   using RenderTargetCache::GetRenderTargetsHostMemoryUsage;
+  using RenderTargetCache::GetResolveCopyRectanglesToDump;
   using RenderTargetCache::RenderTarget;
   using RenderTargetCache::ResolveCopyDumpRectangle;
 
@@ -135,11 +136,12 @@ struct CacheFixture {
    * Draws to the color render targets in color_mask with a 1280 pixel pitch, 16 tiles. Clipping
    * is disabled so the extent of the draw is the scissor, height pixels tall.
    */
-  bool Draw(u32 height, u32 color_mask) {
+  bool Draw(u32 height, u32 color_mask, u32 top = 0) {
     reg::RB_SURFACE_INFO surface{};
     surface.surface_pitch = 1280;
     Write(*regs, surface);
     reg::PA_SC_WINDOW_SCISSOR_TL window_tl{};
+    window_tl.tl_y = top;
     window_tl.window_offset_disable = 1;
     Write(*regs, window_tl);
     reg::PA_SC_WINDOW_SCISSOR_BR window_br{};
@@ -459,4 +461,36 @@ REX_TEST_CASE("Render targets of an earlier draw stay bound until unbound after 
   CHECK(cache.GetLastUpdateBoundRenderTargets() == 0b10);
   CHECK(cache.GetLastUpdateAccumulatedRenderTargets()[1] == rt0);
   CHECK(cache.created == 2);
+}
+
+REX_TEST_CASE("Render target ranges start at a scissor below the top with the setting",
+              "[gpu][render_target]") {
+  for (bool from_scissor_top : {false, true}) {
+    INFO("render_target_ranges_from_scissor_top " << from_scissor_top);
+    CacheFixture fixture;
+    REQUIRE(REX_SETTINGS().SetText("gpu.xenos.render_target_ranges_from_scissor_top",
+                                   from_scissor_top ? "true" : "false"));
+    // Rows [10, 20) of 16 tiles, drawn to a surface 160 tiles back and to another at 0.
+    SetColor(*fixture.regs, 0, 1888, ColorRenderTargetFormat::k_8_8_8_8);
+    SetColor(*fixture.regs, 1, 0, ColorRenderTargetFormat::k_8_8_8_8);
+    REQUIRE(fixture.Draw(320, 0xFF, 160));
+    CHECK(REX_SETTINGS().Reset("gpu.xenos.render_target_ranges_from_scissor_top"));
+    std::vector<TestRenderTargetCache::ResolveCopyDumpRectangle> owners;
+    // Tiles [0, 160) are the first surface's rows, [160, 320) the second's.
+    fixture.cache.GetResolveCopyRectanglesToDump(0, 16, 10, 16, owners);
+    REQUIRE(owners.size() == 1);
+    CHECK(owners[0].rows == 10);
+    CHECK(owners[0].render_target->GetKey().base_tiles == (from_scissor_top ? 1888 : 0));
+    fixture.cache.GetResolveCopyRectanglesToDump(160, 16, 10, 16, owners);
+    if (from_scissor_top) {
+      REQUIRE(owners.size() == 1);
+      CHECK(owners[0].rows == 10);
+      CHECK(owners[0].render_target->GetKey().base_tiles == 0);
+    } else {
+      CHECK(owners.empty());
+    }
+    // Ranges from the bases claim the rows above the scissor.
+    fixture.cache.GetResolveCopyRectanglesToDump(1888, 16, 10, 16, owners);
+    CHECK(owners.size() == (from_scissor_top ? 0 : 1));
+  }
 }
