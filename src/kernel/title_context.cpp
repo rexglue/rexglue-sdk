@@ -97,11 +97,8 @@ Result<void> TitleContext::CopyToPhysical(u32 address, std::span<const std::byte
     return std::unexpected(OutOfRange());
   }
   kernel::GuestAddressSpace& memory = *StateOf(runtime_).GetAddressSpace();
-  std::memcpy(memory.TranslatePhysical<u8*>(address), data.data(), data.size());
-  if (!data.empty()) {
-    const u32 length = static_cast<u32>(data.size());
-    const auto lock = memory.LockWatches();
-    bool notified = false;
+  const u32 length = static_cast<u32>(data.size());
+  const auto for_each_view = [&](auto&& fn) {
     for (const u32 view_base : kPhysicalViewBases) {
       const u32 offset = view_base == kLastViewBase ? kLastViewOffset : 0;
       if (address < offset) {
@@ -109,21 +106,40 @@ Result<void> TitleContext::CopyToPhysical(u32 address, std::span<const std::byte
       }
       const u32 view_address = view_base + address - offset;
       kernel::BaseHeap* heap = memory.LookupHeap(view_address);
-      if (heap != nullptr && heap->GetHeapType() == kernel::HeapType::kGuestPhysical) {
-        auto* view = static_cast<kernel::PhysicalHeap*>(heap);
-        // A page watched while read only has no armed watch.
-        if (!view->IsWriteWatchRequestedLocked(view_address, length)) {
-          continue;
-        }
-        // The views alias the same physical pages, so one copy notifies the listeners once.
-        if (notified) {
-          view->UnwatchLocked(view_address, length);
-        } else {
-          view->TriggerCallbacksLocked(view_address, length, true, true, true, true);
-          notified = true;
-        }
+      if (heap != nullptr && heap->GetHeapType() == kernel::HeapType::kGuestPhysical &&
+          fn(*static_cast<kernel::PhysicalHeap*>(heap), view_address)) {
+        break;
       }
     }
+  };
+  // Read watched pages get their contents in whole 4 KiB pages, so the pages the copy only partly
+  // covers get them first, once for every view.
+  if (length) {
+    for_each_view([&](kernel::PhysicalHeap& view, u32 view_address) {
+      return view.ProvideReadWatchedEdgePages(view_address, length);
+    });
+  }
+  std::memcpy(memory.TranslatePhysical<u8*>(address), data.data(), data.size());
+  if (length) {
+    const auto lock = memory.LockWatches();
+    bool notified = false;
+    bool read_notified = false;
+    for_each_view([&](kernel::PhysicalHeap& view, u32 view_address) {
+      // A page watched while read only has no armed watch.
+      const bool read_watched = view.IsReadWatchedLocked(view_address, length);
+      if (!read_watched && !view.IsWriteWatchRequestedLocked(view_address, length)) {
+        return false;
+      }
+      // The views alias the same physical pages, so one copy notifies the listeners once.
+      if (notified && (!read_watched || read_notified)) {
+        view.UnwatchLocked(view_address, length);
+      } else {
+        view.TriggerCallbacksLocked(view_address, length, true, true, true, true, true);
+        notified = true;
+        read_notified = read_notified || read_watched;
+      }
+      return false;
+    });
   }
   return {};
 }

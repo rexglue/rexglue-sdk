@@ -339,3 +339,42 @@ REX_TEST_CASE("An unregistered read callback is not called and the watch ends on
   CHECK(block.GetRecorder().reads.empty());
   CHECK(HostAccess(block.GetHost()) == rex::memory::PageAccess::kReadWrite);
 }
+
+REX_TEST_CASE("The edge pages of a host write get the read callbacks and stay watched",
+              "[kernel][read_watch]") {
+  WatchedBlock block(
+      std::max<rex::u32>(4 * kGuestPage, static_cast<rex::u32>(rex::memory::GetPageSize())));
+  block.ArmRead();
+  CHECK_FALSE(block.GetHeap().ProvideReadWatchedEdgePages(block.GetAddress(), 2 * kGuestPage));
+  CHECK(block.GetRecorder().reads.empty());
+
+  CHECK(
+      block.GetHeap().ProvideReadWatchedEdgePages(block.GetAddress() + kGuestPage / 2, kGuestPage));
+  const rex::u32 physical = block.GetPhysical();
+  const rex::u32 host_page = block.GetHostPage();
+  if (host_page >= 2 * kGuestPage) {
+    CHECK(block.GetRecorder().reads ==
+          std::vector<ReadCall>{{physical, host_page, PhysicalReadAccess::kWrite, true}});
+  } else {
+    CHECK(
+        block.GetRecorder().reads ==
+        std::vector<ReadCall>{{physical, host_page, PhysicalReadAccess::kWrite, true},
+                              {physical + host_page, host_page, PhysicalReadAccess::kWrite, true}});
+  }
+  CHECK(HostAccess(block.GetHost()) == rex::memory::PageAccess::kNoAccess);
+}
+
+REX_TEST_CASE(
+    "A host read runs the read callbacks without and then with the lock and ends the watch",
+    "[kernel][read_watch]") {
+  WatchedBlock block;
+  block.ArmRead();
+  CHECK(block.GetHeap().TriggerReadCallbacks(block.GetAddress(), 8));
+  const ReadCall unlocked{block.GetPhysical(), block.GetHostPage(), PhysicalReadAccess::kRead,
+                          true};
+  const ReadCall locked{block.GetPhysical(), block.GetHostPage(), PhysicalReadAccess::kRead, false};
+  CHECK(block.GetRecorder().reads == std::vector<ReadCall>{unlocked, locked});
+  CHECK(HostAccess(block.GetHost()) == rex::memory::PageAccess::kReadWrite);
+  CHECK_FALSE(block.GetHeap().TriggerReadCallbacks(block.GetAddress(), 8));
+  CHECK(block.GetRecorder().reads.size() == 2);
+}

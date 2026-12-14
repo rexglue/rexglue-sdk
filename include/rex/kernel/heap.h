@@ -607,6 +607,23 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
                                u32 virtual_address, u32 length, bool is_write);
 
   /**
+   * Before a host write through the raw physical view: calls the read callbacks with kWrite for the
+   * read watched 4 KiB pages the range only partly covers, so the write lands over their contents.
+   * Takes the watch lock.
+   *
+   * @return True when the callbacks ran.
+   */
+  bool ProvideReadWatchedEdgePages(u32 virtual_address, u32 length);
+
+  /**
+   * Before a host read through the raw physical view: calls the read callbacks with kRead for the
+   * read watched pages of a range, then ends their read watches. Takes the watch lock.
+   *
+   * @return True when a page of the range was read watched.
+   */
+  bool TriggerReadCallbacks(u32 virtual_address, u32 length);
+
+  /**
    * Reports whether a page in a range is watched, or was watched while the title could not write
    * it. Called with the watch lock held.
    */

@@ -2798,6 +2798,37 @@ bool PhysicalHeap::ProvideReadWatchedPages(std::unique_lock<rex::platform::Ranke
   return true;
 }
 
+bool PhysicalHeap::ProvideReadWatchedEdgePages(u32 virtual_address, u32 length) {
+  if (!length || UINT32_MAX - virtual_address < length - 1) {
+    return false;
+  }
+  constexpr u32 kGuestPageMask = kPageSize4KiB - 1;
+  const u32 last_address = virtual_address + (length - 1);
+  const bool first_partial = (virtual_address & kGuestPageMask) != 0;
+  const bool last_partial = (last_address & kGuestPageMask) != kGuestPageMask;
+  // The callbacks cover whole host pages, so an edge in the host page of the other is done.
+  u32 first_system_page;
+  u32 last_system_page;
+  const bool same_system_page =
+      GetSystemPageRange(virtual_address, length, &first_system_page, &last_system_page) &&
+      first_system_page == last_system_page;
+  std::unique_lock lock(memory_->watch_mutex_);
+  bool provided = false;
+  if (first_partial) {
+    provided = ProvideReadWatchedPages(lock, virtual_address, 1, true);
+  }
+  if (last_partial && !(first_partial && same_system_page)) {
+    provided = ProvideReadWatchedPages(lock, last_address, 1, true) || provided;
+  }
+  return provided;
+}
+
+bool PhysicalHeap::TriggerReadCallbacks(u32 virtual_address, u32 length) {
+  std::unique_lock lock(memory_->watch_mutex_);
+  ProvideReadWatchedPages(lock, virtual_address, length, false);
+  return TriggerCallbacksLocked(virtual_address, length, false, true);
+}
+
 bool PhysicalHeap::IsReadWatchedLocked(u32 virtual_address, u32 length) const {
   u32 system_page_first;
   u32 system_page_last;
