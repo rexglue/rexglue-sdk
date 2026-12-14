@@ -442,7 +442,8 @@ enum class FetchOpcode : u32 {
   kTextureFetch = 1,
 
   /**
-   * Writes the fraction of border color blended in at the coordinates to X of the destination.
+   * Writes the fraction of border color blended in at the coordinates. MSDN puts it in X, the
+   * console writes it to all four components, with fewer fraction bits in X.
    *
    * May take all the parameters that tfetch takes.
    */

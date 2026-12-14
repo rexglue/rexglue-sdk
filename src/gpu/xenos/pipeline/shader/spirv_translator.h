@@ -1078,6 +1078,28 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id QueryTextureLOD(spv::Builder::TextureParameters& texture_parameters,
                           spv::Id image_unsigned, spv::Id image_signed, spv::Id sampler,
                           spv::Id is_all_signed);
+  /** Reports whether a texture fetch takes its LOD from implicit or register gradients. */
+  bool TextureFetchUsesComputedLOD(const ParsedTextureFetchInstruction& instr) const {
+    return instr.attributes.use_computed_lod &&
+           (IsPixelShader() || instr.attributes.use_register_gradients);
+  }
+  /**
+   * Returns the explicit LOD, or the bias of a computed one: the LOD bias of the fetch constant,
+   * the register LOD and the LOD bias of the instruction.
+   *
+   * @param fetch_constant_word_4_signed Word 4 of the fetch constant as a signed integer ID.
+   */
+  spv::Id TextureFetchLOD(const ParsedTextureFetchInstruction& instr,
+                          spv::Id fetch_constant_word_4_signed);
+  /**
+   * Computes getBCF from the coordinates, filters, clamp modes and size, like
+   * GetTextureBorderColorFrac in gpu/xenos/texture_border_color_frac.h.
+   *
+   * @param lane_0_out Receives the float ID of X.
+   * @param lanes_1_3_out Receives the float ID of Y, Z and W.
+   */
+  void TextureBorderColorFrac(const ParsedTextureFetchInstruction& instr, spv::Id& lane_0_out,
+                              spv::Id& lanes_1_3_out);
 
   spv::Id LoadMSAASamplesFromFlags();
   /** Reports whether the modification has no depth and stencil test. */

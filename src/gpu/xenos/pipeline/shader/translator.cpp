@@ -1713,9 +1713,9 @@ u32 ParsedTextureFetchInstruction::GetNonZeroResultComponents() const {
   switch (opcode) {
     case FetchOpcode::kTextureFetch:
     case FetchOpcode::kGetTextureGradients:
+    case FetchOpcode::kGetTextureBorderColorFrac:
       components = 0b1111;
       break;
-    case FetchOpcode::kGetTextureBorderColorFrac:
     case FetchOpcode::kGetTextureComputedLOD:
       // XNA does not accept MipFilter for getCompTexLOD, so the MipFilter is not checked.
       components = 0b0001;
