@@ -35,6 +35,7 @@
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
 #include "gpu/xenos/vulkan/render_target_formats.h"
+#include "gpu/xenos/vulkan/resolve_fixed16_unpack.h"
 #include "gpu/xenos/vulkan/sample_locations.h"
 #include "gpu/xenos/vulkan/rendering_attachments.h"
 #include "gpu/xenos/vulkan/shared_memory_descriptor.h"
@@ -567,18 +568,30 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
   create_direct_resolve_pipeline_layout(descriptor_set_layout_sampled_image_x2_,
                                         &direct_resolve_pipeline_layout_depth_);
 
+  fixed16_s5_10_ = command_processor_.GetVulkanSettings().fixed16_render_target_s5_10.Get();
   for (size_t i = 0; i < static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount); ++i) {
     const draw_state::ResolveCopyShaderTraits& resolve_copy_shader_info =
         draw_state::kResolveCopyShaderInfo[i];
     const ResolveCopyShaderCode& resolve_copy_shader_code = kResolveCopyShaders[i];
     REX_ASSERT(resolve_copy_shader_code.unscaled && resolve_copy_shader_code.unscaled_size_bytes &&
                resolve_copy_shader_code.scaled && resolve_copy_shader_code.scaled_size_bytes);
+    const u32* resolve_copy_code = draw_resolution_scaled ? resolve_copy_shader_code.scaled
+                                                          : resolve_copy_shader_code.unscaled;
+    const size_t resolve_copy_code_size_bytes = draw_resolution_scaled
+                                                    ? resolve_copy_shader_code.scaled_size_bytes
+                                                    : resolve_copy_shader_code.unscaled_size_bytes;
+    // The full resolves unpack 16-bit fixed EDRAM components with 10 fraction bits.
+    std::vector<u32> resolve_copy_code_s5_10;
+    if (fixed16_s5_10_) {
+      resolve_copy_code_s5_10.assign(
+          // NOLINTNEXTLINE(bugprone-sizeof-expression): the size is in bytes
+          resolve_copy_code, resolve_copy_code + resolve_copy_code_size_bytes / sizeof(u32));
+      PatchResolveFixed16UnpackScale(resolve_copy_code_s5_10);
+      resolve_copy_code = resolve_copy_code_s5_10.data();
+    }
     VkPipeline resolve_copy_pipeline = gpu::vulkan::objects::CreateComputePipeline(
-        vulkan_device, resolve_copy_pipeline_layout_,
-        draw_resolution_scaled ? resolve_copy_shader_code.scaled
-                               : resolve_copy_shader_code.unscaled,
-        draw_resolution_scaled ? resolve_copy_shader_code.scaled_size_bytes
-                               : resolve_copy_shader_code.unscaled_size_bytes);
+        vulkan_device, resolve_copy_pipeline_layout_, resolve_copy_code,
+        resolve_copy_code_size_bytes);
     if (resolve_copy_pipeline == VK_NULL_HANDLE) {
       REXGPU_ERROR(
           "VulkanRenderTargetCache: Failed to create the resolve copy "

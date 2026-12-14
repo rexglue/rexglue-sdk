@@ -21,6 +21,7 @@
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
 #include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include <rex/xenos/fetch.h>
@@ -36,7 +37,7 @@ void RenderTargetCache::GetPSIColorClampsAndKeepMasks(xenos::ColorRenderTargetFo
                                                       u32 write_mask, f32& clamp_rgb_low,
                                                       f32& clamp_alpha_low, f32& clamp_rgb_high,
                                                       f32& clamp_alpha_high, u32& keep_mask_low,
-                                                      u32& keep_mask_high) {
+                                                      u32& keep_mask_high, bool fixed16_s5_10) {
   keep_mask_low = keep_mask_high = 0;
   switch (format) {
     case xenos::ColorRenderTargetFormat::k_8_8_8_8:
@@ -78,8 +79,8 @@ void RenderTargetCache::GetPSIColorClampsAndKeepMasks(xenos::ColorRenderTargetFo
     } break;
     case xenos::ColorRenderTargetFormat::k_16_16:
     case xenos::ColorRenderTargetFormat::k_16_16_16_16:
-      clamp_rgb_low = clamp_alpha_low = -32.0f;
-      clamp_rgb_high = clamp_alpha_high = 32.0f;
+      clamp_rgb_low = clamp_alpha_low = fixed16::kMin;
+      clamp_rgb_high = clamp_alpha_high = fixed16::GetMax(fixed16_s5_10);
       if (!(write_mask & 0b0001)) {
         keep_mask_low |= 0xFFFFu;
       }

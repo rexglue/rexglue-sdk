@@ -124,6 +124,7 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
   translator->SetResolutionScaleParamGenTexelFraction(resolution_scale_param_gen_texel_fraction_);
   translator->SetResolutionScaleVertexFetchGuestCenter(resolution_scale_vertex_fetch_guest_center_);
   translator->SetFloat16RenderTargetBits(render_target_cache_.IsFloat16RenderTargetBitsUsed());
+  translator->SetFixed16S5Point10(render_target_cache_.IsFixed16S5Point10());
   translator->SetSubgroupVoteControlFlow(subgroup_vote_control_flow_);
   translator->SetFetch2DAs3D(fetch_2d_as_3d_);
   translator->SetTextureFixedGuestValues(texture_fixed_guest_values_);
@@ -903,7 +904,7 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
       }
     }
-    // The command processor divides 16-bit fixed colors by 32 under the same condition.
+    // The command processor remaps 16-bit fixed colors under the same condition.
     const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
         draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
             regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()),

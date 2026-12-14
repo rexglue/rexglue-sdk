@@ -143,6 +143,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    * through a 16-bit unorm view.
    */
   bool IsFloat16RenderTargetBitsUsed() const { return float16_render_target_bits_; }
+  /**
+   * Whether 16-bit fixed render target components have 10 fraction bits in the EDRAM, as in
+   * gpu/xenos/pipeline/render_target/fixed16_edram.h.
+   */
+  bool IsFixed16S5Point10() const { return fixed16_s5_10_; }
 
   bool IsDepthUnorm24VulkanFormatSupported() const {
     return depth_unorm24_vulkan_format_supported_;
@@ -793,6 +798,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
   bool gamma_render_target_as_unorm16_ = false;
   bool float16_render_target_bits_ = false;
+  bool fixed16_s5_10_ = false;
 
   bool depth_unorm24_vulkan_format_supported_ = false;
   bool depth_float24_round_ = false;

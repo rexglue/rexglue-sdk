@@ -106,6 +106,11 @@ class VulkanSettings : public SettingOwner {
               "float16 bits through a 16-bit unorm view, converted as on fsi, instead of with the "
               "host's float16 conversion, when the device supports the views",
               kRequiresRestart);
+  REX_SETTING(bool, fixed16_render_target_s5_10, false,
+              "Store 16-bit fixed render target components in the EDRAM with 10 fraction bits, "
+              "rounded half up, from -32 to 32767/1024, instead of -32 to 32 scaled to -32767 to "
+              "32767, in fsi, framebuffer objects and resolves",
+              kRequiresRestart);
   REX_SETTING(bool, fragment_barycentric, false,
               "Interpolate pixel shader inputs from their vertex values with "
               "VK_KHR_fragment_shader_barycentric when the device supports it, so inputs equal "

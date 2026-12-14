@@ -570,6 +570,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetFloat16RenderTargetBits(bool enabled) { float16_render_target_bits_ = enabled; }
   bool IsFloat16RenderTargetBitsUsed() const { return float16_render_target_bits_; }
+  /**
+   * 16-bit fixed render target components have 10 fraction bits, as in
+   * gpu/xenos/pipeline/render_target/fixed16_edram.h: the fragment shader interlock packs and
+   * unpacks them so, and host render targets undo the s5.10 remap for the blend inputs.
+   */
+  void SetFixed16S5Point10(bool enabled) { fixed16_s5_10_ = enabled; }
+  bool IsFixed16S5Point10() const { return fixed16_s5_10_; }
   /** The float16 bits are multiplied by it for the 16-bit unorm view. */
   static constexpr f32 kFloat16BitsUnorm16Scale = 1.0f / 65535.0f;
 
@@ -1757,6 +1764,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool resolution_scale_vertex_fetch_guest_center_ = false;
   /** Set by SetFloat16RenderTargetBits. */
   bool float16_render_target_bits_ = false;
+  /** Set by SetFixed16S5Point10. */
+  bool fixed16_s5_10_ = false;
   /** Set by SetSubgroupVoteControlFlow. */
   bool subgroup_vote_control_flow_ = false;
   /** Set by SetFetch2DAs3D. */
