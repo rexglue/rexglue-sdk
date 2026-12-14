@@ -133,19 +133,19 @@ struct CacheFixture {
   TestRenderTargetCache cache{*regs, settings, memory};
 
   /**
-   * Draws to the color render targets in color_mask with a 1280 pixel pitch, 16 tiles. Clipping
-   * is disabled so the extent of the draw is the scissor, height pixels tall.
+   * Draws to the color render targets in color_mask with a pitch of 1280 pixels (16 tiles) by
+   * default. Clipping is disabled so the extent of the draw is the scissor, height pixels tall.
    */
-  bool Draw(u32 height, u32 color_mask, u32 top = 0) {
+  bool Draw(u32 height, u32 color_mask, u32 top = 0, u32 pitch = 1280) {
     reg::RB_SURFACE_INFO surface{};
-    surface.surface_pitch = 1280;
+    surface.surface_pitch = pitch;
     Write(*regs, surface);
     reg::PA_SC_WINDOW_SCISSOR_TL window_tl{};
     window_tl.tl_y = top;
     window_tl.window_offset_disable = 1;
     Write(*regs, window_tl);
     reg::PA_SC_WINDOW_SCISSOR_BR window_br{};
-    window_br.br_x = 1280;
+    window_br.br_x = pitch;
     window_br.br_y = height;
     Write(*regs, window_br);
     reg::PA_SC_SCREEN_SCISSOR_BR screen_br{};
@@ -493,4 +493,55 @@ REX_TEST_CASE("Render target ranges start at a scissor below the top with the se
     fixture.cache.GetResolveCopyRectanglesToDump(1888, 16, 10, 16, owners);
     CHECK(owners.size() == (from_scissor_top ? 0 : 1));
   }
+}
+
+REX_TEST_CASE("A draw into a render target not drawn in the 4 frames before waits for its pipeline",
+              "[gpu][render_target][draw_target_frames]") {
+  CacheFixture fixture;
+  TestRenderTargetCache& cache = fixture.cache;
+  using rex::gpu::PendingPipelineWait;
+  SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_8_8_8_8);
+  REQUIRE(fixture.Draw(720, 0xF));
+  CHECK(cache.TrackLastUpdateDrawTarget(1) == PendingPipelineWait::kNotDrawnRecently);
+  REQUIRE(fixture.Draw(720, 0xF));
+  CHECK(cache.TrackLastUpdateDrawTarget(1) == PendingPipelineWait::kNotDrawnRecently);
+  REQUIRE(fixture.Draw(720, 0xF));
+  CHECK(cache.TrackLastUpdateDrawTarget(2) == PendingPipelineWait::kNone);
+  // Another EDRAM base is another render target.
+  SetColor(*fixture.regs, 0, 720, ColorRenderTargetFormat::k_8_8_8_8);
+  REQUIRE(fixture.Draw(720, 0xF));
+  CHECK(cache.TrackLastUpdateDrawTarget(2) == PendingPipelineWait::kNotDrawnRecently);
+  SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_8_8_8_8);
+  REQUIRE(fixture.Draw(720, 0xF));
+  CHECK(cache.TrackLastUpdateDrawTarget(7) == PendingPipelineWait::kNotDrawnRecently);
+}
+
+REX_TEST_CASE("A draw into a render target at most 160 pixels wide always waits for its pipeline",
+              "[gpu][render_target][draw_target_frames]") {
+  CacheFixture fixture;
+  TestRenderTargetCache& cache = fixture.cache;
+  using rex::gpu::PendingPipelineWait;
+  // Four 128x512 32_32_FLOAT targets, 128 tiles each, as a particle state update draws.
+  for (u32 i = 0; i < 4; ++i) {
+    SetColor(*fixture.regs, i, 128 * i, ColorRenderTargetFormat::k_32_32_FLOAT);
+  }
+  for (u64 frame = 1; frame <= 3; ++frame) {
+    REQUIRE(fixture.Draw(512, 0xFFFF, 0, 128));
+    CHECK(cache.TrackLastUpdateDrawTarget(frame) == PendingPipelineWait::kSmallTarget);
+  }
+  // 161 pixels take 3 tiles.
+  REQUIRE(fixture.Draw(512, 0xFFFF, 0, 161));
+  CHECK(cache.TrackLastUpdateDrawTarget(4) == PendingPipelineWait::kNotDrawnRecently);
+  REQUIRE(fixture.Draw(512, 0xFFFF, 0, 161));
+  CHECK(cache.TrackLastUpdateDrawTarget(5) == PendingPipelineWait::kNone);
+}
+
+REX_TEST_CASE("A draw without render targets may be skipped while its pipeline is created",
+              "[gpu][render_target][draw_target_frames]") {
+  CacheFixture fixture;
+  TestRenderTargetCache& cache = fixture.cache;
+  SetColor(*fixture.regs, 0, 0, ColorRenderTargetFormat::k_8_8_8_8);
+  REQUIRE(fixture.Draw(720, 0xF, 0, 128));
+  REQUIRE(fixture.Draw(720, 0));
+  CHECK(cache.TrackLastUpdateDrawTarget(1) == rex::gpu::PendingPipelineWait::kNone);
 }

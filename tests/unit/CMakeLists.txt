@@ -68,6 +68,7 @@ add_executable(
   gpu/vulkan_render_target_formats_test.cpp
   gpu/immediate_index_draw_test.cpp
   gpu/early_submission_test.cpp
+  gpu/draw_target_frames_test.cpp
   gpu/late_bound_pipeline_test.cpp
   gpu/dual_source_blend_test.cpp
   gpu/draw_range_gather_test.cpp

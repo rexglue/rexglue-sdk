@@ -369,6 +369,13 @@ void RenderTargetCache::ClearCache() {
   }
 }
 
+PendingPipelineWait RenderTargetCache::TrackLastUpdateDrawTarget(u64 frame) {
+  bool has_target = !last_update_draw_target_.IsEmpty();
+  bool recurring = has_target && draw_target_frames_.Track(last_update_draw_target_, frame);
+  return GetPendingPipelineWait(has_target, recurring,
+                                last_update_draw_target_.pitch_tiles_at_32bpp);
+}
+
 void RenderTargetCache::BeginFrame() {
   ResetAccumulatedRenderTargets();
 }
@@ -415,6 +422,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   const xenos::RegisterFile& regs = GetRegisterFile();
   bool interlock_barrier_only = GetPath() == Path::kPixelShaderInterlock;
   last_update_depth_float24_converted_ = false;
+  last_update_draw_target_ = RenderTargetKey();
   i32 window_offset_tiles =
       window_offset_in_edram_base_
           ? GetWindowOffsetTiles(normalized_depth_control, normalized_color_mask)
@@ -736,6 +744,13 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
       // Unbinds depth accumulated from earlier draws too.
       are_accumulated_render_targets_valid_ = false;
     }
+  }
+
+  u32 draw_target_index;
+  if (rex::bit_scan_forward(depth_and_color_rts_used_bits & ~static_cast<u32>(1),
+                            &draw_target_index) ||
+      rex::bit_scan_forward(depth_and_color_rts_used_bits, &draw_target_index)) {
+    last_update_draw_target_ = rt_keys[draw_target_index];
   }
 
   if (interlock_barrier_only) {
