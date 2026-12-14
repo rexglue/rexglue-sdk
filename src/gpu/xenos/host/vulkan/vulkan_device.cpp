@@ -602,6 +602,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     REX_VK_FEATURE(shaderCullDistance)
     REX_VK_FEATURE(sparseBinding)
     REX_VK_FEATURE(sparseResidencyBuffer)
+    REX_VK_FEATURE(variableMultisampleRate)
   }
 
   if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {

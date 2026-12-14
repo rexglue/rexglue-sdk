@@ -28,6 +28,7 @@
 
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
+#include "gpu/xenos/vulkan/interlock_render_passes.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include "gpu/xenos/vulkan/texture_cache.h"
 #include <rex/xenos/format.h>
@@ -184,9 +185,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    * @return The render pass, or VK_NULL_HANDLE if failed to create.
    */
   VkRenderPass GetHostRenderTargetsRenderPass(RenderPassKey key);
-  VkRenderPass GetPixelShaderInterlockRenderPass() const {
+  /** The interlock render pass for draws with the guest sample count. */
+  VkRenderPass GetPixelShaderInterlockRenderPass(xenos::MSAASamples msaa_samples) const {
     REX_ASSERT(GetPath() == Path::kPixelShaderInterlock);
-    return fsi_render_pass_;
+    return fsi_render_passes_[gpu::vulkan::GetInterlockRenderPassIndex(
+        fsi_variable_multisample_rate_, msaa_samples)];
   }
 
   VkFormat GetDepthVulkanFormat(xenos::DepthRenderTargetFormat format) const;
@@ -832,8 +835,10 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   u64 direct_resolve_success_count_ = 0;
   u64 direct_resolve_fallback_count_ = 0;
 
-  VkRenderPass fsi_render_pass_ = VK_NULL_HANDLE;
-  Framebuffer fsi_framebuffer_;
+  /** By gpu::vulkan::GetInterlockRenderPassIndex. */
+  std::array<VkRenderPass, 2> fsi_render_passes_ = {};
+  std::array<Framebuffer, 2> fsi_framebuffers_;
+  bool fsi_variable_multisample_rate_ = true;
 
   VkPipelineLayout resolve_fsi_clear_pipeline_layout_ = VK_NULL_HANDLE;
   VkPipeline resolve_fsi_clear_32bpp_pipeline_ = VK_NULL_HANDLE;

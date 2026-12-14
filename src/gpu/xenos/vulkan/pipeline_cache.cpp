@@ -2979,7 +2979,8 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
   if (!use_dynamic_rendering) {
     render_pass =
         render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock
-            ? render_target_cache_.GetPixelShaderInterlockRenderPass()
+            ? render_target_cache_.GetPixelShaderInterlockRenderPass(
+                  description.render_pass_key.msaa_samples)
             : render_target_cache_.GetHostRenderTargetsRenderPass(description.render_pass_key);
     if (render_pass == VK_NULL_HANDLE) {
       return fail("render_pass_unavailable");

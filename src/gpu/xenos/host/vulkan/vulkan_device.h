@@ -124,6 +124,7 @@ class VulkanDevice : public rex::NonCopyable {
     bool shaderCullDistance = false;
     bool sparseBinding = false;
     bool sparseResidencyBuffer = false;
+    bool variableMultisampleRate = false;
 
     /** Whether RT0 can blend with the SRC1 factors of a second fragment shader output. */
     bool SupportsDualSourceBlend() const {

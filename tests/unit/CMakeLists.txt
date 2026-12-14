@@ -92,6 +92,7 @@ add_executable(
   gpu/vulkan_device_request_test.cpp
   gpu/vulkan_device_fault_test.cpp
   gpu/vulkan_rendering_attachments_test.cpp
+  gpu/vulkan_interlock_render_passes_test.cpp
   gpu/vulkan_sample_locations_test.cpp
   gpu/xenos_sample_positions_test.cpp
   gpu/fragment_barycentric_test.cpp

@@ -850,20 +850,11 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     fsi_render_pass_create_info.dependencyCount =
         static_cast<u32>(rex::CountOf(fsi_subpass_dependencies));
     fsi_render_pass_create_info.pDependencies = fsi_subpass_dependencies;
-    if (dfn.vkCreateRenderPass(device, &fsi_render_pass_create_info, nullptr, &fsi_render_pass_) !=
-        VK_SUCCESS) {
-      REXGPU_ERROR(
-          "VulkanRenderTargetCache: Failed to create the fragment shader "
-          "interlock render backend render pass");
-      Shutdown();
-      return false;
-    }
 
     VkFramebufferCreateInfo fsi_framebuffer_create_info;
     fsi_framebuffer_create_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
     fsi_framebuffer_create_info.pNext = nullptr;
     fsi_framebuffer_create_info.flags = 0;
-    fsi_framebuffer_create_info.renderPass = fsi_render_pass_;
     fsi_framebuffer_create_info.attachmentCount = 0;
     fsi_framebuffer_create_info.pAttachments = nullptr;
     fsi_framebuffer_create_info.width =
@@ -873,16 +864,32 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
         std::min(xenos::kTexture2DCubeMaxWidthHeight * GetDrawResolutionScaleY(),
                  device_properties.maxFramebufferHeight);
     fsi_framebuffer_create_info.layers = 1;
-    if (dfn.vkCreateFramebuffer(device, &fsi_framebuffer_create_info, nullptr,
-                                &fsi_framebuffer_.framebuffer) != VK_SUCCESS) {
-      REXGPU_ERROR(
-          "VulkanRenderTargetCache: Failed to create the fragment shader "
-          "interlock render backend framebuffer");
-      Shutdown();
-      return false;
+
+    fsi_variable_multisample_rate_ = device_properties.variableMultisampleRate;
+    const u32 fsi_pass_count =
+        gpu::vulkan::GetInterlockRenderPassCount(fsi_variable_multisample_rate_);
+    for (u32 i = 0; i < fsi_pass_count; ++i) {
+      if (dfn.vkCreateRenderPass(device, &fsi_render_pass_create_info, nullptr,
+                                 &fsi_render_passes_[i]) != VK_SUCCESS) {
+        REXGPU_ERROR(
+            "VulkanRenderTargetCache: Failed to create the fragment shader "
+            "interlock render backend render pass");
+        Shutdown();
+        return false;
+      }
+      fsi_framebuffer_create_info.renderPass = fsi_render_passes_[i];
+      Framebuffer& fsi_framebuffer = fsi_framebuffers_[i];
+      if (dfn.vkCreateFramebuffer(device, &fsi_framebuffer_create_info, nullptr,
+                                  &fsi_framebuffer.framebuffer) != VK_SUCCESS) {
+        REXGPU_ERROR(
+            "VulkanRenderTargetCache: Failed to create the fragment shader "
+            "interlock render backend framebuffer");
+        Shutdown();
+        return false;
+      }
+      fsi_framebuffer.host_extent.width = fsi_framebuffer_create_info.width;
+      fsi_framebuffer.host_extent.height = fsi_framebuffer_create_info.height;
     }
-    fsi_framebuffer_.host_extent.width = fsi_framebuffer_create_info.width;
-    fsi_framebuffer_.host_extent.height = fsi_framebuffer_create_info.height;
   } else {
     REX_UNHANDLED_CASE(path_);
     Shutdown();
@@ -952,9 +959,12 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
                                              resolve_fsi_clear_pipeline_layout_);
 
-  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyFramebuffer, device,
-                                             fsi_framebuffer_.framebuffer);
-  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyRenderPass, device, fsi_render_pass_);
+  for (size_t i = 0; i < fsi_render_passes_.size(); ++i) {
+    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyFramebuffer, device,
+                                               fsi_framebuffers_[i].framebuffer);
+    gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyRenderPass, device,
+                                               fsi_render_passes_[i]);
+  }
 
   for (const auto& dump_pipeline_pair : dump_pipelines_) {
     if (dump_pipeline_pair.second != VK_NULL_HANDLE) {
@@ -1458,8 +1468,10 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
       CommitEDRAMBufferShaderWrites(EDRAMBufferModificationStatus::kViaUnordered);
       MarkEDRAMBufferModified(EDRAMBufferModificationStatus::kViaFragmentShaderInterlock);
       last_update_render_pass_key_ = render_pass_key;
-      last_update_render_pass_ = fsi_render_pass_;
-      last_update_framebuffer_ = &fsi_framebuffer_;
+      const u32 fsi_pass_index = gpu::vulkan::GetInterlockRenderPassIndex(
+          fsi_variable_multisample_rate_, render_pass_key.msaa_samples);
+      last_update_render_pass_ = fsi_render_passes_[fsi_pass_index];
+      last_update_framebuffer_ = &fsi_framebuffers_[fsi_pass_index];
     } break;
 
     default:
