@@ -152,6 +152,12 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    */
   void UnbindRenderTargetsAfterRT0();
 
+  /**
+   * Reports whether the last updated draw must convert its depth to float24 in the pixel shader, as
+   * the float24 depth it tests holds only the guest's precision.
+   */
+  bool IsDrawDepthFloat24Converted() const { return last_update_depth_float24_converted_; }
+
  protected:
   RenderTargetCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
                     IPhysicalMemory& memory, u32 draw_resolution_scale_x,
@@ -456,6 +462,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * host depth converted to the guest format.
    */
   virtual bool IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat format) const = 0;
+  /** Reports whether draws can convert their depth to float24 for IsDrawDepthFloat24Converted. */
+  virtual bool IsDepthFloat24ConversionSupported() const { return false; }
 
   void ResetAccumulatedRenderTargets() { are_accumulated_render_targets_valid_ = false; }
   RenderTarget* const* GetLastUpdateAccumulatedRenderTargets() const {
@@ -553,6 +561,11 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
      */
     RenderTargetKey host_depth_render_target_unorm24;
     RenderTargetKey host_depth_render_target_float24;
+    /**
+     * Whether host_depth_render_target_float24 holds only the guest's precision here, loaded
+     * without host depth or written by draws converting their depth to float24.
+     */
+    bool float24_guest_precision = false;
     OwnershipRange(u32 end_tiles, RenderTargetKey render_target,
                    RenderTargetKey host_depth_render_target_unorm24,
                    RenderTargetKey host_depth_render_target_float24)
@@ -586,7 +599,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     bool AreOwnersSame(const OwnershipRange& other_range) const {
       return render_target == other_range.render_target &&
              host_depth_render_target_unorm24 == other_range.host_depth_render_target_unorm24 &&
-             host_depth_render_target_float24 == other_range.host_depth_render_target_float24;
+             host_depth_render_target_float24 == other_range.host_depth_render_target_float24 &&
+             float24_guest_precision == other_range.float24_guest_precision;
     }
   };
 
@@ -631,6 +645,33 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   void ChangeOwnership(RenderTargetKey dest, u32 start_tiles_base_relative, u32 length_tiles,
                        std::vector<Transfer>* transfers_append_out,
                        const Transfer::Rectangle* resolve_clear_cutout = nullptr);
+
+  /**
+   * Reports whether ranges of a depth render target track float24_guest_precision, with
+   * depth_float24_guest_precision on, for float24 depth the host encodes differently.
+   */
+  bool IsFloat24GuestPrecisionTracked(RenderTargetKey depth_target) const;
+  /**
+   * Reports whether every range in the extent has float24_guest_precision.
+   *
+   * @param depth_target Depth render target the extent is relative to.
+   * @param start_tiles_base_relative First tile, relative to the base.
+   * @param length_tiles Tile count of the extent.
+   */
+  bool IsFloat24GuestPrecision(RenderTargetKey depth_target, u32 start_tiles_base_relative,
+                               u32 length_tiles) const;
+  /**
+   * Sets float24_guest_precision in the extent.
+   *
+   * @param depth_target Depth render target the extent is relative to.
+   * @param start_tiles_base_relative First tile, relative to the base.
+   * @param length_tiles Tile count of the extent.
+   * @param value The value to set.
+   * @param cutout When not null, only the parts of ranges it covers entirely are set.
+   */
+  void SetFloat24GuestPrecision(RenderTargetKey depth_target, u32 start_tiles_base_relative,
+                                u32 length_tiles, bool value,
+                                const Transfer::Rectangle* cutout = nullptr);
 
   /**
    * Calls function(RenderTargetKey) for each render target of each ownership range, host depth
@@ -682,6 +723,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   bool are_accumulated_render_targets_valid_ = false;
   /** Transfer sources for each render target after an update, grouped by source. */
   std::vector<Transfer> last_update_transfers_[1 + xenos::kMaxColorRenderTargets];
+  /** See IsDrawDepthFloat24Converted. */
+  bool last_update_depth_float24_converted_ = false;
 };
 
 }  // namespace rex::gpu

@@ -110,6 +110,7 @@ add_executable(
   gpu/pipeline_creation_failure_test.cpp
   gpu/register_reset_defaults_test.cpp
   gpu/render_target_cache_test.cpp
+  gpu/depth_float24_guest_precision_test.cpp
   gpu/register_run_test.cpp
   gpu/occlusion_samples_test.cpp
   gpu/query_events_test.cpp
