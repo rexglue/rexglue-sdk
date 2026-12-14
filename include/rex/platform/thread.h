@@ -88,6 +88,12 @@ void SleepFor(std::chrono::duration<Rep, Period> duration) {
   SleepFor(std::chrono::duration_cast<std::chrono::microseconds>(duration));
 }
 
+/**
+ * Sleeps the calling thread until the steady clock reaches the deadline, spinning the last 250
+ * microseconds so it wakes on time. Returns at once for a deadline already passed.
+ */
+REX_API void SleepUntilPrecise(std::chrono::steady_clock::time_point deadline);
+
 /** Returns the CPU time the calling thread has used. It is kernel plus user time. */
 REX_API std::chrono::milliseconds GetCurrentThreadCPUTime();
 

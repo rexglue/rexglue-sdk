@@ -180,6 +180,14 @@ void SleepFor(std::chrono::microseconds duration) {
   }
 }
 
+void SleepUntilPrecise(std::chrono::steady_clock::time_point deadline) {
+  const auto now = std::chrono::steady_clock::now();
+  if (deadline > now) {
+    SleepFor(std::chrono::duration_cast<std::chrono::microseconds>(deadline - now));
+  }
+  while (std::chrono::steady_clock::now() < deadline) {}
+}
+
 std::chrono::milliseconds GetCurrentThreadCPUTime() {
   FILETIME creation{};
   FILETIME exit{};
