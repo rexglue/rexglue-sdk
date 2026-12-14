@@ -55,6 +55,7 @@ add_executable(
   gpu/texture_fetch_2d_as_3d_test.cpp
   gpu/texture_fixed_conversion_test.cpp
   gpu/texture_resolution_scale_test.cpp
+  gpu/texture_tri_clamp_test.cpp
   gpu/shared_memory_benchmark_test.cpp
   gpu/texture_cache_benchmark_test.cpp
   gpu/headless_test.cpp
