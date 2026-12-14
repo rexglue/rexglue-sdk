@@ -43,6 +43,7 @@ add_executable(
   gpu/texture_border_color_test.cpp
   gpu/texture_border_color_frac_test.cpp
   gpu/interlock_fixed_blend_test.cpp
+  gpu/host_render_target_unorm_test.cpp
   gpu/texture_register_gradient_aniso_test.cpp
   gpu/primitive_processor_simd_test.cpp
   gpu/xenos_provider_test.cpp

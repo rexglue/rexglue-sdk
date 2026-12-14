@@ -1460,6 +1460,9 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
         if_rt_write_mask_not_empty.MakeEndIf();
         if_fsi_color_written.MakeEndIf();
       } else {
+        if (host_render_target_exact_unorm_) {
+          color = ConvertHostRenderTargetUnorm(color, color_target_index);
+        }
         uint_vector_temp_.clear();
         uint_vector_temp_.push_back(0);
         uint_vector_temp_.push_back(1);
@@ -3624,6 +3627,92 @@ spv::Id SPIRVShaderTranslator::FSIBlendColorOrAlphaWithUnclampedResult(
   id_vector_temp_.push_back(result_max);
   id_vector_temp_.push_back(block_equation_max.getId());
   return builder_->createOp(spv::OpPhi, value_type, id_vector_temp_);
+}
+
+spv::Id SPIRVShaderTranslator::ConvertHostRenderTargetUnorm(spv::Id color, u32 color_target_index) {
+  id_vector_temp_.clear();
+  id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantColorUnormMax));
+  id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<i32>(color_target_index)));
+  spv::Id unorm_max_packed =
+      builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
+                                                       uniform_system_constants_, id_vector_temp_),
+                           spv::NoPrecision);
+  SPIRVBuilder::IfBuilder if_unorm(
+      builder_->createBinOp(spv::OpINotEqual, type_bool, unorm_max_packed, const_uint_0_),
+      spv::SelectionControlDontFlattenMask, *builder_);
+  spv::Id color_unorm;
+  {
+    spv::Id unorm_max_rgb = builder_->createBinOp(spv::OpBitwiseAnd, type_uint, unorm_max_packed,
+                                                  builder_->makeUintConstant(0xFFFF));
+    spv::Id unorm_max_alpha = builder_->createBinOp(
+        spv::OpShiftRightLogical, type_uint, unorm_max_packed, builder_->makeUintConstant(16));
+    id_vector_temp_.clear();
+    id_vector_temp_.resize(3, unorm_max_rgb);
+    id_vector_temp_.push_back(unorm_max_alpha);
+    spv::Id unorm_max = builder_->createCompositeConstruct(type_uint4, id_vector_temp_);
+    // NaN by its sign, the rest clamped.
+    spv::Id negative = builder_->createBinOp(
+        spv::OpINotEqual, type_bool4,
+        builder_->createBinOp(spv::OpShiftRightLogical, type_uint4,
+                              builder_->createUnaryOp(spv::OpBitcast, type_uint4, color),
+                              builder_->SmearUintConstant(31, type_uint4)),
+        const_uint4_0_);
+    spv::Id color_clamped = builder_->CreateTriBuiltinCall(
+        type_float4, ext_inst_glsl_std_450_, GLSLstd450FClamp,
+        builder_->createTriOp(spv::OpSelect, type_float4,
+                              builder_->createUnaryOp(spv::OpIsNan, type_bool4, color),
+                              builder_->createTriOp(spv::OpSelect, type_float4, negative,
+                                                    const_float4_0, const_float4_1),
+                              color),
+        const_float4_0, const_float4_1);
+    // t is the clamped color truncated to 23 fraction bits, rounded as floor(t * max / 2^23 + 1/2).
+    spv::Id color_fixed = builder_->createUnaryOp(
+        spv::OpConvertFToU, type_uint4,
+        builder_->CreateNoContractionBinOp(spv::OpVectorTimesScalar, type_float4, color_clamped,
+                                           builder_->makeFloatConstant(8388608.0f)));
+    spv::Id color_unorm_uint = builder_->createBinOp(
+        spv::OpShiftRightLogical, type_uint4,
+        builder_->createBinOp(
+            spv::OpIAdd, type_uint4,
+            builder_->createBinOp(
+                spv::OpIMul, type_uint4,
+                builder_->createBinOp(spv::OpShiftRightLogical, type_uint4, color_fixed,
+                                      builder_->SmearUintConstant(11, type_uint4)),
+                unorm_max),
+            builder_->createBinOp(
+                spv::OpShiftRightLogical, type_uint4,
+                builder_->createBinOp(
+                    spv::OpIAdd, type_uint4,
+                    builder_->createBinOp(
+                        spv::OpIMul, type_uint4,
+                        builder_->createBinOp(spv::OpBitwiseAnd, type_uint4, color_fixed,
+                                              builder_->SmearUintConstant(0x7FF, type_uint4)),
+                        unorm_max),
+                    builder_->SmearUintConstant(UINT32_C(1) << 22, type_uint4)),
+                builder_->SmearUintConstant(11, type_uint4))),
+        builder_->SmearUintConstant(12, type_uint4));
+    // The unorm value times the reciprocal of the maximum, which the host converts back exactly.
+    auto make_float4 = [this](f32 value) {
+      id_vector_temp_.clear();
+      id_vector_temp_.resize(4, builder_->makeFloatConstant(value));
+      return builder_->makeCompositeConstant(type_float4, id_vector_temp_);
+    };
+    spv::Id unorm_max_reciprocal = builder_->createTriOp(
+        spv::OpSelect, type_float4,
+        builder_->createBinOp(spv::OpIEqual, type_bool4, unorm_max,
+                              builder_->SmearUintConstant(255, type_uint4)),
+        make_float4(1.0f / 255.0f),
+        builder_->createTriOp(spv::OpSelect, type_float4,
+                              builder_->createBinOp(spv::OpIEqual, type_bool4, unorm_max,
+                                                    builder_->SmearUintConstant(1023, type_uint4)),
+                              make_float4(1.0f / 1023.0f), make_float4(1.0f / 3.0f)));
+    color_unorm = builder_->CreateNoContractionBinOp(
+        spv::OpFMul, type_float4,
+        builder_->createUnaryOp(spv::OpConvertUToF, type_float4, color_unorm_uint),
+        unorm_max_reciprocal);
+  }
+  if_unorm.MakeEndIf();
+  return if_unorm.CreateMergePhi(color_unorm, color);
 }
 
 void SPIRVShaderTranslator::FSICountZpdSamples() {

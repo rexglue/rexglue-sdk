@@ -452,6 +452,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * zpd_interlock_counter::kNoSlot for none.
      */
     u32 zpd_counter_index;
+    /** With SetHostRenderTargetExactUnorm, host_render_target_unorm::GetColorUnormMax per RT. */
+    alignas(16) u32 color_unorm_max[4];
+
     /**
      * PA_SC_WINDOW_OFFSET added to the PsParamGen position, with the window offset in the EDRAM
      * bases, 0 with it in the viewport. Declared only with SetWindowOffsetInEDRAMBase.
@@ -658,6 +661,14 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetInterlockZpdCounter(bool enabled) { interlock_zpd_counter_ = enabled; }
   bool IsInterlockZpdCounter() const { return interlock_zpd_counter_; }
+
+  /**
+   * On the host render target path, converts the color of a render target with a nonzero
+   * color_unorm_max system constant to the unorm value of the format, as
+   * host_render_target_unorm::ConvertComponent, before the host converts it.
+   */
+  void SetHostRenderTargetExactUnorm(bool enabled) { host_render_target_exact_unorm_ = enabled; }
+  bool IsHostRenderTargetExactUnorm() const { return host_render_target_exact_unorm_; }
 
   /**
    * Binds 3D textures for the 2D fetches and getCompTexLOD2D of every shader, and in the
@@ -1615,6 +1626,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       spv::Id dest_alpha, spv::Id constant_color_clamped, spv::Id constant_alpha_clamped,
       spv::Id equation, spv::Id source_factor, spv::Id dest_factor);
 
+  /**
+   * With SetHostRenderTargetExactUnorm, converts a float4 color to the unorm value of the
+   * render target's color_unorm_max when it is nonzero.
+   */
+  spv::Id ConvertHostRenderTargetUnorm(spv::Id color, u32 color_target_index);
+
   /** With SetInterlockZpdCounter, adds the samples that passed to var_main_fsi_zpd_samples_. */
   void FSICountZpdSamples();
   /**
@@ -1793,6 +1810,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantColorFloat16Bits,
     kSystemConstantColorAlphaExpBias,
     kSystemConstantZpdCounterIndex,
+    kSystemConstantColorUnormMax,
     kSystemConstantParamGenWindowOffset,
   };
   spv::Id uniform_system_constants_;
@@ -1920,6 +1938,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool interlock_fixed_point_blend_ = false;
   /** Set by SetInterlockZpdCounter. */
   bool interlock_zpd_counter_ = false;
+  /** Set by SetHostRenderTargetExactUnorm. */
+  bool host_render_target_exact_unorm_ = false;
   /** Set by SetFetch2DAs3D. */
   bool fetch_2d_as_3d_ = false;
   /** Set by SetScaledTextureOffsets. */

@@ -68,6 +68,8 @@ struct SPIRVTranslateOptions {
   bool interlock_fixed_point_blend = false;
   /** Counts the occlusion samples in the interlock counter buffer. */
   bool interlock_zpd_counter = false;
+  /** Converts fixed point host render target colors to their unorm value. */
+  bool host_render_target_exact_unorm = false;
   /** Binds 3D textures for 2D fetches, fetched as 3D in modifications with fetch_2d_as_3d. */
   bool fetch_2d_as_3d = false;
   /** Converts fixed-point fetches to the console's values. */
@@ -155,6 +157,7 @@ class PreparedSPIRV {
     translator.SetWindowOffsetInEDRAMBase(options.window_offset_in_edram_base);
     translator.SetInterlockFixedPointBlend(options.interlock_fixed_point_blend);
     translator.SetInterlockZpdCounter(options.interlock_zpd_counter);
+    translator.SetHostRenderTargetExactUnorm(options.host_render_target_exact_unorm);
     translator.SetFetch2DAs3D(options.fetch_2d_as_3d);
     translator.SetTextureFixedGuestValues(options.texture_fixed_guest_values);
     translator.SetTexturePointSnap(options.texture_point_snap);

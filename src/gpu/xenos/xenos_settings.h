@@ -293,6 +293,12 @@ class XenosSettings : public SettingOwner {
               "2_10_10_10_AS_10_10_10_10 in 10-bit integers as the console's render backend does, "
               "and convert unblended writes to them exactly, instead of in floats. Vulkan only",
               kRequiresRestart);
+  REX_SETTING(bool, host_render_target_exact_unorm, false,
+              "On the host render target path, convert colors written to 8_8_8_8, 2_10_10_10 and "
+              "2_10_10_10_AS_10_10_10_10 render targets to their unorm value in the shader, "
+              "truncated to 23 fraction bits and rounded half up, instead of leaving the rounding "
+              "to the host. Vulkan only",
+              kRequiresRestart);
   REX_SETTING(bool, scalar_b_from_z_with_3src_vector, false,
               "Read the second component of a two component scalar operation from the Z swizzle "
               "instead of X when the co-issued vector operation reads three sources",
