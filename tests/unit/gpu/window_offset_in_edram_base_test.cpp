@@ -1,0 +1,318 @@
+/**
+ * @file        tests/unit/gpu/window_offset_in_edram_base_test.cpp
+ * @brief       Window offsets moved into the render target EDRAM bases for predicated tiling.
+ *
+ * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include "rex_test.h"
+
+#include <bit>
+#include <memory>
+
+#include <rex/settings_registry.h>
+#include <rex/xenos/format.h>
+#include <rex/xenos/register.h>
+#include <rex/xenos/state.h>
+
+#include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/xenos_settings.h"
+
+namespace {
+
+using rex::i32;
+using rex::u32;
+using rex::xenos::ColorRenderTargetFormat;
+using rex::xenos::MSAASamples;
+using rex::xenos::RegisterFile;
+namespace draw_state = rex::gpu::draw_state;
+namespace reg = rex::xenos::reg;
+
+struct XenosOwner : rex::gpu::XenosSettings {
+  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
+};
+
+template <typename T>
+void Write(RegisterFile& regs, const T& value) {
+  regs[T::kRegisterIndex] = value.value;
+}
+
+/**
+ * A predicated tile: a 1280 pixel 4x MSAA surface, 32 tiles of 40x8 pixels a row, with the window
+ * scissor over screen rows [top, bottom) and the window offset (x_offset, y_offset).
+ */
+struct Tile {
+  std::unique_ptr<RegisterFile> regs = std::make_unique<RegisterFile>();
+
+  Tile(i32 x_offset, i32 y_offset, u32 top, u32 bottom, MSAASamples msaa = MSAASamples::k4X) {
+    reg::RB_SURFACE_INFO surface{};
+    surface.surface_pitch = 1280;
+    surface.msaa_samples = msaa;
+    Write(*regs, surface);
+    reg::PA_SU_SC_MODE_CNTL mode{};
+    mode.vtx_window_offset_enable = 1;
+    Write(*regs, mode);
+    reg::PA_SC_WINDOW_OFFSET window_offset{};
+    window_offset.window_x_offset = x_offset;
+    window_offset.window_y_offset = y_offset;
+    Write(*regs, window_offset);
+    SetScissor(static_cast<u32>(-x_offset), top, static_cast<u32>(-x_offset) + 1280, bottom);
+    reg::PA_SC_SCREEN_SCISSOR_BR screen_br{};
+    screen_br.br_x = 8192;
+    screen_br.br_y = 8192;
+    Write(*regs, screen_br);
+    SetColor(0, 0, ColorRenderTargetFormat::k_8_8_8_8);
+  }
+
+  void SetScissor(u32 left, u32 top, u32 right, u32 bottom, bool offset_disable = false) const {
+    reg::PA_SC_WINDOW_SCISSOR_TL window_tl{};
+    window_tl.tl_x = left;
+    window_tl.tl_y = top;
+    window_tl.window_offset_disable = offset_disable;
+    Write(*regs, window_tl);
+    reg::PA_SC_WINDOW_SCISSOR_BR window_br{};
+    window_br.br_x = right;
+    window_br.br_y = bottom;
+    Write(*regs, window_br);
+  }
+
+  void SetScreenScissorBottom(u32 bottom) const {
+    reg::PA_SC_SCREEN_SCISSOR_BR screen_br{};
+    screen_br.br_x = 8192;
+    screen_br.br_y = static_cast<rex::i32>(bottom);
+    Write(*regs, screen_br);
+  }
+
+  void SetColor(u32 index, u32 base_tiles, ColorRenderTargetFormat format) const {
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_base = base_tiles;
+    color_info.color_format = format;
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[index]] = color_info.value;
+  }
+
+  /** The window offset tiles with depth tested and the color render targets in color_mask. */
+  i32 OffsetTiles(bool host_render_targets, bool& kept_in_viewport, u32 color_mask = 0) const {
+    reg::RB_DEPTHCONTROL depth_control{};
+    depth_control.z_enable = 1;
+    return draw_state::GetWindowOffsetTiles(*regs, depth_control, color_mask, host_render_targets,
+                                            kept_in_viewport);
+  }
+
+  draw_state::Scissor Scissor(bool window_offset_in_edram_base) const {
+    draw_state::Scissor scissor;
+    draw_state::GetScissor(*regs, scissor, true, window_offset_in_edram_base);
+    return scissor;
+  }
+};
+
+void CheckScissor(const draw_state::Scissor& scissor, u32 x, u32 y, u32 width, u32 height) {
+  CHECK(scissor.offset[0] == x);
+  CHECK(scissor.offset[1] == y);
+  CHECK(scissor.extent[0] == width);
+  CHECK(scissor.extent[1] == height);
+}
+
+}  // namespace
+
+REX_TEST_CASE("The scissor with the window offset in the EDRAM bases is at window offset 0",
+              "[gpu][window_offset]") {
+  // The second of three 240 row tiles, drawn at window rows [0, 240).
+  Tile tile(0, -240, 240, 480);
+  CheckScissor(tile.Scissor(false), 0, 0, 1280, 240);
+  CheckScissor(tile.Scissor(true), 0, 240, 1280, 240);
+
+  // Clamped to row 0 of the window before moving back, so it starts at the tile.
+  tile.SetScissor(0, 200, 1280, 480);
+  CheckScissor(tile.Scissor(false), 0, 0, 1280, 240);
+  CheckScissor(tile.Scissor(true), 0, 240, 1280, 240);
+
+  // The screen scissor clamps in window coordinates too.
+  tile.SetScissor(0, 240, 1280, 480);
+  tile.SetScreenScissorBottom(100);
+  CheckScissor(tile.Scissor(false), 0, 0, 1280, 100);
+  CheckScissor(tile.Scissor(true), 0, 240, 1280, 100);
+
+  // Without the window offset on the scissor, both are the same.
+  tile.SetScreenScissorBottom(8192);
+  tile.SetScissor(0, 16, 1280, 64, true);
+  CheckScissor(tile.Scissor(false), 0, 16, 1280, 48);
+  CheckScissor(tile.Scissor(true), 0, 16, 1280, 48);
+}
+
+REX_TEST_CASE("The scissor with an x window offset in the EDRAM bases is clamped to the pitch",
+              "[gpu][window_offset]") {
+  Tile tile(-640, -240, 240, 480);
+  tile.SetScissor(640, 240, 2560, 480);
+  // 1920 window pixels wide, clamped to the 1280 pixel pitch, then moved 640 to the right.
+  CheckScissor(tile.Scissor(false), 0, 0, 1280, 240);
+  CheckScissor(tile.Scissor(true), 640, 240, 1280, 240);
+}
+
+REX_TEST_CASE("Window offsets go into the EDRAM bases only in whole tiles with no positive part",
+              "[gpu][window_offset]") {
+  bool kept = true;
+  // 30 rows of 32 tiles up.
+  Tile tile(0, -240, 240, 480);
+  CHECK(tile.OffsetTiles(true, kept) == -960);
+  CHECK_FALSE(kept);
+  CHECK(tile.OffsetTiles(false, kept) == -960);
+  CHECK_FALSE(kept);
+
+  // No offset, a positive offset, or an offset the vertices don't take stays as it is.
+  CHECK(Tile(0, 0, 0, 240).OffsetTiles(true, kept) == 0);
+  CHECK_FALSE(kept);
+  CHECK(Tile(0, 240, 0, 240).OffsetTiles(true, kept) == 0);
+  CHECK_FALSE(kept);
+  CHECK(Tile(-80, 240, 0, 240).OffsetTiles(false, kept) == 0);
+  CHECK_FALSE(kept);
+  Tile no_vertex_offset(0, -240, 240, 480);
+  Write(*no_vertex_offset.regs, reg::PA_SU_SC_MODE_CNTL{});
+  CHECK(no_vertex_offset.OffsetTiles(true, kept) == 0);
+  CHECK_FALSE(kept);
+
+  // A draw writing nothing doesn't use it.
+  bool kept_unused = true;
+  CHECK(draw_state::GetWindowOffsetTiles(*tile.regs, reg::RB_DEPTHCONTROL{}, 0, true,
+                                         kept_unused) == 0);
+  CHECK_FALSE(kept_unused);
+
+  // Part of a tile stays in the viewport, 8 rows tall at 4x MSAA.
+  CHECK(Tile(0, -244, 244, 484).OffsetTiles(false, kept) == 0);
+  CHECK(kept);
+  // As does an offset the window scissor doesn't take.
+  Tile offset_disabled(0, -240, 240, 480);
+  offset_disabled.SetScissor(0, 0, 1280, 240, true);
+  CHECK(offset_disabled.OffsetTiles(false, kept) == 0);
+  CHECK(kept);
+}
+
+REX_TEST_CASE("An x window offset goes into the EDRAM bases only with pixel shader interlock",
+              "[gpu][window_offset]") {
+  bool kept = false;
+  Tile tile(-640, -240, 240, 480);
+  // 16 tiles of 40 pixels left of 30 rows of 32 tiles up.
+  CHECK(tile.OffsetTiles(false, kept) == -976);
+  CHECK_FALSE(kept);
+  CHECK(tile.OffsetTiles(true, kept) == 0);
+  CHECK(kept);
+}
+
+REX_TEST_CASE("A window offset stays in the viewport when the rows run past one period",
+              "[gpu][window_offset]") {
+  bool kept = false;
+  // The third tile ends 90 rows of 32 tiles down, 2880 tiles from the moved base.
+  Tile tile(0, -480, 480, 720);
+  CHECK(tile.OffsetTiles(true, kept) == 0);
+  CHECK(kept);
+  // The interlock wraps addresses.
+  CHECK(tile.OffsetTiles(false, kept) == -1920);
+  CHECK_FALSE(kept);
+  // A screen scissor ending 32 window rows down keeps it to 64 rows, 2048 tiles.
+  tile.SetScreenScissorBottom(32);
+  CHECK(tile.OffsetTiles(true, kept) == -1920);
+  CHECK_FALSE(kept);
+  tile.SetScreenScissorBottom(33);
+  CHECK(tile.OffsetTiles(true, kept) == 0);
+  CHECK(kept);
+}
+
+REX_TEST_CASE("64bpp rows crossing into the next period keep the window offset in the viewport",
+              "[gpu][window_offset]") {
+  bool kept = false;
+  // Rows [18, 36) at 64 tiles a row for 64bpp, from 1152 to 2304 tiles, crossing 2048.
+  Tile crossing(0, -144, 144, 288);
+  crossing.SetColor(1, 1024, ColorRenderTargetFormat::k_16_16_16_16);
+  CHECK(crossing.OffsetTiles(true, kept, 0x00F) == -576);
+  CHECK_FALSE(kept);
+  CHECK(crossing.OffsetTiles(true, kept, 0x0F0) == 0);
+  CHECK(kept);
+  CHECK(crossing.OffsetTiles(false, kept, 0x0F0) == -576);
+  CHECK_FALSE(kept);
+
+  // Rows [36, 54), from 2304 to 3456 tiles, all in the next period.
+  Tile next_period(0, -288, 288, 432);
+  next_period.SetColor(0, 0, ColorRenderTargetFormat::k_16_16_16_16_FLOAT);
+  CHECK(next_period.OffsetTiles(true, kept, 0x00F) == -1152);
+  CHECK_FALSE(kept);
+
+  // Rows [54, 72) end 2304 tiles down even at 32bpp.
+  Tile past(0, -432, 432, 576);
+  past.SetColor(0, 0, ColorRenderTargetFormat::k_32_32_FLOAT);
+  CHECK(past.OffsetTiles(true, kept, 0x00F) == 0);
+  CHECK(kept);
+}
+
+REX_TEST_CASE("Window offset tiles move EDRAM bases twice as far for 64bpp, wrapping",
+              "[gpu][window_offset]") {
+  STATIC_REQUIRE(draw_state::AddWindowOffsetToEDRAMBase(0, -960, false) == 1088);
+  STATIC_REQUIRE(draw_state::AddWindowOffsetToEDRAMBase(0, -960, true) == 128);
+  STATIC_REQUIRE(draw_state::AddWindowOffsetToEDRAMBase(1000, -960, false) == 40);
+  STATIC_REQUIRE(draw_state::AddWindowOffsetToEDRAMBase(1000, -976, true) == 1096);
+  STATIC_REQUIRE(draw_state::AddWindowOffsetToEDRAMBase(1000, 0, true) == 1000);
+}
+
+REX_TEST_CASE("The host viewport with the window offset in the EDRAM bases is at window offset 0",
+              "[gpu][window_offset]") {
+  XenosOwner settings;
+  auto viewport = [&](i32 x_offset, i32 y_offset, bool window_offset_in_edram_base) {
+    Tile tile(x_offset, y_offset, 0, 720);
+    RegisterFile& regs = *tile.regs;
+    reg::PA_CL_VTE_CNTL vte{};
+    vte.vport_x_scale_ena = 1;
+    vte.vport_x_offset_ena = 1;
+    vte.vport_y_scale_ena = 1;
+    vte.vport_y_offset_ena = 1;
+    Write(regs, vte);
+    regs[rex::xenos::Register::PA_CL_VPORT_XSCALE] = std::bit_cast<u32>(640.0f);
+    regs[rex::xenos::Register::PA_CL_VPORT_XOFFSET] = std::bit_cast<u32>(640.0f);
+    regs[rex::xenos::Register::PA_CL_VPORT_YSCALE] = std::bit_cast<u32>(-360.0f);
+    regs[rex::xenos::Register::PA_CL_VPORT_YOFFSET] = std::bit_cast<u32>(360.0f);
+    draw_state::HostViewport host_viewport{};
+    draw_state::GetHostViewport(settings, regs, 1, 1, false, 8192, 8192, true,
+                                reg::RB_DEPTHCONTROL{}, false, false, false, host_viewport,
+                                MSAASamples::k1X, {}, window_offset_in_edram_base);
+    return host_viewport;
+  };
+  draw_state::HostViewport at_zero = viewport(0, 0, false);
+  draw_state::HostViewport offset = viewport(-640, -240, false);
+  draw_state::HostViewport in_bases = viewport(-640, -240, true);
+  CHECK(offset.xy_offset[0] == at_zero.xy_offset[0] - 640);
+  CHECK(offset.xy_offset[1] == at_zero.xy_offset[1] - 240);
+  for (u32 i = 0; i < 2; ++i) {
+    CHECK(in_bases.xy_offset[i] == at_zero.xy_offset[i]);
+    CHECK(in_bases.xy_extent[i] == at_zero.xy_extent[i]);
+    CHECK(in_bases.ndc_scale[i] == at_zero.ndc_scale[i]);
+    CHECK(in_bases.ndc_offset[i] == at_zero.ndc_offset[i]);
+  }
+}
+
+REX_TEST_CASE("The host viewport key and cache follow the window offset in the EDRAM bases",
+              "[gpu][window_offset]") {
+  XenosOwner settings;
+  Tile tile(-640, -240, 240, 480);
+  auto key = [&](bool window_offset_in_edram_base) {
+    return draw_state::MakeHostViewportKey(
+        true, *tile.regs, 1, 1, false, 8192, 8192, true, reg::RB_DEPTHCONTROL{}, false, false,
+        false, MSAASamples::k1X, false, {}, window_offset_in_edram_base);
+  };
+  CHECK(key(false).pa_sc_window_offset == (*tile.regs)[rex::xenos::Register::PA_SC_WINDOW_OFFSET]);
+  CHECK(key(true).pa_sc_window_offset == 0);
+
+  draw_state::HostViewportCache cache;
+  draw_state::HostViewport host_viewport{};
+  auto get = [&](bool window_offset_in_edram_base) {
+    return cache.Get(settings, *tile.regs, 1, 1, false, 8192, 8192, true, reg::RB_DEPTHCONTROL{},
+                     false, false, false, host_viewport, MSAASamples::k1X, {},
+                     window_offset_in_edram_base);
+  };
+  CHECK(get(false));
+  CHECK_FALSE(get(false));
+  CHECK(get(true));
+  CHECK_FALSE(get(true));
+  CHECK(get(false));
+}
