@@ -1,6 +1,6 @@
 /**
  * @file        tests/unit/gpu/primitive_conversion_test.cpp
- * @brief       Host indices of quad strips and polygons from the primitive processor.
+ * @brief       Host indices of quad strips, polygons and 2D strips from the primitive processor.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.
@@ -31,7 +31,7 @@ namespace {
 
 using rex::gpu::PrimitiveProcessor;
 using rex::test::RecordingPrimitiveProcessor;
-using rex::test::UnusedSharedMemory;
+using rex::test::TestSharedMemory;
 using rex::xenos::Endian;
 using rex::xenos::IndexFormat;
 using rex::xenos::PrimitiveType;
@@ -69,6 +69,7 @@ struct Draw {
   bool full_32bit_indices = true;
   bool tessellated = false;
   TessellationMode mode = TessellationMode::kDiscrete;
+  bool convert_2d = true;
 };
 
 struct Outcome {
@@ -125,7 +126,7 @@ std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conver
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
-  UnusedSharedMemory shared(title);
+  TestSharedMemory shared(title);
   auto registers = std::make_unique<rex::xenos::RegisterFile>();
   RecordingPrimitiveProcessor processor(*registers, settings, title, shared);
   processor.allow_32bit_conversions = true;
@@ -134,6 +135,7 @@ std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conver
   std::vector<Outcome> outcomes;
   for (const Draw& draw : draws) {
     REQUIRE(settings.convert_quad_strips_and_polygons.Set(draw.convert));
+    REQUIRE(settings.convert_2d_strips.Set(draw.convert_2d));
     if (draw.format == IndexFormat::kInt16) {
       auto* guest = memory.TranslatePhysical<u16*>(kIndexBase);
       for (size_t i = 0; i < draw.indices.size(); ++i) {
@@ -371,6 +373,39 @@ REX_TEST_CASE_METHOD(MemoryFixture,
   CHECK(conversions == 2);
 }
 
+REX_TEST_CASE_METHOD(MemoryFixture, "2D line and triangle strips are drawn as 3D strips",
+                     "[gpu][primitive_processor]") {
+  const Outcome lines = ProcessDraw(
+      {.type = PrimitiveType::k2DLineStrip, .source = SourceSelect::kAutoIndex, .count = 4});
+  REQUIRE(lines.processed);
+  CHECK(lines.result.guest_primitive_type == PrimitiveType::k2DLineStrip);
+  CHECK(lines.result.host_primitive_type == PrimitiveType::kLineStrip);
+  CHECK(lines.result.host_vertex_shader_type == rex::gpu::Shader::HostVertexShaderType::kVertex);
+  CHECK(lines.result.index_buffer_type == PrimitiveProcessor::kNone);
+  CHECK(lines.result.host_draw_vertex_count == 4);
+
+  // A 0xFFFF reset index goes to the host unchanged.
+  const Outcome triangles = ProcessDraw(
+      {.type = PrimitiveType::k2DTriStrip, .indices = {0, 1, 2, kReset16, 3, 4, 5}, .reset = true});
+  REQUIRE(triangles.processed);
+  CHECK(triangles.result.guest_primitive_type == PrimitiveType::k2DTriStrip);
+  CHECK(triangles.result.host_primitive_type == PrimitiveType::kTriangleStrip);
+  CHECK(triangles.result.index_buffer_type == PrimitiveProcessor::kGuestDMA);
+  CHECK(triangles.result.host_primitive_reset_enabled);
+  CHECK(triangles.indices == std::vector<u32>{0, 1, 2, kReset16, 3, 4, 5});
+
+  // Another reset index is replaced with 0xFFFF.
+  const Outcome replaced = ProcessDraw({.type = PrimitiveType::k2DLineStrip,
+                                        .indices = {0, 1, 2, 0x1234, 3, 4},
+                                        .reset = true,
+                                        .reset_index = 0x1234});
+  REQUIRE(replaced.processed);
+  CHECK(replaced.result.host_primitive_type == PrimitiveType::kLineStrip);
+  CHECK(replaced.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
+  CHECK(replaced.result.host_primitive_reset_enabled);
+  CHECK(replaced.indices == std::vector<u32>{0, 1, 2, kReset16, 3, 4});
+}
+
 #ifdef NDEBUG
 // Debug asserts on unsupported primitive types.
 REX_TEST_CASE_METHOD(
@@ -390,6 +425,27 @@ REX_TEST_CASE_METHOD(
                            .convert = false,
                            .tessellated = true})
                   .processed);
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture, "2D strips are dropped without convert_2d_strips",
+                     "[gpu][primitive_processor]") {
+  for (const PrimitiveType type : {PrimitiveType::k2DLineStrip, PrimitiveType::k2DTriStrip}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK_FALSE(
+        ProcessDraw(
+            {.type = type, .source = SourceSelect::kAutoIndex, .count = 4, .convert_2d = false})
+            .processed);
+    CHECK_FALSE(
+        ProcessDraw({.type = type, .indices = {0, 1, 2, 3}, .convert_2d = false}).processed);
+  }
+  // The 2D rectangle lists have no host path.
+  for (const PrimitiveType type :
+       {PrimitiveType::k2DCopyRectListV0, PrimitiveType::k2DCopyRectListV3,
+        PrimitiveType::k2DFillRectList}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK_FALSE(
+        ProcessDraw({.type = type, .source = SourceSelect::kAutoIndex, .count = 3}).processed);
+  }
 }
 
 REX_TEST_CASE_METHOD(MemoryFixture, "Adaptive tessellation of quad strips and polygons is dropped",

@@ -169,10 +169,27 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
   const bool convert_quad_strips_and_polygons = settings_.convert_quad_strips_and_polygons.Get();
   // The type the guest indices are processed as.
   xenos::PrimitiveType guest_primitive_type = vgt_draw_initiator.prim_type;
-  if (!tessellation_enabled && convert_quad_strips_and_polygons &&
-      guest_primitive_type == xenos::PrimitiveType::kPolygon) {
-    // A convex polygon, drawn as a fan.
-    guest_primitive_type = xenos::PrimitiveType::kTriangleFan;
+  if (!tessellation_enabled) {
+    switch (guest_primitive_type) {
+      case xenos::PrimitiveType::kPolygon:
+        // A convex polygon, drawn as a fan.
+        if (convert_quad_strips_and_polygons) {
+          guest_primitive_type = xenos::PrimitiveType::kTriangleFan;
+        }
+        break;
+      case xenos::PrimitiveType::k2DLineStrip:
+        if (settings_.convert_2d_strips.Get()) {
+          guest_primitive_type = xenos::PrimitiveType::kLineStrip;
+        }
+        break;
+      case xenos::PrimitiveType::k2DTriStrip:
+        if (settings_.convert_2d_strips.Get()) {
+          guest_primitive_type = xenos::PrimitiveType::kTriangleStrip;
+        }
+        break;
+      default:
+        break;
+    }
   }
   xenos::PrimitiveType host_primitive_type = guest_primitive_type;
   xenos::TessellationMode tessellation_mode = regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode;

@@ -51,6 +51,7 @@ namespace rex::gpu {
  * - Quads are not reproducible with line lists with adjacency without geometry shaders on some
  *   Vulkan implementations and are hard to debug in PIX due to "catastrophic failures", so they
  *   convert to triangle lists.
+ * - 2D line and triangle strips, drawn only with convert_2d_strips, are drawn as 3D strips.
  * - Quad strips and polygons, drawn only with convert_quad_strips_and_polygons, convert to
  *   triangle lists, polygons as triangle fans. Tessellated quad strips convert to quad lists.
  * - Vulkan requires a 0xFFFF primitive restart index for 16 bit indices and 0xFFFFFFFF for 32 bit.
