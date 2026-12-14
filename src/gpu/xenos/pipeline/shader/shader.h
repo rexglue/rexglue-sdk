@@ -800,6 +800,34 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   /** Whether a MAD to eA with a c# addend has no absolutely addressed c# multiplier. */
   bool HasUnknownMemExportMultiplier() const { return memexport_multiplier_unknown_; }
 
+  /** An instruction an eA write depends on, or the eA write itself. */
+  struct MemExportAddressStep {
+    /**
+     * Whether this is an ALU instruction. Otherwise unknown_components of unknown_register get
+     * values only the shader has, and with unknown_loop_constant other than UINT32_MAX, the
+     * register is relative to aL in each iteration of a loop with that loop constant.
+     */
+    bool is_alu = false;
+    u32 unknown_register = 0;
+    u32 unknown_components = 0b0000;
+    u32 unknown_loop_constant = UINT32_MAX;
+    ParsedALUInstruction alu;
+    /** Components of the vector operation result to compute. */
+    u32 alu_vector_components = 0b0000;
+    /** Whether the scalar operation result is to be computed. */
+    bool alu_scalar = false;
+    /** For an eA write, the c# register of the stream, otherwise UINT32_MAX. */
+    u32 stream_constant = UINT32_MAX;
+  };
+  /**
+   * For a vertex shader that runs its eA writes and the instructions they depend on once each in
+   * the stored order, those instructions in that order, so the export indices can be bounded for a
+   * draw. Empty otherwise.
+   */
+  const std::vector<MemExportAddressStep>& GetMemExportAddressSteps() const {
+    return memexport_address_steps_;
+  }
+
   const std::set<u32>& GetLabelAddresses() const { return label_addresses_; }
 
   /** Returns the exclusive upper bound of the indexes of paired control flow instructions. */
@@ -949,6 +977,7 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   bool memexport_stream_unknown_ = false;
   std::map<u32, u32> memexport_multiplier_constants_;
   bool memexport_multiplier_unknown_ = false;
+  std::vector<MemExportAddressStep> memexport_address_steps_;
   /**
    * Per instruction address, bit 0 for the vector and bit 1 for the scalar operation, see
    * IsAluVectorResultRoundingSensitive.
@@ -985,6 +1014,7 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   u32 vfetch_full_exec_cf_index_ = 0;
   bool vfetch_full_exec_is_unconditional_ = false;
   void GatherAluRoundingSensitivity();
+  void GatherMemExportAddressSteps();
 };
 
 }  // namespace rex::gpu
