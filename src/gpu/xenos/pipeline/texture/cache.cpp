@@ -916,6 +916,8 @@ const char* TextureCache::GetScaledResolveSkipReason(ScaledResolveSkip skip) {
   switch (skip) {
     case ScaledResolveSkip::kPackedBlock:
       return "its format packs texels in blocks";
+    case ScaledResolveSkip::k3D:
+      return "it is 3D";
     case ScaledResolveSkip::kPixelSize:
       return "the newest resolve under it has pixels of another size";
     default:
@@ -931,6 +933,9 @@ TextureCache::ScaledResolveSkip TextureCache::GetScaledResolveSkip(
   const xenos::FormatInfo* format_info = xenos::FormatInfo::Get(key.format);
   if (format_info->type == xenos::FormatType::kCompressed) {
     return ScaledResolveSkip::kPackedBlock;
+  }
+  if (key.dimension == xenos::DataDimension::k3D) {
+    return ScaledResolveSkip::k3D;
   }
   // The pixel size of the newest resolve, not of older ones past its end.
   u32 newest_sequence = 0;

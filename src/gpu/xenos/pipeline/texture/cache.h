@@ -640,6 +640,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   enum class ScaledResolveSkip : u8 {
     kNone,
     kPackedBlock,
+    k3D,
     kPixelSize,
   };
   /**

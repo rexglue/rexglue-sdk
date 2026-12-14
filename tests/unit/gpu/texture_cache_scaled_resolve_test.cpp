@@ -254,3 +254,25 @@ REX_TEST_CASE_METHOD(Fixture, "The newest resolve under a texture decides whethe
   CHECK_FALSE(scaled.IsBoundScaled());
   CHECK(scaled.Skip() == TestTextureCache::ScaledResolveSkip::kPixelSize);
 }
+
+REX_TEST_CASE_METHOD(Fixture, "A 3D texture over a scaled resolve loads at 1x when set",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  rex::xenos::TextureFetch fetch = MakeFetch(rex::xenos::TextureFormat::k_8_8_8_8, 32, 32);
+  fetch.dimension = rex::xenos::DataDimension::k3D;
+  fetch.size_3d.width = 32 - 1;
+  fetch.size_3d.height = 32 - 1;
+  fetch.size_3d.depth = 4 - 1;
+  ScaledCache scaled(settings, fetch);
+  REQUIRE(scaled.Key().dimension == rex::xenos::DataDimension::k3D);
+  scaled.cache.MarkRangeAsResolved(kAddress, scaled.BaseBytes(), 2);
+
+  SECTION("Off") {
+    CHECK(scaled.IsBoundScaled());
+  }
+  SECTION("On") {
+    UnfitAt1x unfit_at_1x;
+    CHECK_FALSE(scaled.IsBoundScaled());
+    CHECK(scaled.Skip() == TestTextureCache::ScaledResolveSkip::k3D);
+  }
+}
