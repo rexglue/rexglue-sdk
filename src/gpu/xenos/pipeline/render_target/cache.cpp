@@ -382,8 +382,16 @@ void RenderTargetCache::BeginFrame() {
 
 bool RenderTargetCache::IsScaleNativeForPitch(u32 pitch_tiles_at_32bpp,
                                               xenos::MSAASamples msaa_samples) const {
-  if (!draw_resolution_scale_threshold_ || !IsDrawResolutionScaled() ||
-      GetPath() != Path::kHostRenderTargets) {
+  if (!IsDrawScaleNativePossible()) {
+    return false;
+  }
+  if (pitch_tiles_at_32bpp < 256 && msaa_samples <= xenos::MSAASamples::k4X) {
+    u32 class_index = pitch_tiles_at_32bpp * 3 + static_cast<u32>(msaa_samples);
+    if ((native_pitch_classes_learned_[class_index >> 6] >> (class_index & 63)) & 1) {
+      return true;
+    }
+  }
+  if (!draw_resolution_scale_threshold_) {
     return false;
   }
   // By the pitch, which every render target of a draw shares.
@@ -391,8 +399,28 @@ bool RenderTargetCache::IsScaleNativeForPitch(u32 pitch_tiles_at_32bpp,
   return width_tile_aligned && width_tile_aligned <= draw_resolution_scale_threshold_;
 }
 
+void RenderTargetCache::LearnNativePitchClass(u32 pitch_tiles_at_32bpp,
+                                              xenos::MSAASamples msaa_samples,
+                                              NativePitchClassReason reason) {
+  if (!IsLearningNativePitchClasses(reason) || !pitch_tiles_at_32bpp ||
+      pitch_tiles_at_32bpp >= 256 || msaa_samples > xenos::MSAASamples::k4X ||
+      IsScaleNativeForPitch(pitch_tiles_at_32bpp, msaa_samples)) {
+    return;
+  }
+  u32 class_index = pitch_tiles_at_32bpp * 3 + static_cast<u32>(msaa_samples);
+  native_pitch_classes_learned_[class_index >> 6] |= UINT64_C(1) << (class_index & 63);
+  // The accumulated render targets of earlier draws may be scaled ones of the class.
+  ResetAccumulatedRenderTargets();
+  REXGPU_INFO("Rendering surfaces {} pixels wide with {}x MSAA at 1x from now on, {}",
+              RenderTargetKey::GetWidth(pitch_tiles_at_32bpp, msaa_samples),
+              static_cast<u32>(1) << static_cast<u32>(msaa_samples),
+              reason == NativePitchClassReason::kDownsample
+                  ? "as they downsample a scaled image"
+                  : "as a resolve from them filled slices of a 3D or stacked texture");
+}
+
 bool RenderTargetCache::IsDrawScaleNative() const {
-  if (!draw_resolution_scale_threshold_) {
+  if (!IsDrawScaleNativePossible()) {
     return false;
   }
   auto rb_surface_info = GetRegisterFile().Get<xenos::reg::RB_SURFACE_INFO>();
@@ -1049,8 +1077,7 @@ void RenderTargetCache::GetResolveCopyRectanglesToDump(
 
 bool RenderTargetCache::IsResolveSourceNativeOnly(u32 base, u32 row_length, u32 rows,
                                                   u32 pitch) const {
-  if (!draw_resolution_scale_threshold_ || !IsDrawResolutionScaled() ||
-      GetPath() != Path::kHostRenderTargets) {
+  if (!IsDrawScaleNativePossible()) {
     return false;
   }
   std::vector<ResolveCopyDumpRectangle> rectangles;

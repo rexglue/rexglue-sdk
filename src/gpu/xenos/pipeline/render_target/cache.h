@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -122,20 +123,42 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     return GetDrawResolutionScaleX() > 1 || GetDrawResolutionScaleY() > 1;
   }
 
+  /** Why render targets of a pitch and sample count are learned to stay at 1x. */
+  enum class NativePitchClassReason : u8 {
+    /** A scaled resolve from them filled two or more slices of a 3D or stacked texture. */
+    kVolumeSlices,
+    /** A draw into them downsampled a scaled color texture. */
+    kDownsample,
+  };
+
   /**
    * Reports whether render targets of this pitch and sample count stay at 1x with
-   * draw_resolution_scale_threshold. Depends only on render target key fields.
+   * draw_resolution_scale_threshold or as a class LearnNativePitchClass learned. Depends only on
+   * render target key fields and the learned classes.
    *
    * @param pitch_tiles_at_32bpp Pitch in 32bpp tiles, as in RenderTargetKey.
    */
   bool IsScaleNativeForPitch(u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples) const;
   /** IsScaleNativeForPitch for the surface in RB_SURFACE_INFO. */
   bool IsDrawScaleNative() const;
-  /** Whether draws may be kept at 1x by draw_resolution_scale_threshold. */
+  /** Whether draws may be kept at 1x by draw_resolution_scale_threshold or a learned class. */
   bool IsDrawScaleNativePossible() const {
-    return draw_resolution_scale_threshold_ && IsDrawResolutionScaled() &&
-           GetPath() == Path::kHostRenderTargets;
+    return (draw_resolution_scale_threshold_ || native_pitch_class_learning_) &&
+           IsDrawResolutionScaled() && GetPath() == Path::kHostRenderTargets;
   }
+  /** Whether classes are learned for the reason, as set with SetNativePitchClassLearning. */
+  bool IsLearningNativePitchClasses(NativePitchClassReason reason) const {
+    return ((native_pitch_class_learning_ >> static_cast<u32>(reason)) & 1) &&
+           IsDrawResolutionScaled() && GetPath() == Path::kHostRenderTargets;
+  }
+  /**
+   * Keeps render targets of this pitch and sample count at 1x from now on when classes are learned
+   * for the reason.
+   *
+   * @param pitch_tiles_at_32bpp Pitch in 32bpp tiles, as in RenderTargetKey.
+   */
+  void LearnNativePitchClass(u32 pitch_tiles_at_32bpp, xenos::MSAASamples msaa_samples,
+                             NativePitchClassReason reason);
   /** Resolution scale of the current draw, 1 when IsDrawScaleNative. */
   u32 GetDrawScaleX() const { return IsDrawScaleNative() ? 1 : GetDrawResolutionScaleX(); }
   u32 GetDrawScaleY() const { return IsDrawScaleNative() ? 1 : GetDrawResolutionScaleY(); }
@@ -235,6 +258,16 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     draw_resolution_scale_threshold_ = threshold_pixels;
   }
   u32 GetDrawResolutionScaleThreshold() const { return draw_resolution_scale_threshold_; }
+  /**
+   * Learns pitch classes to keep at 1x for each reason, for a backend that creates, draws,
+   * transfers and resolves render targets at their own scale. Set before the first update.
+   */
+  void SetNativePitchClassLearning(bool volume_slices, bool downsamples) {
+    native_pitch_class_learning_ =
+        (static_cast<u32>(volume_slices)
+         << static_cast<u32>(NativePitchClassReason::kVolumeSlices)) |
+        (static_cast<u32>(downsamples) << static_cast<u32>(NativePitchClassReason::kDownsample));
+  }
 
   virtual bool IsGammaFormatHostStorageSeparate() const = 0;
 
@@ -263,8 +296,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
        */
       u32 next_period : 1;
       /**
-       * Kept at 1x by draw_resolution_scale_threshold. A native and a scaled render target at the
-       * same base are separate render targets.
+       * Kept at 1x by draw_resolution_scale_threshold or a learned class. A native and a scaled
+       * render target at the same base are separate render targets.
        */
       u32 scale_native : 1;
     };
@@ -609,9 +642,9 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
                                       std::vector<ResolveCopyDumpRectangle>& rectangles_out) const;
 
   /**
-   * Reports whether every render target owning the tiles of a resolve span is kept at 1x by
-   * draw_resolution_scale_threshold, so the resolve can copy at 1x into shared memory. False when
-   * nothing owns the span. Arguments as in GetResolveCopyRectanglesToDump.
+   * Reports whether every render target owning the tiles of a resolve span is kept at 1x, so the
+   * resolve can copy at 1x into shared memory. False when nothing owns the span. Arguments as in
+   * GetResolveCopyRectanglesToDump.
    */
   bool IsResolveSourceNativeOnly(u32 base, u32 row_length, u32 rows, u32 pitch) const;
 
@@ -876,6 +909,10 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   i32 last_update_window_offset_tiles_ = 0;
   /** See SetDrawResolutionScaleThreshold. */
   u32 draw_resolution_scale_threshold_ = 0;
+  /** A bit for each NativePitchClassReason classes are learned for. */
+  u32 native_pitch_class_learning_ = 0;
+  /** Bit pitch_tiles_at_32bpp * 3 + MSAA samples log2 for each learned class. */
+  std::array<u64, (256 * 3 + 63) / 64> native_pitch_classes_learned_{};
   /**
    * PA_SC_WINDOW_OFFSET of the last interlock draw with the offset in the EDRAM bases, 0 for one
    * with it in the viewport, UINT32_MAX after a full barrier. Bits 15 and 31 are unused.
