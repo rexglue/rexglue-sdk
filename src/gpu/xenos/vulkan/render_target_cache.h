@@ -495,7 +495,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     /** Range is [0, 2047]. */
     u32 depth_base_tiles : xenos::kEDRAMBaseTilesBits;
     u32 color_0_base_tiles : xenos::kEDRAMBaseTilesBits;
-    u32 padding_0 : 2;
+    /** RenderTargetKey::scale_native of the render targets. */
+    u32 scale_native : 1;
+    u32 padding_0 : 1;
 
     u32 color_1_base_tiles : xenos::kEDRAMBaseTilesBits;
     u32 color_2_base_tiles : xenos::kEDRAMBaseTilesBits;
@@ -633,6 +635,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
        */
       xenos::MSAASamples host_depth_source_msaa_samples : xenos::kMSAASamplesBits;
       u32 source_resource_format : xenos::kRenderTargetFormatBits;
+      /** RenderTargetKey::scale_native of each side. */
+      u32 dest_scale_native : 1;
+      u32 source_scale_native : 1;
 
       static_assert(static_cast<size_t>(TransferMode::kCount) <= (static_cast<size_t>(1) << 4));
       /**
