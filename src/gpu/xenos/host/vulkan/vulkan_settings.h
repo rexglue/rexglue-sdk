@@ -111,6 +111,12 @@ class VulkanSettings : public SettingOwner {
               "rounded half up, from -32 to 32767/1024, instead of -32 to 32 scaled to -32767 to "
               "32767, in fsi, framebuffer objects and resolves",
               kRequiresRestart);
+  REX_SETTING(bool, fixed16_remap_per_channel, false,
+              "Remap the color and the alpha of 16-bit fixed framebuffer objects into -1 to 1 "
+              "separately: an alpha the target doesn't store or the draw doesn't write, and a "
+              "color or alpha whose source blend factor reads the destination, keep the guest "
+              "scale",
+              kRequiresRestart);
   REX_SETTING(bool, fragment_barycentric, false,
               "Interpolate pixel shader inputs from their vertex values with "
               "VK_KHR_fragment_shader_barycentric when the device supports it, so inputs equal "

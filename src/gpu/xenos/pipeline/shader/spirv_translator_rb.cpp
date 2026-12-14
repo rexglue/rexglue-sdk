@@ -927,17 +927,35 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
     while (rex::bit_scan_forward(color_targets_remaining, &color_target_index)) {
       color_targets_remaining &= ~(UINT32_C(1) << color_target_index);
       spv::Id color_variable = output_or_var_fragment_data_[color_target_index];
-      spv::Id color = builder_->createLoad(color_variable, spv::NoPrecision);
+      spv::Id color_unbiased = builder_->createLoad(color_variable, spv::NoPrecision);
 
       id_vector_temp_.clear();
       id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantColorExpBias));
       id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<i32>(color_target_index)));
-      color = builder_->CreateNoContractionBinOp(
-          spv::OpVectorTimesScalar, type_float4, color,
-          builder_->createLoad(
-              builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
-                                          id_vector_temp_),
-              spv::NoPrecision));
+      spv::Id color_exp_bias = builder_->createLoad(
+          builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                      id_vector_temp_),
+          spv::NoPrecision);
+      spv::Id color;
+      if (fixed16_remap_per_channel_ && !edram_fragment_shader_interlock_) {
+        // The alpha has its own scale.
+        id_vector_temp_.clear();
+        id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantColorAlphaExpBias));
+        id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<i32>(color_target_index)));
+        spv::Id alpha_exp_bias = builder_->createLoad(
+            builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                        id_vector_temp_),
+            spv::NoPrecision);
+        id_vector_temp_.clear();
+        id_vector_temp_.resize(3, color_exp_bias);
+        id_vector_temp_.push_back(alpha_exp_bias);
+        color = builder_->CreateNoContractionBinOp(
+            spv::OpFMul, type_float4, color_unbiased,
+            builder_->createCompositeConstruct(type_float4, id_vector_temp_));
+      } else {
+        color = builder_->CreateNoContractionBinOp(spv::OpVectorTimesScalar, type_float4,
+                                                   color_unbiased, color_exp_bias);
+      }
 
       if (edram_fragment_shader_interlock_) {
         spv::Id fsi_color_written = builder_->createBinOp(
@@ -1380,11 +1398,20 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
 
         if (color_target_index == 0 && output_fragment_data_rt0_blend_source_ != spv::NoResult) {
           // The blend factors take the source without the 16-bit fixed remap in the exponent bias.
-          builder_->createStore(
-              builder_->CreateNoContractionBinOp(
-                  spv::OpVectorTimesScalar, type_float4, color,
-                  builder_->makeFloatConstant(fixed16::GetHostRemapUndo(fixed16_s5_10_))),
-              output_fragment_data_rt0_blend_source_);
+          spv::Id remap_undo =
+              builder_->makeFloatConstant(fixed16::GetHostRemapUndo(fixed16_s5_10_));
+          spv::Id blend_source;
+          if (fixed16_remap_per_channel_) {
+            // Only needed with the color remapped, while the alpha may not be.
+            blend_source = builder_->CreateNoContractionBinOp(
+                spv::OpVectorTimesScalar, type_float4, color_unbiased,
+                builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, color_exp_bias,
+                                                   remap_undo));
+          } else {
+            blend_source = builder_->CreateNoContractionBinOp(spv::OpVectorTimesScalar, type_float4,
+                                                              color, remap_undo);
+          }
+          builder_->createStore(blend_source, output_fragment_data_rt0_blend_source_);
         }
 
         const Modification::PixelShaderModification pixel_modification =

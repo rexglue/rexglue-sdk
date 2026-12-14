@@ -424,6 +424,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * that the draw writes as float16 bits through its 16-bit unorm view.
      */
     u32 color_float16_bits;
+
+    /**
+     * Host render targets with SetFixed16RemapPerChannel, color_exp_bias of the alpha, which a
+     * 16-bit fixed render target may take without the remap.
+     */
+    alignas(16) f32 color_alpha_exp_bias[4];
   };
 
   enum ConstantBuffer : u8 {
@@ -577,6 +583,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetFixed16S5Point10(bool enabled) { fixed16_s5_10_ = enabled; }
   bool IsFixed16S5Point10() const { return fixed16_s5_10_; }
+  /**
+   * Host render targets: the alpha takes SystemConstants::color_alpha_exp_bias, so 16-bit fixed
+   * targets can remap the color and the alpha separately.
+   */
+  void SetFixed16RemapPerChannel(bool enabled) { fixed16_remap_per_channel_ = enabled; }
+  bool IsFixed16RemapPerChannel() const { return fixed16_remap_per_channel_; }
   /** The float16 bits are multiplied by it for the 16-bit unorm view. */
   static constexpr f32 kFloat16BitsUnorm16Scale = 1.0f / 65535.0f;
 
@@ -1654,6 +1666,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantTextureIntegerScaleBits,
     kSystemConstantGuardBandAdj,
     kSystemConstantColorFloat16Bits,
+    kSystemConstantColorAlphaExpBias,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;
@@ -1766,6 +1779,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool float16_render_target_bits_ = false;
   /** Set by SetFixed16S5Point10. */
   bool fixed16_s5_10_ = false;
+  /** Set by SetFixed16RemapPerChannel. */
+  bool fixed16_remap_per_channel_ = false;
   /** Set by SetSubgroupVoteControlFlow. */
   bool subgroup_vote_control_flow_ = false;
   /** Set by SetFetch2DAs3D. */

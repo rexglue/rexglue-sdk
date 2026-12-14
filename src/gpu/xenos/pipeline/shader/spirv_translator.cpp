@@ -331,6 +331,7 @@ void SPIRVShaderTranslator::StartTranslation() {
        type_uint4_array_8},
       {"guard_band_adj", offsetof(SystemConstants, guard_band_adj), type_float4},
       {"color_float16_bits", offsetof(SystemConstants, color_float16_bits), type_uint},
+      {"color_alpha_exp_bias", offsetof(SystemConstants, color_alpha_exp_bias), type_float4},
   };
   id_vector_temp_.clear();
   id_vector_temp_.reserve(rex::CountOf(system_constants));

@@ -544,6 +544,25 @@ REX_GPU_XENOS_API void GetScissor(const xenos::RegisterFile& regs, Scissor& scis
 REX_GPU_XENOS_API u32 GetNormalizedColorMask(const xenos::RegisterFile& regs,
                                              u32 pixel_shader_writes_color_targets);
 
+/** Whether a 16-bit fixed host render target takes the color and the alpha remapped into -1 to 1.
+ */
+struct Fixed16RemappedOutputs {
+  bool color = true;
+  bool alpha = true;
+};
+
+/**
+ * Returns which pixel shader outputs a 16-bit fixed host render target stored remapped into -1 to 1
+ * takes remapped. A source factor reading the stored destination needs the source without the
+ * remap for their product to be in the stored units, and an alpha the target doesn't store or the
+ * draw doesn't write is only a blend factor. MIN and MAX ignore the factors on the host.
+ *
+ * @param has_alpha Whether the format stores the alpha (k_16_16_16_16).
+ * @param alpha_written Whether the draw writes the alpha.
+ */
+REX_GPU_XENOS_API Fixed16RemappedOutputs GetFixed16RemappedOutputs(
+    xenos::reg::RB_BLENDCONTROL blend_control, bool has_alpha, bool alpha_written);
+
 /** A render target's color and alpha that a host render target pixel shader multiplies by alpha. */
 struct MinMaxSourceAlphaPremultiply {
   bool color = false;
@@ -564,8 +583,8 @@ struct MinMaxSourceAlphaPremultiplyMasks {
   u32 color = 0;
   u32 alpha = 0;
   /**
-   * Render targets of color or alpha whose source alpha reaches the pre-multiply divided by 32,
-   * as a 16-bit fixed host render target stores it, so it is multiplied by alpha * 32.
+   * Render targets of color or alpha whose source alpha reaches the pre-multiply remapped, as a
+   * 16-bit fixed host render target stores it, so the remap is undone in the pre-multiply.
    */
   u32 fixed16_scaled = 0;
 };
@@ -575,12 +594,13 @@ struct MinMaxSourceAlphaPremultiplyMasks {
  * where the color or the alpha is written.
  *
  * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
- * @param rg16_remapped Whether k_16_16 host render targets take the divide by 32.
- * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the divide by 32.
+ * @param rg16_remapped Whether k_16_16 host render targets take the remap.
+ * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the remap.
+ * @param remap_per_channel Whether the alpha takes the remap as GetFixed16RemappedOutputs says.
  */
-REX_GPU_XENOS_API MinMaxSourceAlphaPremultiplyMasks
-GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 normalized_color_mask,
-                                     bool rg16_remapped = false, bool rgba16_remapped = false);
+REX_GPU_XENOS_API MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
+    const xenos::RegisterFile& regs, u32 normalized_color_mask, bool rg16_remapped = false,
+    bool rgba16_remapped = false, bool remap_per_channel = false);
 
 /** Whether a blend factor reads the source color or alpha, which has a dual-source variant. */
 constexpr bool IsSourceBlendFactor(xenos::BlendFactor factor) {
@@ -595,12 +615,16 @@ constexpr bool IsSourceBlendFactor(xenos::BlendFactor factor) {
  * 32 range in a -1 to 1 one), which also divides the source the blend factors read. Only RT0 may
  * be written, as dual-source blending allows one render target.
  *
- * @param rg16_remapped Whether k_16_16 host render targets take the divide by 32.
- * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the divide by 32.
+ * @param rg16_remapped Whether k_16_16 host render targets take the remap.
+ * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the remap.
+ * @param remap_per_channel Whether the color and the alpha take the remap as
+ *                          GetFixed16RemappedOutputs says, so the second output is needed only
+ *                          with a remapped color and factors reading a remapped channel.
  */
 REX_GPU_XENOS_API bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
                                                   u32 pixel_shader_writes_color_targets,
-                                                  bool rg16_remapped, bool rgba16_remapped);
+                                                  bool rg16_remapped, bool rgba16_remapped,
+                                                  bool remap_per_channel = false);
 
 /**
  * Whether RT0's blend may take dual-source factors with these color render targets bound on the

@@ -58,6 +58,8 @@ struct SPIRVTranslateOptions {
   bool float16_render_target_bits = false;
   /** 16-bit fixed render target components with 10 fraction bits. */
   bool fixed16_s5_10 = false;
+  /** Host render targets: the alpha takes its own exponent bias scale. */
+  bool fixed16_remap_per_channel = false;
   /** Decides predicated control flow for the whole subgroup where the features allow. */
   bool subgroup_vote_control_flow = false;
   /** Binds 3D textures for 2D fetches, fetched as 3D in modifications with fetch_2d_as_3d. */
@@ -142,6 +144,7 @@ class PreparedSPIRV {
         options.resolution_scale_vertex_fetch_guest_center);
     translator.SetFloat16RenderTargetBits(options.float16_render_target_bits);
     translator.SetFixed16S5Point10(options.fixed16_s5_10);
+    translator.SetFixed16RemapPerChannel(options.fixed16_remap_per_channel);
     translator.SetSubgroupVoteControlFlow(options.subgroup_vote_control_flow);
     translator.SetFetch2DAs3D(options.fetch_2d_as_3d);
     translator.SetTextureFixedGuestValues(options.texture_fixed_guest_values);
