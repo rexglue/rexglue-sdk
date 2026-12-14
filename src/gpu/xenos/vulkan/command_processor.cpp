@@ -8311,7 +8311,12 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     system_constants_.param_gen_window_offset[i] = param_gen_window_offset[i];
   }
 
-  if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
+  // The NDC radius of one guest pixel is also the half width of lines from the line geometry
+  // shader.
+  if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList ||
+      vgt_draw_initiator.prim_type == xenos::PrimitiveType::kLineList ||
+      vgt_draw_initiator.prim_type == xenos::PrimitiveType::kLineStrip ||
+      vgt_draw_initiator.prim_type == xenos::PrimitiveType::kLineLoop) {
     draw_state::PointSizeConstants point_size =
         draw_state::GetPointSizeConstants(regs, GetXenosSettings().point_size_by_export_mode.Get());
     dirty |= system_constants_.point_vertex_diameter_min != point_size.vertex_diameter_min;

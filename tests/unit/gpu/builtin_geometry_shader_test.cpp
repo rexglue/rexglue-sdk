@@ -214,6 +214,7 @@ REX_TEST_CASE("Vulkan built-in geometry shaders take the input primitive of thei
       {PipelineGeometryShader::kPointList, spv::ExecutionModeInputPoints},
       {PipelineGeometryShader::kRectangleList, spv::ExecutionModeTriangles},
       {PipelineGeometryShader::kQuadList, spv::ExecutionModeInputLinesAdjacency},
+      {PipelineGeometryShader::kLineList, spv::ExecutionModeInputLines},
   };
   for (const Case& c : cases) {
     CAPTURE(static_cast<u32>(c.type));

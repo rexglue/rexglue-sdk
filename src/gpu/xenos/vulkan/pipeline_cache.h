@@ -255,12 +255,14 @@ class VulkanPipelineCache {
     u32 provoking_vertex_last : 1;
     /** Every sample at the pixel center, for a clear PA_SU_SC_MODE_CNTL::msaa_enable. */
     u32 center_sample_locations : 1;
-    u32 padding : 15;
+    /** Lines one guest pixel wide from a kLineList geometry shader. */
+    u32 wide_lines : 1;
+    u32 padding : 14;
 
     /** Filled only for the attachments present in the render pass object. */
     PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];
 
-    static constexpr u32 kVersion = 0x20261214;
+    static constexpr u32 kVersion = 0x20261215;
     PipelineDescription() {
       Reset();
     }
@@ -392,7 +394,7 @@ class VulkanPipelineCache {
   static bool IsGeometryShaderUsed(
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result);
   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
-                                   bool guest_pixel_snap,
+                                   bool guest_pixel_snap, bool wide_lines,
                                    SPIRVShaderTranslator::Modification vertex_shader_modification,
                                    SPIRVShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);
@@ -478,6 +480,7 @@ class VulkanPipelineCache {
   bool texture_point_snap_;
   bool texture_tri_clamp_;
   bool scaled_texture_offsets_;
+  bool resolution_scale_wide_lines_;
 
   string::StringBuffer ucode_disasm_buffer_;
   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;

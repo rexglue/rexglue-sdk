@@ -60,6 +60,10 @@ class VulkanSettings : public SettingOwner {
               "Create the pipelines of draws that cannot be skipped on the pipeline creation "
               "threads, binding them when the submission is executed, instead of creating each "
               "one on the draw thread");
+  REX_SETTING(bool, resolution_scale_wide_lines, false,
+              "With draw resolution scaling, draw lines one guest pixel wide, as quads from a "
+              "geometry shader, instead of one host pixel wide. Needs geometry shaders",
+              kRequiresRestart);
   REX_SETTING(bool, async_shader_translation, false,
               "Translate the shaders of a new pipeline on the pipeline creation threads, skipping "
               "its draws until the pipeline exists. Needs gpu.xenos.async_shader_compilation");

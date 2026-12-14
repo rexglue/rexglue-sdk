@@ -100,7 +100,9 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
       texture_point_snap_(command_processor.GetXenosSettings().texture_point_snap.Get()),
       texture_tri_clamp_(command_processor.GetXenosSettings().texture_tri_clamp.Get()),
       scaled_texture_offsets_(
-          command_processor.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get()) {}
+          command_processor.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get()),
+      resolution_scale_wide_lines_(
+          command_processor.GetVulkanSettings().resolution_scale_wide_lines.Get()) {}
 
 void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
   if (shader.IsUcodeAnalyzed()) {
@@ -1631,10 +1633,22 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
           primitive_topology = PipelinePrimitiveTopology::kPointList;
           break;
         case xenos::PrimitiveType::kLineList:
-          primitive_topology = PipelinePrimitiveTopology::kLineList;
-          break;
         case xenos::PrimitiveType::kLineStrip:
-          primitive_topology = PipelinePrimitiveTopology::kLineStrip;
+          // Host lines are one host pixel wide, guest lines one guest pixel. The geometry shader
+          // has no flat interpolator copies.
+          description_out.wide_lines = static_cast<u32>(
+              resolution_scale_wide_lines_ && device_properties.geometryShader &&
+              (render_target_cache_.GetDrawScaleX() > 1 ||
+               render_target_cache_.GetDrawScaleY() > 1) &&
+              !(pixel_shader &&
+                SPIRVShaderTranslator::AreInterpolatorsFlat(
+                    SPIRVShaderTranslator::Modification(description_out.pixel_shader_modification),
+                    render_target_cache_.GetPath() ==
+                        RenderTargetCache::Path::kPixelShaderInterlock)));
+          primitive_topology =
+              primitive_processing_result.host_primitive_type == xenos::PrimitiveType::kLineList
+                  ? PipelinePrimitiveTopology::kLineList
+                  : PipelinePrimitiveTopology::kLineStrip;
           break;
         case xenos::PrimitiveType::kTriangleList:
           primitive_topology = PipelinePrimitiveTopology::kTriangleList;
@@ -1797,7 +1811,7 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
 
   if (!device_properties.geometryShader &&
       (description.geometry_shader != PipelineGeometryShader::kNone ||
-       description.guest_pixel_snap)) {
+       description.guest_pixel_snap || description.wide_lines)) {
     return false;
   }
 
@@ -1972,14 +1986,17 @@ VkShaderModule VulkanPipelineCache::GetTessellationControlShader(
 }
 
 bool VulkanPipelineCache::GetGeometryShaderKey(
-    PipelineGeometryShader geometry_shader_type, bool guest_pixel_snap,
+    PipelineGeometryShader geometry_shader_type, bool guest_pixel_snap, bool wide_lines,
     SPIRVShaderTranslator::Modification vertex_shader_modification,
     SPIRVShaderTranslator::Modification pixel_shader_modification, GeometryShaderKey& key_out) {
   if (geometry_shader_type == PipelineGeometryShader::kNone) {
-    if (!guest_pixel_snap) {
+    if (wide_lines) {
+      geometry_shader_type = PipelineGeometryShader::kLineList;
+    } else if (guest_pixel_snap) {
+      geometry_shader_type = PipelineGeometryShader::kSnappedTriangles;
+    } else {
       return false;
     }
-    geometry_shader_type = PipelineGeometryShader::kSnappedTriangles;
   }
   // AsTriangleStrip host vertex shaders are the fallback for hosts without geometry shaders.
   if (vertex_shader_modification.vertex.host_vertex_shader_type ==
@@ -2115,8 +2132,8 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
   VkShaderModule geometry_shader = VK_NULL_HANDLE;
   GeometryShaderKey geometry_shader_key;
   if (GetGeometryShaderKey(description.geometry_shader, description.guest_pixel_snap != 0,
-                           vertex_shader_modification, pixel_shader_modification,
-                           geometry_shader_key)) {
+                           description.wide_lines != 0, vertex_shader_modification,
+                           pixel_shader_modification, geometry_shader_key)) {
     geometry_shader = GetGeometryShader(geometry_shader_key);
     if (geometry_shader == VK_NULL_HANDLE) {
       return fail("geometry_shader_unavailable");

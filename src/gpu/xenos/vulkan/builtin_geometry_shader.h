@@ -33,6 +33,11 @@ enum class PipelineGeometryShader : u32 {
    * PipelineDescription::guest_pixel_snap.
    */
   kSnappedTriangles,
+  /**
+   * Only in geometry shader keys, for lines with PipelineDescription::wide_lines, one guest pixel
+   * wide as ExpandScaledLine in scaled_line_expansion.h.
+   */
+  kLineList,
 };
 
 union GeometryShaderKey {

@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include <SPIRV/GLSL.std.450.h>
 #include <rex/assert.h>
 #include <rex/types.h>
 #include <rex/xenos/state.h>
@@ -61,6 +62,12 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     case PipelineGeometryShader::kQuadList:
       input_primitive_execution_mode = spv::ExecutionModeInputLinesAdjacency;
       input_primitive_vertex_count = 4;
+      output_primitive_execution_mode = spv::ExecutionModeOutputTriangleStrip;
+      output_max_vertices = 4;
+      break;
+    case PipelineGeometryShader::kLineList:
+      input_primitive_execution_mode = spv::ExecutionModeInputLines;
+      input_primitive_vertex_count = 2;
       output_primitive_execution_mode = spv::ExecutionModeOutputTriangleStrip;
       output_max_vertices = 4;
       break;
@@ -146,7 +153,8 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     kPointConstantCount,
   };
   spv::Id type_system_constants = spv::NoType;
-  if (key.type == PipelineGeometryShader::kPointList) {
+  if (key.type == PipelineGeometryShader::kPointList ||
+      key.type == PipelineGeometryShader::kLineList) {
     id_vector_temp.clear();
     id_vector_temp.resize(kPointConstantCount);
     id_vector_temp[kPointConstantConstantDiameter] = type_float2;
@@ -188,7 +196,8 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     kSnapConstantCount,
   };
   if (key.guest_pixel_snap) {
-    REX_ASSERT(key.type != PipelineGeometryShader::kPointList);
+    REX_ASSERT(key.type != PipelineGeometryShader::kPointList &&
+               key.type != PipelineGeometryShader::kLineList);
     struct SnapMember {
       spv::Id type;
       const char* name;
@@ -1197,6 +1206,168 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
           id_vector_temp.clear();
           id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
           builder.createStore(vertex_clip_distances,
+                              builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex,
+                                                        id_vector_temp));
+        }
+        builder.createNoResultOp(spv::OpEmitVertex);
+      }
+      builder.createNoResultOp(spv::OpEndPrimitive);
+    } break;
+
+    case PipelineGeometryShader::kLineList: {
+      // A quad one guest pixel wide, centered on the line, as ExpandScaledLine in
+      // scaled_line_expansion.h, each end keeping its own attributes.
+      spv::Id ext_inst_glsl_std_450 = builder.import("GLSL.std.450");
+      spv::Id const_int_0 = builder.makeIntConstant(0);
+      spv::Id const_int_1 = builder.makeIntConstant(1);
+      spv::Id const_float_0 = builder.makeFloatConstant(0.0f);
+      spv::Id const_float_1 = builder.makeFloatConstant(1.0f);
+
+      // The NDC radius of a point one guest pixel in diameter, half a guest pixel.
+      id_vector_temp.clear();
+      id_vector_temp.push_back(
+          builder.makeIntConstant(static_cast<i32>(kPointConstantScreenDiameterToNdcRadius)));
+      id_vector_temp.push_back(const_int_0);
+      spv::Id half_pixel_ndc_x =
+          builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
+                                                       uniform_system_constants, id_vector_temp),
+                             spv::NoPrecision);
+      id_vector_temp.back() = const_int_1;
+      spv::Id half_pixel_ndc_y =
+          builder.createLoad(builder.createAccessChain(spv::StorageClassUniform,
+                                                       uniform_system_constants, id_vector_temp),
+                             spv::NoPrecision);
+
+      // In half guest pixels, so the direction is in screen space whatever the viewport aspect.
+      std::array<spv::Id, 2> line_position, line_w, line_pixels_x, line_pixels_y;
+      for (u32 i = 0; i < 2; ++i) {
+        id_vector_temp.clear();
+        id_vector_temp.push_back(builder.makeIntConstant(static_cast<i32>(i)));
+        id_vector_temp.push_back(const_member_in_gl_per_vertex_position);
+        line_position[i] = builder.createLoad(
+            builder.createAccessChain(spv::StorageClassInput, in_gl_per_vertex, id_vector_temp),
+            spv::NoPrecision);
+        line_w[i] = builder.createCompositeExtract(line_position[i], type_float, 3);
+        spv::Id line_inv_w =
+            builder.CreateNoContractionBinOp(spv::OpFDiv, type_float, const_float_1, line_w[i]);
+        line_pixels_x[i] = builder.CreateNoContractionBinOp(
+            spv::OpFDiv, type_float,
+            builder.CreateNoContractionBinOp(
+                spv::OpFMul, type_float,
+                builder.createCompositeExtract(line_position[i], type_float, 0), line_inv_w),
+            half_pixel_ndc_x);
+        line_pixels_y[i] = builder.CreateNoContractionBinOp(
+            spv::OpFDiv, type_float,
+            builder.CreateNoContractionBinOp(
+                spv::OpFMul, type_float,
+                builder.createCompositeExtract(line_position[i], type_float, 1), line_inv_w),
+            half_pixel_ndc_y);
+      }
+      spv::Id line_direction_x = builder.CreateNoContractionBinOp(
+          spv::OpFSub, type_float, line_pixels_x[1], line_pixels_x[0]);
+      spv::Id line_direction_y = builder.CreateNoContractionBinOp(
+          spv::OpFSub, type_float, line_pixels_y[1], line_pixels_y[0]);
+      spv::Id line_length = builder.CreateUnaryBuiltinCall(
+          type_float, ext_inst_glsl_std_450, GLSLstd450Sqrt,
+          builder.CreateNoContractionBinOp(
+              spv::OpFAdd, type_float,
+              builder.CreateNoContractionBinOp(spv::OpFMul, type_float, line_direction_x,
+                                               line_direction_x),
+              builder.CreateNoContractionBinOp(spv::OpFMul, type_float, line_direction_y,
+                                               line_direction_y)));
+
+      // Nothing to draw for a line of zero length or with a NaN.
+      spv::Id line_drawn =
+          builder.createBinOp(spv::OpFOrdGreaterThan, type_bool, line_length, const_float_0);
+      spv::Block& line_drop_predecessor = *builder.getBuildPoint();
+      spv::Block& line_drop_then_block = builder.makeNewBlock();
+      spv::Block& line_drop_merge_block = builder.makeNewBlock();
+      builder.createSelectionMerge(&line_drop_merge_block, spv::SelectionControlDontFlattenMask);
+      {
+        std::unique_ptr<spv::Instruction> branch_conditional_op(
+            std::make_unique<spv::Instruction>(spv::OpBranchConditional));
+        branch_conditional_op->addIdOperand(line_drawn);
+        branch_conditional_op->addIdOperand(line_drop_merge_block.getId());
+        branch_conditional_op->addIdOperand(line_drop_then_block.getId());
+        branch_conditional_op->addImmediateOperand(2);
+        branch_conditional_op->addImmediateOperand(1);
+        line_drop_predecessor.addInstruction(std::move(branch_conditional_op));
+      }
+      line_drop_then_block.addPredecessor(&line_drop_predecessor);
+      line_drop_merge_block.addPredecessor(&line_drop_predecessor);
+      builder.setBuildPoint(&line_drop_then_block);
+      builder.createNoResultOp(spv::OpReturn);
+      builder.setBuildPoint(&line_drop_merge_block);
+
+      // Half a guest pixel along the normal, in NDC.
+      spv::Id line_inv_length =
+          builder.CreateNoContractionBinOp(spv::OpFDiv, type_float, const_float_1, line_length);
+      spv::Id line_offset_x = builder.CreateNoContractionBinOp(
+          spv::OpFMul, type_float,
+          builder.CreateNoContractionBinOp(
+              spv::OpFMul, type_float,
+              builder.createUnaryOp(spv::OpFNegate, type_float, line_direction_y), line_inv_length),
+          half_pixel_ndc_x);
+      spv::Id line_offset_y = builder.CreateNoContractionBinOp(
+          spv::OpFMul, type_float,
+          builder.CreateNoContractionBinOp(spv::OpFMul, type_float, line_direction_x,
+                                           line_inv_length),
+          half_pixel_ndc_y);
+
+      spv::Id const_point_coordinates_zero = spv::NoResult;
+      if (key.has_point_coordinates) {
+        id_vector_temp.clear();
+        id_vector_temp.push_back(const_float_0);
+        id_vector_temp.push_back(const_float_0);
+        const_point_coordinates_zero = builder.makeCompositeConstant(type_float2, id_vector_temp);
+      }
+
+      // Both sides of the first vertex, then of the second.
+      for (u32 i = 0; i < 4; ++i) {
+        u32 line_vertex_index = i >> 1;
+        spv::Id const_line_vertex_index =
+            builder.makeIntConstant(static_cast<i32>(line_vertex_index));
+        id_vector_temp.clear();
+        id_vector_temp.push_back(const_line_vertex_index);
+        for (u32 j = 0; j < key.interpolator_count; ++j) {
+          builder.createStore(
+              builder.createLoad(builder.createAccessChain(spv::StorageClassInput,
+                                                           in_interpolators[j], id_vector_temp),
+                                 spv::NoPrecision),
+              out_interpolators[j]);
+        }
+        if (key.has_point_coordinates) {
+          builder.createStore(const_point_coordinates_zero, out_point_coordinates);
+        }
+        // To clip space.
+        spv::Id line_w_value = line_w[line_vertex_index];
+        spv::Op line_offset_op = (i & 1) ? spv::OpFAdd : spv::OpFSub;
+        id_vector_temp.clear();
+        id_vector_temp.push_back(builder.CreateNoContractionBinOp(
+            line_offset_op, type_float,
+            builder.createCompositeExtract(line_position[line_vertex_index], type_float, 0),
+            builder.CreateNoContractionBinOp(spv::OpFMul, type_float, line_offset_x,
+                                             line_w_value)));
+        id_vector_temp.push_back(builder.CreateNoContractionBinOp(
+            line_offset_op, type_float,
+            builder.createCompositeExtract(line_position[line_vertex_index], type_float, 1),
+            builder.CreateNoContractionBinOp(spv::OpFMul, type_float, line_offset_y,
+                                             line_w_value)));
+        id_vector_temp.push_back(
+            builder.createCompositeExtract(line_position[line_vertex_index], type_float, 2));
+        id_vector_temp.push_back(line_w_value);
+        spv::Id line_corner_position =
+            builder.createCompositeConstruct(type_float4, id_vector_temp);
+        id_vector_temp.clear();
+        id_vector_temp.push_back(const_member_out_gl_per_vertex_position);
+        builder.createStore(
+            line_corner_position,
+            builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex, id_vector_temp));
+        if (clip_distance_count) {
+          spv::Id line_vertex_clip_distances = load_input_clip_distances(const_line_vertex_index);
+          id_vector_temp.clear();
+          id_vector_temp.push_back(const_member_out_gl_per_vertex_clip_distance);
+          builder.createStore(line_vertex_clip_distances,
                               builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex,
                                                         id_vector_temp));
         }
