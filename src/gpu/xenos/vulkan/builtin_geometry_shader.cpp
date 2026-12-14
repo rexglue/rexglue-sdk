@@ -225,7 +225,10 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
                           static_cast<int>(SPIRVShaderTranslator::kDescriptorSetConstants));
     builder.addDecoration(uniform_system_constants, spv::DecorationBinding,
                           static_cast<int>(SPIRVShaderTranslator::kConstantBufferSystem));
-    main_interface.push_back(uniform_system_constants);
+    // Before SPIR-V 1.4, the entry point interface lists only Input and Output variables.
+    if (spirv_version >= spv::Spv_1_4) {
+      main_interface.push_back(uniform_system_constants);
+    }
   }
 
   spv::Id const_input_primitive_vertex_count =
