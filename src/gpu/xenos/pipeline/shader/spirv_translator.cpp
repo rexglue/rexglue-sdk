@@ -294,6 +294,7 @@ void SPIRVShaderTranslator::StartTranslation() {
        offsetof(SystemConstants, point_screen_diameter_to_ndc_radius), type_float2},
       {"textures_resolution_scaled", offsetof(SystemConstants, textures_resolution_scaled),
        type_uint},
+      {"textures_scissor_sized", offsetof(SystemConstants, textures_scissor_sized), type_uint},
       {"texture_swizzled_signs", offsetof(SystemConstants, texture_swizzled_signs),
        type_uint4_array_2},
       {"texture_swizzles", offsetof(SystemConstants, texture_swizzles), type_uint4_array_4},

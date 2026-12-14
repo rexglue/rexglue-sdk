@@ -2397,6 +2397,7 @@ class SPIRVValueGraph {
       case spv::OpShiftLeftLogical:
       case spv::OpShiftRightLogical:
       case spv::OpBitwiseAnd:
+      case spv::OpINotEqual:
       case spv::OpBitFieldSExtract:
       case spv::OpBitFieldUExtract:
       case spv::OpPhi:
@@ -2606,4 +2607,118 @@ REX_TEST_CASE("texture_register_gradient_aniso leaves other fetches to the host"
             options.use_computed_lod);
     CHECK(TranslateRegisterGradients(options, true) == TranslateRegisterGradients(options, false));
   }
+}
+
+namespace {
+
+/** Options translating at the scale with PsParamGen in r1 and r0 interpolated. */
+rex::test::SPIRVTranslateOptions ParamGenOptions(u32 scale) {
+  rex::test::SPIRVTranslateOptions options;
+  options.draw_resolution_scale = scale;
+  options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+    modification.pixel.interpolator_mask = 0b11;
+    modification.pixel.param_gen_enable = 1;
+    modification.pixel.param_gen_interpolator = 1;
+  };
+  return options;
+}
+
+/** Index of the named member of the system constants block, UINT32_MAX if absent. */
+u32 SystemConstantMember(const std::vector<u32>& words, const std::string& name) {
+  constexpr u32 kOpMemberName = 6;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 count = words[i] >> 16;
+    if ((words[i] & 0xFFFF) == kOpMemberName && NameString(words, i + 3, i + count) == name) {
+      return words[i + 2];
+    }
+  }
+  return UINT32_MAX;
+}
+
+/** The OpAccessChain results into the system constants at the member. */
+std::set<u32> SystemConstantAccesses(const std::vector<u32>& words, const std::string& name) {
+  const SPIRVValueGraph graph(words);
+  const u32 block = graph.Named("xe_uniform_system_constants");
+  const u32 member = SystemConstantMember(words, name);
+  return graph.Results(spv::OpAccessChain, [&](const u32* instruction) {
+    return (instruction[0] >> 16) == 5 && instruction[3] == block &&
+           graph.ConstantBits(instruction[4]) == member;
+  });
+}
+
+/** The coordinates of every implicit or explicit LOD image sample. */
+std::vector<u32> SampleCoordinates(const std::vector<u32>& words) {
+  std::vector<u32> coordinates;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
+    if (op == spv::OpImageSampleImplicitLod || op == spv::OpImageSampleExplicitLod) {
+      coordinates.push_back(words[i + 4]);
+    }
+  }
+  return coordinates;
+}
+
+namespace corpus = rex::test::ucode_corpus_detail;
+using Vector = rex::xenos::ucode::AluVectorOpcode;
+constexpr u32 kColor0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0);
+
+/** floor r2.xy, r1 then tfetch2D r3, r<coordinates>, tf0, with PsParamGen in r1. */
+std::vector<u32> BuildRoundedPositionFetchUcode(u32 coordinates) {
+  return corpus::AssembleExecs({
+      corpus::Alu(Vector::kFloor, 2, false, 0b0011, {1, true}, {1, true}, {0, true}),
+      corpus::TextureFetch2D(3, coordinates, 0),
+      corpus::Alu(Vector::kAdd, 3, false, 0b1111, {3, true}, {2, true}, {0, true}),
+      corpus::Export(kColor0, 3),
+  });
+}
+
+}  // namespace
+
+REX_TEST_CASE(
+    "A fetch at the guest pixel position restores the host pixel in scissor sized "
+    "textures",
+    "[gpu][texture]") {
+  rex::test::SPIRVTranslateOptions options = ParamGenOptions(2);
+  options.resolution_scale_param_gen_guest_pixel = true;
+  const std::vector<u32> words =
+      rex::test::TranslateSPIRV(BuildRoundedPositionFetchUcode(1), options);
+  const std::set<u32> scissor_sized = SystemConstantAccesses(words, "textures_scissor_sized");
+  REQUIRE(scissor_sized.size() == 1);
+  const SPIRVValueGraph graph(words);
+  const std::vector<u32> coordinates = SampleCoordinates(words);
+  REQUIRE(!coordinates.empty());
+  for (u32 coordinate : coordinates) {
+    CHECK(graph.DependsOn(coordinate, scissor_sized));
+  }
+}
+
+REX_TEST_CASE("Only fetches at the guest pixel position read textures_scissor_sized",
+              "[gpu][texture]") {
+  rex::test::SPIRVTranslateOptions options = ParamGenOptions(2);
+  // Off.
+  CHECK(
+      SystemConstantAccesses(rex::test::TranslateSPIRV(BuildRoundedPositionFetchUcode(1), options),
+                             "textures_scissor_sized")
+          .empty());
+  options.resolution_scale_param_gen_guest_pixel = true;
+  // At the interpolant r0.
+  CHECK(
+      SystemConstantAccesses(rex::test::TranslateSPIRV(BuildRoundedPositionFetchUcode(0), options),
+                             "textures_scissor_sized")
+          .empty());
+  // The position not rounded, so at the host pixel.
+  CHECK(SystemConstantAccesses(rex::test::TranslateSPIRV(corpus::AssembleExecs({
+                                                             corpus::TextureFetch2D(3, 1, 0),
+                                                             corpus::Export(kColor0, 3),
+                                                         }),
+                                                         options),
+                               "textures_scissor_sized")
+            .empty());
+  // Not scaled.
+  rex::test::SPIRVTranslateOptions unscaled = ParamGenOptions(1);
+  unscaled.resolution_scale_param_gen_guest_pixel = true;
+  CHECK(
+      SystemConstantAccesses(rex::test::TranslateSPIRV(BuildRoundedPositionFetchUcode(1), unscaled),
+                             "textures_scissor_sized")
+          .empty());
 }

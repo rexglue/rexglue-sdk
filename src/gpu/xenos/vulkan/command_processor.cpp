@@ -8094,6 +8094,17 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   dirty |= system_constants_.textures_resolution_scaled != textures_resolution_scaled;
   system_constants_.textures_resolution_scaled = textures_resolution_scaled;
 
+  // Scaled resolve textures the guest size of the scissor.
+  u32 textures_scissor_sized = 0;
+  if (textures_resolution_scaled && pipeline_cache_->IsResolutionScaleParamGenGuestPixel()) {
+    draw_state::Scissor scissor;
+    draw_state::GetScissor(regs, scissor);
+    textures_scissor_sized = texture_cache_->GetActiveScaledTexturesSized(
+        textures_resolution_scaled, scissor.extent[0], scissor.extent[1]);
+  }
+  dirty |= system_constants_.textures_scissor_sized != textures_scissor_sized;
+  system_constants_.textures_scissor_sized = textures_scissor_sized;
+
   if (!GetVulkanDevice()->GetProperties().imageViewFormatSwizzle) {
     u32 textures_remaining = used_texture_mask;
     u32 texture_index;

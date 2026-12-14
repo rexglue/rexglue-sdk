@@ -93,6 +93,10 @@ class VulkanPipelineCache {
   void AnalyzeShaderUCode(Shader& shader);
   /** Whether translated shaders store eA writes without a stream constant addend. */
   bool AreUnknownMemExportStreamsWritten() const { return unknown_memexport_streams_written_; }
+  /** Whether translated shaders may take the guest pixel's position when they round it. */
+  bool IsResolutionScaleParamGenGuestPixel() const {
+    return resolution_scale_param_gen_guest_pixel_;
+  }
 
   /** Host features the guard band clipping of draws may use, for the viewport and the shaders. */
   draw_state::DrawClippingHost GetDrawClippingHost() const;

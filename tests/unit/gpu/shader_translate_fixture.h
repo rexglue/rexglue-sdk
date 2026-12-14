@@ -46,16 +46,20 @@ struct SPIRVTranslateOptions {
   bool memexport_console_conversion = false;
   /** Takes the console's anisotropic taps for 2D fetches with register gradients. */
   bool register_gradient_aniso = false;
+  /** Draw resolution scale on both axes. */
+  rex::u32 draw_resolution_scale = 1;
+  /** Gives pixel shaders rounding the PsParamGen position the guest pixel's position. */
+  bool resolution_scale_param_gen_guest_pixel = false;
 };
 
 /** A translator, an analyzed shader and its translation, built once and translated many times. */
 class PreparedSPIRV {
  public:
   explicit PreparedSPIRV(std::span<const rex::u32> ucode, const SPIRVTranslateOptions& options = {})
-      : translator_(MakeFeatures(options), !options.fsi, !options.fsi, options.fsi),
+      : translator_(MakeFeatures(options), !options.fsi, !options.fsi, options.fsi,
+                    options.draw_resolution_scale, options.draw_resolution_scale),
         shader_(options.type, 1, ucode.data(), ucode.size(), std::endian::native) {
-    translator_.SetMemExportConsoleConversion(options.memexport_console_conversion);
-    translator_.SetRegisterGradientAniso(options.register_gradient_aniso);
+    Configure(translator_, options);
     rex::string::StringBuffer disassembly;
     shader_.AnalyzeUcode(disassembly, "");
     const rex::u32 register_count = shader_.GetDynamicAddressableRegisterCount(2);
@@ -86,9 +90,9 @@ class PreparedSPIRV {
   static std::unique_ptr<rex::gpu::SPIRVShaderTranslator> MakeTranslator(
       const SPIRVTranslateOptions& options) {
     auto translator = std::make_unique<rex::gpu::SPIRVShaderTranslator>(
-        MakeFeatures(options), !options.fsi, !options.fsi, options.fsi);
-    translator->SetMemExportConsoleConversion(options.memexport_console_conversion);
-    translator->SetRegisterGradientAniso(options.register_gradient_aniso);
+        MakeFeatures(options), !options.fsi, !options.fsi, options.fsi,
+        options.draw_resolution_scale, options.draw_resolution_scale);
+    Configure(*translator, options);
     return translator;
   }
 
@@ -105,6 +109,13 @@ class PreparedSPIRV {
   const rex::gpu::Shader::Translation& GetTranslation() const { return *translation_; }
 
  private:
+  static void Configure(rex::gpu::SPIRVShaderTranslator& translator,
+                        const SPIRVTranslateOptions& options) {
+    translator.SetMemExportConsoleConversion(options.memexport_console_conversion);
+    translator.SetRegisterGradientAniso(options.register_gradient_aniso);
+    translator.SetResolutionScaleParamGenGuestPixel(options.resolution_scale_param_gen_guest_pixel);
+  }
+
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(
       const SPIRVTranslateOptions& options) {
     if (options.features) {

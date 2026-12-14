@@ -313,6 +313,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     f32 point_screen_diameter_to_ndc_radius[2];
     /** 1 bit per texture fetch constant that references a draw resolution scaled texture. */
     u32 textures_resolution_scaled;
+    /**
+     * 1 bit per texture fetch constant that references a 2D draw resolution scaled resolve texture
+     * the guest size of the scissor, for fetches at the guest pixel restoring the host pixel's
+     * place.
+     */
+    u32 textures_scissor_sized;
 
     /**
      * Post swizzle TextureSign per byte for each needed component of the 32 used texture
@@ -497,7 +503,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
   /**
    * Gives pixel shaders whose PsParamGen position X or Y may reach a rounding-sensitive use the
-   * guest pixel's position at resolution scale. Off, only memory exporting shaders get it.
+   * guest pixel's position at resolution scale, and 2D fetches at coordinates only from that
+   * position the host pixel's place within the guest texel when the texture is in
+   * SystemConstants::textures_scissor_sized. Off, only memory exporting shaders get the guest
+   * pixel's position.
    */
   void SetResolutionScaleParamGenGuestPixel(bool enabled) {
     resolution_scale_param_gen_guest_pixel_ = enabled;
@@ -797,6 +806,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * place within the guest pixel.
    */
   bool IsPSParamGenPositionGuestPixel() const;
+  /**
+   * Returns the axes, bit 0 for X and bit 1 for Y, of the coordinates of a 2D texture fetch that
+   * may be calculated only from the PsParamGen position, on axes with resolution scale.
+   */
+  u32 GetParamGenTextureFetchAxes(const ParsedTextureFetchInstruction& instr) const;
 
   /** Starts a new block when the last instruction, such as OpBranch, terminated the current one. */
   void StartNewBlockIfTerminated();
@@ -1401,6 +1415,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantPointConstantDiameter,
     kSystemConstantPointScreenDiameterToNDCRadius,
     kSystemConstantTexturesResolutionScaled,
+    kSystemConstantTexturesScissorSized,
     kSystemConstantTextureSwizzledSigns,
     kSystemConstantTextureSwizzles,
     kSystemConstantAlphaTestReference,

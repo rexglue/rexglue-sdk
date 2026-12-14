@@ -219,8 +219,9 @@ class XenosSettings : public SettingOwner {
               "where the title did not resolve them, instead of loading unresolved memory");
   REX_SETTING(bool, resolution_scale_param_gen_guest_pixel, false,
               "With draw resolution scaling, give pixel shaders that round the X or Y of the "
-              "PsParamGen position the guest pixel's position instead of the host pixel's. Vulkan "
-              "only",
+              "PsParamGen position the guest pixel's position instead of the host pixel's, and "
+              "restore the host pixel's place within the guest texel for fetches at that position "
+              "from scaled resolves the size of the scissor. Vulkan only",
               kRequiresRestart);
   REX_SETTING(bool, texture_packed_mip_2x1_along_x, false,
               "Place the packed mip tail levels of 2x1 textures along X like square textures, "

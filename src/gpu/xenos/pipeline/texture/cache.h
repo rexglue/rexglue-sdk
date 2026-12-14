@@ -138,6 +138,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     return (binding->texture && binding->texture->GetKey().scaled_resolve) ||
            (binding->texture_signed && binding->texture_signed->GetKey().scaled_resolve);
   }
+  /** Returns the textures in the mask that are 2D scaled resolves of width by height. */
+  u32 GetActiveScaledTexturesSized(u32 fetch_constant_mask, u32 width, u32 height) const;
 
  protected:
   struct TextureKey {
