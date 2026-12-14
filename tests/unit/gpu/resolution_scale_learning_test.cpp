@@ -440,3 +440,42 @@ REX_TEST_CASE_METHOD(TestMemoryFixture, "Nothing is learned from volume resolves
     CHECK_FALSE(f.render_targets.IsScaleNativeForPitch(4, MSAASamples::k1X));
   }
 }
+
+REX_TEST_CASE_METHOD(TestMemoryFixture,
+                     "Draws find the scaled color textures at least 1.5 times their size",
+                     "[gpu][texture_cache][resolution_scale]") {
+  TextureFixture f;
+  f.RequestScaled(rex::test::MakeTextureFetch2D(kAddress, 1280, 720));
+  CHECK(f.textures.IsActiveScaledColorTextureLargerThan(1, 640, 360));
+  // 1280 * 2 >= 853 * 3 and 720 * 2 >= 480 * 3.
+  CHECK(f.textures.IsActiveScaledColorTextureLargerThan(1, 853, 480));
+  CHECK_FALSE(f.textures.IsActiveScaledColorTextureLargerThan(1, 854, 480));
+  CHECK_FALSE(f.textures.IsActiveScaledColorTextureLargerThan(1, 853, 481));
+  // Only the textures in the mask.
+  CHECK_FALSE(f.textures.IsActiveScaledColorTextureLargerThan(0b10, 640, 360));
+  CHECK(f.textures.IsActiveScaledColorTextureLargerThan(0b11, 640, 360));
+  CHECK_FALSE(f.textures.IsActiveScaledColorTextureLargerThan(0, 640, 360));
+}
+
+REX_TEST_CASE_METHOD(TestMemoryFixture,
+                     "Draws downsample neither depth textures nor textures loaded at 1x",
+                     "[gpu][texture_cache][resolution_scale]") {
+  TextureFixture f;
+  for (rex::xenos::TextureFormat format :
+       {rex::xenos::TextureFormat::k_24_8, rex::xenos::TextureFormat::k_24_8_FLOAT}) {
+    CAPTURE(static_cast<u32>(format));
+    rex::xenos::TextureFetch depth = rex::test::MakeTextureFetch2D(kAddress, 1280, 720);
+    depth.format = format;
+    f.RequestScaled(depth);
+    REQUIRE(f.textures.BoundTexture(0)->GetKey().scaled_resolve == 1);
+    CHECK_FALSE(f.textures.IsActiveScaledColorTextureLargerThan(1, 640, 360));
+  }
+  constexpr u32 kAddressUnscaled = kAddress + 0x400000;
+  rex::test::SetTextureFetch(*f.regs, 0,
+                             rex::test::MakeTextureFetch2D(kAddressUnscaled, 1280, 720));
+  f.textures.TextureFetchConstantWritten(0);
+  f.textures.RequestTextures(1);
+  REQUIRE(f.textures.BoundTexture(0) != nullptr);
+  REQUIRE(f.textures.BoundTexture(0)->GetKey().scaled_resolve == 0);
+  CHECK_FALSE(f.textures.IsActiveScaledColorTextureLargerThan(1, 640, 360));
+}

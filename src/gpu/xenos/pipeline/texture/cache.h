@@ -150,6 +150,12 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   }
   /** Returns the textures in the mask that are 2D scaled resolves of width by height. */
   u32 GetActiveScaledTexturesSized(u32 fetch_constant_mask, u32 width, u32 height) const;
+  /**
+   * Reports whether a texture in the mask is loaded scaled from color resolve data and at least 1.5
+   * times as wide and as tall as width by height, so a draw of that size fetching it downsamples
+   * it.
+   */
+  bool IsActiveScaledColorTextureLargerThan(u32 fetch_constant_mask, u32 width, u32 height) const;
 
   /**
    * Reports whether a resolve of width by height guest pixels at start fills two or more slices of
@@ -616,6 +622,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     const TextureBinding& binding = texture_bindings_[fetch_constant_index];
     return binding.key.is_valid ? &binding : nullptr;
   }
+  /** The key of the active texture loaded scaled from resolve data, or null. */
+  const TextureKey* GetActiveScaledResolveTextureKey(u32 fetch_constant_index) const;
   /** Called when a texture binding changes, for the implementation to update dependent state. */
   virtual void UpdateHostTextureBindings(u32 /*fetch_constant_mask*/) {}
 

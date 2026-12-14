@@ -1275,27 +1275,50 @@ bool TextureCache::IsActiveTextureBindingKeyUpToDate(u32 fetch_constant_index,
              (binding->texture_signed ? binding->texture_signed->GetUid() : 0);
 }
 
+const TextureCache::TextureKey* TextureCache::GetActiveScaledResolveTextureKey(
+    u32 fetch_constant_index) const {
+  const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
+  if (!binding) {
+    return nullptr;
+  }
+  const Texture* texture = binding->texture ? binding->texture : binding->texture_signed;
+  if (!texture || !texture->GetKey().scaled_resolve) {
+    return nullptr;
+  }
+  return &texture->GetKey();
+}
+
 u32 TextureCache::GetActiveScaledTexturesSized(u32 fetch_constant_mask, u32 width,
                                                u32 height) const {
   u32 textures_sized = 0;
   u32 fetch_constant_index;
   while (rex::bit_scan_forward(fetch_constant_mask, &fetch_constant_index)) {
     fetch_constant_mask &= ~(UINT32_C(1) << fetch_constant_index);
-    const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
-    if (!binding) {
-      continue;
-    }
-    const Texture* texture = binding->texture ? binding->texture : binding->texture_signed;
-    if (!texture) {
-      continue;
-    }
-    const TextureKey& key = texture->GetKey();
-    if (key.scaled_resolve && key.dimension == xenos::DataDimension::k2DOrStacked &&
-        key.GetDepthOrArraySize() == 1 && key.GetWidth() == width && key.GetHeight() == height) {
+    const TextureKey* key = GetActiveScaledResolveTextureKey(fetch_constant_index);
+    if (key && key->dimension == xenos::DataDimension::k2DOrStacked &&
+        key->GetDepthOrArraySize() == 1 && key->GetWidth() == width && key->GetHeight() == height) {
       textures_sized |= UINT32_C(1) << fetch_constant_index;
     }
   }
   return textures_sized;
+}
+
+bool TextureCache::IsActiveScaledColorTextureLargerThan(u32 fetch_constant_mask, u32 width,
+                                                        u32 height) const {
+  u32 fetch_constant_index;
+  while (rex::bit_scan_forward(fetch_constant_mask, &fetch_constant_index)) {
+    fetch_constant_mask &= ~(UINT32_C(1) << fetch_constant_index);
+    const TextureKey* key = GetActiveScaledResolveTextureKey(fetch_constant_index);
+    // Depth textures do not count.
+    if (!key || key->format == xenos::TextureFormat::k_24_8 ||
+        key->format == xenos::TextureFormat::k_24_8_FLOAT) {
+      continue;
+    }
+    if (key->GetWidth() * 2 >= width * 3 && key->GetHeight() * 2 >= height * 3) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool TextureCache::IsTextureBindingOutdated(const TextureBinding& binding) const {
