@@ -42,11 +42,21 @@ bool VulkanPrimitiveProcessor::Initialize() {
   bool rectangle_lists_supported_without_vs_expansion =
       geometry_shader_primitive_emulation_allowed &&
       !command_processor_.GetVulkanSettings().force_expand_rectangle_lists_in_vs.Get();
+  bool line_tessellation_supported = false;
+  if (command_processor_.GetVulkanSettings().tessellate_lines.Get()) {
+    line_tessellation_supported =
+        device_properties.tessellationShader && device_properties.tessellationIsolines;
+    if (!line_tessellation_supported) {
+      REXGPU_WARN(
+          "VulkanPrimitiveProcessor: gpu.vulkan.tessellate_lines is on, but the device lacks "
+          "isoline tessellation, so tessellated lines are dropped");
+    }
+  }
 
   if (!InitializeCommon(
           device_properties.fullDrawIndexUint32, kTriangleFansSupportedWithoutConversion, false,
           quad_lists_supported_without_conversion, point_sprites_supported_without_vs_expansion,
-          rectangle_lists_supported_without_vs_expansion)) {
+          rectangle_lists_supported_without_vs_expansion, line_tessellation_supported)) {
     Shutdown();
     return false;
   }

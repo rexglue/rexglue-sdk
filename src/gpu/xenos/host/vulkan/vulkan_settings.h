@@ -85,6 +85,10 @@ class VulkanSettings : public SettingOwner {
               "Force quad list conversion to triangle lists in primitive processing, even when "
               "geometry shaders are available",
               kInitOnly);
+  REX_SETTING(bool, tessellate_lines, false,
+              "Tessellate line lists, line strips and line patches as isolines on devices that "
+              "support them, instead of dropping them",
+              kInitOnly);
   REX_SETTING(std::string, render_target_path, "",
               "Render target implementation path. When empty, the driver uses host framebuffers",
               Allowed("", "fbo", "fsi"), kInitOnly);

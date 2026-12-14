@@ -1581,8 +1581,10 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
   PipelinePrimitiveTopology primitive_topology;
   if (tessellated) {
     switch (primitive_processing_result.host_primitive_type) {
+      case xenos::PrimitiveType::kLineList:
       case xenos::PrimitiveType::kTriangleList:
       case xenos::PrimitiveType::kQuadList:
+      case xenos::PrimitiveType::kLinePatch:
       case xenos::PrimitiveType::kTrianglePatch:
       case xenos::PrimitiveType::kQuadPatch:
         primitive_topology = PipelinePrimitiveTopology::kPatchList;
@@ -1652,8 +1654,11 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
                                   GetDrawClippingHost(), false)
           .depth_clamped;
 
-  // Tessellated patch draws are always polygonal, even when the major mode is not explicit.
-  bool primitive_polygonal = tessellated ? true : draw_state::IsPrimitivePolygonal(regs);
+  // Tessellated triangles and quads are polygonal even when the major mode is not explicit,
+  // isolines are lines.
+  bool primitive_polygonal = tessellated
+                                 ? !IsLineDomainHostVertexShaderType(host_vertex_shader_type)
+                                 : draw_state::IsPrimitivePolygonal(regs);
   bool rasterization_enabled = draw_state::IsRasterizationDone(
       regs, primitive_polygonal, pixel_shader && pixel_shader->GetShader().GetMemExportEMWritten());
   if (!rasterization_enabled) {
@@ -1778,6 +1783,11 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
   }
 
   if (description.primitive_topology == PipelinePrimitiveTopology::kTriangleFan) {
+    return false;
+  }
+
+  if (!device_properties.tessellationIsolines &&
+      IsLineDomainHostVertexShaderType(vertex_shader_modification.vertex.host_vertex_shader_type)) {
     return false;
   }
 

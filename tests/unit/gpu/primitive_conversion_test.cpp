@@ -1,6 +1,7 @@
 /**
  * @file        tests/unit/gpu/primitive_conversion_test.cpp
- * @brief       Host indices of quad strips, polygons and 2D strips from the primitive processor.
+ * @brief       Host indices of quad strips, polygons, 2D strips and tessellated lines from the
+ *              primitive processor.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.
@@ -70,6 +71,8 @@ struct Draw {
   bool tessellated = false;
   TessellationMode mode = TessellationMode::kDiscrete;
   bool convert_2d = true;
+  /** Whether the host tessellates lines. */
+  bool line_tessellation = false;
 };
 
 struct Outcome {
@@ -130,7 +133,8 @@ std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conver
   auto registers = std::make_unique<rex::xenos::RegisterFile>();
   RecordingPrimitiveProcessor processor(*registers, settings, title, shared);
   processor.allow_32bit_conversions = true;
-  REQUIRE(processor.Init(draws.front().fans_supported, draws.front().full_32bit_indices));
+  REQUIRE(processor.Init(draws.front().fans_supported, draws.front().full_32bit_indices,
+                         draws.front().line_tessellation));
 
   std::vector<Outcome> outcomes;
   for (const Draw& draw : draws) {
@@ -406,6 +410,174 @@ REX_TEST_CASE_METHOD(MemoryFixture, "2D line and triangle strips are drawn as 3D
   CHECK(replaced.indices == std::vector<u32>{0, 1, 2, kReset16, 3, 4});
 }
 
+REX_TEST_CASE_METHOD(MemoryFixture, "A tessellated line list is drawn as two control point patches",
+                     "[gpu][primitive_processor][tessellation]") {
+  using HostVertexShaderType = rex::gpu::Shader::HostVertexShaderType;
+  for (const TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
+    CAPTURE(static_cast<u32>(mode));
+    const Outcome auto_indexed = ProcessDraw({.type = PrimitiveType::kLineList,
+                                              .source = SourceSelect::kAutoIndex,
+                                              .count = 6,
+                                              .tessellated = true,
+                                              .mode = mode,
+                                              .line_tessellation = true});
+    REQUIRE(auto_indexed.processed);
+    CHECK(auto_indexed.result.guest_primitive_type == PrimitiveType::kLineList);
+    CHECK(auto_indexed.result.host_primitive_type == PrimitiveType::kLineList);
+    CHECK(auto_indexed.result.host_vertex_shader_type ==
+          HostVertexShaderType::kLineDomainCPIndexed);
+    CHECK(auto_indexed.result.tessellation_mode == mode);
+    CHECK(auto_indexed.result.index_buffer_type == PrimitiveProcessor::kNone);
+    CHECK(auto_indexed.result.host_draw_vertex_count == 6);
+
+    const Outcome indexed = ProcessDraw({.type = PrimitiveType::kLineList,
+                                         .indices = {10, 11, 12, 13},
+                                         .tessellated = true,
+                                         .mode = mode,
+                                         .line_tessellation = true});
+    REQUIRE(indexed.processed);
+    CHECK(indexed.result.host_primitive_type == PrimitiveType::kLineList);
+    CHECK(indexed.result.index_buffer_type == PrimitiveProcessor::kGuestDMA);
+    CHECK(indexed.indices == std::vector<u32>{10, 11, 12, 13});
+  }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture,
+                     "A tessellated line strip is drawn as the line list of its lines",
+                     "[gpu][primitive_processor][tessellation]") {
+  using HostVertexShaderType = rex::gpu::Shader::HostVertexShaderType;
+  for (const TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
+    CAPTURE(static_cast<u32>(mode));
+    const Outcome auto_indexed = ProcessDraw({.type = PrimitiveType::kLineStrip,
+                                              .source = SourceSelect::kAutoIndex,
+                                              .count = 4,
+                                              .tessellated = true,
+                                              .mode = mode,
+                                              .line_tessellation = true});
+    REQUIRE(auto_indexed.processed);
+    CHECK(auto_indexed.result.guest_primitive_type == PrimitiveType::kLineStrip);
+    CHECK(auto_indexed.result.host_primitive_type == PrimitiveType::kLineList);
+    CHECK(auto_indexed.result.host_vertex_shader_type ==
+          HostVertexShaderType::kLineDomainCPIndexed);
+    CHECK(auto_indexed.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
+    CHECK(auto_indexed.result.host_index_format == IndexFormat::kInt16);
+    CHECK_FALSE(auto_indexed.result.host_primitive_reset_enabled);
+    CHECK(auto_indexed.indices == std::vector<u32>{0, 1, 1, 2, 2, 3});
+
+    // A single vertex makes no line.
+    for (const u32 count : {0u, 1u}) {
+      CAPTURE(count);
+      const Outcome empty = ProcessDraw({.type = PrimitiveType::kLineStrip,
+                                         .source = SourceSelect::kAutoIndex,
+                                         .count = count,
+                                         .tessellated = true,
+                                         .mode = mode,
+                                         .line_tessellation = true});
+      REQUIRE(empty.processed);
+      CHECK(empty.result.host_draw_vertex_count == 0);
+    }
+
+    // The one vertex strip between the resets makes no line.
+    const Outcome reset = ProcessDraw({.type = PrimitiveType::kLineStrip,
+                                       .indices = {10, 11, 12, kReset16, 20, kReset16, 30, 31},
+                                       .reset = true,
+                                       .tessellated = true,
+                                       .mode = mode,
+                                       .line_tessellation = true});
+    REQUIRE(reset.processed);
+    CHECK(reset.result.host_primitive_type == PrimitiveType::kLineList);
+    CHECK(reset.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
+    CHECK(reset.result.host_index_format == IndexFormat::kInt16);
+    CHECK_FALSE(reset.result.host_primitive_reset_enabled);
+    CHECK(reset.indices == std::vector<u32>{10, 11, 11, 12, 30, 31});
+
+    for (const bool full_32bit_indices : {true, false}) {
+      CAPTURE(full_32bit_indices);
+      const Outcome wide = ProcessDraw(
+          {.type = PrimitiveType::kLineStrip,
+           .format = IndexFormat::kInt32,
+           .endian = Endian::k8in32,
+           .indices = {0x10000, 0x10001, 0x10002, 0xFF000000 | kReset32, 0x20000, 0x20001},
+           .reset = true,
+           .reset_index = kReset32,
+           .full_32bit_indices = full_32bit_indices,
+           .tessellated = true,
+           .mode = mode,
+           .line_tessellation = true});
+      REQUIRE(wide.processed);
+      CHECK(wide.result.host_index_format == IndexFormat::kInt32);
+      CHECK(wide.indices == std::vector<u32>{0x10000, 0x10001, 0x10001, 0x10002, 0x20000, 0x20001});
+    }
+  }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture,
+                     "A line strip drawn with and without tessellation is converted only for it",
+                     "[gpu][primitive_processor][tessellation]") {
+  const std::vector<u32> indices = {10, 11, 12};
+  size_t conversions = 0;
+  const std::vector<Outcome> outcomes =
+      ProcessDraws({{.type = PrimitiveType::kLineStrip,
+                     .indices = indices,
+                     .tessellated = true,
+                     .line_tessellation = true},
+                    {.type = PrimitiveType::kLineStrip, .indices = indices},
+                    {.type = PrimitiveType::kLineStrip, .indices = indices, .tessellated = true}},
+                   &conversions);
+  for (const Outcome& outcome : outcomes) {
+    REQUIRE(outcome.processed);
+  }
+  CHECK(outcomes[0].indices == std::vector<u32>{10, 11, 11, 12});
+  CHECK(outcomes[1].result.host_primitive_type == PrimitiveType::kLineStrip);
+  CHECK(outcomes[1].result.index_buffer_type == PrimitiveProcessor::kGuestDMA);
+  CHECK(outcomes[1].indices == indices);
+  CHECK(outcomes[2].indices == outcomes[0].indices);
+  CHECK(conversions == 1);
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture, "A tessellated line patch is drawn from its index or factor",
+                     "[gpu][primitive_processor][tessellation]") {
+  using HostVertexShaderType = rex::gpu::Shader::HostVertexShaderType;
+  for (const TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
+    CAPTURE(static_cast<u32>(mode));
+    const Outcome auto_indexed = ProcessDraw({.type = PrimitiveType::kLinePatch,
+                                              .source = SourceSelect::kAutoIndex,
+                                              .count = 3,
+                                              .tessellated = true,
+                                              .mode = mode,
+                                              .line_tessellation = true});
+    REQUIRE(auto_indexed.processed);
+    CHECK(auto_indexed.result.guest_primitive_type == PrimitiveType::kLinePatch);
+    CHECK(auto_indexed.result.host_primitive_type == PrimitiveType::kLinePatch);
+    CHECK(auto_indexed.result.host_vertex_shader_type ==
+          HostVertexShaderType::kLineDomainPatchIndexed);
+    CHECK(auto_indexed.result.index_buffer_type == PrimitiveProcessor::kNone);
+    CHECK(auto_indexed.result.host_draw_vertex_count == 3);
+  }
+
+  // Per edge factors are one 32 bit float per line patch.
+  const std::vector<u32> factors = {0x3F800000, 0x40400000, 0x40E00000};
+  for (const bool full_32bit_indices : {true, false}) {
+    CAPTURE(full_32bit_indices);
+    const Outcome adaptive = ProcessDraw({.type = PrimitiveType::kLinePatch,
+                                          .format = IndexFormat::kInt32,
+                                          .endian = Endian::k8in32,
+                                          .indices = factors,
+                                          .full_32bit_indices = full_32bit_indices,
+                                          .tessellated = true,
+                                          .mode = TessellationMode::kAdaptive,
+                                          .line_tessellation = true});
+    REQUIRE(adaptive.processed);
+    CHECK(adaptive.result.host_primitive_type == PrimitiveType::kLinePatch);
+    CHECK(adaptive.result.host_vertex_shader_type == HostVertexShaderType::kLineDomainPatchIndexed);
+    CHECK(adaptive.result.tessellation_mode == TessellationMode::kAdaptive);
+    CHECK(adaptive.result.host_draw_vertex_count == 3);
+    CHECK(adaptive.result.host_tessellation_factors_24bit == !full_32bit_indices);
+    CHECK(adaptive.indices ==
+          (full_32bit_indices ? factors : std::vector<u32>{0x3F8000, 0x404000, 0x40E000}));
+  }
+}
+
 #ifdef NDEBUG
 // Debug asserts on unsupported primitive types.
 REX_TEST_CASE_METHOD(
@@ -462,5 +634,30 @@ REX_TEST_CASE_METHOD(MemoryFixture, "Adaptive tessellation of quad strips and po
                            .count = 5,
                            .tessellated = true})
                   .processed);
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture, "Tessellated lines are dropped without host line tessellation",
+                     "[gpu][primitive_processor][tessellation]") {
+  for (const PrimitiveType type :
+       {PrimitiveType::kLineList, PrimitiveType::kLineStrip, PrimitiveType::kLinePatch}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK_FALSE(ProcessDraw({.type = type,
+                             .source = SourceSelect::kAutoIndex,
+                             .count = 4,
+                             .tessellated = true,
+                             .mode = TessellationMode::kContinuous})
+                    .processed);
+  }
+  // Per edge factors come only with patches.
+  for (const PrimitiveType type : {PrimitiveType::kLineList, PrimitiveType::kLineStrip}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK_FALSE(ProcessDraw({.type = type,
+                             .format = IndexFormat::kInt32,
+                             .indices = {0x3F800000, 0x3F800000},
+                             .tessellated = true,
+                             .mode = TessellationMode::kAdaptive,
+                             .line_tessellation = true})
+                    .processed);
+  }
 }
 #endif

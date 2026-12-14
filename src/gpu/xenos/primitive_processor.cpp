@@ -38,7 +38,8 @@ bool PrimitiveProcessor::InitializeCommon(bool full_32bit_vertex_indices_support
                                           bool triangle_fans_supported, bool line_loops_supported,
                                           bool quad_lists_supported,
                                           bool point_sprites_supported_without_vs_expansion,
-                                          bool rectangle_lists_supported_without_vs_expansion) {
+                                          bool rectangle_lists_supported_without_vs_expansion,
+                                          bool line_tessellation_supported) {
   full_32bit_vertex_indices_used_ = full_32bit_vertex_indices_supported;
   convert_triangle_fans_to_lists_ =
       !triangle_fans_supported || settings_.force_convert_triangle_fans_to_lists.Get();
@@ -48,6 +49,7 @@ bool PrimitiveProcessor::InitializeCommon(bool full_32bit_vertex_indices_support
       !quad_lists_supported || settings_.force_convert_quad_lists_to_triangle_lists.Get();
   expand_point_sprites_in_vs_ = !point_sprites_supported_without_vs_expansion;
   expand_rectangle_lists_in_vs_ = !rectangle_lists_supported_without_vs_expansion;
+  line_tessellation_used_ = line_tessellation_supported;
 
   size_t builtin_index_buffer_size = 0;
   u32 builtin_ib_two_triangle_strip_count = 0;
@@ -199,6 +201,21 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
   if (tessellation_enabled) {
     host_vertex_shader_type = static_cast<Shader::HostVertexShaderType>(-1);
     switch (guest_primitive_type) {
+      case xenos::PrimitiveType::kLineList:
+      case xenos::PrimitiveType::kLineStrip:
+        if (!line_tessellation_used_) {
+          break;
+        }
+        host_primitive_type = xenos::PrimitiveType::kLineList;
+        switch (tessellation_mode) {
+          case xenos::TessellationMode::kDiscrete:
+          case xenos::TessellationMode::kContinuous:
+            host_vertex_shader_type = Shader::HostVertexShaderType::kLineDomainCPIndexed;
+            break;
+          default:
+            break;
+        }
+        break;
       case xenos::PrimitiveType::kTriangleList:
       case xenos::PrimitiveType::kTriangleFan:
       case xenos::PrimitiveType::kTriangleStrip:
@@ -234,6 +251,11 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
             break;
           default:
             break;
+        }
+        break;
+      case xenos::PrimitiveType::kLinePatch:
+        if (line_tessellation_used_) {
+          host_vertex_shader_type = Shader::HostVertexShaderType::kLineDomainPatchIndexed;
         }
         break;
       case xenos::PrimitiveType::kTrianglePatch:
@@ -442,6 +464,25 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
             }
           }
           break;
+        case xenos::PrimitiveType::kLineStrip:
+          REX_ASSERT(host_primitive_type == xenos::PrimitiveType::kLineList);
+          cacheable.host_draw_vertex_count =
+              GetLineStripListIndexCount(cacheable.host_draw_vertex_count);
+          if (cacheable.host_draw_vertex_count) {
+            cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
+            auto host_indices =
+                reinterpret_cast<u16*>(RequestHostConvertedIndexBufferForCurrentFrame(
+                    xenos::IndexFormat::kInt16, cacheable.host_draw_vertex_count, false, 0,
+                    cacheable.host_index_buffer_handle));
+            if (!host_indices) {
+              return false;
+            }
+            for (u32 i = 1; i < guest_draw_vertex_count; ++i) {
+              *(host_indices++) = static_cast<u16>(i - 1);
+              *(host_indices++) = static_cast<u16>(i);
+            }
+          }
+          break;
         case xenos::PrimitiveType::kLineLoop:
           // The extra closing index counts as 0 in the vertex shaders.
           REX_ASSERT(host_primitive_type == xenos::PrimitiveType::kLineStrip);
@@ -601,6 +642,9 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
             break;
           case xenos::PrimitiveType::kLineLoop:
             host_index_count_getter = GetLineLoopStripIndexCount;
+            break;
+          case xenos::PrimitiveType::kLineStrip:
+            host_index_count_getter = GetLineStripListIndexCount;
             break;
           case xenos::PrimitiveType::kQuadList:
             host_index_count_getter = GetQuadListTriangleListIndexCount;
@@ -909,6 +953,7 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleFanToList)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleStripToList)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH(LineLoopToStrip)
+REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(LineStripToList)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadListToTriangleList)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadStripToTriangleList)
 REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadStripToQuadList)
