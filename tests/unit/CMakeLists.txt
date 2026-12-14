@@ -102,6 +102,7 @@ add_executable(
   gpu/vulkan_constant_buffer_binding_test.cpp
   gpu/vulkan_shared_memory_descriptor_test.cpp
   gpu/vulkan_shared_memory_usage_test.cpp
+  gpu/vulkan_guest_dynamic_state_test.cpp
   gpu/vulkan_sampler_memo_test.cpp
   gpu/depth_bias_factor_test.cpp
   gpu/vulkan_device_request_test.cpp

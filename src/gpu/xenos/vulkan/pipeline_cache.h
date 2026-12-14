@@ -130,13 +130,17 @@ class VulkanPipelineCache {
   bool TranslateShaders(VulkanShader::VulkanTranslation* vertex_shader,
                         VulkanShader::VulkanTranslation* pixel_shader,
                         bool* translation_deferred_out = nullptr);
-  bool ConfigurePipeline(
-      VulkanShader::VulkanTranslation* vertex_shader, VulkanShader::VulkanTranslation* pixel_shader,
-      const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-      xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
-      VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
-      const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr,
-      bool translation_deferred = false, bool skip_allowed = true);
+  /** rasterizer_discard_out: the pipeline discards the primitives before rasterization. */
+  bool ConfigurePipeline(VulkanShader::VulkanTranslation* vertex_shader,
+                         VulkanShader::VulkanTranslation* pixel_shader,
+                         const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+                         xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                         u32 normalized_color_mask,
+                         VulkanRenderTargetCache::RenderPassKey render_pass_key,
+                         VkPipeline& pipeline_out,
+                         const IPipelineLayoutProvider*& pipeline_layout_out,
+                         void** pipeline_handle_out = nullptr, bool translation_deferred = false,
+                         bool skip_allowed = true, bool* rasterizer_discard_out = nullptr);
   /** Waits until the creation and warm-up threads have created every queued pipeline. */
   void AwaitPipelineCreation();
   /** Pending pipelines a draw that could not be skipped created or waited for. */

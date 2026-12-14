@@ -52,6 +52,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/geometry_shader_distances.h"
+#include "gpu/xenos/vulkan/guest_dynamic_state.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #include "gpu/xenos/vulkan/rendering_attachments.h"
 #include "gpu/xenos/vulkan/shader.h"
@@ -1075,7 +1076,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
     VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
     const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out,
-    bool translation_deferred, bool skip_allowed) {
+    bool translation_deferred, bool skip_allowed, bool* rasterizer_discard_out) {
   REX_PROFILE_SCOPE("gpu");
 
   REX_ASSERT(!translation_deferred || pixel_shader != nullptr ||
@@ -1120,6 +1121,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
                 static_cast<u32>(primitive_processing_result.tessellation_mode),
                 static_cast<u32>(primitive_processing_result.host_primitive_reset_enabled),
                 render_pass_key.key);
+  }
+  if (rasterizer_discard_out) {
+    *rasterizer_discard_out = description.rasterizer_discard != 0;
   }
   const XenosSettings& xenos_settings = command_processor_.GetXenosSettings();
   bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
@@ -3577,23 +3581,14 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
     color_blend_state.pAttachments = color_blend_attachments;
   }
 
-  std::array<VkDynamicState, 7> dynamic_states;
+  const GuestDynamicStates dynamic_states =
+      GetGuestDynamicStates(edram_fragment_shader_interlock, description.rasterizer_discard != 0);
   VkPipelineDynamicStateCreateInfo dynamic_state;
   dynamic_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
   dynamic_state.pNext = nullptr;
   dynamic_state.flags = 0;
-  dynamic_state.dynamicStateCount = 0;
-  dynamic_state.pDynamicStates = dynamic_states.data();
-  // Viewport, scissor and, without FSI, depth bias, blend constants and stencil state are dynamic.
-  dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_VIEWPORT;
-  dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_SCISSOR;
-  if (!edram_fragment_shader_interlock) {
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_DEPTH_BIAS;
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_BLEND_CONSTANTS;
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK;
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_STENCIL_WRITE_MASK;
-    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_STENCIL_REFERENCE;
-  }
+  dynamic_state.dynamicStateCount = dynamic_states.count;
+  dynamic_state.pDynamicStates = dynamic_states.states.data();
 
   VkPipelineTessellationStateCreateInfo tessellation_state = {};
   if (tessellated) {

@@ -51,6 +51,7 @@
 #include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/zero_copy_policy.h"
 #include "gpu/xenos/host/present_policy.h"
+#include "gpu/xenos/vulkan/guest_dynamic_state.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
 #include "gpu/xenos/vulkan/sampler_memo.h"
@@ -3922,11 +3923,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   VkPipeline pipeline;
   void* pipeline_handle = nullptr;
   const u64 pipeline_awaits = pipeline_cache_->GetDrawPipelineAwaitCount();
+  bool pipeline_rasterizer_discard = false;
   if (!pipeline_cache_->ConfigurePipeline(
           vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
           normalized_depth_control, normalized_color_mask,
           render_target_cache_->GetLastUpdateRenderPassKey(), pipeline, pipeline_layout_provider,
-          &pipeline_handle, shader_translation_deferred, draw_skip_allowed)) {
+          &pipeline_handle, shader_translation_deferred, draw_skip_allowed,
+          &pipeline_rasterizer_discard)) {
     return draw_fail("configure_pipeline");
   }
   // A memexport draw may also await its pipeline outside a query.
@@ -4024,7 +4027,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   }
 
   UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control,
-                     normalized_color_mask, window_offset_tiles != 0);
+                     normalized_color_mask, window_offset_tiles != 0, pipeline_rasterizer_discard);
 
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
 
@@ -7751,7 +7754,7 @@ void VulkanCommandProcessor::DestroySwapFXAASourceImage() {
 void VulkanCommandProcessor::UpdateDynamicState(
     const draw_state::HostViewport& viewport_info, bool primitive_polygonal,
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
-    bool window_offset_in_edram_base) {
+    bool window_offset_in_edram_base, bool rasterizer_discard) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = *register_file_;
@@ -7827,21 +7830,39 @@ void VulkanCommandProcessor::UpdateDynamicState(
       dynamic_depth_bias_update_needed_ = false;
     }
 
+    // Blend constants and stencil masks and references are set again for the next pipeline that
+    // has them after one without rasterization.
+    const GuestDynamicStates dynamic_states = GetGuestDynamicStates(false, rasterizer_discard);
+
     // Pipelines map constant alpha color factors to constant color without the feature.
-    f32 blend_constants[4];
-    draw_state::GetHostBlendConstant(
-        regs, normalized_color_mask,
-        render_target_cache_->GetLastUpdateRenderPassKey().depth_and_color_used,
-        GetVulkanDevice()->GetProperties().constantAlphaColorBlendFactors, blend_constants);
-    dynamic_blend_constants_update_needed_ |=
-        !AreBitsEqual(dynamic_blend_constants_, blend_constants);
-    if (dynamic_blend_constants_update_needed_) {
-      std::memcpy(dynamic_blend_constants_, blend_constants, sizeof(f32) * 4);
-      deferred_command_buffer_.CmdVkSetBlendConstants(dynamic_blend_constants_);
-      dynamic_blend_constants_update_needed_ = false;
+    if (dynamic_states.Contains(VK_DYNAMIC_STATE_BLEND_CONSTANTS)) {
+      f32 blend_constants[4];
+      draw_state::GetHostBlendConstant(
+          regs, normalized_color_mask,
+          render_target_cache_->GetLastUpdateRenderPassKey().depth_and_color_used,
+          GetVulkanDevice()->GetProperties().constantAlphaColorBlendFactors, blend_constants);
+      dynamic_blend_constants_update_needed_ |=
+          !AreBitsEqual(dynamic_blend_constants_, blend_constants);
+      if (dynamic_blend_constants_update_needed_) {
+        std::memcpy(dynamic_blend_constants_, blend_constants, sizeof(f32) * 4);
+        deferred_command_buffer_.CmdVkSetBlendConstants(dynamic_blend_constants_);
+        dynamic_blend_constants_update_needed_ = false;
+      }
+    } else {
+      dynamic_blend_constants_update_needed_ = true;
     }
 
-    // Masks and references are always dynamic in guest pipelines, so they are set before any draw.
+    if (!dynamic_states.Contains(VK_DYNAMIC_STATE_STENCIL_REFERENCE)) {
+      dynamic_stencil_compare_mask_front_update_needed_ = true;
+      dynamic_stencil_compare_mask_back_update_needed_ = true;
+      dynamic_stencil_write_mask_front_update_needed_ = true;
+      dynamic_stencil_write_mask_back_update_needed_ = true;
+      dynamic_stencil_reference_front_update_needed_ = true;
+      dynamic_stencil_reference_back_update_needed_ = true;
+      return;
+    }
+    // Masks and references are dynamic in rasterizing guest pipelines, so they are set before any
+    // of their draws.
     if (normalized_depth_control.stencil_enable) {
       xenos::Register stencil_ref_mask_front_reg, stencil_ref_mask_back_reg;
       if (primitive_polygonal && normalized_depth_control.backface_enable) {
