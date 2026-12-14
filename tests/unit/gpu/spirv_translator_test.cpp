@@ -2088,6 +2088,67 @@ REX_TEST_CASE("The SPIR-V memexport console conversion is emitted only when aske
 
 namespace {
 
+/**
+ * Reports whether the last store to the FragDepth built-in selects between a depth and that depth
+ * times 0.5.
+ */
+bool FragDepthSelectsHalf(const std::vector<u32>& words) {
+  constexpr u32 kOpConstant = 43;
+  constexpr u32 kOpDecorate = 71;
+  constexpr u32 kOpStore = 62;
+  constexpr u32 kOpFMul = 133;
+  constexpr u32 kOpSelect = 169;
+  constexpr u32 kDecorationBuiltIn = 11;
+  constexpr u32 kBuiltInFragDepth = 22;
+
+  std::set<u32> frag_depth;
+  std::unordered_map<u32, u32> constant_bits;
+  std::unordered_map<u32, std::array<u32, 2>> fmuls;
+  std::unordered_map<u32, std::array<u32, 3>> selects;
+  u32 stored = 0;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 opcode = words[i] & 0xFFFF;
+    const u32 count = words[i] >> 16;
+    if (opcode == kOpDecorate && count == 4 && words[i + 2] == kDecorationBuiltIn &&
+        words[i + 3] == kBuiltInFragDepth) {
+      frag_depth.insert(words[i + 1]);
+    } else if (opcode == kOpConstant && count == 4) {
+      constant_bits[words[i + 2]] = words[i + 3];
+    } else if (opcode == kOpFMul) {
+      fmuls[words[i + 2]] = {words[i + 3], words[i + 4]};
+    } else if (opcode == kOpSelect) {
+      selects[words[i + 2]] = {words[i + 3], words[i + 4], words[i + 5]};
+    } else if (opcode == kOpStore && frag_depth.contains(words[i + 1])) {
+      stored = words[i + 2];
+    }
+  }
+  const auto select = selects.find(stored);
+  if (select == selects.end()) {
+    return false;
+  }
+  const auto fmul = fmuls.find(select->second[1]);
+  if (fmul == fmuls.end() || fmul->second[0] != select->second[2]) {
+    return false;
+  }
+  const auto half = constant_bits.find(fmul->second[1]);
+  return half != constant_bits.end() && half->second == std::bit_cast<u32>(0.5f);
+}
+
+}  // namespace
+
+REX_TEST_CASE("Host render targets halve an exported float24 depth as the viewport does", "[gpu]") {
+  // max oDepth.x, r0, r0.
+  constexpr u32 kDepth = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSDepth);
+  std::array<u32, 6> ucode{};
+  ucode[0] = 1 | (1 << 12);
+  ucode[1] = kExecEnd << 12;
+  ucode[3] = kDepth | (1 << 15) | (0b0001 << 16);
+  ucode[5] = (kMax << 24) | (u32{0b111} << 29);
+  CHECK(FragDepthSelectsHalf(Translate(ucode)));
+}
+
+namespace {
+
 /** The bit offsets of the OpBitFieldSExtract instructions with a constant offset and count of 5. */
 std::multiset<u32> SignedFiveBitFieldOffsets(const std::vector<u32>& words) {
   constexpr u32 kOpConstant = 43;

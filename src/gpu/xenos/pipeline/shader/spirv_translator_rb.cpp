@@ -1462,6 +1462,20 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
       depth = SPIRVShaderTranslator::Depth20e4To32(*builder_, depth_float24, 0, true, false,
                                                    ext_inst_glsl_std_450_);
       builder_->createStore(depth, output_fragment_depth_);
+    } else if (GetCurrentShader().IsDepthWritten()) {
+      // Float24 oDepth is scaled 0...1 to host 0...0.5, viewport scaling skips oDepth.
+      spv::Id depth = builder_->createLoad(output_fragment_depth_, spv::NoPrecision);
+      spv::Id depth_is_float24 = builder_->createBinOp(
+          spv::OpINotEqual, type_bool,
+          builder_->createBinOp(spv::OpBitwiseAnd, type_uint, main_system_constant_flags_,
+                                builder_->makeUintConstant(kSysFlagDepthFloat24)),
+          const_uint_0_);
+      builder_->createStore(builder_->createTriOp(spv::OpSelect, type_float, depth_is_float24,
+                                                  builder_->CreateNoContractionBinOp(
+                                                      spv::OpFMul, type_float, depth,
+                                                      builder_->makeFloatConstant(0.5f)),
+                                                  depth),
+                            output_fragment_depth_);
     }
   }
 
