@@ -469,10 +469,14 @@ struct PhiCheck {
   u32 undominated_incoming = 0;
   /** Phi results nothing uses. */
   u32 unused = 0;
+  /** Phis after another instruction of their block, other than OpLine and OpNoLine. */
+  u32 misplaced = 0;
 };
 
 /** Checks the phis of the module's functions, as spirv-val would for dominance. */
 PhiCheck CheckPhis(const std::vector<u32>& words) {
+  constexpr u32 kOpLine = 8;
+  constexpr u32 kOpNoLine = 317;
   constexpr u32 kOpFunction = 54;
   constexpr u32 kOpFunctionEnd = 56;
   constexpr u32 kOpPhi = 245;
@@ -501,6 +505,7 @@ PhiCheck CheckPhis(const std::vector<u32>& words) {
     std::unordered_map<u32, u32> definition_block;
     std::vector<Phi> phis;
     bool in_function = false;
+    bool block_past_phis = false;
     for (; i < words.size();) {
       const u32 opcode = words[i] & 0xFFFF;
       const u32 count = words[i] >> 16;
@@ -519,10 +524,16 @@ PhiCheck CheckPhis(const std::vector<u32>& words) {
       } else if (in_function && opcode == kOpLabel) {
         label = words[i + 1];
         blocks.push_back(label);
+        block_past_phis = false;
         if (!entry) {
           entry = label;
         }
       } else if (in_function && label) {
+        if (opcode == kOpPhi) {
+          check.misplaced += block_past_phis;
+        } else if (opcode != kOpLine && opcode != kOpNoLine) {
+          block_past_phis = true;
+        }
         if (opcode == kOpBranch) {
           successors[label].push_back(words[i + 1]);
         } else if (opcode == kOpBranchConditional) {
@@ -2009,6 +2020,20 @@ REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range",
   CHECK(scalar_clamps.contains({0.0f, 255.0f}));
   CHECK(scalar_clamps.contains({-32768.0f, 32767.0f}));
   CHECK(scalar_clamps.contains({0.0f, 65535.0f}));
+}
+
+REX_TEST_CASE("The SPIR-V memexport of two elements places the phis first in their blocks",
+              "[gpu][shader][memexport]") {
+  for (bool console_conversion : {false, true}) {
+    CAPTURE(console_conversion);
+    rex::test::SPIRVTranslateOptions options;
+    options.type = rex::xenos::ShaderType::kVertex;
+    options.memexport_console_conversion = console_conversion;
+    const PhiCheck phis = CheckPhis(
+        rex::test::TranslateSPIRV(rex::test::BuildMemExportTwoElementVertexUcode(), options));
+    CHECK(phis.misplaced == 0);
+    CHECK(phis.undominated_incoming == 0);
+  }
 }
 
 REX_TEST_CASE("The SPIR-V memexport console conversion is emitted only when asked",

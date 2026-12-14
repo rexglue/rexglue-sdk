@@ -352,10 +352,12 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
         });
       }
       if_norm.MakeEndIf();
+      // All phis come first in the merge block.
       for_each_em([&](u32 em_index) {
-        em_signed[em_index] =
-            saturate_integer(if_norm.CreateMergePhi(em_norm[em_index], em_flushed[em_index]),
-                             widths, component_count, true);
+        em_signed[em_index] = if_norm.CreateMergePhi(em_norm[em_index], em_flushed[em_index]);
+      });
+      for_each_em([&](u32 em_index) {
+        em_signed[em_index] = saturate_integer(em_signed[em_index], widths, component_count, true);
       });
       for_each_em([&](u32 em_index) {
         em_signed[em_index] = builder_->createUnaryOp(
@@ -390,9 +392,11 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       }
       if_norm.MakeEndIf();
       for_each_em([&](u32 em_index) {
+        em_unsigned[em_index] = if_norm.CreateMergePhi(em_norm[em_index], em_flushed[em_index]);
+      });
+      for_each_em([&](u32 em_index) {
         em_unsigned[em_index] =
-            saturate_integer(if_norm.CreateMergePhi(em_norm[em_index], em_flushed[em_index]),
-                             widths, component_count, false);
+            saturate_integer(em_unsigned[em_index], widths, component_count, false);
       });
       for_each_em([&](u32 em_index) {
         em_unsigned[em_index] = builder_->createUnaryOp(
@@ -516,9 +520,12 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       }
       if_norm.MakeEndIf();
       for_each_em([&](u32 em_index) {
-        fixed16_signed[em_index] = saturate_integer(
-            if_norm.CreateMergePhi(fixed16_norm[em_index], fixed16_flushed[em_index]),
-            kFixed16Widths, 4, true);
+        fixed16_signed[em_index] =
+            if_norm.CreateMergePhi(fixed16_norm[em_index], fixed16_flushed[em_index]);
+      });
+      for_each_em([&](u32 em_index) {
+        fixed16_signed[em_index] =
+            saturate_integer(fixed16_signed[em_index], kFixed16Widths, 4, true);
       });
       for_each_em([&](u32 em_index) {
         fixed16_signed[em_index] = builder_->createUnaryOp(
@@ -550,9 +557,12 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
       }
       if_norm.MakeEndIf();
       for_each_em([&](u32 em_index) {
-        fixed16_unsigned[em_index] = saturate_integer(
-            if_norm.CreateMergePhi(fixed16_norm[em_index], fixed16_flushed[em_index]),
-            kFixed16Widths, 4, false);
+        fixed16_unsigned[em_index] =
+            if_norm.CreateMergePhi(fixed16_norm[em_index], fixed16_flushed[em_index]);
+      });
+      for_each_em([&](u32 em_index) {
+        fixed16_unsigned[em_index] =
+            saturate_integer(fixed16_unsigned[em_index], kFixed16Widths, 4, false);
       });
       for_each_em([&](u32 em_index) {
         fixed16_unsigned[em_index] = builder_->createUnaryOp(

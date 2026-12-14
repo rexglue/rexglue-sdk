@@ -362,6 +362,40 @@ inline std::vector<rex::u32> BuildMemExportVertexUcode(SecondMemExportStream sec
   return ucode;
 }
 
+/**
+ * Builds a vertex shader of one memory export of r1 to eM0 and r2 to eM1 through
+ * mad eA, r0, c0, c5, then a position export of r0.
+ */
+inline std::vector<rex::u32> BuildMemExportTwoElementVertexUcode() {
+  namespace detail = ucode_corpus_detail;
+  using rex::u32;
+  using Opcode = rex::xenos::ucode::ControlFlowOpcode;
+  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  using Export = rex::xenos::ucode::ExportRegister;
+  constexpr u32 kAlloc = std::to_underlying(Opcode::kAlloc) << 12;
+  constexpr u32 kAllocPosition = 1 << 9;
+  constexpr u32 kAllocMemory = 3 << 9;
+  constexpr u32 kFirst = 2;
+  // 4 control flow instructions in 2 pairs, then the instructions from address 2.
+  std::vector<u32> ucode(size_t{kFirst + 4} * 3);
+  detail::WriteControlFlow(ucode, 0, 0, kAllocMemory | kAlloc);
+  detail::WriteExec(ucode, 1, false, kFirst, 3, 0);
+  detail::WriteControlFlow(ucode, 2, 0, kAllocPosition | kAlloc);
+  detail::WriteExec(ucode, 3, true, kFirst + 3, 1, 0);
+  const detail::Instruction instructions[] = {
+      detail::Alu(Vector::kMad, std::to_underlying(Export::kExportAddress), true, 0b1111, {0, true},
+                  {0, false}, {5, false}),
+      detail::Export(std::to_underlying(Export::kExportData0), 1),
+      detail::Export(std::to_underlying(Export::kExportData1), 2),
+      detail::Export(std::to_underlying(Export::kVSPosition), 0),
+  };
+  for (size_t i = 0; i < std::size(instructions); ++i) {
+    std::copy(instructions[i].words.begin(), instructions[i].words.end(),
+              ucode.begin() + static_cast<std::ptrdiff_t>(kFirst + i) * 3);
+  }
+  return ucode;
+}
+
 struct CorpusShader {
   rex::xenos::ShaderType type;
   std::vector<rex::u32> ucode;
