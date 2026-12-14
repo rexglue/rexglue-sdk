@@ -109,6 +109,8 @@ enum class ResolveReadSource : u8 {
 struct ResolveReadPlan {
   ResolveReadSource source = ResolveReadSource::kNone;
   u64 await_submission = 0;
+  /** await_submission is a submission of the readback transfer queue. */
+  bool await_transfer = false;
 };
 
 /**
@@ -155,6 +157,140 @@ constexpr ResolveReadPlan PlanMemexportFastRead(const SlotView& previous, u32 le
   return PlanResolveRead(ReadbackResolveMode::kFast, previous, length, submission_completed,
                          current_submission);
 }
+
+/** Transfer submission of a slot copy whose graphics submission is still open. */
+inline constexpr u64 kTransferCopyPending = ~u64{0};
+
+/**
+ * Chooses where a resolve readback reads from when a transfer queue may fill the slots, with
+ * copies submitted after the graphics submission that wrote their source. previous_transfer is the
+ * transfer submission that fills the previous slot, kTransferCopyPending before it is submitted,
+ * or 0 when the graphics queue wrote the slot. A transfer copy still running is awaited on the
+ * transfer queue; one not yet submitted falls back to a full await of the slot just written.
+ */
+constexpr ResolveReadPlan PlanTransferResolveRead(ReadbackResolveMode mode,
+                                                  const SlotView& previous, u32 length,
+                                                  u64 submission_completed, u64 current_submission,
+                                                  u64 previous_transfer, u64 transfer_completed) {
+  if (!previous_transfer) {
+    return PlanResolveRead(mode, previous, length, submission_completed, current_submission);
+  }
+  switch (mode) {
+    case ReadbackResolveMode::kDisabled:
+      return {};
+    case ReadbackResolveMode::kFull:
+      return {ResolveReadSource::kWrittenSlot, 0};
+    case ReadbackResolveMode::kFast:
+    case ReadbackResolveMode::kSome:
+    case ReadbackResolveMode::kOnAccess:
+      break;
+  }
+  if (!SlotHoldsWrite(previous, length)) {
+    return {ResolveReadSource::kWrittenSlot, 0};
+  }
+  if (mode == ReadbackResolveMode::kSome) {
+    return {};
+  }
+  if (previous_transfer == kTransferCopyPending) {
+    return {ResolveReadSource::kWrittenSlot, 0};
+  }
+  if (previous_transfer <= transfer_completed) {
+    return {ResolveReadSource::kPreviousSlot, 0};
+  }
+  return {ResolveReadSource::kPreviousSlot, previous_transfer, true};
+}
+
+/** How a resolve's output reaches its readback slot when a transfer queue does readback copies. */
+enum class ResolveSlotWrite : u8 {
+  /** Nothing is copied. */
+  kNone,
+  /** The graphics queue copies the output into the slot. */
+  kGraphics,
+  /**
+   * The graphics queue copies the output into the slot's device local snapshot, and the transfer
+   * queue copies the snapshot into the slot once the graphics submission is submitted.
+   */
+  kTransfer,
+};
+
+/**
+ * Picks the slot write for a read plan. Only a read of the previous slot leaves the new output to
+ * the transfer queue, as a read of the slot just written awaits it at once. Some copies nothing
+ * after its first read.
+ */
+constexpr ResolveSlotWrite PlanTransferResolveWrite(const ResolveReadPlan& plan) {
+  switch (plan.source) {
+    case ResolveReadSource::kNone:
+      return ResolveSlotWrite::kNone;
+    case ResolveReadSource::kWrittenSlot:
+      return ResolveSlotWrite::kGraphics;
+    case ResolveReadSource::kPreviousSlot:
+      return ResolveSlotWrite::kTransfer;
+  }
+  return ResolveSlotWrite::kNone;
+}
+
+/**
+ * Transfer submission to await before a slot is written again or destroyed, or 0. A copy not yet
+ * submitted is dropped instead, as the new write replaces it.
+ */
+constexpr u64 GetSlotTransferAwait(u64 slot_transfer, u64 transfer_completed) {
+  return slot_transfer != kTransferCopyPending && slot_transfer > transfer_completed ? slot_transfer
+                                                                                     : 0;
+}
+
+/** True when a transfer copy into a slot is not submitted yet or still running. */
+constexpr bool IsSlotTransferBusy(u64 slot_transfer, u64 transfer_completed) {
+  return slot_transfer == kTransferCopyPending || slot_transfer > transfer_completed;
+}
+
+/** A slot copy left to the transfer queue, from the slot's snapshot into the slot. */
+struct TransferCopy {
+  u64 key = 0;
+  u32 index = 0;
+  u32 size = 0;
+
+  constexpr bool operator==(const TransferCopy&) const = default;
+};
+
+/** Slot copies recorded for the transfer queue in the open graphics submission. */
+class TransferCopyQueue {
+ public:
+  bool empty() const { return entries_.empty(); }
+  size_t size() const { return entries_.size(); }
+  const std::vector<TransferCopy>& GetEntries() const { return entries_; }
+
+  bool Contains(u64 key) const {
+    return std::any_of(entries_.begin(), entries_.end(),
+                       [key](const TransferCopy& entry) { return entry.key == key; });
+  }
+
+  /** Adds a copy. A copy into the same slot is replaced, as the snapshot holds only the newest. */
+  void Push(TransferCopy copy) {
+    Remove(copy.key, copy.index);
+    entries_.push_back(copy);
+  }
+
+  /** Drops the copy into a slot. Returns whether there was one. */
+  bool Remove(u64 key, u32 index) {
+    auto it = std::find_if(entries_.begin(), entries_.end(), [=](const TransferCopy& entry) {
+      return entry.key == key && entry.index == index;
+    });
+    if (it == entries_.end()) {
+      return false;
+    }
+    entries_.erase(it);
+    return true;
+  }
+
+  /** Removes every copy, in the order they were pushed. */
+  std::vector<TransferCopy> Take() { return std::exchange(entries_, {}); }
+
+  void Clear() { entries_.clear(); }
+
+ private:
+  std::vector<TransferCopy> entries_;
+};
 
 /** True when a copy into a slot must wait for the slot's previous GPU write. */
 constexpr bool SlotWriteNeedsOrdering(u64 submission_written) {
