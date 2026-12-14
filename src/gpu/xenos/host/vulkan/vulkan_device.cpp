@@ -426,6 +426,22 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         std::max(static_cast<size_t>(1),
                  device->queue_families_[device->queue_family_sparse_binding_].queues.size()));
   }
+  if (with_gpu_emulation && settings.readback_transfer_queue.Get()) {
+    device->queue_family_readback_transfer_ =
+        SelectReadbackTransferQueueFamily(queue_families, device->queue_family_graphics_compute_);
+    if (device->queue_family_readback_transfer_ != UINT32_MAX) {
+      std::vector<std::unique_ptr<Queue>>& transfer_queues =
+          device->queue_families_[device->queue_family_readback_transfer_].queues;
+      transfer_queues.resize(std::max(static_cast<size_t>(1), transfer_queues.size()));
+      REXUI_INFO("Vulkan device '{}': resolve readback copies use queue family {}",
+                 std::string_view{properties.deviceName}, device->queue_family_readback_transfer_);
+    } else {
+      REXUI_INFO(
+          "Vulkan device '{}' has no queue family apart from graphics for resolve readback "
+          "copies, which stay on the graphics queue",
+          std::string_view{properties.deviceName});
+    }
+  }
 
   size_t max_enabled_queues_per_family = 0;
   for (const QueueFamily& queue_family : device->queue_families_) {

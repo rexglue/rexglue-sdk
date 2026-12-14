@@ -323,6 +323,7 @@ See [Readback Settings](#readback-settings).
 |---|---|---|---|---|
 | `gpu.vulkan.readback_resolve` | `bool` | `false` |  | When true, the driver copies render to texture results back to guest memory as `fast` does for `gpu.xenos.readback_resolve`. See [Readback Settings](#readback-settings). |
 | `gpu.vulkan.readback_memexport` | `bool` | `false` |  | Copies data that shaders write with memory export back to guest memory. See [Readback Settings](#readback-settings). |
+| `gpu.vulkan.readback_transfer_queue` | `bool` | `false` | init only | With `gpu.xenos.readback_resolve` `fast` or `some`, or `on_access` read back like `fast`, copy each result into host memory on a queue apart from the graphics queue: the first transfer only queue family of the device, otherwise a compute family, otherwise another graphics family. The graphics queue copies the result into a device local buffer, and once its submission is submitted the other queue copies that into host memory while rendering goes on. A read of a result whose copy has not finished waits for that copy only. `some` copies nothing after the first result of each resolve, where the graphics queue would still copy every result. A result read at once (`full`, the first result of a resolve, or a result whose copy was not submitted yet) is still copied on the graphics queue. Off, or on a device with a single queue family, every copy is made on the graphics queue as before. Does not apply to `gpu.xenos.zero_copy_shared_memory`. |
 
 #### Vulkan Switches
 

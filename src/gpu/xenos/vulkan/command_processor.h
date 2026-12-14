@@ -49,6 +49,7 @@
 #include "gpu/xenos/host/vulkan/linked_type_descriptor_set_allocator.h"
 #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
 #include "gpu/xenos/host/vulkan/vulkan_provider.h"
+#include "gpu/xenos/host/vulkan/vulkan_submission_tracker.h"
 #include "gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.h"
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
@@ -502,6 +503,13 @@ class VulkanCommandProcessor : public CommandProcessor {
   /** IssueCopy within the debug marker of the resolve. */
   bool IssueResolve();
   bool IssueCopyReadbackResolvePath();
+  /**
+   * Reads a resolve back with gpu.vulkan.readback_transfer_queue. A read of the previous slot
+   * leaves the copy of the new output into host memory to the transfer queue, from a device local
+   * snapshot the graphics queue writes, once the graphics submission is submitted.
+   */
+  bool ReadBackResolveWithTransferQueue(ReadbackResolveMode readback_mode, u64 resolve_key,
+                                        u32 written_address, u32 written_length);
   /** Resolves into imported guest memory and awaits the output as the readback mode says. */
   bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
   /**
@@ -626,13 +634,51 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 sizes[2] = {0, 0};
     u64 submission_written[2] = {0, 0};
     u32 written_size[2] = {0, 0};
+    /** Device local copies of resolve output that the transfer queue copies into the slots. */
+    VkBuffer snapshot_buffers[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkDeviceMemory snapshot_memories[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    u32 snapshot_sizes[2] = {0, 0};
+    /**
+     * Transfer submission of the copy filling a slot, readback::kTransferCopyPending before it is
+     * submitted, or 0 when the graphics queue wrote the slot.
+     */
+    u64 transfer_submission[2] = {0, 0};
     u32 current_index = 0;
     u64 last_used_frame = 0;
   };
   /** Orders a new copy into a slot after the slot's previous copy. */
   void OrderReadbackSlotWrite(const ReadbackBuffer& readback, u32 index);
-  /** Unmaps a slot and destroys its buffer now or after its last write completes. */
+  /** Orders a new copy into a slot's snapshot after the snapshot's previous copy. */
+  void OrderReadbackSnapshotWrite(const ReadbackBuffer& readback, u32 index);
+  /** Makes a resolve readback slot mapped and at least size bytes large. */
+  bool AcquireResolveReadbackSlot(ReadbackBuffer& readback, u32 index, u32 size);
+  /** Makes a resolve readback slot's snapshot at least size bytes large. */
+  bool AcquireReadbackSnapshot(ReadbackBuffer& readback, u32 index, u32 size);
+  /** Unmaps a slot and destroys its buffers now or after its last write completes. */
   void RetireReadbackSlot(ReadbackBuffer& readback, u32 index);
+  /** Destroys a slot's snapshot now or after its last write completes. */
+  void RetireReadbackSnapshot(ReadbackBuffer& readback, u32 index);
+  /** Whether gpu.vulkan.readback_transfer_queue copies resolve readback on its own queue. */
+  bool IsReadbackTransferQueueUsed() const { return readback_transfer_tracker_ != nullptr; }
+  /** Updates the completed readback transfer submission and reclaims what completed copies used. */
+  u64 UpdateReadbackTransferCompleted();
+  /** Awaits a readback transfer submission. Returns whether it completed. */
+  bool AwaitReadbackTransfer(u64 submission);
+  /**
+   * Lets a slot be written or destroyed: drops its transfer copy that is not submitted, or awaits
+   * the one running. Returns false when the await failed.
+   */
+  bool ReleaseReadbackSlotTransfer(ReadbackBuffer& readback, u64 key, u32 index);
+  /** Forgets the transfer copies not submitted, leaving their slots without a write. */
+  void DropReadbackTransferCopies();
+  /** Returns an unsignaled semaphore for a graphics submission to signal to the transfer queue. */
+  VkSemaphore AcquireReadbackTransferSemaphore();
+  /**
+   * Submits the recorded slot copies to the transfer queue, waiting for the graphics submission
+   * that signals semaphore.
+   */
+  void SubmitReadbackTransferCopies(VkSemaphore semaphore, u64 graphics_submission);
+  void ShutdownReadbackTransfer();
   /**
    * Records the downscale of the scaled resolve just done into resolve_downscale_buffer_, ready
    * for transfer reads.
@@ -966,6 +1012,15 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool zpd_pass_beginning_ = false;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
+  /** Submissions of resolve readback copies with gpu.vulkan.readback_transfer_queue, or null. */
+  std::unique_ptr<gpu::vulkan::VulkanSubmissionTracker> readback_transfer_tracker_;
+  /** Slot copies the transfer queue runs after the open graphics submission. */
+  readback::TransferCopyQueue readback_transfer_copies_;
+  std::vector<CommandBuffer> readback_transfer_command_buffers_writable_;
+  /** Pairs of transfer submission and what it uses, sorted by submission. */
+  std::deque<std::pair<u64, CommandBuffer>> readback_transfer_command_buffers_submitted_;
+  std::vector<VkSemaphore> readback_transfer_semaphores_free_;
+  std::deque<std::pair<u64, VkSemaphore>> readback_transfer_semaphores_submitted_;
   /** Memexport readback slots copied at draws and written at the next guest sync point. */
   readback::DeferredReadbackQueue memexport_deferred_;
   /** Changed bytes slots of draws not yet written to guest memory, in draw order. */

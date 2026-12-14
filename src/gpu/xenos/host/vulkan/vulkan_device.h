@@ -366,6 +366,11 @@ class VulkanDevice : public rex::NonCopyable {
    * May equal GetQueueFamilyGraphicsCompute().
    */
   u32 GetQueueFamilySparseBinding() const { return queue_family_sparse_binding_; }
+  /**
+   * Returns the queue family for resolve readback copies with gpu.vulkan.readback_transfer_queue,
+   * UINT32_MAX when off or no family other than GetQueueFamilyGraphicsCompute() can transfer.
+   */
+  u32 GetQueueFamilyReadbackTransfer() const { return queue_family_readback_transfer_; }
 
   Queue::Acquisition AcquireQueue(const u32 queue_family_index, const u32 queue_index) const {
     return GetQueueFamilies()[queue_family_index].queues[queue_index]->Acquire();
@@ -408,6 +413,7 @@ class VulkanDevice : public rex::NonCopyable {
   std::vector<QueueFamily> queue_families_;
   u32 queue_family_graphics_compute_ = UINT32_MAX;
   u32 queue_family_sparse_binding_ = UINT32_MAX;
+  u32 queue_family_readback_transfer_ = UINT32_MAX;
 
   MemoryTypes memory_types_;
 

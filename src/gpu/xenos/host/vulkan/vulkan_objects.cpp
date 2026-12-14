@@ -53,7 +53,8 @@ bool CreateDedicatedAllocationBuffer(const VulkanDevice* const vulkan_device,
                                      const VkDeviceSize size, const VkBufferUsageFlags usage,
                                      const MemoryPurpose memory_purpose, VkBuffer& buffer_out,
                                      VkDeviceMemory& memory_out, u32* const memory_type_out,
-                                     VkDeviceSize* const memory_size_out) {
+                                     VkDeviceSize* const memory_size_out,
+                                     const std::span<const u32> concurrent_queue_families) {
   const VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
 
@@ -63,9 +64,15 @@ bool CreateDedicatedAllocationBuffer(const VulkanDevice* const vulkan_device,
   buffer_create_info.flags = 0;
   buffer_create_info.size = size;
   buffer_create_info.usage = usage;
-  buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  buffer_create_info.queueFamilyIndexCount = 0;
-  buffer_create_info.pQueueFamilyIndices = nullptr;
+  if (concurrent_queue_families.size() >= 2) {
+    buffer_create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+    buffer_create_info.queueFamilyIndexCount = static_cast<u32>(concurrent_queue_families.size());
+    buffer_create_info.pQueueFamilyIndices = concurrent_queue_families.data();
+  } else {
+    buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    buffer_create_info.queueFamilyIndexCount = 0;
+    buffer_create_info.pQueueFamilyIndices = nullptr;
+  }
   VkBuffer buffer;
   if (dfn.vkCreateBuffer(device, &buffer_create_info, nullptr, &buffer) != VK_SUCCESS) {
     return false;
