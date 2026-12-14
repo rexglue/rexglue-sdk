@@ -2220,7 +2220,9 @@ VulkanTextureCache::VulkanTextureCache(Key, const xenos::RegisterFile& register_
     : TextureCache(register_file, settings, shared_memory, draw_resolution_scale_x,
                    draw_resolution_scale_y),
       command_processor_(command_processor),
-      guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {}
+      guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {
+  SetFixedGuestValues(settings.texture_fixed_guest_values.Get());
+}
 
 bool VulkanTextureCache::InitializeScaledResolveBuffer() {
   REX_ASSERT(IsDrawResolutionScaled());

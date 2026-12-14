@@ -21,6 +21,7 @@
 #include <rex/platform/perf.h>
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
+#include "gpu/xenos/texture_fixed_conversion.h"
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/fetch.h>
@@ -404,8 +405,10 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
       }
       u32 old_host_swizzle = binding.host_swizzle;
       binding.host_swizzle = GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(binding.key));
-      binding.integer_scale_bits = GetIntegerScaleBits(fetch.format, fetch.num_format,
-                                                       fetch.swizzle, binding.swizzled_signs);
+      binding.integer_scale_bits =
+          fixed_guest_values_ ? GetTextureFixedConversionBits(fetch, binding.swizzled_signs)
+                              : GetIntegerScaleBits(fetch.format, fetch.num_format, fetch.swizzle,
+                                                    binding.swizzled_signs);
 
       bool key_changed = binding.key != old_key;
       bool any_sign_was_not_signed = xenos::HasNonSignedComponent(old_swizzled_signs);

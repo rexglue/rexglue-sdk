@@ -218,6 +218,12 @@ class XenosSettings : public SettingOwner {
               "Fetch 3D and stacked textures of 2D texture fetches as 3D fetches with Z from the "
               "third source component, instead of from a copy of slice 0. Vulkan only",
               kRequiresRestart);
+  REX_SETTING(bool, texture_fixed_guest_values, false,
+              "Convert fixed-point texture fetches to the console's values: point sampled 4 to 6 "
+              "bit unsigned components expanded by repeating their bits, unsigned normalized "
+              "results rounded to 16 fractional bits, unsigned-biased components decoded as "
+              "signed offset binary, and point sampled integer results rounded. Vulkan only",
+              kRequiresRestart);
   REX_SETTING(bool, resolution_scale_mips, false,
               "With draw resolution scaling, generate the mips of a scaled texture from its base "
               "where the title did not resolve them, instead of loading unresolved memory");

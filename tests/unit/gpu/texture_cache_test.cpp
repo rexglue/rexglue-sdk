@@ -1262,3 +1262,27 @@ REX_TEST_CASE_METHOD(Fixture, "Texel comparison is off with zero copy shared mem
     CHECK(cache.loads == i);
   }
 }
+
+REX_TEST_CASE_METHOD(Fixture, "Bindings pack the fixed-point conversion with fixed guest values",
+                     "[gpu][texture]") {
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  // Point sampled, the filters of MakeTextureFetch2D being point.
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.format = rex::xenos::TextureFormat::k_5_6_5;
+  SetTextureFetch(registers, 0, fetch);
+  {
+    TestTextureCache cache(registers, settings, shared);
+    cache.RequestTextures(1);
+    CHECK(cache.GetActiveIntegerScaleBits(0) == 0);
+  }
+  TestTextureCache cache(registers, settings, shared);
+  cache.SetFixedGuestValues(true);
+  cache.RequestTextures(1);
+  // 5, 6 and 5 bits, W reading B, normalized and point sampled.
+  CHECK(cache.GetActiveIntegerScaleBits(0) ==
+        (4u | (5u << 6) | (4u << 12) | (4u << 18) | (1u << 24) | (1u << 26)));
+}

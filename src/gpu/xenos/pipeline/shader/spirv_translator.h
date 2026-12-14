@@ -406,6 +406,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Integer num_format on fixed-point textures, accessed as uint4[8] (std140). Each dword
      * packs the scale that turns normalized host samples back into guest integer values,
      * 5 bits per component: bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
+     * With SetTextureFixedGuestValues, the conversion of GetTextureFixedConversionBits.
      */
     alignas(16) u32 texture_integer_scale_bits[32];
 
@@ -574,6 +575,14 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetFetch2DAs3D(bool enabled) { fetch_2d_as_3d_ = enabled; }
   bool IsFetch2DAs3D() const { return fetch_2d_as_3d_; }
+  /**
+   * Converts fixed-point texture fetches to the console's values with the conversion
+   * GetTextureFixedConversionBits packs in texture_integer_scale_bits, as ConvertTextureNormalized
+   * and ConvertTextureInteger in gpu/xenos/texture_fixed_conversion.h, and unsigned-biased
+   * components as DecodeTextureUnsignedBiased. Off, the system constant holds GetIntegerScaleBits.
+   */
+  void SetTextureFixedGuestValues(bool enabled) { texture_fixed_guest_values_ = enabled; }
+  bool IsTextureFixedGuestValues() const { return texture_fixed_guest_values_; }
   /** Whether SetFetch2DAs3D applies to shaders of the type on this render target path. */
   bool IsFetch2DAs3DPossible(bool is_pixel_shader) const {
     return fetch_2d_as_3d_ && (!is_pixel_shader || !edram_fragment_shader_interlock_);
@@ -1239,6 +1248,16 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    *
    * @param fetch_constant_word_4_signed Word 4 of the fetch constant as a signed integer ID.
    */
+  /**
+   * Converts the fixed-point result components after the signs with
+   * SetTextureFixedGuestValues.
+   *
+   * @param integer_scale_bits_packed The fetch constant's GetTextureFixedConversionBits.
+   * @param result_components The components of result to replace.
+   */
+  void ConvertTextureFixedGuestValues(const ParsedTextureFetchInstruction& instr,
+                                      bool use_computed_lod, spv::Id integer_scale_bits_packed,
+                                      u32 result_components, spv::Id (&result)[4]);
   spv::Id TextureFetchLOD(const ParsedTextureFetchInstruction& instr,
                           spv::Id fetch_constant_word_4_signed);
   /**
@@ -1656,6 +1675,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool subgroup_vote_control_flow_ = false;
   /** Set by SetFetch2DAs3D. */
   bool fetch_2d_as_3d_ = false;
+  /** Set by SetTextureFixedGuestValues. */
+  bool texture_fixed_guest_values_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */
   bool alu_result_rounding_sensitive_ = false;
   spv::Id var_main_memexport_address_;
