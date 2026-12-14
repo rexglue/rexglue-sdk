@@ -21,6 +21,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -2925,6 +2926,64 @@ REX_TEST_CASE(
   options.draw_resolution_scale = 1;
   CHECK(CountOps(rex::test::TranslateSPIRV(BuildInterpolatedVertexFetchUcode(), options),
                  spv::OpDPdx) == 0);
+}
+
+namespace {
+
+/** Whether a struct member has the name. */
+bool HasMemberName(const std::vector<u32>& words, std::string_view name) {
+  constexpr u32 kOpMemberName = 6;
+  for (size_t i = 5; i < words.size();) {
+    const u32 count = words[i] >> 16;
+    if (!count) {
+      break;
+    }
+    if ((words[i] & 0xFFFF) == kOpMemberName && NameString(words, i + 3, i + count) == name) {
+      return true;
+    }
+    i += count;
+  }
+  return false;
+}
+
+/** Translates max to oC0 from r0, with PsParamGen in r0 if param_gen. */
+std::vector<u32> TranslateParamGen(bool param_gen, bool window_offset_in_edram_base,
+                                   rex::xenos::ShaderType type = rex::xenos::ShaderType::kPixel) {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = type;
+  options.window_offset_in_edram_base = window_offset_in_edram_base;
+  if (param_gen) {
+    options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+      modification.pixel.param_gen_enable = 1;
+      modification.pixel.param_gen_interpolator = 0;
+    };
+  }
+  return rex::test::TranslateSPIRV(ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0),
+                                   options);
+}
+
+}  // namespace
+
+REX_TEST_CASE("PsParamGen adds the window offset in the EDRAM bases only when configured",
+              "[gpu][window_offset]") {
+  const std::vector<u32> param_gen = TranslateParamGen(true, false);
+  const std::vector<u32> param_gen_window_offset = TranslateParamGen(true, true);
+  // X and Y.
+  CHECK(CountOpcode(param_gen_window_offset, spv::OpFAdd) ==
+        CountOpcode(param_gen, spv::OpFAdd) + 2);
+  CHECK_FALSE(HasMemberName(param_gen, "param_gen_window_offset"));
+  CHECK(HasMemberName(param_gen_window_offset, "param_gen_window_offset"));
+  CHECK(MisalignedSystemConstants(param_gen_window_offset).empty());
+
+  // Without PsParamGen, only the declaration differs.
+  const std::vector<u32> plain = TranslateParamGen(false, false);
+  const std::vector<u32> plain_window_offset = TranslateParamGen(false, true);
+  CHECK(CountOpcode(plain_window_offset, spv::OpFAdd) == CountOpcode(plain, spv::OpFAdd));
+  CHECK(HasMemberName(plain_window_offset, "param_gen_window_offset"));
+  CHECK(HasMemberName(TranslateParamGen(false, true, rex::xenos::ShaderType::kVertex),
+                      "param_gen_window_offset"));
+  CHECK_FALSE(HasMemberName(TranslateParamGen(false, false, rex::xenos::ShaderType::kVertex),
+                            "param_gen_window_offset"));
 }
 
 namespace {

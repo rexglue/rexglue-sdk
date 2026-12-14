@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -332,14 +333,20 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"guard_band_adj", offsetof(SystemConstants, guard_band_adj), type_float4},
       {"color_float16_bits", offsetof(SystemConstants, color_float16_bits), type_uint},
       {"color_alpha_exp_bias", offsetof(SystemConstants, color_alpha_exp_bias), type_float4},
+      {"param_gen_window_offset", offsetof(SystemConstants, param_gen_window_offset), type_float2},
   };
+  static_assert(
+      std::extent_v<decltype(system_constants)> == kSystemConstantParamGenWindowOffset + 1,
+      "The window offset must be the last system constant to be left out");
+  size_t system_constant_count =
+      rex::CountOf(system_constants) - static_cast<size_t>(!window_offset_in_edram_base_);
   id_vector_temp_.clear();
-  id_vector_temp_.reserve(rex::CountOf(system_constants));
-  for (const auto& constant : system_constants) {
-    id_vector_temp_.push_back(constant.type);
+  id_vector_temp_.reserve(system_constant_count);
+  for (size_t i = 0; i < system_constant_count; ++i) {
+    id_vector_temp_.push_back(system_constants[i].type);
   }
   spv::Id type_system_constants = builder_->makeStructType(id_vector_temp_, "XeSystemConstants");
-  for (size_t i = 0; i < rex::CountOf(system_constants); ++i) {
+  for (size_t i = 0; i < system_constant_count; ++i) {
     const SystemConstant& system_constant = system_constants[i];
     builder_->addMemberName(type_system_constants, static_cast<int>(i), system_constant.name);
     builder_->addMemberDecoration(type_system_constants, static_cast<unsigned int>(i),
@@ -3396,7 +3403,26 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
       return builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FAbs,
                                               position);
     };
-    spv::Id param_gen_x = param_gen_position(0, draw_resolution_scale_x_);
+    // The window offset the EDRAM bases carry, which the position includes on the Xenos.
+    spv::Id param_gen_window_offset = spv::NoResult;
+    if (window_offset_in_edram_base_) {
+      id_vector_temp_.clear();
+      id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantParamGenWindowOffset));
+      param_gen_window_offset = builder_->createLoad(
+          builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                      id_vector_temp_),
+          spv::NoPrecision);
+    }
+    auto add_param_gen_window_offset = [&](spv::Id position, unsigned int component) {
+      if (param_gen_window_offset == spv::NoResult) {
+        return position;
+      }
+      return builder_->createBinOp(
+          spv::OpFAdd, type_float, position,
+          builder_->createCompositeExtract(param_gen_window_offset, type_float, component));
+    };
+    spv::Id param_gen_x =
+        add_param_gen_window_offset(param_gen_position(0, draw_resolution_scale_x_), 0);
     if (!modification.pixel.param_gen_point) {
       REX_ASSERT(input_front_facing_ != spv::NoResult);
       param_gen_x = builder_->createTriOp(
@@ -3416,7 +3442,8 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
                                     builder_->createUnaryOp(spv::OpBitcast, type_uint, param_gen_x),
                                     const_sign_bit)));
     }
-    spv::Id param_gen_y = param_gen_position(1, draw_resolution_scale_y_);
+    spv::Id param_gen_y =
+        add_param_gen_window_offset(param_gen_position(1, draw_resolution_scale_y_), 1);
     if (modification.pixel.param_gen_point) {
       param_gen_y = builder_->createUnaryOp(
           spv::OpBitcast, type_float,
