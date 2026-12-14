@@ -121,6 +121,7 @@ add_executable(
   gpu/occlusion_samples_test.cpp
   gpu/query_events_test.cpp
   gpu/zpd_query_lifecycle_test.cpp
+  gpu/zpd_interlock_counter_test.cpp
   gpu/zpd_running_counter_test.cpp
   gpu/gpu_completion_queue_test.cpp
   gpu/async_pipeline_creation_test.cpp
