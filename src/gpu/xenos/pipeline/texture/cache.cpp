@@ -144,15 +144,34 @@ void TextureCache::BeginFrame() {
   ResetTextureBindings();
 }
 
-void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled,
-                                       u32 pixel_size_log2) {
+void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled, u32 pixel_size_log2,
+                                       bool resolution_scaled) {
   if (length_unscaled == 0) {
     return;
   }
   start_unscaled &= 0x1FFFFFFF;
   length_unscaled = std::min(length_unscaled, 0x20000000 - start_unscaled);
 
-  if (IsDrawResolutionScaled()) {
+  if (IsDrawResolutionScaled() && !resolution_scaled) {
+    // The data is in shared memory, as after a CPU write.
+    u32 page_first = start_unscaled >> 12;
+    u32 page_last = (start_unscaled + length_unscaled - 1) >> 12;
+    auto watch_lock = GetSharedMemory().AcquireLock();
+    UnmarkScaledResolvePages(page_first, page_last);
+    // As in ScaledResolveGlobalWatchCallback, shared memory holds all of a mirrored resolve it
+    // lands in.
+    for (auto it = scaled_resolve_extents_.begin();
+         it != scaled_resolve_extents_.end() && it->first <= page_last;) {
+      if (it->second < page_first) {
+        ++it;
+        continue;
+      }
+      UnmarkScaledResolvePages(it->first, it->second);
+      it = scaled_resolve_extents_.erase(it);
+    }
+    scaled_resolve_dropped_page_first_ = UINT32_MAX;
+    scaled_resolve_dropped_page_last_ = 0;
+  } else if (IsDrawResolutionScaled()) {
     u32 page_first = start_unscaled >> 12;
     u32 page_last = (start_unscaled + length_unscaled - 1) >> 12;
     u32 block_first = page_first >> 5;

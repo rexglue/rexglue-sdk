@@ -81,10 +81,16 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   virtual void BeginFrame();
 
   /**
+   * Marks a range as written by a resolve and invalidates the textures over it.
+   *
    * @param pixel_size_log2 Log2 of the bytes per resolved pixel, which scaled pages keep for
    *        loading textures over them at 1x.
+   * @param resolution_scaled Whether the resolve wrote the resolution-scaled resolve memory rather
+   *        than shared memory, as a resolve at 1x with resolution scaling does. Those unmark the
+   *        range as scaled.
    */
-  void MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled, u32 pixel_size_log2 = 2);
+  void MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled, u32 pixel_size_log2 = 2,
+                           bool resolution_scaled = true);
   /**
    * Records that the shared memory buffer also holds the output of a scaled resolve, scaled down,
    * so a CPU write into any of it unmarks all of it and textures over it load from shared memory.

@@ -32,6 +32,7 @@
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "fake_title_context.h"
+#include "gpu_test_double.h"
 #include "shader_translate_fixture.h"
 #include "test_memory.h"
 #include "ucode_corpus.h"
@@ -547,4 +548,68 @@ REX_TEST_CASE("Pixel shaders of draws at 1x take positions in guest pixels",
   // Nothing to take without resolution scaling, or on the interlock path.
   CHECK(TranslateParamGenMemExport(1, true) == TranslateParamGenMemExport(1, false));
   CHECK(TranslateParamGenMemExport(2, true, true) == TranslateParamGenMemExport(2, false, true));
+}
+
+namespace {
+
+/** Releases the test memory around a test, as the texture cache tests do. */
+struct TestMemoryFixture {
+  TestMemoryFixture() { rex::test::ReleaseTestMemory(); }
+  ~TestMemoryFixture() { rex::test::ReleaseTestMemory(); }
+};
+
+}  // namespace
+
+REX_TEST_CASE_METHOD(TestMemoryFixture, "A resolve at 1x unmarks its range as scaled",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  auto& test_memory = rex::test::GetTestMemory();
+  rex::test::FakeTitleContext title(test_memory);
+  rex::test::TestSharedMemory shared(title);
+  RegisterFile registers;
+  constexpr u32 kAddress = 0x01000000;
+  rex::test::SetTextureFetch(registers, 0, rex::test::MakeTextureFetch2D(kAddress, 128, 128));
+  rex::test::TestTextureCache cache(registers, settings, shared, 2, 2);
+  cache.scaled_resolve_supported = true;
+  rex::test::TestTextureCache::TextureKey key;
+  cache.GetTextureKeyFromFetchConstant(registers.GetTextureFetch(0), key, nullptr);
+  REQUIRE(key.is_valid);
+  const u32 texture_bytes = key.GetGuestLayout().base.level_data_extent_bytes;
+  REQUIRE(texture_bytes > 2 * 4096);
+
+  cache.MarkRangeAsResolved(kAddress, texture_bytes);
+  cache.RequestTextures(1);
+  REQUIRE(cache.BoundTexture(0) != nullptr);
+  CHECK(cache.BoundTexture(0)->GetKey().scaled_resolve == 1);
+
+  // Only the pages of the resolve at 1x.
+  cache.MarkRangeAsResolved(kAddress, 4096, 2, false);
+  CHECK_FALSE(cache.IsRangeScaledResolved(kAddress, 4096));
+  CHECK(cache.IsRangeScaledResolved(kAddress + 4096, texture_bytes - 4096));
+
+  cache.MarkRangeAsResolved(kAddress, texture_bytes, 2, false);
+  CHECK_FALSE(cache.IsRangeScaledResolved(kAddress, texture_bytes));
+  cache.RequestTextures(1);
+  REQUIRE(cache.BoundTexture(0) != nullptr);
+  CHECK(cache.BoundTexture(0)->GetKey().scaled_resolve == 0);
+}
+
+REX_TEST_CASE_METHOD(TestMemoryFixture,
+                     "A resolve at 1x unmarks the mirrored scaled resolve it is in",
+                     "[gpu][texture_cache][resolution_scale]") {
+  XenosOwner settings;
+  auto& test_memory = rex::test::GetTestMemory();
+  rex::test::FakeTitleContext title(test_memory);
+  rex::test::TestSharedMemory shared(title);
+  RegisterFile registers;
+  rex::test::TestTextureCache cache(registers, settings, shared, 2, 2);
+  constexpr u32 kAddress = 0x01000000;
+  cache.MarkRangeAsResolved(kAddress, 4 * 4096);
+  cache.MarkScaledResolveMirrored(kAddress, 4 * 4096);
+  cache.MarkRangeAsResolved(kAddress + 8 * 4096, 4096);
+
+  cache.MarkRangeAsResolved(kAddress + 4096, 4096, 2, false);
+  // Shared memory holds the rest of the mirrored resolve, scaled down.
+  CHECK_FALSE(cache.IsRangeScaledResolved(kAddress, 4 * 4096));
+  CHECK(cache.IsRangeScaledResolved(kAddress + 8 * 4096, 4096));
 }

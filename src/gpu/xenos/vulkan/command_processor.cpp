@@ -4964,13 +4964,13 @@ bool VulkanCommandProcessor::IssueResolve() {
 
   if (readback_mode == ReadbackResolveMode::kDisabled) {
     u32 written_address, written_length;
+    bool written_scaled;
     if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                       written_address, written_length)) {
+                                       written_address, written_length, &written_scaled)) {
       return false;
     }
     // Unscaled resolves into imported guest memory change it even without readback.
-    if (shared_memory_->IsZeroCopy() && !texture_cache_->IsDrawResolutionScaled() &&
-        written_length) {
+    if (shared_memory_->IsZeroCopy() && !written_scaled && written_length) {
       NoteZeroCopyGuestWrite(written_address, written_length);
       AwaitZeroCopyOutput(zero_copy::GetResolveAwait(readback_mode));
     }
@@ -4988,8 +4988,9 @@ bool VulkanCommandProcessor::IssueResolve() {
 
 bool VulkanCommandProcessor::IssueCopyOnAccessPath() {
   u32 written_address, written_length;
+  bool written_scaled;
   if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                     written_address, written_length)) {
+                                     written_address, written_length, &written_scaled)) {
     return false;
   }
   if (!written_length || !GetPhysicalForWrite(physical_memory_, written_address, written_length)) {
@@ -4997,7 +4998,7 @@ bool VulkanCommandProcessor::IssueCopyOnAccessPath() {
   }
   // A scaled resolve reaches the shared memory buffer through its downscale, in whole 1x tiles.
   u32 copied_length = written_length;
-  if (texture_cache_->IsDrawResolutionScaled()) {
+  if (written_scaled) {
     if (!RecordResolveDownscale(written_address, written_length, nullptr, 0, copied_length) ||
         !MirrorResolveDownscale(written_address, copied_length)) {
       copied_length = 0;
@@ -5217,15 +5218,16 @@ void VulkanCommandProcessor::DestroyResolveFaultCopy() {
 
 bool VulkanCommandProcessor::IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode) {
   u32 written_address, written_length;
+  bool written_scaled;
   if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                     written_address, written_length)) {
+                                     written_address, written_length, &written_scaled)) {
     return false;
   }
   if (!written_length) {
     return true;
   }
   // A scaled resolve reaches guest memory through its downscale, unscaled ones write it already.
-  if (texture_cache_->IsDrawResolutionScaled()) {
+  if (written_scaled) {
     u32 downscaled_length;
     if (!RecordResolveDownscale(written_address, written_length, nullptr, 0, downscaled_length)) {
       return true;
@@ -5246,8 +5248,9 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
   const VkDevice device = vulkan_device->GetDevice();
 
   u32 written_address, written_length;
+  bool written_scaled;
   if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                     written_address, written_length)) {
+                                     written_address, written_length, &written_scaled)) {
     return false;
   }
 
@@ -5265,11 +5268,12 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
     return true;
   }
 
-  bool is_scaled = texture_cache_->IsDrawResolutionScaled();
+  // Resolves at 1x with resolution scaling write shared memory, as unscaled ones do.
+  bool is_scaled = written_scaled;
   u64 resolve_key = BuildReadbackResolveKey(written_address, written_length);
   if (IsReadbackTransferQueueUsed()) {
     return ReadBackResolveWithTransferQueue(readback_mode, resolve_key, written_address,
-                                            written_length);
+                                            written_length, is_scaled);
   }
   ReadbackBuffer& readback = readback_buffers_[resolve_key];
   readback.last_used_frame = frame_current_;
@@ -5367,7 +5371,8 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
 
 bool VulkanCommandProcessor::ReadBackResolveWithTransferQueue(ReadbackResolveMode readback_mode,
                                                               u64 resolve_key, u32 written_address,
-                                                              u32 written_length) {
+                                                              u32 written_length,
+                                                              bool written_scaled) {
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
@@ -5409,7 +5414,7 @@ bool VulkanCommandProcessor::ReadBackResolveWithTransferQueue(ReadbackResolveMod
   const VkBuffer destination =
       to_snapshot ? readback.snapshot_buffers[write_index] : readback.buffers[write_index];
 
-  if (texture_cache_->IsDrawResolutionScaled()) {
+  if (written_scaled) {
     u32 downscaled_length;
     if (!RecordResolveDownscale(written_address, written_length, to_snapshot ? nullptr : &readback,
                                 write_index, downscaled_length)) {

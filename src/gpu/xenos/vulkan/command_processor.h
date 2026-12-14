@@ -523,7 +523,8 @@ class VulkanCommandProcessor : public CommandProcessor {
    * snapshot the graphics queue writes, once the graphics submission is submitted.
    */
   bool ReadBackResolveWithTransferQueue(ReadbackResolveMode readback_mode, u64 resolve_key,
-                                        u32 written_address, u32 written_length);
+                                        u32 written_address, u32 written_length,
+                                        bool written_scaled);
   /** Resolves into imported guest memory and awaits the output as the readback mode says. */
   bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
   /**
