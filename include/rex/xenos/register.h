@@ -160,6 +160,7 @@ REX_STATIC_ASSERT_SIZE(SQ_CONTEXT_MISC, sizeof(u32));
 union alignas(u32) SQ_INTERPOLATOR_CNTL {
   u32 value;
   struct {
+    /** A clear bit flat shades the interpolator with the value of the provoking vertex. */
     u32 param_shade : 16;
     /** SampleLocation bits, used when SQ_CONTEXT_MISC::sc_sample_cntl is kCentroidsAndCenters. */
     u32 sampling_pattern : 16;

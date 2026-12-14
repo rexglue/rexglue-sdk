@@ -3171,6 +3171,9 @@ REX_TEST_CASE("fetch_2d_as_3d takes bit 45 of vertex and bit 61 of pixel modific
   modification.value = 0;
   modification.pixel.premultiply_source_alpha_fixed16_scaled = 0b1111;
   CHECK(modification.value == rex::u64{0b1111} << 57);
+  modification.value = 0;
+  modification.pixel.interpolators_flat = 1;
+  CHECK(modification.value == rex::u64{1} << 62);
 }
 
 namespace {

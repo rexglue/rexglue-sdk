@@ -86,7 +86,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 z_clip_near_at_minus_w : 1;
       u32 guard_band_clip_distances : 1;
       u32 discard_band_cull_distances : 1;
-      u32 : 2;
+      u32 : 1;
+      /**
+       * Writes a copy of every interpolator after the other outputs, for the Flat inputs of
+       * PixelShaderModification::interpolators_flat. Rectangle lists copy the first guest vertex to
+       * all four host vertices.
+       */
+      u32 flat_interpolator_copies : 1;
       /**
        * With SetFetch2DAs3D, a 2D fetch of the shader reads a 3D or stacked texture, so the 2D
        * fetches are 3D ones with Z from the third source component.
@@ -122,7 +128,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 premultiply_source_alpha_fixed16_scaled : xenos::kMaxColorRenderTargets;
       /** Bit 61, host render targets only, as vertex.fetch_2d_as_3d. */
       u32 fetch_2d_as_3d : 1;
-      u32 : 1;
+      /**
+       * Bit 62, host render targets only. Reads a Flat copy of every interpolator after the other
+       * inputs, and takes it for the interpolators in SystemConstants::interpolators_flat.
+       */
+      u32 interpolators_flat : 1;
       /**
        * Bit 63 on both render target paths. Interpolates the non-centroid interpolators from their
        * per-vertex values with the barycentric coordinates, needs
@@ -333,6 +343,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * place.
      */
     u32 textures_scissor_sized;
+    /**
+     * Interpolators with their SQ_INTERPOLATOR_CNTL::param_shade bit clear, taken from their Flat
+     * copy by pixel shaders with Modification::pixel interpolators_flat.
+     */
+    u32 interpolators_flat;
 
     /**
      * Post swizzle TextureSign per byte for each needed component of the 32 used texture
@@ -696,6 +711,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
            depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
   }
 
+  /**
+   * Whether a pixel shader with the modification takes flat interpolators from their Flat copies.
+   * The interlock pixel modification has no bit for it.
+   */
+  static bool AreInterpolatorsFlat(Modification modification,
+                                   bool edram_fragment_shader_interlock) {
+    return !edram_fragment_shader_interlock && modification.pixel.interpolators_flat;
+  }
+
   /** Returns 0 for a sample count left to run time, otherwise the sample count plus 1. */
   static constexpr u32 EncodeInterlockMSAASamples(std::optional<xenos::MSAASamples> msaa_samples) {
     return msaa_samples ? std::to_underlying(*msaa_samples) + 1 : 0;
@@ -953,6 +977,24 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       return 0;
     }
     return modification.pixel.interpolator_mask & ~modification.pixel.interpolators_centroid;
+  }
+
+  /**
+   * Returns the interpolators the VS writes a copy of, or the PS reads a Flat copy of, after its
+   * other interpolator locations.
+   */
+  u32 GetFlatInterpolatorCopyMask() const {
+    Modification modification = GetSPIRVShaderModification();
+    if (IsVertexShader()) {
+      return (modification.vertex.flat_interpolator_copies && !IsSPIRVComputeShader())
+                 ? modification.vertex.interpolator_mask
+                 : 0;
+    }
+    if (is_depth_only_fragment_shader_ ||
+        !AreInterpolatorsFlat(modification, edram_fragment_shader_interlock_)) {
+      return 0;
+    }
+    return modification.pixel.interpolator_mask;
   }
 
   /**
@@ -1656,6 +1698,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantPointScreenDiameterToNDCRadius,
     kSystemConstantTexturesResolutionScaled,
     kSystemConstantTexturesScissorSized,
+    kSystemConstantInterpolatorsFlat,
     kSystemConstantTextureSwizzledSigns,
     kSystemConstantTextureSwizzles,
     kSystemConstantAlphaTestReference,
@@ -1725,6 +1768,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * link consecutive locations as array elements.
    */
   std::array<spv::Id, xenos::kMaxInterpolators> input_output_interpolators_;
+  /** float4 copies of the interpolators in GetFlatInterpolatorCopyMask, Flat in the PS. */
+  std::array<spv::Id, xenos::kMaxInterpolators> input_output_interpolators_flat_;
 
   /** float2, VS kPointListAsTriangleStrip only when the PS needs it. */
   spv::Id output_point_coordinates_;

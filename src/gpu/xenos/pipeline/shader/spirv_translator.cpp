@@ -133,6 +133,8 @@ void SPIRVShaderTranslator::Reset() {
   input_sample_mask_ = spv::NoResult;
   input_barycentric_coordinates_ = spv::NoResult;
   std::fill(input_output_interpolators_.begin(), input_output_interpolators_.end(), spv::NoResult);
+  std::fill(input_output_interpolators_flat_.begin(), input_output_interpolators_flat_.end(),
+            spv::NoResult);
   output_point_coordinates_ = spv::NoResult;
   output_point_size_ = spv::NoResult;
   output_per_vertex_member_count_ = 0;
@@ -300,6 +302,7 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"textures_resolution_scaled", offsetof(SystemConstants, textures_resolution_scaled),
        type_uint},
       {"textures_scissor_sized", offsetof(SystemConstants, textures_scissor_sized), type_uint},
+      {"interpolators_flat", offsetof(SystemConstants, interpolators_flat), type_uint},
       {"texture_swizzled_signs", offsetof(SystemConstants, texture_swizzled_signs),
        type_uint4_array_2},
       {"texture_swizzles", offsetof(SystemConstants, texture_swizzles), type_uint4_array_4},
@@ -1054,6 +1057,21 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
               input_output_interpolators_[interpolator_index]);
         }
 
+        // Every host vertex gets the first guest vertex for flat interpolators.
+        interpolators_remaining = GetFlatInterpolatorCopyMask();
+        while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
+          interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+          id_vector_temp_.clear();
+          id_vector_temp_.push_back(const_int_0);
+          builder_->createStore(
+              builder_->createLoad(
+                  builder_->createAccessChain(spv::StorageClassFunction,
+                                              var_main_rectangle_interpolators_[interpolator_index],
+                                              id_vector_temp_),
+                  spv::NoPrecision),
+              input_output_interpolators_flat_[interpolator_index]);
+        }
+
         auto load_rectangle_vertex_value = [this](spv::Id variable, spv::Id vertex_index) {
           id_vector_temp_.clear();
           id_vector_temp_.push_back(vertex_index);
@@ -1789,6 +1807,23 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
     }
   }
 
+  {
+    u32 interpolators_remaining = GetFlatInterpolatorCopyMask();
+    u32 interpolator_index;
+    while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
+      interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+      spv::Id interpolator = builder_->createVariable(
+          spv::NoPrecision, spv::StorageClassOutput, type_float4,
+          std::format("xe_out_interpolator_flat_{}", interpolator_index).c_str());
+      input_output_interpolators_flat_[interpolator_index] = interpolator;
+      builder_->addDecoration(interpolator, spv::DecorationLocation,
+                              static_cast<int>(output_location));
+      builder_->addDecoration(interpolator, spv::DecorationInvariant);
+      main_interface_.push_back(interpolator);
+      ++output_location;
+    }
+  }
+
   u32 clip_distance_count = shader_modification.GetVertexClipDistanceCount();
   u32 cull_distance_count = shader_modification.GetVertexCullDistanceCount();
   std::vector<spv::Id> struct_per_vertex_members;
@@ -2472,6 +2507,18 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
   const bool cull_distances_as_clip = shader_modification.vertex.cull_distances_as_clip != 0;
   const u32 output_per_vertex_member_culling_distance = GetOutputPerVertexMemberCullingDistance();
 
+  // The rectangle loop writes the copies of the first guest vertex after its last iteration.
+  if (!IsSPIRVRectangleListVertexLoopEnabled()) {
+    u32 interpolators_remaining = GetFlatInterpolatorCopyMask();
+    u32 interpolator_index;
+    while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
+      interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+      builder_->createStore(
+          builder_->createLoad(input_output_interpolators_[interpolator_index], spv::NoPrecision),
+          input_output_interpolators_flat_[interpolator_index]);
+    }
+  }
+
   id_vector_temp_.clear();
   id_vector_temp_.push_back(builder_->makeIntConstant(kOutputPerVertexMemberPosition));
   spv::Id position_ptr =
@@ -2977,6 +3024,21 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
       }
       ++input_location;
     }
+
+    u32 interpolators_remaining = GetFlatInterpolatorCopyMask();
+    u32 interpolator_index;
+    while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
+      interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+      spv::Id interpolator = builder_->createVariable(
+          spv::NoPrecision, spv::StorageClassInput, type_float4,
+          std::format("xe_in_interpolator_flat_{}", interpolator_index).c_str());
+      input_output_interpolators_flat_[interpolator_index] = interpolator;
+      builder_->addDecoration(interpolator, spv::DecorationLocation,
+                              static_cast<int>(input_location));
+      builder_->addDecoration(interpolator, spv::DecorationFlat);
+      main_interface_.push_back(interpolator);
+      ++input_location;
+    }
   }
 
   bool float24_depth_conversion = IsWritingFloat24Depth();
@@ -3305,6 +3367,16 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
     }
   }
 
+  const u32 flat_interpolator_copies = GetFlatInterpolatorCopyMask();
+  spv::Id interpolators_flat = spv::NoResult;
+  if (flat_interpolator_copies) {
+    id_vector_temp_.clear();
+    id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantInterpolatorsFlat));
+    interpolators_flat = builder_->createLoad(
+        builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                    id_vector_temp_),
+        spv::NoPrecision);
+  }
   for (u32 i = 0; i < GetRegisterCount(); ++i) {
     if (i == param_gen_interpolator) {
       continue;
@@ -3364,6 +3436,18 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
         }
         interpolated = shuffle_op->getResultId();
         builder_->getBuildPoint()->addInstruction(std::move(shuffle_op));
+      }
+      if ((flat_interpolator_copies >> i) & 1) {
+        spv::Id is_flat = builder_->createBinOp(
+            spv::OpINotEqual, type_bool,
+            builder_->createBinOp(spv::OpBitwiseAnd, type_uint, interpolators_flat,
+                                  builder_->makeUintConstant(UINT32_C(1) << i)),
+            const_uint_0_);
+        interpolated = builder_->createTriOp(
+            spv::OpSelect, type_float4,
+            builder_->smearScalar(spv::NoPrecision, is_flat, type_bool4),
+            builder_->createLoad(input_output_interpolators_flat_[i], spv::NoPrecision),
+            interpolated);
       }
     }
     id_vector_temp_.clear();
