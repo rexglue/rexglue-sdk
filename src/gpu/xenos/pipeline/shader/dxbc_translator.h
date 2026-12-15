@@ -55,6 +55,12 @@ struct DXBCOptions {
   bool use_switch = true;
   bool fuzzy_alpha_epsilon = false;
   bool scaled_texture_offsets = true;
+  /** XenosSettings::resolution_scale_param_gen_guest_pixel. */
+  bool param_gen_guest_pixel = false;
+  /** XenosSettings::resolution_scale_param_gen_texel_fraction. */
+  bool param_gen_texel_fraction = false;
+  /** XenosSettings::resolution_scale_vertex_fetch_guest_center. */
+  bool vertex_fetch_guest_center = false;
 };
 
 class DXBCShaderTranslator : public ShaderTranslator {
@@ -457,6 +463,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
     /** PA_CL_GB_HORZ_CLIP_ADJ, PA_CL_GB_VERT_CLIP_ADJ, PA_CL_GB_HORZ_DISC_ADJ, VERT_DISC_ADJ. */
     f32 guard_band_adj[4];
 
+    /**
+     * 1 bit per texture fetch constant that references a 2D draw resolution scaled resolve texture
+     * the guest size of the scissor, for fetches at the guest pixel restoring the host pixel's
+     * place.
+     */
+    u32 textures_scissor_sized;
+
    private:
     friend class DXBCShaderTranslator;
 
@@ -512,6 +525,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
       kTextureIntegerScaleBits,
 
       kGuardBandAdj,
+
+      kTexturesScissorSized,
 
       kCount,
     };
@@ -768,6 +783,33 @@ class DXBCShaderTranslator : public ShaderTranslator {
   Modification GetDXBCShaderModification() const {
     return Modification(GetCurrentTranslation().GetModification());
   }
+
+  /** Returns the register of the PsParamGen position, UINT32_MAX if not generated. */
+  u32 GetPSParamGenInterpolator() const;
+  /**
+   * Whether the PsParamGen position is the guest pixel's at resolution scale rather than the host
+   * pixel's.
+   */
+  bool IsPSParamGenPositionGuestPixel() const;
+  /** Whether interpolants are taken at the guest pixel center for vertex fetch addresses. */
+  bool IsGuestPixelCenterVertexFetchNeeded() const;
+  /**
+   * Returns the axes of a 2D texture fetch with coordinates only from the PsParamGen position and a
+   * resolution scale above 1.
+   */
+  u32 GetParamGenTextureFetchAxes(const ParsedTextureFetchInstruction& instr) const;
+  /**
+   * Moves the coordinates of the axes, from the guest pixel's PsParamGen position, to the host
+   * pixel's place within the guest texel in a scaled texture the size of the scissor.
+   */
+  void RestoreHostPixelInGuestTexel(const ParsedTextureFetchInstruction& instr, u32 axes,
+                                    u32 coord_temp, u32 size_temp, const f32* offsets);
+  /**
+   * Keeps a fraction of a guest texel added to the host pixel's PsParamGen position within the host
+   * texel on the axes, in fetches stepping by one host texel per host pixel.
+   */
+  void KeepTexelFractionInHostTexel(const ParsedTextureFetchInstruction& instr, u32 axes,
+                                    u32 coord_temp, u32 size_temp, const f32* offsets);
 
   bool IsDXBCVertexShader() const {
     return IsVertexShader() && !Shader::IsHostVertexShaderTypeDomain(

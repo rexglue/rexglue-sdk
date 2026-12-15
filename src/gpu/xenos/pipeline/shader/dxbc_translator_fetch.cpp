@@ -522,6 +522,149 @@ u32 DXBCShaderTranslator::FindOrAddSamplerBinding(u32 fetch_constant,
  * - W is scratch for calculations, then the unsigned or signed SRV description index.
  */
 
+u32 DXBCShaderTranslator::GetParamGenTextureFetchAxes(
+    const ParsedTextureFetchInstruction& instr) const {
+  if (instr.opcode != FetchOpcode::kTextureFetch ||
+      instr.dimension != xenos::FetchOpDimension::k2D || !IsPixelShader() ||
+      GetPSParamGenInterpolator() == UINT32_MAX) {
+    return 0;
+  }
+  u32 axes = GetCurrentShader().GetTextureFetchAxesFromEntryXY(GetCurrentInstructionAddress(),
+                                                               GetPSParamGenInterpolator());
+  if (draw_resolution_scale_x_ <= 1) {
+    axes &= ~UINT32_C(0b01);
+  }
+  if (draw_resolution_scale_y_ <= 1) {
+    axes &= ~UINT32_C(0b10);
+  }
+  return axes;
+}
+
+void DXBCShaderTranslator::RestoreHostPixelInGuestTexel(const ParsedTextureFetchInstruction& instr,
+                                                        u32 axes, u32 coord_temp, u32 size_temp,
+                                                        const f32* offsets) {
+  const u32 tfetch_index = instr.operands[1].storage_index;
+  const f32 scale[] = {static_cast<f32>(draw_resolution_scale_x_),
+                       static_cast<f32>(draw_resolution_scale_y_)};
+  dxbc::Src scale_src(dxbc::Src::LF(scale[0], scale[1], 1.0f, 1.0f));
+  dxbc::Dest coord_dest(dxbc::Dest::R(coord_temp, axes));
+  dxbc::Src coord_src(dxbc::Src::R(coord_temp));
+  dxbc::Src size_src(dxbc::Src::R(size_temp));
+  in_position_used_ |= axes;
+
+  const u32 condition_temp = PushSystemTemp();
+  a_.OpAnd(dxbc::Dest::R(condition_temp, 0b0001),
+           LoadSystemConstant(SystemConstants::Index::kTexturesScissorSized,
+                              offsetof(SystemConstants, textures_scissor_sized), dxbc::Src::kXXXX),
+           dxbc::Src::LU(UINT32_C(1) << tfetch_index));
+  a_.OpIf(true, dxbc::Src::R(condition_temp, dxbc::Src::kXXXX));
+  {
+    const u32 host_pixel_temp = PushSystemTemp();
+    const u32 subpixel_temp = PushSystemTemp();
+    const u32 size_host_temp = PushSystemTemp();
+    const u32 point_temp = PushSystemTemp();
+    dxbc::Dest subpixel_dest(dxbc::Dest::R(subpixel_temp, axes));
+    dxbc::Src subpixel_src(dxbc::Src::R(subpixel_temp));
+    dxbc::Dest point_dest(dxbc::Dest::R(point_temp, axes));
+    dxbc::Src point_src(dxbc::Src::R(point_temp));
+    // The host pixel's place within the guest pixel.
+    a_.OpRoundNI(dxbc::Dest::R(host_pixel_temp, axes), dxbc::Src::V1D(in_reg_ps_position_));
+    a_.OpDiv(subpixel_dest, dxbc::Src::R(host_pixel_temp), scale_src);
+    a_.OpRoundNI(subpixel_dest, subpixel_src);
+    a_.OpMul(subpixel_dest, subpixel_src, scale_src);
+    a_.OpAdd(subpixel_dest, dxbc::Src::R(host_pixel_temp), -subpixel_src);
+    a_.OpMul(dxbc::Dest::R(size_host_temp, axes), size_src, scale_src);
+    // The offset in guest texels rather than host texels.
+    if (options_.scaled_texture_offsets && (offsets[0] != 0.0f || offsets[1] != 0.0f)) {
+      a_.OpDiv(
+          point_dest,
+          dxbc::Src::LF(offsets[0] * (scale[0] - 1.0f), offsets[1] * (scale[1] - 1.0f), 0.0f, 0.0f),
+          dxbc::Src::R(size_host_temp));
+      a_.OpAdd(coord_dest, coord_src, point_src);
+    }
+    // The host texel there when point sampled.
+    a_.OpMul(point_dest, coord_src, size_src);
+    a_.OpRoundNI(point_dest, point_src);
+    a_.OpMul(point_dest, point_src, scale_src);
+    a_.OpAdd(point_dest, point_src, subpixel_src);
+    a_.OpAdd(point_dest, point_src, dxbc::Src::LF(0.5f));
+    a_.OpDiv(point_dest, point_src, dxbc::Src::R(size_host_temp));
+    // The host pixel's offset from the guest pixel center when filtered.
+    a_.OpAdd(subpixel_dest, subpixel_src,
+             dxbc::Src::LF(0.5f - 0.5f * scale[0], 0.5f - 0.5f * scale[1], 0.0f, 0.0f));
+    a_.OpDiv(subpixel_dest, subpixel_src, dxbc::Src::R(size_host_temp));
+    a_.OpAdd(coord_dest, coord_src, subpixel_src);
+    // The magnification filter, as host texels are as large as host pixels.
+    if (instr.attributes.mag_filter == xenos::TextureFilter::kUseFetchConst) {
+      a_.OpUBFE(dxbc::Dest::R(condition_temp, 0b0001), dxbc::Src::LU(2), dxbc::Src::LU(19),
+                RequestTextureFetchConstantWord(tfetch_index, 3));
+      a_.OpIEq(dxbc::Dest::R(condition_temp, 0b0001),
+               dxbc::Src::R(condition_temp, dxbc::Src::kXXXX),
+               dxbc::Src::LU(std::to_underlying(xenos::TextureFilter::kPoint)));
+      a_.OpMovC(coord_dest, dxbc::Src::R(condition_temp, dxbc::Src::kXXXX), point_src, coord_src);
+    } else if (instr.attributes.mag_filter == xenos::TextureFilter::kPoint) {
+      a_.OpMov(coord_dest, point_src);
+    }
+    PopSystemTemp(4);
+  }
+  a_.OpEndIf();
+  PopSystemTemp();
+}
+
+void DXBCShaderTranslator::KeepTexelFractionInHostTexel(const ParsedTextureFetchInstruction& instr,
+                                                        u32 axes, u32 coord_temp, u32 size_temp,
+                                                        const f32* offsets) {
+  // Above the float error of the coordinates in host texels.
+  constexpr f32 kTolerance = 1.0f / 64.0f;
+  const u32 tfetch_index = instr.operands[1].storage_index;
+  const f32 scale[] = {static_cast<f32>(draw_resolution_scale_x_),
+                       static_cast<f32>(draw_resolution_scale_y_)};
+  in_position_used_ |= axes;
+
+  const u32 size_offset_temp = PushSystemTemp();
+  const u32 texels_temp = PushSystemTemp();
+  const u32 scratch_temp = PushSystemTemp();
+  const u32 condition_temp = PushSystemTemp();
+  dxbc::Dest texels_dest(dxbc::Dest::R(texels_temp, axes));
+  dxbc::Src texels_src(dxbc::Src::R(texels_temp));
+  dxbc::Dest scratch_dest(dxbc::Dest::R(scratch_temp, axes));
+  dxbc::Src scratch_src(dxbc::Src::R(scratch_temp));
+  dxbc::Dest condition_dest(dxbc::Dest::R(condition_temp, axes));
+  dxbc::Src condition_src(dxbc::Src::R(condition_temp));
+  // The texels the offset is in.
+  a_.OpAnd(
+      dxbc::Dest::R(condition_temp, 0b0001),
+      LoadSystemConstant(SystemConstants::Index::kTexturesResolutionScaled,
+                         offsetof(SystemConstants, textures_resolution_scaled), dxbc::Src::kXXXX),
+      dxbc::Src::LU(UINT32_C(1) << tfetch_index));
+  a_.OpMul(dxbc::Dest::R(size_offset_temp, axes), dxbc::Src::R(size_temp),
+           dxbc::Src::LF(scale[0], scale[1], 1.0f, 1.0f));
+  a_.OpMovC(dxbc::Dest::R(size_offset_temp, axes), dxbc::Src::R(condition_temp, dxbc::Src::kXXXX),
+            dxbc::Src::R(size_offset_temp), dxbc::Src::R(size_temp));
+  // From the host pixel to the coordinate without the offset in host texels, the same in the whole
+  // quad if the mapping is one to one.
+  a_.OpMul(texels_dest, dxbc::Src::R(coord_temp), dxbc::Src::R(size_offset_temp));
+  a_.OpAdd(texels_dest, texels_src, dxbc::Src::LF(-offsets[0], -offsets[1], 0.0f, 0.0f));
+  a_.OpRoundNI(scratch_dest, dxbc::Src::V1D(in_reg_ps_position_));
+  a_.OpAdd(texels_dest, texels_src, -scratch_src);
+  a_.OpDerivRTXCoarse(scratch_dest, texels_src);
+  a_.OpDerivRTYCoarse(condition_dest, texels_src);
+  a_.OpAdd(scratch_dest, scratch_src.Abs(), condition_src.Abs());
+  a_.OpLT(condition_dest, scratch_src, dxbc::Src::LF(kTolerance));
+  // The fraction of the guest texel, near 0 rather than near 1 for whole guest texels.
+  a_.OpMul(texels_dest, texels_src, dxbc::Src::LF(1.0f / scale[0], 1.0f / scale[1], 1.0f, 1.0f));
+  a_.OpAdd(scratch_dest, texels_src, dxbc::Src::LF(kTolerance));
+  a_.OpRoundNI(scratch_dest, scratch_src);
+  a_.OpAdd(texels_dest, texels_src, -scratch_src);
+  a_.OpLT(scratch_dest, dxbc::Src::LF(kTolerance), texels_src);
+  a_.OpAnd(condition_dest, condition_src, scratch_src);
+  a_.OpMul(texels_dest, texels_src, dxbc::Src::LF(scale[0] - 1.0f, scale[1] - 1.0f, 0.0f, 0.0f));
+  a_.OpDiv(texels_dest, texels_src, dxbc::Src::R(size_offset_temp));
+  a_.OpAdd(texels_dest, dxbc::Src::R(coord_temp), -texels_src);
+  a_.OpMovC(dxbc::Dest::R(coord_temp, axes), condition_src, texels_src, dxbc::Src::R(coord_temp));
+  PopSystemTemp(4);
+}
+
 void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     const ParsedTextureFetchInstruction& instr) {
   if (emit_source_map_) {
@@ -679,6 +822,22 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     }
   }
   dxbc::Src offsets_src(dxbc::Src::LF(offsets[0], offsets[1], offsets[2], 0.0f));
+  u32 revert_resolution_scale_axes = options_.scaled_texture_offsets
+                                         ? static_cast<u32>(draw_resolution_scale_x_ > 1) |
+                                               (static_cast<u32>(draw_resolution_scale_y_ > 1) << 1)
+                                         : 0;
+
+  // 2D fetch coordinate axes from only the PsParamGen position. At the guest pixel, they restore
+  // the host pixel's place within the guest texel in a texture the size of the scissor. At the host
+  // pixel, they keep a fraction of a guest texel added to the position within the host texel, on
+  // the axes with offsets in host texels.
+  const u32 param_gen_axes = GetParamGenTextureFetchAxes(instr);
+  const bool param_gen_guest_pixel = param_gen_axes && IsPSParamGenPositionGuestPixel();
+  const u32 guest_pixel_axes =
+      param_gen_guest_pixel && options_.param_gen_guest_pixel ? param_gen_axes : 0;
+  const u32 host_pixel_axes = !param_gen_guest_pixel && options_.param_gen_texel_fraction
+                                  ? param_gen_axes & revert_resolution_scale_axes
+                                  : 0;
 
   u32 size_needed_components = 0b0000;
   if (instr.opcode == FetchOpcode::kGetTextureWeights) {
@@ -705,7 +864,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         size_needed_components |= 0b0001;
         break;
       case xenos::FetchOpDimension::k2D:
-        if (instr.attributes.unnormalized_coordinates) {
+        if (instr.attributes.unnormalized_coordinates || guest_pixel_axes || host_pixel_axes) {
           size_needed_components |= 0b0011;
         }
         break;
@@ -791,10 +950,6 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                 dxbc::Src::R(size_and_is_3d_temp));
     }
   }
-  u32 revert_resolution_scale_axes = options_.scaled_texture_offsets
-                                         ? static_cast<u32>(draw_resolution_scale_x_ > 1) |
-                                               (static_cast<u32>(draw_resolution_scale_y_ > 1) << 1)
-                                         : 0;
 
   if (instr.opcode == FetchOpcode::kGetTextureWeights) {
     REX_ASSERT((used_result_nonzero_components & 0b1000) == 0);
@@ -1053,6 +1208,14 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         a_.OpEndIf();
       } break;
       case xenos::FetchOpDimension::k2D:
+        if (guest_pixel_axes) {
+          RestoreHostPixelInGuestTexel(instr, guest_pixel_axes, coord_and_sampler_temp,
+                                       size_and_is_3d_temp, offsets);
+        }
+        if (host_pixel_axes) {
+          KeepTexelFractionInHostTexel(instr, host_pixel_axes, coord_and_sampler_temp,
+                                       size_and_is_3d_temp, offsets);
+        }
         a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0100), dxbc::Src::LF(0.0f));
         break;
       case xenos::FetchOpDimension::kCube: {

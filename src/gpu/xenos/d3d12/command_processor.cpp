@@ -4438,6 +4438,18 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
   dirty |= system_constants_.textures_resolution_scaled != textures_resolution_scaled;
   system_constants_.textures_resolution_scaled = textures_resolution_scaled;
 
+  // Scaled resolve textures the guest size of the scissor.
+  u32 textures_scissor_sized = 0;
+  if (textures_resolution_scaled &&
+      GetXenosSettings().resolution_scale_param_gen_guest_pixel.Get()) {
+    draw_state::Scissor scissor;
+    draw_state::GetScissor(regs, scissor);
+    textures_scissor_sized = texture_cache_->GetActiveScaledTexturesSized(
+        textures_resolution_scaled, scissor.extent[0], scissor.extent[1]);
+  }
+  dirty |= system_constants_.textures_scissor_sized != textures_scissor_sized;
+  system_constants_.textures_scissor_sized = textures_scissor_sized;
+
   // Log2 of sample count, for alpha to mask and for ROV EDRAM addressing with MSAA.
   u32 sample_count_log2_x = rb_surface_info.msaa_samples >= xenos::MSAASamples::k4X ? 1 : 0;
   u32 sample_count_log2_y = rb_surface_info.msaa_samples >= xenos::MSAASamples::k2X ? 1 : 0;

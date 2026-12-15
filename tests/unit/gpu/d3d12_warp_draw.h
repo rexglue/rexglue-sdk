@@ -20,6 +20,7 @@
 #endif
 #include <windows.h>
 #include <d3d12.h>
+#include <d3dcompiler.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 // clang-format on
@@ -33,6 +34,7 @@
 #include <functional>
 #include <limits>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -59,6 +61,10 @@ struct WARPTexture {
   rex::u32 mip_count = 1;
   /** Whether the filters are linear, between mips too. */
   bool linear = false;
+  /** Whether the translated shader takes the texture as a scaled resolve. */
+  bool resolution_scaled = false;
+  /** Whether it takes it as a scaled resolve the size of the scissor. */
+  bool scissor_sized = false;
   rex::f32 min_lod = 0.0f;
   rex::f32 max_lod = D3D12_FLOAT32_MAX;
   std::function<Float4(rex::u32 mip, rex::u32 x, rex::u32 y)> texel;
@@ -97,6 +103,24 @@ class WARPDevice {
     CreateRootSignature();
   }
 
+  /** Compiles a vertex shader with the system's compiler, empty if it is missing. */
+  static std::vector<rex::u8> CompileVertexShader(std::string_view hlsl) {
+    const HMODULE compiler =
+        LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!compiler) {
+      return {};
+    }
+    const auto compile = reinterpret_cast<decltype(&D3DCompile)>(
+        reinterpret_cast<void*>(GetProcAddress(compiler, "D3DCompile")));
+    ComPtr<ID3DBlob> blob;
+    ComPtr<ID3DBlob> errors;
+    REQUIRE(compile);
+    REQUIRE(SUCCEEDED(compile(hlsl.data(), hlsl.size(), nullptr, nullptr, nullptr, "main", "vs_5_1",
+                              0, 0, &blob, &errors)));
+    const auto* bytes = static_cast<const rex::u8*>(blob->GetBufferPointer());
+    return {bytes, bytes + blob->GetBufferSize()};
+  }
+
   bool IsAvailable() const { return device_ != nullptr; }
 
   /**
@@ -104,18 +128,20 @@ class WARPDevice {
    *
    * @param pixel_shader A translation without ROV, interpolators and memory export writes.
    * @param width At most 16.
+   * @param vertex_shader Of a triangle covering the target, if the pixel shader has interpolators.
    * @return oC0 of the pixels of every draw, by draw, then Y, then X.
    */
   std::vector<std::vector<Float4>> Run(std::span<const rex::u8> pixel_shader,
                                        const rex::gpu::DXBCShader& shader,
                                        std::span<const WARPDraw> draws, rex::u32 width,
-                                       rex::u32 height, const WARPTexture* texture = nullptr) {
+                                       rex::u32 height, const WARPTexture* texture = nullptr,
+                                       std::span<const rex::u8> vertex_shader = {}) {
     using SystemConstants = rex::gpu::DXBCShaderTranslator::SystemConstants;
     using Translator = rex::gpu::DXBCShaderTranslator;
     using rex::u32;
     REQUIRE(width <= 16);
 
-    ComPtr<ID3D12PipelineState> pipeline = CreatePipeline(pixel_shader);
+    ComPtr<ID3D12PipelineState> pipeline = CreatePipeline(pixel_shader, vertex_shader);
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     REQUIRE(SUCCEEDED(
@@ -140,6 +166,10 @@ class WARPDevice {
     system.flags = Translator::kSysFlagAlphaPassIfLess | Translator::kSysFlagAlphaPassIfEqual |
                    Translator::kSysFlagAlphaPassIfGreater;
     std::fill_n(system.color_exp_bias, 4, 1.0f);
+    if (texture) {
+      system.textures_resolution_scaled = texture->resolution_scaled ? UINT32_MAX : 0;
+      system.textures_scissor_sized = texture->scissor_sized ? UINT32_MAX : 0;
+    }
     const auto set_descriptor_index = [&](u32 index, u32 value) {
       std::memcpy(mapped + kDescriptorIndicesOffset + sizeof(u32) * index, &value, sizeof(value));
     };
@@ -339,11 +369,15 @@ class WARPDevice {
         0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_signature_))));
   }
 
-  ComPtr<ID3D12PipelineState> CreatePipeline(std::span<const rex::u8> pixel_shader) {
+  ComPtr<ID3D12PipelineState> CreatePipeline(std::span<const rex::u8> pixel_shader,
+                                             std::span<const rex::u8> vertex_shader) {
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/fullscreen_cw_vs.h"
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
     desc.pRootSignature = root_signature_.Get();
     desc.VS = {kFullscreenCWVS, sizeof(kFullscreenCWVS)};
+    if (!vertex_shader.empty()) {
+      desc.VS = {vertex_shader.data(), vertex_shader.size()};
+    }
     desc.PS = {pixel_shader.data(), pixel_shader.size()};
     desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     desc.SampleMask = UINT_MAX;

@@ -71,6 +71,10 @@ constexpr u32 kParamGenRegister = 2;
 struct Options {
   bool param_gen = false;
   u32 scale = 1;
+  u32 interpolator_mask = 0;
+  rex::gpu::DXBCOptions dxbc;
+  /** Required with interpolators. */
+  std::vector<rex::u8> vertex_shader;
 };
 
 std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>& words,
@@ -82,14 +86,15 @@ std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>
       words, rex::xenos::ShaderType::kPixel, false, settings,
       rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
       [&](rex::gpu::DXBCShaderTranslator::Modification& modification) {
-        modification.pixel.interpolator_mask = 0;
+        modification.pixel.interpolator_mask = options.interpolator_mask;
         modification.pixel.param_gen_enable = options.param_gen;
         modification.pixel.param_gen_interpolator = kParamGenRegister;
       },
-      options.scale);
+      options.scale, options.dxbc);
   REQUIRE(prepared.Translate());
   REQUIRE(prepared.IsValid());
-  return device.Run(prepared.Bytes(), prepared.Shader(), draws, width, height, texture);
+  return device.Run(prepared.Bytes(), prepared.Shader(), draws, width, height, texture,
+                    options.vertex_shader);
 }
 
 /** mov dest, c<constant>. */
@@ -681,4 +686,174 @@ REX_TEST_CASE("DXBC getBCF gives the results of the CPU model", "[gpu][shader][d
   }
   // The cases reach the border often.
   CHECK(borders > kShaders * kDraws);
+}
+
+namespace {
+
+/** A host texture of 2 host texels per guest texel, each with its coordinates. */
+WARPTexture HostTexture(u32 guest_size) {
+  WARPTexture texture;
+  texture.width = guest_size * 2;
+  texture.height = guest_size * 2;
+  texture.resolution_scaled = true;
+  texture.texel = [](u32, u32 x, u32 y) {
+    return Float4{static_cast<f32>(x), static_cast<f32>(y), 0.0f, 1.0f};
+  };
+  return texture;
+}
+
+/** floor r3.xy, r2, so that the position has to be whole. */
+corpus::Instruction RoundPosition() {
+  return corpus::Alu(Vector::kFloor, 3, false, 0b0011, {kParamGenRegister, true},
+                     {kParamGenRegister, true}, {0, true});
+}
+
+}  // namespace
+
+REX_TEST_CASE("A DXBC shader rounding the position gets the guest pixel behind a setting",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  const std::vector<WARPDraw> draws(1);
+  const corpus::Instruction export_position = corpus::Export(kColor0, kParamGenRegister);
+  Options options;
+  options.param_gen = true;
+  options.scale = 3;
+  for (bool enabled : {false, true}) {
+    options.dxbc.param_gen_guest_pixel = enabled;
+    for (bool rounds : {false, true}) {
+      const std::vector<u32> words = rounds
+                                         ? corpus::AssembleExecs({RoundPosition(), export_position})
+                                         : corpus::AssembleExecs({export_position});
+      const auto pixels = Draw(device, words, draws, 9, 6, nullptr, options)[0];
+      for (u32 y = 0; y < 6; ++y) {
+        for (u32 x = 0; x < 9; ++x) {
+          CAPTURE(enabled, rounds, x, y);
+          const Float4& pixel = pixels[y * 9 + x];
+          if (enabled && rounds) {
+            CHECK(pixel[0] == static_cast<f32>(x / 3));
+            CHECK(pixel[1] == static_cast<f32>(y / 3));
+          } else {
+            CHECK(std::abs(pixel[0] - static_cast<f32>(x) / 3.0f) < 1e-5f);
+            CHECK(std::abs(pixel[1] - static_cast<f32>(y) / 3.0f) < 1e-5f);
+          }
+        }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC fetches at the guest pixel restore the host pixel in scissor sized textures",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 4;
+  Options options;
+  options.param_gen = true;
+  options.scale = 2;
+  options.dxbc.param_gen_guest_pixel = true;
+  const std::vector<u32> words = corpus::AssembleExecs(
+      {RoundPosition(), CoordinatesFromPosition(), Fetch({}), corpus::Export(kColor0, 1)});
+  // Point sampled and filtered, at the corner and at the center of the guest texel.
+  for (bool linear : {false, true}) {
+    for (bool scissor_sized : {false, true}) {
+      for (f32 fraction : {0.0f, 0.5f}) {
+        if (linear && fraction == 0.0f) {
+          continue;
+        }
+        WARPTexture texture = HostTexture(kSize);
+        texture.linear = linear;
+        texture.scissor_sized = scissor_sized;
+        std::vector<WARPDraw> draws(1);
+        draws[0].fetch = MakeFetch(kSize, kSize);
+        draws[0].fetch.mag_filter = linear ? TextureFilter::kLinear : TextureFilter::kPoint;
+        draws[0].fetch.min_filter = draws[0].fetch.mag_filter;
+        draws[0].constants[0] = {fraction / kSize, fraction / kSize, 0.0f, 0.0f};
+        draws[0].constants[1] = {1.0f / kSize, 1.0f / kSize, 0.0f, 0.0f};
+        const auto pixels = Draw(device, words, draws, kSize * 2, kSize * 2, &texture, options)[0];
+        for (u32 y = 0; y < kSize * 2; ++y) {
+          for (u32 x = 0; x < kSize * 2; ++x) {
+            CAPTURE(linear, scissor_sized, fraction, x, y);
+            const Float4& pixel = pixels[y * kSize * 2 + x];
+            if (scissor_sized) {
+              CHECK(std::abs(pixel[0] - static_cast<f32>(x)) < 0.02f);
+              CHECK(std::abs(pixel[1] - static_cast<f32>(y)) < 0.02f);
+            } else {
+              // The same for the whole guest pixel.
+              CHECK(pixel == pixels[(y & ~1u) * kSize * 2 + (x & ~1u)]);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC keeps a texel fraction added to the position within the host texel",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 4;
+  Options options;
+  options.param_gen = true;
+  options.scale = 2;
+  const std::vector<u32> words =
+      corpus::AssembleExecs({CoordinatesFromPosition(), Fetch({}), corpus::Export(kColor0, 1)});
+  const WARPTexture texture = HostTexture(kSize);
+  // Half a texel added in a fetch at the size of the target, then in a magnifying one.
+  std::vector<WARPDraw> draws(2);
+  for (size_t i = 0; i < draws.size(); ++i) {
+    const f32 step = i ? 0.5f : 1.0f;
+    draws[i].fetch = MakeFetch(kSize, kSize);
+    draws[i].constants[0] = {0.5f / kSize, 0.5f / kSize, 0.0f, 0.0f};
+    draws[i].constants[1] = {step / kSize, step / kSize, 0.0f, 0.0f};
+  }
+  const auto off = Draw(device, words, draws, kSize * 2, kSize * 2, &texture, options);
+  options.dxbc.param_gen_texel_fraction = true;
+  const auto on = Draw(device, words, draws, kSize * 2, kSize * 2, &texture, options);
+  for (u32 y = 0; y < kSize * 2; ++y) {
+    for (u32 x = 0; x < kSize * 2; ++x) {
+      CAPTURE(x, y);
+      const u32 pixel = y * kSize * 2 + x;
+      CHECK(off[0][pixel][0] == static_cast<f32>(std::min(x + 1, kSize * 2 - 1)));
+      CHECK(off[0][pixel][1] == static_cast<f32>(std::min(y + 1, kSize * 2 - 1)));
+      CHECK(on[0][pixel][0] == static_cast<f32>(x));
+      CHECK(on[0][pixel][1] == static_cast<f32>(y));
+      CHECK(on[1][pixel] == off[1][pixel]);
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC takes interpolants reaching a vertex fetch at the guest pixel center",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  Options options;
+  options.interpolator_mask = 0b1;
+  options.scale = 3;
+  // The position in host pixels of a target of 9 by 6, in XY and WZ.
+  options.vertex_shader = WARPDevice::CompileVertexShader(
+      "void main(uint id : SV_VertexID, out float4 i : TEXCOORD0, out float4 p : SV_Position) {"
+      "  float2 t = float2(id == 1 ? 2.0 : 0.0, id == 2 ? 2.0 : 0.0);"
+      "  p = float4(t * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);"
+      "  i = (t * float2(9.0, 6.0)).xyyx;"
+      "}");
+  if (options.vertex_shader.empty()) {
+    SKIP("no shader compiler");
+  }
+  // A vertex fetch indexed by r0.x, which r0 is exported along with.
+  const std::vector<u32> words =
+      corpus::AssembleExecs({corpus::VertexFetchPosition(3, 0), corpus::Export(kColor0, 0)});
+  const std::vector<WARPDraw> draws(1);
+  for (bool enabled : {false, true}) {
+    options.dxbc.vertex_fetch_guest_center = enabled;
+    const auto pixels = Draw(device, words, draws, 9, 6, nullptr, options)[0];
+    for (u32 y = 0; y < 6; ++y) {
+      for (u32 x = 0; x < 9; ++x) {
+        CAPTURE(enabled, x, y);
+        const Float4& pixel = pixels[y * 9 + x];
+        const f32 host_x = static_cast<f32>(x) + 0.5f;
+        const f32 guest_x = static_cast<f32>(x / 3) * 3.0f + 1.5f;
+        CHECK(std::abs(pixel[0] - (enabled ? guest_x : host_x)) < 1e-3f);
+        CHECK(std::abs(pixel[1] - (static_cast<f32>(y) + 0.5f)) < 1e-3f);
+        CHECK(std::abs(pixel[3] - host_x) < 1e-3f);
+      }
+    }
+  }
 }

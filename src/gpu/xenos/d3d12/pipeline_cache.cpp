@@ -103,6 +103,11 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.fuzzy_alpha_epsilon = settings.use_fuzzy_alpha_epsilon.Get();
   options.scaled_texture_offsets =
       command_processor_.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get();
+  const XenosSettings& xenos_settings = command_processor_.GetXenosSettings();
+  options.param_gen_guest_pixel = xenos_settings.resolution_scale_param_gen_guest_pixel.Get();
+  options.param_gen_texel_fraction = xenos_settings.resolution_scale_param_gen_texel_fraction.Get();
+  options.vertex_fetch_guest_center =
+      xenos_settings.resolution_scale_vertex_fetch_guest_center.Get();
   return options;
 }
 

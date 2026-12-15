@@ -51,9 +51,10 @@ class PreparedDXBC {
                const rex::gpu::XenosSettings& settings,
                rex::gpu::GraphicsProvider::GPUVendorID vendor =
                    rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
-               const DXBCModificationEdit& edit = {}, rex::u32 draw_resolution_scale = 1)
-      : translator_(settings, rex::gpu::DXBCOptions{}, vendor, true, rov, false, true,
-                    draw_resolution_scale, draw_resolution_scale),
+               const DXBCModificationEdit& edit = {}, rex::u32 draw_resolution_scale = 1,
+               const rex::gpu::DXBCOptions& options = {})
+      : translator_(settings, options, vendor, true, rov, false, true, draw_resolution_scale,
+                    draw_resolution_scale),
         shader_(type, 1, ucode.data(), ucode.size(), std::endian::native) {
     rex::string::StringBuffer disassembly;
     shader_.AnalyzeUcode(disassembly, "");

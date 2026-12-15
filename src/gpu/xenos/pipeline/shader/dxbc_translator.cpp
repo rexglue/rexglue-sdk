@@ -147,6 +147,44 @@ void DXBCShaderTranslator::Reset() {
   statistics_ = {};
 }
 
+u32 DXBCShaderTranslator::GetPSParamGenInterpolator() const {
+  REX_ASSERT(IsPixelShader());
+  Modification modification = GetDXBCShaderModification();
+  return (modification.pixel.param_gen_enable &&
+          modification.pixel.param_gen_interpolator < GetRegisterCount())
+             ? modification.pixel.param_gen_interpolator
+             : UINT32_MAX;
+}
+
+bool DXBCShaderTranslator::IsPSParamGenPositionGuestPixel() const {
+  // One host pixel does the memory export of its guest pixel, and rounding the position relies on
+  // it being whole.
+  const u32 param_gen_interpolator = GetPSParamGenInterpolator();
+  return param_gen_interpolator != UINT32_MAX &&
+         (GetCurrentShader().GetMemExportEMWritten() ||
+          (options_.param_gen_guest_pixel &&
+           (GetCurrentShader().GetEntryRoundingSensitiveComponents(param_gen_interpolator) &
+            0b0011)));
+}
+
+bool DXBCShaderTranslator::IsGuestPixelCenterVertexFetchNeeded() const {
+  if (!options_.vertex_fetch_guest_center || !IsPixelShader() || is_depth_only_pixel_shader_ ||
+      (draw_resolution_scale_x_ <= 1 && draw_resolution_scale_y_ <= 1)) {
+    return false;
+  }
+  const u32 param_gen_interpolator = GetPSParamGenInterpolator();
+  u32 interpolators_remaining = GetModificationInterpolatorMask();
+  u32 interpolator_index;
+  while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
+    interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+    if (interpolator_index != param_gen_interpolator &&
+        GetCurrentShader().GetEntryVertexFetchAddressComponents(interpolator_index)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void DXBCShaderTranslator::SetOptions(const DXBCOptions& options) {
   options_ = options;
   emit_source_map_ = force_emit_source_map_ || options.source_map;
@@ -529,13 +567,27 @@ void DXBCShaderTranslator::StartPixelShader() {
   bool uses_register_dynamic_addressing = GetCurrentShader().HasRegisterDynamicAddressing();
   Modification shader_modification = GetDXBCShaderModification();
 
-  u32 param_gen_interpolator =
-      (shader_modification.pixel.param_gen_enable &&
-       shader_modification.pixel.param_gen_interpolator < GetRegisterCount())
-          ? shader_modification.pixel.param_gen_interpolator
-          : UINT32_MAX;
+  u32 param_gen_interpolator = GetPSParamGenInterpolator();
 
   u32 interpolator_mask = GetModificationInterpolatorMask();
+  // Interpolants that may reach a vertex fetch address are moved along their derivatives to the
+  // guest pixel center, where the console samples the pixel, from the host pixel.
+  u32 guest_center_temp = UINT32_MAX;
+  if (IsGuestPixelCenterVertexFetchNeeded()) {
+    guest_center_temp = PushSystemTemp();
+    in_position_used_ |= 0b0011;
+    dxbc::Src scale_src(dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
+                                      static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
+    // (floor(position / scale) + 0.5) * scale - position.
+    a_.OpDiv(dxbc::Dest::R(guest_center_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_),
+             scale_src);
+    a_.OpRoundNI(dxbc::Dest::R(guest_center_temp, 0b0011), dxbc::Src::R(guest_center_temp));
+    a_.OpAdd(dxbc::Dest::R(guest_center_temp, 0b0011), dxbc::Src::R(guest_center_temp),
+             dxbc::Src::LF(0.5f));
+    a_.OpMul(dxbc::Dest::R(guest_center_temp, 0b0011), dxbc::Src::R(guest_center_temp), scale_src);
+    a_.OpAdd(dxbc::Dest::R(guest_center_temp, 0b0011), dxbc::Src::R(guest_center_temp),
+             -dxbc::Src::V1D(in_reg_ps_position_));
+  }
   for (u32 i = 0; i < GetRegisterCount(); ++i) {
     if (i == param_gen_interpolator) {
       continue;
@@ -545,6 +597,35 @@ void DXBCShaderTranslator::StartPixelShader() {
                  ? dxbc::Src::V1D(in_reg_ps_interpolators_ +
                                   rex::BitCount(interpolator_mask & ((UINT32_C(1) << i) - 1)))
                  : dxbc::Src::LF(0.0f));
+    if (guest_center_temp == UINT32_MAX || i >= xenos::kMaxInterpolators ||
+        !(interpolator_mask & (UINT32_C(1) << i))) {
+      continue;
+    }
+    const u32 guest_center_components = GetCurrentShader().GetEntryVertexFetchAddressComponents(i);
+    if (!guest_center_components) {
+      continue;
+    }
+    dxbc::Src interpolator_src(dxbc::Src::V1D(
+        in_reg_ps_interpolators_ + rex::BitCount(interpolator_mask & ((UINT32_C(1) << i) - 1))));
+    u32 moved_temp = PushSystemTemp();
+    u32 derivative_temp = PushSystemTemp();
+    a_.OpDerivRTXCoarse(dxbc::Dest::R(derivative_temp, guest_center_components), interpolator_src);
+    a_.OpMul(dxbc::Dest::R(moved_temp, guest_center_components), dxbc::Src::R(derivative_temp),
+             dxbc::Src::R(guest_center_temp, dxbc::Src::kXXXX));
+    a_.OpDerivRTYCoarse(dxbc::Dest::R(derivative_temp, guest_center_components), interpolator_src);
+    a_.OpMul(dxbc::Dest::R(derivative_temp, guest_center_components), dxbc::Src::R(derivative_temp),
+             dxbc::Src::R(guest_center_temp, dxbc::Src::kYYYY));
+    a_.OpAdd(dxbc::Dest::R(moved_temp, guest_center_components), dxbc::Src::R(moved_temp),
+             dxbc::Src::R(derivative_temp));
+    a_.OpAdd(dxbc::Dest::R(moved_temp, guest_center_components), interpolator_src,
+             dxbc::Src::R(moved_temp));
+    a_.OpMov(uses_register_dynamic_addressing ? dxbc::Dest::X(0, i, guest_center_components)
+                                              : dxbc::Dest::R(i, guest_center_components),
+             dxbc::Src::R(moved_temp));
+    PopSystemTemp(2);
+  }
+  if (guest_center_temp != UINT32_MAX) {
+    PopSystemTemp();
   }
 
   if (param_gen_interpolator != UINT32_MAX) {
@@ -553,9 +634,9 @@ void DXBCShaderTranslator::StartPixelShader() {
     in_position_used_ |= 0b0011;
     u32 resolution_scaled_axes = static_cast<u32>(draw_resolution_scale_x_ > 1) |
                                  (static_cast<u32>(draw_resolution_scale_y_ > 1) << 1);
-    // A memory exporting shader gets the guest pixel's position, as each of its host pixels exports
-    // for it. Others keep the host pixel's place within the guest pixel.
-    if (resolution_scaled_axes && GetCurrentShader().GetMemExportEMWritten()) {
+    // The guest pixel's position is truncated after the resolution scale inversion, otherwise
+    // truncating before it keeps the host pixel's place within the guest pixel.
+    if (resolution_scaled_axes && IsPSParamGenPositionGuestPixel()) {
       a_.OpDiv(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_),
                dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
                              static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
@@ -1823,6 +1904,8 @@ const DXBCShaderTranslator::SystemConstantRDEF
         {"xe_texture_integer_scale_bits", ShaderRDEFTypeIndex::kUint4Array8, sizeof(u32) * 32},
 
         {"xe_guard_band_adj", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
+
+        {"xe_textures_scissor_sized", ShaderRDEFTypeIndex::kUint, sizeof(u32)},
 };
 
 void DXBCShaderTranslator::WriteResourceDefinition() {
