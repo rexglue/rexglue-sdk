@@ -67,6 +67,7 @@ if (REXGLUE_GPU_D3D12)
       d3d12/d3d12_xenos_graphics_driver.cpp
       d3d12/d3d12_xenos_provider.cpp
       d3d12/command_processor.cpp
+      d3d12/buffer_range_readback.cpp
       d3d12/primitive_processor.cpp
       d3d12/render_target_cache.cpp
       d3d12/shader.cpp

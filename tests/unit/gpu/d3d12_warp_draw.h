@@ -140,6 +140,8 @@ class WARPDevice {
   }
 
   bool IsAvailable() const { return device_ != nullptr; }
+  ID3D12Device* GetDevice() const { return device_.Get(); }
+  ID3D12CommandQueue* GetQueue() const { return queue_.Get(); }
 
   /**
    * Draws a full screen triangle for every draw, each to its own width by height target.

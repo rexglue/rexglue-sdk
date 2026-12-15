@@ -1878,10 +1878,7 @@ bool VulkanCommandProcessor::SetupContext() {
 
 void VulkanCommandProcessor::ShutdownContext() {
   AwaitAllQueueOperationsCompletion();
-  // Waits for read watch callbacks running without the lock, which may be copying.
-  resolve_read_listener_guard_.Reset();
-  resolve_read_watch_.reset();
-  resolve_read_listener_.watch = nullptr;
+  ShutdownResolveReadWatch();
   DestroyResolveFaultCopy();
   ShutdownReadbackTransfer();
   InvalidateAllVertexBufferResidency();
@@ -5016,22 +5013,8 @@ bool VulkanCommandProcessor::IssueCopyOnAccessPath() {
     AwaitZeroCopyOutput(zero_copy::GetResolveAwait(ReadbackResolveMode::kOnAccess));
   }
   NoteResolveForAccess(written_address, copied_length ? copied_length : written_length,
-                       copied_length != 0);
+                       GetCurrentSubmission(), copied_length != 0);
   return true;
-}
-
-void VulkanCommandProcessor::NoteResolveForAccess(u32 address, u32 length, bool copyable) {
-  IPhysicalReadWatch* read_watch = write_watch_.GetReadWatch();
-  if (!resolve_read_watch_) {
-    resolve_read_watch_ = std::make_unique<ResolveReadWatch>(
-        SharedMemory::kBufferSize,
-        [this](std::span<const PhysicalRange> ranges) { return CopyResolveOutputToGuest(ranges); });
-    resolve_read_listener_.watch = resolve_read_watch_.get();
-    resolve_read_listener_guard_ = read_watch->AddReadListener(resolve_read_listener_);
-  }
-  resolve_read_watch_->NoteResolve(address, length, GetCurrentSubmission(), copyable);
-  // Armed only once the output is recorded, so an access on the previous watch takes the new one.
-  read_watch->WatchPhysicalReads({address, length});
 }
 
 void VulkanCommandProcessor::SubmitResolveOutput() {
@@ -7604,14 +7587,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     command_buffers_writable_.pop_back();
     submissions_in_flight_fences_.push_back(fence);
     fences_free_.pop_back();
-    // Resolve output recorded into the submission can be copied on access now, so the watches
-    // accesses used up before are armed again.
-    if (resolve_read_watch_) {
-      IPhysicalReadWatch* read_watch = write_watch_.GetReadWatch();
-      for (const PhysicalRange& range : resolve_read_watch_->OnSubmitted(submission_current)) {
-        read_watch->WatchPhysicalReads(range);
-      }
-    }
+    OnResolveOutputSubmitted(submission_current);
 
     submission_open_ = false;
 

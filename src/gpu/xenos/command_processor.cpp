@@ -32,6 +32,7 @@
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
+#include "gpu/xenos/shared_memory.h"
 #include <rex/xenos/texture.h>
 #include "gpu/xenos/sampler_info.h"
 #include <rex/xenos/fetch.h>
@@ -328,6 +329,43 @@ ReadbackResolveMode CommandProcessor::GetReadbackResolveMode(
       readback::ParseResolveMode(xenos_settings.readback_resolve.Get()),
       xenos_settings.readback_resolve.GetLayer() != SettingLayer::kDefault,
       legacy_readback_resolve_enabled);
+}
+
+void CommandProcessor::NoteResolveForAccess(u32 address, u32 length, u64 submission,
+                                            bool copyable) {
+  IPhysicalReadWatch* const read_watch = write_watch_.GetReadWatch();
+  if (!resolve_read_watch_) {
+    resolve_read_watch_ = std::make_unique<ResolveReadWatch>(
+        SharedMemory::kBufferSize,
+        [this](std::span<const PhysicalRange> ranges) { return CopyResolveOutputToGuest(ranges); });
+    resolve_read_listener_.watch = resolve_read_watch_.get();
+    resolve_read_listener_guard_ = read_watch->AddReadListener(resolve_read_listener_);
+  }
+  resolve_read_watch_->NoteResolve(address, length, submission, copyable);
+  // Armed only once the output is recorded, so an access on the previous watch takes the new one.
+  read_watch->WatchPhysicalReads({address, length});
+}
+
+void CommandProcessor::OnResolveOutputSubmitted(u64 submission) {
+  if (!resolve_read_watch_) {
+    return;
+  }
+  IPhysicalReadWatch* const read_watch = write_watch_.GetReadWatch();
+  for (const PhysicalRange& range : resolve_read_watch_->OnSubmitted(submission)) {
+    read_watch->WatchPhysicalReads(range);
+  }
+}
+
+void CommandProcessor::ShutdownResolveReadWatch() {
+  // Waits for read watch callbacks running without the lock, which may be copying.
+  resolve_read_listener_guard_.Reset();
+  resolve_read_watch_.reset();
+  resolve_read_listener_.watch = nullptr;
+}
+
+bool CommandProcessor::CopyResolveOutputToGuest(
+    [[maybe_unused]] std::span<const PhysicalRange> ranges) {
+  return false;
 }
 
 bool CommandProcessor::IsReadbackMemexportEnabled() const {

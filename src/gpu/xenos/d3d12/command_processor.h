@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -25,6 +26,7 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/command_processor.h"
+#include "gpu/xenos/d3d12/buffer_range_readback.h"
 #include "gpu/xenos/d3d12/deferred_command_list.h"
 #include "gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h"
 #include "gpu/xenos/d3d12/pipeline_cache.h"
@@ -260,6 +262,7 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   void OnPrimaryBufferEnd() override;
   void OnGuestSync(readback::GuestSync sync) override;
+  void SubmitBeforeGuestWrite() override;
   void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
 
   Shader* LoadShader(xenos::ShaderType shader_type, u32 guest_address, const u32* host_address,
@@ -413,7 +416,17 @@ class D3D12CommandProcessor : public CommandProcessor {
                                   u32 normalized_color_mask);
   bool UpdateBindings(const D3D12Shader* vertex_shader, const D3D12Shader* pixel_shader,
                       ID3D12RootSignature* root_signature, bool shared_memory_is_uav);
+  /** Resolves within the open submission and reads the output back as the readback mode says. */
+  bool IssueResolve();
   bool IssueCopyReadbackResolvePath();
+  /**
+   * Resolves into the shared memory buffer and leaves the output there until the CPU accesses its
+   * destination, a scaled resolve after its downscale.
+   */
+  bool IssueCopyOnAccessPath();
+  /** Submits recorded resolve output, so an access can copy it. */
+  void SubmitResolveOutput();
+  bool CopyResolveOutputToGuest(std::span<const PhysicalRange> ranges) override;
   /** Resolves into guest memory placed as the buffer and awaits it as the readback mode says. */
   bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
   /**
@@ -726,6 +739,8 @@ class D3D12CommandProcessor : public CommandProcessor {
   ID3D12Resource* readback_buffer_ = nullptr;
   u32 readback_buffer_size_ = 0;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
+  /** Used by CopyResolveOutputToGuest only. */
+  BufferRangeReadback resolve_access_readback_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
   /** Memexport readback slots copied at draws and written at the next guest sync point. */
   readback::DeferredReadbackQueue memexport_deferred_;

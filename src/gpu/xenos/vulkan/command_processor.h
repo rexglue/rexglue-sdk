@@ -33,7 +33,6 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/texture/resolve_downscale.h"
-#include "gpu/xenos/resolve_read_watch.h"
 #include "gpu/xenos/zero_copy_policy.h"
 #include "gpu/xenos/vulkan/constant_buffer_binding.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
@@ -532,16 +531,10 @@ class VulkanCommandProcessor : public CommandProcessor {
    * destination, a scaled resolve after its downscale.
    */
   bool IssueCopyOnAccessPath();
-  /** Records a resolve for ResolveReadWatch and arms the read watch over its destination. */
-  void NoteResolveForAccess(u32 address, u32 length, bool copyable);
   /** Submits recorded resolve output, so an access can copy it. */
   void SubmitResolveOutput();
-  /**
-   * Copies ranges of the shared memory buffer into guest memory from the accessing thread and
-   * waits for it, through a readback buffer, or only waits with zero copy. Called one copy at a
-   * time by resolve_read_watch_.
-   */
-  bool CopyResolveOutputToGuest(std::span<const PhysicalRange> ranges);
+  /** Copies through a readback buffer with a command buffer and a fence of its own. */
+  bool CopyResolveOutputToGuest(std::span<const PhysicalRange> ranges) override;
   void DestroyResolveFaultCopy();
   /**
    * Makes GPU output that lands in guest memory reach it as the await says, and before the next
@@ -967,18 +960,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkDeviceMemory resolve_downscale_buffer_memory_ = VK_NULL_HANDLE;
   u32 resolve_downscale_buffer_size_ = 0;
 
-  /** Forwards read watch accesses to resolve_read_watch_. */
-  class ResolveReadListener final : public IPhysicalReadListener {
-   public:
-    void OnPhysicalRead(PhysicalRange range, PhysicalReadAccess access) override {
-      watch->OnAccess(range, access);
-    }
-    ResolveReadWatch* watch = nullptr;
-  };
-  /** Output of on_access resolves, created by the first one. */
-  std::unique_ptr<ResolveReadWatch> resolve_read_watch_;
-  ResolveReadListener resolve_read_listener_;
-  ScopeGuard resolve_read_listener_guard_;
   /** Used by CopyResolveOutputToGuest only. */
   VkCommandPool resolve_fault_command_pool_ = VK_NULL_HANDLE;
   VkCommandBuffer resolve_fault_command_buffer_ = VK_NULL_HANDLE;

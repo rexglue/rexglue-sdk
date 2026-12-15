@@ -1727,6 +1727,8 @@ bool D3D12CommandProcessor::SetupContext() {
 void D3D12CommandProcessor::ShutdownContext() {
   window_title_state_.store(0, std::memory_order_release);
   AwaitAllQueueOperationsCompletion();
+  ShutdownResolveReadWatch();
+  resolve_access_readback_.Shutdown();
   InvalidateAllVertexBufferResidency();
   ShutdownVizQueryResources();
   ShutdownOcclusionQueryResources();
@@ -2002,6 +2004,9 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
   REX_PROFILE_SCOPE("gpu");
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
+  if (resolve_read_watch_) {
+    resolve_read_watch_->NoteFrame();
+  }
 
   if (!graphics_system_)
     return;
@@ -3271,6 +3276,7 @@ void D3D12CommandProcessor::FlushDeferredMemexportBeforeGuestRead(
 }
 
 void D3D12CommandProcessor::OnGuestSync(readback::GuestSync sync) {
+  SubmitResolveOutput();
   if (memexport_deferred_.ShouldFlush(sync)) {
     FlushDeferredMemexportReadback();
   }
@@ -3286,6 +3292,11 @@ void D3D12CommandProcessor::OnGuestSync(readback::GuestSync sync) {
       CheckSubmissionFence(GetGpuSubmissionOfRecordedWork());
     }
   }
+}
+
+void D3D12CommandProcessor::SubmitBeforeGuestWrite() {
+  // Before the guest can learn the GPU got past a resolve, so an access can copy its output.
+  SubmitResolveOutput();
 }
 
 void D3D12CommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 attempt) {
@@ -3323,6 +3334,15 @@ void D3D12CommandProcessor::NoteZeroCopyGuestWrite(u32 address, u32 length) {
 }
 
 bool D3D12CommandProcessor::IssueCopy() {
+  const bool result = IssueResolve();
+  // A destination the CPU read recently is submitted now, outside the debug marker.
+  if (resolve_read_watch_ && resolve_read_watch_->TakeSubmitRequest()) {
+    SubmitResolveOutput();
+  }
+  return result;
+}
+
+bool D3D12CommandProcessor::IssueResolve() {
   REX_PROFILE_SCOPE("gpu");
   ReadbackResolveMode readback_mode =
       GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
@@ -3357,10 +3377,69 @@ bool D3D12CommandProcessor::IssueCopy() {
     }
     return true;
   }
+  if (readback_mode == ReadbackResolveMode::kOnAccess && write_watch_.GetReadWatch()) {
+    return IssueCopyOnAccessPath();
+  }
   if (shared_memory_->IsZeroCopy()) {
     return IssueCopyZeroCopyPath(readback_mode);
   }
   return IssueCopyReadbackResolvePath();
+}
+
+bool D3D12CommandProcessor::IssueCopyOnAccessPath() {
+  u32 written_address, written_length;
+  if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
+                                     written_address, written_length)) {
+    return false;
+  }
+  if (!written_length || !GetPhysicalForWrite(physical_memory_, written_address, written_length)) {
+    return true;
+  }
+  // A scaled resolve reaches the shared memory buffer through its downscale, in whole 1x tiles.
+  u32 copied_length = written_length;
+  if (texture_cache_->IsDrawResolutionScaled()) {
+    if (RecordResolveDownscale(written_address, written_length, copied_length)) {
+      if (!MirrorResolveDownscale(written_address, copied_length)) {
+        copied_length = 0;
+      }
+      EndResolveDownscale();
+    } else {
+      copied_length = 0;
+    }
+  }
+  if (shared_memory_->IsZeroCopy()) {
+    if (copied_length) {
+      NoteZeroCopyGuestWrite(written_address, copied_length);
+    }
+    AwaitZeroCopyOutput(zero_copy::GetResolveAwait(ReadbackResolveMode::kOnAccess));
+  }
+  NoteResolveForAccess(written_address, copied_length ? copied_length : written_length,
+                       submission_current_, copied_length != 0);
+  return true;
+}
+
+void D3D12CommandProcessor::SubmitResolveOutput() {
+  if (resolve_read_watch_ && resolve_read_watch_->HasUnsubmittedOutput() && submission_open_) {
+    EndSubmission(false);
+  }
+}
+
+bool D3D12CommandProcessor::CopyResolveOutputToGuest(std::span<const PhysicalRange> ranges) {
+  if (ranges.empty()) {
+    return false;
+  }
+  const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
+  // With zero copy the resolve wrote guest memory itself, so the copy only waits for it.
+  if (shared_memory_->IsZeroCopy()) {
+    return resolve_access_readback_.AwaitQueue(provider.GetDevice(), provider.GetDirectQueue());
+  }
+  return resolve_access_readback_.Copy(
+      provider.GetDevice(), provider.GetDirectQueue(), shared_memory_->GetBuffer(), ranges,
+      provider.GetHeapFlagCreateNotZeroed(), AlignReadbackBufferSize, [this](PhysicalRange range) {
+        // Through the raw physical view, which no watch protects.
+        return GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(), range.address,
+                                       range.length);
+      });
 }
 
 bool D3D12CommandProcessor::IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode) {
@@ -4043,7 +4122,9 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
       command_allocator_writable_last_ = nullptr;
     }
 
-    direct_queue->Signal(submission_fence_, submission_current_++);
+    direct_queue->Signal(submission_fence_, submission_current_);
+    OnResolveOutputSubmitted(submission_current_);
+    ++submission_current_;
 
     submission_open_ = false;
 
