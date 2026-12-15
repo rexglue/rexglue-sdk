@@ -2572,17 +2572,20 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           : xenos::MSAASamples::k1X;
   UpdateSamplePositions(sample_positions_msaa);
 
+  // The vertices and the scissor are at window offset 0 with the offset in the EDRAM bases.
+  const i32 window_offset_tiles = render_target_cache_->GetLastUpdateWindowOffsetTiles();
+
   draw_state::HostViewport viewport_info;
   if (host_viewport_cache_.Get(
           GetXenosSettings(), regs, draw_resolution_scale_x, draw_resolution_scale_y, true,
           D3D12_VIEWPORT_BOUNDS_MAX, D3D12_VIEWPORT_BOUNDS_MAX, false, normalized_depth_control,
           convert_z_to_float24, host_render_targets_used, ps_writes_depth, viewport_info,
-          sample_positions_msaa, PipelineCache::GetDrawClippingHost())) {
+          sample_positions_msaa, PipelineCache::GetDrawClippingHost(), window_offset_tiles != 0)) {
     REX_PERF_INC("host_viewport_recomputed");
   }
 
   draw_state::Scissor scissor;
-  draw_state::GetScissor(regs, scissor);
+  draw_state::GetScissor(regs, scissor, true, window_offset_tiles != 0);
   scissor.offset[0] *= draw_resolution_scale_x;
   scissor.offset[1] *= draw_resolution_scale_y;
   scissor.extent[0] *= draw_resolution_scale_x;
@@ -2591,10 +2594,10 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   UpdateFixedFunctionState(viewport_info, scissor, primitive_polygonal, normalized_depth_control,
                            normalized_color_mask, bound_depth_and_color_render_target_bits);
 
-  UpdateSystemConstantValues(memexport_used, primitive_polygonal,
-                             primitive_processing_result.line_loop_closing_index,
-                             primitive_processing_result.host_shader_index_endian, viewport_info,
-                             used_texture_mask, normalized_depth_control, normalized_color_mask);
+  UpdateSystemConstantValues(
+      memexport_used, primitive_polygonal, primitive_processing_result.line_loop_closing_index,
+      primitive_processing_result.host_shader_index_endian, viewport_info, used_texture_mask,
+      normalized_depth_control, normalized_color_mask, window_offset_tiles);
 
   if (!UpdateBindings(vertex_shader, pixel_shader, root_signature, memexport_used)) {
     return false;
@@ -4316,7 +4319,7 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
     bool shared_memory_is_uav, bool primitive_polygonal, u32 line_loop_closing_index,
     xenos::Endian index_endian, const draw_state::HostViewport& viewport_info,
     u32 used_texture_mask, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    u32 normalized_color_mask) {
+    u32 normalized_color_mask, i32 window_offset_tiles) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = *register_file_;
@@ -4497,6 +4500,18 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
     system_constants_.ndc_offset[i] = viewport_info.ndc_offset[i];
   }
 
+  // The window offset the EDRAM bases carry, for PsParamGen.
+  f32 param_gen_window_offset[2] = {};
+  if (window_offset_tiles) {
+    auto pa_sc_window_offset = regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>();
+    param_gen_window_offset[0] = static_cast<f32>(pa_sc_window_offset.window_x_offset);
+    param_gen_window_offset[1] = static_cast<f32>(pa_sc_window_offset.window_y_offset);
+  }
+  for (u32 i = 0; i < 2; ++i) {
+    dirty |= system_constants_.param_gen_window_offset[i] != param_gen_window_offset[i];
+    system_constants_.param_gen_window_offset[i] = param_gen_window_offset[i];
+  }
+
   if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
     draw_state::PointSizeConstants point_size =
         draw_state::GetPointSizeConstants(regs, GetXenosSettings().point_size_by_export_mode.Get());
@@ -4620,7 +4635,11 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
       dirty |= system_constants_.edram_rt_keep_mask[i][1] != rt_keep_masks[i][1];
       system_constants_.edram_rt_keep_mask[i][1] = rt_keep_masks[i][1];
       if (rt_keep_masks[i][0] != UINT32_MAX || rt_keep_masks[i][1] != UINT32_MAX) {
-        u32 rt_base_dwords_scaled = color_info.color_base * edram_tile_dwords_scaled;
+        u32 rt_base_dwords_scaled =
+            draw_state::AddWindowOffsetToEDRAMBase(
+                color_info.color_base, window_offset_tiles,
+                xenos::IsColorRenderTargetFormat64bpp(color_info.color_format)) *
+            edram_tile_dwords_scaled;
         dirty |= system_constants_.edram_rt_base_dwords_scaled[i] != rt_base_dwords_scaled;
         system_constants_.edram_rt_base_dwords_scaled[i] = rt_base_dwords_scaled;
         u32 format_flags = RenderTargetCache::AddPSIColorFormatFlags(color_info.color_format);
@@ -4638,7 +4657,9 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
   }
 
   if (edram_rov_used) {
-    u32 depth_base_dwords_scaled = rb_depth_info.depth_base * edram_tile_dwords_scaled;
+    u32 depth_base_dwords_scaled = draw_state::AddWindowOffsetToEDRAMBase(
+                                       rb_depth_info.depth_base, window_offset_tiles, false) *
+                                   edram_tile_dwords_scaled;
     dirty |= system_constants_.edram_depth_base_dwords_scaled != depth_base_dwords_scaled;
     system_constants_.edram_depth_base_dwords_scaled = depth_base_dwords_scaled;
 

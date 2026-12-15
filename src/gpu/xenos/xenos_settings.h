@@ -235,7 +235,7 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, window_offset_in_edram_base, false,
               "Put whole tile negative window offsets, which predicated tiling sets for each "
               "tile, in the render target EDRAM bases and draw at window offset 0, so every tile "
-              "rasterizes like a full surface pass. Vulkan only",
+              "rasterizes like a full surface pass",
               kRequiresRestart);
   REX_SETTING(bool, aliased_depth_read_only, false,
               "Keep the depth render target bound read-only, instead of dropping it, for draws "

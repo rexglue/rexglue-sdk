@@ -104,6 +104,7 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.interlock_fixed_point_blend = xenos_settings.interlock_fixed_point_blend.Get();
   options.host_render_target_exact_unorm = xenos_settings.host_render_target_exact_unorm.Get();
   options.interlock_zpd_counter = command_processor_.IsZpdInterlockCounterUsed();
+  options.window_offset_in_edram_base = render_target_cache_.IsWindowOffsetInEDRAMBase();
   return options;
 }
 
