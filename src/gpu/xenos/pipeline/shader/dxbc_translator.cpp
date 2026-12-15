@@ -551,9 +551,19 @@ void DXBCShaderTranslator::StartPixelShader() {
     u32 param_gen_temp =
         uses_register_dynamic_addressing ? PushSystemTemp() : param_gen_interpolator;
     in_position_used_ |= 0b0011;
-    a_.OpRoundNI(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_));
     u32 resolution_scaled_axes = static_cast<u32>(draw_resolution_scale_x_ > 1) |
                                  (static_cast<u32>(draw_resolution_scale_y_ > 1) << 1);
+    // A memory exporting shader gets the guest pixel's position, as each of its host pixels exports
+    // for it. Others keep the host pixel's place within the guest pixel.
+    if (resolution_scaled_axes && GetCurrentShader().GetMemExportEMWritten()) {
+      a_.OpDiv(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_),
+               dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
+                             static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
+      a_.OpRoundNI(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::R(param_gen_temp));
+      resolution_scaled_axes = 0;
+    } else {
+      a_.OpRoundNI(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_));
+    }
     if (resolution_scaled_axes) {
       a_.OpMul(dxbc::Dest::R(param_gen_temp, resolution_scaled_axes), dxbc::Src::R(param_gen_temp),
                dxbc::Src::LF(1.0f / static_cast<f32>(draw_resolution_scale_x_),
