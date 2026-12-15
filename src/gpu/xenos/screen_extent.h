@@ -102,15 +102,14 @@ inline ScreenExtentReport GetScreenExtentBoxReport(const ScreenExtentBox& drawn_
 /** What was drawn since the last SCREEN_EXT_INIT. */
 class ScreenExtentTracker {
  public:
-  /** Vertices that may be processed on the CPU for one report. */
-  static constexpr u32 kMaxVertices = 16384;
+  /** Vertex shader instructions that may run on the CPU for the reports of one frame. */
+  static constexpr u32 kMaxInstructions = 65536;
 
   void OnInit() {
     drawn_ = false;
     bounded_ = true;
     measuring_ = true;
     box_ = {};
-    vertices_left_ = kMaxVertices;
   }
   /** A draw anywhere. */
   void OnDraw() {
@@ -124,12 +123,13 @@ class ScreenExtentTracker {
   }
   /** Draws between a report and the next SCREEN_EXT_INIT are not worth measuring. */
   void OnReport() { measuring_ = false; }
+  void OnSwap() { instructions_left_ = kMaxInstructions; }
 
   bool IsDrawn() const { return drawn_; }
   /** Whether the box of a draw can still make the report smaller. */
   bool IsMeasuring() const { return measuring_ && bounded_; }
-  /** The vertices left to process on the CPU until the next SCREEN_EXT_INIT. */
-  u32& vertices_left() { return vertices_left_; }
+  /** The vertex shader instructions left to run on the CPU until the next swap. */
+  u32& GetInstructionsLeft() { return instructions_left_; }
 
   /**
    * With init_empty off, the legacy report whatever was drawn. With draw_bounds, the box of the
@@ -155,7 +155,7 @@ class ScreenExtentTracker {
   bool bounded_ = false;
   bool measuring_ = false;
   ScreenExtentBox box_;
-  u32 vertices_left_ = 0;
+  u32 instructions_left_ = kMaxInstructions;
 };
 
 }  // namespace rex::gpu

@@ -1173,6 +1173,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   reader->AdvanceRead((count - 4) * sizeof(u32));
 
   IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
+  screen_extent_.OnSwap();
   if (graphics_system_) {
     graphics_system_->NotifySwap();
   }
@@ -1576,7 +1577,7 @@ void CommandProcessor::NoteScreenExtentDraw() {
   }
   screen_extent_.OnDraw(screen_extent_estimator_->Estimate(
       vertex_shader, GetXenosSettings().point_size_by_export_mode.Get(),
-      screen_extent_.vertices_left()));
+      screen_extent_.GetInstructionsLeft()));
 }
 
 bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,

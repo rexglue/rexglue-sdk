@@ -155,11 +155,15 @@ class ExtentDraw {
   }
 
   ScreenExtentBox Estimate(bool shader_known = true) {
-    return estimator_.Estimate(shader_known ? &shader_ : nullptr, false, vertices_left_);
+    return estimator_.Estimate(shader_known ? &shader_ : nullptr, false, instructions_left);
   }
   ScreenExtentReport Report() { return GetScreenExtentBoxReport(Estimate()); }
 
-  u32 vertices_left_ = ScreenExtentTracker::kMaxVertices;
+  void SetVerticesLeft(u32 vertices) { instructions_left = vertices * GetVertexCost(); }
+  u32 GetVerticesLeft() const { return instructions_left / GetVertexCost(); }
+  u32 GetVertexCost() const { return rex::gpu::ScreenExtentEstimator::GetVertexCost(shader_); }
+
+  u32 instructions_left = ScreenExtentTracker::kMaxInstructions;
 
  private:
   std::unique_ptr<xenos::RegisterFile> registers_;
@@ -220,12 +224,15 @@ REX_TEST_CASE("Screen extent tracker reports the bounds of the draws", "[gpu][ex
   CHECK_FALSE(tracker.IsMeasuring());
   CHECK(tracker.Report(false, true) == rex::gpu::kScreenExtentDrawnReport);
   tracker.OnInit();
-  tracker.vertices_left() -= 5;
+  tracker.GetInstructionsLeft() -= 5;
   tracker.OnReport();
   CHECK_FALSE(tracker.IsMeasuring());
   tracker.OnInit();
   CHECK(tracker.IsMeasuring());
-  CHECK(tracker.vertices_left() == ScreenExtentTracker::kMaxVertices);
+  // The instructions are for all reports of a frame.
+  CHECK(tracker.GetInstructionsLeft() == ScreenExtentTracker::kMaxInstructions - 5);
+  tracker.OnSwap();
+  CHECK(tracker.GetInstructionsLeft() == ScreenExtentTracker::kMaxInstructions);
 }
 
 REX_TEST_CASE("Draw bounds come from the vertices", "[gpu][extent]") {
@@ -234,10 +241,18 @@ REX_TEST_CASE("Draw bounds come from the vertices", "[gpu][extent]") {
                     AtPixel(40, 200, 0.75f, 0.5f), AtPixel(600, 400)});
   draw.SetDraw(kTriangles, 3);
   CHECK(draw.Report() == ScreenExtentReport{2, 13, 3, 25, 512, 1536});
-  CHECK(draw.vertices_left_ == ScreenExtentTracker::kMaxVertices - 3);
+  CHECK(draw.GetVertexCost() >= 3);
+  CHECK(draw.instructions_left == ScreenExtentTracker::kMaxInstructions - 3 * draw.GetVertexCost());
   // Only the vertices the indices name.
   draw.SetIndexedDraw(kTriangles, {1, 2, 3});
   CHECK(draw.Report() == ScreenExtentReport{5, 75, 3, 50, 1024, 1536});
+  // Shared vertices are processed once.
+  draw.SetVerticesLeft(3);
+  draw.SetIndexedDraw(kTriangles, {1, 2, 3, 3, 2, 1, 2, 3, 1});
+  CHECK(draw.Report() == ScreenExtentReport{5, 75, 3, 50, 1024, 1536});
+  CHECK(draw.GetVerticesLeft() == 0);
+  draw.instructions_left = ScreenExtentTracker::kMaxInstructions;
+  draw.SetIndexedDraw(kTriangles, {1, 2, 3});
   // The vertex past the index buffer is vertex 0.
   draw.SetDraw(kTriangles, 4, xenos::SourceSelect::kDMA);
   CHECK(draw.Report()[0] == 2);
@@ -339,10 +354,14 @@ REX_TEST_CASE("Draws with unknown positions are bounded by the clip volume", "[g
   CHECK(draw.Report() == viewport);
   // More vertices than are left.
   draw.SetDraw(kTriangles, 3);
-  draw.vertices_left_ = 2;
+  draw.SetVerticesLeft(2);
   CHECK(draw.Report() == viewport);
-  CHECK(draw.vertices_left_ == 2);
-  draw.vertices_left_ = ScreenExtentTracker::kMaxVertices;
+  CHECK(draw.GetVerticesLeft() == 2);
+  draw.SetIndexedDraw(kTriangles, {0, 1, 2});
+  CHECK(draw.Report() == viewport);
+  CHECK(draw.GetVerticesLeft() == 0);
+  draw.instructions_left = ScreenExtentTracker::kMaxInstructions;
+  draw.SetDraw(kTriangles, 3);
   // Vertices behind the camera or without a position.
   for (const f32 w : {-1.0f, 0.0f, std::numeric_limits<f32>::quiet_NaN()}) {
     draw.SetVertices({AtPixel(16, 16), AtPixel(32, 16), {0.0f, 0.0f, 0.0f, w}});

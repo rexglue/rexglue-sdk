@@ -17,6 +17,7 @@
 #include <optional>
 #include <utility>
 
+#include <rex/platform/perf.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
@@ -173,7 +174,7 @@ ScreenExtentBox ScreenExtentEstimator::GetDrawRegion(const xenos::RegisterFile& 
 
 ScreenExtentBox ScreenExtentEstimator::Estimate(const Shader* vertex_shader,
                                                 bool point_size_by_export_mode,
-                                                u32& vertices_left) {
+                                                u32& instructions_left) {
   const xenos::RegisterFile& regs = register_file_;
   const auto initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
   if (!initiator.num_indices) {
@@ -190,12 +191,12 @@ ScreenExtentBox ScreenExtentEstimator::Estimate(const Shader* vertex_shader,
       !ShaderInterpreter::CanInterpretShader(*vertex_shader) || tessellated ||
       (initiator.source_select != xenos::SourceSelect::kDMA &&
        initiator.source_select != xenos::SourceSelect::kAutoIndex) ||
-      initiator.num_indices > vertices_left) {
+      (initiator.source_select == xenos::SourceSelect::kAutoIndex &&
+       u64{initiator.num_indices} * GetVertexCost(*vertex_shader) > instructions_left)) {
     return region;
   }
-  vertices_left -= initiator.num_indices;
   ScreenExtentBox box;
-  if (!IncludeVertices(*vertex_shader, point_size_by_export_mode, box)) {
+  if (!IncludeVertices(*vertex_shader, point_size_by_export_mode, instructions_left, box)) {
     return region;
   }
   if (IsDepthUnknown(regs)) {
@@ -211,7 +212,8 @@ ScreenExtentBox ScreenExtentEstimator::Estimate(const Shader* vertex_shader,
 }
 
 bool ScreenExtentEstimator::IncludeVertices(const Shader& vertex_shader,
-                                            bool point_size_by_export_mode, ScreenExtentBox& box) {
+                                            bool point_size_by_export_mode, u32& instructions_left,
+                                            ScreenExtentBox& box) {
   const xenos::RegisterFile& regs = register_file_;
   const auto initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
   const auto dma_size = regs.Get<xenos::reg::VGT_DMA_SIZE>();
@@ -256,7 +258,10 @@ bool ScreenExtentEstimator::IncludeVertices(const Shader& vertex_shader,
   shader_interpreter_.SetExportSink(&sink);
   std::array<std::array<f32, 3>, 3> rectangle;
   u32 rectangle_corners = 0;
+  const u32 vertex_cost = GetVertexCost(vertex_shader);
+  [[maybe_unused]] const u32 instructions_before = instructions_left;
   bool known = true;
+  recent_vertices_.fill(UINT32_MAX);
   for (u32 i = 0; i < initiator.num_indices && known; ++i) {
     u32 vertex_index = i;
     if (indexed) {
@@ -275,6 +280,19 @@ bool ScreenExtentEstimator::IncludeVertices(const Shader& vertex_shader,
     }
     vertex_index =
         std::min(max_index, std::max(min_index, (vertex_index + index_offset) & 0xFFFFFF));
+    // The corners of a rectangle are taken together.
+    if (!rectangles) {
+      u32& recent_vertex = recent_vertices_[vertex_index % recent_vertices_.size()];
+      if (recent_vertex == vertex_index) {
+        continue;
+      }
+      recent_vertex = vertex_index;
+    }
+    if (instructions_left < vertex_cost) {
+      known = false;
+      break;
+    }
+    instructions_left -= vertex_cost;
 
     sink = {};
     shader_interpreter_.GetTempRegisters()[0] = static_cast<f32>(vertex_index);
@@ -327,6 +345,8 @@ bool ScreenExtentEstimator::IncludeVertices(const Shader& vertex_shader,
     }
   }
   shader_interpreter_.SetExportSink(nullptr);
+  REX_PERF_ADD("screen_extent_vertices",
+               static_cast<i64>((instructions_before - instructions_left) / vertex_cost));
   return known;
 }
 
