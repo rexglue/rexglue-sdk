@@ -71,11 +71,6 @@ class VulkanSettings : public SettingOwner {
               "Create the pipelines of draws without a pixel shader on the pipeline creation "
               "threads too, skipping their draws until the pipeline exists, except when the "
               "vertex shader exports to memory. Needs gpu.xenos.async_shader_compilation");
-  REX_SETTING(bool, async_await_kept_targets, false,
-              "Draws into a render target at most 160 pixels wide or not drawn in the 4 frames "
-              "before wait for their pipeline instead of being skipped while it is created, as "
-              "such a render target keeps the output past the frame. Needs "
-              "gpu.xenos.async_shader_compilation");
   REX_SETTING(bool, tessellation_wireframe, false, "Render tessellation as wireframe");
   REX_SETTING(bool, force_expand_point_sprites_in_vs, false,
               "Force point sprite expansion in the vertex shader, even when geometry shaders are "

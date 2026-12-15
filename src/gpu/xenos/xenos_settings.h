@@ -205,6 +205,11 @@ class XenosSettings : public SettingOwner {
               "With async_shader_compilation, create the pipeline of a memexport draw at the draw "
               "instead of skipping the draw until a background thread creates it, as a skipped "
               "draw loses its guest memory writes. The first such draw of each pipeline may hitch");
+  REX_SETTING(bool, async_await_kept_targets, false,
+              "Draws into a render target at most 160 pixels wide or not drawn in the 4 frames "
+              "before wait for their pipeline instead of being skipped while it is created, as "
+              "such a render target keeps the output past the frame. Needs "
+              "async_shader_compilation");
   REX_SETTING(bool, async_expedite, false,
               "When a draw that must not be skipped needs a pipeline still queued for a background "
               "thread, create that pipeline at the draw, or wait only for the thread building it, "

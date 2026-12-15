@@ -3913,7 +3913,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
 
   // A skipped draw is drawn again only in a pass drawn every frame.
   bool draw_skip_allowed = skip_allowed;
-  if (GetVulkanSettings().async_await_kept_targets.Get() &&
+  if (GetXenosSettings().async_await_kept_targets.Get() &&
       render_target_cache_->TrackLastUpdateDrawTarget(frame_current_) !=
           PendingPipelineWait::kNone) {
     draw_skip_allowed = false;

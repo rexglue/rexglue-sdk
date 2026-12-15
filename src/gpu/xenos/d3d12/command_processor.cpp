@@ -2478,12 +2478,17 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   const bool skip_allowed =
       MaySkipDrawForPendingPipeline(zpd_lifecycle_, GetXenosSettings().zpd_query_lifecycle.Get(),
                                     GetXenosSettings().zpd_await_pending_pipelines.Get());
+  // A skipped draw is drawn again only in a pass drawn every frame.
+  const bool draw_skip_allowed = !(GetXenosSettings().async_await_kept_targets.Get() &&
+                                   render_target_cache_->TrackLastUpdateDrawTarget(
+                                       frame_current_) != PendingPipelineWait::kNone) &&
+                                 skip_allowed;
   const u64 pipeline_awaits = pipeline_cache_->GetDrawPipelineAwaitCount();
   if (!pipeline_cache_->ConfigurePipeline(
           vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
           normalized_depth_control, normalized_color_mask, bound_depth_and_color_render_target_bits,
           bound_depth_and_color_render_target_formats, &pipeline_handle, &root_signature,
-          skip_allowed)) {
+          draw_skip_allowed)) {
     return false;
   }
   // A memexport draw may also await its pipeline outside a query.

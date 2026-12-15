@@ -215,10 +215,10 @@ TEST_CASE("Vertex-only async pipelines are off by default", "[gpu][async][settin
 }
 
 TEST_CASE("Draws into kept render targets are skipped by default", "[gpu][async][settings]") {
-  VulkanOwner settings;
+  XenosOwner settings;
   CHECK_FALSE(settings.async_await_kept_targets.Get());
-  REQUIRE(REX_SETTINGS().SetText("gpu.vulkan.async_await_kept_targets", "true"));
+  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.async_await_kept_targets", "true"));
   CHECK(settings.async_await_kept_targets.Get());
-  CHECK(REX_SETTINGS().Reset("gpu.vulkan.async_await_kept_targets"));
+  CHECK(REX_SETTINGS().Reset("gpu.xenos.async_await_kept_targets"));
   CHECK_FALSE(settings.async_await_kept_targets.Get());
 }
