@@ -121,7 +121,7 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, zpd_interlock_counter, false,
               "On the interlock render target path, count occlusion query samples that pass the "
               "depth and stencil test in the pixel shader instead of with host occlusion queries, "
-              "which count samples whatever the test. Vulkan only",
+              "which count samples whatever the test",
               kRequiresRestart);
   REX_SETTING(bool, viz_predication, false,
               "Measure visibility query surveys with host occlusion queries and skip the draws "

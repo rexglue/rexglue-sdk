@@ -34,6 +34,7 @@
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/shared_memory.h"
 #include "gpu/xenos/d3d12/texture_cache.h"
+#include "gpu/xenos/d3d12/zpd_counter_buffer.h"
 #include "gpu/xenos/pipeline/shader/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/xenos/register.h>
@@ -49,6 +50,7 @@
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
+#include "gpu/xenos/zpd_interlock_counter.h"
 #include "gpu/xenos/zpd_query_lifecycle.h"
 
 namespace rex::gpu::d3d12 {
@@ -67,6 +69,8 @@ class D3D12CommandProcessor : public CommandProcessor {
                                bool blocking) override;
 
   const D3D12Settings& GetD3D12Settings() const;
+  /** Whether ROV draws count occlusion samples in the shader counter buffer. */
+  bool IsZpdInterlockCounterUsed() const { return zpd_counter_buffer_.IsCreated(); }
 
   gpu::d3d12::D3D12Provider& GetD3D12Provider() const {
     return *static_cast<gpu::d3d12::D3D12Provider*>(graphics_system_->GetProvider());
@@ -167,6 +171,9 @@ class D3D12CommandProcessor : public CommandProcessor {
 
     kGammaRampTableSRV,
     kGammaRampPWLSRV,
+
+    /** Null unless IsZpdInterlockCounterUsed. */
+    kZpdCounterRawUAV,
 
     /**
      * SRVs from here are accessible to shaders through an unbounded range. Descriptors of other
@@ -509,6 +516,22 @@ class D3D12CommandProcessor : public CommandProcessor {
   /** Reads the timestamps of the submissions after first_submission up to last_submission. */
   void CollectGPUTimestamps(u64 first_submission, u64 last_submission);
 #endif
+  /** Bytes of the occlusion query readback buffer. */
+  u32 GetOcclusionQueryReadbackSize() const {
+    return (IsZpdInterlockCounterUsed() ? zpd_interlock_counter::kReadbackSlotBytes
+                                        : static_cast<u32>(sizeof(u64))) *
+           kMaxOcclusionQueries;
+  }
+  /**
+   * Begins a host occlusion query: the query of the heap, or with the interlock counter, the
+   * cleared counter slot that the following draws add to.
+   */
+  void BeginZpdHostQuery(u32 host_index);
+  /** Ends a host occlusion query, with copy copying its result back. */
+  void EndZpdHostQuery(u32 host_index, bool copy);
+  /** The samples of a host occlusion query copied back, after its submission completed. */
+  u64 GetZpdHostQueryResult(u32 host_index) const;
+  void TransitionZpdCounterBuffer(D3D12_RESOURCE_STATES state);
   bool BeginGuestOcclusionQuery(u32 sample_count_address);
   bool EndGuestOcclusionQuery(xenos::DepthSampleCounts* sample_counts);
   void DisableHostOcclusionQueries();
@@ -755,13 +778,17 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   Microsoft::WRL::ComPtr<ID3D12QueryHeap> occlusion_query_heap_;
   Microsoft::WRL::ComPtr<ID3D12Resource> occlusion_query_readback_;
-  u64* occlusion_query_readback_mapping_ = nullptr;
+  const void* occlusion_query_readback_mapping_ = nullptr;
   bool occlusion_query_resources_available_ = false;
   struct ActiveOcclusionQuery {
     u32 sample_count_address = 0;
     u32 host_index = UINT32_MAX;
     bool valid = false;
   } active_occlusion_query_;
+  // With gpu.xenos.zpd_interlock_counter on the ROV path, the zpd_interlock_counter slots.
+  ZpdCounterBuffer zpd_counter_buffer_;
+  // The slot the draws add to now, zpd_interlock_counter::kNoSlot for none.
+  u32 zpd_counter_slot_ = zpd_interlock_counter::kNoSlot;
   ZpdQueryLifecycle zpd_lifecycle_;
   ZpdQuerySlots zpd_query_slots_;
   ZpdReportRetires zpd_report_retires_;

@@ -160,20 +160,11 @@ class D3D12CommandProcessor::ZpdHost {
     if (!cp_.AcquireHostOcclusionQuery(host_index)) {
       return false;
     }
-    cp_.deferred_command_list_.D3DBeginQuery(cp_.occlusion_query_heap_.Get(),
-                                             D3D12_QUERY_TYPE_OCCLUSION, host_index);
+    cp_.BeginZpdHostQuery(host_index);
     return true;
   }
 
-  void EndSegment(u32 host_index, bool keep) {
-    cp_.deferred_command_list_.D3DEndQuery(cp_.occlusion_query_heap_.Get(),
-                                           D3D12_QUERY_TYPE_OCCLUSION, host_index);
-    if (keep) {
-      cp_.deferred_command_list_.D3DResolveQueryData(
-          cp_.occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, host_index, 1,
-          cp_.occlusion_query_readback_.Get(), sizeof(u64) * host_index);
-    }
-  }
+  void EndSegment(u32 host_index, bool keep) { cp_.EndZpdHostQuery(host_index, keep); }
 
   bool Resolve(std::span<const u32> host_indices, u64& host_samples) {
     if (!cp_.EndSubmission(false)) {
@@ -186,7 +177,7 @@ class D3D12CommandProcessor::ZpdHost {
     }
     host_samples = 0;
     for (u32 host_index : host_indices) {
-      host_samples += std::min(cp_.occlusion_query_readback_mapping_[host_index], ~host_samples);
+      host_samples += std::min(cp_.GetZpdHostQueryResult(host_index), ~host_samples);
     }
     return true;
   }
@@ -503,7 +494,7 @@ ID3D12RootSignature* D3D12CommandProcessor::GetRootSignature(const DXBCShader* v
     parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
   }
 
-  D3D12_DESCRIPTOR_RANGE shared_memory_and_edram_ranges[3];
+  D3D12_DESCRIPTOR_RANGE shared_memory_and_edram_ranges[4];
   {
     auto& parameter = parameters[kRootParameterBindfulSharedMemoryAndEDRAM];
     parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -531,6 +522,15 @@ ID3D12RootSignature* D3D12CommandProcessor::GetRootSignature(const DXBCShader* v
           static_cast<UINT>(DXBCShaderTranslator::UAVRegister::kEDRAM);
       shared_memory_and_edram_ranges[2].RegisterSpace = 0;
       shared_memory_and_edram_ranges[2].OffsetInDescriptorsFromTableStart = 2;
+    }
+    if (IsZpdInterlockCounterUsed()) {
+      ++parameter.DescriptorTable.NumDescriptorRanges;
+      shared_memory_and_edram_ranges[3].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+      shared_memory_and_edram_ranges[3].NumDescriptors = 1;
+      shared_memory_and_edram_ranges[3].BaseShaderRegister =
+          static_cast<UINT>(DXBCShaderTranslator::UAVRegister::kZpdCounter);
+      shared_memory_and_edram_ranges[3].RegisterSpace = 0;
+      shared_memory_and_edram_ranges[3].OffsetInDescriptorsFromTableStart = 3;
     }
   }
 
@@ -1069,6 +1069,16 @@ bool D3D12CommandProcessor::SetupContext() {
   if (!render_target_cache_->Initialize()) {
     REXGPU_FAIL(false, "Failed to initialize the render target cache");
   }
+  // The ROV draws count occlusion samples in their own counter slots.
+  if (render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock &&
+      GetXenosSettings().zpd_interlock_counter.Get() &&
+      !zpd_counter_buffer_.Create(device, provider.GetHeapFlagCreateNotZeroed(),
+                                  kMaxOcclusionQueries)) {
+    REXGPU_WARN(
+        "D3D12CommandProcessor: Failed to create the interlock occlusion sample counter buffer, "
+        "counting with host occlusion queries");
+  }
+  zpd_counter_slot_ = zpd_interlock_counter::kNoSlot;
   // Rasterizer ordered views compute coverage and depth in the shader instead.
   xenos_sample_positions_used_ = false;
   if (GetD3D12Settings().sample_positions.Get() &&
@@ -1231,7 +1241,7 @@ bool D3D12CommandProcessor::SetupContext() {
       root_bindless_sampler_range.RegisterSpace = 0;
       root_bindless_sampler_range.OffsetInDescriptorsFromTableStart = 0;
     }
-    D3D12_DESCRIPTOR_RANGE root_bindless_view_ranges[4];
+    D3D12_DESCRIPTOR_RANGE root_bindless_view_ranges[5];
     {
       auto& parameter = root_parameters_bindless[kRootParameterBindlessViewHeap];
       parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -1248,6 +1258,18 @@ bool D3D12CommandProcessor::SetupContext() {
         range.RegisterSpace = 0;
         range.OffsetInDescriptorsFromTableStart =
             static_cast<UINT>(SystemBindlessView::kEDRAMR32UintUAV);
+      }
+      if (IsZpdInterlockCounterUsed()) {
+        REX_ASSERT(parameter.DescriptorTable.NumDescriptorRanges <
+                   rex::CountOf(root_bindless_view_ranges));
+        auto& range = root_bindless_view_ranges[parameter.DescriptorTable.NumDescriptorRanges++];
+        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        range.NumDescriptors = 1;
+        range.BaseShaderRegister =
+            static_cast<UINT>(DXBCShaderTranslator::UAVRegister::kZpdCounter);
+        range.RegisterSpace = 0;
+        range.OffsetInDescriptorsFromTableStart =
+            static_cast<UINT>(SystemBindlessView::kZpdCounterRawUAV);
       }
       // Nvidia Fermi forbids overlapping UAV and SRV ranges, so textures follow static ones.
       {
@@ -1711,6 +1733,11 @@ bool D3D12CommandProcessor::SetupContext() {
     WriteGammaRampSRV(true, provider.OffsetViewDescriptor(
                                 view_bindless_heap_cpu_start_,
                                 std::to_underlying(SystemBindlessView::kGammaRampPWLSRV)));
+    gpu::d3d12::objects::CreateBufferRawUAV(
+        device,
+        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
+                                      std::to_underlying(SystemBindlessView::kZpdCounterRawUAV)),
+        zpd_counter_buffer_.Get(), zpd_counter_buffer_.GetSize());
   }
 
   occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
@@ -1720,6 +1747,7 @@ bool D3D12CommandProcessor::SetupContext() {
 #endif
 
   std::memset(&system_constants_, 0, sizeof(system_constants_));
+  system_constants_.zpd_counter_index = zpd_interlock_counter::kNoSlot;
 
   return true;
 }
@@ -1836,6 +1864,9 @@ void D3D12CommandProcessor::ShutdownContext() {
     view_bindful_heap_pool_.reset();
   }
   constant_buffer_pool_.reset();
+
+  zpd_counter_buffer_.Release();
+  zpd_counter_slot_ = zpd_interlock_counter::kNoSlot;
 
   render_target_cache_.reset();
 
@@ -2742,6 +2773,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                                                vertex_shader->GetUcodeDataHash(),
                                                pixel_shader ? pixel_shader->GetUcodeDataHash() : 0)
                           .c_str());
+  }
+  if (IsZpdInterlockCounterUsed()) {
+    TransitionZpdCounterBuffer(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   }
   if (primitive_processing_result.index_buffer_type ==
       PrimitiveProcessor::ProcessedIndexBufferType::kNone) {
@@ -4074,8 +4108,7 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
     }
 
     if (active_occlusion_query_.valid && occlusion_query_heap_) {
-      deferred_command_list_.D3DEndQuery(occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION,
-                                         active_occlusion_query_.host_index);
+      EndZpdHostQuery(active_occlusion_query_.host_index, false);
       active_occlusion_query_ = {};
     }
 
@@ -4556,6 +4589,9 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
       rb_colorcontrol.alpha_to_mask_enable ? (rb_colorcontrol.value >> 24) | (1 << 8) : 0;
   dirty |= system_constants_.alpha_to_mask != alpha_to_mask;
   system_constants_.alpha_to_mask = alpha_to_mask;
+
+  dirty |= system_constants_.zpd_counter_index != zpd_counter_slot_;
+  system_constants_.zpd_counter_index = zpd_counter_slot_;
 
   u32 edram_tile_dwords_scaled = xenos::kEDRAMTileWidthSamples * xenos::kEDRAMTileHeightSamples *
                                  (draw_resolution_scale_x * draw_resolution_scale_y);
@@ -5144,6 +5180,10 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
       // 2 more for the EDRAM UAV in both tables.
       view_count_full_update += 2;
     }
+    if (IsZpdInterlockCounterUsed()) {
+      // 2 more for the occlusion counter UAV in both tables.
+      view_count_full_update += 2;
+    }
     D3D12_CPU_DESCRIPTOR_HANDLE view_cpu_handle;
     D3D12_GPU_DESCRIPTOR_HANDLE view_gpu_handle;
     u32 descriptor_size_view = provider.GetViewDescriptorSize();
@@ -5190,6 +5230,12 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
         view_cpu_handle.ptr += descriptor_size_view;
         view_gpu_handle.ptr += descriptor_size_view;
       }
+      if (IsZpdInterlockCounterUsed()) {
+        gpu::d3d12::objects::CreateBufferRawUAV(device, view_cpu_handle, zpd_counter_buffer_.Get(),
+                                                zpd_counter_buffer_.GetSize());
+        view_cpu_handle.ptr += descriptor_size_view;
+        view_gpu_handle.ptr += descriptor_size_view;
+      }
       gpu_handle_shared_memory_uav_and_edram_ = view_gpu_handle;
       gpu::d3d12::objects::CreateBufferRawSRV(device, view_cpu_handle, nullptr, 0);
       view_cpu_handle.ptr += descriptor_size_view;
@@ -5199,6 +5245,12 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
       view_gpu_handle.ptr += descriptor_size_view;
       if (edram_rov_used) {
         render_target_cache_->WriteEDRAMUintPow2UAVDescriptor(view_cpu_handle, 2);
+        view_cpu_handle.ptr += descriptor_size_view;
+        view_gpu_handle.ptr += descriptor_size_view;
+      }
+      if (IsZpdInterlockCounterUsed()) {
+        gpu::d3d12::objects::CreateBufferRawUAV(device, view_cpu_handle, zpd_counter_buffer_.Get(),
+                                                zpd_counter_buffer_.GetSize());
         view_cpu_handle.ptr += descriptor_size_view;
         view_gpu_handle.ptr += descriptor_size_view;
       }
@@ -5548,7 +5600,7 @@ bool D3D12CommandProcessor::InitializeOcclusionQueryResources() {
   }
 
   D3D12_RESOURCE_DESC buffer_desc;
-  gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, sizeof(u64) * kMaxOcclusionQueries,
+  gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, GetOcclusionQueryReadbackSize(),
                                               D3D12_RESOURCE_FLAG_NONE);
   if (FAILED(device->CreateCommittedResource(&gpu::d3d12::objects::kHeapPropertiesReadback,
                                              GetD3D12Provider().GetHeapFlagCreateNotZeroed(),
@@ -5561,7 +5613,7 @@ bool D3D12CommandProcessor::InitializeOcclusionQueryResources() {
     return false;
   }
 
-  D3D12_RANGE read_range = {0, sizeof(u64) * kMaxOcclusionQueries};
+  D3D12_RANGE read_range = {0, GetOcclusionQueryReadbackSize()};
   void* mapping = nullptr;
   if (FAILED(occlusion_query_readback_->Map(0, &read_range, &mapping))) {
     REXGPU_WARN(
@@ -5572,7 +5624,7 @@ bool D3D12CommandProcessor::InitializeOcclusionQueryResources() {
     return false;
   }
 
-  occlusion_query_readback_mapping_ = reinterpret_cast<u64*>(mapping);
+  occlusion_query_readback_mapping_ = mapping;
   occlusion_query_resources_available_ = true;
   return true;
 }
@@ -5679,8 +5731,7 @@ void D3D12CommandProcessor::DisableHostOcclusionQueries() {
     // Clear before EndSubmission so its safety net does not issue a second EndQuery.
     active_occlusion_query_ = {};
     if (BeginSubmission(true)) {
-      deferred_command_list_.D3DEndQuery(occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION,
-                                         host_index);
+      EndZpdHostQuery(host_index, false);
       EndSubmission(false);
     }
   } else {
@@ -5688,6 +5739,52 @@ void D3D12CommandProcessor::DisableHostOcclusionQueries() {
   }
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
+}
+
+void D3D12CommandProcessor::TransitionZpdCounterBuffer(D3D12_RESOURCE_STATES state) {
+  PushTransitionBarrier(zpd_counter_buffer_.Get(), zpd_counter_buffer_.SetState(state), state);
+}
+
+void D3D12CommandProcessor::BeginZpdHostQuery(u32 host_index) {
+  if (!IsZpdInterlockCounterUsed()) {
+    deferred_command_list_.D3DBeginQuery(occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION,
+                                         host_index);
+    return;
+  }
+  // After the shader adds and readback copies of the slot's earlier use.
+  TransitionZpdCounterBuffer(D3D12_RESOURCE_STATE_COPY_DEST);
+  SubmitBarriers();
+  zpd_counter_buffer_.Clear(
+      host_index, [this](auto... args) { deferred_command_list_.D3DCopyBufferRegion(args...); });
+  zpd_counter_slot_ = host_index;
+}
+
+void D3D12CommandProcessor::EndZpdHostQuery(u32 host_index, bool copy) {
+  if (!IsZpdInterlockCounterUsed()) {
+    deferred_command_list_.D3DEndQuery(occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION,
+                                       host_index);
+    if (copy) {
+      deferred_command_list_.D3DResolveQueryData(
+          occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, host_index, 1,
+          occlusion_query_readback_.Get(), sizeof(u64) * host_index);
+    }
+    return;
+  }
+  zpd_counter_slot_ = zpd_interlock_counter::kNoSlot;
+  if (!copy) {
+    return;
+  }
+  TransitionZpdCounterBuffer(D3D12_RESOURCE_STATE_COPY_SOURCE);
+  SubmitBarriers();
+  zpd_counter_buffer_.CopyToReadback(
+      host_index, occlusion_query_readback_.Get(),
+      [this](auto... args) { deferred_command_list_.D3DCopyBufferRegion(args...); });
+}
+
+u64 D3D12CommandProcessor::GetZpdHostQueryResult(u32 host_index) const {
+  return IsZpdInterlockCounterUsed()
+             ? ZpdCounterBuffer::GetResult(occlusion_query_readback_mapping_, host_index)
+             : static_cast<const u64*>(occlusion_query_readback_mapping_)[host_index];
 }
 
 bool D3D12CommandProcessor::BeginGuestOcclusionQuery(u32 sample_count_address) {
@@ -5709,8 +5806,7 @@ bool D3D12CommandProcessor::BeginGuestOcclusionQuery(u32 sample_count_address) {
     return false;
   }
 
-  deferred_command_list_.D3DBeginQuery(occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION,
-                                       host_index);
+  BeginZpdHostQuery(host_index);
   active_occlusion_query_.sample_count_address = sample_count_address;
   active_occlusion_query_.host_index = host_index;
   active_occlusion_query_.valid = true;
@@ -5730,11 +5826,7 @@ bool D3D12CommandProcessor::EndGuestOcclusionQuery(xenos::DepthSampleCounts* sam
     return false;
   }
 
-  deferred_command_list_.D3DEndQuery(occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION,
-                                     host_index);
-  deferred_command_list_.D3DResolveQueryData(
-      occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, host_index, 1,
-      occlusion_query_readback_.Get(), sizeof(u64) * host_index);
+  EndZpdHostQuery(host_index, true);
 
   if (!EndSubmission(false)) {
     return false;
@@ -5751,8 +5843,7 @@ bool D3D12CommandProcessor::EndGuestOcclusionQuery(xenos::DepthSampleCounts* sam
 
   u32 scale_x = texture_cache_ ? texture_cache_->GetDrawResolutionScaleX() : 1;
   u32 scale_y = texture_cache_ ? texture_cache_->GetDrawResolutionScaleY() : 1;
-  u32 samples =
-      NormalizeOcclusionSamples(occlusion_query_readback_mapping_[host_index], scale_x, scale_y);
+  u32 samples = NormalizeOcclusionSamples(GetZpdHostQueryResult(host_index), scale_x, scale_y);
   WriteGuestOcclusionResult(sample_counts, samples);
   return true;
 }
@@ -5801,8 +5892,7 @@ void D3D12CommandProcessor::AbandonGuestOcclusionQuery() {
   u32 host_index = active_occlusion_query_.host_index;
   active_occlusion_query_ = {};
   if (submission_open_ && occlusion_query_heap_) {
-    deferred_command_list_.D3DEndQuery(occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION,
-                                       host_index);
+    EndZpdHostQuery(host_index, false);
   }
 }
 
@@ -5851,7 +5941,7 @@ void D3D12CommandProcessor::RetireZpdResult(const ZpdRetire& retire, bool comple
   }
   u64 host_samples = 0;
   for (u32 host_index : retire.host_indices) {
-    host_samples += std::min(occlusion_query_readback_mapping_[host_index], ~host_samples);
+    host_samples += std::min(GetZpdHostQueryResult(host_index), ~host_samples);
   }
   zpd_query_slots_.Release(retire.host_indices, false);
   if (running) {
