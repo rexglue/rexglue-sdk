@@ -698,9 +698,8 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     size_needed_components |= offsets_not_zero;
     switch (instr.dimension) {
       case xenos::FetchOpDimension::k1D:
-        if (instr.attributes.unnormalized_coordinates) {
-          size_needed_components |= 0b0001;
-        }
+        // The width also says whether the texture is a wide 1D one.
+        size_needed_components |= 0b0001;
         break;
       case xenos::FetchOpDimension::k2D:
         if (instr.attributes.unnormalized_coordinates) {
@@ -1002,9 +1001,54 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       }
     }
     switch (instr.dimension) {
-      case xenos::FetchOpDimension::k1D:
+      case xenos::FetchOpDimension::k1D: {
         a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0110), dxbc::Src::LF(0.0f));
-        break;
+        // A 1D texture wider than kTexture2DCubeMaxWidthHeight is fetched from rows that wide. The
+        // size temp keeps the coordinate before that in Z and whether the texture is wide in W.
+        constexpr f32 kRowWidth = static_cast<f32>(xenos::kTexture2DCubeMaxWidthHeight);
+        dxbc::Src width_src(dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kXXXX));
+        dxbc::Dest rows_dest(dxbc::Dest::R(size_and_is_3d_temp, 0b0010));
+        dxbc::Src rows_src(dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kYYYY));
+        dxbc::Dest is_wide_dest(dxbc::Dest::R(size_and_is_3d_temp, 0b1000));
+        dxbc::Src is_wide_src(dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
+        a_.OpMov(dxbc::Dest::R(size_and_is_3d_temp, 0b0100),
+                 dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kXXXX));
+        a_.OpUBFE(is_wide_dest, dxbc::Src::LU(2), dxbc::Src::LU(9),
+                  RequestTextureFetchConstantWord(tfetch_index, 5));
+        a_.OpIEq(is_wide_dest, is_wide_src,
+                 dxbc::Src::LU(std::to_underlying(xenos::DataDimension::k1D)));
+        a_.OpLT(rows_dest, dxbc::Src::LF(kRowWidth), width_src);
+        a_.OpAnd(is_wide_dest, is_wide_src, rows_src);
+        a_.OpIf(true, is_wide_src);
+        {
+          dxbc::Dest x_dest(dxbc::Dest::R(coord_and_sampler_temp, 0b0001));
+          dxbc::Src x_src(dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kXXXX));
+          dxbc::Dest y_dest(dxbc::Dest::R(coord_and_sampler_temp, 0b0010));
+          dxbc::Src y_src(dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kYYYY));
+          // The texel along the whole width, with the offset in texels.
+          if (instr.attributes.unnormalized_coordinates) {
+            a_.OpMov(x_dest, coord_operand.SelectFromSwizzled(0));
+          } else {
+            a_.OpMul(x_dest, coord_operand.SelectFromSwizzled(0), width_src);
+          }
+          if (offsets[0] != 0.0f) {
+            a_.OpAdd(x_dest, x_src, dxbc::Src::LF(offsets[0]));
+          }
+          a_.OpMul(x_dest, x_src, dxbc::Src::LF(1.0f / kRowWidth));
+          a_.OpRoundNI(y_dest, x_src);
+          a_.OpAdd(x_dest, x_src, -y_src);
+          // The center of the row, of the rows the texture cache loads.
+          a_.OpAdd(rows_dest, width_src, dxbc::Src::LF(-1.0f));
+          a_.OpMul(rows_dest, rows_src, dxbc::Src::LF(1.0f / kRowWidth));
+          a_.OpRoundNI(rows_dest, rows_src);
+          a_.OpAdd(rows_dest, rows_src, dxbc::Src::LF(1.0f));
+          a_.OpMin(rows_dest, rows_src,
+                   dxbc::Src::LF(static_cast<f32>(xenos::kTexture1DWideMaxRows)));
+          a_.OpAdd(y_dest, y_src, dxbc::Src::LF(0.5f));
+          a_.OpDiv(y_dest, y_src, rows_src);
+        }
+        a_.OpEndIf();
+      } break;
       case xenos::FetchOpDimension::k2D:
         a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0100), dxbc::Src::LF(0.0f));
         break;
@@ -1262,16 +1306,29 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
             }
           } else {
             // Implicit gradients use coarse derivatives, as Direct3D 11.3 sampling does.
-            a_.OpDerivRTXCoarse(dxbc::Dest::R(grad_h_lod_temp, grad_mask),
-                                dxbc::Src::R(coord_and_sampler_temp));
+            // Those of a 1D fetch are of the coordinate before a wide texture moves it into a row.
+            dxbc::Src grad_coord(instr.dimension == xenos::FetchOpDimension::k1D
+                                     ? dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ)
+                                     : dxbc::Src::R(coord_and_sampler_temp));
+            a_.OpDerivRTXCoarse(dxbc::Dest::R(grad_h_lod_temp, grad_mask), grad_coord);
             a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, grad_mask), dxbc::Src::R(grad_h_lod_temp),
                      lod_src);
-            a_.OpDerivRTYCoarse(dxbc::Dest::R(grad_v_temp, grad_mask),
-                                dxbc::Src::R(coord_and_sampler_temp));
+            a_.OpDerivRTYCoarse(dxbc::Dest::R(grad_v_temp, grad_mask), grad_coord);
             a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask), dxbc::Src::R(grad_v_temp),
                      grad_scale_v);
           }
           if (instr.dimension == xenos::FetchOpDimension::k1D) {
+            // Along a row of a wide 1D texture, the gradient grows by the width over the row's.
+            dxbc::Dest row_scale_dest(dxbc::Dest::R(size_and_is_3d_temp, 0b0010));
+            dxbc::Src row_scale_src(dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kYYYY));
+            a_.OpMul(row_scale_dest, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kXXXX),
+                     dxbc::Src::LF(1.0f / static_cast<f32>(xenos::kTexture2DCubeMaxWidthHeight)));
+            a_.OpMovC(row_scale_dest, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW),
+                      row_scale_src, dxbc::Src::LF(1.0f));
+            a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, 0b0001),
+                     dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kXXXX), row_scale_src);
+            a_.OpMul(dxbc::Dest::R(grad_v_temp, 0b0001),
+                     dxbc::Src::R(grad_v_temp, dxbc::Src::kXXXX), row_scale_src);
             a_.OpMov(dxbc::Dest::R(grad_h_lod_temp, 0b0010), dxbc::Src::LF(0.0f));
             a_.OpMov(dxbc::Dest::R(grad_v_temp, 0b0010), dxbc::Src::LF(0.0f));
             grad_component_count = 2;

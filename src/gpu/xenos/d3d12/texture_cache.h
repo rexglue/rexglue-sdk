@@ -216,6 +216,8 @@ class D3D12TextureCache final : public TextureCache {
  protected:
   bool IsSignedVersionSeparateForFormat(TextureKey key) const override;
   bool IsScaledResolveSupportedForFormat(TextureKey key) const override;
+  /** The DXBC translator fetches wide 1D textures from their rows. */
+  bool IsWide1DTextureSupported() const override { return true; }
   u32 GetHostFormatSwizzle(TextureKey key) const override;
 
   u32 GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const override;
