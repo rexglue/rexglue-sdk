@@ -848,6 +848,8 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   }
 
   const std::set<u32>& GetLabelAddresses() const { return label_addresses_; }
+  /** Whether the control flow has a call or a return. */
+  bool UsesSubroutines() const { return uses_subroutines_; }
 
   /** Returns the exclusive upper bound of the indexes of paired control flow instructions. */
   u32 GetCFPairIndexBound() const { return cf_pair_index_bound_; }
@@ -1009,6 +1011,7 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   std::vector<TextureBinding> texture_bindings_;
   ConstantRegisterMap constant_register_map_ = {};
   std::set<u32> label_addresses_;
+  bool uses_subroutines_ = false;
   u32 cf_pair_index_bound_ = 0;
   u32 register_static_address_bound_ = 0;
   u32 writes_interpolators_ = 0;

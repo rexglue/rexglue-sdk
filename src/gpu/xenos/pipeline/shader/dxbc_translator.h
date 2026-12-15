@@ -717,6 +717,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ProcessExecInstructionEnd(const ParsedExecInstruction& instr) override;
   void ProcessLoopStartInstruction(const ParsedLoopStartInstruction& instr) override;
   void ProcessLoopEndInstruction(const ParsedLoopEndInstruction& instr) override;
+  void ProcessCallInstruction(const ParsedCallInstruction& instr) override;
+  void ProcessReturnInstruction(const ParsedReturnInstruction& instr) override;
   void ProcessJumpInstruction(const ParsedJumpInstruction& instr) override;
   void ProcessAllocInstruction(const ParsedAllocInstruction& instr, u8 export_em) override;
 
@@ -1343,6 +1345,11 @@ class DXBCShaderTranslator : public ShaderTranslator {
   u32 system_temp_al_;
   /** Loop counter stack with the active loop in .x, holding the remaining iteration count. */
   u32 system_temp_loop_count_;
+  /**
+   * Return addresses of the calls in progress, the innermost in X, 0 for a free entry. Allocated
+   * only if the shader has calls or returns.
+   */
+  u32 system_temp_return_addresses_ = UINT32_MAX;
   u32 system_temp_grad_h_lod_;
   /**
    * The .w component holds `base + index * stride` in bytes from the last vfetch_full for

@@ -731,6 +731,10 @@ void DXBCShaderTranslator::StartTranslation() {
     system_temp_grad_h_lod_ = PushSystemTemp(0b1111);
     system_temp_grad_v_vfetch_address_ = PushSystemTemp(0b1111);
   }
+  system_temp_return_addresses_ = UINT32_MAX;
+  if (!is_depth_only_pixel_shader_ && GetCurrentShader().UsesSubroutines()) {
+    system_temp_return_addresses_ = PushSystemTemp(0b1111);
+  }
   system_temp_relative_index_ = UINT32_MAX;
   if (!is_depth_only_pixel_shader_ &&
       (GetCurrentShader().HasRegisterDynamicAddressing() ||
@@ -907,6 +911,9 @@ void DXBCShaderTranslator::CompleteShaderCode() {
     a_.OpEndLoop();
 
     if (system_temp_relative_index_ != UINT32_MAX) {
+      PopSystemTemp();
+    }
+    if (system_temp_return_addresses_ != UINT32_MAX) {
       PopSystemTemp();
     }
     PopSystemTemp(6);
@@ -1615,6 +1622,56 @@ void DXBCShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruct
     PopSystemTemp();
     JumpToLabel(instr.loop_body_address);
   }
+  a_.OpEndIf();
+}
+
+void DXBCShaderTranslator::ProcessCallInstruction(const ParsedCallInstruction& instr) {
+  if (emit_source_map_) {
+    instruction_disassembly_buffer_.Reset();
+    instr.Disassemble(&instruction_disassembly_buffer_);
+  }
+
+  ParsedExecInstruction::Type type;
+  if (instr.type == ParsedCallInstruction::Type::kConditional) {
+    type = ParsedExecInstruction::Type::kConditional;
+  } else if (instr.type == ParsedCallInstruction::Type::kPredicated) {
+    type = ParsedExecInstruction::Type::kPredicated;
+  } else {
+    type = ParsedExecInstruction::Type::kUnconditional;
+  }
+  UpdateExecConditionalsAndEmitDisassembly(type, instr.bool_constant_index, instr.condition);
+
+  CloseInstructionPredication();
+
+  // The stack has 4 entries, and a call with none free is skipped. A return address is never 0.
+  REX_ASSERT(system_temp_return_addresses_ != UINT32_MAX);
+  a_.OpIf(false, dxbc::Src::R(system_temp_return_addresses_, dxbc::Src::kWWWW));
+  a_.OpMov(dxbc::Dest::R(system_temp_return_addresses_, 0b1110),
+           dxbc::Src::R(system_temp_return_addresses_, 0b10010000));
+  a_.OpMov(dxbc::Dest::R(system_temp_return_addresses_, 0b0001),
+           dxbc::Src::LU(instr.dword_index + 1));
+  JumpToLabel(instr.target_address);
+  a_.OpEndIf();
+}
+
+void DXBCShaderTranslator::ProcessReturnInstruction(const ParsedReturnInstruction& instr) {
+  if (emit_source_map_) {
+    instruction_disassembly_buffer_.Reset();
+    instr.Disassemble(&instruction_disassembly_buffer_);
+  }
+  UpdateExecConditionalsAndEmitDisassembly(ParsedExecInstruction::Type::kUnconditional, 0, false);
+
+  CloseInstructionPredication();
+
+  // A return outside a call is skipped.
+  REX_ASSERT(system_temp_return_addresses_ != UINT32_MAX);
+  a_.OpIf(true, dxbc::Src::R(system_temp_return_addresses_, dxbc::Src::kXXXX));
+  a_.OpMov(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0010),
+           dxbc::Src::R(system_temp_return_addresses_, dxbc::Src::kXXXX));
+  a_.OpMov(dxbc::Dest::R(system_temp_return_addresses_, 0b0111),
+           dxbc::Src::R(system_temp_return_addresses_, 0b111001));
+  a_.OpMov(dxbc::Dest::R(system_temp_return_addresses_, 0b1000), dxbc::Src::LU(0));
+  a_.OpContinue();
   a_.OpEndIf();
 }
 
