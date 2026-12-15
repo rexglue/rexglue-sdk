@@ -543,6 +543,13 @@ bool BuildEDRAMDumpShaderDXBC(EDRAMDumpShaderKey key, const EDRAMDumpShaderDXBCO
     // r0.w = linear tile index in the source texture.
     a.OpIAdd(dxbc::Dest::R(0, 0b1000), dxbc::Src::R(0, dxbc::Src::kWWWW),
              -dxbc::Src::R(1, dxbc::Src::kXXXX));
+    // The tiles of a source in the next period are a period of rows further.
+    a.OpUBFE(dxbc::Dest::R(1, 0b0001), dxbc::Src::LU(1),
+             dxbc::Src::LU(xenos::kEDRAMBaseTilesBits * 2 + 1),
+             dxbc::Src::CB(kEDRAMDumpShaderDXBCCbufferOffsets, kEDRAMDumpShaderDXBCCbufferOffsets,
+                           0, dxbc::Src::kXXXX));
+    a.OpUMAd(dxbc::Dest::R(0, 0b1000), dxbc::Src::R(1, dxbc::Src::kXXXX),
+             dxbc::Src::LU(xenos::kEDRAMTileCount), dxbc::Src::R(0, dxbc::Src::kWWWW));
     // r1.x = source texture pitch in tiles.
     a.OpUBFE(dxbc::Dest::R(1, 0b0001), dxbc::Src::LU(xenos::kEDRAMPitchTilesBits),
              dxbc::Src::LU(xenos::kEDRAMPitchTilesBits),

@@ -26,6 +26,7 @@
 #include <rex/assert.h>
 #include "gpu/xenos/d3d12/shared_memory.h"
 #include "gpu/xenos/d3d12/texture_cache.h"
+#include "gpu/xenos/d3d12/transfer_address.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader_dxbc.h"
@@ -406,27 +407,6 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     bool operator==(const TransferShaderKey& other_key) const { return key == other_key.key; }
     bool operator!=(const TransferShaderKey& other_key) const { return !(*this == other_key); }
     bool operator<(const TransferShaderKey& other_key) const { return key < other_key.key; }
-  };
-
-  union TransferAddressConstant {
-    u32 constant;
-    struct {
-      u32 dest_pitch : xenos::kEDRAMPitchTilesBits;
-      u32 source_pitch : xenos::kEDRAMPitchTilesBits;
-      /**
-       * Destination base in tiles minus source base in tiles, as this transforms the coordinate
-       * system, not the addresses. 1 extra bit for the signed difference between 2 EDRAM bases.
-       * 0 for host_depth_source_is_copy, where destination equals source.
-       */
-      i32 source_to_dest : xenos::kEDRAMBaseTilesBits + 1;
-    };
-    TransferAddressConstant() : constant(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(constant)); }
-    bool operator==(const TransferAddressConstant& other_constant) const {
-      return constant == other_constant.constant;
-    }
-    bool operator!=(const TransferAddressConstant& other_constant) const {
-      return !(*this == other_constant);
-    }
   };
 
   struct TransferInvocation {

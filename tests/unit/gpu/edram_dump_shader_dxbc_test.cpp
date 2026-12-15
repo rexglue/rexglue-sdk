@@ -146,6 +146,29 @@ TEST_CASE("DXBC EDRAM dump shader is a whole container for every key", "[gpu][ed
   }
 }
 
+TEST_CASE("DXBC EDRAM dump shader reads the source next period bit", "[gpu][edram_dump][dxbc]") {
+  constexpr u32 kNextPeriodShift = xenos::kEDRAMBaseTilesBits * 2 + 1;
+  // Direct resolves don't take sources in the next period.
+  for (bool direct : {false, true}) {
+    for (const auto& [key, options] : AllKeys(direct)) {
+      INFO("key " << key.key);
+      std::vector<u32> shader;
+      REQUIRE(BuildEDRAMDumpShaderDXBC(key, options, shader));
+      rex::test::DXBCShaderStats stats = CheckContainer(shader);
+      u32 extractions = 0;
+      for (size_t i = 0; i < stats.sequence.size(); ++i) {
+        // The opcode, the destination, then a width of 1 at the offset of the bit.
+        const std::span<const u32> dwords = rex::test::InstructionDwords(stats, i);
+        extractions += stats.sequence[i] == std::to_underlying(Opcode::kUBFE) &&
+                       dwords.size() > 6 && dwords[3] == rex::test::kDXBCScalarImmediateToken &&
+                       dwords[4] == 1 && dwords[5] == rex::test::kDXBCScalarImmediateToken &&
+                       dwords[6] == kNextPeriodShift;
+      }
+      CHECK(extractions == (direct ? 0u : 1u));
+    }
+  }
+}
+
 TEST_CASE("DXBC direct resolve shader stores two blocks of a whole run for every key",
           "[gpu][edram_dump][dxbc][direct_resolve]") {
   for (const auto& [key, options] : AllKeys(true)) {

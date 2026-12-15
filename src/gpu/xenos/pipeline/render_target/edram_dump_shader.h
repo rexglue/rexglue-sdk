@@ -103,8 +103,8 @@ union EDRAMDumpOffsets {
     u32 dispatch_first_tile : xenos::kEDRAMBaseTilesBits + 1;
     u32 source_base_tiles : xenos::kEDRAMBaseTilesBits;
     /**
-     * The source's rows are a period past its base, so its tiles are a period further. Read only
-     * by the SPIR-V dump shader, not by the direct resolve or DXBC shaders.
+     * The source's rows are a period past its base, so its tiles are a period further. Not read
+     * by the direct resolve shaders.
      */
     u32 source_next_period : 1;
   };

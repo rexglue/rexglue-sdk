@@ -357,7 +357,7 @@ TEST_CASE("EDRAM dump pitches and offsets pack where the shader extracts them",
   offsets.source_base_tiles = xenos::kEDRAMTileCount - 1;
   CHECK(offsets.offsets == ((xenos::kEDRAMTileCount + 5) |
                             ((xenos::kEDRAMTileCount - 1) << (xenos::kEDRAMBaseTilesBits + 1))));
-  // A source in the next period, above the fields the DXBC shaders extract.
+  // A source in the next period, above the fields the direct resolve shaders extract.
   offsets.source_next_period = 1;
   CHECK(offsets.offsets == ((xenos::kEDRAMTileCount + 5) |
                             ((xenos::kEDRAMTileCount - 1) << (xenos::kEDRAMBaseTilesBits + 1)) |

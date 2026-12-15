@@ -1,6 +1,6 @@
 /**
  * @file        tests/unit/gpu/window_offset_dxbc_test.cpp
- * @brief       DXBC of draws with the window offset in the EDRAM bases.
+ * @brief       DXBC of draws with the window offset in the EDRAM bases and of their render targets.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.
@@ -11,8 +11,10 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <span>
 #include <string_view>
@@ -21,23 +23,33 @@
 
 #include <rex/settings_registry.h>
 #include <rex/types.h>
+#include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 
 #include "d3d12_warp_draw.h"
 #include "dxbc_translate_fixture.h"
+#include "gpu/xenos/d3d12/transfer_address.h"
 #include "gpu/xenos/format/dxbc.h"
+#include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
+#include "gpu/xenos/pipeline/render_target/edram_dump_shader_dxbc.h"
 #include "gpu/xenos/xenos_settings.h"
+#include "thirdparty/dxbc/DXBCChecksum.h"
 #include "ucode_corpus.h"
 
 namespace {
 
 using rex::f32;
+using rex::u16;
 using rex::u32;
 using rex::u8;
+using rex::gpu::d3d12::TransferAddressConstant;
 using rex::test::Float4;
 using rex::test::WARPDevice;
+using rex::test::WARPDispatch;
 using rex::test::WARPDraw;
+using rex::xenos::ColorRenderTargetFormat;
 using rex::xenos::ShaderType;
 namespace corpus = rex::test::ucode_corpus_detail;
 namespace dxbc = rex::gpu::dxbc;
@@ -47,6 +59,22 @@ struct XenosOwner : rex::gpu::XenosSettings {
   XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
   ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
 };
+
+struct RenderTargetCacheAccess : rex::gpu::RenderTargetCache {
+  using RenderTargetCache::RenderTargetKey;
+};
+using RenderTargetKey = RenderTargetCacheAccess::RenderTargetKey;
+
+/** A single sampled color render target key. */
+RenderTargetKey Key(u32 base_tiles, u32 pitch_tiles_at_32bpp, ColorRenderTargetFormat format,
+                    bool next_period) {
+  RenderTargetKey key;
+  key.base_tiles = base_tiles;
+  key.pitch_tiles_at_32bpp = pitch_tiles_at_32bpp;
+  key.resource_format = static_cast<u32>(format);
+  key.next_period = next_period;
+  return key;
+}
 
 /** The register with PsParamGen. */
 constexpr u32 kParamGenRegister = 2;
@@ -135,6 +163,46 @@ SystemConstantsDeclaration GetDeclaration(const ParamGenOptions& options) {
     declaration.additions = rex::test::CountOpcode(stats, dxbc::Opcode::kAdd);
   });
   return declaration;
+}
+
+/** Assembles a compute shader with the raw buffer u0. */
+std::vector<u8> AssembleCompute(u32 thread_count, u32 temp_count,
+                                const std::function<void(dxbc::Assembler&)>& emit) {
+  std::vector<u32> code = {dxbc::VersionToken(dxbc::ProgramType::kComputeShader, 5, 1), 0};
+  dxbc::Statistics stat = {};
+  dxbc::Assembler a(code, stat);
+  a.OpDclGlobalFlags(dxbc::kGlobalFlagAllResourcesBound);
+  a.OpDclUnorderedAccessViewRaw(0, dxbc::Src::U(dxbc::Src::kDcl, 0, 0, 0));
+  a.OpDclInput(dxbc::Dest::VThreadID(0b0001));
+  a.OpDclTemps(temp_count);
+  a.OpDclThreadGroup(thread_count, 1, 1);
+  emit(a);
+  a.OpRet();
+  code[1] = static_cast<u32>(code.size());
+
+  using FourCC = dxbc::BlobHeader::FourCC;
+  const std::vector<u32> signature = {0, sizeof(dxbc::Signature)};
+  const std::pair<FourCC, const std::vector<u32>*> blobs[] = {
+      {FourCC::kInputSignature, &signature},
+      {FourCC::kOutputSignature, &signature},
+      {FourCC::kShaderEx, &code}};
+  std::vector<u32> container(sizeof(dxbc::ContainerHeader) / sizeof(u32) + std::size(blobs));
+  for (size_t i = 0; i < std::size(blobs); ++i) {
+    container[sizeof(dxbc::ContainerHeader) / sizeof(u32) + i] =
+        static_cast<u32>(container.size() * sizeof(u32));
+    container.push_back(std::to_underlying(blobs[i].first));
+    container.push_back(static_cast<u32>(blobs[i].second->size() * sizeof(u32)));
+    container.insert(container.end(), blobs[i].second->begin(), blobs[i].second->end());
+  }
+  std::vector<u8> bytes(container.size() * sizeof(u32));
+  auto& header = *reinterpret_cast<dxbc::ContainerHeader*>(container.data());
+  header.InitializeIdentification();
+  header.size_bytes = static_cast<u32>(bytes.size());
+  header.blob_count = static_cast<u32>(std::size(blobs));
+  CalculateDXBCChecksum(reinterpret_cast<unsigned char*>(container.data()), header.size_bytes,
+                        header.hash);
+  std::memcpy(bytes.data(), container.data(), bytes.size());
+  return bytes;
 }
 
 }  // namespace
@@ -241,6 +309,142 @@ REX_TEST_CASE("DXBC adds the window offset in the EDRAM bases to the PsParamGen 
           check(options);
         }
       }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC transfers find the tiles of a destination in the rows of the source",
+              "[gpu][window_offset][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kTiles = rex::xenos::kEDRAMTileCount;
+  // The guest source in x, and the host depth source, which is never in the next period, in y.
+  const std::vector<u8> shader = AssembleCompute(64, 3, [](dxbc::Assembler& a) {
+    using dxbc::Dest;
+    using dxbc::Src;
+    a.OpIShL(Dest::R(2, 0b1000), Src::VThreadID(Src::kXXXX), Src::LU(3));
+    // r0.z = destination tile, r0.y = constant, r0.x, r1 and r2 are scratch.
+    a.OpLdRaw(Dest::R(0, 0b0011), Src::R(2, Src::kWWWW), Src::U(0, 0));
+    a.OpMov(Dest::R(0, 0b0100), Src::R(0, Src::kXXXX));
+    rex::gpu::d3d12::EmitTransferSourceTile(a, 1, 3, 0, 2, 2, 0, Src::R(0, Src::kYYYY), true);
+    a.OpMov(Dest::R(1, 0b0001), Src::R(1, Src::kWWWW));
+    rex::gpu::d3d12::EmitTransferSourceTile(a, 0, 2, 0, 2, 0, 3, Src::R(0, Src::kYYYY), false);
+    a.OpMov(Dest::R(1, 0b0010), Src::R(0, Src::kZZZZ));
+    a.OpStoreRaw(Dest::U(0, 0, 0b0011), Src::R(2, Src::kWWWW), Src::R(1));
+  });
+
+  struct Case {
+    RenderTargetKey dest;
+    RenderTargetKey source;
+    u32 dest_tile;
+  };
+  std::vector<Case> cases;
+  WARPDispatch dispatch;
+  constexpr u32 kMaxPitch = (u32{1} << rex::xenos::kEDRAMPitchTilesBits) - 1;
+  constexpr u32 kBases[] = {0, 1, 320, 1152, 1792, kTiles - 1};
+  for (const u32 dest_base : kBases) {
+    for (const u32 source_base : kBases) {
+      for (const bool next_period : {false, true}) {
+        for (const u32 dest_tile :
+             {0u, 1u, 63u, 320u, 1000u, kTiles - 1, kTiles, kTiles + 100, 2 * kTiles - 1}) {
+          // With all bits of the pitches set around the base.
+          const Case& added = cases.emplace_back(
+              Case{Key(dest_base, 255, ColorRenderTargetFormat::k_8_8_8_8, false),
+                   Key(source_base, 255, ColorRenderTargetFormat::k_16_16_16_16, next_period),
+                   dest_tile});
+          const TransferAddressConstant constant(added.dest.base_tiles, kMaxPitch,
+                                                 added.source.base_tiles, kMaxPitch,
+                                                 added.source.next_period);
+          dispatch.buffer.push_back(dest_tile);
+          dispatch.buffer.push_back(constant.constant);
+        }
+      }
+    }
+  }
+  dispatch.groups[0] = static_cast<u32>((cases.size() + 63) / 64);
+  device.Dispatch(shader, dispatch);
+  for (size_t i = 0; i < cases.size(); ++i) {
+    RenderTargetKey source = cases[i].source;
+    CAPTURE(cases[i].dest.base_tiles, source.base_tiles, source.next_period, cases[i].dest_tile);
+    const u32 edram_tile = (cases[i].dest.base_tiles + cases[i].dest_tile) % kTiles;
+    CHECK(dispatch.buffer[i * 2] == source.GetRowsTileIndex(edram_tile));
+    source.next_period = 0;
+    CHECK(dispatch.buffer[i * 2 + 1] == source.GetRowsTileIndex(edram_tile));
+  }
+}
+
+REX_TEST_CASE("The DXBC EDRAM dump reads a source in the next period a period of rows further",
+              "[gpu][window_offset][edram_dump][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kTiles = rex::xenos::kEDRAMTileCount;
+  constexpr u32 kTileRows = rex::xenos::kEDRAMTileHeightSamples;
+  constexpr u32 kTileColumns = rex::xenos::kEDRAMTileWidthSamples / 2;
+  constexpr u32 kTileDwords = rex::xenos::kEDRAMTileWidthSamples * kTileRows;
+  constexpr u32 kDumpPitch = 20;
+  constexpr u32 kDumpWidth = 4;
+  constexpr u32 kDumpHeight = 3;
+
+  rex::gpu::EDRAMDumpShaderKey shader_key;
+  shader_key.resource_format = static_cast<u32>(ColorRenderTargetFormat::k_16_16_16_16);
+  rex::gpu::EDRAMDumpShaderDXBCOptions options;
+  options.source_is_uint = true;
+  std::vector<u32> words;
+  REQUIRE(rex::gpu::BuildEDRAMDumpShaderDXBC(shader_key, options, words));
+  const std::span<const u8> shader(reinterpret_cast<const u8*>(words.data()),
+                                   words.size() * sizeof(u32));
+
+  // The texels are their coordinates.
+  const auto texel = [](u32 x, u32 y) {
+    return std::array<u16, 4>{static_cast<u16>(x), static_cast<u16>(y), 0x1234,
+                              static_cast<u16>(x ^ y)};
+  };
+  WARPDispatch dispatch;
+  const u32 pitch_tiles = Key(0, 8, ColorRenderTargetFormat::k_16_16_16_16, false).GetPitchTiles();
+  dispatch.texture_format = DXGI_FORMAT_R16G16B16A16_UINT;
+  dispatch.texture_width = pitch_tiles * kTileColumns;
+  dispatch.texture_height = (kTiles + 400) / pitch_tiles * kTileRows;
+  for (u32 y = 0; y < dispatch.texture_height; ++y) {
+    for (u32 x = 0; x < dispatch.texture_width; ++x) {
+      const std::array<u16, 4> value = texel(x, y);
+      dispatch.texels.insert(dispatch.texels.end(), reinterpret_cast<const u8*>(value.data()),
+                             reinterpret_cast<const u8*>(value.data() + value.size()));
+    }
+  }
+  dispatch.buffer_format = DXGI_FORMAT_R32G32_UINT;
+  dispatch.buffer_format_dwords = 2;
+  dispatch.groups = {kDumpWidth, kDumpHeight, 1};
+
+  for (const bool next_period : {false, true}) {
+    const RenderTargetKey key = Key(1792, 8, ColorRenderTargetFormat::k_16_16_16_16, next_period);
+    // Before the end of the EDRAM, across it and after it.
+    for (const u32 dump_base : {1800u, 2030u, 10u}) {
+      rex::gpu::EDRAMDumpOffsets offsets;
+      offsets.dispatch_first_tile = key.GetUnwrappedTileIndex(dump_base);
+      offsets.source_base_tiles = key.base_tiles;
+      offsets.source_next_period = key.next_period;
+      rex::gpu::EDRAMDumpPitches pitches;
+      pitches.dest_pitch = kDumpPitch;
+      pitches.source_pitch = key.GetPitchTiles();
+      dispatch.constants = {offsets.offsets, pitches.pitches};
+      dispatch.buffer.assign(size_t{kTiles} * kTileDwords, 0xDEADBEEF);
+
+      std::vector<u32> expected = dispatch.buffer;
+      for (u32 tile = 0; tile < kDumpWidth * kDumpHeight; ++tile) {
+        const u32 edram_tile =
+            (dump_base + tile / kDumpWidth * kDumpPitch + tile % kDumpWidth) % kTiles;
+        const u32 source_tile = key.GetRowsTileIndex(edram_tile);
+        for (u32 i = 0; i < kTileColumns * kTileRows; ++i) {
+          const std::array<u16, 4> value =
+              texel(source_tile % pitch_tiles * kTileColumns + i % kTileColumns,
+                    source_tile / pitch_tiles * kTileRows + i / kTileColumns);
+          std::memcpy(&expected[size_t{edram_tile} * kTileDwords + i * 2], value.data(),
+                      sizeof(value));
+        }
+      }
+      device.Dispatch(shader, dispatch);
+      CAPTURE(next_period, dump_base);
+      const auto mismatch = std::ranges::mismatch(dispatch.buffer, expected);
+      const size_t first_mismatch = static_cast<size_t>(mismatch.in1 - dispatch.buffer.begin());
+      CHECK(first_mismatch == expected.size());
     }
   }
 }

@@ -2550,14 +2550,10 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
     source_tile_pixel_x_reg = 1;
   }
 
-  a.OpIBFE(dxbc::Dest::R(1, 0b1000), dxbc::Src::LU(xenos::kEDRAMBaseTilesBits + 1),
-           dxbc::Src::LU(xenos::kEDRAMPitchTilesBits * 2),
-           dxbc::Src::CB(cbuffer_index_address, kTransferCBVRegisterAddress, 0, dxbc::Src::kXXXX));
-  // A negative sum is a transfer across EDRAM addressing wrapping, fixed by the mask below.
-  a.OpIAdd(dxbc::Dest::R(1, 0b1000), dxbc::Src::R(0, dxbc::Src::kZZZZ),
-           dxbc::Src::R(1, dxbc::Src::kWWWW));
-  a.OpAnd(dxbc::Dest::R(1, 0b1000), dxbc::Src::R(1, dxbc::Src::kWWWW),
-          dxbc::Src::LU(xenos::kEDRAMTileCount - 1));
+  // r1.w = source tile index, with r2.x as a temp.
+  EmitTransferSourceTile(
+      a, 1, 3, 0, 2, 2, 0,
+      dxbc::Src::CB(cbuffer_index_address, kTransferCBVRegisterAddress, 0, dxbc::Src::kXXXX), true);
   a.OpUBFE(dxbc::Dest::R(2, 0b0001), dxbc::Src::LU(xenos::kEDRAMPitchTilesBits),
            dxbc::Src::LU(xenos::kEDRAMPitchTilesBits),
            dxbc::Src::CB(cbuffer_index_address, kTransferCBVRegisterAddress, 0, dxbc::Src::kXXXX));
@@ -3040,15 +3036,12 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
                      dxbc::Src::T(srv_index_host_depth, kTransferSRVRegisterHostDepth,
                                   dxbc::Src::kXXXX));
             } else {
-              a.OpIBFE(dxbc::Dest::R(0, 0b1000), dxbc::Src::LU(xenos::kEDRAMBaseTilesBits + 1),
-                       dxbc::Src::LU(xenos::kEDRAMPitchTilesBits * 2),
-                       dxbc::Src::CB(cbuffer_index_host_depth_address,
-                                     kTransferCBVRegisterHostDepthAddress, 0, dxbc::Src::kXXXX));
-              // A negative sum is a transfer across addressing wrapping, fixed by the mask below.
-              a.OpIAdd(dxbc::Dest::R(0, 0b0100), dxbc::Src::R(0, dxbc::Src::kZZZZ),
-                       dxbc::Src::R(0, dxbc::Src::kWWWW));
-              a.OpAnd(dxbc::Dest::R(0, 0b0100), dxbc::Src::R(0, dxbc::Src::kZZZZ),
-                      dxbc::Src::LU(xenos::kEDRAMTileCount - 1));
+              // r0.z = host depth source tile index, with r0.w as a temp.
+              EmitTransferSourceTile(
+                  a, 0, 2, 0, 2, 0, 3,
+                  dxbc::Src::CB(cbuffer_index_host_depth_address,
+                                kTransferCBVRegisterHostDepthAddress, 0, dxbc::Src::kXXXX),
+                  false);
               // Same conversion as for the guest source, for 32bpp to 32bpp only.
               dxbc::Src host_depth_source_sample(dest_sample);
               if (key.host_depth_source_msaa_samples != key.dest_msaa_samples) {
@@ -3500,9 +3493,8 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         host_depth_store_set_up = true;
       }
       Transfer::Rectangle transfer_rectangles[Transfer::kMaxRectanglesWithCutout];
-      u32 transfer_rectangle_count = transfer.GetRectangles(
-          dest_rt_key.base_tiles, dest_rt_key.pitch_tiles_at_32bpp, dest_rt_key.msaa_samples, false,
-          transfer_rectangles, resolve_clear_rectangle);
+      u32 transfer_rectangle_count =
+          transfer.GetRectangles(dest_rt_key, transfer_rectangles, resolve_clear_rectangle);
       REX_ASSERT(transfer_rectangle_count != 0);
       HostDepthStoreRectangleConstant host_depth_store_rectangle_constant;
       for (u32 j = 0; j < transfer_rectangle_count; ++j) {
@@ -3708,7 +3700,6 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
       }
 
       u32 dest_pitch_tiles = dest_rt_key.GetPitchTiles();
-      bool dest_is_64bpp = dest_rt_key.Is64bpp();
 
       bool need_stencil_bit_draws = dest_rt_key.is_depth && !use_stencil_reference_output_;
       current_transfer_invocations_.clear();
@@ -3757,9 +3748,8 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
             new_transfer_shader_key.mode = source_rt_key.is_depth
                                                ? TransferMode::kDepthToStencilBit
                                                : TransferMode::kColorToStencilBit;
-            stencil_clear_rectangle_count += transfer.GetRectangles(
-                dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-                nullptr, resolve_clear_rectangle);
+            stencil_clear_rectangle_count +=
+                transfer.GetRectangles(dest_rt_key, nullptr, resolve_clear_rectangle);
           } else {
             if (dest_rt_key.is_depth) {
               if (host_depth_source_d3d12_rt) {
@@ -3793,8 +3783,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         for (const Transfer& transfer : current_transfers) {
           Transfer::Rectangle transfer_stencil_clear_rectangles[Transfer::kMaxRectanglesWithCutout];
           u32 transfer_stencil_clear_rectangle_count = transfer.GetRectangles(
-              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-              transfer_stencil_clear_rectangles, resolve_clear_rectangle);
+              dest_rt_key, transfer_stencil_clear_rectangles, resolve_clear_rectangle);
           for (u32 j = 0; j < transfer_stencil_clear_rectangle_count; ++j) {
             const Transfer::Rectangle& stencil_clear_rectangle =
                 transfer_stencil_clear_rectangles[j];
@@ -3841,16 +3830,14 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         const TransferInvocation& transfer_invocation_first = *it;
         auto it_merged_first = it, it_merged_last = it;
         u32 transfer_rectangle_count = transfer_invocation_first.transfer.GetRectangles(
-            dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-            nullptr, resolve_clear_rectangle);
+            dest_rt_key, nullptr, resolve_clear_rectangle);
         for (auto it_merge = std::next(it_merged_first);
              it_merge != current_transfer_invocations_.cend(); ++it_merge) {
           if (!transfer_invocation_first.CanBeMergedIntoOneDraw(*it_merge)) {
             break;
           }
-          transfer_rectangle_count += it_merge->transfer.GetRectangles(
-              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-              nullptr, resolve_clear_rectangle);
+          transfer_rectangle_count +=
+              it_merge->transfer.GetRectangles(dest_rt_key, nullptr, resolve_clear_rectangle);
           it_merged_last = it_merge;
         }
         REX_ASSERT(transfer_rectangle_count != 0);
@@ -3899,8 +3886,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         for (auto it_merged = it_merged_first; it_merged <= it_merged_last; ++it_merged) {
           Transfer::Rectangle transfer_invocation_rectangles[Transfer::kMaxRectanglesWithCutout];
           u32 transfer_invocation_rectangle_count = it_merged->transfer.GetRectangles(
-              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-              transfer_invocation_rectangles, resolve_clear_rectangle);
+              dest_rt_key, transfer_invocation_rectangles, resolve_clear_rectangle);
           REX_ASSERT(transfer_invocation_rectangle_count != 0);
           for (u32 j = 0; j < transfer_invocation_rectangle_count; ++j) {
             const Transfer::Rectangle& transfer_rectangle = transfer_invocation_rectangles[j];
@@ -3988,11 +3974,9 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         }
         if (transfer_root_parameters_used & kTransferUsedRootParameterAddressConstantBit) {
           RenderTargetKey source_rt_key = source_d3d12_rt.GetKey();
-          TransferAddressConstant address_constant;
-          address_constant.dest_pitch = dest_pitch_tiles;
-          address_constant.source_pitch = source_rt_key.GetPitchTiles();
-          address_constant.source_to_dest =
-              static_cast<i32>(dest_rt_key.base_tiles) - static_cast<i32>(source_rt_key.base_tiles);
+          TransferAddressConstant address_constant(
+              dest_rt_key.base_tiles, dest_pitch_tiles, source_rt_key.base_tiles,
+              source_rt_key.GetPitchTiles(), source_rt_key.next_period);
           if (last_address_constant != address_constant) {
             last_address_constant = address_constant;
             transfer_root_parameters_set &= ~kTransferUsedRootParameterAddressConstantBit;
@@ -4001,12 +3985,9 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         if (transfer_root_parameters_used & kTransferUsedRootParameterHostDepthAddressConstantBit) {
           REX_ASSERT(host_depth_source_d3d12_rt != nullptr);
           RenderTargetKey host_depth_source_rt_key = host_depth_source_d3d12_rt->GetKey();
-          TransferAddressConstant host_depth_address_constant;
-          host_depth_address_constant.dest_pitch = dest_pitch_tiles;
-          host_depth_address_constant.source_pitch = host_depth_source_rt_key.GetPitchTiles();
-          host_depth_address_constant.source_to_dest =
-              static_cast<i32>(dest_rt_key.base_tiles) -
-              static_cast<i32>(host_depth_source_rt_key.base_tiles);
+          TransferAddressConstant host_depth_address_constant(
+              dest_rt_key.base_tiles, dest_pitch_tiles, host_depth_source_rt_key.base_tiles,
+              host_depth_source_rt_key.GetPitchTiles(), false);
           if (last_host_depth_address_constant != host_depth_address_constant) {
             last_host_depth_address_constant = host_depth_address_constant;
             transfer_root_parameters_set &= ~kTransferUsedRootParameterHostDepthAddressConstantBit;
@@ -4349,6 +4330,13 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
   dump_invocations_.reserve(dump_rectangles_.size());
   for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
     RenderTargetKey rt_key = static_cast<D3D12RenderTarget*>(rectangle.render_target)->GetKey();
+    // The direct shaders address the source from the resolve's tiles, without a period for a
+    // source in the next one or for tiles wrapped below its base.
+    if (rt_key.next_period ||
+        dump_base + rectangle.row_first * dump_pitch + rectangle.row_first_start <
+            rt_key.base_tiles) {
+      return false;
+    }
     EDRAMDumpShaderKey pipeline_key;
     pipeline_key.msaa_samples = rt_key.msaa_samples;
     pipeline_key.resource_format = rt_key.resource_format;
@@ -4769,11 +4757,12 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
     constexpr u32 kDumpRootParameterOffsetsBit = static_cast<u32>(1) << kDumpRootParameterOffsets;
     EDRAMDumpOffsets offsets;
     offsets.source_base_tiles = rt_key.base_tiles;
+    offsets.source_next_period = rt_key.next_period;
     ResolveCopyDumpRectangle::Dispatch dispatches[ResolveCopyDumpRectangle::kMaxDispatches];
     u32 dispatch_count = rectangle.GetDispatches(dump_pitch, dump_row_length_used, dispatches);
     for (u32 i = 0; i < dispatch_count; ++i) {
       const ResolveCopyDumpRectangle::Dispatch& dispatch = dispatches[i];
-      offsets.dispatch_first_tile = dump_base + dispatch.offset;
+      offsets.dispatch_first_tile = rt_key.GetUnwrappedTileIndex(dump_base + dispatch.offset);
       if (last_offsets != offsets) {
         last_offsets = offsets;
         root_parameters_set &= ~kDumpRootParameterOffsetsBit;
