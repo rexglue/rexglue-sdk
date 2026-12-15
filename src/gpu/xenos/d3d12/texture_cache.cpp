@@ -92,6 +92,7 @@ D3D12TextureCache::D3D12TextureCache(Key, const xenos::RegisterFile& register_fi
                    draw_resolution_scale_y),
       command_processor_(command_processor),
       bindless_resources_used_(bindless_resources_used) {
+  SetFixedGuestValues(settings.texture_fixed_guest_values.Get());
   SetPointSnap(settings.texture_point_snap.Get());
 }
 

@@ -64,6 +64,8 @@ struct DXBCOptions {
   bool vertex_fetch_guest_center = false;
   /** XenosSettings::texture_register_gradient_aniso. */
   bool register_gradient_aniso = false;
+  /** XenosSettings::texture_fixed_guest_values. */
+  bool texture_fixed_guest_values = false;
   /** XenosSettings::texture_point_snap. */
   bool texture_point_snap = false;
   /** XenosSettings::texture_tri_clamp. */
@@ -904,6 +906,19 @@ class DXBCShaderTranslator : public ShaderTranslator {
                                 u32 grad_h_temp, u32 grad_v_temp, u32 grad_component_count,
                                 u32 grad_exponent_temp, const dxbc::Src& sampler,
                                 const dxbc::Src& is_all_signed, u32 srv_selection_temp);
+  /** The GetTextureFixedConversionBits of a fetch constant, or its GetIntegerScaleBits. */
+  dxbc::Src LoadTextureIntegerScaleBits(u32 tfetch_index);
+  /**
+   * Decodes an unsigned-biased component of the fetch result in place, as
+   * DecodeTextureUnsignedBiased.
+   */
+  void DecodeTextureUnsignedBiasedComponent(u32 tfetch_index, u32 component);
+  /**
+   * Converts the fetch result in place, after the signs, as ConvertTextureNormalized and
+   * ConvertTextureInteger.
+   */
+  void ConvertTextureFixedGuestValues(const ParsedTextureFetchInstruction& instr, u32 tfetch_index,
+                                      bool use_computed_lod, u32 result_components);
   /**
    * Moves 2D coordinates to the center of the host texel they fall in if the fetch constant is
    * point sampled, and adds the rounding offset otherwise.

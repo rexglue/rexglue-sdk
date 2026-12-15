@@ -286,7 +286,7 @@ class XenosSettings : public SettingOwner {
               "Convert fixed-point texture fetches to the console's values: point sampled 4 to 6 "
               "bit unsigned components expanded by repeating their bits, unsigned normalized "
               "results rounded to 16 fractional bits, unsigned-biased components decoded as "
-              "signed offset binary, and point sampled integer results rounded. Vulkan only",
+              "signed offset binary, and point sampled integer results rounded",
               kRequiresRestart);
   REX_SETTING(bool, texture_point_snap, false,
               "Fetch point sampled normalized 2D textures at the center of the texel the "

@@ -54,6 +54,10 @@ struct WARPDraw {
   /** The float constants the shader uses, which must be from 0 without gaps. */
   std::array<Float4, 8> constants = {};
   rex::xenos::TextureFetch fetch = {};
+  /** GetTextureFixedConversionBits of the texture of every fetch, added to the WARPTexture's. */
+  rex::u32 texture_conversion_bits = 0;
+  /** The signs of the texture of every fetch, 2 bits per component. */
+  rex::u8 texture_swizzled_signs = 0;
   /** SystemConstants::color_unorm_max of the target. */
   rex::u32 color_unorm_max = 0;
   /** VGT_INDX_OFFSET for a translated vertex shader. */
@@ -198,8 +202,6 @@ class WARPDevice {
     if (texture) {
       system.textures_resolution_scaled = texture->resolution_scaled ? UINT32_MAX : 0;
       system.textures_scissor_sized = texture->scissor_sized ? UINT32_MAX : 0;
-      std::ranges::fill(system.texture_integer_scale_bits,
-                        texture->point_sampled ? rex::gpu::kTextureConversionPointSampledBit : 0);
     }
     const auto set_descriptor_index = [&](u32 index, u32 value) {
       std::memcpy(mapped + kDescriptorIndicesOffset + sizeof(u32) * index, &value, sizeof(value));
@@ -214,6 +216,13 @@ class WARPDevice {
       rex::u8* draw = mapped + kDrawsOffset + kDrawStride * i;
       std::memcpy(draw, &draws[i].constants, sizeof(draws[i].constants));
       std::memcpy(draw + kFetchOffset, &draws[i].fetch, sizeof(draws[i].fetch));
+      std::ranges::fill(
+          system.texture_integer_scale_bits,
+          draws[i].texture_conversion_bits |
+              (texture && texture->point_sampled ? rex::gpu::kTextureConversionPointSampledBit
+                                                 : 0));
+      std::ranges::fill(system.texture_swizzled_signs,
+                        u32{draws[i].texture_swizzled_signs} * 0x01010101);
       system.color_unorm_max[0] = draws[i].color_unorm_max;
       system.vertex_index_offset = draws[i].vertex_index_offset;
       std::ranges::copy(draws[i].user_clip_plane, system.user_clip_planes[0]);

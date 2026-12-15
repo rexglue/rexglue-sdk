@@ -984,6 +984,86 @@ REX_TEST_CASE("DXBC point sampled fetches take the texel their coordinates fall 
   }
 }
 
+REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  using Format = rex::xenos::TextureFormat;
+  using Sign = rex::xenos::TextureSign;
+  constexpr Format kFormats[] = {
+      Format::k_8_8_8_8,    Format::k_5_6_5,       Format::k_1_5_5_5,          Format::k_4_4_4_4,
+      Format::k_2_10_10_10, Format::k_16_16_16_16, Format::k_32_32_32_32_FLOAT};
+  constexpr u32 kSize = 16;
+  for (TextureFilter mag_filter : {TextureFilter::kUseFetchConst, TextureFilter::kLinear}) {
+    std::vector<WARPDraw> draws;
+    std::vector<Float4> expected;
+    for (Format format : kFormats) {
+      for (u32 num_format : {0u, 1u}) {
+        for (bool point_sampled : {false, true}) {
+          for (Sign sign : {Sign::kUnsigned, Sign::kSigned, Sign::kUnsignedBiased}) {
+            for (u32 texel = 0; texel < kSize * kSize; texel += 5) {
+              WARPDraw draw;
+              draw.fetch = MakeFetch(kSize, kSize);
+              TextureFetch guest = draw.fetch;
+              guest.format = format;
+              guest.num_format = num_format;
+              guest.mip_filter = TextureFilter::kBaseMap;
+              guest.mag_filter = guest.min_filter =
+                  point_sampled ? TextureFilter::kPoint : TextureFilter::kLinear;
+              draw.texture_swizzled_signs = static_cast<u8>(std::to_underlying(sign) * 0b01010101);
+              draw.texture_conversion_bits =
+                  rex::gpu::GetTextureFixedConversionBits(guest, draw.texture_swizzled_signs);
+              draw.constants[0] = {(static_cast<f32>(texel % kSize) + 0.5f) / kSize,
+                                   (static_cast<f32>(texel / kSize) + 0.5f) / kSize, 0.0f, 0.0f};
+              Float4 value;
+              for (u32 i = 0; i < 4; ++i) {
+                const u32 field = (draw.texture_conversion_bits >> (i * 6)) & 0x3F;
+                value[i] = (static_cast<f32>(texel) + 0.25f * static_cast<f32>(i)) / 256.0f;
+                if (sign == Sign::kUnsignedBiased) {
+                  value[i] = rex::gpu::DecodeTextureUnsignedBiased(value[i], field & 0xF);
+                }
+                const u32 fixed_bits = rex::gpu::kTextureConversionPointSampledBit - 1;
+                const bool point_sampling_possible = mag_filter != TextureFilter::kLinear;
+                if (draw.texture_conversion_bits & rex::gpu::kTextureConversionNormalizedBit) {
+                  value[i] =
+                      rex::gpu::ConvertTextureNormalized(value[i], field, point_sampling_possible);
+                } else if (draw.texture_conversion_bits & fixed_bits) {
+                  value[i] = rex::gpu::ConvertTextureInteger(
+                      value[i], field, point_sampling_possible && point_sampled);
+                }
+              }
+              draws.push_back(draw);
+              expected.push_back(value);
+            }
+          }
+        }
+      }
+    }
+    WARPTexture texture;
+    texture.width = kSize;
+    texture.height = kSize;
+    texture.texel = [](u32, u32 x, u32 y) {
+      const f32 value = static_cast<f32>(y * kSize + x);
+      return Float4{value / 256.0f, (value + 0.25f) / 256.0f, (value + 0.5f) / 256.0f,
+                    (value + 0.75f) / 256.0f};
+    };
+    FetchOptions fetch;
+    fetch.mag_filter = mag_filter;
+    Options options;
+    options.dxbc.texture_fixed_guest_values = true;
+    const auto results =
+        Draw(device,
+             corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+             draws, 1, 1, &texture, options);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      CAPTURE(static_cast<int>(mag_filter), i, draws[i].texture_conversion_bits,
+              draws[i].texture_swizzled_signs, draws[i].constants[0]);
+      for (u32 component = 0; component < 4; ++component) {
+        const f32 tolerance = std::max(std::abs(expected[i][component]), 1.0f) * 0x1p-22f;
+        CHECK(std::abs(results[i][0][component] - expected[i][component]) <= tolerance);
+      }
+    }
+  }
+}
+
 REX_TEST_CASE("DXBC register gradients take the anisotropic taps of the CPU model",
               "[gpu][shader][dxbc][warp]") {
   REQUIRE_WARP(device);
