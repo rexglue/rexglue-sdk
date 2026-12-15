@@ -70,6 +70,18 @@ REX_TEST_CASE("The other shared memory usages keep their masks", "[gpu][vulkan]"
   CHECK(upload.access_mask == VK_ACCESS_TRANSFER_WRITE_BIT);
 }
 
+REX_TEST_CASE("The scope of every shared memory usage holds each of them", "[gpu][vulkan]") {
+  const SharedMemoryUsageMasks all =
+      rex::gpu::vulkan::GetAllSharedMemoryUsageMasks(kAllGuestStages);
+  for (SharedMemoryUsage usage :
+       {SharedMemoryUsage::kRead, SharedMemoryUsage::kGuestDrawReadWrite,
+        SharedMemoryUsage::kComputeWrite, SharedMemoryUsage::kTransferDestination}) {
+    const SharedMemoryUsageMasks masks = GetSharedMemoryUsageMasks(usage, kAllGuestStages);
+    CHECK((all.stage_mask & masks.stage_mask) == masks.stage_mask);
+    CHECK((all.access_mask & masks.access_mask) == masks.access_mask);
+  }
+}
+
 REX_TEST_CASE("A memexporting draw orders earlier guest draw reads before its writes",
               "[gpu][vulkan][memexport]") {
   using rex::gpu::vulkan::GetSharedMemoryUsageBarrier;

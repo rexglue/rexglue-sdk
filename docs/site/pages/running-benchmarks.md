@@ -157,6 +157,7 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `transient_descriptor_sets` | GPU, Vulkan | Single transient descriptor sets allocated |
 | `shared_memory_upload_bytes` | GPU, both drivers | Bytes of guest memory uploaded to the GPU copy of guest memory |
 | `shared_memory_upload_ranges` | GPU, both drivers | Ranges of those uploads |
+| `shared_memory_early_uploads` | GPU, Vulkan | Upload requests recorded ahead of the submission with `gpu.vulkan.early_shared_memory_uploads` |
 | `shared_memory_write_invalidations` | GPU, both drivers | CPU writes that invalidated pages of the GPU copy of guest memory |
 | `shared_memory_write_faults` | GPU, both drivers | CPU write faults on watched pages that invalidated the GPU copy of guest memory |
 | `vertex_fetch_range_requests` | GPU, both drivers | Requests of vertex buffer ranges for draws |

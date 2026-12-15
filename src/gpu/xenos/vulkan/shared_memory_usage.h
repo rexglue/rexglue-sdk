@@ -69,6 +69,20 @@ inline SharedMemoryUsageMasks GetSharedMemoryUsageMasks(SharedMemoryUsage usage,
   return masks;
 }
 
+/** The barrier scope of every shared memory usage. */
+inline SharedMemoryUsageMasks GetAllSharedMemoryUsageMasks(
+    VkPipelineStageFlags guest_shader_stages) {
+  SharedMemoryUsageMasks all = {};
+  for (SharedMemoryUsage usage :
+       {SharedMemoryUsage::kRead, SharedMemoryUsage::kGuestDrawReadWrite,
+        SharedMemoryUsage::kComputeWrite, SharedMemoryUsage::kTransferDestination}) {
+    const SharedMemoryUsageMasks masks = GetSharedMemoryUsageMasks(usage, guest_shader_stages);
+    all.stage_mask |= masks.stage_mask;
+    all.access_mask |= masks.access_mask;
+  }
+  return all;
+}
+
 /** Which range a shared memory usage change has to put a barrier on. */
 enum class SharedMemoryUsageBarrier : u8 {
   kNone,

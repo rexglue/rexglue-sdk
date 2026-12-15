@@ -139,6 +139,10 @@ class VulkanSettings : public SettingOwner {
               "subgroup votes, as the console decides them for each vector of 64 pixels or "
               "vertices, in the shader stages where the device supports subgroup votes",
               kRequiresRestart);
+  REX_SETTING(bool, early_shared_memory_uploads, false,
+              "Copy guest memory that the submission being recorded has not used yet to the GPU "
+              "ahead of that submission, instead of ending the render pass for each copy",
+              kRequiresRestart);
   REX_SETTING(
       bool, compute_subgroup_size_64, false,
       "Run the compute shaders with 8x8 workgroups, such as resolve copies, in subgroups of "

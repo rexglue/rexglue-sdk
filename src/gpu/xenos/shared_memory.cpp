@@ -55,6 +55,24 @@ void SharedMemory::InitializeCommon() {
   write_listener_registered_ = true;
 }
 
+void SharedMemory::TrackSubmissionPages() {
+  submission_pages_.emplace(kBufferSize >> page_size_log2_);
+}
+
+void SharedMemory::ClearSubmissionPages() {
+  if (submission_pages_) {
+    submission_pages_->Clear();
+  }
+}
+
+void SharedMemory::NoteSubmissionUse(u32 start, u32 length) {
+  if (submission_pages_ && length) {
+    const u32 page_first = start >> page_size_log2_;
+    submission_pages_->Mark(page_first,
+                            ((start + (length - 1)) >> page_size_log2_) - page_first + 1);
+  }
+}
+
 void SharedMemory::InitializeSparseHostGPUMemory(u32 granularity_log2) {
   REX_ASSERT(granularity_log2 <= kBufferSizeLog2);
   REX_ASSERT(host_gpu_memory_sparse_granularity_log2_ == UINT32_MAX);
@@ -284,6 +302,7 @@ void SharedMemory::RangeWrittenByGPU(u32 start, u32 length) {
     FireWatchesLocked(page_first, page_last, true);
   }
 
+  NoteSubmissionUse(start, length);
   MarkRangeValid(start, length, true);
 }
 
@@ -480,6 +499,11 @@ bool SharedMemory::RequestRanges(const std::pair<u32, u32>* ranges, size_t count
     }
   }
   if (all_valid) {
+    if (submission_pages_) {
+      for (size_t i = 0; i < count; ++i) {
+        NoteSubmissionUse(ranges[i].first, ranges[i].second);
+      }
+    }
     return true;
   }
 
@@ -591,6 +615,13 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
   REX_PROFILE_PLOT("gpu/shared_memory/request_ranges_upload_count",
                    static_cast<u32>(upload_ranges_.size()));
 
+  if (submission_pages_) {
+    upload_before_use_ = !submission_pages_->IsAnyMarked(upload_ranges_);
+    for (size_t i = 0; i < merged_count; ++i) {
+      NoteSubmissionUse(merged[i].first, merged[i].second);
+    }
+  }
+
   if (upload_ranges_.empty()) {
     return true;
   }
@@ -602,6 +633,9 @@ bool SharedMemory::UploadMergedRanges(const std::pair<u32, u32>* merged, size_t 
   }
   REX_PERF_ADD("shared_memory_upload_bytes", static_cast<i64>(upload_pages << page_size_log2_));
   REX_PERF_ADD("shared_memory_upload_ranges", static_cast<i64>(upload_ranges_.size()));
+  if (upload_before_use_) {
+    REX_PERF_INC("shared_memory_early_uploads");
+  }
 #endif
 
   return UploadRanges(upload_ranges_);
@@ -621,6 +655,7 @@ bool SharedMemory::RequestRange(u32 start, u32 length) {
     return false;
   }
   if (AreAllPagesValidUnlocked(start, length)) {
+    NoteSubmissionUse(start, length);
     return true;
   }
   const std::pair<u32, u32> range(start, length);
