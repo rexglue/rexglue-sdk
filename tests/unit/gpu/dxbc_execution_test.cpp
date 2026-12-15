@@ -256,12 +256,6 @@ TextureFetch MakeFetch(u32 width, u32 height) {
 
 }  // namespace
 
-#define REQUIRE_WARP(device)                \
-  WARPDevice device;                        \
-  if (!device.IsAvailable()) {              \
-    SKIP("no software Direct3D 12 device"); \
-  }
-
 REX_TEST_CASE("DXBC max4 gives the interpreter's results", "[gpu][shader][dxbc][warp]") {
   REQUIRE_WARP(device);
   CheckLikeInterpreter(device,

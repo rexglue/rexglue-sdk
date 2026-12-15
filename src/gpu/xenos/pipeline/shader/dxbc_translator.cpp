@@ -140,6 +140,7 @@ void DXBCShaderTranslator::Reset() {
   uav_count_ = 0;
   uav_index_shared_memory_ = kBindingIndexUnallocated;
   uav_index_edram_ = kBindingIndexUnallocated;
+  uav_index_zpd_counter_ = kBindingIndexUnallocated;
 
   sampler_bindings_.clear();
 
@@ -1955,6 +1956,8 @@ const DXBCShaderTranslator::SystemConstantRDEF
         {"xe_textures_scissor_sized", ShaderRDEFTypeIndex::kUint, sizeof(u32), sizeof(u32) * 3},
 
         {"xe_color_unorm_max", ShaderRDEFTypeIndex::kUint4, sizeof(u32) * 4},
+
+        {"xe_zpd_counter_index", ShaderRDEFTypeIndex::kUint, sizeof(u32), sizeof(u32) * 3},
 };
 
 void DXBCShaderTranslator::WriteResourceDefinition() {
@@ -2012,9 +2015,10 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
   }
 
   name_ptr = (static_cast<u32>(shader_object_.size()) - blob_position_dwords) * sizeof(u32);
+  const size_t system_constant_count = GetSystemConstantCount();
   u32 constant_name_ptrs_system[std::to_underlying(SystemConstants::Index::kCount)];
   if (cbuffer_index_system_constants_ != kBindingIndexUnallocated) {
-    for (size_t i = 0; i < static_cast<size_t>(SystemConstants::Index::kCount); ++i) {
+    for (size_t i = 0; i < system_constant_count; ++i) {
       constant_name_ptrs_system[i] = name_ptr;
       name_ptr += dxbc::AppendAlignedString(shader_object_, kSystemConstantRDEF[i].name);
     }
@@ -2042,12 +2046,11 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
   u32 constant_position_dwords_system = static_cast<u32>(shader_object_.size());
   if (cbuffer_index_system_constants_ != kBindingIndexUnallocated) {
     shader_object_.resize(constant_position_dwords_system +
-                          sizeof(dxbc::RDEFVariable) / sizeof(u32) *
-                              static_cast<size_t>(SystemConstants::Index::kCount));
+                          sizeof(dxbc::RDEFVariable) / sizeof(u32) * system_constant_count);
     auto constants_system = reinterpret_cast<dxbc::RDEFVariable*>(shader_object_.data() +
                                                                   constant_position_dwords_system);
     u32 constant_offset_system = 0;
-    for (size_t i = 0; i < static_cast<size_t>(SystemConstants::Index::kCount); ++i) {
+    for (size_t i = 0; i < system_constant_count; ++i) {
       dxbc::RDEFVariable& constant_system = constants_system[i];
       const SystemConstantRDEF& translator_constant_system = kSystemConstantRDEF[i];
       constant_system.name_ptr = constant_name_ptrs_system[i];
@@ -2175,11 +2178,11 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
       cbuffer.type = dxbc::RDEFCbufferType::kCbuffer;
       if (i == cbuffer_index_system_constants_) {
         cbuffer.name_ptr = cbuffer_name_ptr_system;
-        cbuffer.variable_count = std::to_underlying(SystemConstants::Index::kCount);
+        cbuffer.variable_count = static_cast<u32>(system_constant_count);
         cbuffer.variables_ptr =
             (constant_position_dwords_system - blob_position_dwords) * sizeof(u32);
         cbuffer.size_vector_aligned_bytes =
-            static_cast<u32>(rex::RoundUpPow2(sizeof(SystemConstants), sizeof(u32) * 4));
+            static_cast<u32>(rex::RoundUpPow2(GetSystemConstantsSize(), sizeof(u32) * 4));
       } else if (i == cbuffer_index_float_constants_) {
         REX_ASSERT(constant_register_map.float_count != 0);
         cbuffer.name_ptr = cbuffer_name_ptr_float;
@@ -2258,6 +2261,10 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
   u32 edram_name_ptr = name_ptr;
   if (uav_index_edram_ != kBindingIndexUnallocated) {
     name_ptr += dxbc::AppendAlignedString(shader_object_, "xe_edram");
+  }
+  u32 zpd_counter_name_ptr = name_ptr;
+  if (uav_index_zpd_counter_ != kBindingIndexUnallocated) {
+    name_ptr += dxbc::AppendAlignedString(shader_object_, "xe_zpd_counter");
   }
 
   u32 bindings_position_dwords = static_cast<u32>(shader_object_.size());
@@ -2373,6 +2380,12 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
         uav.dimension = dxbc::RDEFDimension::kUAVBuffer;
         uav.sample_count = UINT32_MAX;
         uav.bind_point = std::to_underlying(UAVRegister::kEDRAM);
+      } else if (i == uav_index_zpd_counter_) {
+        uav.name_ptr = zpd_counter_name_ptr;
+        uav.type = dxbc::RDEFInputType::kUAVRWByteAddress;
+        uav.return_type = dxbc::ResourceReturnType::kMixed;
+        uav.dimension = dxbc::RDEFDimension::kUAVBuffer;
+        uav.bind_point = std::to_underlying(UAVRegister::kZpdCounter);
       } else {
         REX_UNHANDLED_CASE(i);
       }
@@ -3030,7 +3043,7 @@ void DXBCShaderTranslator::WriteShaderCode() {
     ao_.OpDclConstantBuffer(dxbc::Src::CB(dxbc::Src::kDcl, cbuffer_index_system_constants_,
                                           std::to_underlying(CbufferRegister::kSystemConstants),
                                           std::to_underlying(CbufferRegister::kSystemConstants)),
-                            (sizeof(SystemConstants) + 15) >> 4);
+                            static_cast<u32>((GetSystemConstantsSize() + 15) >> 4));
   }
   if (cbuffer_index_fetch_constants_ != kBindingIndexUnallocated) {
     ao_.OpDclConstantBuffer(dxbc::Src::CB(dxbc::Src::kDcl, cbuffer_index_fetch_constants_,
@@ -3131,6 +3144,11 @@ void DXBCShaderTranslator::WriteShaderCode() {
           dxbc::ResourceReturnTypeX4Token(dxbc::ResourceReturnType::kUInt),
           dxbc::Src::U(dxbc::Src::kDcl, uav_index_edram_, std::to_underlying(UAVRegister::kEDRAM),
                        std::to_underlying(UAVRegister::kEDRAM)));
+    } else if (i == uav_index_zpd_counter_) {
+      ao_.OpDclUnorderedAccessViewRaw(0,
+                                      dxbc::Src::U(dxbc::Src::kDcl, uav_index_zpd_counter_,
+                                                   std::to_underlying(UAVRegister::kZpdCounter),
+                                                   std::to_underlying(UAVRegister::kZpdCounter)));
     } else {
       REX_UNHANDLED_CASE(i);
     }

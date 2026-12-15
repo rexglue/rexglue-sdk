@@ -469,6 +469,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_clip_distances_test.cpp
             gpu/dxbc_execution_test.cpp
             gpu/dxbc_dual_source_blend_test.cpp
+            gpu/dxbc_zpd_counter_test.cpp
   )
   target_include_directories(unit_tests PRIVATE ${PROJECT_SOURCE_DIR})
   target_link_libraries(unit_tests PRIVATE dxc-headers)

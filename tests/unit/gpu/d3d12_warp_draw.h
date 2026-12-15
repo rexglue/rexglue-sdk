@@ -33,6 +33,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -41,9 +42,11 @@
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 
+#include "gpu/xenos/d3d12/zpd_counter_buffer.h"
 #include "gpu/xenos/pipeline/shader/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
+#include "gpu/xenos/zpd_interlock_counter.h"
 
 namespace rex::test {
 
@@ -64,6 +67,8 @@ struct WARPDraw {
   rex::u32 vertex_index_offset = 0;
   /** User clip plane 0 for one. */
   Float4 user_clip_plane = {};
+  /** The pixels drawn, all of them by default. */
+  std::optional<D3D12_RECT> scissor;
 };
 
 /** A float4 texture bound to every texture fetch of the shader, as a 2D array of 1 layer. */
@@ -84,12 +89,34 @@ struct WARPTexture {
   std::function<Float4(rex::u32 mip, rex::u32 x, rex::u32 y)> texel;
 };
 
-/** The EDRAM of ROV draws, a dword for the one pixel of each draw. */
+/** The occlusion query of a ROV draw. */
+struct WARPOcclusionQuery {
+  /** The slot the draw adds its samples to, or zpd_interlock_counter::kNoSlot. */
+  rex::u32 slot = rex::gpu::zpd_interlock_counter::kNoSlot;
+  /** Whether the slot is cleared before the draw, and read back after it. */
+  bool begin = true;
+  bool end = true;
+};
+
+/** The EDRAM of ROV draws, a dword for the one pixel of each draw unless it is shared. */
 struct WARPEDRAM {
   /** The contents before the draws, and after them. */
   std::vector<rex::u32> dwords;
   /** Sets the render target constants of a draw. */
   std::function<void(rex::gpu::DXBCShaderTranslator::SystemConstants& system, size_t draw)> set;
+  /** Whether every draw uses all of the contents, at the bases and with the pitch from set. */
+  bool shared = false;
+  /** The coverage samples of a pixel, 4 for 2x and 4x MSAA like the pipelines of the driver. */
+  rex::u32 host_samples = 1;
+  /** The query of every draw, with an occlusion counter buffer bound. No buffer if empty. */
+  std::vector<WARPOcclusionQuery> queries;
+  /** The counters of every slot read back, zpd_interlock_counter::kCopies for each. */
+  std::vector<rex::u32> query_readback;
+
+  /** The samples of a query slot after the draws. */
+  rex::u64 GetSamples(rex::u32 slot) const {
+    return rex::gpu::d3d12::ZpdCounterBuffer::GetResult(query_readback.data(), slot);
+  }
 };
 
 /** The software device, created once for a test. Missing on hosts without its optional module. */
@@ -153,7 +180,7 @@ class WARPDevice {
    * @param pixel_shader A translation without memory export writes.
    * @param width At most 16.
    * @param vertex_shader Of a triangle covering the target, if the pixel shader has interpolators.
-   * @param edram For a translation with ROV, drawing 1 by 1 pixels without depth and MSAA.
+   * @param edram For a translation with ROV, drawing 1 by 1 pixels unless it is shared.
    * @return oC0 of the pixels of every draw, by draw, then Y, then X.
    */
   std::vector<std::vector<Float4>> Run(std::span<const rex::u8> pixel_shader,
@@ -166,10 +193,12 @@ class WARPDevice {
     using Translator = rex::gpu::DXBCShaderTranslator;
     using rex::u32;
     REQUIRE(width <= 16);
-    REQUIRE((!edram || (width == 1 && height == 1 && edram->dwords.size() == draws.size())));
+    REQUIRE((!edram || edram->shared ||
+             (width == 1 && height == 1 && edram->dwords.size() == draws.size())));
+    REQUIRE((!edram || edram->queries.empty() || edram->queries.size() == draws.size()));
 
     ComPtr<ID3D12PipelineState> pipeline =
-        CreatePipeline(pixel_shader, vertex_shader, edram != nullptr);
+        CreatePipeline(pixel_shader, vertex_shader, edram ? edram->host_samples : 0);
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     REQUIRE(SUCCEEDED(
@@ -196,6 +225,7 @@ class WARPDevice {
     system.flags = Translator::kSysFlagAlphaPassIfLess | Translator::kSysFlagAlphaPassIfEqual |
                    Translator::kSysFlagAlphaPassIfGreater | Translator::kSysFlagWNotReciprocal;
     system.line_loop_closing_index = UINT32_MAX;
+    system.zpd_counter_index = rex::gpu::zpd_interlock_counter::kNoSlot;
     system.vertex_index_max = UINT32_MAX;
     std::fill_n(system.ndc_scale, 3, 1.0f);
     std::fill_n(system.color_exp_bias, 4, 1.0f);
@@ -227,7 +257,10 @@ class WARPDevice {
       system.vertex_index_offset = draws[i].vertex_index_offset;
       std::ranges::copy(draws[i].user_clip_plane, system.user_clip_planes[0]);
       if (edram) {
-        system.edram_rt_base_dwords_scaled[0] = static_cast<u32>(i);
+        system.edram_rt_base_dwords_scaled[0] = edram->shared ? 0 : static_cast<u32>(i);
+        if (!edram->queries.empty()) {
+          system.zpd_counter_index = edram->queries[i].slot;
+        }
         edram->set(system, i);
       }
       std::memcpy(draw + kSystemOffset, &system, sizeof(system));
@@ -266,6 +299,30 @@ class WARPDevice {
     }
     WriteEDRAMView(views.Get(), edram_buffer.Get(), edram_size);
 
+    rex::gpu::d3d12::ZpdCounterBuffer query_counters;
+    ComPtr<ID3D12Resource> query_readback;
+    u32 query_readback_size = 0;
+    if (edram && !edram->queries.empty()) {
+      u32 slot_count = 1;
+      for (const WARPOcclusionQuery& query : edram->queries) {
+        if (query.slot != rex::gpu::zpd_interlock_counter::kNoSlot) {
+          slot_count = std::max(slot_count, query.slot + 1);
+        }
+      }
+      REQUIRE(query_counters.Create(device_.Get(), D3D12_HEAP_FLAG_NONE, slot_count));
+      query_readback_size = rex::gpu::zpd_interlock_counter::kReadbackSlotBytes * slot_count;
+      query_readback = CreateBuffer(query_readback_size, D3D12_HEAP_TYPE_READBACK,
+                                    D3D12_RESOURCE_STATE_COPY_DEST);
+    }
+    WriteZpdCounterView(views.Get(), query_counters);
+    const auto transition_query_counters = [&](D3D12_RESOURCE_STATES state) {
+      const D3D12_RESOURCE_STATES old_state = query_counters.SetState(state);
+      if (old_state != state) {
+        Transition(list.Get(), query_counters.Get(), old_state, state);
+      }
+    };
+    const auto copy_buffer = [&](auto... args) { list->CopyBufferRegion(args...); };
+
     D3D12_RESOURCE_DESC target_desc = {};
     target_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     target_desc.Width = width;
@@ -302,7 +359,6 @@ class WARPDevice {
         0.0f, 0.0f, static_cast<rex::f32>(width), static_cast<rex::f32>(height), 0.0f, 1.0f};
     const D3D12_RECT scissor = {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
     list->RSSetViewports(1, &viewport);
-    list->RSSetScissorRects(1, &scissor);
     if (!edram) {
       list->OMSetRenderTargets(1, &target_view, TRUE, nullptr);
     }
@@ -314,7 +370,22 @@ class WARPDevice {
       // The sentinel of a pixel the shader discards.
       constexpr rex::f32 kClear[] = {-12345.0f, -12345.0f, -12345.0f, -12345.0f};
       list->ClearRenderTargetView(target_view, kClear, 0, nullptr);
+      const WARPOcclusionQuery* const query =
+          query_counters.IsCreated() ? &edram->queries[i] : nullptr;
+      const bool query_counted = query && query->slot != rex::gpu::zpd_interlock_counter::kNoSlot;
+      if (query_counted && query->begin) {
+        transition_query_counters(D3D12_RESOURCE_STATE_COPY_DEST);
+        query_counters.Clear(query->slot, copy_buffer);
+      }
+      if (query) {
+        transition_query_counters(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      }
+      list->RSSetScissorRects(1, draws[i].scissor ? &*draws[i].scissor : &scissor);
       list->DrawInstanced(3, 1, 0, 0);
+      if (query_counted && query->end) {
+        transition_query_counters(D3D12_RESOURCE_STATE_COPY_SOURCE);
+        query_counters.CopyToReadback(query->slot, query_readback.Get(), copy_buffer);
+      }
       Transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                  D3D12_RESOURCE_STATE_COPY_SOURCE);
       D3D12_TEXTURE_COPY_LOCATION from = {};
@@ -363,12 +434,20 @@ class WARPDevice {
       std::memcpy(edram->dwords.data(), edram_mapped, edram_size);
       edram_readback->Unmap(0, &written);
     }
+    if (query_readback) {
+      void* query_mapped = nullptr;
+      REQUIRE(SUCCEEDED(query_readback->Map(0, nullptr, &query_mapped)));
+      edram->query_readback.resize(query_readback_size / sizeof(u32));
+      std::memcpy(edram->query_readback.data(), query_mapped, query_readback_size);
+      query_readback->Unmap(0, &written);
+    }
     return results;
   }
 
  private:
   static constexpr rex::u32 kEDRAMDescriptor = 2;
-  static constexpr rex::u32 kTextureDescriptor = 3;
+  static constexpr rex::u32 kZpdCounterDescriptor = 3;
+  static constexpr rex::u32 kTextureDescriptor = 4;
 
   static rex::u32 AlignUp(rex::u32 value, rex::u32 alignment) {
     return (value + alignment - 1) / alignment * alignment;
@@ -427,7 +506,7 @@ class WARPDevice {
     };
     const D3D12_DESCRIPTOR_RANGE view_ranges[] = {
         range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, SRVSpace::kMain, 0),
-        range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, SRVSpace::kMain, 1),
+        range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 3, SRVSpace::kMain, 1),
         range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, SRVSpace::kBindlessTextures2DArray, 0),
         range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, SRVSpace::kBindlessTextures3D, 0),
         range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, SRVSpace::kBindlessTexturesCube, 0),
@@ -453,8 +532,10 @@ class WARPDevice {
         0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_signature_))));
   }
 
+  /** With rov_samples, for ROV with that many coverage samples. */
   ComPtr<ID3D12PipelineState> CreatePipeline(std::span<const rex::u8> pixel_shader,
-                                             std::span<const rex::u8> vertex_shader, bool rov) {
+                                             std::span<const rex::u8> vertex_shader,
+                                             rex::u32 rov_samples) {
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/fullscreen_cw_vs.h"
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
     desc.pRootSignature = root_signature_.Get();
@@ -468,7 +549,9 @@ class WARPDevice {
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    if (!rov) {
+    if (rov_samples) {
+      desc.RasterizerState.ForcedSampleCount = rov_samples;
+    } else {
       desc.NumRenderTargets = 1;
       desc.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
     }
@@ -504,6 +587,20 @@ class WARPDevice {
     const SIZE_T offset = SIZE_T{kEDRAMDescriptor} * device_->GetDescriptorHandleIncrementSize(
                                                          D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     device_->CreateUnorderedAccessView(edram, nullptr, &uav,
+                                       {heap->GetCPUDescriptorHandleForHeapStart().ptr + offset});
+  }
+
+  void WriteZpdCounterView(ID3D12DescriptorHeap* heap,
+                           const rex::gpu::d3d12::ZpdCounterBuffer& counters) {
+    D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
+    uav.Format = DXGI_FORMAT_R32_TYPELESS;
+    uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+    uav.Buffer.NumElements = static_cast<UINT>(counters.GetSize() / sizeof(rex::u32));
+    uav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+    const SIZE_T offset =
+        SIZE_T{kZpdCounterDescriptor} *
+        device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    device_->CreateUnorderedAccessView(counters.Get(), nullptr, &uav,
                                        {heap->GetCPUDescriptorHandleForHeapStart().ptr + offset});
   }
 
@@ -583,3 +680,10 @@ class WARPDevice {
 };
 
 }  // namespace rex::test
+
+/** Declares a WARPDevice, skipping the test on hosts without one. */
+#define REQUIRE_WARP(device)                \
+  rex::test::WARPDevice device;             \
+  if (!device.IsAvailable()) {              \
+    SKIP("no software Direct3D 12 device"); \
+  }

@@ -74,6 +74,8 @@ struct DXBCOptions {
   bool interlock_fixed_point_blend = false;
   /** XenosSettings::host_render_target_exact_unorm, without ROV. */
   bool host_render_target_exact_unorm = false;
+  /** XenosSettings::zpd_interlock_counter, with ROV. */
+  bool interlock_zpd_counter = false;
 };
 
 class DXBCShaderTranslator : public ShaderTranslator {
@@ -496,6 +498,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
      */
     alignas(16) u32 color_unorm_max[4];
 
+    /**
+     * With DXBCOptions::interlock_zpd_counter, the zpd_interlock_counter slot the draw adds its
+     * samples to, zpd_interlock_counter::kNoSlot for none. Only pixel shaders using the counter
+     * declare the constants from here.
+     */
+    u32 zpd_counter_index;
+
    private:
     friend class DXBCShaderTranslator;
 
@@ -556,6 +565,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
       kColorUnormMax,
 
+      kZpdCounterIndex,
+
       kCount,
     };
     static_assert(std::to_underlying(Index::kCount) <= 64,
@@ -611,6 +622,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
   enum class UAVRegister : u8 {
     kSharedMemory,
     kEDRAM,
+    /** The zpd_interlock_counter buffer, with ROV and DXBCOptions::interlock_zpd_counter. */
+    kZpdCounter,
   };
 
   u64 GetDefaultVertexShaderModification(u32 dynamic_addressable_register_count,
@@ -802,6 +815,16 @@ class DXBCShaderTranslator : public ShaderTranslator {
   dxbc::Src LoadSystemConstant(SystemConstants::Index index, size_t offset, u32 swizzle) {
     MarkSystemConstantUsed(index);
     return GetSystemConstantSrc(offset, swizzle);
+  }
+  /** The system constants declared, without the ones of the occlusion counter if unused. */
+  size_t GetSystemConstantCount() const {
+    return std::to_underlying(IsROVZpdCounterUsed() ? SystemConstants::Index::kCount
+                                                    : SystemConstants::Index::kZpdCounterIndex);
+  }
+  /** The bytes of the system constants declared. */
+  size_t GetSystemConstantsSize() const {
+    return IsROVZpdCounterUsed() ? sizeof(SystemConstants)
+                                 : offsetof(SystemConstants, zpd_counter_index);
   }
   dxbc::Src LoadFlagsSystemConstant() {
     return LoadSystemConstant(SystemConstants::Index::kFlags, offsetof(SystemConstants, flags),
@@ -1013,6 +1036,10 @@ class DXBCShaderTranslator : public ShaderTranslator {
     return GetCurrentShader().GetWritesColorTargets() |
            (IsRT0DualSourceBlendOutput() ? UINT32_C(0b10) : 0);
   }
+  /** Whether the shader is a ROV pixel shader that counts occlusion samples. */
+  bool IsROVZpdCounterUsed() const {
+    return options_.interlock_zpd_counter && edram_rov_used_ && IsPixelShader();
+  }
   /** Reports whether the ROV shader writes colors without blending. */
   bool IsROVNoBlend() const {
     REX_ASSERT(edram_rov_used_);
@@ -1219,6 +1246,11 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void CompletePixelShaderWriteToRTVs();
   void CompletePixelShaderDSVDepthTo24Bit();
   void CompletePixelShaderWriteToROV();
+  /**
+   * Adds the samples in bits 0:3 of system_temp_rov_params_.x to the occlusion counter of the
+   * draw, as gpu/xenos/zpd_interlock_counter.h lays it out. Emitted after the last EDRAM access.
+   */
+  void ROVAddZpdSamples();
   void CompletePixelShader();
 
   void CompleteShaderCode();
@@ -1579,6 +1611,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
   u32 uav_count_;
   u32 uav_index_shared_memory_;
   u32 uav_index_edram_;
+  u32 uav_index_zpd_counter_;
 
   std::vector<SamplerBinding> sampler_bindings_;
 };

@@ -22,6 +22,7 @@
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/interlock_fixed_blend.h"
+#include "gpu/xenos/zpd_interlock_counter.h"
 #include <rex/math.h>
 
 namespace rex::gpu {
@@ -2066,6 +2067,50 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
     a_.OpEndIf();
   }
 
+  PopSystemTemp();
+
+  if (IsROVZpdCounterUsed()) {
+    ROVAddZpdSamples();
+  }
+}
+
+void DXBCShaderTranslator::ROVAddZpdSamples() {
+  REX_ASSERT(IsROVZpdCounterUsed());
+  const u32 temp = PushSystemTemp();
+  const dxbc::Dest samples_dest(dxbc::Dest::R(temp, 0b0001));
+  const dxbc::Src samples_src(dxbc::Src::R(temp, dxbc::Src::kXXXX));
+  const dxbc::Dest address_dest(dxbc::Dest::R(temp, 0b0010));
+  const dxbc::Src address_src(dxbc::Src::R(temp, dxbc::Src::kYYYY));
+  const dxbc::Src counter_index_src(LoadSystemConstant(SystemConstants::Index::kZpdCounterIndex,
+                                                       offsetof(SystemConstants, zpd_counter_index),
+                                                       dxbc::Src::kXXXX));
+
+  // Bits 0:3 are the samples that passed, 4:7 the deferred depth and stencil writes.
+  a_.OpAnd(samples_dest, dxbc::Src::R(system_temp_rov_params_, dxbc::Src::kXXXX),
+           dxbc::Src::LU(0b1111));
+  a_.OpCountBits(samples_dest, samples_src);
+  a_.OpINE(address_dest, counter_index_src, dxbc::Src::LU(zpd_interlock_counter::kNoSlot));
+  a_.OpMovC(address_dest, address_src, samples_src, dxbc::Src::LU(0));
+  a_.OpIf(true, address_src);
+
+  // The copy of the pixel's position in a 4x4 tile.
+  in_position_used_ |= 0b0011;
+  a_.OpFToU(dxbc::Dest::R(temp, 0b0110), dxbc::Src::V1D(in_reg_ps_position_, 0b00010000));
+  a_.OpAnd(address_dest, address_src, dxbc::Src::LU(3));
+  a_.OpBFI(address_dest, dxbc::Src::LU(2), dxbc::Src::LU(2), dxbc::Src::R(temp, dxbc::Src::kZZZZ),
+           address_src);
+  a_.OpUMAd(address_dest, counter_index_src, dxbc::Src::LU(zpd_interlock_counter::kCopies),
+            address_src);
+  a_.OpUMul(dxbc::Dest::Null(), address_dest, address_src,
+            dxbc::Src::LU(zpd_interlock_counter::kCopyStrideBytes));
+
+  if (uav_index_zpd_counter_ == kBindingIndexUnallocated) {
+    uav_index_zpd_counter_ = uav_count_++;
+  }
+  a_.OpAtomicIAdd(
+      dxbc::Dest::U(uav_index_zpd_counter_, std::to_underlying(UAVRegister::kZpdCounter), 0),
+      address_src, 0b0001, samples_src);
+  a_.OpEndIf();
   PopSystemTemp();
 }
 
