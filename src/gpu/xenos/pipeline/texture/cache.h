@@ -589,7 +589,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   void SetFixedGuestValues(bool enabled) { fixed_guest_values_ = enabled; }
   /**
    * Sets kTextureConversionPointSampledBit for point sampled fetch constants in the bindings, for
-   * shaders translated with SPIRVShaderTranslator::SetTexturePointSnap.
+   * shaders translated with SPIRVShaderTranslator::SetTexturePointSnap or
+   * DXBCOptions::texture_point_snap.
    */
   void SetPointSnap(bool enabled) { point_snap_ = enabled; }
   bool LoadTextureData(Texture& texture);

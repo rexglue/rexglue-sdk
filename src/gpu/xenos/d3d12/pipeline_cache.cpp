@@ -108,6 +108,9 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.param_gen_texel_fraction = xenos_settings.resolution_scale_param_gen_texel_fraction.Get();
   options.vertex_fetch_guest_center =
       xenos_settings.resolution_scale_vertex_fetch_guest_center.Get();
+  options.register_gradient_aniso = xenos_settings.texture_register_gradient_aniso.Get();
+  options.texture_point_snap = xenos_settings.texture_point_snap.Get();
+  options.texture_tri_clamp = xenos_settings.texture_tri_clamp.Get();
   return options;
 }
 

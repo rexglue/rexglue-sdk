@@ -43,6 +43,7 @@
 
 #include "gpu/xenos/pipeline/shader/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/texture_fixed_conversion.h"
 
 namespace rex::test {
 
@@ -50,6 +51,7 @@ using Float4 = std::array<rex::f32, 4>;
 
 /** The guest state of one draw. */
 struct WARPDraw {
+  /** The float constants the shader uses, which must be from 0 without gaps. */
   std::array<Float4, 8> constants = {};
   rex::xenos::TextureFetch fetch = {};
 };
@@ -65,6 +67,8 @@ struct WARPTexture {
   bool resolution_scaled = false;
   /** Whether it takes it as a scaled resolve the size of the scissor. */
   bool scissor_sized = false;
+  /** Whether it takes the fetch constant as point sampled. */
+  bool point_sampled = false;
   rex::f32 min_lod = 0.0f;
   rex::f32 max_lod = D3D12_FLOAT32_MAX;
   std::function<Float4(rex::u32 mip, rex::u32 x, rex::u32 y)> texel;
@@ -169,6 +173,8 @@ class WARPDevice {
     if (texture) {
       system.textures_resolution_scaled = texture->resolution_scaled ? UINT32_MAX : 0;
       system.textures_scissor_sized = texture->scissor_sized ? UINT32_MAX : 0;
+      std::ranges::fill(system.texture_integer_scale_bits,
+                        texture->point_sampled ? rex::gpu::kTextureConversionPointSampledBit : 0);
     }
     const auto set_descriptor_index = [&](u32 index, u32 value) {
       std::memcpy(mapped + kDescriptorIndicesOffset + sizeof(u32) * index, &value, sizeof(value));

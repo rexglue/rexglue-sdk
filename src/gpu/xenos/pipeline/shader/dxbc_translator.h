@@ -61,6 +61,12 @@ struct DXBCOptions {
   bool param_gen_texel_fraction = false;
   /** XenosSettings::resolution_scale_vertex_fetch_guest_center. */
   bool vertex_fetch_guest_center = false;
+  /** XenosSettings::texture_register_gradient_aniso. */
+  bool register_gradient_aniso = false;
+  /** XenosSettings::texture_point_snap. */
+  bool texture_point_snap = false;
+  /** XenosSettings::texture_tri_clamp. */
+  bool texture_tri_clamp = false;
 };
 
 class DXBCShaderTranslator : public ShaderTranslator {
@@ -849,6 +855,57 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void TextureFetchLOD(const ParsedTextureFetchInstruction& instr, const dxbc::Dest& lod_dest,
                        const dxbc::Src& lod_src);
+  /** Returns the index of the unbounded SRV array for a dimension, adding it at the first use. */
+  u32 GetBindlessTextureSRVIndex(xenos::FetchOpDimension dimension);
+  /** Whether the trilinear threshold may change a fetch: a tfetch whose mip filter may be linear.
+   */
+  bool IsTextureTriClampPossible(const ParsedTextureFetchInstruction& instr) const {
+    return options_.texture_tri_clamp && instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
+           (instr.attributes.mip_filter == xenos::TextureFilter::kLinear ||
+            instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst);
+  }
+  /** Writes GetTextureFetchTriClamp to X of a temporary register, using Y. */
+  void LoadTextureTriClamp(const ParsedTextureFetchInstruction& instr, u32 tri_clamp_temp);
+  /**
+   * Applies GetTriClampLOD to a component of a temporary register.
+   *
+   * @param tri_clamp_temp Has a nonzero tri_clamp in X, overwritten.
+   */
+  void TextureTriClampLOD(u32 tri_clamp_temp, u32 lod_temp, u32 lod_component);
+  /**
+   * Scales the gradients of a fetch by GetTriClampGradientScale of the LOD the host takes from
+   * them.
+   *
+   * @param grad_exponent_temp The exponents of 2 in the scales of implicit gradients in X and Y.
+   * @param srv_selection_temp With bindless resources, its W is overwritten.
+   */
+  void TextureTriClampGradients(const ParsedTextureFetchInstruction& instr,
+                                u32 coord_and_sampler_temp, u32 size_and_is_3d_temp,
+                                u32 grad_h_temp, u32 grad_v_temp, u32 grad_component_count,
+                                u32 grad_exponent_temp, const dxbc::Src& sampler,
+                                const dxbc::Src& is_all_signed, u32 srv_selection_temp);
+  /**
+   * Moves 2D coordinates to the center of the host texel they fall in if the fetch constant is
+   * point sampled, and adds the rounding offset otherwise.
+   *
+   * @param scaled_offset_axes The axes whose instruction offsets are in host texels.
+   */
+  void SnapTextureCoordinates(u32 tfetch_index, u32 coord_temp, u32 size_temp,
+                              u32 scaled_offset_axes);
+  /**
+   * Computes GetRegisterGradientAnisoTaps of a fetch.
+   *
+   * @param grad_h_lod_temp The horizontal gradient, and in W the LOD biases, replaced with the LOD.
+   * @param grad_v_temp The vertical gradient, replaced with the major axis.
+   * @param taps_temp Receives the tap count, its reciprocal and the covered part of the major axis.
+   */
+  void LoadRegisterGradientAnisoTaps(const ParsedTextureFetchInstruction& instr,
+                                     u32 grad_h_lod_temp, u32 grad_v_temp, u32 size_temp,
+                                     u32 taps_temp);
+  /** Averages the taps of LoadRegisterGradientAnisoTaps. */
+  void SampleRegisterGradientAnisoTaps(u32 result_temp, u32 result_components, u32 coord_temp,
+                                       const dxbc::Src& srv, const dxbc::Src& sampler,
+                                       const dxbc::Src& lod, u32 major_axis_temp, u32 taps_temp);
   /**
    * Computes getBCF into system_temp_result_ from the coordinates, filters, clamp modes and size,
    * like GetTextureBorderColorFrac in gpu/xenos/texture_border_color_frac.h.

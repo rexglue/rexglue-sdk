@@ -281,12 +281,12 @@ class XenosSettings : public SettingOwner {
               kRequiresRestart);
   REX_SETTING(bool, texture_point_snap, false,
               "Fetch point sampled normalized 2D textures at the center of the texel the "
-              "coordinates fall in, instead of with a 1.5/1024 texel rounding offset. Vulkan only",
+              "coordinates fall in, instead of with a 1.5/1024 texel rounding offset",
               kRequiresRestart);
   REX_SETTING(bool, texture_tri_clamp, false,
               "Apply the trilinear threshold of the fetch constant (tri_clamp) to linear mip "
               "filtered texture fetches: within 1/6, 1/4 or 3/8 of a level only that level is "
-              "sampled, and the levels are blended only between those ranges. Vulkan only",
+              "sampled, and the levels are blended only between those ranges",
               kRequiresRestart);
   REX_SETTING(bool, resolution_scale_mips, false,
               "With draw resolution scaling, generate the mips of a scaled texture from its base "
@@ -318,7 +318,7 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, texture_register_gradient_aniso, false,
               "Filter 2D texture fetches with register gradients with the console's anisotropic "
               "LOD and taps along the major axis, each sampled with an explicit LOD, instead of "
-              "the host's anisotropic filtering. Vulkan only",
+              "the host's anisotropic filtering",
               kRequiresRestart);
   REX_SETTING(bool, interlock_fixed_point_blend, false,
               "On the interlock render target path, blend 8_8_8_8, 8_8_8_8_GAMMA, 2_10_10_10 and "

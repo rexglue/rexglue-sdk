@@ -20,6 +20,9 @@
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/texture_fixed_conversion.h"
+#include "gpu/xenos/texture_register_gradient_aniso.h"
+#include "gpu/xenos/texture_tri_clamp.h"
 #include <rex/bit.h>
 
 namespace rex::gpu {
@@ -773,11 +776,24 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     return;
   }
 
+  // A 2D fetch with register gradients takes the console's anisotropic taps.
+  const bool register_gradient_aniso = options_.register_gradient_aniso &&
+                                       instr.opcode == FetchOpcode::kTextureFetch &&
+                                       instr.dimension == xenos::FetchOpDimension::k2D &&
+                                       use_computed_lod && instr.attributes.use_register_gradients;
+  // Texel centers rather than the rounding offset, which is added back later when the fetch
+  // constant isn't point sampled.
+  const bool point_snap =
+      options_.texture_point_snap && instr.IsTexelCenterSnapPossible(use_computed_lod);
+  const bool tri_clamp = IsTextureTriClampPossible(instr);
+  // Gradients the trilinear threshold may scale, which take the size in texels.
+  const bool tri_clamp_gradients = tri_clamp && use_computed_lod && !register_gradient_aniso;
+
   // Offsets apply at LOD 0 as their 0.5 granularity prevents passing them as AOffImmI to `sample`.
   f32 offsets[3] = {};
   // getCompTexLOD takes no offsets.
   if (instr.opcode != FetchOpcode::kGetTextureComputedLOD) {
-    const f32 rounding_offset = 1.5f / 1024.0f;
+    const f32 rounding_offset = point_snap ? 0.0f : kTextureCoordinateRoundingOffset;
     switch (instr.dimension) {
       case xenos::FetchOpDimension::k1D:
         offsets[0] = instr.attributes.offset_x + rounding_offset;
@@ -864,21 +880,22 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         size_needed_components |= 0b0001;
         break;
       case xenos::FetchOpDimension::k2D:
-        if (instr.attributes.unnormalized_coordinates || guest_pixel_axes || host_pixel_axes) {
+        if (instr.attributes.unnormalized_coordinates || guest_pixel_axes || host_pixel_axes ||
+            register_gradient_aniso || point_snap || tri_clamp_gradients) {
           size_needed_components |= 0b0011;
         }
         break;
       case xenos::FetchOpDimension::k3DOrStacked:
         // Stacked and 3D textures use different SRVs, so the check is always needed.
         size_needed_components |= 0b1000;
-        if (instr.attributes.unnormalized_coordinates) {
+        if (instr.attributes.unnormalized_coordinates || tri_clamp_gradients) {
           size_needed_components |= 0b0111;
         } else {
           size_needed_components |= 0b0100;
         }
         break;
       case xenos::FetchOpDimension::kCube:
-        if (instr.attributes.unnormalized_coordinates) {
+        if (instr.attributes.unnormalized_coordinates || tri_clamp_gradients) {
           size_needed_components |= 0b0011;
         }
         size_needed_components &= 0b0011;
@@ -1345,27 +1362,11 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                         .Select(texture_bindless_descriptor_index_signed & 3));
           // Direct3D 12 ignores the array layer for LOD, and `lod` returns the unclamped LOD in Y.
           REX_ASSERT(used_result_nonzero_components == 0b0001);
-          u32* bindless_srv_index = nullptr;
-          switch (srv_dimension) {
-            case xenos::FetchOpDimension::k1D:
-            case xenos::FetchOpDimension::k2D:
-              bindless_srv_index = &srv_index_bindless_textures_2d_;
-              break;
-            case xenos::FetchOpDimension::k3DOrStacked:
-              bindless_srv_index = &srv_index_bindless_textures_3d_;
-              break;
-            case xenos::FetchOpDimension::kCube:
-              bindless_srv_index = &srv_index_bindless_textures_cube_;
-              break;
-          }
-          REX_ASSERT(bindless_srv_index != nullptr);
-          if (*bindless_srv_index == kBindingIndexUnallocated) {
-            *bindless_srv_index = srv_count_++;
-          }
-          a_.OpLOD(
-              dxbc::Dest::R(system_temp_result_, 0b0001), dxbc::Src::R(coord_and_sampler_temp), 3,
-              dxbc::Src::T(*bindless_srv_index, dxbc::Index(is_unsigned_temp, 0), dxbc::Src::kYYYY),
-              sampler);
+          a_.OpLOD(dxbc::Dest::R(system_temp_result_, 0b0001), dxbc::Src::R(coord_and_sampler_temp),
+                   3,
+                   dxbc::Src::T(GetBindlessTextureSRVIndex(srv_dimension),
+                                dxbc::Index(is_unsigned_temp, 0), dxbc::Src::kYYYY),
+                   sampler);
         }
         if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
           a_.OpEndIf();
@@ -1410,7 +1411,10 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       u32 grad_component_count = 0;
       u32 grad_h_lod_temp = UINT32_MAX;
       u32 grad_v_temp = UINT32_MAX;
-      if (instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap) {
+      // The exponents of 2 in the scales of implicit gradients in X and Y.
+      u32 grad_exponent_temp = UINT32_MAX;
+      if (instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap ||
+          register_gradient_aniso) {
         grad_h_lod_temp = PushSystemTemp();
         lod_src = dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kWWWW);
         // Explicit LOD adds specified LOD, sampler bias and instruction bias, in 11.3 fixed point.
@@ -1433,20 +1437,36 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           REX_ASSERT(grad_component_count != 0);
           u32 grad_mask = (1 << grad_component_count) - 1;
           // The gradient exponent biases in bits 22:26 and 27:31 of word 4 scale each axis's
-          // gradients by a power of 2. The horizontal scale is left in the LOD component.
+          // gradients by a power of 2. The horizontal scale is left in the LOD component. The
+          // anisotropic taps add the LOD bias to their LOD and take no exponent biases.
           dxbc::Src grad_scale_v(dxbc::Src::R(grad_v_temp, dxbc::Src::kWWWW));
-          a_.OpIBFE(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::LU(0, 0, 5, 5),
-                    dxbc::Src::LU(0, 0, 22, 27), RequestTextureFetchConstantWord(tfetch_index, 4));
-          a_.OpIToF(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp));
-          a_.OpAdd(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp), lod_src);
-          a_.OpExp(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp));
-          a_.OpMov(lod_dest, dxbc::Src::R(grad_v_temp, dxbc::Src::kZZZZ));
+          if (!register_gradient_aniso) {
+            a_.OpIBFE(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::LU(0, 0, 5, 5),
+                      dxbc::Src::LU(0, 0, 22, 27),
+                      RequestTextureFetchConstantWord(tfetch_index, 4));
+            a_.OpIToF(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp));
+            a_.OpAdd(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp), lod_src);
+            if (tri_clamp_gradients && !instr.attributes.use_register_gradients) {
+              grad_exponent_temp = PushSystemTemp();
+              a_.OpMov(dxbc::Dest::R(grad_exponent_temp, 0b0011),
+                       dxbc::Src::R(grad_v_temp, 0b1110));
+            }
+            a_.OpExp(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp));
+            a_.OpMov(lod_dest, dxbc::Src::R(grad_v_temp, dxbc::Src::kZZZZ));
+          }
           if (instr.attributes.use_register_gradients) {
-            // Register gradients are in the cube space for cube maps.
-            a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, grad_mask),
-                     dxbc::Src::R(system_temp_grad_h_lod_), lod_src);
-            a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask),
-                     dxbc::Src::R(system_temp_grad_v_vfetch_address_), grad_scale_v);
+            if (register_gradient_aniso) {
+              a_.OpMov(dxbc::Dest::R(grad_h_lod_temp, grad_mask),
+                       dxbc::Src::R(system_temp_grad_h_lod_));
+              a_.OpMov(dxbc::Dest::R(grad_v_temp, grad_mask),
+                       dxbc::Src::R(system_temp_grad_v_vfetch_address_));
+            } else {
+              // Register gradients are in the cube space for cube maps.
+              a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, grad_mask),
+                       dxbc::Src::R(system_temp_grad_h_lod_), lod_src);
+              a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask),
+                       dxbc::Src::R(system_temp_grad_v_vfetch_address_), grad_scale_v);
+            }
             if (instr.attributes.unnormalized_coordinates &&
                 instr.dimension != xenos::FetchOpDimension::kCube) {
               u32 grad_norm_mask = grad_mask;
@@ -1520,6 +1540,20 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                                sampler_bindless_descriptor_index >> 2)
                      .Select(sampler_bindless_descriptor_index & 3));
         sampler = dxbc::Src::S(0, dxbc::Index(coord_and_sampler_temp, 3));
+      }
+
+      const u32 aniso_taps_temp = register_gradient_aniso ? PushSystemTemp() : UINT32_MAX;
+      if (register_gradient_aniso) {
+        LoadRegisterGradientAnisoTaps(instr, grad_h_lod_temp, grad_v_temp, size_and_is_3d_temp,
+                                      aniso_taps_temp);
+      }
+      if (tri_clamp && !tri_clamp_gradients) {
+        const u32 tri_clamp_temp = PushSystemTemp();
+        LoadTextureTriClamp(instr, tri_clamp_temp);
+        a_.OpIf(true, dxbc::Src::R(tri_clamp_temp, dxbc::Src::kXXXX));
+        TextureTriClampLOD(tri_clamp_temp, grad_h_lod_temp, 3);
+        a_.OpEndIf();
+        PopSystemTemp();
       }
 
       a_.OpMov(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components),
@@ -1646,6 +1680,34 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         }
       }
 
+      if (tri_clamp_gradients) {
+        // Queries the LOD of the coordinates, so before they are snapped.
+        TextureTriClampGradients(instr, coord_and_sampler_temp, size_and_is_3d_temp,
+                                 grad_h_lod_temp, grad_v_temp, grad_component_count,
+                                 grad_exponent_temp, sampler, is_all_signed_src,
+                                 srv_selection_temp);
+      }
+      if (point_snap) {
+        SnapTextureCoordinates(tfetch_index, coord_and_sampler_temp, size_and_is_3d_temp,
+                               revert_resolution_scale_axes);
+      }
+
+      const auto sample = [&](u32 result_temp, const dxbc::Src& srv, u32 srv_grad_component_count) {
+        dxbc::Dest result_dest(dxbc::Dest::R(result_temp, used_result_nonzero_components));
+        dxbc::Src coord_src(dxbc::Src::R(coord_and_sampler_temp));
+        if (register_gradient_aniso) {
+          SampleRegisterGradientAnisoTaps(result_temp, used_result_nonzero_components,
+                                          coord_and_sampler_temp, srv, sampler, lod_src,
+                                          grad_v_temp, aniso_taps_temp);
+        } else if (grad_v_temp != UINT32_MAX) {
+          REX_ASSERT(srv_grad_component_count != 0);
+          a_.OpSampleD(result_dest, coord_src, 3, srv, sampler, dxbc::Src::R(grad_h_lod_temp),
+                       dxbc::Src::R(grad_v_temp), srv_grad_component_count);
+        } else {
+          a_.OpSampleL(result_dest, coord_src, 3, srv, sampler, lod_src);
+        }
+      };
+
       if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
         REX_ASSERT((size_needed_components & 0b1000) == 0b1000);
         a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
@@ -1675,25 +1737,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
             texture_bindings_[texture_binding_index_signed];
         dxbc::Src srv_unsigned(dxbc::Src::LF(0.0f)), srv_signed(dxbc::Src::LF(0.0f));
         if (bindless_resources_used_) {
-          u32* bindless_srv_index = nullptr;
-          switch (srv_dimension) {
-            case xenos::FetchOpDimension::k1D:
-            case xenos::FetchOpDimension::k2D:
-              bindless_srv_index = &srv_index_bindless_textures_2d_;
-              break;
-            case xenos::FetchOpDimension::k3DOrStacked:
-              bindless_srv_index = &srv_index_bindless_textures_3d_;
-              break;
-            case xenos::FetchOpDimension::kCube:
-              bindless_srv_index = &srv_index_bindless_textures_cube_;
-              break;
-          }
-          REX_ASSERT(bindless_srv_index != nullptr);
-          if (*bindless_srv_index == kBindingIndexUnallocated) {
-            *bindless_srv_index = srv_count_++;
-          }
           REX_ASSERT(srv_selection_temp != UINT32_MAX);
-          srv_unsigned = dxbc::Src::T(*bindless_srv_index, dxbc::Index(srv_selection_temp, 3));
+          srv_unsigned = dxbc::Src::T(GetBindlessTextureSRVIndex(srv_dimension),
+                                      dxbc::Index(srv_selection_temp, 3));
           srv_signed = srv_unsigned;
         } else {
           srv_unsigned = dxbc::Src::T(texture_binding_unsigned.bindful_srv_index,
@@ -1761,16 +1807,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                                      texture_bindless_descriptor_index >> 2)
                            .Select(texture_bindless_descriptor_index & 3));
             }
-            if (grad_v_temp != UINT32_MAX) {
-              REX_ASSERT(grad_component_count != 0);
-              a_.OpSampleD(dxbc::Dest::R(layer_value_temp, used_result_nonzero_components),
-                           dxbc::Src::R(coord_and_sampler_temp), 3, srv_unsigned, sampler,
-                           dxbc::Src::R(grad_h_lod_temp), dxbc::Src::R(grad_v_temp),
-                           srv_grad_component_count);
-            } else {
-              a_.OpSampleL(dxbc::Dest::R(layer_value_temp, used_result_nonzero_components),
-                           dxbc::Src::R(coord_and_sampler_temp), 3, srv_unsigned, sampler, lod_src);
-            }
+            sample(layer_value_temp, srv_unsigned, srv_grad_component_count);
           }
           a_.OpEndIf();
           a_.OpIf(true, is_any_signed_src);
@@ -1789,16 +1826,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                                      texture_bindless_descriptor_index >> 2)
                            .Select(texture_bindless_descriptor_index & 3));
             }
-            if (grad_v_temp != UINT32_MAX) {
-              REX_ASSERT(grad_component_count != 0);
-              a_.OpSampleD(dxbc::Dest::R(signed_temp, used_result_nonzero_components),
-                           dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed, sampler,
-                           dxbc::Src::R(grad_h_lod_temp), dxbc::Src::R(grad_v_temp),
-                           srv_grad_component_count);
-            } else {
-              a_.OpSampleL(dxbc::Dest::R(signed_temp, used_result_nonzero_components),
-                           dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed, sampler, lod_src);
-            }
+            sample(signed_temp, srv_signed, srv_grad_component_count);
             a_.OpMovC(dxbc::Dest::R(layer_value_temp, used_result_nonzero_components),
                       dxbc::Src::R(is_signed_temp), dxbc::Src::R(signed_temp),
                       dxbc::Src::R(layer_value_temp));
@@ -1847,6 +1875,12 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       }
       PopSystemTemp();
 
+      if (aniso_taps_temp != UINT32_MAX) {
+        PopSystemTemp();
+      }
+      if (grad_exponent_temp != UINT32_MAX) {
+        PopSystemTemp();
+      }
       if (grad_v_temp != UINT32_MAX) {
         PopSystemTemp();
       }
@@ -1894,7 +1928,13 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           offsetof(SystemConstants, texture_integer_scale_bits) + sizeof(u32) * tfetch_index,
           dxbc::Src::kXXXX));
       // Uniform early out: zero means leave the sample alone.
-      a_.OpIf(true, integer_scale_bits_packed);
+      if (options_.texture_point_snap) {
+        a_.OpAnd(dxbc::Dest::R(integer_scale_bits_temp, 0b0001), integer_scale_bits_packed,
+                 dxbc::Src::LU(kTextureConversionPointSampledBit - 1));
+        a_.OpIf(true, dxbc::Src::R(integer_scale_bits_temp, dxbc::Src::kXXXX));
+      } else {
+        a_.OpIf(true, integer_scale_bits_packed);
+      }
       a_.OpUBFE(integer_scale_bits_dest, dxbc::Src::LU(5), dxbc::Src::LU(0, 5, 10, 15),
                 integer_scale_bits_packed);
       a_.OpAnd(integer_scale_dest, integer_scale_bits_src, dxbc::Src::LU(0xF));
@@ -1958,6 +1998,406 @@ void DXBCShaderTranslator::TextureFetchLOD(const ParsedTextureFetchInstruction& 
   } else {
     a_.OpMul(lod_dest, lod_src, dxbc::Src::LF(1.0f / 32.0f));
   }
+}
+
+u32 DXBCShaderTranslator::GetBindlessTextureSRVIndex(xenos::FetchOpDimension dimension) {
+  u32& srv_index = dimension == xenos::FetchOpDimension::k3DOrStacked
+                       ? srv_index_bindless_textures_3d_
+                   : dimension == xenos::FetchOpDimension::kCube ? srv_index_bindless_textures_cube_
+                                                                 : srv_index_bindless_textures_2d_;
+  if (srv_index == kBindingIndexUnallocated) {
+    srv_index = srv_count_++;
+  }
+  return srv_index;
+}
+
+void DXBCShaderTranslator::LoadTextureTriClamp(const ParsedTextureFetchInstruction& instr,
+                                               u32 tri_clamp_temp) {
+  const u32 tfetch_index = instr.operands[1].storage_index;
+  dxbc::Dest value_dest(dxbc::Dest::R(tri_clamp_temp, 0b0001));
+  dxbc::Src value_src(dxbc::Src::R(tri_clamp_temp, dxbc::Src::kXXXX));
+  a_.OpUBFE(value_dest, dxbc::Src::LU(kTextureTriClampBits), dxbc::Src::LU(kTextureTriClampShift),
+            RequestTextureFetchConstantWord(tfetch_index, 5));
+  if (instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst) {
+    dxbc::Dest linear_dest(dxbc::Dest::R(tri_clamp_temp, 0b0010));
+    dxbc::Src linear_src(dxbc::Src::R(tri_clamp_temp, dxbc::Src::kYYYY));
+    a_.OpUBFE(linear_dest, dxbc::Src::LU(kTextureMipFilterBits),
+              dxbc::Src::LU(kTextureMipFilterShift),
+              RequestTextureFetchConstantWord(tfetch_index, 3));
+    a_.OpIEq(linear_dest, linear_src,
+             dxbc::Src::LU(std::to_underlying(xenos::TextureFilter::kLinear)));
+    a_.OpAnd(value_dest, value_src, linear_src);
+  }
+}
+
+void DXBCShaderTranslator::TextureTriClampLOD(u32 tri_clamp_temp, u32 lod_temp, u32 lod_component) {
+  // The scale is 1 + x / 2 but for the last one, and the offset is (scale - 1) / 2.
+  static_assert(kTextureTriClampScales == std::array<f32, 4>{1.0f, 1.5f, 2.0f, 4.0f});
+  static_assert(kTextureTriClampOffsets == std::array<f32, 4>{0.0f, 0.25f, 0.5f, 1.5f});
+  dxbc::Dest offset_dest(dxbc::Dest::R(tri_clamp_temp, 0b0001));
+  dxbc::Src offset_src(dxbc::Src::R(tri_clamp_temp, dxbc::Src::kXXXX));
+  dxbc::Dest scale_dest(dxbc::Dest::R(tri_clamp_temp, 0b0010));
+  dxbc::Src scale_src(dxbc::Src::R(tri_clamp_temp, dxbc::Src::kYYYY));
+  dxbc::Dest level_dest(dxbc::Dest::R(tri_clamp_temp, 0b0100));
+  dxbc::Src level_src(dxbc::Src::R(tri_clamp_temp, dxbc::Src::kZZZZ));
+  dxbc::Dest weight_dest(dxbc::Dest::R(tri_clamp_temp, 0b1000));
+  dxbc::Src weight_src(dxbc::Src::R(tri_clamp_temp, dxbc::Src::kWWWW));
+  dxbc::Src lod_src(dxbc::Src::R(lod_temp).Select(lod_component));
+  a_.OpUToF(scale_dest, offset_src);
+  a_.OpMAd(scale_dest, scale_src, dxbc::Src::LF(0.5f), dxbc::Src::LF(1.0f));
+  a_.OpIEq(offset_dest, offset_src, dxbc::Src::LU(3));
+  a_.OpMovC(scale_dest, offset_src, dxbc::Src::LF(kTextureTriClampScales[3]), scale_src);
+  a_.OpMAd(offset_dest, scale_src, dxbc::Src::LF(0.5f), dxbc::Src::LF(-0.5f));
+  a_.OpRoundNI(level_dest, lod_src);
+  a_.OpAdd(weight_dest, lod_src, -level_src);
+  a_.OpMul(weight_dest, weight_src, scale_src);
+  a_.OpAdd(weight_dest, weight_src, -offset_src, true);
+  a_.OpAdd(dxbc::Dest::R(lod_temp, 1 << lod_component), level_src, weight_src);
+}
+
+void DXBCShaderTranslator::TextureTriClampGradients(
+    const ParsedTextureFetchInstruction& instr, u32 coord_and_sampler_temp, u32 size_and_is_3d_temp,
+    u32 grad_h_temp, u32 grad_v_temp, u32 grad_component_count, u32 grad_exponent_temp,
+    const dxbc::Src& sampler, const dxbc::Src& is_all_signed, u32 srv_selection_temp) {
+  const u32 tfetch_index = instr.operands[1].storage_index;
+  const u32 tri_clamp_temp = PushSystemTemp();
+  LoadTextureTriClamp(instr, tri_clamp_temp);
+  a_.OpIf(true, dxbc::Src::R(tri_clamp_temp, dxbc::Src::kXXXX));
+  const u32 scale_temp = PushSystemTemp();
+  const u32 lod_temp = PushSystemTemp();
+
+  // Texels per unit of the coordinates.
+  switch (instr.dimension) {
+    case xenos::FetchOpDimension::k1D:
+      // The width of the rows of a wide 1D texture.
+      a_.OpMovC(dxbc::Dest::R(scale_temp, 0b0001),
+                dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW),
+                dxbc::Src::LF(static_cast<f32>(xenos::kTexture2DCubeMaxWidthHeight)),
+                dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kXXXX));
+      a_.OpMov(dxbc::Dest::R(scale_temp, 0b0010), dxbc::Src::LF(0.0f));
+      break;
+    case xenos::FetchOpDimension::k2D:
+      a_.OpMov(dxbc::Dest::R(scale_temp, 0b0011), dxbc::Src::R(size_and_is_3d_temp));
+      break;
+    case xenos::FetchOpDimension::k3DOrStacked:
+      // Between the layers of a stacked texture, the LOD doesn't change.
+      a_.OpMov(dxbc::Dest::R(scale_temp, 0b0011), dxbc::Src::R(size_and_is_3d_temp));
+      a_.OpMovC(dxbc::Dest::R(scale_temp, 0b0100),
+                dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW),
+                dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ), dxbc::Src::LF(0.0f));
+      break;
+    case xenos::FetchOpDimension::kCube:
+      // The face coordinates span 2.
+      a_.OpMul(dxbc::Dest::R(scale_temp, 0b0111),
+               dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kXXXX), dxbc::Src::LF(0.5f));
+      break;
+  }
+
+  // The isotropic LOD of each gradient in Z and W, with the larger one in X.
+  const u32 grad_mask = (1 << grad_component_count) - 1;
+  const u32 texels_temp = PushSystemTemp();
+  for (u32 i = 0; i < 2; ++i) {
+    a_.OpMul(dxbc::Dest::R(texels_temp, grad_mask), dxbc::Src::R(i ? grad_v_temp : grad_h_temp),
+             dxbc::Src::R(scale_temp));
+    dxbc::Dest square_dest(dxbc::Dest::R(lod_temp, 0b0100 << i));
+    if (grad_component_count == 3) {
+      a_.OpDP3(square_dest, dxbc::Src::R(texels_temp), dxbc::Src::R(texels_temp));
+    } else {
+      a_.OpDP2(square_dest, dxbc::Src::R(texels_temp), dxbc::Src::R(texels_temp));
+    }
+  }
+  PopSystemTemp();
+  dxbc::Dest lod_dest(dxbc::Dest::R(lod_temp, 0b0001));
+  dxbc::Src lod_src(dxbc::Src::R(lod_temp, dxbc::Src::kXXXX));
+  a_.OpLog(dxbc::Dest::R(lod_temp, 0b1100), dxbc::Src::R(lod_temp));
+  a_.OpMul(dxbc::Dest::R(lod_temp, 0b1100), dxbc::Src::R(lod_temp), dxbc::Src::LF(0.5f));
+  a_.OpMax(lod_dest, dxbc::Src::R(lod_temp, dxbc::Src::kZZZZ),
+           dxbc::Src::R(lod_temp, dxbc::Src::kWWWW));
+
+  // Implicit derivatives take the LOD of the host, which may be anisotropic, moved by what the
+  // biases change in the isotropic one. A 1D texture has no anisotropy.
+  if (!instr.attributes.use_register_gradients && instr.dimension != xenos::FetchOpDimension::k1D) {
+    REX_ASSERT(grad_exponent_temp != UINT32_MAX);
+    a_.OpAdd(dxbc::Dest::R(lod_temp, 0b1100), dxbc::Src::R(lod_temp),
+             -dxbc::Src::R(grad_exponent_temp, 0b01000000));
+    a_.OpMax(dxbc::Dest::R(lod_temp, 0b0100), dxbc::Src::R(lod_temp, dxbc::Src::kZZZZ),
+             dxbc::Src::R(lod_temp, dxbc::Src::kWWWW));
+    a_.OpAdd(lod_dest, lod_src, -dxbc::Src::R(lod_temp, dxbc::Src::kZZZZ));
+    const bool may_be_stacked = instr.dimension == xenos::FetchOpDimension::k3DOrStacked;
+    if (may_be_stacked) {
+      a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
+    }
+    for (u32 is_stacked = 0; is_stacked < (may_be_stacked ? 2u : 1u); ++is_stacked) {
+      if (is_stacked) {
+        a_.OpElse();
+      }
+      const xenos::FetchOpDimension srv_dimension =
+          is_stacked ? xenos::FetchOpDimension::k2D : instr.dimension;
+      const u32 bindings[] = {FindOrAddTextureBinding(tfetch_index, srv_dimension, false),
+                              FindOrAddTextureBinding(tfetch_index, srv_dimension, true)};
+      // `lod` returns the unclamped LOD in Y.
+      dxbc::Dest host_lod_dest(dxbc::Dest::R(lod_temp, 0b0010));
+      dxbc::Src coord_src(dxbc::Src::R(coord_and_sampler_temp));
+      if (bindless_resources_used_) {
+        if (cbuffer_index_descriptor_indices_ == kBindingIndexUnallocated) {
+          cbuffer_index_descriptor_indices_ = cbuffer_count_++;
+        }
+        const auto descriptor_index = [&](u32 binding) {
+          const u32 index = texture_bindings_[binding].bindless_descriptor_index;
+          return dxbc::Src::CB(cbuffer_index_descriptor_indices_,
+                               std::to_underlying(CbufferRegister::kDescriptorIndices), index >> 2)
+              .Select(index & 3);
+        };
+        a_.OpMovC(dxbc::Dest::R(srv_selection_temp, 0b1000), is_all_signed,
+                  descriptor_index(bindings[1]), descriptor_index(bindings[0]));
+        a_.OpLOD(host_lod_dest, coord_src, 3,
+                 dxbc::Src::T(GetBindlessTextureSRVIndex(srv_dimension),
+                              dxbc::Index(srv_selection_temp, 3), dxbc::Src::kYYYY),
+                 sampler);
+      } else {
+        a_.OpIf(true, is_all_signed);
+        for (u32 i = 0; i < 2; ++i) {
+          if (i) {
+            a_.OpElse();
+          }
+          const u32 binding = bindings[1 - i];
+          a_.OpLOD(
+              host_lod_dest, coord_src, 3,
+              dxbc::Src::T(texture_bindings_[binding].bindful_srv_index,
+                           std::to_underlying(SRVMainRegister::kBindfulTexturesStart) + binding,
+                           dxbc::Src::kYYYY),
+              sampler);
+        }
+        a_.OpEndIf();
+      }
+    }
+    if (may_be_stacked) {
+      a_.OpEndIf();
+    }
+    a_.OpAdd(lod_dest, lod_src, dxbc::Src::R(lod_temp, dxbc::Src::kYYYY));
+  }
+
+  // The gradients scaled by GetTriClampGradientScale. Zero, infinite and NaN ones keep their scale.
+  a_.OpMax(lod_dest, lod_src, dxbc::Src::LF(-kTextureTriClampGradientLODMax));
+  a_.OpMin(lod_dest, lod_src, dxbc::Src::LF(kTextureTriClampGradientLODMax));
+  a_.OpMov(dxbc::Dest::R(lod_temp, 0b0010), lod_src);
+  TextureTriClampLOD(tri_clamp_temp, lod_temp, 0);
+  a_.OpAdd(lod_dest, lod_src, -dxbc::Src::R(lod_temp, dxbc::Src::kYYYY));
+  a_.OpExp(lod_dest, lod_src);
+  a_.OpMul(dxbc::Dest::R(grad_h_temp, grad_mask), dxbc::Src::R(grad_h_temp), lod_src);
+  a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask), dxbc::Src::R(grad_v_temp), lod_src);
+  PopSystemTemp(2);
+  a_.OpEndIf();
+  PopSystemTemp();
+}
+
+void DXBCShaderTranslator::SnapTextureCoordinates(u32 tfetch_index, u32 coord_temp, u32 size_temp,
+                                                  u32 scaled_offset_axes) {
+  const u32 size_host_temp = PushSystemTemp();
+  const u32 scratch_temp = PushSystemTemp();
+  dxbc::Dest coord_dest(dxbc::Dest::R(coord_temp, 0b0011));
+  dxbc::Src coord_src(dxbc::Src::R(coord_temp));
+  dxbc::Dest scratch_dest(dxbc::Dest::R(scratch_temp, 0b0011));
+  dxbc::Src scratch_src(dxbc::Src::R(scratch_temp));
+  dxbc::Src size_host_src(dxbc::Src::R(size_host_temp));
+  a_.OpMov(dxbc::Dest::R(size_host_temp, 0b0011), dxbc::Src::R(size_temp));
+  if (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) {
+    a_.OpAnd(
+        dxbc::Dest::R(scratch_temp, 0b0001),
+        LoadSystemConstant(SystemConstants::Index::kTexturesResolutionScaled,
+                           offsetof(SystemConstants, textures_resolution_scaled), dxbc::Src::kXXXX),
+        dxbc::Src::LU(UINT32_C(1) << tfetch_index));
+    a_.OpIf(true, dxbc::Src::R(scratch_temp, dxbc::Src::kXXXX));
+    a_.OpMul(dxbc::Dest::R(size_host_temp, 0b0011), size_host_src,
+             dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
+                           static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
+    a_.OpEndIf();
+  }
+  MarkSystemConstantUsed(SystemConstants::Index::kTextureIntegerScaleBits);
+  a_.OpAnd(dxbc::Dest::R(scratch_temp, 0b0001),
+           GetSystemConstantSrc(
+               offsetof(SystemConstants, texture_integer_scale_bits) + sizeof(u32) * tfetch_index,
+               dxbc::Src::kXXXX),
+           dxbc::Src::LU(kTextureConversionPointSampledBit));
+  a_.OpIf(true, dxbc::Src::R(scratch_temp, dxbc::Src::kXXXX));
+  {
+    a_.OpMul(scratch_dest, coord_src, size_host_src);
+    a_.OpRoundNI(scratch_dest, scratch_src);
+    a_.OpAdd(scratch_dest, scratch_src, dxbc::Src::LF(0.5f));
+    a_.OpDiv(coord_dest, scratch_src, size_host_src);
+  }
+  a_.OpElse();
+  {
+    // In the texels of the instruction offsets.
+    const u32 unscaled_axes = 0b0011 & ~scaled_offset_axes;
+    if (unscaled_axes) {
+      a_.OpMov(dxbc::Dest::R(size_host_temp, unscaled_axes), dxbc::Src::R(size_temp));
+    }
+    a_.OpDiv(scratch_dest, dxbc::Src::LF(kTextureCoordinateRoundingOffset), size_host_src);
+    a_.OpAdd(coord_dest, coord_src, scratch_src);
+  }
+  a_.OpEndIf();
+  PopSystemTemp(2);
+}
+
+void DXBCShaderTranslator::LoadRegisterGradientAnisoTaps(const ParsedTextureFetchInstruction& instr,
+                                                         u32 grad_h_lod_temp, u32 grad_v_temp,
+                                                         u32 size_temp, u32 taps_temp) {
+  const u32 tfetch_index = instr.operands[1].storage_index;
+  constexpr u32 kXYXY = 0b01000100;
+  const u32 texels_temp = PushSystemTemp();
+  const u32 lengths_temp = PushSystemTemp();
+  const u32 logs_temp = PushSystemTemp();
+  dxbc::Src texels(dxbc::Src::R(texels_temp));
+  dxbc::Src major_length(dxbc::Src::R(lengths_temp, dxbc::Src::kXXXX));
+  dxbc::Src minor_length(dxbc::Src::R(lengths_temp, dxbc::Src::kYYYY));
+  dxbc::Src length_min(dxbc::Src::LF(kRegisterGradientAnisoLengthMin));
+  dxbc::Dest lod_dest(dxbc::Dest::R(grad_h_lod_temp, 0b1000));
+  dxbc::Src lod_src(dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kWWWW));
+
+  // The maximum tap count and its logarithm. Disabled and 1:1 take one tap, up to 16:1.
+  dxbc::Src max_tap_count(dxbc::Src::R(logs_temp, dxbc::Src::kZZZZ));
+  dxbc::Src max_tap_count_log2(dxbc::Src::R(logs_temp, dxbc::Src::kWWWW));
+  if (instr.attributes.aniso_filter == xenos::AnisoFilter::kUseFetchConst) {
+    dxbc::Dest log2_dest(dxbc::Dest::R(logs_temp, 0b1000));
+    a_.OpUBFE(log2_dest, dxbc::Src::LU(3), dxbc::Src::LU(25),
+              RequestTextureFetchConstantWord(tfetch_index, 3));
+    a_.OpUMax(log2_dest, max_tap_count_log2,
+              dxbc::Src::LU(std::to_underlying(xenos::AnisoFilter::kMax11)));
+    a_.OpUMin(log2_dest, max_tap_count_log2,
+              dxbc::Src::LU(std::to_underlying(xenos::AnisoFilter::kMax161)));
+    a_.OpIAdd(log2_dest, max_tap_count_log2, dxbc::Src::LI(-1));
+    a_.OpIShL(dxbc::Dest::R(logs_temp, 0b0100), dxbc::Src::LU(1), max_tap_count_log2);
+    a_.OpUToF(dxbc::Dest::R(logs_temp, 0b1100), dxbc::Src::R(logs_temp));
+  } else {
+    const u32 max_tap_count_log2_value =
+        std::clamp(std::to_underlying(instr.attributes.aniso_filter),
+                   std::to_underlying(xenos::AnisoFilter::kMax11),
+                   std::to_underlying(xenos::AnisoFilter::kMax161)) -
+        1;
+    max_tap_count = dxbc::Src::LF(static_cast<f32>(UINT32_C(1) << max_tap_count_log2_value));
+    max_tap_count_log2 = dxbc::Src::LF(static_cast<f32>(max_tap_count_log2_value));
+  }
+
+  // The major axis is the longer gradient in texels, the minor one the height of their
+  // parallelogram over it.
+  a_.OpMul(dxbc::Dest::R(texels_temp, 0b0011), dxbc::Src::R(grad_h_lod_temp),
+           dxbc::Src::R(size_temp));
+  a_.OpMul(dxbc::Dest::R(texels_temp, 0b1100), dxbc::Src::R(grad_v_temp, kXYXY),
+           dxbc::Src::R(size_temp, kXYXY));
+  a_.OpDP2(dxbc::Dest::R(lengths_temp, 0b0001), texels, texels);
+  a_.OpDP2(dxbc::Dest::R(lengths_temp, 0b0010), dxbc::Src::R(texels_temp, 0b1110),
+           dxbc::Src::R(texels_temp, 0b1110));
+  a_.OpSqRt(dxbc::Dest::R(lengths_temp, 0b0011), dxbc::Src::R(lengths_temp));
+  a_.OpGE(dxbc::Dest::R(lengths_temp, 0b0100), major_length, minor_length);
+  a_.OpMovC(dxbc::Dest::R(grad_v_temp, 0b0011), dxbc::Src::R(lengths_temp, dxbc::Src::kZZZZ),
+            dxbc::Src::R(grad_h_lod_temp), dxbc::Src::R(grad_v_temp));
+  a_.OpMax(dxbc::Dest::R(lengths_temp, 0b0001), major_length, length_min);
+  a_.OpMax(dxbc::Dest::R(lengths_temp, 0b0001), major_length, minor_length);
+  a_.OpMul(dxbc::Dest::R(texels_temp, 0b0011), texels, dxbc::Src::R(texels_temp, 0b1011));
+  a_.OpAdd(dxbc::Dest::R(lengths_temp, 0b0010), dxbc::Src::R(texels_temp, dxbc::Src::kXXXX),
+           -dxbc::Src::R(texels_temp, dxbc::Src::kYYYY));
+  a_.OpDiv(dxbc::Dest::R(lengths_temp, 0b0010), minor_length.Abs(), major_length);
+  a_.OpMax(dxbc::Dest::R(lengths_temp, 0b0010), minor_length, length_min);
+
+  // log2(major) - log2(anisotropy), at least log2(minor) plus the aniso bias unless that is above
+  // log2(major), in 1/64 steps, then the LOD biases.
+  dxbc::Src major_log2(dxbc::Src::R(logs_temp, dxbc::Src::kXXXX));
+  dxbc::Dest aniso_lod_dest(dxbc::Dest::R(logs_temp, 0b0010));
+  dxbc::Src aniso_lod_src(dxbc::Src::R(logs_temp, dxbc::Src::kYYYY));
+  dxbc::Dest scratch_dest(dxbc::Dest::R(lengths_temp, 0b0100));
+  dxbc::Src scratch_src(dxbc::Src::R(lengths_temp, dxbc::Src::kZZZZ));
+  a_.OpLog(dxbc::Dest::R(logs_temp, 0b0011), dxbc::Src::R(lengths_temp));
+  a_.OpUBFE(scratch_dest, dxbc::Src::LU(kRegisterGradientAnisoBiasBits),
+            dxbc::Src::LU(kRegisterGradientAnisoBiasShift),
+            RequestTextureFetchConstantWord(tfetch_index, 5));
+  a_.OpUToF(scratch_dest, scratch_src);
+  a_.OpMul(scratch_dest, scratch_src, dxbc::Src::LF(kRegisterGradientAnisoBiasScale));
+  a_.OpAdd(aniso_lod_dest, aniso_lod_src, scratch_src);
+  a_.OpMin(aniso_lod_dest, major_log2, aniso_lod_src);
+  a_.OpAdd(scratch_dest, major_log2, -max_tap_count_log2);
+  a_.OpMax(aniso_lod_dest, scratch_src, aniso_lod_src);
+  a_.OpMul(aniso_lod_dest, aniso_lod_src, dxbc::Src::LF(kRegisterGradientAnisoLODSteps));
+  a_.OpRoundNI(aniso_lod_dest, aniso_lod_src);
+  a_.OpMul(aniso_lod_dest, aniso_lod_src, dxbc::Src::LF(1.0f / kRegisterGradientAnisoLODSteps));
+  a_.OpAdd(lod_dest, aniso_lod_src, lod_src);
+
+  // The axis ratio, the major axis and the difference of the axes rounded up to powers of two.
+  dxbc::Dest taps_dest(dxbc::Dest::R(taps_temp, 0b0111));
+  dxbc::Src taps_src(dxbc::Src::R(taps_temp));
+  dxbc::Dest round_dest(dxbc::Dest::R(texels_temp, 0b0111));
+  a_.OpDiv(dxbc::Dest::R(taps_temp, 0b0001), major_length, minor_length);
+  a_.OpMov(dxbc::Dest::R(taps_temp, 0b0010), major_length);
+  a_.OpAdd(dxbc::Dest::R(taps_temp, 0b0100), major_length, -minor_length);
+  a_.OpMax(taps_dest, taps_src, length_min);
+  a_.OpAnd(round_dest, taps_src, dxbc::Src::LU(0x007FFFFF));
+  a_.OpMovC(round_dest, texels, dxbc::Src::LU(0x00800000), dxbc::Src::LU(0));
+  a_.OpAnd(taps_dest, taps_src, dxbc::Src::LU(0x7F800000));
+  a_.OpIAdd(taps_dest, taps_src, texels);
+
+  // With the aniso walk bit of word 4 for the LOD, mag at most 0 and min above, the ratio of taps,
+  // at most the anisotropy and the major axis, otherwise one.
+  dxbc::Dest count_dest(dxbc::Dest::R(taps_temp, 0b0001));
+  dxbc::Src count_src(dxbc::Src::R(taps_temp, dxbc::Src::kXXXX));
+  a_.OpMin(count_dest, count_src, dxbc::Src::R(taps_temp, dxbc::Src::kYYYY));
+  a_.OpMax(count_dest, count_src, dxbc::Src::LF(1.0f));
+  a_.OpMin(count_dest, count_src, max_tap_count);
+  a_.OpLT(scratch_dest, dxbc::Src::LF(0.0f), lod_src);
+  a_.OpMovC(scratch_dest, scratch_src,
+            dxbc::Src::LU(UINT32_C(1) << kRegisterGradientAnisoMinWalkShift),
+            dxbc::Src::LU(UINT32_C(1) << kRegisterGradientAnisoMagWalkShift));
+  a_.OpAnd(scratch_dest, scratch_src, RequestTextureFetchConstantWord(tfetch_index, 4));
+  a_.OpMovC(count_dest, scratch_src, count_src, dxbc::Src::LF(1.0f));
+  a_.OpDiv(dxbc::Dest::R(taps_temp, 0b0010), dxbc::Src::LF(1.0f), count_src);
+
+  // The taps cover min(major, 2 * (major - minor) rounded up to a power of two).
+  dxbc::Dest fraction_dest(dxbc::Dest::R(taps_temp, 0b0100));
+  dxbc::Src fraction_src(dxbc::Src::R(taps_temp, dxbc::Src::kZZZZ));
+  a_.OpAdd(fraction_dest, fraction_src, fraction_src);
+  a_.OpDiv(fraction_dest, fraction_src, major_length);
+  a_.OpMin(fraction_dest, fraction_src, dxbc::Src::LF(1.0f));
+  PopSystemTemp(3);
+}
+
+void DXBCShaderTranslator::SampleRegisterGradientAnisoTaps(u32 result_temp, u32 result_components,
+                                                           u32 coord_temp, const dxbc::Src& srv,
+                                                           const dxbc::Src& sampler,
+                                                           const dxbc::Src& lod,
+                                                           u32 major_axis_temp, u32 taps_temp) {
+  const u32 sum_temp = PushSystemTemp();
+  // The coordinates of the tap in X to Z and its index in W.
+  const u32 tap_temp = PushSystemTemp();
+  const u32 sample_temp = PushSystemTemp();
+  dxbc::Dest sum_dest(dxbc::Dest::R(sum_temp, result_components));
+  dxbc::Dest index_dest(dxbc::Dest::R(tap_temp, 0b1000));
+  dxbc::Src index_src(dxbc::Src::R(tap_temp, dxbc::Src::kWWWW));
+  dxbc::Dest offset_dest(dxbc::Dest::R(tap_temp, 0b0100));
+  dxbc::Src offset_src(dxbc::Src::R(tap_temp, dxbc::Src::kZZZZ));
+  dxbc::Src tap_count_rcp(dxbc::Src::R(taps_temp, dxbc::Src::kYYYY));
+  a_.OpMov(sum_dest, dxbc::Src::LF(0.0f));
+  a_.OpMov(index_dest, dxbc::Src::LF(0.0f));
+  a_.OpLoop();
+  {
+    a_.OpLT(offset_dest, index_src, dxbc::Src::R(taps_temp, dxbc::Src::kXXXX));
+    a_.OpIf(false, offset_src);
+    a_.OpBreak();
+    a_.OpEndIf();
+    // Centered on its share of the covered part.
+    a_.OpAdd(offset_dest, index_src, dxbc::Src::LF(0.5f));
+    a_.OpMul(offset_dest, offset_src, tap_count_rcp);
+    a_.OpAdd(offset_dest, offset_src, dxbc::Src::LF(-0.5f));
+    a_.OpMul(offset_dest, offset_src, dxbc::Src::R(taps_temp, dxbc::Src::kZZZZ));
+    a_.OpMul(dxbc::Dest::R(tap_temp, 0b0011), dxbc::Src::R(major_axis_temp), offset_src);
+    a_.OpAdd(dxbc::Dest::R(tap_temp, 0b0011), dxbc::Src::R(coord_temp), dxbc::Src::R(tap_temp));
+    a_.OpMov(offset_dest, dxbc::Src::LF(0.0f));
+    a_.OpSampleL(dxbc::Dest::R(sample_temp, result_components), dxbc::Src::R(tap_temp), 3, srv,
+                 sampler, lod);
+    a_.OpAdd(sum_dest, dxbc::Src::R(sum_temp), dxbc::Src::R(sample_temp));
+    a_.OpAdd(index_dest, index_src, dxbc::Src::LF(1.0f));
+  }
+  a_.OpEndLoop();
+  a_.OpMul(dxbc::Dest::R(result_temp, result_components), dxbc::Src::R(sum_temp), tap_count_rcp);
+  PopSystemTemp(3);
 }
 
 void DXBCShaderTranslator::TextureBorderColorFrac(const ParsedTextureFetchInstruction& instr) {

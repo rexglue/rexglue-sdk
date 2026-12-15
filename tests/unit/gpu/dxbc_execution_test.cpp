@@ -33,6 +33,9 @@
 #include "fake_title_context.h"
 #include "gpu/xenos/pipeline/shader/interpreter.h"
 #include "gpu/xenos/texture_border_color_frac.h"
+#include "gpu/xenos/texture_fixed_conversion.h"
+#include "gpu/xenos/texture_register_gradient_aniso.h"
+#include "gpu/xenos/texture_tri_clamp.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "test_memory.h"
 #include "ucode_corpus.h"
@@ -854,6 +857,254 @@ REX_TEST_CASE("DXBC takes interpolants reaching a vertex fetch at the guest pixe
         CHECK(std::abs(pixel[1] - (static_cast<f32>(y) + 0.5f)) < 1e-3f);
         CHECK(std::abs(pixel[3] - host_x) < 1e-3f);
       }
+    }
+  }
+}
+
+REX_TEST_CASE("The DXBC trilinear threshold moves the LOD like the CPU model",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  // The filtered mip index is the LOD.
+  WARPTexture texture;
+  texture.width = 64;
+  texture.height = 64;
+  texture.mip_count = 7;
+  texture.linear = true;
+  texture.texel = [](u32 mip, u32, u32) {
+    const f32 value = static_cast<f32>(mip);
+    return Float4{value, value, value, value};
+  };
+  enum class LOD { kExplicit, kImplicit, kRegisterGradients };
+  Options options;
+  options.param_gen = true;
+  options.dxbc.texture_tri_clamp = true;
+  for (FetchOpDimension dimension :
+       {FetchOpDimension::k1D, FetchOpDimension::k2D, FetchOpDimension::k3DOrStacked}) {
+    for (TextureFilter mip_filter :
+         {TextureFilter::kUseFetchConst, TextureFilter::kLinear, TextureFilter::kPoint}) {
+      for (LOD lod_source : {LOD::kExplicit, LOD::kImplicit, LOD::kRegisterGradients}) {
+        std::vector<WARPDraw> draws;
+        std::vector<f32> expected;
+        for (u32 i = 0; i < 4 * 2 * 25; ++i) {
+          WARPDraw draw;
+          draw.fetch = MakeFetch(64, 64);
+          if (dimension == FetchOpDimension::k1D) {
+            draw.fetch.dimension = DataDimension::k1D;
+            draw.fetch.dword_2 = 64 - 1;
+          }
+          draw.fetch.mip_max_level = 6;
+          draw.fetch.tri_clamp = i % 4;
+          draw.fetch.mip_filter = (i / 4) % 2 ? TextureFilter::kLinear : TextureFilter::kPoint;
+          // A part of the LOD from the bias, and the rest from the gradients if there are any.
+          const f32 lod = 0.5f + static_cast<f32>(i / 8) * 0.125f;
+          f32 gradient = 0.0f;
+          if (lod_source == LOD::kExplicit) {
+            draw.fetch.lod_bias = static_cast<i32>(lod * 32.0f);
+          } else {
+            draw.fetch.lod_bias = 16;
+            gradient = std::exp2(lod - 0.5f) / 64.0f;
+          }
+          draw.constants[0] = {0.25f, 0.25f, 0.0f, 0.0f};
+          draw.constants[1] = {gradient, gradient * 0.5f, 0.0f, 0.0f};
+          draw.constants[2] = {gradient, 0.0f, 0.0f, 0.0f};
+          draw.constants[3] = {0.0f, gradient * 0.5f, 0.0f, 0.0f};
+          draws.push_back(draw);
+          expected.push_back(rex::gpu::GetTriClampLOD(
+              lod, rex::gpu::GetTextureFetchTriClamp(draw.fetch, mip_filter)));
+        }
+        FetchOptions fetch;
+        fetch.dimension = dimension;
+        fetch.mip_filter = mip_filter;
+        fetch.use_computed_lod = lod_source != LOD::kExplicit;
+        fetch.use_register_gradients = lod_source == LOD::kRegisterGradients;
+        const auto results =
+            Draw(device,
+                 corpus::AssembleExecs(
+                     {CoordinatesFromPosition(), LoadConstant(3, 2), LoadConstant(4, 3),
+                      SetGradients(ucode::FetchOpcode::kSetTextureGradientsHorz, 3),
+                      SetGradients(ucode::FetchOpcode::kSetTextureGradientsVert, 4), Fetch(fetch),
+                      corpus::Export(kColor0, 1)}),
+                 draws, 2, 2, &texture, options);
+        for (size_t i = 0; i < draws.size(); ++i) {
+          CAPTURE(static_cast<int>(dimension), static_cast<int>(mip_filter),
+                  static_cast<int>(lod_source), i, expected[i]);
+          for (const Float4& pixel : results[i]) {
+            CHECK(std::abs(pixel[0] - expected[i]) < 0.03f);
+          }
+        }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC point sampled fetches take the texel their coordinates fall in",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 16;
+  const std::vector<u32> words = corpus::AssembleExecs(
+      {LoadConstant(0, 0), Fetch(FetchOptions{}), corpus::Export(kColor0, 1)});
+  for (u32 scale : {1u, 2u}) {
+    for (bool resolution_scaled : {false, true}) {
+      for (bool point_sampled : {false, true}) {
+        const u32 host_size = resolution_scaled ? kSize * scale : kSize;
+        WARPTexture texture;
+        texture.width = host_size;
+        texture.height = host_size;
+        texture.resolution_scaled = resolution_scaled;
+        texture.point_sampled = point_sampled;
+        texture.texel = [](u32, u32 x, u32 y) {
+          return Float4{static_cast<f32>(x), static_cast<f32>(y), 0.0f, 1.0f};
+        };
+        std::vector<WARPDraw> draws;
+        for (u32 i = 1; i < host_size; ++i) {
+          WARPDraw draw;
+          draw.fetch = MakeFetch(kSize, kSize);
+          // Nearer to the texel edge than the rounding offset, on either side.
+          draw.constants[0] = {(static_cast<f32>(i) - 1.0f / 1024.0f) / static_cast<f32>(host_size),
+                               (static_cast<f32>(i) + 1.0f / 1024.0f) / static_cast<f32>(host_size),
+                               0.0f, 0.0f};
+          draws.push_back(draw);
+        }
+        Options options;
+        options.scale = scale;
+        options.dxbc.texture_point_snap = true;
+        const auto results = Draw(device, words, draws, 1, 1, &texture, options);
+        for (u32 i = 1; i < host_size; ++i) {
+          CAPTURE(scale, resolution_scaled, point_sampled, i);
+          CHECK(results[i - 1][0][0] == static_cast<f32>(point_sampled ? i - 1 : i));
+          CHECK(results[i - 1][0][1] == static_cast<f32>(i));
+        }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC register gradients take the anisotropic taps of the CPU model",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 64;
+  constexpr u32 kMips = 7;
+  constexpr u32 kDraws = 256;
+  // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
+  std::mt19937 random(11);
+  std::uniform_real_distribution<f32> unit(0.0f, 1.0f);
+  std::vector<std::vector<Float4>> texels(kMips);
+  for (u32 mip = 0; mip < kMips; ++mip) {
+    texels[mip].resize(size_t{kSize >> mip} * (kSize >> mip));
+    for (Float4& texel : texels[mip]) {
+      texel = {unit(random), unit(random), unit(random), static_cast<f32>(mip) / 8.0f};
+    }
+  }
+  WARPTexture texture;
+  texture.width = kSize;
+  texture.height = kSize;
+  texture.mip_count = kMips;
+  texture.linear = true;
+  texture.texel = [&](u32 mip, u32 x, u32 y) { return texels[mip][y * (kSize >> mip) + x]; };
+  const auto sample = [&](f32 u, f32 v, f32 lod) {
+    lod = std::clamp(lod, 0.0f, static_cast<f32>(kMips - 1));
+    Float4 result = {};
+    for (u32 level = 0; level < 2; ++level) {
+      const f32 level_weight = level ? lod - std::floor(lod) : 1.0f - (lod - std::floor(lod));
+      const u32 mip = std::min(static_cast<u32>(lod) + level, kMips - 1);
+      const i32 size = static_cast<i32>(kSize >> mip);
+      const f32 x = u * static_cast<f32>(size) - 0.5f;
+      const f32 y = v * static_cast<f32>(size) - 0.5f;
+      for (i32 i = 0; i < 4; ++i) {
+        const f32 x_fraction = x - std::floor(x);
+        const f32 y_fraction = y - std::floor(y);
+        const f32 weight = (i & 1 ? x_fraction : 1.0f - x_fraction) *
+                           (i & 2 ? y_fraction : 1.0f - y_fraction) * level_weight;
+        const i32 texel_x = std::clamp(static_cast<i32>(std::floor(x)) + (i & 1), 0, size - 1);
+        const i32 texel_y = std::clamp(static_cast<i32>(std::floor(y)) + (i >> 1), 0, size - 1);
+        const Float4& texel = texels[mip][static_cast<size_t>(texel_y * size + texel_x)];
+        for (u32 j = 0; j < 4; ++j) {
+          result[j] += texel[j] * weight;
+        }
+      }
+    }
+    return result;
+  };
+
+  std::vector<WARPDraw> draws(kDraws);
+  for (u32 i = 0; i < kDraws; ++i) {
+    WARPDraw& draw = draws[i];
+    draw.fetch = MakeFetch(kSize, kSize);
+    draw.fetch.mip_max_level = kMips - 1;
+    draw.fetch.mip_filter = TextureFilter::kLinear;
+    draw.fetch.aniso_filter = static_cast<rex::xenos::AnisoFilter>(i % 6);
+    draw.fetch.lod_bias = static_cast<i32>(random() % 33) - 16;
+    draw.fetch.tri_clamp = random() % 4;
+    draw.fetch.dword_4 |= (random() % 4) << rex::gpu::kRegisterGradientAnisoMagWalkShift;
+    draw.fetch.dword_5 |= (random() % 16) << rex::gpu::kRegisterGradientAnisoBiasShift;
+    // Not applied to the taps.
+    draw.fetch.grad_exp_adjust_h = 3;
+    draw.constants[0] = {unit(random), unit(random), 0.0f, 0.0f};
+    for (u32 j = 0; j < 2; ++j) {
+      const f32 length = std::exp2(unit(random) * 8.0f - 2.0f) / static_cast<f32>(kSize);
+      const f32 angle = unit(random) * 6.28f;
+      draw.constants[1 + j] = {length * std::cos(angle), length * std::sin(angle), 0.0f, 0.0f};
+    }
+  }
+  // No gradients, and parallel ones.
+  draws[0].constants[1] = draws[0].constants[2] = {};
+  draws[5].constants[2] = draws[5].constants[1];
+
+  for (bool unnormalized : {false, true}) {
+    for (bool tri_clamp : {false, true}) {
+      std::vector<WARPDraw> scaled_draws = draws;
+      if (unnormalized) {
+        for (WARPDraw& draw : scaled_draws) {
+          for (u32 constant : {0u, 1u, 2u}) {
+            for (f32& value : draw.constants[constant]) {
+              value *= static_cast<f32>(kSize);
+            }
+          }
+        }
+      }
+      Options options;
+      options.dxbc.register_gradient_aniso = true;
+      options.dxbc.texture_tri_clamp = tri_clamp;
+      FetchOptions fetch;
+      fetch.use_register_gradients = true;
+      fetch.unnormalized = unnormalized;
+      const auto results =
+          Draw(device,
+               corpus::AssembleExecs({LoadConstant(0, 0), LoadConstant(3, 1), LoadConstant(4, 2),
+                                      SetGradients(ucode::FetchOpcode::kSetTextureGradientsHorz, 3),
+                                      SetGradients(ucode::FetchOpcode::kSetTextureGradientsVert, 4),
+                                      Fetch(fetch), corpus::Export(kColor0, 1)}),
+               scaled_draws, 1, 1, &texture, options);
+      u32 walks = 0;
+      for (u32 i = 0; i < kDraws; ++i) {
+        const WARPDraw& draw = draws[i];
+        rex::gpu::RegisterGradientAnisoFetch aniso_fetch;
+        aniso_fetch.gradient_h = {draw.constants[1][0], draw.constants[1][1]};
+        aniso_fetch.gradient_v = {draw.constants[2][0], draw.constants[2][1]};
+        const rex::gpu::RegisterGradientAnisoTaps taps =
+            rex::gpu::GetRegisterGradientAnisoTaps(draw.fetch, aniso_fetch);
+        const f32 lod = tri_clamp ? rex::gpu::GetTriClampLOD(
+                                        taps.lod, rex::gpu::GetTextureFetchTriClamp(
+                                                      draw.fetch, TextureFilter::kUseFetchConst))
+                                  : taps.lod;
+        walks += taps.tap_count > 1;
+        Float4 expected = {};
+        for (u32 tap = 0; tap < taps.tap_count; ++tap) {
+          const std::array<f32, 2> offset = taps.TapOffset(tap);
+          const f32 rounding = rex::gpu::kTextureCoordinateRoundingOffset / static_cast<f32>(kSize);
+          const Float4 value = sample(draw.constants[0][0] + rounding + offset[0],
+                                      draw.constants[0][1] + rounding + offset[1], lod);
+          for (u32 j = 0; j < 4; ++j) {
+            expected[j] += value[j] / static_cast<f32>(taps.tap_count);
+          }
+        }
+        CAPTURE(unnormalized, tri_clamp, i, taps.tap_count, taps.lod, taps.walk_fraction, expected,
+                results[i][0]);
+        for (u32 j = 0; j < 4; ++j) {
+          CHECK(std::abs(results[i][0][j] - expected[j]) < 0.02f);
+        }
+      }
+      CHECK(walks > 50);
     }
   }
 }
