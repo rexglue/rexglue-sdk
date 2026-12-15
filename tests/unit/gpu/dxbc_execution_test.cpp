@@ -1334,3 +1334,162 @@ REX_TEST_CASE("DXBC converts host render target colors to their unorm value like
     }
   }
 }
+
+namespace {
+
+/** Translates a vertex shader with one interpolator for WARPDevice::Run. */
+std::vector<rex::u8> TranslateVertexShader(const std::vector<u32>& words,
+                                           const rex::test::DXBCModificationEdit& edit) {
+  XenosOwner settings;
+  rex::test::PreparedDXBC prepared(words, rex::xenos::ShaderType::kVertex, false, settings,
+                                   rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+                                   [&](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+                                     modification.vertex.interpolator_mask = 0b1;
+                                     edit(modification);
+                                   });
+  REQUIRE(prepared.Translate());
+  REQUIRE(prepared.IsValid());
+  return {prepared.Bytes().begin(), prepared.Bytes().end()};
+}
+
+/** Appends dest = c<first> + x * c<first + 1> + x * x * c<first + 2>, x and x * x in temps. */
+void AppendQuadratic(std::vector<corpus::Instruction>& instructions, u32 dest, u32 x, u32 x_squared,
+                     u32 first_constant) {
+  instructions.push_back(LoadConstant(dest, first_constant));
+  instructions.push_back(corpus::Alu(Vector::kMad, dest, false, 0b1111, {x, true},
+                                     {first_constant + 1, false}, {dest, true}));
+  instructions.push_back(corpus::Alu(Vector::kMad, dest, false, 0b1111, {x_squared, true},
+                                     {first_constant + 2, false}, {dest, true}));
+}
+
+/** The constants of AppendQuadratic passing through a value at x of 0, 1 and 2. */
+std::array<Float4, 3> Quadratic(const std::array<Float4, 3>& values) {
+  std::array<Float4, 3> constants;
+  for (u32 i = 0; i < 4; ++i) {
+    const f32 second = (values[2][i] - 2.0f * values[1][i] + values[0][i]) / 2.0f;
+    constants[0][i] = values[0][i];
+    constants[1][i] = values[1][i] - values[0][i] - second;
+    constants[2][i] = second;
+  }
+  return constants;
+}
+
+constexpr u32 kVSPosition = std::to_underlying(ucode::ExportRegister::kVSPosition);
+constexpr u32 kVSInterpolator0 = std::to_underlying(ucode::ExportRegister::kVSInterpolator0);
+
+}  // namespace
+
+REX_TEST_CASE("DXBC writes the vertex index before the base offset to r2.x",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  // r3 = r<n>.xxxx, r4 its square, the position from r2.x, the interpolator from r0.x or r2.x.
+  const auto build = [](u32 interpolator_temp) {
+    corpus::Instruction splat =
+        corpus::Alu(Vector::kMax, 3, false, 0b1111, {2, true}, {2, true}, {0, true});
+    SetSwizzle(splat, 1, 0b01'10'11'00);
+    SetSwizzle(splat, 2, 0b01'10'11'00);
+    std::vector<corpus::Instruction> instructions = {
+        splat, corpus::Alu(Vector::kMul, 4, false, 0b1111, {3, true}, {3, true}, {0, true})};
+    AppendQuadratic(instructions, 5, 3, 4, 0);
+    instructions.push_back(corpus::Export(kVSPosition, 5));
+    instructions.push_back(corpus::Export(kVSInterpolator0, interpolator_temp));
+    return corpus::AssembleExecs(instructions);
+  };
+  const std::array<Float4, 3> position =
+      Quadratic({Float4{-1.0f, 1.0f, 0.0f, 1.0f}, Float4{3.0f, 1.0f, 0.0f, 1.0f},
+                 Float4{-1.0f, -3.0f, 0.0f, 1.0f}});
+  std::vector<WARPDraw> draws(2);
+  for (WARPDraw& draw : draws) {
+    std::ranges::copy(position, draw.constants.begin());
+  }
+  draws[1].vertex_index_offset = 5;
+  for (u32 temp : {0u, 2u}) {
+    Options options;
+    options.interpolator_mask = 0b1;
+    options.vertex_shader = TranslateVertexShader(
+        build(temp), [](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+          modification.vertex.gen_index_vtx = 1;
+        });
+    const auto results = Draw(device, corpus::AssembleExecs({corpus::Export(kColor0, 0)}), draws, 1,
+                              1, nullptr, options);
+    // The vertices 1 and 2 weigh a quarter each at the center.
+    CHECK(std::abs(results[0][0][0] - 0.75f) < 1e-4f);
+    CHECK(std::abs(results[1][0][0] - (temp ? 0.75f : 5.75f)) < 1e-4f);
+  }
+}
+
+REX_TEST_CASE("DXBC interpolates in screen space without perspective correction",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 16;
+  corpus::Instruction splat =
+      corpus::Alu(Vector::kMax, 3, false, 0b1111, {0, true}, {0, true}, {0, true});
+  SetSwizzle(splat, 1, 0b01'10'11'00);
+  SetSwizzle(splat, 2, 0b01'10'11'00);
+  std::vector<corpus::Instruction> instructions = {
+      splat, corpus::Alu(Vector::kMul, 4, false, 0b1111, {3, true}, {3, true}, {0, true})};
+  AppendQuadratic(instructions, 5, 3, 4, 0);
+  AppendQuadratic(instructions, 6, 3, 4, 3);
+  instructions.push_back(corpus::Export(kVSPosition, 5));
+  instructions.push_back(corpus::Export(kVSInterpolator0, 6));
+  const std::vector<u32> words = corpus::AssembleExecs(instructions);
+
+  // A triangle around the target, the W of each vertex scaling its clip space position.
+  constexpr f32 kW[] = {1.0f, 4.0f, 0.5f};
+  constexpr f32 kXY[][2] = {{-1.0f, 1.0f}, {3.0f, 1.0f}, {-1.0f, -3.0f}};
+  const std::array<Float4, 3> colors = {Float4{0.0f, 1.0f, 0.25f, 8.0f},
+                                        Float4{1.0f, 0.0f, 0.5f, -8.0f},
+                                        Float4{0.0f, 0.5f, 0.75f, 4.0f}};
+  std::array<Float4, 3> positions;
+  for (u32 i = 0; i < 3; ++i) {
+    positions[i] = {kXY[i][0] * kW[i], kXY[i][1] * kW[i], 0.25f * kW[i], kW[i]};
+  }
+  std::vector<WARPDraw> draws(1);
+  std::ranges::copy(Quadratic(positions), draws[0].constants.begin());
+  std::ranges::copy(Quadratic(colors), draws[0].constants.begin() + 3);
+
+  // The right half of the clip plane distance is negative, in clip space.
+  for (bool clip : {false, true}) {
+    for (bool disabled : {false, true}) {
+      Options options;
+      options.interpolator_mask = 0b1;
+      options.vertex_shader = TranslateVertexShader(
+          words, [&](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+            modification.vertex.persp_corr_dis = disabled;
+            modification.vertex.user_clip_plane_count = clip ? 1 : 0;
+          });
+      draws[0].user_clip_plane = {-1.0f, 0.0f, 0.0f, 0.0f};
+      const auto pixels = Draw(device, corpus::AssembleExecs({corpus::Export(kColor0, 0)}), draws,
+                               kSize, kSize, nullptr, options)[0];
+      for (u32 y = 0; y < kSize; ++y) {
+        for (u32 x = 0; x < kSize; ++x) {
+          CAPTURE(clip, disabled, x, y);
+          const Float4& pixel = pixels[y * kSize + x];
+          if (clip && x >= kSize / 2) {
+            CHECK(pixel[0] == -12345.0f);
+            continue;
+          }
+          f32 weights[3];
+          weights[1] = (static_cast<f32>(x) + 0.5f) / (2 * kSize);
+          weights[2] = (static_cast<f32>(y) + 0.5f) / (2 * kSize);
+          weights[0] = 1.0f - weights[1] - weights[2];
+          if (!disabled) {
+            f32 sum = 0.0f;
+            for (u32 i = 0; i < 3; ++i) {
+              weights[i] /= kW[i];
+              sum += weights[i];
+            }
+            for (f32& weight : weights) {
+              weight /= sum;
+            }
+          }
+          for (u32 j = 0; j < 4; ++j) {
+            const f32 expected =
+                weights[0] * colors[0][j] + weights[1] * colors[1][j] + weights[2] * colors[2][j];
+            CHECK(std::abs(pixel[j] - expected) < 1e-3f);
+          }
+        }
+      }
+    }
+  }
+}

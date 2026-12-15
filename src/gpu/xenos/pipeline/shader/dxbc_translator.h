@@ -132,6 +132,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 z_clip_near_at_minus_w : 1;
       u32 guard_band_clip_distances : 1;
       u32 discard_band_cull_distances : 1;
+      /** Writes a vertex serial number to r2.x, draw_state::IsVertexGenIndexWritten. */
+      u32 gen_index_vtx : 1;
+      /**
+       * Divides the position and the clip and cull distances by |W|,
+       * draw_state::IsPerspectiveCorrectionDisabled.
+       */
+      u32 persp_corr_dis : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;

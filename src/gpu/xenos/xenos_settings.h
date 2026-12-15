@@ -371,6 +371,14 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, point_size_by_export_mode, false,
               "Size points from the vertex shader only in the sprite export modes of "
               "SQ_PROGRAM_CNTL, and from PA_SU_POINT_SIZE otherwise");
+  REX_SETTING(bool, vertex_gen_index, false,
+              "Write a vertex serial number to r2.x of vertex shaders for draws that set "
+              "SQ_PROGRAM_CNTL gen_index_vtx: the vertex index before the base offset, masked to "
+              "24 bits. Not in tessellation domain shaders");
+  REX_SETTING(bool, screen_space_interpolation, false,
+              "Interpolate the pixel shader inputs linearly in screen space for draws that set "
+              "PA_SU_SC_MODE_CNTL persp_corr_dis, by dividing each vertex position and its clip "
+              "distances by |W|");
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}

@@ -420,6 +420,15 @@ void DXBCShaderTranslator::StartVertexShaderLoadVertexIndex() {
     a_.OpBreak();
     a_.OpEndSwitch();
 
+    if (GetDXBCShaderModification().vertex.gen_index_vtx && GetRegisterCount() > 2) {
+      // The index before the base offset.
+      a_.OpAnd(swap_temp_dest, index_src, dxbc::Src::LU(xenos::kVertexIndexMask));
+      a_.OpUToF(swap_temp_dest, swap_temp_src);
+      a_.OpMov(
+          uses_register_dynamic_addressing ? dxbc::Dest::X(0, 2, 0b0001) : dxbc::Dest::R(2, 0b0001),
+          swap_temp_src);
+    }
+
     if (!uses_register_dynamic_addressing) {
       a_.OpMov(swap_temp_dest, dxbc::Src::LF(0.0f));
     }
@@ -859,13 +868,23 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
 
   Modification shader_modification = GetDXBCShaderModification();
 
+  // Distances divided with the position are kept in temporaries until its W is known.
+  const u32 clip_cull_distance_count = shader_modification.GetVertexClipDistanceCount() +
+                                       shader_modification.GetVertexCullDistanceCount();
+  const u32 divided_distance_temp_count =
+      shader_modification.vertex.persp_corr_dis ? (clip_cull_distance_count + 3) >> 2 : 0;
+  const u32 divided_distance_temp =
+      divided_distance_temp_count ? PushSystemTemp(0, divided_distance_temp_count) : UINT32_MAX;
+  const auto distance_dest = [&](u32 component) {
+    const u32 mask = UINT32_C(1) << (component & 3);
+    return divided_distance_temp_count
+               ? dxbc::Dest::R(divided_distance_temp + (component >> 2), mask)
+               : dxbc::Dest::O(out_reg_vs_clip_cull_distances_ + (component >> 2), mask);
+  };
+
   // Clip and cull the raw position before PA_CL_VTE_CNTL converts it (draw_state::DrawClipping).
   {
     dxbc::Src position_src(dxbc::Src::R(system_temp_position_));
-    auto distance_dest = [&](u32 component) {
-      return dxbc::Dest::O(out_reg_vs_clip_cull_distances_ + (component >> 2),
-                           UINT32_C(1) << (component & 3));
-    };
     u32 raw_clip_distance_next_component = shader_modification.GetVertexUserClipDistanceCount();
     if (shader_modification.vertex.z_clip_distances) {
       // 0 or -W <= Z <= W.
@@ -933,9 +952,7 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
                                                        ? cull_distance_next_component
                                                        : clip_distance_next_component;
   for (u32 i = 0; i < shader_modification.vertex.user_clip_plane_count; ++i) {
-    a_.OpDP4(dxbc::Dest::O(
-                 out_reg_vs_clip_cull_distances_ + (ucp_clip_cull_distance_next_component_ref >> 2),
-                 UINT32_C(1) << (ucp_clip_cull_distance_next_component_ref & 3)),
+    a_.OpDP4(distance_dest(ucp_clip_cull_distance_next_component_ref),
              dxbc::Src::R(system_temp_position_),
              LoadSystemConstant(SystemConstants::Index::kUserClipPlanes,
                                 offsetof(SystemConstants, user_clip_planes) + sizeof(f32) * 4 * i,
@@ -962,9 +979,7 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
              dxbc::Src::LU(UINT32_C(0x7FFFFFFF)));
   }
   if (shader_modification.vertex.vertex_kill_and) {
-    dxbc::Dest vertex_kill_dest(
-        dxbc::Dest::O(out_reg_vs_clip_cull_distances_ + (cull_distance_next_component >> 2),
-                      UINT32_C(1) << (cull_distance_next_component & 3)));
+    dxbc::Dest vertex_kill_dest(distance_dest(cull_distance_next_component));
     if (shader_writes_vertex_kill) {
       a_.OpMovC(vertex_kill_dest, temp_x_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(0.0f));
     } else {
@@ -979,6 +994,35 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
     }
   }
 
+  // PA_SU_SC_MODE_CNTL::persp_corr_dis: the position and the distances divided by |W|, for
+  // interpolation in screen space with the clipping unchanged.
+  if (shader_modification.vertex.persp_corr_dis) {
+    const dxbc::Dest position_dest(dxbc::Dest::R(system_temp_position_));
+    const dxbc::Src position_src(dxbc::Src::R(system_temp_position_));
+    const dxbc::Src w_src(position_src.Select(3));
+    const dxbc::Src w_kept_src(dxbc::Src::R(temp, dxbc::Src::kYYYY));
+    // Zero, denormal, infinite and NaN W, as for a killed vertex, are kept.
+    a_.OpGE(dxbc::Dest::R(temp, 0b0001), w_src.Abs(),
+            dxbc::Src::LF(std::numeric_limits<f32>::min()));
+    a_.OpGE(dxbc::Dest::R(temp, 0b0010), dxbc::Src::LF(std::numeric_limits<f32>::max()),
+            w_src.Abs());
+    a_.OpAnd(dxbc::Dest::R(temp, 0b0010), temp_x_src, w_kept_src);
+    a_.OpIf(true, w_kept_src);
+    a_.OpDiv(position_dest.Mask(0b0111), position_src, w_src.Abs());
+    for (u32 i = 0; i < divided_distance_temp_count; ++i) {
+      a_.OpDiv(dxbc::Dest::R(divided_distance_temp + i), dxbc::Src::R(divided_distance_temp + i),
+               w_src.Abs());
+    }
+    a_.OpLT(temp_x_dest, w_src, dxbc::Src::LF(0.0f));
+    a_.OpMovC(position_dest.Mask(0b1000), temp_x_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(1.0f));
+    a_.OpEndIf();
+    for (u32 i = 0; i < divided_distance_temp_count; ++i) {
+      const u32 count = std::min(clip_cull_distance_count - 4 * i, UINT32_C(4));
+      a_.OpMov(dxbc::Dest::O(out_reg_vs_clip_cull_distances_ + i, (UINT32_C(1) << count) - 1),
+               dxbc::Src::R(divided_distance_temp + i));
+    }
+  }
+
   a_.OpMov(dxbc::Dest::O(out_reg_vs_position_), dxbc::Src::R(system_temp_position_));
 
   if (out_reg_vs_point_size_ != UINT32_MAX) {
@@ -986,6 +1030,9 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
              dxbc::Src::R(system_temp_point_size_edge_flag_kill_vertex_, dxbc::Src::kXXXX));
   }
 
+  if (divided_distance_temp_count) {
+    PopSystemTemp(divided_distance_temp_count);
+  }
   PopSystemTemp();
 }
 

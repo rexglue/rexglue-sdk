@@ -56,6 +56,10 @@ struct WARPDraw {
   rex::xenos::TextureFetch fetch = {};
   /** SystemConstants::color_unorm_max of the target. */
   rex::u32 color_unorm_max = 0;
+  /** VGT_INDX_OFFSET for a translated vertex shader. */
+  rex::u32 vertex_index_offset = 0;
+  /** User clip plane 0 for one. */
+  Float4 user_clip_plane = {};
 };
 
 /** A float4 texture bound to every texture fetch of the shader, as a 2D array of 1 layer. */
@@ -184,7 +188,10 @@ class WARPDevice {
     SystemConstants system;
     std::memset(&system, 0, sizeof(system));
     system.flags = Translator::kSysFlagAlphaPassIfLess | Translator::kSysFlagAlphaPassIfEqual |
-                   Translator::kSysFlagAlphaPassIfGreater;
+                   Translator::kSysFlagAlphaPassIfGreater | Translator::kSysFlagWNotReciprocal;
+    system.line_loop_closing_index = UINT32_MAX;
+    system.vertex_index_max = UINT32_MAX;
+    std::fill_n(system.ndc_scale, 3, 1.0f);
     std::fill_n(system.color_exp_bias, 4, 1.0f);
     if (texture) {
       system.textures_resolution_scaled = texture->resolution_scaled ? UINT32_MAX : 0;
@@ -206,6 +213,8 @@ class WARPDevice {
       std::memcpy(draw, &draws[i].constants, sizeof(draws[i].constants));
       std::memcpy(draw + kFetchOffset, &draws[i].fetch, sizeof(draws[i].fetch));
       system.color_unorm_max[0] = draws[i].color_unorm_max;
+      system.vertex_index_offset = draws[i].vertex_index_offset;
+      std::ranges::copy(draws[i].user_clip_plane, system.user_clip_planes[0]);
       if (edram) {
         system.edram_rt_base_dwords_scaled[0] = static_cast<u32>(i);
         edram->set(system, i);
