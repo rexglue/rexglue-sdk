@@ -375,6 +375,10 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, point_size_by_export_mode, false,
               "Size points from the vertex shader only in the sprite export modes of "
               "SQ_PROGRAM_CNTL, and from PA_SU_POINT_SIZE otherwise");
+  REX_SETTING(bool, tessellate_lines, false,
+              "Tessellate line lists, line strips and line patches as isolines on devices that "
+              "support them, instead of dropping them",
+              kInitOnly);
   REX_SETTING(bool, vertex_gen_index, false,
               "Write a vertex serial number to r2.x of vertex shaders for draws that set "
               "SQ_PROGRAM_CNTL gen_index_vtx: the vertex index before the base offset, masked to "
