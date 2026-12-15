@@ -462,6 +462,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_shader_bindings_test.cpp
             gpu/dxbc_parallel_translation_test.cpp
             gpu/dxbc_clip_distances_test.cpp
+            gpu/dxbc_execution_test.cpp
             gpu/dxbc_dual_source_blend_test.cpp
   )
   target_include_directories(unit_tests PRIVATE ${PROJECT_SOURCE_DIR})
