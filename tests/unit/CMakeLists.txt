@@ -143,6 +143,7 @@ add_executable(
   gpu/zpd_pass_segments_test.cpp
   gpu/viz_query_test.cpp
   gpu/screen_extent_test.cpp
+  gpu/screen_extent_estimator_test.cpp
   gpu/guest_endian_test.cpp
   gpu/readback_policy_test.cpp
   gpu/resolve_read_watch_test.cpp

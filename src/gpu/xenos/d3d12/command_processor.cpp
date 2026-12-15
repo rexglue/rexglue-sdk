@@ -3442,6 +3442,11 @@ bool D3D12CommandProcessor::CopyResolveOutputToGuest(std::span<const PhysicalRan
       });
 }
 
+bool D3D12CommandProcessor::IsWrittenByGPU(PhysicalRange range) const {
+  return shared_memory_->IsRangeGPUWritten(shared_memory_->AcquireLock(),
+                                           range.address & kPhysicalAddressMask, range.length);
+}
+
 bool D3D12CommandProcessor::IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode) {
   u32 written_address, written_length;
   if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,

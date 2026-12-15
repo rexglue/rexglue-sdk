@@ -535,6 +535,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   void SubmitResolveOutput();
   /** Copies through a readback buffer with a command buffer and a fence of its own. */
   bool CopyResolveOutputToGuest(std::span<const PhysicalRange> ranges) override;
+  bool IsWrittenByGPU(PhysicalRange range) const override;
   void DestroyResolveFaultCopy();
   /**
    * Makes GPU output that lands in guest memory reach it as the await says, and before the next

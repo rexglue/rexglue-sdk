@@ -368,6 +368,10 @@ bool CommandProcessor::CopyResolveOutputToGuest(
   return false;
 }
 
+bool CommandProcessor::IsWrittenByGPU([[maybe_unused]] PhysicalRange range) const {
+  return false;
+}
+
 bool CommandProcessor::IsReadbackMemexportEnabled() const {
   if (driver_readback_memexport_ != nullptr &&
       driver_readback_memexport_->GetLayer() != SettingLayer::kDefault) {
@@ -1436,7 +1440,9 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
 
   const ScreenExtentReport extents =
-      screen_extent_.Report(GetXenosSettings().screen_extent_init_empty.Get());
+      screen_extent_.Report(GetXenosSettings().screen_extent_init_empty.Get(),
+                            GetXenosSettings().screen_extent_draw_bounds.Get());
+  screen_extent_.OnReport();
   AwaitGpuCompletionsBeforeGuestWrite();
   // GPU_SCREENEXTENT words, swapped by the packet's GPUENDIAN (D3D uses k8in16).
   WarnIfStoreFailed(StoreReleaseWordsWithEndian(physical_memory_, address, extents),
@@ -1537,6 +1543,42 @@ void CommandProcessor::DropVizDraw() {
   }
 }
 
+bool CommandProcessor::IsDrawInputWrittenByGPU(const Shader& vertex_shader) const {
+  const auto initiator = register_file_->Get<xenos::reg::VGT_DRAW_INITIATOR>();
+  if (initiator.source_select == xenos::SourceSelect::kDMA) {
+    const u32 index_size =
+        initiator.index_size == xenos::IndexFormat::kInt16 ? sizeof(u16) : sizeof(u32);
+    if (IsWrittenByGPU({(*register_file_)[xenos::Register::VGT_DMA_BASE],
+                        initiator.num_indices * index_size})) {
+      return true;
+    }
+  }
+  return std::ranges::any_of(
+      vertex_shader.GetVertexBindings(), [this](const Shader::VertexBinding& binding) {
+        const xenos::VertexFetch fetch = register_file_->GetVertexFetch(binding.fetch_constant);
+        return IsWrittenByGPU({u32{fetch.address} << 2, u32{fetch.size} << 2});
+      });
+}
+
+void CommandProcessor::NoteScreenExtentDraw() {
+  if (!register_file_->Get<xenos::reg::VGT_DRAW_INITIATOR>().num_indices) {
+    return;
+  }
+  if (!screen_extent_estimator_) {
+    screen_extent_estimator_ =
+        std::make_unique<ScreenExtentEstimator>(*register_file_, physical_memory_);
+  }
+  // The CPU cannot see what the GPU wrote.
+  const Shader* vertex_shader = active_vertex_shader_;
+  if (vertex_shader &&
+      (!vertex_shader->IsUcodeAnalyzed() || IsDrawInputWrittenByGPU(*vertex_shader))) {
+    vertex_shader = nullptr;
+  }
+  screen_extent_.OnDraw(screen_extent_estimator_->Estimate(
+      vertex_shader, GetXenosSettings().point_size_by_export_mode.Get(),
+      screen_extent_.vertices_left()));
+}
+
 bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
                                               [[maybe_unused]] u32 packet, const char* opcode_name,
                                               u32 viz_query_condition, u32 count_remaining) {
@@ -1549,8 +1591,9 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
   vgt_draw_initiator.value = reader->ReadAndSwap<u32>();
   --count_remaining;
   WriteRegister(std::to_underlying(xenos::Register::VGT_DRAW_INITIATOR), vgt_draw_initiator.value);
-  // Any draw counts, even one skipped or dropped later, so the extent is never too small.
-  if (vgt_draw_initiator.num_indices) {
+  const bool measure_screen_extent =
+      screen_extent_.IsMeasuring() && GetXenosSettings().screen_extent_draw_bounds.Get();
+  if (!measure_screen_extent && vgt_draw_initiator.num_indices) {
     screen_extent_.OnDraw();
   }
 
@@ -1683,6 +1726,10 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
     }
   } else {
     DropVizDraw();
+  }
+  // After the draw, whose vertex shader the backend analyzed.
+  if (measure_screen_extent) {
+    NoteScreenExtentDraw();
   }
 
   // Keep processing after a skipped draw, as ending the buffer early breaks the title more often.

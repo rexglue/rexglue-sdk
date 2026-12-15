@@ -6,6 +6,7 @@ set(REXGPU_XENOS_BASE_SOURCES
     xenos_graphics_driver_base.cpp
     command_processor.cpp
     draw_extent_estimator.cpp
+    screen_extent_estimator.cpp
     draw_state.cpp
     index_conversion.cpp
     primitive_processor.cpp

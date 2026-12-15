@@ -5204,6 +5204,11 @@ void VulkanCommandProcessor::DestroyResolveFaultCopy() {
   resolve_fault_command_buffer_ = VK_NULL_HANDLE;
 }
 
+bool VulkanCommandProcessor::IsWrittenByGPU(PhysicalRange range) const {
+  return shared_memory_->IsRangeGPUWritten(shared_memory_->AcquireLock(),
+                                           range.address & kPhysicalAddressMask, range.length);
+}
+
 bool VulkanCommandProcessor::IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode) {
   u32 written_address, written_length;
   bool written_scaled;

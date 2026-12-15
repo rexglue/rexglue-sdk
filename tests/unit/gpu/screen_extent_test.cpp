@@ -200,6 +200,31 @@ REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_EXT reports the empty box after SCREE
   CHECK(ReadReport(memory, report_address(6)) == rex::gpu::kScreenExtentEmptyReport);
 
   REQUIRE(driver.screen_extent_init_empty.Reset());
+
+  // The bounds of the draws since INIT, from the scissor as no vertex shader is loaded.
+  REQUIRE(driver.screen_extent_draw_bounds.Set(true));
+  const auto set_register = [](rex::xenos::Register reg, u32 value) {
+    return std::vector<u32>{rex::xenos::BuildPacketType0(std::to_underlying(reg), 1), value};
+  };
+  const auto set_scissor = [&](u32 left, u32 top, u32 right, u32 bottom) {
+    return Concat(
+        {set_register(rex::xenos::Register::PA_SC_WINDOW_SCISSOR_TL, left | (top << 16)),
+         set_register(rex::xenos::Register::PA_SC_WINDOW_SCISSOR_BR, right | (bottom << 16))});
+  };
+  rex::xenos::reg::PA_CL_CLIP_CNTL clip{};
+  clip.clip_disable = 1;
+  ring.Run(Concat({set_register(rex::xenos::Register::PA_CL_CLIP_CNTL, clip.value),
+                   set_register(rex::xenos::Register::PA_SC_SCREEN_SCISSOR_BR, 0x20002000),
+                   set_register(rex::xenos::Register::RB_BC_CONTROL, 0xE), Init(),
+                   Report(report_address(7)), set_scissor(80, 160, 160, 200), Draw(3),
+                   set_scissor(400, 80, 480, 88), Draw(3), set_scissor(0, 0, 8, 8), Draw(0)}));
+  ring.Run(Report(report_address(8)));
+  CHECK(ReadReport(memory, report_address(7)) == rex::gpu::kScreenExtentEmptyReport);
+  CHECK(ReadReport(memory, report_address(8)) == rex::gpu::kScreenExtentDrawnReport);
+  ring.Run(Concat({Init(), set_scissor(80, 160, 160, 200), Draw(3), set_scissor(400, 80, 480, 88),
+                   Draw(3), set_scissor(0, 0, 8, 8), Draw(0), Report(report_address(9))}));
+  CHECK(ReadReport(memory, report_address(9)) == ScreenExtentReport{10, 60, 10, 25, 0, 2047});
+  REQUIRE(driver.screen_extent_draw_bounds.Reset());
   driver.DetachTitle();
   driver.Shutdown();
 }

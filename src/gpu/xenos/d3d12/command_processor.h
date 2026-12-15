@@ -427,6 +427,7 @@ class D3D12CommandProcessor : public CommandProcessor {
   /** Submits recorded resolve output, so an access can copy it. */
   void SubmitResolveOutput();
   bool CopyResolveOutputToGuest(std::span<const PhysicalRange> ranges) override;
+  bool IsWrittenByGPU(PhysicalRange range) const override;
   /** Resolves into guest memory placed as the buffer and awaits it as the readback mode says. */
   bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
   /**

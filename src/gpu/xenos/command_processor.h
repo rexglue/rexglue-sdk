@@ -40,6 +40,7 @@
 #include <rex/platform/sync.h>
 #include "gpu/xenos/gpu_completion_queue.h"
 #include "gpu/xenos/screen_extent.h"
+#include "gpu/xenos/screen_extent_estimator.h"
 #include "gpu/xenos/viz_query.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/readback_policy.h"
@@ -440,8 +441,16 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
     }
   }
   /**
+   * Adds the draw the registers describe to the screen extent box. Any draw counts, even one
+   * skipped or dropped, so the extent is never too small.
+   */
+  void NoteScreenExtentDraw();
+  /** Whether the GPU wrote the indices or the vertices of the draw the registers describe. */
+  bool IsDrawInputWrittenByGPU(const Shader& vertex_shader) const;
+  /**
    * Executes the screen extent event. It reports the box drawn since SCREEN_EXT_INIT, faked as the
    * whole screen, or the empty box with gpu.xenos.screen_extent_init_empty when nothing was drawn.
+   * With gpu.xenos.screen_extent_draw_bounds it reports the bounds of the draws.
    *
    * @return True when the packet executed.
    */
@@ -527,6 +536,9 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    */
   virtual bool CopyResolveOutputToGuest(std::span<const PhysicalRange> ranges);
 
+  /** Whether the GPU wrote data into a range that guest memory may not have. */
+  virtual bool IsWrittenByGPU(PhysicalRange range) const;
+
   TitleInfo title_info_;
   IPhysicalMemory& physical_memory_;
   IPhysicalWriteWatch& write_watch_;
@@ -569,6 +581,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   /** Unhandled type 3 opcodes already logged, one bit per opcode. */
   u64 unknown_opcodes_logged_[2] = {};
   ScreenExtentTracker screen_extent_;
+  /** Created by the first draw measured. */
+  std::unique_ptr<ScreenExtentEstimator> screen_extent_estimator_;
 
   Shader* active_vertex_shader_ = nullptr;
   Shader* active_pixel_shader_ = nullptr;

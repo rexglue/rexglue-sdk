@@ -130,6 +130,10 @@ class XenosSettings : public SettingOwner {
               "Screen extent queries report the empty box when nothing was drawn since they began, "
               "and the full screen and Z range otherwise. Off reports the full screen with Z 0 to "
               "1 every time");
+  REX_SETTING(bool, screen_extent_draw_bounds, false,
+              "Screen extent queries report the bounds of the draws since SCREEN_EXT_INIT, from "
+              "their vertices where the vertex shader can run on the CPU, otherwise from the "
+              "viewport and the scissor");
   REX_SETTING(bool, fill_lacking_components, false,
               "Read the components 2- and 3-component texture formats lack from their own, as the "
               "console does: 2-component formats as RGRG, 3-component ones as RGBR",
