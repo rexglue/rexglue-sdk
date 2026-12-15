@@ -764,6 +764,27 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       // Fetch constants store the size minus 1.
       a_.OpIAdd(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components & 0b0111),
                 dxbc::Src::R(size_and_is_3d_temp), dxbc::Src::LU(1));
+      // Unnormalized coordinates address the texels of the mip a fetch constant locks the sampler
+      // to with an equal minimum and maximum level, so its size is the denominator.
+      if (instr.opcode == FetchOpcode::kTextureFetch &&
+          instr.dimension == xenos::FetchOpDimension::k2D &&
+          instr.attributes.unnormalized_coordinates) {
+        u32 size_mask = size_needed_components & 0b0011;
+        u32 locked_mip_temp = PushSystemTemp();
+        a_.OpUBFE(dxbc::Dest::R(locked_mip_temp, 0b1100), dxbc::Src::LU(0, 0, 4, 4),
+                  dxbc::Src::LU(0, 0, 2, 6), RequestTextureFetchConstantWord(tfetch_index, 4));
+        a_.OpUShR(dxbc::Dest::R(locked_mip_temp, size_mask), dxbc::Src::R(size_and_is_3d_temp),
+                  dxbc::Src::R(locked_mip_temp, dxbc::Src::kZZZZ));
+        a_.OpUMax(dxbc::Dest::R(locked_mip_temp, size_mask), dxbc::Src::R(locked_mip_temp),
+                  dxbc::Src::LU(1));
+        a_.OpIEq(dxbc::Dest::R(locked_mip_temp, 0b0100),
+                 dxbc::Src::R(locked_mip_temp, dxbc::Src::kZZZZ),
+                 dxbc::Src::R(locked_mip_temp, dxbc::Src::kWWWW));
+        a_.OpMovC(dxbc::Dest::R(size_and_is_3d_temp, size_mask),
+                  dxbc::Src::R(locked_mip_temp, dxbc::Src::kZZZZ), dxbc::Src::R(locked_mip_temp),
+                  dxbc::Src::R(size_and_is_3d_temp));
+        PopSystemTemp();
+      }
       a_.OpUToF(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components & 0b0111),
                 dxbc::Src::R(size_and_is_3d_temp));
     }
