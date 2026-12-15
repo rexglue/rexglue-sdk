@@ -808,6 +808,12 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void TextureFetchLOD(const ParsedTextureFetchInstruction& instr, const dxbc::Dest& lod_dest,
                        const dxbc::Src& lod_src);
   /**
+   * Computes getBCF into system_temp_result_ from the coordinates, filters, clamp modes and size,
+   * like GetTextureBorderColorFrac in gpu/xenos/texture_border_color_frac.h.
+   */
+  void TextureBorderColorFrac(const ParsedTextureFetchInstruction& instr);
+
+  /**
    * Allocates consecutive internal r# registers.
    *
    * @param zero_mask Mask of components to initialize to zero.

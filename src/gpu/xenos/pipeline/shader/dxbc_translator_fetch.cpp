@@ -599,14 +599,17 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
   }
 
   if (instr.opcode == FetchOpcode::kGetTextureBorderColorFrac) {
-    REX_ASSERT_ALWAYS();
-    EmitTranslationError("getBCF is unimplemented", false);
-    StoreResult(instr.result, dxbc::Src::LF(0.0f));
+    // Cube maps have no border.
+    if (instr.dimension == xenos::FetchOpDimension::kCube) {
+      StoreResult(instr.result, dxbc::Src::LF(0.0f));
+      return;
+    }
+    TextureBorderColorFrac(instr);
+    StoreResult(instr.result, dxbc::Src::R(system_temp_result_));
     return;
   }
 
   if (instr.opcode != FetchOpcode::kTextureFetch &&
-      instr.opcode != FetchOpcode::kGetTextureBorderColorFrac &&
       instr.opcode != FetchOpcode::kGetTextureComputedLOD &&
       instr.opcode != FetchOpcode::kGetTextureWeights) {
     REX_UNHANDLED_CASE(instr.opcode);
@@ -1793,4 +1796,313 @@ void DXBCShaderTranslator::TextureFetchLOD(const ParsedTextureFetchInstruction& 
     a_.OpMul(lod_dest, lod_src, dxbc::Src::LF(1.0f / 32.0f));
   }
 }
+
+void DXBCShaderTranslator::TextureBorderColorFrac(const ParsedTextureFetchInstruction& instr) {
+  // Filters a virtual unsigned 8_8_8_8 texture of zeros with a 0xFF border in the integer steps of
+  // the texture unit. Vectors have a component per axis.
+  using xenos::TextureFilter;
+  REX_ASSERT(instr.dimension != xenos::FetchOpDimension::kCube);
+  const u32 tfetch_index = instr.operands[1].storage_index;
+  const u32 axis_count = xenos::GetFetchOpDimensionComponentCount(instr.dimension);
+  const u32 axes = (UINT32_C(1) << axis_count) - 1;
+  auto word = [&](u32 index) { return RequestTextureFetchConstantWord(tfetch_index, index); };
+  auto dest = [](u32 temp, u32 mask) { return dxbc::Dest::R(temp, mask); };
+  auto src = [](u32 temp) { return dxbc::Src::R(temp); };
+  auto component = [](u32 temp, u32 index) { return dxbc::Src::R(temp).Select(index); };
+
+  // XYZ are the size of the base level, W is whether the texture is 3D.
+  const u32 size_temp = PushSystemTemp();
+  const u32 coord_temp = PushSystemTemp();
+  const u32 temp = PushSystemTemp();
+  const u32 temp_2 = PushSystemTemp();
+
+  bool coord_operand_temp_pushed = false;
+  a_.OpMov(dest(coord_temp, axes), LoadOperand(instr.operands[0], axes, coord_operand_temp_pushed));
+  if (coord_operand_temp_pushed) {
+    PopSystemTemp();
+  }
+
+  // The size, packed by the data dimension, stored minus 1.
+  a_.OpUBFE(dest(temp_2, 0b0001), dxbc::Src::LU(2), dxbc::Src::LU(9), word(5));
+  a_.OpIEq(dest(size_temp, 0b1000), component(temp_2, 0),
+           dxbc::Src::LU(std::to_underlying(xenos::DataDimension::k3D)));
+  a_.OpIEq(dest(temp_2, 0b1000), component(temp_2, 0),
+           dxbc::Src::LU(std::to_underlying(xenos::DataDimension::k1D)));
+  a_.OpUBFE(dest(size_temp, axes), dxbc::Src::LU(13, 13, 6, 0), dxbc::Src::LU(0, 13, 26, 0),
+            word(2));
+  a_.OpUBFE(dest(temp, axes), dxbc::Src::LU(11, 11, 10, 0), dxbc::Src::LU(0, 11, 22, 0), word(2));
+  a_.OpMovC(dest(size_temp, axes), component(size_temp, 3), src(temp), src(size_temp));
+  a_.OpAnd(dest(temp, 0b0001), word(2),
+           dxbc::Src::LU((UINT32_C(1) << xenos::kTexture1DMaxWidthLog2) - 1));
+  a_.OpMov(dest(temp, 0b0010), dxbc::Src::LU(0));
+  a_.OpMovC(dest(size_temp, axes & 0b0011), component(temp_2, 3), src(temp), src(size_temp));
+  a_.OpIAdd(dest(size_temp, axes), src(size_temp), dxbc::Src::LU(1));
+
+  bool filter_lod_dependent = instr.attributes.mag_filter != instr.attributes.min_filter ||
+                              instr.attributes.mag_filter == TextureFilter::kUseFetchConst;
+  if (axis_count > 2) {
+    filter_lod_dependent = filter_lod_dependent ||
+                           instr.attributes.vol_mag_filter != instr.attributes.vol_min_filter ||
+                           instr.attributes.vol_mag_filter == TextureFilter::kUseFetchConst;
+  }
+  const TextureFilter mip_filter = instr.attributes.mip_filter;
+
+  // X is the LOD of the gradients in texels of the base level, without anisotropy. Y and Z are the
+  // two levels, W is the weight of the second.
+  const u32 lod_temp = PushSystemTemp();
+  const dxbc::Src lod_src(component(lod_temp, 0));
+  if (filter_lod_dependent || mip_filter != TextureFilter::kBaseMap) {
+    TextureFetchLOD(instr, dest(lod_temp, 0b0001), lod_src);
+    if (TextureFetchUsesComputedLOD(instr)) {
+      if (!instr.attributes.unnormalized_coordinates) {
+        a_.OpUToF(dest(temp_2, axes), src(size_temp));
+      }
+      for (u32 i = 0; i < 2; ++i) {
+        if (instr.attributes.use_register_gradients) {
+          a_.OpMov(dest(temp, axes),
+                   src(i ? system_temp_grad_v_vfetch_address_ : system_temp_grad_h_lod_));
+        } else if (i) {
+          a_.OpDerivRTYCoarse(dest(temp, axes), src(coord_temp));
+        } else {
+          a_.OpDerivRTXCoarse(dest(temp, axes), src(coord_temp));
+        }
+        if (!instr.attributes.unnormalized_coordinates) {
+          a_.OpMul(dest(temp, axes), src(temp), src(temp_2));
+        }
+        a_.OpMul(dest(temp, axes), src(temp), src(temp));
+        if (axis_count > 1) {
+          a_.OpAdd(dest(temp, 0b0001), component(temp, 0), component(temp, 1));
+        }
+        if (axis_count > 2) {
+          // Stacked texture layers have no mips.
+          a_.OpMovC(dest(temp, 0b0100), component(size_temp, 3), component(temp, 2),
+                    dxbc::Src::LF(0.0f));
+          a_.OpAdd(dest(temp, 0b0001), component(temp, 0), component(temp, 2));
+        }
+        a_.OpLog(dest(temp, 0b0001), component(temp, 0));
+        a_.OpMul(dest(temp, 0b0001), component(temp, 0), dxbc::Src::LF(0.5f));
+        // The gradient exponent biases in bits 22:26 and 27:31 of word 4.
+        a_.OpIBFE(dest(temp, 0b0010), dxbc::Src::LU(5), dxbc::Src::LU(22 + 5 * i), word(4));
+        a_.OpIToF(dest(temp, 0b0010), component(temp, 1));
+        a_.OpAdd(dest(temp, 0b0001), component(temp, 0), component(temp, 1));
+        if (i) {
+          a_.OpMax(dest(temp, 0b0001), component(temp, 0), component(temp_2, 3));
+          a_.OpAdd(dest(lod_temp, 0b0001), lod_src, component(temp, 0));
+        } else {
+          a_.OpMov(dest(temp_2, 0b1000), component(temp, 0));
+        }
+      }
+    }
+  }
+
+  // XYZ are whether the axes are filtered linearly.
+  const u32 linear_temp = PushSystemTemp();
+  auto load_filter = [&](u32 filter_temp, u32 mask, TextureFilter filter, const dxbc::Src& source,
+                         u32 offset, u32 count) {
+    if (filter != TextureFilter::kUseFetchConst) {
+      a_.OpMov(dest(filter_temp, mask),
+               dxbc::Src::LU(filter == TextureFilter::kLinear ? UINT32_MAX : 0));
+      return;
+    }
+    a_.OpUBFE(dest(filter_temp, mask), dxbc::Src::LU(count), dxbc::Src::LU(offset), source);
+    a_.OpIEq(dest(filter_temp, mask), src(filter_temp),
+             dxbc::Src::LU(std::to_underlying(TextureFilter::kLinear)));
+  };
+  // MagFilter and MinFilter are in bits 19:20 and 21:22 of word 3, VolMagFilter and VolMinFilter in
+  // bits 0 and 1 of word 4.
+  load_filter(linear_temp, 0b0011, instr.attributes.mag_filter, word(3), 19, 2);
+  if (axis_count > 2) {
+    load_filter(linear_temp, 0b0100, instr.attributes.vol_mag_filter, word(4), 0, 1);
+  }
+  if (filter_lod_dependent) {
+    load_filter(temp, 0b0011, instr.attributes.min_filter, word(3), 21, 2);
+    if (axis_count > 2) {
+      load_filter(temp, 0b0100, instr.attributes.vol_min_filter, word(4), 1, 1);
+    }
+    a_.OpLT(dest(temp, 0b1000), dxbc::Src::LF(0.0f), lod_src);
+    a_.OpMovC(dest(linear_temp, axes), component(temp, 3), src(temp), src(linear_temp));
+  }
+
+  // The mip levels between MipMinLevel and MipMaxLevel, in bits 2:5 and 6:9 of word 4.
+  a_.OpUBFE(dest(temp, 0b0011), dxbc::Src::LU(4), dxbc::Src::LU(2, 6, 0, 0), word(4));
+  a_.OpUMax(dest(temp, 0b0010), component(temp, 1), component(temp, 0));
+  const bool has_level_1 =
+      mip_filter != TextureFilter::kBaseMap && mip_filter != TextureFilter::kPoint;
+  if (mip_filter == TextureFilter::kBaseMap) {
+    a_.OpMov(dest(lod_temp, 0b0010), component(temp, 0));
+  } else {
+    a_.OpUToF(dest(temp, 0b1100), dxbc::Src::R(temp, 0b01000000));
+    a_.OpMax(dest(lod_temp, 0b0001), lod_src, component(temp, 2));
+    a_.OpMin(dest(lod_temp, 0b0001), lod_src, component(temp, 3));
+    a_.OpAdd(dest(temp, 0b0100), lod_src, dxbc::Src::LF(0.5f));
+    a_.OpRoundNI(dest(temp, 0b0100), component(temp, 2));
+    // The nearest level.
+    a_.OpFToU(dest(lod_temp, 0b0010), component(temp, 2));
+    if (has_level_1) {
+      a_.OpRoundNI(dest(temp, 0b0100), lod_src);
+      a_.OpAdd(dest(lod_temp, 0b1000), lod_src, -component(temp, 2));
+      a_.OpFToU(dest(temp, 0b0100), component(temp, 2));
+      if (mip_filter == TextureFilter::kLinear) {
+        a_.OpMov(dest(lod_temp, 0b0010), component(temp, 2));
+      } else {
+        // MipFilter in bits 23:24 of word 3.
+        a_.OpUBFE(dest(temp, 0b1000), dxbc::Src::LU(2), dxbc::Src::LU(23), word(3));
+        a_.OpIEq(dest(temp_2, 0b0011), component(temp, 3),
+                 dxbc::Src::LU(std::to_underlying(TextureFilter::kLinear),
+                               std::to_underlying(TextureFilter::kBaseMap), 0, 0));
+        a_.OpMovC(dest(lod_temp, 0b0010), component(temp_2, 0), component(temp, 2),
+                  component(lod_temp, 1));
+        a_.OpMovC(dest(lod_temp, 0b0010), component(temp_2, 1), component(temp, 0),
+                  component(lod_temp, 1));
+        a_.OpMovC(dest(lod_temp, 0b1000), component(temp_2, 0), component(lod_temp, 3),
+                  dxbc::Src::LF(0.0f));
+      }
+      a_.OpIAdd(dest(lod_temp, 0b0100), component(lod_temp, 1), dxbc::Src::LU(1));
+      a_.OpUMin(dest(lod_temp, 0b0100), component(lod_temp, 2), component(temp, 1));
+    }
+  }
+
+  // The clamp modes, in bits 10:12, 13:15 and 16:18 of word 0.
+  const u32 mode_temp = PushSystemTemp();
+  a_.OpUBFE(dest(mode_temp, axes), dxbc::Src::LU(3), dxbc::Src::LU(10, 13, 16, 0), word(0));
+  // The mirror once modes, 5 and 7.
+  const u32 mirror_temp = PushSystemTemp();
+  a_.OpAnd(dest(mirror_temp, axes), src(mode_temp), dxbc::Src::LU(0b101));
+  a_.OpIEq(dest(mirror_temp, axes), src(mirror_temp), dxbc::Src::LU(0b101));
+  // Point sampling in the halfway modes, 4 and 5, clamps to the edge.
+  const u32 border_temp = PushSystemTemp();
+  a_.OpUGE(dest(border_temp, axes), src(mode_temp), dxbc::Src::LU(4));
+  a_.OpAnd(dest(border_temp, axes), src(border_temp), src(linear_temp));
+  a_.OpUGE(dest(temp, axes), src(mode_temp), dxbc::Src::LU(6));
+  a_.OpOr(dest(border_temp, axes), src(border_temp), src(temp));
+
+  // The texel coordinate is in 1/64 truncated toward zero. A normalized one is first truncated to
+  // 24 fraction bits here and later multiplied by the size of the level exactly.
+  constexpr f32 k2To24 = static_cast<f32>(1 << 24);
+  const u32 coord_24_temp = PushSystemTemp();
+  a_.OpMax(dest(coord_24_temp, axes), src(coord_temp), dxbc::Src::LF(-1.5f));
+  a_.OpMin(dest(coord_24_temp, axes), src(coord_24_temp), dxbc::Src::LF(1.5f));
+  a_.OpMul(dest(coord_24_temp, axes), src(coord_24_temp), dxbc::Src::LF(k2To24));
+  a_.OpFToI(dest(coord_24_temp, axes), src(coord_24_temp));
+  if (instr.attributes.unnormalized_coordinates) {
+    a_.OpMax(dest(coord_temp, axes), src(coord_temp), dxbc::Src::LF(-1.5f * k2To24));
+    a_.OpMin(dest(coord_temp, axes), src(coord_temp), dxbc::Src::LF(1.5f * k2To24));
+    a_.OpMul(dest(coord_temp, axes), src(coord_temp), dxbc::Src::LF(64.0f));
+    a_.OpFToI(dest(coord_temp, axes), src(coord_temp));
+  }
+
+  // XY are lane X and lanes YZW of the first level, ZW of the second, in 1/256 of the 0xFF of the
+  // lanes.
+  const u32 lanes_temp = PushSystemTemp();
+  const u32 axis_size_temp = PushSystemTemp();
+  const u32 texel_temp = PushSystemTemp();
+  const u32 weight_temp = PushSystemTemp();
+  const u32 outside_temps = PushSystemTemp(0, 2);
+  for (u32 level = 0; level < (has_level_1 ? 2u : 1u); ++level) {
+    a_.OpUShR(dest(axis_size_temp, axes), src(size_temp), component(lod_temp, 1 + level));
+    a_.OpUMax(dest(axis_size_temp, axes), src(axis_size_temp), dxbc::Src::LU(1));
+    if (axis_count > 2) {
+      a_.OpMovC(dest(axis_size_temp, 0b0100), component(size_temp, 3), component(axis_size_temp, 2),
+                component(size_temp, 2));
+    }
+
+    a_.OpIMax(dest(temp, axes), src(coord_24_temp), -src(coord_24_temp));
+    a_.OpUMul(dest(temp_2, axes), dest(temp, axes), src(temp), src(axis_size_temp));
+    a_.OpIShL(dest(temp_2, axes), src(temp_2), dxbc::Src::LU(14));
+    a_.OpUShR(dest(temp, axes), src(temp), dxbc::Src::LU(18));
+    a_.OpOr(dest(texel_temp, axes), src(temp_2), src(temp));
+    a_.OpIAdd(dest(temp, axes), dxbc::Src::LI(0), -src(texel_temp));
+    a_.OpILT(dest(temp_2, axes), src(coord_24_temp), dxbc::Src::LI(0));
+    a_.OpMovC(dest(texel_temp, axes), src(temp_2), src(temp), src(texel_temp));
+    if (instr.attributes.unnormalized_coordinates) {
+      // The mirror once modes take an unnormalized coordinate as normalized.
+      a_.OpMovC(dest(texel_temp, axes), src(mirror_temp), src(texel_temp), src(coord_temp));
+    }
+    const i32 offsets_64[3] = {static_cast<i32>(instr.attributes.offset_x * 64.0f),
+                               static_cast<i32>(instr.attributes.offset_y * 64.0f),
+                               static_cast<i32>(instr.attributes.offset_z * 64.0f)};
+    for (u32 i = 0; i < axis_count; ++i) {
+      if (offsets_64[i]) {
+        a_.OpIAdd(dest(texel_temp, 1 << i), component(texel_temp, i), dxbc::Src::LI(offsets_64[i]));
+      }
+    }
+
+    // The halfway modes clamp the coordinate to [0, size], mode 5 its magnitude.
+    a_.OpIShL(dest(weight_temp, axes), src(axis_size_temp), dxbc::Src::LU(6));
+    a_.OpIMax(dest(temp, axes), src(texel_temp), dxbc::Src::LI(0));
+    a_.OpIMin(dest(temp, axes), src(temp), src(weight_temp));
+    a_.OpIEq(dest(temp_2, axes), src(mode_temp), dxbc::Src::LU(4));
+    a_.OpMovC(dest(texel_temp, axes), src(temp_2), src(temp), src(texel_temp));
+    a_.OpIMax(dest(temp, axes), src(texel_temp), -src(texel_temp));
+    a_.OpIMin(dest(temp, axes), src(temp), src(weight_temp));
+    a_.OpIEq(dest(temp_2, axes), src(mode_temp), dxbc::Src::LU(5));
+    a_.OpMovC(dest(texel_temp, axes), src(temp_2), src(temp), src(texel_temp));
+
+    // The weight of the second tap in 1/64, and the first tap.
+    a_.OpAnd(dest(temp, axes), src(linear_temp), dxbc::Src::LI(-32));
+    a_.OpIAdd(dest(texel_temp, axes), src(texel_temp), src(temp));
+    a_.OpAnd(dest(weight_temp, axes), src(texel_temp), dxbc::Src::LU(63));
+    a_.OpAnd(dest(weight_temp, axes), src(weight_temp), src(linear_temp));
+    a_.OpIShR(dest(texel_temp, axes), src(texel_temp), dxbc::Src::LU(6));
+    for (u32 i = 0; i < 2; ++i) {
+      a_.OpIAdd(dest(temp, axes), src(texel_temp), dxbc::Src::LU(i));
+      // Mirroring takes -t - 1 for t < 0.
+      a_.OpIShR(dest(temp_2, axes), src(temp), dxbc::Src::LU(31));
+      a_.OpAnd(dest(temp_2, axes), src(temp_2), src(mirror_temp));
+      a_.OpXOr(dest(temp, axes), src(temp), src(temp_2));
+      a_.OpUGE(dest(outside_temps + i, axes), src(temp), src(axis_size_temp));
+      a_.OpAnd(dest(outside_temps + i, axes), src(outside_temps + i), src(border_temp));
+    }
+
+    // The weight of the taps inside, in 1/64. The weight of the first tap stays in temp_2.
+    a_.OpIAdd(dest(temp_2, axes), dxbc::Src::LU(64), -src(weight_temp));
+    a_.OpMovC(dest(temp, axes), src(outside_temps), dxbc::Src::LU(0), src(temp_2));
+    a_.OpMovC(dest(texel_temp, axes), src(outside_temps + 1), dxbc::Src::LU(0), src(weight_temp));
+    a_.OpIAdd(dest(temp, axes), src(temp), src(texel_temp));
+
+    // 255 times the XY border share in 1/4096, floored to 4 fraction bits in lane X and to 8 in
+    // lanes YZW.
+    const u32 lane_x = level * 2;
+    const u32 lanes_mask = UINT32_C(0b0011) << lane_x;
+    a_.OpUMul(dxbc::Dest::Null(), dest(temp, 0b0001), component(temp, 0),
+              axis_count > 1 ? component(temp, 1) : dxbc::Src::LU(64));
+    a_.OpIAdd(dest(temp, 0b0001), dxbc::Src::LU(4096), -component(temp, 0));
+    a_.OpUMul(dxbc::Dest::Null(), dest(temp, 0b0001), component(temp, 0), dxbc::Src::LU(255));
+    a_.OpUShR(dest(lanes_temp, 1 << lane_x), component(temp, 0), dxbc::Src::LU(8));
+    a_.OpIShL(dest(lanes_temp, 1 << lane_x), component(lanes_temp, lane_x), dxbc::Src::LU(4));
+    a_.OpUShR(dest(lanes_temp, 2 << lane_x), component(temp, 0), dxbc::Src::LU(4));
+    if (axis_count > 2) {
+      // Z blends the XY shares of the layers and the border, floored to 8 fraction bits.
+      a_.OpMovC(dest(temp, lanes_mask), component(outside_temps, 2), dxbc::Src::LU(255 << 8),
+                src(lanes_temp));
+      a_.OpMovC(dest(texel_temp, lanes_mask), component(outside_temps + 1, 2),
+                dxbc::Src::LU(255 << 8), src(lanes_temp));
+      a_.OpUMul(dxbc::Dest::Null(), dest(temp, lanes_mask), src(temp), component(temp_2, 2));
+      a_.OpUMAd(dest(temp, lanes_mask), src(texel_temp), component(weight_temp, 2), src(temp));
+      a_.OpUShR(dest(lanes_temp, lanes_mask), src(temp), dxbc::Src::LU(6));
+    }
+  }
+  if (has_level_1) {
+    a_.OpUToF(dest(lanes_temp, 0b1111), src(lanes_temp));
+    a_.OpAdd(dest(temp, 0b0001), dxbc::Src::LF(1.0f), -component(lod_temp, 3));
+    a_.OpMul(dest(lanes_temp, 0b0011), src(lanes_temp), component(temp, 0));
+    a_.OpMul(dest(temp, 0b0011), dxbc::Src::R(lanes_temp, 0b1110), component(lod_temp, 3));
+    a_.OpAdd(dest(lanes_temp, 0b0011), src(lanes_temp), src(temp));
+    a_.OpFToU(dest(lanes_temp, 0b0011), src(lanes_temp));
+  }
+
+  // An 8-bit lane m in 1/256 to float as floor(257m + 1/2 + (m >= 128) / 2) / 65536.
+  a_.OpUShR(dest(temp, 0b0011), src(lanes_temp), dxbc::Src::LU(15));
+  a_.OpIShL(dest(temp, 0b0011), src(temp), dxbc::Src::LU(7));
+  a_.OpIAdd(dest(temp, 0b0011), src(temp), dxbc::Src::LU(128));
+  a_.OpUMAd(dest(temp, 0b0011), src(lanes_temp), dxbc::Src::LU(257), src(temp));
+  a_.OpUShR(dest(temp, 0b0011), src(temp), dxbc::Src::LU(8));
+  a_.OpUToF(dest(temp, 0b0011), src(temp));
+  a_.OpMul(dest(system_temp_result_, 0b1111), dxbc::Src::R(temp, 0b01010100),
+           dxbc::Src::LF(1.0f / 65536.0f));
+
+  // The 6 temps of the levels and the 10 before them.
+  PopSystemTemp(6 + 10);
+}
+
 }  // namespace rex::gpu
