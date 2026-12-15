@@ -26,11 +26,15 @@
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/register.h>
+#include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 
 #include "d3d12_warp_draw.h"
 #include "dxbc_translate_fixture.h"
 #include "fake_title_context.h"
+#include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/interlock_fixed_blend.h"
+#include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/interpreter.h"
 #include "gpu/xenos/texture_border_color_frac.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
@@ -1105,6 +1109,153 @@ REX_TEST_CASE("DXBC register gradients take the anisotropic taps of the CPU mode
         }
       }
       CHECK(walks > 50);
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC ROV blends fixed point formats in integers like the CPU model",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  using Format = rex::xenos::ColorRenderTargetFormat;
+  using Factor = rex::xenos::BlendFactor;
+  using Op = rex::xenos::BlendOp;
+  namespace model = rex::gpu::interlock_fixed_blend;
+  constexpr Factor kFactors[] = {Factor::kZero,
+                                 Factor::kOne,
+                                 Factor::kSrcColor,
+                                 Factor::kOneMinusSrcColor,
+                                 Factor::kSrcAlpha,
+                                 Factor::kOneMinusSrcAlpha,
+                                 Factor::kDstColor,
+                                 Factor::kOneMinusDstColor,
+                                 Factor::kDstAlpha,
+                                 Factor::kOneMinusDstAlpha,
+                                 Factor::kConstantColor,
+                                 Factor::kOneMinusConstantColor,
+                                 Factor::kConstantAlpha,
+                                 Factor::kOneMinusConstantAlpha,
+                                 Factor::kSrcAlphaSaturate};
+  constexpr Op kOps[] = {Op::kAdd, Op::kSubtract, Op::kMin, Op::kMax, Op::kRevSubtract};
+  struct Blend {
+    Op color_op;
+    Factor color_source;
+    Factor color_dest;
+    Op alpha_op;
+    Factor alpha_source;
+    Factor alpha_dest;
+    Float4 constant;
+    u32 dest;
+    bool enabled;
+  };
+
+  // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
+  std::mt19937 random(21);
+  std::uniform_real_distribution<f32> unit(0.0f, 1.0f);
+  // Mostly in the range, with exact 10-bit values and halves, where the rounding differs.
+  const auto random_color = [&]() {
+    Float4 color;
+    for (f32& value : color) {
+      switch (random() % 8) {
+        case 0:
+          value = kSpecialValues[random() % std::size(kSpecialValues)];
+          break;
+        case 1:
+          value = -kNaN;
+          break;
+        case 2:
+        case 3:
+          value = static_cast<f32>(random() % 2047) / 2046.0f;
+          break;
+        default:
+          value = unit(random);
+          break;
+      }
+    }
+    return color;
+  };
+  const std::vector<u32> words =
+      corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)});
+
+  for (bool known_format : {false, true}) {
+    for (Format format : {Format::k_8_8_8_8, Format::k_8_8_8_8_GAMMA, Format::k_2_10_10_10,
+                          Format::k_2_10_10_10_AS_10_10_10_10, Format::k_32_FLOAT}) {
+      constexpr u32 kDraws = 2048;
+      std::vector<WARPDraw> draws(kDraws);
+      std::vector<Blend> blends(kDraws);
+      rex::test::WARPEDRAM edram;
+      for (u32 i = 0; i < kDraws; ++i) {
+        draws[i].constants[0] = random_color();
+        const auto factor = [&]() { return kFactors[random() % std::size(kFactors)]; };
+        const auto op = [&]() { return kOps[random() % std::size(kOps)]; };
+        Blend& blend = blends[i];
+        blend = {op(),
+                 factor(),
+                 factor(),
+                 op(),
+                 factor(),
+                 factor(),
+                 random_color(),
+                 static_cast<u32>(random()),
+                 format != Format::k_32_FLOAT && i % 4 != 0};
+        if (!blend.enabled) {
+          blend.color_op = blend.alpha_op = Op::kAdd;
+          blend.color_source = blend.alpha_source = Factor::kOne;
+          blend.color_dest = blend.alpha_dest = Factor::kZero;
+        }
+        edram.dwords.push_back(blend.dest);
+      }
+      edram.set = [&](rex::gpu::DXBCShaderTranslator::SystemConstants& system, size_t draw) {
+        const Blend& blend = blends[draw];
+        system.edram_rt_format_flags[0] =
+            rex::gpu::RenderTargetCache::AddPSIColorFormatFlags(format);
+        system.edram_rt_clamp[0][0] = system.edram_rt_clamp[0][1] = -kInf;
+        system.edram_rt_clamp[0][2] = system.edram_rt_clamp[0][3] = kInf;
+        system.edram_rt_blend_factors_ops[0] = std::to_underlying(blend.color_source) |
+                                               (std::to_underlying(blend.color_op) << 5) |
+                                               (std::to_underlying(blend.color_dest) << 8) |
+                                               (std::to_underlying(blend.alpha_source) << 16) |
+                                               (std::to_underlying(blend.alpha_op) << 21) |
+                                               (std::to_underlying(blend.alpha_dest) << 24);
+        std::ranges::copy(blend.constant, system.edram_blend_constant);
+      };
+
+      XenosOwner settings;
+      rex::gpu::DXBCOptions options;
+      options.interlock_fixed_point_blend = true;
+      rex::test::PreparedDXBC prepared(
+          words, rex::xenos::ShaderType::kPixel, true, settings,
+          rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+          [&](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+            modification.pixel.interpolator_mask = 0;
+            modification.pixel.rov_depth_stencil_disabled = 1;
+            if (known_format) {
+              modification.pixel.rov_rt0_format =
+                  rex::gpu::DXBCShaderTranslator::Modification::EncodeROVColorFormat(format);
+            }
+          },
+          1, options);
+      REQUIRE(prepared.Translate());
+      REQUIRE(prepared.IsValid());
+      device.Run(prepared.Bytes(), prepared.Shader(), draws, 1, 1, nullptr, {}, &edram);
+      for (u32 i = 0; i < kDraws; ++i) {
+        const Blend& blend = blends[i];
+        const Float4& color = draws[i].constants[0];
+        if (format == Format::k_32_FLOAT) {
+          CHECK(SameFloat(std::bit_cast<f32>(edram.dwords[i]),
+                          std::isnan(color[0]) ? -kInf : color[0]));
+          continue;
+        }
+        const u32 expected =
+            blend.enabled ? model::Blend(color, blend.dest, blend.constant, format, blend.color_op,
+                                         blend.color_source, blend.color_dest, blend.alpha_op,
+                                         blend.alpha_source, blend.alpha_dest)
+                          : model::PackColor(color, format);
+        CAPTURE(known_format, static_cast<int>(format), i, color, blend.dest, blend.constant,
+                static_cast<int>(blend.color_op), static_cast<int>(blend.color_source),
+                static_cast<int>(blend.color_dest), static_cast<int>(blend.alpha_op),
+                static_cast<int>(blend.alpha_source), static_cast<int>(blend.alpha_dest));
+        CHECK(edram.dwords[i] == expected);
+      }
     }
   }
 }

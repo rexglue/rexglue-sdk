@@ -9,8 +9,11 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
+#include <utility>
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/render_target/cache.h"
@@ -18,6 +21,7 @@
 #include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/interlock_fixed_blend.h"
 #include <rex/math.h>
 
 namespace rex::gpu {
@@ -818,6 +822,310 @@ void DXBCShaderTranslator::ROVPackPreClampedColor(u32 rt_index, u32 color_temp, 
   a_.OpEndSwitch();
 }
 
+bool DXBCShaderTranslator::IsROVFixed10BlendPossible(u32 rt_index) const {
+  const std::optional<xenos::ColorRenderTargetFormat> format = GetROVColorFormat(rt_index);
+  return options_.interlock_fixed_point_blend &&
+         (!format || interlock_fixed_blend::IsFixed10Format(*format));
+}
+
+void DXBCShaderTranslator::ROVFixed10FormatCases(
+    u32 rt_index, const std::function<void(xenos::ColorRenderTargetFormat)>& emit) {
+  using Format = xenos::ColorRenderTargetFormat;
+  if (const std::optional<Format> format = GetROVColorFormat(rt_index)) {
+    emit(*format);
+    return;
+  }
+  a_.OpSwitch(LoadSystemConstant(
+      SystemConstants::Index::kEDRAMRTFormatFlags,
+      offsetof(SystemConstants, edram_rt_format_flags) + sizeof(u32) * rt_index, dxbc::Src::kXXXX));
+  for (Format format : {Format::k_8_8_8_8_GAMMA, Format::k_2_10_10_10,
+                        Format::k_2_10_10_10_AS_10_10_10_10, Format::k_8_8_8_8}) {
+    if (format == Format::k_8_8_8_8) {
+      a_.OpDefault();
+    } else {
+      a_.OpCase(dxbc::Src::LU(RenderTargetCache::AddPSIColorFormatFlags(format)));
+    }
+    emit(format);
+    a_.OpBreak();
+  }
+  a_.OpEndSwitch();
+}
+
+void DXBCShaderTranslator::ROVFloatToUnorm(u32 temp, u32 rgb_bits, u32 alpha_bits) {
+  const u32 rgb_max = (UINT32_C(1) << rgb_bits) - 1;
+  const dxbc::Src max_value(
+      dxbc::Src::LU(rgb_max, rgb_max, rgb_max, (UINT32_C(1) << alpha_bits) - 1));
+  const u32 scratch_temp = PushSystemTemp();
+  const u32 nan_temp = PushSystemTemp();
+  dxbc::Dest dest(dxbc::Dest::R(temp));
+  dxbc::Src src(dxbc::Src::R(temp));
+  dxbc::Dest scratch_dest(dxbc::Dest::R(scratch_temp));
+  dxbc::Src scratch_src(dxbc::Src::R(scratch_temp));
+  // NaN converts by its sign like an infinity.
+  a_.OpAnd(dxbc::Dest::R(nan_temp), src, dxbc::Src::LU(0x7FFFFFFF));
+  a_.OpULT(dxbc::Dest::R(nan_temp), dxbc::Src::LU(0x7F800000), dxbc::Src::R(nan_temp));
+  a_.OpILT(scratch_dest, src, dxbc::Src::LI(0));
+  a_.OpMovC(scratch_dest, scratch_src, dxbc::Src::LF(0.0f), dxbc::Src::LF(1.0f));
+  a_.OpMovC(dest, dxbc::Src::R(nan_temp), scratch_src, src);
+  // x * 2^23 is exact, so the conversion truncates to 23 fraction bits.
+  a_.OpMov(dest, src, true);
+  a_.OpMul(dest, src, dxbc::Src::LF(8388608.0f));
+  a_.OpFToU(dest, src);
+  // floor(truncated * max / 2^23 + 1/2) in 32 bits, truncated split at bit 12.
+  a_.OpUShR(scratch_dest, src, dxbc::Src::LU(12));
+  a_.OpAnd(dest, src, dxbc::Src::LU(0xFFF));
+  a_.OpUMAd(dest, src, max_value, dxbc::Src::LU(UINT32_C(1) << 22));
+  a_.OpUShR(dest, src, dxbc::Src::LU(12));
+  a_.OpUMAd(dest, scratch_src, max_value, src);
+  a_.OpUShR(dest, src, dxbc::Src::LU(11));
+  PopSystemTemp(2);
+}
+
+void DXBCShaderTranslator::ROVWiden8To10(u32 temp, u32 components) {
+  const u32 scratch_temp = PushSystemTemp();
+  a_.OpUShR(dxbc::Dest::R(scratch_temp, components), dxbc::Src::R(temp), dxbc::Src::LU(6));
+  a_.OpUMAd(dxbc::Dest::R(temp, components), dxbc::Src::R(temp), dxbc::Src::LU(4),
+            dxbc::Src::R(scratch_temp));
+  PopSystemTemp();
+}
+
+void DXBCShaderTranslator::ROVLinear10ToGamma8(u32 temp) {
+  // The curve is concave, so the segment of a value is the lowest one at it.
+  static constexpr u32 kOffsets[] = {32, 64, 128};
+  const u32 segment_temp = PushSystemTemp();
+  const u32 gamma_temp = PushSystemTemp();
+  dxbc::Dest segment_dest(dxbc::Dest::R(segment_temp, 0b0111));
+  dxbc::Src segment_src(dxbc::Src::R(segment_temp));
+  for (u32 i = 0; i < 3; ++i) {
+    a_.OpUShR(segment_dest, dxbc::Src::R(temp), dxbc::Src::LU(i + 1));
+    a_.OpIAdd(segment_dest, segment_src, dxbc::Src::LU(kOffsets[i]));
+    a_.OpUMin(dxbc::Dest::R(gamma_temp, 0b0111), dxbc::Src::R(i ? gamma_temp : temp), segment_src);
+  }
+  a_.OpMov(dxbc::Dest::R(temp, 0b0111), dxbc::Src::R(gamma_temp));
+  PopSystemTemp(2);
+}
+
+void DXBCShaderTranslator::ROVGamma8ToLinear10(u32 temp) {
+  // The curve is convex, so the segment of a value is the highest one at it, negative below 0.
+  static constexpr i32 kOffsets[] = {64, 256, 1024};
+  const u32 segment_temp = PushSystemTemp();
+  const u32 extra_temp = PushSystemTemp();
+  const u32 linear_temp = PushSystemTemp();
+  dxbc::Dest segment_dest(dxbc::Dest::R(segment_temp, 0b0111));
+  dxbc::Src segment_src(dxbc::Src::R(segment_temp));
+  for (u32 i = 0; i < 3; ++i) {
+    a_.OpIMAd(segment_dest, dxbc::Src::R(temp), dxbc::Src::LI(2 << i), dxbc::Src::LI(-kOffsets[i]));
+    if (i) {
+      // The bits the shift dropped, none in the first segment.
+      a_.OpIShR(dxbc::Dest::R(extra_temp, 0b0111), segment_src, dxbc::Src::LU(9 - i));
+      a_.OpIAdd(segment_dest, segment_src, dxbc::Src::R(extra_temp));
+    }
+    a_.OpIMax(dxbc::Dest::R(linear_temp, 0b0111), dxbc::Src::R(i ? linear_temp : temp),
+              segment_src);
+  }
+  a_.OpMov(dxbc::Dest::R(temp, 0b0111), dxbc::Src::R(linear_temp));
+  PopSystemTemp(3);
+}
+
+void DXBCShaderTranslator::ROVPackFixedFields(u32 temp, xenos::ColorRenderTargetFormat format,
+                                              u32 packed_temp, u32 packed_component) {
+  const u32 width = interlock_fixed_blend::Is8bpc(format) ? 8 : 10;
+  a_.OpIShL(dxbc::Dest::R(temp, 0b1110), dxbc::Src::R(temp),
+            dxbc::Src::LU(0, width, width * 2, width * 3));
+  a_.OpOr(dxbc::Dest::R(temp, 0b0011), dxbc::Src::R(temp), dxbc::Src::R(temp, 0b1110));
+  a_.OpOr(dxbc::Dest::R(packed_temp, 1 << packed_component), dxbc::Src::R(temp, dxbc::Src::kXXXX),
+          dxbc::Src::R(temp, dxbc::Src::kYYYY));
+}
+
+void DXBCShaderTranslator::ROVPackUnitColor(u32 color_temp, xenos::ColorRenderTargetFormat format,
+                                            u32 packed_temp, u32 packed_component) {
+  using Format = xenos::ColorRenderTargetFormat;
+  switch (format) {
+    case Format::k_8_8_8_8:
+      ROVFloatToUnorm(color_temp, 8, 8);
+      break;
+    case Format::k_8_8_8_8_GAMMA:
+      // Rounded to 10-bit linear first, then through the curve.
+      ROVFloatToUnorm(color_temp, 10, 8);
+      ROVLinear10ToGamma8(color_temp);
+      break;
+    case Format::k_2_10_10_10:
+      ROVFloatToUnorm(color_temp, 10, 2);
+      break;
+    default:
+      // AS_10_10_10_10 converts the alpha to 10 bits and stores the top 2.
+      ROVFloatToUnorm(color_temp, 10, 10);
+      a_.OpUShR(dxbc::Dest::R(color_temp, 0b1000), dxbc::Src::R(color_temp, dxbc::Src::kWWWW),
+                dxbc::Src::LU(8));
+      break;
+  }
+  ROVPackFixedFields(color_temp, format, packed_temp, packed_component);
+}
+
+void DXBCShaderTranslator::ROVSourceToFixed10(u32 color_temp,
+                                              xenos::ColorRenderTargetFormat format) {
+  using Format = xenos::ColorRenderTargetFormat;
+  switch (format) {
+    case Format::k_8_8_8_8:
+      ROVFloatToUnorm(color_temp, 8, 8);
+      ROVWiden8To10(color_temp, 0b1111);
+      break;
+    case Format::k_8_8_8_8_GAMMA:
+      // Through the stored gamma, then back to linear.
+      ROVFloatToUnorm(color_temp, 10, 8);
+      ROVLinear10ToGamma8(color_temp);
+      ROVGamma8ToLinear10(color_temp);
+      ROVWiden8To10(color_temp, 0b1000);
+      break;
+    case Format::k_2_10_10_10:
+      ROVFloatToUnorm(color_temp, 10, 2);
+      a_.OpUMul(dxbc::Dest::Null(), dxbc::Dest::R(color_temp, 0b1000),
+                dxbc::Src::R(color_temp, dxbc::Src::kWWWW), dxbc::Src::LU(0x155));
+      break;
+    default:
+      // AS_10_10_10_10 keeps the source alpha at 10 bits.
+      ROVFloatToUnorm(color_temp, 10, 10);
+      break;
+  }
+}
+
+void DXBCShaderTranslator::ROVUnpackToFixed10(const dxbc::Src& packed,
+                                              xenos::ColorRenderTargetFormat format, u32 temp) {
+  const bool is_8bpc = interlock_fixed_blend::Is8bpc(format);
+  if (is_8bpc) {
+    a_.OpUBFE(dxbc::Dest::R(temp), dxbc::Src::LU(8), dxbc::Src::LU(0, 8, 16, 24), packed);
+    const bool is_gamma = format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA;
+    if (is_gamma) {
+      ROVGamma8ToLinear10(temp);
+    }
+    ROVWiden8To10(temp, is_gamma ? 0b1000 : 0b1111);
+  } else {
+    a_.OpUBFE(dxbc::Dest::R(temp), dxbc::Src::LU(10, 10, 10, 2), dxbc::Src::LU(0, 10, 20, 30),
+              packed);
+    a_.OpUMul(dxbc::Dest::Null(), dxbc::Dest::R(temp, 0b1000), dxbc::Src::R(temp, dxbc::Src::kWWWW),
+              dxbc::Src::LU(0x155));
+  }
+}
+
+void DXBCShaderTranslator::ROVPackFixed10(u32 temp, xenos::ColorRenderTargetFormat format,
+                                          u32 packed_temp, u32 packed_component) {
+  switch (format) {
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8:
+      a_.OpUShR(dxbc::Dest::R(temp), dxbc::Src::R(temp), dxbc::Src::LU(2));
+      break;
+    case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA:
+      ROVLinear10ToGamma8(temp);
+      a_.OpUShR(dxbc::Dest::R(temp, 0b1000), dxbc::Src::R(temp, dxbc::Src::kWWWW),
+                dxbc::Src::LU(2));
+      break;
+    default:
+      a_.OpUShR(dxbc::Dest::R(temp, 0b1000), dxbc::Src::R(temp, dxbc::Src::kWWWW),
+                dxbc::Src::LU(8));
+      break;
+  }
+  ROVPackFixedFields(temp, format, packed_temp, packed_component);
+}
+
+void DXBCShaderTranslator::ROVBlendFactorFixed10(const dxbc::Src& factor, bool is_alpha,
+                                                 u32 source_temp, u32 dest_temp, u32 constant_temp,
+                                                 u32 factor_temp) {
+  using Factor = xenos::BlendFactor;
+  dxbc::Dest factor_dest(dxbc::Dest::R(factor_temp, is_alpha ? 0b1000 : 0b0111));
+  dxbc::Src max_src(dxbc::Src::LI(1023));
+  a_.OpSwitch(factor);
+  const std::pair<u32, std::array<Factor, 4>> operands[] = {
+      {source_temp,
+       {Factor::kSrcColor, Factor::kOneMinusSrcColor, Factor::kSrcAlpha,
+        Factor::kOneMinusSrcAlpha}},
+      {dest_temp,
+       {Factor::kDstColor, Factor::kOneMinusDstColor, Factor::kDstAlpha,
+        Factor::kOneMinusDstAlpha}},
+      {constant_temp,
+       {Factor::kConstantColor, Factor::kOneMinusConstantColor, Factor::kConstantAlpha,
+        Factor::kOneMinusConstantAlpha}},
+  };
+  for (const auto& [operand_temp, factors] : operands) {
+    for (u32 i = 0; i < 4; ++i) {
+      dxbc::Src operand(
+          dxbc::Src::R(operand_temp, i & 2 ? u32{dxbc::Src::kWWWW} : u32{dxbc::Src::kXYZW}));
+      a_.OpCase(dxbc::Src::LU(std::to_underlying(factors[i])));
+      if (i & 1) {
+        a_.OpIAdd(factor_dest, max_src, -operand);
+      } else {
+        a_.OpMov(factor_dest, operand);
+      }
+      a_.OpBreak();
+    }
+  }
+  // min(source alpha, 1 - destination alpha), for the alpha too.
+  a_.OpCase(dxbc::Src::LU(std::to_underlying(Factor::kSrcAlphaSaturate)));
+  a_.OpIAdd(factor_dest, max_src, -dxbc::Src::R(dest_temp, dxbc::Src::kWWWW));
+  a_.OpIMin(factor_dest, dxbc::Src::R(source_temp, dxbc::Src::kWWWW), dxbc::Src::R(factor_temp));
+  a_.OpBreak();
+  a_.OpCase(dxbc::Src::LU(std::to_underlying(Factor::kZero)));
+  a_.OpMov(factor_dest, dxbc::Src::LU(0));
+  a_.OpBreak();
+  // kOne and anything unknown.
+  a_.OpDefault();
+  a_.OpMov(factor_dest, max_src);
+  a_.OpBreak();
+  a_.OpEndSwitch();
+}
+
+void DXBCShaderTranslator::ROVBlendFixed10(const dxbc::Src& factors_ops, u32 source_temp,
+                                           u32 constant_temp, u32 dest_temp) {
+  const u32 source_term_temp = PushSystemTemp();
+  const u32 dest_term_temp = PushSystemTemp();
+  const u32 scratch_temp = PushSystemTemp();
+  dxbc::Dest scratch_x_dest(dxbc::Dest::R(scratch_temp, 0b0001));
+  dxbc::Src scratch_x_src(dxbc::Src::R(scratch_temp, dxbc::Src::kXXXX));
+  for (u32 i = 0; i < 4; ++i) {
+    // The bits of the color and the alpha source and destination factors.
+    a_.OpUBFE(scratch_x_dest, dxbc::Src::LU(5), dxbc::Src::LU(i * 8), factors_ops);
+    ROVBlendFactorFixed10(scratch_x_src, i >= 2, source_temp, dest_temp, constant_temp,
+                          i & 1 ? dest_term_temp : source_term_temp);
+  }
+  // A factor x applies as x + (x >> 9), so 1023 is an exact 1.0.
+  for (u32 i = 0; i < 2; ++i) {
+    const u32 term_temp = i ? dest_term_temp : source_term_temp;
+    a_.OpUShR(dxbc::Dest::R(scratch_temp), dxbc::Src::R(term_temp), dxbc::Src::LU(9));
+    a_.OpIAdd(dxbc::Dest::R(scratch_temp), dxbc::Src::R(term_temp), dxbc::Src::R(scratch_temp));
+    a_.OpUMul(dxbc::Dest::Null(), dxbc::Dest::R(term_temp),
+              dxbc::Src::R(i ? dest_temp : source_temp), dxbc::Src::R(scratch_temp));
+  }
+  dxbc::Src source_term(dxbc::Src::R(source_term_temp));
+  dxbc::Src dest_term(dxbc::Src::R(dest_term_temp));
+  const u32 ops_temp = PushSystemTemp();
+  a_.OpUBFE(dxbc::Dest::R(ops_temp), dxbc::Src::LU(3), dxbc::Src::LU(5, 5, 5, 21), factors_ops);
+  // kAdd and anything unknown. The factors apply before MIN and MAX too.
+  const u32 result_temp = PushSystemTemp();
+  dxbc::Dest result_dest(dxbc::Dest::R(result_temp));
+  dxbc::Src result_src(dxbc::Src::R(result_temp));
+  a_.OpIAdd(result_dest, source_term, dest_term);
+  const u32 is_op_temp = PushSystemTemp();
+  for (xenos::BlendOp op : {xenos::BlendOp::kSubtract, xenos::BlendOp::kRevSubtract,
+                            xenos::BlendOp::kMin, xenos::BlendOp::kMax}) {
+    dxbc::Dest scratch_dest(dxbc::Dest::R(scratch_temp));
+    if (op == xenos::BlendOp::kSubtract) {
+      a_.OpIAdd(scratch_dest, source_term, -dest_term);
+    } else if (op == xenos::BlendOp::kRevSubtract) {
+      a_.OpIAdd(scratch_dest, dest_term, -source_term);
+    } else if (op == xenos::BlendOp::kMin) {
+      a_.OpIMin(scratch_dest, source_term, dest_term);
+    } else {
+      a_.OpIMax(scratch_dest, source_term, dest_term);
+    }
+    a_.OpIEq(dxbc::Dest::R(is_op_temp), dxbc::Src::R(ops_temp),
+             dxbc::Src::LU(std::to_underlying(op)));
+    a_.OpMovC(result_dest, dxbc::Src::R(is_op_temp), dxbc::Src::R(scratch_temp), result_src);
+  }
+  // One shift for the whole sum, then clamped to 10 bits.
+  a_.OpIShR(result_dest, result_src, dxbc::Src::LU(10));
+  a_.OpIMax(result_dest, result_src, dxbc::Src::LI(0));
+  a_.OpIMin(dxbc::Dest::R(dest_temp), result_src, dxbc::Src::LI(1023));
+  PopSystemTemp(6);
+}
+
 void DXBCShaderTranslator::ROVHandleColorBlendFactorCases(u32 src_temp, u32 dst_temp,
                                                           u32 factor_temp) {
   dxbc::Dest factor_dest(dxbc::Dest::R(factor_temp, 0b0111));
@@ -1320,23 +1628,80 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
     dxbc::Src rt_clamp_vec_src(LoadSystemConstant(
         SystemConstants::Index::kEDRAMRTClamp,
         offsetof(SystemConstants, edram_rt_clamp) + sizeof(f32) * 4 * i, dxbc::Src::kXYZW));
+    // The formats blended in 10-bit integers, tested in the shader if the format isn't known.
+    const bool fixed10_possible = IsROVFixed10BlendPossible(i);
+    u32 is_fixed10_temp = UINT32_MAX;
+    if (fixed10_possible && !rt_format) {
+      is_fixed10_temp = PushSystemTemp();
+      const auto flags_of = [](xenos::ColorRenderTargetFormat format) {
+        return RenderTargetCache::AddPSIColorFormatFlags(format);
+      };
+      a_.OpIEq(
+          dxbc::Dest::R(is_fixed10_temp), rt_format_flags_src,
+          dxbc::Src::LU(flags_of(xenos::ColorRenderTargetFormat::k_8_8_8_8),
+                        flags_of(xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA),
+                        flags_of(xenos::ColorRenderTargetFormat::k_2_10_10_10),
+                        flags_of(xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10)));
+      a_.OpOr(dxbc::Dest::R(is_fixed10_temp, 0b0011), dxbc::Src::R(is_fixed10_temp),
+              dxbc::Src::R(is_fixed10_temp, 0b1110));
+      a_.OpOr(dxbc::Dest::R(is_fixed10_temp, 0b0001),
+              dxbc::Src::R(is_fixed10_temp, dxbc::Src::kXXXX),
+              dxbc::Src::R(is_fixed10_temp, dxbc::Src::kYYYY));
+    }
+    // Emits the integer or the float variant, both under an if when the format isn't known.
+    const auto emit_fixed10_or_float = [&](auto&& emit_fixed10, auto&& emit_float) {
+      if (!fixed10_possible) {
+        emit_float();
+        return;
+      }
+      if (rt_format) {
+        emit_fixed10();
+        return;
+      }
+      a_.OpIf(true, dxbc::Src::R(is_fixed10_temp, dxbc::Src::kXXXX));
+      emit_fixed10();
+      a_.OpElse();
+      emit_float();
+      a_.OpEndIf();
+    };
+    u32 blend_constant_fixed10_temp = UINT32_MAX;
     // Without blending, the color is packed once for all samples.
     const bool no_blend = IsROVNoBlend();
+    if (fixed10_possible && !no_blend) {
+      blend_constant_fixed10_temp = PushSystemTemp();
+    }
     if (!no_blend) {
       a_.OpIEq(temp_x_dest, rt_blend_factors_ops_src,
                dxbc::Src::LU(draw_state::kBlendControlNoBlend));
       a_.OpIf(true, temp_x_src);
     }
-    {
-      a_.OpMax(dxbc::Dest::R(system_temps_color_[i]), dxbc::Src::R(system_temps_color_[i]),
-               rt_clamp_vec_src.Swizzle(0b01000000));
-      a_.OpMin(dxbc::Dest::R(system_temps_color_[i]), dxbc::Src::R(system_temps_color_[i]),
-               rt_clamp_vec_src.Swizzle(0b11101010));
-      ROVPackPreClampedColor(i, system_temps_color_[i], temp, 0, temp, 2, temp, 3);
-    }
+    emit_fixed10_or_float(
+        [&]() {
+          ROVFixed10FormatCases(i, [&](xenos::ColorRenderTargetFormat format) {
+            ROVPackUnitColor(system_temps_color_[i], format, temp, 0);
+          });
+          a_.OpMov(temp_y_dest, dxbc::Src::LU(0));
+        },
+        [&]() {
+          a_.OpMax(dxbc::Dest::R(system_temps_color_[i]), dxbc::Src::R(system_temps_color_[i]),
+                   rt_clamp_vec_src.Swizzle(0b01000000));
+          a_.OpMin(dxbc::Dest::R(system_temps_color_[i]), dxbc::Src::R(system_temps_color_[i]),
+                   rt_clamp_vec_src.Swizzle(0b11101010));
+          ROVPackPreClampedColor(i, system_temps_color_[i], temp, 0, temp, 2, temp, 3);
+        });
     if (!no_blend) {
       a_.OpElse();
-      {
+      const auto convert_fixed10_source = [&]() {
+        a_.OpMov(
+            dxbc::Dest::R(blend_constant_fixed10_temp),
+            LoadSystemConstant(SystemConstants::Index::kEDRAMBlendConstant,
+                               offsetof(SystemConstants, edram_blend_constant), dxbc::Src::kXYZW));
+        ROVFloatToUnorm(blend_constant_fixed10_temp, 10, 10);
+        ROVFixed10FormatCases(i, [&](xenos::ColorRenderTargetFormat format) {
+          ROVSourceToFixed10(system_temps_color_[i], format);
+        });
+      };
+      emit_fixed10_or_float(convert_fixed10_source, [&]() {
         test_format_flag(temp_x_dest, RenderTargetCache::kPSIColorFormatFlagFixedPointColor);
         if (begin_format_flag(temp_x_src, RenderTargetCache::kPSIColorFormatFlagFixedPointColor)) {
           a_.OpMax(dxbc::Dest::R(system_temps_color_[i], 0b0111),
@@ -1356,8 +1721,8 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
                    rt_clamp_vec_src.Select(3));
           end_format_flag();
         }
-        a_.OpMov(dxbc::Dest::R(temp, 0b0011), dxbc::Src::LU(0));
-      }
+      });
+      a_.OpMov(dxbc::Dest::R(temp, 0b0011), dxbc::Src::LU(0));
       a_.OpEndIf();
     }
 
@@ -1413,7 +1778,18 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
           a_.OpINE(dxbc::Dest::R(color_temp, 0b0001), rt_blend_factors_ops_src,
                    dxbc::Src::LU(draw_state::kBlendControlNoBlend));
           a_.OpIf(true, dxbc::Src::R(color_temp, dxbc::Src::kXXXX));
-          {
+          const auto blend_fixed10 = [&]() {
+            ROVFixed10FormatCases(i, [&](xenos::ColorRenderTargetFormat format) {
+              ROVUnpackToFixed10(temp_z_src, format, color_temp);
+            });
+            ROVBlendFixed10(rt_blend_factors_ops_src, system_temps_color_[i],
+                            blend_constant_fixed10_temp, color_temp);
+            ROVFixed10FormatCases(i, [&](xenos::ColorRenderTargetFormat format) {
+              ROVPackFixed10(color_temp, format, temp, 0);
+            });
+            a_.OpMov(temp_y_dest, dxbc::Src::LU(0));
+          };
+          emit_fixed10_or_float(blend_fixed10, [&]() {
             ROVUnpackColor(i, temp, 2, color_temp, temp, 0, temp, 1);
 
             // The factors apply to MIN and MAX as well.
@@ -1596,7 +1972,7 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
             u32 color_pack_temp = PushSystemTemp();
             ROVPackPreClampedColor(i, color_temp, temp, 0, color_pack_temp, 0, color_pack_temp, 1);
             PopSystemTemp();
-          }
+          });
           a_.OpEndIf();
         }
 
@@ -1652,6 +2028,12 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
       }
     }
 
+    if (blend_constant_fixed10_temp != UINT32_MAX) {
+      PopSystemTemp();
+    }
+    if (is_fixed10_temp != UINT32_MAX) {
+      PopSystemTemp();
+    }
     a_.OpEndIf();
   }
 

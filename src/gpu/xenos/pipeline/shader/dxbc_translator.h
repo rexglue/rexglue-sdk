@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -67,6 +68,8 @@ struct DXBCOptions {
   bool texture_point_snap = false;
   /** XenosSettings::texture_tri_clamp. */
   bool texture_tri_clamp = false;
+  /** XenosSettings::interlock_fixed_point_blend. */
+  bool interlock_fixed_point_blend = false;
 };
 
 class DXBCShaderTranslator : public ShaderTranslator {
@@ -1085,6 +1088,38 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void ROVHandleAlphaBlendFactorCases(u32 src_temp, u32 dst_temp, u32 factor_temp,
                                       u32 factor_component);
+
+  // The integer blending of gpu/xenos/interlock_fixed_blend.h, named after its functions. The
+  // colors are 4 uints of a temporary register, converted in place.
+
+  /** Whether a render target may have a format blended in 10-bit integers. */
+  bool IsROVFixed10BlendPossible(u32 rt_index) const;
+  /** Emits the code of each fixed10 format under a switch, or of the one known at translation. */
+  void ROVFixed10FormatCases(u32 rt_index,
+                             const std::function<void(xenos::ColorRenderTargetFormat)>& emit);
+  void ROVFloatToUnorm(u32 temp, u32 rgb_bits, u32 alpha_bits);
+  void ROVWiden8To10(u32 temp, u32 components);
+  /** Converts RGB. */
+  void ROVLinear10ToGamma8(u32 temp);
+  /** Converts RGB. */
+  void ROVGamma8ToLinear10(u32 temp);
+  /** Packs fields, overwriting them. */
+  void ROVPackFixedFields(u32 temp, xenos::ColorRenderTargetFormat format, u32 packed_temp,
+                          u32 packed_component);
+  /** Packs a float color without blending, overwriting it. */
+  void ROVPackUnitColor(u32 color_temp, xenos::ColorRenderTargetFormat format, u32 packed_temp,
+                        u32 packed_component);
+  void ROVSourceToFixed10(u32 color_temp, xenos::ColorRenderTargetFormat format);
+  void ROVUnpackToFixed10(const dxbc::Src& packed, xenos::ColorRenderTargetFormat format, u32 temp);
+  /** Packs a blend result, overwriting it. */
+  void ROVPackFixed10(u32 temp, xenos::ColorRenderTargetFormat format, u32 packed_temp,
+                      u32 packed_component);
+  /** Writes a blend factor to RGB or A of factor_temp. */
+  void ROVBlendFactorFixed10(const dxbc::Src& factor, bool is_alpha, u32 source_temp, u32 dest_temp,
+                             u32 constant_temp, u32 factor_temp);
+  /** Blends the source into dest_temp with an edram_rt_blend_factors_ops value. */
+  void ROVBlendFixed10(const dxbc::Src& factors_ops, u32 source_temp, u32 constant_temp,
+                       u32 dest_temp);
 
   /**
    * Applies the index offset to vertex or tessellation patch indices, clamps them to the index

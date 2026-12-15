@@ -328,7 +328,7 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, interlock_fixed_point_blend, false,
               "On the interlock render target path, blend 8_8_8_8, 8_8_8_8_GAMMA, 2_10_10_10 and "
               "2_10_10_10_AS_10_10_10_10 in 10-bit integers as the console's render backend does, "
-              "and convert unblended writes to them exactly, instead of in floats. Vulkan only",
+              "and convert unblended writes to them exactly, instead of in floats",
               kRequiresRestart);
   REX_SETTING(bool, host_render_target_exact_unorm, false,
               "On the host render target path, convert colors written to 8_8_8_8, 2_10_10_10 and "
