@@ -2337,7 +2337,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
       }
     }
   }
-  if (shader_stage_fragment.module == VK_NULL_HANDLE) {
+  if (shader_stage_fragment.module == VK_NULL_HANDLE || description.rasterizer_discard) {
     --shader_stage_count;
   }
 
