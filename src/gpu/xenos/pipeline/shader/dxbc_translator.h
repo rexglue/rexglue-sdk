@@ -77,6 +77,8 @@ struct DXBCOptions {
   bool host_render_target_exact_unorm = false;
   /** XenosSettings::zpd_interlock_counter, with ROV. */
   bool interlock_zpd_counter = false;
+  /** RenderTargetCache::IsWindowOffsetInEDRAMBase. */
+  bool window_offset_in_edram_base = false;
 };
 
 class DXBCShaderTranslator : public ShaderTranslator {
@@ -523,9 +525,16 @@ class DXBCShaderTranslator : public ShaderTranslator {
     alignas(16) u32 color_unorm_max[4];
 
     /**
+     * PA_SC_WINDOW_OFFSET added to the PsParamGen position, with the window offset in the EDRAM
+     * bases, 0 with it in the viewport. Only shaders with DXBCOptions::window_offset_in_edram_base
+     * or using the occlusion counter declare the constants from here.
+     */
+    alignas(16) f32 param_gen_window_offset[2];
+
+    /**
      * With DXBCOptions::interlock_zpd_counter, the zpd_interlock_counter slot the draw adds its
      * samples to, zpd_interlock_counter::kNoSlot for none. Only pixel shaders using the counter
-     * declare the constants from here.
+     * declare it.
      */
     u32 zpd_counter_index;
 
@@ -588,6 +597,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
       kTexturesScissorSized,
 
       kColorUnormMax,
+
+      kParamGenWindowOffset,
 
       kZpdCounterIndex,
 
@@ -840,20 +851,14 @@ class DXBCShaderTranslator : public ShaderTranslator {
     MarkSystemConstantUsed(index);
     return GetSystemConstantSrc(offset, swizzle);
   }
-  /** The system constants declared, without the ones of the occlusion counter if unused. */
-  size_t GetSystemConstantCount() const {
-    return std::to_underlying(IsROVZpdCounterUsed() ? SystemConstants::Index::kCount
-                                                    : SystemConstants::Index::kZpdCounterIndex);
-  }
-  /** The bytes of the system constants declared. */
-  size_t GetSystemConstantsSize() const {
-    return IsROVZpdCounterUsed() ? sizeof(SystemConstants)
-                                 : offsetof(SystemConstants, zpd_counter_index);
-  }
   dxbc::Src LoadFlagsSystemConstant() {
     return LoadSystemConstant(SystemConstants::Index::kFlags, offsetof(SystemConstants, flags),
                               dxbc::Src::kXXXX);
   }
+  /** Returns the number of system constants the shader declares, the first of SystemConstants. */
+  u32 GetDeclaredSystemConstantCount() const;
+  /** Returns the size of the declared system constants, aligned to vectors. */
+  u32 GetDeclaredSystemConstantsSize() const;
 
   Modification GetDXBCShaderModification() const {
     return Modification(GetCurrentTranslation().GetModification());

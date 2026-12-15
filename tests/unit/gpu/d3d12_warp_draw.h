@@ -69,6 +69,7 @@ struct WARPDraw {
   Float4 user_clip_plane = {};
   /** The pixels drawn, all of them by default. */
   std::optional<D3D12_RECT> scissor;
+  std::array<rex::f32, 2> param_gen_window_offset = {};
 };
 
 /** A float4 texture bound to every texture fetch of the shader, as a 2D array of 1 layer. */
@@ -256,6 +257,7 @@ class WARPDevice {
                         u32{draws[i].texture_swizzled_signs} * 0x01010101);
       system.color_unorm_max[0] = draws[i].color_unorm_max;
       system.vertex_index_offset = draws[i].vertex_index_offset;
+      std::ranges::copy(draws[i].param_gen_window_offset, system.param_gen_window_offset);
       std::ranges::copy(draws[i].user_clip_plane, system.user_clip_planes[0]);
       if (edram) {
         system.edram_rt_base_dwords_scaled[0] = edram->shared ? 0 : static_cast<u32>(i);

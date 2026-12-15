@@ -685,6 +685,11 @@ void DXBCShaderTranslator::StartPixelShader() {
                dxbc::Src::LF(1.0f / static_cast<f32>(draw_resolution_scale_x_),
                              1.0f / static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
     }
+    if (options_.window_offset_in_edram_base) {
+      a_.OpAdd(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::R(param_gen_temp),
+               LoadSystemConstant(SystemConstants::Index::kParamGenWindowOffset,
+                                  offsetof(SystemConstants, param_gen_window_offset), 0b0100));
+    }
     if (shader_modification.pixel.param_gen_point) {
       a_.OpMov(dxbc::Dest::R(param_gen_temp, 0b0001),
                dxbc::Src::R(param_gen_temp, dxbc::Src::kXXXX).Abs());
@@ -1982,8 +1987,29 @@ const DXBCShaderTranslator::SystemConstantRDEF
 
         {"xe_color_unorm_max", ShaderRDEFTypeIndex::kUint4, sizeof(u32) * 4},
 
-        {"xe_zpd_counter_index", ShaderRDEFTypeIndex::kUint, sizeof(u32), sizeof(u32) * 3},
+        {"xe_param_gen_window_offset", ShaderRDEFTypeIndex::kFloat2, sizeof(f32) * 2},
+
+        {"xe_zpd_counter_index", ShaderRDEFTypeIndex::kUint, sizeof(u32), sizeof(u32)},
 };
+
+u32 DXBCShaderTranslator::GetDeclaredSystemConstantCount() const {
+  if (IsROVZpdCounterUsed()) {
+    return std::to_underlying(SystemConstants::Index::kCount);
+  }
+  return std::to_underlying(options_.window_offset_in_edram_base
+                                ? SystemConstants::Index::kZpdCounterIndex
+                                : SystemConstants::Index::kParamGenWindowOffset);
+}
+
+u32 DXBCShaderTranslator::GetDeclaredSystemConstantsSize() const {
+  constexpr u32 kVectorSize = sizeof(u32) * 4;
+  constexpr u32 kOptionalOffset = offsetof(SystemConstants, param_gen_window_offset);
+  static_assert(kOptionalOffset % kVectorSize == 0);
+  static_assert(sizeof(SystemConstants) == kOptionalOffset + kVectorSize);
+  return IsROVZpdCounterUsed() || options_.window_offset_in_edram_base
+             ? kOptionalOffset + kVectorSize
+             : kOptionalOffset;
+}
 
 void DXBCShaderTranslator::WriteResourceDefinition() {
   // shader_object_.resize() invalidates pointers and zeroes the new memory.
@@ -2040,10 +2066,10 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
   }
 
   name_ptr = (static_cast<u32>(shader_object_.size()) - blob_position_dwords) * sizeof(u32);
-  const size_t system_constant_count = GetSystemConstantCount();
+  const u32 system_constant_count = GetDeclaredSystemConstantCount();
   u32 constant_name_ptrs_system[std::to_underlying(SystemConstants::Index::kCount)];
   if (cbuffer_index_system_constants_ != kBindingIndexUnallocated) {
-    for (size_t i = 0; i < system_constant_count; ++i) {
+    for (u32 i = 0; i < system_constant_count; ++i) {
       constant_name_ptrs_system[i] = name_ptr;
       name_ptr += dxbc::AppendAlignedString(shader_object_, kSystemConstantRDEF[i].name);
     }
@@ -2075,7 +2101,7 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
     auto constants_system = reinterpret_cast<dxbc::RDEFVariable*>(shader_object_.data() +
                                                                   constant_position_dwords_system);
     u32 constant_offset_system = 0;
-    for (size_t i = 0; i < system_constant_count; ++i) {
+    for (u32 i = 0; i < system_constant_count; ++i) {
       dxbc::RDEFVariable& constant_system = constants_system[i];
       const SystemConstantRDEF& translator_constant_system = kSystemConstantRDEF[i];
       constant_system.name_ptr = constant_name_ptrs_system[i];
@@ -2203,11 +2229,10 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
       cbuffer.type = dxbc::RDEFCbufferType::kCbuffer;
       if (i == cbuffer_index_system_constants_) {
         cbuffer.name_ptr = cbuffer_name_ptr_system;
-        cbuffer.variable_count = static_cast<u32>(system_constant_count);
+        cbuffer.variable_count = system_constant_count;
         cbuffer.variables_ptr =
             (constant_position_dwords_system - blob_position_dwords) * sizeof(u32);
-        cbuffer.size_vector_aligned_bytes =
-            static_cast<u32>(rex::RoundUpPow2(GetSystemConstantsSize(), sizeof(u32) * 4));
+        cbuffer.size_vector_aligned_bytes = GetDeclaredSystemConstantsSize();
       } else if (i == cbuffer_index_float_constants_) {
         REX_ASSERT(constant_register_map.float_count != 0);
         cbuffer.name_ptr = cbuffer_name_ptr_float;
@@ -3087,7 +3112,7 @@ void DXBCShaderTranslator::WriteShaderCode() {
     ao_.OpDclConstantBuffer(dxbc::Src::CB(dxbc::Src::kDcl, cbuffer_index_system_constants_,
                                           std::to_underlying(CbufferRegister::kSystemConstants),
                                           std::to_underlying(CbufferRegister::kSystemConstants)),
-                            static_cast<u32>((GetSystemConstantsSize() + 15) >> 4));
+                            GetDeclaredSystemConstantsSize() >> 4);
   }
   if (cbuffer_index_fetch_constants_ != kBindingIndexUnallocated) {
     ao_.OpDclConstantBuffer(dxbc::Src::CB(dxbc::Src::kDcl, cbuffer_index_fetch_constants_,

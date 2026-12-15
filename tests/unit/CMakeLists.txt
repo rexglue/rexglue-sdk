@@ -470,6 +470,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_clip_distances_test.cpp
             gpu/dxbc_execution_test.cpp
             gpu/dxbc_tessellation_test.cpp
+            gpu/window_offset_dxbc_test.cpp
             gpu/dxbc_dual_source_blend_test.cpp
             gpu/dxbc_zpd_counter_test.cpp
   )
