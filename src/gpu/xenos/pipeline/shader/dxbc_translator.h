@@ -793,6 +793,20 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   bool IsSwitchControlFlowUsed() const;
 
+  /** Reports whether a texture fetch takes its LOD from implicit or register gradients. */
+  bool TextureFetchUsesComputedLOD(const ParsedTextureFetchInstruction& instr) const {
+    return instr.attributes.use_computed_lod &&
+           (IsPixelShader() || instr.attributes.use_register_gradients);
+  }
+  /**
+   * Writes the explicit LOD, or the bias of a computed one: the LOD bias of the fetch constant, the
+   * register LOD and the LOD bias of the instruction.
+   *
+   * @param lod_dest One component of a temporary register.
+   * @param lod_src The same component.
+   */
+  void TextureFetchLOD(const ParsedTextureFetchInstruction& instr, const dxbc::Dest& lod_dest,
+                       const dxbc::Src& lod_src);
   /**
    * Allocates consecutive internal r# registers.
    *
