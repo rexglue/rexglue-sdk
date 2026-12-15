@@ -1118,7 +1118,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                                                  axis_scale_float);
           // The offset in guest texels rather than host texels.
           spv::Id coordinate = coordinates[i];
-          if (offset_values[i] != 0.0f) {
+          if (scaled_texture_offsets_ && offset_values[i] != 0.0f) {
             coordinate = builder_->CreateNoContractionBinOp(
                 spv::OpFAdd, type_float, coordinate,
                 builder_->CreateNoContractionBinOp(
