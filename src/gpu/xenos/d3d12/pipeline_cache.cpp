@@ -36,6 +36,7 @@
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/d3d12/pipeline_cache.h"
 #include "gpu/xenos/d3d12/render_target_cache.h"
+#include "gpu/xenos/d3d12/tessellation.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/pipeline_priority.h"
 #include "gpu/xenos/pipeline_storage.h"
@@ -59,20 +60,8 @@
 namespace rex::gpu::d3d12 {
 
 namespace shaders {
-#include "../shaders/bytecode/d3d12_5_1/adaptive_quad_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/adaptive_triangle_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/continuous_quad_1cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/continuous_quad_4cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/continuous_triangle_1cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/continuous_triangle_3cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/discrete_quad_1cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/discrete_quad_4cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/discrete_triangle_1cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/discrete_triangle_3cp_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/float24_round_ps.h"
 #include "../shaders/bytecode/d3d12_5_1/float24_truncate_ps.h"
-#include "../shaders/bytecode/d3d12_5_1/tessellation_adaptive_vs.h"
-#include "../shaders/bytecode/d3d12_5_1/tessellation_indexed_vs.h"
 }  // namespace shaders
 
 namespace {
@@ -2618,78 +2607,11 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
     state_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
     xenos::TessellationMode tessellation_mode = static_cast<xenos::TessellationMode>(
         description.primitive_topology_type_or_tessellation_mode);
-    if (tessellation_mode == xenos::TessellationMode::kAdaptive) {
-      state_desc.VS.pShaderBytecode = shaders::kTessellationAdaptiveVS;
-      state_desc.VS.BytecodeLength = sizeof(shaders::kTessellationAdaptiveVS);
-    } else {
-      state_desc.VS.pShaderBytecode = shaders::kTessellationIndexedVS;
-      state_desc.VS.BytecodeLength = sizeof(shaders::kTessellationIndexedVS);
-    }
-    switch (tessellation_mode) {
-      case xenos::TessellationMode::kDiscrete:
-        switch (host_vertex_shader_type) {
-          case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kDiscreteTriangle3CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kDiscreteTriangle3CPHS);
-            break;
-          case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kDiscreteTriangle1CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kDiscreteTriangle1CPHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kDiscreteQuad4CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kDiscreteQuad4CPHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kDiscreteQuad1CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kDiscreteQuad1CPHS);
-            break;
-          default:
-            REX_UNHANDLED_CASE(host_vertex_shader_type);
-            return nullptr;
-        }
-        break;
-      case xenos::TessellationMode::kContinuous:
-        switch (host_vertex_shader_type) {
-          case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kContinuousTriangle3CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kContinuousTriangle3CPHS);
-            break;
-          case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kContinuousTriangle1CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kContinuousTriangle1CPHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kContinuousQuad4CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kContinuousQuad4CPHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kContinuousQuad1CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kContinuousQuad1CPHS);
-            break;
-          default:
-            REX_UNHANDLED_CASE(host_vertex_shader_type);
-            return nullptr;
-        }
-        break;
-      case xenos::TessellationMode::kAdaptive:
-        switch (host_vertex_shader_type) {
-          case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kAdaptiveTriangleHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kAdaptiveTriangleHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kAdaptiveQuadHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kAdaptiveQuadHS);
-            break;
-          default:
-            REX_UNHANDLED_CASE(host_vertex_shader_type);
-            return nullptr;
-        }
-        break;
-      default:
-        REX_UNHANDLED_CASE(tessellation_mode);
-        return nullptr;
+    state_desc.VS = GetTessellationVertexShader(tessellation_mode);
+    state_desc.HS = GetTessellationHullShader(tessellation_mode, host_vertex_shader_type);
+    if (!state_desc.HS.pShaderBytecode) {
+      REX_UNHANDLED_CASE(host_vertex_shader_type);
+      return nullptr;
     }
     state_desc.DS.pShaderBytecode = runtime_description.vertex_shader->GetTranslatedBinary().data();
     state_desc.DS.BytecodeLength = runtime_description.vertex_shader->GetTranslatedBinary().size();
