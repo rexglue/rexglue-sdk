@@ -448,3 +448,43 @@ REX_TEST_CASE("The DXBC EDRAM dump reads a source in the next period a period of
     }
   }
 }
+
+REX_TEST_CASE("DXBC ROV output wraps around the end of the EDRAM",
+              "[gpu][window_offset][dxbc][warp][rov]") {
+  REQUIRE_WARP(device);
+  // The rows of a tile with the window offset in its base can go past the last EDRAM tile.
+  constexpr u32 kEDRAMDwords = rex::xenos::kEDRAMSizeBytes / sizeof(u32);
+  std::vector<WARPDraw> draws(4);
+  rex::test::WARPEDRAM edram;
+  for (u32 i = 0; i < draws.size(); ++i) {
+    draws[i].constants[0] = {1.0f, 0.0f, 0.0f, static_cast<f32>(i) / 255.0f};
+    edram.dwords.push_back(0xDEADBEEF);
+  }
+  edram.set = [&](rex::gpu::DXBCShaderTranslator::SystemConstants& system, size_t draw) {
+    system.edram_rt_base_dwords_scaled[0] = kEDRAMDwords + static_cast<u32>(draw);
+    system.edram_rt_format_flags[0] =
+        rex::gpu::RenderTargetCache::AddPSIColorFormatFlags(ColorRenderTargetFormat::k_8_8_8_8);
+    std::ranges::fill(system.edram_rt_clamp[0], 1.0f);
+    system.edram_rt_clamp[0][0] = system.edram_rt_clamp[0][1] = 0.0f;
+    system.edram_rt_blend_factors_ops[0] =
+        std::to_underlying(rex::xenos::BlendFactor::kOne) * 0x00010001u;
+  };
+  XenosOwner settings;
+  const std::vector<u32> words = corpus::AssembleExecs(
+      {corpus::Alu(ucode::AluVectorOpcode::kMax, 0, false, 0b1111, {0, false}, {0, false},
+                   {0, true}),
+       corpus::Export(std::to_underlying(ucode::ExportRegister::kPSColor0), 0)});
+  rex::test::PreparedDXBC prepared(words, ShaderType::kPixel, true, settings,
+                                   rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+                                   [](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+                                     modification.pixel.interpolator_mask = 0;
+                                     modification.pixel.rov_depth_stencil_disabled = 1;
+                                   });
+  REQUIRE(prepared.Translate());
+  REQUIRE(prepared.IsValid());
+  device.Run(prepared.Bytes(), prepared.Shader(), draws, 1, 1, nullptr, {}, &edram);
+  for (u32 i = 0; i < draws.size(); ++i) {
+    CAPTURE(i);
+    CHECK(edram.dwords[i] == ((i << 24) | 0xFF));
+  }
+}
