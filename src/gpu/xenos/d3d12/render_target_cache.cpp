@@ -166,6 +166,7 @@ bool D3D12RenderTargetCache::Initialize() {
   if (path_ == Path::kPixelShaderInterlock && !provider.IsRasterizerOrderedViewSupported()) {
     path_ = Path::kHostRenderTargets;
   }
+  SetAliasedDepthReadOnly(command_processor_.GetXenosSettings().aliased_depth_read_only.Get());
 
   u32 edram_buffer_size =
       xenos::kEDRAMSizeBytes * (GetDrawResolutionScaleX() * GetDrawResolutionScaleY());

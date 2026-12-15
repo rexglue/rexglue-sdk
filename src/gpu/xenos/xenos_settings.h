@@ -237,7 +237,7 @@ class XenosSettings : public SettingOwner {
               "Keep the depth render target bound read-only, instead of dropping it, for draws "
               "testing depth without writing it or testing stencil under color render targets at "
               "its EDRAM base that write none of its depth bits, such as data in the stencil "
-              "byte. Vulkan host render targets only",
+              "byte. Host render targets only",
               kRequiresRestart);
   REX_SETTING(bool, depth_transfer_not_equal_test, true,
               "Use the not equal test for depth transfer");
