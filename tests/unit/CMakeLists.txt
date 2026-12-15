@@ -454,6 +454,7 @@ if (REXGLUE_GPU_D3D12)
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_om.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/render_target/edram_dump_shader_dxbc.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/d3d12/buffer_range_readback.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/d3d12/tessellation.cpp
             ${_dxbc_checksum}
             gpu/buffer_range_readback_test.cpp
             gpu/alu_precision_dxbc_test.cpp
@@ -468,6 +469,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_parallel_translation_test.cpp
             gpu/dxbc_clip_distances_test.cpp
             gpu/dxbc_execution_test.cpp
+            gpu/dxbc_tessellation_test.cpp
             gpu/dxbc_dual_source_blend_test.cpp
             gpu/dxbc_zpd_counter_test.cpp
   )

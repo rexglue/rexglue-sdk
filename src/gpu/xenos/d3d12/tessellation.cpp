@@ -13,12 +13,17 @@
 namespace rex::gpu::d3d12 {
 
 namespace shaders {
+#include "../shaders/bytecode/d3d12_5_1/adaptive_line_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/adaptive_quad_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/adaptive_triangle_hs.h"
+#include "../shaders/bytecode/d3d12_5_1/continuous_line_1cp_hs.h"
+#include "../shaders/bytecode/d3d12_5_1/continuous_line_2cp_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/continuous_quad_1cp_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/continuous_quad_4cp_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/continuous_triangle_1cp_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/continuous_triangle_3cp_hs.h"
+#include "../shaders/bytecode/d3d12_5_1/discrete_line_1cp_hs.h"
+#include "../shaders/bytecode/d3d12_5_1/discrete_line_2cp_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/discrete_quad_1cp_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/discrete_quad_4cp_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/discrete_triangle_1cp_hs.h"
@@ -48,6 +53,10 @@ D3D12_SHADER_BYTECODE GetTessellationHullShader(
   switch (tessellation_mode) {
     case xenos::TessellationMode::kDiscrete:
       switch (host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+          return Bytecode(shaders::kDiscreteLine2CPHS);
+        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+          return Bytecode(shaders::kDiscreteLine1CPHS);
         case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
           return Bytecode(shaders::kDiscreteTriangle3CPHS);
         case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
@@ -61,6 +70,10 @@ D3D12_SHADER_BYTECODE GetTessellationHullShader(
       }
     case xenos::TessellationMode::kContinuous:
       switch (host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+          return Bytecode(shaders::kContinuousLine2CPHS);
+        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+          return Bytecode(shaders::kContinuousLine1CPHS);
         case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
           return Bytecode(shaders::kContinuousTriangle3CPHS);
         case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
@@ -74,6 +87,8 @@ D3D12_SHADER_BYTECODE GetTessellationHullShader(
       }
     case xenos::TessellationMode::kAdaptive:
       switch (host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+          return Bytecode(shaders::kAdaptiveLineHS);
         case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
           return Bytecode(shaders::kAdaptiveTriangleHS);
         case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
@@ -90,10 +105,14 @@ D3D_PRIMITIVE_TOPOLOGY GetTessellationPatchTopology(xenos::PrimitiveType host_pr
                                                     xenos::TessellationMode tessellation_mode) {
   const bool adaptive = tessellation_mode == xenos::TessellationMode::kAdaptive;
   switch (host_primitive_type) {
+    case xenos::PrimitiveType::kLineList:
+      return D3D_PRIMITIVE_TOPOLOGY_2_CONTROL_POINT_PATCHLIST;
     case xenos::PrimitiveType::kTriangleList:
       return D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST;
     case xenos::PrimitiveType::kQuadList:
       return D3D_PRIMITIVE_TOPOLOGY_4_CONTROL_POINT_PATCHLIST;
+    case xenos::PrimitiveType::kLinePatch:
+      return D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST;
     case xenos::PrimitiveType::kTrianglePatch:
       return adaptive ? D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST
                       : D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST;

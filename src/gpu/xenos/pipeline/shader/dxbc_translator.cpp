@@ -461,6 +461,34 @@ void DXBCShaderTranslator::StartVertexOrDomainShader() {
       StartVertexShaderLoadVertexIndex();
       break;
 
+    case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+      if (GetRegisterCount() >= 1) {
+        dxbc::Dest r0_dest(uses_register_dynamic_addressing ? dxbc::Dest::X(0, 0)
+                                                            : dxbc::Dest::R(0));
+        in_domain_location_used_ |= 0b0001;
+        a_.OpMov(r0_dest.Mask(0b0001), dxbc::Src::VDomain(dxbc::Src::kXXXX));
+        in_control_point_index_used_ = true;
+        for (u32 i = 0; i < 2; ++i) {
+          a_.OpMov(r0_dest.Mask(0b0010 << i),
+                   dxbc::Src::VICP(i, kInRegisterDSControlPointIndex, dxbc::Src::kXXXX));
+        }
+      }
+      break;
+
+    case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+      if (GetRegisterCount() >= 1) {
+        dxbc::Dest r0_dest(uses_register_dynamic_addressing ? dxbc::Dest::X(0, 0)
+                                                            : dxbc::Dest::R(0));
+        in_domain_location_used_ |= 0b0001;
+        a_.OpMov(r0_dest.Mask(0b0001), dxbc::Src::VDomain(dxbc::Src::kXXXX));
+        // r0.y holds the patch vertex order, 0.0 is identity.
+        a_.OpMov(r0_dest.Mask(0b0010), dxbc::Src::LF(0.0f));
+        in_control_point_index_used_ = true;
+        a_.OpMov(r0_dest.Mask(0b0100),
+                 dxbc::Src::VICP(0, kInRegisterDSControlPointIndex, dxbc::Src::kXXXX));
+      }
+      break;
+
     case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
       REX_ASSERT(GetRegisterCount() >= 2);
       if (GetRegisterCount() >= 1) {
@@ -2639,6 +2667,11 @@ void DXBCShaderTranslator::WritePatchConstantSignature() {
   Shader::HostVertexShaderType host_vertex_shader_type =
       GetDXBCShaderModification().vertex.host_vertex_shader_type;
   switch (host_vertex_shader_type) {
+    case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+    case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+      tess_factor_edge_count = 2;
+      tess_factor_edge_system_value = dxbc::SystemValueName::kFinalLineDensityTessFactor;
+      break;
     case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
     case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
       tess_factor_edge_count = 3;
@@ -2672,6 +2705,10 @@ void DXBCShaderTranslator::WritePatchConstantSignature() {
       tess_factor_edge.register_index = i;
       tess_factor_edge.mask = 0b0001;
     }
+    if (tess_factor_edge_system_value == dxbc::SystemValueName::kFinalLineDensityTessFactor) {
+      // Isolines have the number of lines, then the segments of each.
+      tess_factors_edge[1].system_value = dxbc::SystemValueName::kFinalLineDetailTessFactor;
+    }
   }
 
   size_t tess_factor_inside_position = shader_object_.size();
@@ -2699,14 +2736,16 @@ void DXBCShaderTranslator::WritePatchConstantSignature() {
     }
   }
   semantic_offset += dxbc::AppendAlignedString(shader_object_, "SV_TessFactor");
-  {
-    auto tess_factors_inside = reinterpret_cast<dxbc::SignatureParameter*>(
-        shader_object_.data() + tess_factor_inside_position);
-    for (u32 i = 0; i < tess_factor_inside_count; ++i) {
-      tess_factors_inside[i].semantic_name_ptr = semantic_offset;
+  if (tess_factor_inside_count) {
+    {
+      auto tess_factors_inside = reinterpret_cast<dxbc::SignatureParameter*>(
+          shader_object_.data() + tess_factor_inside_position);
+      for (u32 i = 0; i < tess_factor_inside_count; ++i) {
+        tess_factors_inside[i].semantic_name_ptr = semantic_offset;
+      }
     }
+    semantic_offset += dxbc::AppendAlignedString(shader_object_, "SV_InsideTessFactor");
   }
-  semantic_offset += dxbc::AppendAlignedString(shader_object_, "SV_InsideTessFactor");
 
   {
     auto& header = *reinterpret_cast<dxbc::Signature*>(shader_object_.data() + blob_position);
@@ -2980,6 +3019,14 @@ void DXBCShaderTranslator::WriteShaderCode() {
   if (IsDXBCDomainShader()) {
     dxbc::TessellatorDomain tessellator_domain = dxbc::TessellatorDomain::kTriangle;
     switch (shader_modification.vertex.host_vertex_shader_type) {
+      case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+        control_point_count = 2;
+        tessellator_domain = dxbc::TessellatorDomain::kIsoline;
+        break;
+      case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+        control_point_count = 1;
+        tessellator_domain = dxbc::TessellatorDomain::kIsoline;
+        break;
       case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
         control_point_count = 3;
         tessellator_domain = dxbc::TessellatorDomain::kTriangle;

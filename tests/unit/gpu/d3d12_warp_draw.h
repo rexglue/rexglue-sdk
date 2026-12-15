@@ -1,6 +1,6 @@
 /**
  * @file        tests/unit/gpu/d3d12_warp_draw.h
- * @brief       Draws with translated DXBC pixel shaders on the software Direct3D 12 device.
+ * @brief       Draws with translated DXBC shaders on the software Direct3D 12 device.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.
@@ -119,6 +119,16 @@ struct WARPEDRAM {
   }
 };
 
+/** A tessellated draw of a translated domain shader. */
+struct WARPPatchDraw {
+  D3D12_SHADER_BYTECODE vertex_shader = {};
+  D3D12_SHADER_BYTECODE hull_shader = {};
+  D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  std::vector<rex::u32> indices;
+  std::array<Float4, 8> constants = {};
+  std::function<void(rex::gpu::DXBCShaderTranslator::SystemConstants& system)> set;
+};
+
 /** The software device, created once for a test. Missing on hosts without its optional module. */
 class WARPDevice {
  public:
@@ -190,7 +200,6 @@ class WARPDevice {
                                        std::span<const rex::u8> vertex_shader = {},
                                        WARPEDRAM* edram = nullptr) {
     using SystemConstants = rex::gpu::DXBCShaderTranslator::SystemConstants;
-    using Translator = rex::gpu::DXBCShaderTranslator;
     using rex::u32;
     REQUIRE(width <= 16);
     REQUIRE((!edram || edram->shared ||
@@ -220,15 +229,7 @@ class WARPDevice {
     rex::u8* mapped = nullptr;
     REQUIRE(SUCCEEDED(constants->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
     std::memset(mapped, 0, kDrawsOffset + kDrawStride * draws.size());
-    SystemConstants system;
-    std::memset(&system, 0, sizeof(system));
-    system.flags = Translator::kSysFlagAlphaPassIfLess | Translator::kSysFlagAlphaPassIfEqual |
-                   Translator::kSysFlagAlphaPassIfGreater | Translator::kSysFlagWNotReciprocal;
-    system.line_loop_closing_index = UINT32_MAX;
-    system.zpd_counter_index = rex::gpu::zpd_interlock_counter::kNoSlot;
-    system.vertex_index_max = UINT32_MAX;
-    std::fill_n(system.ndc_scale, 3, 1.0f);
-    std::fill_n(system.color_exp_bias, 4, 1.0f);
+    SystemConstants system = GetDefaultSystemConstants();
     if (texture) {
       system.textures_resolution_scaled = texture->resolution_scaled ? UINT32_MAX : 0;
       system.textures_scissor_sized = texture->scissor_sized ? UINT32_MAX : 0;
@@ -406,13 +407,7 @@ class WARPDevice {
                  D3D12_RESOURCE_STATE_COPY_SOURCE);
       list->CopyBufferRegion(edram_readback.Get(), 0, edram_buffer.Get(), 0, edram_size);
     }
-    REQUIRE(SUCCEEDED(list->Close()));
-    ID3D12CommandList* const lists[] = {list.Get()};
-    queue_->ExecuteCommandLists(1, lists);
-    REQUIRE(SUCCEEDED(queue_->Signal(fence_.Get(), ++fence_value_)));
-    // Waits until the fence has the value.
-    REQUIRE(SUCCEEDED(fence_->SetEventOnCompletion(fence_value_, nullptr)));
-    REQUIRE(SUCCEEDED(device_->GetDeviceRemovedReason()));
+    Execute(list.Get());
 
     std::vector<std::vector<Float4>> results(draws.size());
     const rex::u8* read = nullptr;
@@ -444,6 +439,104 @@ class WARPDevice {
     return results;
   }
 
+  /**
+   * Draws patches with a translated domain shader, capturing what the tessellator makes of them.
+   *
+   * @param interpolator_count Of the domain shader.
+   * @return The position and the interpolators of every vertex, by primitive.
+   */
+  std::vector<std::vector<Float4>> RunPatches(std::span<const rex::u8> domain_shader,
+                                              rex::u32 interpolator_count,
+                                              const WARPPatchDraw& draw) {
+    using SystemConstants = rex::gpu::DXBCShaderTranslator::SystemConstants;
+    using rex::u32;
+    ComPtr<ID3D12PipelineState> pipeline =
+        CreatePatchPipeline(domain_shader, interpolator_count, draw);
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    REQUIRE(SUCCEEDED(
+        device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))));
+    REQUIRE(SUCCEEDED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(),
+                                                 pipeline.Get(), IID_PPV_ARGS(&list))));
+
+    // The system, float and zeroed bool, loop and fetch constants, then the indices.
+    constexpr u32 kFloatOffset = 4096;
+    constexpr u32 kZeroOffset = 8192;
+    constexpr u32 kIndexOffset = 12288;
+    static_assert(sizeof(SystemConstants) <= kFloatOffset);
+    const u32 index_size = static_cast<u32>(sizeof(u32) * draw.indices.size());
+    ComPtr<ID3D12Resource> constants = CreateBuffer(
+        kIndexOffset + index_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    rex::u8* mapped = nullptr;
+    REQUIRE(SUCCEEDED(constants->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
+    std::memset(mapped, 0, kIndexOffset);
+    SystemConstants system = GetDefaultSystemConstants();
+    draw.set(system);
+    std::memcpy(mapped, &system, sizeof(system));
+    std::memcpy(mapped + kFloatOffset, &draw.constants, sizeof(draw.constants));
+    std::memcpy(mapped + kIndexOffset, draw.indices.data(), index_size);
+    constants->Unmap(0, nullptr);
+
+    // The size of the output comes before it.
+    constexpr u32 kOutputOffset = 256;
+    constexpr u32 kOutputSize = 1 << 20;
+    ComPtr<ID3D12Resource> zeros =
+        CreateBuffer(kOutputOffset, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    REQUIRE(SUCCEEDED(zeros->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
+    std::memset(mapped, 0, kOutputOffset);
+    zeros->Unmap(0, nullptr);
+    ComPtr<ID3D12Resource> output = CreateBuffer(
+        kOutputOffset + kOutputSize, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+    ComPtr<ID3D12Resource> readback = CreateBuffer(
+        kOutputOffset + kOutputSize, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    list->CopyBufferRegion(output.Get(), 0, zeros.Get(), 0, kOutputOffset);
+    Transition(list.Get(), output.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+               D3D12_RESOURCE_STATE_STREAM_OUT);
+
+    ComPtr<ID3D12DescriptorHeap> views =
+        CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTextureDescriptor + 1, true);
+    ComPtr<ID3D12DescriptorHeap> samplers = CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, true);
+    WriteSharedMemoryViews(views.Get());
+    WriteEDRAMView(views.Get(), nullptr, 0);
+    ID3D12DescriptorHeap* const heaps[] = {views.Get(), samplers.Get()};
+    list->SetDescriptorHeaps(2, heaps);
+    list->SetGraphicsRootSignature(root_signature_.Get());
+    const D3D12_GPU_VIRTUAL_ADDRESS address = constants->GetGPUVirtualAddress();
+    for (u32 i = 0; i < 5; ++i) {
+      list->SetGraphicsRootConstantBufferView(
+          i, address + (i == 0 ? 0 : (i == 1 ? kFloatOffset : kZeroOffset)));
+    }
+    list->SetGraphicsRootDescriptorTable(5, views->GetGPUDescriptorHandleForHeapStart());
+    list->SetGraphicsRootDescriptorTable(6, samplers->GetGPUDescriptorHandleForHeapStart());
+    list->IASetPrimitiveTopology(draw.topology);
+    const D3D12_INDEX_BUFFER_VIEW index_view = {address + kIndexOffset, index_size,
+                                                DXGI_FORMAT_R32_UINT};
+    list->IASetIndexBuffer(&index_view);
+    const D3D12_GPU_VIRTUAL_ADDRESS output_address = output->GetGPUVirtualAddress();
+    const D3D12_STREAM_OUTPUT_BUFFER_VIEW output_view = {output_address + kOutputOffset,
+                                                         kOutputSize, output_address};
+    list->SOSetTargets(0, 1, &output_view);
+    list->DrawIndexedInstanced(static_cast<u32>(draw.indices.size()), 1, 0, 0, 0);
+    Transition(list.Get(), output.Get(), D3D12_RESOURCE_STATE_STREAM_OUT,
+               D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyResource(readback.Get(), output.Get());
+    Execute(list.Get());
+
+    REQUIRE(SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
+    rex::u64 written_size = 0;
+    std::memcpy(&written_size, mapped, sizeof(written_size));
+    REQUIRE(written_size < kOutputSize);
+    const size_t vertex_size = sizeof(Float4) * (1 + interpolator_count);
+    std::vector<std::vector<Float4>> vertices(written_size / vertex_size);
+    for (size_t i = 0; i < vertices.size(); ++i) {
+      vertices[i].resize(1 + interpolator_count);
+      std::memcpy(vertices[i].data(), mapped + kOutputOffset + vertex_size * i, vertex_size);
+    }
+    const D3D12_RANGE written = {};
+    readback->Unmap(0, &written);
+    return vertices;
+  }
+
  private:
   static constexpr rex::u32 kEDRAMDescriptor = 2;
   static constexpr rex::u32 kZpdCounterDescriptor = 3;
@@ -451,6 +544,31 @@ class WARPDevice {
 
   static rex::u32 AlignUp(rex::u32 value, rex::u32 alignment) {
     return (value + alignment - 1) / alignment * alignment;
+  }
+
+  static rex::gpu::DXBCShaderTranslator::SystemConstants GetDefaultSystemConstants() {
+    using Translator = rex::gpu::DXBCShaderTranslator;
+    Translator::SystemConstants system;
+    std::memset(&system, 0, sizeof(system));
+    system.flags = Translator::kSysFlagAlphaPassIfLess | Translator::kSysFlagAlphaPassIfEqual |
+                   Translator::kSysFlagAlphaPassIfGreater | Translator::kSysFlagWNotReciprocal;
+    system.line_loop_closing_index = UINT32_MAX;
+    system.zpd_counter_index = rex::gpu::zpd_interlock_counter::kNoSlot;
+    system.vertex_index_max = UINT32_MAX;
+    std::fill_n(system.ndc_scale, 3, 1.0f);
+    std::fill_n(system.color_exp_bias, 4, 1.0f);
+    return system;
+  }
+
+  /** Closes and runs the list, and waits for it. */
+  void Execute(ID3D12GraphicsCommandList* list) {
+    REQUIRE(SUCCEEDED(list->Close()));
+    ID3D12CommandList* const lists[] = {list};
+    queue_->ExecuteCommandLists(1, lists);
+    REQUIRE(SUCCEEDED(queue_->Signal(fence_.Get(), ++fence_value_)));
+    // Waits until the fence has the value.
+    REQUIRE(SUCCEEDED(fence_->SetEventOnCompletion(fence_value_, nullptr)));
+    REQUIRE(SUCCEEDED(device_->GetDeviceRemovedReason()));
   }
 
   static void Transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource,
@@ -525,6 +643,7 @@ class WARPDevice {
     D3D12_ROOT_SIGNATURE_DESC desc = {};
     desc.NumParameters = static_cast<UINT>(std::size(parameters));
     desc.pParameters = parameters;
+    desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_STREAM_OUTPUT;
     ComPtr<ID3DBlob> blob;
     ComPtr<ID3DBlob> error;
     REQUIRE(SUCCEEDED(serialize_(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)));
@@ -555,6 +674,32 @@ class WARPDevice {
       desc.NumRenderTargets = 1;
       desc.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
     }
+    desc.SampleDesc.Count = 1;
+    ComPtr<ID3D12PipelineState> pipeline;
+    REQUIRE(SUCCEEDED(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline))));
+    return pipeline;
+  }
+
+  /** A pipeline that writes the vertices of the domain shader to stream output 0. */
+  ComPtr<ID3D12PipelineState> CreatePatchPipeline(std::span<const rex::u8> domain_shader,
+                                                  rex::u32 interpolator_count,
+                                                  const WARPPatchDraw& draw) {
+    std::vector<D3D12_SO_DECLARATION_ENTRY> entries = {{0, "SV_Position", 0, 0, 4, 0}};
+    for (rex::u32 i = 0; i < interpolator_count; ++i) {
+      entries.push_back({0, "TEXCOORD", i, 0, 4, 0});
+    }
+    const UINT stride = static_cast<UINT>(sizeof(Float4) * entries.size());
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
+    desc.pRootSignature = root_signature_.Get();
+    desc.VS = draw.vertex_shader;
+    desc.HS = draw.hull_shader;
+    desc.DS = {domain_shader.data(), domain_shader.size()};
+    desc.StreamOutput = {entries.data(), static_cast<UINT>(entries.size()), &stride, 1,
+                         D3D12_SO_NO_RASTERIZED_STREAM};
+    desc.SampleMask = UINT_MAX;
+    desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
     desc.SampleDesc.Count = 1;
     ComPtr<ID3D12PipelineState> pipeline;
     REQUIRE(SUCCEEDED(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline))));
