@@ -150,11 +150,8 @@ void DXBCShaderTranslator::Reset() {
 
 u32 DXBCShaderTranslator::GetPSParamGenInterpolator() const {
   REX_ASSERT(IsPixelShader());
-  Modification modification = GetDXBCShaderModification();
-  return (modification.pixel.param_gen_enable &&
-          modification.pixel.param_gen_interpolator < GetRegisterCount())
-             ? modification.pixel.param_gen_interpolator
-             : UINT32_MAX;
+  const u32 param_gen_interpolator = GetDXBCShaderModification().GetParamGenInterpolator();
+  return param_gen_interpolator < GetRegisterCount() ? param_gen_interpolator : UINT32_MAX;
 }
 
 bool DXBCShaderTranslator::IsPSParamGenPositionGuestPixel() const {

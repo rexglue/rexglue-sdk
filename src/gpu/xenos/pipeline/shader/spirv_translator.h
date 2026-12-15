@@ -12,6 +12,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -42,7 +43,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Added to PipelineDescription::kVersion for the pipeline storage version. Only ever increase
      * it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 16;
+    static constexpr u32 kVersion = 17;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -116,12 +117,16 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
+      /**
+       * The interpolators of interpolator_mask sampled at the centroid, and the one bit outside
+       * interpolator_mask of the PsParamGen register, if any, as in GetParamGenInterpolator.
+       */
       u32 interpolators_centroid : xenos::kMaxInterpolators;
       /** From SQ_PROGRAM_CNTL. */
       u32 dynamic_addressable_register_count : 8;
-      u32 param_gen_enable : 1;
-      u32 param_gen_interpolator : 4;
-      /** Set for point primitives and clear for others when param_gen_enable is set. */
+      /** Formats of the interlock modification. */
+      u32 : 5;
+      /** Set for point primitives and clear for others with a PsParamGen register. */
       u32 param_gen_point : 1;
       DepthStencilMode depth_stencil_mode : 2;
       /**
@@ -157,14 +162,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     } pixel;
     /**
      * Pixel modification on the fragment shader interlock. The fields after param_gen_point reuse
-     * host render target fields of pixel, and 0 in them selects the generic shader.
+     * host render target fields of pixel, and 0 in them and rt3_format selects the generic shader.
      */
     struct PixelShaderInterlockModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
       u32 interpolators_centroid : xenos::kMaxInterpolators;
       u32 dynamic_addressable_register_count : 8;
-      u32 param_gen_enable : 1;
-      u32 param_gen_interpolator : 4;
+      /** As the formats below. */
+      u32 rt3_format : xenos::kColorRenderTargetFormatBits;
+      u32 : 1;
       u32 param_gen_point : 1;
       /** Begins the interlock after the shader and has no depth and stencil test. */
       u32 depth_stencil_off : 1;
@@ -172,7 +178,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 msaa_samples : 2;
       /** No render target written by the draw blends. */
       u32 no_rt_blending : 1;
-      /** RT0 to RT2 written by the draw take the formats below rather than the system constants. */
+      /** Written render targets take the formats here rather than in the system constants. */
       u32 rt_formats_baked : 1;
       /** xenos::ColorRenderTargetFormat values. */
       u32 rt0_format : xenos::kColorRenderTargetFormatBits;
@@ -185,6 +191,23 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
     explicit Modification(u64 modification_value = 0) : value(modification_value) {
       REX_STATIC_ASSERT_SIZE(*this, sizeof(value));
+    }
+
+    /**
+     * The interpolator register that PsParamGen is written to instead of an interpolant, UINT32_MAX
+     * for none.
+     */
+    u32 GetParamGenInterpolator() const {
+      const u32 param_gen = pixel.interpolators_centroid & ~u32{pixel.interpolator_mask};
+      return param_gen ? static_cast<u32>(std::countr_zero(param_gen)) : UINT32_MAX;
+    }
+    /** Takes the register from interpolator_mask, so to be set after it. */
+    void SetParamGenInterpolator(u32 interpolator) {
+      REX_ASSERT(interpolator < xenos::kMaxInterpolators);
+      const u32 param_gen = UINT32_C(1) << interpolator;
+      pixel.interpolator_mask &= ~param_gen;
+      pixel.interpolators_centroid =
+          (pixel.interpolators_centroid & pixel.interpolator_mask) | param_gen;
     }
 
     /** User clip planes in clip mode, the first clipping distances. */
@@ -1527,7 +1550,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   }
   /** The format built into an interlock pixel shader for a render target it writes, if any. */
   std::optional<xenos::ColorRenderTargetFormat> FSIBakedRTFormat(u32 rt) const {
-    if (!edram_fragment_shader_interlock_ || !IsPixelShader() || rt >= 3 ||
+    if (!edram_fragment_shader_interlock_ || !IsPixelShader() ||
         !(GetCurrentShader().GetWritesColorTargets() & (UINT32_C(1) << rt))) {
       return std::nullopt;
     }
@@ -1536,8 +1559,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     if (!modification.rt_formats_baked) {
       return std::nullopt;
     }
-    const u32 formats[] = {modification.rt0_format, modification.rt1_format,
-                           modification.rt2_format};
+    const u32 formats[xenos::kMaxColorRenderTargets] = {
+        modification.rt0_format, modification.rt1_format, modification.rt2_format,
+        modification.rt3_format};
     return static_cast<xenos::ColorRenderTargetFormat>(formats[rt]);
   }
   /** The number of samples that per sample code handles. */

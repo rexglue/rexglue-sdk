@@ -165,8 +165,7 @@ struct ROVShader {
     Translator::Modification modification(
         translator.GetDefaultPixelShaderModification(shader.GetDynamicAddressableRegisterCount(2)));
     modification.pixel.interpolator_mask = 0;
-    modification.pixel.param_gen_enable = 1;
-    modification.pixel.param_gen_interpolator = kParamGenRegister;
+    modification.SetParamGenInterpolator(kParamGenRegister);
     modification.pixel.rov_depth_stencil_disabled = options.depth_stencil_disabled;
     // The software device takes long to compile the blending and the run-time formats.
     modification.pixel.rov_no_blend = 1;

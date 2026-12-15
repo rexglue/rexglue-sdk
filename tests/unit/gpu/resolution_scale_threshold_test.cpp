@@ -492,8 +492,7 @@ std::vector<u32> TranslateParamGenMemExport(u32 scale, bool native_draws, bool f
   options.resolution_scale_native_draws = native_draws;
   options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& m) {
     m.pixel.interpolator_mask = 0b11;
-    m.pixel.param_gen_enable = 1;
-    m.pixel.param_gen_interpolator = 1;
+    m.SetParamGenInterpolator(1);
   };
   return rex::test::TranslateSPIRV(
       rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant, true),

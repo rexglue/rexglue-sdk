@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <bit>
 #include <cstddef>
 #include <cstring>
 #include <functional>
@@ -94,7 +95,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
      * storage version. Only ever increase it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 0x20261209;
+    static constexpr u32 kVersion = 0x20261215;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -146,11 +147,16 @@ class DXBCShaderTranslator : public ShaderTranslator {
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
-      u32 interpolators_centroid : xenos::kMaxInterpolators;
-      u32 param_gen_enable : 1;
-      u32 param_gen_interpolator : 4;
       /**
-       * Must be set for point primitives and clear otherwise when param_gen_enable is set. Enables
+       * The interpolators of interpolator_mask sampled at the centroid, and the one bit outside
+       * interpolator_mask of the PsParamGen register, if any, as in GetParamGenInterpolator.
+       */
+      u32 interpolators_centroid : xenos::kMaxInterpolators;
+      /** With ROV, the format of render target 3, as rov_rt0_format. */
+      u32 rov_rt3_format : 4;
+      u32 : 1;
+      /**
+       * Must be set for point primitives and clear otherwise with a PsParamGen register. Enables
        * the point sprite coordinates input and changes the PsParamGen flag bits.
        */
       u32 param_gen_point : 1;
@@ -176,8 +182,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
     struct PixelShaderRTVModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
       u32 interpolators_centroid : xenos::kMaxInterpolators;
-      u32 param_gen_enable : 1;
-      u32 param_gen_interpolator : 4;
+      u32 : 5;
       u32 param_gen_point : 1;
       u32 dynamic_addressable_register_count : 8;
       DepthStencilMode depth_stencil_mode : 2;
@@ -196,9 +201,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 premultiply_source_alpha_fixed16_scaled : xenos::kMaxColorRenderTargets;
     } pixel_rtv;
 
-    /** Render targets 0 to this count - 1 can have a ROV format fixed at translation. */
-    static constexpr u32 kROVColorFormatRenderTargets = 3;
-
     /** Format 8 is not an enumerator, so the codes of the valid formats are never 0. */
     static constexpr u32 EncodeROVColorFormat(xenos::ColorRenderTargetFormat format) {
       REX_ASSERT(xenos::IsColorRenderTargetFormatValid(format));
@@ -213,6 +215,23 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
     explicit Modification(u64 modification_value = 0) : value(modification_value) {
       REX_STATIC_ASSERT_SIZE(*this, sizeof(value));
+    }
+
+    /**
+     * The interpolator register that PsParamGen is written to instead of an interpolant, UINT32_MAX
+     * for none.
+     */
+    u32 GetParamGenInterpolator() const {
+      const u32 param_gen = pixel.interpolators_centroid & ~u32{pixel.interpolator_mask};
+      return param_gen ? static_cast<u32>(std::countr_zero(param_gen)) : UINT32_MAX;
+    }
+    /** Takes the register from interpolator_mask, so to be set after it. */
+    void SetParamGenInterpolator(u32 interpolator) {
+      REX_ASSERT(interpolator < xenos::kMaxInterpolators);
+      const u32 param_gen = UINT32_C(1) << interpolator;
+      pixel.interpolator_mask &= ~param_gen;
+      pixel.interpolators_centroid =
+          (pixel.interpolators_centroid & pixel.interpolator_mask) | param_gen;
     }
 
     /** With ROV, the guest sample count the pixel shader is for, nullopt for the run-time one. */
@@ -237,12 +256,14 @@ class DXBCShaderTranslator : public ShaderTranslator {
           return DecodeROVColorFormat(pixel.rov_rt1_format);
         case 2:
           return DecodeROVColorFormat(pixel.rov_rt2_format);
+        case 3:
+          return DecodeROVColorFormat(pixel.rov_rt3_format);
         default:
           return std::nullopt;
       }
     }
     void SetROVColorFormat(u32 rt_index, xenos::ColorRenderTargetFormat format) {
-      REX_ASSERT(rt_index < kROVColorFormatRenderTargets);
+      REX_ASSERT(rt_index < xenos::kMaxColorRenderTargets);
       const u32 code = EncodeROVColorFormat(format);
       switch (rt_index) {
         case 0:
@@ -253,6 +274,9 @@ class DXBCShaderTranslator : public ShaderTranslator {
           break;
         case 2:
           pixel.rov_rt2_format = code;
+          break;
+        case 3:
+          pixel.rov_rt3_format = code;
           break;
         default:
           break;

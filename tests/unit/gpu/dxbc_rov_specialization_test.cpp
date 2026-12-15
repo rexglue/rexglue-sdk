@@ -287,19 +287,25 @@ std::vector<u32> RT0AndRT3PixelUcode() {
 }  // namespace
 
 REX_TEST_CASE("ROV color packing is fixed for a known render target format", "[gpu]") {
-  SECTION("the modification keeps the format of render targets 0 to 2") {
+  SECTION("the modification keeps the format of every render target") {
     CHECK_FALSE(Modification::DecodeROVColorFormat(0).has_value());
     for (const rex::xenos::ColorRenderTargetFormat format : kColorFormats) {
       CHECK(Modification::EncodeROVColorFormat(format) != 0);
       CHECK(Modification::DecodeROVColorFormat(Modification::EncodeROVColorFormat(format)) ==
             format);
-      for (u32 rt = 0; rt < Modification::kROVColorFormatRenderTargets; ++rt) {
+      for (u32 rt = 0; rt < rex::xenos::kMaxColorRenderTargets; ++rt) {
         Modification modification;
         modification.SetROVColorFormat(rt, format);
-        for (u32 other = 0; other < 4; ++other) {
+        for (u32 other = 0; other < rex::xenos::kMaxColorRenderTargets; ++other) {
           CHECK(modification.GetROVColorFormat(other) ==
                 (other == rt ? std::optional(format) : std::nullopt));
         }
+        // No other field has the bits.
+        CHECK(std::popcount(modification.value) ==
+              std::popcount(Modification::EncodeROVColorFormat(format)));
+        CHECK(modification.GetParamGenInterpolator() == UINT32_MAX);
+        CHECK(modification.pixel.param_gen_point == 0);
+        CHECK_FALSE(modification.GetROVMSAASamples().has_value());
       }
     }
   }
@@ -324,17 +330,32 @@ REX_TEST_CASE("ROV color packing is fixed for a known render target format", "[g
     CHECK(fixed.instruction_count < run_time.instruction_count);
   }
 
-  SECTION("render target 3 keeps the run-time format") {
+  SECTION("render target 3 has its own format") {
     const std::vector<u32> rt0_and_rt3 = RT0AndRT3PixelUcode();
     const rex::test::DXBCShaderStats both_run_time =
         TranslateROV(rt0_and_rt3, settings, SingleSampleColorOnly(std::nullopt));
     const rex::test::DXBCShaderStats rt0_fixed =
         TranslateROV(rt0_and_rt3, settings,
                      SingleSampleColorOnly(rex::xenos::ColorRenderTargetFormat::k_8_8_8_8));
-    // RT3 adds 3 format and 4 blend factor switches, and keeps its format switches.
+    // RT3 adds 3 format and 4 blend factor switches, and keeps the format ones without a format.
     CHECK(rex::test::CountOpcode(both_run_time, Opcode::kSwitch) == run_time_switches + 7);
     CHECK(rex::test::CountOpcode(rt0_fixed, Opcode::kSwitch) + 3 ==
           rex::test::CountOpcode(both_run_time, Opcode::kSwitch));
+    for (const rex::xenos::ColorRenderTargetFormat format : kColorFormats) {
+      CAPTURE(format);
+      const rex::test::DXBCShaderStats both_fixed =
+          TranslateROV(rt0_and_rt3, settings, [&](Modification& modification) {
+            SingleSampleColorOnly(rex::xenos::ColorRenderTargetFormat::k_8_8_8_8)(modification);
+            modification.SetROVColorFormat(3, format);
+          });
+      CHECK(rex::test::CountOpcode(both_fixed, Opcode::kSwitch) + 6 ==
+            rex::test::CountOpcode(both_run_time, Opcode::kSwitch));
+      // RT0 takes one load and store.
+      const u32 edram_dwords = rex::xenos::IsColorRenderTargetFormat64bpp(format) ? 2 : 1;
+      CHECK(rex::test::CountOpcode(both_fixed, Opcode::kLdUAVTyped) == 1 + edram_dwords);
+      CHECK(rex::test::CountOpcode(both_fixed, Opcode::kStoreUAVTyped) == 1 + edram_dwords);
+      CHECK(both_fixed.instruction_count < rt0_fixed.instruction_count);
+    }
   }
 }
 

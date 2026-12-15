@@ -228,6 +228,7 @@ REX_TEST_CASE("The precise interpolation bit is shared by both pixel modificatio
   CHECK(modification.pixel_interlock.param_gen_point == 0);
   CHECK(modification.pixel_interlock.depth_stencil_off == 0);
   CHECK(modification.pixel_interlock.rt2_format == 0);
+  CHECK(modification.pixel_interlock.rt3_format == 0);
   CHECK(modification.pixel.depth_stencil_mode ==
         SPIRVShaderTranslator::Modification::DepthStencilMode::kNoModifiers);
 

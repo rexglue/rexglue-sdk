@@ -1783,11 +1783,8 @@ spv::Id SPIRVShaderTranslator::SPIRVSmearScalarResultOrConstant(spv::Id scalar,
 
 u32 SPIRVShaderTranslator::GetPSParamGenInterpolator() const {
   REX_ASSERT(IsPixelShader());
-  Modification modification = GetSPIRVShaderModification();
-  return (modification.pixel.param_gen_enable &&
-          modification.pixel.param_gen_interpolator < GetRegisterCount())
-             ? modification.pixel.param_gen_interpolator
-             : UINT32_MAX;
+  const u32 param_gen_interpolator = GetSPIRVShaderModification().GetParamGenInterpolator();
+  return param_gen_interpolator < GetRegisterCount() ? param_gen_interpolator : UINT32_MAX;
 }
 
 bool SPIRVShaderTranslator::IsPSParamGenPositionGuestPixel() const {

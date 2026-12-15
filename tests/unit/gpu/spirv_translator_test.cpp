@@ -1366,16 +1366,15 @@ REX_TEST_CASE("Only host render target modifications ask for sample rate shading
 REX_TEST_CASE("The FSI view of the pixel modification shares the common fields", "[gpu]") {
   rex::gpu::SPIRVShaderTranslator::Modification modification;
   modification.pixel.interpolator_mask = 0x8421;
-  modification.pixel.interpolators_centroid = 0x0180;
+  modification.pixel.interpolators_centroid = 0x8020;
   modification.pixel.dynamic_addressable_register_count = 0xA5;
-  modification.pixel.param_gen_enable = 1;
-  modification.pixel.param_gen_interpolator = 0b1010;
+  modification.SetParamGenInterpolator(8);
   modification.pixel.param_gen_point = 1;
   CHECK(modification.pixel_interlock.interpolator_mask == 0x8421);
-  CHECK(modification.pixel_interlock.interpolators_centroid == 0x0180);
+  CHECK(modification.pixel_interlock.interpolators_centroid == 0x8120);
+  CHECK(modification.GetParamGenInterpolator() == 8);
   CHECK(modification.pixel_interlock.dynamic_addressable_register_count == 0xA5);
-  CHECK(modification.pixel_interlock.param_gen_enable == 1);
-  CHECK(modification.pixel_interlock.param_gen_interpolator == 0b1010);
+  CHECK(modification.pixel_interlock.rt3_format == 0);
   CHECK(modification.pixel_interlock.param_gen_point == 1);
   CHECK(modification.pixel_interlock.depth_stencil_off == 0);
 
@@ -1538,17 +1537,45 @@ REX_TEST_CASE("Baked 2x MSAA emulated as 4x takes guest sample 1 from host sampl
   CHECK(SampleMask2xSample1Sources(rex::test::TranslateSPIRV(ucode, options)).empty());
 }
 
-REX_TEST_CASE("The interlock encoder bakes the formats of written RT0 to RT2 only", "[gpu]") {
+REX_TEST_CASE("The PsParamGen register takes the centroid bit of an interpolator that is not read",
+              "[gpu][shader]") {
+  rex::gpu::SPIRVShaderTranslator::Modification modification;
+  modification.pixel.interpolator_mask = 0xFFFF;
+  modification.pixel.interpolators_centroid = 0x0180;
+  CHECK(modification.GetParamGenInterpolator() == UINT32_MAX);
+  for (u32 i = 0; i < rex::xenos::kMaxInterpolators; ++i) {
+    rex::gpu::SPIRVShaderTranslator::Modification param_gen = modification;
+    param_gen.SetParamGenInterpolator(i);
+    CHECK(param_gen.GetParamGenInterpolator() == i);
+    CHECK(param_gen.pixel.interpolator_mask == (0xFFFF & ~(1u << i)));
+    CHECK((param_gen.pixel.interpolators_centroid & param_gen.pixel.interpolator_mask) ==
+          (0x0180 & ~(1u << i)));
+    CHECK(param_gen.value >> 32 == modification.value >> 32);
+  }
+}
+
+REX_TEST_CASE("The interlock encoder bakes the formats of the written render targets", "[gpu]") {
   using rex::gpu::SPIRVShaderTranslator;
   using rex::xenos::ColorRenderTargetFormat;
   rex::gpu::draw_state::InterlockPixelShaderSpecialization specialization;
   SPIRVShaderTranslator::Modification modification;
-  // rt_formats_baked and the formats, from bit 50 up.
+  // rt_formats_baked and the formats of RT0 to RT2, from bit 50 up, RT3's from bit 40.
   auto format_bits = [&modification]() { return modification.value >> 50; };
-  specialization.color_formats[3] = ColorRenderTargetFormat::k_16_16_16_16;
+  auto rt3_format_bits = [&modification]() { return (modification.value >> 40) & 0b11111; };
   SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK(modification.pixel_interlock.rt_formats_baked == 0);
   CHECK(format_bits() == 0);
+  CHECK(rt3_format_bits() == 0);
+
+  specialization.color_formats[3] = ColorRenderTargetFormat::k_16_16_16_16;
+  SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+  CHECK(modification.pixel_interlock.rt_formats_baked == 1);
+  CHECK(modification.pixel_interlock.rt3_format ==
+        std::to_underlying(ColorRenderTargetFormat::k_16_16_16_16));
+  CHECK(format_bits() == 1);
+  CHECK(rt3_format_bits() == 5);
+  // Not a PsParamGen register.
+  CHECK(modification.GetParamGenInterpolator() == UINT32_MAX);
 
   specialization.color_formats[0] = ColorRenderTargetFormat::k_16_16;
   specialization.color_formats[2] = ColorRenderTargetFormat::k_2_10_10_10_FLOAT;
@@ -1560,11 +1587,14 @@ REX_TEST_CASE("The interlock encoder bakes the formats of written RT0 to RT2 onl
   CHECK(modification.pixel_interlock.rt2_format ==
         std::to_underlying(ColorRenderTargetFormat::k_2_10_10_10_FLOAT));
   CHECK(format_bits() == (1 | (rex::u64{4} << 1) | (rex::u64{3} << 9)));
+  CHECK(rt3_format_bits() == 5);
 
   specialization.color_formats[0].reset();
+  specialization.color_formats[3].reset();
   specialization.color_formats[2] = ColorRenderTargetFormat::k_32_32_FLOAT;
   SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
   CHECK(format_bits() == (1 | (rex::u64{15} << 9)));
+  CHECK(rt3_format_bits() == 0);
   CHECK_FALSE(modification.value >> 63);
 }
 
@@ -1718,18 +1748,54 @@ REX_TEST_CASE("A baked RT0 format leaves no format switch", "[gpu]") {
   }
 }
 
-REX_TEST_CASE("RT3 keeps the run-time format switch", "[gpu]") {
-  rex::test::SPIRVTranslateOptions options;
-  options.fsi = true;
-  options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
-    modification.pixel_interlock.rt_formats_baked = 1;
+REX_TEST_CASE("Every render target packs and unpacks with its own baked format", "[gpu]") {
+  using rex::xenos::ColorRenderTargetFormat;
+  using rex::xenos::ucode::ExportRegister;
+  constexpr ExportRegister kTargets[] = {ExportRegister::kPSColor0, ExportRegister::kPSColor1,
+                                         ExportRegister::kPSColor2, ExportRegister::kPSColor3};
+  // The shader that writes a render target, with formats for the render targets or without.
+  const auto translate = [&](u32 rt,
+                             std::optional<std::array<ColorRenderTargetFormat, 4>> formats) {
+    rex::test::SPIRVTranslateOptions options;
+    options.fsi = true;
+    options.edit_modification = [&](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+      rex::gpu::draw_state::InterlockPixelShaderSpecialization specialization;
+      specialization.msaa_samples = rex::xenos::MSAASamples::k1X;
+      specialization.no_blend = false;
+      if (formats) {
+        std::ranges::copy(*formats, specialization.color_formats.begin());
+      }
+      rex::gpu::SPIRVShaderTranslator::SetInterlockPixelModification(modification, specialization);
+    };
+    return rex::test::TranslateSPIRV(ExportMaxUcode(kTargets[rt]), options);
   };
-  const std::vector<u32> rt3 = rex::test::TranslateSPIRV(
-      ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor3), options);
-  CHECK(CountFormatSwitches(rt3) > 0);
-  const std::vector<u32> rt0 = rex::test::TranslateSPIRV(
-      ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0), options);
-  CHECK(CountFormatSwitches(rt0) == 0);
+  for (u32 rt = 0; rt < rex::xenos::kMaxColorRenderTargets; ++rt) {
+    CAPTURE(rt);
+    const std::vector<u32> generic = translate(rt, std::nullopt);
+    CHECK(CountFormatSwitches(generic) > 0);
+    for (ColorRenderTargetFormat format : kColorRenderTargetFormats) {
+      CAPTURE(std::to_underlying(format));
+      // The others have a format of another size and code.
+      std::array<ColorRenderTargetFormat, 4> formats;
+      formats.fill(format == ColorRenderTargetFormat::k_16_16_FLOAT
+                       ? ColorRenderTargetFormat::k_32_32_FLOAT
+                       : ColorRenderTargetFormat::k_16_16_FLOAT);
+      formats[rt] = format;
+      const std::vector<u32> baked = translate(rt, formats);
+      CHECK(CountFormatSwitches(baked) == 0);
+      CHECK(baked.size() < generic.size());
+      const FormatCode code = GetFormatCode(format);
+      CHECK(HasFloatConstant(baked, 255.0f) ==
+            (code == FormatCode::k8888 || code == FormatCode::k8888Gamma));
+      CHECK(HasFloatConstant(baked, 31.875f) == (code == FormatCode::k10Float));
+      CHECK(HasFloatConstant(baked, 32767.0f / 32.0f) == (code == FormatCode::k16));
+      CHECK((CountGLSLInstructions(baked, GLSLstd450PackHalf2x16) != 0) ==
+            (code == FormatCode::k16Float));
+      // The formats of the render targets it does not write change nothing.
+      formats.fill(format);
+      CHECK(translate(rt, formats) == baked);
+    }
+  }
 }
 
 REX_TEST_CASE("The interlock encoder sets no blending from the draw state", "[gpu]") {
@@ -2315,8 +2381,7 @@ u32 CountParamGenPositionsDividedBy2(std::span<const u32> ucode,
   rex::gpu::SPIRVShaderTranslator::Modification modification(
       translator.GetDefaultPixelShaderModification(shader.GetDynamicAddressableRegisterCount(4)));
   modification.pixel.interpolator_mask = 0b11;
-  modification.pixel.param_gen_enable = 1;
-  modification.pixel.param_gen_interpolator = 1;
+  modification.SetParamGenInterpolator(1);
   rex::gpu::Shader::Translation* translation = shader.GetOrCreateTranslation(modification.value);
   REQUIRE(translator.TranslateAnalyzedShader(*translation));
   const std::vector<rex::u8>& binary = translation->GetTranslatedBinary();
@@ -2711,8 +2776,7 @@ rex::test::SPIRVTranslateOptions ParamGenOptions(u32 scale) {
   options.draw_resolution_scale = scale;
   options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
     modification.pixel.interpolator_mask = 0b11;
-    modification.pixel.param_gen_enable = 1;
-    modification.pixel.param_gen_interpolator = 1;
+    modification.SetParamGenInterpolator(1);
   };
   return options;
 }
@@ -2955,8 +3019,7 @@ std::vector<u32> TranslateParamGen(bool param_gen, bool window_offset_in_edram_b
   options.window_offset_in_edram_base = window_offset_in_edram_base;
   if (param_gen) {
     options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
-      modification.pixel.param_gen_enable = 1;
-      modification.pixel.param_gen_interpolator = 0;
+      modification.SetParamGenInterpolator(0);
     };
   }
   return rex::test::TranslateSPIRV(ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor0),
@@ -3145,19 +3208,36 @@ REX_TEST_CASE("A run time format takes the 10-bit blend for the fixed point form
           1 + 2 * sample_count);
     CheckInterlockStructure(on);
   }
-  // RT3 has no baked format.
-  rex::test::SPIRVTranslateOptions options;
-  options.fsi = true;
-  options.interlock_fixed_point_blend = true;
-  options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& m) {
-    BakeMSAASamples(rex::xenos::MSAASamples::k1X)(m);
-    m.pixel_interlock.rt_formats_baked = 1;
+}
+
+REX_TEST_CASE("RT3 takes the 10-bit blend for a run time or a baked fixed point format", "[gpu]") {
+  using rex::xenos::ColorRenderTargetFormat;
+  const auto translate = [](std::optional<ColorRenderTargetFormat> format) {
+    rex::test::SPIRVTranslateOptions options;
+    options.fsi = true;
+    options.interlock_fixed_point_blend = true;
+    options.edit_modification = [format](rex::gpu::SPIRVShaderTranslator::Modification& m) {
+      BakeMSAASamples(rex::xenos::MSAASamples::k1X)(m);
+      if (format) {
+        m.pixel_interlock.rt_formats_baked = 1;
+        m.pixel_interlock.rt3_format = std::to_underlying(*format);
+      }
+    };
+    return rex::test::TranslateSPIRV(ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor3),
+                                     options);
   };
-  const std::vector<u32> rt3 = rex::test::TranslateSPIRV(
-      ExportMaxUcode(rex::xenos::ucode::ExportRegister::kPSColor3), options);
-  CHECK(CountSwitchesWithCases(rt3, kFixed10FactorCases) == 4);
-  CHECK(CountSwitchesWithCases(rt3, kFloatFactorCases) == 4);
-  CheckInterlockStructure(rt3);
+  const std::vector<u32> run_time = translate(std::nullopt);
+  CHECK(CountSwitchesWithCases(run_time, kFixed10FactorCases) == 4);
+  CHECK(CountSwitchesWithCases(run_time, kFloatFactorCases) == 4);
+  CheckInterlockStructure(run_time);
+  for (ColorRenderTargetFormat format : kColorRenderTargetFormats) {
+    INFO("format " << std::to_underlying(format));
+    const bool fixed = rex::gpu::interlock_fixed_blend::IsFixed10Format(format);
+    const std::vector<u32> baked = translate(format);
+    CHECK(CountSwitchesWithCases(baked, kFixed10FactorCases) == (fixed ? 4 : 0));
+    CHECK(CountSwitchesWithCases(baked, kFloatFactorCases) == (fixed ? 0 : 4));
+    CheckInterlockStructure(baked);
+  }
 }
 
 namespace {

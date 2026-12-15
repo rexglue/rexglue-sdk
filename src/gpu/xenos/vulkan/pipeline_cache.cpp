@@ -943,14 +943,9 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
                               regs.Get<xenos::reg::SQ_INTERPOLATOR_CNTL>().sampling_pattern);
 
   if (param_gen_pos < xenos::kMaxInterpolators) {
-    modification.pixel.param_gen_enable = 1;
-    modification.pixel.param_gen_interpolator = param_gen_pos;
+    modification.SetParamGenInterpolator(param_gen_pos);
     modification.pixel.param_gen_point = static_cast<u32>(
         regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList);
-  } else {
-    modification.pixel.param_gen_enable = 0;
-    modification.pixel.param_gen_interpolator = 0;
-    modification.pixel.param_gen_point = 0;
   }
 
   // Same bit on both render target paths.

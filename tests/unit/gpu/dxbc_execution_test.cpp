@@ -18,7 +18,9 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -95,8 +97,9 @@ std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>
       rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
       [&](rex::gpu::DXBCShaderTranslator::Modification& modification) {
         modification.pixel.interpolator_mask = options.interpolator_mask;
-        modification.pixel.param_gen_enable = options.param_gen;
-        modification.pixel.param_gen_interpolator = kParamGenRegister;
+        if (options.param_gen) {
+          modification.SetParamGenInterpolator(kParamGenRegister);
+        }
       },
       options.scale, options.dxbc);
   REQUIRE(prepared.Translate());
@@ -1353,6 +1356,155 @@ REX_TEST_CASE("DXBC ROV blends run-time fixed point formats in integers like the
               "[.][gpu][shader][dxbc][warp_slow]") {
   REQUIRE_WARP(device);
   CheckROVFixedPointBlend(device, false);
+}
+
+namespace {
+
+/**
+ * Checks that the render targets from first_target up get the same EDRAM contents from shaders for
+ * their formats as from one for run-time formats.
+ */
+void CheckROVKnownFormats(WARPDevice& device, u32 first_target, bool no_blend) {
+  using Format = rex::xenos::ColorRenderTargetFormat;
+  using Modification = rex::gpu::DXBCShaderTranslator::Modification;
+  using RTCache = rex::gpu::RenderTargetCache;
+  constexpr Format kFormats[] = {Format::k_8_8_8_8,
+                                 Format::k_16_16_16_16,
+                                 Format::k_2_10_10_10,
+                                 Format::k_16_16_FLOAT,
+                                 Format::k_32_32_FLOAT,
+                                 Format::k_8_8_8_8_GAMMA,
+                                 Format::k_16_16_16_16_FLOAT,
+                                 Format::k_2_10_10_10_FLOAT,
+                                 Format::k_32_FLOAT,
+                                 Format::k_16_16,
+                                 Format::k_2_10_10_10_FLOAT_AS_16_16_16_16,
+                                 Format::k_2_10_10_10_AS_10_10_10_10};
+  constexpr u32 kShaders = std::size(kFormats);
+  constexpr u32 kTargets = rex::xenos::kMaxColorRenderTargets;
+  constexpr u32 kDrawsPerShader = 64;
+  // Every target of a draw has 2 dwords, for the 64bpp formats.
+  constexpr u32 kTargetDwords = 2;
+  constexpr u32 kShaderDwords = kDrawsPerShader * kTargets * kTargetDwords;
+  // Every format at every target.
+  const auto format_of = [&](u32 shader, u32 rt) {
+    return kFormats[(shader + rt * 5) % std::size(kFormats)];
+  };
+
+  std::vector<corpus::Instruction> instructions;
+  for (u32 rt = first_target; rt < kTargets; ++rt) {
+    instructions.push_back(LoadConstant(rt, rt - first_target));
+    instructions.push_back(corpus::Export(kColor0 + rt, rt));
+  }
+  const std::vector<u32> words = corpus::AssembleExecs(instructions);
+
+  // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
+  std::mt19937 random(33);
+  std::uniform_real_distribution<f32> color(-0.25f, 1.25f);
+  std::vector<WARPDraw> draws(kShaders * kDrawsPerShader);
+  for (WARPDraw& draw : draws) {
+    for (u32 rt = 0; rt < kTargets; ++rt) {
+      std::ranges::generate(draw.constants[rt], [&]() { return color(random); });
+    }
+  }
+  std::vector<u32> dwords(kShaders * kShaderDwords);
+  std::ranges::generate(dwords, [&]() { return static_cast<u32>(random()); });
+
+  // Draws of one shader, or of all with run-time formats.
+  const auto run = [&](std::optional<u32> known_shader) {
+    XenosOwner settings;
+    rex::test::PreparedDXBC prepared(
+        words, rex::xenos::ShaderType::kPixel, true, settings,
+        rex::gpu::GraphicsProvider::GPUVendorID::kNvidia, [&](Modification& modification) {
+          modification.pixel.interpolator_mask = 0;
+          modification.pixel.rov_depth_stencil_disabled = 1;
+          modification.pixel.rov_no_blend = no_blend;
+          modification.SetROVMSAASamples(rex::xenos::MSAASamples::k1X);
+          for (u32 rt = 0; known_shader && rt < kTargets; ++rt) {
+            modification.SetROVColorFormat(rt, format_of(*known_shader, rt));
+          }
+        });
+    REQUIRE(prepared.Translate());
+    REQUIRE(prepared.IsValid());
+    const u32 first_shader = known_shader.value_or(0);
+    const u32 shader_count = known_shader ? 1 : kShaders;
+    rex::test::WARPEDRAM edram;
+    edram.shared = true;
+    edram.dwords.assign(dwords.begin() + first_shader * kShaderDwords,
+                        dwords.begin() + (first_shader + shader_count) * kShaderDwords);
+    edram.set = [&](rex::gpu::DXBCShaderTranslator::SystemConstants& system, size_t draw) {
+      for (u32 rt = 0; rt < kTargets; ++rt) {
+        const Format format =
+            format_of(first_shader + static_cast<u32>(draw) / kDrawsPerShader, rt);
+        system.edram_rt_base_dwords_scaled[rt] =
+            (static_cast<u32>(draw) * kTargets + rt) * kTargetDwords;
+        // A known format ignores the run-time one.
+        system.edram_rt_format_flags[rt] = RTCache::AddPSIColorFormatFlags(
+            known_shader ? kFormats[(draw + rt) % std::size(kFormats)] : format);
+        f32(&clamp)[4] = system.edram_rt_clamp[rt];
+        u32(&keep_mask)[2] = system.edram_rt_keep_mask[rt];
+        RTCache::GetPSIColorClampsAndKeepMasks(format, draw % 8 ? 0b1111 : 0b0110, clamp[0],
+                                               clamp[1], clamp[2], clamp[3], keep_mask[0],
+                                               keep_mask[1]);
+        // Over, additive, maximum and no blending.
+        constexpr u32 kBlends[] = {0x07060706, 0x01010101, 0x01610161,
+                                   rex::gpu::draw_state::kBlendControlNoBlend};
+        system.edram_rt_blend_factors_ops[rt] = no_blend
+                                                    ? rex::gpu::draw_state::kBlendControlNoBlend
+                                                    : kBlends[(draw + rt) % std::size(kBlends)];
+      }
+    };
+    device.Run(
+        prepared.Bytes(), prepared.Shader(),
+        std::span(draws).subspan(first_shader * kDrawsPerShader, shader_count * kDrawsPerShader), 1,
+        1, nullptr, {}, &edram);
+    return edram.dwords;
+  };
+
+  const std::vector<u32> run_time = run(std::nullopt);
+  u32 written[kTargets] = {};
+  for (u32 shader = 0; shader < kShaders; ++shader) {
+    const std::vector<u32> known = run(shader);
+    for (u32 i = 0; i < kShaderDwords; ++i) {
+      const u32 rt = i / kTargetDwords % kTargets;
+      CAPTURE(no_blend, shader, rt, static_cast<int>(format_of(shader, rt)),
+              i / (kTargets * kTargetDwords));
+      CHECK(known[i] == run_time[shader * kShaderDwords + i]);
+      written[rt] += known[i] != dwords[shader * kShaderDwords + i];
+    }
+  }
+  // Every target has 3 formats of 2 dwords and 9 of 1.
+  constexpr u32 kWritable = kDrawsPerShader * (3 * 2 + 9);
+  for (u32 rt = 0; rt < kTargets; ++rt) {
+    CAPTURE(rt);
+    if (rt < first_target) {
+      CHECK(written[rt] == 0);
+    } else {
+      CHECK(written[rt] > kWritable * 8 / 10);
+      CHECK(written[rt] <= kWritable);
+    }
+  }
+}
+
+}  // namespace
+
+REX_TEST_CASE("DXBC ROV writes 4 render targets of known formats like those of run-time formats",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  CheckROVKnownFormats(device, 0, true);
+}
+
+REX_TEST_CASE("DXBC ROV blends render target 3 of a known format like one of a run-time format",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  CheckROVKnownFormats(device, 3, false);
+}
+
+// Hidden, as the software device takes minutes to compile the shaders.
+REX_TEST_CASE("DXBC ROV blends 4 render targets of known formats like those of run-time formats",
+              "[.][gpu][shader][dxbc][warp_slow]") {
+  REQUIRE_WARP(device);
+  CheckROVKnownFormats(device, 0, false);
 }
 
 REX_TEST_CASE("DXBC converts host render target colors to their unorm value like the CPU model",
