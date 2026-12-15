@@ -54,6 +54,8 @@ struct WARPDraw {
   /** The float constants the shader uses, which must be from 0 without gaps. */
   std::array<Float4, 8> constants = {};
   rex::xenos::TextureFetch fetch = {};
+  /** SystemConstants::color_unorm_max of the target. */
+  rex::u32 color_unorm_max = 0;
 };
 
 /** A float4 texture bound to every texture fetch of the shader, as a 2D array of 1 layer. */
@@ -203,6 +205,7 @@ class WARPDevice {
       rex::u8* draw = mapped + kDrawsOffset + kDrawStride * i;
       std::memcpy(draw, &draws[i].constants, sizeof(draws[i].constants));
       std::memcpy(draw + kFetchOffset, &draws[i].fetch, sizeof(draws[i].fetch));
+      system.color_unorm_max[0] = draws[i].color_unorm_max;
       if (edram) {
         system.edram_rt_base_dwords_scaled[0] = static_cast<u32>(i);
         edram->set(system, i);

@@ -70,6 +70,8 @@ struct DXBCOptions {
   bool texture_tri_clamp = false;
   /** XenosSettings::interlock_fixed_point_blend. */
   bool interlock_fixed_point_blend = false;
+  /** XenosSettings::host_render_target_exact_unorm, without ROV. */
+  bool host_render_target_exact_unorm = false;
 };
 
 class DXBCShaderTranslator : public ShaderTranslator {
@@ -479,6 +481,12 @@ class DXBCShaderTranslator : public ShaderTranslator {
      */
     u32 textures_scissor_sized;
 
+    /**
+     * host_render_target_unorm::GetColorUnormMax of each color render target, 0 to leave the
+     * conversion to the host.
+     */
+    alignas(16) u32 color_unorm_max[4];
+
    private:
     friend class DXBCShaderTranslator;
 
@@ -536,6 +544,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
       kGuardBandAdj,
 
       kTexturesScissorSized,
+
+      kColorUnormMax,
 
       kCount,
     };
@@ -1097,7 +1107,11 @@ class DXBCShaderTranslator : public ShaderTranslator {
   /** Emits the code of each fixed10 format under a switch, or of the one known at translation. */
   void ROVFixed10FormatCases(u32 rt_index,
                              const std::function<void(xenos::ColorRenderTargetFormat)>& emit);
+  /** For the maximum of each component, 3, 255 or 1023. */
+  void FloatToUnorm(u32 temp, const dxbc::Src& max_value);
   void ROVFloatToUnorm(u32 temp, u32 rgb_bits, u32 alpha_bits);
+  /** Converts a host render target color to its unorm value, host_render_target_unorm.h. */
+  void ConvertHostRenderTargetUnorm(u32 color_temp, u32 rt_index);
   void ROVWiden8To10(u32 temp, u32 components);
   /** Converts RGB. */
   void ROVLinear10ToGamma8(u32 temp);

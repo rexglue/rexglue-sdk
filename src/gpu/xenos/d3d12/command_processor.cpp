@@ -30,6 +30,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/host_render_target_unorm.h"
 #include "gpu/xenos/occlusion_samples.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -4500,6 +4501,12 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
         std::bit_cast<f32>(static_cast<i32>(0x3F800000 + (color_exp_bias << 23)));
     dirty |= system_constants_.color_exp_bias[i] != color_exp_bias_scale;
     system_constants_.color_exp_bias[i] = color_exp_bias_scale;
+    const u32 color_unorm_max =
+        !edram_rov_used && GetXenosSettings().host_render_target_exact_unorm.Get()
+            ? host_render_target_unorm::GetColorUnormMax(color_info.color_format)
+            : 0;
+    dirty |= system_constants_.color_unorm_max[i] != color_unorm_max;
+    system_constants_.color_unorm_max[i] = color_unorm_max;
     if (edram_rov_used) {
       dirty |= system_constants_.edram_rt_keep_mask[i][0] != rt_keep_masks[i][0];
       system_constants_.edram_rt_keep_mask[i][0] = rt_keep_masks[i][0];

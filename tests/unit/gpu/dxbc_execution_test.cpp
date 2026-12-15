@@ -33,6 +33,7 @@
 #include "dxbc_translate_fixture.h"
 #include "fake_title_context.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/host_render_target_unorm.h"
 #include "gpu/xenos/interlock_fixed_blend.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/interpreter.h"
@@ -1278,4 +1279,58 @@ REX_TEST_CASE("DXBC ROV blends run-time fixed point formats in integers like the
               "[.][gpu][shader][dxbc][warp_slow]") {
   REQUIRE_WARP(device);
   CheckROVFixedPointBlend(device, false);
+}
+
+REX_TEST_CASE("DXBC converts host render target colors to their unorm value like the CPU model",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  using Format = rex::xenos::ColorRenderTargetFormat;
+  namespace model = rex::gpu::host_render_target_unorm;
+  constexpr Format kFormats[] = {Format::k_8_8_8_8, Format::k_2_10_10_10,
+                                 Format::k_2_10_10_10_AS_10_10_10_10, Format::k_16_16_16_16_FLOAT};
+  // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
+  std::mt19937 random(22);
+  std::uniform_real_distribution<f32> unit(-0.1f, 1.1f);
+  std::vector<WARPDraw> draws(4096);
+  for (size_t i = 0; i < draws.size(); ++i) {
+    draws[i].color_unorm_max = model::GetColorUnormMax(kFormats[i % std::size(kFormats)]);
+    for (f32& value : draws[i].constants[0]) {
+      switch (random() % 8) {
+        case 0:
+          value = kSpecialValues[random() % std::size(kSpecialValues)];
+          break;
+        case 1:
+          value = -kNaN;
+          break;
+        case 2:
+          value = static_cast<f32>(random() % 2047) / 2046.0f;
+          break;
+        case 3:
+          // Around a half, where the rounding of the host varies.
+          value = std::nextafter((static_cast<f32>(random() % 255) + 0.5f) / 255.0f,
+                                 random() % 2 ? 1.0f : 0.0f);
+          break;
+        default:
+          value = unit(random);
+          break;
+      }
+    }
+  }
+  Options options;
+  options.dxbc.host_render_target_exact_unorm = true;
+  const auto results =
+      Draw(device, corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}), draws,
+           1, 1, nullptr, options);
+  for (size_t i = 0; i < draws.size(); ++i) {
+    for (u32 j = 0; j < 4; ++j) {
+      const f32 value = draws[i].constants[0][j];
+      const u32 max_value = (draws[i].color_unorm_max >> (j == 3 ? 16 : 0)) & 0xFFFF;
+      CAPTURE(i, j, value, max_value);
+      if (max_value) {
+        CHECK(results[i][0][j] == model::ConvertComponent(value, max_value));
+      } else if (!std::isnan(value)) {
+        CHECK(SameFloat(results[i][0][j], value));
+      }
+    }
+  }
 }

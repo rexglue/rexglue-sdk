@@ -112,6 +112,7 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.texture_point_snap = xenos_settings.texture_point_snap.Get();
   options.texture_tri_clamp = xenos_settings.texture_tri_clamp.Get();
   options.interlock_fixed_point_blend = xenos_settings.interlock_fixed_point_blend.Get();
+  options.host_render_target_exact_unorm = xenos_settings.host_render_target_exact_unorm.Get();
   return options;
 }
 

@@ -18,7 +18,7 @@
 #include <rex/xenos/format.h>
 
 /**
- * With SPIRVShaderTranslator::SetHostRenderTargetExactUnorm, the pixel shader converts a color
+ * With XenosSettings::host_render_target_exact_unorm, the pixel shader converts a color
  * written to a fixed point host render target to its unorm value: clamped, NaN by its sign,
  * truncated to 23 fraction bits and rounded half up, then times the reciprocal of the maximum,
  * which the host converts back to the same unorm value.

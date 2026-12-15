@@ -334,7 +334,7 @@ class XenosSettings : public SettingOwner {
               "On the host render target path, convert colors written to 8_8_8_8, 2_10_10_10 and "
               "2_10_10_10_AS_10_10_10_10 render targets to their unorm value in the shader, "
               "truncated to 23 fraction bits and rounded half up, instead of leaving the rounding "
-              "to the host. Vulkan only",
+              "to the host",
               kRequiresRestart);
   REX_SETTING(bool, scalar_b_from_z_with_3src_vector, false,
               "Read the second component of a two component scalar operation from the Z swizzle "

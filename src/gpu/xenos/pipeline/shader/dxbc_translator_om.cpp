@@ -853,8 +853,10 @@ void DXBCShaderTranslator::ROVFixed10FormatCases(
 
 void DXBCShaderTranslator::ROVFloatToUnorm(u32 temp, u32 rgb_bits, u32 alpha_bits) {
   const u32 rgb_max = (UINT32_C(1) << rgb_bits) - 1;
-  const dxbc::Src max_value(
-      dxbc::Src::LU(rgb_max, rgb_max, rgb_max, (UINT32_C(1) << alpha_bits) - 1));
+  FloatToUnorm(temp, dxbc::Src::LU(rgb_max, rgb_max, rgb_max, (UINT32_C(1) << alpha_bits) - 1));
+}
+
+void DXBCShaderTranslator::FloatToUnorm(u32 temp, const dxbc::Src& max_value) {
   const u32 scratch_temp = PushSystemTemp();
   const u32 nan_temp = PushSystemTemp();
   dxbc::Dest dest(dxbc::Dest::R(temp));
@@ -1259,6 +1261,30 @@ void DXBCShaderTranslator::ROVHandleAlphaBlendFactorCases(u32 src_temp, u32 dst_
   a_.OpBreak();
 }
 
+void DXBCShaderTranslator::ConvertHostRenderTargetUnorm(u32 color_temp, u32 rt_index) {
+  const dxbc::Src packed_max(LoadSystemConstant(
+      SystemConstants::Index::kColorUnormMax,
+      offsetof(SystemConstants, color_unorm_max) + sizeof(u32) * rt_index, dxbc::Src::kXXXX));
+  const u32 max_temp = PushSystemTemp();
+  const u32 scale_temp = PushSystemTemp();
+  const dxbc::Dest scale_dest(dxbc::Dest::R(scale_temp));
+  const dxbc::Src max_src(dxbc::Src::R(max_temp));
+  a_.OpIf(true, packed_max);
+  // RGB in bits 0:15, alpha in bits 16:31.
+  a_.OpUBFE(dxbc::Dest::R(max_temp), dxbc::Src::LU(16), dxbc::Src::LU(0, 0, 0, 16), packed_max);
+  FloatToUnorm(color_temp, max_src);
+  a_.OpUToF(dxbc::Dest::R(color_temp), dxbc::Src::R(color_temp));
+  // The host converts the value times the reciprocal back to the same one.
+  a_.OpIEq(scale_dest, max_src, dxbc::Src::LU(255));
+  a_.OpIEq(dxbc::Dest::R(max_temp), max_src, dxbc::Src::LU(1023));
+  a_.OpMovC(dxbc::Dest::R(max_temp), max_src, dxbc::Src::LF(1.0f / 1023.0f),
+            dxbc::Src::LF(1.0f / 3.0f));
+  a_.OpMovC(scale_dest, dxbc::Src::R(scale_temp), dxbc::Src::LF(1.0f / 255.0f), max_src);
+  a_.OpMul(dxbc::Dest::R(color_temp), dxbc::Src::R(color_temp), dxbc::Src::R(scale_temp));
+  a_.OpEndIf();
+  PopSystemTemp(2);
+}
+
 void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
   u32 shader_writes_color_targets = GetCurrentShader().GetWritesColorTargets();
   if (!shader_writes_color_targets) {
@@ -1275,6 +1301,9 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
              LoadSystemConstant(SystemConstants::Index::kColorExpBias,
                                 offsetof(SystemConstants, color_exp_bias) + sizeof(f32) * i,
                                 dxbc::Src::kXXXX));
+    if (options_.host_render_target_exact_unorm) {
+      ConvertHostRenderTargetUnorm(system_temp_color, i);
+    }
     if (gamma_render_target_as_unorm8_) {
       a_.OpAnd(dxbc::Dest::R(gamma_temp, 0b0001), LoadFlagsSystemConstant(),
                dxbc::Src::LU(kSysFlagConvertColor0ToGamma << i));
