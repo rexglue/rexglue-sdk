@@ -250,6 +250,13 @@ class VulkanDevice : public rex::NonCopyable {
 
     /** Alignment of an imported host pointer and size, 0 without the extension. */
     VkDeviceSize minImportedHostPointerAlignment = 0;
+
+    // VK_EXT_subgroup_size_control (#226, promoted to 1.3)
+
+    bool subgroupSizeControl = false;
+    u32 minSubgroupSize = 0;
+    u32 maxSubgroupSize = 0;
+    VkShaderStageFlags requiredSubgroupSizeStages = 0;
   };
 
   /**
@@ -296,6 +303,9 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_EXT_device_fault = false;
     // Usable when Functions::vkGetMemoryHostPointerPropertiesEXT is loaded.
     bool ext_EXT_external_memory_host = false;
+    // Requested only with gpu.vulkan.compute_subgroup_size_64, usable when
+    // Properties::subgroupSizeControl is set.
+    bool ext_1_3_EXT_subgroup_size_control = false;
   };
 
   const Extensions& GetExtensions() const { return extensions_; }

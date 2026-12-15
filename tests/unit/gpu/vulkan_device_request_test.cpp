@@ -580,6 +580,32 @@ REX_TEST_CASE("Vulkan external memory host is requested only for zero copy from 
   CHECK(rex::gpu::vulkan::VulkanDevice::Properties().minImportedHostPointerAlignment == 0);
 }
 
+REX_TEST_CASE("Vulkan subgroup size control is requested only when asked for, from API 1.1",
+              "[gpu][vulkan]") {
+  constexpr const char* kSubgroupSizeControl = "VK_EXT_subgroup_size_control";
+  std::vector<std::string> available = AllAvailable();
+  available.emplace_back(kSubgroupSizeControl);
+  for (const u32 api : {kApi10, kApi11, kApi12, kApi13}) {
+    CAPTURE(VK_API_VERSION_MINOR(api));
+    const DeviceRequest off = Resolve(MakeInput(api), available);
+    CHECK(CountEnabled(off, kSubgroupSizeControl) == 0);
+    CHECK_FALSE(off.extensions.ext_1_3_EXT_subgroup_size_control);
+
+    DeviceRequestInput input = MakeInput(api);
+    input.subgroup_size_control = true;
+    const DeviceRequest on = Resolve(input, available);
+    // Core from 1.3, without the extension.
+    CHECK(CountEnabled(on, kSubgroupSizeControl) == (api >= kApi11 && api < kApi13 ? 1u : 0u));
+    CHECK(on.extensions.ext_1_3_EXT_subgroup_size_control == (api >= kApi11));
+    CHECK(Resolve(input, AllAvailable()).extensions.ext_1_3_EXT_subgroup_size_control ==
+          (api >= kApi13));
+    DeviceRequestInput presentation_only = input;
+    presentation_only.with_gpu_emulation = false;
+    CHECK_FALSE(Resolve(presentation_only, available).extensions.ext_1_3_EXT_subgroup_size_control);
+  }
+  CHECK_FALSE(rex::gpu::vulkan::VulkanDevice::Properties().subgroupSizeControl);
+}
+
 namespace {
 
 std::vector<VkQueueFamilyProperties> QueueFamilies(std::initializer_list<VkQueueFlags> flags) {

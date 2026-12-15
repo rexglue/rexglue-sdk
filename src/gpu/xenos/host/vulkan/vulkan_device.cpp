@@ -165,7 +165,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                             .with_gpu_emulation = with_gpu_emulation,
                             .with_swapchain = with_swapchain,
                             .device_fault = settings.device_fault.Get(),
-                            .external_memory_host = import_host_memory},
+                            .external_memory_host = import_host_memory,
+                            .subgroup_size_control = settings.compute_subgroup_size_64.Get()},
                            supported_extensions);
   device->extensions_ = request.extensions;
   const DeviceCreationExtensions& creation = request.creation;
@@ -267,6 +268,13 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       objects::BuildStructure<VkPhysicalDeviceExternalMemoryHostPropertiesEXT>(
           VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT);
 
+  VulkanFeatures<VkPhysicalDeviceSubgroupSizeControlFeaturesEXT,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT>
+      features_1_3_ext_subgroup_size_control;
+  auto properties_1_3_ext_subgroup_size_control =
+      objects::BuildStructure<VkPhysicalDeviceSubgroupSizeControlPropertiesEXT>(
+          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES_EXT);
+
   const bool subgroup_properties_queried = get_physical_device_properties2_supported &&
                                            properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0);
   if (get_physical_device_properties2_supported) {
@@ -344,6 +352,13 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     if (device->extensions_.ext_EXT_external_memory_host) {
       properties_ext_external_memory_host.pNext = properties_2.pNext;
       properties_2.pNext = &properties_ext_external_memory_host;
+    }
+    if (device->extensions_.ext_1_3_EXT_subgroup_size_control) {
+      if (properties.apiVersion < VK_MAKE_API_VERSION(0, 1, 3, 0)) {
+        features_1_3_ext_subgroup_size_control.Link(supported_features_2, device_create_info);
+      }
+      properties_1_3_ext_subgroup_size_control.pNext = properties_2.pNext;
+      properties_2.pNext = &properties_1_3_ext_subgroup_size_control;
     }
     ifn.vkGetPhysicalDeviceProperties2(physical_device, &properties_2);
     ifn.vkGetPhysicalDeviceFeatures2(physical_device, &supported_features_2);
@@ -785,6 +800,17 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 
   if (device->extensions_.ext_EXT_external_memory_host) {
     REX_VK_PROPERTY_2(properties_ext_external_memory_host, minImportedHostPointerAlignment)
+  }
+
+  if (device->extensions_.ext_1_3_EXT_subgroup_size_control) {
+    if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0)) {
+      REX_VK_FEATURE_2(features_1_3, subgroupSizeControl)
+    } else {
+      REX_VK_FEATURE_2(features_1_3_ext_subgroup_size_control, subgroupSizeControl)
+    }
+    REX_VK_PROPERTY_2(properties_1_3_ext_subgroup_size_control, minSubgroupSize)
+    REX_VK_PROPERTY_2(properties_1_3_ext_subgroup_size_control, maxSubgroupSize)
+    REX_VK_PROPERTY_2(properties_1_3_ext_subgroup_size_control, requiredSubgroupSizeStages)
   }
 
 #undef REX_VK_LIMIT

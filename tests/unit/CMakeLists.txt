@@ -108,6 +108,7 @@ add_executable(
   gpu/vulkan_sampler_memo_test.cpp
   gpu/depth_bias_factor_test.cpp
   gpu/vulkan_device_request_test.cpp
+  gpu/vulkan_compute_subgroup_test.cpp
   gpu/vulkan_device_fault_test.cpp
   gpu/vulkan_rendering_attachments_test.cpp
   gpu/vulkan_interlock_render_passes_test.cpp

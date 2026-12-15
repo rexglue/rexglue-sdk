@@ -56,6 +56,8 @@ struct DeviceRequestInput {
   /** gpu.xenos.zero_copy_shared_memory: request VK_EXT_external_memory_host to import guest memory.
    */
   bool external_memory_host = false;
+  /** gpu.vulkan.compute_subgroup_size_64: request VK_EXT_subgroup_size_control. */
+  bool subgroup_size_control = false;
 };
 
 /** Extensions only needed while creating the device, true when enabled or core. */
@@ -186,6 +188,9 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
       if (get_physical_device_properties2_supported && input.external_memory_host) {
         // Imports guest memory as the shared memory buffer. Needs the 1.1 external memory.
         REX_VK_STRUCT_EXTENSION(EXT_external_memory_host)
+      }
+      if (get_physical_device_properties2_supported && input.subgroup_size_control) {
+        REX_VK_STRUCT_PROMOTED_EXTENSION(EXT_subgroup_size_control, 1, 3)
       }
     }
   }

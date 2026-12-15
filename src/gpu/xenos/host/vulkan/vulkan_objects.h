@@ -216,10 +216,12 @@ inline VkShaderModule CreateShaderModule(const VulkanDevice* const vulkan_device
              : VK_NULL_HANDLE;
 }
 
+/** With required_subgroup_size, 0 leaves the subgroup size to the driver. */
 VkPipeline CreateComputePipeline(const VulkanDevice* vulkan_device, VkPipelineLayout layout,
                                  VkShaderModule shader,
                                  const VkSpecializationInfo* specialization_info = nullptr,
-                                 const char* entry_point = "main");
+                                 const char* entry_point = "main", u32 required_subgroup_size = 0);
+/** Requires the subgroup size of GetRequiredComputeSubgroupSize. */
 VkPipeline CreateComputePipeline(const VulkanDevice* vulkan_device, VkPipelineLayout layout,
                                  const u32* shader_code, size_t shader_code_size_bytes,
                                  const VkSpecializationInfo* specialization_info = nullptr,

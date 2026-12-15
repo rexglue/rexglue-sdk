@@ -16,6 +16,7 @@
 #include <rex/platform/file.h>
 #include <rex/assert.h>
 #include <rex/math.h>
+#include "gpu/xenos/host/vulkan/vulkan_compute_subgroup.h"
 #include "gpu/xenos/host/vulkan/vulkan_device.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
 
@@ -186,13 +187,17 @@ bool CreateDedicatedAllocationImage(const VulkanDevice* const vulkan_device,
 VkPipeline CreateComputePipeline(const VulkanDevice* const vulkan_device,
                                  const VkPipelineLayout layout, const VkShaderModule shader,
                                  const VkSpecializationInfo* const specialization_info,
-                                 const char* const entry_point) {
+                                 const char* const entry_point, const u32 required_subgroup_size) {
+  auto subgroup_size_create_info =
+      BuildStructure<VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT>(
+          VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT);
+  subgroup_size_create_info.requiredSubgroupSize = required_subgroup_size;
   VkComputePipelineCreateInfo pipeline_create_info;
   pipeline_create_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
   pipeline_create_info.pNext = nullptr;
   pipeline_create_info.flags = 0;
   pipeline_create_info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-  pipeline_create_info.stage.pNext = nullptr;
+  pipeline_create_info.stage.pNext = required_subgroup_size ? &subgroup_size_create_info : nullptr;
   pipeline_create_info.stage.flags = 0;
   pipeline_create_info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
   pipeline_create_info.stage.module = shader;
@@ -219,8 +224,15 @@ VkPipeline CreateComputePipeline(const VulkanDevice* const vulkan_device, VkPipe
   if (shader == VK_NULL_HANDLE) {
     return VK_NULL_HANDLE;
   }
-  const VkPipeline pipeline =
-      CreateComputePipeline(vulkan_device, layout, shader, specialization_info, entry_point);
+  const VulkanDevice::Properties& properties = vulkan_device->GetProperties();
+  const u32 required_subgroup_size = GetRequiredComputeSubgroupSize(
+      {.enabled = properties.subgroupSizeControl,
+       .min_size = properties.minSubgroupSize,
+       .max_size = properties.maxSubgroupSize,
+       .required_size_stages = properties.requiredSubgroupSizeStages},
+      {shader_code, shader_code_size_bytes / sizeof(u32)});
+  const VkPipeline pipeline = CreateComputePipeline(
+      vulkan_device, layout, shader, specialization_info, entry_point, required_subgroup_size);
   vulkan_device->GetFunctions().vkDestroyShaderModule(vulkan_device->GetDevice(), shader, nullptr);
   return pipeline;
 }

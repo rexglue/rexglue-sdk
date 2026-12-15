@@ -139,6 +139,11 @@ class VulkanSettings : public SettingOwner {
               "subgroup votes, as the console decides them for each vector of 64 pixels or "
               "vertices, in the shader stages where the device supports subgroup votes",
               kRequiresRestart);
+  REX_SETTING(
+      bool, compute_subgroup_size_64, false,
+      "Run the compute shaders with 8x8 workgroups, such as resolve copies, in subgroups of "
+      "64 on devices that choose between 64 and smaller ones, such as AMD RDNA",
+      kInitOnly);
   REX_SETTING(bool, cover_whole_guest_pixels, false,
               "With draw resolution scaling, move the edges of screen-aligned rectangle lists "
               "and, with geometry shaders, of draws of a single quad, such as full-screen passes, "
