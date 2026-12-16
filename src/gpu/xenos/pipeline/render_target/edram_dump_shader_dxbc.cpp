@@ -31,6 +31,10 @@ bool BuildEDRAMDumpShaderDXBC(EDRAMDumpShaderKey key, const EDRAMDumpShaderDXBCO
                               std::vector<u32>& shader_out) {
   // shader_out.resize() invalidates pointers and zeroes the new memory.
   shader_out.clear();
+  if ((key.direct_resolve && (key.source_scale_native || key.native_layout)) ||
+      (key.native_layout && !key.source_scale_native)) {
+    return false;
+  }
 
   shader_out.resize(sizeof(dxbc::ContainerHeader) / sizeof(u32) + dxbc::kBlobCount);
   u32 blob_offset_position_dwords = sizeof(dxbc::ContainerHeader) / sizeof(u32);
@@ -484,8 +488,8 @@ bool BuildEDRAMDumpShaderDXBC(EDRAMDumpShaderKey key, const EDRAMDumpShaderDXBCO
     }
   };
 
-  u32 draw_resolution_scale_x = options.resolution_scale_x;
-  u32 draw_resolution_scale_y = options.resolution_scale_y;
+  u32 draw_resolution_scale_x = key.native_layout ? 1 : options.resolution_scale_x;
+  u32 draw_resolution_scale_y = key.native_layout ? 1 : options.resolution_scale_y;
 
   if (!key.direct_resolve) {
     u32 tile_width = (xenos::kEDRAMTileWidthSamples * draw_resolution_scale_x) >>
@@ -583,6 +587,11 @@ bool BuildEDRAMDumpShaderDXBC(EDRAMDumpShaderKey key, const EDRAMDumpShaderDXBCO
                      draw_state::GetD3D10SampleIndexForGuest2xMSAA(0, options.msaa_2x_supported)));
         a.OpUShR(dxbc::Dest::R(0, 0b0010), dxbc::Src::R(0, dxbc::Src::kYYYY), dxbc::Src::LU(1));
       }
+    }
+    // A native source fills every host pixel of its guest pixel in the scaled layout.
+    if (key.source_scale_native && (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1)) {
+      a.OpUDiv(dxbc::Dest::R(0, 0b0011), dxbc::Dest::Null(), dxbc::Src::R(0),
+               dxbc::Src::LU(draw_resolution_scale_x, draw_resolution_scale_y, 1, 1));
     }
     load_and_pack();
 

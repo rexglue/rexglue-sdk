@@ -146,6 +146,54 @@ TEST_CASE("DXBC EDRAM dump shader is a whole container for every key", "[gpu][ed
   }
 }
 
+TEST_CASE("DXBC dumps of native render targets fill each guest pixel of the scaled layout",
+          "[gpu][edram_dump][resolution_scale][dxbc]") {
+  for (const auto& [unscaled_key, unscaled_options] : AllKeys(false)) {
+    INFO("key " << unscaled_key.key);
+    std::vector<u32> unscaled;
+    REQUIRE(BuildEDRAMDumpShaderDXBC(unscaled_key, unscaled_options, unscaled));
+    EDRAMDumpShaderDXBCOptions options = unscaled_options;
+    options.resolution_scale_x = 3;
+    options.resolution_scale_y = 2;
+    EDRAMDumpShaderKey key = unscaled_key;
+    std::vector<u32> scaled;
+    REQUIRE(BuildEDRAMDumpShaderDXBC(key, options, scaled));
+    key.source_scale_native = 1;
+    std::vector<u32> native;
+    REQUIRE(BuildEDRAMDumpShaderDXBC(key, options, native));
+    // The source pixel divided by the scale, after the tiles.
+    CHECK(rex::test::CountOpcode(CheckContainer(native), Opcode::kUDiv) ==
+          rex::test::CountOpcode(CheckContainer(scaled), Opcode::kUDiv) + 1);
+    // Nothing to divide at 1x.
+    std::vector<u32> native_unscaled;
+    REQUIRE(BuildEDRAMDumpShaderDXBC(key, unscaled_options, native_unscaled));
+    CHECK(native_unscaled == unscaled);
+    // The 1x layout is the one without scaling.
+    key.native_layout = 1;
+    REQUIRE(BuildEDRAMDumpShaderDXBC(key, options, native));
+    CHECK(native == unscaled);
+  }
+}
+
+TEST_CASE("Only native render target DXBC dumps take the 1x layout, and no direct resolve does",
+          "[gpu][edram_dump][resolution_scale][dxbc]") {
+  EDRAMDumpShaderDXBCOptions options;
+  options.resolution_scale_x = 2;
+  options.resolution_scale_y = 2;
+  EDRAMDumpShaderKey key;
+  std::vector<u32> shader;
+  key.native_layout = 1;
+  CHECK_FALSE(BuildEDRAMDumpShaderDXBC(key, options, shader));
+  key.source_scale_native = 1;
+  CHECK(BuildEDRAMDumpShaderDXBC(key, options, shader));
+  key.direct_resolve = 1;
+  CHECK_FALSE(BuildEDRAMDumpShaderDXBC(key, options, shader));
+  key.native_layout = 0;
+  CHECK_FALSE(BuildEDRAMDumpShaderDXBC(key, options, shader));
+  key.source_scale_native = 0;
+  CHECK(BuildEDRAMDumpShaderDXBC(key, options, shader));
+}
+
 TEST_CASE("DXBC EDRAM dump shader reads the source next period bit", "[gpu][edram_dump][dxbc]") {
   constexpr u32 kNextPeriodShift = xenos::kEDRAMBaseTilesBits * 2 + 1;
   // Direct resolves don't take sources in the next period.
