@@ -714,6 +714,8 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   struct ApplyGammaConstants {
     u32 size[2];
+    /** The views always swizzle. */
+    u32 swap_red_blue;
   };
   enum class ApplyGammaRootParameter : u8 {
     kConstants,

@@ -323,176 +323,6 @@ void main() {
 )";
 }
 
-const char* GetSwapApplyGammaTablePixelRBSwapSource() {
-  return R"(#version 450
-layout(set = 0, binding = 0) uniform textureBuffer xe_apply_gamma_ramp;
-layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
-
-layout(location = 0) out vec4 xe_apply_gamma_color;
-
-void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy);
-  uvec3 source = uvec3(texelFetch(xe_apply_gamma_source, pixel, 0).rgb * 255.0 + vec3(0.5)).bgr;
-  xe_apply_gamma_color = vec4(
-      texelFetch(xe_apply_gamma_ramp, int(source.r)).b,
-      texelFetch(xe_apply_gamma_ramp, int(source.g)).g,
-      texelFetch(xe_apply_gamma_ramp, int(source.b)).r,
-      1.0);
-}
-)";
-}
-
-const char* GetSwapApplyGammaPWLPixelRBSwapSource() {
-  return R"(#version 450
-layout(set = 0, binding = 0) uniform utextureBuffer xe_apply_gamma_ramp;
-layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
-
-layout(location = 0) out vec4 xe_apply_gamma_color;
-
-float ApplyPwl(uint source_value_10b, uint channel) {
-  uint source_value_base = source_value_10b >> 3u;
-  uvec4 pwl = texelFetch(xe_apply_gamma_ramp, int(source_value_base * 3u + channel));
-  float value = float(pwl.x) + float((source_value_10b & 7u) * pwl.y) * 0.125;
-  return clamp(value * 1.52737048e-05, 0.0, 1.0);
-}
-
-void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy);
-  uvec3 source = uvec3(texelFetch(xe_apply_gamma_source, pixel, 0).rgb * 1023.0 + vec3(0.5)).bgr;
-  xe_apply_gamma_color = vec4(
-      ApplyPwl(source.r, 0u),
-      ApplyPwl(source.g, 1u),
-      ApplyPwl(source.b, 2u),
-      1.0);
-}
-)";
-}
-
-const char* GetSwapApplyGammaTableComputeRBSwapSource() {
-  return R"(#version 450
-layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
-
-layout(push_constant) uniform XeFXAAConstants {
-  uvec2 xe_apply_gamma_size;
-};
-
-layout(set = 0, binding = 0) uniform textureBuffer xe_apply_gamma_ramp;
-layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
-layout(set = 2, binding = 0, rgb10_a2) writeonly uniform image2D xe_apply_gamma_dest;
-
-void main() {
-  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-  if (any(greaterThanEqual(uvec2(pixel), xe_apply_gamma_size))) {
-    return;
-  }
-
-  uvec3 source = uvec3(texelFetch(xe_apply_gamma_source, pixel, 0).rgb * 255.0 + vec3(0.5)).bgr;
-  imageStore(
-      xe_apply_gamma_dest, pixel,
-      vec4(texelFetch(xe_apply_gamma_ramp, int(source.r)).b,
-           texelFetch(xe_apply_gamma_ramp, int(source.g)).g,
-           texelFetch(xe_apply_gamma_ramp, int(source.b)).r, 1.0));
-}
-)";
-}
-
-const char* GetSwapApplyGammaPWLComputeRBSwapSource() {
-  return R"(#version 450
-layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
-
-layout(push_constant) uniform XeFXAAConstants {
-  uvec2 xe_apply_gamma_size;
-};
-
-layout(set = 0, binding = 0) uniform utextureBuffer xe_apply_gamma_ramp;
-layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
-layout(set = 2, binding = 0, rgb10_a2) writeonly uniform image2D xe_apply_gamma_dest;
-
-float ApplyPwl(uint source_value_10b, uint channel) {
-  uint source_value_base = source_value_10b >> 3u;
-  uvec4 pwl = texelFetch(xe_apply_gamma_ramp, int(source_value_base * 3u + channel));
-  float value = float(pwl.x) + float((source_value_10b & 7u) * pwl.y) * 0.125;
-  return clamp(value * 1.52737048e-05, 0.0, 1.0);
-}
-
-void main() {
-  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-  if (any(greaterThanEqual(uvec2(pixel), xe_apply_gamma_size))) {
-    return;
-  }
-
-  uvec3 source = uvec3(texelFetch(xe_apply_gamma_source, pixel, 0).rgb * 1023.0 + vec3(0.5)).bgr;
-  imageStore(xe_apply_gamma_dest, pixel,
-             vec4(ApplyPwl(source.r, 0u), ApplyPwl(source.g, 1u),
-                  ApplyPwl(source.b, 2u), 1.0));
-}
-)";
-}
-
-const char* GetSwapApplyGammaTableFXAALumaComputeRBSwapSource() {
-  return R"(#version 450
-layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
-
-layout(push_constant) uniform XeFXAAConstants {
-  uvec2 xe_apply_gamma_size;
-};
-
-layout(set = 0, binding = 0) uniform textureBuffer xe_apply_gamma_ramp;
-layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
-layout(set = 2, binding = 0, rgba16f) writeonly uniform image2D xe_apply_gamma_dest;
-
-const vec3 kLumaWeights = vec3(0.299, 0.587, 0.114);
-
-void main() {
-  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-  if (any(greaterThanEqual(uvec2(pixel), xe_apply_gamma_size))) {
-    return;
-  }
-
-  uvec3 source = uvec3(texelFetch(xe_apply_gamma_source, pixel, 0).rgb * 255.0 + vec3(0.5)).bgr;
-  vec3 rgb = vec3(texelFetch(xe_apply_gamma_ramp, int(source.r)).b,
-                  texelFetch(xe_apply_gamma_ramp, int(source.g)).g,
-                  texelFetch(xe_apply_gamma_ramp, int(source.b)).r);
-  imageStore(xe_apply_gamma_dest, pixel, vec4(rgb, dot(rgb, kLumaWeights)));
-}
-)";
-}
-
-const char* GetSwapApplyGammaPWLFXAALumaComputeRBSwapSource() {
-  return R"(#version 450
-layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
-
-layout(push_constant) uniform XeFXAAConstants {
-  uvec2 xe_apply_gamma_size;
-};
-
-layout(set = 0, binding = 0) uniform utextureBuffer xe_apply_gamma_ramp;
-layout(set = 1, binding = 0) uniform texture2D xe_apply_gamma_source;
-layout(set = 2, binding = 0, rgba16f) writeonly uniform image2D xe_apply_gamma_dest;
-
-const vec3 kLumaWeights = vec3(0.299, 0.587, 0.114);
-
-float ApplyPwl(uint source_value_10b, uint channel) {
-  uint source_value_base = source_value_10b >> 3u;
-  uvec4 pwl = texelFetch(xe_apply_gamma_ramp, int(source_value_base * 3u + channel));
-  float value = float(pwl.x) + float((source_value_10b & 7u) * pwl.y) * 0.125;
-  return clamp(value * 1.52737048e-05, 0.0, 1.0);
-}
-
-void main() {
-  ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-  if (any(greaterThanEqual(uvec2(pixel), xe_apply_gamma_size))) {
-    return;
-  }
-
-  uvec3 source = uvec3(texelFetch(xe_apply_gamma_source, pixel, 0).rgb * 1023.0 + vec3(0.5)).bgr;
-  vec3 rgb = vec3(ApplyPwl(source.r, 0u), ApplyPwl(source.g, 1u),
-                  ApplyPwl(source.b, 2u));
-  imageStore(xe_apply_gamma_dest, pixel, vec4(rgb, dot(rgb, kLumaWeights)));
-}
-)";
-}
-
 bool CompileGLSLToSPIRVInternal(EShLanguage stage, std::string_view source,
                                 std::vector<u32>& spirv_out, std::string& error_out) {
   static std::once_flag glslang_initialize_once;
@@ -549,11 +379,9 @@ bool CompileGLSLToSPIRVInternal(EShLanguage stage, std::string_view source,
 
 namespace shaders {
 #include "../shaders/vulkan_spirv/apply_gamma_pwl_cs.h"
-#include "../shaders/vulkan_spirv/apply_gamma_pwl_fxaa_luma_ps.h"
 #include "../shaders/vulkan_spirv/apply_gamma_pwl_fxaa_luma_cs.h"
 #include "../shaders/vulkan_spirv/apply_gamma_pwl_ps.h"
 #include "../shaders/vulkan_spirv/apply_gamma_table_cs.h"
-#include "../shaders/vulkan_spirv/apply_gamma_table_fxaa_luma_ps.h"
 #include "../shaders/vulkan_spirv/apply_gamma_table_fxaa_luma_cs.h"
 #include "../shaders/vulkan_spirv/apply_gamma_table_ps.h"
 #include "../shaders/vulkan_spirv/fullscreen_cw_vs.h"
@@ -1437,8 +1265,13 @@ bool VulkanCommandProcessor::SetupContext() {
       static_cast<u32>(swap_apply_gamma_descriptor_set_layouts.size());
   swap_apply_gamma_pipeline_layout_create_info.pSetLayouts =
       swap_apply_gamma_descriptor_set_layouts.data();
-  swap_apply_gamma_pipeline_layout_create_info.pushConstantRangeCount = 0;
-  swap_apply_gamma_pipeline_layout_create_info.pPushConstantRanges = nullptr;
+  VkPushConstantRange swap_apply_gamma_push_constant_range;
+  swap_apply_gamma_push_constant_range.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+  swap_apply_gamma_push_constant_range.offset = 0;
+  swap_apply_gamma_push_constant_range.size = sizeof(SwapApplyGammaConstants);
+  swap_apply_gamma_pipeline_layout_create_info.pushConstantRangeCount = 1;
+  swap_apply_gamma_pipeline_layout_create_info.pPushConstantRanges =
+      &swap_apply_gamma_push_constant_range;
   if (dfn.vkCreatePipelineLayout(device, &swap_apply_gamma_pipeline_layout_create_info, nullptr,
                                  &swap_apply_gamma_pipeline_layout_) != VK_SUCCESS) {
     REXGPU_FAIL(false, "Failed to create the gamma ramp application pipeline layout");
@@ -1543,8 +1376,6 @@ bool VulkanCommandProcessor::SetupContext() {
   enum SwapApplyGammaPixelShader : u8 {
     kSwapApplyGammaPixelShader256EntryTable,
     kSwapApplyGammaPixelShaderPWL,
-    kSwapApplyGammaPixelShader256EntryTableFXAALuma,
-    kSwapApplyGammaPixelShaderPWLFXAALuma,
 
     kSwapApplyGammaPixelShaderCount,
   };
@@ -1557,15 +1388,7 @@ bool VulkanCommandProcessor::SetupContext() {
       (swap_apply_gamma_pixel_shaders[kSwapApplyGammaPixelShaderPWL] =
            gpu::vulkan::objects::CreateShaderModule(vulkan_device, shaders::kApplyGammaPWLPS,
                                                     sizeof(shaders::kApplyGammaPWLPS))) !=
-          VK_NULL_HANDLE &&
-      (swap_apply_gamma_pixel_shaders[kSwapApplyGammaPixelShader256EntryTableFXAALuma] =
-           gpu::vulkan::objects::CreateShaderModule(
-               vulkan_device, shaders::kApplyGammaTableFXAALumaPS,
-               sizeof(shaders::kApplyGammaTableFXAALumaPS))) != VK_NULL_HANDLE &&
-      (swap_apply_gamma_pixel_shaders[kSwapApplyGammaPixelShaderPWLFXAALuma] =
-           gpu::vulkan::objects::CreateShaderModule(
-               vulkan_device, shaders::kApplyGammaPWLFXAALumaPS,
-               sizeof(shaders::kApplyGammaPWLFXAALumaPS))) != VK_NULL_HANDLE;
+          VK_NULL_HANDLE;
   if (!swap_apply_gamma_pixel_shaders_created) {
     REXGPU_ERROR("Failed to create the gamma ramp application pixel shader modules");
     for (VkShaderModule swap_apply_gamma_pixel_shader : swap_apply_gamma_pixel_shaders) {
@@ -1684,55 +1507,20 @@ bool VulkanCommandProcessor::SetupContext() {
   swap_apply_gamma_pipeline_create_info.subpass = 0;
   swap_apply_gamma_pipeline_create_info.basePipelineHandle = VK_NULL_HANDLE;
   swap_apply_gamma_pipeline_create_info.basePipelineIndex = -1;
-  std::array<VkShaderModule, 4> swap_apply_gamma_pipeline_pixel_shaders = {
+  std::array<VkShaderModule, 2> swap_apply_gamma_pipeline_pixel_shaders = {
       swap_apply_gamma_pixel_shaders[kSwapApplyGammaPixelShader256EntryTable],
       swap_apply_gamma_pixel_shaders[kSwapApplyGammaPixelShaderPWL],
-      swap_apply_gamma_pixel_shaders[kSwapApplyGammaPixelShader256EntryTableFXAALuma],
-      swap_apply_gamma_pixel_shaders[kSwapApplyGammaPixelShaderPWLFXAALuma],
   };
-  std::array<VkPipeline*, 4> swap_apply_gamma_pipelines = {
+  std::array<VkPipeline*, 2> swap_apply_gamma_pipelines = {
       &swap_apply_gamma_256_entry_table_pipeline_,
       &swap_apply_gamma_pwl_pipeline_,
-      &swap_apply_gamma_256_entry_table_fxaa_luma_pipeline_,
-      &swap_apply_gamma_pwl_fxaa_luma_pipeline_,
   };
-  std::array<VkResult, 4> swap_apply_gamma_pipeline_create_results;
+  std::array<VkResult, 2> swap_apply_gamma_pipeline_create_results;
   for (size_t i = 0; i < swap_apply_gamma_pipelines.size(); ++i) {
     swap_apply_gamma_pipeline_stages[1].module = swap_apply_gamma_pipeline_pixel_shaders[i];
     swap_apply_gamma_pipeline_create_results[i] = dfn.vkCreateGraphicsPipelines(
         device, VK_NULL_HANDLE, 1, &swap_apply_gamma_pipeline_create_info, nullptr,
         swap_apply_gamma_pipelines[i]);
-  }
-  if (!vulkan_device->GetProperties().imageViewFormatSwizzle) {
-    auto create_rb_swap_pipeline = [&](const char* source, VkPipeline& pipeline_out,
-                                       const char* pipeline_name) {
-      std::vector<u32> pixel_spirv;
-      std::string compile_error;
-      if (!CompileGLSLToSPIRV(VK_SHADER_STAGE_FRAGMENT_BIT, source, pixel_spirv, compile_error)) {
-        REXGPU_WARN("Failed to compile {} shader to SPIR-V ({})", pipeline_name, compile_error);
-        return;
-      }
-      VkShaderModule pixel_shader_module = gpu::vulkan::objects::CreateShaderModule(
-          vulkan_device, pixel_spirv.data(), sizeof(u32) * pixel_spirv.size());
-      if (pixel_shader_module == VK_NULL_HANDLE) {
-        REXGPU_WARN("Failed to create {} shader module", pipeline_name);
-        return;
-      }
-      swap_apply_gamma_pipeline_stages[1].module = pixel_shader_module;
-      if (dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
-                                        &swap_apply_gamma_pipeline_create_info, nullptr,
-                                        &pipeline_out) != VK_SUCCESS) {
-        REXGPU_WARN("Failed to create {} pipeline", pipeline_name);
-        pipeline_out = VK_NULL_HANDLE;
-      }
-      dfn.vkDestroyShaderModule(device, pixel_shader_module, nullptr);
-    };
-    create_rb_swap_pipeline(GetSwapApplyGammaTablePixelRBSwapSource(),
-                            swap_apply_gamma_256_entry_table_rb_swap_pipeline_,
-                            "swap gamma table red/blue fallback");
-    create_rb_swap_pipeline(GetSwapApplyGammaPWLPixelRBSwapSource(),
-                            swap_apply_gamma_pwl_rb_swap_pipeline_,
-                            "swap gamma PWL red/blue fallback");
   }
   dfn.vkDestroyShaderModule(device, swap_apply_gamma_pipeline_stages[0].module, nullptr);
   for (VkShaderModule swap_apply_gamma_pixel_shader : swap_apply_gamma_pixel_shaders) {
@@ -1775,36 +1563,6 @@ bool VulkanCommandProcessor::SetupContext() {
     REXGPU_WARN(
         "Failed to create the PWL gamma ramp application compute pipeline with "
         "luma output");
-  }
-  if (!vulkan_device->GetProperties().imageViewFormatSwizzle) {
-    auto create_rb_swap_compute_pipeline = [&](const char* source, VkPipeline& pipeline_out,
-                                               const char* pipeline_name) {
-      std::vector<u32> compute_spirv;
-      std::string compile_error;
-      if (!CompileGLSLToSPIRV(VK_SHADER_STAGE_COMPUTE_BIT, source, compute_spirv, compile_error)) {
-        REXGPU_WARN("Failed to compile {} shader to SPIR-V ({})", pipeline_name, compile_error);
-        return;
-      }
-      pipeline_out = gpu::vulkan::objects::CreateComputePipeline(
-          vulkan_device, swap_apply_gamma_compute_pipeline_layout_, compute_spirv.data(),
-          sizeof(u32) * compute_spirv.size());
-      if (pipeline_out == VK_NULL_HANDLE) {
-        REXGPU_WARN("Failed to create {} pipeline", pipeline_name);
-      }
-    };
-    create_rb_swap_compute_pipeline(GetSwapApplyGammaTableComputeRBSwapSource(),
-                                    swap_apply_gamma_compute_256_entry_table_rb_swap_pipeline_,
-                                    "swap gamma table compute red/blue fallback");
-    create_rb_swap_compute_pipeline(GetSwapApplyGammaPWLComputeRBSwapSource(),
-                                    swap_apply_gamma_compute_pwl_rb_swap_pipeline_,
-                                    "swap gamma PWL compute red/blue fallback");
-    create_rb_swap_compute_pipeline(
-        GetSwapApplyGammaTableFXAALumaComputeRBSwapSource(),
-        swap_apply_gamma_compute_256_entry_table_fxaa_luma_rb_swap_pipeline_,
-        "swap gamma table FXAA luma compute red/blue fallback");
-    create_rb_swap_compute_pipeline(GetSwapApplyGammaPWLFXAALumaComputeRBSwapSource(),
-                                    swap_apply_gamma_compute_pwl_fxaa_luma_rb_swap_pipeline_,
-                                    "swap gamma PWL FXAA luma compute red/blue fallback");
   }
 
   std::vector<u32> swap_fxaa_spirv;
@@ -1957,30 +1715,13 @@ void VulkanCommandProcessor::ShutdownContext() {
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
                                              swap_apply_gamma_compute_pwl_pipeline_);
   gpu::vulkan::objects::DestroyAndNullHandle(
-      dfn.vkDestroyPipeline, device, swap_apply_gamma_compute_pwl_fxaa_luma_rb_swap_pipeline_);
-  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
-                                             swap_apply_gamma_compute_pwl_rb_swap_pipeline_);
-  gpu::vulkan::objects::DestroyAndNullHandle(
       dfn.vkDestroyPipeline, device, swap_apply_gamma_compute_256_entry_table_fxaa_luma_pipeline_);
-  gpu::vulkan::objects::DestroyAndNullHandle(
-      dfn.vkDestroyPipeline, device,
-      swap_apply_gamma_compute_256_entry_table_fxaa_luma_rb_swap_pipeline_);
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
                                              swap_apply_gamma_compute_256_entry_table_pipeline_);
-  gpu::vulkan::objects::DestroyAndNullHandle(
-      dfn.vkDestroyPipeline, device, swap_apply_gamma_compute_256_entry_table_rb_swap_pipeline_);
-  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
-                                             swap_apply_gamma_pwl_rb_swap_pipeline_);
-  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
-                                             swap_apply_gamma_256_entry_table_rb_swap_pipeline_);
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
                                              swap_apply_gamma_pwl_pipeline_);
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
-                                             swap_apply_gamma_pwl_fxaa_luma_pipeline_);
-  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
                                              swap_apply_gamma_256_entry_table_pipeline_);
-  gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
-                                             swap_apply_gamma_256_entry_table_fxaa_luma_pipeline_);
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyRenderPass, device,
                                              swap_apply_gamma_render_pass_);
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
@@ -2442,28 +2183,14 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
         bool use_pwl_gamma_ramp =
             frontbuffer_format == xenos::TextureFormat::k_2_10_10_10 ||
             frontbuffer_format == xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16;
-        bool swap_source_requires_compute_rb_swap =
-            !vulkan_device->GetProperties().imageViewFormatSwizzle && swap_source_needs_rb_swap;
         auto select_swap_apply_gamma_compute_pipeline = [&](bool use_pwl,
                                                             bool use_fxaa_luma) -> VkPipeline {
           if (use_pwl) {
-            if (use_fxaa_luma) {
-              return swap_source_requires_compute_rb_swap
-                         ? swap_apply_gamma_compute_pwl_fxaa_luma_rb_swap_pipeline_
-                         : swap_apply_gamma_compute_pwl_fxaa_luma_pipeline_;
-            }
-            return swap_source_requires_compute_rb_swap
-                       ? swap_apply_gamma_compute_pwl_rb_swap_pipeline_
-                       : swap_apply_gamma_compute_pwl_pipeline_;
+            return use_fxaa_luma ? swap_apply_gamma_compute_pwl_fxaa_luma_pipeline_
+                                 : swap_apply_gamma_compute_pwl_pipeline_;
           }
-          if (use_fxaa_luma) {
-            return swap_source_requires_compute_rb_swap
-                       ? swap_apply_gamma_compute_256_entry_table_fxaa_luma_rb_swap_pipeline_
-                       : swap_apply_gamma_compute_256_entry_table_fxaa_luma_pipeline_;
-          }
-          return swap_source_requires_compute_rb_swap
-                     ? swap_apply_gamma_compute_256_entry_table_rb_swap_pipeline_
-                     : swap_apply_gamma_compute_256_entry_table_pipeline_;
+          return use_fxaa_luma ? swap_apply_gamma_compute_256_entry_table_fxaa_luma_pipeline_
+                               : swap_apply_gamma_compute_256_entry_table_pipeline_;
         };
         VkPipeline swap_apply_gamma_compute_pipeline =
             select_swap_apply_gamma_compute_pipeline(use_pwl_gamma_ramp, use_fxaa);
@@ -2474,16 +2201,9 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
               swap_fxaa_extreme_pipeline_ == VK_NULL_HANDLE) {
             static bool fxaa_pipelines_unavailable_logged = false;
             if (!fxaa_pipelines_unavailable_logged) {
-              if (swap_source_requires_compute_rb_swap) {
-                REXGPU_WARN(
-                    "Vulkan FXAA swap effect requested but FXAA compute "
-                    "pipelines (including RB swap fallback) are unavailable, "
-                    "falling back to gamma only");
-              } else {
-                REXGPU_WARN(
-                    "Vulkan FXAA swap effect requested but FXAA compute "
-                    "pipelines are unavailable, falling back to gamma only");
-              }
+              REXGPU_WARN(
+                  "Vulkan FXAA swap effect requested but FXAA compute "
+                  "pipelines are unavailable, falling back to gamma only");
               fxaa_pipelines_unavailable_logged = true;
             }
             use_fxaa = false;
@@ -2502,18 +2222,11 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
           swap_apply_gamma_compute_pipeline =
               select_swap_apply_gamma_compute_pipeline(use_pwl_gamma_ramp, false);
         }
-        if (swap_source_requires_compute_rb_swap &&
-            swap_apply_gamma_compute_pipeline == VK_NULL_HANDLE) {
-          static bool compute_rb_swap_fallback_missing_logged = false;
-          if (!compute_rb_swap_fallback_missing_logged) {
-            compute_rb_swap_fallback_missing_logged = true;
-            REXGPU_WARN(
-                "Vulkan imageViewFormatSwizzle is unavailable and the swap "
-                "source needs red/blue swizzle, but the compute fallback "
-                "pipeline is unavailable. Falling back to graphics "
-                "presentation path");
-          }
-        }
+        SwapApplyGammaConstants swap_apply_gamma_constants;
+        swap_apply_gamma_constants.size[0] = guest_output_width;
+        swap_apply_gamma_constants.size[1] = guest_output_height;
+        swap_apply_gamma_constants.swap_red_blue =
+            !vulkan_device->GetProperties().imageViewFormatSwizzle && swap_source_needs_rb_swap;
         bool use_compute_gamma = swap_apply_gamma_compute_pipeline != VK_NULL_HANDLE;
 
         context.SetIs8bpc(!use_pwl_gamma_ramp && !use_fxaa);
@@ -2664,8 +2377,6 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
               VK_PIPELINE_BIND_POINT_COMPUTE, swap_apply_gamma_compute_pipeline_layout_, 0,
               static_cast<u32>(swap_apply_gamma_compute_descriptor_sets.size()),
               swap_apply_gamma_compute_descriptor_sets.data(), 0, nullptr);
-          SwapApplyGammaConstants swap_apply_gamma_constants = {
-              {guest_output_width, guest_output_height}};
           deferred_command_buffer_.CmdVkPushConstants(
               swap_apply_gamma_compute_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
               sizeof(swap_apply_gamma_constants), &swap_apply_gamma_constants);
@@ -2855,23 +2566,6 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
           VkPipeline swap_apply_gamma_pipeline = use_pwl_gamma_ramp
                                                      ? swap_apply_gamma_pwl_pipeline_
                                                      : swap_apply_gamma_256_entry_table_pipeline_;
-          if (!vulkan_device->GetProperties().imageViewFormatSwizzle && swap_source_needs_rb_swap) {
-            VkPipeline swap_apply_gamma_rb_swap_pipeline =
-                use_pwl_gamma_ramp ? swap_apply_gamma_pwl_rb_swap_pipeline_
-                                   : swap_apply_gamma_256_entry_table_rb_swap_pipeline_;
-            if (swap_apply_gamma_rb_swap_pipeline != VK_NULL_HANDLE) {
-              swap_apply_gamma_pipeline = swap_apply_gamma_rb_swap_pipeline;
-            } else {
-              static bool swap_rb_swap_fallback_missing_logged = false;
-              if (!swap_rb_swap_fallback_missing_logged) {
-                swap_rb_swap_fallback_missing_logged = true;
-                REXGPU_WARN(
-                    "Vulkan imageViewFormatSwizzle is unavailable and the "
-                    "swap source needs red/blue swizzle, but the graphics "
-                    "fallback RB swap shader pipeline is unavailable");
-              }
-            }
-          }
           BindExternalGraphicsPipeline(swap_apply_gamma_pipeline);
 
           std::array<VkDescriptorSet, kSwapApplyGammaDescriptorSetCount> swap_descriptor_sets{};
@@ -2883,6 +2577,9 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
               VK_PIPELINE_BIND_POINT_GRAPHICS, swap_apply_gamma_pipeline_layout_, 0,
               static_cast<u32>(swap_descriptor_sets.size()), swap_descriptor_sets.data(), 0,
               nullptr);
+          deferred_command_buffer_.CmdVkPushConstants(
+              swap_apply_gamma_pipeline_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+              sizeof(swap_apply_gamma_constants), &swap_apply_gamma_constants);
 
           deferred_command_buffer_.CmdVkDraw(3, 1, 0, 0);
           deferred_command_buffer_.CmdVkEndRenderPass();

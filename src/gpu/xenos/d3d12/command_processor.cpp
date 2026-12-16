@@ -2266,7 +2266,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
         gamma_ramp_buffer_state_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
         deferred_command_list_.D3DSetComputeRootSignature(apply_gamma_root_signature_.Get());
-        ApplyGammaConstants apply_gamma_constants;
+        ApplyGammaConstants apply_gamma_constants = {};
         apply_gamma_constants.size[0] = guest_output_width;
         apply_gamma_constants.size[1] = guest_output_height;
         deferred_command_list_.D3DSetComputeRoot32BitConstants(
