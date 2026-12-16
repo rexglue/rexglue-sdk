@@ -14,6 +14,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -218,6 +219,7 @@ class D3D12TextureCache final : public TextureCache {
  protected:
   bool IsSignedVersionSeparateForFormat(TextureKey key) const override;
   bool IsScaledResolveSupportedForFormat(TextureKey key) const override;
+  bool CanLoadScaledResolvesAt1x() const override;
   /** The DXBC translator fetches wide 1D textures from their rows. */
   bool IsWide1DTextureSupported() const override { return true; }
   u32 GetHostFormatSwizzle(TextureKey key) const override;
@@ -235,6 +237,19 @@ class D3D12TextureCache final : public TextureCache {
 
  private:
   class D3D12Texture;
+  /** The base or the mips of a texture over scaled resolve data loading at 1x. */
+  struct NativeSource {
+    u32 guest_address = 0;
+    /** 0 without levels to load from it. */
+    u32 guest_size = 0;
+    u32 buffer_offset = 0;
+    std::vector<ScaledResolveRun> runs;
+  };
+  /**
+   * Records the copy of the sources from shared memory to the buffer, in unordered access, and the
+   * downscales of their scaled pages over it.
+   */
+  bool DownscaleNativeSources(std::span<const NativeSource> sources, ID3D12Resource* buffer);
   /** Loads levels level_first to level_last, 0 being the base. */
   bool LoadHostTextureLevelsFromResidentMemory(D3D12Texture& texture, u32 level_first,
                                                u32 level_last);

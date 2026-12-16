@@ -321,7 +321,7 @@ class XenosSettings : public SettingOwner {
               "With draw resolution scaling, load at 1x the textures over scaled resolve data "
               "that the scaled layout does not fit, such as packed-block ones, from the center "
               "sample of each resolved pixel, instead of loading them scaled or from memory the "
-              "resolve did not write. Vulkan only");
+              "resolve did not write");
   REX_SETTING(bool, cover_whole_guest_pixels, false,
               "With draw resolution scaling, move the edges of screen-aligned rectangle lists "
               "and, with geometry shaders, of draws of a single quad, such as full-screen passes, "

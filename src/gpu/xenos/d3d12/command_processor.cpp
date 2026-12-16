@@ -3667,29 +3667,7 @@ bool D3D12CommandProcessor::RecordResolveDownscale(u32 written_address, u32 writ
     return false;
   }
 
-  u32 downscale_buffer_size = AlignReadbackBufferSize(written_length);
-  if (downscale_buffer_size > resolve_downscale_buffer_size_) {
-    const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
-    ID3D12Device* device = provider.GetDevice();
-    D3D12_RESOURCE_DESC buffer_desc;
-    gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, downscale_buffer_size,
-                                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    ID3D12Resource* buffer = nullptr;
-    if (FAILED(device->CreateCommittedResource(
-            &gpu::d3d12::objects::kHeapPropertiesDefault, provider.GetHeapFlagCreateNotZeroed(),
-            &buffer_desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&buffer)))) {
-      REXGPU_FAIL(false, "Failed to create a {} MB resolve downscale buffer",
-                  downscale_buffer_size >> 20);
-    }
-    if (resolve_downscale_buffer_) {
-      resources_for_deletion_.emplace_back(GetCurrentSubmission(),
-                                           resolve_downscale_buffer_.Detach());
-    }
-    resolve_downscale_buffer_.Attach(buffer);
-    resolve_downscale_buffer_size_ = downscale_buffer_size;
-  }
-
-  if (!resolve_downscale_buffer_) {
+  if (!RequestResolveDownscaleBuffer(written_length)) {
     return false;
   }
 
@@ -3711,33 +3689,75 @@ bool D3D12CommandProcessor::RecordResolveDownscale(u32 written_address, u32 writ
   }
   u64 source_offset = written_scaled_address - scaled_buffer_base;
 
-  gpu::d3d12::objects::DescriptorCPUGPUHandlePair downscale_descriptors[2];
-  if (!RequestOneUseSingleViewDescriptors(2, downscale_descriptors)) {
-    return false;
-  }
-
-  const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
-  ID3D12Device* device = provider.GetDevice();
-  // The kept sample of 16-byte pixels is a multiple of 16 bytes from the start.
-  u32 aligned_source_length =
-      rex::RoundUpPow2(static_cast<u32>(source_length) - setup.source_offset,
-                       static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
-  gpu::d3d12::objects::CreateBufferRawSRV(device, downscale_descriptors[0].first,
-                                          scaled_resolve_buffer, aligned_source_length,
-                                          source_offset + setup.source_offset);
-  u32 aligned_written_length =
-      rex::RoundUpPow2(written_length, static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
-  gpu::d3d12::objects::CreateBufferRawUAV(device, downscale_descriptors[1].first,
-                                          resolve_downscale_buffer_.Get(), aligned_written_length,
-                                          0);
-
   PushUAVBarrier(scaled_resolve_buffer);
   texture_cache_->TransitionCurrentScaledResolveRange(
       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  if (!DispatchResolveDownscale(setup, scaled_resolve_buffer, source_offset,
+                                static_cast<u32>(source_length), 0, tile_count * tile_size_1x)) {
+    return false;
+  }
+
+  PushUAVBarrier(resolve_downscale_buffer_.Get());
+  PushTransitionBarrier(resolve_downscale_buffer_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE);
+  SubmitBarriers();
+  downscaled_length_out = tile_count * tile_size_1x;
+  return true;
+}
+
+ID3D12Resource* D3D12CommandProcessor::RequestResolveDownscaleBuffer(u32 size) {
+  size = AlignReadbackBufferSize(size);
+  if (size <= resolve_downscale_buffer_size_) {
+    return resolve_downscale_buffer_.Get();
+  }
+  const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
+  D3D12_RESOURCE_DESC buffer_desc;
+  gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, size,
+                                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* buffer = nullptr;
+  if (FAILED(provider.GetDevice()->CreateCommittedResource(
+          &gpu::d3d12::objects::kHeapPropertiesDefault, provider.GetHeapFlagCreateNotZeroed(),
+          &buffer_desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&buffer)))) {
+    REXGPU_FAIL(nullptr, "Failed to create a {} MB resolve downscale buffer", size >> 20);
+  }
+  if (resolve_downscale_buffer_) {
+    resources_for_deletion_.emplace_back(GetCurrentSubmission(),
+                                         resolve_downscale_buffer_.Detach());
+  }
+  resolve_downscale_buffer_.Attach(buffer);
+  resolve_downscale_buffer_size_ = size;
+  return buffer;
+}
+
+bool D3D12CommandProcessor::DispatchResolveDownscale(const ResolveDownscaleSetup& setup,
+                                                     ID3D12Resource* scaled_buffer,
+                                                     u64 scaled_offset, u32 scaled_length,
+                                                     u32 dest_offset, u32 dest_length) {
+  if (!CanDispatchResolveDownscale() || !resolve_downscale_buffer_) {
+    return false;
+  }
+  gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptors[2];
+  if (!RequestOneUseSingleViewDescriptors(2, descriptors)) {
+    return false;
+  }
+  ID3D12Device* device = GetD3D12Provider().GetDevice();
+  // The kept sample of 16-byte pixels is a multiple of 16 bytes from the start.
+  gpu::d3d12::objects::CreateBufferRawSRV(
+      device, descriptors[0].first, scaled_buffer,
+      rex::RoundUpPow2(scaled_length - setup.source_offset,
+                       static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT)),
+      scaled_offset + setup.source_offset);
+  gpu::d3d12::objects::CreateBufferRawUAV(
+      device, descriptors[1].first, resolve_downscale_buffer_.Get(),
+      rex::RoundUpPow2(dest_length, static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT)),
+      dest_offset);
   SubmitBarriers();
 
   SetExternalPipeline(resolve_downscale_pipeline_.Get());
   deferred_command_list_.D3DSetComputeRootSignature(resolve_downscale_root_signature_.Get());
+  // The view drops the writes of the last tile past the end.
+  const u32 tile_size = GetResolveDownscaleTileSize(setup.pixel_size_log2);
+  const u32 tile_count = (dest_length + (tile_size - 1)) / tile_size;
   ResolveDownscaleConstants constants;
   constants.scale_x = setup.scale_x;
   constants.scale_y = setup.scale_y;
@@ -3748,17 +3768,10 @@ bool D3D12CommandProcessor::RecordResolveDownscale(u32 written_address, u32 writ
       static_cast<UINT>(ResolveDownscaleRootParameter::kConstants), sizeof(constants) / sizeof(u32),
       &constants, 0);
   deferred_command_list_.D3DSetComputeRootDescriptorTable(
-      static_cast<UINT>(ResolveDownscaleRootParameter::kSource), downscale_descriptors[0].second);
+      static_cast<UINT>(ResolveDownscaleRootParameter::kSource), descriptors[0].second);
   deferred_command_list_.D3DSetComputeRootDescriptorTable(
-      static_cast<UINT>(ResolveDownscaleRootParameter::kDestination),
-      downscale_descriptors[1].second);
+      static_cast<UINT>(ResolveDownscaleRootParameter::kDestination), descriptors[1].second);
   deferred_command_list_.D3DDispatch(tile_count, 1, 1);
-
-  PushUAVBarrier(resolve_downscale_buffer_.Get());
-  PushTransitionBarrier(resolve_downscale_buffer_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                        D3D12_RESOURCE_STATE_COPY_SOURCE);
-  SubmitBarriers();
-  downscaled_length_out = tile_count * tile_size_1x;
   return true;
 }
 

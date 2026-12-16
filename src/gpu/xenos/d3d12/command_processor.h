@@ -37,6 +37,7 @@
 #include "gpu/xenos/d3d12/zpd_counter_buffer.h"
 #include "gpu/xenos/pipeline/shader/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/pipeline/texture/resolve_downscale.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/zero_copy_policy.h"
@@ -209,6 +210,26 @@ class D3D12CommandProcessor : public CommandProcessor {
    * @param buffer Buffer from RequestScratchGPUBuffer.
    */
   void ReleaseScratchGPUBuffer(ID3D12Resource* buffer, D3D12_RESOURCE_STATES new_state);
+
+  bool CanDispatchResolveDownscale() const {
+    return resolve_downscale_pipeline_ && resolve_downscale_root_signature_;
+  }
+  /**
+   * Returns the buffer for resolve data at 1x, of at least the size, or null if creating it failed.
+   * Its contents are for the caller until it records other work, which must leave the buffer in
+   * D3D12_RESOURCE_STATE_UNORDERED_ACCESS, the state it is returned in.
+   */
+  ID3D12Resource* RequestResolveDownscaleBuffer(u32 size);
+  /**
+   * Records a downscale into the buffer from RequestResolveDownscaleBuffer, in unordered access,
+   * from scaled resolve data at scaled_offset in scaled_buffer, in non-pixel shader resource state
+   * after the pending barriers.
+   *
+   * @param dest_length 1x bytes, scaled_length divided by the scale on both axes.
+   */
+  bool DispatchResolveDownscale(const ResolveDownscaleSetup& setup, ID3D12Resource* scaled_buffer,
+                                u64 scaled_offset, u32 scaled_length, u32 dest_offset,
+                                u32 dest_length);
 
   /**
    * Returns a pipeline by its handle, waiting for deferred creation, or null when creation failed.
