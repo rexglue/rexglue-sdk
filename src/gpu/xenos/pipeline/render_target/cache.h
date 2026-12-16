@@ -113,6 +113,14 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
                                             f32& clamp_rgb_high, f32& clamp_alpha_high,
                                             u32& keep_mask_low, u32& keep_mask_high,
                                             bool fixed16_s5_10 = false);
+  /**
+   * Whether the interlock shaders turn the depth and stencil off for a draw with a color render
+   * target at their EDRAM base, which keeps the bits of the masks. With SetAliasedDepthReadOnly,
+   * depth tested without writes stays under color writing none of its bits.
+   */
+  bool IsPSIDepthStencilDisabledByColor(xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                        xenos::ColorRenderTargetFormat format, u32 keep_mask_low,
+                                        u32 keep_mask_high) const;
 
   virtual ~RenderTargetCache();
 
@@ -254,8 +262,8 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   void SetWindowOffsetInEDRAMBase(bool enabled) { window_offset_in_edram_base_ = enabled; }
   /**
    * Lets updates on the host render target path keep the depth render target bound read-only
-   * under color render targets at its EDRAM base writing none of its depth bits. Set before the
-   * first update.
+   * under color render targets at its EDRAM base writing none of its depth bits, and draws on the
+   * interlock path test it. Set before the first update.
    */
   void SetAliasedDepthReadOnly(bool enabled) { aliased_depth_read_only_ = enabled; }
 

@@ -4410,7 +4410,9 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
   if (edram_rov_used && depth_stencil_enabled) {
     for (u32 i = 0; i < 4; ++i) {
       if (rb_depth_info.depth_base == color_infos[i].color_base &&
-          (rt_keep_masks[i][0] != UINT32_MAX || rt_keep_masks[i][1] != UINT32_MAX)) {
+          render_target_cache_->IsPSIDepthStencilDisabledByColor(
+              normalized_depth_control, color_infos[i].color_format, rt_keep_masks[i][0],
+              rt_keep_masks[i][1])) {
         depth_stencil_enabled = false;
         break;
       }

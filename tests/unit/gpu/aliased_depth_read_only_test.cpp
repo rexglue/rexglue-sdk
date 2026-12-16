@@ -242,6 +242,46 @@ REX_TEST_CASE("Without the setting color at the depth base unbinds the depth",
   CHECK(f.Transfers(1)[0].source == depth);
 }
 
+REX_TEST_CASE("The interlock shaders keep testing depth under color writing only its stencil byte",
+              "[gpu][render_target][aliased_depth]") {
+  const auto is_disabled = [](const CacheFixture& f, ColorRenderTargetFormat format, u32 color_mask,
+                              reg::RB_DEPTHCONTROL depth_control) {
+    f32 clamps[4];
+    u32 keep_mask_low, keep_mask_high;
+    rex::gpu::RenderTargetCache::GetPSIColorClampsAndKeepMasks(format, color_mask, clamps[0],
+                                                               clamps[1], clamps[2], clamps[3],
+                                                               keep_mask_low, keep_mask_high);
+    return f.cache.IsPSIDepthStencilDisabledByColor(depth_control, format, keep_mask_low,
+                                                    keep_mask_high);
+  };
+  {
+    CacheFixture off(false);
+    for (u32 color_mask = 0; color_mask < 16; ++color_mask) {
+      CAPTURE(color_mask);
+      CHECK(is_disabled(off, ColorRenderTargetFormat::k_8_8_8_8, color_mask, kDepthTest) ==
+            (color_mask != 0));
+    }
+  }
+  CacheFixture on;
+  for (u32 color_mask = 0; color_mask < 16; ++color_mask) {
+    CAPTURE(color_mask);
+    CHECK(is_disabled(on, ColorRenderTargetFormat::k_8_8_8_8, color_mask, kDepthTest) ==
+          (color_mask > 1));
+    // The red of 10 bits and of 64bpp reaches the depth bits of the same or other samples.
+    for (ColorRenderTargetFormat format :
+         {ColorRenderTargetFormat::k_2_10_10_10, ColorRenderTargetFormat::k_16_16_16_16}) {
+      CHECK(is_disabled(on, format, color_mask, kDepthTest) == (color_mask != 0));
+    }
+  }
+  reg::RB_DEPTHCONTROL stencil = kDepthTest;
+  stencil.stencil_enable = 1;
+  for (const reg::RB_DEPTHCONTROL& depth_control :
+       {DepthControl(CompareFunction::kLess, true), stencil}) {
+    CHECK(is_disabled(on, ColorRenderTargetFormat::k_8_8_8_8, 0b0001, depth_control));
+    CHECK_FALSE(is_disabled(on, ColorRenderTargetFormat::k_8_8_8_8, 0, depth_control));
+  }
+}
+
 REX_TEST_CASE("Draws that may change the depth bits unbind the aliased depth",
               "[gpu][render_target][aliased_depth]") {
   struct Expectation {

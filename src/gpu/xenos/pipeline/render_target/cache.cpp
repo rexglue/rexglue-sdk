@@ -37,7 +37,28 @@ namespace rex::gpu {
 namespace {
 /** The depth bits of a 32bpp depth and stencil sample, above the stencil byte. */
 constexpr u32 kDepthBitsMask = 0xFFFFFF00u;
+
+/** Whether color writes keeping the bits of the mask write none of the depth bits. */
+bool AreDepthBitsKept(xenos::ColorRenderTargetFormat format, u32 keep_mask_low) {
+  return !xenos::IsColorRenderTargetFormat64bpp(format) &&
+         (keep_mask_low & kDepthBitsMask) == kDepthBitsMask;
+}
+
+bool IsDepthOnlyTested(xenos::reg::RB_DEPTHCONTROL depth_control) {
+  return depth_control.z_enable && !depth_control.z_write_enable && !depth_control.stencil_enable;
+}
 }  // namespace
+
+bool RenderTargetCache::IsPSIDepthStencilDisabledByColor(
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, xenos::ColorRenderTargetFormat format,
+    u32 keep_mask_low, u32 keep_mask_high) const {
+  if (keep_mask_low == UINT32_MAX && keep_mask_high == UINT32_MAX) {
+    return false;
+  }
+  // Pixels of color and of depth at one address differ, so writes of both would need an order.
+  return !(aliased_depth_read_only_ && IsDepthOnlyTested(normalized_depth_control) &&
+           AreDepthBitsKept(format, keep_mask_low));
+}
 
 void RenderTargetCache::GetPSIColorClampsAndKeepMasks(xenos::ColorRenderTargetFormat format,
                                                       u32 write_mask, f32& clamp_rgb_low,
@@ -608,7 +629,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
         GetPSIColorClampsAndKeepMasks(color_format, (normalized_color_mask >> (4 * i)) & 0b1111,
                                       clamps[0], clamps[1], clamps[2], clamps[3], keep_mask_low,
                                       keep_mask_high);
-        if ((keep_mask_low & kDepthBitsMask) == kDepthBitsMask) {
+        if (AreDepthBitsKept(color_format, keep_mask_low)) {
           rts_keep_depth_bits |= static_cast<u32>(1) << rt_bit_index;
         }
       }
@@ -622,8 +643,7 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   // depth bits, such as data in the stencil byte. The color owns the range.
   bool depth_kept_read_only = false;
   if (depth_bits_tracked && (depth_and_color_rts_used_bits & 1) &&
-      normalized_depth_control.z_enable && !normalized_depth_control.z_write_enable &&
-      !normalized_depth_control.stencil_enable) {
+      IsDepthOnlyTested(normalized_depth_control)) {
     for (u32 i = 1; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
       if (!(depth_and_color_rts_used_bits & (static_cast<u32>(1) << i)) ||
           guest_bases[i] != guest_bases[0]) {
