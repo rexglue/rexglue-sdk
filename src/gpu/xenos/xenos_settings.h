@@ -134,10 +134,6 @@ class XenosSettings : public SettingOwner {
               "Screen extent queries report the bounds of the draws since SCREEN_EXT_INIT, from "
               "their vertices where the vertex shader can run on the CPU, otherwise from the "
               "viewport and the scissor");
-  REX_SETTING(bool, fill_lacking_components, false,
-              "Read the components 2- and 3-component texture formats lack from their own, as the "
-              "console does: 2-component formats as RGRG, 3-component ones as RGBR",
-              kRequiresRestart);
   REX_SETTING(f64, depth_bias_decal_clamp, 0.0,
               "Smallest positive polygon offset on host render targets, against z-fighting decals. "
               "0 leaves the offset as the title sets it",
@@ -298,12 +294,6 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, texture_fetch_2d_as_3d, false,
               "Fetch 3D and stacked textures of 2D texture fetches as 3D fetches with Z from the "
               "third source component, instead of from a copy of slice 0",
-              kRequiresRestart);
-  REX_SETTING(bool, texture_fixed_guest_values, false,
-              "Convert fixed-point texture fetches to the console's values: point sampled 4 to 6 "
-              "bit unsigned components expanded by repeating their bits, unsigned normalized "
-              "results rounded to 16 fractional bits, unsigned-biased components decoded as "
-              "signed offset binary, and point sampled integer results rounded",
               kRequiresRestart);
   REX_SETTING(bool, texture_point_snap, false,
               "Fetch point sampled normalized 2D textures at the center of the texel the "

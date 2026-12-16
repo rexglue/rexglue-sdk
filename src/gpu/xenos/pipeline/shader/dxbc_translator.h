@@ -76,8 +76,6 @@ struct DXBCOptions {
    * third source component.
    */
   bool fetch_2d_as_3d = false;
-  /** XenosSettings::texture_fixed_guest_values. */
-  bool texture_fixed_guest_values = false;
   /** XenosSettings::texture_point_snap. */
   bool texture_point_snap = false;
   /** XenosSettings::texture_tri_clamp. */
@@ -576,12 +574,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
     f32 edram_blend_constant[4];
 
-    /**
-     * Integer num_format on fixed-point textures. Each dword packs the scale that turns
-     * normalized host samples back into guest integer values, 5 bits per component:
-     * bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
-     */
-    alignas(16) u32 texture_integer_scale_bits[32];
+    /** GetTextureConversionBits of every texture fetch constant. */
+    alignas(16) u32 texture_conversion_bits[32];
 
     /** PA_CL_GB_HORZ_CLIP_ADJ, PA_CL_GB_VERT_CLIP_ADJ, PA_CL_GB_HORZ_DISC_ADJ, VERT_DISC_ADJ. */
     f32 guard_band_adj[4];
@@ -692,7 +686,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
       kEDRAMBlendConstant,
 
-      kTextureIntegerScaleBits,
+      kTextureConversionBits,
 
       kGuardBandAdj,
 
@@ -1098,19 +1092,18 @@ class DXBCShaderTranslator : public ShaderTranslator {
                                 u32 grad_h_temp, u32 grad_v_temp, u32 grad_component_count,
                                 u32 grad_exponent_temp, const dxbc::Src& sampler,
                                 const dxbc::Src& is_all_signed, u32 srv_selection_temp);
-  /** The GetTextureFixedConversionBits of a fetch constant, or its GetIntegerScaleBits. */
-  dxbc::Src LoadTextureIntegerScaleBits(u32 tfetch_index);
-  /**
-   * Decodes an unsigned-biased component of the fetch result in place, as
-   * DecodeTextureUnsignedBiased.
-   */
+  /** The GetTextureConversionBits of a fetch constant. */
+  dxbc::Src LoadTextureConversionBits(u32 tfetch_index);
+  /** Decodes a component of the fetch result in place, as DecodeTextureUnsignedBiased. */
   void DecodeTextureUnsignedBiasedComponent(u32 tfetch_index, u32 component);
+  /** Converts a component of the fetch result in place, as ConvertTextureGamma. */
+  void ConvertTextureGammaComponent(u32 tfetch_index, u32 component, bool point_sampling_possible);
   /**
-   * Converts the fetch result in place, after the signs, as ConvertTextureNormalized and
+   * Converts the fetch result in place, after the signs, as ConvertTextureFraction and
    * ConvertTextureInteger.
    */
-  void ConvertTextureFixedGuestValues(const ParsedTextureFetchInstruction& instr, u32 tfetch_index,
-                                      bool use_computed_lod, u32 result_components);
+  void ConvertTextureFixedPoint(u32 tfetch_index, bool point_sampling_possible,
+                                u32 result_components);
   /**
    * Moves 2D coordinates to the center of the host texel they fall in if the fetch constant is
    * point sampled, and adds the rounding offset otherwise.

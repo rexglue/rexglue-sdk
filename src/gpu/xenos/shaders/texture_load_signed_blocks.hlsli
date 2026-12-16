@@ -85,8 +85,8 @@ XE_TEXTURE_LOAD_MAIN {
         texels = ((texels & 3u) << 2u) | (texels >> 2u);
       }
       texels = (texels | (texels << 7u) | (texels << 14u) | (texels << 21u)) & 0x01010101u;
-      // -1 as 8 bits.
-      XE_STORE4(xe_texture_load_dest, dest, texels * 0x81u);
+      // -1 of 127.
+      XE_STORE4(xe_texture_load_dest, dest, texels * 0xFFu);
     } else if (XeBlocksAreDXN()) {
       uint x = XeDXT5ARow(data.xy, row);
       uint y = XeDXT5ARow(data.zw, row);

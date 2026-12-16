@@ -136,9 +136,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
     return binding ? binding->swizzled_signs : kSwizzledSignsUnsigned;
   }
-  u32 GetActiveIntegerScaleBits(u32 fetch_constant_index) const {
+  u32 GetActiveTextureConversionBits(u32 fetch_constant_index) const {
     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
-    return binding ? binding->integer_scale_bits : 0;
+    return binding ? binding->conversion_bits : 0;
   }
   bool IsActiveTextureResolutionScaled(u32 fetch_constant_index) const {
     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
@@ -447,9 +447,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     kLoadShaderIndexRGBA32SNormToFloat,
     kLoadShaderIndexRGB32FloatToRGBA32Float,
     kLoadShaderIndex1bppToR8,
-    kLoadShaderIndex1bppToR8SNorm,
     kLoadShaderIndex1bppReversedToR8,
-    kLoadShaderIndex1bppReversedToR8SNorm,
     kLoadShaderIndex32As8,  /**< The 32bpb shader, for blocks of 4 host texels. */
     kLoadShaderIndex32As88, /**< The 32bpb shader, for blocks of 2 host texels. */
     kLoadShaderIndexDXNToRG8SNorm,
@@ -503,12 +501,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   struct TextureBinding {
     TextureKey key;
-    /**
-     * Packed integer num_format scale, 5 bits per component (see GetIntegerScaleBits), or
-     * GetTextureFixedConversionBits with SetFixedGuestValues. With SetPointSnap,
-     * kTextureConversionPointSampledBit for a point sampled fetch constant.
-     */
-    u32 integer_scale_bits;
+    /** GetTextureConversionBits. */
+    u32 conversion_bits;
     u32 host_swizzle;
     /** Differs from host_swizzle for keys with linear_components. */
     u32 host_swizzle_signed;
@@ -592,8 +586,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * @return Packed host swizzle.
    */
   virtual u32 GetHostFormatSwizzle(TextureKey key) const = 0;
-  /** gpu.xenos.fill_lacking_components, which takes effect on a restart. */
-  bool fill_lacking_components_ = false;
 
   virtual u32 GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const = 0;
   virtual u32 GetMaxHostTextureDepthOrArraySize(xenos::DataDimension dimension) const = 0;
@@ -665,24 +657,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     REX_ASSERT(load_shader_index < kLoadShaderCount);
     return kLoadShaderInfo[load_shader_index];
   }
-  /**
-   * Packs the scale the fetch shader applies to turn normalized host samples of a
-   * fixed-point texture with an integer num_format back into guest integer units.
-   */
-  static u32 GetIntegerScaleBits(xenos::TextureFormat guest_format, u32 num_format,
-                                 u32 guest_swizzle, u8 swizzled_signs);
-  /**
-   * Packs GetTextureFixedConversionBits in the bindings instead of GetIntegerScaleBits, for
-   * shaders translated with SPIRVShaderTranslator::SetTextureFixedGuestValues or
-   * DXBCOptions::texture_fixed_guest_values.
-   */
-  void SetFixedGuestValues(bool enabled) { fixed_guest_values_ = enabled; }
-  /**
-   * Sets kTextureConversionPointSampledBit for point sampled fetch constants in the bindings, for
-   * shaders translated with SPIRVShaderTranslator::SetTexturePointSnap or
-   * DXBCOptions::texture_point_snap.
-   */
-  void SetPointSnap(bool enabled) { point_snap_ = enabled; }
   /** Requests the gamma components of filtered textures as TextureKey::linear_components. */
   void SetGammaBeforeFilter(bool enabled) { gamma_before_filter_ = enabled; }
   bool IsGammaBeforeFilter() const { return gamma_before_filter_; }
@@ -836,10 +810,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   SharedMemory& shared_memory_;
   u32 draw_resolution_scale_x_;
   u32 draw_resolution_scale_y_;
-  /** Set by SetFixedGuestValues. */
-  bool fixed_guest_values_ = false;
-  /** Set by SetPointSnap. */
-  bool point_snap_ = false;
   /** Set by SetGammaBeforeFilter. */
   bool gamma_before_filter_ = false;
 

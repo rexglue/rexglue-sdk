@@ -92,8 +92,6 @@ D3D12TextureCache::D3D12TextureCache(Key, const xenos::RegisterFile& register_fi
                    draw_resolution_scale_y),
       command_processor_(command_processor),
       bindless_resources_used_(bindless_resources_used) {
-  SetFixedGuestValues(settings.texture_fixed_guest_values.Get());
-  SetPointSnap(settings.texture_point_snap.Get());
   SetGammaBeforeFilter(settings.texture_gamma_before_filter.Get());
 }
 
@@ -225,7 +223,7 @@ bool D3D12TextureCache::Initialize() {
     load_shader_code[i] = D3D12_SHADER_BYTECODE{shaders::kTextureLoad32FloatCS,
                                                 sizeof(shaders::kTextureLoad32FloatCS)};
   }
-  for (u32 i = kLoadShaderIndex1bppToR8; i <= kLoadShaderIndex1bppReversedToR8SNorm; ++i) {
+  for (u32 i = kLoadShaderIndex1bppToR8; i <= kLoadShaderIndex1bppReversedToR8; ++i) {
     load_shader_code[i] =
         D3D12_SHADER_BYTECODE{shaders::kTextureLoad1BPPCS, sizeof(shaders::kTextureLoad1BPPCS)};
   }
@@ -1184,10 +1182,7 @@ u32 D3D12TextureCache::GetHostFormatSwizzle(TextureKey key) const {
   }();
   u32 swizzle = key.linear_components ? static_cast<u32>(xenos::REXGPU_SWIZZLE_RGBA)
                                       : kSwizzleCache[static_cast<u32>(key.format)];
-  if (fill_lacking_components_) {
-    swizzle = FillLackingComponents(key.format, swizzle);
-  }
-  return swizzle;
+  return FillLackingComponents(key.format, swizzle);
 }
 
 u32 D3D12TextureCache::GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const {

@@ -2004,7 +2004,7 @@ const DXBCShaderTranslator::SystemConstantRDEF
 
         {"xe_edram_blend_constant", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
 
-        {"xe_texture_integer_scale_bits", ShaderRDEFTypeIndex::kUint4Array8, sizeof(u32) * 32},
+        {"xe_texture_conversion_bits", ShaderRDEFTypeIndex::kUint4Array8, sizeof(u32) * 32},
 
         {"xe_guard_band_adj", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
 

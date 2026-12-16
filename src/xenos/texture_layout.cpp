@@ -464,7 +464,27 @@ u32 GetTiledAddressUpperBound3D(u32 right, u32 bottom, u32 back, u32 pitch, u32 
   return upper_bound + (UINT32_C(1) << bytes_per_block_log2);
 }
 
+/** The console reads the components of these formats as they are with any sign. */
+static bool AreSignsIgnored(TextureFormat format) {
+  switch (format) {
+    case TextureFormat::k_24_8_FLOAT:
+    case TextureFormat::k_16_FLOAT:
+    case TextureFormat::k_16_16_FLOAT:
+    case TextureFormat::k_16_16_16_16_FLOAT:
+    case TextureFormat::k_32_FLOAT:
+    case TextureFormat::k_32_32_FLOAT:
+    case TextureFormat::k_32_32_32_32_FLOAT:
+    case TextureFormat::k_32_32_32_FLOAT:
+      return true;
+    default:
+      return false;
+  }
+}
+
 u8 SwizzleSigns(const xenos::TextureFetch& fetch) {
+  if (AreSignsIgnored(fetch.format)) {
+    return std::to_underlying(xenos::TextureSign::kUnsigned) * 0b01010101;
+  }
   u8 signs = 0;
   bool any_not_signed = false, any_signed = false;
   u8 constant_mask = 0b00000000;

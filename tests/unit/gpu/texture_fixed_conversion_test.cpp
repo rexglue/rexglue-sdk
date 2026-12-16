@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -27,7 +28,8 @@ using rex::u32;
 using rex::xenos::TextureFormat;
 using rex::xenos::TextureSign;
 
-constexpr u32 kNormalized = rex::gpu::kTextureConversionNormalizedBit;
+constexpr u32 kFraction = rex::gpu::kTextureConversionFractionBit;
+constexpr u32 kSnap = rex::gpu::kTextureConversionSnapBit;
 constexpr u32 kPointSampled = rex::gpu::kTextureConversionPointSampledBit;
 
 /** Signs after the swizzle, X in the low bits. */
@@ -54,6 +56,36 @@ rex::xenos::TextureFetch MakeFetch(TextureFormat format, bool point_sampled, u32
   return fetch;
 }
 
+constexpr rex::u8 AllSigns(TextureSign sign) {
+  return Signs(sign, sign, sign, sign);
+}
+
+constexpr u32 Fields(u32 x, u32 y, u32 z, u32 w) {
+  return x | (y << 6) | (z << 12) | (w << 18);
+}
+
+constexpr u32 MinField(u32 field) {
+  return field << rex::gpu::kTextureConversionMinFieldShift;
+}
+
+/** The first component that a shader returns for a host sample. */
+f32 Convert(TextureFormat format, TextureSign sign, f32 sample, bool point_sampled,
+            u32 num_format = 0) {
+  const u32 bits = rex::gpu::GetTextureConversionBits(MakeFetch(format, point_sampled, num_format),
+                                                      AllSigns(sign));
+  const u32 field = bits & rex::gpu::kTextureConversionFieldMask;
+  if (sign == TextureSign::kUnsignedBiased) {
+    sample = rex::gpu::DecodeTextureUnsignedBiased(sample, field);
+  } else if (sign == TextureSign::kGamma) {
+    sample = rex::gpu::ConvertTextureGamma(sample, point_sampled);
+  }
+  if (!(bits & kFraction)) {
+    return rex::gpu::ConvertTextureInteger(sample, field, point_sampled);
+  }
+  return rex::gpu::ConvertTextureFraction(
+      sample, field, bits >> rex::gpu::kTextureConversionMinFieldShift, (bits & kSnap) != 0);
+}
+
 /** The host's sample of an n of w bits, n / (2^w - 1). */
 f32 Unorm(u32 n, u32 width) {
   return static_cast<f32>(n) / static_cast<f32>((UINT32_C(1) << width) - 1);
@@ -77,61 +109,87 @@ REX_TEST_CASE("Point sampled fetch constants have point filters, no mip blending
   CHECK_FALSE(rex::gpu::IsTextureFetchPointSampled(fetch));
 }
 
-REX_TEST_CASE("The packed conversion of normalized fixed-point textures", "[gpu][texture]") {
-  using rex::gpu::GetTextureFixedConversionBits;
-  // Unsigned components carry no width unless point sampled with 4 to 6 bits.
-  CHECK(GetTextureFixedConversionBits(MakeFetch(TextureFormat::k_8_8_8_8, false), kUnsigned) ==
-        kNormalized);
-  CHECK(GetTextureFixedConversionBits(MakeFetch(TextureFormat::k_8_8_8_8, true), kUnsigned) ==
-        (kNormalized | kPointSampled));
-  CHECK(GetTextureFixedConversionBits(MakeFetch(TextureFormat::k_5_6_5, false), kUnsigned) ==
-        kNormalized);
-  // W reads blue, the last stored component.
-  CHECK(GetTextureFixedConversionBits(MakeFetch(TextureFormat::k_5_6_5, true), kUnsigned) ==
-        (4 | (5 << 6) | (4 << 12) | (4 << 18) | kNormalized | kPointSampled));
-  CHECK(GetTextureFixedConversionBits(MakeFetch(TextureFormat::k_4_4_4_4, true), kUnsigned) ==
-        (3 | (3 << 6) | (3 << 12) | (3 << 18) | kNormalized | kPointSampled));
-  // 1 bit alpha has no width.
-  CHECK(GetTextureFixedConversionBits(MakeFetch(TextureFormat::k_1_5_5_5, true), kUnsigned) ==
-        (4 | (4 << 6) | (4 << 12) | kNormalized | kPointSampled));
-  // Signed and unsigned-biased components carry the width, gamma ones only the sign.
-  CHECK(GetTextureFixedConversionBits(MakeFetch(TextureFormat::k_8_8_8_8, false),
-                                      Signs(TextureSign::kSigned, TextureSign::kUnsignedBiased,
-                                            TextureSign::kGamma, TextureSign::kUnsigned)) ==
-        ((16 | 7) | ((32 | 7) << 6) | (48 << 12) | kNormalized));
-  // Constant components have no field.
-  CHECK(GetTextureFixedConversionBits(
+REX_TEST_CASE("The packed conversion of fractions", "[gpu][texture]") {
+  using rex::gpu::GetTextureConversionBits;
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_8_8_8_8, false), kUnsigned) ==
+        (Fields(8, 8, 8, 8) | kFraction | MinField(7)));
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_8_8_8_8, true), kUnsigned) ==
+        (Fields(8, 8, 8, 8) | kFraction | kPointSampled | MinField(7)));
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_5_6_5, false), kUnsigned) ==
+        (Fields(8, 8, 8, 8) | kFraction | MinField(7)));
+  // W reads red.
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_6_5_5, true), kUnsigned) ==
+        (Fields(5, 5, 6, 5) | kFraction | kSnap | kPointSampled));
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_4_4_4_4, true), kUnsigned) ==
+        (Fields(8, 8, 8, 8) | kFraction | kSnap | kPointSampled | MinField(7)));
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_1_5_5_5, true), kUnsigned) ==
+        (Fields(5, 5, 5, 8) | kFraction | kSnap | kPointSampled));
+  // Not rounded.
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_2_10_10_10, true), kUnsigned) ==
+        (Fields(10, 10, 10, 8) | kFraction | kPointSampled | MinField(20)));
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_16_16, false), kUnsigned) ==
+        (Fields(16, 16, 16, 16) | kFraction | MinField(7)));
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_8_8_8_8, false),
+                                 Signs(TextureSign::kSigned, TextureSign::kUnsignedBiased,
+                                       TextureSign::kGamma, TextureSign::kUnsigned)) ==
+        (Fields(7, 7, 8, 8) | kFraction | MinField(7)));
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_16, false),
+                                 AllSigns(TextureSign::kSigned)) ==
+        (Fields(15, 15, 15, 15) | kFraction | MinField(20)));
+  // 0 and 1 of the swizzle stay.
+  CHECK(GetTextureConversionBits(
             MakeFetch(TextureFormat::k_8_8_8_8, false, 0, REXGPU_SWIZZLE(R, 0, 1, A)),
-            Signs(TextureSign::kSigned, TextureSign::kSigned, TextureSign::kSigned,
-                  TextureSign::kSigned)) == ((16 | 7) | ((16 | 7) << 18) | kNormalized));
+            AllSigns(TextureSign::kSigned)) == (Fields(7, 20, 20, 7) | kFraction | MinField(7)));
 }
 
-REX_TEST_CASE("The packed conversion of integer and non-fixed-point textures", "[gpu][texture]") {
-  using rex::gpu::GetTextureFixedConversionBits;
-  // Gamma components of an integer num_format have no field.
-  CHECK(GetTextureFixedConversionBits(MakeFetch(TextureFormat::k_8_8_8_8, true, 1),
-                                      Signs(TextureSign::kUnsigned, TextureSign::kSigned,
-                                            TextureSign::kUnsignedBiased, TextureSign::kGamma)) ==
-        (7 | ((16 | 7) << 6) | ((32 | 7) << 12) | kPointSampled));
-  // 16_16 repeats green's 16 bits in Z and W.
-  CHECK(GetTextureFixedConversionBits(MakeFetch(TextureFormat::k_16_16, false, 1), kUnsigned) ==
-        (15 | (15 << 6) | (15 << 12) | (15 << 18)));
-  CHECK(GetTextureFixedConversionBits(
-            MakeFetch(TextureFormat::k_1_5_5_5, false, 1),
-            Signs(TextureSign::kUnsigned, TextureSign::kUnsigned, TextureSign::kUnsigned,
-                  TextureSign::kUnsignedBiased)) == (4 | (4 << 6) | (4 << 12) | (32 << 18)));
-  // Only the point sampling of formats that aren't fixed-point.
-  CHECK(GetTextureFixedConversionBits(MakeFetch(TextureFormat::k_32_FLOAT, true), kUnsigned) ==
+REX_TEST_CASE("The packed conversion of integers and floats", "[gpu][texture]") {
+  using rex::gpu::GetTextureConversionBits;
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_8_8_8_8, true, 1),
+                                 Signs(TextureSign::kUnsigned, TextureSign::kSigned,
+                                       TextureSign::kUnsignedBiased, TextureSign::kGamma)) ==
+        (Fields(8, 7, 7, 8) | kPointSampled));
+  // Z reads red and W green.
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_16_16, false, 1), kUnsigned) ==
+        Fields(16, 16, 16, 16));
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_1_5_5_5, false, 1),
+                                 Signs(TextureSign::kUnsigned, TextureSign::kUnsigned,
+                                       TextureSign::kUnsigned, TextureSign::kUnsignedBiased)) ==
+        Fields(5, 5, 5, 0));
+  CHECK(GetTextureConversionBits(
+            MakeFetch(TextureFormat::k_8_8_8_8, false, 1, REXGPU_SWIZZLE(R, 0, 1, A)), kUnsigned) ==
+        Fields(8, 1, 1, 8));
+  // Compressed, video and 32-bit formats have the widths of what they decode to.
+  for (const TextureFormat format : {TextureFormat::k_DXT1, TextureFormat::k_DXT4_5,
+                                     TextureFormat::k_DXN, TextureFormat::k_Cr_Y1_Cb_Y0_REP}) {
+    CAPTURE(std::to_underlying(format));
+    CHECK(GetTextureConversionBits(MakeFetch(format, false, 1), kUnsigned) == Fields(8, 8, 8, 8));
+  }
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_24_8, false, 1), kUnsigned) ==
+        Fields(24, 24, 24, 24));
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_32_32, false, 1), kUnsigned) ==
+        Fields(32, 32, 32, 32));
+  // Only the point sampling of floats.
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_32_FLOAT, true), kUnsigned) ==
         kPointSampled);
-  CHECK(GetTextureFixedConversionBits(MakeFetch(TextureFormat::k_16_16_FLOAT, false, 1),
-                                      kUnsigned) == 0);
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_16_16_FLOAT, false, 1), kUnsigned) ==
+        0);
+}
+
+REX_TEST_CASE("Floats have no signs", "[gpu][texture]") {
+  rex::xenos::TextureFetch fetch = MakeFetch(TextureFormat::k_16_16_FLOAT, true);
+  fetch.sign_x = TextureSign::kSigned;
+  fetch.sign_y = TextureSign::kUnsignedBiased;
+  fetch.sign_z = fetch.sign_w = TextureSign::kGamma;
+  CHECK(rex::xenos::SwizzleSigns(fetch) == kUnsigned);
+  fetch.format = TextureFormat::k_16_16;
+  CHECK(rex::xenos::SwizzleSigns(fetch) == Signs(TextureSign::kSigned, TextureSign::kUnsignedBiased,
+                                                 TextureSign::kGamma, TextureSign::kGamma));
 }
 
 REX_TEST_CASE("Unsigned-biased components are signed offset binary", "[gpu][texture]") {
   using rex::gpu::DecodeTextureUnsignedBiased;
   // 128 of 8 bits is 0, where 2u - 1 is 1/255.
   CHECK(DecodeTextureUnsignedBiased(Unorm(128, 8), 7) == 0.0f);
-  CHECK(Unorm(128, 8) * 2.0f - 1.0f == 0.003921628f);
   CHECK(DecodeTextureUnsignedBiased(Unorm(255, 8), 7) == 1.0f);
   CHECK(DecodeTextureUnsignedBiased(Unorm(0, 8), 7) == -128.0f / 127.0f);
   for (u32 width = 2; width <= 10; ++width) {
@@ -142,66 +200,75 @@ REX_TEST_CASE("Unsigned-biased components are signed offset binary", "[gpu][text
             static_cast<f32>((static_cast<double>(n) - half) / (half - 1.0)));
     }
   }
-  // 1 bit, or no width, keeps 2u - 1.
+  // 1 bit.
   CHECK(DecodeTextureUnsignedBiased(0.0f, 0) == -1.0f);
   CHECK(DecodeTextureUnsignedBiased(1.0f, 0) == 1.0f);
 }
 
-REX_TEST_CASE("Point sampled 4 to 6 bit unsigned components repeat their bits twice",
-              "[gpu][texture]") {
-  using rex::gpu::ExpandTexturePointSampledUnsigned;
-  for (u32 width = 4; width <= 6; ++width) {
-    for (u32 n = 0; n < (UINT32_C(1) << width); ++n) {
-      CAPTURE(width, n);
-      const u32 repeated = (n << width) | n;
-      CHECK(ExpandTexturePointSampledUnsigned(Unorm(n, width), width - 1) ==
-            static_cast<f32>(repeated) / static_cast<f32>(UINT32_C(1) << (2 * width)));
-    }
+REX_TEST_CASE("Fractions of up to 8 bits are rounded to twice their bits", "[gpu][texture]") {
+  for (u32 n = 0; n < 256; ++n) {
+    CAPTURE(n);
+    CHECK(Convert(TextureFormat::k_8, TextureSign::kUnsigned, Unorm(n, 8), true) ==
+          static_cast<f32>(std::round(n * 65536.0 / 255.0) / 65536.0));
+    CHECK(Convert(TextureFormat::k_8, TextureSign::kUnsignedBiased, Unorm(n, 8), true) ==
+          static_cast<f32>(std::max(std::round((n - 128.0) * 16384.0 / 127.0) / 16384.0, -1.0)));
   }
-  CHECK(ExpandTexturePointSampledUnsigned(Unorm(31, 5), 4) == 1023.0f / 1024.0f);
-  // A 6 bit page table mip field of 10 scaled by 4096 / 65: 2^10 after exp2, where the host's
-  // 10 / 63 gives 1025 after the floor.
+  for (u32 n = 0; n < 32; ++n) {
+    CAPTURE(n);
+    // As the console and as a host that expands to 8 bits.
+    const f32 expected = static_cast<f32>(std::round(n * 1024.0 / 31.0) / 1024.0);
+    CHECK(Convert(TextureFormat::k_5_6_5, TextureSign::kUnsigned, Unorm(n, 5), true) == expected);
+    CHECK(Convert(TextureFormat::k_5_6_5, TextureSign::kUnsigned, Unorm((n << 3) | (n >> 2), 8),
+                  true) == expected);
+  }
+  CHECK(Convert(TextureFormat::k_5_6_5, TextureSign::kUnsigned, Unorm(31, 5), true) == 1.0f);
+  CHECK(Convert(TextureFormat::k_5_6_5, TextureSign::kUnsignedBiased, Unorm(198, 8), true) ==
+        137.0f / 256.0f);
+  // 4 bits are 8 when signed, 3 of 7 being 54 of 127.
+  CHECK(Convert(TextureFormat::k_4_4_4_4, TextureSign::kSigned, 3.0f / 7.0f, true) ==
+        6966.0f / 16384.0f);
+  // A 6-bit page table mip level of 10 scaled by 4096 / 65: 2^10, where the host's 10 / 63 gives
+  // 1025 after the floor.
   const f32 mip_scale = 4096.0f / 65.0f;
-  CHECK(std::exp2(ExpandTexturePointSampledUnsigned(Unorm(10, 6), 5) * mip_scale) == 1024.0f);
   CHECK(std::floor(std::exp2(Unorm(10, 6) * mip_scale)) == 1025.0f);
+  // 10 to 16 bits aren't rounded.
+  CHECK(Convert(TextureFormat::k_2_10_10_10, TextureSign::kUnsigned, Unorm(341, 10), true) ==
+        Unorm(341, 10));
+  CHECK(Convert(TextureFormat::k_16, TextureSign::kSigned, 1.0f / 32767.0f, true) ==
+        1.0f / 32767.0f);
 }
 
-REX_TEST_CASE("Normalized unsigned results round to 16 fractional bits", "[gpu][texture]") {
-  using rex::gpu::ConvertTextureNormalized;
-  CHECK(rex::gpu::RoundTextureUnsignedToQ16(Unorm(128, 8)) == 32897.0f / 65536.0f);
-  CHECK(rex::gpu::RoundTextureUnsignedToQ16(0.5f) == 0.5f);
-  // Unsigned 8 bit, rounded.
-  CHECK(ConvertTextureNormalized(Unorm(128, 8), 0, true) == 32897.0f / 65536.0f);
-  // Point sampled unsigned 5 bit, expanded, already in 16 fractional bits.
-  CHECK(ConvertTextureNormalized(Unorm(3, 5), 4, true) == 99.0f / 1024.0f);
-  CHECK(ConvertTextureNormalized(Unorm(3, 5), 4, false) == 6342.0f / 65536.0f);
-  // Signed and gamma are left alone, unsigned-biased clamped to -1.
-  CHECK(ConvertTextureNormalized(Unorm(128, 8), 16 | 7, true) == Unorm(128, 8));
-  CHECK(ConvertTextureNormalized(Unorm(128, 8), 48, true) == Unorm(128, 8));
-  CHECK(ConvertTextureNormalized(-128.0f / 127.0f, 32 | 7, true) == -1.0f);
-  CHECK(ConvertTextureNormalized(0.5f, 32 | 7, true) == 0.5f);
-}
-
-REX_TEST_CASE("Integer results scale to the guest range and round when point sampled",
-              "[gpu][texture]") {
-  using rex::gpu::ConvertTextureInteger;
-  // Unsigned 8 bit by 255.
-  CHECK(ConvertTextureInteger(Unorm(200, 8), 7, true) == 200.0f);
-  // Signed 8 bit by 127, the host's -128 being -1.
-  CHECK(ConvertTextureInteger(-1.0f, 16 | 7, true) == -127.0f);
-  CHECK(ConvertTextureInteger(1.0f, 16 | 7, true) == 127.0f);
-  // Unsigned-biased 8 bit, n - 128.
+REX_TEST_CASE("Integers scale to the stored range and round when point sampled", "[gpu][texture]") {
+  CHECK(Convert(TextureFormat::k_8, TextureSign::kUnsigned, Unorm(200, 8), true, 1) == 200.0f);
+  // Signed 8 bits by 127, the host's -128 being -1.
+  CHECK(Convert(TextureFormat::k_8, TextureSign::kSigned, -1.0f, true, 1) == -127.0f);
   for (u32 n : {0u, 1u, 127u, 128u, 255u}) {
     CAPTURE(n);
-    CHECK(ConvertTextureInteger(rex::gpu::DecodeTextureUnsignedBiased(Unorm(n, 8), 7), 32 | 7,
-                                true) == static_cast<f32>(static_cast<int>(n) - 128));
+    CHECK(Convert(TextureFormat::k_8, TextureSign::kUnsignedBiased, Unorm(n, 8), true, 1) ==
+          static_cast<f32>(static_cast<int>(n) - 128));
   }
-  // Unsigned-biased 1 bit, from 2u - 1, is -1 or 0.
-  CHECK(ConvertTextureInteger(-1.0f, 32, false) == -1.0f);
-  CHECK(ConvertTextureInteger(1.0f, 32, false) == 0.0f);
-  // No field leaves the value.
-  CHECK(ConvertTextureInteger(0.25f, 0, false) == 0.25f);
+  // Unsigned-biased 1 bit is -1 or 0, and signed, stored as -1 of 127, 0 or -1.
+  CHECK(Convert(TextureFormat::k_1, TextureSign::kUnsignedBiased, 0.0f, false, 1) == -1.0f);
+  CHECK(Convert(TextureFormat::k_1, TextureSign::kUnsignedBiased, 1.0f, false, 1) == 0.0f);
+  CHECK(Convert(TextureFormat::k_1, TextureSign::kSigned, -1.0f / 127.0f, true, 1) == -1.0f);
   // 1 / 31 that a host expanded to 8 / 255 rounds back to 1 only when point sampled.
-  CHECK(ConvertTextureInteger(8.0f / 255.0f, 4, true) == 1.0f);
-  CHECK(ConvertTextureInteger(8.0f / 255.0f, 4, false) == 0.972549081f);
+  CHECK(Convert(TextureFormat::k_5_6_5, TextureSign::kUnsigned, 8.0f / 255.0f, true, 1) == 1.0f);
+  CHECK(Convert(TextureFormat::k_5_6_5, TextureSign::kUnsigned, 8.0f / 255.0f, false, 1) ==
+        0.972549081f);
+}
+
+REX_TEST_CASE("Gamma textures convert to 255ths", "[gpu][texture]") {
+  using rex::gpu::ConvertTextureGamma;
+  for (u32 n = 0; n < 256; ++n) {
+    CAPTURE(n);
+    const double linear = n < 64    ? n / 4.0
+                          : n < 96  ? (n - 32) / 2.0
+                          : n < 192 ? n - 64
+                                    : 2.0 * n - 255;
+    CHECK(ConvertTextureGamma(Unorm(n, 8), true) ==
+          static_cast<f32>(std::floor(linear + 0.5)) / 255.0f);
+    CHECK(std::abs(ConvertTextureGamma(Unorm(n, 8), false) - linear / 255.0) < 1.0e-6);
+    CHECK(Convert(TextureFormat::k_8, TextureSign::kGamma, Unorm(n, 8), true, 1) ==
+          std::floor(linear + 0.5));
+  }
 }

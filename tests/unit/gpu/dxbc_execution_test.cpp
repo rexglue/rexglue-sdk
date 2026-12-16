@@ -1280,7 +1280,7 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu][sha
     for (Format format : kFormats) {
       for (u32 num_format : {0u, 1u}) {
         for (bool point_sampled : {false, true}) {
-          for (Sign sign : {Sign::kUnsigned, Sign::kSigned, Sign::kUnsignedBiased}) {
+          for (Sign sign : {Sign::kUnsigned, Sign::kSigned, Sign::kUnsignedBiased, Sign::kGamma}) {
             for (u32 texel = 0; texel < kSize * kSize; texel += 5) {
               WARPDraw draw;
               draw.fetch = MakeFetch(kSize, kSize);
@@ -1292,21 +1292,31 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu][sha
                   point_sampled ? TextureFilter::kPoint : TextureFilter::kLinear;
               draw.texture_swizzled_signs = static_cast<u8>(std::to_underlying(sign) * 0b01010101);
               draw.texture_conversion_bits =
-                  rex::gpu::GetTextureFixedConversionBits(guest, draw.texture_swizzled_signs);
+                  rex::gpu::GetTextureConversionBits(guest, draw.texture_swizzled_signs);
               draw.constants[0] = {(static_cast<f32>(texel % kSize) + 0.5f) / kSize,
                                    (static_cast<f32>(texel / kSize) + 0.5f) / kSize, 0.0f, 0.0f};
               Float4 value;
               for (u32 i = 0; i < 4; ++i) {
                 const u32 field = (draw.texture_conversion_bits >> (i * 6)) & 0x3F;
                 value[i] = (static_cast<f32>(texel) + 0.25f * static_cast<f32>(i)) / 256.0f;
-                if (sign == Sign::kUnsignedBiased) {
-                  value[i] = rex::gpu::DecodeTextureUnsignedBiased(value[i], field & 0xF);
-                }
                 const u32 fixed_bits = rex::gpu::kTextureConversionPointSampledBit - 1;
                 const bool point_sampling_possible = mag_filter != TextureFilter::kLinear;
-                if (draw.texture_conversion_bits & rex::gpu::kTextureConversionNormalizedBit) {
-                  value[i] =
-                      rex::gpu::ConvertTextureNormalized(value[i], field, point_sampling_possible);
+                if (sign == Sign::kUnsignedBiased) {
+                  value[i] = rex::gpu::DecodeTextureUnsignedBiased(value[i], field);
+                } else if (sign == Sign::kGamma) {
+                  value[i] = rex::gpu::ConvertTextureGamma(
+                      value[i], point_sampling_possible && point_sampled);
+                }
+                if (draw.texture_conversion_bits & rex::gpu::kTextureConversionFractionBit) {
+                  const u32 min_field =
+                      draw.texture_conversion_bits >> rex::gpu::kTextureConversionMinFieldShift;
+                  value[i] = rex::gpu::ConvertTextureFraction(
+                      value[i], field,
+                      point_sampling_possible
+                          ? min_field
+                          : std::max(min_field, rex::gpu::kTextureConversionFilteredMinField),
+                      point_sampling_possible &&
+                          (draw.texture_conversion_bits & rex::gpu::kTextureConversionSnapBit));
                 } else if (draw.texture_conversion_bits & fixed_bits) {
                   value[i] = rex::gpu::ConvertTextureInteger(
                       value[i], field, point_sampling_possible && point_sampled);
@@ -1330,7 +1340,6 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu][sha
     FetchOptions fetch;
     fetch.mag_filter = mag_filter;
     Options options;
-    options.dxbc.texture_fixed_guest_values = true;
     const auto results =
         Draw(device,
              corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),

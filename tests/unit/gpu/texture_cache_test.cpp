@@ -905,7 +905,8 @@ REX_TEST_CASE_METHOD(Fixture, "An 8-bit alias format shares the texture of the f
   CHECK(cache.BoundTexture(4) == cache.BoundTexture(2));
 }
 
-REX_TEST_CASE_METHOD(Fixture, "Integer fetch scales take each lane's width from the guest format",
+REX_TEST_CASE_METHOD(Fixture,
+                     "Integer fetches take the width of each component from the guest format",
                      "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
@@ -922,11 +923,12 @@ REX_TEST_CASE_METHOD(Fixture, "Integer fetch scales take each lane's width from 
   cache.host_format_swizzle = REXGPU_SWIZZLE(B, G, R, A);
 
   cache.RequestTextures(1);
-  // Bits 0:3 of each 5-bit lane are the width minus 1. W reads B, the last stored component.
-  CHECK(cache.GetActiveIntegerScaleBits(0) == (4u | (4u << 5) | (5u << 10) | (5u << 15)));
+  // W reads R. Point sampled, the filters of MakeTextureFetch2D being point.
+  CHECK(cache.GetActiveTextureConversionBits(0) ==
+        (5u | (5u << 6) | (6u << 12) | (5u << 18) | (1u << 26)));
 }
 
-REX_TEST_CASE_METHOD(Fixture, "Integer fetch scales of one-component formats cover every lane",
+REX_TEST_CASE_METHOD(Fixture, "Integer fetches of one-component formats convert every component",
                      "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
@@ -941,7 +943,8 @@ REX_TEST_CASE_METHOD(Fixture, "Integer fetch scales of one-component formats cov
   cache.host_format_swizzle = rex::xenos::REXGPU_SWIZZLE_RRRR;
 
   cache.RequestTextures(1);
-  CHECK(cache.GetActiveIntegerScaleBits(0) == (15u | (15u << 5) | (15u << 10) | (15u << 15)));
+  CHECK(cache.GetActiveTextureConversionBits(0) ==
+        (16u | (16u << 6) | (16u << 12) | (16u << 18) | (1u << 26)));
 }
 
 REX_TEST_CASE_METHOD(Fixture, "Texel comparison is off unless set and every write then loads",
@@ -1263,38 +1266,14 @@ REX_TEST_CASE_METHOD(Fixture, "Texel comparison is off with zero copy shared mem
   }
 }
 
-REX_TEST_CASE_METHOD(Fixture, "Bindings pack the fixed-point conversion with fixed guest values",
+REX_TEST_CASE_METHOD(Fixture, "Bindings tell point sampled fetch constants apart",
                      "[gpu][texture]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
   TestSharedMemory shared(title);
   rex::xenos::RegisterFile registers;
-  // Point sampled, the filters of MakeTextureFetch2D being point.
-  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
-  fetch.format = rex::xenos::TextureFormat::k_5_6_5;
-  SetTextureFetch(registers, 0, fetch);
-  {
-    TestTextureCache cache(registers, settings, shared);
-    cache.RequestTextures(1);
-    CHECK(cache.GetActiveIntegerScaleBits(0) == 0);
-  }
-  TestTextureCache cache(registers, settings, shared);
-  cache.SetFixedGuestValues(true);
-  cache.RequestTextures(1);
-  // 5, 6 and 5 bits, W reading B, normalized and point sampled.
-  CHECK(cache.GetActiveIntegerScaleBits(0) ==
-        (4u | (5u << 6) | (4u << 12) | (4u << 18) | (1u << 24) | (1u << 26)));
-}
-
-REX_TEST_CASE_METHOD(Fixture, "Point snap marks the point sampled fetch constants of bindings",
-                     "[gpu][texture]") {
-  XenosOwner settings;
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  TestSharedMemory shared(title);
-  rex::xenos::RegisterFile registers;
-  // An integer 6_5_5 texture with the point filters of MakeTextureFetch2D, and a linear one.
+  // The point filters of MakeTextureFetch2D, and a linear one.
   rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
   fetch.format = rex::xenos::TextureFormat::k_6_5_5;
   fetch.num_format = 1;
@@ -1303,11 +1282,10 @@ REX_TEST_CASE_METHOD(Fixture, "Point snap marks the point sampled fetch constant
   fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
   SetTextureFetch(registers, 1, fetch);
   TestTextureCache cache(registers, settings, shared);
-  cache.SetPointSnap(true);
   cache.RequestTextures(0b11);
-  constexpr rex::u32 kScale = 4u | (4u << 5) | (5u << 10) | (5u << 15);
-  CHECK(cache.GetActiveIntegerScaleBits(0) == (kScale | (1u << 26)));
-  CHECK(cache.GetActiveIntegerScaleBits(1) == kScale);
+  constexpr rex::u32 kFields = 5u | (5u << 6) | (6u << 12) | (5u << 18);
+  CHECK(cache.GetActiveTextureConversionBits(0) == (kFields | (1u << 26)));
+  CHECK(cache.GetActiveTextureConversionBits(1) == kFields);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "Gamma components of filtered textures load as linear when set",

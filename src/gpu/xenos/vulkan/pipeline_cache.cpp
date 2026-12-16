@@ -95,8 +95,6 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
       host_render_target_exact_unorm_(
           command_processor.GetXenosSettings().host_render_target_exact_unorm.Get()),
       fetch_2d_as_3d_(command_processor.GetXenosSettings().texture_fetch_2d_as_3d.Get()),
-      texture_fixed_guest_values_(
-          command_processor.GetXenosSettings().texture_fixed_guest_values.Get()),
       texture_point_snap_(command_processor.GetXenosSettings().texture_point_snap.Get()),
       texture_tri_clamp_(command_processor.GetXenosSettings().texture_tri_clamp.Get()),
       scaled_texture_offsets_(
@@ -143,7 +141,6 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
                                             render_target_cache_.GetPath() ==
                                                 RenderTargetCache::Path::kHostRenderTargets);
   translator->SetFetch2DAs3D(fetch_2d_as_3d_);
-  translator->SetTextureFixedGuestValues(texture_fixed_guest_values_);
   translator->SetTexturePointSnap(texture_point_snap_);
   translator->SetTextureTriClamp(texture_tri_clamp_);
   translator->SetScaledTextureOffsets(scaled_texture_offsets_);

@@ -1903,23 +1903,27 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           }
         }
 
-        // The fixed-point conversion of the fetch constant, GetTextureFixedConversionBits with
-        // texture_fixed_guest_values, GetIntegerScaleBits otherwise.
-        auto load_integer_scale_bits = [&]() {
-          id_vector_temp_.clear();
-          id_vector_temp_.push_back(
-              builder_->makeIntConstant(kSystemConstantTextureIntegerScaleBits));
-          id_vector_temp_.push_back(
-              builder_->makeIntConstant(static_cast<int>(fetch_constant_index >> 2)));
-          id_vector_temp_.push_back(
-              builder_->makeIntConstant(static_cast<int>(fetch_constant_index & 3)));
-          return builder_->createLoad(
-              builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
-                                          id_vector_temp_),
-              spv::NoPrecision);
-        };
-        spv::Id integer_scale_bits_packed =
-            texture_fixed_guest_values_ || point_snap ? load_integer_scale_bits() : spv::NoResult;
+        // GetTextureConversionBits of the fetch constant.
+        id_vector_temp_.clear();
+        id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantTextureConversionBits));
+        id_vector_temp_.push_back(
+            builder_->makeIntConstant(static_cast<int>(fetch_constant_index >> 2)));
+        id_vector_temp_.push_back(
+            builder_->makeIntConstant(static_cast<int>(fetch_constant_index & 3)));
+        spv::Id conversion_bits = builder_->createLoad(
+            builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
+                                        id_vector_temp_),
+            spv::NoPrecision);
+        // Whether a single texel is sampled.
+        spv::Id is_point_sampled =
+            instr.IsPointSamplingPossible(use_computed_lod)
+                ? builder_->createBinOp(
+                      spv::OpINotEqual, type_bool,
+                      builder_->createBinOp(
+                          spv::OpBitwiseAnd, type_uint, conversion_bits,
+                          builder_->makeUintConstant(kTextureConversionPointSampledBit)),
+                      const_uint_0_)
+                : builder_->makeBoolConstant(false);
         if (point_snap) {
           // The center of the texel in host texels for a point sampled fetch constant, the
           // rounding offset otherwise, in the texels of the instruction offsets. Uniform, so
@@ -1963,7 +1967,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               builder_->createBinOp(
                   spv::OpINotEqual, type_bool,
                   builder_->createBinOp(
-                      spv::OpBitwiseAnd, type_uint, integer_scale_bits_packed,
+                      spv::OpBitwiseAnd, type_uint, conversion_bits,
                       builder_->makeUintConstant(kTextureConversionPointSampledBit)),
                   const_uint_0_),
               spv::SelectionControlDontFlattenMask, *builder_);
@@ -2624,8 +2628,6 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           }
         }
 
-        spv::Id const_float_2 = builder_->makeFloatConstant(2.0f);
-        spv::Id const_float_minus_1 = builder_->makeFloatConstant(-1.0f);
         {
           u32 result_remaining_components = used_result_nonzero_components;
           u32 result_component_index;
@@ -2674,48 +2676,12 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               builder_->createBranch(&block_sign_merge);
             }
             builder_->setBuildPoint(&block_sign_unsigned_biased);
-            spv::Id sample_result_component_unsigned_biased = builder_->CreateNoContractionBinOp(
-                spv::OpFMul, type_float, sample_result_component_unsigned, const_float_2);
-            sample_result_component_unsigned_biased = builder_->CreateNoContractionBinOp(
-                spv::OpFAdd, type_float, sample_result_component_unsigned_biased,
-                const_float_minus_1);
-            if (texture_fixed_guest_values_) {
-              // Signed offset binary, (n - 2^(w-1)) / (2^(w-1) - 1), as
-              // DecodeTextureUnsignedBiased. 2u - 1 with no bit count or 1 bit.
-              spv::Id biased_width_minus_1 = builder_->createTriOp(
-                  spv::OpBitFieldUExtract, type_uint, integer_scale_bits_packed,
-                  builder_->makeUintConstant(kTextureConversionFieldBits * result_component_index),
-                  builder_->makeUintConstant(4));
-              spv::Id biased_half = builder_->createUnaryOp(
-                  spv::OpConvertUToF, type_float,
-                  builder_->createBinOp(spv::OpShiftLeftLogical, type_uint,
-                                        builder_->makeUintConstant(1), biased_width_minus_1));
-              spv::Id biased_exact = builder_->CreateNoContractionBinOp(
-                  spv::OpFSub, type_float,
-                  builder_->CreateNoContractionBinOp(
-                      spv::OpFMul, type_float, sample_result_component_unsigned,
-                      builder_->CreateNoContractionBinOp(
-                          spv::OpFSub, type_float,
-                          builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, biased_half,
-                                                             const_float_2),
-                          const_float_1)),
-                  biased_half);
-              biased_exact = builder_->CreateNoContractionBinOp(
-                  spv::OpFDiv, type_float, biased_exact,
-                  builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, biased_half,
-                                                     const_float_1));
-              sample_result_component_unsigned_biased =
-                  builder_->createTriOp(spv::OpSelect, type_float,
-                                        builder_->createBinOp(spv::OpINotEqual, type_bool,
-                                                              biased_width_minus_1, const_uint_0_),
-                                        biased_exact, sample_result_component_unsigned_biased);
-            }
+            spv::Id sample_result_component_unsigned_biased = DecodeTextureUnsignedBiased(
+                sample_result_component_unsigned, conversion_bits, result_component_index);
             builder_->createBranch(&block_sign_merge);
             builder_->setBuildPoint(&block_sign_gamma_start);
             spv::Id sample_result_component_gamma =
-                PWLGammaToLinear(sample_result_component_unsigned, false);
-            // Take the build point after PWLGammaToLinear for the phi.
-            spv::Block& block_sign_gamma_end = *builder_->getBuildPoint();
+                ConvertTextureGamma(sample_result_component_unsigned, is_point_sampled);
             builder_->createBranch(&block_sign_merge);
             builder_->setBuildPoint(&block_sign_merge);
             {
@@ -2728,7 +2694,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               sign_phi_op->addIdOperand(sample_result_component_unsigned_biased);
               sign_phi_op->addIdOperand(block_sign_unsigned_biased.getId());
               sign_phi_op->addIdOperand(sample_result_component_gamma);
-              sign_phi_op->addIdOperand(block_sign_gamma_end.getId());
+              sign_phi_op->addIdOperand(block_sign_gamma_start.getId());
               sign_phi_op->addIdOperand(sample_result_component_unsigned);
               sign_phi_op->addIdOperand(block_sign_head.getId());
               result[result_component_index] = sign_phi_op->getResultId();
@@ -2737,68 +2703,9 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           }
         }
 
-        // num_format is applied after signs and gamma. Fixed-point textures sample as
-        // normalized host values, so an integer num_format scales them back to guest
-        // integer units here. Ported from Xenia Canary d119505289.
-        if (!texture_fixed_guest_values_) {
-          if (integer_scale_bits_packed == spv::NoResult) {
-            integer_scale_bits_packed = load_integer_scale_bits();
-          }
-          // Uniform early out: zero means leave the sample alone.
-          spv::Id integer_scale_active = builder_->createBinOp(
-              spv::OpINotEqual, type_bool,
-              texture_point_snap_
-                  ? builder_->createBinOp(
-                        spv::OpBitwiseAnd, type_uint, integer_scale_bits_packed,
-                        builder_->makeUintConstant(kTextureConversionPointSampledBit - 1))
-                  : integer_scale_bits_packed,
-              const_uint_0_);
-          SPIRVBuilder::IfBuilder if_integer_scale(integer_scale_active,
-                                                   spv::SelectionControlMaskNone, *builder_);
-          spv::Id scaled_result[4] = {};
-          {
-            spv::Id const_uint_1 = builder_->makeUintConstant(1);
-            u32 result_remaining_components = used_result_nonzero_components;
-            u32 result_component_index;
-            while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {
-              result_remaining_components &= ~(UINT32_C(1) << result_component_index);
-              spv::Id scale_bits = builder_->createTriOp(
-                  spv::OpBitFieldUExtract, type_uint, integer_scale_bits_packed,
-                  builder_->makeUintConstant(result_component_index * 5),
-                  builder_->makeUintConstant(5));
-              spv::Id scale_shift = builder_->createBinOp(
-                  spv::OpIAdd, type_uint,
-                  builder_->createBinOp(spv::OpBitwiseAnd, type_uint, scale_bits,
-                                        builder_->makeUintConstant(0xF)),
-                  const_uint_1);
-              scale_shift = builder_->createBinOp(
-                  spv::OpISub, type_uint, scale_shift,
-                  builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, scale_bits,
-                                        builder_->makeUintConstant(4),
-                                        builder_->makeUintConstant(1)));
-              spv::Id scale_uint =
-                  builder_->createBinOp(spv::OpISub, type_uint,
-                                        builder_->createBinOp(spv::OpShiftLeftLogical, type_uint,
-                                                              const_uint_1, scale_shift),
-                                        const_uint_1);
-              scaled_result[result_component_index] = builder_->CreateNoContractionBinOp(
-                  spv::OpFMul, type_float, result[result_component_index],
-                  builder_->createUnaryOp(spv::OpConvertUToF, type_float, scale_uint));
-            }
-          }
-          if_integer_scale.MakeEndIf();
-          // Keep the original result when the scale branch is skipped.
-          u32 result_remaining_components = used_result_nonzero_components;
-          u32 result_component_index;
-          while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {
-            result_remaining_components &= ~(UINT32_C(1) << result_component_index);
-            result[result_component_index] = if_integer_scale.CreateMergePhi(
-                scaled_result[result_component_index], result[result_component_index]);
-          }
-        } else {
-          ConvertTextureFixedGuestValues(instr, use_computed_lod, integer_scale_bits_packed,
-                                         used_result_nonzero_components, result);
-        }
+        ConvertTextureFixedPoint(conversion_bits, is_point_sampled,
+                                 instr.IsPointSamplingPossible(use_computed_lod),
+                                 used_result_nonzero_components, result);
 
         spv::Id result_exponent_bias = builder_->CreateBinBuiltinCall(
             type_float, ext_inst_glsl_std_450_, GLSLstd450Ldexp, const_float_1,
@@ -2809,8 +2716,17 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           u32 result_component_index;
           while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {
             result_remaining_components &= ~(UINT32_C(1) << result_component_index);
-            result[result_component_index] = builder_->CreateNoContractionBinOp(
-                spv::OpFMul, type_float, result[result_component_index], result_exponent_bias);
+            // The swizzle's constant 1 isn't biased.
+            spv::Id swizzle_is_constant = builder_->createBinOp(
+                spv::OpINotEqual, type_bool,
+                builder_->createBinOp(
+                    spv::OpBitwiseAnd, type_int, fetch_constant_word_3_signed,
+                    builder_->makeIntConstant(INT32_C(1) << (1 + 3 * result_component_index + 2))),
+                builder_->makeIntConstant(0));
+            result[result_component_index] = builder_->createTriOp(
+                spv::OpSelect, type_float, swizzle_is_constant, result[result_component_index],
+                builder_->CreateNoContractionBinOp(
+                    spv::OpFMul, type_float, result[result_component_index], result_exponent_bias));
           }
         }
       }
@@ -3039,168 +2955,203 @@ spv::Id SPIRVShaderTranslator::QueryTextureFetchLOD(xenos::FetchOpDimension dime
                          image_2d_array_or_cube_signed, sampler, is_all_signed);
 }
 
-void SPIRVShaderTranslator::ConvertTextureFixedGuestValues(
-    const ParsedTextureFetchInstruction& instr, bool use_computed_lod,
-    spv::Id integer_scale_bits_packed, u32 result_components, spv::Id (&result)[4]) {
+spv::Id SPIRVShaderTranslator::DecodeTextureUnsignedBiased(spv::Id value, spv::Id conversion_bits,
+                                                           u32 component) {
+  spv::Id const_float_1 = builder_->makeFloatConstant(1.0f);
+  spv::Id const_float_2 = builder_->makeFloatConstant(2.0f);
+  spv::Id width_minus_1 =
+      builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, conversion_bits,
+                            builder_->makeUintConstant(kTextureConversionFieldBits * component),
+                            builder_->makeUintConstant(kTextureConversionFieldBits));
+  spv::Id half =
+      builder_->createUnaryOp(spv::OpConvertUToF, type_float,
+                              builder_->createBinOp(spv::OpShiftLeftLogical, type_uint,
+                                                    builder_->makeUintConstant(1), width_minus_1));
+  spv::Id stored = builder_->CreateNoContractionBinOp(
+      spv::OpFMul, type_float, value,
+      builder_->CreateNoContractionBinOp(
+          spv::OpFSub, type_float,
+          builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, half, const_float_2),
+          const_float_1));
+  spv::Id biased = builder_->CreateNoContractionBinOp(
+      spv::OpFDiv, type_float,
+      builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, stored, half),
+      builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, half, const_float_1));
+  // 1 bit.
+  spv::Id biased_bit = builder_->CreateNoContractionBinOp(
+      spv::OpFSub, type_float,
+      builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, value, const_float_2),
+      const_float_1);
+  return builder_->createTriOp(
+      spv::OpSelect, type_float,
+      builder_->createBinOp(spv::OpINotEqual, type_bool, width_minus_1, const_uint_0_), biased,
+      biased_bit);
+}
+
+spv::Id SPIRVShaderTranslator::ConvertTextureGamma(spv::Id value, spv::Id is_point_sampled) {
+  spv::Id stored = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, value,
+                                                      builder_->makeFloatConstant(255.0f));
+  spv::Id piece = builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, stored,
+                                                     builder_->makeFloatConstant(1.0f / 256.0f));
+  auto is_from = [&](f32 start) {
+    return builder_->createBinOp(spv::OpFOrdGreaterThanEqual, type_bool, piece,
+                                 builder_->makeFloatConstant(start));
+  };
+  auto select = [&](spv::Id condition, spv::Id if_true, spv::Id if_false) {
+    return builder_->createTriOp(spv::OpSelect, type_float, condition, if_true, if_false);
+  };
+  spv::Id is_from_64 = is_from(64.0f), is_from_96 = is_from(96.0f), is_from_192 = is_from(192.0f);
+  spv::Id scale = select(
+      is_from_96,
+      select(is_from_192, builder_->makeFloatConstant(2.0f), builder_->makeFloatConstant(1.0f)),
+      select(is_from_64, builder_->makeFloatConstant(0.5f), builder_->makeFloatConstant(0.25f)));
+  spv::Id offset = select(
+      is_from_96,
+      select(is_from_192, builder_->makeFloatConstant(-255.0f),
+             builder_->makeFloatConstant(-64.0f)),
+      select(is_from_64, builder_->makeFloatConstant(-16.0f), builder_->makeFloatConstant(0.0f)));
+  spv::Id linear = builder_->CreateNoContractionBinOp(
+      spv::OpFAdd, type_float,
+      builder_->CreateNoContractionBinOp(spv::OpFMul, type_float, stored, scale), offset);
+  linear = select(
+      is_point_sampled,
+      builder_->CreateUnaryBuiltinCall(
+          type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
+          builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, linear,
+                                             builder_->makeFloatConstant(0.5f + 1.0f / 256.0f))),
+      linear);
+  return builder_->CreateNoContractionBinOp(spv::OpFDiv, type_float, linear,
+                                            builder_->makeFloatConstant(255.0f));
+}
+
+void SPIRVShaderTranslator::ConvertTextureFixedPoint(spv::Id conversion_bits,
+                                                     spv::Id is_point_sampled,
+                                                     bool point_sampling_possible,
+                                                     u32 result_components, spv::Id (&result)[4]) {
   id_vector_temp_.clear();
   id_vector_temp_.insert(id_vector_temp_.cend(), result, result + 4);
-  spv::Id converted = builder_->createCompositeConstruct(type_float4, id_vector_temp_);
-  bool point_sampling_possible = instr.IsPointSamplingPossible(use_computed_lod);
-  spv::Id const_uint_1 = builder_->makeUintConstant(1);
-  spv::Id const_uint4_1 = builder_->smearScalar(spv::NoPrecision, const_uint_1, type_uint4);
-  // The 6 bit field of each component.
-  auto component_fields = [&](u32 shift, u32 mask) {
-    id_vector_temp_.clear();
-    for (u32 i = 0; i < 4; ++i) {
-      id_vector_temp_.push_back(
-          builder_->makeUintConstant(i * kTextureConversionFieldBits + shift));
-    }
-    return builder_->createBinOp(
-        spv::OpBitwiseAnd, type_uint4,
-        builder_->createBinOp(
-            spv::OpShiftRightLogical, type_uint4,
-            builder_->smearScalar(spv::NoPrecision, integer_scale_bits_packed, type_uint4),
-            builder_->makeCompositeConstant(type_uint4, id_vector_temp_)),
-        builder_->smearScalar(spv::NoPrecision, builder_->makeUintConstant(mask), type_uint4));
-  };
+  spv::Id unconverted = builder_->createCompositeConstruct(type_float4, id_vector_temp_);
   auto has_bits = [&](u32 mask) {
     return builder_->createBinOp(
         spv::OpINotEqual, type_bool,
-        builder_->createBinOp(spv::OpBitwiseAnd, type_uint, integer_scale_bits_packed,
+        builder_->createBinOp(spv::OpBitwiseAnd, type_uint, conversion_bits,
                               builder_->makeUintConstant(mask)),
         const_uint_0_);
   };
-  // Uniform early out for formats that aren't fixed-point.
+  auto smear_uint = [&](u32 value) {
+    return builder_->smearScalar(spv::NoPrecision, builder_->makeUintConstant(value), type_uint4);
+  };
+  auto smear_float = [&](f32 value) {
+    return builder_->smearScalar(spv::NoPrecision, builder_->makeFloatConstant(value), type_float4);
+  };
+  auto shift_left = [&](spv::Id value, u32 shift) {
+    return builder_->createBinOp(spv::OpShiftLeftLogical, type_uint4, value, smear_uint(shift));
+  };
+  auto bitcast_float = [&](spv::Id value) {
+    return builder_->createUnaryOp(spv::OpBitcast, type_float4, value);
+  };
+  auto round_even = [&](spv::Id value) {
+    return builder_->CreateUnaryBuiltinCall(type_float4, ext_inst_glsl_std_450_,
+                                            GLSLstd450RoundEven, value);
+  };
+  // Uniform, so branching.
   SPIRVBuilder::IfBuilder if_fixed(has_bits(kTextureConversionPointSampledBit - 1),
-                                   spv::SelectionControlMaskNone, *builder_);
-  spv::Id fixed_converted;
+                                   spv::SelectionControlDontFlattenMask, *builder_);
+  spv::Id converted;
   {
-    SPIRVBuilder::IfBuilder if_normalized(has_bits(kTextureConversionNormalizedBit),
-                                          spv::SelectionControlMaskNone, *builder_);
-    // As ConvertTextureNormalized.
-    spv::Id normalized = converted;
-    if (point_sampling_possible) {
-      SPIRVBuilder::IfBuilder if_any_width(has_bits(kTextureConversionComponentMask),
-                                           spv::SelectionControlMaskNone, *builder_);
-      spv::Id field = component_fields(0, 0x3F);
-      spv::Id pow2_width = builder_->createUnaryOp(
-          spv::OpConvertUToF, type_float4,
-          builder_->createBinOp(
-              spv::OpShiftLeftLogical, type_uint4,
-              builder_->smearScalar(spv::NoPrecision, builder_->makeUintConstant(2), type_uint4),
-              builder_->createBinOp(
-                  spv::OpBitwiseAnd, type_uint4, field,
-                  builder_->smearScalar(spv::NoPrecision, builder_->makeUintConstant(0xF),
-                                        type_uint4))));
-      // n from the host's n / (2^w - 1), then n * (2^w + 1) / 2^(2w) for unsigned components
-      // with a bit count, the fields from 1 to 15.
-      spv::Id texel = builder_->CreateUnaryBuiltinCall(
-          type_float4, ext_inst_glsl_std_450_, GLSLstd450RoundEven,
-          builder_->CreateNoContractionBinOp(
-              spv::OpFMul, type_float4, converted,
-              builder_->CreateNoContractionBinOp(spv::OpFSub, type_float4, pow2_width,
-                                                 const_float4_1)));
-      spv::Id expanded = builder_->createTriOp(
-          spv::OpSelect, type_float4,
-          builder_->createBinOp(
-              spv::OpULessThan, type_bool4,
-              builder_->createBinOp(spv::OpISub, type_uint4, field, const_uint4_1),
-              builder_->smearScalar(spv::NoPrecision, builder_->makeUintConstant(15), type_uint4)),
-          builder_->CreateNoContractionBinOp(
-              spv::OpFDiv, type_float4,
-              builder_->CreateNoContractionBinOp(
-                  spv::OpFMul, type_float4, texel,
-                  builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float4, pow2_width,
-                                                     const_float4_1)),
-              builder_->CreateNoContractionBinOp(spv::OpFMul, type_float4, pow2_width, pow2_width)),
-          converted);
-      if_any_width.MakeEndIf();
-      normalized = if_any_width.CreateMergePhi(expanded, converted);
+    id_vector_temp_.clear();
+    for (u32 i = 0; i < 4; ++i) {
+      id_vector_temp_.push_back(builder_->makeUintConstant(i * kTextureConversionFieldBits));
     }
-    spv::Id sign = component_fields(4, 0b11);
-    // Unsigned components rounded to 16 fractional bits.
-    spv::Id rounded = builder_->CreateNoContractionBinOp(
-        spv::OpVectorTimesScalar, type_float4,
-        builder_->CreateUnaryBuiltinCall(
-            type_float4, ext_inst_glsl_std_450_, GLSLstd450RoundEven,
-            builder_->CreateNoContractionBinOp(spv::OpVectorTimesScalar, type_float4, normalized,
-                                               builder_->makeFloatConstant(65536.0f))),
-        builder_->makeFloatConstant(1.0f / 65536.0f));
-    normalized = builder_->createTriOp(
-        spv::OpSelect, type_float4,
-        builder_->createBinOp(spv::OpIEqual, type_bool4, sign, const_uint4_0_), rounded,
-        normalized);
-    // Unsigned-biased components clamped to -1, filtered from the unclamped texels.
-    normalized = builder_->createTriOp(
-        spv::OpSelect, type_float4,
-        builder_->createBinOp(spv::OpIEqual, type_bool4, sign,
-                              builder_->smearScalar(spv::NoPrecision,
-                                                    builder_->makeUintConstant(std::to_underlying(
-                                                        xenos::TextureSign::kUnsignedBiased)),
-                                                    type_uint4)),
-        builder_->CreateBinBuiltinCall(
-            type_float4, ext_inst_glsl_std_450_, GLSLstd450FMax, normalized,
-            builder_->smearScalar(spv::NoPrecision, builder_->makeFloatConstant(-1.0f),
-                                  type_float4)),
-        normalized);
-    if_normalized.MakeBeginElse();
-    // As ConvertTextureInteger: 2^w - 1 for unsigned, 2^(w-1) - 1 for signed (sign 1) and
-    // unsigned-biased (sign 2).
-    spv::Id field = component_fields(0, 0x3F);
-    spv::Id scale_shift = builder_->createBinOp(
-        spv::OpIAdd, type_uint4,
-        builder_->createBinOp(
-            spv::OpBitwiseAnd, type_uint4, field,
-            builder_->smearScalar(spv::NoPrecision, builder_->makeUintConstant(0xF), type_uint4)),
-        const_uint4_1);
-    spv::Id scale_halved = builder_->createBinOp(
-        spv::OpULessThan, type_bool4,
-        builder_->createBinOp(
-            spv::OpISub, type_uint4,
-            builder_->createBinOp(
-                spv::OpShiftRightLogical, type_uint4, field,
-                builder_->smearScalar(spv::NoPrecision, builder_->makeUintConstant(4), type_uint4)),
-            const_uint4_1),
-        builder_->smearScalar(spv::NoPrecision, builder_->makeUintConstant(2), type_uint4));
-    scale_shift =
-        builder_->createBinOp(spv::OpISub, type_uint4, scale_shift,
-                              builder_->createTriOp(spv::OpSelect, type_uint4, scale_halved,
-                                                    const_uint4_1, const_uint4_0_));
-    spv::Id scale = builder_->createUnaryOp(
-        spv::OpConvertUToF, type_float4,
-        builder_->createBinOp(
-            spv::OpISub, type_uint4,
-            builder_->createBinOp(spv::OpShiftLeftLogical, type_uint4, const_uint4_1, scale_shift),
-            const_uint4_1));
-    // 1 bit unsigned-biased, -1 or 0 from 2u - 1, by 0.5 with an offset of -0.5.
-    spv::Id const_float4_half =
-        builder_->smearScalar(spv::NoPrecision, builder_->makeFloatConstant(0.5f), type_float4);
-    spv::Id scale_offset = builder_->CreateNoContractionBinOp(
-        spv::OpFSub, type_float4,
-        builder_->CreateBinBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450FMin, scale,
-                                       const_float4_half),
-        const_float4_half);
-    scale = builder_->CreateBinBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450FMax,
-                                           scale, const_float4_half);
-    spv::Id integer = builder_->CreateNoContractionBinOp(
-        spv::OpFAdd, type_float4,
-        builder_->CreateNoContractionBinOp(spv::OpFMul, type_float4, converted, scale),
-        scale_offset);
-    if (point_sampling_possible) {
-      // A single texel is an integer, which hosts may not decode exactly.
-      integer = builder_->createTriOp(
-          spv::OpSelect, type_float4,
-          builder_->smearScalar(spv::NoPrecision, has_bits(kTextureConversionPointSampledBit),
-                                type_bool4),
-          builder_->CreateUnaryBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450RoundEven,
-                                           integer),
-          integer);
+    spv::Id fields = builder_->createBinOp(
+        spv::OpBitwiseAnd, type_uint4,
+        builder_->createBinOp(spv::OpShiftRightLogical, type_uint4,
+                              builder_->smearScalar(spv::NoPrecision, conversion_bits, type_uint4),
+                              builder_->makeCompositeConstant(type_uint4, id_vector_temp_)),
+        smear_uint(kTextureConversionFieldMask));
+    // The bits of 1, for powers of 2 by adding to the exponent.
+    spv::Id const_uint4_bits_1 = smear_uint(0x3F800000);
+    SPIRVBuilder::IfBuilder if_fraction(has_bits(kTextureConversionFractionBit),
+                                        spv::SelectionControlDontFlattenMask, *builder_);
+    spv::Id fraction;
+    {
+      // As ConvertTextureFraction.
+      spv::Id min_field =
+          builder_->createBinOp(spv::OpShiftRightLogical, type_uint, conversion_bits,
+                                builder_->makeUintConstant(kTextureConversionMinFieldShift));
+      if (!point_sampling_possible) {
+        min_field = builder_->CreateBinBuiltinCall(
+            type_uint, ext_inst_glsl_std_450_, GLSLstd450UMax, min_field,
+            builder_->makeUintConstant(kTextureConversionFilteredMinField));
+      }
+      spv::Id fraction_fields = builder_->CreateBinBuiltinCall(
+          type_uint4, ext_inst_glsl_std_450_, GLSLstd450UMax, fields,
+          builder_->smearScalar(spv::NoPrecision, min_field, type_uint4));
+      spv::Id snapped = unconverted;
+      if (point_sampling_possible) {
+        SPIRVBuilder::IfBuilder if_snap(has_bits(kTextureConversionSnapBit),
+                                        spv::SelectionControlDontFlattenMask, *builder_);
+        spv::Id steps = builder_->CreateBinBuiltinCall(
+            type_float4, ext_inst_glsl_std_450_, GLSLstd450FMax,
+            builder_->CreateNoContractionBinOp(
+                spv::OpFSub, type_float4,
+                bitcast_float(builder_->createBinOp(spv::OpIAdd, type_uint4, const_uint4_bits_1,
+                                                    shift_left(fraction_fields, 23))),
+                const_float4_1),
+            const_float4_1);
+        snapped =
+            builder_->CreateNoContractionBinOp(spv::OpFDiv, type_float4,
+                                               round_even(builder_->CreateNoContractionBinOp(
+                                                   spv::OpFMul, type_float4, unconverted, steps)),
+                                               steps);
+        if_snap.MakeEndIf();
+        snapped = if_snap.CreateMergePhi(snapped, unconverted);
+      }
+      spv::Id exponents = shift_left(fraction_fields, 24);
+      spv::Id scale = bitcast_float(
+          builder_->createBinOp(spv::OpIAdd, type_uint4, const_uint4_bits_1, exponents));
+      spv::Id inverse_scale = bitcast_float(
+          builder_->createBinOp(spv::OpISub, type_uint4, const_uint4_bits_1, exponents));
+      fraction = builder_->CreateNoContractionBinOp(
+          spv::OpFMul, type_float4,
+          round_even(builder_->CreateNoContractionBinOp(spv::OpFMul, type_float4, snapped, scale)),
+          inverse_scale);
+      fraction = builder_->CreateBinBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450FMax,
+                                                fraction, smear_float(-1.0f));
     }
-    if_normalized.MakeEndIf();
-    fixed_converted = if_normalized.CreateMergePhi(normalized, integer);
+    if_fraction.MakeBeginElse();
+    spv::Id integer;
+    {
+      // As ConvertTextureInteger.
+      spv::Id scale = builder_->CreateNoContractionBinOp(
+          spv::OpFSub, type_float4,
+          bitcast_float(builder_->createBinOp(spv::OpIAdd, type_uint4, const_uint4_bits_1,
+                                              shift_left(fields, 23))),
+          const_float4_1);
+      spv::Id const_float4_half = smear_float(0.5f);
+      spv::Id offset = builder_->CreateNoContractionBinOp(
+          spv::OpFSub, type_float4,
+          builder_->CreateBinBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450FMin, scale,
+                                         const_float4_half),
+          const_float4_half);
+      scale = builder_->CreateBinBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450FMax,
+                                             scale, const_float4_half);
+      integer = builder_->CreateNoContractionBinOp(
+          spv::OpFAdd, type_float4,
+          builder_->CreateNoContractionBinOp(spv::OpFMul, type_float4, unconverted, scale), offset);
+      if (point_sampling_possible) {
+        // A single texel is an integer, which hosts may not decode exactly.
+        integer = builder_->createTriOp(
+            spv::OpSelect, type_float4,
+            builder_->smearScalar(spv::NoPrecision, is_point_sampled, type_bool4),
+            round_even(integer), integer);
+      }
+    }
+    if_fraction.MakeEndIf();
+    converted = if_fraction.CreateMergePhi(fraction, integer);
   }
   if_fixed.MakeEndIf();
-  converted = if_fixed.CreateMergePhi(fixed_converted, converted);
+  converted = if_fixed.CreateMergePhi(converted, unconverted);
   u32 components_remaining = result_components;
   u32 component_index;
   while (rex::bit_scan_forward(components_remaining, &component_index)) {

@@ -190,7 +190,6 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.resolution_scale_native_draws = render_target_cache_.IsDrawScaleNativePossible();
   options.register_gradient_aniso = xenos_settings.texture_register_gradient_aniso.Get();
   options.fetch_2d_as_3d = xenos_settings.texture_fetch_2d_as_3d.Get();
-  options.texture_fixed_guest_values = xenos_settings.texture_fixed_guest_values.Get();
   options.texture_point_snap = xenos_settings.texture_point_snap.Get();
   options.texture_tri_clamp = xenos_settings.texture_tri_clamp.Get();
   options.interlock_fixed_point_blend = xenos_settings.interlock_fixed_point_blend.Get();

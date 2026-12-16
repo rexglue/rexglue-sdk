@@ -460,14 +460,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     f32 tessellation_factor_range_min;
     f32 tessellation_factor_range_max;
 
-    /**
-     * Integer num_format on fixed-point textures, accessed as uint4[8] (std140). Each dword
-     * packs the scale that turns normalized host samples back into guest integer values,
-     * 5 bits per component: bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
-     * With SetTextureFixedGuestValues, the conversion of GetTextureFixedConversionBits. With
-     * SetTexturePointSnap, kTextureConversionPointSampledBit for a point sampled fetch constant.
-     */
-    alignas(16) u32 texture_integer_scale_bits[32];
+    /** GetTextureConversionBits of every texture fetch constant, as uint4[8] (std140). */
+    alignas(16) u32 texture_conversion_bits[32];
 
     /** PA_CL_GB_HORZ_CLIP_ADJ, PA_CL_GB_VERT_CLIP_ADJ, PA_CL_GB_HORZ_DISC_ADJ, VERT_DISC_ADJ. */
     alignas(16) f32 guard_band_adj[4];
@@ -733,16 +727,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void SetFetch2DAs3D(bool enabled) { fetch_2d_as_3d_ = enabled; }
   bool IsFetch2DAs3D() const { return fetch_2d_as_3d_; }
   /**
-   * Converts fixed-point texture fetches to the console's values with the conversion
-   * GetTextureFixedConversionBits packs in texture_integer_scale_bits, as ConvertTextureNormalized
-   * and ConvertTextureInteger in gpu/xenos/texture_fixed_conversion.h, and unsigned-biased
-   * components as DecodeTextureUnsignedBiased. Off, the system constant holds GetIntegerScaleBits.
-   */
-  void SetTextureFixedGuestValues(bool enabled) { texture_fixed_guest_values_ = enabled; }
-  bool IsTextureFixedGuestValues() const { return texture_fixed_guest_values_; }
-  /**
    * Fetches normalized 2D textures with point sampled fetch constants, by
-   * kTextureConversionPointSampledBit in texture_integer_scale_bits, at the center of the texel
+   * kTextureConversionPointSampledBit in texture_conversion_bits, at the center of the texel
    * their coordinates fall in rather than with kTextureCoordinateRoundingOffset. Only for fetch
    * instructions that may point sample.
    */
@@ -1483,15 +1469,23 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @param fetch_constant_word_4_signed Word 4 of the fetch constant as a signed integer ID.
    */
   /**
-   * Converts the fixed-point result components after the signs with
-   * SetTextureFixedGuestValues.
+   * Decodes an unsigned-biased component of a fetch, as DecodeTextureUnsignedBiased.
    *
-   * @param integer_scale_bits_packed The fetch constant's GetTextureFixedConversionBits.
+   * @param conversion_bits The fetch constant's GetTextureConversionBits.
+   */
+  spv::Id DecodeTextureUnsignedBiased(spv::Id value, spv::Id conversion_bits, u32 component);
+  /** Converts a component of a fetch, as gpu::ConvertTextureGamma. */
+  spv::Id ConvertTextureGamma(spv::Id value, spv::Id is_point_sampled);
+  /**
+   * Converts the result components of a fetch after the signs, as ConvertTextureFraction and
+   * ConvertTextureInteger.
+   *
+   * @param conversion_bits The fetch constant's GetTextureConversionBits.
    * @param result_components The components of result to replace.
    */
-  void ConvertTextureFixedGuestValues(const ParsedTextureFetchInstruction& instr,
-                                      bool use_computed_lod, spv::Id integer_scale_bits_packed,
-                                      u32 result_components, spv::Id (&result)[4]);
+  void ConvertTextureFixedPoint(spv::Id conversion_bits, spv::Id is_point_sampled,
+                                bool point_sampling_possible, u32 result_components,
+                                spv::Id (&result)[4]);
   spv::Id TextureFetchLOD(const ParsedTextureFetchInstruction& instr,
                           spv::Id fetch_constant_word_4_signed);
   /** Whether SetTextureTriClamp may change a fetch: a tfetch whose mip filter may be linear. */
@@ -1879,7 +1873,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTKeepMask,
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
-    kSystemConstantTextureIntegerScaleBits,
+    kSystemConstantTextureConversionBits,
     kSystemConstantGuardBandAdj,
     kSystemConstantColorFloat16Bits,
     kSystemConstantColorAlphaExpBias,
@@ -2028,7 +2022,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   /** Set by SetScaledTextureOffsets. */
   bool scaled_texture_offsets_ = true;
   /** Set by SetTextureFixedGuestValues. */
-  bool texture_fixed_guest_values_ = false;
   /** Set by SetTexturePointSnap. */
   bool texture_point_snap_ = false;
   /** Set by SetTextureTriClamp. */

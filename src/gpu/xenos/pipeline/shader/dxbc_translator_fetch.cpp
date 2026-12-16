@@ -1961,62 +1961,18 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         if (!(used_result_nonzero_components & (1 << i))) {
           continue;
         }
-        dxbc::Dest component_dest(dxbc::Dest::R(system_temp_result_, 1 << i));
-        dxbc::Src component_src(dxbc::Src::R(system_temp_result_).Select(i));
         a_.OpSwitch(dxbc::Src::R(signs_temp).Select(i));
         a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::TextureSign::kUnsignedBiased)));
-        if (options_.texture_fixed_guest_values) {
-          DecodeTextureUnsignedBiasedComponent(tfetch_index, i);
-        } else {
-          a_.OpMAd(component_dest, component_src, dxbc::Src::LF(2.0f), dxbc::Src::LF(-1.0f));
-        }
+        DecodeTextureUnsignedBiasedComponent(tfetch_index, i);
         a_.OpBreak();
         a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::TextureSign::kGamma)));
-        u32 gamma_temp = PushSystemTemp();
-        PWLGammaToLinear(a_, system_temp_result_, i, system_temp_result_, i, false, gamma_temp, 0,
-                         gamma_temp, 1);
-        PopSystemTemp();
+        ConvertTextureGammaComponent(tfetch_index, i,
+                                     instr.IsPointSamplingPossible(use_computed_lod));
         a_.OpBreak();
         a_.OpEndSwitch();
       }
-      // num_format is applied after signedness. A fixed-point format's host view returns
-      // normalized values, so for an integer num_format restore the guest integer range here.
-      // Ported from Xenia Canary d119505289 ("Texture integer scaling fetches").
-      if (options_.texture_fixed_guest_values) {
-        ConvertTextureFixedGuestValues(instr, tfetch_index, use_computed_lod,
-                                       used_result_nonzero_components);
-      } else {
-        u32 integer_scale_bits_temp = PushSystemTemp();
-        u32 integer_scale_temp = PushSystemTemp();
-        dxbc::Dest integer_scale_bits_dest(
-            dxbc::Dest::R(integer_scale_bits_temp, used_result_nonzero_components));
-        dxbc::Src integer_scale_bits_src(dxbc::Src::R(integer_scale_bits_temp));
-        dxbc::Dest integer_scale_dest(
-            dxbc::Dest::R(integer_scale_temp, used_result_nonzero_components));
-        dxbc::Src integer_scale_src(dxbc::Src::R(integer_scale_temp));
-        dxbc::Src integer_scale_bits_packed(LoadTextureIntegerScaleBits(tfetch_index));
-        // Uniform early out: zero means leave the sample alone.
-        if (options_.texture_point_snap) {
-          a_.OpAnd(dxbc::Dest::R(integer_scale_bits_temp, 0b0001), integer_scale_bits_packed,
-                   dxbc::Src::LU(kTextureConversionPointSampledBit - 1));
-          a_.OpIf(true, dxbc::Src::R(integer_scale_bits_temp, dxbc::Src::kXXXX));
-        } else {
-          a_.OpIf(true, integer_scale_bits_packed);
-        }
-        a_.OpUBFE(integer_scale_bits_dest, dxbc::Src::LU(5), dxbc::Src::LU(0, 5, 10, 15),
-                  integer_scale_bits_packed);
-        a_.OpAnd(integer_scale_dest, integer_scale_bits_src, dxbc::Src::LU(0xF));
-        a_.OpIAdd(integer_scale_dest, integer_scale_src, dxbc::Src::LU(1));
-        a_.OpUShR(integer_scale_bits_dest, integer_scale_bits_src, dxbc::Src::LU(4));
-        a_.OpIAdd(integer_scale_dest, integer_scale_src, -integer_scale_bits_src);
-        a_.OpIShL(integer_scale_dest, dxbc::Src::LU(1), integer_scale_src);
-        a_.OpIAdd(integer_scale_dest, integer_scale_src, dxbc::Src::LI(-1));
-        a_.OpUToF(integer_scale_dest, integer_scale_src);
-        a_.OpMul(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components),
-                 dxbc::Src::R(system_temp_result_), integer_scale_src);
-        a_.OpEndIf();
-        PopSystemTemp(2);
-      }
+      ConvertTextureFixedPoint(tfetch_index, instr.IsPointSamplingPossible(use_computed_lod),
+                               used_result_nonzero_components);
     }
     if (signs_temp != UINT32_MAX) {
       PopSystemTemp();
@@ -2034,9 +1990,17 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     a_.OpIMAd(dxbc::Dest::R(exp_adjust_temp, 0b0001),
               dxbc::Src::R(exp_adjust_temp, dxbc::Src::kXXXX),
               dxbc::Src::LI(static_cast<i32>(1) << 23), dxbc::Src::LF(1.0f));
+    // The swizzle's constant 1 isn't biased.
+    const u32 component_scale_temp = PushSystemTemp();
+    a_.OpAnd(dxbc::Dest::R(component_scale_temp, used_result_nonzero_components),
+             RequestTextureFetchConstantWord(tfetch_index, 3),
+             dxbc::Src::LU(1 << 3, 1 << 6, 1 << 9, 1 << 12));
+    a_.OpMovC(dxbc::Dest::R(component_scale_temp, used_result_nonzero_components),
+              dxbc::Src::R(component_scale_temp), dxbc::Src::LF(1.0f),
+              dxbc::Src::R(exp_adjust_temp, dxbc::Src::kXXXX));
     a_.OpMul(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components),
-             dxbc::Src::R(system_temp_result_), dxbc::Src::R(exp_adjust_temp, dxbc::Src::kXXXX));
-    PopSystemTemp();
+             dxbc::Src::R(system_temp_result_), dxbc::Src::R(component_scale_temp));
+    PopSystemTemp(2);
   }
 
   u32 used_result_zero_components = used_result_components & ~used_result_nonzero_components;
@@ -2046,10 +2010,10 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
   StoreResult(instr.result, dxbc::Src::R(system_temp_result_));
 }
 
-dxbc::Src DXBCShaderTranslator::LoadTextureIntegerScaleBits(u32 tfetch_index) {
-  MarkSystemConstantUsed(SystemConstants::Index::kTextureIntegerScaleBits);
+dxbc::Src DXBCShaderTranslator::LoadTextureConversionBits(u32 tfetch_index) {
+  MarkSystemConstantUsed(SystemConstants::Index::kTextureConversionBits);
   return GetSystemConstantSrc(
-      offsetof(SystemConstants, texture_integer_scale_bits) + sizeof(u32) * tfetch_index,
+      offsetof(SystemConstants, texture_conversion_bits) + sizeof(u32) * tfetch_index,
       dxbc::Src::kXXXX);
 }
 
@@ -2058,9 +2022,9 @@ void DXBCShaderTranslator::DecodeTextureUnsignedBiasedComponent(u32 tfetch_index
   dxbc::Src value_src(dxbc::Src::R(system_temp_result_).Select(component));
   const u32 half_temp = PushSystemTemp();
   dxbc::Src half_src(dxbc::Src::R(half_temp, dxbc::Src::kXXXX));
-  a_.OpUBFE(dxbc::Dest::R(half_temp, 0b0001), dxbc::Src::LU(4),
+  a_.OpUBFE(dxbc::Dest::R(half_temp, 0b0001), dxbc::Src::LU(kTextureConversionFieldBits),
             dxbc::Src::LU(kTextureConversionFieldBits * component),
-            LoadTextureIntegerScaleBits(tfetch_index));
+            LoadTextureConversionBits(tfetch_index));
   a_.OpIf(true, half_src);
   {
     a_.OpIShL(dxbc::Dest::R(half_temp, 0b0001), dxbc::Src::LU(1), half_src);
@@ -2072,17 +2036,50 @@ void DXBCShaderTranslator::DecodeTextureUnsignedBiasedComponent(u32 tfetch_index
     a_.OpDiv(value_dest, value_src, half_src);
   }
   a_.OpElse();
-  // No bit count or 1 bit.
+  // 1 bit.
   a_.OpMAd(value_dest, value_src, dxbc::Src::LF(2.0f), dxbc::Src::LF(-1.0f));
   a_.OpEndIf();
   PopSystemTemp();
 }
 
-void DXBCShaderTranslator::ConvertTextureFixedGuestValues(
-    const ParsedTextureFetchInstruction& instr, u32 tfetch_index, bool use_computed_lod,
-    u32 result_components) {
-  const bool point_sampling_possible = instr.IsPointSamplingPossible(use_computed_lod);
-  const dxbc::Src packed(LoadTextureIntegerScaleBits(tfetch_index));
+void DXBCShaderTranslator::ConvertTextureGammaComponent(u32 tfetch_index, u32 component,
+                                                        bool point_sampling_possible) {
+  dxbc::Dest value_dest(dxbc::Dest::R(system_temp_result_, 1 << component));
+  dxbc::Src value_src(dxbc::Src::R(system_temp_result_).Select(component));
+  const u32 piece_temp = PushSystemTemp();
+  dxbc::Src piece_src(dxbc::Src::R(piece_temp, dxbc::Src::kXXXX));
+  dxbc::Src scale_src(dxbc::Src::R(piece_temp, dxbc::Src::kYYYY));
+  dxbc::Src offset_src(dxbc::Src::R(piece_temp, dxbc::Src::kZZZZ));
+  dxbc::Src condition_src(dxbc::Src::R(piece_temp, dxbc::Src::kWWWW));
+  dxbc::Dest scale_offset_dest(dxbc::Dest::R(piece_temp, 0b0110));
+  dxbc::Dest condition_dest(dxbc::Dest::R(piece_temp, 0b1000));
+  a_.OpMul(value_dest, value_src, dxbc::Src::LF(255.0f));
+  a_.OpAdd(dxbc::Dest::R(piece_temp, 0b0001), value_src, dxbc::Src::LF(1.0f / 256.0f));
+  a_.OpGE(condition_dest, piece_src, dxbc::Src::LF(64.0f));
+  a_.OpMovC(scale_offset_dest, condition_src, dxbc::Src::LF(0.0f, 0.5f, -16.0f, 0.0f),
+            dxbc::Src::LF(0.0f, 0.25f, 0.0f, 0.0f));
+  a_.OpGE(condition_dest, piece_src, dxbc::Src::LF(96.0f));
+  a_.OpMovC(scale_offset_dest, condition_src, dxbc::Src::LF(0.0f, 1.0f, -64.0f, 0.0f),
+            dxbc::Src::R(piece_temp));
+  a_.OpGE(condition_dest, piece_src, dxbc::Src::LF(192.0f));
+  a_.OpMovC(scale_offset_dest, condition_src, dxbc::Src::LF(0.0f, 2.0f, -255.0f, 0.0f),
+            dxbc::Src::R(piece_temp));
+  a_.OpMAd(value_dest, value_src, scale_src, offset_src);
+  if (point_sampling_possible) {
+    a_.OpAnd(condition_dest, LoadTextureConversionBits(tfetch_index),
+             dxbc::Src::LU(kTextureConversionPointSampledBit));
+    a_.OpIf(true, condition_src);
+    a_.OpAdd(value_dest, value_src, dxbc::Src::LF(0.5f + 1.0f / 256.0f));
+    a_.OpRoundNI(value_dest, value_src);
+    a_.OpEndIf();
+  }
+  a_.OpDiv(value_dest, value_src, dxbc::Src::LF(255.0f));
+  PopSystemTemp();
+}
+
+void DXBCShaderTranslator::ConvertTextureFixedPoint(u32 tfetch_index, bool point_sampling_possible,
+                                                    u32 result_components) {
+  const dxbc::Src packed(LoadTextureConversionBits(tfetch_index));
   dxbc::Dest result_dest(dxbc::Dest::R(system_temp_result_, result_components));
   dxbc::Src result_src(dxbc::Src::R(system_temp_result_));
   const u32 field_temp = PushSystemTemp();
@@ -2091,75 +2088,54 @@ void DXBCShaderTranslator::ConvertTextureFixedGuestValues(
   const u32 scale_temp = PushSystemTemp();
   dxbc::Dest scale_dest(dxbc::Dest::R(scale_temp, result_components));
   dxbc::Src scale_src(dxbc::Src::R(scale_temp));
-  const u32 converted_temp = PushSystemTemp();
-  dxbc::Dest converted_dest(dxbc::Dest::R(converted_temp, result_components));
-  dxbc::Src converted_src(dxbc::Src::R(converted_temp));
-  const auto load_fields = [&](u32 shift, u32 width) {
-    a_.OpUBFE(field_dest, dxbc::Src::LU(width),
-              dxbc::Src::LU(shift, kTextureConversionFieldBits + shift,
-                            2 * kTextureConversionFieldBits + shift,
-                            3 * kTextureConversionFieldBits + shift),
-              packed);
-  };
+  // The bits of 1, for powers of 2 by adding to the exponent.
+  const dxbc::Src bits_1(dxbc::Src::LU(0x3F800000));
   const auto if_any_bits = [&](u32 mask) {
-    a_.OpAnd(dxbc::Dest::R(field_temp, 0b0001), packed, dxbc::Src::LU(mask));
-    a_.OpIf(true, dxbc::Src::R(field_temp, dxbc::Src::kXXXX));
+    a_.OpAnd(dxbc::Dest::R(scale_temp, 0b0001), packed, dxbc::Src::LU(mask));
+    a_.OpIf(true, dxbc::Src::R(scale_temp, dxbc::Src::kXXXX));
   };
 
-  // Uniform early out for formats that aren't fixed-point.
+  // Uniform, so branching.
   if_any_bits(kTextureConversionPointSampledBit - 1);
-  if_any_bits(kTextureConversionNormalizedBit);
+  a_.OpUBFE(field_dest, dxbc::Src::LU(kTextureConversionFieldBits),
+            dxbc::Src::LU(0, kTextureConversionFieldBits, 2 * kTextureConversionFieldBits,
+                          3 * kTextureConversionFieldBits),
+            packed);
+  if_any_bits(kTextureConversionFractionBit);
   {
-    // As ConvertTextureNormalized.
+    // As ConvertTextureFraction.
+    a_.OpUShR(dxbc::Dest::R(scale_temp, 0b0001), packed,
+              dxbc::Src::LU(kTextureConversionMinFieldShift));
+    if (!point_sampling_possible) {
+      a_.OpUMax(dxbc::Dest::R(scale_temp, 0b0001), dxbc::Src::R(scale_temp, dxbc::Src::kXXXX),
+                dxbc::Src::LU(kTextureConversionFilteredMinField));
+    }
+    a_.OpUMax(field_dest, field_src, dxbc::Src::R(scale_temp, dxbc::Src::kXXXX));
     if (point_sampling_possible) {
-      if_any_bits(kTextureConversionComponentMask);
-      load_fields(0, kTextureConversionFieldBits);
-      // n from the host's n / (2^w - 1), then n * (2^w + 1) / 2^(2w).
-      a_.OpAnd(scale_dest, field_src, dxbc::Src::LU(0xF));
-      a_.OpIShL(scale_dest, dxbc::Src::LU(2), scale_src);
-      a_.OpUToF(scale_dest, scale_src);
-      a_.OpAdd(converted_dest, scale_src, dxbc::Src::LF(-1.0f));
-      a_.OpMul(converted_dest, result_src, converted_src);
-      a_.OpRoundNE(converted_dest, converted_src);
-      const u32 expansion_temp = PushSystemTemp();
-      a_.OpAdd(dxbc::Dest::R(expansion_temp, result_components), scale_src, dxbc::Src::LF(1.0f));
-      a_.OpMul(converted_dest, converted_src, dxbc::Src::R(expansion_temp));
-      PopSystemTemp();
-      a_.OpMul(scale_dest, scale_src, scale_src);
-      a_.OpDiv(converted_dest, converted_src, scale_src);
-      // Only unsigned components with a bit count, the fields from 1 to 15.
-      a_.OpIAdd(field_dest, field_src, dxbc::Src::LI(-1));
-      a_.OpULT(field_dest, field_src, dxbc::Src::LU(15));
-      a_.OpMovC(result_dest, field_src, converted_src, result_src);
+      if_any_bits(kTextureConversionSnapBit);
+      a_.OpIShL(scale_dest, field_src, dxbc::Src::LU(23));
+      a_.OpIAdd(scale_dest, scale_src, bits_1);
+      a_.OpAdd(scale_dest, scale_src, dxbc::Src::LF(-1.0f));
+      a_.OpMax(scale_dest, scale_src, dxbc::Src::LF(1.0f));
+      a_.OpMul(result_dest, result_src, scale_src);
+      a_.OpRoundNE(result_dest, result_src);
+      a_.OpDiv(result_dest, result_src, scale_src);
       a_.OpEndIf();
     }
-    load_fields(4, 2);
-    // Unsigned components rounded to 16 fractional bits.
-    a_.OpMul(converted_dest, result_src, dxbc::Src::LF(65536.0f));
-    a_.OpRoundNE(converted_dest, converted_src);
-    a_.OpMul(converted_dest, converted_src, dxbc::Src::LF(1.0f / 65536.0f));
-    a_.OpMovC(result_dest, field_src, result_src, converted_src);
-    // Unsigned-biased components clamped to -1, filtered from the unclamped texels.
-    a_.OpIEq(field_dest, field_src,
-             dxbc::Src::LU(std::to_underlying(xenos::TextureSign::kUnsignedBiased)));
-    a_.OpMax(converted_dest, result_src, dxbc::Src::LF(-1.0f));
-    a_.OpMovC(result_dest, field_src, converted_src, result_src);
+    a_.OpIShL(field_dest, field_src, dxbc::Src::LU(24));
+    a_.OpIAdd(scale_dest, field_src, bits_1);
+    a_.OpMul(result_dest, result_src, scale_src);
+    a_.OpRoundNE(result_dest, result_src);
+    a_.OpIAdd(scale_dest, bits_1, -field_src);
+    a_.OpMul(result_dest, result_src, scale_src);
+    a_.OpMax(result_dest, result_src, dxbc::Src::LF(-1.0f));
   }
   a_.OpElse();
   {
-    // As ConvertTextureInteger: 2^w - 1 for unsigned, 2^(w-1) - 1 for signed (sign 1) and
-    // unsigned-biased (sign 2).
-    load_fields(0, 4);
-    a_.OpIAdd(scale_dest, field_src, dxbc::Src::LU(1));
-    load_fields(4, 2);
-    a_.OpIAdd(field_dest, field_src, dxbc::Src::LI(-1));
-    a_.OpULT(field_dest, field_src, dxbc::Src::LU(2));
-    // The comparison is -1 when true.
-    a_.OpIAdd(scale_dest, scale_src, field_src);
-    a_.OpIShL(scale_dest, dxbc::Src::LU(1), scale_src);
-    a_.OpIAdd(scale_dest, scale_src, dxbc::Src::LI(-1));
-    a_.OpUToF(scale_dest, scale_src);
-    // 1 bit unsigned-biased, -1 or 0 from 2u - 1, by 0.5 with an offset of -0.5.
+    // As ConvertTextureInteger.
+    a_.OpIShL(scale_dest, field_src, dxbc::Src::LU(23));
+    a_.OpIAdd(scale_dest, scale_src, bits_1);
+    a_.OpAdd(scale_dest, scale_src, dxbc::Src::LF(-1.0f));
     a_.OpMin(field_dest, scale_src, dxbc::Src::LF(0.5f));
     a_.OpAdd(field_dest, field_src, dxbc::Src::LF(-0.5f));
     a_.OpMax(scale_dest, scale_src, dxbc::Src::LF(0.5f));
@@ -2174,7 +2150,7 @@ void DXBCShaderTranslator::ConvertTextureFixedGuestValues(
   }
   a_.OpEndIf();
   a_.OpEndIf();
-  PopSystemTemp(3);
+  PopSystemTemp(2);
 }
 
 void DXBCShaderTranslator::TextureFetchLOD(const ParsedTextureFetchInstruction& instr,
@@ -2413,7 +2389,7 @@ void DXBCShaderTranslator::SnapTextureCoordinates(u32 tfetch_index, u32 coord_te
                            static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
     a_.OpEndIf();
   }
-  a_.OpAnd(dxbc::Dest::R(scratch_temp, 0b0001), LoadTextureIntegerScaleBits(tfetch_index),
+  a_.OpAnd(dxbc::Dest::R(scratch_temp, 0b0001), LoadTextureConversionBits(tfetch_index),
            dxbc::Src::LU(kTextureConversionPointSampledBit));
   a_.OpIf(true, dxbc::Src::R(scratch_temp, dxbc::Src::kXXXX));
   {

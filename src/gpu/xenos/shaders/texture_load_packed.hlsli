@@ -31,9 +31,9 @@ float XeUnpackField(uint field, uint bits) {
   if (!XePackedIsSigned()) {
     return float((field << unused_bits) >> unused_bits) / float((1u << bits) - 1u);
   }
-  // The lowest value is below -1 and is clamped. A single bit is 0 or -1.
+  // The lowest value is below -1 and is clamped. A single bit is 0 or -1 of 8 bits.
   float value = float(int(field << unused_bits) >> int(unused_bits));
-  return max(value / float(max((1u << (bits - 1u)) - 1u, 1u)), -1.0);
+  return max(value / (bits == 1u ? 127.0 : float((1u << (bits - 1u)) - 1u)), -1.0);
 }
 
 uint2 XeUnpackTexel(uint texel) {

@@ -821,10 +821,7 @@ bool VulkanTextureCache::IsScaledResolveSupportedForFormat(TextureKey key) const
 
 u32 VulkanTextureCache::GetHostFormatSwizzle(TextureKey key) const {
   u32 swizzle = GetHostFormatPair(key).swizzle;
-  if (fill_lacking_components_) {
-    swizzle = FillLackingComponents(key.format, swizzle);
-  }
-  return swizzle;
+  return FillLackingComponents(key.format, swizzle);
 }
 
 u32 VulkanTextureCache::GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const {
@@ -2256,8 +2253,6 @@ VulkanTextureCache::VulkanTextureCache(Key, const xenos::RegisterFile& register_
                    draw_resolution_scale_y),
       command_processor_(command_processor),
       guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {
-  SetFixedGuestValues(settings.texture_fixed_guest_values.Get());
-  SetPointSnap(settings.texture_point_snap.Get());
   SetGammaBeforeFilter(settings.texture_gamma_before_filter.Get());
 }
 
@@ -3060,7 +3055,7 @@ bool VulkanTextureCache::Initialize() {
     load_shader_code[i] =
         std::make_pair(shaders::kTextureLoad32FloatCS, sizeof(shaders::kTextureLoad32FloatCS));
   }
-  for (u32 i = kLoadShaderIndex1bppToR8; i <= kLoadShaderIndex1bppReversedToR8SNorm; ++i) {
+  for (u32 i = kLoadShaderIndex1bppToR8; i <= kLoadShaderIndex1bppReversedToR8; ++i) {
     load_shader_code[i] =
         std::make_pair(shaders::kTextureLoad1BPPCS, sizeof(shaders::kTextureLoad1BPPCS));
   }

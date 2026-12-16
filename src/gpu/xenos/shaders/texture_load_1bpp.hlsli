@@ -13,14 +13,13 @@
 
 // GetLoadBitConversion in pipeline/texture/cache.cpp.
 bool XeBitsAreReversed() { return (xe_texture_load_conversion & 1u) != 0u; }
-bool XeBitsAreSigned() { return (xe_texture_load_conversion & 2u) != 0u; }
 
 uint4 XeExpandBits(uint bits) {
   uint4 nibbles = (uint4(bits, bits >> 4u, bits >> 8u, bits >> 12u)) & 15u;
   // Bit 0 of a nibble to bit 0, bit 1 to bit 8, bit 2 to bit 16, bit 3 to bit 24.
   uint4 bytes = (nibbles | (nibbles << 7u) | (nibbles << 14u) | (nibbles << 21u)) & 0x01010101u;
-  // -1 and 1 as 8 bits.
-  return bytes * (XeBitsAreSigned() ? 0x81u : 0xFFu);
+  // 1, or -1 of 127 if signed.
+  return bytes * 0xFFu;
 }
 
 XE_TEXTURE_LOAD_MAIN {

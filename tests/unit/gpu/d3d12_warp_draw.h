@@ -57,7 +57,7 @@ struct WARPDraw {
   /** The float constants the shader uses, which must be from 0 without gaps. */
   std::array<Float4, 8> constants = {};
   rex::xenos::TextureFetch fetch = {};
-  /** GetTextureFixedConversionBits of the texture of every fetch, added to the WARPTexture's. */
+  /** GetTextureConversionBits of the texture of every fetch, added to the WARPTexture's. */
   rex::u32 texture_conversion_bits = 0;
   /** The signs of the texture of every fetch, 2 bits per component. */
   rex::u8 texture_swizzled_signs = 0;
@@ -308,7 +308,7 @@ class WARPDevice {
       std::memcpy(draw, &draws[i].constants, sizeof(draws[i].constants));
       std::memcpy(draw + kFetchOffset, &draws[i].fetch, sizeof(draws[i].fetch));
       std::ranges::fill(
-          system.texture_integer_scale_bits,
+          system.texture_conversion_bits,
           draws[i].texture_conversion_bits |
               (texture && texture->point_sampled ? rex::gpu::kTextureConversionPointSampledBit
                                                  : 0));

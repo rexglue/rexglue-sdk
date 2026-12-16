@@ -24,13 +24,24 @@ namespace rex::gpu {
  */
 constexpr f32 kTextureCoordinateRoundingOffset = 1.5f / 1024.0f;
 
-/** In the packed conversion, set for a fixed-point format fetched with a normalized num_format. */
-constexpr u32 kTextureConversionNormalizedBit = UINT32_C(1) << 24;
+/** In the packed conversion, set for a fixed-point format fetched with a fraction num_format. */
+constexpr u32 kTextureConversionFractionBit = UINT32_C(1) << 24;
+/**
+ * In the packed conversion, set for point sampled fractions of 4 to 6 bits, which hosts may decode
+ * as 8 bits and the console expands from the stored value.
+ */
+constexpr u32 kTextureConversionSnapBit = UINT32_C(1) << 25;
 /** In the packed conversion, set for a point sampled fetch constant. */
 constexpr u32 kTextureConversionPointSampledBit = UINT32_C(1) << 26;
 /** The fields of the 4 result components in the packed conversion, 6 bits each. */
 constexpr u32 kTextureConversionFieldBits = 6;
-constexpr u32 kTextureConversionComponentMask = (UINT32_C(1) << 24) - 1;
+constexpr u32 kTextureConversionFieldMask = (UINT32_C(1) << kTextureConversionFieldBits) - 1;
+/** The least field of every component in a fraction, in the highest 5 bits. */
+constexpr u32 kTextureConversionMinFieldShift = 27;
+/** The least field of a fraction that may be filtered. */
+constexpr u32 kTextureConversionFilteredMinField = 7;
+/** The least field that rounds no fraction of 10 to 16 bits. */
+constexpr u32 kTextureConversionExactMinField = 20;
 
 /** Whether the fetch constant samples a single texel: point filters and mips, no anisotropy. */
 constexpr bool IsTextureFetchPointSampled(const xenos::TextureFetch& fetch) {
@@ -43,58 +54,72 @@ constexpr bool IsTextureFetchPointSampled(const xenos::TextureFetch& fetch) {
 
 /**
  * Packs how the shader converts the host samples of a fixed-point texture to the console's values,
- * after the signs and before the exponent bias. Bits 0:23 hold a 6 bit field per result component:
- * bits 0:3 the bit count of its source component minus 1, bits 4:5 its xenos::TextureSign. The
- * source follows the guest swizzle, clamped to the last stored component as the host formats
- * expand them. Constant components and components over 16 bits have no field. Gamma components
- * have one only with a normalized num_format, with no bit count. Unsigned components of a
- * normalized num_format carry the bit count only when 4 to 6 bits and point sampled. Bit 24 is
- * set for a normalized num_format of a fixed-point format, and bit 26 for a point sampled fetch
- * constant of any format.
+ * after the signs and before the exponent bias, 0 in bits 0:25 for other formats. Bits 0:23 hold a
+ * field per result component:
+ * - For a fraction, half the fractional bits that the result is rounded to, at least the field in
+ *   the highest bits.
+ * - For an integer, the n of the 2^n - 1 that the normalized value is multiplied by.
+ * Both are the width minus 1 for unsigned-biased components.
  *
  * @param swizzled_signs Signs after the swizzle, 2 bits per component, from xenos::SwizzleSigns.
  */
-inline u32 GetTextureFixedConversionBits(const xenos::TextureFetch& fetch, u8 swizzled_signs) {
+inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzled_signs) {
   const bool point_sampled = IsTextureFetchPointSampled(fetch);
   u32 bits = point_sampled ? kTextureConversionPointSampledBit : 0;
   const xenos::FormatInfo& format_info = *xenos::FormatInfo::Get(fetch.format);
   if (!format_info.fixed) {
     return bits;
   }
-  if (!fetch.num_format) {
-    bits |= kTextureConversionNormalizedBit;
-  }
-  u32 last_stored_component = 0;
-  for (u32 i = 1; i < 4; ++i) {
-    if (format_info.component_bits[i]) {
-      last_stored_component = i;
-    }
-  }
+  u32 stored_components = 1;
+  bool has_4_bits = false, has_5_or_6_bits = false, has_over_8_bits = false;
   for (u32 i = 0; i < 4; ++i) {
-    u32 source_component = (fetch.swizzle >> (i * 3)) & 0b111;
+    const u32 width = format_info.component_bits[i];
+    if (width) {
+      stored_components = i + 1;
+    }
+    has_4_bits |= width == 4;
+    has_5_or_6_bits |= width == 5 || width == 6;
+    has_over_8_bits |= width == 10 || width == 11;
+  }
+  const bool fraction = !fetch.num_format;
+  for (u32 i = 0; i < 4; ++i) {
+    const u32 source_component = (fetch.swizzle >> (i * 3)) & 0b111;
+    u32 field;
     if (source_component >= xenos::REXGPU_SWIZZLE_0) {
-      continue;
-    }
-    source_component = std::min(source_component, last_stored_component);
-    const auto sign = static_cast<xenos::TextureSign>((swizzled_signs >> (i * 2)) & 0b11);
-    const u32 width = format_info.component_bits[source_component];
-    if (!width || width > 16) {
-      continue;
-    }
-    bool has_width = true;
-    if (sign == xenos::TextureSign::kGamma) {
-      if (fetch.num_format) {
-        continue;
+      // 0 and 1 stay.
+      field = fraction ? kTextureConversionExactMinField : 1;
+    } else {
+      const u32 width = format_info.component_bits[source_component % stored_components];
+      switch (static_cast<xenos::TextureSign>((swizzled_signs >> (i * 2)) & 0b11)) {
+        case xenos::TextureSign::kSigned:
+          // 1 and 4 bits are loaded as 8.
+          field = width == 1 || (fraction && width == 4) ? 7 : width - 1;
+          has_over_8_bits |= width == 16;
+          break;
+        case xenos::TextureSign::kUnsignedBiased:
+          field = width - 1;
+          has_over_8_bits |= width == 16;
+          break;
+        case xenos::TextureSign::kGamma:
+          field = 8;
+          break;
+        default:
+          field = !fraction || (point_sampled && (width == 5 || width == 6)) ? width
+                                                                             : std::max(width, 8u);
+          break;
       }
-      has_width = false;
-    } else if (!fetch.num_format && sign == xenos::TextureSign::kUnsigned) {
-      has_width = point_sampled && width >= 4 && width <= 6;
-    }
-    u32 field = static_cast<u32>(std::to_underlying(sign)) << 4;
-    if (has_width) {
-      field |= width - 1;
     }
     bits |= field << (i * kTextureConversionFieldBits);
+  }
+  if (fraction) {
+    bits |= kTextureConversionFractionBit;
+    if (point_sampled && (has_4_bits || has_5_or_6_bits)) {
+      bits |= kTextureConversionSnapBit;
+    }
+    const u32 min_field = has_over_8_bits                    ? kTextureConversionExactMinField
+                          : has_5_or_6_bits && point_sampled ? 0
+                                                             : kTextureConversionFilteredMinField;
+    bits |= min_field << kTextureConversionMinFieldShift;
   }
   return bits;
 }
@@ -105,9 +130,8 @@ inline f32 RoundTextureConversionEven(f32 value) {
 }
 
 /**
- * An unsigned-biased component as signed offset binary, (n - 2^(w-1)) / (2^(w-1) - 1) for the
- * stored value n of w bits, from the host's unsigned n / (2^w - 1). With no bit count or 1 bit,
- * 2u - 1.
+ * An unsigned-biased component, (n - 2^(w-1)) / (2^(w-1) - 1) for the stored value n of w bits,
+ * from the host's unsigned n / (2^w - 1). 2u - 1 for 1 bit.
  */
 inline f32 DecodeTextureUnsignedBiased(f32 unsigned_value, u32 width_minus_1) {
   if (!width_minus_1) {
@@ -121,54 +145,51 @@ inline f32 DecodeTextureUnsignedBiased(f32 unsigned_value, u32 width_minus_1) {
 }
 
 /**
- * A point sampled unsigned component of w bits as the console expands it, n * (2^w + 1) / 2^(2w),
- * repeating its bits twice, from the host's n / (2^w - 1).
+ * A gamma component that the host filtered as it is stored, as the console converts 8 bits: to
+ * 255ths, whole ones for a single texel.
  */
-inline f32 ExpandTexturePointSampledUnsigned(f32 unsigned_value, u32 width_minus_1) {
-  const f32 pow2_width = static_cast<f32>(UINT32_C(2) << width_minus_1);
-  const f32 texel = RoundTextureConversionEven(unsigned_value * (pow2_width - 1.0f));
-  return texel * (pow2_width + 1.0f) / (pow2_width * pow2_width);
-}
-
-/** An unsigned normalized result rounded to 16 fractional bits. */
-inline f32 RoundTextureUnsignedToQ16(f32 value) {
-  return RoundTextureConversionEven(value * 65536.0f) * (1.0f / 65536.0f);
+inline f32 ConvertTextureGamma(f32 value, bool point_sampled) {
+  const f32 stored = value * 255.0f;
+  // Hosts may not decode the first value of a piece exactly, and the pieces do not meet at 192.
+  const f32 piece = stored + 1.0f / 256.0f;
+  const f32 scale =
+      piece >= 96.0f ? (piece >= 192.0f ? 2.0f : 1.0f) : (piece >= 64.0f ? 0.5f : 0.25f);
+  const f32 offset =
+      piece >= 96.0f ? (piece >= 192.0f ? -255.0f : -64.0f) : (piece >= 64.0f ? -16.0f : 0.0f);
+  f32 linear = stored * scale + offset;
+  if (point_sampled) {
+    linear = std::floor(linear + (0.5f + 1.0f / 256.0f));
+  }
+  return linear / 255.0f;
 }
 
 /**
- * The normalized num_format conversion of a component with its packed field: point sampled 4 to 6
- * bit unsigned components expanded, unsigned ones rounded to 16 fractional bits, and
- * unsigned-biased ones clamped to -1.
+ * The fraction of a component with its field, rounded and clamped to -1.
  *
- * @param point_sampling_possible Whether the fetch instruction may sample a single texel.
+ * @param snap Whether the fetch instruction may sample a single texel and
+ *     kTextureConversionSnapBit is set, for a multiple of 1 / (2^field - 1).
+ * @param min_field The least field, at least kTextureConversionFilteredMinField where the fetch
+ *     instruction can't sample a single texel.
  */
-inline f32 ConvertTextureNormalized(f32 value, u32 field, bool point_sampling_possible) {
-  const u32 sign = field >> 4;
-  if (point_sampling_possible && field - 1 < 15) {
-    value = ExpandTexturePointSampledUnsigned(value, field & 0xF);
+inline f32 ConvertTextureFraction(f32 value, u32 field, u32 min_field, bool snap) {
+  field = std::max(field, min_field);
+  if (snap) {
+    const f32 steps = std::max(std::ldexp(1.0f, static_cast<int>(field)) - 1.0f, 1.0f);
+    value = RoundTextureConversionEven(value * steps) / steps;
   }
-  if (sign == std::to_underlying(xenos::TextureSign::kUnsigned)) {
-    value = RoundTextureUnsignedToQ16(value);
-  } else if (sign == std::to_underlying(xenos::TextureSign::kUnsignedBiased)) {
-    value = std::max(value, -1.0f);
-  }
-  return value;
+  const f32 scale = std::ldexp(1.0f, static_cast<int>(2 * field));
+  return std::max(RoundTextureConversionEven(value * scale) / scale, -1.0f);
 }
 
 /**
- * The integer num_format conversion of a component with its packed field: scaled by 2^w - 1 when
- * unsigned and 2^(w-1) - 1 when signed or unsigned-biased, 1 bit unsigned-biased by 0.5 and offset
- * by -0.5, then rounded when point sampled.
+ * The integer of a component with its field: scaled by 2^field - 1, or 0.5 with an offset of -0.5
+ * for 1 bit unsigned-biased, then rounded when point sampled.
  *
  * @param point_sampled Whether the fetch instruction may and the fetch constant does sample a
  *     single texel.
  */
 inline f32 ConvertTextureInteger(f32 value, u32 field, bool point_sampled) {
-  u32 shift = (field & 0xF) + 1;
-  if ((field >> 4) - 1 < 2) {
-    --shift;
-  }
-  f32 scale = static_cast<f32>((UINT32_C(1) << shift) - 1);
+  f32 scale = std::ldexp(1.0f, static_cast<int>(field)) - 1.0f;
   const f32 offset = std::min(scale, 0.5f) - 0.5f;
   scale = std::max(scale, 0.5f);
   const f32 scaled = value * scale;

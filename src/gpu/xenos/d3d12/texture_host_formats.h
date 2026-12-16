@@ -67,12 +67,12 @@ using enum TextureCache::LoadShaderIndex;
 /** Host formats by xenos::TextureFormat. */
 inline constexpr D3D12TextureHostFormat kHostFormats[64] = {
     // k_1_REVERSE
-    {DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM, kLoadShaderIndex1bppReversedToR8,
-     DXGI_FORMAT_R8_SNORM, kLoadShaderIndex1bppReversedToR8SNorm, false, DXGI_FORMAT_UNKNOWN,
+    {DXGI_FORMAT_R8_TYPELESS, DXGI_FORMAT_R8_UNORM, kLoadShaderIndex1bppReversedToR8,
+     DXGI_FORMAT_R8_SNORM, kLoadShaderIndexUnknown, false, DXGI_FORMAT_UNKNOWN,
      kLoadShaderIndexUnknown, xenos::REXGPU_SWIZZLE_RRRR},
     // k_1
-    {DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM, kLoadShaderIndex1bppToR8, DXGI_FORMAT_R8_SNORM,
-     kLoadShaderIndex1bppToR8SNorm, false, DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown,
+    {DXGI_FORMAT_R8_TYPELESS, DXGI_FORMAT_R8_UNORM, kLoadShaderIndex1bppToR8, DXGI_FORMAT_R8_SNORM,
+     kLoadShaderIndexUnknown, false, DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown,
      xenos::REXGPU_SWIZZLE_RRRR},
     // k_8
     {DXGI_FORMAT_R8_TYPELESS, DXGI_FORMAT_R8_UNORM, kLoadShaderIndex8bpb, DXGI_FORMAT_R8_SNORM,

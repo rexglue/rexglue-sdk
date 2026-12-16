@@ -50,12 +50,14 @@ static_assert(VK_FORMAT_UNDEFINED == static_cast<VkFormat>(0),
 inline constexpr VulkanTextureHostFormatPair kBestHostFormats[64] = {
     // k_1_REVERSE
     {{kLoadShaderIndex1bppReversedToR8, VK_FORMAT_R8_UNORM},
-     {kLoadShaderIndex1bppReversedToR8SNorm, VK_FORMAT_R8_SNORM},
-     xenos::REXGPU_SWIZZLE_RRRR},
+     {kLoadShaderIndex1bppReversedToR8, VK_FORMAT_R8_SNORM},
+     xenos::REXGPU_SWIZZLE_RRRR,
+     true},
     // k_1
     {{kLoadShaderIndex1bppToR8, VK_FORMAT_R8_UNORM},
-     {kLoadShaderIndex1bppToR8SNorm, VK_FORMAT_R8_SNORM},
-     xenos::REXGPU_SWIZZLE_RRRR},
+     {kLoadShaderIndex1bppToR8, VK_FORMAT_R8_SNORM},
+     xenos::REXGPU_SWIZZLE_RRRR,
+     true},
     // k_8
     {{kLoadShaderIndex8bpb, VK_FORMAT_R8_UNORM},
      {kLoadShaderIndex8bpb, VK_FORMAT_R8_SNORM},

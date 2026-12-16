@@ -476,7 +476,6 @@ class VulkanPipelineCache {
   bool interlock_zpd_counter_;
   bool host_render_target_exact_unorm_;
   bool fetch_2d_as_3d_;
-  bool texture_fixed_guest_values_;
   bool texture_point_snap_;
   bool texture_tri_clamp_;
   bool scaled_texture_offsets_;
