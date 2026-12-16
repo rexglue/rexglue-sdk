@@ -68,6 +68,8 @@ struct WARPDraw {
   rex::f32 color_alpha_exp_bias = 1.0f;
   /** SystemConstants::color_float16_bits. */
   rex::u32 color_float16_bits = 0;
+  /** SystemConstants::alpha_to_mask. */
+  rex::u32 alpha_to_mask = 0;
   /** VGT_INDX_OFFSET for a translated vertex shader. */
   rex::u32 vertex_index_offset = 0;
   /** User clip plane 0 for one. */
@@ -123,6 +125,13 @@ struct WARPEDRAM {
   rex::u64 GetSamples(rex::u32 slot) const {
     return rex::gpu::d3d12::ZpdCounterBuffer::GetResult(query_readback.data(), slot);
   }
+};
+
+/** The multisampled target of draws without ROV, resolved to the average of the samples. */
+struct WARPMultisample {
+  rex::u32 samples = 4;
+  /** The samples the pipeline draws. */
+  rex::u32 mask = UINT32_MAX;
 };
 
 /** A compute dispatch with a buffer written and optionally a texture or a buffer read. */
@@ -219,6 +228,7 @@ class WARPDevice {
    * @param vertex_shader Of a triangle covering the target, if the pixel shader has interpolators.
    * @param edram For a translation with ROV, drawing 1 by 1 pixels unless it is shared.
    * @param blend Of a translation without ROV, with the target cleared to -12345.
+   * @param multisample Of a translation without ROV.
    * @return oC0 of the pixels of every draw, by draw, then Y, then X.
    */
   std::vector<std::vector<Float4>> Run(std::span<const rex::u8> pixel_shader,
@@ -227,16 +237,18 @@ class WARPDevice {
                                        rex::u32 height, const WARPTexture* texture = nullptr,
                                        std::span<const rex::u8> vertex_shader = {},
                                        WARPEDRAM* edram = nullptr,
-                                       const D3D12_RENDER_TARGET_BLEND_DESC* blend = nullptr) {
+                                       const D3D12_RENDER_TARGET_BLEND_DESC* blend = nullptr,
+                                       const WARPMultisample* multisample = nullptr) {
     using SystemConstants = rex::gpu::DXBCShaderTranslator::SystemConstants;
     using rex::u32;
     REQUIRE(width <= 16);
     REQUIRE((!edram || edram->shared ||
              (width == 1 && height == 1 && edram->dwords.size() == draws.size())));
     REQUIRE((!edram || edram->queries.empty() || edram->queries.size() == draws.size()));
+    REQUIRE((!edram || !multisample));
 
-    ComPtr<ID3D12PipelineState> pipeline =
-        CreatePipeline(pixel_shader, vertex_shader, edram ? edram->host_samples : 0, blend);
+    ComPtr<ID3D12PipelineState> pipeline = CreatePipeline(
+        pixel_shader, vertex_shader, edram ? edram->host_samples : 0, blend, multisample);
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     REQUIRE(SUCCEEDED(
@@ -285,6 +297,11 @@ class WARPDevice {
                         u32{draws[i].texture_swizzled_signs} * 0x01010101);
       system.color_unorm_max[0] = draws[i].color_unorm_max;
       system.color_float16_bits = draws[i].color_float16_bits;
+      system.alpha_to_mask = draws[i].alpha_to_mask;
+      if (multisample) {
+        system.sample_count_log2[0] = multisample->samples >= 4;
+        system.sample_count_log2[1] = multisample->samples >= 2;
+      }
       system.color_exp_bias[0] = draws[i].color_exp_bias;
       system.color_alpha_exp_bias[0] = draws[i].color_alpha_exp_bias;
       system.vertex_index_offset = draws[i].vertex_index_offset;
@@ -372,7 +389,15 @@ class WARPDevice {
         CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, false);
     const D3D12_CPU_DESCRIPTOR_HANDLE target_view =
         target_views->GetCPUDescriptorHandleForHeapStart();
-    device_->CreateRenderTargetView(target.Get(), nullptr, target_view);
+    ComPtr<ID3D12Resource> multisample_target;
+    if (multisample) {
+      target_desc.SampleDesc.Count = multisample->samples;
+      multisample_target =
+          CreateResource(target_desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      target_desc.SampleDesc.Count = 1;
+    }
+    device_->CreateRenderTargetView(multisample ? multisample_target.Get() : target.Get(), nullptr,
+                                    target_view);
     const u32 slice_size = std::max(u32{D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT},
                                     AlignUp(u32{D3D12_TEXTURE_DATA_PITCH_ALIGNMENT} * height,
                                             D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT));
@@ -420,8 +445,17 @@ class WARPDevice {
         transition_query_counters(D3D12_RESOURCE_STATE_COPY_SOURCE);
         query_counters.CopyToReadback(query->slot, query_readback.Get(), copy_buffer);
       }
-      Transition(list.Get(), target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
-                 D3D12_RESOURCE_STATE_COPY_SOURCE);
+      D3D12_RESOURCE_STATES target_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+      if (multisample) {
+        Transition(list.Get(), multisample_target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                   D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+        Transition(list.Get(), target.Get(), target_state, D3D12_RESOURCE_STATE_RESOLVE_DEST);
+        target_state = D3D12_RESOURCE_STATE_RESOLVE_DEST;
+        list->ResolveSubresource(target.Get(), 0, multisample_target.Get(), 0, target_desc.Format);
+        Transition(list.Get(), multisample_target.Get(), D3D12_RESOURCE_STATE_RESOLVE_SOURCE,
+                   D3D12_RESOURCE_STATE_RENDER_TARGET);
+      }
+      Transition(list.Get(), target.Get(), target_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
       D3D12_TEXTURE_COPY_LOCATION from = {};
       from.pResource = target.Get();
       from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -838,7 +872,8 @@ class WARPDevice {
   ComPtr<ID3D12PipelineState> CreatePipeline(std::span<const rex::u8> pixel_shader,
                                              std::span<const rex::u8> vertex_shader,
                                              rex::u32 rov_samples,
-                                             const D3D12_RENDER_TARGET_BLEND_DESC* blend) {
+                                             const D3D12_RENDER_TARGET_BLEND_DESC* blend,
+                                             const WARPMultisample* multisample) {
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/fullscreen_cw_vs.h"
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
     desc.pRootSignature = root_signature_.Get();
@@ -862,6 +897,10 @@ class WARPDevice {
       desc.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
     }
     desc.SampleDesc.Count = 1;
+    if (multisample) {
+      desc.SampleMask = multisample->mask;
+      desc.SampleDesc.Count = multisample->samples;
+    }
     ComPtr<ID3D12PipelineState> pipeline;
     REQUIRE(SUCCEEDED(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline))));
     return pipeline;

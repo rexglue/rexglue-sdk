@@ -1636,6 +1636,40 @@ REX_TEST_CASE("DXBC host render targets remap the 16-bit fixed color and alpha s
   }
 }
 
+REX_TEST_CASE("DXBC alpha to mask covers the host samples in the order of the guest ones",
+              "[gpu][shader][alpha_to_mask][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  XenosOwner settings;
+  rex::test::PreparedDXBC prepared(
+      corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}),
+      rex::xenos::ShaderType::kPixel, false, settings,
+      rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+      [](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+        modification.pixel.interpolator_mask = 0;
+      });
+  REQUIRE(prepared.Translate());
+  REQUIRE(prepared.IsValid());
+  // With offset 0, the threshold of guest sample n of 4 is (n + 1) / 4.
+  constexpr f32 kAlphas[] = {0.2f, 0.3f, 0.6f, 0.8f, 1.0f};
+  std::vector<WARPDraw> draws(std::size(kAlphas));
+  for (size_t i = 0; i < draws.size(); ++i) {
+    draws[i].constants[0] = {1.0f, 1.0f, 1.0f, kAlphas[i]};
+    draws[i].alpha_to_mask = 1 << 8;
+  }
+  // Guest sample 1 is at the bottom left and 2 at the top right, the other way around in D3D.
+  constexpr u32 kHostSamples[] = {0, 2, 1, 3};
+  for (u32 guest_sample = 0; guest_sample < 4; ++guest_sample) {
+    const rex::test::WARPMultisample multisample = {4, u32{1} << kHostSamples[guest_sample]};
+    const auto results = device.Run(prepared.Bytes(), prepared.Shader(), draws, 1, 1, nullptr, {},
+                                    nullptr, nullptr, &multisample);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      CAPTURE(guest_sample, kAlphas[i], results[i][0][0]);
+      CHECK((results[i][0][0] != -12345.0f) ==
+            (kAlphas[i] >= static_cast<f32>(guest_sample + 1) / 4.0f));
+    }
+  }
+}
+
 REX_TEST_CASE("DXBC host render targets take the float16 bits of the color only where selected",
               "[gpu][shader][float16_render_target_bits][dxbc][warp]") {
   REQUIRE_WARP(device);
