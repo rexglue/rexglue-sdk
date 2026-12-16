@@ -151,7 +151,6 @@ CommandProcessor::CommandProcessor(XenosGraphicsDriverBase* graphics_system, con
 CommandProcessor::~CommandProcessor() = default;
 
 bool CommandProcessor::Initialize() {
-  SetScalarBFromZWith3SrcVector(GetXenosSettings().scalar_b_from_z_with_3src_vector.Get());
   alu::Precision alu_precision;
   alu_precision.exact_scalar_estimates = GetXenosSettings().alu_exact_scalar_estimates.Get();
   alu_precision.round_toward_zero = GetXenosSettings().alu_round_toward_zero.Get();

@@ -2086,18 +2086,6 @@ u32 ParsedTextureFetchInstruction::GetNonZeroResultComponents() const {
 }
 
 namespace {
-std::atomic<bool> scalar_b_from_z_with_3src_vector{false};
-}  // namespace
-
-void SetScalarBFromZWith3SrcVector(bool enabled) {
-  scalar_b_from_z_with_3src_vector.store(enabled, std::memory_order_relaxed);
-}
-
-bool IsScalarBFromZWith3SrcVector() {
-  return scalar_b_from_z_with_3src_vector.load(std::memory_order_relaxed);
-}
-
-namespace {
 std::atomic<u32> alu_precision_bits{0};
 }  // namespace
 
@@ -2334,10 +2322,9 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
   instr.scalar_operand_count = scalar_opcode_info.operand_count;
   if (instr.scalar_operand_count) {
     if (instr.scalar_operand_count == 1) {
-      ParseAluInstructionOperand(
-          op, 3, scalar_opcode_info.single_operand_is_two_component ? 2 : 1,
-          instr.scalar_operands[0],
-          GetScalarOperandBSwizzleSlot(instr.vector_operand_count, IsScalarBFromZWith3SrcVector()));
+      ParseAluInstructionOperand(op, 3, scalar_opcode_info.single_operand_is_two_component ? 2 : 1,
+                                 instr.scalar_operands[0],
+                                 GetScalarOperandBSwizzleSlot(instr.vector_operand_count));
     } else {
       bool src3_negate = op.IsSrcNegated(3);
       u32 src3_swizzle = op.GetSrcSwizzle(3);

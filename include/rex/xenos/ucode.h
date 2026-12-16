@@ -748,8 +748,7 @@ enum AluOpChangedState : u8 {
  * - All temporary registers are vec4s.
  * - Most scalar operations read components a (W) and b (X) of the source register or of the float
  *   constant passed as the third operand of the co issued ALU instruction. When the vector
- *   operation also reads the third operand, b may be Z instead, see
- *   gpu.xenos.scalar_b_from_z_with_3src_vector.
+ *   operation also reads the third operand, b is Z instead.
  * - mulsc, addsc and subsc take a float constant as the left operand and a temporary register as
  *   the right operand. The two variants of each opcode are the same instruction, with 1 bit of the
  *   register index stored in the opcode field.

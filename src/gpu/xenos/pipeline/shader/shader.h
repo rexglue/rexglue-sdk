@@ -534,20 +534,12 @@ void ParseAluInstruction(const xenos::ucode::AluInstruction& op, xenos::ShaderTy
 
 /**
  * Returns the source 3 swizzle slot of `b`, the second component of a one operand, two component
- * scalar operation. `a` is always W. `b` is X, or Z when b_from_z_with_3src_vector is set and the
- * co-issued vector operation reads three sources, so source 3 is shared.
+ * scalar operation. `a` is always W. `b` is X, or Z when the co-issued vector operation reads
+ * three sources, so source 3 is shared.
  */
-constexpr u32 GetScalarOperandBSwizzleSlot(u32 vector_operand_count,
-                                           bool b_from_z_with_3src_vector) {
-  return b_from_z_with_3src_vector && vector_operand_count == 3 ? 2 : 0;
+constexpr u32 GetScalarOperandBSwizzleSlot(u32 vector_operand_count) {
+  return vector_operand_count == 3 ? 2 : 0;
 }
-
-/**
- * Process wide value of the gpu.xenos.scalar_b_from_z_with_3src_vector setting, read by the ucode
- * parser and the shader interpreter. Off by default.
- */
-REX_GPU_XENOS_API void SetScalarBFromZWith3SrcVector(bool enabled);
-REX_GPU_XENOS_API bool IsScalarBFromZWith3SrcVector();
 
 /**
  * Process wide shader ALU precision from the gpu.xenos.alu_* settings, read by the shader

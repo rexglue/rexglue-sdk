@@ -370,10 +370,6 @@ class XenosSettings : public SettingOwner {
       "the render target in the shader as the console does, instead of leaving the rounding "
       "to the host",
       kRequiresRestart);
-  REX_SETTING(bool, scalar_b_from_z_with_3src_vector, false,
-              "Read the second component of a two component scalar operation from the Z swizzle "
-              "instead of X when the co-issued vector operation reads three sources",
-              kRequiresRestart);
   REX_SETTING(bool, alu_exact_scalar_estimates, false,
               "Compute RCP, RSQ, SQRT, EXP, LOG, SIN and COS in vertex shaders as the console's "
               "estimate instead of the host result rounded to 21 mantissa bits",

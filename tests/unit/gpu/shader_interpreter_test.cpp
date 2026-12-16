@@ -106,20 +106,6 @@ u32 ScalarBits(rex::xenos::ucode::AluScalarOpcode opcode, f32 operand) {
   return std::bit_cast<u32>(RunScalarOnTemp(opcode, operand));
 }
 
-/** Sets the process wide scalar `b` swizzle choice and restores it on destruction. */
-class ScopedScalarBFromZ {
- public:
-  explicit ScopedScalarBFromZ(bool enabled) : previous_(rex::gpu::IsScalarBFromZWith3SrcVector()) {
-    rex::gpu::SetScalarBFromZWith3SrcVector(enabled);
-  }
-  ~ScopedScalarBFromZ() { rex::gpu::SetScalarBFromZWith3SrcVector(previous_); }
-  ScopedScalarBFromZ(const ScopedScalarBFromZ&) = delete;
-  ScopedScalarBFromZ& operator=(const ScopedScalarBFromZ&) = delete;
-
- private:
-  bool previous_;
-};
-
 /**
  * One ALU instruction: the vector operation on r0, r0, r0 writes r2.x, and the scalar operation on
  * source 3, r0 with no swizzle, writes r1.x.
@@ -571,35 +557,20 @@ REX_TEST_CASE("A vertex fetch past the end of physical memory wraps to its start
                                       static_cast<f32>(wrapped >> 16)});
 }
 
-REX_TEST_CASE("The scalar b component is X unless the setting picks Z for three source vector ops",
+REX_TEST_CASE("The scalar b component is Z beside a three source vector op and X otherwise",
               "[gpu][shader]") {
   using rex::gpu::GetScalarOperandBSwizzleSlot;
-  STATIC_CHECK(GetScalarOperandBSwizzleSlot(3, false) == 0);
-  STATIC_CHECK(GetScalarOperandBSwizzleSlot(3, true) == 2);
+  STATIC_CHECK(GetScalarOperandBSwizzleSlot(3) == 2);
   for (rex::u32 count : {0u, 1u, 2u}) {
-    CHECK(GetScalarOperandBSwizzleSlot(count, true) == 0);
-    CHECK(GetScalarOperandBSwizzleSlot(count, false) == 0);
+    CHECK(GetScalarOperandBSwizzleSlot(count) == 0);
   }
 }
 
-REX_TEST_CASE("A two component scalar op co-issued with mad reads r0.wx by default",
-              "[gpu][shader][interpreter]") {
-  using rex::xenos::ucode::AluScalarOpcode;
-  using rex::xenos::ucode::AluVectorOpcode;
-  ScopedScalarBFromZ scoped(false);
-  CHECK(RunCoIssuedScalar(AluVectorOpcode::kMad, AluScalarOpcode::kAdds) == 9.0f);
-  CHECK(RunCoIssuedScalar(AluVectorOpcode::kDp2Add, AluScalarOpcode::kMuls) == 8.0f);
-  using rex::gpu::SwizzleSource;
-  CHECK(ParseCoIssuedScalar(AluVectorOpcode::kMad, AluScalarOpcode::kAdds) ==
-        std::pair{SwizzleSource::kW, SwizzleSource::kX});
-}
-
-REX_TEST_CASE("With the setting, a two component scalar op reads r0.wz beside a three source op",
+REX_TEST_CASE("A two component scalar op reads r0.wz beside a three source op",
               "[gpu][shader][interpreter]") {
   using rex::gpu::SwizzleSource;
   using rex::xenos::ucode::AluScalarOpcode;
   using rex::xenos::ucode::AluVectorOpcode;
-  ScopedScalarBFromZ scoped(true);
   for (AluVectorOpcode vector_opcode :
        {AluVectorOpcode::kMad, AluVectorOpcode::kCndEq, AluVectorOpcode::kCndGe,
         AluVectorOpcode::kCndGt, AluVectorOpcode::kDp2Add}) {
@@ -618,12 +589,11 @@ REX_TEST_CASE("With the setting, a two component scalar op reads r0.wz beside a 
         SwizzleSource::kW);
 }
 
-REX_TEST_CASE("With the setting, a scalar op beside a two source vector op still reads r0.wx",
+REX_TEST_CASE("A scalar op beside a two source vector op reads r0.wx",
               "[gpu][shader][interpreter]") {
   using rex::gpu::SwizzleSource;
   using rex::xenos::ucode::AluScalarOpcode;
   using rex::xenos::ucode::AluVectorOpcode;
-  ScopedScalarBFromZ scoped(true);
   for (AluVectorOpcode vector_opcode : {AluVectorOpcode::kAdd, AluVectorOpcode::kMul,
                                         AluVectorOpcode::kDp4, AluVectorOpcode::kFrc}) {
     CAPTURE(std::to_underlying(vector_opcode));
