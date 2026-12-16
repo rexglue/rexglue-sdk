@@ -3145,8 +3145,11 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
           spv::OpBitwiseOr, type_int, source_sample_ids_int[0], builder.makeIntConstant(1));
     } else {
       id_vector_temp.clear();
-      id_vector_temp.push_back(builder.createBinOp(spv::OpBitwiseOr, type_int, source_pixel_x_int,
-                                                   builder.makeIntConstant(1)));
+      // The second 32bpp pixel of a 64bpp one is the next of the same scale.
+      id_vector_temp.push_back(builder.createBinOp(
+          spv::OpIAdd, type_int, source_pixel_x_int,
+          builder.makeIntConstant(static_cast<int>(
+              key.dest_scale_native && !key.source_scale_native ? source_scale_x : 1))));
       id_vector_temp.push_back(source_pixel_y_int);
       source_coordinates[1] = builder.createCompositeConstruct(type_int2, id_vector_temp);
       source_sample_ids_int[1] = source_sample_ids_int[0];
