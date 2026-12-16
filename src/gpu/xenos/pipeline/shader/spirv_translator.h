@@ -1742,7 +1742,16 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * With SetHostRenderTargetExactUnorm, converts a float4 color to the unorm value of the
    * render target's color_unorm_max when it is nonzero.
    */
-  spv::Id ConvertHostRenderTargetUnorm(spv::Id color, u32 color_target_index);
+  spv::Id ConvertHostRenderTargetUnorm(spv::Id color, spv::Id color_unbiased,
+                                       u32 color_target_index);
+
+  /**
+   * Returns the color with the NaN components of color_unbiased, whose sign a host multiplication
+   * may lose, replaced by the infinity of their sign, for clamping to a fixed point format.
+   *
+   * @param condition Bool to only replace them when true, or NoResult.
+   */
+  spv::Id ReplaceNaNWithInfinity(spv::Id color, spv::Id color_unbiased, spv::Id condition);
 
   /** With SetInterlockZpdCounter, adds the samples that passed to var_main_fsi_zpd_samples_. */
   void FSICountZpdSamples();

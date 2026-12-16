@@ -1380,6 +1380,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
   /** Converts a host render target color to its unorm value, host_render_target_unorm.h. */
   void ConvertHostRenderTargetUnorm(u32 color_temp, u32 rt_index);
   /**
+   * Replaces the NaN components of the color by the infinity of their sign, which a host
+   * multiplication may lose, for clamping to a fixed point format.
+   *
+   * @param condition Replicated uint to only replace them when nonzero, or null.
+   */
+  void ReplaceNaNWithInfinity(u32 color_temp, const dxbc::Src* condition);
+  /**
    * Replaces a color with its float16 bits times float16_bits::kUnorm16Scale if the draw writes the
    * render target through its 16-bit unorm view, with NaN as 0.
    */

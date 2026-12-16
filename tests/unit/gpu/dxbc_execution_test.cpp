@@ -2325,6 +2325,9 @@ REX_TEST_CASE("DXBC ROV keeps 16-bit fixed colors with 10 fraction bits like the
           // Exact values and halves.
           value = static_cast<f32>(static_cast<i32>(random() % 131072) - 65536) / 2048.0f;
           break;
+        case 2:
+          value = random() % 8 ? unit(random) : std::copysign(kNaN, random() % 2 ? 1.0f : -1.0f);
+          break;
         default:
           value = unit(random);
           break;
@@ -2367,9 +2370,9 @@ REX_TEST_CASE("DXBC ROV keeps 16-bit fixed colors with 10 fraction bits like the
       const f32 source = draws[i].constants[0][j];
       const u16 dest = static_cast<u16>(before[i] >> (16 * j));
       CAPTURE(i, j, source, dest);
-      // The source is clamped before the blending, with NaN to the minimum.
+      // The source is clamped before the blending, with NaN by its sign.
       const f32 clamped = std::isnan(source)
-                              ? fixed16::kMin
+                              ? (std::signbit(source) ? fixed16::kMin : fixed16::kS5Point10Max)
                               : std::clamp(source, fixed16::kMin, fixed16::kS5Point10Max);
       CHECK(static_cast<u16>(edram.dwords[i] >> (16 * j)) ==
             fixed16::PackS5Point10(i & 1 ? clamped + fixed16::UnpackS5Point10(dest) : clamped));

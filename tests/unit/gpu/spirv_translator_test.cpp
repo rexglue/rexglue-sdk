@@ -3296,9 +3296,7 @@ REX_TEST_CASE("Host render target shaders translate the same with the ZPD counte
   CHECK(rex::test::TranslateSPIRV(color_0, options) == off);
 }
 
-REX_TEST_CASE("host_render_target_exact_unorm is off by default", "[gpu]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.host_render_target_exact_unorm.Get());
+REX_TEST_CASE("SPIR-V translators convert colors to unorm only when set", "[gpu]") {
   rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
                                              true, false);
   CHECK_FALSE(translator.IsHostRenderTargetExactUnorm());

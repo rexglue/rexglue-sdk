@@ -1003,6 +1003,15 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
               const_uint_0_);
         };
 
+        constexpr u32 kFixedPointFlags = RenderTargetCache::kPSIColorFormatFlagFixedPointColor |
+                                         RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha;
+        if (!rt_baked_format) {
+          color =
+              ReplaceNaNWithInfinity(color, color_unbiased, rt_has_format_flag(kFixedPointFlags));
+        } else if (RenderTargetCache::AddPSIColorFormatFlags(*rt_baked_format) & kFixedPointFlags) {
+          color = ReplaceNaNWithInfinity(color, color_unbiased, spv::NoResult);
+        }
+
         spv::Id rt_is_64bpp = rt_has_format_flag(RenderTargetCache::kPSIColorFormatFlag64bpp);
         // Known at translation time for a baked format.
         std::optional<bool> rt_baked_64bpp;
@@ -1430,7 +1439,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
         if_fsi_color_written.MakeEndIf();
       } else {
         if (host_render_target_exact_unorm_) {
-          color = ConvertHostRenderTargetUnorm(color, color_target_index);
+          color = ConvertHostRenderTargetUnorm(color, color_unbiased, color_target_index);
         }
         uint_vector_temp_.clear();
         uint_vector_temp_.push_back(0);
@@ -3603,7 +3612,23 @@ spv::Id SPIRVShaderTranslator::FSIBlendColorOrAlphaWithUnclampedResult(
   return builder_->createOp(spv::OpPhi, value_type, id_vector_temp_);
 }
 
-spv::Id SPIRVShaderTranslator::ConvertHostRenderTargetUnorm(spv::Id color, u32 color_target_index) {
+spv::Id SPIRVShaderTranslator::ReplaceNaNWithInfinity(spv::Id color, spv::Id color_unbiased,
+                                                      spv::Id condition) {
+  spv::Id is_nan = builder_->createUnaryOp(spv::OpIsNan, type_bool4, color_unbiased);
+  if (condition != spv::NoResult) {
+    is_nan = builder_->createBinOp(spv::OpLogicalAnd, type_bool4, is_nan,
+                                   builder_->smearScalar(spv::NoPrecision, condition, type_bool4));
+  }
+  const spv::Id infinity = builder_->createUnaryOp(
+      spv::OpBitcast, type_float4,
+      builder_->createBinOp(spv::OpBitwiseAnd, type_uint4,
+                            builder_->createUnaryOp(spv::OpBitcast, type_uint4, color_unbiased),
+                            builder_->SmearUintConstant(0xFF800000, type_uint4)));
+  return builder_->createTriOp(spv::OpSelect, type_float4, is_nan, infinity, color);
+}
+
+spv::Id SPIRVShaderTranslator::ConvertHostRenderTargetUnorm(spv::Id color, spv::Id color_unbiased,
+                                                            u32 color_target_index) {
   id_vector_temp_.clear();
   id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantColorUnormMax));
   id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<i32>(color_target_index)));
@@ -3624,21 +3649,10 @@ spv::Id SPIRVShaderTranslator::ConvertHostRenderTargetUnorm(spv::Id color, u32 c
     id_vector_temp_.resize(3, unorm_max_rgb);
     id_vector_temp_.push_back(unorm_max_alpha);
     spv::Id unorm_max = builder_->createCompositeConstruct(type_uint4, id_vector_temp_);
-    // NaN by its sign, the rest clamped.
-    spv::Id negative = builder_->createBinOp(
-        spv::OpINotEqual, type_bool4,
-        builder_->createBinOp(spv::OpShiftRightLogical, type_uint4,
-                              builder_->createUnaryOp(spv::OpBitcast, type_uint4, color),
-                              builder_->SmearUintConstant(31, type_uint4)),
-        const_uint4_0_);
-    spv::Id color_clamped = builder_->CreateTriBuiltinCall(
-        type_float4, ext_inst_glsl_std_450_, GLSLstd450FClamp,
-        builder_->createTriOp(spv::OpSelect, type_float4,
-                              builder_->createUnaryOp(spv::OpIsNan, type_bool4, color),
-                              builder_->createTriOp(spv::OpSelect, type_float4, negative,
-                                                    const_float4_0, const_float4_1),
-                              color),
-        const_float4_0, const_float4_1);
+    spv::Id color_clamped =
+        builder_->CreateTriBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450FClamp,
+                                       ReplaceNaNWithInfinity(color, color_unbiased, spv::NoResult),
+                                       const_float4_0, const_float4_1);
     // t is the clamped color truncated to 23 fraction bits, rounded as floor(t * max / 2^23 + 1/2).
     spv::Id color_fixed = builder_->createUnaryOp(
         spv::OpConvertFToU, type_uint4,

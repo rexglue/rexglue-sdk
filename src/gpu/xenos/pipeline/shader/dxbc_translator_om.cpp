@@ -1238,6 +1238,21 @@ void DXBCShaderTranslator::ROVHandleAlphaBlendFactorCases(u32 src_temp, u32 dst_
   a_.OpBreak();
 }
 
+void DXBCShaderTranslator::ReplaceNaNWithInfinity(u32 color_temp, const dxbc::Src* condition) {
+  const u32 nan_temp = PushSystemTemp();
+  const u32 infinity_temp = PushSystemTemp();
+  const dxbc::Src color_src(dxbc::Src::R(color_temp));
+  // ne is unordered, so it is true for NaN.
+  a_.OpNE(dxbc::Dest::R(nan_temp), color_src, color_src);
+  if (condition) {
+    a_.OpMovC(dxbc::Dest::R(nan_temp), *condition, dxbc::Src::R(nan_temp), dxbc::Src::LU(0));
+  }
+  a_.OpAnd(dxbc::Dest::R(infinity_temp), color_src, dxbc::Src::LU(0xFF800000));
+  a_.OpMovC(dxbc::Dest::R(color_temp), dxbc::Src::R(nan_temp), dxbc::Src::R(infinity_temp),
+            color_src);
+  PopSystemTemp(2);
+}
+
 void DXBCShaderTranslator::ConvertHostRenderTargetUnorm(u32 color_temp, u32 rt_index) {
   const dxbc::Src packed_max(LoadSystemConstant(
       SystemConstants::Index::kColorUnormMax,
@@ -1302,6 +1317,12 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
     const dxbc::Src color_exp_bias(LoadSystemConstant(
         SystemConstants::Index::kColorExpBias,
         offsetof(SystemConstants, color_exp_bias) + sizeof(f32) * i, dxbc::Src::kXXXX));
+    if (options_.host_render_target_exact_unorm) {
+      const dxbc::Src color_unorm_max(LoadSystemConstant(
+          SystemConstants::Index::kColorUnormMax,
+          offsetof(SystemConstants, color_unorm_max) + sizeof(u32) * i, dxbc::Src::kXXXX));
+      ReplaceNaNWithInfinity(system_temp_color, &color_unorm_max);
+    }
     if (options_.fixed16_remap_per_channel) {
       if (i == 0 && IsRT0DualSourceBlendOutput()) {
         // Only needed with the color remapped, while the alpha may not be. The guest scale is the
@@ -1627,11 +1648,6 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
     a_.OpAnd(temp_x_dest, temp_x_src, dxbc::Src::LU(1 << (8 + i)));
     a_.OpIf(true, temp_x_src);
 
-    a_.OpMul(dxbc::Dest::R(system_temps_color_[i]), dxbc::Src::R(system_temps_color_[i]),
-             LoadSystemConstant(SystemConstants::Index::kColorExpBias,
-                                offsetof(SystemConstants, color_exp_bias) + sizeof(f32) * i,
-                                dxbc::Src::kXXXX));
-
     dxbc::Src rt_format_flags_src(LoadSystemConstant(
         SystemConstants::Index::kEDRAMRTFormatFlags,
         offsetof(SystemConstants, edram_rt_format_flags) + sizeof(u32) * i, dxbc::Src::kXXXX));
@@ -1640,6 +1656,20 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
     const std::optional<xenos::ColorRenderTargetFormat> rt_format = GetROVColorFormat(i);
     const u32 rt_format_flags =
         rt_format ? RenderTargetCache::AddPSIColorFormatFlags(*rt_format) : 0;
+
+    constexpr u32 kFixedPointFlags = RenderTargetCache::kPSIColorFormatFlagFixedPointColor |
+                                     RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha;
+    if (!rt_format) {
+      a_.OpAnd(temp_x_dest, rt_format_flags_src, dxbc::Src::LU(kFixedPointFlags));
+      ReplaceNaNWithInfinity(system_temps_color_[i], &temp_x_src);
+    } else if (rt_format_flags & kFixedPointFlags) {
+      ReplaceNaNWithInfinity(system_temps_color_[i], nullptr);
+    }
+    a_.OpMul(dxbc::Dest::R(system_temps_color_[i]), dxbc::Src::R(system_temps_color_[i]),
+             LoadSystemConstant(SystemConstants::Index::kColorExpBias,
+                                offsetof(SystemConstants, color_exp_bias) + sizeof(f32) * i,
+                                dxbc::Src::kXXXX));
+
     const bool rt_64bpp = (rt_format_flags & RenderTargetCache::kPSIColorFormatFlag64bpp) != 0;
     // Tests a format flag into flag_dest in the shader.
     auto test_format_flag = [&](const dxbc::Dest& flag_dest, u32 flag) {
@@ -2230,7 +2260,6 @@ void DXBCShaderTranslator::CompletePixelShader() {
         a_.OpMovC(alpha_test_mask_dest, bits_src(0), alpha_test_mask_src, bits_src(1));
         PopSystemTemp();
       }
-      a_.OpEndIf();
       if (edram_rov_used_) {
         a_.OpRetC(false, alpha_test_mask_src);
       } else {
@@ -2242,7 +2271,9 @@ void DXBCShaderTranslator::CompletePixelShader() {
 
     CompletePixelShaderAlphaToMask();
 
-    if (edram_rov_used_) {}
+    if (edram_rov_used_) {
+      a_.OpEndIf();
+    }
   }
 
   if (edram_rov_used_) {
