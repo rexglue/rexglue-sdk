@@ -398,6 +398,74 @@ enum class VertexFormat : u32 {
   k_32_32_32_FLOAT = 57,
 };
 
+/** Returns the format that a fetch reads a format number as. Every number without a name has one.
+ */
+constexpr VertexFormat GetVertexFormatReadAs(VertexFormat format) {
+  switch (static_cast<u32>(format)) {
+    case 0:
+    case 2:
+    case 4:
+    case 8:
+    case 9:
+    case 10:
+    case 11:
+    case 12:
+    case 13:
+    case 14:
+    case 15:
+      return VertexFormat::k_8_8_8_8;
+    case 1:
+    case 3:
+    case 5:
+      return VertexFormat::k_2_10_10_10;
+    case 18:
+    case 20:
+    case 22:
+      return VertexFormat::k_10_11_11;
+    case 19:
+    case 21:
+    case 23:
+      return VertexFormat::k_11_11_10;
+    case 24:
+    case 27:
+      return VertexFormat::k_16_16;
+    case 28:
+    case 29:
+    case 30:
+    case 40:
+      return VertexFormat::k_16_16_FLOAT;
+    case 39:
+    case 44:
+    case 45:
+    case 47:
+      return VertexFormat::k_32_FLOAT;
+    case 41:
+    case 42:
+      return VertexFormat::k_32;
+    case 43:
+      return VertexFormat::k_32_32_32_32;
+    case 46:
+    case 48:
+    case 49:
+    case 50:
+    case 51:
+    case 52:
+    case 53:
+    case 54:
+    case 55:
+    case 56:
+    case 58:
+    case 59:
+    case 60:
+    case 61:
+    case 62:
+    case 63:
+      return VertexFormat::k_32_32_32_FLOAT;
+    default:
+      return format;
+  }
+}
+
 /**
  * @return 1 to 4, or 0 for an unknown format.
  */

@@ -44,6 +44,7 @@
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
 #include "gpu/xenos/pipeline/shader/interpreter.h"
+#include "gpu/xenos/pipeline/shader/vertex_fetch_code.h"
 #include "gpu/xenos/texture_border_color_frac.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/texture_register_gradient_aniso.h"
@@ -153,6 +154,10 @@ Float4 Interpret(const std::vector<u32>& words, const WARPDraw& draw) {
   constants.base = 256;
   constants.size = 255;
   (*registers)[rex::xenos::Register::SQ_PS_CONST] = constants.value;
+  for (u32 i = 0; i < sizeof(draw.fetch) / sizeof(u32); ++i) {
+    (*registers)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_FETCH_00_0) + i] =
+        reinterpret_cast<const u32*>(&draw.fetch)[i];
+  }
   rex::test::FakeTitleContext title(rex::test::GetTestMemory());
   rex::gpu::ShaderInterpreter interpreter(*registers, title);
   std::fill_n(interpreter.GetTempRegisters(), 64 * 4, 0.0f);
@@ -2221,4 +2226,105 @@ REX_TEST_CASE("DXBC interpolates in screen space without perspective correction"
       }
     }
   }
+}
+
+namespace {
+
+constexpr u32 kFetchMemoryAddress = 0x100;
+constexpr u32 kFetchMemoryDwords = 64;
+
+/** Random dwords in the memory of both the device and the interpreter. */
+void FillFetchMemory(WARPDevice& device, bool normal_floats) {
+  // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
+  std::mt19937 random(7);
+  std::vector<u32> memory(kFetchMemoryAddress / sizeof(u32) + kFetchMemoryDwords + 64);
+  for (u32& dword : memory) {
+    dword = random();
+    if (normal_floats) {
+      // An exponent that no bias takes out of range.
+      dword = (dword & 0x807FFFFF) | (((dword >> 23) % 100 + 70) << 23);
+    }
+  }
+  device.SetSharedMemory(memory);
+  std::memcpy(rex::test::GetTestMemory().TranslatePhysical<u32*>(0), memory.data(),
+              memory.size() * sizeof(u32));
+}
+
+WARPDraw VertexFetchDraw(f32 index, u32 size, u32 flags = 0) {
+  WARPDraw draw;
+  draw.constants[0] = {index, 11.0f, 12.0f, 13.0f};
+  rex::xenos::VertexFetch fetch{};
+  fetch.type = rex::xenos::FetchConstantType::kVertex;
+  fetch.address = kFetchMemoryAddress / sizeof(u32);
+  fetch.size = size;
+  fetch.dword_1 |= flags;
+  std::memcpy(&draw.fetch, &fetch, sizeof(fetch));
+  return draw;
+}
+
+/** c0 to r0 and r1, then a vertex fetch indexed by r0.x to r1, exported. */
+std::vector<u32> VertexFetchUcode(u32 format, u32 swizzle, u32 stride, u32 fields) {
+  corpus::Instruction instruction = corpus::VertexFetchPosition(1, 0);
+  instruction.words[1] = swizzle | (format << 16) | fields;
+  instruction.words[2] = stride;
+  return corpus::AssembleExecs(
+      {LoadConstant(0, 0), LoadConstant(1, 0), instruction, corpus::Export(kColor0, 1)});
+}
+
+}  // namespace
+
+REX_TEST_CASE("DXBC converts vertex fetches like the interpreter", "[gpu][shader][dxbc][warp]") {
+  using rex::xenos::VertexFormat;
+  REQUIRE_WARP(device);
+  std::vector<WARPDraw> draws;
+  for (u32 i = 0; i < 16; ++i) {
+    draws.push_back(VertexFetchDraw(static_cast<f32>(i) + 0.75f, kFetchMemoryDwords));
+  }
+  constexpr u32 kSwizzleXYZW = 0b011'010'001'000;
+  const auto check = [&](u32 format, u32 swizzle, u32 fields) {
+    CAPTURE(format, swizzle, fields);
+    CheckLikeInterpreter(device, VertexFetchUcode(format, swizzle, 4, fields), draws);
+  };
+  for (const VertexFormat format :
+       {VertexFormat::k_8_8_8_8, VertexFormat::k_2_10_10_10, VertexFormat::k_10_11_11,
+        VertexFormat::k_11_11_10, VertexFormat::k_16_16, VertexFormat::k_16_16_16_16,
+        VertexFormat::k_16_16_FLOAT, VertexFormat::k_16_16_16_16_FLOAT, VertexFormat::k_32,
+        VertexFormat::k_32_32, VertexFormat::k_32_32_32_32, VertexFormat::k_32_FLOAT,
+        VertexFormat::k_32_32_FLOAT, VertexFormat::k_32_32_32_FLOAT,
+        VertexFormat::k_32_32_32_32_FLOAT}) {
+    FillFetchMemory(device, !rex::gpu::fetch::IsExponentBiasExact(format));
+    const u32 format_bits = std::to_underlying(format);
+    // Unsigned and signed, normalized and integer.
+    for (u32 fields : {0u, u32{1} << 12, u32{1} << 13, u32{3} << 12}) {
+      check(format_bits, kSwizzleXYZW, fields);
+    }
+    for (rex::i32 exp_adjust : {-32, -5, 31}) {
+      check(format_bits, kSwizzleXYZW,
+            (u32{1} << 12) | ((static_cast<u32>(exp_adjust) & 0b111111) << 24));
+    }
+    // W, 1, nothing and Z.
+    check(format_bits, 0b010'111'101'011, 0);
+  }
+  // Numbers without a name, as 8_8_8_8 and 16_16_FLOAT.
+  FillFetchMemory(device, false);
+  check(9, kSwizzleXYZW, 0);
+  check(40, kSwizzleXYZW, 0);
+}
+
+REX_TEST_CASE("DXBC limits vertex fetches to the buffer like the interpreter",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  FillFetchMemory(device, true);
+  std::vector<WARPDraw> draws;
+  for (u32 size : {0u, 1u, 6u, 8u}) {
+    for (u32 flags : {0u, u32{1} << 26, u32{1} << 30, (u32{1} << 26) | (u32{1} << 30)}) {
+      for (f32 index : {-3.0f, 0.0f, 1.0f, 2.0f, 9.0f}) {
+        draws.push_back(VertexFetchDraw(index, size, flags));
+      }
+    }
+  }
+  constexpr u32 k32x4Float = std::to_underlying(rex::xenos::VertexFormat::k_32_32_32_32_FLOAT);
+  CheckLikeInterpreter(device, VertexFetchUcode(k32x4Float, 0b011'010'001'000, 4, 0), draws);
+  // X and W only, which are not next to each other.
+  CheckLikeInterpreter(device, VertexFetchUcode(k32x4Float, 0b011'111'111'000, 4, 0), draws);
 }

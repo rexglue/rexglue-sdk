@@ -228,6 +228,17 @@ class WARPDevice {
   ID3D12Device* GetDevice() const { return device_.Get(); }
   ID3D12CommandQueue* GetQueue() const { return queue_.Get(); }
 
+  /** Sets the shared memory of the draws from address 0. Reads outside of it are 0. */
+  void SetSharedMemory(std::span<const rex::u32> dwords) {
+    const auto size = static_cast<rex::u32>(dwords.size_bytes());
+    shared_memory_ = CreateBuffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* mapped = nullptr;
+    REQUIRE(SUCCEEDED(shared_memory_->Map(0, nullptr, &mapped)));
+    std::memcpy(mapped, dwords.data(), size);
+    shared_memory_->Unmap(0, nullptr);
+    shared_memory_dwords_ = static_cast<rex::u32>(dwords.size());
+  }
+
   /**
    * Draws a full screen triangle for every draw, each to its own width by height target.
    *
@@ -944,7 +955,7 @@ class WARPDevice {
     return pipeline;
   }
 
-  /** Null views, read as 0. */
+  /** The unordered access view is null, as is the other without SetSharedMemory. */
   void WriteSharedMemoryViews(ID3D12DescriptorHeap* heap) {
     const D3D12_CPU_DESCRIPTOR_HANDLE start = heap->GetCPUDescriptorHandleForHeapStart();
     const rex::u32 increment =
@@ -954,7 +965,8 @@ class WARPDevice {
     srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
     srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
-    device_->CreateShaderResourceView(nullptr, &srv, start);
+    srv.Buffer.NumElements = shared_memory_dwords_;
+    device_->CreateShaderResourceView(shared_memory_.Get(), &srv, start);
     D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
     uav.Format = DXGI_FORMAT_R32_TYPELESS;
     uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
@@ -1072,6 +1084,8 @@ class WARPDevice {
 
   PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize_ = nullptr;
   ComPtr<ID3D12Device> device_;
+  ComPtr<ID3D12Resource> shared_memory_;
+  rex::u32 shared_memory_dwords_ = 0;
   ComPtr<ID3D12CommandQueue> queue_;
   ComPtr<ID3D12Fence> fence_;
   rex::u64 fence_value_ = 0;

@@ -266,16 +266,14 @@ REX_TEST_CASE("SPIR-V memory exports pack float16 with the extended range only w
   CHECK(CountExtInst(on, kPackHalf2x16) == 8);
 }
 
-REX_TEST_CASE("SPIR-V float16 vertex fetches read exponent 31 as finite only with the setting",
+REX_TEST_CASE("SPIR-V float16 vertex fetches read exponent 31 as finite with any setting",
               "[gpu][shader][float16_extended_range]") {
   const std::vector<u32> ucode = Float16FetchVertexUcode();
   const std::vector<u32> off = TranslateSPIRV(ucode, rex::xenos::ShaderType::kVertex, false, false);
-  const std::vector<u32> on = TranslateSPIRV(ucode, rex::xenos::ShaderType::kVertex, false, true);
-  REQUIRE(CountExtInst(off, kUnpackHalf2x16) == 2);
-  CHECK(CountExtInst(on, kUnpackHalf2x16) == 2);
-  CHECK(CountConstants(off, 0x7C00) == 0);
-  CHECK(CountConstants(on, 0x7C00) == 1);
-  CHECK(CountConstants(on, 0x7C000000) == 1);
+  CHECK(TranslateSPIRV(ucode, rex::xenos::ShaderType::kVertex, false, true) == off);
+  CHECK(CountExtInst(off, kUnpackHalf2x16) == 2);
+  CHECK(CountConstants(off, 0x7C00) == 1);
+  CHECK(CountConstants(off, 0x7C000000) == 1);
 }
 
 REX_TEST_CASE("SPIR-V interlock float16 render targets use the extended range with both settings",

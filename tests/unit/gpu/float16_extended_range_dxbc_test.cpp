@@ -97,15 +97,13 @@ REX_TEST_CASE("DXBC memory exports pack float16 with the extended range only wit
   CHECK(rex::test::CountOpcode(on, dxbc::Opcode::kF32ToF16) == 6);
 }
 
-REX_TEST_CASE("DXBC float16 vertex fetches read exponent 31 as finite only with the setting",
+REX_TEST_CASE("DXBC float16 vertex fetches read exponent 31 as finite with any setting",
               "[gpu][shader][dxbc][float16_extended_range]") {
   const std::vector<u32> ucode = Float16FetchVertexUcode();
   const rex::test::DXBCShaderStats off = Translate(ucode, kVertex, false, false);
-  const rex::test::DXBCShaderStats on = Translate(ucode, kVertex, false, true);
-  REQUIRE(rex::test::CountOpcode(off, dxbc::Opcode::kF16ToF32) == 1);
-  CHECK(rex::test::CountOpcode(on, dxbc::Opcode::kF16ToF32) == 1);
-  CHECK_FALSE(HasDword(off, 0x7C00));
-  CHECK(HasDword(on, 0x7C00));
+  CHECK(Translate(ucode, kVertex, false, true).code == off.code);
+  CHECK(rex::test::CountOpcode(off, dxbc::Opcode::kF16ToF32) == 1);
+  CHECK(HasDword(off, 0x7C00));
 }
 
 REX_TEST_CASE("DXBC ROV float16 render targets use the extended range with both settings",

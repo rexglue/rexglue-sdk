@@ -85,6 +85,7 @@ add_executable(
   gpu/fixed16_edram_test.cpp
   gpu/fixed16_remap_per_channel_test.cpp
   gpu/shader_interpreter_test.cpp
+  gpu/vertex_fetch_code_test.cpp
   gpu/shader_translation_test.cpp
   gpu/spirv_translator_test.cpp
   gpu/ucode_corpus_test.cpp

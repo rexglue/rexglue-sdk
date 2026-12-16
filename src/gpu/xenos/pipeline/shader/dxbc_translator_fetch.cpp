@@ -19,7 +19,9 @@
 #include <rex/assert.h>
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/pipeline/shader/dxbc_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/pipeline/shader/vertex_fetch_code.h"
 #include "gpu/xenos/texture_fetch_2d_as_3d.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/texture_register_gradient_aniso.h"
@@ -85,6 +87,8 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
         }
       }
       a_.OpFToI(address_dest, address_src);
+      // A negative index reads the first vertex.
+      a_.OpIMax(address_dest, address_src, dxbc::Src::LI(0));
       a_.OpAnd(dxbc::Dest::R(system_temp_result_, 0b1000), fetch_constant_src.SelectFromSwizzled(0),
                dxbc::Src::LU(kFetchBaseMask));
       a_.OpIMAd(address_dest, address_src, dxbc::Src::LU(instr.attributes.stride * sizeof(u32)),
@@ -169,9 +173,18 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
   dxbc::Src result_src(dxbc::Src::R(system_temp_result_));
 
   {
+    // Base address in X, and in Y the byte offset of the last dword. An empty buffer has one, and
+    // bit 30 of word 1 turns the limit off.
     u32 buffer_temp = PushSystemTemp();
-    a_.OpAnd(dxbc::Dest::R(buffer_temp, 0b0011), fetch_constant_src,
-             dxbc::Src::LU(kFetchBaseMask, ((UINT32_C(1) << 24) - 1) << 2, 0, 0));
+    dxbc::Src buffer_src(dxbc::Src::R(buffer_temp));
+    a_.OpAnd(dxbc::Dest::R(buffer_temp, 0b0111), fetch_constant_src.SwizzleSwizzled(0b00010100),
+             dxbc::Src::LU(kFetchBaseMask, ((UINT32_C(1) << 24) - 1) << 2, UINT32_C(1) << 30, 0));
+    a_.OpUMax(dxbc::Dest::R(buffer_temp, 0b0010), buffer_src.SelectFromSwizzled(1),
+              dxbc::Src::LU(sizeof(u32)));
+    a_.OpIAdd(dxbc::Dest::R(buffer_temp, 0b0010), buffer_src.SelectFromSwizzled(1),
+              dxbc::Src::LI(-static_cast<i32>(sizeof(u32))));
+    a_.OpMovC(dxbc::Dest::R(buffer_temp, 0b0010), buffer_src.SelectFromSwizzled(2),
+              dxbc::Src::LU(UINT32_MAX), buffer_src.SelectFromSwizzled(1));
     u32 bounds_temp = PushSystemTemp();
     dxbc::Dest bounds_dest(dxbc::Dest::R(bounds_temp, needed_words));
     dxbc::Src bounds_src(dxbc::Src::R(bounds_temp));
@@ -183,8 +196,48 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
     a_.OpIAdd(bounds_dest, dxbc::Src::R(system_temp_grad_v_vfetch_address_, dxbc::Src::kWWWW),
               dxbc::Src::LP(word_offsets));
     a_.OpIAdd(bounds_dest, bounds_src, -dxbc::Src::R(buffer_temp, dxbc::Src::kXXXX));
-    a_.OpULT(bounds_dest, bounds_src, dxbc::Src::R(buffer_temp, dxbc::Src::kYYYY));
+    a_.OpUGE(bounds_dest, dxbc::Src::R(buffer_temp, dxbc::Src::kYYYY), bounds_src);
     a_.OpAnd(dxbc::Dest::R(system_temp_result_, needed_words), result_src, bounds_src);
+    // Outside of the buffer, the last dword is read if bit 26 of word 1 is 0 and the size isn't.
+    a_.OpAnd(dxbc::Dest::R(buffer_temp, 0b0100), fetch_constant_src.SelectFromSwizzled(1),
+             dxbc::Src::LU(UINT32_C(0x07FFFFFC)));
+    a_.OpIAdd(dxbc::Dest::R(buffer_temp, 0b0100), buffer_src.SelectFromSwizzled(2),
+              dxbc::Src::LI(-1));
+    a_.OpULT(dxbc::Dest::R(buffer_temp, 0b0100), buffer_src.SelectFromSwizzled(2),
+             dxbc::Src::LU(UINT32_C(0x03FFFFFF)));
+    u32 bounds_remaining = needed_words;
+    u32 bounds_component;
+    bool is_first_bounds_component = true;
+    while (rex::bit_scan_forward(bounds_remaining, &bounds_component)) {
+      bounds_remaining &= bounds_remaining - 1;
+      if (is_first_bounds_component) {
+        a_.OpMov(dxbc::Dest::R(buffer_temp, 0b1000), bounds_src.Select(bounds_component));
+        is_first_bounds_component = false;
+      } else {
+        a_.OpAnd(dxbc::Dest::R(buffer_temp, 0b1000), buffer_src.Select(3),
+                 bounds_src.Select(bounds_component));
+      }
+    }
+    a_.OpMovC(dxbc::Dest::R(buffer_temp, 0b0100), buffer_src.Select(3), dxbc::Src::LU(0),
+              buffer_src.Select(2));
+    a_.OpIf(true, buffer_src.Select(2));
+    {
+      a_.OpIAdd(dxbc::Dest::R(buffer_temp, 0b0001), buffer_src.Select(0), buffer_src.Select(1));
+      a_.OpAnd(dxbc::Dest::R(buffer_temp, 0b0010), LoadFlagsSystemConstant(),
+               dxbc::Src::LU(kSysFlagSharedMemoryIsUAV));
+      a_.OpIf(false, buffer_src.Select(1));
+      a_.OpLdRaw(dxbc::Dest::R(buffer_temp, 0b0001), buffer_src.Select(0),
+                 dxbc::Src::T(srv_index_shared_memory_,
+                              std::to_underlying(SRVMainRegister::kSharedMemory)));
+      a_.OpElse();
+      a_.OpLdRaw(
+          dxbc::Dest::R(buffer_temp, 0b0001), buffer_src.Select(0),
+          dxbc::Src::U(uav_index_shared_memory_, std::to_underlying(UAVRegister::kSharedMemory)));
+      a_.OpEndIf();
+      a_.OpMovC(dxbc::Dest::R(system_temp_result_, needed_words), bounds_src, result_src,
+                buffer_src.Select(0));
+    }
+    a_.OpEndIf();
     PopSystemTemp(2);
   }
 
@@ -228,9 +281,10 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
     PopSystemTemp((endian_temp != swap_temp) ? 2 : 1);
   }
 
-  u32 used_format_components =
-      used_result_components &
-      ((1 << xenos::GetVertexFormatComponentCount(instr.attributes.data_format)) - 1);
+  // Components that the format lacks are not in the write mask.
+  u32 used_format_components = used_result_components;
+  REX_ASSERT(!(used_format_components >>
+               xenos::GetVertexFormatComponentCount(instr.attributes.data_format)));
   dxbc::Dest result_unpacked_dest(dxbc::Dest::R(system_temp_result_, used_format_components));
   REX_ASSERT(used_format_components != 0);
   u32 packed_widths[4] = {}, packed_offsets[4] = {};
@@ -278,68 +332,51 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
       a_.OpIBFE(result_unpacked_dest, dxbc::Src::LP(packed_widths), dxbc::Src::LP(packed_offsets),
                 dxbc::Src::R(system_temp_result_, packed_swizzle));
       a_.OpIToF(result_unpacked_dest, result_src);
-      if (!instr.attributes.is_integer) {
-        f32 packed_scales[4] = {};
-        switch (instr.attributes.signed_rf_mode) {
-          case xenos::SignedRepeatingFractionMode::kZeroClampMinusOne: {
-            u32 packed_scales_mask = 0b0000;
-            for (u32 i = 0; i < 4; ++i) {
-              if (!(used_format_components & (1 << i))) {
-                continue;
-              }
-              if (packed_widths[i] > 2) {
-                packed_scales[i] =
-                    1.0f / static_cast<f32>((static_cast<u32>(1) << (packed_widths[i] - 1)) - 1);
-                packed_scales_mask |= 1 << i;
-              }
-            }
-            if (packed_scales_mask) {
-              a_.OpMul(dxbc::Dest::R(system_temp_result_, packed_scales_mask), result_src,
-                       dxbc::Src::LP(packed_scales));
-            }
-            // Both -(2^(n-1)) and -(2^(n-1)-1) are treated as -1.
-            a_.OpMax(result_unpacked_dest, result_src, dxbc::Src::LF(-1.0f));
-          } break;
-          case xenos::SignedRepeatingFractionMode::kNoZero: {
-            f32 packed_zeros[4] = {};
-            for (u32 i = 0; i < 4; ++i) {
-              if (!(used_format_components & (1 << i))) {
-                continue;
-              }
-              REX_ASSERT(packed_widths[i] != 0);
-              packed_zeros[i] =
-                  1.0f / static_cast<f32>((static_cast<u32>(1) << packed_widths[i]) - 1);
-              packed_scales[i] = 2.0f * packed_zeros[i];
-            }
-            a_.OpMAd(result_unpacked_dest, result_src, dxbc::Src::LP(packed_scales),
-                     dxbc::Src::LP(packed_zeros));
-          } break;
-          default:
-            REX_UNHANDLED_CASE(instr.attributes.signed_rf_mode);
-        }
-      }
     } else {
       a_.OpUBFE(result_unpacked_dest, dxbc::Src::LP(packed_widths), dxbc::Src::LP(packed_offsets),
                 dxbc::Src::R(system_temp_result_, packed_swizzle));
       a_.OpUToF(result_unpacked_dest, result_src);
-      if (!instr.attributes.is_integer) {
-        f32 packed_scales[4] = {};
-        u32 packed_scales_mask = 0b0000;
-        for (u32 i = 0; i < 4; ++i) {
-          if (!(used_format_components & (1 << i))) {
-            continue;
-          }
-          if (packed_widths[i] > 1) {
-            packed_scales[i] =
-                1.0f / static_cast<f32>((static_cast<u32>(1) << packed_widths[i]) - 1);
-            packed_scales_mask |= 1 << i;
-          }
+    }
+    if (!instr.attributes.is_integer) {
+      // Rounded toward zero, see fetch::NormConstants.
+      f32 maxes[4] = {}, scales[4] = {}, rest_scales[4] = {};
+      u32 rest_masks[4] = {};
+      bool is_rest_used = false;
+      for (u32 i = 0; i < 4; ++i) {
+        if (!(used_format_components & (1 << i))) {
+          continue;
         }
-        if (packed_scales_mask) {
-          a_.OpMul(dxbc::Dest::R(system_temp_result_, packed_scales_mask), result_src,
-                   dxbc::Src::LP(packed_scales));
-        }
+        const fetch::NormConstants constants =
+            fetch::GetNormConstants(packed_widths[i] - (instr.attributes.is_signed ? 1 : 0));
+        maxes[i] = constants.max;
+        scales[i] = constants.scale;
+        rest_scales[i] = constants.rest_scale;
+        rest_masks[i] = constants.rest_mask;
+        is_rest_used |= constants.rest_mask != 0;
       }
+      u32 quotient_temp = PushSystemTemp();
+      dxbc::Dest quotient_dest(dxbc::Dest::R(quotient_temp, used_format_components));
+      dxbc::Src quotient_src(dxbc::Src::R(quotient_temp));
+      if (is_rest_used) {
+        a_.OpAnd(quotient_dest, result_src, dxbc::Src::LP(rest_masks));
+        a_.OpMul(quotient_dest, quotient_src, dxbc::Src::LP(rest_scales));
+        a_.OpMAd(quotient_dest, result_src, dxbc::Src::LP(scales), quotient_src);
+      } else {
+        a_.OpMul(quotient_dest, result_src, dxbc::Src::LP(scales));
+      }
+      u32 limit_temp = PushSystemTemp();
+      dxbc::Dest limit_dest(dxbc::Dest::R(limit_temp, used_format_components));
+      dxbc::Src limit_src(dxbc::Src::R(limit_temp));
+      if (instr.attributes.is_signed) {
+        a_.OpGE(limit_dest, result_src.Abs(), dxbc::Src::LP(maxes));
+        a_.OpMax(result_unpacked_dest, result_src, dxbc::Src::LF(-1.0f));
+        a_.OpMin(result_unpacked_dest, result_src, dxbc::Src::LF(1.0f));
+        a_.OpMovC(result_unpacked_dest, limit_src, result_src, quotient_src);
+      } else {
+        a_.OpGE(limit_dest, result_src, dxbc::Src::LP(maxes));
+        a_.OpMovC(result_unpacked_dest, limit_src, dxbc::Src::LF(1.0f), quotient_src);
+      }
+      PopSystemTemp(2);
     }
   } else {
     switch (instr.attributes.data_format) {
@@ -347,41 +384,42 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
       case xenos::VertexFormat::k_16_16_16_16_FLOAT:
         a_.OpUBFE(result_unpacked_dest, dxbc::Src::LU(16), dxbc::Src::LU(0, 16, 0, 16),
                   dxbc::Src::R(system_temp_result_, 0b01010000));
-        if (float16_extended_range_) {
-          F16ExtendedRangeToFloat32(system_temp_result_, system_temp_result_,
-                                    used_format_components);
-        } else {
-          // Direct3D 10+ float16 with NaNs, not Xenos float16 with the extended range.
-          a_.OpF16ToF32(result_unpacked_dest, result_src);
-        }
+        F16ExtendedRangeToFloat32(system_temp_result_, system_temp_result_, used_format_components);
         break;
       case xenos::VertexFormat::k_32:
       case xenos::VertexFormat::k_32_32:
-      case xenos::VertexFormat::k_32_32_32_32:
+      case xenos::VertexFormat::k_32_32_32_32: {
+        // Rounded toward zero, see fetch::FixedToFloat.
+        u32 magnitude_temp = PushSystemTemp();
+        dxbc::Dest magnitude_dest(dxbc::Dest::R(magnitude_temp, used_format_components));
+        dxbc::Src magnitude_src(dxbc::Src::R(magnitude_temp));
         if (instr.attributes.is_signed) {
-          a_.OpIToF(result_unpacked_dest, result_src);
+          a_.OpIMax(magnitude_dest, result_src, -result_src);
         } else {
-          a_.OpUToF(result_unpacked_dest, result_src);
+          a_.OpMov(magnitude_dest, result_src);
         }
+        u32 value_temp = PushSystemTemp();
+        dxbc::Dest value_dest(dxbc::Dest::R(value_temp, used_format_components));
+        dxbc::Src value_src(dxbc::Src::R(value_temp));
+        a_.OpUShR(value_dest, magnitude_src, dxbc::Src::LU(24));
+        a_.OpNot(value_dest, value_src);
+        a_.OpAnd(value_dest, magnitude_src, value_src);
+        a_.OpUToF(value_dest, value_src);
         if (!instr.attributes.is_integer) {
-          if (instr.attributes.is_signed) {
-            switch (instr.attributes.signed_rf_mode) {
-              case xenos::SignedRepeatingFractionMode::kZeroClampMinusOne:
-                a_.OpMul(result_unpacked_dest, result_src, dxbc::Src::LF(1.0f / 2147483647.0f));
-                // No clamp to -1 for signed since 1/(2^31-1) rounds to 1/(2^31) as float32.
-                break;
-              case xenos::SignedRepeatingFractionMode::kNoZero:
-                a_.OpMAd(result_unpacked_dest, result_src, dxbc::Src::LF(1.0f / 2147483647.5f),
-                         dxbc::Src::LF(0.5f / 2147483647.5f));
-                break;
-              default:
-                REX_UNHANDLED_CASE(instr.attributes.signed_rf_mode);
-            }
-          } else {
-            a_.OpMul(result_unpacked_dest, result_src, dxbc::Src::LF(1.0f / 4294967295.0f));
-          }
+          a_.OpMul(value_dest, value_src,
+                   dxbc::Src::LF(instr.attributes.is_signed ? 0x1.0p-31f : 0x1.0p-32f));
+          a_.OpUGE(magnitude_dest, magnitude_src,
+                   dxbc::Src::LU(instr.attributes.is_signed ? INT32_MAX : UINT32_MAX));
+          a_.OpMovC(value_dest, magnitude_src, dxbc::Src::LF(1.0f), value_src);
         }
-        break;
+        if (instr.attributes.is_signed) {
+          a_.OpAnd(result_unpacked_dest, result_src, dxbc::Src::LU(UINT32_C(1) << 31));
+          a_.OpMovC(result_unpacked_dest, result_src, -value_src, value_src);
+        } else {
+          a_.OpMov(result_unpacked_dest, value_src);
+        }
+        PopSystemTemp(2);
+      } break;
       case xenos::VertexFormat::k_32_FLOAT:
       case xenos::VertexFormat::k_32_32_FLOAT:
       case xenos::VertexFormat::k_32_32_32_32_FLOAT:
@@ -394,13 +432,14 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
   }
 
   if (instr.attributes.exp_adjust) {
-    a_.OpMul(result_unpacked_dest, result_src,
-             dxbc::Src::LF(std::ldexp(1.0f, instr.attributes.exp_adjust)));
-  }
-
-  u32 used_missing_components = used_result_components & ~used_format_components;
-  if (used_missing_components) {
-    a_.OpMov(dxbc::Dest::R(system_temp_result_, used_missing_components), dxbc::Src::LF(0.0f));
+    if (fetch::IsExponentBiasExact(instr.attributes.data_format)) {
+      a_.OpMul(result_unpacked_dest, result_src,
+               dxbc::Src::LF(std::ldexp(1.0f, instr.attributes.exp_adjust)));
+    } else {
+      ALUCodeEmitter emitter(*this, used_format_components);
+      a_.OpMov(result_unpacked_dest,
+               fetch::EmitExponentBias(emitter, result_src, instr.attributes.exp_adjust));
+    }
   }
 
   StoreResult(instr.result, dxbc::Src::R(system_temp_result_));

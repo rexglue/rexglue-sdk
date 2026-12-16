@@ -21,7 +21,9 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/physical_memory.h"
+#include "gpu/xenos/pipeline/shader/spirv_alu_code_emitter.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "gpu/xenos/pipeline/shader/vertex_fetch_code.h"
 #include "gpu/xenos/texture_fetch_2d_as_3d.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/texture_register_gradient_aniso.h"
@@ -84,6 +86,9 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
           builder_->createUnaryOp(spv::OpConvertFToS, type_int,
                                   builder_->CreateUnaryBuiltinCall(
                                       type_float, ext_inst_glsl_std_450_, GLSLstd450Floor, index));
+      // A negative index reads the first vertex.
+      index = builder_->CreateBinBuiltinCall(type_int, ext_inst_glsl_std_450_, GLSLstd450SMax,
+                                             index, const_int_0_);
       if (instr.attributes.stride > 1) {
         index = builder_->createBinOp(spv::OpIMul, type_int, index,
                                       builder_->makeIntConstant(int(instr.attributes.stride)));
@@ -98,13 +103,9 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     return;
   }
 
-  spv::Id buffer_size = builder_->createBinOp(
-      spv::OpBitwiseAnd, type_uint,
-      builder_->createBinOp(spv::OpShiftRightLogical, type_uint, fetch_constant_words[1],
-                            builder_->makeUintConstant(2)),
-      builder_->makeUintConstant((UINT32_C(1) << 24) - 1));
   unsigned int word_composite_indices[4] = {};
   spv::Id word_composite_constituents[4];
+  spv::Id word_offsets[4];
   u32 word_count = 0;
   u32 words_remaining = needed_words;
   u32 word_index;
@@ -116,26 +117,76 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
       word_address = builder_->createBinOp(spv::OpIAdd, type_int, word_address,
                                            builder_->makeIntConstant(int(word_offset)));
     }
+    word_offsets[word_count] = builder_->createUnaryOp(
+        spv::OpBitcast, type_uint,
+        builder_->createBinOp(spv::OpISub, type_int, word_address, buffer_base));
     word_composite_indices[word_index] = word_count;
-    spv::Id word = LoadUint32FromSharedMemory(word_address);
-    spv::Id word_in_buffer = builder_->createBinOp(
-        spv::OpULessThan, type_bool,
-        builder_->createUnaryOp(
-            spv::OpBitcast, type_uint,
-            builder_->createBinOp(spv::OpISub, type_int, word_address, buffer_base)),
-        buffer_size);
-    word_composite_constituents[word_count++] =
-        builder_->createTriOp(spv::OpSelect, type_uint, word_in_buffer, word, const_uint_0_);
+    word_composite_constituents[word_count++] = LoadUint32FromSharedMemory(word_address);
   }
-  spv::Id words;
-  if (word_count > 1) {
+  auto make_uint_vector = [&](const spv::Id* components) {
+    if (word_count == 1) {
+      return components[0];
+    }
     // Copy to id_vector_temp_ after the loop, as LoadUint32FromSharedMemory may use it.
-    id_vector_temp_.clear();
-    id_vector_temp_.insert(id_vector_temp_.cend(), word_composite_constituents,
-                           word_composite_constituents + word_count);
-    words = builder_->createCompositeConstruct(type_uint_vectors[word_count - 1], id_vector_temp_);
-  } else {
-    words = word_composite_constituents[0];
+    id_vector_temp_.assign(components, components + word_count);
+    return builder_->createCompositeConstruct(type_uint_vectors[word_count - 1], id_vector_temp_);
+  };
+  auto splat_uint = [&](spv::Id component) {
+    const spv::Id components[4] = {component, component, component, component};
+    return make_uint_vector(components);
+  };
+  spv::Id words = make_uint_vector(word_composite_constituents);
+
+  // Outside of the buffer, the last dword is read if bit 26 of word 1 is 0 and the size isn't,
+  // zero otherwise. An empty buffer has one dword, and bit 30 of word 1 turns the limit off.
+  {
+    spv::Id last_offset = builder_->createBinOp(
+        spv::OpISub, type_uint,
+        builder_->CreateBinBuiltinCall(
+            type_uint, ext_inst_glsl_std_450_, GLSLstd450UMax,
+            builder_->createBinOp(
+                spv::OpBitwiseAnd, type_uint,
+                builder_->createBinOp(spv::OpShiftRightLogical, type_uint, fetch_constant_words[1],
+                                      builder_->makeUintConstant(2)),
+                builder_->makeUintConstant((UINT32_C(1) << 24) - 1)),
+            builder_->makeUintConstant(1)),
+        builder_->makeUintConstant(1));
+    last_offset = builder_->createTriOp(
+        spv::OpSelect, type_uint,
+        builder_->createBinOp(
+            spv::OpINotEqual, type_bool,
+            builder_->createBinOp(spv::OpBitwiseAnd, type_uint, fetch_constant_words[1],
+                                  builder_->makeUintConstant(UINT32_C(1) << 30)),
+            const_uint_0_),
+        builder_->makeUintConstant(UINT32_MAX), last_offset);
+    const spv::Id is_outside =
+        builder_->createBinOp(spv::OpUGreaterThan, type_bool_vectors[word_count - 1],
+                              make_uint_vector(word_offsets), splat_uint(last_offset));
+    const spv::Id is_any_outside =
+        word_count > 1 ? builder_->createUnaryOp(spv::OpAny, type_bool, is_outside) : is_outside;
+    SPIRVBuilder::IfBuilder outside_if(is_any_outside, spv::SelectionControlDontFlattenMask,
+                                       *builder_);
+    spv::Id words_outside;
+    {
+      const spv::Id is_last_read = builder_->createBinOp(
+          spv::OpULessThan, type_bool,
+          builder_->createBinOp(
+              spv::OpISub, type_uint,
+              builder_->createBinOp(spv::OpBitwiseAnd, type_uint, fetch_constant_words[1],
+                                    builder_->makeUintConstant(UINT32_C(0x07FFFFFC))),
+              builder_->makeUintConstant(1)),
+          builder_->makeUintConstant(UINT32_C(0x03FFFFFF)));
+      const spv::Id last_word = builder_->createTriOp(
+          spv::OpSelect, type_uint, is_last_read,
+          LoadUint32FromSharedMemory(builder_->createBinOp(
+              spv::OpIAdd, type_int, buffer_base,
+              builder_->createUnaryOp(spv::OpBitcast, type_int, last_offset))),
+          const_uint_0_);
+      words_outside = builder_->createTriOp(spv::OpSelect, builder_->getTypeId(words), is_outside,
+                                            splat_uint(last_word), words);
+    }
+    outside_if.MakeEndIf();
+    words = outside_if.CreateMergePhi(words_outside, words);
   }
 
   words = EndianSwap32Uint(
@@ -144,12 +195,30 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
 
   spv::Id result = spv::NoResult;
 
-  u32 used_format_components =
-      used_result_components &
-      ((1 << xenos::GetVertexFormatComponentCount(instr.attributes.data_format)) - 1);
-  REX_ASSERT(used_format_components != 0);
+  // Components that the format lacks are not in the write mask.
+  u32 used_format_components = used_result_components;
+  REX_ASSERT(!(used_format_components >>
+               xenos::GetVertexFormatComponentCount(instr.attributes.data_format)));
   u32 used_format_component_count = rex::BitCount(used_format_components);
   spv::Id result_type = type_float_vectors[used_format_component_count - 1];
+  auto uint_constants = [&](const std::array<u32, 4>& values) {
+    return ALUCodeEmitter(*this, used_format_component_count).Constants(values);
+  };
+  auto uint_constant = [&](u32 value) { return uint_constants({value, value, value, value}); };
+  auto float_constants = [&](const std::array<f32, 4>& values) {
+    if (used_format_component_count == 1) {
+      return builder_->makeFloatConstant(values[0]);
+    }
+    std::vector<spv::Id> components;
+    components.reserve(used_format_component_count);
+    for (u32 i = 0; i < used_format_component_count; ++i) {
+      components.push_back(builder_->makeFloatConstant(values[i]));
+    }
+    return builder_->makeCompositeConstant(result_type, components);
+  };
+  auto float_constant = [&](f32 value) { return float_constants({value, value, value, value}); };
+  const spv::Id uint_type = type_uint_vectors[used_format_component_count - 1];
+  const spv::Id bool_type = type_bool_vectors[used_format_component_count - 1];
   bool format_is_packed = false;
   int packed_widths[4] = {}, packed_offsets[4] = {};
   u32 packed_words[4] = {};
@@ -209,10 +278,7 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
         } else {
           word = words;
         }
-        word = float16_extended_range_
-                   ? Float16x2ExtendedRangeToFloat32x2(*builder_, word, ext_inst_glsl_std_450_)
-                   : builder_->CreateUnaryBuiltinCall(type_float2, ext_inst_glsl_std_450_,
-                                                      GLSLstd450UnpackHalf2x16, word);
+        word = Float16x2ExtendedRangeToFloat32x2(*builder_, word, ext_inst_glsl_std_450_);
         if (word_needed_components != 0b11) {
           word = builder_->createCompositeExtract(word, type_float,
                                                   (word_needed_components & 0b01) ? 0 : 1);
@@ -239,45 +305,41 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     case xenos::VertexFormat::k_32_32:
     case xenos::VertexFormat::k_32_32_32_32:
       REX_ASSERT(used_format_components == needed_words);
-      if (instr.attributes.is_signed) {
-        result = builder_->createUnaryOp(spv::OpBitcast,
-                                         type_int_vectors[used_format_component_count - 1], words);
-        result = builder_->createUnaryOp(spv::OpConvertSToF, result_type, result);
-      } else {
-        result = builder_->createUnaryOp(spv::OpConvertUToF, result_type, words);
-      }
-      if (!instr.attributes.is_integer) {
-        // One used component gives a scalar, which OpVectorTimesScalar does not take.
-        spv::Op scale_mul_op =
-            used_format_component_count > 1 ? spv::OpVectorTimesScalar : spv::OpFMul;
+      // Rounded toward zero, see fetch::FixedToFloat.
+      {
+        spv::Id magnitude = words;
         if (instr.attributes.is_signed) {
-          switch (instr.attributes.signed_rf_mode) {
-            case xenos::SignedRepeatingFractionMode::kZeroClampMinusOne:
-              result = builder_->CreateNoContractionBinOp(
-                  scale_mul_op, result_type, result,
-                  builder_->makeFloatConstant(1.0f / 2147483647.0f));
-              // 1/(2^31-1) rounds to 1/2^31 as float32, so no clamp to -1 when signed.
-              break;
-            case xenos::SignedRepeatingFractionMode::kNoZero: {
-              result = builder_->CreateNoContractionBinOp(
-                  scale_mul_op, result_type, result,
-                  builder_->makeFloatConstant(1.0f / 2147483647.5f));
-              spv::Id const_no_zero = builder_->makeFloatConstant(0.5f / 2147483647.5f);
-              if (used_format_component_count > 1) {
-                id_vector_temp_.clear();
-                id_vector_temp_.insert(id_vector_temp_.cend(), used_format_component_count,
-                                       const_no_zero);
-                const_no_zero = builder_->makeCompositeConstant(result_type, id_vector_temp_);
-              }
-              result = builder_->CreateNoContractionBinOp(spv::OpFAdd, result_type, result,
-                                                          const_no_zero);
-            } break;
-            default:
-              REX_UNHANDLED_CASE(instr.attributes.signed_rf_mode);
-          }
-        } else {
-          result = builder_->CreateNoContractionBinOp(
-              scale_mul_op, result_type, result, builder_->makeFloatConstant(1.0f / 4294967295.0f));
+          const spv::Id int_type = type_int_vectors[used_format_component_count - 1];
+          magnitude = builder_->createUnaryOp(
+              spv::OpBitcast, uint_type,
+              builder_->CreateUnaryBuiltinCall(
+                  int_type, ext_inst_glsl_std_450_, GLSLstd450SAbs,
+                  builder_->createUnaryOp(spv::OpBitcast, int_type, words)));
+        }
+        result = builder_->createUnaryOp(
+            spv::OpConvertUToF, result_type,
+            builder_->createBinOp(
+                spv::OpBitwiseAnd, uint_type, magnitude,
+                builder_->createUnaryOp(spv::OpNot, uint_type,
+                                        builder_->createBinOp(spv::OpShiftRightLogical, uint_type,
+                                                              magnitude, uint_constant(24)))));
+        if (!instr.attributes.is_integer) {
+          result = builder_->createTriOp(
+              spv::OpSelect, result_type,
+              builder_->createBinOp(
+                  spv::OpUGreaterThanEqual, bool_type, magnitude,
+                  uint_constant(instr.attributes.is_signed ? INT32_MAX : UINT32_MAX)),
+              float_constant(1.0f),
+              builder_->createBinOp(
+                  spv::OpFMul, result_type, result,
+                  float_constant(instr.attributes.is_signed ? 0x1.0p-31f : 0x1.0p-32f)));
+        }
+        if (instr.attributes.is_signed) {
+          result = builder_->createTriOp(
+              spv::OpSelect, result_type,
+              builder_->createBinOp(spv::OpUGreaterThanEqual, bool_type, words,
+                                    uint_constant(UINT32_C(1) << 31)),
+              builder_->createUnaryOp(spv::OpFNegate, result_type, result), result);
         }
       }
       break;
@@ -299,7 +361,7 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     if (instr.attributes.is_signed) {
       words = builder_->createUnaryOp(spv::OpBitcast, type_int_vectors[word_count - 1], words);
     }
-    int extracted_widths[4] = {};
+    std::array<u32, 4> extracted_widths = {8, 8, 8, 8};
     spv::Id extracted_components[4] = {};
     u32 extracted_component_count = 0;
     unsigned int extraction_word_current_index = UINT_MAX;
@@ -318,7 +380,7 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
       }
       int extraction_width = packed_widths[i];
       REX_ASSERT(extraction_width != 0);
-      extracted_widths[extracted_component_count] = extraction_width;
+      extracted_widths[extracted_component_count] = static_cast<u32>(extraction_width);
       extracted_components[extracted_component_count] = builder_->createTriOp(
           instr.attributes.is_signed ? spv::OpBitFieldSExtract : spv::OpBitFieldUExtract,
           instr.attributes.is_signed ? type_int : type_uint, extraction_word_current,
@@ -341,92 +403,57 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     result = builder_->createUnaryOp(
         instr.attributes.is_signed ? spv::OpConvertSToF : spv::OpConvertUToF, result_type, result);
     if (!instr.attributes.is_integer) {
-      f32 packed_scales[4];
-      bool packed_scales_same = true;
-      for (u32 i = 0; i < used_format_component_count; ++i) {
-        int extracted_width = extracted_widths[i];
-        REX_ASSERT(extracted_width >= 2);
-        packed_scales_same &= extracted_width != extracted_widths[0];
-        f32 packed_scale_inv;
-        if (instr.attributes.is_signed) {
-          packed_scale_inv = static_cast<f32>((static_cast<u32>(1) << (extracted_width - 1)) - 1);
-          if (instr.attributes.signed_rf_mode == xenos::SignedRepeatingFractionMode::kNoZero) {
-            packed_scale_inv += 0.5f;
-          }
-        } else {
-          packed_scale_inv = static_cast<f32>((static_cast<u32>(1) << extracted_width) - 1);
-        }
-        packed_scales[i] = 1.0f / packed_scale_inv;
+      // Rounded toward zero, see fetch::NormConstants.
+      std::array<f32, 4> maxes, scales, rest_scales;
+      std::array<u32, 4> rest_masks;
+      for (u32 i = 0; i < 4; ++i) {
+        const fetch::NormConstants constants =
+            fetch::GetNormConstants(extracted_widths[i] - (instr.attributes.is_signed ? 1 : 0));
+        maxes[i] = constants.max;
+        scales[i] = constants.scale;
+        rest_scales[i] = constants.rest_scale;
+        rest_masks[i] = constants.rest_mask;
       }
-      spv::Id const_packed_scale = builder_->makeFloatConstant(packed_scales[0]);
-      spv::Op packed_scale_mul_op;
-      if (used_format_component_count > 1) {
-        if (packed_scales_same) {
-          packed_scale_mul_op = spv::OpVectorTimesScalar;
-        } else {
-          packed_scale_mul_op = spv::OpFMul;
-          id_vector_temp_.clear();
-          id_vector_temp_.push_back(const_packed_scale);
-          for (u32 i = 1; i < used_format_component_count; ++i) {
-            id_vector_temp_.push_back(builder_->makeFloatConstant(packed_scales[i]));
-          }
-          const_packed_scale = builder_->makeCompositeConstant(result_type, id_vector_temp_);
-        }
-      } else {
-        packed_scale_mul_op = spv::OpFMul;
+      const spv::Id value = result;
+      result = builder_->createBinOp(spv::OpFMul, result_type, value, float_constants(scales));
+      if (std::any_of(rest_masks.cbegin(), rest_masks.cbegin() + used_format_component_count,
+                      [](u32 mask) { return mask != 0; })) {
+        const spv::Id rest = builder_->createUnaryOp(
+            spv::OpBitcast, result_type,
+            builder_->createBinOp(spv::OpBitwiseAnd, uint_type,
+                                  builder_->createUnaryOp(spv::OpBitcast, uint_type, value),
+                                  uint_constants(rest_masks)));
+        result = builder_->createBinOp(
+            spv::OpFAdd, result_type, result,
+            builder_->createBinOp(spv::OpFMul, result_type, rest, float_constants(rest_scales)));
       }
-      result = builder_->CreateNoContractionBinOp(packed_scale_mul_op, result_type, result,
-                                                  const_packed_scale);
+      spv::Id magnitude = value;
+      spv::Id limit = float_constant(1.0f);
       if (instr.attributes.is_signed) {
-        switch (instr.attributes.signed_rf_mode) {
-          case xenos::SignedRepeatingFractionMode::kZeroClampMinusOne: {
-            spv::Id const_minus_1 = builder_->makeFloatConstant(-1.0f);
-            if (used_format_component_count > 1) {
-              id_vector_temp_.clear();
-              id_vector_temp_.resize(used_format_component_count, const_minus_1);
-              const_minus_1 = builder_->makeCompositeConstant(result_type, id_vector_temp_);
-            }
-            result = builder_->CreateBinBuiltinCall(result_type, ext_inst_glsl_std_450_,
-                                                    GLSLstd450FMax, result, const_minus_1);
-          } break;
-          case xenos::SignedRepeatingFractionMode::kNoZero:
-            id_vector_temp_.clear();
-            for (u32 i = 0; i < used_format_component_count; ++i) {
-              id_vector_temp_.push_back(builder_->makeFloatConstant(0.5f * packed_scales[i]));
-            }
-            result = builder_->CreateNoContractionBinOp(
-                spv::OpFAdd, result_type, result,
-                used_format_component_count > 1
-                    ? builder_->makeCompositeConstant(result_type, id_vector_temp_)
-                    : id_vector_temp_[0]);
-            break;
-          default:
-            REX_UNHANDLED_CASE(instr.attributes.signed_rf_mode);
-        }
+        magnitude = builder_->CreateUnaryBuiltinCall(result_type, ext_inst_glsl_std_450_,
+                                                     GLSLstd450FAbs, value);
+        limit =
+            builder_->CreateTriBuiltinCall(result_type, ext_inst_glsl_std_450_, GLSLstd450NClamp,
+                                           value, float_constant(-1.0f), limit);
       }
+      result = builder_->createTriOp(spv::OpSelect, result_type,
+                                     builder_->createBinOp(spv::OpFOrdGreaterThanEqual, bool_type,
+                                                           magnitude, float_constants(maxes)),
+                                     limit, result);
     }
   }
 
-  if (result != spv::NoResult) {
-    if (instr.attributes.exp_adjust) {
-      spv::Id adjusted_type = builder_->getTypeId(result);
-      result = builder_->CreateNoContractionBinOp(
-          builder_->isVectorType(adjusted_type) ? spv::OpVectorTimesScalar : spv::OpFMul,
-          adjusted_type, result,
-          builder_->makeFloatConstant(std::ldexp(1.0f, instr.attributes.exp_adjust)));
-    }
-
-    u32 used_missing_components = used_result_components & ~used_format_components;
-    if (used_missing_components) {
-      // Vectors can be concatenated by createCompositeConstruct despite its assertion.
-      std::unique_ptr<spv::Instruction> composite_construct_op = std::make_unique<spv::Instruction>(
-          builder_->getUniqueId(), type_float_vectors[rex::BitCount(used_result_components) - 1],
-          spv::OpCompositeConstruct);
-      composite_construct_op->addIdOperand(result);
-      composite_construct_op->addIdOperand(
-          const_float_vectors_0[rex::BitCount(used_missing_components) - 1]);
-      result = composite_construct_op->getResultId();
-      builder_->getBuildPoint()->addInstruction(std::move(composite_construct_op));
+  if (result != spv::NoResult && instr.attributes.exp_adjust) {
+    if (fetch::IsExponentBiasExact(instr.attributes.data_format)) {
+      result = builder_->createBinOp(spv::OpFMul, result_type, result,
+                                     float_constant(std::ldexp(1.0f, instr.attributes.exp_adjust)));
+    } else {
+      ALUCodeEmitter emitter(*this, used_format_component_count);
+      result = builder_->createUnaryOp(
+          spv::OpBitcast, result_type,
+          fetch::EmitExponentBias(emitter,
+                                  builder_->createUnaryOp(spv::OpBitcast, uint_type, result),
+                                  instr.attributes.exp_adjust));
     }
   }
   StoreResult(instr.result, result);

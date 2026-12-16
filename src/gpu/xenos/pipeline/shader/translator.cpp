@@ -1880,6 +1880,24 @@ bool ParseVertexFetchInstruction(const VertexFetchInstruction& op,
 
   ParseFetchInstructionResult(op.GetDest(), op.GetDestSwizzle(), op.IsDestRelative(), instr.result);
 
+  instr.attributes.data_format = xenos::GetVertexFormatReadAs(op.GetDataFormat());
+  // The packed formats with 3 components repeat X in W. Other components that a format lacks are
+  // not written.
+  if (instr.attributes.data_format == xenos::VertexFormat::k_10_11_11 ||
+      instr.attributes.data_format == xenos::VertexFormat::k_11_11_10) {
+    std::ranges::replace(instr.result.components, SwizzleSource::kW, SwizzleSource::kX);
+  }
+  const i32 format_component_count =
+      xenos::GetVertexFormatComponentCount(instr.attributes.data_format);
+  for (u32 i = 0; i < 4; ++i) {
+    const SwizzleSource component = instr.result.components[i];
+    if (component >= SwizzleSource::kX && component <= SwizzleSource::kW &&
+        std::to_underlying(component) - std::to_underlying(SwizzleSource::kX) >=
+            format_component_count) {
+      instr.result.original_write_mask &= ~(UINT32_C(1) << i);
+    }
+  }
+
   const auto& full_op = op.IsMiniFetch() ? previous_full_op : op;
   auto& src_op = instr.operands[instr.operand_count++];
   src_op.storage_source = InstructionStorageSource::kRegister;
@@ -1899,7 +1917,6 @@ bool ParseVertexFetchInstruction(const VertexFetchInstruction& op,
   const_op.storage_source = InstructionStorageSource::kVertexFetchConstant;
   const_op.storage_index = full_op.GetFetchConstantIndex();
 
-  instr.attributes.data_format = op.GetDataFormat();
   instr.attributes.offset = op.GetOffset();
   instr.attributes.stride = full_op.GetStride();
   instr.attributes.exp_adjust = op.GetExpAdjust();

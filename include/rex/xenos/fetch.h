@@ -183,7 +183,12 @@ union alignas(u32) VertexFetch {
 
     Endian endian : 2;
     u32 size : 24; /**< Size in words. */
-    u32 pad_26 : 6;
+    /** Outside of the buffer, 0 reads the last dword and 1 reads zero. */
+    u32 outside_reads_zero : 1;
+    u32 pad_27 : 3;
+    /** Reads outside of the buffer are not limited. */
+    u32 is_size_ignored : 1;
+    u32 pad_31 : 1;
   };
 };
 REX_STATIC_ASSERT_SIZE(VertexFetch, sizeof(u32) * 2);

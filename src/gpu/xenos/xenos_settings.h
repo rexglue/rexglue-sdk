@@ -390,9 +390,9 @@ class XenosSettings : public SettingOwner {
               "floor or the position's Z or W",
               kRequiresRestart);
   REX_SETTING(bool, float16_extended_range, false,
-              "Convert 16 bit floats of memory exports and vertex fetches with the console's "
-              "extended range, where the largest exponent holds finite values up to 131008 "
-              "instead of infinity and NaN",
+              "Convert 16 bit floats of memory exports with the console's extended range, where "
+              "the largest exponent holds finite values up to 131008 instead of infinity and NaN, "
+              "as vertex fetches always do",
               kRequiresRestart);
   REX_SETTING(bool, float16_extended_range_render_targets, false,
               "With float16_extended_range, also use the extended range for float16 render "
