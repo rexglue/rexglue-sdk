@@ -176,6 +176,7 @@ REX_TEST_CASE("The command processor writes the guard band adjust reset values w
     rex::gpu::null::NullXenosGraphicsDriver driver;
     REQUIRE(driver.Initialize(context));
     REQUIRE(driver.guard_band.Set(guard_band));
+    REQUIRE(driver.register_reset_defaults.Set(false));
     REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
     const u32 clip_adj = guard_band ? 0x40000000u : 0u;
     const u32 disc_adj = guard_band ? 0x3F800000u : 0u;
@@ -185,6 +186,7 @@ REX_TEST_CASE("The command processor writes the guard band adjust reset values w
     CHECK(driver.ReadRegister(std::to_underlying(Register::PA_CL_GB_VERT_DISC_ADJ)) == disc_adj);
     driver.DetachTitle();
     CHECK(driver.guard_band.Reset());
+    CHECK(driver.register_reset_defaults.Reset());
     driver.Shutdown();
   }
   rex::test::ReleaseTestMemory();

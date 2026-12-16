@@ -143,7 +143,7 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, v_counter_scanout, false,
               "Advance the D1MODE_V_COUNTER display line through each frame from the vblank "
               "timing, instead of always reading the first blank line");
-  REX_SETTING(bool, register_reset_defaults, false,
+  REX_SETTING(bool, register_reset_defaults, true,
               "Start the context registers that reset to non-zero values on the console at those "
               "values when a title attaches, instead of at 0",
               kRequiresRestart);
