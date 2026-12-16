@@ -342,10 +342,6 @@ class XenosSettings : public SettingOwner {
               "With draw resolution scaling, take pixel shader interpolants that may reach a "
               "vertex fetch address at the guest pixel center instead of the host pixel",
               kRequiresRestart);
-  REX_SETTING(bool, texture_packed_mip_2x1_along_x, false,
-              "Place the packed mip tail levels of 2x1 textures along X like square textures, "
-              "instead of along Y as XGraphics does",
-              kRequiresRestart);
   REX_SETTING(bool, texture_register_gradient_aniso, false,
               "Filter 2D texture fetches with register gradients with the console's anisotropic "
               "LOD and taps along the major axis, each sampled with an explicit LOD, instead of "

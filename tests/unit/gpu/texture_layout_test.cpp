@@ -395,29 +395,19 @@ REX_TEST_CASE("Tiled 3D level extents cover the layer groups spaced by the store
   CHECK(odd.mips_total_extent_bytes >= TiledLevelDataEnd3D(odd.mips[1], 2));
 }
 
-REX_TEST_CASE("The tail levels of a 2x1 texture go along Y unless placed along X",
-              "[gpu][texture]") {
+REX_TEST_CASE("The tail levels of a 2x1 texture go along X", "[gpu][texture]") {
   using rex::xenos::TextureFormat;
   rex::u32 x = 0;
   rex::u32 y = 0;
   rex::u32 z = 0;
-  REQUIRE_FALSE(rex::xenos::IsPackedMip2x1AlongX());
-  REQUIRE(rex::xenos::GetPackedMipOffset(2, 1, 1, TextureFormat::k_8_8_8_8, 0, x, y, z));
-  CHECK(x == 0);
-  CHECK(y == 16);
-  REQUIRE(rex::xenos::GetPackedMipOffset(4, 1, 1, TextureFormat::k_8_8_8_8, 1, x, y, z));
-  CHECK(x == 0);
-  CHECK(y == 8);
-
-  // Puts the placement back even when an assertion leaves the test early.
-  struct AlongXGuard {
-    ~AlongXGuard() { rex::xenos::SetPackedMip2x1AlongX(false); }
-  } along_x_guard;
-  rex::xenos::SetPackedMip2x1AlongX(true);
   REQUIRE(rex::xenos::GetPackedMipOffset(2, 1, 1, TextureFormat::k_8_8_8_8, 0, x, y, z));
   CHECK(x == 16);
   CHECK(y == 0);
-  // Only 2x1 changes: 4x1 stays along Y.
+  REQUIRE(rex::xenos::GetPackedMipOffset(2, 1, 1, TextureFormat::k_8_8_8_8, 1, x, y, z));
+  CHECK(x == 8);
+  CHECK(y == 0);
+  // Other wide textures, the one whose level 1 is 2x1 included, have it along Y.
   REQUIRE(rex::xenos::GetPackedMipOffset(4, 1, 1, TextureFormat::k_8_8_8_8, 1, x, y, z));
+  CHECK(x == 0);
   CHECK(y == 8);
 }
