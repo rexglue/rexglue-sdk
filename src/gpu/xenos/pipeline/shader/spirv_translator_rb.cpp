@@ -23,6 +23,7 @@
 #include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/host_render_target_color.h"
 #include "gpu/xenos/interlock_fixed_blend.h"
 #include "gpu/xenos/zpd_interlock_counter.h"
 #include <rex/bit.h>
@@ -1438,8 +1439,9 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
         if_rt_write_mask_not_empty.MakeEndIf();
         if_fsi_color_written.MakeEndIf();
       } else {
-        if (host_render_target_exact_unorm_) {
-          color = ConvertHostRenderTargetUnorm(color, color_unbiased, color_target_index);
+        if (host_render_target_exact_color_) {
+          color = ConvertHostRenderTargetColor(color, color_unbiased, color_exp_bias,
+                                               color_target_index);
         }
         uint_vector_temp_.clear();
         uint_vector_temp_.push_back(0);
@@ -3627,18 +3629,110 @@ spv::Id SPIRVShaderTranslator::ReplaceNaNWithInfinity(spv::Id color, spv::Id col
   return builder_->createTriOp(spv::OpSelect, type_float4, is_nan, infinity, color);
 }
 
-spv::Id SPIRVShaderTranslator::ConvertHostRenderTargetUnorm(spv::Id color, spv::Id color_unbiased,
+spv::Id SPIRVShaderTranslator::RoundToFloat16(spv::Id color) {
+  auto make_float4 = [this](f32 value) {
+    id_vector_temp_.clear();
+    id_vector_temp_.resize(4, builder_->makeFloatConstant(value));
+    return builder_->makeCompositeConstant(type_float4, id_vector_temp_);
+  };
+  auto uint_op = [this](spv::Op op, spv::Id value, u32 constant) {
+    return builder_->createBinOp(op, type_uint4, value,
+                                 builder_->SmearUintConstant(constant, type_uint4));
+  };
+  spv::Id magnitude = builder_->CreateBinBuiltinCall(
+      type_float4, ext_inst_glsl_std_450_, GLSLstd450FMin,
+      builder_->CreateUnaryBuiltinCall(type_float4, ext_inst_glsl_std_450_, GLSLstd450FAbs, color),
+      make_float4(float16::kIeeeMax));
+  spv::Id magnitude_bits = builder_->createUnaryOp(spv::OpBitcast, type_uint4, magnitude);
+  // From 2^-14, 13 bits are rounded away.
+  spv::Id normal = builder_->createUnaryOp(
+      spv::OpBitcast, type_float4,
+      uint_op(
+          spv::OpBitwiseAnd,
+          builder_->createBinOp(
+              spv::OpIAdd, type_uint4, uint_op(spv::OpIAdd, magnitude_bits, 0xFFF),
+              uint_op(spv::OpBitwiseAnd, uint_op(spv::OpShiftRightLogical, magnitude_bits, 13), 1)),
+          ~u32{0x1FFF}));
+  // Below, the last bit is 2^-24 in a denormal float16, as in a float32 from 0.5.
+  spv::Id denormal = builder_->CreateNoContractionBinOp(
+      spv::OpFMul, type_float4,
+      builder_->createUnaryOp(spv::OpConvertUToF, type_float4,
+                              uint_op(spv::OpISub,
+                                      builder_->createUnaryOp(spv::OpBitcast, type_uint4,
+                                                              builder_->CreateNoContractionBinOp(
+                                                                  spv::OpFAdd, type_float4,
+                                                                  magnitude, make_float4(0.5f))),
+                                      0x3F000000)),
+      make_float4(0x1p-24f));
+  spv::Id rounded = builder_->createTriOp(
+      spv::OpSelect, type_float4,
+      builder_->createBinOp(spv::OpULessThan, type_bool4, magnitude_bits,
+                            builder_->SmearUintConstant(0x38800000, type_uint4)),
+      denormal, normal);
+  rounded = builder_->createUnaryOp(
+      spv::OpBitcast, type_float4,
+      builder_->createBinOp(
+          spv::OpBitwiseOr, type_uint4,
+          builder_->createUnaryOp(spv::OpBitcast, type_uint4, rounded),
+          uint_op(spv::OpBitwiseAnd, builder_->createUnaryOp(spv::OpBitcast, type_uint4, color),
+                  0x80000000)));
+  return builder_->createTriOp(spv::OpSelect, type_float4,
+                               builder_->createUnaryOp(spv::OpIsNan, type_bool4, color),
+                               const_float4_0, rounded);
+}
+
+spv::Id SPIRVShaderTranslator::ConvertHostRenderTargetColor(spv::Id color, spv::Id color_unbiased,
+                                                            spv::Id color_exp_bias,
                                                             u32 color_target_index) {
+  auto make_float4 = [this](f32 value) {
+    id_vector_temp_.clear();
+    id_vector_temp_.resize(4, builder_->makeFloatConstant(value));
+    return builder_->makeCompositeConstant(type_float4, id_vector_temp_);
+  };
   id_vector_temp_.clear();
-  id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantColorUnormMax));
+  id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantColorConversion));
   id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<i32>(color_target_index)));
   spv::Id unorm_max_packed =
       builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
                                                        uniform_system_constants_, id_vector_temp_),
                            spv::NoPrecision);
-  SPIRVBuilder::IfBuilder if_unorm(
+  SPIRVBuilder::IfBuilder if_converted(
       builder_->createBinOp(spv::OpINotEqual, type_bool, unorm_max_packed, const_uint_0_),
       spv::SelectionControlDontFlattenMask, *builder_);
+  auto has_flag = [&](u32 flag) {
+    return builder_->createBinOp(
+        spv::OpINotEqual, type_bool,
+        builder_->createBinOp(spv::OpBitwiseAnd, type_uint, unorm_max_packed,
+                              builder_->makeUintConstant(flag)),
+        const_uint_0_);
+  };
+  SPIRVBuilder::IfBuilder if_float16(has_flag(host_render_target_color::kFloat16),
+                                     spv::SelectionControlDontFlattenMask, *builder_);
+  spv::Id color_float16;
+  { color_float16 = RoundToFloat16(color); }
+  if_float16.MakeBeginElse();
+  // Without 10 fraction bits, the host converts 16-bit fixed colors.
+  std::optional<SPIRVBuilder::IfBuilder> if_fixed16;
+  spv::Id color_fixed16 = spv::NoResult;
+  if (fixed16_s5_10_) {
+    if_fixed16.emplace(has_flag(host_render_target_color::kFixed16),
+                       spv::SelectionControlDontFlattenMask, *builder_);
+    // The scale is the exact power of 2 times 1024.
+    spv::Id color_scaled = builder_->CreateNoContractionBinOp(
+        spv::OpVectorTimesScalar, type_float4, color_unbiased,
+        builder_->CreateNoContractionBinOp(
+            spv::OpFMul, type_float, color_exp_bias,
+            builder_->makeFloatConstant(host_render_target_color::kFixed16Scale)));
+    color_fixed16 = builder_->CreateNoContractionBinOp(
+        spv::OpFMul, type_float4,
+        builder_->CreateUnaryBuiltinCall(
+            type_float4, ext_inst_glsl_std_450_, GLSLstd450Floor,
+            builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float4, color_scaled,
+                                               make_float4(0.5f))),
+        make_float4(1.0f / host_render_target_color::kFixed16Scale));
+    color_fixed16 = ReplaceNaNWithInfinity(color_fixed16, color_unbiased, spv::NoResult);
+    if_fixed16->MakeBeginElse();
+  }
   spv::Id color_unorm;
   {
     spv::Id unorm_max_rgb = builder_->createBinOp(spv::OpBitwiseAnd, type_uint, unorm_max_packed,
@@ -3680,11 +3774,6 @@ spv::Id SPIRVShaderTranslator::ConvertHostRenderTargetUnorm(spv::Id color, spv::
                 builder_->SmearUintConstant(11, type_uint4))),
         builder_->SmearUintConstant(12, type_uint4));
     // The unorm value times the reciprocal of the maximum, which the host converts back exactly.
-    auto make_float4 = [this](f32 value) {
-      id_vector_temp_.clear();
-      id_vector_temp_.resize(4, builder_->makeFloatConstant(value));
-      return builder_->makeCompositeConstant(type_float4, id_vector_temp_);
-    };
     spv::Id unorm_max_reciprocal = builder_->createTriOp(
         spv::OpSelect, type_float4,
         builder_->createBinOp(spv::OpIEqual, type_bool4, unorm_max,
@@ -3699,8 +3788,14 @@ spv::Id SPIRVShaderTranslator::ConvertHostRenderTargetUnorm(spv::Id color, spv::
         builder_->createUnaryOp(spv::OpConvertUToF, type_float4, color_unorm_uint),
         unorm_max_reciprocal);
   }
-  if_unorm.MakeEndIf();
-  return if_unorm.CreateMergePhi(color_unorm, color);
+  if (if_fixed16) {
+    if_fixed16->MakeEndIf();
+    color_unorm = if_fixed16->CreateMergePhi(color_fixed16, color_unorm);
+  }
+  if_float16.MakeEndIf();
+  const spv::Id color_converted = if_float16.CreateMergePhi(color_float16, color_unorm);
+  if_converted.MakeEndIf();
+  return if_converted.CreateMergePhi(color_converted, color);
 }
 
 void SPIRVShaderTranslator::FSICountZpdSamples() {

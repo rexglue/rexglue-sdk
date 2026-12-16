@@ -18,6 +18,7 @@
 #include "gpu/xenos/memexport_format.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include <rex/bit.h>
 
 namespace rex::gpu {
@@ -548,12 +549,9 @@ void DXBCShaderTranslator::ExportToMemory(u8 export_em) {
 
     // Xenos float16 has the extended range only with float16_extended_range.
     auto f32_to_f16 = [&](u32 em, u32 components) {
-      if (float16_extended_range_) {
-        Float32ToF16ExtendedRange(em, em, components);
-      } else {
-        a_.OpF32ToF16(dxbc::Dest::R(em, components),
-                      dxbc::Src::R(em, components == 0b0001 ? dxbc::Src::kXXXX : dxbc::Src::kXYZW));
-      }
+      Float32ToF16(
+          em, em, components,
+          float16_extended_range_ ? std::optional<f32>(float16::kExtendedMax) : std::nullopt);
     };
 
     a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::ColorFormat::k_16_FLOAT)));

@@ -39,7 +39,7 @@
 #include "fake_title_context.h"
 #include "float16_extended_range_scope.h"
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/host_render_target_unorm.h"
+#include "gpu/xenos/host_render_target_color.h"
 #include "gpu/xenos/interlock_fixed_blend.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
@@ -2570,19 +2570,80 @@ REX_TEST_CASE("DXBC host render targets take the float16 bits of the color only 
   }
 }
 
+REX_TEST_CASE("DXBC rounds host render target colors to their 16-bit format like the CPU model",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  namespace model = rex::gpu::host_render_target_color;
+  // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
+  std::mt19937 random(23);
+  std::vector<WARPDraw> draws(8192);
+  for (size_t i = 0; i < draws.size(); ++i) {
+    draws[i].color_conversion = i % 2 ? model::kFixed16 : model::kFloat16;
+    const u32 exp_bias = random() % 3;
+    draws[i].color_exp_bias = std::ldexp(i % 2 ? 1024.0f / 32767.0f : 1.0f, exp_bias);
+    for (f32& value : draws[i].constants[0]) {
+      switch (random() % 4) {
+        case 0:
+          value = kSpecialValues[random() % std::size(kSpecialValues)];
+          break;
+        case 1:
+          // Halfway between two values.
+          value = i % 2 ? (static_cast<f32>(random() % 8192) - 4095.5f) / 1024.0f
+                        : std::bit_cast<f32>(0x38001000 + ((random() % 0x8000) << 13));
+          break;
+        case 2:
+          // Where float16 is denormal.
+          value = std::bit_cast<f32>(static_cast<u32>(0x33000000 + random() % 0x05800000));
+          break;
+        default:
+          value = std::bit_cast<f32>(static_cast<u32>(0x38800000 + random() % 0x0F000000));
+          break;
+      }
+      value = std::ldexp(random() % 2 ? -value : value, -static_cast<rex::i32>(exp_bias));
+    }
+  }
+  Options options;
+  options.dxbc.host_render_target_exact_color = true;
+  options.dxbc.fixed16_s5_10 = true;
+  const auto results =
+      Draw(device, corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}), draws,
+           1, 1, nullptr, options);
+  for (size_t i = 0; i < draws.size(); ++i) {
+    for (u32 j = 0; j < 4; ++j) {
+      const f32 result = results[i][0][j];
+      f32 value = draws[i].constants[0][j];
+      CAPTURE(i, j, value, draws[i].color_exp_bias, result);
+      if (i % 2) {
+        if (std::isnan(value)) {
+          CHECK(result == -kInf);
+        } else {
+          value *= draws[i].color_exp_bias * (32767.0f / 1024.0f);
+          CHECK(SameFloat(result, model::ConvertToFixed16(value)));
+        }
+      } else {
+        const u32 half = model::GetFloat16(value * draws[i].color_exp_bias);
+        const f32 magnitude = (half & 0x7C00)
+                                  ? std::bit_cast<f32>(((half & 0x7FFF) << 13) + 0x38000000)
+                                  : static_cast<f32>(half & 0x3FF) * 0x1p-24f;
+        CHECK(SameFloat(result, (half & 0x8000) ? -magnitude : magnitude));
+      }
+    }
+  }
+}
+
 REX_TEST_CASE("DXBC converts host render target colors to their unorm value like the CPU model",
               "[gpu][shader][dxbc][warp]") {
   REQUIRE_WARP(device);
   using Format = rex::xenos::ColorRenderTargetFormat;
-  namespace model = rex::gpu::host_render_target_unorm;
+  namespace model = rex::gpu::host_render_target_color;
   constexpr Format kFormats[] = {Format::k_8_8_8_8, Format::k_2_10_10_10,
-                                 Format::k_2_10_10_10_AS_10_10_10_10, Format::k_16_16_16_16_FLOAT};
+                                 Format::k_2_10_10_10_AS_10_10_10_10, Format::k_32_FLOAT};
   // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
   std::mt19937 random(22);
   std::uniform_real_distribution<f32> unit(-0.1f, 1.1f);
   std::vector<WARPDraw> draws(4096);
   for (size_t i = 0; i < draws.size(); ++i) {
-    draws[i].color_unorm_max = model::GetColorUnormMax(kFormats[i % std::size(kFormats)]);
+    draws[i].color_conversion = model::GetColorConversion(kFormats[i % std::size(kFormats)], false);
     for (f32& value : draws[i].constants[0]) {
       switch (random() % 8) {
         case 0:
@@ -2606,14 +2667,14 @@ REX_TEST_CASE("DXBC converts host render target colors to their unorm value like
     }
   }
   Options options;
-  options.dxbc.host_render_target_exact_unorm = true;
+  options.dxbc.host_render_target_exact_color = true;
   const auto results =
       Draw(device, corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}), draws,
            1, 1, nullptr, options);
   for (size_t i = 0; i < draws.size(); ++i) {
     for (u32 j = 0; j < 4; ++j) {
       const f32 value = draws[i].constants[0][j];
-      const u32 max_value = (draws[i].color_unorm_max >> (j == 3 ? 16 : 0)) & 0xFFFF;
+      const u32 max_value = (draws[i].color_conversion >> (j == 3 ? 16 : 0)) & 0xFFFF;
       CAPTURE(i, j, value, max_value);
       if (max_value) {
         CHECK(results[i][0][j] == model::ConvertComponent(value, max_value));

@@ -80,8 +80,16 @@ uint XeFloat2ToHalf(float2 floats) { return packHalf2x16(floats); }
 #define XE_STORE4(name, index, value) name.Store4((index) << 2u, value)
 
 float2 XeHalf2ToFloat(uint halves) { return f16tof32(uint2(halves, halves >> 16u)); }
+// Rounds to nearest even like packHalf2x16, while f32tof16 truncates on some hosts.
 uint XeFloat2ToHalf(float2 floats) {
-  uint2 halves = f32tof16(floats);
+  uint2 bits = asuint(floats);
+  uint2 magnitude = bits & 0x7FFFFFFFu;
+  uint2 halves = (magnitude + ((magnitude >> 13u) & 1u) + 0xFFFu - 0x38000000u) >> 13u;
+  halves = magnitude > 0x7F800000u ? uint2(0x7E00u, 0x7E00u) : min(halves, 0x7C00u);
+  // Below 2^-14, the last bit is 2^-24 as in a float from 0.5.
+  precise float2 denormal = asfloat(magnitude) + 0.5f;
+  halves = magnitude < 0x38800000u ? asuint(denormal) - 0x3F000000u : halves;
+  halves |= (bits >> 16u) & 0x8000u;
   return halves.x | (halves.y << 16u);
 }
 

@@ -194,7 +194,7 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.interlock_xenos_sample_positions = command_processor_.AreXenosSamplePositionsUsed();
   options.texture_tri_clamp = xenos_settings.texture_tri_clamp.Get();
   options.interlock_fixed_point_blend = xenos_settings.interlock_fixed_point_blend.Get();
-  options.host_render_target_exact_unorm = xenos_settings.host_render_target_exact_unorm.Get();
+  options.host_render_target_exact_color = xenos_settings.host_render_target_exact_color.Get();
   options.fixed16_s5_10 = render_target_cache_.IsFixed16S5Point10();
   options.float16_render_target_bits = render_target_cache_.IsFloat16RenderTargetBitsUsed();
   options.fixed16_remap_per_channel = render_target_cache_.IsFixed16RemapPerChannel();

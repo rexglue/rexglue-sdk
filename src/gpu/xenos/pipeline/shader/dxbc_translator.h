@@ -85,8 +85,8 @@ struct DXBCOptions {
   bool texture_tri_clamp = false;
   /** XenosSettings::interlock_fixed_point_blend. */
   bool interlock_fixed_point_blend = false;
-  /** XenosSettings::host_render_target_exact_unorm, without ROV. */
-  bool host_render_target_exact_unorm = false;
+  /** XenosSettings::host_render_target_exact_color, without ROV. */
+  bool host_render_target_exact_color = false;
   /**
    * XenosSettings::fixed16_render_target_s5_10: ROV packs and unpacks 16-bit fixed components with
    * 10 fraction bits, and host render targets undo that remap for the blend inputs.
@@ -605,10 +605,10 @@ class DXBCShaderTranslator : public ShaderTranslator {
     u32 draw_resolution_scale_native;
 
     /**
-     * host_render_target_unorm::GetColorUnormMax of each color render target, 0 to leave the
+     * host_render_target_color::GetColorConversion of each color render target, 0 to leave the
      * conversion to the host.
      */
-    alignas(16) u32 color_unorm_max[4];
+    alignas(16) u32 color_conversion[4];
 
     /**
      * Host render targets with DXBCOptions::fixed16_remap_per_channel, color_exp_bias of the alpha,
@@ -699,7 +699,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
       kColorFloat16Bits,
       kDrawResolutionScaleNative,
 
-      kColorUnormMax,
+      kColorConversion,
 
       kColorAlphaExpBias,
 
@@ -1307,15 +1307,17 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ROVUnpackColor(u32 rt_index, u32 packed_temp, u32 packed_temp_components, u32 color_temp,
                       u32 temp1, u32 temp1_component, u32 temp2, u32 temp2_component);
   /**
-   * Converts float32 components to Xenos float16 with the extended range in their low 16 bits, as
-   * f32tof16 but with exponent 31 holding finite values up to 131008. NaN becomes 0 and larger
-   * magnitudes saturate. See float16_extended_range.h. Pushes and pops two temporaries.
+   * Converts float32 components to float16 in their low 16 bits, rounding to nearest even, while
+   * f32tof16 truncates on some hosts. Pushes and pops four temporaries.
    *
    * @param dest_temp Temporary register receiving the float16 values, may be src_temp.
    * @param src_temp Temporary register holding the float32 values.
    * @param components Mask of the components to convert.
+   * @param max_value Larger magnitudes saturate to it and NaN becomes 0: float16::kIeeeMax, or
+   *                  float16::kExtendedMax for the finite values of the Xenos exponent 31. Without
+   *                  it, infinity and NaN are the IEEE ones.
    */
-  void Float32ToF16ExtendedRange(u32 dest_temp, u32 src_temp, u32 components);
+  void Float32ToF16(u32 dest_temp, u32 src_temp, u32 components, std::optional<f32> max_value);
   /**
    * Converts Xenos float16 with the extended range in the low 16 bits of components, with zeros
    * above, to float32, as f16tof32 but with exponent 31 read as finite values. Pushes and pops two
@@ -1377,8 +1379,10 @@ class DXBCShaderTranslator : public ShaderTranslator {
   /** For the maximum of each component, 3, 255 or 1023. */
   void FloatToUnorm(u32 temp, const dxbc::Src& max_value);
   void ROVFloatToUnorm(u32 temp, u32 rgb_bits, u32 alpha_bits);
-  /** Converts a host render target color to its unorm value, host_render_target_unorm.h. */
-  void ConvertHostRenderTargetUnorm(u32 color_temp, u32 rt_index);
+  /**
+   * Converts a host render target color to an unorm or float16 value, host_render_target_color.h.
+   */
+  void ConvertHostRenderTargetColor(u32 color_temp, u32 rt_index);
   /**
    * Replaces the NaN components of the color by the infinity of their sign, which a host
    * multiplication may lose, for clamping to a fixed point format.

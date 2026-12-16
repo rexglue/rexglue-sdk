@@ -92,8 +92,8 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
       interlock_fixed_point_blend_(
           command_processor.GetXenosSettings().interlock_fixed_point_blend.Get()),
       interlock_zpd_counter_(command_processor.IsZpdInterlockCounterUsed()),
-      host_render_target_exact_unorm_(
-          command_processor.GetXenosSettings().host_render_target_exact_unorm.Get()),
+      host_render_target_exact_color_(
+          command_processor.GetXenosSettings().host_render_target_exact_color.Get()),
       fetch_2d_as_3d_(command_processor.GetXenosSettings().texture_fetch_2d_as_3d.Get()),
       texture_coordinate_snap_(command_processor.GetXenosSettings().texture_coordinate_snap.Get()),
       texture_tri_clamp_(command_processor.GetXenosSettings().texture_tri_clamp.Get()),
@@ -137,7 +137,7 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
   translator->SetWindowOffsetInEDRAMBase(render_target_cache_.IsWindowOffsetInEDRAMBase());
   translator->SetInterlockFixedPointBlend(interlock_fixed_point_blend_);
   translator->SetInterlockZpdCounter(interlock_zpd_counter_);
-  translator->SetHostRenderTargetExactUnorm(host_render_target_exact_unorm_ &&
+  translator->SetHostRenderTargetExactColor(host_render_target_exact_color_ &&
                                             render_target_cache_.GetPath() ==
                                                 RenderTargetCache::Path::kHostRenderTargets);
   translator->SetFetch2DAs3D(fetch_2d_as_3d_);

@@ -258,7 +258,7 @@ class XenosSettings : public SettingOwner {
               "path, instead of with the host's float16 conversion, when the device supports the "
               "views",
               kRequiresRestart);
-  REX_SETTING(bool, fixed16_render_target_s5_10, false,
+  REX_SETTING(bool, fixed16_render_target_s5_10, true,
               "Store 16-bit fixed render target components in the EDRAM with 10 fraction bits, "
               "rounded half up, from -32 to 32767/1024, instead of -32 to 32 scaled to -32767 to "
               "32767, in render targets, on the interlock path and in resolves",
@@ -364,12 +364,12 @@ class XenosSettings : public SettingOwner {
               "2_10_10_10_AS_10_10_10_10 in 10-bit integers as the console's render backend does, "
               "and convert unblended writes to them exactly, instead of in floats",
               kRequiresRestart);
-  REX_SETTING(bool, host_render_target_exact_unorm, true,
-              "On the host render target path, convert colors written to 8_8_8_8, 2_10_10_10 and "
-              "2_10_10_10_AS_10_10_10_10 render targets to their unorm value in the shader, "
-              "truncated to 23 fraction bits and rounded half up, instead of leaving the rounding "
-              "to the host",
-              kRequiresRestart);
+  REX_SETTING(
+      bool, host_render_target_exact_color, true,
+      "On the host render target path, round colors to the fixed point or float16 format of "
+      "the render target in the shader as the console does, instead of leaving the rounding "
+      "to the host",
+      kRequiresRestart);
   REX_SETTING(bool, scalar_b_from_z_with_3src_vector, false,
               "Read the second component of a two component scalar operation from the Z swizzle "
               "instead of X when the co-issued vector operation reads three sources",

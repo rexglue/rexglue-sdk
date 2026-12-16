@@ -348,7 +348,7 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"zpd_counter_index", offsetof(SystemConstants, zpd_counter_index), type_uint},
       {"draw_resolution_scale_native", offsetof(SystemConstants, draw_resolution_scale_native),
        type_uint},
-      {"color_unorm_max", offsetof(SystemConstants, color_unorm_max), type_uint4},
+      {"color_conversion", offsetof(SystemConstants, color_conversion), type_uint4},
       {"param_gen_window_offset", offsetof(SystemConstants, param_gen_window_offset), type_float2},
   };
   static_assert(

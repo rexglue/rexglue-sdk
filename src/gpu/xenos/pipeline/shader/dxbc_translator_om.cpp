@@ -23,6 +23,7 @@
 #include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/host_render_target_color.h"
 #include "gpu/xenos/interlock_fixed_blend.h"
 #include "gpu/xenos/zpd_interlock_counter.h"
 #include <rex/math.h>
@@ -748,34 +749,22 @@ void DXBCShaderTranslator::ROVPackPreClampedColor(u32 rt_index, u32 color_temp, 
       case Format::k_16_16_FLOAT:
       case Format::k_16_16_16_16_FLOAT: {
         const u32 component_count = format == Format::k_16_16_16_16_FLOAT ? 4 : 2;
-        if (float16_extended_range_render_targets_) {
-          // The conversion flushes NaN to 0 and clamps.
-          u32 f16_temp = PushSystemTemp();
-          Float32ToF16ExtendedRange(f16_temp, color_temp, (1 << component_count) - 1);
-          for (u32 j = 0; j < component_count; ++j) {
-            dxbc::Dest packed_dest_half(
-                dxbc::Dest::R(packed_temp, 1 << (packed_temp_components + (j >> 1))));
-            if (j & 1) {
-              a_.OpBFI(packed_dest_half, dxbc::Src::LU(16), dxbc::Src::LU(16),
-                       dxbc::Src::R(f16_temp).Select(j),
-                       dxbc::Src::R(packed_temp).Select(packed_temp_components + (j >> 1)));
-            } else {
-              a_.OpMov(packed_dest_half, dxbc::Src::R(f16_temp).Select(j));
-            }
-          }
-          PopSystemTemp();
-          break;
-        }
+        const u32 f16_temp = PushSystemTemp();
+        Float32ToF16(
+            f16_temp, color_temp, (1 << component_count) - 1,
+            float16_extended_range_render_targets_ ? float16::kExtendedMax : float16::kIeeeMax);
         for (u32 j = 0; j < component_count; ++j) {
           dxbc::Dest packed_dest_half(
               dxbc::Dest::R(packed_temp, 1 << (packed_temp_components + (j >> 1))));
-          a_.OpF32ToF16((j & 1) ? temp1_dest : packed_dest_half,
-                        dxbc::Src::R(color_temp).Select(j));
           if (j & 1) {
-            a_.OpBFI(packed_dest_half, dxbc::Src::LU(16), dxbc::Src::LU(16), temp1_src,
+            a_.OpBFI(packed_dest_half, dxbc::Src::LU(16), dxbc::Src::LU(16),
+                     dxbc::Src::R(f16_temp).Select(j),
                      dxbc::Src::R(packed_temp).Select(packed_temp_components + (j >> 1)));
+          } else {
+            a_.OpMov(packed_dest_half, dxbc::Src::R(f16_temp).Select(j));
           }
         }
+        PopSystemTemp();
       } break;
       default:
         if (packed_temp != color_temp) {
@@ -1253,15 +1242,21 @@ void DXBCShaderTranslator::ReplaceNaNWithInfinity(u32 color_temp, const dxbc::Sr
   PopSystemTemp(2);
 }
 
-void DXBCShaderTranslator::ConvertHostRenderTargetUnorm(u32 color_temp, u32 rt_index) {
+void DXBCShaderTranslator::ConvertHostRenderTargetColor(u32 color_temp, u32 rt_index) {
   const dxbc::Src packed_max(LoadSystemConstant(
-      SystemConstants::Index::kColorUnormMax,
-      offsetof(SystemConstants, color_unorm_max) + sizeof(u32) * rt_index, dxbc::Src::kXXXX));
+      SystemConstants::Index::kColorConversion,
+      offsetof(SystemConstants, color_conversion) + sizeof(u32) * rt_index, dxbc::Src::kXXXX));
   const u32 max_temp = PushSystemTemp();
   const u32 scale_temp = PushSystemTemp();
   const dxbc::Dest scale_dest(dxbc::Dest::R(scale_temp));
   const dxbc::Src max_src(dxbc::Src::R(max_temp));
   a_.OpIf(true, packed_max);
+  a_.OpAnd(dxbc::Dest::R(max_temp, 0b0001), packed_max,
+           dxbc::Src::LU(host_render_target_color::kFloat16));
+  a_.OpIf(true, dxbc::Src::R(max_temp, dxbc::Src::kXXXX));
+  Float32ToF16(color_temp, color_temp, 0b1111, float16::kIeeeMax);
+  a_.OpF16ToF32(dxbc::Dest::R(color_temp), dxbc::Src::R(color_temp));
+  a_.OpElse();
   // RGB in bits 0:15, alpha in bits 16:31.
   a_.OpUBFE(dxbc::Dest::R(max_temp), dxbc::Src::LU(16), dxbc::Src::LU(0, 0, 0, 16), packed_max);
   FloatToUnorm(color_temp, max_src);
@@ -1273,6 +1268,7 @@ void DXBCShaderTranslator::ConvertHostRenderTargetUnorm(u32 color_temp, u32 rt_i
             dxbc::Src::LF(1.0f / 3.0f));
   a_.OpMovC(scale_dest, dxbc::Src::R(scale_temp), dxbc::Src::LF(1.0f / 255.0f), max_src);
   a_.OpMul(dxbc::Dest::R(color_temp), dxbc::Src::R(color_temp), dxbc::Src::R(scale_temp));
+  a_.OpEndIf();
   a_.OpEndIf();
   PopSystemTemp(2);
 }
@@ -1286,16 +1282,8 @@ void DXBCShaderTranslator::ConvertHostRenderTargetFloat16Bits(u32 color_temp, u3
                               offsetof(SystemConstants, color_float16_bits), dxbc::Src::kXXXX),
            dxbc::Src::LU(u32{1} << rt_index));
   a_.OpIf(true, dxbc::Src::R(mask_temp, dxbc::Src::kXXXX));
-  if (float16_extended_range_render_targets_) {
-    Float32ToF16ExtendedRange(color_temp, color_temp, 0b1111);
-  } else {
-    // ne is unordered, so it is true for NaN.
-    a_.OpNE(dxbc::Dest::R(mask_temp), color_src, color_src);
-    a_.OpMovC(color_dest, dxbc::Src::R(mask_temp), dxbc::Src::LF(0.0f), color_src);
-    a_.OpMax(color_dest, color_src, dxbc::Src::LF(-float16::kIeeeMax));
-    a_.OpMin(color_dest, color_src, dxbc::Src::LF(float16::kIeeeMax));
-    a_.OpF32ToF16(color_dest, color_src);
-  }
+  Float32ToF16(color_temp, color_temp, 0b1111,
+               float16_extended_range_render_targets_ ? float16::kExtendedMax : float16::kIeeeMax);
   a_.OpUToF(color_dest, color_src);
   a_.OpMul(color_dest, color_src, dxbc::Src::LF(float16_bits::kUnorm16Scale));
   a_.OpEndIf();
@@ -1317,11 +1305,16 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
     const dxbc::Src color_exp_bias(LoadSystemConstant(
         SystemConstants::Index::kColorExpBias,
         offsetof(SystemConstants, color_exp_bias) + sizeof(f32) * i, dxbc::Src::kXXXX));
-    if (options_.host_render_target_exact_unorm) {
-      const dxbc::Src color_unorm_max(LoadSystemConstant(
-          SystemConstants::Index::kColorUnormMax,
-          offsetof(SystemConstants, color_unorm_max) + sizeof(u32) * i, dxbc::Src::kXXXX));
-      ReplaceNaNWithInfinity(system_temp_color, &color_unorm_max);
+    const bool convert_fixed16 = options_.host_render_target_exact_color && options_.fixed16_s5_10;
+    const dxbc::Src gamma_temp_x_src(dxbc::Src::R(gamma_temp, dxbc::Src::kXXXX));
+    if (options_.host_render_target_exact_color) {
+      // NaN is 0 in float16.
+      a_.OpAnd(dxbc::Dest::R(gamma_temp, 0b0001),
+               LoadSystemConstant(SystemConstants::Index::kColorConversion,
+                                  offsetof(SystemConstants, color_conversion) + sizeof(u32) * i,
+                                  dxbc::Src::kXXXX),
+               dxbc::Src::LU(~host_render_target_color::kFloat16));
+      ReplaceNaNWithInfinity(system_temp_color, &gamma_temp_x_src);
     }
     if (options_.fixed16_remap_per_channel) {
       if (i == 0 && IsRT0DualSourceBlendOutput()) {
@@ -1332,6 +1325,25 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
         a_.OpMul(dxbc::Dest::O(1), dxbc::Src::R(system_temp_color),
                  dxbc::Src::R(gamma_temp, dxbc::Src::kXXXX));
       }
+    }
+    if (convert_fixed16) {
+      // The scale is the exact power of 2 times 1024.
+      a_.OpAnd(dxbc::Dest::R(gamma_temp, 0b0001),
+               LoadSystemConstant(SystemConstants::Index::kColorConversion,
+                                  offsetof(SystemConstants, color_conversion) + sizeof(u32) * i,
+                                  dxbc::Src::kXXXX),
+               dxbc::Src::LU(host_render_target_color::kFixed16));
+      a_.OpIf(true, gamma_temp_x_src);
+      a_.OpMul(dxbc::Dest::R(gamma_temp, 0b0001), color_exp_bias,
+               dxbc::Src::LF(host_render_target_color::kFixed16Scale));
+      a_.OpMAd(dxbc::Dest::R(system_temp_color), dxbc::Src::R(system_temp_color), gamma_temp_x_src,
+               dxbc::Src::LF(0.5f));
+      a_.OpRoundNI(dxbc::Dest::R(system_temp_color), dxbc::Src::R(system_temp_color));
+      a_.OpMul(dxbc::Dest::R(system_temp_color), dxbc::Src::R(system_temp_color),
+               dxbc::Src::LF(1.0f / host_render_target_color::kFixed16Scale));
+      a_.OpElse();
+    }
+    if (options_.fixed16_remap_per_channel) {
       a_.OpMul(dxbc::Dest::R(system_temp_color, 0b0111), dxbc::Src::R(system_temp_color),
                color_exp_bias);
       a_.OpMul(dxbc::Dest::R(system_temp_color, 0b1000),
@@ -1342,8 +1354,11 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
     } else {
       a_.OpMul(dxbc::Dest::R(system_temp_color), dxbc::Src::R(system_temp_color), color_exp_bias);
     }
-    if (options_.host_render_target_exact_unorm) {
-      ConvertHostRenderTargetUnorm(system_temp_color, i);
+    if (options_.host_render_target_exact_color) {
+      ConvertHostRenderTargetColor(system_temp_color, i);
+    }
+    if (convert_fixed16) {
+      a_.OpEndIf();
     }
     if (gamma_render_target_as_unorm8_) {
       a_.OpAnd(dxbc::Dest::R(gamma_temp, 0b0001), LoadFlagsSystemConstant(),
@@ -2284,27 +2299,50 @@ void DXBCShaderTranslator::CompletePixelShader() {
   }
 }
 
-void DXBCShaderTranslator::Float32ToF16ExtendedRange(u32 dest_temp, u32 src_temp, u32 components) {
-  u32 value_temp = PushSystemTemp();
-  u32 mask_temp = PushSystemTemp();
-  dxbc::Dest value_dest(dxbc::Dest::R(value_temp, components));
-  dxbc::Src value_src(dxbc::Src::R(value_temp));
-  dxbc::Dest mask_dest(dxbc::Dest::R(mask_temp, components));
-  dxbc::Src mask_src(dxbc::Src::R(mask_temp));
-  // No NaN in the Xenos float16. ne is unordered, so it is true for NaN.
-  a_.OpNE(mask_dest, dxbc::Src::R(src_temp), dxbc::Src::R(src_temp));
-  a_.OpMovC(value_dest, mask_src, dxbc::Src::LF(0.0f), dxbc::Src::R(src_temp));
-  a_.OpLT(mask_dest, dxbc::Src::LF(float16::kIeeeMax), value_src.Abs());
-  a_.OpF32ToF16(dxbc::Dest::R(dest_temp, components), value_src);
-  // Above the IEEE range, clamp, halve, convert and move up one exponent, so the host conversion
-  // never overflows.
-  a_.OpMax(value_dest, value_src, dxbc::Src::LF(-float16::kExtendedMax));
-  a_.OpMin(value_dest, value_src, dxbc::Src::LF(float16::kExtendedMax));
-  a_.OpMul(value_dest, value_src, dxbc::Src::LF(0.5f));
-  a_.OpF32ToF16(value_dest, value_src);
-  a_.OpIAdd(value_dest, value_src, dxbc::Src::LU(float16::kExponentOne));
-  a_.OpMovC(dxbc::Dest::R(dest_temp, components), mask_src, value_src, dxbc::Src::R(dest_temp));
-  PopSystemTemp(2);
+void DXBCShaderTranslator::Float32ToF16(u32 dest_temp, u32 src_temp, u32 components,
+                                        std::optional<f32> max_value) {
+  const u32 abs_temp = PushSystemTemp();
+  const u32 sign_temp = PushSystemTemp();
+  const u32 half_temp = PushSystemTemp();
+  const u32 mask_temp = PushSystemTemp();
+  const dxbc::Dest abs_dest(dxbc::Dest::R(abs_temp, components));
+  const dxbc::Dest sign_dest(dxbc::Dest::R(sign_temp, components));
+  const dxbc::Dest half_dest(dxbc::Dest::R(half_temp, components));
+  const dxbc::Dest mask_dest(dxbc::Dest::R(mask_temp, components));
+  const dxbc::Src abs_src(dxbc::Src::R(abs_temp));
+  const dxbc::Src sign_src(dxbc::Src::R(sign_temp));
+  const dxbc::Src half_src(dxbc::Src::R(half_temp));
+  const dxbc::Src mask_src(dxbc::Src::R(mask_temp));
+  dxbc::Src value_src(dxbc::Src::R(src_temp));
+  if (max_value) {
+    // ne is unordered, so it is true for NaN.
+    a_.OpNE(mask_dest, value_src, value_src);
+    a_.OpMovC(sign_dest, mask_src, dxbc::Src::LU(0), value_src);
+    value_src = sign_src;
+  }
+  a_.OpAnd(abs_dest, value_src, dxbc::Src::LU(0x7FFFFFFF));
+  a_.OpUShR(sign_dest, value_src, dxbc::Src::LU(16));
+  if (max_value) {
+    a_.OpMin(abs_dest, abs_src, dxbc::Src::LF(*max_value));
+  }
+  // From 2^-14, the exponent bias goes from 127 to 15 and 13 bits are rounded away.
+  a_.OpUBFE(half_dest, dxbc::Src::LU(1), dxbc::Src::LU(13), abs_src);
+  a_.OpIAdd(half_dest, half_src, abs_src);
+  a_.OpIAdd(half_dest, half_src, dxbc::Src::LI(0xFFF - 0x38000000));
+  a_.OpUShR(half_dest, half_src, dxbc::Src::LU(13));
+  if (!max_value) {
+    a_.OpUMin(half_dest, half_src, dxbc::Src::LU(float16::kExponentMask));
+    a_.OpULT(mask_dest, dxbc::Src::LU(0x7F800000), abs_src);
+    a_.OpMovC(half_dest, mask_src, dxbc::Src::LU(0x7E00), half_src);
+  }
+  a_.OpULT(mask_dest, abs_src, dxbc::Src::LU(0x38800000));
+  // Below, the last bit is 2^-24 in a denormal float16, as in a float32 from 0.5.
+  a_.OpAdd(abs_dest, abs_src, dxbc::Src::LF(0.5f));
+  a_.OpIAdd(abs_dest, abs_src, dxbc::Src::LI(-0x3F000000));
+  a_.OpMovC(half_dest, mask_src, abs_src, half_src);
+  a_.OpBFI(dxbc::Dest::R(dest_temp, components), dxbc::Src::LU(15), dxbc::Src::LU(0), half_src,
+           sign_src);
+  PopSystemTemp(4);
 }
 
 void DXBCShaderTranslator::F16ExtendedRangeToFloat32(u32 dest_temp, u32 src_temp, u32 components) {

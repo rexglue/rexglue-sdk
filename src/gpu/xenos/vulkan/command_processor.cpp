@@ -34,7 +34,7 @@
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/early_submission.h"
-#include "gpu/xenos/host_render_target_unorm.h"
+#include "gpu/xenos/host_render_target_color.h"
 #include "gpu/xenos/occlusion_samples.h"
 #include "gpu/xenos/zpd_interlock_counter.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
@@ -8090,6 +8090,7 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     i32 color_exp_bias = color_info.color_exp_bias;
     f32 color_exp_bias_scale = std::bit_cast<f32>(UINT32_C(0x3F800000) + (color_exp_bias << 23));
     f32 color_alpha_exp_bias_scale = color_exp_bias_scale;
+    bool fixed16_as_edram = false;
     if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
         ((color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16 &&
           !render_target_cache_->IsFixedRG16TruncatedToMinus1To1()) ||
@@ -8105,6 +8106,8 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
             color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16,
             (normalized_color_mask >> (4 * i + 3)) & 1);
       }
+      fixed16_as_edram =
+          render_target_cache_->IsFixed16S5Point10() && remapped.color && remapped.alpha;
       if (remapped.color) {
         color_exp_bias_scale *= remap;
       }
@@ -8116,12 +8119,14 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     system_constants_.color_alpha_exp_bias[i] = color_alpha_exp_bias_scale;
     dirty |= system_constants_.color_exp_bias[i] != color_exp_bias_scale;
     system_constants_.color_exp_bias[i] = color_exp_bias_scale;
-    const u32 color_unorm_max =
-        !edram_fragment_shader_interlock && GetXenosSettings().host_render_target_exact_unorm.Get()
-            ? host_render_target_unorm::GetColorUnormMax(color_info.color_format)
-            : 0;
-    dirty |= system_constants_.color_unorm_max[i] != color_unorm_max;
-    system_constants_.color_unorm_max[i] = color_unorm_max;
+    const u32 color_conversion = !edram_fragment_shader_interlock &&
+                                         GetXenosSettings().host_render_target_exact_color.Get() &&
+                                         !((color_float16_bits >> i) & 1)
+                                     ? host_render_target_color::GetColorConversion(
+                                           color_info.color_format, fixed16_as_edram)
+                                     : 0;
+    dirty |= system_constants_.color_conversion[i] != color_conversion;
+    system_constants_.color_conversion[i] = color_conversion;
     if (edram_fragment_shader_interlock) {
       dirty |= system_constants_.edram_rt_keep_mask[i][0] != rt_keep_masks[i][0];
       system_constants_.edram_rt_keep_mask[i][0] = rt_keep_masks[i][0];

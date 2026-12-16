@@ -3299,7 +3299,7 @@ REX_TEST_CASE("Host render target shaders translate the same with the ZPD counte
 REX_TEST_CASE("SPIR-V translators convert colors to unorm only when set", "[gpu]") {
   rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
                                              true, false);
-  CHECK_FALSE(translator.IsHostRenderTargetExactUnorm());
+  CHECK_FALSE(translator.IsHostRenderTargetExactColor());
 }
 
 REX_TEST_CASE("Host render target colors convert to their unorm value with the exact unorm setting",
@@ -3311,18 +3311,26 @@ REX_TEST_CASE("Host render target colors convert to their unorm value with the e
     const std::array<u32, 6> ucode = ExportMaxUcode(export_register);
     rex::test::SPIRVTranslateOptions options;
     const std::vector<u32> off = rex::test::TranslateSPIRV(ucode, options);
-    options.host_render_target_exact_unorm = true;
+    options.host_render_target_exact_color = true;
     const std::vector<u32> on = rex::test::TranslateSPIRV(ucode, options);
     CHECK_FALSE(HasFloatConstant(off, 8388608.0f));
     CHECK(HasFloatConstant(on, 8388608.0f));
     for (float reciprocal : {1.0f / 255.0f, 1.0f / 1023.0f, 1.0f / 3.0f}) {
       CHECK(HasFloatConstant(on, reciprocal));
     }
-    // One branch on the maximum of the render target.
-    CHECK(CountOpcode(on, spv::OpSelectionMerge) == CountOpcode(off, spv::OpSelectionMerge) + 1);
-    const PhiCheck phis = CheckPhis(on);
-    CHECK(phis.undominated_incoming == 0);
-    CHECK(phis.unused == 0);
+    // Branches on whether there is a conversion and whether it is to float16.
+    CHECK(CountOpcode(on, spv::OpSelectionMerge) == CountOpcode(off, spv::OpSelectionMerge) + 2);
+    options.fixed16_s5_10 = true;
+    const std::vector<u32> fixed16 = rex::test::TranslateSPIRV(ucode, options);
+    CHECK(CountOpcode(fixed16, spv::OpSelectionMerge) ==
+          CountOpcode(on, spv::OpSelectionMerge) + 1);
+    CHECK_FALSE(HasFloatConstant(on, 1.0f / 32767.0f));
+    CHECK(HasFloatConstant(fixed16, 1.0f / 32767.0f));
+    for (const std::vector<u32>& spirv : {on, fixed16}) {
+      const PhiCheck phis = CheckPhis(spirv);
+      CHECK(phis.undominated_incoming == 0);
+      CHECK(phis.unused == 0);
+    }
   }
 }
 
@@ -3331,7 +3339,7 @@ REX_TEST_CASE("Interlock shaders translate the same with the exact unorm setting
   rex::test::SPIRVTranslateOptions options;
   options.fsi = true;
   const std::vector<u32> off = rex::test::TranslateSPIRV(ucode, options);
-  options.host_render_target_exact_unorm = true;
+  options.host_render_target_exact_color = true;
   CHECK(rex::test::TranslateSPIRV(ucode, options) == off);
 }
 

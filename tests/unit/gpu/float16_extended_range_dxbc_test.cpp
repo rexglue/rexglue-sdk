@@ -45,6 +45,9 @@ constexpr u32 kColor0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kP
 constexpr auto kVertex = rex::xenos::ShaderType::kVertex;
 constexpr auto kPixel = rex::xenos::ShaderType::kPixel;
 constexpr u32 kExtendedMaxBits = 0x47FFE000;
+constexpr u32 kIEEEMaxBits = 0x477FE000;
+/** Added to the bits of a float32 to move its exponent to float16 and round, once a conversion. */
+constexpr u32 kFloat16Bias = 0xFFF - 0x38000000;
 
 /** mad eA, r0, r0, c1 and r2 to eM0, with the export format chosen at run time. */
 std::vector<u32> MemExportVertexUcode() {
@@ -90,11 +93,13 @@ REX_TEST_CASE("DXBC memory exports pack float16 with the extended range only wit
   const std::vector<u32> ucode = MemExportVertexUcode();
   const rex::test::DXBCShaderStats off = Translate(ucode, kVertex, false, false);
   const rex::test::DXBCShaderStats on = Translate(ucode, kVertex, false, true);
-  REQUIRE(rex::test::CountOpcode(off, dxbc::Opcode::kF32ToF16) == 3);
   CHECK_FALSE(HasDword(off, kExtendedMaxBits));
   CHECK(HasDword(on, kExtendedMaxBits));
-  // A standard and a halved conversion per format.
-  CHECK(rex::test::CountOpcode(on, dxbc::Opcode::kF32ToF16) == 6);
+  for (const rex::test::DXBCShaderStats& stats : {off, on}) {
+    // The formats of 1, 2 and 4 components convert without the host's rounding.
+    CHECK(std::ranges::count(stats.code, kFloat16Bias) == 1 + 2 + 4);
+    CHECK(rex::test::CountOpcode(stats, dxbc::Opcode::kF32ToF16) == 0);
+  }
 }
 
 REX_TEST_CASE("DXBC float16 vertex fetches read exponent 31 as finite with any setting",
@@ -114,14 +119,15 @@ REX_TEST_CASE("DXBC ROV float16 render targets use the extended range with both 
   CHECK(Translate(ucode, kPixel, true, true).code == off.code);
   CHECK(Translate(ucode, kPixel, true, false, true).code == off.code);
   const rex::test::DXBCShaderStats on = Translate(ucode, kPixel, true, true, true);
-  const u32 off_packs = rex::test::CountOpcode(off, dxbc::Opcode::kF32ToF16);
-  REQUIRE(off_packs > 0);
   REQUIRE(rex::test::CountOpcode(off, dxbc::Opcode::kF16ToF32) > 0);
+  CHECK(HasDword(off, kIEEEMaxBits));
   CHECK_FALSE(HasDword(off, kExtendedMaxBits));
   CHECK(HasDword(on, kExtendedMaxBits));
   CHECK(HasDword(on, 0x7C00));
-  // Each pack converts all components at once, twice, instead of one per component.
-  CHECK(rex::test::CountOpcode(on, dxbc::Opcode::kF32ToF16) < off_packs);
+  const auto off_packs = std::ranges::count(off.code, kFloat16Bias);
+  CHECK(off_packs > 0);
+  CHECK(std::ranges::count(on.code, kFloat16Bias) == off_packs);
+  CHECK(rex::test::CountOpcode(on, dxbc::Opcode::kF32ToF16) == 0);
 }
 
 }  // namespace

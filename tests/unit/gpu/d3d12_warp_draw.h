@@ -61,8 +61,8 @@ struct WARPDraw {
   rex::u32 texture_conversion_bits = 0;
   /** The signs of the texture of every fetch, 2 bits per component. */
   rex::u8 texture_swizzled_signs = 0;
-  /** SystemConstants::color_unorm_max of the target. */
-  rex::u32 color_unorm_max = 0;
+  /** SystemConstants::color_conversion of the target. */
+  rex::u32 color_conversion = 0;
   /** SystemConstants::color_exp_bias and color_alpha_exp_bias of the target. */
   rex::f32 color_exp_bias = 1.0f;
   rex::f32 color_alpha_exp_bias = 1.0f;
@@ -327,7 +327,7 @@ class WARPDevice {
                                                  : 0));
       std::ranges::fill(system.texture_swizzled_signs,
                         u32{draws[i].texture_swizzled_signs} * 0x01010101);
-      system.color_unorm_max[0] = draws[i].color_unorm_max;
+      system.color_conversion[0] = draws[i].color_conversion;
       system.color_float16_bits = draws[i].color_float16_bits;
       system.alpha_to_mask = draws[i].alpha_to_mask;
       system.flags &= ~(std::to_underlying(rex::xenos::CompareFunction::kAlways)
