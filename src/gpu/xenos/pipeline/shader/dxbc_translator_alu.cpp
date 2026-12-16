@@ -1005,6 +1005,11 @@ void DXBCShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
       GetCurrentShader().IsAluScalarResultRoundingSensitive(instruction_address);
   ProcessScalarAluOperation(instr, memexport_em_potentially_written_before,
                             predicate_written_scalar);
+  // The result that the next instructions see as the previous one is saturated.
+  if (instr.scalar_result.is_clamped) {
+    EmitALUSaturate(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0001),
+                    dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kXXXX));
+  }
   alu_result_rounding_sensitive_ = false;
   if (system_temp_previous_a0_) {
     system_temp_previous_a0_.reset();
@@ -1014,7 +1019,9 @@ void DXBCShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
   StoreResult(instr.vector_and_constant_result,
               dxbc::Src::R(system_temp_result_, vector_result_swizzle),
               CanStoreMemExportAddress(instr));
-  StoreResult(instr.scalar_result, dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kXXXX),
+  InstructionResult saturated_scalar_result = instr.scalar_result;
+  saturated_scalar_result.is_clamped = false;
+  StoreResult(saturated_scalar_result, dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kXXXX),
               CanStoreScalarMemExportAddress());
 
   if (predicate_written_vector || predicate_written_scalar) {

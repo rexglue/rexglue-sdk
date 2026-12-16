@@ -2396,7 +2396,8 @@ bool ParsedALUInstruction::IsScalarOpDefaultNop() const {
 
 bool ParsedALUInstruction::IsNop() const {
   return scalar_opcode == xenos::ucode::AluScalarOpcode::kRetainPrev &&
-         !scalar_result.GetUsedWriteMask() && !vector_and_constant_result.GetUsedWriteMask() &&
+         !scalar_result.GetUsedWriteMask() && !scalar_result.is_clamped &&
+         !vector_and_constant_result.GetUsedWriteMask() &&
          !xenos::ucode::GetAluVectorOpcodeTraits(vector_opcode).changed_state;
 }
 

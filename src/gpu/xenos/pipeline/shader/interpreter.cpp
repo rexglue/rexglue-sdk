@@ -937,8 +937,10 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       vector_result[i] = AluSaturate(vector_result[i]);
     }
   }
-  f32 scalar_result =
-      instr.IsScalarClamped() ? rex::saturate(state_.previous_scalar) : state_.previous_scalar;
+  if (instr.IsScalarClamped()) {
+    state_.previous_scalar = AluSaturate(state_.previous_scalar);
+  }
+  const f32 scalar_result = state_.previous_scalar;
 
   u32 scalar_result_write_mask = instr.GetScalarOpResultWriteMask();
   if (instr.IsExport()) {

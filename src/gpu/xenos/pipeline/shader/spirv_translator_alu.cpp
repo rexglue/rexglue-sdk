@@ -238,20 +238,27 @@ void SPIRVShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& in
       GetCurrentShader().IsAluScalarResultRoundingSensitive(instruction_address);
   spv::Id scalar_result = ProcessScalarALUOperation(instr, memexport_em_potentially_written_before,
                                                     predicate_written_scalar);
-  alu_result_rounding_sensitive_ = false;
-  if (scalar_result != spv::NoResult) {
+  // The result that the next instructions see as the previous one is saturated.
+  const bool is_scalar_stored = scalar_result != spv::NoResult || instr.scalar_result.is_clamped;
+  if (scalar_result == spv::NoResult &&
+      (is_scalar_stored || instr.scalar_result.GetUsedWriteMask())) {
     StartNewBlockIfTerminated();
-    builder_->createStore(scalar_result, var_main_previous_scalar_);
-  } else {
-    if (instr.scalar_result.GetUsedWriteMask()) {
-      StartNewBlockIfTerminated();
-      scalar_result = builder_->createLoad(var_main_previous_scalar_, spv::NoPrecision);
-    }
+    scalar_result = builder_->createLoad(var_main_previous_scalar_, spv::NoPrecision);
   }
+  if (is_scalar_stored) {
+    StartNewBlockIfTerminated();
+    if (instr.scalar_result.is_clamped) {
+      scalar_result = ALUSaturate(scalar_result);
+    }
+    builder_->createStore(scalar_result, var_main_previous_scalar_);
+  }
+  alu_result_rounding_sensitive_ = false;
   previous_address_register_ = spv::NoResult;
 
   StoreResult(instr.vector_and_constant_result, vector_result, CanStoreMemExportAddress(instr));
-  StoreResult(instr.scalar_result, scalar_result, CanStoreScalarMemExportAddress());
+  InstructionResult saturated_scalar_result = instr.scalar_result;
+  saturated_scalar_result.is_clamped = false;
+  StoreResult(saturated_scalar_result, scalar_result, CanStoreScalarMemExportAddress());
 
   if (predicate_written_vector || predicate_written_scalar) {
     cf_exec_predicate_written_ = true;
