@@ -12,6 +12,7 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <set>
@@ -66,7 +67,8 @@ constexpr Domain kDomains[] = {
 
 /** r0 and r1 at the start of the domain shader for every vertex of two patches. */
 std::vector<std::pair<Float4, Float4>> Draw(rex::test::WARPDevice& device, const Domain& domain,
-                                            f32 level, bool continuous, bool relative = false) {
+                                            f32 level, TessellationMode mode,
+                                            bool relative = false) {
   XenosOwner settings;
   std::vector<corpus::Instruction> instructions = {
       corpus::Alu(ucode::AluVectorOpcode::kMax, 2, false, 0b1111, {0, false}, {0, false},
@@ -82,19 +84,25 @@ std::vector<std::pair<Float4, Float4>> Draw(rex::test::WARPDevice& device, const
                                [&](rex::gpu::DXBCShaderTranslator::Modification& modification) {
                                  modification.vertex.host_vertex_shader_type = domain.type;
                                  modification.vertex.interpolator_mask = 0b11;
-                                 modification.vertex.continuous_tessellation = continuous;
+                                 modification.vertex.tessellation_mode = static_cast<u32>(mode);
                                });
-  constexpr auto kMode = TessellationMode::kContinuous;
+  // Without the guest's coordinates, r0 has those of the host's continuous mode.
+  const TessellationMode host_mode =
+      mode == TessellationMode::kAdaptive ? TessellationMode::kContinuous : mode;
   rex::test::WARPPatchDraw patches;
-  patches.vertex_shader = rex::gpu::d3d12::GetTessellationVertexShader(kMode);
-  patches.hull_shader = rex::gpu::d3d12::GetTessellationHullShader(kMode, domain.type);
-  patches.topology = rex::gpu::d3d12::GetTessellationPatchTopology(domain.primitive_type, kMode);
+  patches.vertex_shader = rex::gpu::d3d12::GetTessellationVertexShader(host_mode);
+  patches.hull_shader = rex::gpu::d3d12::GetTessellationHullShader(host_mode, domain.type);
+  patches.topology =
+      rex::gpu::d3d12::GetTessellationPatchTopology(domain.primitive_type, host_mode);
   for (u32 i = 0; i < domain.control_points * 2; ++i) {
     patches.indices.push_back(i);
   }
-  patches.set = [level](SystemConstants& system) {
-    system.tessellation_factor_range_min = guest::GetContinuousStep(level);
-    system.tessellation_factor_range_max = static_cast<f32>(guest::GetContinuousSegments(level));
+  patches.set = [level, host_mode](SystemConstants& system) {
+    const bool discrete = host_mode == TessellationMode::kDiscrete;
+    system.tessellation_factor_range_min =
+        discrete ? guest::GetDiscreteStep(level) : guest::GetContinuousStep(level);
+    system.tessellation_factor_range_max = static_cast<f32>(
+        discrete ? guest::GetDiscreteSegments(level) : guest::GetContinuousSegments(level));
   };
   patches.constants[0] = {0.0f, 0.0f, 0.5f, 1.0f};
   std::vector<std::pair<Float4, Float4>> vertices;
@@ -187,8 +195,8 @@ REX_TEST_CASE("DXBC domain shaders start with the coordinates of the guest tesse
         }
       }
 
-      const auto vertices = Draw(device, domain, level, true);
-      const auto host_vertices = Draw(device, domain, level, false);
+      const auto vertices = Draw(device, domain, level, TessellationMode::kContinuous);
+      const auto host_vertices = Draw(device, domain, level, TessellationMode::kAdaptive);
       REQUIRE(vertices.size() == host_vertices.size());
       std::set<Float4> coordinates;
       u32 unexpected = 0;
@@ -217,8 +225,94 @@ REX_TEST_CASE("DXBC domain shaders start with the coordinates of the guest tesse
       // Evenly spaced at the odd levels, with at most one segment of difference at others.
       const bool even = std::fmod(level, 2.0f) == 1.0f;
       CHECK(farthest < (even ? 0.004f : 1.5f / static_cast<f32>(half * 2)));
-      const bool same_relative = vertices == Draw(device, domain, level, true, true);
+      const bool same_relative =
+          vertices == Draw(device, domain, level, TessellationMode::kContinuous, true);
       CHECK(same_relative);
     }
   }
+}
+
+REX_TEST_CASE("DXBC domain shaders split discretely tessellated triangles into an even grid",
+              "[gpu][tessellation][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr Domain kTriangles = {HostType::kTriangleDomainCPIndexed, PrimitiveType::kTriangleList,
+                                 3};
+  // The numbers of segments to the second and the third vertex.
+  using Point = std::array<int, 2>;
+  using Triangle = std::array<Point, 3>;
+  const auto get_area = [](const Triangle& t) {
+    return (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
+  };
+  for (int level = 1; level < 16; ++level) {
+    CAPTURE(level);
+    const int segments = level + 1;
+    const auto vertices =
+        Draw(device, kTriangles, static_cast<f32>(level) + 0.75f, TessellationMode::kDiscrete);
+    std::map<Triangle, int> triangles;
+    u32 unexpected = 0;
+    for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
+      Triangle triangle;
+      int first = 0;
+      for (size_t j = 0; j < 3; ++j) {
+        const auto& [r0, r1] = vertices[i + j];
+        const std::map<u32, f32> weights = GetWeights(kTriangles, r0, r1);
+        first = static_cast<int>(weights.begin()->first);
+        for (size_t k = 0; k < 2; ++k) {
+          triangle[j][k] = static_cast<int>(
+              std::lround(weights.at(static_cast<u32>(first) + 1 + static_cast<u32>(k)) *
+                          static_cast<f32>(segments)));
+        }
+        // The coordinates of the guest tessellator for this point, from the last vertex.
+        const std::array<int, 3> counts = {segments - triangle[j][0] - triangle[j][1],
+                                           triangle[j][0], triangle[j][1]};
+        const f32 step = static_cast<f32>(1024 / segments) / 1024.0f;
+        Float4 expected_r0 = {static_cast<f32>(counts[2]) * step,
+                              static_cast<f32>(counts[1]) * step};
+        std::array<int, 3> order = {0, 1, 2};
+        const auto zeros = std::ranges::count(counts, 0);
+        if (zeros == 2) {
+          expected_r0 = {counts[2] ? 1.0f : 0.0f, counts[1] ? 1.0f : 0.0f};
+        } else if (zeros == 1) {
+          const int third = static_cast<int>(std::ranges::find(counts, 0) - counts.begin());
+          order = {third, (third + 1) % 3, (third + 2) % 3};
+          if (counts[static_cast<size_t>(order[2])] > counts[static_cast<size_t>(order[1])]) {
+            std::swap(order[1], order[2]);
+          }
+          expected_r0[0] = static_cast<f32>(counts[static_cast<size_t>(order[2])]) * step;
+          expected_r0[1] = 1.0f - expected_r0[0];
+        }
+        expected_r0[2] = 1.0f - expected_r0[0] - expected_r0[1];
+        for (size_t k = 0; k < 3; ++k) {
+          unexpected += r0[k] != expected_r0[k];
+          unexpected += r1[k] != static_cast<f32>(first + order[k]);
+        }
+      }
+      const int area = get_area(triangle);
+      if (area) {
+        // As big as a cell of the grid and facing as the patch.
+        unexpected += area != 1;
+        std::ranges::rotate(triangle, std::ranges::min_element(triangle));
+        // The patches are the same.
+        ++triangles[triangle];
+      }
+    }
+    CHECK(unexpected == 0);
+    CHECK(triangles.size() == static_cast<size_t>(segments * segments));
+    CHECK(
+        std::ranges::all_of(triangles, [](const auto& triangle) { return triangle.second == 2; }));
+    const bool same_relative = vertices == Draw(device, kTriangles, static_cast<f32>(level) + 0.75f,
+                                                TessellationMode::kDiscrete, true);
+    CHECK(same_relative);
+  }
+  // The host's own triangles face the same way.
+  const auto host_vertices = Draw(device, kTriangles, 1.0f, TessellationMode::kAdaptive);
+  REQUIRE(host_vertices.size() >= 3);
+  Triangle triangle;
+  for (size_t j = 0; j < 3; ++j) {
+    const std::map<u32, f32> weights =
+        GetWeights(kTriangles, host_vertices[j].first, host_vertices[j].second);
+    triangle[j] = {static_cast<int>(std::lround(weights.at(1) * 1024.0f)),
+                   static_cast<int>(std::lround(weights.at(2) * 1024.0f))};
+  }
+  CHECK(get_area(triangle) > 0);
 }

@@ -805,7 +805,8 @@ HostTessellationFactorRange GetHostTessellationFactorRange(const xenos::Register
   const f32 max_level = regs.Get<f32>(xenos::Register::VGT_HOS_MAX_TESS_LEVEL);
   switch (mode) {
     case xenos::TessellationMode::kDiscrete:
-      return {1.0f, static_cast<f32>(guest_tessellation::GetDiscreteSegments(max_level))};
+      return {guest_tessellation::GetDiscreteStep(max_level),
+              static_cast<f32>(guest_tessellation::GetDiscreteSegments(max_level))};
     case xenos::TessellationMode::kContinuous:
       return {guest_tessellation::GetContinuousStep(max_level),
               static_cast<f32>(guest_tessellation::GetContinuousSegments(max_level))};

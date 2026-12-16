@@ -191,4 +191,96 @@ void DXBCShaderTranslator::StartContinuousDomainShader(
   PopSystemTemp(temp_count);
 }
 
+void DXBCShaderTranslator::StartDiscreteTriangleDomainShader() {
+  if (!GetRegisterCount()) {
+    return;
+  }
+  const auto register_dest = [this](u32 index, u32 mask) {
+    return GetCurrentShader().HasRegisterDynamicAddressing() ? dxbc::Dest::X(0, index, mask)
+                                                             : dxbc::Dest::R(index, mask);
+  };
+  const dxbc::Src step =
+      LoadSystemConstant(SystemConstants::Index::kTessellationFactorRange,
+                         offsetof(SystemConstants, tessellation_factor_range), dxbc::Src::kXXXX);
+  const dxbc::Src segments =
+      LoadSystemConstant(SystemConstants::Index::kTessellationFactorRange,
+                         offsetof(SystemConstants, tessellation_factor_range), dxbc::Src::kYYYY);
+  const dxbc::Src one = dxbc::Src::LF(1.0f);
+
+  const u32 temp_count = 4;
+  const u32 weights = PushSystemTemp(0, temp_count);
+  const u32 scratch = weights + 1;
+  const u32 indices = weights + 2;
+  const u32 corner = weights + 3;
+
+  // X is the row of points, with as many segments as its number, Y is the point along the host's
+  // edge. In each of its segments, every other row goes on by one point, so a cell between two rows
+  // is one triangle for either diagonal.
+  in_domain_location_used_ |= 0b0011;
+  a_.OpMov(dxbc::Dest::R(scratch, 0b0001), segments);
+  a_.OpMAd(dxbc::Dest::R(scratch, 0b0010), segments, dxbc::Src::LF(2.0f), dxbc::Src::LF(-1.0f));
+  a_.OpMul(dxbc::Dest::R(scratch, 0b0011), dxbc::Src::VDomain(), dxbc::Src::R(scratch));
+  a_.OpRoundNE(dxbc::Dest::R(scratch, 0b0011), dxbc::Src::R(scratch));
+  a_.OpAdd(dxbc::Dest::R(weights, 0b0100), segments, -dxbc::Src::R(scratch, dxbc::Src::kXXXX));
+  a_.OpAdd(dxbc::Dest::R(weights, 0b0001), dxbc::Src::R(scratch, dxbc::Src::kYYYY),
+           -dxbc::Src::R(weights, dxbc::Src::kZZZZ));
+  a_.OpMAd(dxbc::Dest::R(weights, 0b0001), dxbc::Src::R(weights, dxbc::Src::kXXXX),
+           dxbc::Src::LF(0.5f), dxbc::Src::LF(0.5f));
+  a_.OpRoundNI(dxbc::Dest::R(weights, 0b0001), dxbc::Src::R(weights, dxbc::Src::kXXXX));
+  a_.OpMax(dxbc::Dest::R(weights, 0b0001), dxbc::Src::R(weights, dxbc::Src::kXXXX),
+           dxbc::Src::LF(0.0f));
+  a_.OpMin(dxbc::Dest::R(weights, 0b0001), dxbc::Src::R(weights, dxbc::Src::kXXXX),
+           dxbc::Src::R(scratch, dxbc::Src::kXXXX));
+  a_.OpAdd(dxbc::Dest::R(weights, 0b0010), dxbc::Src::R(scratch, dxbc::Src::kXXXX),
+           -dxbc::Src::R(weights, dxbc::Src::kXXXX));
+  in_control_point_index_used_ = true;
+  for (u32 i = 0; i < 3; ++i) {
+    a_.OpMov(dxbc::Dest::R(indices, 1 << i),
+             dxbc::Src::VICP(2 - i, kInRegisterDSControlPointIndex, dxbc::Src::kXXXX));
+  }
+
+  a_.OpEq(dxbc::Dest::R(corner, 0b0111), dxbc::Src::R(weights), segments);
+  a_.OpOr(dxbc::Dest::R(corner, 0b1000), dxbc::Src::R(corner, dxbc::Src::kXXXX),
+          dxbc::Src::R(corner, dxbc::Src::kYYYY));
+  a_.OpOr(dxbc::Dest::R(corner, 0b1000), dxbc::Src::R(corner, dxbc::Src::kWWWW),
+          dxbc::Src::R(corner, dxbc::Src::kZZZZ));
+  // Between two corners, Z is the third one, and Y the nearer one or else the first of the two.
+  a_.OpEq(dxbc::Dest::R(scratch, 0b0111), dxbc::Src::R(weights), dxbc::Src::LF(0.0f));
+  a_.OpMovC(dxbc::Dest::R(scratch, 0b0111), dxbc::Src::R(corner, dxbc::Src::kWWWW),
+            dxbc::Src::LU(0), dxbc::Src::R(scratch));
+  for (const u32 temp : {weights, indices}) {
+    a_.OpMovC(dxbc::Dest::R(temp, 0b0111), dxbc::Src::R(scratch, dxbc::Src::kYYYY),
+              dxbc::Src::R(temp, 0b010010), dxbc::Src::R(temp));
+    a_.OpMovC(dxbc::Dest::R(temp, 0b0111), dxbc::Src::R(scratch, dxbc::Src::kXXXX),
+              dxbc::Src::R(temp, 0b001001), dxbc::Src::R(temp));
+  }
+  a_.OpOr(dxbc::Dest::R(scratch, 0b0001), dxbc::Src::R(scratch, dxbc::Src::kXXXX),
+          dxbc::Src::R(scratch, dxbc::Src::kYYYY));
+  a_.OpOr(dxbc::Dest::R(scratch, 0b0001), dxbc::Src::R(scratch, dxbc::Src::kXXXX),
+          dxbc::Src::R(scratch, dxbc::Src::kZZZZ));
+  a_.OpLT(dxbc::Dest::R(scratch, 0b0010), dxbc::Src::R(weights, dxbc::Src::kYYYY),
+          dxbc::Src::R(weights, dxbc::Src::kXXXX));
+  a_.OpAnd(dxbc::Dest::R(scratch, 0b0010), dxbc::Src::R(scratch, dxbc::Src::kXXXX),
+           dxbc::Src::R(scratch, dxbc::Src::kYYYY));
+  for (const u32 temp : {weights, indices}) {
+    a_.OpMovC(dxbc::Dest::R(temp, 0b0011), dxbc::Src::R(scratch, dxbc::Src::kYYYY),
+              dxbc::Src::R(temp, 0b0001), dxbc::Src::R(temp));
+  }
+  if (GetRegisterCount() >= 2) {
+    a_.OpMov(register_dest(1, 0b0111), dxbc::Src::R(indices, 0b000110));
+  }
+
+  a_.OpMul(dxbc::Dest::R(weights, 0b0011), dxbc::Src::R(weights), step);
+  a_.OpAdd(dxbc::Dest::R(scratch, 0b0010), one, -dxbc::Src::R(weights, dxbc::Src::kXXXX));
+  a_.OpMovC(dxbc::Dest::R(weights, 0b0010), dxbc::Src::R(scratch, dxbc::Src::kXXXX),
+            dxbc::Src::R(scratch, dxbc::Src::kYYYY), dxbc::Src::R(weights, dxbc::Src::kYYYY));
+  a_.OpAdd(dxbc::Dest::R(weights, 0b0100), dxbc::Src::R(scratch, dxbc::Src::kYYYY),
+           -dxbc::Src::R(weights, dxbc::Src::kYYYY));
+  a_.OpAnd(dxbc::Dest::R(corner, 0b0111), dxbc::Src::R(corner), one);
+  a_.OpMovC(dxbc::Dest::R(weights, 0b0111), dxbc::Src::R(corner, dxbc::Src::kWWWW),
+            dxbc::Src::R(corner), dxbc::Src::R(weights));
+  a_.OpMov(register_dest(0, 0b0111), dxbc::Src::R(weights));
+  PopSystemTemp(temp_count);
+}
+
 }  // namespace rex::gpu

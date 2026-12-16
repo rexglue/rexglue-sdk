@@ -180,8 +180,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
        * so the 2D fetches are 3D ones.
        */
       u32 fetch_2d_as_3d : 1;
-      /** Domain shader of a draw where draw_state::GetTessellationMode is continuous. */
-      u32 continuous_tessellation : 1;
+      /** Domain shaders only, draw_state::GetTessellationMode. */
+      u32 tessellation_mode : 2;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
@@ -1441,6 +1441,19 @@ class DXBCShaderTranslator : public ShaderTranslator {
    * patch vertices say which corner that is.
    */
   void StartContinuousDomainShader(Shader::HostVertexShaderType host_vertex_shader_type);
+  /**
+   * The same for a triangle list in discrete mode. The host tessellates a quad, folded here into
+   * the even grid of the guest's triangles, as the host has rings of triangles instead.
+   */
+  void StartDiscreteTriangleDomainShader();
+  /** Returns whether StartDiscreteTriangleDomainShader is used, so the host's domain is a quad. */
+  bool IsDiscreteTriangleDomainShader() const {
+    const auto& modification = GetDXBCShaderModification().vertex;
+    return IsDXBCDomainShader() &&
+           modification.host_vertex_shader_type ==
+               Shader::HostVertexShaderType::kTriangleDomainCPIndexed &&
+           modification.tessellation_mode == std::to_underlying(xenos::TessellationMode::kDiscrete);
+  }
   /**
    * Loads the ROV sample coverage and EDRAM addressing parameters.
    *

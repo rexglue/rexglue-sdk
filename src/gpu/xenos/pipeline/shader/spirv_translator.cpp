@@ -1320,7 +1320,9 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
           break;
         case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
         case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-          builder_->addExecutionMode(function_main_, spv::ExecutionModeTriangles);
+          builder_->addExecutionMode(function_main_, IsDiscreteTriangleTessEvalShader()
+                                                         ? spv::ExecutionModeQuads
+                                                         : spv::ExecutionModeTriangles);
           break;
         case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
         case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
@@ -2054,13 +2056,14 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
             builder_->createLoad(input_patch_control_point_indices_, spv::NoPrecision), type_float,
             component);
       };
-      const bool continuous = shader_modification.vertex.tessellation_mode ==
-                              std::to_underlying(xenos::TessellationMode::kContinuous);
-      if (continuous) {
-        StartContinuousTessEvalShader(shader_modification.vertex.host_vertex_shader_type);
+      const bool guest_coordinates = shader_modification.vertex.tessellation_mode ==
+                                         std::to_underlying(xenos::TessellationMode::kContinuous) ||
+                                     IsDiscreteTriangleTessEvalShader();
+      if (guest_coordinates) {
+        StartGuestTessEvalShader(shader_modification.vertex.host_vertex_shader_type);
       }
-      switch (continuous ? Shader::HostVertexShaderType::kVertex
-                         : shader_modification.vertex.host_vertex_shader_type) {
+      switch (guest_coordinates ? Shader::HostVertexShaderType::kVertex
+                                : shader_modification.vertex.host_vertex_shader_type) {
         case Shader::HostVertexShaderType::kLineDomainCPIndexed:
           store_register_component(0, 0, load_tess_coord_component(0));
           store_register_component(0, 1, load_patch_control_point_index(0));

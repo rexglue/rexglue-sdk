@@ -174,6 +174,18 @@ void main() {
   gl_TessLevelOuter[0] = 1.0;
   gl_TessLevelOuter[1] = tessellation_factor;
 )";
+    } else if (IsTriangleDomainHostVertexShaderType(host_vertex_shader_type) &&
+               tessellation_mode == xenos::TessellationMode::kDiscrete) {
+      // A quad that the evaluation shader folds into rows of triangles.
+      source += R"(
+  float tessellation_factor_along_rows = tessellation_factor * 2.0 - 1.0;
+  gl_TessLevelOuter[0] = tessellation_factor_along_rows;
+  gl_TessLevelOuter[1] = tessellation_factor;
+  gl_TessLevelOuter[2] = tessellation_factor_along_rows;
+  gl_TessLevelOuter[3] = tessellation_factor;
+  gl_TessLevelInner[0] = tessellation_factor;
+  gl_TessLevelInner[1] = tessellation_factor_along_rows;
+)";
     } else if (IsTriangleDomainHostVertexShaderType(host_vertex_shader_type)) {
       source += R"(
   gl_TessLevelOuter[0] = tessellation_factor;

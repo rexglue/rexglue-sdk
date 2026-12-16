@@ -18,7 +18,7 @@
 
 namespace rex::gpu {
 
-void SPIRVShaderTranslator::StartContinuousTessEvalShader(
+void SPIRVShaderTranslator::StartGuestTessEvalShader(
     Shader::HostVertexShaderType host_vertex_shader_type) {
   const auto store = [this](u32 register_index, u32 component, spv::Id value) {
     if (register_index >= GetRegisterCount()) {
@@ -66,6 +66,72 @@ void SPIRVShaderTranslator::StartContinuousTessEvalShader(
     return builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450RoundEven,
                                             value);
   };
+
+  if (IsDiscreteTriangleTessEvalShader()) {
+    const auto equal = [this](spv::Id a, spv::Id b) {
+      return builder_->createBinOp(spv::OpFOrdEqual, type_bool, a, b);
+    };
+    const auto less = [this](spv::Id a, spv::Id b) {
+      return builder_->createBinOp(spv::OpFOrdLessThan, type_bool, a, b);
+    };
+    const auto either = [this](spv::Id a, spv::Id b) {
+      return builder_->createBinOp(spv::OpLogicalOr, type_bool, a, b);
+    };
+    const spv::Id zero = constant(0.0f);
+    const spv::Id one = constant(1.0f);
+    // A row of points has as many segments as its number. In each segment of the host's edge, every
+    // other row goes on by one point, so a cell between two rows is one triangle for either
+    // diagonal.
+    const spv::Id row = round(multiply(coordinate(0), segments));
+    const spv::Id along = round(
+        multiply(coordinate(1), subtract(multiply(segments, constant(2.0f)), constant(1.0f))));
+    const spv::Id rows_left = subtract(segments, row);
+    spv::Id column = builder_->CreateUnaryBuiltinCall(
+        type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
+        add(multiply(subtract(along, rows_left), constant(0.5f)), constant(0.5f)));
+    column = select(less(column, zero), zero, column);
+    column = select(less(row, column), row, column);
+    std::array<spv::Id, 3> weights{column, subtract(row, column), rows_left};
+    std::array<spv::Id, 3> indices{control_point_index(2), control_point_index(1),
+                                   control_point_index(0)};
+    std::array<spv::Id, 3> corners;
+    std::array<spv::Id, 3> edges;
+    for (u32 i = 0; i < 3; ++i) {
+      corners[i] = equal(weights[i], segments);
+    }
+    const spv::Id corner = either(either(corners[0], corners[1]), corners[2]);
+    for (u32 i = 0; i < 3; ++i) {
+      edges[i] =
+          builder_->createBinOp(spv::OpLogicalAnd, type_bool, equal(weights[i], zero),
+                                builder_->createUnaryOp(spv::OpLogicalNot, type_bool, corner));
+    }
+    // Between two corners, 2 is the third one, and 1 the nearer one or else the first of the two.
+    const spv::Id edge = either(either(edges[0], edges[1]), edges[2]);
+    for (std::array<spv::Id, 3>* const values : {&weights, &indices}) {
+      const std::array<spv::Id, 3> original = *values;
+      for (u32 i = 0; i < 3; ++i) {
+        (*values)[i] = select(edges[1], original[(i + 2) % 3],
+                              select(edges[0], original[(i + 1) % 3], original[i]));
+      }
+    }
+    const spv::Id swap =
+        builder_->createBinOp(spv::OpLogicalAnd, type_bool, edge, less(weights[1], weights[0]));
+    for (std::array<spv::Id, 3>* const values : {&weights, &indices}) {
+      const spv::Id first = (*values)[0];
+      (*values)[0] = select(swap, (*values)[1], first);
+      (*values)[1] = select(swap, first, (*values)[1]);
+    }
+    const spv::Id x = multiply(weights[0], step);
+    const spv::Id left = subtract(one, x);
+    const spv::Id y = select(edge, left, multiply(weights[1], step));
+    const std::array<spv::Id, 3> places{x, y, subtract(left, y)};
+    for (u32 i = 0; i < 3; ++i) {
+      store(0, i, select(corner, select(corners[i], one, zero), places[i]));
+      store(1, i, indices[2 - i]);
+    }
+    return;
+  }
+
   // The place of a point from its number from a corner, up to the middle.
   const auto get_position = [&](spv::Id point) {
     return select(builder_->createBinOp(spv::OpFOrdEqual, type_bool, add(point, point), segments),

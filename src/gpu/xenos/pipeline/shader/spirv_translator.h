@@ -1139,12 +1139,25 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void StartVertexOrTessEvalShaderInMain();
   /**
-   * Writes the registers a tessellation evaluation shader starts with in continuous mode, where the
-   * host gives evenly spaced points. As from the guest tessellator, the coordinates are the place
-   * from the nearest corner, with the guest's spacing, and the control point indices or the order
-   * of the patch vertices say which corner that is.
+   * Returns whether the shader is for a triangle list in discrete mode, where the host tessellates
+   * a quad.
    */
-  void StartContinuousTessEvalShader(Shader::HostVertexShaderType host_vertex_shader_type);
+  bool IsDiscreteTriangleTessEvalShader() const {
+    const auto& modification = GetSPIRVShaderModification().vertex;
+    return IsSPIRVTessEvalShader() &&
+           modification.host_vertex_shader_type ==
+               Shader::HostVertexShaderType::kTriangleDomainCPIndexed &&
+           modification.tessellation_mode == std::to_underlying(xenos::TessellationMode::kDiscrete);
+  }
+  /**
+   * Writes the registers a tessellation evaluation shader starts with in the continuous and
+   * discrete modes. As from the guest tessellator, the coordinates are from the nearest corner,
+   * with the guest's spacing, and the control point indices or the order of the patch vertices say
+   * which corner that is. In continuous mode, the host gives evenly spaced points. A triangle list
+   * in discrete mode is a quad for the host, folded here into the even grid of the guest's
+   * triangles, as the host has rings of triangles instead.
+   */
+  void StartGuestTessEvalShader(Shader::HostVertexShaderType host_vertex_shader_type);
   /**
    * Vertex killing in the AND mode uses a cull distance so the primitive is culled only if all
    * vertices request it, and in the OR mode sets W to NaN. Point sprite corners are emitted as top

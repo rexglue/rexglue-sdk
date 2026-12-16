@@ -12,7 +12,7 @@
 // bytecode/d3d12_5_1/continuous_line_1cp_hs.h is built with
 // fxc /T hs_5_1 /E main /all_resources_bound /Qstrip_reflect /Qstrip_debug /Qstrip_priv
 
-#include "line_tessellation.hlsli"
+#include "tessellation.hlsli"
 
 XeLineFactors XePatchConstant() { return XeGetLineFactors(xe_tessellation_factor_range.y); }
 

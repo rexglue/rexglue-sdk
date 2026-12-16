@@ -31,6 +31,12 @@ constexpr u32 GetDiscreteSegments(f32 level) {
   return (GetLevel(level) >> 8) + 1;
 }
 
+/** Length of a segment in discrete mode, the last one of an edge may be longer. */
+constexpr f32 GetDiscreteStep(f32 level) {
+  // NOLINTNEXTLINE(bugprone-integer-division): the console divides integers
+  return static_cast<f32>(1024 / GetDiscreteSegments(level)) * 0x1p-10f;
+}
+
 /**
  * Segments of each edge in continuous mode. Both halves of an edge have as many, the one at the
  * middle may be shorter.
