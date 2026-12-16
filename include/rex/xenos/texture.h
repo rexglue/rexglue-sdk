@@ -53,12 +53,24 @@ inline u32 GetPackedMipLevel(u32 width, u32 height) {
 }
 
 /**
- * Returns the row pitch alignment of linear mips in blocks, max(256 / bytes per block, 32), so
- * rows of 96 bpp blocks stay whole blocks.
+ * Returns the row pitch alignment of linear mips and of linear compressed textures in blocks, for
+ * 256 bytes and 32 texels, so rows of 96 bpp blocks stay whole blocks.
  */
-constexpr u32 GetTextureLinearRowAlignmentBlocks(u32 bytes_per_block) {
+constexpr u32 GetTextureLinearRowAlignmentBlocks(u32 bytes_per_block, u32 block_width = 1) {
   return std::max(xenos::kTextureLinearRowAlignmentBytes / std::max(bytes_per_block, u32(1)),
-                  xenos::kTextureTileWidthHeight);
+                  xenos::kTextureTileWidthHeight / std::max(block_width, u32(1)));
+}
+
+/** Whether the format is another one whose components the console filters with 16 bits. */
+constexpr bool IsExpandedTo16Format(xenos::TextureFormat format) {
+  return format >= xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16 &&
+         format <= xenos::TextureFormat::k_11_11_10_AS_16_16_16_16;
+}
+
+/** Whether linear textures of the format have every second row of memory only, as one field. */
+constexpr bool IsInterlacedFormat(xenos::TextureFormat format) {
+  return format >= xenos::TextureFormat::k_8_INTERLACED &&
+         format <= xenos::TextureFormat::k_16_16_MPEG_INTERLACED;
 }
 
 /**

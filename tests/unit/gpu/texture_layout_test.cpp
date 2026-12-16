@@ -119,7 +119,7 @@ REX_TEST_CASE("Mips of a texture without a packed level 0 stay at the mip addres
   CHECK(no_base.mip_page == 0x20);
 }
 
-REX_TEST_CASE("Linear mip rows align to 256 bytes or 32 blocks, whichever holds more blocks",
+REX_TEST_CASE("Linear mip rows align to 256 bytes or 32 texels, whichever holds more blocks",
               "[gpu][texture]") {
   CHECK(rex::xenos::GetTextureLinearRowAlignmentBlocks(1) == 256);
   CHECK(rex::xenos::GetTextureLinearRowAlignmentBlocks(2) == 128);
@@ -127,6 +127,8 @@ REX_TEST_CASE("Linear mip rows align to 256 bytes or 32 blocks, whichever holds 
   CHECK(rex::xenos::GetTextureLinearRowAlignmentBlocks(8) == 32);
   CHECK(rex::xenos::GetTextureLinearRowAlignmentBlocks(12) == 32);
   CHECK(rex::xenos::GetTextureLinearRowAlignmentBlocks(16) == 32);
+  CHECK(rex::xenos::GetTextureLinearRowAlignmentBlocks(8, 4) == 32);
+  CHECK(rex::xenos::GetTextureLinearRowAlignmentBlocks(16, 4) == 16);
 }
 
 REX_TEST_CASE("Linear 96 bpp mip rows are whole blocks", "[gpu][texture]") {

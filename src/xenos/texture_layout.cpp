@@ -250,8 +250,8 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
     u32 level = (layout.packed_level == 0) ? 0 : loop_level;
     GuestTextureLayout::Level& level_layout = is_base ? layout.base : layout.mips[level];
 
-    // Mip strides use power of 2 sizes aligned to 32x32x4 blocks, linear mip rows to
-    // max(256 / block size, 32) blocks.
+    // Mip strides use power of 2 sizes aligned to 32x32x4 blocks, linear mip rows to 256 bytes and
+    // 32 texels.
     u32 row_pitch_texels_unaligned;
     u32 z_layer_stride_texel_rows_unaligned;
     if (is_base) {
@@ -265,14 +265,18 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
       z_layer_stride_texel_rows_unaligned =
           std::max(rex::next_pow2(height_texels) >> level, static_cast<u32>(1));
     }
-    u32 row_pitch_blocks_alignment = (!is_tiled && !is_base)
-                                         ? GetTextureLinearRowAlignmentBlocks(bytes_per_block)
-                                         : xenos::kTextureTileWidthHeight;
+    u32 row_pitch_blocks_alignment =
+        (!is_tiled && (!is_base || format_info->block_width > 1))
+            ? GetTextureLinearRowAlignmentBlocks(bytes_per_block, format_info->block_width)
+            : xenos::kTextureTileWidthHeight;
     u32 row_pitch_blocks_tile_aligned =
         rex::RoundUp(rex::RoundUpPow2(row_pitch_texels_unaligned, format_info->block_width) /
                          format_info->block_width,
                      row_pitch_blocks_alignment);
     level_layout.row_pitch_bytes = row_pitch_blocks_tile_aligned * bytes_per_block;
+    if (!is_tiled && IsInterlacedFormat(format)) {
+      level_layout.row_pitch_bytes *= 2;
+    }
     level_layout.z_layer_stride_block_rows =
         dimension != xenos::DataDimension::k1D
             ? rex::RoundUpPow2(

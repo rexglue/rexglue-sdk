@@ -1104,7 +1104,8 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
     if (!key.tiled) {
       u32 rebased_pitch_blocks =
           rex::RoundUp(rebased_pitch_texels / format_info->block_width,
-                       xenos::GetTextureLinearRowAlignmentBlocks(format_info->GetBytesPerBlock()));
+                       xenos::GetTextureLinearRowAlignmentBlocks(format_info->GetBytesPerBlock(),
+                                                                 format_info->block_width));
       rebased_pitch_texels = rebased_pitch_blocks * format_info->block_width;
     }
     u32 rebased_pitch = std::max(rebased_pitch_texels >> 5, UINT32_C(1));
