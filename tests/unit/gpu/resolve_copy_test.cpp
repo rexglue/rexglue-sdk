@@ -83,6 +83,7 @@ struct Copy {
   xenos::ColorFormat dest_format = xenos::ColorFormat::k_8_8_8_8;
   xenos::SurfaceNumberFormat dest_number = xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction;
   i32 exp_bias = 0;
+  bool dest_swap = false;
   bool is_array = false;
   bool fixed16_s5_10 = false;
 };
@@ -175,6 +176,7 @@ std::vector<u32> Run(WARPDevice& device, std::span<const u8> shader, u32 thread_
   dest_info.copy_dest_format = copy.dest_format;
   dest_info.copy_dest_number = copy.dest_number;
   dest_info.copy_dest_exp_bias = copy.exp_bias;
+  dest_info.copy_dest_swap = copy.dest_swap;
   auto& dest_coordinates = constants.dest_relative.dest_coordinate_info;
   dest_coordinates.pitch_aligned_div_32 = kDestPitch / 32;
   dest_coordinates.height_aligned_div_32 = kDestHeight / 32;
@@ -481,6 +483,42 @@ REX_TEST_CASE("Full resolve copies convert to the number format of the destinati
                 return packed;
               }) == 0);
       }
+    }
+  }
+}
+
+REX_TEST_CASE("Swapped 8 bit resolve copies take alpha", "[gpu][resolve][dxbc][warp]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  const std::vector<u32> edram = MakeEDRAM({1, 1});
+  using Format = xenos::ColorRenderTargetFormat;
+  for (Format format : {Format::k_8_8_8_8, Format::k_2_10_10_10, Format::k_16_16}) {
+    for (bool swap : {false, true}) {
+      Copy copy;
+      copy.format = static_cast<u32>(format);
+      copy.dest_bpp_log2 = 0;
+      copy.dest_format = xenos::ColorFormat::k_8;
+      copy.dest_swap = swap;
+      const std::vector<u32> dest = Run(device, Bytes(shaders::kResolveFull8BPPCS), 8, copy, edram);
+      INFO("format " << static_cast<u32>(format) << " swap " << swap);
+      CHECK(CountMismatches(copy, dest, [&](u32 x, u32 y) {
+              const u32 value = edram[SampleDword(copy, x, y, 0)];
+              f32 component;
+              if (format == Format::k_8_8_8_8) {
+                component = static_cast<f32>(swap ? value >> 24 : value & 0xFF) * (1.0f / 255.0f);
+              } else if (format == Format::k_2_10_10_10) {
+                component = swap ? static_cast<f32>(value >> 30) * (1.0f / 3.0f)
+                                 : static_cast<f32>(value & 0x3FF) * (1.0f / 1023.0f);
+              } else {
+                // Alpha that is not stored is 1.
+                component =
+                    swap ? 1.0f : static_cast<f32>(static_cast<i16>(value)) * (32.0f / 32767.0f);
+              }
+              return std::array<u32, 4>{
+                  static_cast<u32>(std::clamp(component, 0.0f, 1.0f) * 255.0f + 0.5f)};
+            }) == 0);
     }
   }
 }

@@ -60,8 +60,8 @@ float2 XeFixed16ToFloat(uint value, float scale) {
   return max(float2(int2(int(value << 16u), int(value)) >> 16) * scale, float2(-32.0, -32.0));
 }
 
-// Whether pixels have more than two components.
-bool XeColorFormatHasBlue(uint format) {
+// Whether pixels have more than two components, so blue and alpha.
+bool XeColorFormatHasAlpha(uint format) {
   return format != XE_COLOR_RT_16_16 && format != XE_COLOR_RT_16_16_FLOAT &&
          format != XE_COLOR_RT_32_FLOAT && format != XE_COLOR_RT_32_32_FLOAT;
 }

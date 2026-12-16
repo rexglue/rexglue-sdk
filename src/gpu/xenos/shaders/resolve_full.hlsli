@@ -232,8 +232,7 @@ void XeResolveFull(uint2 thread_id) {
   uint pixel_stride = XeEdramPixelStrideDwords();
   bool swap = XeResolveDestSwap();
 #if XE_RESOLVE_DEST_BPP == 8
-  // Red stays in formats of one or two components.
-  swap = swap && XeColorFormatHasBlue(conversion.source_format);
+  bool has_alpha = XeColorFormatHasAlpha(conversion.source_format);
 #endif
 
   float4 colors[XE_THREAD_PIXELS];
@@ -241,7 +240,15 @@ void XeResolveFull(uint2 thread_id) {
     uint source_x = max(pixel.x + i, first_covered.x);
     float4 color =
         XeResolveLoadColor(edram_dword + (source_x - pixel.x) * pixel_stride, conversion);
+#if XE_RESOLVE_DEST_BPP == 8
+    // k_8 is the format of both L8 and A8 textures, and the swap selects alpha.
+    if (swap) {
+      color.x = has_alpha ? color.w : XeResolveExpBiasFactor();
+    }
+    colors[i] = color;
+#else
     colors[i] = swap ? color.zyxw : color;
+#endif
   }
 
   uint dest_dword = XeResolveDestDword(pixel, XE_BYTES_PER_PIXEL_LOG2, XE_RUN_PIXELS_LOG2);
