@@ -685,6 +685,20 @@ REX_TEST_CASE("Bounded memexport ranges merge when they overlap or touch", "[gpu
   }
 }
 
+REX_TEST_CASE("Memexport streams that depend on the index are not bounded", "[gpu][memexport]") {
+  auto regs = MakeRegisters();
+  const auto shader = IndexFromVertexIndex();
+  const VertexIndexRange indices{0, 9};
+  const std::vector<MemExportRange> whole = Ranges(*regs, *shader, nullptr);
+  REQUIRE(whole.size() == 1);
+  CHECK_FALSE(RangesAre(Ranges(*regs, *shader, &indices), {{kBase, whole[0].size_bytes}}));
+  for (const u32 component : {0u, 2u, 3u}) {
+    WriteFloat(*regs, 0, component, 1.0f);
+    CHECK(RangesAre(Ranges(*regs, *shader, &indices), {{kBase, whole[0].size_bytes}}));
+    WriteFloat(*regs, 0, component, 0.0f);
+  }
+}
+
 REX_TEST_CASE("A bounded memexport range holds every element the host may write",
               "[gpu][memexport]") {
   auto regs = std::make_unique<RegisterFile>();

@@ -1406,6 +1406,25 @@ void AddVertexIndexMemExportRanges(const xenos::RegisterFile& regs, const Shader
   }
 }
 
+/** Whether the values multiplied into eA change only the index of the streams. */
+bool AreMemExportStreamsConstant(const xenos::RegisterFile& regs, const Shader& shader) {
+  if (shader.HasUnknownMemExportMultiplier()) {
+    return false;
+  }
+  const u32 float_constants_first = std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) +
+                                    4 * GetHostFloatConstantBase(shader.GetType());
+  for (const auto& [constant_index, marker_components] : shader.GetMemExportMultiplierConstants()) {
+    for (u32 i = 0; i < 4; ++i) {
+      // +-0 times anything is +0 with the Shader Model 3 multiplication the shaders emulate.
+      if ((marker_components & (u32{1} << i)) &&
+          (regs[float_constants_first + 4 * constant_index + i] & 0x7FFFFFFF)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
@@ -1414,7 +1433,8 @@ void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
   if (!shader.GetMemExportEMWritten()) {
     return;
   }
-  if (vertex_indices && !shader.GetMemExportAddressSteps().empty()) {
+  if (vertex_indices && !shader.GetMemExportAddressSteps().empty() &&
+      AreMemExportStreamsConstant(regs, shader)) {
     AddVertexIndexMemExportRanges(regs, shader, *vertex_indices, ranges_out);
     return;
   }
@@ -1459,24 +1479,7 @@ bool AreMemExportRangesComplete(const xenos::RegisterFile& regs, const Shader& s
       break;
     }
   }
-  if (all_streams_written) {
-    return true;
-  }
-  if (shader.HasUnknownMemExportMultiplier()) {
-    return false;
-  }
-  const u32 float_constants_first =
-      std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) + 4 * float_constants_base;
-  for (const auto& [constant_index, marker_components] : shader.GetMemExportMultiplierConstants()) {
-    for (u32 i = 0; i < 4; ++i) {
-      // +-0 times anything is +0 with the Shader Model 3 multiplication the shaders emulate.
-      if ((marker_components & (u32{1} << i)) &&
-          (regs[float_constants_first + 4 * constant_index + i] & 0x7FFFFFFF)) {
-        return false;
-      }
-    }
-  }
-  return true;
+  return all_streams_written || AreMemExportStreamsConstant(regs, shader);
 }
 
 xenos::CopySampleSelect SanitizeCopySampleSelect(xenos::CopySampleSelect copy_sample_select,
