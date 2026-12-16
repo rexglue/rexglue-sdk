@@ -251,9 +251,10 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   /**
    * Programs the Xenos sample positions for render targets with the sample count, or the standard
-   * ones for 1x, when they are used. Pending barriers are submitted under the old positions first.
+   * ones for 1x or when they are not used, or the pixel center. Pending barriers are submitted
+   * under the old positions first.
    */
-  void UpdateSamplePositions(xenos::MSAASamples msaa_samples);
+  void UpdateSamplePositions(xenos::MSAASamples msaa_samples, bool at_pixel_center = false);
   /** Whether render target views are rasterized at the Xenos sample positions. */
   bool AreXenosSamplePositionsUsed() const { return xenos_sample_positions_used_; }
 
@@ -634,6 +635,8 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   /** Needs programmable sample positions tier 1, without which they remove the device. */
   bool xenos_sample_positions_used_ = false;
+  /** Whether draws that clear PA_SU_SC_MODE_CNTL::msaa_enable take the pixel center. */
+  bool center_sample_positions_used_ = false;
 
   std::unique_ptr<D3D12SharedMemory> shared_memory_;
 
@@ -915,6 +918,7 @@ class D3D12CommandProcessor : public CommandProcessor {
   D3D_PRIMITIVE_TOPOLOGY primitive_topology_;
   /** Sample count the command list's sample positions are programmed for, 1x for the standard. */
   xenos::MSAASamples current_sample_positions_ = xenos::MSAASamples::k1X;
+  bool current_sample_positions_at_pixel_center_ = false;
 
   std::vector<draw_state::MemExportRange> memexport_ranges_;
   /** The vertex fetch and memexport ranges of a draw, requested in one call. */

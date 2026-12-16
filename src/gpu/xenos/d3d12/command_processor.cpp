@@ -955,13 +955,19 @@ void D3D12CommandProcessor::SetPrimitiveTopology(D3D12_PRIMITIVE_TOPOLOGY primit
   }
 }
 
-void D3D12CommandProcessor::UpdateSamplePositions(xenos::MSAASamples msaa_samples) {
-  if (!xenos_sample_positions_used_ || current_sample_positions_ == msaa_samples) {
+void D3D12CommandProcessor::UpdateSamplePositions(xenos::MSAASamples msaa_samples,
+                                                  bool at_pixel_center) {
+  if (!xenos_sample_positions_used_ && !at_pixel_center) {
+    msaa_samples = xenos::MSAASamples::k1X;
+  }
+  if (current_sample_positions_ == msaa_samples &&
+      current_sample_positions_at_pixel_center_ == at_pixel_center) {
     return;
   }
   // Barriers already pushed, such as depth decompression, use the old positions.
   SubmitBarriers();
   current_sample_positions_ = msaa_samples;
+  current_sample_positions_at_pixel_center_ = at_pixel_center;
   i8 positions[4][2] = {};
   const u32 host_sample_count = draw_state::GetHostRenderTargetXenosSamplePositions(
       msaa_samples, render_target_cache_->IsMSAA2xSupported(), positions);
@@ -970,9 +976,11 @@ void D3D12CommandProcessor::UpdateSamplePositions(xenos::MSAASamples msaa_sample
     deferred_command_list_.D3DSetSamplePositions(0, 0, sample_positions);
     return;
   }
-  for (u32 i = 0; i < host_sample_count; ++i) {
-    sample_positions[i].X = positions[i][0];
-    sample_positions[i].Y = positions[i][1];
+  if (!at_pixel_center) {
+    for (u32 i = 0; i < host_sample_count; ++i) {
+      sample_positions[i].X = positions[i][0];
+      sample_positions[i].Y = positions[i][1];
+    }
   }
   deferred_command_list_.D3DSetSamplePositions(host_sample_count, 1, sample_positions);
 }
@@ -1086,11 +1094,14 @@ bool D3D12CommandProcessor::SetupContext() {
   zpd_counter_slot_ = zpd_interlock_counter::kNoSlot;
   // Rasterizer ordered views compute coverage and depth in the shader instead.
   xenos_sample_positions_used_ = false;
-  if (GetD3D12Settings().sample_positions.Get() &&
+  center_sample_positions_used_ = false;
+  if ((GetD3D12Settings().sample_positions.Get() ||
+       GetD3D12Settings().center_sample_positions.Get()) &&
       render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     if (command_list_1_ != nullptr && provider.GetProgrammableSamplePositionsTier() !=
                                           D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED) {
-      xenos_sample_positions_used_ = true;
+      xenos_sample_positions_used_ = GetD3D12Settings().sample_positions.Get();
+      center_sample_positions_used_ = GetD3D12Settings().center_sample_positions.Get();
     } else {
       REXGPU_WARN("Programmable sample positions are not supported, using the standard ones");
     }
@@ -2590,12 +2601,22 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   bool ps_writes_depth = pixel_shader && pixel_shader->IsDepthWritten();
 
   // Pipelines with one sample, including those without render targets, use the standard ones.
-  const xenos::MSAASamples sample_positions_msaa =
-      xenos_sample_positions_used_ && pipeline_cache_->GetHostMSAASamplesByHandle(
-                                          pipeline_handle) != xenos::MSAASamples::k1X
-          ? regs.Get<xenos::reg::RB_SURFACE_INFO>().msaa_samples
-          : xenos::MSAASamples::k1X;
-  UpdateSamplePositions(sample_positions_msaa);
+  xenos::MSAASamples sample_positions_msaa = xenos::MSAASamples::k1X;
+  if ((xenos_sample_positions_used_ || center_sample_positions_used_) &&
+      pipeline_cache_->GetHostMSAASamplesByHandle(pipeline_handle) != xenos::MSAASamples::k1X) {
+    const xenos::MSAASamples msaa_samples = regs.Get<xenos::reg::RB_SURFACE_INFO>().msaa_samples;
+    // Depth must be drawn at the positions it was cleared with.
+    const bool at_pixel_center = center_sample_positions_used_ &&
+                                 !normalized_depth_control.z_enable &&
+                                 !normalized_depth_control.stencil_enable &&
+                                 draw_state::AreSamplesAtPixelCenter(regs, msaa_samples);
+    if (xenos_sample_positions_used_ && !at_pixel_center) {
+      sample_positions_msaa = msaa_samples;
+    }
+    UpdateSamplePositions(msaa_samples, at_pixel_center);
+  } else {
+    UpdateSamplePositions(xenos::MSAASamples::k1X);
+  }
 
   // The vertices and the scissor are at window offset 0 with the offset in the EDRAM bases.
   const i32 window_offset_tiles = render_target_cache_->GetLastUpdateWindowOffsetTiles();
@@ -4048,6 +4069,7 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     }
     primitive_topology_ = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
     current_sample_positions_ = xenos::MSAASamples::k1X;
+    current_sample_positions_at_pixel_center_ = false;
 
     render_target_cache_->BeginSubmission();
 
