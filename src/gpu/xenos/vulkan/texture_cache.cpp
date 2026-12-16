@@ -3331,17 +3331,13 @@ void VulkanTextureCache::GetTextureUsageMasks(VulkanTexture::Usage usage,
 }
 
 xenos::ClampMode VulkanTextureCache::NormalizeClampMode(xenos::ClampMode clamp_mode) const {
-  if (clamp_mode == xenos::ClampMode::kClampToHalfway) {
-    // Vulkan has no GL_CLAMP equivalent (clamp to half edge, half border), so clamp to edge.
-    return xenos::ClampMode::kClampToEdge;
-  }
-  if (clamp_mode == xenos::ClampMode::kMirrorClampToBorder) {
-    // Shaders mirror the coordinates.
+  if (clamp_mode == xenos::ClampMode::kClampToHalfway ||
+      clamp_mode == xenos::ClampMode::kMirrorClampToHalfway ||
+      clamp_mode == xenos::ClampMode::kMirrorClampToBorder) {
+    // Shaders clamp and mirror the coordinates.
     return xenos::ClampMode::kClampToBorder;
   }
-  if (clamp_mode == xenos::ClampMode::kMirrorClampToEdge ||
-      clamp_mode == xenos::ClampMode::kMirrorClampToHalfway) {
-    // No equivalent of kMirrorClampToHalfway in Vulkan.
+  if (clamp_mode == xenos::ClampMode::kMirrorClampToEdge) {
     return command_processor_.GetVulkanDevice()->GetProperties().samplerMirrorClampToEdge
                ? xenos::ClampMode::kMirrorClampToEdge
                : xenos::ClampMode::kMirroredRepeat;

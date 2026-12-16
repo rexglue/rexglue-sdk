@@ -1647,9 +1647,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       if (coordinate_snap) {
         SnapTextureCoordinates(instr, coord_and_sampler_temp, size_and_is_3d_temp);
       }
-      if (instr.dimension != xenos::FetchOpDimension::kCube) {
-        MirrorTextureCoordinatesToBorder(instr, coord_and_sampler_temp, size_and_is_3d_temp);
-      }
+      ClampTextureCoordinatesToBorder(instr, coord_and_sampler_temp, size_and_is_3d_temp);
 
       // Whether the depth filter of a 3D or stacked fetch is linear in X, the LOD choosing it in Y,
       // and for a stacked texture, the weight of the second layer in Z and the layer in W.
@@ -2606,30 +2604,54 @@ void DXBCShaderTranslator::SnapTextureCoordinates(const ParsedTextureFetchInstru
   PopSystemTemp(3);
 }
 
-void DXBCShaderTranslator::MirrorTextureCoordinatesToBorder(
+void DXBCShaderTranslator::ClampTextureCoordinatesToBorder(
     const ParsedTextureFetchInstruction& instr, u32 coord_temp, u32 size_and_is_3d_temp) {
-  const u32 axes = (1 << xenos::GetFetchOpDimensionComponentCount(instr.dimension)) - 1;
+  const bool is_cube = instr.dimension == xenos::FetchOpDimension::kCube;
+  const u32 axes =
+      is_cube ? 0b0011 : (1 << xenos::GetFetchOpDimensionComponentCount(instr.dimension)) - 1;
+  dxbc::Dest coord_dest(dxbc::Dest::R(coord_temp, axes));
+  dxbc::Src coord_src(dxbc::Src::R(coord_temp));
+  if (is_cube) {
+    // The clamp modes apply to what the filter takes past an edge of the face.
+    a_.OpMov(coord_dest, coord_src, true);
+  }
+  const u32 mode_temp = PushSystemTemp();
   const u32 condition_temp = PushSystemTemp();
-  const u32 mirrored_temp = PushSystemTemp();
+  const u32 clamped_temp = PushSystemTemp();
+  const u32 texel_temp = PushSystemTemp();
+  dxbc::Dest mode_dest(dxbc::Dest::R(mode_temp, axes));
+  dxbc::Src mode_src(dxbc::Src::R(mode_temp));
   dxbc::Dest condition_dest(dxbc::Dest::R(condition_temp, axes));
   dxbc::Src condition_src(dxbc::Src::R(condition_temp));
-  dxbc::Dest mirrored_dest(dxbc::Dest::R(mirrored_temp, axes));
-  dxbc::Src mirrored_src(dxbc::Src::R(mirrored_temp));
+  dxbc::Dest clamped_dest(dxbc::Dest::R(clamped_temp, axes));
+  dxbc::Src clamped_src(dxbc::Src::R(clamped_temp));
+  dxbc::Dest texel_dest(dxbc::Dest::R(texel_temp, axes));
+  dxbc::Src texel_src(dxbc::Src::R(texel_temp));
   // The clamp modes of the axes in bits 10:12, 13:15 and 16:18 of word 0.
-  a_.OpUBFE(condition_dest, dxbc::Src::LU(3), dxbc::Src::LU(10, 13, 16, 0),
+  a_.OpUBFE(mode_dest, dxbc::Src::LU(3), dxbc::Src::LU(10, 13, 16, 0),
             RequestTextureFetchConstantWord(instr.operands[1].storage_index, 0));
-  a_.OpIEq(condition_dest, condition_src,
-           dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kMirrorClampToBorder)));
   if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
     // The clamp mode of the layers of a stacked texture is applied to their indices.
-    a_.OpAnd(dxbc::Dest::R(condition_temp, 0b0100), condition_src,
+    a_.OpAnd(dxbc::Dest::R(mode_temp, 0b0100), mode_src,
              dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
   }
-  // Nothing before the center of the first texel, where the filter would take the border.
-  a_.OpDiv(mirrored_dest, dxbc::Src::LF(0.5f), dxbc::Src::R(size_and_is_3d_temp));
-  a_.OpMax(mirrored_dest, dxbc::Src::R(coord_temp).Abs(), mirrored_src);
-  a_.OpMovC(dxbc::Dest::R(coord_temp, axes), condition_src, mirrored_src, dxbc::Src::R(coord_temp));
-  PopSystemTemp(2);
+  a_.OpDiv(texel_dest, dxbc::Src::LF(1.0f), dxbc::Src::R(size_and_is_3d_temp));
+  // kMirrorClampToHalfway and kMirrorClampToBorder. Nothing before the center of the first texel,
+  // where the filter would take the border.
+  a_.OpAnd(condition_dest, mode_src, dxbc::Src::LU(0b101));
+  a_.OpIEq(condition_dest, condition_src, dxbc::Src::LU(0b101));
+  a_.OpMul(clamped_dest, texel_src, dxbc::Src::LF(0.5f));
+  a_.OpMax(clamped_dest, coord_src.Abs(), clamped_src);
+  a_.OpMovC(coord_dest, condition_src, clamped_src, coord_src);
+  // kClampToHalfway and kMirrorClampToHalfway. Point sampling takes the last texel.
+  a_.OpAnd(condition_dest, mode_src, dxbc::Src::LU(0b110));
+  a_.OpIEq(condition_dest, condition_src, dxbc::Src::LU(0b100));
+  a_.OpMAd(texel_dest, texel_src, dxbc::Src::LF(-kTextureCoordinateRoundingOffset),
+           dxbc::Src::LF(1.0f));
+  a_.OpMin(clamped_dest, coord_src, texel_src);
+  a_.OpMax(clamped_dest, clamped_src, dxbc::Src::LF(0.0f));
+  a_.OpMovC(coord_dest, condition_src, clamped_src, coord_src);
+  PopSystemTemp(4);
 }
 
 void DXBCShaderTranslator::LoadRegisterGradientAnisoTaps(const ParsedTextureFetchInstruction& instr,

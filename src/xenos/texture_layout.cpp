@@ -521,12 +521,12 @@ void GetClampModesForDimension(const xenos::TextureFetch& fetch, xenos::ClampMod
       clamp_z_out = fetch.clamp_z;
       [[fallthrough]];
     case xenos::DataDimension::k2DOrStacked:
+    case xenos::DataDimension::kCube:
+      // Cube maps are filtered within a face, and the clamp mode of the faces has no effect.
       clamp_y_out = fetch.clamp_y;
       [[fallthrough]];
     case xenos::DataDimension::k1D:
       clamp_x_out = fetch.clamp_x;
-      break;
-    default:
       break;
   }
 }

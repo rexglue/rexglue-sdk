@@ -2053,16 +2053,10 @@ D3D12_CPU_DESCRIPTOR_HANDLE D3D12TextureCache::GetTextureDescriptorCPUHandle(
 }
 
 xenos::ClampMode D3D12TextureCache::NormalizeClampMode(xenos::ClampMode clamp_mode) const {
-  if (clamp_mode == xenos::ClampMode::kClampToHalfway) {
-    // No Direct3D 12 equivalent of GL_CLAMP (clamp to half edge, half border).
-    return xenos::ClampMode::kClampToEdge;
-  }
-  if (clamp_mode == xenos::ClampMode::kMirrorClampToHalfway) {
-    // No Direct3D 12 equivalent.
-    return xenos::ClampMode::kMirrorClampToEdge;
-  }
-  if (clamp_mode == xenos::ClampMode::kMirrorClampToBorder) {
-    // Shaders mirror the coordinates.
+  if (clamp_mode == xenos::ClampMode::kClampToHalfway ||
+      clamp_mode == xenos::ClampMode::kMirrorClampToHalfway ||
+      clamp_mode == xenos::ClampMode::kMirrorClampToBorder) {
+    // Shaders clamp and mirror the coordinates.
     return xenos::ClampMode::kClampToBorder;
   }
   return clamp_mode;

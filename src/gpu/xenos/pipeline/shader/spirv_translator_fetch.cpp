@@ -1973,8 +1973,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                     : normalized;
           }
         }
-        if (instr.dimension != xenos::FetchOpDimension::kCube) {
-          // The samplers of kMirrorClampToBorder axes don't mirror.
+        {
+          // The samplers of the axes with halfway clamp modes and kMirrorClampToBorder clamp to the
+          // border.
+          const bool is_cube = instr.dimension == xenos::FetchOpDimension::kCube;
           id_vector_temp_.clear();
           id_vector_temp_.push_back(const_int_0_);
           id_vector_temp_.push_back(
@@ -1985,30 +1987,51 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               builder_->createAccessChain(spv::StorageClassUniform, uniform_fetch_constants_,
                                           id_vector_temp_),
               spv::NoPrecision);
-          const u32 mirror_axis_count = xenos::GetFetchOpDimensionComponentCount(instr.dimension);
-          for (u32 i = 0; i < mirror_axis_count; ++i) {
+          const u32 clamped_axis_count =
+              is_cube ? 2 : xenos::GetFetchOpDimensionComponentCount(instr.dimension);
+          for (u32 i = 0; i < clamped_axis_count; ++i) {
             REX_ASSERT(size[i] != spv::NoResult);
-            // Clamp modes are 3 bits per axis from bit 10, all set in kMirrorClampToBorder.
-            spv::Id clamp_mode_mask = builder_->makeUintConstant(UINT32_C(0b111) << (10 + i * 3));
-            spv::Id is_mirrored =
-                builder_->createBinOp(spv::OpIEqual, type_bool,
-                                      builder_->createBinOp(spv::OpBitwiseAnd, type_uint,
-                                                            fetch_constant_word_0, clamp_mode_mask),
-                                      clamp_mode_mask);
-            if (i == 2) {
+            // Clamp modes are 3 bits per axis from bit 10.
+            auto clamp_mode_bits_equal = [&](u32 mask, u32 bits) {
+              spv::Id is_equal = builder_->createBinOp(
+                  spv::OpIEqual, type_bool,
+                  builder_->createBinOp(spv::OpBitwiseAnd, type_uint, fetch_constant_word_0,
+                                        builder_->makeUintConstant(mask << (10 + i * 3))),
+                  builder_->makeUintConstant(bits << (10 + i * 3)));
               // The clamp mode of the layers of a stacked texture is applied to their indices.
-              is_mirrored =
-                  builder_->createBinOp(spv::OpLogicalAnd, type_bool, is_mirrored, data_is_3d);
+              return i == 2
+                         ? builder_->createBinOp(spv::OpLogicalAnd, type_bool, is_equal, data_is_3d)
+                         : is_equal;
+            };
+            if (is_cube) {
+              // The clamp modes apply to what the filter takes past an edge of the face.
+              coordinates[i] = builder_->CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                              GLSLstd450NClamp, coordinates[i],
+                                                              const_float_0, const_float_1);
             }
-            // Nothing before the center of the first texel, where the filter would take the border.
+            // kMirrorClampToHalfway and kMirrorClampToBorder. Nothing before the center of the
+            // first texel, where the filter would take the border.
             coordinates[i] = builder_->createTriOp(
-                spv::OpSelect, type_float, is_mirrored,
+                spv::OpSelect, type_float, clamp_mode_bits_equal(0b101, 0b101),
                 builder_->CreateBinBuiltinCall(
                     type_float, ext_inst_glsl_std_450_, GLSLstd450NMax,
                     builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
                                                      GLSLstd450FAbs, coordinates[i]),
                     builder_->CreateNoContractionBinOp(spv::OpFDiv, type_float,
                                                        builder_->makeFloatConstant(0.5f), size[i])),
+                coordinates[i]);
+            // kClampToHalfway and kMirrorClampToHalfway. Point sampling takes the last texel.
+            coordinates[i] = builder_->createTriOp(
+                spv::OpSelect, type_float, clamp_mode_bits_equal(0b110, 0b100),
+                builder_->CreateTriBuiltinCall(
+                    type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp, coordinates[i],
+                    const_float_0,
+                    builder_->CreateNoContractionBinOp(
+                        spv::OpFSub, type_float, const_float_1,
+                        builder_->CreateNoContractionBinOp(
+                            spv::OpFDiv, type_float,
+                            builder_->makeFloatConstant(kTextureCoordinateRoundingOffset),
+                            size[i]))),
                 coordinates[i]);
           }
         }

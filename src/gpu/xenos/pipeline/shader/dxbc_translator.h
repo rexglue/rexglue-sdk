@@ -1143,9 +1143,12 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void SnapTextureCoordinates(const ParsedTextureFetchInstruction& instr, u32 coord_temp,
                               u32 size_and_is_3d_temp);
-  /** Mirrors the coordinates of kMirrorClampToBorder axes, whose samplers clamp to the border. */
-  void MirrorTextureCoordinatesToBorder(const ParsedTextureFetchInstruction& instr, u32 coord_temp,
-                                        u32 size_and_is_3d_temp);
+  /**
+   * Clamps and mirrors the coordinates of the axes with halfway clamp modes and
+   * kMirrorClampToBorder, whose samplers clamp to the border, and all of a cube map to its face.
+   */
+  void ClampTextureCoordinatesToBorder(const ParsedTextureFetchInstruction& instr, u32 coord_temp,
+                                       u32 size_and_is_3d_temp);
   /**
    * Computes GetRegisterGradientAnisoTaps of a fetch.
    *
