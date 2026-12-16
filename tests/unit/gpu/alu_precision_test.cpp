@@ -580,8 +580,11 @@ u32 InterpretScalar(rex::xenos::ShaderType type, Scalar opcode, f32 operand) {
 REX_TEST_CASE("The interpreter gives the console's estimates in vertex shaders with the setting",
               "[gpu][shader][interpreter][alu_precision]") {
   constexpr auto kVertex = rex::xenos::ShaderType::kVertex;
-  // Off, the host result rounded to 21 mantissa bits.
-  CHECK(InterpretScalar(kVertex, Scalar::kRcp, 3.0f) == 0x3EAAAAACu);
+  {
+    // Off, the host result rounded to 21 mantissa bits.
+    rex::test::ScopedAluPrecision off(false, false);
+    CHECK(InterpretScalar(kVertex, Scalar::kRcp, 3.0f) == 0x3EAAAAACu);
+  }
   rex::test::ScopedAluPrecision scope(true, false);
   CHECK(InterpretScalar(kVertex, Scalar::kRcp, 3.0f) == 0x3EAAAAAAu);
   CHECK(InterpretScalar(kVertex, Scalar::kRcpc, 3.0f) == 0x3EAAAAAAu);
@@ -602,7 +605,10 @@ REX_TEST_CASE("The interpreter rounds vertex shader products toward zero with th
   while (Bits(Multiply(operand, operand)) == Bits(operand * operand)) {
     operand = std::nextafter(operand, 2.0f);
   }
-  CHECK(InterpretScalar(kVertex, Scalar::kMuls, operand) == Bits(operand * operand));
+  {
+    rex::test::ScopedAluPrecision off(false, false);
+    CHECK(InterpretScalar(kVertex, Scalar::kMuls, operand) == Bits(operand * operand));
+  }
   rex::test::ScopedAluPrecision scope(false, true);
   CHECK(InterpretScalar(kVertex, Scalar::kMuls, operand) == Bits(Multiply(operand, operand)));
   CHECK(InterpretScalar(rex::xenos::ShaderType::kPixel, Scalar::kMuls, operand) ==

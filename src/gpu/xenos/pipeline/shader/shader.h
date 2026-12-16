@@ -543,7 +543,7 @@ constexpr u32 GetScalarOperandBSwizzleSlot(u32 vector_operand_count) {
 
 /**
  * Process wide shader ALU precision from the gpu.xenos.alu_* settings, read by the shader
- * translators and the shader interpreter. All off by default.
+ * translators and the shader interpreter. All off until it is set.
  */
 REX_GPU_XENOS_API void SetAluPrecision(const alu::Precision& precision);
 REX_GPU_XENOS_API alu::Precision GetAluPrecision();

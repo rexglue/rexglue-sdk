@@ -26,6 +26,7 @@
 #include <rex/xenos/ucode.h>
 
 #include "gpu/xenos/pipeline/shader/interpreter.h"
+#include "alu_precision_scope.h"
 #include "fake_title_context.h"
 #include "test_memory.h"
 
@@ -385,9 +386,10 @@ REX_TEST_CASE("Relative constants out of the range read constant 0 of the vertex
   }
 }
 
-REX_TEST_CASE("Transcendental results are rounded to 21 mantissa bits, halfway away from zero",
+REX_TEST_CASE("Without exact estimates, results are rounded to 21 bits, halfway away from zero",
               "[gpu][shader][interpreter]") {
   using rex::xenos::ucode::AluScalarOpcode;
+  rex::test::ScopedAluPrecision off(false, false);
   // 1 / 3 is 0x3EAAAAAB as a float. Its two lowest bits, 0b11, are past the 21 kept bits, so the
   // result rounds up, away from zero.
   CHECK(ScalarBits(AluScalarOpcode::kRcp, 3.0f) == 0x3EAAAAACu);

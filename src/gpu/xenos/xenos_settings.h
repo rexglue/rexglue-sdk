@@ -370,7 +370,7 @@ class XenosSettings : public SettingOwner {
       "the render target in the shader as the console does, instead of leaving the rounding "
       "to the host",
       kRequiresRestart);
-  REX_SETTING(bool, alu_exact_scalar_estimates, false,
+  REX_SETTING(bool, alu_exact_scalar_estimates, true,
               "Compute RCP, RSQ, SQRT, EXP, LOG, SIN and COS in vertex shaders as the console's "
               "estimate instead of the host result rounded to 21 mantissa bits",
               kRequiresRestart);
