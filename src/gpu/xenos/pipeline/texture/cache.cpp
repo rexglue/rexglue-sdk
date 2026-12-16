@@ -47,78 +47,140 @@ constexpr u32 GetLoadPackedConversion(u32 x, u32 y, u32 z, u32 w, u32 bytes_per_
          (static_cast<u32>(is_signed) << 17) | (static_cast<u32>(swap_yz) << 19);
 }
 
-/** The conversion of texture_load_packed for texels of 8 bits. */
-constexpr u32 kLoadPacked8Conversion = 8 | (1 << 24);
+/** Keeps 16 bits of the linear components in texture_load_packed. */
+constexpr u32 kLoadPackedLinear16 = UINT32_C(1) << 24;
 
-/** The conversion of texture_load_linear_blocks, the block formats in the order it has them. */
-constexpr u32 GetLoadLinearBlockConversion(u32 block_format) {
-  return block_format;
+/** What texture_load_convert does, in the order it has them. */
+enum class LoadConvertKind : u8 {
+  k8,
+  k_2_10_10_10,
+  k16,
+  k_16_16_16_16,
+  k16Mpeg,
+  k16Float,
+  k16Expand,
+  k_1_5_5_5To8,
+  k_5_6_5To8,
+  k_6_5_5To8,
+  k_4_4_4_4To8,
+  k_1_5_5_5ToZYXW,
+  k_5_6_5ToZYX,
+  k_6_5_5ToYZX,
+  k_4_4_4_4ToZYXW,
+  k_4_4_4_4ToWXYZ,
+};
+
+constexpr u32 kLoadConvertSigned = UINT32_C(1) << 17;
+constexpr u32 kLoadConvertToFloat16 = UINT32_C(1) << 18;
+
+/** The conversion of texture_load_convert. */
+constexpr u32 GetLoadConvertConversion(LoadConvertKind kind, u32 bytes_per_texel_log2,
+                                       u32 flags = 0) {
+  return static_cast<u32>(kind) | (bytes_per_texel_log2 << 5) | flags;
 }
+
+/** What texture_load_blocks decompresses, in the order it has them. */
+enum class LoadBlockKind : u8 {
+  kDXT1,
+  k_DXT2_3,
+  k_DXT4_5,
+  kDXT3A,
+  k_DXT3A_AS_1_1_1_1,
+  kDXT5A,
+  kDXN,
+  kCTX1,
+};
+
+constexpr u32 kLoadBlockTo16 = UINT32_C(1) << 3;
+constexpr u32 kLoadBlockSigned = UINT32_C(1) << 17;
 
 /** The conversion of texture_load_32_float. */
 constexpr u32 GetLoadInteger32Conversion(u32 components_log2, bool is_signed) {
   return components_log2 | (static_cast<u32>(is_signed) << 2);
 }
-constexpr u32 kLoadFloat3Conversion = 2 | (1 << 3);
+constexpr u32 kLoad32FloatComponents = UINT32_C(1) << 4;
+constexpr u32 kLoad32Depth = UINT32_C(1) << 5;
+constexpr u32 kLoadFloat3Conversion = 2 | (UINT32_C(1) << 3) | kLoad32FloatComponents;
 
 /** The conversion of texture_load_1bpp. */
 constexpr u32 GetLoadBitConversion(bool is_reversed) {
   return static_cast<u32>(is_reversed);
 }
 
-/** Conversions of texture_load_signed_blocks. */
-constexpr u32 kLoadSignedDXT5AConversion = 0;
-constexpr u32 kLoadSignedDXNConversion = 1 << 0;
-constexpr u32 kLoadSigned1111Conversion = 1 << 1;
-constexpr u32 kLoadSignedReversedConversion = 1 << 2;
-
 }  // namespace
 
 // Order matches LoadShaderIndex.
+// NOLINTNEXTLINE(bugprone-throwing-static-initialization): constant expressions
 const TextureCache::LoadShaderInfo TextureCache::kLoadShaderInfo[kLoadShaderCount] = {
-    {3, 4, 1, 4},
-    {4, 4, 2, 4},
     {4, 4, 4, 3},
     {4, 4, 8, 2},
     {4, 4, 16, 1},
-    {4, 4, 2, 4},
-    {4, 4, 2, 4},
-    {4, 4, 4, 4},
-    {4, 4, 2, 4},
-    {4, 4, 2, 4},
-    {4, 4, 2, 4},
-    {4, 4, 4, 4},
+    {4, 4, 1, 3},
+    {4, 4, 2, 3},
     {4, 4, 4, 3},
     {4, 4, 4, 3},
     {4, 4, 4, 3},
     {4, 4, 4, 3},
-    // 11_11_10 and 10_11_11, named from the highest bit.
+    {4, 4, 4, 3},
+    {4, 4, 4, 3},
+    {4, 4, 1, 0, GetLoadBitConversion(false), true},
+    {4, 4, 1, 0, GetLoadBitConversion(true), true},
+    // texture_load_convert.
+    {4, 4, 1, 3, GetLoadConvertConversion(LoadConvertKind::k8, 0), true},
+    {4, 4, 2, 3, GetLoadConvertConversion(LoadConvertKind::k8, 1), true},
+    {4, 4, 2, 3, GetLoadConvertConversion(LoadConvertKind::k_1_5_5_5ToZYXW, 1), true},
+    {4, 4, 2, 3, GetLoadConvertConversion(LoadConvertKind::k_5_6_5ToZYX, 1), true},
+    {4, 4, 2, 3, GetLoadConvertConversion(LoadConvertKind::k_6_5_5ToYZX, 1), true},
+    {4, 4, 2, 3, GetLoadConvertConversion(LoadConvertKind::k_4_4_4_4ToZYXW, 1), true},
+    {4, 4, 2, 3, GetLoadConvertConversion(LoadConvertKind::k_4_4_4_4ToWXYZ, 1), true},
+    {4, 4, 4, 2, GetLoadConvertConversion(LoadConvertKind::k_1_5_5_5To8, 1), true},
+    {4, 4, 4, 2, GetLoadConvertConversion(LoadConvertKind::k_5_6_5To8, 1), true},
+    {4, 4, 4, 2, GetLoadConvertConversion(LoadConvertKind::k_6_5_5To8, 1), true},
+    {4, 4, 4, 2, GetLoadConvertConversion(LoadConvertKind::k_4_4_4_4To8, 1), true},
+    {4, 4, 4, 2, GetLoadConvertConversion(LoadConvertKind::k8, 2), true},
+    {4, 4, 4, 2, GetLoadConvertConversion(LoadConvertKind::k_2_10_10_10, 2), true},
+    {4, 4, 2, 3, GetLoadConvertConversion(LoadConvertKind::k16, 1), true},
+    {4, 4, 4, 2, GetLoadConvertConversion(LoadConvertKind::k16, 2), true},
+    {4, 4, 8, 1, GetLoadConvertConversion(LoadConvertKind::k_16_16_16_16, 3), true},
+    {4, 4, 2, 3, GetLoadConvertConversion(LoadConvertKind::k16Mpeg, 1), true},
+    {4, 4, 4, 2, GetLoadConvertConversion(LoadConvertKind::k16Mpeg, 2), true},
+    {4, 4, 2, 3, GetLoadConvertConversion(LoadConvertKind::k16Float, 1), true},
+    {4, 4, 4, 2, GetLoadConvertConversion(LoadConvertKind::k16Float, 2), true},
+    {4, 4, 8, 1, GetLoadConvertConversion(LoadConvertKind::k16Float, 3), true},
+    {4, 4, 2, 3, GetLoadConvertConversion(LoadConvertKind::k16Expand, 1), true},
+    {4, 4, 4, 2, GetLoadConvertConversion(LoadConvertKind::k16Expand, 2), true},
+    {4, 4, 8, 1, GetLoadConvertConversion(LoadConvertKind::k16Expand, 3), true},
+    {4, 4, 2, 3, GetLoadConvertConversion(LoadConvertKind::k16, 1, kLoadConvertToFloat16), true},
+    {4, 4, 2, 3,
+     GetLoadConvertConversion(LoadConvertKind::k16, 1, kLoadConvertToFloat16 | kLoadConvertSigned),
+     true},
+    {4, 4, 4, 2, GetLoadConvertConversion(LoadConvertKind::k16, 2, kLoadConvertToFloat16), true},
+    {4, 4, 4, 2,
+     GetLoadConvertConversion(LoadConvertKind::k16, 2, kLoadConvertToFloat16 | kLoadConvertSigned),
+     true},
+    {4, 4, 8, 1, GetLoadConvertConversion(LoadConvertKind::k_16_16_16_16, 3, kLoadConvertToFloat16),
+     true},
+    {4, 4, 8, 1,
+     GetLoadConvertConversion(LoadConvertKind::k_16_16_16_16, 3,
+                              kLoadConvertToFloat16 | kLoadConvertSigned),
+     true},
+    // texture_load_packed, 11_11_10 and 10_11_11 being named from the highest bit.
     {4, 4, 8, 2, GetLoadPackedConversion(10, 11, 11, 0, 4, false), true},
-    {4, 4, 8, 2, GetLoadPackedConversion(10, 11, 11, 0, 4, true), true},
     {4, 4, 8, 2, GetLoadPackedConversion(11, 11, 10, 0, 4, false), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(8, 8, 8, 8, 4, false) | kLoadPackedLinear16, true},
+    {4, 4, 8, 2, GetLoadPackedConversion(10, 10, 10, 2, 4, false) | kLoadPackedLinear16, true},
+    {4, 4, 8, 2, GetLoadPackedConversion(10, 11, 11, 0, 4, false) | kLoadPackedLinear16, true},
+    {4, 4, 8, 2, GetLoadPackedConversion(11, 11, 10, 0, 4, false) | kLoadPackedLinear16, true},
+    {4, 4, 8, 2, GetLoadPackedConversion(10, 11, 11, 0, 4, true), true},
     {4, 4, 8, 2, GetLoadPackedConversion(11, 11, 10, 0, 4, true), true},
-    {4, 4, 2, 4},
-    {4, 4, 2, 4},
-    {4, 4, 4, 3},
-    {4, 4, 4, 3},
-    {4, 4, 8, 2},
-    {4, 4, 8, 2},
-    {4, 4, 4, 2},
-    {4, 4, 4, 1},
-    {4, 4, 4, 1},
-    {4, 4, 2, 1},
-    {4, 4, 1, 2},
-    {4, 4, 2, 2},
-    {4, 4, 2, 2},
-    {4, 4, 1, 2},
-    {4, 4, 2, 2},
-    {4, 4, 4, 3},
-    {4, 4, 4, 3},
     {4, 4, 8, 2, GetLoadPackedConversion(5, 5, 5, 1, 2, true), true},
     {4, 4, 8, 2, GetLoadPackedConversion(5, 6, 5, 0, 2, true), true},
     {4, 4, 8, 2, GetLoadPackedConversion(5, 5, 6, 0, 2, true, true), true},
     {4, 4, 8, 2, GetLoadPackedConversion(4, 4, 4, 4, 2, true), true},
     {4, 4, 8, 2, GetLoadPackedConversion(10, 10, 10, 2, 4, true), true},
+    // texture_load_32_float.
+    {4, 4, 4, 2, GetLoadInteger32Conversion(0, true) | kLoad32Depth, true},
+    {4, 4, 4, 2, GetLoadInteger32Conversion(0, false) | kLoad32Depth, true},
     {4, 4, 4, 2, GetLoadInteger32Conversion(0, false), true},
     {4, 4, 4, 2, GetLoadInteger32Conversion(0, true), true},
     {4, 4, 8, 1, GetLoadInteger32Conversion(1, false), true},
@@ -126,29 +188,28 @@ const TextureCache::LoadShaderInfo TextureCache::kLoadShaderInfo[kLoadShaderCoun
     {4, 4, 16, 0, GetLoadInteger32Conversion(2, false), true},
     {4, 4, 16, 0, GetLoadInteger32Conversion(2, true), true},
     {4, 4, 16, 0, kLoadFloat3Conversion, true},
-    {4, 4, 1, 0, GetLoadBitConversion(false), true},
-    {4, 4, 1, 0, GetLoadBitConversion(true), true},
-    {4, 4, 1, 3},
-    {4, 4, 2, 3},
-    {4, 4, 2, 0, kLoadSignedDXNConversion, true},
-    {4, 4, 1, 0, kLoadSignedDXT5AConversion, true},
-    {4, 4, 4, 0, kLoadSigned1111Conversion, true},
-    {4, 4, 4, 0, kLoadSigned1111Conversion | kLoadSignedReversedConversion, true},
-    {4, 4, 8, 2, kLoadPacked8Conversion, true},
-    {4, 4, 8, 2, GetLoadPackedConversion(8, 8, 0, 0, 2, false), true},
-    {4, 4, 8, 2, GetLoadPackedConversion(8, 8, 8, 8, 4, false), true},
-    {4, 4, 8, 2, GetLoadPackedConversion(5, 5, 5, 1, 2, false), true},
-    {4, 4, 8, 2, GetLoadPackedConversion(5, 6, 5, 0, 2, false), true},
-    {4, 4, 8, 2, GetLoadPackedConversion(5, 5, 6, 0, 2, false), true},
-    {4, 4, 8, 2, GetLoadPackedConversion(4, 4, 4, 4, 2, false), true},
-    {4, 4, 8, 2, GetLoadPackedConversion(10, 10, 10, 2, 4, false), true},
-    {4, 4, 8, 0, GetLoadLinearBlockConversion(0), true},
-    {4, 4, 8, 0, GetLoadLinearBlockConversion(1), true},
-    {4, 4, 8, 0, GetLoadLinearBlockConversion(2), true},
-    {4, 4, 8, 0, GetLoadLinearBlockConversion(3), true},
-    {4, 4, 8, 0, GetLoadLinearBlockConversion(4), true},
-    {4, 4, 8, 0, GetLoadLinearBlockConversion(5), true},
-    {4, 4, 8, 0, GetLoadLinearBlockConversion(6), true},
+    {4, 4, 4, 2, GetLoadInteger32Conversion(0, false) | kLoad32FloatComponents, true},
+    {4, 4, 8, 1, GetLoadInteger32Conversion(1, false) | kLoad32FloatComponents, true},
+    {4, 4, 16, 0, GetLoadInteger32Conversion(2, false) | kLoad32FloatComponents, true},
+    // texture_load_blocks.
+    {4, 4, 4, 0, static_cast<u32>(LoadBlockKind::kDXT1), true},
+    {4, 4, 4, 0, static_cast<u32>(LoadBlockKind::k_DXT2_3), true},
+    {4, 4, 4, 0, static_cast<u32>(LoadBlockKind::k_DXT4_5), true},
+    {4, 4, 4, 0, static_cast<u32>(LoadBlockKind::k_DXT3A_AS_1_1_1_1), true},
+    {4, 4, 1, 0, static_cast<u32>(LoadBlockKind::kDXT3A), true},
+    {4, 4, 1, 0, static_cast<u32>(LoadBlockKind::kDXT5A), true},
+    {4, 4, 2, 0, static_cast<u32>(LoadBlockKind::kDXN), true},
+    {4, 4, 2, 0, static_cast<u32>(LoadBlockKind::kCTX1), true},
+    {4, 4, 8, 0, static_cast<u32>(LoadBlockKind::kDXT1) | kLoadBlockTo16, true},
+    {4, 4, 8, 0, static_cast<u32>(LoadBlockKind::k_DXT2_3) | kLoadBlockTo16, true},
+    {4, 4, 8, 0, static_cast<u32>(LoadBlockKind::k_DXT4_5) | kLoadBlockTo16, true},
+    {4, 4, 2, 0, static_cast<u32>(LoadBlockKind::kDXT3A) | kLoadBlockTo16, true},
+    {4, 4, 2, 0, static_cast<u32>(LoadBlockKind::kDXT5A) | kLoadBlockTo16, true},
+    {4, 4, 2, 0, static_cast<u32>(LoadBlockKind::kDXT5A) | kLoadBlockTo16 | kLoadBlockSigned, true},
+    {4, 4, 4, 0, static_cast<u32>(LoadBlockKind::kDXN) | kLoadBlockTo16, true},
+    {4, 4, 4, 0, static_cast<u32>(LoadBlockKind::kDXN) | kLoadBlockTo16 | kLoadBlockSigned, true},
+    {4, 4, 4, 0, static_cast<u32>(LoadBlockKind::kCTX1) | kLoadBlockTo16, true},
+    {4, 4, 4, 0, static_cast<u32>(LoadBlockKind::kCTX1) | kLoadBlockTo16 | kLoadBlockSigned, true},
 };
 
 TextureCache::TextureCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
@@ -569,6 +630,7 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
           if (find_textures || !any_sign_was_signed) {
             TextureKey signed_key = binding.key;
             signed_key.linear_components = 0;
+            signed_key.format = xenos::GetBaseFormat(signed_key.format);
             signed_key.signed_separate = IsSignedVersionSeparateForFormat(signed_key);
             binding.texture_signed = FindOrCreateTexture(signed_key);
             load_signed_data = true;
@@ -1194,42 +1256,110 @@ bool TextureCache::LoadTextureData(Texture& texture) {
 TextureCache::LoadShaderIndex TextureCache::GetLinearLoadShader(xenos::TextureFormat format) {
   switch (format) {
     case xenos::TextureFormat::k_8:
-      return kLoadShaderIndexR8ToLinearRGBA16;
+    case xenos::TextureFormat::k_8_INTERLACED:
+      return kLoadShaderIndex8bpb;
     case xenos::TextureFormat::k_8_8:
-      return kLoadShaderIndexRG8ToLinearRGBA16;
+      return kLoadShaderIndex16bpb;
     case xenos::TextureFormat::k_8_8_8_8:
+      return kLoadShaderIndexRGBA8Gamma;
     case xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16:
-      return kLoadShaderIndexRGBA8ToLinearRGBA16;
+      return kLoadShaderIndexRGBA8AsRGBA16;
     case xenos::TextureFormat::k_1_5_5_5:
-      return kLoadShaderIndexR5G5B5A1ToLinearRGBA16;
+      return kLoadShaderIndexR5G5B5A1ToRGBA8;
     case xenos::TextureFormat::k_5_6_5:
-      return kLoadShaderIndexR5G6B5ToLinearRGBA16;
+      return kLoadShaderIndexR5G6B5ToRGBA8;
     case xenos::TextureFormat::k_6_5_5:
-      return kLoadShaderIndexR5G5B6ToLinearRGBA16;
+      return kLoadShaderIndexR5G5B6ToRGBA8;
     case xenos::TextureFormat::k_4_4_4_4:
-      return kLoadShaderIndexRGBA4ToLinearRGBA16;
+      return kLoadShaderIndexRGBA4ToRGBA8;
     case xenos::TextureFormat::k_2_10_10_10:
+      return kLoadShaderIndexRGB10A2Gamma;
     case xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16:
-      return kLoadShaderIndexRGB10A2ToLinearRGBA16;
+      return kLoadShaderIndexRGB10A2AsRGBA16;
+    case xenos::TextureFormat::k_10_11_11:
+      return kLoadShaderIndexR11G11B10ToRGBA16;
+    case xenos::TextureFormat::k_10_11_11_AS_16_16_16_16:
+      return kLoadShaderIndexR11G11B10AsRGBA16;
+    case xenos::TextureFormat::k_11_11_10:
+      return kLoadShaderIndexR10G11B11ToRGBA16;
+    case xenos::TextureFormat::k_11_11_10_AS_16_16_16_16:
+      return kLoadShaderIndexR10G11B11AsRGBA16;
+    case xenos::TextureFormat::k_16:
+    case xenos::TextureFormat::k_16_INTERLACED:
+      return kLoadShaderIndexR16Gamma;
+    case xenos::TextureFormat::k_16_16:
+      return kLoadShaderIndexRG16Gamma;
+    case xenos::TextureFormat::k_16_16_16_16:
+      return kLoadShaderIndexRGBA16Gamma;
+    case xenos::TextureFormat::k_16_MPEG:
+    case xenos::TextureFormat::k_16_MPEG_INTERLACED:
+      return kLoadShaderIndexR16Mpeg;
+    case xenos::TextureFormat::k_16_16_MPEG:
+    case xenos::TextureFormat::k_16_16_MPEG_INTERLACED:
+      return kLoadShaderIndexRG16Mpeg;
+    case xenos::TextureFormat::k_16_FLOAT:
+      return kLoadShaderIndexR16Float;
+    case xenos::TextureFormat::k_16_16_FLOAT:
+      return kLoadShaderIndexRG16Float;
+    case xenos::TextureFormat::k_16_16_16_16_FLOAT:
+      return kLoadShaderIndexRGBA16Float;
+    case xenos::TextureFormat::k_24_8:
+      return kLoadShaderIndexDepthGamma;
+    case xenos::TextureFormat::k_32:
+      return kLoadShaderIndexR32UNormToFloat;
+    case xenos::TextureFormat::k_32_32:
+      return kLoadShaderIndexRG32UNormToFloat;
+    case xenos::TextureFormat::k_32_32_32_32:
+      return kLoadShaderIndexRGBA32UNormToFloat;
+    case xenos::TextureFormat::k_32_FLOAT:
+      return kLoadShaderIndexR32FloatGamma;
+    case xenos::TextureFormat::k_32_32_FLOAT:
+      return kLoadShaderIndexRG32FloatGamma;
+    case xenos::TextureFormat::k_32_32_32_32_FLOAT:
+      return kLoadShaderIndexRGBA32FloatGamma;
+    case xenos::TextureFormat::k_32_32_32_FLOAT:
+      return kLoadShaderIndexRGB32FloatToRGBA32Float;
     case xenos::TextureFormat::k_DXT1:
+      return kLoadShaderIndexDXT1ToRGBA8;
     case xenos::TextureFormat::k_DXT1_AS_16_16_16_16:
-      return kLoadShaderIndexDXT1ToLinearRGBA16;
+      return kLoadShaderIndexDXT1AsRGBA16;
     case xenos::TextureFormat::k_DXT2_3:
+      return kLoadShaderIndexDXT3ToRGBA8;
     case xenos::TextureFormat::k_DXT2_3_AS_16_16_16_16:
-      return kLoadShaderIndexDXT3ToLinearRGBA16;
+      return kLoadShaderIndexDXT3AsRGBA16;
     case xenos::TextureFormat::k_DXT4_5:
+      return kLoadShaderIndexDXT5ToRGBA8;
     case xenos::TextureFormat::k_DXT4_5_AS_16_16_16_16:
-      return kLoadShaderIndexDXT5ToLinearRGBA16;
+      return kLoadShaderIndexDXT5AsRGBA16;
     case xenos::TextureFormat::k_DXT3A:
-      return kLoadShaderIndexDXT3AToLinearRGBA16;
+      return kLoadShaderIndexDXT3AToR8;
     case xenos::TextureFormat::k_DXT5A:
-      return kLoadShaderIndexDXT5AToLinearRGBA16;
+      return kLoadShaderIndexDXT5AToR8;
     case xenos::TextureFormat::k_DXN:
-      return kLoadShaderIndexDXNToLinearRGBA16;
+      return kLoadShaderIndexDXNToRG8;
     case xenos::TextureFormat::k_CTX1:
-      return kLoadShaderIndexCTX1ToLinearRGBA16;
+      return kLoadShaderIndexCTX1ToRG8;
     default:
       return kLoadShaderIndexUnknown;
+  }
+}
+
+bool TextureCache::IsGammaConvertedOnLoad(xenos::TextureFormat format, bool point_sampled) const {
+  if (GetLinearLoadShader(format) == kLoadShaderIndexUnknown) {
+    return false;
+  }
+  if (IsBlockLoadShader(GetLinearLoadShader(format))) {
+    return exact_blocks_ || (block_gamma_before_filter_ && !point_sampled);
+  }
+  // The shader converts a single texel of up to 8 bits per component like the console.
+  switch (format) {
+    case xenos::TextureFormat::k_8:
+    case xenos::TextureFormat::k_8_INTERLACED:
+    case xenos::TextureFormat::k_8_8:
+    case xenos::TextureFormat::k_8_8_8_8:
+      return !point_sampled;
+    default:
+      return !point_sampled || !IsLinearRGBA8Format(format);
   }
 }
 
@@ -1337,8 +1467,7 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
 
   if (swizzled_signs_out != nullptr) {
     *swizzled_signs_out = xenos::SwizzleSigns(fetch);
-    if (gamma_before_filter_ && !IsTextureFetchPointSampled(fetch) &&
-        GetLinearLoadShader(format) != kLoadShaderIndexUnknown) {
+    if (IsGammaConvertedOnLoad(fetch.format, IsTextureFetchPointSampled(fetch))) {
       const xenos::TextureSign signs[] = {fetch.sign_x, fetch.sign_y, fetch.sign_z, fetch.sign_w};
       for (u32 i = 0; i < 4; ++i) {
         if (signs[i] == xenos::TextureSign::kGamma) {
@@ -1350,6 +1479,10 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
             xenos::TextureSign::kGamma) {
           *swizzled_signs_out &= static_cast<u8>(~(UINT32_C(0b11) << sign_shift));
         }
+      }
+      if (key_out.linear_components && xenos::IsExpandedTo16Format(fetch.format)) {
+        // These formats are only to keep more bits of linear components.
+        key_out.format = fetch.format;
       }
     }
   }

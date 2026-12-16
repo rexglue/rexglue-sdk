@@ -106,25 +106,49 @@ uint XeTextureLoadDestDword(uint3 host_block, uint bytes_per_host_block, uint ho
          2u;
 }
 
-// Converts a component from piecewise linear gamma, like xenos::PWLGammaToLinear.
-float XeGammaToLinear(float gamma) {
-  float value = gamma * 255.0;
-  // Divisions are not exact, and the pieces do not meet at 192.
-  float piece = value + (1.0 / 256.0);
-  float scale = piece >= 96.0 ? (piece >= 192.0 ? 8.0 : 4.0) : (piece >= 64.0 ? 2.0 : 1.0);
-  float offset =
-      piece >= 96.0 ? (piece >= 192.0 ? 1024.0 : 256.0) : (piece >= 64.0 ? 64.0 : 0.0);
-  float code = value * scale - offset;
-  return (code + floor(code * scale * (1.0 / 1024.0) + (1.0 / 1024.0))) * (1.0 / 1023.0);
+// Whether a component is in bits 20 to 23 of the conversion, from TextureKey::linear_components.
+bool XeTextureLoadIsGamma(uint component) {
+  return ((xe_texture_load_conversion >> (20u + component)) & 1u) != 0u;
 }
 
-// Converts the components in bits 20 to 23 of the conversion.
-float4 XeTextureLoadGammaToLinear(float4 value) {
-  uint components = xe_texture_load_conversion >> 20u;
-  return float4((components & 1u) != 0u ? XeGammaToLinear(value.x) : value.x,
-                (components & 2u) != 0u ? XeGammaToLinear(value.y) : value.y,
-                (components & 4u) != 0u ? XeGammaToLinear(value.z) : value.z,
-                (components & 8u) != 0u ? XeGammaToLinear(value.w) : value.w);
+// Converts 10 bits from piecewise linear gamma, to 16ths of 8 bits. The highest values wrap.
+uint XeGammaToLinear10(uint gamma) {
+  if (gamma < 384u) {
+    return gamma < 256u ? gamma : gamma * 2u - 255u;
+  }
+  return (gamma < 768u ? gamma * 4u - 1020u : gamma * 8u - 4080u) & 0xFFFu;
+}
+uint XeGammaToLinear8(uint gamma) { return (XeGammaToLinear10(gamma << 2u) + 8u) >> 4u; }
+
+// Converts the bytes of a dword that are in the mask.
+uint XeGammaBytesToLinear(uint value, uint bytes) {
+  if ((bytes & 1u) != 0u) {
+    value = (value & 0xFFFFFF00u) | XeGammaToLinear8(value & 0xFFu);
+  }
+  if ((bytes & 2u) != 0u) {
+    value = (value & 0xFFFF00FFu) | (XeGammaToLinear8((value >> 8u) & 0xFFu) << 8u);
+  }
+  if ((bytes & 4u) != 0u) {
+    value = (value & 0xFF00FFFFu) | (XeGammaToLinear8((value >> 16u) & 0xFFu) << 16u);
+  }
+  if ((bytes & 8u) != 0u) {
+    value = (value & 0x00FFFFFFu) | (XeGammaToLinear8(value >> 24u) << 24u);
+  }
+  return value;
+}
+
+// UNORM that the fraction of the console, of 65536, is rounded from.
+uint XeFractionToUNorm16(uint fraction) { return fraction - uint(fraction > 32768u); }
+// 16 bits from the result of XeGammaToLinear10.
+uint XeLinearToUNorm16(uint value) {
+  return XeFractionToUNorm16(
+      min((value * 257u + (value >= 2048u ? 16u : 8u)) >> 4u, 65536u));
+}
+// 16 bits from 16 bits whose bytes are converted.
+uint XeGamma16ToLinearUNorm16(uint value) {
+  uint high = XeGammaToLinear8(value >> 8u);
+  uint low = XeGammaToLinear8(value & 0xFFu);
+  return XeFractionToUNorm16(min(high * 257u + low + ((high | low) >> 7u), 65536u));
 }
 
 // 16 bits per component, float16 with bit 18 of the conversion and UNORM or SNORM otherwise.

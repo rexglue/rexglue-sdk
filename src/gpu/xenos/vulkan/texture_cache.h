@@ -360,6 +360,8 @@ class VulkanTextureCache final : public TextureCache {
   bool InitializeScaledResolveBuffer();
   void ShutdownScaledResolveBuffer();
 
+  /** The formats for decompressing blocks when loading, without a load shader if there are none. */
+  HostFormatPair GetDecompressedHostFormatPair(xenos::TextureFormat format) const;
   const HostFormatPair& GetHostFormatPair(TextureKey key) const;
 
   void GetTextureUsageMasks(VulkanTexture::Usage usage, VkPipelineStageFlags& stage_mask,
@@ -380,13 +382,10 @@ class VulkanTextureCache final : public TextureCache {
       texture_host_formats::kBestHostFormats;
   static const HostFormatPair kHostFormatGBGRUnaligned;
   static const HostFormatPair kHostFormatBGRGUnaligned;
-  static const HostFormatPair kHostFormatDXT1Unaligned;
-  static const HostFormatPair kHostFormatDXT23Unaligned;
-  static const HostFormatPair kHostFormatDXT45Unaligned;
-  static const HostFormatPair kHostFormatDXNUnaligned;
-  static const HostFormatPair kHostFormatDXT5AUnaligned;
   HostFormatPair host_formats_[64];
-  /** For keys with linear_components. */
+  /** For block compressed formats whose blocks the load shader decompresses. */
+  HostFormatPair host_formats_decompressed_[64];
+  /** For keys with linear_components of formats without blocks. */
   HostFormatPair host_formats_linear_[64];
 
   VkPipelineLayout load_pipeline_layout_ = VK_NULL_HANDLE;

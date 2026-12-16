@@ -80,7 +80,7 @@ const FormatInfo* FormatInfo::Get(u32 gpu_format) {
       REX_FORMAT_INFO(k_DXT3A                    , kCompressed,   4, 4, 4, 8, 0, 0, 0, true),
       REX_FORMAT_INFO(k_DXT5A                    , kCompressed,   4, 4, 4, 8, 0, 0, 0, true),
       REX_FORMAT_INFO(k_CTX1                     , kCompressed,   4, 4, 4, 8, 8, 0, 0, true),
-      REX_FORMAT_INFO(k_DXT3A_AS_1_1_1_1         , kCompressed,   4, 4, 4, 8, 8, 8, 8, true),
+      REX_FORMAT_INFO(k_DXT3A_AS_1_1_1_1         , kCompressed,   4, 4, 4, 1, 1, 1, 1, true),
       REX_FORMAT_INFO(k_8_8_8_8_GAMMA_EDRAM      , kUncompressed, 1, 1, 32, 8, 8, 8, 8, true),
       REX_FORMAT_INFO(k_2_10_10_10_FLOAT_EDRAM   , kUncompressed, 1, 1, 32, 0, 0, 0, 0, false),
   };

@@ -280,12 +280,6 @@ inline xenos::TextureFormat GetBaseFormat(xenos::TextureFormat texture_format) {
     case xenos::TextureFormat::k_8_B:
     case xenos::TextureFormat::k_8_8_8_8_A:
       return GetAliasBaseFormat(texture_format);
-    case xenos::TextureFormat::k_16_EXPAND:
-      return xenos::TextureFormat::k_16_FLOAT;
-    case xenos::TextureFormat::k_16_16_EXPAND:
-      return xenos::TextureFormat::k_16_16_FLOAT;
-    case xenos::TextureFormat::k_16_16_16_16_EXPAND:
-      return xenos::TextureFormat::k_16_16_16_16_FLOAT;
     case xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16:
       return xenos::TextureFormat::k_8_8_8_8;
     case xenos::TextureFormat::k_DXT1_AS_16_16_16_16:

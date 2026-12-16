@@ -1,6 +1,6 @@
 /**
- * @file        gpu/xenos/shaders/texture_load_signed_blocks.cs.glsl
- * @brief       Decompresses signed DXN, DXT5A and DXT3A_AS_1_1_1_1 blocks to 8 bits per component.
+ * @file        gpu/xenos/shaders/texture_load_convert.cs.glsl
+ * @brief       Loads texels of 8 to 64 bits with the conversions before filtering.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.
@@ -13,4 +13,4 @@
 #extension GL_GOOGLE_include_directive : require
 
 #define XE_TEXTURE_LOAD_SCALED 0
-#include "texture_load_signed_blocks.hlsli"
+#include "texture_load_convert.hlsli"

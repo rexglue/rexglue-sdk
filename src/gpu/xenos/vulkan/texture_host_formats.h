@@ -141,11 +141,10 @@ inline constexpr VulkanTextureHostFormatPair kBestHostFormats[64] = {
      xenos::REXGPU_SWIZZLE_RGBA},
     // k_16_16_16_16_EDRAM, not usable as a texture, has -32...32 range.
     {{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}, xenos::REXGPU_SWIZZLE_RGBA},
-    // k_24_8, signed and unsigned share the R32 float descriptor path.
+    // k_24_8
     {{kLoadShaderIndexDepthUnorm, VK_FORMAT_R32_SFLOAT},
-     {kLoadShaderIndexDepthUnorm, VK_FORMAT_R32_SFLOAT},
-     xenos::REXGPU_SWIZZLE_RRRR,
-     true},
+     {kLoadShaderIndexDepthSNorm, VK_FORMAT_R32_SFLOAT},
+     xenos::REXGPU_SWIZZLE_RRRR},
     // k_24_8_FLOAT, signed and unsigned share the R32 float descriptor path.
     {{kLoadShaderIndexDepthFloat, VK_FORMAT_R32_SFLOAT},
      {kLoadShaderIndexDepthFloat, VK_FORMAT_R32_SFLOAT},
@@ -167,33 +166,33 @@ inline constexpr VulkanTextureHostFormatPair kBestHostFormats[64] = {
      xenos::REXGPU_SWIZZLE_RGBA,
      true},
     // k_16_EXPAND
-    {{kLoadShaderIndex16bpb, VK_FORMAT_R16_SFLOAT},
-     {kLoadShaderIndex16bpb, VK_FORMAT_R16_SFLOAT},
+    {{kLoadShaderIndexR16Expand, VK_FORMAT_R16_SFLOAT},
+     {kLoadShaderIndexR16Expand, VK_FORMAT_R16_SFLOAT},
      xenos::REXGPU_SWIZZLE_RRRR,
      true},
     // k_16_16_EXPAND
-    {{kLoadShaderIndex32bpb, VK_FORMAT_R16G16_SFLOAT},
-     {kLoadShaderIndex32bpb, VK_FORMAT_R16G16_SFLOAT},
+    {{kLoadShaderIndexRG16Expand, VK_FORMAT_R16G16_SFLOAT},
+     {kLoadShaderIndexRG16Expand, VK_FORMAT_R16G16_SFLOAT},
      xenos::REXGPU_SWIZZLE_RGGG,
      true},
     // k_16_16_16_16_EXPAND
-    {{kLoadShaderIndex64bpb, VK_FORMAT_R16G16B16A16_SFLOAT},
-     {kLoadShaderIndex64bpb, VK_FORMAT_R16G16B16A16_SFLOAT},
+    {{kLoadShaderIndexRGBA16Expand, VK_FORMAT_R16G16B16A16_SFLOAT},
+     {kLoadShaderIndexRGBA16Expand, VK_FORMAT_R16G16B16A16_SFLOAT},
      xenos::REXGPU_SWIZZLE_RGBA,
      true},
     // k_16_FLOAT
-    {{kLoadShaderIndex16bpb, VK_FORMAT_R16_SFLOAT},
-     {kLoadShaderIndex16bpb, VK_FORMAT_R16_SFLOAT},
+    {{kLoadShaderIndexR16Float, VK_FORMAT_R16_SFLOAT},
+     {kLoadShaderIndexR16Float, VK_FORMAT_R16_SFLOAT},
      xenos::REXGPU_SWIZZLE_RRRR,
      true},
     // k_16_16_FLOAT
-    {{kLoadShaderIndex32bpb, VK_FORMAT_R16G16_SFLOAT},
-     {kLoadShaderIndex32bpb, VK_FORMAT_R16G16_SFLOAT},
+    {{kLoadShaderIndexRG16Float, VK_FORMAT_R16G16_SFLOAT},
+     {kLoadShaderIndexRG16Float, VK_FORMAT_R16G16_SFLOAT},
      xenos::REXGPU_SWIZZLE_RGGG,
      true},
     // k_16_16_16_16_FLOAT
-    {{kLoadShaderIndex64bpb, VK_FORMAT_R16G16B16A16_SFLOAT},
-     {kLoadShaderIndex64bpb, VK_FORMAT_R16G16B16A16_SFLOAT},
+    {{kLoadShaderIndexRGBA16Float, VK_FORMAT_R16G16B16A16_SFLOAT},
+     {kLoadShaderIndexRGBA16Float, VK_FORMAT_R16G16B16A16_SFLOAT},
      xenos::REXGPU_SWIZZLE_RGBA,
      true},
     // k_32
@@ -234,13 +233,13 @@ inline constexpr VulkanTextureHostFormatPair kBestHostFormats[64] = {
      xenos::REXGPU_SWIZZLE_RGGG,
      true},
     // k_16_MPEG
-    {{kLoadShaderIndex16bpb, VK_FORMAT_R16_UNORM},
-     {kLoadShaderIndex16bpb, VK_FORMAT_R16_SNORM},
+    {{kLoadShaderIndexR16Mpeg, VK_FORMAT_R16_UNORM},
+     {kLoadShaderIndexR16Mpeg, VK_FORMAT_R16_SNORM},
      xenos::REXGPU_SWIZZLE_RRRR,
      true},
     // k_16_16_MPEG
-    {{kLoadShaderIndex32bpb, VK_FORMAT_R16G16_UNORM},
-     {kLoadShaderIndex32bpb, VK_FORMAT_R16G16_SNORM},
+    {{kLoadShaderIndexRG16Mpeg, VK_FORMAT_R16G16_UNORM},
+     {kLoadShaderIndexRG16Mpeg, VK_FORMAT_R16G16_SNORM},
      xenos::REXGPU_SWIZZLE_RGGG,
      true},
     // k_8_INTERLACED
@@ -264,20 +263,19 @@ inline constexpr VulkanTextureHostFormatPair kBestHostFormats[64] = {
      xenos::REXGPU_SWIZZLE_RRRR,
      true},
     // k_16_MPEG_INTERLACED
-    {{kLoadShaderIndex16bpb, VK_FORMAT_R16_UNORM},
-     {kLoadShaderIndex16bpb, VK_FORMAT_R16_SNORM},
+    {{kLoadShaderIndexR16Mpeg, VK_FORMAT_R16_UNORM},
+     {kLoadShaderIndexR16Mpeg, VK_FORMAT_R16_SNORM},
      xenos::REXGPU_SWIZZLE_RRRR,
      true},
     // k_16_16_MPEG_INTERLACED
-    {{kLoadShaderIndex32bpb, VK_FORMAT_R16G16_UNORM},
-     {kLoadShaderIndex32bpb, VK_FORMAT_R16G16_SNORM},
+    {{kLoadShaderIndexRG16Mpeg, VK_FORMAT_R16G16_UNORM},
+     {kLoadShaderIndexRG16Mpeg, VK_FORMAT_R16G16_SNORM},
      xenos::REXGPU_SWIZZLE_RGGG,
      true},
     // k_DXN, VK_FORMAT_BC5_UNORM_BLOCK is optional.
     {{kLoadShaderIndex128bpb, VK_FORMAT_BC5_UNORM_BLOCK, true},
-     {kLoadShaderIndex128bpb, VK_FORMAT_BC5_SNORM_BLOCK, true},
-     xenos::REXGPU_SWIZZLE_RGGG,
-     true},
+     {kLoadShaderIndexDXNToRG16SNorm, VK_FORMAT_R16G16_SNORM},
+     xenos::REXGPU_SWIZZLE_RGGG},
     // k_8_8_8_8_AS_16_16_16_16
     {{kLoadShaderIndex32bpb, VK_FORMAT_R8G8B8A8_UNORM},
      {kLoadShaderIndex32bpb, VK_FORMAT_R8G8B8A8_SNORM},
@@ -314,24 +312,24 @@ inline constexpr VulkanTextureHostFormatPair kBestHostFormats[64] = {
      xenos::REXGPU_SWIZZLE_RGBB,
      true},
     // k_DXT3A
-    {{kLoadShaderIndexDXT3A, VK_FORMAT_R8_UNORM},
-     {kLoadShaderIndexDXT3A, VK_FORMAT_R8_SNORM},
+    {{kLoadShaderIndexDXT3AToR8, VK_FORMAT_R8_UNORM},
+     {kLoadShaderIndexDXT3AToR8, VK_FORMAT_R8_SNORM},
      xenos::REXGPU_SWIZZLE_RRRR,
      true},
     // k_DXT5A, VK_FORMAT_BC4_UNORM_BLOCK is optional.
     {{kLoadShaderIndex64bpb, VK_FORMAT_BC4_UNORM_BLOCK, true},
-     {kLoadShaderIndex64bpb, VK_FORMAT_BC4_SNORM_BLOCK, true},
-     xenos::REXGPU_SWIZZLE_RRRR,
-     true},
+     {kLoadShaderIndexDXT5AToR16SNorm, VK_FORMAT_R16_SNORM},
+     xenos::REXGPU_SWIZZLE_RRRR},
     // k_CTX1
-    {{kLoadShaderIndexCTX1, VK_FORMAT_R8G8_UNORM},
-     {kLoadShaderIndexCTX1, VK_FORMAT_R8G8_SNORM},
+    {{kLoadShaderIndexCTX1ToRG8, VK_FORMAT_R8G8_UNORM},
+     {kLoadShaderIndexCTX1ToRG8, VK_FORMAT_R8G8_SNORM},
      xenos::REXGPU_SWIZZLE_RGGG,
      true},
-    // k_DXT3A_AS_1_1_1_1
-    {{kLoadShaderIndexDXT3AAs1111ToARGB4, VK_FORMAT_B4G4R4A4_UNORM_PACK16},
-     {kLoadShaderIndexDXT3AAs1111ToRGBA8SNorm, VK_FORMAT_R8G8B8A8_SNORM},
-     xenos::REXGPU_SWIZZLE_RGBA},
+    // k_DXT3A_AS_1_1_1_1, red is in bit 0.
+    {{kLoadShaderIndexDXT3AAs1111ToRGBA8, VK_FORMAT_R8G8B8A8_UNORM},
+     {kLoadShaderIndexDXT3AAs1111ToRGBA8, VK_FORMAT_R8G8B8A8_SNORM},
+     xenos::REXGPU_SWIZZLE_RGBA,
+     true},
     // k_8_8_8_8_GAMMA_EDRAM, not usable as a texture.
     {{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}, xenos::REXGPU_SWIZZLE_RGBA},
     // k_2_10_10_10_FLOAT_EDRAM, not usable as a texture.

@@ -81,6 +81,8 @@ REX_TEST_CASE("The 8-bit alias formats map to the formats they alias", "[gpu][te
   CHECK(rex::xenos::GetBaseFormat(TextureFormat::k_8_A) == TextureFormat::k_8);
   CHECK(rex::xenos::GetBaseFormat(TextureFormat::k_8_B) == TextureFormat::k_8);
   CHECK(rex::xenos::GetBaseFormat(TextureFormat::k_8_8_8_8_A) == TextureFormat::k_8_8_8_8);
+  // The numbers of the EXPAND formats aren't those of the half float ones.
+  CHECK(rex::xenos::GetBaseFormat(TextureFormat::k_16_EXPAND) == TextureFormat::k_16_EXPAND);
   // Only the three aliases change, and each keeps its size.
   for (rex::u32 i = 0; i < 64; ++i) {
     auto format = TextureFormat(i);

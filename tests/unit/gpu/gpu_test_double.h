@@ -211,7 +211,8 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   using TextureCache::LoadTextureData;
   using TextureCache::ScaledResolveRun;
   using TextureCache::ScaledResolveSkip;
-  using TextureCache::SetGammaBeforeFilter;
+  using TextureCache::SetBlockGammaBeforeFilter;
+  using TextureCache::SetExactBlocks;
   using TextureCache::Texture;
   using TextureCache::TextureKey;
 

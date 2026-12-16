@@ -1258,11 +1258,14 @@ REX_TEST_CASE_METHOD(Fixture, "Bindings tell point sampled fetch constants apart
   CHECK(cache.GetActiveTextureConversionBits(1) == kFields);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "Gamma components of filtered textures load as linear when set",
+REX_TEST_CASE_METHOD(Fixture, "Gamma components load as linear before they are filtered",
                      "[gpu][texture]") {
+  using rex::xenos::TextureFilter;
+  using rex::xenos::TextureFormat;
   using rex::xenos::TextureSign;
   XenosOwner settings;
   CHECK_FALSE(settings.texture_gamma_before_filter.Get());
+  CHECK_FALSE(settings.texture_exact_blocks.Get());
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
   TestSharedMemory shared(title);
@@ -1275,32 +1278,52 @@ REX_TEST_CASE_METHOD(Fixture, "Gamma components of filtered textures load as lin
   // W, Z, Y, X.
   fetch.swizzle = 3 | (2 << 3) | (1 << 6) | (0 << 9);
   constexpr rex::u8 kSigns = (2 << 2) | (3 << 4) | (3 << 6);
-  fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
 
   TestTextureCache::TextureKey key;
   rex::u8 signs;
-  cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
-  CHECK(key.linear_components == 0);
-  CHECK(signs == kSigns);
-
-  cache.SetGammaBeforeFilter(true);
-  cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
-  CHECK(key.linear_components == 0b0011);
-  CHECK(signs == (2 << 2));
+  const auto check = [&](TextureFormat format, TextureFilter filter, bool is_converted) {
+    CAPTURE(static_cast<int>(format), static_cast<int>(filter));
+    fetch.format = format;
+    fetch.mag_filter = filter;
+    cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
+    CHECK(key.linear_components == (is_converted ? 0b0011 : 0));
+    CHECK(signs == (is_converted ? rex::u8(2 << 2) : kSigns));
+  };
+  check(TextureFormat::k_8_8_8_8, TextureFilter::kLinear, true);
+  check(TextureFormat::k_5_6_5, TextureFilter::kLinear, true);
   // Front buffers have no signs.
   cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
   CHECK(key.linear_components == 0);
+  // Blocks stay compressed, and the shader converts them, without the settings.
+  check(TextureFormat::k_DXT1, TextureFilter::kLinear, false);
+  cache.SetBlockGammaBeforeFilter(true);
+  check(TextureFormat::k_DXT1, TextureFilter::kLinear, true);
   // Point sampled, the shader converts the same values.
-  fetch.mag_filter = rex::xenos::TextureFilter::kPoint;
-  cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
-  CHECK(key.linear_components == 0);
-  CHECK(signs == kSigns);
-  // A format without gamma.
+  check(TextureFormat::k_DXT1, TextureFilter::kPoint, false);
+  cache.SetExactBlocks(true);
+  check(TextureFormat::k_DXT1, TextureFilter::kPoint, true);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "The formats filtered with 16 bits differ only in gamma components",
+                     "[gpu][texture]") {
+  using rex::xenos::TextureFormat;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared);
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.format = TextureFormat::k_2_10_10_10_AS_16_16_16_16;
   fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
-  fetch.format = rex::xenos::TextureFormat::k_16_16;
+  TestTextureCache::TextureKey key;
+  rex::u8 signs;
   cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
-  CHECK(key.linear_components == 0);
-  CHECK(signs == kSigns);
+  CHECK(key.format == TextureFormat::k_2_10_10_10);
+  fetch.sign_x = rex::xenos::TextureSign::kGamma;
+  cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
+  CHECK(key.format == TextureFormat::k_2_10_10_10_AS_16_16_16_16);
+  CHECK(key.linear_components == 0b0001);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "Signed components next to linear ones have their own texture",
@@ -1317,7 +1340,6 @@ REX_TEST_CASE_METHOD(Fixture, "Signed components next to linear ones have their 
   fetch.min_filter = rex::xenos::TextureFilter::kLinear;
   SetTextureFetch(registers, 0, fetch);
   TestTextureCache cache(registers, settings, shared);
-  cache.SetGammaBeforeFilter(true);
   cache.RequestTextures(1);
   CHECK(cache.loads == 2);
   REQUIRE(cache.BoundTexture(0) != nullptr);

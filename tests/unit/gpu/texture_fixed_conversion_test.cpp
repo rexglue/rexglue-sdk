@@ -272,3 +272,23 @@ REX_TEST_CASE("Gamma textures convert to 255ths", "[gpu][texture]") {
           std::floor(linear + 0.5));
   }
 }
+
+REX_TEST_CASE("The integers of blocks with fractions and of wide gamma components aren't rounded",
+              "[gpu][texture]") {
+  const auto is_point_sampled = [](TextureFormat format, TextureSign sign) {
+    rex::xenos::TextureFetch fetch = MakeFetch(format, true, 1);
+    fetch.sign_x = sign;
+    const bool has_fractions = rex::gpu::HasTextureFractionalIntegers(fetch);
+    CHECK(((rex::gpu::GetTextureConversionBits(fetch, AllSigns(sign)) & kPointSampled) == 0) ==
+          has_fractions);
+    return !has_fractions;
+  };
+  CHECK(is_point_sampled(TextureFormat::k_8_8_8_8, TextureSign::kGamma));
+  CHECK(is_point_sampled(TextureFormat::k_DXT1, TextureSign::kGamma));
+  CHECK(is_point_sampled(TextureFormat::k_16_16, TextureSign::kUnsigned));
+  CHECK_FALSE(is_point_sampled(TextureFormat::k_16_16, TextureSign::kGamma));
+  CHECK_FALSE(is_point_sampled(TextureFormat::k_DXN, TextureSign::kUnsigned));
+  CHECK_FALSE(is_point_sampled(TextureFormat::k_DXT5A, TextureSign::kSigned));
+  CHECK(is_point_sampled(TextureFormat::k_8_8_8_8_AS_16_16_16_16, TextureSign::kUnsigned));
+  CHECK_FALSE(is_point_sampled(TextureFormat::k_8_8_8_8_AS_16_16_16_16, TextureSign::kGamma));
+}

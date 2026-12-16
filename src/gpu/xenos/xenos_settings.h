@@ -299,11 +299,17 @@ class XenosSettings : public SettingOwner {
               "Fetch point sampled normalized 2D textures at the center of the texel the "
               "coordinates fall in, instead of with a 1.5/1024 texel rounding offset",
               kRequiresRestart);
-  REX_SETTING(bool, texture_gamma_before_filter, false,
-              "Convert the gamma components of filtered textures of up to 10 bits per component to "
-              "linear when loading them, as 16 bits per component, so they are filtered as linear "
-              "values like on the console instead of converted after filtering. Takes 2 times the "
-              "memory of 8_8_8_8 and 16 times that of DXT1",
+  REX_SETTING(
+      bool, texture_gamma_before_filter, false,
+      "Convert the gamma components of filtered DXT, DXN and CTX1 textures to linear when "
+      "loading them, so they are filtered as linear values like on the console instead of "
+      "converted after filtering, as other formats are in any case. Decompresses these "
+      "textures, which takes 8 times the memory of DXT1 and up to 4 times that of the others",
+      kRequiresRestart);
+  REX_SETTING(bool, texture_exact_blocks, false,
+              "Decompress all DXT, DXN and CTX1 textures when loading them, with the interpolation "
+              "weights and the precision of the console instead of those of the host graphics "
+              "driver. Takes 8 times the memory of DXT1 and CTX1 and 4 times that of the others",
               kRequiresRestart);
   REX_SETTING(bool, texture_tri_clamp, false,
               "Apply the trilinear threshold of the fetch constant (tri_clamp) to linear mip "

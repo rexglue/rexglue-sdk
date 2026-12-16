@@ -391,21 +391,26 @@ class D3D12TextureCache final : public TextureCache {
 
   bool Initialize();
 
-  /** Direct3D on PC only creates block compressed textures with 4x4 aligned dimensions. */
-  bool IsDecompressionNeeded(xenos::TextureFormat format, u32 width, u32 height) const;
+  /**
+   * The format for a key, decompressed for the sizes that Direct3D can't create block compressed
+   * textures with. For keys with linear_components, the load shader is in GetLoadShaderIndex.
+   */
+  const HostFormat& GetHostFormat(TextureKey key) const;
   DXGI_FORMAT GetDXGIResourceFormat(TextureKey key) const;
   /** The format of signed views, DXGI_FORMAT_UNKNOWN if there are none. */
-  DXGI_FORMAT GetDXGISignedFormat(TextureKey key) const;
-  DXGI_FORMAT GetDXGIUnormFormat(xenos::TextureFormat format, u32 width, u32 height) const {
-    const HostFormat& host_format = kHostFormats[static_cast<u32>(format)];
-    return IsDecompressionNeeded(format, width, height) ? host_format.dxgi_format_uncompressed
-                                                        : host_format.dxgi_format_unsigned;
+  DXGI_FORMAT GetDXGISignedFormat(TextureKey key) const {
+    return GetHostFormat(key).dxgi_format_signed;
   }
   DXGI_FORMAT GetDXGIUnormFormat(TextureKey key) const {
     if (key.linear_components) {
-      return DXGI_FORMAT_R16G16B16A16_UNORM;
+      if (IsLinearRGBA8Format(key.format)) {
+        return DXGI_FORMAT_R8G8B8A8_UNORM;
+      }
+      if (xenos::IsExpandedTo16Format(key.format)) {
+        return DXGI_FORMAT_R16G16B16A16_UNORM;
+      }
     }
-    return GetDXGIUnormFormat(key.format, key.GetWidth(), key.GetHeight());
+    return GetHostFormat(key).dxgi_format_unsigned;
   }
 
   LoadShaderIndex GetLoadShaderIndex(TextureKey key) const;

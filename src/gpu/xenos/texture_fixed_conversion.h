@@ -31,7 +31,10 @@ constexpr u32 kTextureConversionFractionBit = UINT32_C(1) << 24;
  * as 8 bits and the console expands from the stored value.
  */
 constexpr u32 kTextureConversionSnapBit = UINT32_C(1) << 25;
-/** In the packed conversion, set for a point sampled fetch constant. */
+/**
+ * In the packed conversion, set for a point sampled fetch constant where the integers of single
+ * texels are whole.
+ */
 constexpr u32 kTextureConversionPointSampledBit = UINT32_C(1) << 26;
 /** The fields of the 4 result components in the packed conversion, 6 bits each. */
 constexpr u32 kTextureConversionFieldBits = 6;
@@ -53,6 +56,39 @@ constexpr bool IsTextureFetchPointSampled(const xenos::TextureFetch& fetch) {
 }
 
 /**
+ * Whether the integers of single texels are fractional on the console: what DXT5A, DXN and CTX1
+ * interpolate, and the linear values of gamma components of other formats than those with up to 8
+ * bits per component.
+ */
+constexpr bool HasTextureFractionalIntegers(const xenos::TextureFetch& fetch) {
+  const bool has_gamma =
+      fetch.sign_x == xenos::TextureSign::kGamma || fetch.sign_y == xenos::TextureSign::kGamma ||
+      fetch.sign_z == xenos::TextureSign::kGamma || fetch.sign_w == xenos::TextureSign::kGamma;
+  switch (fetch.format) {
+    case xenos::TextureFormat::k_DXT5A:
+    case xenos::TextureFormat::k_DXN:
+    case xenos::TextureFormat::k_CTX1:
+      return true;
+    case xenos::TextureFormat::k_DXT3A:
+    case xenos::TextureFormat::k_24_8:
+    case xenos::TextureFormat::k_16:
+    case xenos::TextureFormat::k_16_INTERLACED:
+    case xenos::TextureFormat::k_16_MPEG:
+    case xenos::TextureFormat::k_16_16_MPEG:
+    case xenos::TextureFormat::k_16_MPEG_INTERLACED:
+    case xenos::TextureFormat::k_16_16_MPEG_INTERLACED:
+    case xenos::TextureFormat::k_16_16:
+    case xenos::TextureFormat::k_16_16_16_16:
+    case xenos::TextureFormat::k_32:
+    case xenos::TextureFormat::k_32_32:
+    case xenos::TextureFormat::k_32_32_32_32:
+      return has_gamma;
+    default:
+      return has_gamma && xenos::IsExpandedTo16Format(fetch.format);
+  }
+}
+
+/**
  * Packs how the shader converts the host samples of a fixed-point texture to the console's values,
  * after the signs and before the exponent bias, 0 in bits 0:25 for other formats. Bits 0:23 hold a
  * field per result component:
@@ -65,13 +101,17 @@ constexpr bool IsTextureFetchPointSampled(const xenos::TextureFetch& fetch) {
  */
 inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzled_signs) {
   const bool point_sampled = IsTextureFetchPointSampled(fetch);
-  u32 bits = point_sampled ? kTextureConversionPointSampledBit : 0;
+  u32 bits =
+      point_sampled && !HasTextureFractionalIntegers(fetch) ? kTextureConversionPointSampledBit : 0;
   const xenos::FormatInfo& format_info = *xenos::FormatInfo::Get(fetch.format);
   if (!format_info.fixed) {
     return bits;
   }
   u32 stored_components = 1;
   bool has_4_bits = false, has_5_or_6_bits = false, has_over_8_bits = false;
+  // Fractions have 16 bits then.
+  const bool is_expanded =
+      xenos::IsExpandedTo16Format(fetch.format) && HasTextureFractionalIntegers(fetch);
   for (u32 i = 0; i < 4; ++i) {
     const u32 width = format_info.component_bits[i];
     if (width) {
@@ -79,7 +119,7 @@ inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzle
     }
     has_4_bits |= width == 4;
     has_5_or_6_bits |= width == 5 || width == 6;
-    has_over_8_bits |= width == 10 || width == 11;
+    has_over_8_bits |= (width == 10 || width == 11) && !is_expanded;
   }
   const bool fraction = !fetch.num_format;
   for (u32 i = 0; i < 4; ++i) {

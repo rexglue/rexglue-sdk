@@ -47,10 +47,10 @@ constexpr bool IsEdramOnly(TextureFormat format) {
 }
 
 struct LoadInfo : rex::gpu::TextureCache {
+  using TextureCache::CanLoadToFloat16;
   using TextureCache::GetLinearLoadShader;
   using TextureCache::GetLoadShaderInfo;
-  using TextureCache::IsLinearBlockLoadShader;
-  using TextureCache::IsPackedLoadShader;
+  using TextureCache::IsBlockLoadShader;
   using TextureCache::LoadShaderInfo;
 };
 
@@ -161,24 +161,28 @@ REX_TEST_CASE("The blocks of every texture format are whole bytes", "[gpu][textu
   }
 }
 
-REX_TEST_CASE("Linear load shaders write 16 bits per component of whole guest blocks",
-              "[gpu][texture_format]") {
+REX_TEST_CASE("Every format with gamma has a load shader converting it", "[gpu][texture_format]") {
   using rex::gpu::TextureCache;
   for (rex::u32 i = 0; i < 64; ++i) {
     CAPTURE(i);
     const auto format = static_cast<TextureFormat>(i);
     const TextureCache::LoadShaderIndex load_shader = LoadInfo::GetLinearLoadShader(format);
-    const rex::xenos::FormatInfo& format_info = *rex::xenos::FormatInfo::Get(format);
     if (load_shader == TextureCache::kLoadShaderIndexUnknown) {
       continue;
     }
-    CHECK(LoadInfo::GetLoadShaderInfo(load_shader).bytes_per_host_block == 8);
     // Only the block compressed formats are decoded.
-    CHECK(LoadInfo::IsLinearBlockLoadShader(load_shader) == (format_info.block_width == 4));
-    CHECK(LoadInfo::IsPackedLoadShader(load_shader) == (format_info.block_width == 1));
+    CHECK(LoadInfo::IsBlockLoadShader(load_shader) ==
+          (rex::xenos::FormatInfo::Get(format)->block_width == 4));
+    if (rex::xenos::IsExpandedTo16Format(format)) {
+      CHECK(LoadInfo::GetLoadShaderInfo(load_shader).bytes_per_host_block == 8);
+      CHECK(LoadInfo::CanLoadToFloat16(load_shader));
+    }
   }
-  CHECK(LoadInfo::GetLinearLoadShader(TextureFormat::k_16_16_16_16) ==
-        TextureCache::kLoadShaderIndexUnknown);
+  for (TextureFormat format :
+       {TextureFormat::k_8_8_8_8, TextureFormat::k_2_10_10_10, TextureFormat::k_16_16_16_16,
+        TextureFormat::k_DXT1, TextureFormat::k_DXT4_5, TextureFormat::k_5_6_5}) {
+    CHECK(LoadInfo::GetLinearLoadShader(format) != TextureCache::kLoadShaderIndexUnknown);
+  }
   CHECK(LoadInfo::GetLinearLoadShader(TextureFormat::k_Cr_Y1_Cb_Y0_REP) ==
         TextureCache::kLoadShaderIndexUnknown);
 }
@@ -208,7 +212,6 @@ REX_TEST_CASE("Every Direct3D 12 host format has a load shader", "[gpu][texture_
     // A separate signed version is written by its own shader.
     if (kHostFormats[i].load_shader_signed != TextureCache::kLoadShaderIndexUnknown) {
       CHECK(kHostFormats[i].dxgi_format_signed != DXGI_FORMAT_UNKNOWN);
-      CHECK(kHostFormats[i].load_shader_decompress_signed == TextureCache::kLoadShaderIndexUnknown);
     }
   }
 }

@@ -38,58 +38,23 @@ namespace rex::gpu::vulkan {
 namespace shaders {
 #include "../shaders/vulkan_spirv/texture_load_128bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_128bpb_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_16bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_1bpp_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_32_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_linear_blocks_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_packed_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_packed_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_signed_blocks_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_16bpb_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_32bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_32bpb_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_64bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_64bpb_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_8bpb_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_8bpb_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_bgrg8_rgb8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_ctx1_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_blocks_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_convert_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_convert_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_depth_float_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_depth_float_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_depth_unorm_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_depth_unorm_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxn_rg8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxt1_rgba8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxt3_rgba8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxt3a_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxt3aas1111_argb4_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxt5_rgba8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_dxt5a_r8_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_gbgr8_rgb8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r16_snorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r16_snorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r16_unorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r16_unorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r4g4b4a4_a4r4g4b4_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r4g4b4a4_a4r4g4b4_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r4g4b4a4_rgba8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r4g4b4a4_rgba8_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g5b5a1_b5g5r5a1_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g5b5a1_b5g5r5a1_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g5b6_b5g6r5_swizzle_rbga_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g5b6_b5g6r5_swizzle_rbga_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g6b5_b5g6r5_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g6b5_b5g6r5_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g6b5_rgba8_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_r5g6b5_rgba8_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rg16_snorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rg16_snorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rg16_unorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rg16_unorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rgba16_snorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rgba16_snorm_float_scaled_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rgba16_unorm_float_cs.h"
-#include "../shaders/vulkan_spirv/texture_load_rgba16_unorm_float_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_upload_blit_128bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_upload_blit_32bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_upload_blit_64bpb_cs.h"
@@ -122,36 +87,6 @@ const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatBGRGUnal
     {kLoadShaderIndexBGRG8ToRGB8, VK_FORMAT_R8G8B8A8_SNORM, false, true},
     xenos::REXGPU_SWIZZLE_RGBB,
     true};
-
-const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatDXT1Unaligned = {
-    {kLoadShaderIndexDXT1ToRGBA8, VK_FORMAT_R8G8B8A8_UNORM, false, true},
-    {kLoadShaderIndexDXT1ToRGBA8, VK_FORMAT_R8G8B8A8_SNORM, false, true},
-    xenos::REXGPU_SWIZZLE_RGBA,
-    true};
-
-const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatDXT23Unaligned = {
-    {kLoadShaderIndexDXT3ToRGBA8, VK_FORMAT_R8G8B8A8_UNORM, false, true},
-    {kLoadShaderIndexDXT3ToRGBA8, VK_FORMAT_R8G8B8A8_SNORM, false, true},
-    xenos::REXGPU_SWIZZLE_RGBA,
-    true};
-
-const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatDXT45Unaligned = {
-    {kLoadShaderIndexDXT5ToRGBA8, VK_FORMAT_R8G8B8A8_UNORM, false, true},
-    {kLoadShaderIndexDXT5ToRGBA8, VK_FORMAT_R8G8B8A8_SNORM, false, true},
-    xenos::REXGPU_SWIZZLE_RGBA,
-    true};
-
-const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatDXNUnaligned = {
-    {kLoadShaderIndexDXNToRG8, VK_FORMAT_R8G8_UNORM, false, true},
-    {kLoadShaderIndexDXNToRG8SNorm, VK_FORMAT_R8G8_SNORM, false, true},
-    xenos::REXGPU_SWIZZLE_RGGG,
-    false};
-
-const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatDXT5AUnaligned = {
-    {kLoadShaderIndexDXT5AToR8, VK_FORMAT_R8_UNORM, false, true},
-    {kLoadShaderIndexDXT5AToR8SNorm, VK_FORMAT_R8_SNORM, false, true},
-    xenos::REXGPU_SWIZZLE_RRRR,
-    false};
 
 VulkanTextureCache::~VulkanTextureCache() {
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
@@ -794,7 +729,7 @@ bool VulkanTextureCache::IsSignedVersionSeparateForFormat(TextureKey key) const 
       host_format_pair.format_signed.format == VK_FORMAT_UNDEFINED) {
     return false;
   }
-  return !host_format_pair.unsigned_signed_compatible;
+  return key.linear_components || !host_format_pair.unsigned_signed_compatible;
 }
 
 bool VulkanTextureCache::CanLoadScaledResolvesAt1x() const {
@@ -1430,8 +1365,9 @@ bool VulkanTextureCache::LoadHostTextureLevelsFromResidentMemory(VulkanTexture& 
       (texture_resolution_scale_y << 7);
   load_constants.conversion =
       load_shader_info.conversion | (texture_key.linear_components << kLoadLinearComponentsShift);
-  if ((IsPackedLoadShader(load_shader) || IsLinearBlockLoadShader(load_shader)) &&
-      host_format.format == VK_FORMAT_R16G16B16A16_SFLOAT) {
+  if (CanLoadToFloat16(load_shader) && (host_format.format == VK_FORMAT_R16_SFLOAT ||
+                                        host_format.format == VK_FORMAT_R16G16_SFLOAT ||
+                                        host_format.format == VK_FORMAT_R16G16B16A16_SFLOAT)) {
     load_constants.conversion |= kLoadPackedToFloat16;
   }
 
@@ -2253,7 +2189,8 @@ VulkanTextureCache::VulkanTextureCache(Key, const xenos::RegisterFile& register_
                    draw_resolution_scale_y),
       command_processor_(command_processor),
       guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {
-  SetGammaBeforeFilter(settings.texture_gamma_before_filter.Get());
+  SetBlockGammaBeforeFilter(settings.texture_gamma_before_filter.Get());
+  SetExactBlocks(settings.texture_exact_blocks.Get());
 }
 
 bool VulkanTextureCache::InitializeScaledResolveBuffer() {
@@ -2677,7 +2614,6 @@ bool VulkanTextureCache::Initialize() {
     host_format_dxn.format_unsigned.load_shader = kLoadShaderIndexDXNToRG8;
     host_format_dxn.format_unsigned.format = VK_FORMAT_R8G8_UNORM;
     host_format_dxn.format_unsigned.block_compressed = false;
-    host_format_dxn.format_signed = kHostFormatDXNUnaligned.format_signed;
     host_format_dxn.unsigned_signed_compatible = false;
   }
   HostFormatPair& host_format_dxt5a =
@@ -2689,7 +2625,6 @@ bool VulkanTextureCache::Initialize() {
     host_format_dxt5a.format_unsigned.load_shader = kLoadShaderIndexDXT5AToR8;
     host_format_dxt5a.format_unsigned.format = VK_FORMAT_R8_UNORM;
     host_format_dxt5a.format_unsigned.block_compressed = false;
-    host_format_dxt5a.format_signed = kHostFormatDXT5AUnaligned.format_signed;
     host_format_dxt5a.unsigned_signed_compatible = false;
   }
   // 16 bit UNORM and SNORM are optional, the mandatory filterable SFLOAT is the fallback.
@@ -2750,15 +2685,21 @@ bool VulkanTextureCache::Initialize() {
        host_format_16_16_16_16.format_signed.format == VK_FORMAT_R16G16B16A16_SNORM) ||
       (host_format_16_16_16_16.format_unsigned.format == VK_FORMAT_R16G16B16A16_SFLOAT &&
        host_format_16_16_16_16.format_signed.format == VK_FORMAT_R16G16B16A16_SFLOAT);
-  // These are loaded like the plain 16 bit formats.
-  for (xenos::TextureFormat format :
-       {xenos::TextureFormat::k_16_MPEG, xenos::TextureFormat::k_16_INTERLACED,
-        xenos::TextureFormat::k_16_MPEG_INTERLACED}) {
-    host_formats_[std::to_underlying(format)] = host_format_16;
+  // These are loaded like the plain 16 bit formats, without clamping the MPEG ones in fallbacks.
+  host_formats_[std::to_underlying(xenos::TextureFormat::k_16_INTERLACED)] = host_format_16;
+  if (host_format_16.format_unsigned.format != VK_FORMAT_R16_UNORM ||
+      host_format_16.format_signed.format != VK_FORMAT_R16_SNORM) {
+    for (xenos::TextureFormat format :
+         {xenos::TextureFormat::k_16_MPEG, xenos::TextureFormat::k_16_MPEG_INTERLACED}) {
+      host_formats_[std::to_underlying(format)] = host_format_16;
+    }
   }
-  for (xenos::TextureFormat format :
-       {xenos::TextureFormat::k_16_16_MPEG, xenos::TextureFormat::k_16_16_MPEG_INTERLACED}) {
-    host_formats_[std::to_underlying(format)] = host_format_16_16;
+  if (host_format_16_16.format_unsigned.format != VK_FORMAT_R16G16_UNORM ||
+      host_format_16_16.format_signed.format != VK_FORMAT_R16G16_SNORM) {
+    for (xenos::TextureFormat format :
+         {xenos::TextureFormat::k_16_16_MPEG, xenos::TextureFormat::k_16_16_MPEG_INTERLACED}) {
+      host_formats_[std::to_underlying(format)] = host_format_16_16;
+    }
   }
 
   for (size_t i = 0; i < rex::CountOf(host_formats_); ++i) {
@@ -2958,172 +2899,115 @@ bool VulkanTextureCache::Initialize() {
       load_shaders_needed[host_format_pair.format_signed.load_shader] = true;
     }
   };
-  for (size_t i = 0; i < std::size(host_formats_linear_); ++i) {
-    const LoadShaderIndex linear_load_shader =
-        GetLinearLoadShader(static_cast<xenos::TextureFormat>(i));
-    host_formats_linear_[i] =
-        HostFormatPair{{linear_load_shader,
-                        linear_load_shader == kLoadShaderIndexUnknown ? VK_FORMAT_UNDEFINED
-                        : rgba16_norm_filterable                      ? VK_FORMAT_R16G16B16A16_UNORM
-                                                 : VK_FORMAT_R16G16B16A16_SFLOAT,
-                        false, true},
-                       host_formats_[i].format_signed,
-                       xenos::REXGPU_SWIZZLE_RGBA,
-                       false};
-    if (IsGammaBeforeFilter()) {
-      mark_host_format_pair_load_shaders_needed(host_formats_linear_[i]);
+  for (size_t i = 0; i < std::size(host_formats_); ++i) {
+    mark_host_format_pair_load_shaders_needed(host_formats_[i]);
+    const xenos::TextureFormat format = static_cast<xenos::TextureFormat>(i);
+    host_formats_decompressed_[i] = GetDecompressedHostFormatPair(format);
+    mark_host_format_pair_load_shaders_needed(host_formats_decompressed_[i]);
+    // Blocks with gamma components are decompressed.
+    HostFormatPair& host_format_linear = host_formats_linear_[i];
+    host_format_linear = host_formats_[i];
+    host_format_linear.unsigned_signed_compatible = false;
+    const LoadShaderIndex linear_load_shader = GetLinearLoadShader(format);
+    if (linear_load_shader == kLoadShaderIndexUnknown || IsBlockLoadShader(linear_load_shader)) {
+      continue;
+    }
+    if (IsLinearRGBA8Format(format)) {
+      host_format_linear.format_unsigned = {linear_load_shader, VK_FORMAT_R8G8B8A8_UNORM, false,
+                                            true};
+      host_format_linear.swizzle = xenos::REXGPU_SWIZZLE_RGBA;
+    } else if (xenos::IsExpandedTo16Format(format)) {
+      host_format_linear.format_unsigned = {
+          linear_load_shader,
+          rgba16_norm_filterable ? VK_FORMAT_R16G16B16A16_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT,
+          false, true};
+    } else if (host_format_linear.format_unsigned.load_shader < kLoadShaderIndexR16UNormToFloat ||
+               host_format_linear.format_unsigned.load_shader >
+                   kLoadShaderIndexRGBA16SNormToFloat) {
+      // The fallbacks with float16 for 16 bits convert gamma too.
+      host_format_linear.format_unsigned.load_shader = linear_load_shader;
+    }
+    mark_host_format_pair_load_shaders_needed(host_format_linear);
+  }
+  if (!rgba16_norm_filterable) {
+    for (HostFormatPair& host_format : host_formats_decompressed_) {
+      for (HostFormat* format : {&host_format.format_unsigned, &host_format.format_signed}) {
+        if (CanLoadToFloat16(format->load_shader)) {
+          switch (format->format) {
+            case VK_FORMAT_R16_UNORM:
+            case VK_FORMAT_R16_SNORM:
+              format->format = VK_FORMAT_R16_SFLOAT;
+              break;
+            case VK_FORMAT_R16G16_UNORM:
+            case VK_FORMAT_R16G16_SNORM:
+              format->format = VK_FORMAT_R16G16_SFLOAT;
+              break;
+            default:
+              format->format = VK_FORMAT_R16G16B16A16_SFLOAT;
+              break;
+          }
+        }
+      }
     }
   }
-  for (const auto& host_format : host_formats_) {
-    mark_host_format_pair_load_shaders_needed(host_format);
-  }
-  mark_host_format_pair_load_shaders_needed(kHostFormatGBGRUnaligned);
-  mark_host_format_pair_load_shaders_needed(kHostFormatBGRGUnaligned);
-  mark_host_format_pair_load_shaders_needed(kHostFormatDXT1Unaligned);
-  mark_host_format_pair_load_shaders_needed(kHostFormatDXT23Unaligned);
-  mark_host_format_pair_load_shaders_needed(kHostFormatDXT45Unaligned);
-  mark_host_format_pair_load_shaders_needed(kHostFormatDXNUnaligned);
-  mark_host_format_pair_load_shaders_needed(kHostFormatDXT5AUnaligned);
 
   std::pair<const u32*, size_t> load_shader_code[kLoadShaderCount] = {};
-  load_shader_code[kLoadShaderIndex8bpb] =
-      std::make_pair(shaders::kTextureLoad8BPBCS, sizeof(shaders::kTextureLoad8BPBCS));
-  load_shader_code[kLoadShaderIndex16bpb] =
-      std::make_pair(shaders::kTextureLoad16BPBCS, sizeof(shaders::kTextureLoad16BPBCS));
   load_shader_code[kLoadShaderIndex32bpb] =
       std::make_pair(shaders::kTextureLoad32BPBCS, sizeof(shaders::kTextureLoad32BPBCS));
   load_shader_code[kLoadShaderIndex64bpb] =
       std::make_pair(shaders::kTextureLoad64BPBCS, sizeof(shaders::kTextureLoad64BPBCS));
   load_shader_code[kLoadShaderIndex128bpb] =
       std::make_pair(shaders::kTextureLoad128BPBCS, sizeof(shaders::kTextureLoad128BPBCS));
-  load_shader_code[kLoadShaderIndexR5G5B5A1ToB5G5R5A1] = std::make_pair(
-      shaders::kTextureLoadR5G5B5A1B5G5R5A1CS, sizeof(shaders::kTextureLoadR5G5B5A1B5G5R5A1CS));
-  load_shader_code[kLoadShaderIndexR5G6B5ToB5G6R5] = std::make_pair(
-      shaders::kTextureLoadR5G6B5B5G6R5CS, sizeof(shaders::kTextureLoadR5G6B5B5G6R5CS));
-  load_shader_code[kLoadShaderIndexR5G6B5ToRGBA8] = std::make_pair(
-      shaders::kTextureLoadR5G6B5RGBA8CS, sizeof(shaders::kTextureLoadR5G6B5RGBA8CS));
-  load_shader_code[kLoadShaderIndexR5G5B6ToB5G6R5WithRBGASwizzle] =
-      std::make_pair(shaders::kTextureLoadR5G5B6B5G6R5SwizzleRBGACS,
-                     sizeof(shaders::kTextureLoadR5G5B6B5G6R5SwizzleRBGACS));
-  load_shader_code[kLoadShaderIndexRGBA4ToARGB4] = std::make_pair(
-      shaders::kTextureLoadR4G4B4A4A4R4G4B4CS, sizeof(shaders::kTextureLoadR4G4B4A4A4R4G4B4CS));
-  load_shader_code[kLoadShaderIndexRGBA4ToRGBA8] = std::make_pair(
-      shaders::kTextureLoadR4G4B4A4RGBA8CS, sizeof(shaders::kTextureLoadR4G4B4A4RGBA8CS));
   load_shader_code[kLoadShaderIndexGBGR8ToRGB8] =
       std::make_pair(shaders::kTextureLoadGBGR8RGB8CS, sizeof(shaders::kTextureLoadGBGR8RGB8CS));
   load_shader_code[kLoadShaderIndexBGRG8ToRGB8] =
       std::make_pair(shaders::kTextureLoadBGRG8RGB8CS, sizeof(shaders::kTextureLoadBGRG8RGB8CS));
-  load_shader_code[kLoadShaderIndexR16UNormToFloat] = std::make_pair(
-      shaders::kTextureLoadR16UNormFloatCS, sizeof(shaders::kTextureLoadR16UNormFloatCS));
-  load_shader_code[kLoadShaderIndexR16SNormToFloat] = std::make_pair(
-      shaders::kTextureLoadR16SNormFloatCS, sizeof(shaders::kTextureLoadR16SNormFloatCS));
-  load_shader_code[kLoadShaderIndexRG16UNormToFloat] = std::make_pair(
-      shaders::kTextureLoadRG16UNormFloatCS, sizeof(shaders::kTextureLoadRG16UNormFloatCS));
-  load_shader_code[kLoadShaderIndexRG16SNormToFloat] = std::make_pair(
-      shaders::kTextureLoadRG16SNormFloatCS, sizeof(shaders::kTextureLoadRG16SNormFloatCS));
-  load_shader_code[kLoadShaderIndexRGBA16UNormToFloat] = std::make_pair(
-      shaders::kTextureLoadRGBA16UNormFloatCS, sizeof(shaders::kTextureLoadRGBA16UNormFloatCS));
-  load_shader_code[kLoadShaderIndexRGBA16SNormToFloat] = std::make_pair(
-      shaders::kTextureLoadRGBA16SNormFloatCS, sizeof(shaders::kTextureLoadRGBA16SNormFloatCS));
-  load_shader_code[kLoadShaderIndexDXT1ToRGBA8] =
-      std::make_pair(shaders::kTextureLoadDXT1RGBA8CS, sizeof(shaders::kTextureLoadDXT1RGBA8CS));
-  load_shader_code[kLoadShaderIndexDXT3ToRGBA8] =
-      std::make_pair(shaders::kTextureLoadDXT3RGBA8CS, sizeof(shaders::kTextureLoadDXT3RGBA8CS));
-  load_shader_code[kLoadShaderIndexDXT5ToRGBA8] =
-      std::make_pair(shaders::kTextureLoadDXT5RGBA8CS, sizeof(shaders::kTextureLoadDXT5RGBA8CS));
-  load_shader_code[kLoadShaderIndexDXNToRG8] =
-      std::make_pair(shaders::kTextureLoadDXNRG8CS, sizeof(shaders::kTextureLoadDXNRG8CS));
-  load_shader_code[kLoadShaderIndexDXT3A] =
-      std::make_pair(shaders::kTextureLoadDXT3ACS, sizeof(shaders::kTextureLoadDXT3ACS));
-  load_shader_code[kLoadShaderIndexDXT3AAs1111ToARGB4] = std::make_pair(
-      shaders::kTextureLoadDXT3AAS1111ARGB4CS, sizeof(shaders::kTextureLoadDXT3AAS1111ARGB4CS));
-  load_shader_code[kLoadShaderIndexDXT5AToR8] =
-      std::make_pair(shaders::kTextureLoadDXT5AR8CS, sizeof(shaders::kTextureLoadDXT5AR8CS));
-  load_shader_code[kLoadShaderIndexCTX1] =
-      std::make_pair(shaders::kTextureLoadCTX1CS, sizeof(shaders::kTextureLoadCTX1CS));
   load_shader_code[kLoadShaderIndexDepthUnorm] =
       std::make_pair(shaders::kTextureLoadDepthUNormCS, sizeof(shaders::kTextureLoadDepthUNormCS));
   load_shader_code[kLoadShaderIndexDepthFloat] =
       std::make_pair(shaders::kTextureLoadDepthFloatCS, sizeof(shaders::kTextureLoadDepthFloatCS));
-  for (u32 i = 0; i < kLoadShaderCount; ++i) {
-    if (IsPackedLoadShader(static_cast<LoadShaderIndex>(i))) {
-      load_shader_code[i] =
-          std::make_pair(shaders::kTextureLoadPackedCS, sizeof(shaders::kTextureLoadPackedCS));
-    }
-  }
-  for (u32 i = kLoadShaderIndexR32UNormToFloat; i <= kLoadShaderIndexRGB32FloatToRGBA32Float; ++i) {
+  for (u32 i = kLoadShaderIndex32As8; i <= kLoadShaderIndex32As88; ++i) {
     load_shader_code[i] =
-        std::make_pair(shaders::kTextureLoad32FloatCS, sizeof(shaders::kTextureLoad32FloatCS));
+        std::make_pair(shaders::kTextureLoad32BPBCS, sizeof(shaders::kTextureLoad32BPBCS));
   }
   for (u32 i = kLoadShaderIndex1bppToR8; i <= kLoadShaderIndex1bppReversedToR8; ++i) {
     load_shader_code[i] =
         std::make_pair(shaders::kTextureLoad1BPPCS, sizeof(shaders::kTextureLoad1BPPCS));
   }
-  for (u32 i = kLoadShaderIndex32As8; i <= kLoadShaderIndex32As88; ++i) {
-    load_shader_code[i] =
-        std::make_pair(shaders::kTextureLoad32BPBCS, sizeof(shaders::kTextureLoad32BPBCS));
-  }
-  for (u32 i = kLoadShaderIndexDXNToRG8SNorm; i <= kLoadShaderIndexDXT3AAs1111ToABGR8SNorm; ++i) {
-    load_shader_code[i] = std::make_pair(shaders::kTextureLoadSignedBlocksCS,
-                                         sizeof(shaders::kTextureLoadSignedBlocksCS));
-  }
-  for (u32 i = kLoadShaderIndexDXT1ToLinearRGBA16; i <= kLoadShaderIndexCTX1ToLinearRGBA16; ++i) {
-    load_shader_code[i] = std::make_pair(shaders::kTextureLoadLinearBlocksCS,
-                                         sizeof(shaders::kTextureLoadLinearBlocksCS));
+  for (u32 i = 0; i < kLoadShaderCount; ++i) {
+    const LoadShaderIndex load_shader_index = static_cast<LoadShaderIndex>(i);
+    if (IsConvertLoadShader(load_shader_index)) {
+      load_shader_code[i] =
+          std::make_pair(shaders::kTextureLoadConvertCS, sizeof(shaders::kTextureLoadConvertCS));
+    } else if (IsPackedLoadShader(load_shader_index)) {
+      load_shader_code[i] =
+          std::make_pair(shaders::kTextureLoadPackedCS, sizeof(shaders::kTextureLoadPackedCS));
+    } else if (Is32FloatLoadShader(load_shader_index)) {
+      load_shader_code[i] =
+          std::make_pair(shaders::kTextureLoad32FloatCS, sizeof(shaders::kTextureLoad32FloatCS));
+    } else if (IsBlockLoadShader(load_shader_index)) {
+      load_shader_code[i] =
+          std::make_pair(shaders::kTextureLoadBlocksCS, sizeof(shaders::kTextureLoadBlocksCS));
+    }
   }
   std::pair<const u32*, size_t> load_shader_code_scaled[kLoadShaderCount] = {};
   if (IsDrawResolutionScaled()) {
-    load_shader_code_scaled[kLoadShaderIndex8bpb] = std::make_pair(
-        shaders::kTextureLoad8BPBScaledCS, sizeof(shaders::kTextureLoad8BPBScaledCS));
-    load_shader_code_scaled[kLoadShaderIndex16bpb] = std::make_pair(
-        shaders::kTextureLoad16BPBScaledCS, sizeof(shaders::kTextureLoad16BPBScaledCS));
     load_shader_code_scaled[kLoadShaderIndex32bpb] = std::make_pair(
         shaders::kTextureLoad32BPBScaledCS, sizeof(shaders::kTextureLoad32BPBScaledCS));
     load_shader_code_scaled[kLoadShaderIndex64bpb] = std::make_pair(
         shaders::kTextureLoad64BPBScaledCS, sizeof(shaders::kTextureLoad64BPBScaledCS));
     load_shader_code_scaled[kLoadShaderIndex128bpb] = std::make_pair(
         shaders::kTextureLoad128BPBScaledCS, sizeof(shaders::kTextureLoad128BPBScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR5G5B5A1ToB5G5R5A1] =
-        std::make_pair(shaders::kTextureLoadR5G5B5A1B5G5R5A1ScaledCS,
-                       sizeof(shaders::kTextureLoadR5G5B5A1B5G5R5A1ScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR5G6B5ToB5G6R5] =
-        std::make_pair(shaders::kTextureLoadR5G6B5B5G6R5ScaledCS,
-                       sizeof(shaders::kTextureLoadR5G6B5B5G6R5ScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR5G6B5ToRGBA8] = std::make_pair(
-        shaders::kTextureLoadR5G6B5RGBA8ScaledCS, sizeof(shaders::kTextureLoadR5G6B5RGBA8ScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR5G5B6ToB5G6R5WithRBGASwizzle] =
-        std::make_pair(shaders::kTextureLoadR5G5B6B5G6R5SwizzleRBGAScaledCS,
-                       sizeof(shaders::kTextureLoadR5G5B6B5G6R5SwizzleRBGAScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexRGBA4ToARGB4] =
-        std::make_pair(shaders::kTextureLoadR4G4B4A4A4R4G4B4ScaledCS,
-                       sizeof(shaders::kTextureLoadR4G4B4A4A4R4G4B4ScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexRGBA4ToRGBA8] =
-        std::make_pair(shaders::kTextureLoadR4G4B4A4RGBA8ScaledCS,
-                       sizeof(shaders::kTextureLoadR4G4B4A4RGBA8ScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR16UNormToFloat] =
-        std::make_pair(shaders::kTextureLoadR16UNormFloatScaledCS,
-                       sizeof(shaders::kTextureLoadR16UNormFloatScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexR16SNormToFloat] =
-        std::make_pair(shaders::kTextureLoadR16SNormFloatScaledCS,
-                       sizeof(shaders::kTextureLoadR16SNormFloatScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexRG16UNormToFloat] =
-        std::make_pair(shaders::kTextureLoadRG16UNormFloatScaledCS,
-                       sizeof(shaders::kTextureLoadRG16UNormFloatScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexRG16SNormToFloat] =
-        std::make_pair(shaders::kTextureLoadRG16SNormFloatScaledCS,
-                       sizeof(shaders::kTextureLoadRG16SNormFloatScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexRGBA16UNormToFloat] =
-        std::make_pair(shaders::kTextureLoadRGBA16UNormFloatScaledCS,
-                       sizeof(shaders::kTextureLoadRGBA16UNormFloatScaledCS));
-    load_shader_code_scaled[kLoadShaderIndexRGBA16SNormToFloat] =
-        std::make_pair(shaders::kTextureLoadRGBA16SNormFloatScaledCS,
-                       sizeof(shaders::kTextureLoadRGBA16SNormFloatScaledCS));
     load_shader_code_scaled[kLoadShaderIndexDepthUnorm] = std::make_pair(
         shaders::kTextureLoadDepthUNormScaledCS, sizeof(shaders::kTextureLoadDepthUNormScaledCS));
     load_shader_code_scaled[kLoadShaderIndexDepthFloat] = std::make_pair(
         shaders::kTextureLoadDepthFloatScaledCS, sizeof(shaders::kTextureLoadDepthFloatScaledCS));
     for (u32 i = 0; i < kLoadShaderCount; ++i) {
-      if (IsPackedLoadShader(static_cast<LoadShaderIndex>(i))) {
+      const LoadShaderIndex load_shader_index = static_cast<LoadShaderIndex>(i);
+      if (IsConvertLoadShader(load_shader_index)) {
+        load_shader_code_scaled[i] = std::make_pair(shaders::kTextureLoadConvertScaledCS,
+                                                    sizeof(shaders::kTextureLoadConvertScaledCS));
+      } else if (IsPackedLoadShader(load_shader_index)) {
         load_shader_code_scaled[i] = std::make_pair(shaders::kTextureLoadPackedScaledCS,
                                                     sizeof(shaders::kTextureLoadPackedScaledCS));
       }
@@ -3348,45 +3232,101 @@ bool VulkanTextureCache::Initialize() {
   return true;
 }
 
-const VulkanTextureCache::HostFormatPair& VulkanTextureCache::GetHostFormatPair(
-    TextureKey key) const {
-  if (key.linear_components) {
-    return host_formats_linear_[static_cast<u32>(key.format)];
-  }
-  const HostFormatPair& host_format_pair = host_formats_[static_cast<u32>(key.format)];
-  if (!host_format_pair.format_unsigned.block_compressed &&
-      !host_format_pair.format_signed.block_compressed) {
-    return host_format_pair;
-  }
-
-  // Unaligned fallback mappings apply only when the guest format block alignment is violated.
-  const xenos::FormatInfo* format_info = xenos::FormatInfo::Get(key.format);
-  if (!(key.GetWidth() & (format_info->block_width - 1)) &&
-      !(key.GetHeight() & (format_info->block_height - 1))) {
-    return host_format_pair;
-  }
-
-  switch (key.format) {
+VulkanTextureCache::HostFormatPair VulkanTextureCache::GetDecompressedHostFormatPair(
+    xenos::TextureFormat format) const {
+  const auto get_shared = [](LoadShaderIndex load_shader, VkFormat format_unsigned,
+                             VkFormat format_signed, u32 swizzle) {
+    return HostFormatPair{{load_shader, format_unsigned, false, true},
+                          {load_shader, format_signed, false, true},
+                          swizzle,
+                          true};
+  };
+  const auto get_separate = [](LoadShaderIndex load_shader_unsigned, VkFormat format_unsigned,
+                               LoadShaderIndex load_shader_signed, VkFormat format_signed,
+                               u32 swizzle) {
+    return HostFormatPair{{load_shader_unsigned, format_unsigned, false, true},
+                          {load_shader_signed, format_signed, false, true},
+                          swizzle,
+                          false};
+  };
+  switch (format) {
     case xenos::TextureFormat::k_Cr_Y1_Cb_Y0_REP:
       return kHostFormatGBGRUnaligned;
     case xenos::TextureFormat::k_Y1_Cr_Y0_Cb_REP:
       return kHostFormatBGRGUnaligned;
     case xenos::TextureFormat::k_DXT1:
+      return get_shared(kLoadShaderIndexDXT1ToRGBA8, VK_FORMAT_R8G8B8A8_UNORM,
+                        VK_FORMAT_R8G8B8A8_SNORM, xenos::REXGPU_SWIZZLE_RGBA);
     case xenos::TextureFormat::k_DXT1_AS_16_16_16_16:
-      return kHostFormatDXT1Unaligned;
+      return get_separate(kLoadShaderIndexDXT1AsRGBA16, VK_FORMAT_R16G16B16A16_UNORM,
+                          kLoadShaderIndexDXT1ToRGBA8, VK_FORMAT_R8G8B8A8_SNORM,
+                          xenos::REXGPU_SWIZZLE_RGBA);
     case xenos::TextureFormat::k_DXT2_3:
+      return get_shared(kLoadShaderIndexDXT3ToRGBA8, VK_FORMAT_R8G8B8A8_UNORM,
+                        VK_FORMAT_R8G8B8A8_SNORM, xenos::REXGPU_SWIZZLE_RGBA);
     case xenos::TextureFormat::k_DXT2_3_AS_16_16_16_16:
-      return kHostFormatDXT23Unaligned;
+      return get_separate(kLoadShaderIndexDXT3AsRGBA16, VK_FORMAT_R16G16B16A16_UNORM,
+                          kLoadShaderIndexDXT3ToRGBA8, VK_FORMAT_R8G8B8A8_SNORM,
+                          xenos::REXGPU_SWIZZLE_RGBA);
     case xenos::TextureFormat::k_DXT4_5:
+      return get_shared(kLoadShaderIndexDXT5ToRGBA8, VK_FORMAT_R8G8B8A8_UNORM,
+                        VK_FORMAT_R8G8B8A8_SNORM, xenos::REXGPU_SWIZZLE_RGBA);
     case xenos::TextureFormat::k_DXT4_5_AS_16_16_16_16:
-      return kHostFormatDXT45Unaligned;
-    case xenos::TextureFormat::k_DXN:
-      return kHostFormatDXNUnaligned;
+      return get_separate(kLoadShaderIndexDXT5AsRGBA16, VK_FORMAT_R16G16B16A16_UNORM,
+                          kLoadShaderIndexDXT5ToRGBA8, VK_FORMAT_R8G8B8A8_SNORM,
+                          xenos::REXGPU_SWIZZLE_RGBA);
+    case xenos::TextureFormat::k_DXT3A:
+      return AreBlocksExact()
+                 ? get_separate(kLoadShaderIndexDXT3AToR16, VK_FORMAT_R16_UNORM,
+                                kLoadShaderIndexDXT3AToR8, VK_FORMAT_R8_SNORM,
+                                xenos::REXGPU_SWIZZLE_RRRR)
+                 : HostFormatPair{{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}};
     case xenos::TextureFormat::k_DXT5A:
-      return kHostFormatDXT5AUnaligned;
+      return AreBlocksExact() ? get_separate(kLoadShaderIndexDXT5AToR16, VK_FORMAT_R16_UNORM,
+                                             kLoadShaderIndexDXT5AToR16SNorm, VK_FORMAT_R16_SNORM,
+                                             xenos::REXGPU_SWIZZLE_RRRR)
+                              : get_shared(kLoadShaderIndexDXT5AToR8, VK_FORMAT_R8_UNORM,
+                                           VK_FORMAT_R8_SNORM, xenos::REXGPU_SWIZZLE_RRRR);
+    case xenos::TextureFormat::k_DXN:
+      return AreBlocksExact() ? get_separate(kLoadShaderIndexDXNToRG16, VK_FORMAT_R16G16_UNORM,
+                                             kLoadShaderIndexDXNToRG16SNorm, VK_FORMAT_R16G16_SNORM,
+                                             xenos::REXGPU_SWIZZLE_RGGG)
+                              : get_shared(kLoadShaderIndexDXNToRG8, VK_FORMAT_R8G8_UNORM,
+                                           VK_FORMAT_R8G8_SNORM, xenos::REXGPU_SWIZZLE_RGGG);
+    case xenos::TextureFormat::k_CTX1:
+      return AreBlocksExact()
+                 ? get_separate(kLoadShaderIndexCTX1ToRG16, VK_FORMAT_R16G16_UNORM,
+                                kLoadShaderIndexCTX1ToRG16SNorm, VK_FORMAT_R16G16_SNORM,
+                                xenos::REXGPU_SWIZZLE_RGGG)
+                 : HostFormatPair{{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}};
     default:
-      return host_format_pair;
+      return HostFormatPair{{kLoadShaderIndexUnknown}, {kLoadShaderIndexUnknown}};
   }
+}
+
+const VulkanTextureCache::HostFormatPair& VulkanTextureCache::GetHostFormatPair(
+    TextureKey key) const {
+  const HostFormatPair& host_format_pair = host_formats_[static_cast<u32>(key.format)];
+  const xenos::FormatInfo* format_info = xenos::FormatInfo::Get(key.format);
+  if (format_info->block_width == 1) {
+    return key.linear_components ? host_formats_linear_[static_cast<u32>(key.format)]
+                                 : host_format_pair;
+  }
+  const HostFormatPair& decompressed = host_formats_decompressed_[static_cast<u32>(key.format)];
+  if (decompressed.format_unsigned.load_shader == kLoadShaderIndexUnknown) {
+    return host_format_pair;
+  }
+  if (format_info->block_width == 4 && format_info->block_height == 4 &&
+      AreBlocksDecompressed(key)) {
+    return decompressed;
+  }
+  // Block compressed images only have aligned sizes.
+  return (host_format_pair.format_unsigned.block_compressed ||
+          host_format_pair.format_signed.block_compressed) &&
+                 ((key.GetWidth() & (format_info->block_width - 1)) ||
+                  (key.GetHeight() & (format_info->block_height - 1)))
+             ? decompressed
+             : host_format_pair;
 }
 
 void VulkanTextureCache::GetTextureUsageMasks(VulkanTexture::Usage usage,
