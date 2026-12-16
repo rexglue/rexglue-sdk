@@ -1139,6 +1139,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void StartVertexOrTessEvalShaderInMain();
   /**
+   * Writes the registers a tessellation evaluation shader starts with in continuous mode, where the
+   * host gives evenly spaced points. As from the guest tessellator, the coordinates are the place
+   * from the nearest corner, with the guest's spacing, and the control point indices or the order
+   * of the patch vertices say which corner that is.
+   */
+  void StartContinuousTessEvalShader(Shader::HostVertexShaderType host_vertex_shader_type);
+  /**
    * Vertex killing in the AND mode uses a cull distance so the primitive is culled only if all
    * vertices request it, and in the OR mode sets W to NaN. Point sprite corners are emitted as top
    * left, bottom left, top right, bottom right.
@@ -1922,6 +1929,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantUserClipPlanes,
     kSystemConstantVertexIndexMin,
     kSystemConstantVertexIndexMax,
+    kSystemConstantTessellationFactorRangeMin,
+    kSystemConstantTessellationFactorRangeMax,
     kSystemConstantNDCScale,
     kSystemConstantPointVertexDiameterMin,
     kSystemConstantNDCOffset,

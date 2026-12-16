@@ -7932,7 +7932,8 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   }
 
   draw_state::HostTessellationFactorRange tessellation_factor_range =
-      draw_state::GetHostTessellationFactorRange(regs);
+      draw_state::GetHostTessellationFactorRange(regs,
+                                                 primitive_processing_result.tessellation_mode);
   dirty |= system_constants_.tessellation_factor_range_min != tessellation_factor_range.min;
   dirty |= system_constants_.tessellation_factor_range_max != tessellation_factor_range.max;
   system_constants_.tessellation_factor_range_min = tessellation_factor_range.min;

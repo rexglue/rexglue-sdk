@@ -23,6 +23,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/draw_range_gather.h"
+#include "gpu/xenos/guest_tessellation.h"
 #include "gpu/xenos/physical_memory.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -798,16 +799,19 @@ void GetHostBlendConstant(const xenos::RegisterFile& regs, u32 normalized_color_
   }
 }
 
-HostTessellationFactorRange GetHostTessellationFactorRange(const xenos::RegisterFile& regs) {
-  HostTessellationFactorRange range;
-  range.min = regs.Get<f32>(xenos::Register::VGT_HOS_MIN_TESS_LEVEL) + 1.0f;
-  f32 max_level = regs.Get<f32>(xenos::Register::VGT_HOS_MAX_TESS_LEVEL);
-  if (regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode == xenos::TessellationMode::kDiscrete) {
-    range.max = GetDiscreteTessellationFactor(max_level);
-  } else {
-    range.max = max_level + 1.0f;
+HostTessellationFactorRange GetHostTessellationFactorRange(const xenos::RegisterFile& regs,
+                                                           xenos::TessellationMode mode) {
+  const f32 min_level = regs.Get<f32>(xenos::Register::VGT_HOS_MIN_TESS_LEVEL);
+  const f32 max_level = regs.Get<f32>(xenos::Register::VGT_HOS_MAX_TESS_LEVEL);
+  switch (mode) {
+    case xenos::TessellationMode::kDiscrete:
+      return {1.0f, static_cast<f32>(guest_tessellation::GetDiscreteSegments(max_level))};
+    case xenos::TessellationMode::kContinuous:
+      return {guest_tessellation::GetContinuousStep(max_level),
+              static_cast<f32>(guest_tessellation::GetContinuousSegments(max_level))};
+    default:
+      return {min_level + 1.0f, max_level + 1.0f};
   }
-  return range;
 }
 
 PointSizeConstants GetPointSizeConstants(const xenos::RegisterFile& regs,

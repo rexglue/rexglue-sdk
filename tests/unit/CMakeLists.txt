@@ -99,6 +99,7 @@ add_executable(
   gpu/draw_path_benchmark_test.cpp
   gpu/draw_extent_estimator_test.cpp
   gpu/tessellation_glsl_test.cpp
+  gpu/guest_tessellation_test.cpp
   gpu/line_tessellation_test.cpp
   gpu/xenos_counters_test.cpp
   gpu/gpu_timestamp_ring_test.cpp
@@ -429,6 +430,7 @@ target_sources(
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator_alu.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator_fetch.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator_tessellation.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator_memexport.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/spirv_translator_rb.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/render_target/edram_dump_shader.cpp
@@ -453,6 +455,7 @@ if (REXGLUE_GPU_D3D12)
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_alu.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_fetch.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_tessellation.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_memexport.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_om.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/render_target/edram_dump_shader_dxbc.cpp
@@ -479,6 +482,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/texture_load_test.cpp
             gpu/resolve_copy_test.cpp
             gpu/dxbc_tessellation_test.cpp
+            gpu/dxbc_guest_tessellation_test.cpp
             gpu/window_offset_dxbc_test.cpp
             gpu/dxbc_dual_source_blend_test.cpp
             gpu/dxbc_zpd_counter_test.cpp

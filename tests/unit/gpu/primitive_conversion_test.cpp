@@ -333,7 +333,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A tessellated quad strip is drawn as a quad
     CHECK(auto_indexed.result.host_primitive_type == PrimitiveType::kQuadList);
     CHECK(auto_indexed.result.host_vertex_shader_type ==
           HostVertexShaderType::kQuadDomainCPIndexed);
-    CHECK(auto_indexed.result.tessellation_mode == mode);
+    CHECK(auto_indexed.result.tessellation_mode == TessellationMode::kContinuous);
     CHECK(auto_indexed.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
     CHECK(auto_indexed.indices == std::vector<u32>{0, 1, 3, 2, 2, 3, 5, 4});
 
@@ -437,7 +437,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A tessellated line list is drawn as two con
     CHECK(auto_indexed.result.host_primitive_type == PrimitiveType::kLineList);
     CHECK(auto_indexed.result.host_vertex_shader_type ==
           HostVertexShaderType::kLineDomainCPIndexed);
-    CHECK(auto_indexed.result.tessellation_mode == mode);
+    CHECK(auto_indexed.result.tessellation_mode == TessellationMode::kContinuous);
     CHECK(auto_indexed.result.index_buffer_type == PrimitiveProcessor::kNone);
     CHECK(auto_indexed.result.host_draw_vertex_count == 6);
 

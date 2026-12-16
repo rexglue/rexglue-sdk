@@ -459,6 +459,10 @@ void DXBCShaderTranslator::StartVertexOrDomainShader() {
   // x# registers are accessible only by mov load or store, so compute in a temporary.
   Shader::HostVertexShaderType host_vertex_shader_type =
       GetDXBCShaderModification().vertex.host_vertex_shader_type;
+  if (IsDXBCDomainShader() && GetDXBCShaderModification().vertex.continuous_tessellation) {
+    StartContinuousDomainShader(host_vertex_shader_type);
+    return;
+  }
   switch (host_vertex_shader_type) {
     case Shader::HostVertexShaderType::kVertex:
       StartVertexShaderLoadVertexIndex();

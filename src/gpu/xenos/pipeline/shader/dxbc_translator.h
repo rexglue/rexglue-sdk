@@ -126,7 +126,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
      * storage version. Only ever increase it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 0x20261220;
+    static constexpr u32 kVersion = 0x20261221;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -180,6 +180,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
        * so the 2D fetches are 3D ones.
        */
       u32 fetch_2d_as_3d : 1;
+      /** Domain shader of a draw where draw_state::GetTessellationMode is continuous. */
+      u32 continuous_tessellation : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
@@ -1432,6 +1434,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void RemapAndConvertVertexIndices(u32 dest_temp, u32 dest_temp_components, const dxbc::Src& src);
   void StartVertexShaderLoadVertexIndex();
   void StartVertexOrDomainShader();
+  /**
+   * Writes the registers a domain shader starts with in continuous mode, where the host gives
+   * evenly spaced points. As from the guest tessellator, the coordinates are the place from the
+   * nearest corner, with the guest's spacing, and the control point indices or the order of the
+   * patch vertices say which corner that is.
+   */
+  void StartContinuousDomainShader(Shader::HostVertexShaderType host_vertex_shader_type);
   /**
    * Loads the ROV sample coverage and EDRAM addressing parameters.
    *

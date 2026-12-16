@@ -260,19 +260,19 @@ REX_TEST_CASE("the line domain shaders start with u and the line or patch indice
   const auto index = [](u32 component) {
     return RegisterSource{"xe_in_patch_control_point_indices", component};
   };
-  // r0 is (u, i0, i1) for lines.
-  for (const TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
-    CAPTURE(static_cast<u32>(mode));
-    CHECK(
-        GetFirstRegister0Stores(TranslateLineDomainShader(HostType::kLineDomainCPIndexed, mode)) ==
+  // r0 is (u, i0, i1) for lines, and (u, q, i0) for line patches, with q 0 for the vertex order.
+  CHECK(GetFirstRegister0Stores(TranslateLineDomainShader(HostType::kLineDomainCPIndexed,
+                                                          TessellationMode::kDiscrete)) ==
         std::map<u32, RegisterSource>{{0, u}, {1, index(0)}, {2, index(1)}});
-  }
-  // r0 is (u, q, i0) for line patches, with q 0 for the patch vertex order.
-  for (const TessellationMode mode :
-       {TessellationMode::kDiscrete, TessellationMode::kContinuous, TessellationMode::kAdaptive}) {
-    CAPTURE(static_cast<u32>(mode));
-    CHECK(GetFirstRegister0Stores(
-              TranslateLineDomainShader(HostType::kLineDomainPatchIndexed, mode)) ==
-          std::map<u32, RegisterSource>{{0, u}, {1, RegisterSource{"", 0}}, {2, index(0)}});
-  }
+  CHECK(GetFirstRegister0Stores(TranslateLineDomainShader(HostType::kLineDomainPatchIndexed,
+                                                          TessellationMode::kAdaptive)) ==
+        std::map<u32, RegisterSource>{{0, u}, {1, RegisterSource{"", 0}}, {2, index(0)}});
+  // In continuous mode, u is the place from the nearer end and the vertices are in its order.
+  const auto line = GetFirstRegister0Stores(
+      TranslateLineDomainShader(HostType::kLineDomainCPIndexed, TessellationMode::kContinuous));
+  const RegisterSource computed{"unknown", 0};
+  CHECK(line == std::map<u32, RegisterSource>{{0, computed}, {1, computed}, {2, computed}});
+  const auto patch = GetFirstRegister0Stores(
+      TranslateLineDomainShader(HostType::kLineDomainPatchIndexed, TessellationMode::kContinuous));
+  CHECK(patch == std::map<u32, RegisterSource>{{0, computed}, {1, computed}, {2, index(0)}});
 }

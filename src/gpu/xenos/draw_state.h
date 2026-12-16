@@ -814,28 +814,32 @@ REX_GPU_XENOS_API void GetHostBlendConstant(const xenos::RegisterFile& regs,
                                             bool constant_alpha_color_factors, f32 constant_out[4]);
 
 /**
- * Host tessellation factor of a discrete mode guest level: the level is truncated to a whole number
- * of inner points, so the edge has that many plus one equal segments. Below 0 and NaN give 1.
+ * The tessellation mode of a draw with a domain shader. Only triangle lists, strips and fans have a
+ * discrete mode, which is the continuous one for other primitives.
  */
-inline f32 GetDiscreteTessellationFactor(f32 level) {
-  if (!(level >= 0.0f)) {
-    return 1.0f;
-  }
-  return std::trunc(level) + 1.0f;
+constexpr xenos::TessellationMode GetTessellationMode(
+    xenos::TessellationMode mode, Shader::HostVertexShaderType host_vertex_shader_type) {
+  return mode == xenos::TessellationMode::kDiscrete &&
+                 host_vertex_shader_type != Shader::HostVertexShaderType::kTriangleDomainCPIndexed
+             ? xenos::TessellationMode::kContinuous
+             : mode;
 }
 
-/** Host tessellation factor range (segments per edge) for the guest levels. */
+/** Host tessellation factors (segments per edge) for the guest levels. */
 struct HostTessellationFactorRange {
+  /** Minimum of the factors in adaptive mode, the length of a segment in continuous mode. */
   f32 min;
+  /** Maximum of the factors in adaptive mode, the factor in others. */
   f32 max;
 };
 
 /**
- * Returns the host factor range from VGT_HOS_MIN/MAX_TESS_LEVEL, offset by 1.0. In discrete mode
- * the maximum, the factor of the draw, is truncated as GetDiscreteTessellationFactor does.
+ * Returns the host factors from VGT_HOS_MIN/MAX_TESS_LEVEL. The adaptive ones are offset by 1.0.
+ *
+ * @param mode Mode from GetTessellationMode.
  */
 REX_GPU_XENOS_API HostTessellationFactorRange
-GetHostTessellationFactorRange(const xenos::RegisterFile& regs);
+GetHostTessellationFactorRange(const xenos::RegisterFile& regs, xenos::TessellationMode mode);
 
 /** Whether oPts.x is the sprite size in a SQ_PROGRAM_CNTL vertex shader export mode. */
 constexpr bool IsPointSizeExported(xenos::VertexShaderExportMode mode) {

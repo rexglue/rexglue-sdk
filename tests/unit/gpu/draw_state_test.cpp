@@ -1431,76 +1431,40 @@ std::unique_ptr<RegisterFile> MakeTessellationRegisters(rex::xenos::Tessellation
 
 }  // namespace
 
-REX_TEST_CASE("the host tessellation factor range is the guest level range plus one",
+REX_TEST_CASE("the host tessellation factors come from the guest levels by the mode",
               "[gpu][draw_state][tessellation]") {
-  for (rex::xenos::TessellationMode mode :
-       {rex::xenos::TessellationMode::kContinuous, rex::xenos::TessellationMode::kAdaptive}) {
-    CAPTURE(static_cast<int>(mode));
-    auto regs = MakeTessellationRegisters(mode, 2.25f, 7.5f);
-    const auto range = rex::gpu::draw_state::GetHostTessellationFactorRange(*regs);
-    CHECK(range.min == 3.25f);
-    CHECK(range.max == 8.5f);
-  }
-}
-
-namespace {
-
-// Host segment counts: integer partitioning rounds up, fractional even rounds up to even.
-float IntegerSegments(float factor) {
-  return std::ceil(std::max(factor, 1.0f));
-}
-float FractionalEvenSegments(float factor) {
-  return 2.0f * std::ceil(std::max(factor, 2.0f) / 2.0f);
-}
-
-}  // namespace
-
-REX_TEST_CASE("the discrete tessellation factor truncates the guest level",
-              "[gpu][draw_state][tessellation]") {
-  using rex::gpu::draw_state::GetDiscreteTessellationFactor;
-  // Level 3 subdivides each edge with 3 points into 4 segments.
-  CHECK(GetDiscreteTessellationFactor(3.0f) == 4.0f);
-  CHECK(GetDiscreteTessellationFactor(3.5f) == 4.0f);
-  CHECK(GetDiscreteTessellationFactor(3.99f) == 4.0f);
-  CHECK(GetDiscreteTessellationFactor(1.0f) == 2.0f);
-  CHECK(GetDiscreteTessellationFactor(14.0f) == 15.0f);
-  CHECK(GetDiscreteTessellationFactor(0.5f) == 1.0f);
-  CHECK(GetDiscreteTessellationFactor(0.0f) == 1.0f);
-  CHECK(GetDiscreteTessellationFactor(-2.5f) == 1.0f);
-  CHECK(GetDiscreteTessellationFactor(std::numeric_limits<float>::quiet_NaN()) == 1.0f);
-}
-
-REX_TEST_CASE("discrete tessellation gives one more segment than the truncated level",
-              "[gpu][draw_state][tessellation]") {
-  // NOLINTNEXTLINE(bugprone-float-loop-counter): any levels do
-  for (float level = 1.0f; level <= 14.0f; level += 0.1f) {
-    CAPTURE(level);
-    auto regs = MakeTessellationRegisters(rex::xenos::TessellationMode::kDiscrete, 1.0f, level);
-    const auto range = rex::gpu::draw_state::GetHostTessellationFactorRange(*regs);
-    CHECK(range.max == std::trunc(range.max));
-    CHECK(IntegerSegments(range.max) == std::trunc(level) + 1.0f);
-    // The minimum only clamps per-edge factors and stays as is.
-    CHECK(range.min == 2.0f);
-  }
-}
-
-REX_TEST_CASE("continuous tessellation adds segments only after odd levels",
-              "[gpu][draw_state][tessellation]") {
-  auto segments = [](float level) {
-    auto regs = MakeTessellationRegisters(rex::xenos::TessellationMode::kContinuous, 1.0f, level);
-    return FractionalEvenSegments(rex::gpu::draw_state::GetHostTessellationFactorRange(*regs).max);
+  using rex::gpu::draw_state::GetHostTessellationFactorRange;
+  using rex::xenos::TessellationMode;
+  const auto get = [](TessellationMode mode, float min_level, float max_level) {
+    return GetHostTessellationFactorRange(*MakeTessellationRegisters(mode, min_level, max_level),
+                                          mode);
   };
-  // 3 points give 4 segments, (3, 5] gives 6, 5 is 6 equal segments.
-  CHECK(segments(1.0f) == 2.0f);
-  CHECK(segments(3.0f) == 4.0f);
-  CHECK(segments(3.1f) == 6.0f);
-  CHECK(segments(4.5f) == 6.0f);
-  CHECK(segments(5.0f) == 6.0f);
-  CHECK(segments(5.25f) == 8.0f);
-  CHECK(segments(15.0f) == 16.0f);
-  // The fractional level is kept for the fractional partitioning.
-  auto regs = MakeTessellationRegisters(rex::xenos::TessellationMode::kContinuous, 1.0f, 3.5f);
-  CHECK(rex::gpu::draw_state::GetHostTessellationFactorRange(*regs).max == 4.5f);
+  CHECK(get(TessellationMode::kAdaptive, 2.25f, 7.5f).min == 3.25f);
+  CHECK(get(TessellationMode::kAdaptive, 2.25f, 7.5f).max == 8.5f);
+  // The minimum only clamps the factors of the edges.
+  for (const float min_level : {0.0f, 5.0f}) {
+    CHECK(get(TessellationMode::kDiscrete, min_level, 3.99f).max == 4.0f);
+    CHECK(get(TessellationMode::kContinuous, min_level, 4.5f).min == 187.0f / 1024.0f);
+    CHECK(get(TessellationMode::kContinuous, min_level, 4.5f).max == 6.0f);
+  }
+}
+
+REX_TEST_CASE("only triangle lists have a discrete tessellation mode",
+              "[gpu][draw_state][tessellation]") {
+  using rex::gpu::draw_state::GetTessellationMode;
+  using rex::xenos::TessellationMode;
+  using Type = rex::gpu::Shader::HostVertexShaderType;
+  for (const Type type : {Type::kLineDomainCPIndexed, Type::kLineDomainPatchIndexed,
+                          Type::kTriangleDomainCPIndexed, Type::kTriangleDomainPatchIndexed,
+                          Type::kQuadDomainCPIndexed, Type::kQuadDomainPatchIndexed}) {
+    CAPTURE(static_cast<int>(type));
+    CHECK(GetTessellationMode(TessellationMode::kDiscrete, type) ==
+          (type == Type::kTriangleDomainCPIndexed ? TessellationMode::kDiscrete
+                                                  : TessellationMode::kContinuous));
+    CHECK(GetTessellationMode(TessellationMode::kContinuous, type) ==
+          TessellationMode::kContinuous);
+    CHECK(GetTessellationMode(TessellationMode::kAdaptive, type) == TessellationMode::kAdaptive);
+  }
 }
 
 REX_TEST_CASE("A null copy command resolves only its clear", "[gpu][draw_state]") {
