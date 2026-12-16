@@ -66,6 +66,8 @@ struct WARPDraw {
   /** SystemConstants::color_exp_bias and color_alpha_exp_bias of the target. */
   rex::f32 color_exp_bias = 1.0f;
   rex::f32 color_alpha_exp_bias = 1.0f;
+  /** SystemConstants::color_float16_bits. */
+  rex::u32 color_float16_bits = 0;
   /** VGT_INDX_OFFSET for a translated vertex shader. */
   rex::u32 vertex_index_offset = 0;
   /** User clip plane 0 for one. */
@@ -282,6 +284,7 @@ class WARPDevice {
       std::ranges::fill(system.texture_swizzled_signs,
                         u32{draws[i].texture_swizzled_signs} * 0x01010101);
       system.color_unorm_max[0] = draws[i].color_unorm_max;
+      system.color_float16_bits = draws[i].color_float16_bits;
       system.color_exp_bias[0] = draws[i].color_exp_bias;
       system.color_alpha_exp_bias[0] = draws[i].color_alpha_exp_bias;
       system.vertex_index_offset = draws[i].vertex_index_offset;

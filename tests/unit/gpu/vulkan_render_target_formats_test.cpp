@@ -13,6 +13,7 @@
 
 #include <rex/xenos/format.h>
 
+#include "gpu/xenos/pipeline/render_target/float16_bits.h"
 #include "gpu/xenos/vulkan/render_target_formats.h"
 
 using rex::gpu::vulkan::ColorRenderTargetFormatOptions;
@@ -88,30 +89,29 @@ REX_TEST_CASE("Only 16-bit float Vulkan color render targets have a 16-bit unorm
 
 REX_TEST_CASE("Vulkan draws write float16 bits only to written unblended 16-bit float targets",
               "[gpu][vulkan]") {
-  using rex::gpu::vulkan::IsColorRenderTargetFloat16BitsDrawn;
   // RB_BLENDCONTROL of 1 * source + 0 * destination for the color and the alpha.
   constexpr rex::u32 kNoBlend = 0x00010001;
   for (ColorRenderTargetFormat format :
        {ColorRenderTargetFormat::k_16_16_FLOAT, ColorRenderTargetFormat::k_16_16_16_16_FLOAT}) {
     CAPTURE(format);
-    CHECK(IsColorRenderTargetFloat16BitsDrawn(format, 0b1111, kNoBlend));
-    CHECK(IsColorRenderTargetFloat16BitsDrawn(format, 0b0001, kNoBlend));
-    CHECK(IsColorRenderTargetFloat16BitsDrawn(format, 0b1000, kNoBlend));
-    CHECK_FALSE(IsColorRenderTargetFloat16BitsDrawn(format, 0, kNoBlend));
+    CHECK(rex::gpu::float16_bits::IsDrawn(format, 0b1111, kNoBlend));
+    CHECK(rex::gpu::float16_bits::IsDrawn(format, 0b0001, kNoBlend));
+    CHECK(rex::gpu::float16_bits::IsDrawn(format, 0b1000, kNoBlend));
+    CHECK_FALSE(rex::gpu::float16_bits::IsDrawn(format, 0, kNoBlend));
     // Bits of other render targets in the mask don't count.
-    CHECK_FALSE(IsColorRenderTargetFloat16BitsDrawn(format, 0b11110000, kNoBlend));
+    CHECK_FALSE(rex::gpu::float16_bits::IsDrawn(format, 0b11110000, kNoBlend));
     // Bits outside the factors and operations don't count.
-    CHECK(IsColorRenderTargetFloat16BitsDrawn(format, 0b1111, kNoBlend | 0xE000E000));
+    CHECK(rex::gpu::float16_bits::IsDrawn(format, 0b1111, kNoBlend | 0xE000E000));
     // Source alpha * source + one minus source alpha * destination.
-    CHECK_FALSE(IsColorRenderTargetFloat16BitsDrawn(format, 0b1111, 0x00010504));
+    CHECK_FALSE(rex::gpu::float16_bits::IsDrawn(format, 0b1111, 0x00010504));
     // Blending only the alpha, or only the color.
-    CHECK_FALSE(IsColorRenderTargetFloat16BitsDrawn(format, 0b1111, 0x01010001));
-    CHECK_FALSE(IsColorRenderTargetFloat16BitsDrawn(format, 0b1111, 0x00010101));
+    CHECK_FALSE(rex::gpu::float16_bits::IsDrawn(format, 0b1111, 0x01010001));
+    CHECK_FALSE(rex::gpu::float16_bits::IsDrawn(format, 0b1111, 0x00010101));
     // MIN of 1 * source and 0 * destination.
-    CHECK_FALSE(IsColorRenderTargetFloat16BitsDrawn(format, 0b1111, 0x00010041));
+    CHECK_FALSE(rex::gpu::float16_bits::IsDrawn(format, 0b1111, 0x00010041));
   }
-  CHECK_FALSE(IsColorRenderTargetFloat16BitsDrawn(ColorRenderTargetFormat::k_16_16_16_16, 0b1111,
-                                                  kNoBlend));
   CHECK_FALSE(
-      IsColorRenderTargetFloat16BitsDrawn(ColorRenderTargetFormat::k_32_FLOAT, 0b1111, kNoBlend));
+      rex::gpu::float16_bits::IsDrawn(ColorRenderTargetFormat::k_16_16_16_16, 0b1111, kNoBlend));
+  CHECK_FALSE(
+      rex::gpu::float16_bits::IsDrawn(ColorRenderTargetFormat::k_32_FLOAT, 0b1111, kNoBlend));
 }

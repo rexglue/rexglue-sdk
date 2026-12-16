@@ -85,6 +85,12 @@ struct DXBCOptions {
    * SystemConstants::color_alpha_exp_bias, so 16-bit fixed ones can remap it apart from the color.
    */
   bool fixed16_remap_per_channel = false;
+  /**
+   * XenosSettings::float16_render_target_bits: host render targets take the float16 bits of the
+   * color, multiplied by float16_bits::kUnorm16Scale, in the 16-bit float targets that
+   * SystemConstants::color_float16_bits selects, bound through 16-bit unorm views.
+   */
+  bool float16_render_target_bits = false;
   /** XenosSettings::zpd_interlock_counter, with ROV. */
   bool interlock_zpd_counter = false;
   /** RenderTargetCache::IsWindowOffsetInEDRAMBase. */
@@ -529,6 +535,12 @@ class DXBCShaderTranslator : public ShaderTranslator {
     u32 textures_scissor_sized;
 
     /**
+     * Host render targets with DXBCOptions::float16_render_target_bits, a bit per 16-bit float
+     * render target that the draw writes as float16 bits.
+     */
+    u32 color_float16_bits;
+
+    /**
      * host_render_target_unorm::GetColorUnormMax of each color render target, 0 to leave the
      * conversion to the host.
      */
@@ -611,6 +623,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
       kGuardBandAdj,
 
       kTexturesScissorSized,
+      kColorFloat16Bits,
 
       kColorUnormMax,
 
@@ -1208,6 +1221,11 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ROVFloatToUnorm(u32 temp, u32 rgb_bits, u32 alpha_bits);
   /** Converts a host render target color to its unorm value, host_render_target_unorm.h. */
   void ConvertHostRenderTargetUnorm(u32 color_temp, u32 rt_index);
+  /**
+   * Replaces a color with its float16 bits times float16_bits::kUnorm16Scale if the draw writes the
+   * render target through its 16-bit unorm view, with NaN as 0.
+   */
+  void ConvertHostRenderTargetFloat16Bits(u32 color_temp, u32 rt_index);
   void ROVWiden8To10(u32 temp, u32 components);
   /** Converts RGB. */
   void ROVLinear10ToGamma8(u32 temp);

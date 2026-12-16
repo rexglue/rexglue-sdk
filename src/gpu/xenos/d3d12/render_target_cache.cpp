@@ -27,6 +27,7 @@
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/texture_cache.h"
 #include "gpu/xenos/format/dxbc.h"
+#include "gpu/xenos/pipeline/render_target/float16_bits.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/draw_state.h"
 #include <rex/xenos/format.h>
@@ -329,6 +330,9 @@ bool D3D12RenderTargetCache::Initialize() {
        provider.GetAdapterVendorID() != gpu::GraphicsProvider::GPUVendorID::kIntel);
 
   if (path_ == Path::kHostRenderTargets) {
+    float16_render_target_bits_ =
+        command_processor_.GetXenosSettings().float16_render_target_bits.Get();
+
     gamma_render_target_as_unorm16_ =
         command_processor_.GetXenosSettings().gamma_render_target_as_unorm16.Get();
 
@@ -821,6 +825,8 @@ bool D3D12RenderTargetCache::Initialize() {
     // Blending is done in linear space in shaders.
     gamma_render_target_as_unorm16_ = false;
 
+    float16_render_target_bits_ = false;
+
     // Float24 depth is always rounded to the nearest even.
     depth_float24_round_ = true;
     depth_float24_convert_in_pixel_shader_ = true;
@@ -1004,7 +1010,18 @@ bool D3D12RenderTargetCache::Update(bool is_rasterization_done,
       RenderTarget* const* depth_and_color_render_targets = GetLastUpdateAccumulatedRenderTargets();
       PerformTransfersAndResolveClears(1 + xenos::kMaxColorRenderTargets,
                                        depth_and_color_render_targets, GetLastUpdateTransfers());
-      SetCommandListRenderTargets(depth_and_color_render_targets);
+      last_update_color_float16_bits_ = 0;
+      if (float16_render_target_bits_) {
+        for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+          const RenderTarget* rt = depth_and_color_render_targets[1 + i];
+          if (rt && float16_bits::IsDrawn(
+                        rt->GetKey().GetColorFormat(), normalized_color_mask >> (4 * i),
+                        GetRegisterFile()[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]])) {
+            last_update_color_float16_bits_ |= u32{1} << i;
+          }
+        }
+      }
+      SetCommandListRenderTargets(depth_and_color_render_targets, last_update_color_float16_bits_);
     } break;
     case Path::kPixelShaderInterlock: {
       TransitionEDRAMBuffer(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -1386,6 +1403,18 @@ DXGI_FORMAT D3D12RenderTargetCache::GetColorDrawDXGIFormat(
   }
 }
 
+DXGI_FORMAT D3D12RenderTargetCache::GetColorFloat16BitsDXGIFormat(
+    xenos::ColorRenderTargetFormat format) {
+  switch (format) {
+    case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
+      return DXGI_FORMAT_R16G16_UNORM;
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
+      return DXGI_FORMAT_R16G16B16A16_UNORM;
+    default:
+      return DXGI_FORMAT_UNKNOWN;
+  }
+}
+
 DXGI_FORMAT D3D12RenderTargetCache::GetColorOwnershipTransferDXGIFormat(
     xenos::ColorRenderTargetFormat format, bool* is_integer_out) const {
   if (is_integer_out) {
@@ -1533,6 +1562,7 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
   }
   D3D12_CPU_DESCRIPTOR_HANDLE descriptor_draw_handle = descriptor_draw.GetHandle();
   gpu::d3d12::D3D12CPUDescriptorPool::Descriptor descriptor_load_separate;
+  gpu::d3d12::D3D12CPUDescriptorPool::Descriptor descriptor_float16_bits;
   gpu::d3d12::D3D12CPUDescriptorPool::Descriptor descriptor_srv_stencil;
   D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc;
   srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -1593,6 +1623,15 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
       device->CreateRenderTargetView(resource.Get(), &rtv_desc,
                                      descriptor_load_separate.GetHandle());
     }
+    if (float16_render_target_bits_ && float16_bits::IsFormat(key.GetColorFormat())) {
+      descriptor_float16_bits = descriptor_pool.AllocateDescriptor();
+      if (!descriptor_float16_bits.IsValid()) {
+        return nullptr;
+      }
+      rtv_desc.Format = GetColorFloat16BitsDXGIFormat(key.GetColorFormat());
+      device->CreateRenderTargetView(resource.Get(), &rtv_desc,
+                                     descriptor_float16_bits.GetHandle());
+    }
     srv_desc.Format = load_format;
   }
   device->CreateShaderResourceView(resource.Get(), &srv_desc, descriptor_srv.GetHandle());
@@ -1608,7 +1647,8 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
 
   auto render_target = std::make_unique<D3D12RenderTarget>(
       key, resource.Get(), std::move(descriptor_draw), std::move(descriptor_load_separate),
-      std::move(descriptor_srv), std::move(descriptor_srv_stencil), resource_state);
+      std::move(descriptor_float16_bits), std::move(descriptor_srv),
+      std::move(descriptor_srv_stencil), resource_state);
   render_target->SetHostMemoryUsage(
       device->GetResourceAllocationInfo(0, 1, &resource_desc).SizeInBytes);
   return render_target;
@@ -4198,7 +4238,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
 }
 
 void D3D12RenderTargetCache::SetCommandListRenderTargets(
-    RenderTarget* const* depth_and_color_render_targets) {
+    RenderTarget* const* depth_and_color_render_targets, u32 color_float16_bits) {
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
   if (depth_and_color_render_targets[0]) {
@@ -4214,6 +4254,10 @@ void D3D12RenderTargetCache::SetCommandListRenderTargets(
     TransitionRenderTarget(d3d12_rt, D3D12_RESOURCE_STATE_RENDER_TARGET);
   }
 
+  if (current_command_list_color_float16_bits_ != color_float16_bits) {
+    current_command_list_color_float16_bits_ = color_float16_bits;
+    are_current_command_list_render_targets_valid_ = false;
+  }
   if (are_current_command_list_render_targets_valid_ &&
       !std::equal(std::begin(current_command_list_render_targets_),
                   std::end(current_command_list_render_targets_), depth_and_color_render_targets)) {
@@ -4241,7 +4285,9 @@ void D3D12RenderTargetCache::SetCommandListRenderTargets(
                                        : null_rtv_descriptor_ss_.GetHandle();
       }
       auto& d3d12_rt = *static_cast<const D3D12RenderTarget*>(render_target);
-      rtv_handles[rtv_count++] = d3d12_rt.GetDescriptorDraw().GetHandle();
+      rtv_handles[rtv_count++] = ((color_float16_bits >> i) & 1)
+                                     ? d3d12_rt.GetDescriptorFloat16Bits().GetHandle()
+                                     : d3d12_rt.GetDescriptorDraw().GetHandle();
     }
     command_processor_.GetDeferredCommandList().D3DOMSetRenderTargets(
         rtv_count, rtv_handles, FALSE, depth_and_color_render_targets[0] ? &dsv_handle : nullptr);

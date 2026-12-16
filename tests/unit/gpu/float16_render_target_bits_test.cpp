@@ -28,6 +28,7 @@
 
 #include "float16_extended_range_scope.h"
 #include "gpu/xenos/pipeline/shader/float16_extended_range.h"
+#include "gpu/xenos/pipeline/render_target/float16_bits.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
@@ -60,7 +61,7 @@ u16 ShaderFloat16Bits(f32 value, bool extended_range) {
 
 /** The pixel shader output for the bits. */
 f32 ShaderOutput(u16 bits) {
-  return static_cast<f32>(bits) * SPIRVShaderTranslator::kFloat16BitsUnorm16Scale;
+  return static_cast<f32>(bits) * rex::gpu::float16_bits::kUnorm16Scale;
 }
 
 /** The Vulkan float to 16-bit unorm conversion, rounding to nearest, in float or double. */
@@ -189,7 +190,7 @@ u32 MemberOffset(const std::vector<u32>& words, const std::string& name) {
   return offset;
 }
 
-constexpr u32 kScaleBits = std::bit_cast<u32>(SPIRVShaderTranslator::kFloat16BitsUnorm16Scale);
+constexpr u32 kScaleBits = std::bit_cast<u32>(rex::gpu::float16_bits::kUnorm16Scale);
 
 REX_TEST_CASE("SPIR-V host render targets write float16 bits only with the setting",
               "[gpu][shader][float16_render_target_bits]") {

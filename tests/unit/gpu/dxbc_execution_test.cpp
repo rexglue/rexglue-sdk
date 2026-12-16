@@ -36,6 +36,7 @@
 #include "d3d12_warp_draw.h"
 #include "dxbc_translate_fixture.h"
 #include "fake_title_context.h"
+#include "float16_extended_range_scope.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/host_render_target_unorm.h"
 #include "gpu/xenos/interlock_fixed_blend.h"
@@ -1630,6 +1631,70 @@ REX_TEST_CASE("DXBC host render targets remap the 16-bit fixed color and alpha s
         const f32 scaled = i == 3 && per_channel ? guest : guest * remap;
         CHECK(source[i] == Catch::Approx(scaled));
         CHECK(product[i] == Catch::Approx(scaled * guest));
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC host render targets take the float16 bits of the color only where selected",
+              "[gpu][shader][float16_render_target_bits][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  struct Value {
+    f32 value;
+    u32 bits;
+    u32 extended_bits;
+  };
+  // All exact, except those the conversion clamps.
+  constexpr Value kValues[] = {{0.0f, 0x0000, 0x0000},
+                               {-0.0f, 0x8000, 0x8000},
+                               {1.0f, 0x3C00, 0x3C00},
+                               {-2.5f, 0xC100, 0xC100},
+                               {65504.0f, 0x7BFF, 0x7BFF},
+                               {-65504.0f, 0xFBFF, 0xFBFF},
+                               {65536.0f, 0x7BFF, 0x7C00},
+                               {-98304.0f, 0xFBFF, 0xFE00},
+                               {1.0e9f, 0x7BFF, 0x7FFF},
+                               {kInf, 0x7BFF, 0x7FFF},
+                               {-kInf, 0xFBFF, 0xFFFF},
+                               {kNaN, 0x0000, 0x0000},
+                               {0.00006103515625f, 0x0400, 0x0400}};
+  std::vector<WARPDraw> draws(std::size(kValues) * 2);
+  for (size_t i = 0; i < draws.size(); ++i) {
+    const size_t value = i % std::size(kValues);
+    for (u32 j = 0; j < 4; ++j) {
+      draws[i].constants[0][j] = kValues[(value + j) % std::size(kValues)].value;
+    }
+    // Only the bit of this target selects it.
+    draws[i].color_float16_bits = i < std::size(kValues) ? 0b0001 : 0b1110;
+  }
+  for (const bool extended : {false, true}) {
+    const rex::test::ScopedFloat16ExtendedRange scope(extended, extended);
+    XenosOwner settings;
+    rex::gpu::DXBCOptions options;
+    options.float16_render_target_bits = true;
+    rex::test::PreparedDXBC prepared(
+        corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}),
+        rex::xenos::ShaderType::kPixel, false, settings,
+        rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+        [](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+          modification.pixel.interpolator_mask = 0;
+        },
+        1, options);
+    REQUIRE(prepared.Translate());
+    REQUIRE(prepared.IsValid());
+    const auto results = device.Run(prepared.Bytes(), prepared.Shader(), draws, 1, 1);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      for (u32 j = 0; j < 4; ++j) {
+        const Value& value = kValues[(i + j) % std::size(kValues)];
+        const f32 result = results[i][0][j];
+        CAPTURE(extended, i, j, value.value, result);
+        if (i < std::size(kValues)) {
+          // What a 16-bit unorm target stores.
+          CHECK(static_cast<u32>(result * 65535.0f + 0.5f) ==
+                (extended ? value.extended_bits : value.bits));
+        } else {
+          CHECK(SameFloat(result, value.value));
+        }
       }
     }
   }

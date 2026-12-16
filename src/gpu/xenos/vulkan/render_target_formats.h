@@ -82,17 +82,4 @@ constexpr VkFormat GetColorRenderTargetFloat16BitsVulkanFormat(
   }
 }
 
-/**
- * Whether a draw writes the float16 bits of a color render target through its 16-bit unorm view: a
- * 16-bit float target with a written component and no blending (1 * source + 0 * destination).
- *
- * @param rt_write_mask The target's 4 bits of the normalized color mask.
- * @param blend_control RB_BLENDCONTROL of the target.
- */
-constexpr bool IsColorRenderTargetFloat16BitsDrawn(xenos::ColorRenderTargetFormat format,
-                                                   u32 rt_write_mask, u32 blend_control) {
-  return GetColorRenderTargetFloat16BitsVulkanFormat(format) != VK_FORMAT_UNDEFINED &&
-         (rt_write_mask & 0b1111) && (blend_control & 0x1FFF1FFF) == 0x00010001;
-}
-
 }  // namespace rex::gpu::vulkan

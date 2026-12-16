@@ -94,6 +94,10 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
                D3D12TextureCache& texture_cache, u32& written_address_out, u32& written_length_out);
 
   bool IsGammaRenderTargetAsUnorm16() const { return gamma_render_target_as_unorm16_; }
+  /** Whether draws may write 16-bit float host render targets as bits through unorm views. */
+  bool IsFloat16RenderTargetBitsUsed() const { return float16_render_target_bits_; }
+  /** The bound color render targets the last updated draw writes as float16 bits. */
+  u32 GetLastUpdateColorFloat16Bits() const { return last_update_color_float16_bits_; }
 
   /**
    * Reports whether fixed16 values are truncated to the -1 to 1 range of R16G16[B16A16]_SNORM
@@ -118,6 +122,8 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
 
   DXGI_FORMAT GetColorResourceDXGIFormat(xenos::ColorRenderTargetFormat format) const;
   DXGI_FORMAT GetColorDrawDXGIFormat(xenos::ColorRenderTargetFormat format) const;
+  /** Of the 16-bit unorm view of a 16-bit float format, or DXGI_FORMAT_UNKNOWN. */
+  static DXGI_FORMAT GetColorFloat16BitsDXGIFormat(xenos::ColorRenderTargetFormat format);
   DXGI_FORMAT GetColorOwnershipTransferDXGIFormat(xenos::ColorRenderTargetFormat format,
                                                   bool* is_integer_out = nullptr) const;
   static DXGI_FORMAT GetDepthResourceDXGIFormat(xenos::DepthRenderTargetFormat format);
@@ -211,10 +217,12 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
      *
      * @param key Selects the EDRAM base, pitch, MSAA sample count, depth or color and format.
      * @param descriptor_load_separate Descriptor for bit exact loading, if the format differs.
+     * @param descriptor_float16_bits 16-bit unorm view for writing float16 bits, if used.
      */
     D3D12RenderTarget(RenderTargetKey key, ID3D12Resource* resource,
                       gpu::d3d12::D3D12CPUDescriptorPool::Descriptor&& descriptor_draw,
                       gpu::d3d12::D3D12CPUDescriptorPool::Descriptor&& descriptor_load_separate,
+                      gpu::d3d12::D3D12CPUDescriptorPool::Descriptor&& descriptor_float16_bits,
                       gpu::d3d12::D3D12CPUDescriptorPool::Descriptor&& descriptor_srv,
                       gpu::d3d12::D3D12CPUDescriptorPool::Descriptor&& descriptor_srv_stencil,
                       D3D12_RESOURCE_STATES resource_state)
@@ -222,6 +230,7 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
           resource_(resource),
           descriptor_draw_(std::move(descriptor_draw)),
           descriptor_load_separate_(std::move(descriptor_load_separate)),
+          descriptor_float16_bits_(std::move(descriptor_float16_bits)),
           descriptor_srv_(std::move(descriptor_srv)),
           descriptor_srv_stencil_(std::move(descriptor_srv_stencil)),
           resource_state_(resource_state) {}
@@ -238,6 +247,11 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     }
     const gpu::d3d12::D3D12CPUDescriptorPool::Descriptor& GetDescriptorLoadSeparate() const {
       return descriptor_load_separate_;
+    }
+
+    /** The 16-bit unorm view of 16-bit float formats with float16_render_target_bits. */
+    const gpu::d3d12::D3D12CPUDescriptorPool::Descriptor& GetDescriptorFloat16Bits() const {
+      return descriptor_float16_bits_;
     }
 
     D3D12_RESOURCE_STATES SetResourceState(D3D12_RESOURCE_STATES new_state) {
@@ -261,6 +275,7 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     Microsoft::WRL::ComPtr<ID3D12Resource> resource_;
     gpu::d3d12::D3D12CPUDescriptorPool::Descriptor descriptor_draw_;
     gpu::d3d12::D3D12CPUDescriptorPool::Descriptor descriptor_load_separate_;
+    gpu::d3d12::D3D12CPUDescriptorPool::Descriptor descriptor_float16_bits_;
     /** Non shader visible, copied to make shader visible descriptors. */
     gpu::d3d12::D3D12CPUDescriptorPool::Descriptor descriptor_srv_;
     gpu::d3d12::D3D12CPUDescriptorPool::Descriptor descriptor_srv_stencil_;
@@ -550,8 +565,13 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
       const u64* render_target_resolve_clear_values = nullptr,
       const Transfer::Rectangle* resolve_clear_rectangle = nullptr);
 
-  /** Takes 1 + xenos::kMaxColorRenderTargets render targets, depth first, then color. */
-  void SetCommandListRenderTargets(RenderTarget* const* depth_and_color_render_targets);
+  /**
+   * Takes 1 + xenos::kMaxColorRenderTargets render targets, depth first, then color.
+   *
+   * @param color_float16_bits The color ones bound through their 16-bit unorm views.
+   */
+  void SetCommandListRenderTargets(RenderTarget* const* depth_and_color_render_targets,
+                                   u32 color_float16_bits);
 
   /**
    * Returns the compute pipeline dumping a host render target to the EDRAM buffer, or with
@@ -586,6 +606,8 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   bool use_stencil_reference_output_ = false;
 
   bool gamma_render_target_as_unorm16_ = false;
+  bool float16_render_target_bits_ = false;
+  u32 last_update_color_float16_bits_ = 0;
 
   bool depth_float24_round_ = false;
   bool depth_float24_convert_in_pixel_shader_ = false;
@@ -599,6 +621,7 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   gpu::d3d12::D3D12CPUDescriptorPool::Descriptor null_rtv_descriptor_ms_;
 
   const RenderTarget* current_command_list_render_targets_[1 + xenos::kMaxColorRenderTargets];
+  u32 current_command_list_color_float16_bits_ = 0;
   bool are_current_command_list_render_targets_valid_ = false;
 
   /** Temporary storage for PerformTransfersAndResolveClears and DumpRenderTargets descriptors. */

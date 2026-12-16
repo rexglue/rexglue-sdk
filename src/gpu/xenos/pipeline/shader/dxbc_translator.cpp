@@ -1983,7 +1983,8 @@ const DXBCShaderTranslator::SystemConstantRDEF
 
         {"xe_guard_band_adj", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
 
-        {"xe_textures_scissor_sized", ShaderRDEFTypeIndex::kUint, sizeof(u32), sizeof(u32) * 3},
+        {"xe_textures_scissor_sized", ShaderRDEFTypeIndex::kUint, sizeof(u32)},
+        {"xe_color_float16_bits", ShaderRDEFTypeIndex::kUint, sizeof(u32), sizeof(u32) * 2},
 
         {"xe_color_unorm_max", ShaderRDEFTypeIndex::kUint4, sizeof(u32) * 4},
 

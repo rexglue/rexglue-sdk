@@ -31,6 +31,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/edram_dump_shader.h"
+#include "gpu/xenos/pipeline/render_target/float16_bits.h"
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
@@ -660,7 +661,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     ifn.vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R16G16_UNORM,
                                             &color_rg16_unorm_properties);
     float16_render_target_bits_ =
-        command_processor_.GetVulkanSettings().float16_render_target_bits.Get() &&
+        command_processor_.GetXenosSettings().float16_render_target_bits.Get() &&
         (color_rg16_unorm_properties.optimalTilingFeatures & kUsedColorFormatFeatures) ==
             kUsedColorFormatFeatures &&
         color_rgba16_unorm_supported;
@@ -1578,7 +1579,7 @@ bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
       if (float16_render_target_bits_) {
         for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
           const RenderTarget* rt = depth_and_color_render_targets[1 + i];
-          if (rt && IsColorRenderTargetFloat16BitsDrawn(
+          if (rt && float16_bits::IsDrawn(
                         rt->GetKey().GetColorFormat(), normalized_color_mask >> (4 * i),
                         GetRegisterFile()[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]])) {
             render_pass_key.color_float16_bits |= UINT32_C(1) << i;

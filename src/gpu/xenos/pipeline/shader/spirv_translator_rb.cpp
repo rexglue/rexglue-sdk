@@ -19,6 +19,7 @@
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
+#include "gpu/xenos/pipeline/render_target/float16_bits.h"
 #include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/draw_state.h"
@@ -1585,7 +1586,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
             }
             spv::Id bits = builder_->createCompositeConstruct(type_uint4, id_vector_temp_);
             id_vector_temp_.clear();
-            id_vector_temp_.resize(4, builder_->makeFloatConstant(kFloat16BitsUnorm16Scale));
+            id_vector_temp_.resize(4, builder_->makeFloatConstant(float16_bits::kUnorm16Scale));
             color_float16_bits = builder_->CreateNoContractionBinOp(
                 spv::OpFMul, type_float4,
                 builder_->createUnaryOp(spv::OpConvertUToF, type_float4, bits),

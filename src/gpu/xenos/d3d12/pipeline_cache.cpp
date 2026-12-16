@@ -104,6 +104,7 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.interlock_fixed_point_blend = xenos_settings.interlock_fixed_point_blend.Get();
   options.host_render_target_exact_unorm = xenos_settings.host_render_target_exact_unorm.Get();
   options.fixed16_s5_10 = render_target_cache_.IsFixed16S5Point10();
+  options.float16_render_target_bits = render_target_cache_.IsFloat16RenderTargetBitsUsed();
   options.fixed16_remap_per_channel = render_target_cache_.IsFixed16RemapPerChannel();
   options.interlock_zpd_counter = command_processor_.IsZpdInterlockCounterUsed();
   options.window_offset_in_edram_base = render_target_cache_.IsWindowOffsetInEDRAMBase();
@@ -577,6 +578,12 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
         }
       }
       if (pipeline_found) {
+        continue;
+      }
+
+      if (!render_target_cache_.IsFloat16RenderTargetBitsUsed() &&
+          std::ranges::any_of(pipeline_description.render_targets,
+                              [](const PipelineRenderTarget& rt) { return rt.float16_bits; })) {
         continue;
       }
 
@@ -1603,6 +1610,7 @@ bool PipelineCache::GetCurrentStateDescription(
       rt.format = static_cast<xenos::ColorRenderTargetFormat>(
           bound_depth_and_color_render_target_formats[1 + i]);
       rt.write_mask = (normalized_color_mask >> (i * 4)) & 0xF;
+      rt.float16_bits = (render_target_cache_.GetLastUpdateColorFloat16Bits() >> i) & 1;
       if (rt.write_mask) {
         auto blendcontrol = regs.Get<xenos::reg::RB_BLENDCONTROL>(
             xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]);
@@ -2820,7 +2828,9 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
         continue;
       }
       state_desc.NumRenderTargets = i + 1;
-      state_desc.RTVFormats[i] = render_target_cache_.GetColorDrawDXGIFormat(rt.format);
+      state_desc.RTVFormats[i] = rt.float16_bits
+                                     ? render_target_cache_.GetColorFloat16BitsDXGIFormat(rt.format)
+                                     : render_target_cache_.GetColorDrawDXGIFormat(rt.format);
       if (state_desc.RTVFormats[i] == DXGI_FORMAT_UNKNOWN) {
         REX_ASSERT_ALWAYS();
         return nullptr;

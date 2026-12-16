@@ -252,6 +252,12 @@ class XenosSettings : public SettingOwner {
               "averaging, and encode back to gamma only for 8_8_8_8 destinations");
   REX_SETTING(bool, snorm16_render_target_full_range, true,
               "Use full range for SNORM16 render targets");
+  REX_SETTING(bool, float16_render_target_bits, false,
+              "Write 16_16_FLOAT and 16_16_16_16_FLOAT render targets that a draw doesn't blend as "
+              "float16 bits through a 16-bit unorm view, converted as on the interlock "
+              "path, instead of with the host's float16 conversion, when the device supports the "
+              "views",
+              kRequiresRestart);
   REX_SETTING(bool, fixed16_render_target_s5_10, false,
               "Store 16-bit fixed render target components in the EDRAM with 10 fraction bits, "
               "rounded half up, from -32 to 32767/1024, instead of -32 to 32 scaled to -32767 to "
@@ -375,8 +381,8 @@ class XenosSettings : public SettingOwner {
               kRequiresRestart);
   REX_SETTING(bool, float16_extended_range_render_targets, false,
               "With float16_extended_range, also use the extended range for float16 render "
-              "targets on the interlock path, and in Vulkan draws that "
-              "gpu.vulkan.float16_render_target_bits writes as bits. Resolves that convert, "
+              "targets on the interlock path, and in draws that "
+              "float16_render_target_bits writes as bits. Resolves that convert, "
               "average or bias the data still read the largest exponent as infinity or NaN",
               kRequiresRestart);
   REX_SETTING(bool, guard_band, false,

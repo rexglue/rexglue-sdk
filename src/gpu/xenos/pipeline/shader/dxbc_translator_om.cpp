@@ -18,6 +18,7 @@
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
+#include "gpu/xenos/pipeline/render_target/float16_bits.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
@@ -1296,6 +1297,31 @@ void DXBCShaderTranslator::ConvertHostRenderTargetUnorm(u32 color_temp, u32 rt_i
   PopSystemTemp(2);
 }
 
+void DXBCShaderTranslator::ConvertHostRenderTargetFloat16Bits(u32 color_temp, u32 rt_index) {
+  const u32 mask_temp = PushSystemTemp();
+  const dxbc::Dest color_dest(dxbc::Dest::R(color_temp));
+  const dxbc::Src color_src(dxbc::Src::R(color_temp));
+  a_.OpAnd(dxbc::Dest::R(mask_temp, 0b0001),
+           LoadSystemConstant(SystemConstants::Index::kColorFloat16Bits,
+                              offsetof(SystemConstants, color_float16_bits), dxbc::Src::kXXXX),
+           dxbc::Src::LU(u32{1} << rt_index));
+  a_.OpIf(true, dxbc::Src::R(mask_temp, dxbc::Src::kXXXX));
+  if (float16_extended_range_render_targets_) {
+    Float32ToF16ExtendedRange(color_temp, color_temp, 0b1111);
+  } else {
+    // ne is unordered, so it is true for NaN.
+    a_.OpNE(dxbc::Dest::R(mask_temp), color_src, color_src);
+    a_.OpMovC(color_dest, dxbc::Src::R(mask_temp), dxbc::Src::LF(0.0f), color_src);
+    a_.OpMax(color_dest, color_src, dxbc::Src::LF(-float16::kIeeeMax));
+    a_.OpMin(color_dest, color_src, dxbc::Src::LF(float16::kIeeeMax));
+    a_.OpF32ToF16(color_dest, color_src);
+  }
+  a_.OpUToF(color_dest, color_src);
+  a_.OpMul(color_dest, color_src, dxbc::Src::LF(float16_bits::kUnorm16Scale));
+  a_.OpEndIf();
+  PopSystemTemp();
+}
+
 void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
   u32 shader_writes_color_targets = GetCurrentShader().GetWritesColorTargets();
   if (!shader_writes_color_targets) {
@@ -1368,6 +1394,9 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
     if (premultiply_alpha) {
       a_.OpMul(dxbc::Dest::R(system_temp_color, 0b1000),
                dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW), source_alpha);
+    }
+    if (options_.float16_render_target_bits) {
+      ConvertHostRenderTargetFloat16Bits(system_temp_color, i);
     }
     a_.OpMov(dxbc::Dest::O(i), dxbc::Src::R(system_temp_color));
   }

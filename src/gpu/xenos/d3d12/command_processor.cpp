@@ -4577,6 +4577,10 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
   dirty |= system_constants_.textures_scissor_sized != textures_scissor_sized;
   system_constants_.textures_scissor_sized = textures_scissor_sized;
 
+  const u32 color_float16_bits = render_target_cache_->GetLastUpdateColorFloat16Bits();
+  dirty |= system_constants_.color_float16_bits != color_float16_bits;
+  system_constants_.color_float16_bits = color_float16_bits;
+
   // Log2 of sample count, for alpha to mask and for ROV EDRAM addressing with MSAA.
   u32 sample_count_log2_x = rb_surface_info.msaa_samples >= xenos::MSAASamples::k4X ? 1 : 0;
   u32 sample_count_log2_y = rb_surface_info.msaa_samples >= xenos::MSAASamples::k2X ? 1 : 0;

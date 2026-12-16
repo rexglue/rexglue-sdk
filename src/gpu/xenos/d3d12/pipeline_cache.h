@@ -231,6 +231,8 @@ class PipelineCache {
     PipelineBlendFactor dest_blend_alpha : 4;
     xenos::BlendOp blend_op_alpha : 3;
     u32 write_mask : 4;
+    /** Written as float16 bits through the 16-bit unorm view. */
+    u32 float16_bits : 1;
 
     bool operator==(const PipelineRenderTarget&) const = default;
   });
@@ -278,7 +280,7 @@ class PipelineCache {
 
     bool operator==(const PipelineDescription&) const = default;
 
-    static constexpr u32 kVersion = 0x20261207;
+    static constexpr u32 kVersion = 0x20261215;
   });
 
   REX_PACKED_STRUCT(PipelineStoredDescription, {

@@ -676,8 +676,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetFixed16RemapPerChannel(bool enabled) { fixed16_remap_per_channel_ = enabled; }
   bool IsFixed16RemapPerChannel() const { return fixed16_remap_per_channel_; }
-  /** The float16 bits are multiplied by it for the 16-bit unorm view. */
-  static constexpr f32 kFloat16BitsUnorm16Scale = 1.0f / 65535.0f;
 
   /**
    * Decides predicated execs, calls, jumps and loop breaks for the whole subgroup with subgroup
