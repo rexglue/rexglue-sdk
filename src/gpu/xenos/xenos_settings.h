@@ -409,7 +409,7 @@ class XenosSettings : public SettingOwner {
               "Tessellate line lists, line strips and line patches as isolines on devices that "
               "support them, instead of dropping them",
               kInitOnly);
-  REX_SETTING(bool, vertex_gen_index, false,
+  REX_SETTING(bool, vertex_gen_index, true,
               "Write a vertex serial number to r2.x of vertex shaders for draws that set "
               "SQ_PROGRAM_CNTL gen_index_vtx: the vertex index before the base offset, masked to "
               "24 bits. Not in tessellation domain shaders");
