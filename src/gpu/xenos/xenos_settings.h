@@ -196,7 +196,7 @@ class XenosSettings : public SettingOwner {
               "Bound the memory export ranges of a vertex shader to the elements the draw can "
               "write, when the shader computes the export index from the vertex index outside "
               "conditions and loops. Less guest memory is requested, marked GPU written and read "
-              "back. Vulkan only");
+              "back");
   REX_SETTING(
       bool, async_shader_compilation, true,
       "Compile shaders and create pipelines asynchronously in background threads. This reduces "
@@ -375,8 +375,8 @@ class XenosSettings : public SettingOwner {
               "instead of X when the co-issued vector operation reads three sources",
               kRequiresRestart);
   REX_SETTING(bool, alu_exact_scalar_estimates, false,
-              "Compute RCP, RSQ, SQRT, EXP and LOG in vertex shaders as the console's estimate "
-              "instead of the host result rounded to 21 mantissa bits",
+              "Compute RCP, RSQ, SQRT, EXP, LOG, SIN and COS in vertex shaders as the console's "
+              "estimate instead of the host result rounded to 21 mantissa bits",
               kRequiresRestart);
   REX_SETTING(bool, alu_round_toward_zero, false,
               "Compute vertex shader sums, products and dot products bit for bit like the console, "
