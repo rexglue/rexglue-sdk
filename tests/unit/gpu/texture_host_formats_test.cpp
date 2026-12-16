@@ -33,6 +33,45 @@ constexpr rex::u32 Index(TextureFormat format) {
 constexpr TextureFormat kAliases[] = {TextureFormat::k_8_A, TextureFormat::k_8_B,
                                       TextureFormat::k_8_8_8_8_A};
 
+struct LoadInfo : rex::gpu::TextureCache {
+  using TextureCache::GetLoadShaderInfo;
+  using TextureCache::LoadShaderInfo;
+};
+
+/** Bytes of a host texel, or of a block of a block compressed format or a 4:2:2 one. */
+rex::u32 HostBlockBytes(VkFormat format) {
+  switch (format) {
+    case VK_FORMAT_R8_UNORM:
+    case VK_FORMAT_R8_SNORM:
+      return 1;
+    case VK_FORMAT_R8G8_UNORM:
+    case VK_FORMAT_R8G8_SNORM:
+    case VK_FORMAT_R5G6B5_UNORM_PACK16:
+    case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
+    case VK_FORMAT_B4G4R4A4_UNORM_PACK16:
+    case VK_FORMAT_R16_UNORM:
+    case VK_FORMAT_R16_SNORM:
+    case VK_FORMAT_R16_SFLOAT:
+      return 2;
+    case VK_FORMAT_R16G16B16A16_UNORM:
+    case VK_FORMAT_R16G16B16A16_SNORM:
+    case VK_FORMAT_R16G16B16A16_SFLOAT:
+    case VK_FORMAT_R32G32_SFLOAT:
+    case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+    case VK_FORMAT_BC4_UNORM_BLOCK:
+    case VK_FORMAT_BC4_SNORM_BLOCK:
+      return 8;
+    case VK_FORMAT_R32G32B32A32_SFLOAT:
+    case VK_FORMAT_BC2_UNORM_BLOCK:
+    case VK_FORMAT_BC3_UNORM_BLOCK:
+    case VK_FORMAT_BC5_UNORM_BLOCK:
+    case VK_FORMAT_BC5_SNORM_BLOCK:
+      return 16;
+    default:
+      return 4;
+  }
+}
+
 }  // namespace
 
 REX_TEST_CASE("Vulkan samples the 8-bit alias formats like the formats they alias",
@@ -62,6 +101,26 @@ REX_TEST_CASE("Every Vulkan host format has a load shader", "[gpu][texture_forma
   }
 }
 
+REX_TEST_CASE("Load shaders write texels of the size of the Vulkan host format",
+              "[gpu][texture_format][vulkan]") {
+  using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
+  for (rex::u32 i = 0; i < 64; ++i) {
+    CAPTURE(i);
+    for (const auto& format :
+         {kBestHostFormats[i].format_unsigned, kBestHostFormats[i].format_signed}) {
+      if (format.format != VK_FORMAT_UNDEFINED) {
+        CHECK(LoadInfo::GetLoadShaderInfo(format.load_shader).bytes_per_host_block ==
+              HostBlockBytes(format.format));
+      }
+    }
+  }
+  // The decompressed 4:2:2 formats have two texels of 4 bytes per guest block.
+  CHECK(LoadInfo::GetLoadShaderInfo(LoadInfo::kLoadShaderIndexGBGR8ToRGB8).bytes_per_host_block ==
+        4);
+  CHECK(LoadInfo::GetLoadShaderInfo(LoadInfo::kLoadShaderIndexBGRG8ToRGB8).bytes_per_host_block ==
+        4);
+}
+
 #if REX_PLATFORM_WIN32
 REX_TEST_CASE("Direct3D 12 samples the 8-bit alias formats like the formats they alias",
               "[gpu][texture_format][d3d12]") {
@@ -84,6 +143,24 @@ REX_TEST_CASE("Every Direct3D 12 host format has a load shader", "[gpu][texture_
     CAPTURE(i);
     CHECK((kHostFormats[i].dxgi_format_unsigned == DXGI_FORMAT_UNKNOWN) ==
           (kHostFormats[i].load_shader == TextureCache::kLoadShaderIndexUnknown));
+    // A separate signed version is written by its own shader.
+    if (kHostFormats[i].load_shader_signed != TextureCache::kLoadShaderIndexUnknown) {
+      CHECK(kHostFormats[i].dxgi_format_signed != DXGI_FORMAT_UNKNOWN);
+      CHECK(kHostFormats[i].load_shader_decompress_signed == TextureCache::kLoadShaderIndexUnknown);
+    }
+  }
+}
+
+REX_TEST_CASE("Both drivers have host formats for the same texture formats and signs",
+              "[gpu][texture_format][vulkan][d3d12]") {
+  using rex::gpu::d3d12::texture_host_formats::kHostFormats;
+  using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
+  for (rex::u32 i = 0; i < 64; ++i) {
+    CAPTURE(i);
+    CHECK((kHostFormats[i].dxgi_format_unsigned == DXGI_FORMAT_UNKNOWN) ==
+          (kBestHostFormats[i].format_unsigned.format == VK_FORMAT_UNDEFINED));
+    CHECK((kHostFormats[i].dxgi_format_signed == DXGI_FORMAT_UNKNOWN) ==
+          (kBestHostFormats[i].format_signed.format == VK_FORMAT_UNDEFINED));
   }
 }
 #endif

@@ -32,15 +32,78 @@
 
 namespace rex::gpu {
 
+namespace {
+
+/**
+ * The conversion of texture_load_packed.
+ *
+ * @param x, y, z, w Bits of the fields from the lowest one, 0 for none.
+ * @param bytes_per_texel 2 or 4.
+ * @param swap_yz Writes the fields 1 and 2 to the host components 2 and 1.
+ */
+constexpr u32 GetLoadPackedConversion(u32 x, u32 y, u32 z, u32 w, u32 bytes_per_texel,
+                                      bool is_signed, bool swap_yz = false) {
+  return x | (y << 4) | (z << 8) | (w << 12) | (static_cast<u32>(bytes_per_texel == 4) << 16) |
+         (static_cast<u32>(is_signed) << 17) | (static_cast<u32>(swap_yz) << 19);
+}
+
+/** Conversions of texture_load_signed_blocks. */
+constexpr u32 kLoadSignedDXT5AConversion = 0;
+constexpr u32 kLoadSignedDXNConversion = 1 << 0;
+constexpr u32 kLoadSigned1111Conversion = 1 << 1;
+constexpr u32 kLoadSignedReversedConversion = 1 << 2;
+
+}  // namespace
+
 // Order matches LoadShaderIndex.
 const TextureCache::LoadShaderInfo TextureCache::kLoadShaderInfo[kLoadShaderCount] = {
-    {3, 4, 1, 4}, {4, 4, 2, 4}, {4, 4, 4, 3}, {4, 4, 8, 2}, {4, 4, 16, 1}, {4, 4, 2, 4},
-    {4, 4, 2, 4}, {4, 4, 4, 4}, {4, 4, 2, 4}, {4, 4, 2, 4}, {4, 4, 2, 4},  {4, 4, 4, 4},
-    {4, 4, 4, 3}, {4, 4, 4, 3}, {4, 4, 4, 3}, {4, 4, 4, 3}, {4, 4, 8, 3},  {4, 4, 8, 3},
-    {4, 4, 8, 3}, {4, 4, 8, 3}, {4, 4, 2, 4}, {4, 4, 2, 4}, {4, 4, 4, 3},  {4, 4, 4, 3},
-    {4, 4, 8, 2}, {4, 4, 8, 2}, {4, 4, 4, 2}, {4, 4, 4, 1}, {4, 4, 4, 1},  {4, 4, 2, 1},
-    {4, 4, 1, 2}, {4, 4, 2, 2}, {4, 4, 2, 2}, {4, 4, 1, 2}, {4, 4, 2, 2},  {4, 4, 4, 3},
+    {3, 4, 1, 4},
+    {4, 4, 2, 4},
     {4, 4, 4, 3},
+    {4, 4, 8, 2},
+    {4, 4, 16, 1},
+    {4, 4, 2, 4},
+    {4, 4, 2, 4},
+    {4, 4, 4, 4},
+    {4, 4, 2, 4},
+    {4, 4, 2, 4},
+    {4, 4, 2, 4},
+    {4, 4, 4, 4},
+    {4, 4, 4, 3},
+    {4, 4, 4, 3},
+    {4, 4, 4, 3},
+    {4, 4, 4, 3},
+    // 11_11_10 and 10_11_11, named from the highest bit.
+    {4, 4, 8, 2, GetLoadPackedConversion(10, 11, 11, 0, 4, false), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(10, 11, 11, 0, 4, true), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(11, 11, 10, 0, 4, false), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(11, 11, 10, 0, 4, true), true},
+    {4, 4, 2, 4},
+    {4, 4, 2, 4},
+    {4, 4, 4, 3},
+    {4, 4, 4, 3},
+    {4, 4, 8, 2},
+    {4, 4, 8, 2},
+    {4, 4, 4, 2},
+    {4, 4, 4, 1},
+    {4, 4, 4, 1},
+    {4, 4, 2, 1},
+    {4, 4, 1, 2},
+    {4, 4, 2, 2},
+    {4, 4, 2, 2},
+    {4, 4, 1, 2},
+    {4, 4, 2, 2},
+    {4, 4, 4, 3},
+    {4, 4, 4, 3},
+    {4, 4, 8, 2, GetLoadPackedConversion(5, 5, 5, 1, 2, true), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(5, 6, 5, 0, 2, true), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(5, 5, 6, 0, 2, true, true), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(4, 4, 4, 4, 2, true), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(10, 10, 10, 2, 4, true), true},
+    {4, 4, 2, 0, kLoadSignedDXNConversion, true},
+    {4, 4, 1, 0, kLoadSignedDXT5AConversion, true},
+    {4, 4, 4, 0, kLoadSigned1111Conversion, true},
+    {4, 4, 4, 0, kLoadSigned1111Conversion | kLoadSignedReversedConversion, true},
 };
 
 TextureCache::TextureCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,

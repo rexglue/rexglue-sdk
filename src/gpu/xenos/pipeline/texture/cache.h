@@ -386,6 +386,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
     u32 host_pitch;
     u32 height_texels;
+    u32 conversion; /**< LoadShaderInfo::conversion, for the shaders that have one. */
   };
 
   static constexpr u32 kLoadGuestXThreadsPerGroupLog2 = 2;
@@ -431,6 +432,15 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     kLoadShaderIndexCTX1,
     kLoadShaderIndexDepthUnorm,
     kLoadShaderIndexDepthFloat,
+    kLoadShaderIndexR5G5B5A1ToRGBA16SNorm,
+    kLoadShaderIndexR5G6B5ToRGBA16SNorm,
+    kLoadShaderIndexR5G5B6ToRGBA16SNormWithRBGASwizzle,
+    kLoadShaderIndexRGBA4ToRGBA16SNorm,
+    kLoadShaderIndexRGB10A2ToRGBA16SNorm,
+    kLoadShaderIndexDXNToRG8SNorm,
+    kLoadShaderIndexDXT5AToR8SNorm,
+    kLoadShaderIndexDXT3AAs1111ToRGBA8SNorm,
+    kLoadShaderIndexDXT3AAs1111ToABGR8SNorm,
 
     kLoadShaderCount,
     kLoadShaderIndexUnknown = kLoadShaderCount,
@@ -447,6 +457,10 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     u32 bytes_per_host_block;
     /** Log2 of the guest resolution scaled blocks along X loaded per thread. */
     u32 guest_x_blocks_per_thread_log2;
+    /** For LoadConstants::conversion, see the shader sources. */
+    u32 conversion = 0;
+    /** The shader takes the buffers as byte address buffers, not as typed ones, in Direct3D. */
+    bool raw_buffers = false;
 
     u32 GetGuestXBlocksPerGroupLog2() const {
       return kLoadGuestXThreadsPerGroupLog2 + guest_x_blocks_per_thread_log2;
@@ -570,6 +584,26 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     return GetTextureHostExtent(key.GetWidth(), key.GetHeight(), key.GetDepthOrArraySize(),
                                 key.scaled_resolve != 0, draw_resolution_scale_x_,
                                 draw_resolution_scale_y_);
+  }
+
+  /** Set in LoadConstants::conversion to write float16 instead of normalized components. */
+  static constexpr u32 kLoadPackedToFloat16 = UINT32_C(1) << 18;
+  /** Whether a load shader is texture_load_packed, which can write float16. */
+  static constexpr bool IsPackedLoadShader(LoadShaderIndex load_shader_index) {
+    switch (load_shader_index) {
+      case kLoadShaderIndexR10G11B11ToRGBA16:
+      case kLoadShaderIndexR10G11B11ToRGBA16SNorm:
+      case kLoadShaderIndexR11G11B10ToRGBA16:
+      case kLoadShaderIndexR11G11B10ToRGBA16SNorm:
+      case kLoadShaderIndexR5G5B5A1ToRGBA16SNorm:
+      case kLoadShaderIndexR5G6B5ToRGBA16SNorm:
+      case kLoadShaderIndexR5G5B6ToRGBA16SNormWithRBGASwizzle:
+      case kLoadShaderIndexRGBA4ToRGBA16SNorm:
+      case kLoadShaderIndexRGB10A2ToRGBA16SNorm:
+        return true;
+      default:
+        return false;
+    }
   }
 
   static const LoadShaderInfo& GetLoadShaderInfo(LoadShaderIndex load_shader_index) {

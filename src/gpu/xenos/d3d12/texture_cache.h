@@ -185,6 +185,8 @@ class D3D12TextureCache final : public TextureCache {
    */
   void CreateCurrentScaledResolveRangeUintPow2UAV(D3D12_CPU_DESCRIPTOR_HANDLE handle,
                                                   u32 element_size_bytes_pow2);
+  /** Like CreateCurrentScaledResolveRangeUintPow2SRV, but for a ByteAddressBuffer. */
+  void CreateCurrentScaledResolveRangeRawSRV(D3D12_CPU_DESCRIPTOR_HANDLE handle);
   /** Like CreateCurrentScaledResolveRangeUintPow2UAV, but for a RWByteAddressBuffer. */
   void CreateCurrentScaledResolveRangeRawUAV(D3D12_CPU_DESCRIPTOR_HANDLE handle);
   void TransitionCurrentScaledResolveRange(D3D12_RESOURCE_STATES new_state);
@@ -391,14 +393,9 @@ class D3D12TextureCache final : public TextureCache {
 
   /** Direct3D on PC only creates block compressed textures with 4x4 aligned dimensions. */
   bool IsDecompressionNeeded(xenos::TextureFormat format, u32 width, u32 height) const;
-  DXGI_FORMAT GetDXGIResourceFormat(xenos::TextureFormat format, u32 width, u32 height) const {
-    const HostFormat& host_format = kHostFormats[static_cast<u32>(format)];
-    return IsDecompressionNeeded(format, width, height) ? host_format.dxgi_format_uncompressed
-                                                        : host_format.dxgi_format_resource;
-  }
-  DXGI_FORMAT GetDXGIResourceFormat(TextureKey key) const {
-    return GetDXGIResourceFormat(key.format, key.GetWidth(), key.GetHeight());
-  }
+  DXGI_FORMAT GetDXGIResourceFormat(TextureKey key) const;
+  /** The format of signed views, DXGI_FORMAT_UNKNOWN if there are none. */
+  DXGI_FORMAT GetDXGISignedFormat(TextureKey key) const;
   DXGI_FORMAT GetDXGIUnormFormat(xenos::TextureFormat format, u32 width, u32 height) const {
     const HostFormat& host_format = kHostFormats[static_cast<u32>(format)];
     return IsDecompressionNeeded(format, width, height) ? host_format.dxgi_format_uncompressed
