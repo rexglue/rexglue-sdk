@@ -3301,6 +3301,8 @@ void DXBCShaderTranslator::WriteShaderCode() {
     bool is_writing_float24_depth = IsDSVWritingFloat24Depth();
     bool shader_writes_depth = GetCurrentShader().IsDepthWritten();
     u32 interpolator_register_index = in_reg_ps_interpolators_;
+    const u32 interpolators_flat = shader_modification.GetFlatInterpolators();
+    const u32 interpolators_centroid = shader_modification.GetCentroidInterpolators();
     u32 interpolators_remaining = GetModificationInterpolatorMask();
     u32 interpolator_index;
     while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
@@ -3308,11 +3310,14 @@ void DXBCShaderTranslator::WriteShaderCode() {
       if (interpolator_index >= GetRegisterCount()) {
         break;
       }
-      ao_.OpDclInputPS(
-          (shader_modification.pixel.interpolators_centroid & (UINT32_C(1) << interpolator_index))
-              ? dxbc::InterpolationMode::kLinearCentroid
-              : dxbc::InterpolationMode::kLinear,
-          dxbc::Dest::V1D(interpolator_register_index));
+      const u32 interpolator_bit = UINT32_C(1) << interpolator_index;
+      dxbc::InterpolationMode interpolation_mode = dxbc::InterpolationMode::kLinear;
+      if (interpolators_flat & interpolator_bit) {
+        interpolation_mode = dxbc::InterpolationMode::kConstant;
+      } else if (interpolators_centroid & interpolator_bit) {
+        interpolation_mode = dxbc::InterpolationMode::kLinearCentroid;
+      }
+      ao_.OpDclInputPS(interpolation_mode, dxbc::Dest::V1D(interpolator_register_index));
       ++interpolator_register_index;
     }
     if (in_reg_ps_point_coordinates_ != UINT32_MAX) {

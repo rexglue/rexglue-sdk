@@ -230,3 +230,71 @@ REX_TEST_CASE("The d3d12 geometry shaders move screen-aligned edges to guest pix
           false);
   }
 }
+
+REX_TEST_CASE("The d3d12 geometry shaders give every vertex the flat interpolators of the first",
+              "[gpu][dxbc][flat_interpolation]") {
+  WARPDevice device;
+  const std::vector<u8> vertex_shader = WARPDevice::CompileVertexShader(kVertexShader);
+  if (!device.IsAvailable() || vertex_shader.empty()) {
+    SKIP("no software device or shader compiler");
+  }
+  const std::vector<Float4> positions = {{-0.5f, 0.5f, 0.0f, 1.0f},
+                                         {0.5f, 0.5f, 0.0f, 1.0f},
+                                         {0.5f, -0.5f, 0.0f, 1.0f},
+                                         {-0.5f, -0.5f, 0.0f, 1.0f}};
+  const std::vector<Float4> values = {{1.0f, 2.0f, 3.0f, 4.0f},
+                                      {5.0f, 6.0f, 7.0f, 8.0f},
+                                      {9.0f, 10.0f, 11.0f, 12.0f},
+                                      {13.0f, 14.0f, 15.0f, 16.0f}};
+  const GuestPixelSnapConstants c = GetViewportConstants(16, 8, 640, 360, 2);
+  struct Case {
+    PipelineGeometryShader type;
+    u32 vertex_count;
+    bool snap;
+  };
+  for (const Case& primitive : {Case{PipelineGeometryShader::kLineList, 2, false},
+                                Case{PipelineGeometryShader::kRectangleList, 3, false},
+                                Case{PipelineGeometryShader::kRectangleList, 3, true},
+                                Case{PipelineGeometryShader::kQuadList, 4, false},
+                                Case{PipelineGeometryShader::kQuadList, 4, true},
+                                Case{PipelineGeometryShader::kSnappedTriangles, 3, true}}) {
+    D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    D3D12_PRIMITIVE_TOPOLOGY_TYPE topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    if (primitive.vertex_count != 3) {
+      topology = primitive.vertex_count == 2 ? D3D_PRIMITIVE_TOPOLOGY_LINELIST
+                                             : D3D_PRIMITIVE_TOPOLOGY_LINELIST_ADJ;
+      topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
+    }
+    const auto emit = [&](u32 interpolators_flat) {
+      GeometryShaderKey key;
+      key.type = primitive.type;
+      key.interpolator_count = 2;
+      key.guest_pixel_snap = primitive.snap;
+      key.interpolators_flat = interpolators_flat;
+      return Emit(device, vertex_shader, key, topology, topology_type,
+                  {positions.begin(), positions.begin() + primitive.vertex_count},
+                  {values.begin(), values.begin() + primitive.vertex_count},
+                  [&](SystemConstants& system) {
+                    system.point_screen_diameter_to_ndc_radius[0] = 1.0f / 640.0f;
+                    system.point_screen_diameter_to_ndc_radius[1] = 1.0f / 360.0f;
+                    std::copy_n(c.ndc_to_guest_scale, 2, system.snap_ndc_to_guest_scale);
+                    std::copy_n(c.ndc_to_guest_offset, 2, system.snap_ndc_to_guest_offset);
+                    system.snap_quantization = c.quantization;
+                    system.snap_center_offset = c.center_offset;
+                  });
+    };
+    const std::vector<std::vector<Float4>> smooth = emit(0);
+    for (u32 interpolators_flat = 1; interpolators_flat < 4; ++interpolators_flat) {
+      CAPTURE(static_cast<int>(primitive.type), primitive.snap, interpolators_flat);
+      const std::vector<std::vector<Float4>> vertices = emit(interpolators_flat);
+      REQUIRE(vertices.size() == smooth.size());
+      REQUIRE(!vertices.empty());
+      for (size_t i = 0; i < vertices.size(); ++i) {
+        CHECK(vertices[i][0] == smooth[i][0]);
+        CHECK(vertices[i][1] == ((interpolators_flat & 0b01) ? values[0] : smooth[i][1]));
+        CHECK(vertices[i][2] ==
+              ((interpolators_flat & 0b10) ? Float4{4.0f, 3.0f, 2.0f, 1.0f} : smooth[i][2]));
+      }
+    }
+  }
+}

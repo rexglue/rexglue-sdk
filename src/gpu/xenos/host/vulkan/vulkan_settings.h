@@ -124,11 +124,6 @@ class VulkanSettings : public SettingOwner {
       "Run the compute shaders with 8x8 workgroups, such as resolve copies, in subgroups of "
       "64 on devices that choose between 64 and smaller ones, such as AMD RDNA",
       kInitOnly);
-  REX_SETTING(bool, flat_interpolation, false,
-              "Flat shade the pixel shader inputs with a clear SQ_INTERPOLATOR_CNTL param_shade "
-              "bit from the first vertex of each primitive, or the last with PA_SU_SC_MODE_CNTL "
-              "provoking_vtx_last and VK_EXT_provoking_vertex, through Flat copies of the "
-              "interpolators. Not on the fragment shader interlock");
   REX_SETTING(std::string, cull_distance_emulation, "off",
               "Cull primitives by vertex kill with AND and by cull-only user clip planes with "
               "clip distances: auto on devices without cull distances, always on every device "

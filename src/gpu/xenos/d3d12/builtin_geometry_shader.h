@@ -37,7 +37,7 @@ enum class PipelineGeometryShader : u32 {
 };
 
 union GeometryShaderKey {
-  u32 key;
+  u64 key;
   struct {
     PipelineGeometryShader type : 3;
     u32 interpolator_count : 5;
@@ -54,6 +54,9 @@ union GeometryShaderKey {
     u32 discard_band_cull_distances : 1;
     /** Moves the edges of screen-aligned rectangles and triangles to guest pixel boundaries. */
     u32 guest_pixel_snap : 1;
+    /** Vectors of the interpolators that every vertex takes from the first one, for flat shading.
+     */
+    u32 interpolators_flat : 16;
   };
 
   GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }

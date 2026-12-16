@@ -89,6 +89,7 @@ struct Options {
   u32 interpolator_mask = 0;
   rex::gpu::DXBCOptions dxbc;
   bool fetch_2d_as_3d_modification = false;
+  u32 flat_interpolators = 0;
   /** Required with interpolators. */
   std::vector<rex::u8> vertex_shader;
 };
@@ -107,6 +108,7 @@ std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>
         if (options.param_gen) {
           modification.SetParamGenInterpolator(kParamGenRegister);
         }
+        modification.SetFlatInterpolators(options.flat_interpolators);
       },
       options.scale, options.dxbc);
   REQUIRE(prepared.Translate());
@@ -909,6 +911,86 @@ REX_TEST_CASE("DXBC keeps a texel fraction added to the position within the host
   const auto native_on = Draw(device, words, draws, kSize * 2, kSize * 2, &texture, options);
   options.dxbc.param_gen_texel_fraction = false;
   CHECK(native_on == Draw(device, words, draws, kSize * 2, kSize * 2, &texture, options));
+}
+
+REX_TEST_CASE("DXBC flat interpolators have the value of the first vertex",
+              "[gpu][shader][dxbc][flat_interpolation][warp]") {
+  REQUIRE_WARP(device);
+  // Interpolators 0, 1, 4 of the guest, packed.
+  Options options;
+  options.interpolator_mask = 0b10011;
+  options.vertex_shader = WARPDevice::CompileVertexShader(
+      "struct Output { float4 a : TEXCOORD0; float4 b : TEXCOORD1; float4 c : TEXCOORD2;"
+      "  float4 position : SV_Position; };"
+      "Output main(uint id : SV_VertexID) {"
+      "  Output output;"
+      "  output.position = float4(id == 1 ? 3.0 : -1.0, id == 2 ? -3.0 : 1.0, 0.0, 1.0);"
+      "  output.a = float4(id + 1, 0.0, 0.0, 0.0);"
+      "  output.b = float4(id + 11, 0.0, 0.0, 0.0);"
+      "  output.c = float4(id + 21, 0.0, 0.0, 0.0);"
+      "  return output;"
+      "}");
+  if (options.vertex_shader.empty()) {
+    SKIP("no shader compiler");
+  }
+  constexpr u32 kSize = 4;
+  constexpr u32 kRegisters[] = {0, 1, 4};
+  for (u32 flat = 0; flat < 8; ++flat) {
+    options.flat_interpolators = 0;
+    for (u32 i = 0; i < 3; ++i) {
+      options.flat_interpolators |= ((flat >> i) & 1) << kRegisters[i];
+    }
+    for (u32 i = 0; i < 3; ++i) {
+      CAPTURE(flat, i);
+      const auto pixels =
+          Draw(device, corpus::AssembleExecs({corpus::Export(kColor0, kRegisters[i])}), {{}}, kSize,
+               kSize, nullptr, options)[0];
+      const f32 first = static_cast<f32>(i * 10 + 1);
+      u32 equal = 0;
+      for (const Float4& pixel : pixels) {
+        equal += pixel[0] == first;
+      }
+      CHECK(equal == (((flat >> i) & 1) ? kSize * kSize : 0));
+    }
+  }
+}
+
+REX_TEST_CASE("The DXBC pixel modification keeps flat interpolators apart from centroid ones",
+              "[gpu][shader][dxbc][flat_interpolation]") {
+  using Modification = rex::gpu::DXBCShaderTranslator::Modification;
+  const auto make = [](u32 mask, u32 centroid, u32 param_gen, u32 flat) {
+    Modification modification;
+    modification.pixel.interpolator_mask = mask;
+    modification.pixel.interpolators_centroid = centroid;
+    if (param_gen != UINT32_MAX) {
+      modification.SetParamGenInterpolator(param_gen);
+    }
+    modification.SetFlatInterpolators(flat);
+    CHECK(modification.GetParamGenInterpolator() == param_gen);
+    return modification;
+  };
+  Modification modification = make(0b1111, 0b0101, UINT32_MAX, 0);
+  CHECK_FALSE(modification.pixel.interpolators_flat);
+  CHECK(modification.GetFlatInterpolators() == 0);
+  CHECK(modification.GetCentroidInterpolators() == 0b0101);
+  // All of the others at the centroid.
+  modification = make(0b1111, 0b0101, UINT32_MAX, 0b1010);
+  CHECK(modification.GetFlatInterpolators() == 0b1010);
+  CHECK(modification.GetCentroidInterpolators() == 0b0101);
+  CHECK(modification.pixel_rtv.interpolators_flat == 1);
+  CHECK(modification.pixel_rtv.interpolators_smooth_centroid == 1);
+  // Only a part of them.
+  modification = make(0b1111, 0b0001, UINT32_MAX, 0b1010);
+  CHECK(modification.GetFlatInterpolators() == 0b1010);
+  CHECK(modification.GetCentroidInterpolators() == 0);
+  // The parameter generator's register is neither, nor is one outside of the mask.
+  modification = make(0b1111, 0b1111, 2, 0b10110);
+  CHECK(modification.pixel.interpolator_mask == 0b1011);
+  CHECK(modification.GetFlatInterpolators() == 0b0010);
+  CHECK(modification.GetCentroidInterpolators() == 0b1001);
+  modification = make(0b0011, 0b0011, UINT32_MAX, 0b0011);
+  CHECK(modification.GetFlatInterpolators() == 0b0011);
+  CHECK(modification.GetCentroidInterpolators() == 0);
 }
 
 REX_TEST_CASE("DXBC takes interpolants reaching a vertex fetch at the guest pixel center",

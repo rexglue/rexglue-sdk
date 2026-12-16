@@ -210,6 +210,14 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 rov_rt2_format : 4;
       /** With ROV, set when every render target the draw writes has no blending. */
       u32 rov_no_blend : 1;
+      /**
+       * Set by SetFlatInterpolators: interpolators_centroid has the interpolators of
+       * interpolator_mask that take the value of the first vertex, instead of the ones sampled at
+       * the centroid.
+       */
+      u32 interpolators_flat : 1;
+      /** With interpolators_flat, whether the others are sampled at the centroid. */
+      u32 interpolators_smooth_centroid : 1;
     } pixel;
     /**
      * Pixel modification without ROV. The fields after depth_stencil_mode reuse the ROV fields of
@@ -236,6 +244,9 @@ class DXBCShaderTranslator : public ShaderTranslator {
        * pre-multiply takes the source alpha * 32, undoing the 16-bit fixed divide by 32.
        */
       u32 premultiply_source_alpha_fixed16_scaled : xenos::kMaxColorRenderTargets;
+      u32 : 1;
+      u32 interpolators_flat : 1;
+      u32 interpolators_smooth_centroid : 1;
     } pixel_rtv;
 
     /** Format 8 is not an enumerator, so the codes of the valid formats are never 0. */
@@ -261,6 +272,35 @@ class DXBCShaderTranslator : public ShaderTranslator {
     u32 GetParamGenInterpolator() const {
       const u32 param_gen = pixel.interpolators_centroid & ~u32{pixel.interpolator_mask};
       return param_gen ? static_cast<u32>(std::countr_zero(param_gen)) : UINT32_MAX;
+    }
+    /** The interpolators of interpolator_mask sampled at the centroid. */
+    u32 GetCentroidInterpolators() const {
+      if (pixel.interpolators_flat) {
+        return pixel.interpolators_smooth_centroid
+                   ? pixel.interpolator_mask & ~u32{pixel.interpolators_centroid}
+                   : 0;
+      }
+      return pixel.interpolators_centroid & pixel.interpolator_mask;
+    }
+    /** The interpolators of interpolator_mask that take the value of the first vertex. */
+    u32 GetFlatInterpolators() const {
+      return pixel.interpolators_flat ? pixel.interpolators_centroid & pixel.interpolator_mask : 0;
+    }
+    /**
+     * To be set after the other interpolator fields. Where only a part of the other interpolators
+     * is sampled at the centroid, they all are at the center.
+     */
+    void SetFlatInterpolators(u32 interpolators) {
+      interpolators &= pixel.interpolator_mask;
+      if (!interpolators) {
+        return;
+      }
+      const u32 smooth = pixel.interpolator_mask & ~interpolators;
+      pixel.interpolators_smooth_centroid =
+          static_cast<u32>(smooth && (GetCentroidInterpolators() & smooth) == smooth);
+      pixel.interpolators_centroid =
+          (pixel.interpolators_centroid & ~u32{pixel.interpolator_mask}) | interpolators;
+      pixel.interpolators_flat = 1;
     }
     /** Takes the register from interpolator_mask, so to be set after it. */
     void SetParamGenInterpolator(u32 interpolator) {

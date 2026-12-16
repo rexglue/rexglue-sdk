@@ -116,7 +116,7 @@ class VulkanPipelineCache {
 
   /**
    * Returns the interpolators of interpolator_mask the draw flat shades from their Flat copies with
-   * gpu.vulkan.flat_interpolation, 0 for none. Draws with any pass true to the shader
+   * gpu.xenos.flat_interpolation, 0 for none. Draws with any pass true to the shader
    * modifications.
    */
   u32 GetCurrentFlatInterpolators(

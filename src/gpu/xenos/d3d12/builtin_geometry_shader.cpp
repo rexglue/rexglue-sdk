@@ -771,6 +771,11 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
     }
   }
 
+  // The input vertex an output vertex takes an interpolator from.
+  const auto get_interpolator_vertex = [&](const dxbc::Index& vertex, u32 interpolator) {
+    return ((key.interpolators_flat >> interpolator) & 1) ? dxbc::Index(0) : vertex;
+  };
+
   const u32 clip_distance_vector_count = (input_clip_distance_count + 3) / 4;
   std::vector<u32> snapped_value_masks(key.interpolator_count, 0b1111);
   for (u32 i = 0; i < input_clip_distance_count; i += 4) {
@@ -798,7 +803,9 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
     for (u32 i = 0; i < vertex_count; ++i) {
       for (u32 j = 0; j < key.interpolator_count; ++j) {
         a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
-                dxbc::Src::R(snap.GetValueRegister(i, j)));
+                ((key.interpolators_flat >> j) & 1)
+                    ? dxbc::Src::V2D(0, input_register_interpolators + j)
+                    : dxbc::Src::R(snap.GetValueRegister(i, j)));
       }
       if (key.has_point_coordinates) {
         a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
@@ -1051,7 +1058,8 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
         dxbc::Index input_vertex_index(0, i);
         for (u32 j = 0; j < key.interpolator_count; ++j) {
           a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
-                  dxbc::Src::V2D(input_vertex_index, input_register_interpolators + j));
+                  dxbc::Src::V2D(get_interpolator_vertex(input_vertex_index, j),
+                                 input_register_interpolators + j));
         }
         if (key.has_point_coordinates) {
           a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
@@ -1072,6 +1080,11 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
       stat.temp_register_count = std::max(UINT32_C(2), stat.temp_register_count);
       for (u32 j = 0; j < key.interpolator_count; ++j) {
         u32 input_register_interpolator = input_register_interpolators + j;
+        if ((key.interpolators_flat >> j) & 1) {
+          a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
+                  dxbc::Src::V2D(0, input_register_interpolator));
+          continue;
+        }
         a.OpAdd(dxbc::Dest::R(1), -dxbc::Src::V2D(dxbc::Index(0, 0), input_register_interpolator),
                 dxbc::Src::V2D(dxbc::Index(0, 1), input_register_interpolator));
         a.OpAdd(dxbc::Dest::R(1), dxbc::Src::R(1),
@@ -1116,7 +1129,8 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
         u32 input_vertex_index = i ^ (i >> 1);
         for (u32 j = 0; j < key.interpolator_count; ++j) {
           a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
-                  dxbc::Src::V2D(input_vertex_index, input_register_interpolators + j));
+                  dxbc::Src::V2D(get_interpolator_vertex(input_vertex_index, j),
+                                 input_register_interpolators + j));
         }
         if (key.has_point_coordinates) {
           a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
@@ -1182,7 +1196,8 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
         u32 input_vertex_index = i >> 1;
         for (u32 j = 0; j < key.interpolator_count; ++j) {
           a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
-                  dxbc::Src::V2D(input_vertex_index, input_register_interpolators + j));
+                  dxbc::Src::V2D(get_interpolator_vertex(input_vertex_index, j),
+                                 input_register_interpolators + j));
         }
         if (key.has_point_coordinates) {
           a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));

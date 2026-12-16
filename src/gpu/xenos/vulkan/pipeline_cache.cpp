@@ -836,7 +836,7 @@ bool VulkanPipelineCache::IsGeometryShaderUsed(
 u32 VulkanPipelineCache::GetCurrentFlatInterpolators(
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     u32 interpolator_mask) const {
-  if (!command_processor_.GetVulkanSettings().flat_interpolation.Get()) {
+  if (!command_processor_.GetXenosSettings().flat_interpolation.Get()) {
     return 0;
   }
   const auto& device_properties = command_processor_.GetVulkanDevice()->GetProperties();

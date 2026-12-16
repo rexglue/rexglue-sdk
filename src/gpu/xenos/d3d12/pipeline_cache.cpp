@@ -1003,6 +1003,15 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
     modification.pixel.param_gen_point = static_cast<u32>(
         regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList);
   }
+  if (command_processor_.GetXenosSettings().flat_interpolation.Get()) {
+    // The inputs are declared constant, without copies.
+    draw_state::FlatInterpolationHost host;
+    host.copies_supported = true;
+    host.max_output_locations = UINT32_MAX;
+    host.max_input_locations = UINT32_MAX;
+    modification.SetFlatInterpolators(
+        draw_state::GetFlatInterpolatorCopies(regs, modification.pixel.interpolator_mask, host));
+  }
   modification.pixel.fetch_2d_as_3d = static_cast<u32>(
       shader_translator_->GetOptions().fetch_2d_as_3d && IsShaderFetching2DFrom3D(shader, regs));
 
@@ -1817,6 +1826,14 @@ bool PipelineCache::GetGeometryShaderKey(
   key.guard_band_clip_distances = vertex_shader_modification.vertex.guard_band_clip_distances;
   key.discard_band_cull_distances = vertex_shader_modification.vertex.discard_band_cull_distances;
   key.guest_pixel_snap = static_cast<u32>(guest_pixel_snap);
+  // The inputs of the pixel shader are packed.
+  const u32 interpolators_flat = pixel_shader_modification.GetFlatInterpolators();
+  u32 interpolators_remaining = pixel_shader_modification.pixel.interpolator_mask;
+  u32 interpolator_index;
+  for (u32 i = 0; rex::bit_scan_forward(interpolators_remaining, &interpolator_index); ++i) {
+    interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+    key.interpolators_flat |= ((interpolators_flat >> interpolator_index) & 1) << i;
+  }
   key_out = key;
   return true;
 }
