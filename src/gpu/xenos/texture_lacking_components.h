@@ -46,6 +46,35 @@ constexpr u32 GetLackingComponentFormatComponentCount(xenos::TextureFormat forma
   }
 }
 
+/** Returns which component that the format stores is read as a component before the swizzle. */
+constexpr u32 GetStoredTextureComponent(xenos::TextureFormat format, u32 component) {
+  switch (format) {
+    case xenos::TextureFormat::k_8:
+    case xenos::TextureFormat::k_8_INTERLACED:
+    case xenos::TextureFormat::k_16:
+    case xenos::TextureFormat::k_16_INTERLACED:
+    case xenos::TextureFormat::k_16_MPEG:
+    case xenos::TextureFormat::k_16_MPEG_INTERLACED:
+    case xenos::TextureFormat::k_24_8:
+    case xenos::TextureFormat::k_32:
+    case xenos::TextureFormat::k_32_FLOAT:
+    case xenos::TextureFormat::k_16_FLOAT:
+    case xenos::TextureFormat::k_DXT3A:
+    case xenos::TextureFormat::k_DXT5A:
+      return 0;
+    default:
+      break;
+  }
+  switch (GetLackingComponentFormatComponentCount(format)) {
+    case 2:
+      return component & 1;
+    case 3:
+      return component % 3;
+    default:
+      return component;
+  }
+}
+
 /**
  * Returns the host swizzle of a format with the components it lacks filled from its own, as the
  * console reads them: a 2-component format as its first, second, first and second, and a

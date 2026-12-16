@@ -1290,7 +1290,7 @@ REX_TEST_CASE_METHOD(Fixture, "Gamma components load as linear before they are f
     CHECK(signs == (is_converted ? rex::u8(2 << 2) : kSigns));
   };
   check(TextureFormat::k_8_8_8_8, TextureFilter::kLinear, true);
-  check(TextureFormat::k_5_6_5, TextureFilter::kLinear, true);
+  check(TextureFormat::k_4_4_4_4, TextureFilter::kLinear, true);
   // Front buffers have no signs.
   cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
   CHECK(key.linear_components == 0);
@@ -1302,6 +1302,48 @@ REX_TEST_CASE_METHOD(Fixture, "Gamma components load as linear before they are f
   check(TextureFormat::k_DXT1, TextureFilter::kPoint, false);
   cache.SetExactBlocks(true);
   check(TextureFormat::k_DXT1, TextureFilter::kPoint, true);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A stored component read with several signs is not loaded as linear",
+                     "[gpu][texture]") {
+  using rex::xenos::TextureFormat;
+  using rex::xenos::TextureSign;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared);
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+  fetch.sign_x = TextureSign::kGamma;
+  fetch.sign_w = TextureSign::kGamma;
+  TestTextureCache::TextureKey key;
+  rex::u8 signs;
+  const auto check = [&](TextureFormat format, rex::u32 swizzle, rex::u32 linear_components,
+                         rex::u8 expected_signs) {
+    CAPTURE(static_cast<int>(format), swizzle);
+    fetch.format = format;
+    fetch.swizzle = swizzle;
+    cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
+    CHECK(key.linear_components == linear_components);
+    CHECK(signs == expected_signs);
+  };
+  constexpr rex::u32 kXYZW = 0 | (1 << 3) | (2 << 6) | (3 << 9);
+  constexpr rex::u32 kXXXX = 0;
+  constexpr rex::u32 kWWWW = 3 | (3 << 3) | (3 << 6) | (3 << 9);
+  constexpr rex::u8 kGammaXW = 3 | (3 << 6);
+  check(TextureFormat::k_8, kXYZW, 0, kGammaXW);
+  check(TextureFormat::k_8, kXXXX, 0b0001, 0);
+  check(TextureFormat::k_8, kWWWW, 0b0001, 0);
+  check(TextureFormat::k_8_8, kXYZW, 0, kGammaXW);
+  check(TextureFormat::k_8_8, kWWWW, 0b0011, 0);
+  check(TextureFormat::k_5_6_5, kXYZW, 0b0001, 0);
+  check(TextureFormat::k_8_8_8_8, kXYZW, 0b1001, 0);
+  // Signed components are loaded apart.
+  fetch.sign_y = TextureSign::kSigned;
+  fetch.sign_z = TextureSign::kSigned;
+  check(TextureFormat::k_8, kXYZW, 0b0001, (1 << 2) | (1 << 4));
 }
 
 REX_TEST_CASE_METHOD(Fixture, "The formats filtered with 16 bits differ only in gamma components",

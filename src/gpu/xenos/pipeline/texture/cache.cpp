@@ -22,6 +22,7 @@
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
+#include "gpu/xenos/texture_lacking_components.h"
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/fetch.h>
@@ -1470,13 +1471,24 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
       const xenos::TextureSign signs[] = {fetch.sign_x, fetch.sign_y, fetch.sign_z, fetch.sign_w};
       for (u32 i = 0; i < 4; ++i) {
         if (signs[i] == xenos::TextureSign::kGamma) {
-          key_out.linear_components |= UINT32_C(1) << i;
+          key_out.linear_components |= UINT32_C(1) << GetStoredTextureComponent(fetch.format, i);
         }
+      }
+      // What is also read as not gamma stays as it is. Signed components have their own texture.
+      for (u32 i = 0; i < 4; ++i) {
+        const u32 component = (fetch.swizzle >> (i * 3)) & 0b111;
+        if (component < 4 && signs[component] != xenos::TextureSign::kGamma &&
+            signs[component] != xenos::TextureSign::kSigned) {
+          key_out.linear_components &=
+              ~(UINT32_C(1) << GetStoredTextureComponent(fetch.format, component));
+        }
+      }
+      for (u32 i = 0; i < 4; ++i) {
         // The shader takes the linear components as unsigned.
-        const u32 sign_shift = i * 2;
-        if (static_cast<xenos::TextureSign>((*swizzled_signs_out >> sign_shift) & 0b11) ==
-            xenos::TextureSign::kGamma) {
-          *swizzled_signs_out &= static_cast<u8>(~(UINT32_C(0b11) << sign_shift));
+        const u32 component = (fetch.swizzle >> (i * 3)) & 0b111;
+        if (component < 4 && signs[component] == xenos::TextureSign::kGamma &&
+            (key_out.linear_components >> GetStoredTextureComponent(fetch.format, component)) & 1) {
+          *swizzled_signs_out &= static_cast<u8>(~(UINT32_C(0b11) << (i * 2)));
         }
       }
       if (key_out.linear_components && xenos::IsExpandedTo16Format(fetch.format)) {
