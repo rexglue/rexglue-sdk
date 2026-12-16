@@ -2017,8 +2017,9 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
   gamma_ramp_pwl_current_frame_ = UINT32_MAX;
 }
 
-void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
-                                       u32 frontbuffer_height) {
+void VulkanCommandProcessor::IssueSwap(const SwapRequest& request) {
+  const u32 frontbuffer_width = request.width;
+  const u32 frontbuffer_height = request.height;
   REX_PROFILE_SCOPE("gpu");
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
@@ -2159,8 +2160,8 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
 
   presenter->RefreshGuestOutput(
       guest_output_width, guest_output_height, display_width, display_height,
-      [this, guest_output_width, guest_output_height, frontbuffer_format, swap_texture_view,
-       swap_post_effect,
+      [this, &request, guest_output_width, guest_output_height, frontbuffer_format,
+       swap_texture_view, swap_post_effect,
        swap_source_needs_rb_swap](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
         // Opens a submission when the swap is the only command in the frame.
         if (!BeginSubmission(true)) {
@@ -2227,6 +2228,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
         swap_apply_gamma_constants.size[1] = guest_output_height;
         swap_apply_gamma_constants.swap_red_blue =
             !vulkan_device->GetProperties().imageViewFormatSwizzle && swap_source_needs_rb_swap;
+        swap_apply_gamma_constants.color_space = request.color_space;
         bool use_compute_gamma = swap_apply_gamma_compute_pipeline != VK_NULL_HANDLE;
 
         context.SetIs8bpc(!use_pwl_gamma_ramp && !use_fxaa);

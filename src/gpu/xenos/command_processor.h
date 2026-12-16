@@ -41,6 +41,7 @@
 #include "gpu/xenos/gpu_completion_queue.h"
 #include "gpu/xenos/screen_extent.h"
 #include "gpu/xenos/screen_extent_estimator.h"
+#include "gpu/xenos/swap_request.h"
 #include "gpu/xenos/viz_query.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/readback_policy.h"
@@ -122,7 +123,7 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   /**
    * Issues a swap. The front buffer may be a texture written by the CPU, not a resolve destination.
    */
-  virtual void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) = 0;
+  virtual void IssueSwap(const SwapRequest& request) = 0;
 
   /**
    * Initializes the shader storage. May run on another thread while the command processor is

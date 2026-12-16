@@ -17,6 +17,8 @@ layout(push_constant) uniform XeApplyGammaConstants {
   uint2 xe_apply_gamma_size;
   // Nonzero if the view of the source can't swizzle and has red and blue swapped.
   uint xe_apply_gamma_swap_red_blue;
+  // xenos::FrontBufferColorSpace.
+  uint xe_apply_gamma_color_space;
 };
 #if XE_APPLY_GAMMA_PWL
 layout(set = 0, binding = 0) uniform utextureBuffer xe_apply_gamma_ramp;
@@ -39,6 +41,7 @@ layout(set = 2, binding = 0, rgb10_a2) writeonly uniform image2D xe_apply_gamma_
 cbuffer XeApplyGammaConstants : register(b0) {
   uint2 xe_apply_gamma_size;
   uint xe_apply_gamma_swap_red_blue;
+  uint xe_apply_gamma_color_space;
 };
 #if XE_APPLY_GAMMA_PWL
 Buffer<uint2> xe_apply_gamma_ramp : register(t0);
@@ -51,6 +54,26 @@ RWTexture2D<float4> xe_apply_gamma_dest : register(u0);
 #define XE_APPLY_GAMMA_RAMP(index) xe_apply_gamma_ramp[index]
 
 #endif
+
+// The highest value of a front buffer component, and the size of a step of 8 bits.
+#if XE_APPLY_GAMMA_PWL
+#define XE_APPLY_GAMMA_SOURCE_MAX 1023.0
+#define XE_APPLY_GAMMA_SOURCE_STEP 4.0
+#else
+#define XE_APPLY_GAMMA_SOURCE_MAX 255.0
+#define XE_APPLY_GAMMA_SOURCE_STEP 1.0
+#endif
+
+// Returns the color in 0 to 1 from Cr, Y and Cb with the ranges of video.
+float3 XeApplyGammaYCbCrToRGB(float3 source) {
+  float3 steps = source * (XE_APPLY_GAMMA_SOURCE_MAX / XE_APPLY_GAMMA_SOURCE_STEP);
+  float y = (steps.g - 16.0) * (1.0 / 219.0);
+  float2 cr_cb = (steps.rb - 128.0) * (1.0 / 224.0);
+  // Cr in red and green, and Cb in green and blue.
+  float4 weights = xe_apply_gamma_color_space == 2u ? float4(1.5748, -0.468124, -0.187324, 1.8556)
+                                                    : float4(1.402, -0.714136, -0.344136, 1.772);
+  return saturate(y + float3(cr_cb.x * weights.x, dot(cr_cb, weights.yz), cr_cb.y * weights.w));
+}
 
 #if XE_APPLY_GAMMA_PWL
 // 128 segments of 8 values of 10 bits, with red, green and blue after each other.
@@ -66,12 +89,14 @@ float4 XeApplyGamma(uint2 pixel) {
   if (xe_apply_gamma_swap_red_blue != 0u) {
     source = source.bgr;
   }
+  if (xe_apply_gamma_color_space != 0u) {
+    source = XeApplyGammaYCbCrToRGB(source);
+  }
+  uint3 value = uint3(source * XE_APPLY_GAMMA_SOURCE_MAX + 0.5);
 #if XE_APPLY_GAMMA_PWL
-  uint3 value = uint3(source * 1023.0 + 0.5);
   float3 color = float3(XeApplyGammaRamp(value.r, 0u), XeApplyGammaRamp(value.g, 1u),
                         XeApplyGammaRamp(value.b, 2u));
 #else
-  uint3 value = uint3(source * 255.0 + 0.5);
   // Blue is in the lowest bits of the ramp.
   float3 color = float3(XE_APPLY_GAMMA_RAMP(value.r).b, XE_APPLY_GAMMA_RAMP(value.g).g,
                         XE_APPLY_GAMMA_RAMP(value.b).r);

@@ -2030,8 +2030,9 @@ void D3D12CommandProcessor::OnGammaRampPWLValueWritten() {
   gamma_ramp_pwl_up_to_date_ = false;
 }
 
-void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
-                                      u32 frontbuffer_height) {
+void D3D12CommandProcessor::IssueSwap(const SwapRequest& request) {
+  const u32 frontbuffer_width = request.width;
+  const u32 frontbuffer_height = request.height;
   REX_PROFILE_SCOPE("gpu");
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
@@ -2124,7 +2125,8 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
 
   presenter->RefreshGuestOutput(
       guest_output_width, guest_output_height, display_width, display_height,
-      [this, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource, guest_output_width,
+      [this, &request, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource,
+       guest_output_width,
        guest_output_height](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
         const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
         ID3D12Device* device = provider.GetDevice();
@@ -2269,6 +2271,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
         ApplyGammaConstants apply_gamma_constants = {};
         apply_gamma_constants.size[0] = guest_output_width;
         apply_gamma_constants.size[1] = guest_output_height;
+        apply_gamma_constants.color_space = request.color_space;
         deferred_command_list_.D3DSetComputeRoot32BitConstants(
             static_cast<UINT>(ApplyGammaRootParameter::kConstants),
             sizeof(apply_gamma_constants) / sizeof(u32), &apply_gamma_constants, 0);

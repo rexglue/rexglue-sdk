@@ -339,7 +339,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   void SubmitBeforeGuestWrite() override;
   void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
 
-  void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
+  void IssueSwap(const SwapRequest& request) override;
 
   Shader* LoadShader(xenos::ShaderType shader_type, u32 guest_address, const u32* host_address,
                      u32 dword_count) override;
@@ -460,6 +460,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   struct SwapApplyGammaConstants {
     u32 size[2];
     u32 swap_red_blue;
+    xenos::FrontBufferColorSpace color_space;
   };
   enum SwapFxaaDescriptorSet : u8 {
     kSwapFXAADescriptorSetSource,

@@ -1167,12 +1167,18 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   u32 magic = reader->ReadAndSwap<memory::FourCCT>();
   REX_ASSERT(magic == kSwapSignature);
 
-  u32 frontbuffer_ptr = reader->ReadAndSwap<u32>();
-  u32 frontbuffer_width = reader->ReadAndSwap<u32>();
-  u32 frontbuffer_height = reader->ReadAndSwap<u32>();
-  reader->AdvanceRead((count - 4) * sizeof(u32));
+  SwapRequest request;
+  request.frontbuffer_ptr = reader->ReadAndSwap<u32>();
+  request.width = reader->ReadAndSwap<u32>();
+  request.height = reader->ReadAndSwap<u32>();
+  u32 words_read = 4;
+  if (count > words_read) {
+    request.color_space = static_cast<xenos::FrontBufferColorSpace>(reader->ReadAndSwap<u32>());
+    ++words_read;
+  }
+  reader->AdvanceRead((count - words_read) * sizeof(u32));
 
-  IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
+  IssueSwap(request);
   screen_extent_.OnSwap();
   if (graphics_system_) {
     graphics_system_->NotifySwap();

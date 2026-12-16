@@ -286,7 +286,7 @@ class D3D12CommandProcessor : public CommandProcessor {
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
 
-  void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
+  void IssueSwap(const SwapRequest& request) override;
 
   void OnPrimaryBufferEnd() override;
   void OnGuestSync(readback::GuestSync sync) override;
@@ -716,6 +716,7 @@ class D3D12CommandProcessor : public CommandProcessor {
     u32 size[2];
     /** The views always swizzle. */
     u32 swap_red_blue;
+    xenos::FrontBufferColorSpace color_space;
   };
   enum class ApplyGammaRootParameter : u8 {
     kConstants,

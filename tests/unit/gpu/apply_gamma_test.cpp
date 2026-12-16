@@ -22,6 +22,7 @@
 #include <DirectXPackedVector.h>
 
 #include <rex/types.h>
+#include <rex/xenos/state.h>
 
 namespace {
 
@@ -39,6 +40,7 @@ using rex::u32;
 using rex::u8;
 using rex::test::WARPDevice;
 using rex::test::WARPDispatch;
+namespace xenos = rex::xenos;
 using Color = std::array<f64, 3>;
 
 constexpr u32 kWidth = 40;
@@ -50,6 +52,7 @@ struct Pass {
   /** The part of the output to write. */
   u32 width = 37, height = 18;
   bool swap_red_blue = false;
+  xenos::FrontBufferColorSpace color_space = xenos::FrontBufferColorSpace::kRGB;
 };
 
 /** An entry of 10 bits for a channel of the 256 entry table, red in the highest bits. */
@@ -74,10 +77,11 @@ f64 Ramp(const Pass& pass, f64 source, u32 channel) {
 /** Runs the shader and counts the pixels away from expected(x, y). */
 template <typename Expected>
 u32 CountMismatches(WARPDevice& device, const Pass& pass, std::span<const u32> texels,
-                    const Expected& expected) {
+                    const Expected& expected, f64 tolerance = 0.6 / 1023) {
   WARPDispatch dispatch;
   dispatch.groups = {(pass.width + 15) / 16, (pass.height + 7) / 8, 1};
-  dispatch.b0_constants = {pass.width, pass.height, pass.swap_red_blue};
+  dispatch.b0_constants = {pass.width, pass.height, pass.swap_red_blue,
+                           static_cast<u32>(pass.color_space)};
   if (pass.pwl) {
     dispatch.source_format = DXGI_FORMAT_R16G16_UINT;
     for (u32 i = 0; i < 128 * 3; ++i) {
@@ -139,7 +143,7 @@ u32 CountMismatches(WARPDevice& device, const Pass& pass, std::span<const u32> t
         } else {
           value = i < 3 ? (pixel[0] >> (i * 10) & 1023) / 1023.0 : (pixel[0] >> 30) / 3.0;
         }
-        same &= std::abs(value - color[i]) < 0.6 / 1023;
+        same &= std::abs(value - color[i]) < tolerance;
       }
       mismatches += !same;
     }
@@ -184,5 +188,45 @@ REX_TEST_CASE("The gamma ramp is applied to each channel of the front buffer",
     INFO("pwl " << pass.pwl << " fxaa " << pass.fxaa_luma << " swap " << pass.swap_red_blue);
     CHECK(CountMismatches(device, pass, texels,
                           [&](u32 x, u32 y) { return GetTexel(pass, texels, x, y); }) == 0);
+  }
+}
+
+REX_TEST_CASE("YCbCr front buffers are converted to RGB before the gamma ramp",
+              "[gpu][swap][dxbc][warp]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  struct Primary {
+    u32 y, cb, cr;
+    Color rgb;
+  };
+  // The colors of the standards in 8 bits: white, black, and the primaries at full strength.
+  constexpr Primary k601[] = {{235, 128, 128, {1, 1, 1}}, {16, 128, 128, {0, 0, 0}},
+                              {81, 90, 240, {1, 0, 0}},   {145, 54, 34, {0, 1, 0}},
+                              {41, 240, 110, {0, 0, 1}},  {255, 128, 128, {1, 1, 1}}};
+  constexpr Primary k709[] = {{235, 128, 128, {1, 1, 1}}, {16, 128, 128, {0, 0, 0}},
+                              {63, 102, 240, {1, 0, 0}},  {173, 42, 26, {0, 1, 0}},
+                              {32, 240, 118, {0, 0, 1}},  {0, 128, 128, {0, 0, 0}}};
+  for (u32 i = 0; i < 8; ++i) {
+    Pass pass;
+    pass.pwl = i & 1;
+    pass.swap_red_blue = i & 2;
+    const bool is_709 = i & 4;
+    pass.color_space =
+        is_709 ? xenos::FrontBufferColorSpace::kYCbCr709 : xenos::FrontBufferColorSpace::kYCbCr601;
+    const std::span<const Primary> primaries = is_709 ? std::span(k709) : std::span(k601);
+    std::vector<u32> texels(size_t{kWidth} * kHeight);
+    for (u32 j = 0; j < texels.size(); ++j) {
+      const Primary& primary = primaries[j % kWidth % primaries.size()];
+      const u32 first = pass.swap_red_blue ? primary.cb : primary.cr;
+      const u32 third = pass.swap_red_blue ? primary.cr : primary.cb;
+      texels[j] = pass.pwl ? first << 2 | primary.y << 12 | third << 22
+                           : first | primary.y << 8 | third << 16;
+    }
+    INFO("pwl " << pass.pwl << " swap " << pass.swap_red_blue << " 709 " << is_709);
+    CHECK(CountMismatches(
+              device, pass, texels, [&](u32 x, u32) { return primaries[x % primaries.size()].rgb; },
+              0.012) == 0);
   }
 }

@@ -370,7 +370,7 @@ u32 VdRetrainEDRAM_entry([[maybe_unused]] u32 unk0, [[maybe_unused]] u32 unk1,
  * @param unk4 The value from VdGetSystemCommandBuffer (0xBEEF0001).
  * @param frontbuffer_ptr The pointer to the front buffer address.
  * @param texture_format_ptr The texture format, k_8_8_8_8 or k_2_10_10_10_AS_16_16_16_16.
- * @param color_space_ptr The color space, 0 for RGB.
+ * @param color_space_ptr The xenos::FrontBufferColorSpace.
  * @param width The front buffer width.
  * @param height The front buffer height.
  */
@@ -401,10 +401,11 @@ void VdSwap_entry(MappedVoid buffer_ptr, MappedVoid fetch_ptr, [[maybe_unused]] 
   gpu_fetch.base_address = frontbuffer_physical_address >> 12;
 
   auto texture_format = static_cast<rex::xenos::TextureFormat>(texture_format_ptr.GetValue());
-  auto color_space = *color_space_ptr;
+  const auto color_space =
+      static_cast<rex::xenos::FrontBufferColorSpace>(color_space_ptr.GetValue());
   REX_ASSERT(texture_format == rex::xenos::TextureFormat::k_8_8_8_8 ||
              texture_format == rex::xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16);
-  REX_ASSERT(color_space == 0);
+  REX_ASSERT(color_space <= rex::xenos::FrontBufferColorSpace::kYCbCr709);
   REX_ASSERT(*width == 1 + gpu_fetch.size_2d.width);
   REX_ASSERT(*height == 1 + gpu_fetch.size_2d.height);
 
@@ -422,12 +423,13 @@ void VdSwap_entry(MappedVoid buffer_ptr, MappedVoid fetch_ptr, [[maybe_unused]] 
   dwords[offset++] = gpu_fetch.dword_4;
   dwords[offset++] = gpu_fetch.dword_5;
 
-  dwords[offset++] = xenos::BuildPacketType3(xenos::PM4_XE_SWAP, 4);
+  dwords[offset++] = xenos::BuildPacketType3(xenos::PM4_XE_SWAP, 5);
   dwords[offset++] = rex::xenos::kSwapSignature;
   dwords[offset++] = frontbuffer_physical_address;
 
   dwords[offset++] = *width;
   dwords[offset++] = *height;
+  dwords[offset++] = std::to_underlying(color_space);
 
   for (u32 i = offset; i < 64; i++) {
     dwords[i] = xenos::BuildPacketType2();
