@@ -38,7 +38,7 @@
 #include "gpu/xenos/occlusion_samples.h"
 #include "gpu/xenos/zpd_interlock_counter.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
-#include "gpu/xenos/pipeline/shader/spirv_guest_pixel_snap.h"
+#include "gpu/xenos/guest_pixel_snap.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/texture_fetch_2d_as_3d.h"
 #include <rex/title.h>

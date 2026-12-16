@@ -104,6 +104,7 @@ rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, r
                                              rex::u32 scale = 1,
                                              bool whole_guest_pixels_covered = false) {
   XenosOwner settings;
+  REQUIRE(settings.cover_whole_guest_pixels.Set(whole_guest_pixels_covered).has_value());
   rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
   const std::array<float, 6> vertices{float(x0), 0.0f, float(x0 + 32), 0.0f, float(x0 + 32), 32.0f};
   REQUIRE(memory.CopyToPhysical(kResolveVerticesAddress, std::as_bytes(std::span(vertices)))
@@ -142,7 +143,7 @@ rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, r
 
   rex::gpu::draw_state::ResolveRequest info;
   REQUIRE(rex::gpu::draw_state::GetResolveInfo(settings, *regs, memory, scale, scale, false, false,
-                                               info, whole_guest_pixels_covered));
+                                               info));
   return info;
 }
 

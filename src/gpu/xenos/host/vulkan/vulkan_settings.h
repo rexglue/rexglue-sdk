@@ -124,11 +124,6 @@ class VulkanSettings : public SettingOwner {
       "Run the compute shaders with 8x8 workgroups, such as resolve copies, in subgroups of "
       "64 on devices that choose between 64 and smaller ones, such as AMD RDNA",
       kInitOnly);
-  REX_SETTING(bool, cover_whole_guest_pixels, false,
-              "With draw resolution scaling, move the edges of screen-aligned rectangle lists "
-              "and, with geometry shaders, of draws of a single quad, such as full-screen passes, "
-              "to guest pixel boundaries so they cover whole guest pixels, and skip the half pixel "
-              "offset fill of resolves");
   REX_SETTING(bool, flat_interpolation, false,
               "Flat shade the pixel shader inputs with a clear SQ_INTERPOLATOR_CNTL param_shade "
               "bit from the first vertex of each primitive, or the last with PA_SU_SC_MODE_CNTL "

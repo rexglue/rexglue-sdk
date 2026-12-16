@@ -577,6 +577,15 @@ class DXBCShaderTranslator : public ShaderTranslator {
      */
     u32 zpd_counter_index;
 
+    /**
+     * GuestPixelSnapConstants, all zero when the draw is not snapped. Only for the geometry
+     * shaders, translated shaders do not declare the constants from here.
+     */
+    alignas(16) f32 snap_ndc_to_guest_scale[2];
+    f32 snap_ndc_to_guest_offset[2];
+    f32 snap_quantization;
+    f32 snap_center_offset;
+
    private:
     friend class DXBCShaderTranslator;
 

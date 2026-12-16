@@ -80,6 +80,12 @@ class PipelineCache {
   /** Whether translated shaders store eA writes without a stream constant addend. */
   bool AreUnknownMemExportStreamsWritten() const { return unknown_memexport_streams_written_; }
 
+  /**
+   * Whether screen-aligned primitives are moved to guest pixel boundaries, with
+   * gpu.xenos.cover_whole_guest_pixels and draw resolution scaling.
+   */
+  bool IsGuestPixelSnapEnabled() const;
+
   /** Host features the guard band clipping of draws may use, for the viewport and the shaders. */
   static draw_state::DrawClippingHost GetDrawClippingHost() {
     return draw_state::DrawClippingHost{true, true, true};
@@ -260,6 +266,11 @@ class PipelineCache {
     u32 stencil_read_mask : 8;
     /** Converts the depth to float24 in the depth-only pixel shader without a pixel shader. */
     u32 depth_float24_convert : 1;
+    /**
+     * The geometry shader moves the edges of screen-aligned primitives to guest pixels. Triangles
+     * without a geometry shader of their own get a kSnappedTriangles one.
+     */
+    u32 guest_pixel_snap : 1;
 
     u32 stencil_write_mask : 8;
     xenos::StencilOp stencil_front_fail_op : 3;
@@ -279,7 +290,7 @@ class PipelineCache {
 
     bool operator==(const PipelineDescription&) const = default;
 
-    static constexpr u32 kVersion = 0x20261217;
+    static constexpr u32 kVersion = 0x20261218;
   });
 
   REX_PACKED_STRUCT(PipelineStoredDescription, {
@@ -352,6 +363,7 @@ class PipelineCache {
       PipelineRuntimeDescription& runtime_description_out, bool for_placeholder = false);
 
   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
+                                   bool guest_pixel_snap,
                                    DXBCShaderTranslator::Modification vertex_shader_modification,
                                    DXBCShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);

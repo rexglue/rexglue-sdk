@@ -12,10 +12,12 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #include <rex/types.h>
@@ -24,6 +26,7 @@
 #include "gpu/xenos/d3d12/builtin_geometry_shader.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/scaled_line_expansion.h"
+#include "guest_pixel_snap_model.h"
 
 using rex::f32;
 using rex::u32;
@@ -33,6 +36,13 @@ using rex::gpu::d3d12::BuildGeometryShader;
 using rex::gpu::d3d12::GeometryShaderKey;
 using rex::gpu::d3d12::PipelineGeometryShader;
 using rex::test::Float4;
+using rex::test::GetViewportConstants;
+using rex::test::GuestPixelSnapConstants;
+using rex::test::GuestToClip;
+using rex::test::ModelSnap;
+using rex::test::ModelSnapValues;
+using rex::test::RectangleStrip;
+using rex::test::RunModel;
 using rex::test::WARPDevice;
 using rex::test::WARPPatchDraw;
 using SystemConstants = rex::gpu::DXBCShaderTranslator::SystemConstants;
@@ -126,4 +136,97 @@ REX_TEST_CASE("The d3d12 line geometry shader emits a quad one guest pixel wide"
   CHECK(emit({0.5f, 0.5f, 0.0f, 1.0f}, {1.0f, 1.0f, 0.0f, 2.0f}).empty());
   CHECK(emit({std::numeric_limits<f32>::quiet_NaN(), 0.5f, 0.0f, 1.0f}, {1.0f, 1.0f, 0.0f, 1.0f})
             .empty());
+}
+
+REX_TEST_CASE("The d3d12 geometry shaders move screen-aligned edges to guest pixels",
+              "[gpu][dxbc][resolution_scale]") {
+  WARPDevice device;
+  const std::vector<u8> vertex_shader = WARPDevice::CompileVertexShader(kVertexShader);
+  if (!device.IsAvailable() || vertex_shader.empty()) {
+    SKIP("no software device or shader compiler");
+  }
+  const std::vector<Float4> values = {{0.0f, 0.0f, 1.0f, 0.25f},
+                                      {1.0f, 0.0f, 0.5f, -3.0f},
+                                      {0.0f, 1.0f, 0.125f, 8.0f},
+                                      {1.0f, 1.0f, -0.375f, 4.75f}};
+  // The vertices of the strip that the geometry shader emits for the input ones.
+  const auto check = [&](PipelineGeometryShader type, const GuestPixelSnapConstants& c,
+                         std::vector<Float4> strip, bool snapped) {
+    GeometryShaderKey key;
+    key.type = type;
+    key.interpolator_count = 2;
+    key.guest_pixel_snap = 1;
+    std::vector<Float4> inputs = strip;
+    std::vector<Float4> input_values(values.begin(), values.begin() + strip.size());
+    std::vector<Float4> strip_values = input_values;
+    D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    D3D12_PRIMITIVE_TOPOLOGY_TYPE topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    if (type == PipelineGeometryShader::kQuadList) {
+      // Around the quad.
+      std::swap(inputs[2], inputs[3]);
+      std::swap(input_values[2], input_values[3]);
+      topology = D3D_PRIMITIVE_TOPOLOGY_LINELIST_ADJ;
+      topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
+    } else if (type == PipelineGeometryShader::kRectangleList) {
+      // The longest edge, between vertices 1 and 2, stays there, vertex 3 completes it.
+      inputs.pop_back();
+      input_values.pop_back();
+      for (u32 i = 0; i < 4; ++i) {
+        strip[3][i] = (strip[1][i] - strip[0][i]) + strip[2][i];
+        strip_values[3][i] = (strip_values[1][i] - strip_values[0][i]) + strip_values[2][i];
+      }
+    }
+    const ModelSnap model = RunModel(c, strip);
+    CHECK(model.snap == snapped);
+    const std::vector<std::vector<Float4>> vertices =
+        Emit(device, vertex_shader, key, topology, topology_type, inputs, input_values,
+             [&](SystemConstants& system) {
+               std::copy_n(c.ndc_to_guest_scale, 2, system.snap_ndc_to_guest_scale);
+               std::copy_n(c.ndc_to_guest_offset, 2, system.snap_ndc_to_guest_offset);
+               system.snap_quantization = c.quantization;
+               system.snap_center_offset = c.center_offset;
+             });
+    constexpr u32 kStrip[] = {0, 1, 2, 1, 3, 2};
+    REQUIRE(vertices.size() == (strip.size() - 2) * 3);
+    for (u32 i = 0; i < vertices.size(); ++i) {
+      CAPTURE(i);
+      const u32 vertex = kStrip[i];
+      CHECK(vertices[i][0] == model.positions[vertex]);
+      for (u32 j = 0; j < 4; ++j) {
+        std::array<f32, 4> component = {};
+        for (u32 k = 0; k < strip.size(); ++k) {
+          component[k] = strip_values[k][j];
+        }
+        component = ModelSnapValues(model, component, static_cast<u32>(strip.size()));
+        CHECK(vertices[i][1][j] == component[vertex]);
+        CHECK(vertices[i][2][3 - j] == component[vertex]);
+      }
+    }
+  };
+
+  for (u32 scale = 1; scale <= 3; ++scale) {
+    CAPTURE(scale);
+    const GuestPixelSnapConstants c = GetViewportConstants(16, 8, 640, 360, scale);
+    const GuestPixelSnapConstants placement = GetViewportConstants(16, 8, 640, 360, 2);
+    const bool scaled = scale > 1;
+    const std::vector<Float4> full = RectangleStrip(placement, 16.5f, 8.5f, 656.5f, 368.5f);
+    const std::vector<Float4> w3 = RectangleStrip(placement, 100.5f, 50.5f, 200.5f, 60.5f, 3.0f);
+    const std::vector<Float4> rotated = {
+        GuestToClip(placement, 300.5f, 100.5f), GuestToClip(placement, 400.5f, 150.5f),
+        GuestToClip(placement, 250.5f, 160.5f), GuestToClip(placement, 350.5f, 210.5f)};
+    for (PipelineGeometryShader type :
+         {PipelineGeometryShader::kRectangleList, PipelineGeometryShader::kQuadList}) {
+      CAPTURE(static_cast<u32>(type));
+      check(type, c, full, scaled);
+      check(type, c, w3, scaled);
+      check(type, c, rotated, false);
+      std::vector<Float4> different_w = full;
+      different_w[1] = GuestToClip(placement, 656.5f, 8.5f, 0.5f, 2.0f);
+      check(type, c, different_w, false);
+    }
+    check(PipelineGeometryShader::kSnappedTriangles, c, {full[0], full[1], full[2]}, scaled);
+    check(PipelineGeometryShader::kSnappedTriangles, c, {full[1], full[3], full[2]}, scaled);
+    check(PipelineGeometryShader::kSnappedTriangles, c, {rotated[0], rotated[1], rotated[2]},
+          false);
+  }
 }

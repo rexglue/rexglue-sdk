@@ -2034,7 +2034,8 @@ u32 DXBCShaderTranslator::GetDeclaredSystemConstantsSize() const {
   constexpr u32 kVectorSize = sizeof(u32) * 4;
   constexpr u32 kOptionalOffset = offsetof(SystemConstants, param_gen_window_offset);
   static_assert(kOptionalOffset % kVectorSize == 0);
-  static_assert(sizeof(SystemConstants) == kOptionalOffset + kVectorSize);
+  static_assert(offsetof(SystemConstants, snap_ndc_to_guest_scale) ==
+                kOptionalOffset + kVectorSize);
   return IsROVZpdCounterUsed() || options_.window_offset_in_edram_base
              ? kOptionalOffset + kVectorSize
              : kOptionalOffset;

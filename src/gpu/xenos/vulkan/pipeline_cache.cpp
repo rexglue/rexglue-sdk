@@ -804,7 +804,7 @@ draw_state::DrawClippingHost VulkanPipelineCache::GetDrawClippingHost() const {
 }
 
 bool VulkanPipelineCache::IsGuestPixelSnapEnabled() const {
-  return command_processor_.GetVulkanSettings().cover_whole_guest_pixels.Get() &&
+  return command_processor_.GetXenosSettings().cover_whole_guest_pixels.Get() &&
          (render_target_cache_.GetDrawResolutionScaleX() > 1 ||
           render_target_cache_.GetDrawResolutionScaleY() > 1);
 }

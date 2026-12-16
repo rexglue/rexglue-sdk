@@ -713,7 +713,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
       GeometryShaderKey pipeline_geometry_shader_key;
       pipeline_runtime_description.geometry_shader =
           GetGeometryShaderKey(
-              pipeline_description.geometry_shader,
+              pipeline_description.geometry_shader, pipeline_description.guest_pixel_snap != 0,
               DXBCShaderTranslator::Modification(pipeline_description.vertex_shader_modification),
               DXBCShaderTranslator::Modification(pipeline_description.pixel_shader_modification),
               pipeline_geometry_shader_key)
@@ -1525,9 +1525,17 @@ bool PipelineCache::GetCurrentStateDescription(
         break;
       case xenos::PrimitiveType::kRectangleList:
         description_out.geometry_shader = PipelineGeometryShader::kRectangleList;
+        description_out.guest_pixel_snap = static_cast<u32>(IsGuestPixelSnapEnabled());
         break;
       case xenos::PrimitiveType::kQuadList:
         description_out.geometry_shader = PipelineGeometryShader::kQuadList;
+        description_out.guest_pixel_snap = static_cast<u32>(IsGuestPixelSnapEnabled());
+        break;
+      case xenos::PrimitiveType::kTriangleList:
+      case xenos::PrimitiveType::kTriangleStrip:
+        description_out.geometry_shader = PipelineGeometryShader::kNone;
+        description_out.guest_pixel_snap = static_cast<u32>(
+            IsGuestPixelSnapEnabled() && primitive_processing_result.IsQuadSized());
         break;
       case xenos::PrimitiveType::kLineList:
       case xenos::PrimitiveType::kLineStrip:
@@ -1546,7 +1554,7 @@ bool PipelineCache::GetCurrentStateDescription(
   GeometryShaderKey geometry_shader_key;
   runtime_description_out.geometry_shader =
       GetGeometryShaderKey(
-          description_out.geometry_shader,
+          description_out.geometry_shader, description_out.guest_pixel_snap != 0,
           DXBCShaderTranslator::Modification(vertex_shader->GetModification()),
           DXBCShaderTranslator::Modification(pixel_shader ? pixel_shader->GetModification() : 0),
           geometry_shader_key)
@@ -1772,12 +1780,21 @@ bool PipelineCache::GetCurrentStateDescription(
   return true;
 }
 
+bool PipelineCache::IsGuestPixelSnapEnabled() const {
+  return command_processor_.GetXenosSettings().cover_whole_guest_pixels.Get() &&
+         (render_target_cache_.GetDrawResolutionScaleX() > 1 ||
+          render_target_cache_.GetDrawResolutionScaleY() > 1);
+}
+
 bool PipelineCache::GetGeometryShaderKey(
-    PipelineGeometryShader geometry_shader_type,
+    PipelineGeometryShader geometry_shader_type, bool guest_pixel_snap,
     DXBCShaderTranslator::Modification vertex_shader_modification,
     DXBCShaderTranslator::Modification pixel_shader_modification, GeometryShaderKey& key_out) {
   if (geometry_shader_type == PipelineGeometryShader::kNone) {
-    return false;
+    if (!guest_pixel_snap) {
+      return false;
+    }
+    geometry_shader_type = PipelineGeometryShader::kSnappedTriangles;
   }
   REX_ASSERT(vertex_shader_modification.vertex.interpolator_mask ==
              pixel_shader_modification.pixel.interpolator_mask);
@@ -1793,6 +1810,7 @@ bool PipelineCache::GetGeometryShaderKey(
   key.z_clip_distances = vertex_shader_modification.vertex.z_clip_distances;
   key.guard_band_clip_distances = vertex_shader_modification.vertex.guard_band_clip_distances;
   key.discard_band_cull_distances = vertex_shader_modification.vertex.discard_band_cull_distances;
+  key.guest_pixel_snap = static_cast<u32>(guest_pixel_snap);
   key_out = key;
   return true;
 }

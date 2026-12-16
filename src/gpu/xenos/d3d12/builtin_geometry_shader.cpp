@@ -24,6 +24,178 @@
 
 namespace rex::gpu::d3d12 {
 
+namespace {
+
+/** XY and ZW of a vector in both halves of another. */
+constexpr u32 kXYXY = 0b01000100;
+constexpr u32 kZWZW = 0b11101110;
+
+/**
+ * The vertices of a primitive in temporary registers, to be moved to guest pixel boundaries with
+ * the same operations in the same order as SPIRVGuestPixelSnap.
+ */
+class DXBCGuestPixelSnap {
+ public:
+  /**
+   * @param vertex_count 3, or 4 with the last one completing a rectangle.
+   * @param value_count Vectors of interpolators and clip distances of each vertex.
+   */
+  DXBCGuestPixelSnap(dxbc::Assembler& a, dxbc::Statistics& stat, u32 vertex_count, u32 value_count)
+      : a_(a), vertex_count_(vertex_count), value_count_(value_count) {
+    stat.temp_register_count =
+        std::max(kValues + vertex_count * value_count, stat.temp_register_count);
+  }
+
+  static u32 GetPositionRegister(u32 vertex) { return kPositions + vertex; }
+  u32 GetValueRegister(u32 vertex, u32 value) const {
+    return kValues + vertex * value_count_ + value;
+  }
+
+  /** @param value_masks The components of each of the values. */
+  void Snap(const std::vector<u32>& value_masks) {
+    using dxbc::Dest;
+    using dxbc::Src;
+    const u32 scale_vector = offsetof(Constants, snap_ndc_to_guest_scale) >> 4;
+    const u32 bias_vector = offsetof(Constants, snap_quantization) >> 4;
+    static_assert(offsetof(Constants, snap_ndc_to_guest_offset) ==
+                  offsetof(Constants, snap_ndc_to_guest_scale) + sizeof(f32) * 2);
+    static_assert(offsetof(Constants, snap_quantization) % (sizeof(f32) * 4) == 0);
+    static_assert(offsetof(Constants, snap_center_offset) ==
+                  offsetof(Constants, snap_quantization) + sizeof(f32));
+    const auto constants = [](u32 vector, u32 swizzle) {
+      return Src::CB(0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
+                     vector, swizzle);
+    };
+    const Src scale = constants(scale_vector, kXYXY);
+    const Src offset = constants(scale_vector, kZWZW);
+    const Src quantization = constants(bias_vector, Src::kXXXX);
+    const Src center_offset = constants(bias_vector, Src::kYYYY);
+
+    // The first pixel covered from an edge is the first with the center at or past it.
+    a_.OpAdd(Dest::R(kResult, 0b0100), center_offset, Src::LF(-0.5f));
+    for (u32 i = 0; i < vertex_count_; ++i) {
+      a_.OpDiv(Dest::R(kNDC + i, 0b0011), Src::R(kPositions + i, kXYXY),
+               Src::R(kPositions + i, Src::kWWWW));
+      a_.OpMul(Dest::R(kTemp0, 0b0011), Src::R(kNDC + i, kXYXY), scale);
+      a_.OpAdd(Dest::R(kTemp0, 0b0011), Src::R(kTemp0, kXYXY), offset);
+      // Positions are quantized without the half pixel offset.
+      a_.OpAdd(Dest::R(kTemp0, 0b0011), Src::R(kTemp0, kXYXY), -center_offset);
+      a_.OpMul(Dest::R(kTemp0, 0b0011), Src::R(kTemp0, kXYXY), quantization);
+      a_.OpRoundNE(Dest::R(kTemp0, 0b0011), Src::R(kTemp0, kXYXY));
+      a_.OpDiv(Dest::R(kGuest + i, 0b0011), Src::R(kTemp0, kXYXY), quantization);
+      a_.OpAdd(Dest::R(kTemp0, 0b0011), Src::R(kGuest + i, kXYXY), Src::R(kResult, Src::kZZZZ));
+      a_.OpRoundPI(Dest::R(kTemp0, 0b0011), Src::R(kTemp0, kXYXY));
+      a_.OpAdd(Dest::R(kTemp0, 0b0011), Src::R(kTemp0, kXYXY), -offset);
+      a_.OpDiv(Dest::R(kGuest + i, 0b1100), Src::R(kTemp0, kXYXY), scale);
+      a_.OpAdd(Dest::R(kNDC + i, 0b1100), Src::R(kGuest + i, kZWZW), -Src::R(kNDC + i, kXYXY));
+    }
+
+    // Whether two of vertices 0, 1 and 2 have an edge along X and one along Y in temp 1.
+    for (u32 i = 0; i < 3; ++i) {
+      a_.OpEq(Dest::R(kTemp0, 0b0011), Src::R(kGuest + (i ? i - 1 : 0), kXYXY),
+              Src::R(kGuest + (i ? 2 : 1), kXYXY));
+      a_.OpNot(Dest::R(kTemp0, 0b1100), Src::R(kTemp0, kXYXY));
+      a_.OpAnd(Dest::R(i ? kTemp0 : kTemp1, 0b0011), Src::R(kTemp0, 0b0001), Src::R(kTemp0, kZWZW));
+      if (i) {
+        a_.OpOr(Dest::R(kTemp1, 0b0011), Src::R(kTemp1, kXYXY), Src::R(kTemp0, kXYXY));
+      }
+    }
+    // Values change linearly in the NDC at an equal W, at the gradient from the edges 01 and 02.
+    a_.OpAdd(Dest::R(kEdges, 0b0011), Src::R(kNDC + 1, kXYXY), -Src::R(kNDC, kXYXY));
+    a_.OpAdd(Dest::R(kEdges, 0b1100), Src::R(kNDC + 2, kXYXY), -Src::R(kNDC, kXYXY));
+    a_.OpMul(Dest::R(kTemp0, 0b0001), Src::R(kEdges, Src::kXXXX), Src::R(kEdges, Src::kWWWW));
+    a_.OpMul(Dest::R(kTemp0, 0b0010), Src::R(kEdges, Src::kZZZZ), Src::R(kEdges, Src::kYYYY));
+    a_.OpAdd(Dest::R(kResult, 0b0001), Src::R(kTemp0, Src::kXXXX), -Src::R(kTemp0, Src::kYYYY));
+
+    const auto require = [&](u32 temp_component) {
+      a_.OpAnd(Dest::R(kResult, 0b0010), Src::R(kResult, Src::kYYYY),
+               Src::R(kTemp0).Select(temp_component));
+    };
+    a_.OpAnd(Dest::R(kResult, 0b0010), Src::R(kTemp1, Src::kXXXX), Src::R(kTemp1, Src::kYYYY));
+    a_.OpNE(Dest::R(kTemp0, 0b0001), constants(scale_vector, Src::kXXXX), Src::LF(0.0f));
+    require(0);
+    a_.OpLT(Dest::R(kTemp0, 0b0001), Src::LF(0.0f), Src::R(kResult, Src::kXXXX).Abs());
+    require(0);
+    for (u32 i = 1; i < vertex_count_; ++i) {
+      a_.OpEq(Dest::R(kTemp0, 0b0001), Src::R(kPositions + i, Src::kWWWW),
+              Src::R(kPositions, Src::kWWWW));
+      require(0);
+    }
+    a_.OpLT(Dest::R(kTemp0, 0b0001), Src::LF(0.0f), Src::R(kPositions, Src::kWWWW));
+    require(0);
+    if (vertex_count_ > 3) {
+      // Vertex 3 shares X with one of vertices 1 and 2, and Y with the other.
+      a_.OpEq(Dest::R(kTemp0, 0b0011), Src::R(kGuest + 3, kXYXY), Src::R(kGuest + 1, kXYXY));
+      a_.OpEq(Dest::R(kTemp0, 0b1100), Src::R(kGuest + 3, kXYXY), Src::R(kGuest + 2, kXYXY));
+      a_.OpAnd(Dest::R(kTemp0, 0b0011), Src::R(kTemp0, 0b1000), Src::R(kTemp0, 0b0111));
+      a_.OpOr(Dest::R(kTemp0, 0b0001), Src::R(kTemp0, Src::kXXXX), Src::R(kTemp0, Src::kYYYY));
+      require(0);
+    }
+
+    a_.OpIf(true, Src::R(kResult, Src::kYYYY));
+    for (u32 i = 0; i < value_count_; ++i) {
+      SnapValue(value_masks[i], [&](u32 vertex) { return GetValueRegister(vertex, i); });
+    }
+    SnapValue(0b0100, [](u32 vertex) { return GetPositionRegister(vertex); });
+    for (u32 i = 0; i < vertex_count_; ++i) {
+      a_.OpMul(Dest::R(kPositions + i, 0b0011), Src::R(kGuest + i, kZWZW),
+               Src::R(kPositions + i, Src::kWWWW));
+    }
+    a_.OpEndIf();
+  }
+
+ private:
+  using Constants = DXBCShaderTranslator::SystemConstants;
+
+  /** Extrapolates a value along the plane of it at vertices 0, 1 and 2. */
+  template <typename GetRegister>
+  void SnapValue(u32 mask, const GetRegister& get_register) {
+    using dxbc::Dest;
+    using dxbc::Src;
+    const Src determinant = Src::R(kResult, Src::kXXXX);
+    a_.OpAdd(Dest::R(kTemp0, mask), Src::R(get_register(1)), -Src::R(get_register(0)));
+    a_.OpAdd(Dest::R(kTemp1, mask), Src::R(get_register(2)), -Src::R(get_register(0)));
+    // The gradients along the NDC X and Y in temps 2 and 3.
+    a_.OpMul(Dest::R(kTemp2, mask), Src::R(kTemp0), Src::R(kEdges, Src::kWWWW));
+    a_.OpMul(Dest::R(kTemp3, mask), Src::R(kTemp1), Src::R(kEdges, Src::kYYYY));
+    a_.OpAdd(Dest::R(kTemp2, mask), Src::R(kTemp2), -Src::R(kTemp3));
+    a_.OpDiv(Dest::R(kTemp2, mask), Src::R(kTemp2), determinant);
+    a_.OpMul(Dest::R(kTemp3, mask), Src::R(kTemp1), Src::R(kEdges, Src::kXXXX));
+    a_.OpMul(Dest::R(kTemp1, mask), Src::R(kTemp0), Src::R(kEdges, Src::kZZZZ));
+    a_.OpAdd(Dest::R(kTemp3, mask), Src::R(kTemp3), -Src::R(kTemp1));
+    a_.OpDiv(Dest::R(kTemp3, mask), Src::R(kTemp3), determinant);
+    for (u32 i = 0; i < vertex_count_; ++i) {
+      const u32 value = get_register(i);
+      a_.OpMul(Dest::R(kTemp0, mask), Src::R(kTemp2), Src::R(kNDC + i, Src::kZZZZ));
+      a_.OpAdd(Dest::R(value, mask), Src::R(value), Src::R(kTemp0));
+      a_.OpMul(Dest::R(kTemp0, mask), Src::R(kTemp3), Src::R(kNDC + i, Src::kWWWW));
+      a_.OpAdd(Dest::R(value, mask), Src::R(value), Src::R(kTemp0));
+    }
+  }
+
+  // r0 is for the caller.
+  static constexpr u32 kPositions = 1;
+  /** The NDC in XY, its change in ZW. */
+  static constexpr u32 kNDC = 5;
+  /** The quantized guest position in XY, the snapped NDC in ZW. */
+  static constexpr u32 kGuest = 9;
+  /** The NDC from vertex 0 to 1 in XY, to 2 in ZW. */
+  static constexpr u32 kEdges = 13;
+  /** The determinant in X, whether to snap in Y. */
+  static constexpr u32 kResult = 14;
+  static constexpr u32 kTemp0 = 15;
+  static constexpr u32 kTemp1 = 16;
+  static constexpr u32 kTemp2 = 17;
+  static constexpr u32 kTemp3 = 18;
+  static constexpr u32 kValues = 19;
+
+  dxbc::Assembler& a_;
+  u32 vertex_count_;
+  u32 value_count_;
+};
+
+}  // namespace
+
 std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
   std::vector<u32> shader_out;
   // User clip planes in clip mode, the first clip distances.
@@ -64,7 +236,7 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
   u32 system_cbuffer_size_vector_aligned_bytes = 0;
 
   if (key.type == PipelineGeometryShader::kPointList ||
-      key.type == PipelineGeometryShader::kLineList) {
+      key.type == PipelineGeometryShader::kLineList || key.guest_pixel_snap) {
     name_ptr = static_cast<u32>((shader_out.size() - rdef_position_dwords) * sizeof(u32));
     u32 rdef_name_ptr_float2 = name_ptr;
     name_ptr += dxbc::AppendAlignedString(shader_out, "float2");
@@ -167,6 +339,12 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
             system_cbuffer_size_vector_aligned_bytes,
             static_cast<u32>(offsetof(DXBCShaderTranslator::SystemConstants, user_clip_planes) +
                              sizeof(f32) * 4 * 6));
+      }
+      if (key.guest_pixel_snap) {
+        system_cbuffer_size_vector_aligned_bytes = std::max(
+            system_cbuffer_size_vector_aligned_bytes,
+            static_cast<u32>(offsetof(DXBCShaderTranslator::SystemConstants, snap_center_offset) +
+                             sizeof(f32)));
       }
       system_cbuffer_size_vector_aligned_bytes = rex::RoundUpPow2(
           system_cbuffer_size_vector_aligned_bytes, static_cast<u32>(sizeof(u32) * 4));
@@ -489,6 +667,12 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
       output_primitive_topology = dxbc::PrimitiveTopology::kTriangleStrip;
       max_output_vertex_count = 4;
       break;
+    case PipelineGeometryShader::kSnappedTriangles:
+      input_primitive = dxbc::Primitive::kTriangle;
+      input_primitive_vertex_count = 3;
+      output_primitive_topology = dxbc::PrimitiveTopology::kTriangleStrip;
+      max_output_vertex_count = 3;
+      break;
     case PipelineGeometryShader::kLineList:
       input_primitive = dxbc::Primitive::kLine;
       input_primitive_vertex_count = 2;
@@ -586,6 +770,50 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
       a.OpRetC(true, dxbc::Src::R(0, dxbc::Src::kXXXX));
     }
   }
+
+  const u32 clip_distance_vector_count = (input_clip_distance_count + 3) / 4;
+  std::vector<u32> snapped_value_masks(key.interpolator_count, 0b1111);
+  for (u32 i = 0; i < input_clip_distance_count; i += 4) {
+    snapped_value_masks.push_back(
+        (UINT32_C(1) << std::min(input_clip_distance_count - i, UINT32_C(4))) - 1);
+  }
+  // The register of each value of a vertex, interpolators and then clip distances.
+  const auto get_value_input_register = [&](u32 value) {
+    return value < key.interpolator_count
+               ? input_register_interpolators + value
+               : input_register_clip_and_cull_distances + (value - key.interpolator_count);
+  };
+  const auto load_snapped_vertex = [&](const DXBCGuestPixelSnap& snap, u32 vertex,
+                                       const dxbc::Index& input_vertex) {
+    a.OpMov(dxbc::Dest::R(DXBCGuestPixelSnap::GetPositionRegister(vertex)),
+            dxbc::Src::V2D(input_vertex, input_register_position));
+    for (u32 i = 0; i < snapped_value_masks.size(); ++i) {
+      a.OpMov(dxbc::Dest::R(snap.GetValueRegister(vertex, i), snapped_value_masks[i]),
+              dxbc::Src::V2D(input_vertex, get_value_input_register(i)));
+    }
+  };
+  // Snaps and emits the strip of the vertices loaded.
+  const auto emit_snapped_strip = [&](DXBCGuestPixelSnap& snap, u32 vertex_count) {
+    snap.Snap(snapped_value_masks);
+    for (u32 i = 0; i < vertex_count; ++i) {
+      for (u32 j = 0; j < key.interpolator_count; ++j) {
+        a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
+                dxbc::Src::R(snap.GetValueRegister(i, j)));
+      }
+      if (key.has_point_coordinates) {
+        a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
+      }
+      a.OpMov(dxbc::Dest::O(output_register_position),
+              dxbc::Src::R(DXBCGuestPixelSnap::GetPositionRegister(i)));
+      for (u32 j = 0; j < clip_distance_vector_count; ++j) {
+        a.OpMov(dxbc::Dest::O(output_register_clip_distances + j,
+                              snapped_value_masks[key.interpolator_count + j]),
+                dxbc::Src::R(snap.GetValueRegister(i, key.interpolator_count + j)));
+      }
+      a.OpEmitStream(stream);
+    }
+    a.OpCutStream(stream);
+  };
 
   switch (key.type) {
     case PipelineGeometryShader::kPointList: {
@@ -798,6 +1026,27 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
       }
       a.OpEndIf();
 
+      if (key.guest_pixel_snap) {
+        DXBCGuestPixelSnap snap(a, stat, 4, static_cast<u32>(snapped_value_masks.size()));
+        for (u32 i = 0; i < 3; ++i) {
+          load_snapped_vertex(snap, i, dxbc::Index(0, i));
+        }
+        const auto construct_fourth_value = [&](u32 mask, u32 value_0, u32 value_1, u32 value_2,
+                                                u32 value_3) {
+          a.OpAdd(dxbc::Dest::R(value_3, mask), -dxbc::Src::R(value_0), dxbc::Src::R(value_1));
+          a.OpAdd(dxbc::Dest::R(value_3, mask), dxbc::Src::R(value_3), dxbc::Src::R(value_2));
+        };
+        construct_fourth_value(0b1111, snap.GetPositionRegister(0), snap.GetPositionRegister(1),
+                               snap.GetPositionRegister(2), snap.GetPositionRegister(3));
+        for (u32 i = 0; i < snapped_value_masks.size(); ++i) {
+          construct_fourth_value(snapped_value_masks[i], snap.GetValueRegister(0, i),
+                                 snap.GetValueRegister(1, i), snap.GetValueRegister(2, i),
+                                 snap.GetValueRegister(3, i));
+        }
+        emit_snapped_strip(snap, 4);
+        break;
+      }
+
       for (u32 i = 0; i < 3; ++i) {
         dxbc::Index input_vertex_index(0, i);
         for (u32 j = 0; j < key.interpolator_count; ++j) {
@@ -854,6 +1103,14 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
     } break;
 
     case PipelineGeometryShader::kQuadList: {
+      if (key.guest_pixel_snap) {
+        DXBCGuestPixelSnap snap(a, stat, 4, static_cast<u32>(snapped_value_masks.size()));
+        for (u32 i = 0; i < 4; ++i) {
+          load_snapped_vertex(snap, i, dxbc::Index(i ^ (i >> 1)));
+        }
+        emit_snapped_strip(snap, 4);
+        break;
+      }
       // Triangle strip order is 0, 1, 3, 2 like GL_QUAD_STRIP.
       for (u32 i = 0; i < 4; ++i) {
         u32 input_vertex_index = i ^ (i >> 1);
@@ -876,6 +1133,14 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
         a.OpEmitStream(stream);
       }
       a.OpCutStream(stream);
+    } break;
+
+    case PipelineGeometryShader::kSnappedTriangles: {
+      DXBCGuestPixelSnap snap(a, stat, 3, static_cast<u32>(snapped_value_masks.size()));
+      for (u32 i = 0; i < 3; ++i) {
+        load_snapped_vertex(snap, i, dxbc::Index(i));
+      }
+      emit_snapped_strip(snap, 3);
     } break;
 
     case PipelineGeometryShader::kLineList: {

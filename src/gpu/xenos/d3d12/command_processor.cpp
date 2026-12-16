@@ -31,6 +31,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/guest_pixel_snap.h"
 #include "gpu/xenos/host_render_target_unorm.h"
 #include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
 #include "gpu/xenos/pipeline/texture/resolve_downscale.h"
@@ -2610,10 +2611,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   UpdateFixedFunctionState(viewport_info, scissor, primitive_polygonal, normalized_depth_control,
                            normalized_color_mask, bound_depth_and_color_render_target_bits);
 
-  UpdateSystemConstantValues(
-      memexport_used, primitive_polygonal, primitive_processing_result.line_loop_closing_index,
-      primitive_processing_result.host_shader_index_endian, viewport_info, used_texture_mask,
-      normalized_depth_control, normalized_color_mask, window_offset_tiles);
+  UpdateSystemConstantValues(memexport_used, primitive_polygonal, primitive_processing_result,
+                             viewport_info, used_texture_mask, normalized_depth_control,
+                             normalized_color_mask, window_offset_tiles);
 
   if (!UpdateBindings(vertex_shader, pixel_shader, root_signature, memexport_used)) {
     return false;
@@ -4338,10 +4338,11 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
 }
 
 void D3D12CommandProcessor::UpdateSystemConstantValues(
-    bool shared_memory_is_uav, bool primitive_polygonal, u32 line_loop_closing_index,
-    xenos::Endian index_endian, const draw_state::HostViewport& viewport_info,
-    u32 used_texture_mask, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    u32 normalized_color_mask, i32 window_offset_tiles) {
+    bool shared_memory_is_uav, bool primitive_polygonal,
+    const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
+    const draw_state::HostViewport& viewport_info, u32 used_texture_mask,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
+    i32 window_offset_tiles) {
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = *register_file_;
@@ -4467,11 +4468,13 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
   system_constants_.tessellation_factor_range_max = tessellation_factor_range.max;
 
   // The line loop closing index is 0 when drawing other primitives or using an index buffer.
-  dirty |= system_constants_.line_loop_closing_index != line_loop_closing_index;
-  system_constants_.line_loop_closing_index = line_loop_closing_index;
+  dirty |= system_constants_.line_loop_closing_index !=
+           primitive_processing_result.line_loop_closing_index;
+  system_constants_.line_loop_closing_index = primitive_processing_result.line_loop_closing_index;
 
-  dirty |= system_constants_.vertex_index_endian != index_endian;
-  system_constants_.vertex_index_endian = index_endian;
+  dirty |=
+      system_constants_.vertex_index_endian != primitive_processing_result.host_shader_index_endian;
+  system_constants_.vertex_index_endian = primitive_processing_result.host_shader_index_endian;
 
   dirty |= system_constants_.vertex_index_offset != vgt_indx_offset;
   system_constants_.vertex_index_offset = vgt_indx_offset;
@@ -4567,6 +4570,27 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
     system_constants_.point_screen_diameter_to_ndc_radius[1] =
         point_screen_diameter_to_ndc_radius_y;
   }
+
+  // Guest pixel mapping for moving the edges of rectangles and single quads to guest pixels.
+  GuestPixelSnapConstants snap_constants = {};
+  if ((vgt_draw_initiator.prim_type == xenos::PrimitiveType::kRectangleList ||
+       primitive_processing_result.IsQuadSized()) &&
+      pipeline_cache_->IsGuestPixelSnapEnabled()) {
+    snap_constants = GetGuestPixelSnapConstants(viewport_info.xy_offset, viewport_info.xy_extent,
+                                                draw_resolution_scale_x, draw_resolution_scale_y,
+                                                regs.Get<xenos::reg::PA_SU_VTX_CNTL>(),
+                                                GetXenosSettings().half_pixel_offset.Get());
+  }
+  for (u32 i = 0; i < 2; ++i) {
+    dirty |= system_constants_.snap_ndc_to_guest_scale[i] != snap_constants.ndc_to_guest_scale[i];
+    dirty |= system_constants_.snap_ndc_to_guest_offset[i] != snap_constants.ndc_to_guest_offset[i];
+    system_constants_.snap_ndc_to_guest_scale[i] = snap_constants.ndc_to_guest_scale[i];
+    system_constants_.snap_ndc_to_guest_offset[i] = snap_constants.ndc_to_guest_offset[i];
+  }
+  dirty |= system_constants_.snap_quantization != snap_constants.quantization;
+  dirty |= system_constants_.snap_center_offset != snap_constants.center_offset;
+  system_constants_.snap_quantization = snap_constants.quantization;
+  system_constants_.snap_center_offset = snap_constants.center_offset;
 
   u32 textures_resolution_scaled = 0;
   u32 textures_remaining = used_texture_mask;

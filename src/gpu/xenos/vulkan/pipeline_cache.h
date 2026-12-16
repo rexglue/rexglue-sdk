@@ -103,7 +103,7 @@ class VulkanPipelineCache {
   draw_state::DrawClippingHost GetDrawClippingHost() const;
   /**
    * Whether screen-aligned primitives are moved to guest pixel boundaries, with
-   * gpu.vulkan.cover_whole_guest_pixels and draw resolution scaling.
+   * gpu.xenos.cover_whole_guest_pixels and draw resolution scaling.
    */
   bool IsGuestPixelSnapEnabled() const;
   /**

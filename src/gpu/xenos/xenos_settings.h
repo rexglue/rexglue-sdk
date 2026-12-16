@@ -322,6 +322,11 @@ class XenosSettings : public SettingOwner {
               "that the scaled layout does not fit, such as packed-block ones, from the center "
               "sample of each resolved pixel, instead of loading them scaled or from memory the "
               "resolve did not write. Vulkan only");
+  REX_SETTING(bool, cover_whole_guest_pixels, false,
+              "With draw resolution scaling, move the edges of screen-aligned rectangle lists "
+              "and, with geometry shaders, of draws of a single quad, such as full-screen passes, "
+              "to guest pixel boundaries so they cover whole guest pixels, and skip the half pixel "
+              "offset fill of resolves");
   REX_SETTING(bool, resolution_scale_wide_lines, false,
               "With draw resolution scaling, draw lines one guest pixel wide, as quads from a "
               "geometry shader, instead of one host pixel wide. Needs geometry shaders",

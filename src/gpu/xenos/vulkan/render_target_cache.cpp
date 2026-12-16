@@ -1250,11 +1250,10 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
   bool draw_resolution_scaled = IsDrawResolutionScaled();
 
   draw_state::ResolveRequest resolve_info;
-  if (!draw_state::GetResolveInfo(
-          GetXenosSettings(), GetRegisterFile(), memory, GetDrawResolutionScaleX(),
-          GetDrawResolutionScaleY(), IsFixedRG16TruncatedToMinus1To1(),
-          IsFixedRGBA16TruncatedToMinus1To1(), resolve_info,
-          command_processor_.GetVulkanSettings().cover_whole_guest_pixels.Get())) {
+  if (!draw_state::GetResolveInfo(GetXenosSettings(), GetRegisterFile(), memory,
+                                  GetDrawResolutionScaleX(), GetDrawResolutionScaleY(),
+                                  IsFixedRG16TruncatedToMinus1To1(),
+                                  IsFixedRGBA16TruncatedToMinus1To1(), resolve_info)) {
     return false;
   }
 
@@ -1280,10 +1279,9 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
       copy_native =
           IsResolveSourceNativeOnly(dump_base, dump_row_length_used, dump_rows, dump_pitch);
       if (copy_native &&
-          !draw_state::GetResolveInfo(
-              GetXenosSettings(), GetRegisterFile(), memory, 1, 1,
-              IsFixedRG16TruncatedToMinus1To1(), IsFixedRGBA16TruncatedToMinus1To1(), resolve_info,
-              command_processor_.GetVulkanSettings().cover_whole_guest_pixels.Get())) {
+          !draw_state::GetResolveInfo(GetXenosSettings(), GetRegisterFile(), memory, 1, 1,
+                                      IsFixedRG16TruncatedToMinus1To1(),
+                                      IsFixedRGBA16TruncatedToMinus1To1(), resolve_info)) {
         return false;
       }
     }

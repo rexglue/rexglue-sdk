@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <functional>
 #include <span>
@@ -217,7 +218,7 @@ REX_TEST_CASE("DXBC declares the window offset in the EDRAM bases only when conf
   CHECK(param_gen_window_offset.named);
   CHECK(param_gen_window_offset.vectors == param_gen.vectors + 1);
   CHECK(param_gen_window_offset.vectors ==
-        (sizeof(rex::gpu::DXBCShaderTranslator::SystemConstants) + 15) / 16);
+        offsetof(rex::gpu::DXBCShaderTranslator::SystemConstants, snap_ndc_to_guest_scale) / 16);
   // X and Y at once.
   CHECK(param_gen_window_offset.additions == param_gen.additions + 1);
 

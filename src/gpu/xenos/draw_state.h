@@ -1427,15 +1427,12 @@ inline u32 GetResolveCopyDestSliceHeight(xenos::reg::RB_COPY_DEST_INFO rb_copy_d
  * @param fixed_rg16_truncated_to_minus_1_to_1 True when 16_16 is emulated as snorm in -1...1.
  * @param fixed_rgba16_truncated_to_minus_1_to_1 True when 16_16_16_16 is emulated as snorm.
  * @param info_out Receives the resolve info.
- * @param whole_guest_pixels_covered True when screen-aligned draws cover whole guest pixels at
- *        resolution scale, which skips the fill of the half pixel offset gap.
  */
 REX_GPU_XENOS_API bool GetResolveInfo(const XenosSettings& settings,
                                       const xenos::RegisterFile& regs, IPhysicalMemory& memory,
                                       u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
                                       bool fixed_rg16_truncated_to_minus_1_to_1,
                                       bool fixed_rgba16_truncated_to_minus_1_to_1,
-                                      ResolveRequest& info_out,
-                                      bool whole_guest_pixels_covered = false);
+                                      ResolveRequest& info_out);
 
 }  // namespace rex::gpu::draw_state
