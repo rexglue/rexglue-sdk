@@ -31,6 +31,7 @@
 #include <rex/xenos/format.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/state.h>
+#include <rex/xenos/texture.h>
 
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/xenos_settings.h"
@@ -1509,6 +1510,39 @@ REX_TEST_CASE("A null copy command resolves only its clear", "[gpu][draw_state]"
   const rex::gpu::draw_state::ResolveRequest info =
       Resolve(rex::xenos::TextureFormat::k_8_8_8_8, 0, kCopyDestBase, copy_control);
   CHECK(info.rb_copy_control.color_clear_enable == 1);
+  CHECK(info.copy_dest_extent_length == 0);
+}
+
+REX_TEST_CASE("A comparing copy command addresses the destination in blocks", "[gpu][draw_state]") {
+  using rex::xenos::TextureFormat;
+  reg::RB_COPY_CONTROL copy_control{};
+  copy_control.copy_command = rex::xenos::CopyCommand::kConstantOne;
+  for (rex::u32 scale = 1; scale <= 2; ++scale) {
+    const rex::gpu::draw_state::ResolveRequest info =
+        Resolve(TextureFormat::k_DXT3A_AS_1_1_1_1, 160, kCopyDestBase, copy_control, scale);
+    // 8 bytes for each 4x4 pixels, 32x32 blocks to a period.
+    CHECK(info.copy_dest_base ==
+          kCopyDestBase + rex::u32(rex::xenos::GetTiledOffset2D(32, 0, 1024, 3)));
+    CHECK(info.copy_dest_coordinate_info.offset_x_div_8 == 4);
+    CHECK(info.copy_dest_coordinate_info.offset_y_div_8 == 0);
+    CHECK(info.copy_dest_extent_length != 0);
+    CHECK(info.GetCopyDestPixelSizeLog2() == 3);
+    rex::gpu::draw_state::ResolveCopyShaderConstants constants;
+    rex::u32 group_count_x, group_count_y;
+    CHECK(info.GetCopyShader(scale, scale, constants, group_count_x, group_count_y) ==
+          rex::gpu::draw_state::ResolveCopyShaderIndex::kCompare);
+    CHECK(group_count_x == 1);
+    CHECK(group_count_y == 4);
+  }
+}
+
+REX_TEST_CASE("A comparing copy to an unsupported destination still clears", "[gpu][draw_state]") {
+  reg::RB_COPY_CONTROL copy_control{};
+  copy_control.copy_command = rex::xenos::CopyCommand::kConstantOne;
+  copy_control.color_clear_enable = 1;
+  const rex::gpu::draw_state::ResolveRequest info =
+      Resolve(rex::xenos::TextureFormat::k_8_8_8_8, 0, kCopyDestBase, copy_control);
+  CHECK(info.IsClearingColor());
   CHECK(info.copy_dest_extent_length == 0);
 }
 

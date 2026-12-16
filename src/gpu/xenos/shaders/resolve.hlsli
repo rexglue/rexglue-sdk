@@ -11,6 +11,11 @@
 
 #include "hlsl_glsl.hlsli"
 
+// Whether EDRAM has a draw resolution scale, 0 or 1 like that of the destination.
+#ifndef XE_RESOLVE_EDRAM_SCALED
+#define XE_RESOLVE_EDRAM_SCALED XE_RESOLVE_SCALED
+#endif
+
 // draw_state::ResolveCopyShaderConstants, without dest_base when XE_RESOLVE_SCALED is 1.
 #ifdef XESL_LANGUAGE_GLSL
 layout(push_constant) uniform ResolveConstants {
@@ -23,6 +28,11 @@ cbuffer ResolveConstants : register(b0) {
   uint xe_resolve_dest_coordinate_info;
 #if !XE_RESOLVE_SCALED
   uint xe_resolve_dest_base;
+#endif
+#ifdef XE_RESOLVE_COMPARE
+  uint xe_resolve_compare_functions;
+  uint xe_resolve_compare_references;
+  uint xe_resolve_compare_mask;
 #endif
 };
 
@@ -43,7 +53,7 @@ bool XeEdramFixed16S5_10() { return (xe_resolve_edram_info & (1u << 31u)) != 0u;
 
 // draw_state::ResolveCoordinates.
 uint2 XeResolveScale() {
-#if XE_RESOLVE_SCALED
+#if XE_RESOLVE_EDRAM_SCALED
   return uint2(xe_resolve_coordinate_info >> 16u, xe_resolve_coordinate_info >> 19u) & 7u;
 #else
   return uint2(1u, 1u);

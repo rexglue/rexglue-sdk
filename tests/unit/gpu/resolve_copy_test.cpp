@@ -34,6 +34,7 @@
 namespace {
 
 namespace shaders {
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_compare_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_downscale_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_1x2xmsaa_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_1x2xmsaa_scaled_cs.h"
@@ -285,6 +286,77 @@ REX_TEST_CASE("Fast resolve copies take the selected sample of every pixel",
                 }) == 0);
         }
       }
+    }
+  }
+}
+
+REX_TEST_CASE("Comparing resolve copies write a bit for each component of a guest pixel",
+              "[gpu][resolve][dxbc][warp]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  // Less, less or equal, equal and greater or equal. Only green ignores the low bits.
+  constexpr u32 kFunctions = 0x6231;
+  constexpr u32 kReferences = 0x80604020;
+  constexpr u32 kMask = 0xFFFFF0FF;
+  constexpr u32 kDestOffsetX4x4 = kDestOffsetX / 4, kDestOffsetY4x4 = kDestOffsetY / 4;
+  for (Scale scale : kScales) {
+    const std::vector<u32> edram = MakeEDRAM(scale);
+    for (xenos::MSAASamples msaa :
+         {xenos::MSAASamples::k1X, xenos::MSAASamples::k2X, xenos::MSAASamples::k4X}) {
+      const u32 sample = static_cast<u32>(msaa);
+      Copy copy;
+      copy.scale = scale;
+      copy.msaa = msaa;
+      draw_state::ResolveCopyShaderConstants constants = {};
+      constants.dest_relative.edram_info.pitch_tiles = PitchTiles(copy);
+      constants.dest_relative.edram_info.msaa_samples = msaa;
+      constants.dest_relative.edram_info.base_tiles = kEDRAMBaseTiles;
+      constants.dest_relative.coordinate_info.edram_offset_x_div_8 = kEDRAMOffsetX / 8;
+      constants.dest_relative.coordinate_info.width_div_8 = kWidth / 8;
+      constants.dest_relative.coordinate_info.draw_resolution_scale_x = scale.x;
+      constants.dest_relative.coordinate_info.draw_resolution_scale_y = scale.y;
+      constants.dest_relative.dest_info.copy_dest_endian = xenos::Endian128::k8in16;
+      constants.dest_relative.dest_coordinate_info.pitch_aligned_div_32 = kDestPitch / 32;
+      constants.dest_relative.dest_coordinate_info.offset_x_div_8 = kDestOffsetX / 8;
+      constants.dest_relative.dest_coordinate_info.offset_y_div_8 = kDestOffsetY / 8;
+      constants.dest_relative.dest_coordinate_info.copy_sample_select =
+          static_cast<xenos::CopySampleSelect>(sample);
+      constants.dest_base = kDestBase;
+      constants.compare_functions = kFunctions;
+      constants.compare_references = kReferences;
+      constants.compare_mask = kMask;
+      WARPDispatch dispatch;
+      dispatch.groups = {(kWidth + 127) / 128, kHeight / 8, 1};
+      dispatch.b0_constants.resize(sizeof(constants) / sizeof(u32));
+      std::memcpy(dispatch.b0_constants.data(), &constants, sizeof(constants));
+      dispatch.source = edram;
+      dispatch.buffer.assign((kDestBase + kDestPitch * 32 * 8) / sizeof(u32), kUnwritten);
+      std::vector<u32> expected = dispatch.buffer;
+      for (u32 y = 0; y < kHeight; ++y) {
+        for (u32 x = 0; x < kWidth; ++x) {
+          const u32 color = edram[SampleDword(copy, x * scale.x + scale.x / 2,
+                                              y * scale.y + scale.y / 2, sample)];
+          const std::array<u32, 4> c = {color & 0xFF, color >> 8 & 0xF0, color >> 16 & 0xFF,
+                                        color >> 24};
+          const u32 bits = static_cast<u32>(0x20 < c[0]) | static_cast<u32>(0x40 <= c[1]) << 1 |
+                           static_cast<u32>(0x60 == c[2]) << 2 |
+                           static_cast<u32>(0x80 >= c[3]) << 3;
+          const u32 block =
+              kDestBase + static_cast<u32>(xenos::GetTiledOffset2D(
+                              static_cast<i32>(x / 4 + kDestOffsetX4x4),
+                              static_cast<i32>(y / 4 + kDestOffsetY4x4), kDestPitch, 3));
+          // Rows of 16 bits with swapped bytes.
+          auto* row = reinterpret_cast<u8*>(expected.data()) + block + y % 4 * 2;
+          u8& byte = row[x % 4 < 2 ? 1 : 0];
+          const u32 shift = x % 2 * 4;
+          byte = static_cast<u8>((byte & ~(0xFu << shift)) | bits << shift);
+        }
+      }
+      device.Dispatch(Bytes(shaders::kResolveCompareCS), dispatch);
+      INFO("scale " << scale.x << "x" << scale.y << " msaa " << static_cast<u32>(msaa));
+      CHECK(dispatch.buffer == expected);
     }
   }
 }

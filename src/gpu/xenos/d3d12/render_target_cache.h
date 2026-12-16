@@ -211,8 +211,9 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
       kResolveCopyShaders[static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount)];
   ID3D12PipelineState*
       resolve_copy_pipelines_[static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount)] = {};
-  /** The unscaled copies of resolves at 1x with resolution scaling. */
+  /** For the copies to unscaled memory with resolution scaling. */
   ID3D12RootSignature* resolve_copy_native_root_signature_ = nullptr;
+  /** The copies of resolves at 1x, only when IsDrawScaleNativePossible. */
   ID3D12PipelineState* resolve_copy_native_pipelines_[static_cast<size_t>(
       draw_state::ResolveCopyShaderIndex::kCount)] = {};
 

@@ -1260,6 +1260,12 @@ enum class ResolveCopyShaderIndex : u8 {
   kFull64bpp,
   kFull128bpp,
 
+  /**
+   * xenos::CopyCommand::kConstantOne to k_DXT3A_AS_1_1_1_1. Writes unscaled memory from EDRAM of
+   * any scale, the pixels are too small for the scaled layout.
+   */
+  kCompare,
+
   kCount,
   kUnknown = kCount,
 };
@@ -1271,6 +1277,11 @@ struct REX_GPU_XENOS_API ResolveCopyShaderTraits {
   /** Log2 of the pixel count in a thread group along X and Y, 64 threads per group preferred. */
   u32 group_size_x_log2, group_size_y_log2;
 };
+
+/** Whether the shader writes unscaled memory even with resolution scaling. */
+constexpr bool IsResolveCopyDestUnscaled(ResolveCopyShaderIndex shader) {
+  return shader == ResolveCopyShaderIndex::kCompare;
+}
 
 REX_GPU_XENOS_API extern const ResolveCopyShaderTraits
     kResolveCopyShaderInfo[static_cast<size_t>(ResolveCopyShaderIndex::kCount)];
@@ -1285,6 +1296,10 @@ struct REX_GPU_XENOS_API ResolveCopyShaderConstants {
   };
   DestRelative dest_relative;
   u32 dest_base;
+  /** Only for ResolveCopyShaderIndex::kCompare. */
+  u32 compare_functions;
+  u32 compare_references;
+  u32 compare_mask;
 };
 
 struct REX_GPU_XENOS_API ResolveClearShaderConstants {
@@ -1333,6 +1348,11 @@ struct REX_GPU_XENOS_API ResolveRequest {
   u32 copy_dest_extent_start;
   u32 copy_dest_extent_length;
 
+  /** Of xenos::CopyCommand::kConstantOne, with a CompareFunction in each 4 bits of the first. */
+  u32 rb_copy_func;
+  u32 rb_copy_ref;
+  u32 rb_copy_mask;
+
   /** The clear shaders always write to a uint4 view of EDRAM. */
   u32 rb_depth_clear;
   u32 rb_color_clear;
@@ -1347,6 +1367,10 @@ struct REX_GPU_XENOS_API ResolveRequest {
   bool fixed16_s5_10 = false;
   /** Whether copies that CanAverageResolveAsIntegers set ResolveCoordinates::average_integers. */
   bool integer_average = false;
+
+  bool IsComparing() const {
+    return rb_copy_control.copy_command == xenos::CopyCommand::kConstantOne;
+  }
 
   bool IsCopyingDepth() const {
     return rb_copy_control.copy_src_select >= xenos::kMaxColorRenderTargets;
@@ -1372,7 +1396,7 @@ struct REX_GPU_XENOS_API ResolveRequest {
                                        ResolveCopyShaderConstants& constants_out,
                                        u32& group_count_x_out, u32& group_count_y_out) const;
 
-  /** Log2 of the bytes per pixel of the copy destination format. */
+  /** Log2 of the bytes per pixel, or per block if compressed, of the copy destination format. */
   u32 GetCopyDestPixelSizeLog2() const;
 
   bool IsClearingDepth() const { return rb_copy_control.depth_clear_enable != 0; }

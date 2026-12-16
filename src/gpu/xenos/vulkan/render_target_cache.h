@@ -378,11 +378,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       kResolveCopyShaders[static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount)];
   std::array<VkPipeline, static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount)>
       resolve_copy_pipelines_{};
-  /**
-   * Unscaled copies into shared memory for resolves only from render targets kept at 1x, created
-   * only when IsDrawScaleNativePossible.
-   */
+  /** For the copies to unscaled memory with resolution scaling. */
   VkPipelineLayout resolve_copy_native_pipeline_layout_ = VK_NULL_HANDLE;
+  /** The copies of resolves at 1x, only when IsDrawScaleNativePossible. */
   std::array<VkPipeline, static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount)>
       resolve_copy_native_pipelines_{};
 

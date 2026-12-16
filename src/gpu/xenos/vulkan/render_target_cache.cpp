@@ -61,6 +61,7 @@ namespace shaders {
 #include "../shaders/vulkan_spirv/resolve_clear_32bpp_scaled_cs.h"
 #include "../shaders/vulkan_spirv/resolve_clear_64bpp_cs.h"
 #include "../shaders/vulkan_spirv/resolve_clear_64bpp_scaled_cs.h"
+#include "../shaders/vulkan_spirv/resolve_compare_cs.h"
 #include "../shaders/vulkan_spirv/resolve_fast_32bpp_1x2xmsaa_cs.h"
 #include "../shaders/vulkan_spirv/resolve_fast_32bpp_1x2xmsaa_scaled_cs.h"
 #include "../shaders/vulkan_spirv/resolve_fast_32bpp_4xmsaa_cs.h"
@@ -106,6 +107,8 @@ const VulkanRenderTargetCache::ResolveCopyShaderCode
          shaders::kResolveFull64BPPScaledCS, sizeof(shaders::kResolveFull64BPPScaledCS)},
         {shaders::kResolveFull128BPPCS, sizeof(shaders::kResolveFull128BPPCS),
          shaders::kResolveFull128BPPScaledCS, sizeof(shaders::kResolveFull128BPPScaledCS)},
+        {shaders::kResolveCompareCS, sizeof(shaders::kResolveCompareCS), shaders::kResolveCompareCS,
+         sizeof(shaders::kResolveCompareCS)},
 };
 
 const VulkanRenderTargetCache::TransferPipelineLayoutInfo
@@ -565,6 +568,16 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     Shutdown();
     return false;
   }
+  if (draw_resolution_scaled) {
+    resolve_copy_push_constant_range.size = sizeof(draw_state::ResolveCopyShaderConstants);
+    if (dfn.vkCreatePipelineLayout(device, &resolve_copy_pipeline_layout_create_info, nullptr,
+                                   &resolve_copy_native_pipeline_layout_) != VK_SUCCESS) {
+      REXGPU_ERROR(
+          "VulkanRenderTargetCache: Failed to create the native resolve copy pipeline layout");
+      Shutdown();
+      return false;
+    }
+  }
 
   auto create_direct_resolve_pipeline_layout = [&](VkDescriptorSetLayout source_layout,
                                                    VkPipelineLayout* pipeline_layout_out) {
@@ -604,7 +617,11 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     REX_ASSERT(resolve_copy_shader_code.unscaled && resolve_copy_shader_code.unscaled_size_bytes &&
                resolve_copy_shader_code.scaled && resolve_copy_shader_code.scaled_size_bytes);
     VkPipeline resolve_copy_pipeline = gpu::vulkan::objects::CreateComputePipeline(
-        vulkan_device, resolve_copy_pipeline_layout_,
+        vulkan_device,
+        draw_resolution_scaled && draw_state::IsResolveCopyDestUnscaled(
+                                      static_cast<draw_state::ResolveCopyShaderIndex>(i))
+            ? resolve_copy_native_pipeline_layout_
+            : resolve_copy_pipeline_layout_,
         draw_resolution_scaled ? resolve_copy_shader_code.scaled
                                : resolve_copy_shader_code.unscaled,
         draw_resolution_scaled ? resolve_copy_shader_code.scaled_size_bytes
@@ -625,14 +642,6 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
   // Resolves only from render targets at 1x copy unscaled into shared memory, with the push
   // constants including the destination base.
   if (IsDrawScaleNativePossible()) {
-    resolve_copy_push_constant_range.size = sizeof(draw_state::ResolveCopyShaderConstants);
-    if (dfn.vkCreatePipelineLayout(device, &resolve_copy_pipeline_layout_create_info, nullptr,
-                                   &resolve_copy_native_pipeline_layout_) != VK_SUCCESS) {
-      REXGPU_ERROR(
-          "VulkanRenderTargetCache: Failed to create the native resolve copy pipeline layout");
-      Shutdown();
-      return false;
-    }
     for (size_t i = 0; i < static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount); ++i) {
       const draw_state::ResolveCopyShaderTraits& resolve_copy_shader_info =
           draw_state::kResolveCopyShaderInfo[i];
@@ -1294,13 +1303,14 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
         return false;
       }
     }
-    bool copy_dest_scaled = draw_resolution_scaled && !copy_native;
     draw_state::ResolveCopyShaderConstants copy_shader_constants;
     u32 copy_group_count_x, copy_group_count_y;
     draw_state::ResolveCopyShaderIndex copy_shader = resolve_info.GetCopyShader(
         copy_native ? 1 : GetDrawResolutionScaleX(), copy_native ? 1 : GetDrawResolutionScaleY(),
         copy_shader_constants, copy_group_count_x, copy_group_count_y);
     REX_ASSERT(copy_group_count_x && copy_group_count_y);
+    const bool copy_dest_scaled = draw_resolution_scaled && !copy_native &&
+                                  !draw_state::IsResolveCopyDestUnscaled(copy_shader);
     if (copy_shader != draw_state::ResolveCopyShaderIndex::kUnknown) {
       const draw_state::ResolveCopyShaderTraits& copy_shader_info =
           draw_state::kResolveCopyShaderInfo[static_cast<size_t>(copy_shader)];
@@ -1384,9 +1394,10 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
                   : command_processor_.AllocateSingleTransientDescriptor(
                         VulkanCommandProcessor::SingleTransientDescriptorLayout ::
                             kStorageBufferCompute);
-          // The unscaled copies of a native resolve with resolution scaling.
-          VkPipelineLayout copy_pipeline_layout =
-              copy_native ? resolve_copy_native_pipeline_layout_ : resolve_copy_pipeline_layout_;
+          // The copies to unscaled memory with resolution scaling.
+          VkPipelineLayout copy_pipeline_layout = draw_resolution_scaled && !copy_dest_scaled
+                                                      ? resolve_copy_native_pipeline_layout_
+                                                      : resolve_copy_pipeline_layout_;
           VkPipeline copy_pipeline =
               copy_native ? resolve_copy_native_pipelines_[static_cast<size_t>(copy_shader)]
                           : resolve_copy_pipelines_[static_cast<size_t>(copy_shader)];
