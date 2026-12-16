@@ -176,6 +176,8 @@ class D3D12TextureCache final : public TextureCache {
    */
   void CreateCurrentScaledResolveRangeUintPow2UAV(D3D12_CPU_DESCRIPTOR_HANDLE handle,
                                                   u32 element_size_bytes_pow2);
+  /** Like CreateCurrentScaledResolveRangeUintPow2UAV, but for a RWByteAddressBuffer. */
+  void CreateCurrentScaledResolveRangeRawUAV(D3D12_CPU_DESCRIPTOR_HANDLE handle);
   void TransitionCurrentScaledResolveRange(D3D12_RESOURCE_STATES new_state);
   u64 GetCurrentScaledResolveRangeStart() const {
     return scaled_resolve_current_range_start_scaled_;

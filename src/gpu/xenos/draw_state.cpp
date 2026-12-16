@@ -1540,15 +1540,15 @@ void GetResolveEDRAMTileSpan(ResolveEDRAMLayout edram_info, ResolveCoordinates c
 
 const ResolveCopyShaderTraits
     kResolveCopyShaderInfo[static_cast<size_t>(ResolveCopyShaderIndex::kCount)] = {
-        {"Resolve Copy Fast 32bpp 1x/2xMSAA", false, 4, 4, 6, 3},
-        {"Resolve Copy Fast 32bpp 4xMSAA", false, 4, 4, 6, 3},
-        {"Resolve Copy Fast 64bpp 1x/2xMSAA", false, 4, 4, 5, 3},
-        {"Resolve Copy Fast 64bpp 4xMSAA", false, 3, 4, 5, 3},
-        {"Resolve Copy Full 8bpp", true, 2, 3, 6, 3},
-        {"Resolve Copy Full 16bpp", true, 2, 3, 5, 3},
-        {"Resolve Copy Full 32bpp", true, 2, 4, 5, 3},
-        {"Resolve Copy Full 64bpp", true, 2, 4, 5, 3},
-        {"Resolve Copy Full 128bpp", true, 2, 4, 4, 3},
+        {"Resolve Copy Fast 32bpp 1x/2xMSAA", 4, 6, 3},
+        {"Resolve Copy Fast 32bpp 4xMSAA", 4, 6, 3},
+        {"Resolve Copy Fast 64bpp 1x/2xMSAA", 4, 5, 3},
+        {"Resolve Copy Fast 64bpp 4xMSAA", 4, 5, 3},
+        {"Resolve Copy Full 8bpp", 3, 6, 3},
+        {"Resolve Copy Full 16bpp", 3, 5, 3},
+        {"Resolve Copy Full 32bpp", 4, 5, 3},
+        {"Resolve Copy Full 64bpp", 4, 5, 3},
+        {"Resolve Copy Full 128bpp", 4, 4, 3},
 };
 
 bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& regs,

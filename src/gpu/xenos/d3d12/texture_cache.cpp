@@ -999,6 +999,17 @@ void D3D12TextureCache::CreateCurrentScaledResolveRangeUintPow2UAV(
           element_size_bytes_pow2);
 }
 
+void D3D12TextureCache::CreateCurrentScaledResolveRangeRawUAV(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+  REX_ASSERT(IsDrawResolutionScaled());
+  size_t buffer_index = GetCurrentScaledResolveBufferIndex();
+  const ScaledResolveVirtualBuffer* buffer = scaled_resolve_2gb_buffers_[buffer_index].get();
+  REX_ASSERT(buffer != nullptr);
+  gpu::d3d12::objects::CreateBufferRawUAV(
+      command_processor_.GetD3D12Provider().GetDevice(), handle, buffer->GetResource(),
+      static_cast<u32>(scaled_resolve_current_range_length_scaled_),
+      scaled_resolve_current_range_start_scaled_ - (static_cast<u64>(buffer_index) << 30));
+}
+
 ID3D12Resource* D3D12TextureCache::RequestSwapTexture(D3D12_SHADER_RESOURCE_VIEW_DESC& srv_desc_out,
                                                       xenos::TextureFormat& format_out,
                                                       u32* width_unscaled_out,

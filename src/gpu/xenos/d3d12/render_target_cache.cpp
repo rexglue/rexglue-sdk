@@ -1122,8 +1122,6 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
                                    copy_shader_constants, copy_group_count_x, copy_group_count_y);
     REX_ASSERT(copy_group_count_x && copy_group_count_y);
     if (copy_shader != draw_state::ResolveCopyShaderIndex::kUnknown) {
-      const draw_state::ResolveCopyShaderTraits& copy_shader_info =
-          draw_state::kResolveCopyShaderInfo[static_cast<size_t>(copy_shader)];
       bool direct_resolved = false;
       if (GetPath() == Path::kHostRenderTargets) {
         u32 dump_base;
@@ -1187,33 +1185,21 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
               if (draw_resolution_scaled) {
                 descriptor_dest = descriptors[0];
               } else {
-                descriptor_dest = command_processor_.GetSharedMemoryUintPow2BindlessUAVHandlePair(
-                    copy_shader_info.dest_bpe_log2);
+                descriptor_dest = command_processor_.GetSystemBindlessViewHandlePair(
+                    D3D12CommandProcessor::SystemBindlessView::kSharedMemoryRawUAV);
               }
-              if (copy_shader_info.source_is_raw) {
-                descriptor_source = command_processor_.GetSystemBindlessViewHandlePair(
-                    D3D12CommandProcessor::SystemBindlessView::kEDRAMRawSRV);
-              } else {
-                descriptor_source = command_processor_.GetEDRAMUintPow2BindlessSRVHandlePair(
-                    copy_shader_info.source_bpe_log2);
-              }
+              descriptor_source = command_processor_.GetSystemBindlessViewHandlePair(
+                  D3D12CommandProcessor::SystemBindlessView::kEDRAMRawSRV);
             } else {
               descriptor_dest = descriptors[0];
               if (!draw_resolution_scaled) {
-                shared_memory.WriteUintPow2UAVDescriptor(descriptor_dest.first,
-                                                         copy_shader_info.dest_bpe_log2);
+                shared_memory.WriteRawUAVDescriptor(descriptor_dest.first);
               }
               descriptor_source = descriptors[1];
-              if (copy_shader_info.source_is_raw) {
-                WriteEDRAMRawSRVDescriptor(descriptor_source.first);
-              } else {
-                WriteEDRAMUintPow2SRVDescriptor(descriptor_source.first,
-                                                copy_shader_info.source_bpe_log2);
-              }
+              WriteEDRAMRawSRVDescriptor(descriptor_source.first);
             }
             if (draw_resolution_scaled) {
-              texture_cache.CreateCurrentScaledResolveRangeUintPow2UAV(
-                  descriptor_dest.first, copy_shader_info.dest_bpe_log2);
+              texture_cache.CreateCurrentScaledResolveRangeRawUAV(descriptor_dest.first);
               texture_cache.TransitionCurrentScaledResolveRange(
                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             } else {
