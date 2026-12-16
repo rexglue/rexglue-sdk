@@ -4012,12 +4012,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   // Host samples at Xenos locations keep a sub-pixel viewport shift onto them unscaled.
   const VulkanRenderTargetCache::RenderPassKey draw_render_pass_key =
       render_target_cache_->GetLastUpdateRenderPassKey();
+  const bool xenos_sample_locations =
+      host_render_targets_used
+          ? !render_target_cache_->IsDrawAtPixelCenter(regs, draw_render_pass_key) &&
+                render_target_cache_->GetSampleLocationsInfo(
+                    draw_render_pass_key.msaa_samples,
+                    draw_render_pass_key.depth_and_color_used != 0)
+          : render_target_cache_->AreInterlockSampleLocationsUsed();
   const xenos::MSAASamples sample_positions_msaa =
-      !render_target_cache_->IsDrawAtPixelCenter(regs, draw_render_pass_key) &&
-              render_target_cache_->GetSampleLocationsInfo(
-                  draw_render_pass_key.msaa_samples, draw_render_pass_key.depth_and_color_used != 0)
-          ? draw_render_pass_key.msaa_samples
-          : xenos::MSAASamples::k1X;
+      xenos_sample_locations ? regs.Get<xenos::reg::RB_SURFACE_INFO>().msaa_samples
+                             : xenos::MSAASamples::k1X;
 
   draw_state::HostViewport viewport_info;
   // maxViewportDimensions alone suffices since viewportBoundsRange[1] is at least twice as large.

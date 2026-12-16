@@ -2183,49 +2183,25 @@ void SPIRVShaderTranslator::FSIDepthStencilTest(spv::Id msaa_samples,
                                          center_depth32_biased, const_float_0, const_float_1);
     } else {
       std::array<spv::Id, 2> sample_location;
-      switch (i) {
-        case 0: {
-          for (u32 j = 0; j < 2; ++j) {
-            sample_location[j] = builder_->makeFloatConstant(
-                static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[0][j]) *
-                (1.0f / 16.0f));
-          }
-          if (native_2x_msaa_no_attachments_) {
-            for (u32 j = 0; j < 2; ++j) {
-              sample_location[j] = builder_->createTriOp(
-                  spv::OpSelect, type_float, msaa_is_4x, sample_location[j],
-                  builder_->makeFloatConstant(
-                      static_cast<f32>(draw_state::kD3D10StandardSamplePositions2x[1][j]) *
-                      (1.0f / 16.0f)));
-            }
-          }
-          for (u32 j = 0; j < 2; ++j) {
+      const i8(&sample_location_4x)[2] = draw_state::GetInterlockSamplePosition(
+          interlock_xenos_sample_positions_, true, native_2x_msaa_no_attachments_, i);
+      for (u32 j = 0; j < 2; ++j) {
+        sample_location[j] =
+            builder_->makeFloatConstant(static_cast<f32>(sample_location_4x[j]) * (1.0f / 16.0f));
+      }
+      if (i < 2) {
+        const i8(&sample_location_2x)[2] = draw_state::GetInterlockSamplePosition(
+            interlock_xenos_sample_positions_, false, native_2x_msaa_no_attachments_, i);
+        for (u32 j = 0; j < 2; ++j) {
+          sample_location[j] =
+              builder_->createTriOp(spv::OpSelect, type_float, msaa_is_4x, sample_location[j],
+                                    builder_->makeFloatConstant(
+                                        static_cast<f32>(sample_location_2x[j]) * (1.0f / 16.0f)));
+          if (!i) {
             sample_location[j] = builder_->createTriOp(spv::OpSelect, type_float, msaa_is_2x_4x,
                                                        sample_location[j], const_float_0);
           }
-        } break;
-        case 1: {
-          for (u32 j = 0; j < 2; ++j) {
-            sample_location[j] = builder_->createTriOp(
-                spv::OpSelect, type_float, msaa_is_4x,
-                builder_->makeFloatConstant(
-                    static_cast<f32>(draw_state::kD3D10StandardSamplePositions4x[2][j]) *
-                    (1.0f / 16.0f)),
-                builder_->makeFloatConstant(
-                    static_cast<f32>(native_2x_msaa_no_attachments_
-                                         ? draw_state::kD3D10StandardSamplePositions2x[0][j]
-                                         : draw_state::kD3D10StandardSamplePositions4x[3][j]) *
-                    (1.0f / 16.0f)));
-          }
-        } break;
-        default: {
-          const i8* sample_location_int =
-              draw_state::kD3D10StandardSamplePositions4x[i ^ (((i & 1) ^ (i >> 1)) * 0b11)];
-          for (u32 j = 0; j < 2; ++j) {
-            sample_location[j] = builder_->makeFloatConstant(
-                static_cast<f32>(sample_location_int[j]) * (1.0f / 16.0f));
-          }
-        } break;
+        }
       }
       std::array<spv::Id, 2> sample_depth_dxy;
       for (u32 j = 0; j < 2; ++j) {

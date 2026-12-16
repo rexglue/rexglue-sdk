@@ -142,6 +142,8 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
                                                 RenderTargetCache::Path::kHostRenderTargets);
   translator->SetFetch2DAs3D(fetch_2d_as_3d_);
   translator->SetTextureCoordinateSnap(texture_coordinate_snap_);
+  translator->SetInterlockXenosSamplePositions(
+      render_target_cache_.AreInterlockSampleLocationsUsed());
   translator->SetTextureTriClamp(texture_tri_clamp_);
   translator->SetScaledTextureOffsets(scaled_texture_offsets_);
   return translator;
@@ -2486,8 +2488,12 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
     sample_locations_info =
         render_target_cache_.GetCenterSampleLocationsInfo(multisample_state.rasterizationSamples);
   } else if (!description.rasterizer_discard) {
-    sample_locations_info = render_target_cache_.GetSampleLocationsInfo(
-        description.render_pass_key.msaa_samples, subpass_has_attachments);
+    sample_locations_info =
+        edram_fragment_shader_interlock
+            ? render_target_cache_.GetInterlockSampleLocationsInfo(
+                  description.render_pass_key.msaa_samples)
+            : render_target_cache_.GetSampleLocationsInfo(description.render_pass_key.msaa_samples,
+                                                          subpass_has_attachments);
   }
   if (sample_locations_info &&
       sample_locations_info->sampleLocationsPerPixel == multisample_state.rasterizationSamples) {

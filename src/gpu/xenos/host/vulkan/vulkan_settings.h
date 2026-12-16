@@ -93,9 +93,9 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, depth_bias_control, false,
               "Apply the depth bias in constant units with VK_EXT_depth_bias_control when the "
               "device supports it, so the bias keeps its size at every depth on float depth");
-  REX_SETTING(bool, sample_locations, false,
-              "Rasterize 2x and 4x MSAA host render targets at the Xenos sample positions with "
-              "VK_EXT_sample_locations when the device supports it",
+  REX_SETTING(bool, sample_locations, true,
+              "Rasterize at the Xenos 2x and 4x MSAA sample positions with VK_EXT_sample_locations "
+              "when the device supports it",
               kInitOnly);
   REX_SETTING(bool, center_sample_locations, false,
               "Rasterize draws that clear PA_SU_SC_MODE_CNTL msaa_enable into 2x and 4x MSAA host "

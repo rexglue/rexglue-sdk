@@ -999,21 +999,24 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     return false;
   }
 
-  // Xenos MSAA sample locations for host render targets, for the sample counts the device can
-  // program. The interlock path computes coverage and depth in the shader instead.
+  // Xenos MSAA sample locations, on host render targets for each sample count the device can
+  // program, and on the interlock path, which shares the subpass between sample counts, for all or
+  // none.
   for (u32 i = 0; i < 2; ++i) {
     // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): set before use
     sample_locations_info_[i] = {};
   }
   sample_locations_render_pass_only_ = false;
-  if (path_ == Path::kHostRenderTargets &&
-      command_processor_.GetVulkanSettings().sample_locations.Get()) {
+  interlock_sample_locations_used_ = false;
+  const bool host_render_targets_used = path_ == Path::kHostRenderTargets;
+  if (command_processor_.GetVulkanSettings().sample_locations.Get()) {
     if (vulkan_device->GetExtensions().ext_EXT_sample_locations) {
       for (u32 i = 0; i < 2; ++i) {
         const xenos::MSAASamples msaa_samples =
             i ? xenos::MSAASamples::k4X : xenos::MSAASamples::k2X;
         const u32 host_sample_count = gpu::vulkan::GetXenosSampleLocations(
-            device_properties, msaa_samples, msaa_2x_attachments_supported_, sample_locations_[i]);
+            device_properties, msaa_samples, IsMSAA2xSupported(host_render_targets_used),
+            sample_locations_[i]);
         if (!host_sample_count) {
           REXGPU_WARN(
               "VulkanRenderTargetCache: Xenos {}x MSAA sample locations are not supported, "
@@ -1024,8 +1027,14 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
         sample_locations_info_[i] =
             gpu::vulkan::MakeSampleLocationsInfo(sample_locations_[i], host_sample_count);
       }
-      sample_locations_render_pass_only_ =
-          AreSampleLocationsUsed() && !device_properties.variableSampleLocations;
+      if (host_render_targets_used) {
+        sample_locations_render_pass_only_ =
+            AreSampleLocationsUsed() && !device_properties.variableSampleLocations;
+      } else {
+        interlock_sample_locations_used_ = device_properties.variableSampleLocations &&
+                                           sample_locations_info_[0].sampleLocationsCount &&
+                                           sample_locations_info_[1].sampleLocationsCount;
+      }
     } else {
       REXGPU_WARN(
           "VulkanRenderTargetCache: VK_EXT_sample_locations is not supported, using the standard "

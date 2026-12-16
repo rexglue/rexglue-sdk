@@ -293,13 +293,12 @@ REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions2x[2][2];
 REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions4x[4][2];
 
 /**
- * Xenos 2x and 4x sample positions in 1/16th of a pixel from the center, by guest sample. The 4x
- * index has the horizontal EDRAM sample in bit 0 and the vertical one in bit 1, like host render
- * target sample indices.
+ * Xenos 2x and 4x sample positions in 1/16th of a pixel from the center, by guest sample, which at
+ * 4x has the vertical EDRAM sample in bit 0 and the horizontal one in bit 1. Coverage of triangles
+ * on the console matches these exactly.
  *
- * Inferred rather than documented: the R6xx/R7xx PA_SC_MODE_CNTL reference lists these positions,
- * and titles using predicated tiling add (-0.25, 0.25) at 2x or (-0.125, -0.125) at 4x to the
- * viewport offset so sample 0 sees what the pixel center does without MSAA.
+ * Titles using predicated tiling add (-0.25, 0.25) at 2x or (-0.125, -0.125) at 4x to the viewport
+ * offset so sample 0 sees what the pixel center does without MSAA.
  */
 inline constexpr i8 kXenosSamplePositions2x[2][2] = {{-4, 4}, {4, -4}};
 inline constexpr i8 kXenosSamplePositions4x[4][2] = {{-2, -2}, {2, 2}, {-6, 6}, {6, -6}};
@@ -307,7 +306,7 @@ inline constexpr i8 kXenosSamplePositions4x[4][2] = {{-2, -2}, {2, 2}, {-6, 6}, 
 /**
  * Writes the Xenos position of each host render target sample in 1/16th of a pixel.
  *
- * Follows the host sample mapping of render target loads and stores: 4x keeps the guest order,
+ * Follows the host sample mapping of render target loads and stores: 4x swaps samples 1 and 2,
  * native 2x swaps the two samples, and 2x as 4x uses host samples 0 and 3, with the unused 1 and 2
  * repeating guest samples 1 and 0.
  *
@@ -319,8 +318,9 @@ constexpr u32 GetHostRenderTargetXenosSamplePositions(xenos::MSAASamples msaa_sa
   switch (msaa_samples) {
     case xenos::MSAASamples::k4X:
       for (u32 i = 0; i < 4; ++i) {
-        positions_out[i][0] = kXenosSamplePositions4x[i][0];
-        positions_out[i][1] = kXenosSamplePositions4x[i][1];
+        const u32 guest_sample = ((i & 1) << 1) | (i >> 1);
+        positions_out[i][0] = kXenosSamplePositions4x[guest_sample][0];
+        positions_out[i][1] = kXenosSamplePositions4x[guest_sample][1];
       }
       return 4;
     case xenos::MSAASamples::k2X: {
@@ -335,6 +335,24 @@ constexpr u32 GetHostRenderTargetXenosSamplePositions(xenos::MSAASamples msaa_sa
     default:
       return 0;
   }
+}
+
+/**
+ * Returns the position of a guest sample with 2x or 4x MSAA on the interlock path, in 1/16th of a
+ * pixel from the center.
+ *
+ * @param native_2x_msaa False when 2x uses the host samples 0 and 3 of 4x.
+ */
+inline const i8 (&GetInterlockSamplePosition(bool xenos_positions, bool is_4x, bool native_2x_msaa,
+                                             u32 guest_sample))[2] {
+  if (xenos_positions) {
+    return is_4x ? kXenosSamplePositions4x[guest_sample] : kXenosSamplePositions2x[guest_sample];
+  }
+  if (is_4x) {
+    return kD3D10StandardSamplePositions4x[((guest_sample & 1) << 1) | (guest_sample >> 1)];
+  }
+  return native_2x_msaa ? kD3D10StandardSamplePositions2x[guest_sample ^ 1]
+                        : kD3D10StandardSamplePositions4x[size_t{guest_sample} * 3];
 }
 
 /**

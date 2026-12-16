@@ -738,6 +738,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetTextureCoordinateSnap(bool enabled) { texture_coordinate_snap_ = enabled; }
   bool IsTextureCoordinateSnap() const { return texture_coordinate_snap_; }
+  /** The interlock path takes depth at the Xenos sample positions, which the pipelines set. */
+  void SetInterlockXenosSamplePositions(bool enabled) {
+    interlock_xenos_sample_positions_ = enabled;
+  }
   /**
    * Applies the trilinear threshold of the fetch constant's tri_clamp, as GetTriClampLOD in
    * gpu/xenos/texture_tri_clamp.h, to tfetch instructions whose mip filter may be linear: to an
@@ -2054,9 +2058,10 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool fetch_2d_as_3d_ = false;
   /** Set by SetScaledTextureOffsets. */
   bool scaled_texture_offsets_ = true;
-  /** Set by SetTextureFixedGuestValues. */
-  /** Set by SetTexturePointSnap. */
+  /** Set by SetTextureCoordinateSnap. */
   bool texture_coordinate_snap_ = false;
+  /** Set by SetInterlockXenosSamplePositions. */
+  bool interlock_xenos_sample_positions_ = false;
   /** Set by SetTextureTriClamp. */
   bool texture_tri_clamp_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */

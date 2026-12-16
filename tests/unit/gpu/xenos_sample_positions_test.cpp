@@ -69,6 +69,35 @@ REX_TEST_CASE("Xenos samples share no row or column and stay inside the pixel",
   check(draw_state::kXenosSamplePositions4x, 4);
 }
 
+REX_TEST_CASE("Interlock samples are at the position of the host sample with their coverage",
+              "[gpu][sample_positions]") {
+  // Guest samples 1 and 2 take the coverage of host samples 2 and 1.
+  constexpr u32 kHostSamples4x[] = {0, 2, 1, 3};
+  for (const bool native_2x : {true, false}) {
+    i8 xenos_4x[4][2] = {};
+    i8 xenos_2x[4][2] = {};
+    draw_state::GetHostRenderTargetXenosSamplePositions(MSAASamples::k4X, native_2x, xenos_4x);
+    draw_state::GetHostRenderTargetXenosSamplePositions(MSAASamples::k2X, native_2x, xenos_2x);
+    for (u32 i = 0; i < 4; ++i) {
+      CAPTURE(native_2x, i);
+      const u32 host_sample = kHostSamples4x[i];
+      CHECK(SamePosition(draw_state::GetInterlockSamplePosition(true, true, native_2x, i),
+                         xenos_4x[host_sample]));
+      CHECK(SamePosition(draw_state::GetInterlockSamplePosition(false, true, native_2x, i),
+                         draw_state::kD3D10StandardSamplePositions4x[host_sample]));
+    }
+    for (u32 i = 0; i < 2; ++i) {
+      CAPTURE(native_2x, i);
+      const u32 host_sample = draw_state::GetD3D10SampleIndexForGuest2xMSAA(i, native_2x);
+      CHECK(SamePosition(draw_state::GetInterlockSamplePosition(true, false, native_2x, i),
+                         xenos_2x[host_sample]));
+      CHECK(SamePosition(draw_state::GetInterlockSamplePosition(false, false, native_2x, i),
+                         native_2x ? draw_state::kD3D10StandardSamplePositions2x[host_sample]
+                                   : draw_state::kD3D10StandardSamplePositions4x[host_sample]));
+    }
+  }
+}
+
 REX_TEST_CASE("Host render target samples get the Xenos position of their guest sample",
               "[gpu][sample_positions]") {
   i8 positions[4][2] = {};
@@ -79,7 +108,9 @@ REX_TEST_CASE("Host render target samples get the Xenos position of their guest 
           4);
   for (u32 i = 0; i < 4; ++i) {
     CAPTURE(i);
-    CHECK(SamePosition(positions[i], draw_state::kXenosSamplePositions4x[i]));
+    // Host samples 1 and 2 are top right and bottom left, guest ones bottom left and top right.
+    const u32 guest_sample = i == 1 ? 2 : i == 2 ? 1 : i;
+    CHECK(SamePosition(positions[i], draw_state::kXenosSamplePositions4x[guest_sample]));
   }
   i8 positions_no_native_2x[4][2] = {};
   REQUIRE(draw_state::GetHostRenderTargetXenosSamplePositions(MSAASamples::k4X, false,

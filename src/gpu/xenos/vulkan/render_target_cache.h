@@ -185,6 +185,16 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
         sample_locations_info_[msaa_samples == xenos::MSAASamples::k4X];
     return info.sampleLocationsCount ? &info : nullptr;
   }
+  /** Whether the interlock path rasterizes at the Xenos sample locations. */
+  bool AreInterlockSampleLocationsUsed() const { return interlock_sample_locations_used_; }
+  /** Returns the Xenos sample locations for interlock pipelines at the guest sample count. */
+  const VkSampleLocationsInfoEXT* GetInterlockSampleLocationsInfo(
+      xenos::MSAASamples msaa_samples) const {
+    if (!interlock_sample_locations_used_ || msaa_samples == xenos::MSAASamples::k1X) {
+      return nullptr;
+    }
+    return &sample_locations_info_[msaa_samples == xenos::MSAASamples::k4X];
+  }
   /**
    * Returns the pixel center sample locations of pipelines rasterizing at the host sample count,
    * or nullptr when draws that clear msaa_enable keep the other locations.
@@ -875,6 +885,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   VkSampleLocationsInfoEXT sample_locations_info_[2] = {};
   VkSampleLocationEXT sample_locations_[2][4] = {};
   bool sample_locations_render_pass_only_ = false;
+  bool interlock_sample_locations_used_ = false;
   /** By whether the host sample count is 4. sampleLocationsCount is 0 when not used. */
   // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): set before use
   VkSampleLocationsInfoEXT center_sample_locations_info_[2] = {};

@@ -969,8 +969,12 @@ void D3D12CommandProcessor::UpdateSamplePositions(xenos::MSAASamples msaa_sample
   current_sample_positions_ = msaa_samples;
   current_sample_positions_at_pixel_center_ = at_pixel_center;
   i8 positions[4][2] = {};
+  // ForcedSampleCount is 4 at 2x.
   const u32 host_sample_count = draw_state::GetHostRenderTargetXenosSamplePositions(
-      msaa_samples, render_target_cache_->IsMSAA2xSupported(), positions);
+      msaa_samples,
+      render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
+          render_target_cache_->IsMSAA2xSupported(),
+      positions);
   D3D12_SAMPLE_POSITION sample_positions[4] = {};
   if (!host_sample_count) {
     deferred_command_list_.D3DSetSamplePositions(0, 0, sample_positions);
@@ -1092,19 +1096,19 @@ bool D3D12CommandProcessor::SetupContext() {
         "counting with host occlusion queries");
   }
   zpd_counter_slot_ = zpd_interlock_counter::kNoSlot;
-  // Rasterizer ordered views compute coverage and depth in the shader instead.
-  xenos_sample_positions_used_ = false;
-  center_sample_positions_used_ = false;
-  if ((GetD3D12Settings().sample_positions.Get() ||
-       GetD3D12Settings().center_sample_positions.Get()) &&
-      render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
-    if (command_list_1_ != nullptr && provider.GetProgrammableSamplePositionsTier() !=
-                                          D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED) {
-      xenos_sample_positions_used_ = GetD3D12Settings().sample_positions.Get();
-      center_sample_positions_used_ = GetD3D12Settings().center_sample_positions.Get();
-    } else {
-      REXGPU_WARN("Programmable sample positions are not supported, using the standard ones");
-    }
+  const bool host_render_targets_used =
+      render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets;
+  xenos_sample_positions_used_ = host_render_targets_used
+                                     ? GetD3D12Settings().sample_positions.Get()
+                                     : GetD3D12Settings().rov_sample_positions.Get();
+  center_sample_positions_used_ =
+      host_render_targets_used && GetD3D12Settings().center_sample_positions.Get();
+  if ((xenos_sample_positions_used_ || center_sample_positions_used_) &&
+      (command_list_1_ == nullptr || provider.GetProgrammableSamplePositionsTier() ==
+                                         D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED)) {
+    REXGPU_WARN("Programmable sample positions are not supported, using the standard ones");
+    xenos_sample_positions_used_ = false;
+    center_sample_positions_used_ = false;
   }
   window_title_state_.store(kWindowTitleStateValid |
                                 static_cast<u32>(render_target_cache_->GetPath()) |

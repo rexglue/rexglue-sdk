@@ -56,6 +56,11 @@ class D3D12Settings : public SettingOwner {
               "programmable sample positions when the device supports them",
               kInitOnly);
   REX_SETTING(
+      bool, rov_sample_positions, true,
+      "Rasterize at the Xenos 2x and 4x MSAA sample positions with rasterizer ordered views, "
+      "with programmable sample positions when the device supports them",
+      kInitOnly);
+  REX_SETTING(
       bool, center_sample_positions, false,
       "Rasterize draws that clear PA_SU_SC_MODE_CNTL msaa_enable into 2x and 4x MSAA render "
       "target views, without depth or stencil, with every sample at the pixel center, with "

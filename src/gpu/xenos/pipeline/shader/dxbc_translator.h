@@ -79,6 +79,8 @@ struct DXBCOptions {
   bool fetch_2d_as_3d = false;
   /** XenosSettings::texture_coordinate_snap. */
   bool texture_coordinate_snap = false;
+  /** ROV takes depth at the Xenos sample positions, which the command list sets. */
+  bool interlock_xenos_sample_positions = false;
   /** XenosSettings::texture_tri_clamp. */
   bool texture_tri_clamp = false;
   /** XenosSettings::interlock_fixed_point_blend. */
