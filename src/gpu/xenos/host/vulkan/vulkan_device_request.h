@@ -69,7 +69,6 @@ struct DeviceCreationExtensions {
   bool ext_1_2_KHR_shader_float_controls = false;
   bool ext_EXT_fragment_shader_interlock = false;
   bool ext_1_3_EXT_shader_demote_to_helper_invocation = false;
-  bool ext_EXT_non_seamless_cube_map = false;
 };
 
 struct DeviceRequest {
@@ -163,7 +162,6 @@ inline DeviceRequest ResolveDeviceRequest(const DeviceRequestInput& input,
         REX_VK_STRUCT_PROMOTED_EXTENSION(KHR_dynamic_rendering, 1, 3)
       }
       REX_VK_LOCAL_PROMOTED_EXTENSION(EXT_shader_demote_to_helper_invocation, 1, 3)
-      REX_VK_LOCAL_EXTENSION(EXT_non_seamless_cube_map)
       // Required for nonblack YCbCr border color parity with D3D12.
       REX_VK_STRUCT_EXTENSION(EXT_custom_border_color)
       // Defines opaque black and custom border colors with swizzled image views.

@@ -132,7 +132,6 @@ void DXBCShaderTranslator::Reset() {
   srv_index_shared_memory_ = kBindingIndexUnallocated;
   srv_index_bindless_textures_2d_ = kBindingIndexUnallocated;
   srv_index_bindless_textures_3d_ = kBindingIndexUnallocated;
-  srv_index_bindless_textures_cube_ = kBindingIndexUnallocated;
 
   texture_bindings_.clear();
   texture_bindings_for_bindful_srv_indices_.clear();
@@ -2314,7 +2313,6 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
   }
   u32 bindless_textures_2d_name_ptr = name_ptr;
   u32 bindless_textures_3d_name_ptr = name_ptr;
-  u32 bindless_textures_cube_name_ptr = name_ptr;
   if (bindless_resources_used_) {
     if (srv_index_bindless_textures_2d_ != kBindingIndexUnallocated) {
       bindless_textures_2d_name_ptr = name_ptr;
@@ -2323,10 +2321,6 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
     if (srv_index_bindless_textures_3d_ != kBindingIndexUnallocated) {
       bindless_textures_3d_name_ptr = name_ptr;
       name_ptr += dxbc::AppendAlignedString(shader_object_, "xe_textures_3d");
-    }
-    if (srv_index_bindless_textures_cube_ != kBindingIndexUnallocated) {
-      bindless_textures_cube_name_ptr = name_ptr;
-      name_ptr += dxbc::AppendAlignedString(shader_object_, "xe_textures_cube");
     }
   } else {
     for (TextureBinding& texture_binding : texture_bindings_) {
@@ -2401,10 +2395,6 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
             srv.name_ptr = bindless_textures_3d_name_ptr;
             srv.dimension = dxbc::RDEFDimension::kSRVTexture3D;
             srv.bind_point_space = std::to_underlying(SRVSpace::kBindlessTextures3D);
-          } else if (i == srv_index_bindless_textures_cube_) {
-            srv.name_ptr = bindless_textures_cube_name_ptr;
-            srv.dimension = dxbc::RDEFDimension::kSRVTextureCube;
-            srv.bind_point_space = std::to_underlying(SRVSpace::kBindlessTexturesCube);
           } else {
             REX_ASSERT(i == srv_index_bindless_textures_2d_);
             srv.name_ptr = bindless_textures_2d_name_ptr;
@@ -2421,11 +2411,9 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
             case xenos::FetchOpDimension::k3DOrStacked:
               srv.dimension = dxbc::RDEFDimension::kSRVTexture3D;
               break;
-            case xenos::FetchOpDimension::kCube:
-              srv.dimension = dxbc::RDEFDimension::kSRVTextureCube;
-              break;
             default:
-              REX_ASSERT(texture_binding.dimension == xenos::FetchOpDimension::k2D);
+              REX_ASSERT(texture_binding.dimension == xenos::FetchOpDimension::k2D ||
+                         texture_binding.dimension == xenos::FetchOpDimension::kCube);
               srv.dimension = dxbc::RDEFDimension::kSRVTexture2DArray;
           }
           srv.bind_point =
@@ -3190,9 +3178,6 @@ void DXBCShaderTranslator::WriteShaderCode() {
         if (i == srv_index_bindless_textures_3d_) {
           texture_dimension = dxbc::ResourceDimension::kTexture3D;
           texture_register_space = SRVSpace::kBindlessTextures3D;
-        } else if (i == srv_index_bindless_textures_cube_) {
-          texture_dimension = dxbc::ResourceDimension::kTextureCube;
-          texture_register_space = SRVSpace::kBindlessTexturesCube;
         } else {
           REX_ASSERT(i == srv_index_bindless_textures_2d_);
           texture_dimension = dxbc::ResourceDimension::kTexture2DArray;
@@ -3207,11 +3192,9 @@ void DXBCShaderTranslator::WriteShaderCode() {
           case xenos::FetchOpDimension::k3DOrStacked:
             texture_dimension = dxbc::ResourceDimension::kTexture3D;
             break;
-          case xenos::FetchOpDimension::kCube:
-            texture_dimension = dxbc::ResourceDimension::kTextureCube;
-            break;
           default:
-            REX_ASSERT(texture_binding.dimension == xenos::FetchOpDimension::k2D);
+            REX_ASSERT(texture_binding.dimension == xenos::FetchOpDimension::k2D ||
+                       texture_binding.dimension == xenos::FetchOpDimension::kCube);
             texture_dimension = dxbc::ResourceDimension::kTexture2DArray;
         }
         texture_register_lower_bound =

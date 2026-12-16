@@ -76,8 +76,8 @@ struct DXBCOptions {
    * third source component.
    */
   bool fetch_2d_as_3d = false;
-  /** XenosSettings::texture_point_snap. */
-  bool texture_point_snap = false;
+  /** XenosSettings::texture_coordinate_snap. */
+  bool texture_coordinate_snap = false;
   /** XenosSettings::texture_tri_clamp. */
   bool texture_tri_clamp = false;
   /** XenosSettings::interlock_fixed_point_blend. */
@@ -713,7 +713,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
     kMain,
     kBindlessTextures2DArray,
     kBindlessTextures3D,
-    kBindlessTexturesCube,
   };
 
   /** Shader resource view registers in SRVSpace::kMain. */
@@ -1063,7 +1062,10 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void TextureFetchLOD(const ParsedTextureFetchInstruction& instr, const dxbc::Dest& lod_dest,
                        const dxbc::Src& lod_src);
-  /** Returns the index of the unbounded SRV array for a dimension, adding it at the first use. */
+  /**
+   * Returns the index of the unbounded SRV array for a dimension, adding it at the first use. Cube
+   * maps are 2D arrays of their faces.
+   */
   u32 GetBindlessTextureSRVIndex(xenos::FetchOpDimension dimension);
   /** Whether the trilinear threshold may change a fetch: a tfetch whose mip filter may be linear.
    */
@@ -1105,13 +1107,45 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ConvertTextureFixedPoint(u32 tfetch_index, bool point_sampling_possible,
                                 u32 result_components);
   /**
-   * Moves 2D coordinates to the center of the host texel they fall in if the fetch constant is
-   * point sampled, and adds the rounding offset otherwise.
-   *
-   * @param scaled_offset_axes The axes whose instruction offsets are in host texels.
+   * Loads what unnormalized coordinates are multiplied by to be in texels: 1 for the axes whose
+   * clamp modes are in xenos::kUnnormalizedCoordinateClampModes, and the size for the others.
    */
-  void SnapTextureCoordinates(u32 tfetch_index, u32 coord_temp, u32 size_temp,
-                              u32 scaled_offset_axes);
+  void LoadUnnormalizedCoordinateScale(u32 tfetch_index, u32 axes, u32 size_temp, u32 scale_temp);
+  /** The swizzles between the axes of a cube map and S, T and the major axis of its X, Y and Z. */
+  static constexpr u32 kCubeFaceAxisSwizzles[] = {0b000110, 0b011000, 0b100100};
+  /**
+   * Loads the face of cube map coordinates within the faces.
+   *
+   * @param face_temp Receives S and T from -1 to 1, 1, and the index of the major axis.
+   * @param face_axes_temp Receives the signs of S, T and the major axis along their axes.
+   * @param direction_temp Receives the direction in XYZ.
+   */
+  void LoadCubeFace(u32 coord_temp, u32 face_temp, u32 face_axes_temp, u32 direction_temp);
+  /** Replaces gradients of the direction with those of the coordinates within the face. */
+  void ProjectCubeGradients(u32 face_temp, u32 face_axes_temp, u32 grad_h_temp, u32 grad_v_temp);
+  /**
+   * Loads whether the depth filter of a 3D or stacked fetch is linear to X, unless the instruction
+   * always point samples, and the LOD choosing it to Y, overwriting the rest.
+   *
+   * @param grad_v_temp UINT32_MAX without gradients, for the LOD in lod.
+   */
+  void LoadVolumeFilter(const ParsedTextureFetchInstruction& instr, u32 size_and_is_3d_temp,
+                        u32 grad_h_temp, u32 grad_v_temp, const dxbc::Src& lod, u32 volume_temp);
+  /** Moves Z to the center of its slice in a 3D texture unless the depth filter is linear. */
+  void SnapVolumeSlice(const ParsedTextureFetchInstruction& instr, u32 coord_temp,
+                       u32 size_and_is_3d_temp, u32 volume_temp);
+  /** Applies the clamp mode of Z but for clamping to the layer in W of volume_temp. */
+  void AddressTextureLayer(u32 tfetch_index, u32 volume_temp, u32 size_and_is_3d_temp,
+                           u32 coord_temp);
+  /**
+   * Truncates coordinates to kTextureCoordinateFractions of a host texel and adds the rounding
+   * offset.
+   */
+  void SnapTextureCoordinates(const ParsedTextureFetchInstruction& instr, u32 coord_temp,
+                              u32 size_and_is_3d_temp);
+  /** Mirrors the coordinates of kMirrorClampToBorder axes, whose samplers clamp to the border. */
+  void MirrorTextureCoordinatesToBorder(const ParsedTextureFetchInstruction& instr, u32 coord_temp,
+                                        u32 size_and_is_3d_temp);
   /**
    * Computes GetRegisterGradientAnisoTaps of a fetch.
    *
@@ -1769,7 +1803,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
   u32 srv_index_shared_memory_;
   u32 srv_index_bindless_textures_2d_;
   u32 srv_index_bindless_textures_3d_;
-  u32 srv_index_bindless_textures_cube_;
 
   /** The first binding is at t[SRVMainRegister::kBindfulTexturesStart] of SRVSpace::kMain. */
   std::vector<TextureBinding> texture_bindings_;

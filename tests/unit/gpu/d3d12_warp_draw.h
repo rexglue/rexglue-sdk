@@ -866,7 +866,6 @@ class WARPDevice {
         range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 3, SRVSpace::kMain, 1),
         range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, SRVSpace::kBindlessTextures2DArray, 0),
         range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, SRVSpace::kBindlessTextures3D, 0),
-        range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, SRVSpace::kBindlessTexturesCube, 0),
     };
     const D3D12_DESCRIPTOR_RANGE sampler_range =
         range(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, UINT_MAX, SRVSpace::kMain, 0);

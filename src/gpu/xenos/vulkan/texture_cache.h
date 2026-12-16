@@ -412,10 +412,9 @@ class VulkanTextureCache final : public TextureCache {
   std::array<UploadBlitStaging, kUploadBlitShaderCount> upload_blit_staging_;
 
   std::array<VkDeviceMemory, 2> null_images_memory_{};
-  VkImage null_image_2d_array_cube_ = VK_NULL_HANDLE;
+  VkImage null_image_2d_array_ = VK_NULL_HANDLE;
   VkImage null_image_3d_ = VK_NULL_HANDLE;
   VkImageView null_image_view_2d_array_ = VK_NULL_HANDLE;
-  VkImageView null_image_view_cube_ = VK_NULL_HANDLE;
   VkImageView null_image_view_3d_ = VK_NULL_HANDLE;
   bool null_images_cleared_ = false;
 

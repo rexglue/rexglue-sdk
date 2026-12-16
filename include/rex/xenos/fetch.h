@@ -52,6 +52,15 @@ constexpr bool ClampModeUsesBorder(ClampMode clamp_mode) {
   return clamp_mode == ClampMode::kClampToBorder || clamp_mode == ClampMode::kMirrorClampToBorder;
 }
 
+/**
+ * Bits of the clamp modes that take unnormalized coordinates in texels. The repeating and mirroring
+ * modes take them as normalized.
+ */
+constexpr u32 kUnnormalizedCoordinateClampModes =
+    (UINT32_C(1) << static_cast<u32>(ClampMode::kClampToEdge)) |
+    (UINT32_C(1) << static_cast<u32>(ClampMode::kClampToHalfway)) |
+    (UINT32_C(1) << static_cast<u32>(ClampMode::kClampToBorder));
+
 /** Texture component signedness (TEX_FORMAT_COMP, GPUSIGN on Xenos). */
 // NOLINTNEXTLINE(performance-enum-size): Xenos bit field, MSVC packs per type
 enum class TextureSign : u32 {

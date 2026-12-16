@@ -420,6 +420,18 @@ struct REX_GPU_XENOS_API ParsedTextureFetchInstruction {
   /** Returns which components of the result may be non zero, given the operation and filters. */
   u32 GetNonZeroResultComponents() const;
 
+  /** Whether the depth of a volume or stack is filtered linearly with any fetch constant and LOD.
+   */
+  bool IsVolumeFilterAlwaysLinear() const {
+    return attributes.vol_mag_filter == xenos::TextureFilter::kLinear &&
+           attributes.vol_min_filter == xenos::TextureFilter::kLinear;
+  }
+  /** Whether the depth of a volume or stack is point sampled with any fetch constant and LOD. */
+  bool IsVolumeFilterAlwaysPoint() const {
+    return attributes.vol_mag_filter == xenos::TextureFilter::kPoint &&
+           attributes.vol_min_filter == xenos::TextureFilter::kPoint;
+  }
+
   /** Whether the filters of the instruction may sample a single texel, by the fetch constant's. */
   bool IsPointSamplingPossible(bool use_computed_lod) const {
     return attributes.mag_filter != xenos::TextureFilter::kLinear &&
@@ -427,16 +439,6 @@ struct REX_GPU_XENOS_API ParsedTextureFetchInstruction {
            attributes.mip_filter != xenos::TextureFilter::kLinear &&
            (!use_computed_lod || attributes.aniso_filter == xenos::AnisoFilter::kDisabled ||
             attributes.aniso_filter == xenos::AnisoFilter::kUseFetchConst);
-  }
-
-  /**
-   * Whether a tfetch may take the center of the texel its coordinates fall in rather than the
-   * rounding offset: normalized 2D fetches that may point sample.
-   */
-  bool IsTexelCenterSnapPossible(bool use_computed_lod) const {
-    return opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
-           dimension == xenos::FetchOpDimension::k2D && !attributes.unnormalized_coordinates &&
-           IsPointSamplingPossible(use_computed_lod);
   }
 
   void Disassemble(string::StringBuffer* out) const;

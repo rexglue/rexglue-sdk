@@ -112,17 +112,14 @@ VulkanTextureCache::~VulkanTextureCache() {
   if (null_image_view_3d_ != VK_NULL_HANDLE) {
     dfn.vkDestroyImageView(device, null_image_view_3d_, nullptr);
   }
-  if (null_image_view_cube_ != VK_NULL_HANDLE) {
-    dfn.vkDestroyImageView(device, null_image_view_cube_, nullptr);
-  }
   if (null_image_view_2d_array_ != VK_NULL_HANDLE) {
     dfn.vkDestroyImageView(device, null_image_view_2d_array_, nullptr);
   }
   if (null_image_3d_ != VK_NULL_HANDLE) {
     dfn.vkDestroyImage(device, null_image_3d_, nullptr);
   }
-  if (null_image_2d_array_cube_ != VK_NULL_HANDLE) {
-    dfn.vkDestroyImage(device, null_image_2d_array_cube_, nullptr);
+  if (null_image_2d_array_ != VK_NULL_HANDLE) {
+    dfn.vkDestroyImage(device, null_image_2d_array_, nullptr);
   }
   for (VkDeviceMemory null_images_memory : null_images_memory_) {
     if (null_images_memory != VK_NULL_HANDLE) {
@@ -173,9 +170,9 @@ VulkanTextureCache::~VulkanTextureCache() {
 void VulkanTextureCache::BeginSubmission(u64 new_submission_index) {
   TextureCache::BeginSubmission(new_submission_index);
 
-  if (!null_images_cleared_ && null_image_2d_array_cube_ != VK_NULL_HANDLE &&
+  if (!null_images_cleared_ && null_image_2d_array_ != VK_NULL_HANDLE &&
       null_image_3d_ != VK_NULL_HANDLE) {
-    VkImage null_images[] = {null_image_2d_array_cube_, null_image_3d_};
+    VkImage null_images[] = {null_image_2d_array_, null_image_3d_};
     VkImageSubresourceRange null_image_subresource_range(
         gpu::vulkan::objects::BuildSubresourceRange());
     for (VkImage image : null_images) {
@@ -344,8 +341,6 @@ VkImageView VulkanTextureCache::GetActiveBindingOrNullImageView(u32 fetch_consta
   switch (dimension) {
     case xenos::FetchOpDimension::k3DOrStacked:
       return null_image_view_3d_;
-    case xenos::FetchOpDimension::kCube:
-      return null_image_view_cube_;
     default:
       return null_image_view_2d_array_;
   }
@@ -508,10 +503,6 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
   // Values are normalized and unsupported ones excluded in GetSamplerParameters.
   VkSamplerCreateInfo sampler_create_info = {};
   sampler_create_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-  if (vulkan_device->GetProperties().nonSeamlessCubeMap &&
-      command_processor_.GetVulkanSettings().cube_map_edge_filtering_off.Get()) {
-    sampler_create_info.flags |= VK_SAMPLER_CREATE_NON_SEAMLESS_CUBE_MAP_BIT_EXT;
-  }
   sampler_create_info.magFilter = parameters.mag_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
   sampler_create_info.minFilter = parameters.min_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
   sampler_create_info.mipmapMode =
@@ -532,7 +523,7 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
       // kClampToBorder
       VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
       // kMirrorClampToBorder
-      VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE,
+      VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
   };
   sampler_create_info.addressModeU = kAddressModeMap[static_cast<u32>(parameters.clamp_x)];
   sampler_create_info.addressModeV = kAddressModeMap[static_cast<u32>(parameters.clamp_y)];
@@ -765,12 +756,11 @@ u32 VulkanTextureCache::GetMaxHostTextureWidthHeight(xenos::DataDimension dimens
   switch (dimension) {
     case xenos::DataDimension::k1D:
     case xenos::DataDimension::k2DOrStacked:
-      // 1D and 2D are emulated as 2D arrays.
+    case xenos::DataDimension::kCube:
+      // All are 2D arrays.
       return device_properties.maxImageDimension2D;
     case xenos::DataDimension::k3D:
       return device_properties.maxImageDimension3D;
-    case xenos::DataDimension::kCube:
-      return device_properties.maxImageDimensionCube;
     default:
       REX_UNHANDLED_CASE(dimension);
       return 0;
@@ -788,7 +778,6 @@ u32 VulkanTextureCache::GetMaxHostTextureDepthOrArraySize(xenos::DataDimension d
     case xenos::DataDimension::k3D:
       return device_properties.maxImageDimension3D;
     case xenos::DataDimension::kCube:
-      // imageCubeArray is not requested and the Xenos has no cube map arrays.
       return 6;
     default:
       REX_UNHANDLED_CASE(dimension);
@@ -833,9 +822,6 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
   image_create_info.flags = 0;
   if (formats[1] != VK_FORMAT_UNDEFINED) {
     image_create_info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-  }
-  if (key.dimension == xenos::DataDimension::kCube) {
-    image_create_info.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
   }
   image_create_info.imageType = is_3d ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
   image_create_info.format = formats[0];
@@ -1966,7 +1952,7 @@ VulkanTextureCache::VulkanTexture::~VulkanTexture() {
 VkImageView VulkanTextureCache::VulkanTexture::GetView(bool is_signed, u32 host_swizzle,
                                                        bool is_array) {
   xenos::DataDimension dimension = GetKey().dimension;
-  if (dimension == xenos::DataDimension::k3D || dimension == xenos::DataDimension::kCube) {
+  if (dimension == xenos::DataDimension::k3D) {
     is_array = false;
   }
 
@@ -2016,9 +2002,6 @@ VkImageView VulkanTextureCache::VulkanTexture::GetView(bool is_signed, u32 host_
   switch (dimension) {
     case xenos::DataDimension::k3D:
       view_create_info.viewType = VK_IMAGE_VIEW_TYPE_3D;
-      break;
-    case xenos::DataDimension::kCube:
-      view_create_info.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
       break;
     default:
       if (is_array) {
@@ -3052,14 +3035,14 @@ bool VulkanTextureCache::Initialize() {
     VkImageCreateInfo null_image_create_info;
     null_image_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     null_image_create_info.pNext = nullptr;
-    null_image_create_info.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    null_image_create_info.flags = 0;
     null_image_create_info.imageType = VK_IMAGE_TYPE_2D;
     null_image_create_info.format = kInvalidTextureFetchFallbackFormat;
     null_image_create_info.extent.width = 1;
     null_image_create_info.extent.height = 1;
     null_image_create_info.extent.depth = 1;
     null_image_create_info.mipLevels = 1;
-    null_image_create_info.arrayLayers = 6;
+    null_image_create_info.arrayLayers = 1;
     null_image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
     null_image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
     null_image_create_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -3067,11 +3050,9 @@ bool VulkanTextureCache::Initialize() {
     null_image_create_info.queueFamilyIndexCount = 0;
     null_image_create_info.pQueueFamilyIndices = nullptr;
     null_image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (dfn.vkCreateImage(device, &null_image_create_info, nullptr, &null_image_2d_array_cube_) !=
+    if (dfn.vkCreateImage(device, &null_image_create_info, nullptr, &null_image_2d_array_) !=
         VK_SUCCESS) {
-      REXGPU_FAIL(false,
-                  "VulkanTextureCache: Failed to create the null 2D array and cube "
-                  "image");
+      REXGPU_FAIL(false, "VulkanTextureCache: Failed to create the null 2D array image");
     }
 
     null_image_create_info.flags &= ~VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
@@ -3082,20 +3063,20 @@ bool VulkanTextureCache::Initialize() {
       REXGPU_FAIL(false, "VulkanTextureCache: Failed to create the null 3D image");
     }
 
-    VkMemoryRequirements null_image_memory_requirements_2d_array_cube;
-    dfn.vkGetImageMemoryRequirements(device, null_image_2d_array_cube_,
-                                     &null_image_memory_requirements_2d_array_cube);
+    VkMemoryRequirements null_image_memory_requirements_2d_array;
+    dfn.vkGetImageMemoryRequirements(device, null_image_2d_array_,
+                                     &null_image_memory_requirements_2d_array);
     VkMemoryRequirements null_image_memory_requirements_3d;
     dfn.vkGetImageMemoryRequirements(device, null_image_3d_, &null_image_memory_requirements_3d);
     u32 null_image_memory_type_common = gpu::vulkan::objects::ChooseMemoryType(
         vulkan_device->GetMemoryTypes(),
-        null_image_memory_requirements_2d_array_cube.memoryTypeBits &
+        null_image_memory_requirements_2d_array.memoryTypeBits &
             null_image_memory_requirements_3d.memoryTypeBits,
         gpu::vulkan::objects::MemoryPurpose::kDeviceLocal);
     if (null_image_memory_type_common != UINT32_MAX) {
       // One allocation for both null images because the total allocation count is limited.
       VkDeviceSize null_image_memory_offset_3d = rex::RoundUpPow2(
-          null_image_memory_requirements_2d_array_cube.size,
+          null_image_memory_requirements_2d_array.size,
           std::max(null_image_memory_requirements_3d.alignment, static_cast<VkDeviceSize>(1)));
       VkMemoryAllocateInfo null_image_memory_allocate_info;
       null_image_memory_allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
@@ -3109,25 +3090,24 @@ bool VulkanTextureCache::Initialize() {
                     "VulkanTextureCache: Failed to allocate the memory for the null "
                     "images");
       }
-      if (dfn.vkBindImageMemory(device, null_image_2d_array_cube_, null_images_memory_[0], 0) !=
+      if (dfn.vkBindImageMemory(device, null_image_2d_array_, null_images_memory_[0], 0) !=
           VK_SUCCESS) {
         REXGPU_FAIL(false,
                     "VulkanTextureCache: Failed to bind the memory to the null 2D array "
-                    "and cube image");
+                    "image");
       }
       if (dfn.vkBindImageMemory(device, null_image_3d_, null_images_memory_[0],
                                 null_image_memory_offset_3d) != VK_SUCCESS) {
         REXGPU_FAIL(false, "VulkanTextureCache: Failed to bind the memory to the null 3D image");
       }
     } else {
-      const u32 null_image_memory_type_2d_array_cube = gpu::vulkan::objects::ChooseMemoryType(
-          vulkan_device->GetMemoryTypes(),
-          null_image_memory_requirements_2d_array_cube.memoryTypeBits,
+      const u32 null_image_memory_type_2d_array = gpu::vulkan::objects::ChooseMemoryType(
+          vulkan_device->GetMemoryTypes(), null_image_memory_requirements_2d_array.memoryTypeBits,
           gpu::vulkan::objects::MemoryPurpose::kDeviceLocal);
       const u32 null_image_memory_type_3d = gpu::vulkan::objects::ChooseMemoryType(
           vulkan_device->GetMemoryTypes(), null_image_memory_requirements_3d.memoryTypeBits,
           gpu::vulkan::objects::MemoryPurpose::kDeviceLocal);
-      if (null_image_memory_type_2d_array_cube == UINT32_MAX ||
+      if (null_image_memory_type_2d_array == UINT32_MAX ||
           null_image_memory_type_3d == UINT32_MAX) {
         REXGPU_FAIL(false,
                     "VulkanTextureCache: Failed to get the memory types for the null "
@@ -3138,9 +3118,8 @@ bool VulkanTextureCache::Initialize() {
       VkMemoryAllocateInfo* null_image_memory_allocate_info_last = &null_image_memory_allocate_info;
       null_image_memory_allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
       null_image_memory_allocate_info.pNext = nullptr;
-      null_image_memory_allocate_info.allocationSize =
-          null_image_memory_requirements_2d_array_cube.size;
-      null_image_memory_allocate_info.memoryTypeIndex = null_image_memory_type_2d_array_cube;
+      null_image_memory_allocate_info.allocationSize = null_image_memory_requirements_2d_array.size;
+      null_image_memory_allocate_info.memoryTypeIndex = null_image_memory_type_2d_array;
       VkMemoryDedicatedAllocateInfo null_image_memory_dedicated_allocate_info;
       if (vulkan_device->GetExtensions().ext_1_1_KHR_dedicated_allocation) {
         null_image_memory_allocate_info_last->pNext = &null_image_memory_dedicated_allocate_info;
@@ -3149,20 +3128,20 @@ bool VulkanTextureCache::Initialize() {
         null_image_memory_dedicated_allocate_info.sType =
             VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
         null_image_memory_dedicated_allocate_info.pNext = nullptr;
-        null_image_memory_dedicated_allocate_info.image = null_image_2d_array_cube_;
+        null_image_memory_dedicated_allocate_info.image = null_image_2d_array_;
         null_image_memory_dedicated_allocate_info.buffer = VK_NULL_HANDLE;
       }
       if (dfn.vkAllocateMemory(device, &null_image_memory_allocate_info, nullptr,
                                &null_images_memory_[0]) != VK_SUCCESS) {
         REXGPU_FAIL(false,
                     "VulkanTextureCache: Failed to allocate the memory for the null 2D "
-                    "array and cube image");
+                    "array image");
       }
-      if (dfn.vkBindImageMemory(device, null_image_2d_array_cube_, null_images_memory_[0], 0) !=
+      if (dfn.vkBindImageMemory(device, null_image_2d_array_, null_images_memory_[0], 0) !=
           VK_SUCCESS) {
         REXGPU_FAIL(false,
                     "VulkanTextureCache: Failed to bind the memory to the null 2D array "
-                    "and cube image");
+                    "image");
       }
 
       null_image_memory_allocate_info.allocationSize = null_image_memory_requirements_3d.size;
@@ -3183,7 +3162,7 @@ bool VulkanTextureCache::Initialize() {
     null_image_view_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     null_image_view_create_info.pNext = nullptr;
     null_image_view_create_info.flags = 0;
-    null_image_view_create_info.image = null_image_2d_array_cube_;
+    null_image_view_create_info.image = null_image_2d_array_;
     null_image_view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     null_image_view_create_info.format = null_image_create_info.format;
     VkComponentSwizzle null_image_view_swizzle = device_properties.imageViewFormatSwizzle
@@ -3199,15 +3178,8 @@ bool VulkanTextureCache::Initialize() {
                               &null_image_view_2d_array_) != VK_SUCCESS) {
       REXGPU_FAIL(false, "VulkanTextureCache: Failed to create the null 2D array image view");
     }
-    null_image_view_create_info.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
-    null_image_view_create_info.subresourceRange.layerCount = 6;
-    if (dfn.vkCreateImageView(device, &null_image_view_create_info, nullptr,
-                              &null_image_view_cube_) != VK_SUCCESS) {
-      REXGPU_FAIL(false, "VulkanTextureCache: Failed to create the null cube image view");
-    }
     null_image_view_create_info.image = null_image_3d_;
     null_image_view_create_info.viewType = VK_IMAGE_VIEW_TYPE_3D;
-    null_image_view_create_info.subresourceRange.layerCount = 1;
     if (dfn.vkCreateImageView(device, &null_image_view_create_info, nullptr,
                               &null_image_view_3d_) != VK_SUCCESS) {
       REXGPU_FAIL(false, "VulkanTextureCache: Failed to create the null 3D image view");
@@ -3363,10 +3335,13 @@ xenos::ClampMode VulkanTextureCache::NormalizeClampMode(xenos::ClampMode clamp_m
     // Vulkan has no GL_CLAMP equivalent (clamp to half edge, half border), so clamp to edge.
     return xenos::ClampMode::kClampToEdge;
   }
+  if (clamp_mode == xenos::ClampMode::kMirrorClampToBorder) {
+    // Shaders mirror the coordinates.
+    return xenos::ClampMode::kClampToBorder;
+  }
   if (clamp_mode == xenos::ClampMode::kMirrorClampToEdge ||
-      clamp_mode == xenos::ClampMode::kMirrorClampToHalfway ||
-      clamp_mode == xenos::ClampMode::kMirrorClampToBorder) {
-    // No equivalents for anything other than kMirrorClampToEdge in Vulkan.
+      clamp_mode == xenos::ClampMode::kMirrorClampToHalfway) {
+    // No equivalent of kMirrorClampToHalfway in Vulkan.
     return command_processor_.GetVulkanDevice()->GetProperties().samplerMirrorClampToEdge
                ? xenos::ClampMode::kMirrorClampToEdge
                : xenos::ClampMode::kMirroredRepeat;

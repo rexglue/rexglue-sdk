@@ -1224,7 +1224,7 @@ REX_TEST_CASE("The DXBC fetch_2d_as_3d bit is the same in both pixel modificatio
   CHECK(modification.value == rex::u64{1} << 36);
 }
 
-REX_TEST_CASE("DXBC point sampled fetches take the texel their coordinates fall in",
+REX_TEST_CASE("DXBC truncates texture coordinates to 1/64 of a host texel",
               "[gpu][shader][dxbc][warp]") {
   REQUIRE_WARP(device);
   constexpr u32 kSize = 16;
@@ -1232,36 +1232,308 @@ REX_TEST_CASE("DXBC point sampled fetches take the texel their coordinates fall 
       {LoadConstant(0, 0), Fetch(FetchOptions{}), corpus::Export(kColor0, 1)});
   for (u32 scale : {1u, 2u}) {
     for (bool resolution_scaled : {false, true}) {
-      for (bool point_sampled : {false, true}) {
+      for (bool linear : {false, true}) {
         const u32 host_size = resolution_scaled ? kSize * scale : kSize;
         WARPTexture texture;
         texture.width = host_size;
         texture.height = host_size;
         texture.resolution_scaled = resolution_scaled;
-        texture.point_sampled = point_sampled;
+        texture.linear = linear;
         texture.texel = [](u32, u32 x, u32 y) {
           return Float4{static_cast<f32>(x), static_cast<f32>(y), 0.0f, 1.0f};
         };
         std::vector<WARPDraw> draws;
-        for (u32 i = 1; i < host_size; ++i) {
+        std::vector<std::array<f32, 2>> expected;
+        for (u32 i = 64; i < (host_size - 1) * 64; i += 37) {
           WARPDraw draw;
           draw.fetch = MakeFetch(kSize, kSize);
-          // Nearer to the texel edge than the rounding offset, on either side.
-          draw.constants[0] = {(static_cast<f32>(i) - 1.0f / 1024.0f) / static_cast<f32>(host_size),
-                               (static_cast<f32>(i) + 1.0f / 1024.0f) / static_cast<f32>(host_size),
-                               0.0f, 0.0f};
+          // On either side of a step, and nearer to texel edges than the rounding offset.
+          const std::array<f32, 2> texels = {(static_cast<f32>(i) - 1.0f / 16.0f) / 64.0f,
+                                             (static_cast<f32>(i) + 15.0f / 16.0f) / 64.0f};
+          draw.constants[0] = {texels[0] / static_cast<f32>(host_size),
+                               texels[1] / static_cast<f32>(host_size), 0.0f, 0.0f};
           draws.push_back(draw);
+          std::array<f32, 2>& result = expected.emplace_back();
+          for (u32 j = 0; j < 2; ++j) {
+            const f32 truncated = std::trunc(texels[j] * 64.0f) / 64.0f;
+            result[j] = linear ? truncated - 0.5f : std::floor(truncated);
+          }
         }
         Options options;
         options.scale = scale;
-        options.dxbc.texture_point_snap = true;
+        options.dxbc.texture_coordinate_snap = true;
         const auto results = Draw(device, words, draws, 1, 1, &texture, options);
-        for (u32 i = 1; i < host_size; ++i) {
-          CAPTURE(scale, resolution_scaled, point_sampled, i);
-          CHECK(results[i - 1][0][0] == static_cast<f32>(point_sampled ? i - 1 : i));
-          CHECK(results[i - 1][0][1] == static_cast<f32>(i));
+        for (size_t i = 0; i < draws.size(); ++i) {
+          CAPTURE(scale, resolution_scaled, linear, i);
+          CHECK(std::abs(results[i][0][0] - expected[i][0]) <= 0x1p-18f);
+          CHECK(std::abs(results[i][0][1] - expected[i][1]) <= 0x1p-18f);
         }
       }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC cube map fetches don't blend across the edges of their faces",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 8;
+  WARPTexture texture;
+  texture.width = kSize;
+  texture.height = kSize;
+  texture.depth_or_array_size = 6;
+  texture.linear = true;
+  texture.slice_texel = [](u32, u32 x, u32 y, u32 z) {
+    return Float4{static_cast<f32>(x), static_cast<f32>(y), static_cast<f32>(z), 1.0f};
+  };
+  constexpr std::pair<f32, u32> kFaces[] = {{0.0f, 0},  {1.0f, 1},  {2.9f, 2}, {3.0f, 3},
+                                            {4.5f, 4},  {5.99f, 5}, {6.0f, 0}, {7.5f, 0},
+                                            {-1.0f, 1}, {-5.5f, 5}, {kInf, 0}, {kNaN, 0}};
+  std::vector<WARPDraw> draws;
+  for (const auto& [face, layer] : kFaces) {
+    for (f32 coordinate : {1.0f, 1.5f, 2.0f}) {
+      WARPDraw draw;
+      draw.fetch = MakeFetch(kSize, kSize);
+      draw.fetch.dimension = DataDimension::kCube;
+      draw.constants[0] = {coordinate, 1.0f + 2.5f / kSize, face, 0.0f};
+      draws.push_back(draw);
+    }
+  }
+  FetchOptions fetch;
+  fetch.dimension = FetchOpDimension::kCube;
+  Options options;
+  options.dxbc.texture_coordinate_snap = true;
+  for (bool use_computed_lod : {false, true}) {
+    fetch.use_computed_lod = use_computed_lod;
+    const auto results =
+        Draw(device,
+             corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+             draws, 1, 1, &texture, options);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      CAPTURE(use_computed_lod, i);
+      constexpr f32 kX[] = {0.0f, 3.5f, 7.0f};
+      CHECK(results[i][0] == Float4{kX[i % 3], 2.0f, static_cast<f32>(kFaces[i / 3].second), 1.0f});
+    }
+  }
+}
+
+REX_TEST_CASE("The DXBC LOD of a cube map is the one of its coordinates within the faces",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 64;
+  WARPTexture texture;
+  texture.width = kSize;
+  texture.height = kSize;
+  texture.depth_or_array_size = 6;
+  texture.mip_count = 7;
+  texture.linear = true;
+  texture.slice_texel = [](u32 mip, u32, u32, u32) {
+    const f32 value = static_cast<f32>(mip);
+    return Float4{value, value, value, value};
+  };
+  // The directions along S and T of each face, per unit of a coordinate spanning the face.
+  constexpr f32 kS[6][3] = {{0, 0, -2}, {0, 0, 2}, {2, 0, 0}, {2, 0, 0}, {2, 0, 0}, {-2, 0, 0}};
+  constexpr f32 kT[6][3] = {{0, -2, 0}, {0, -2, 0}, {0, 0, 2}, {0, 0, -2}, {0, -2, 0}, {0, -2, 0}};
+  std::vector<WARPDraw> draws;
+  std::vector<f32> expected;
+  for (u32 face = 0; face < 6; ++face) {
+    for (u32 i = 0; i < 8; ++i) {
+      const f32 lod = 0.5f + 0.5f * static_cast<f32>(i);
+      const f32 gradient = std::exp2(lod) / kSize;
+      WARPDraw draw;
+      draw.fetch = MakeFetch(kSize, kSize);
+      draw.fetch.dimension = DataDimension::kCube;
+      draw.fetch.mip_max_level = 6;
+      draw.constants[0] = {1.5f, 1.5f, static_cast<f32>(face), 0.0f};
+      draw.constants[1] = {gradient, gradient * 0.5f, 0.0f, 0.0f};
+      for (u32 j = 0; j < 3; ++j) {
+        draw.constants[2][j] = kS[face][j] * gradient;
+        draw.constants[3][j] = kT[face][j] * gradient * 0.5f;
+      }
+      draws.push_back(draw);
+      expected.push_back(lod);
+    }
+  }
+  Options options;
+  options.param_gen = true;
+  for (bool use_register_gradients : {false, true}) {
+    FetchOptions fetch;
+    fetch.dimension = FetchOpDimension::kCube;
+    fetch.mip_filter = TextureFilter::kLinear;
+    fetch.use_register_gradients = use_register_gradients;
+    const auto results = Draw(
+        device,
+        corpus::AssembleExecs({CoordinatesFromPosition(), LoadConstant(3, 2), LoadConstant(4, 3),
+                               SetGradients(ucode::FetchOpcode::kSetTextureGradientsHorz, 3),
+                               SetGradients(ucode::FetchOpcode::kSetTextureGradientsVert, 4),
+                               Fetch(fetch), corpus::Export(kColor0, 1)}),
+        draws, 2, 2, &texture, options);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      CAPTURE(use_register_gradients, i, expected[i]);
+      for (const Float4& pixel : results[i]) {
+        CHECK(std::abs(pixel[0] - expected[i]) < 0.05f);
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC unnormalized coordinates are in texels with the clamp modes of the console",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 16;
+  WARPTexture texture;
+  texture.width = kSize;
+  texture.height = kSize;
+  texture.texel = [](u32, u32 x, u32 y) {
+    return Float4{static_cast<f32>(x), static_cast<f32>(y), 0.0f, 1.0f};
+  };
+  std::vector<WARPDraw> draws;
+  for (u32 clamp_mode = 0; clamp_mode < 8; ++clamp_mode) {
+    WARPDraw draw;
+    draw.fetch = MakeFetch(kSize, kSize);
+    draw.fetch.clamp_x = static_cast<ClampMode>(clamp_mode);
+    draw.fetch.clamp_y = static_cast<ClampMode>(7 - clamp_mode);
+    draw.constants[0] = {0.6875f, 0.6875f, 0.0f, 0.0f};
+    draws.push_back(draw);
+  }
+  FetchOptions fetch;
+  fetch.unnormalized = true;
+  for (bool snap : {false, true}) {
+    Options options;
+    options.dxbc.texture_coordinate_snap = snap;
+    const auto results =
+        Draw(device,
+             corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+             draws, 1, 1, &texture, options);
+    for (u32 i = 0; i < 8; ++i) {
+      CAPTURE(snap, i);
+      const bool is_x_in_texels = i == 2 || i == 4 || i == 6;
+      const bool is_y_in_texels = 7 - i == 2 || 7 - i == 4 || 7 - i == 6;
+      CHECK(results[i][0][0] == (is_x_in_texels ? 0.0f : 11.0f));
+      CHECK(results[i][0][1] == (is_y_in_texels ? 0.0f : 11.0f));
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC layers of stacked textures take the clamp mode and filters of the depth",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr i32 kLayers = 4;
+  WARPTexture texture;
+  texture.depth_or_array_size = kLayers;
+  texture.linear = true;
+  texture.slice_texel = [](u32, u32, u32, u32 z) {
+    const f32 value = static_cast<f32>(1 + z);
+    return Float4{value, value, value, value};
+  };
+  const auto layer_value = [](ClampMode mode, i32 layer) {
+    const auto modulo = [](i32 value, i32 divisor) {
+      return ((value % divisor) + divisor) % divisor;
+    };
+    switch (mode) {
+      case ClampMode::kRepeat:
+        layer = modulo(layer, kLayers);
+        break;
+      case ClampMode::kMirroredRepeat:
+        layer = modulo(layer, 2 * kLayers);
+        layer = std::min(layer, 2 * kLayers - 1 - layer);
+        break;
+      case ClampMode::kMirrorClampToEdge:
+      case ClampMode::kMirrorClampToHalfway:
+      case ClampMode::kMirrorClampToBorder:
+        layer = std::max(layer, -1 - layer);
+        break;
+      default:
+        break;
+    }
+    // The border is black.
+    if (rex::xenos::ClampModeUsesBorder(mode) && (layer < 0 || layer >= kLayers)) {
+      return 0.0f;
+    }
+    return static_cast<f32>(1 + std::clamp(layer, 0, kLayers - 1));
+  };
+  for (bool linear : {false, true}) {
+    for (bool from_fetch_constant : {false, true}) {
+      std::vector<WARPDraw> draws;
+      std::vector<f32> expected;
+      for (u32 mode = 0; mode < 8; ++mode) {
+        for (i32 i = -40; i < 72; ++i) {
+          const f32 z = static_cast<f32>(i) * 0.125f;
+          const auto clamp_mode = static_cast<ClampMode>(mode);
+          WARPDraw draw;
+          draw.fetch = MakeFetch(1, 1);
+          draw.fetch.clamp_z = clamp_mode;
+          draw.fetch.stacked = 1;
+          draw.fetch.size_2d.stack_depth = kLayers - 1;
+          draw.fetch.vol_mag_filter = draw.fetch.vol_min_filter = linear;
+          draw.constants[0] = {0.5f, 0.5f, z / static_cast<f32>(kLayers), 0.0f};
+          draws.push_back(draw);
+          const f32 layer = std::floor(linear ? z - 0.5f : z);
+          const f32 weight = linear ? z - 0.5f - layer : 0.0f;
+          const f32 first = layer_value(clamp_mode, static_cast<i32>(layer));
+          const f32 second = layer_value(clamp_mode, static_cast<i32>(layer) + 1);
+          expected.push_back(first + (second - first) * weight);
+        }
+      }
+      FetchOptions fetch;
+      fetch.dimension = FetchOpDimension::k3DOrStacked;
+      if (!from_fetch_constant) {
+        fetch.vol_mag_filter = fetch.vol_min_filter =
+            linear ? TextureFilter::kLinear : TextureFilter::kPoint;
+      }
+      Options options;
+      options.dxbc.texture_coordinate_snap = true;
+      const auto results = Draw(
+          device,
+          corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+          draws, 1, 1, &texture, options);
+      for (size_t i = 0; i < draws.size(); ++i) {
+        CAPTURE(linear, from_fetch_constant, i / 112, draws[i].constants[0][2] * kLayers);
+        CHECK(std::abs(results[i][0][0] - expected[i]) <= 0x1p-20f);
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC 3D fetches filter the depth apart from the slices",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 4;
+  WARPTexture texture;
+  texture.width = kSize;
+  texture.height = kSize;
+  texture.depth_or_array_size = kSize;
+  texture.is_3d = true;
+  texture.linear = true;
+  texture.slice_texel = [](u32, u32 x, u32 y, u32 z) {
+    return Float4{static_cast<f32>(x), static_cast<f32>(y), static_cast<f32>(z), 1.0f};
+  };
+  for (bool linear : {false, true}) {
+    std::vector<WARPDraw> draws;
+    for (u32 i = 4; i < 28; ++i) {
+      WARPDraw draw;
+      draw.fetch = MakeFetch(kSize, kSize);
+      draw.fetch.dimension = DataDimension::k3D;
+      draw.fetch.size_3d.width = kSize - 1;
+      draw.fetch.size_3d.height = kSize - 1;
+      draw.fetch.size_3d.depth = kSize - 1;
+      draw.fetch.clamp_z = ClampMode::kClampToEdge;
+      draw.fetch.vol_mag_filter = linear;
+      draw.constants[0] = {0.5f, 0.5f, static_cast<f32>(i) / 32.0f, 0.0f};
+      draws.push_back(draw);
+    }
+    FetchOptions fetch;
+    fetch.dimension = FetchOpDimension::k3DOrStacked;
+    Options options;
+    options.dxbc.texture_coordinate_snap = true;
+    const auto results =
+        Draw(device,
+             corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+             draws, 1, 1, &texture, options);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      const f32 z = static_cast<f32>(i + 4) / 8.0f;
+      CAPTURE(linear, z);
+      CHECK(std::abs(results[i][0][0] - 1.5f) <= 0x1p-18f);
+      CHECK(std::abs(results[i][0][2] - (linear ? z - 0.5f : std::floor(z))) <= 0x1p-18f);
     }
   }
 }

@@ -55,7 +55,6 @@ constexpr const char* kOtherRequested[] = {
     "VK_KHR_shader_float_controls",
     "VK_EXT_fragment_shader_interlock",
     "VK_EXT_shader_demote_to_helper_invocation",
-    "VK_EXT_non_seamless_cube_map",
     "VK_EXT_custom_border_color",
     "VK_EXT_border_color_swizzle",
     "VK_EXT_robustness2",
@@ -140,7 +139,6 @@ void CheckOtherFlags(const DeviceRequest& request, const u32 api, const bool all
   CHECK(c.ext_1_2_KHR_shader_float_controls == (all || api >= kApi12));
   CHECK(c.ext_EXT_fragment_shader_interlock == all);
   CHECK(c.ext_1_3_EXT_shader_demote_to_helper_invocation == (all || api >= kApi13));
-  CHECK(c.ext_EXT_non_seamless_cube_map == all);
   CHECK(e.ext_EXT_custom_border_color == all);
   CHECK(e.ext_EXT_border_color_swizzle == all);
   CHECK(e.ext_EXT_robustness2 == all);
@@ -196,7 +194,6 @@ REX_TEST_CASE("The other Vulkan device extension requests are unchanged", "[gpu]
       "VK_KHR_swapchain",
       "VK_EXT_shader_stencil_export",
       "VK_EXT_fragment_shader_interlock",
-      "VK_EXT_non_seamless_cube_map",
       "VK_EXT_custom_border_color",
       "VK_EXT_border_color_swizzle",
       "VK_EXT_robustness2",

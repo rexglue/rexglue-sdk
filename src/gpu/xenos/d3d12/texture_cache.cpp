@@ -298,14 +298,6 @@ bool D3D12TextureCache::Initialize() {
       nullptr, &null_srv_desc,
       provider.OffsetViewDescriptor(null_srv_descriptor_heap_start_,
                                     std::to_underlying(NullSRVDescriptorIndex::k3D)));
-  null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
-  null_srv_desc.TextureCube.MostDetailedMip = 0;
-  null_srv_desc.TextureCube.MipLevels = 1;
-  null_srv_desc.TextureCube.ResourceMinLODClamp = 0.0f;
-  device->CreateShaderResourceView(
-      nullptr, &null_srv_desc,
-      provider.OffsetViewDescriptor(null_srv_descriptor_heap_start_,
-                                    std::to_underlying(NullSRVDescriptorIndex::kCube)));
 
   return true;
 }
@@ -493,12 +485,10 @@ void D3D12TextureCache::WriteActiveTextureBindfulSRV(
       case xenos::FetchOpDimension::k3DOrStacked:
         null_descriptor_index = NullSRVDescriptorIndex::k3D;
         break;
-      case xenos::FetchOpDimension::kCube:
-        null_descriptor_index = NullSRVDescriptorIndex::kCube;
-        break;
       default:
         REX_ASSERT(host_shader_binding.dimension == xenos::FetchOpDimension::k1D ||
-                   host_shader_binding.dimension == xenos::FetchOpDimension::k2D);
+                   host_shader_binding.dimension == xenos::FetchOpDimension::k2D ||
+                   host_shader_binding.dimension == xenos::FetchOpDimension::kCube);
         null_descriptor_index = NullSRVDescriptorIndex::k2DArray;
     }
     source_handle = provider.OffsetViewDescriptor(null_srv_descriptor_heap_start_,
@@ -550,13 +540,10 @@ u32 D3D12TextureCache::GetActiveTextureBindlessSRVIndex(
         descriptor_index =
             std::to_underlying(D3D12CommandProcessor::SystemBindlessView::kNullTexture3D);
         break;
-      case xenos::FetchOpDimension::kCube:
-        descriptor_index =
-            std::to_underlying(D3D12CommandProcessor::SystemBindlessView::kNullTextureCube);
-        break;
       default:
         REX_ASSERT(host_shader_binding.dimension == xenos::FetchOpDimension::k1D ||
-                   host_shader_binding.dimension == xenos::FetchOpDimension::k2D);
+                   host_shader_binding.dimension == xenos::FetchOpDimension::k2D ||
+                   host_shader_binding.dimension == xenos::FetchOpDimension::kCube);
         descriptor_index =
             std::to_underlying(D3D12CommandProcessor::SystemBindlessView::kNullTexture2DArray);
     }
@@ -657,7 +644,7 @@ void D3D12TextureCache::WriteSampler(SamplerParameters parameters,
       // No Direct3D 12 equivalent of mirror and clamp to border.
       /* kMirrorClampToHalfway */ D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE,
       /* kClampToBorder        */ D3D12_TEXTURE_ADDRESS_MODE_BORDER,
-      /* kMirrorClampToBorder  */ D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE,
+      /* kMirrorClampToBorder  */ D3D12_TEXTURE_ADDRESS_MODE_BORDER,
   };
   desc.AddressU = kAddressModeMap[static_cast<u32>(parameters.clamp_x)];
   desc.AddressV = kAddressModeMap[static_cast<u32>(parameters.clamp_y)];
@@ -1967,14 +1954,9 @@ u32 D3D12TextureCache::FindOrCreateTextureDescriptor(D3D12Texture& texture,
       desc.Texture3D.MipLevels = mip_levels;
       desc.Texture3D.ResourceMinLODClamp = 0.0f;
       break;
-    case xenos::DataDimension::kCube:
-      desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
-      desc.TextureCube.MostDetailedMip = 0;
-      desc.TextureCube.MipLevels = mip_levels;
-      desc.TextureCube.ResourceMinLODClamp = 0.0f;
-      break;
     case xenos::DataDimension::k1D:
     case xenos::DataDimension::k2DOrStacked:
+    case xenos::DataDimension::kCube:
       desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
       if (texture_key.dimension == xenos::DataDimension::k3D) {
         resource_for_view =
@@ -2075,10 +2057,13 @@ xenos::ClampMode D3D12TextureCache::NormalizeClampMode(xenos::ClampMode clamp_mo
     // No Direct3D 12 equivalent of GL_CLAMP (clamp to half edge, half border).
     return xenos::ClampMode::kClampToEdge;
   }
-  if (clamp_mode == xenos::ClampMode::kMirrorClampToHalfway ||
-      clamp_mode == xenos::ClampMode::kMirrorClampToBorder) {
-    // No Direct3D 12 equivalents.
+  if (clamp_mode == xenos::ClampMode::kMirrorClampToHalfway) {
+    // No Direct3D 12 equivalent.
     return xenos::ClampMode::kMirrorClampToEdge;
+  }
+  if (clamp_mode == xenos::ClampMode::kMirrorClampToBorder) {
+    // Shaders mirror the coordinates.
+    return xenos::ClampMode::kClampToBorder;
   }
   return clamp_mode;
 }

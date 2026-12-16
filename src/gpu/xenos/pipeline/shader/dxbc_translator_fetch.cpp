@@ -844,10 +844,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                                        instr.opcode == FetchOpcode::kTextureFetch &&
                                        instr.dimension == xenos::FetchOpDimension::k2D &&
                                        use_computed_lod && instr.attributes.use_register_gradients;
-  // Texel centers rather than the rounding offset, which is added back later when the fetch
-  // constant isn't point sampled.
-  const bool point_snap =
-      options_.texture_point_snap && instr.IsTexelCenterSnapPossible(use_computed_lod);
+  // The coordinates are truncated after their gradients are taken.
+  const bool coordinate_snap =
+      options_.texture_coordinate_snap && instr.opcode == FetchOpcode::kTextureFetch;
   const bool tri_clamp = IsTextureTriClampPossible(instr);
   // Gradients the trilinear threshold may scale, which take the size in texels.
   const bool tri_clamp_gradients = tri_clamp && use_computed_lod && !register_gradient_aniso;
@@ -856,7 +855,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
   f32 offsets[3] = {};
   // getCompTexLOD takes no offsets.
   if (instr.opcode != FetchOpcode::kGetTextureComputedLOD) {
-    const f32 rounding_offset = point_snap ? 0.0f : kTextureCoordinateRoundingOffset;
+    const f32 rounding_offset = coordinate_snap ? 0.0f : kTextureCoordinateRoundingOffset;
     switch (instr.dimension) {
       case xenos::FetchOpDimension::k1D:
         offsets[0] = instr.attributes.offset_x + rounding_offset;
@@ -920,20 +919,18 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
 
   u32 size_needed_components = 0b0000;
   if (instr.opcode == FetchOpcode::kGetTextureWeights) {
-    if (!instr.attributes.unnormalized_coordinates) {
-      switch (instr.dimension) {
-        case xenos::FetchOpDimension::k1D:
-          // Size is always needed for 1D textures to support wide 1D textures.
-          size_needed_components |= 0b0001;
-          break;
-        case xenos::FetchOpDimension::k2D:
-        case xenos::FetchOpDimension::kCube:
-          size_needed_components |= used_result_nonzero_components & 0b0011;
-          break;
-        case xenos::FetchOpDimension::k3DOrStacked:
-          size_needed_components |= used_result_nonzero_components & 0b0111;
-          break;
-      }
+    switch (instr.dimension) {
+      case xenos::FetchOpDimension::k1D:
+        // Size is always needed for 1D textures to support wide 1D textures.
+        size_needed_components |= 0b0001;
+        break;
+      case xenos::FetchOpDimension::k2D:
+      case xenos::FetchOpDimension::kCube:
+        size_needed_components |= used_result_nonzero_components & 0b0011;
+        break;
+      case xenos::FetchOpDimension::k3DOrStacked:
+        size_needed_components |= used_result_nonzero_components & 0b0111;
+        break;
     }
   } else {
     size_needed_components |= offsets_not_zero;
@@ -944,21 +941,23 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         break;
       case xenos::FetchOpDimension::k2D:
         if (instr.attributes.unnormalized_coordinates || guest_pixel_axes || host_pixel_axes ||
-            register_gradient_aniso || point_snap || tri_clamp_gradients) {
+            register_gradient_aniso || coordinate_snap || tri_clamp_gradients) {
           size_needed_components |= 0b0011;
         }
         break;
       case xenos::FetchOpDimension::k3DOrStacked:
         // Stacked and 3D textures use different SRVs, so the check is always needed.
         size_needed_components |= 0b1000;
-        if (instr.attributes.unnormalized_coordinates || tri_clamp_gradients) {
+        if (instr.attributes.unnormalized_coordinates || coordinate_snap || tri_clamp_gradients ||
+            !instr.IsVolumeFilterAlwaysLinear()) {
           size_needed_components |= 0b0111;
         } else {
           size_needed_components |= 0b0100;
         }
         break;
       case xenos::FetchOpDimension::kCube:
-        if (instr.attributes.unnormalized_coordinates || tri_clamp_gradients) {
+        if (instr.attributes.unnormalized_coordinates || coordinate_snap || tri_clamp_gradients ||
+            instr.opcode == FetchOpcode::kGetTextureComputedLOD) {
           size_needed_components |= 0b0011;
         }
         size_needed_components &= 0b0011;
@@ -1034,60 +1033,43 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
   if (instr.opcode == FetchOpcode::kGetTextureWeights) {
     REX_ASSERT((used_result_nonzero_components & 0b1000) == 0);
 
+    if (instr.attributes.unnormalized_coordinates) {
+      // Axes with coordinates in texels need no scaling by the size.
+      const u32 scale_temp = PushSystemTemp();
+      LoadUnnormalizedCoordinateScale(tfetch_index, used_result_nonzero_components,
+                                      size_and_is_3d_temp, scale_temp);
+      a_.OpMov(dxbc::Dest::R(size_and_is_3d_temp, used_result_nonzero_components),
+               dxbc::Src::R(scale_temp));
+      PopSystemTemp();
+    }
     bool coord_operand_temp_pushed = false;
     dxbc::Src coord_operand =
         LoadOperand(instr.operands[0], used_result_nonzero_components, coord_operand_temp_pushed);
     dxbc::Src coord_src(coord_operand);
-    u32 resolution_scaled_result_components =
-        used_result_nonzero_components & revert_resolution_scale_axes;
-    u32 resolution_scaled_coord_components =
-        instr.attributes.unnormalized_coordinates ? resolution_scaled_result_components : 0b0000;
+    REX_ASSERT((size_needed_components & used_result_nonzero_components) ==
+               used_result_nonzero_components);
     u32 resolution_scaled_size_components =
-        size_needed_components & resolution_scaled_result_components;
-    if (resolution_scaled_coord_components || resolution_scaled_size_components) {
-      if (resolution_scaled_coord_components && (coord_src.type != dxbc::OperandType::kTemp ||
-                                                 coord_src.index_1d.index != system_temp_result_)) {
-        a_.OpMov(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components), coord_src);
-        coord_src = dxbc::Src::R(system_temp_result_);
-      }
-      REX_ASSERT((used_result_nonzero_components & 0b1000) == 0);
+        used_result_nonzero_components & revert_resolution_scale_axes;
+    if (resolution_scaled_size_components) {
       a_.OpAnd(dxbc::Dest::R(system_temp_result_, 0b1000),
                LoadSystemConstant(SystemConstants::Index::kTexturesResolutionScaled,
                                   offsetof(SystemConstants, textures_resolution_scaled),
                                   dxbc::Src::kXXXX),
                dxbc::Src::LU(static_cast<u32>(1) << tfetch_index));
       a_.OpIf(true, dxbc::Src::R(system_temp_result_, dxbc::Src::kWWWW));
-      dxbc::Src resolution_scale_src(dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
-                                                   static_cast<f32>(draw_resolution_scale_y_), 1.0f,
-                                                   1.0f));
-      if (resolution_scaled_coord_components) {
-        a_.OpMul(dxbc::Dest::R(system_temp_result_, resolution_scaled_coord_components), coord_src,
-                 resolution_scale_src);
-      }
-      if (resolution_scaled_size_components) {
-        a_.OpMul(dxbc::Dest::R(size_and_is_3d_temp, resolution_scaled_size_components),
-                 dxbc::Src::R(size_and_is_3d_temp), resolution_scale_src);
-      }
+      a_.OpMul(dxbc::Dest::R(size_and_is_3d_temp, resolution_scaled_size_components),
+               dxbc::Src::R(size_and_is_3d_temp),
+               dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
+                             static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
       a_.OpEndIf();
     }
-    u32 offsets_needed = offsets_not_zero & used_result_nonzero_components;
-    if (!instr.attributes.unnormalized_coordinates || offsets_needed) {
-      coord_src = dxbc::Src::R(system_temp_result_);
-      dxbc::Dest coord_dest(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components));
-      if (instr.attributes.unnormalized_coordinates) {
-        if (offsets_needed) {
-          a_.OpAdd(coord_dest, coord_operand, offsets_src);
-        }
-      } else {
-        REX_ASSERT((size_needed_components & used_result_nonzero_components) ==
-                   used_result_nonzero_components);
-        if (offsets_needed) {
-          a_.OpMAd(coord_dest, coord_operand, dxbc::Src::R(size_and_is_3d_temp), offsets_src);
-        } else {
-          a_.OpMul(coord_dest, coord_operand, dxbc::Src::R(size_and_is_3d_temp));
-        }
-      }
+    dxbc::Dest coord_dest(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components));
+    if (offsets_not_zero & used_result_nonzero_components) {
+      a_.OpMAd(coord_dest, coord_operand, dxbc::Src::R(size_and_is_3d_temp), offsets_src);
+    } else {
+      a_.OpMul(coord_dest, coord_operand, dxbc::Src::R(size_and_is_3d_temp));
     }
+    coord_src = dxbc::Src::R(system_temp_result_);
     a_.OpFrc(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components), coord_src);
     if (coord_operand_temp_pushed) {
       PopSystemTemp();
@@ -1105,6 +1087,10 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                 dxbc::Src::LU(signs_shift, signs_shift + 2, signs_shift + 4, signs_shift + 6),
                 signs_uint_src);
     }
+
+    // What coordinates are multiplied by to be in texels.
+    const u32 unnormalized_scale_temp =
+        instr.attributes.unnormalized_coordinates ? PushSystemTemp() : UINT32_MAX;
 
     // The bindless sampler index is loaded to W after the coordinates, so W is a coordinate temp.
     u32 coord_and_sampler_temp = PushSystemTemp();
@@ -1125,6 +1111,17 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       case xenos::FetchOpDimension::k3DOrStacked:
         normalized_components = 0b0111;
         break;
+    }
+    if (instr.attributes.unnormalized_coordinates) {
+      LoadUnnormalizedCoordinateScale(tfetch_index, normalized_components, size_and_is_3d_temp,
+                                      unnormalized_scale_temp);
+      const u32 texel_coord_temp = PushSystemTemp();
+      a_.OpMul(dxbc::Dest::R(texel_coord_temp, normalized_components), coord_operand,
+               dxbc::Src::R(unnormalized_scale_temp));
+      if (instr.dimension == xenos::FetchOpDimension::kCube) {
+        a_.OpMov(dxbc::Dest::R(texel_coord_temp, 0b0100), coord_operand);
+      }
+      coord_operand = dxbc::Src::R(texel_coord_temp);
     }
     u32 normalized_components_with_offsets = normalized_components & offsets_not_zero;
     u32 normalized_components_with_scaled_offsets =
@@ -1299,72 +1296,59 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0100), dxbc::Src::LF(0.0f));
         break;
       case xenos::FetchOpDimension::kCube: {
-        // SC/TC plus 1 moves from 1...2 to -1...1.
-        a_.OpMAd(dxbc::Dest::R(coord_and_sampler_temp, 0b0011),
-                 dxbc::Src::R(coord_and_sampler_temp), dxbc::Src::LF(2.0f), dxbc::Src::LF(-3.0f));
+        // SC/TC plus 1 is in 1...2. The face is the integer part of the magnitude, and the first
+        // one for what isn't one.
+        a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, 0b0011),
+                 dxbc::Src::R(coord_and_sampler_temp), dxbc::Src::LF(-1.0f));
+        dxbc::Dest face_dest(dxbc::Dest::R(coord_and_sampler_temp, 0b0100));
+        dxbc::Src face_src(dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
         if (offsets[2] != 0.0f) {
-          a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
-                   coord_operand.SelectFromSwizzled(2), dxbc::Src::LF(offsets[2]));
-          a_.OpFToU(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
-                    dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
+          a_.OpAdd(face_dest, coord_operand.SelectFromSwizzled(2), dxbc::Src::LF(offsets[2]));
         } else {
-          a_.OpFToU(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
-                    coord_operand.SelectFromSwizzled(2));
+          a_.OpMov(face_dest, coord_operand.SelectFromSwizzled(2));
         }
-        a_.OpUMin(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
-                  dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ), dxbc::Src::LU(5));
-        a_.OpUBFE(dxbc::Dest::R(coord_and_sampler_temp, 0b1100), dxbc::Src::LU(0, 0, 2, 1),
-                  dxbc::Src::LU(0, 0, 1, 0),
-                  dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
-        // Axes are remapped opposite to the ALU cube instruction.
-        a_.OpSwitch(dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
-        a_.OpCase(dxbc::Src::LU(0));
-        {
-          a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0010),
-                   -dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kYYYY));
-          a_.OpMovC(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
-                    dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW),
-                    dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kXXXX),
-                    -dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kXXXX));
-          a_.OpMovC(dxbc::Dest::R(coord_and_sampler_temp, 0b0001),
-                    dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW), dxbc::Src::LF(-1.0f),
-                    dxbc::Src::LF(1.0f));
-        }
-        a_.OpBreak();
-        a_.OpCase(dxbc::Src::LU(1));
-        {
-          a_.OpMovC(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
-                    dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW),
-                    -dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kYYYY),
-                    dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kYYYY));
-          a_.OpMovC(dxbc::Dest::R(coord_and_sampler_temp, 0b0010),
-                    dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW), dxbc::Src::LF(-1.0f),
-                    dxbc::Src::LF(1.0f));
-        }
-        a_.OpBreak();
-        a_.OpDefault();
-        {
-          a_.OpMovC(dxbc::Dest::R(coord_and_sampler_temp, 0b0001),
-                    dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW),
-                    -dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kXXXX),
-                    dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kXXXX));
-          a_.OpMov(dxbc::Dest::R(coord_and_sampler_temp, 0b0010),
-                   -dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kYYYY));
-          a_.OpMovC(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
-                    dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW), dxbc::Src::LF(-1.0f),
-                    dxbc::Src::LF(1.0f));
-        }
-        a_.OpBreak();
-        a_.OpEndSwitch();
+        a_.OpRoundNI(face_dest, face_src.Abs());
+        a_.OpLT(dxbc::Dest::R(coord_and_sampler_temp, 0b1000), face_src, dxbc::Src::LF(6.0f));
+        a_.OpAnd(face_dest, face_src, dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kWWWW));
       } break;
       default:
         break;
+    }
+    if (instr.attributes.unnormalized_coordinates) {
+      PopSystemTemp();
     }
     if (coord_operand_temp_pushed) {
       PopSystemTemp();
     }
 
-    if (instr.opcode == FetchOpcode::kGetTextureComputedLOD) {
+    if (instr.opcode == FetchOpcode::kGetTextureComputedLOD &&
+        instr.dimension == xenos::FetchOpDimension::kCube) {
+      // The host would take the derivatives of the layers rather than across the faces.
+      REX_ASSERT(used_result_nonzero_components == 0b0001);
+      const u32 grad_h_temp = PushSystemTemp();
+      const u32 grad_v_temp = PushSystemTemp();
+      const u32 face_temp = PushSystemTemp();
+      const u32 face_axes_temp = PushSystemTemp();
+      const u32 direction_temp = PushSystemTemp();
+      LoadCubeFace(coord_and_sampler_temp, face_temp, face_axes_temp, direction_temp);
+      a_.OpDerivRTXCoarse(dxbc::Dest::R(grad_h_temp, 0b0111), dxbc::Src::R(direction_temp));
+      a_.OpDerivRTYCoarse(dxbc::Dest::R(grad_v_temp, 0b0111), dxbc::Src::R(direction_temp));
+      ProjectCubeGradients(face_temp, face_axes_temp, grad_h_temp, grad_v_temp);
+      for (u32 i = 0; i < 2; ++i) {
+        dxbc::Src grad_src(dxbc::Src::R(i ? grad_v_temp : grad_h_temp));
+        a_.OpMul(dxbc::Dest::R(direction_temp, 0b0011), grad_src,
+                 dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kXXXX));
+        a_.OpDP2(dxbc::Dest::R(face_temp, 1 << i), dxbc::Src::R(direction_temp),
+                 dxbc::Src::R(direction_temp));
+      }
+      dxbc::Dest lod_dest(dxbc::Dest::R(system_temp_result_, 0b0001));
+      dxbc::Src lod_src(dxbc::Src::R(system_temp_result_, dxbc::Src::kXXXX));
+      a_.OpMax(lod_dest, dxbc::Src::R(face_temp, dxbc::Src::kXXXX),
+               dxbc::Src::R(face_temp, dxbc::Src::kYYYY));
+      a_.OpLog(lod_dest, lod_src);
+      a_.OpMul(lod_dest, lod_src, dxbc::Src::LF(0.5f));
+      PopSystemTemp(5);
+    } else if (instr.opcode == FetchOpcode::kGetTextureComputedLOD) {
       u32 sampler_binding_index = FindOrAddSamplerBinding(
           tfetch_index, instr.attributes.mag_filter, instr.attributes.min_filter,
           xenos::TextureFilter::kLinear, instr.attributes.aniso_filter);
@@ -1517,6 +1501,14 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
             a_.OpExp(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp));
             a_.OpMov(lod_dest, dxbc::Src::R(grad_v_temp, dxbc::Src::kZZZZ));
           }
+          const bool is_cube = instr.dimension == xenos::FetchOpDimension::kCube;
+          const u32 cube_face_temp = is_cube ? PushSystemTemp() : UINT32_MAX;
+          const u32 cube_face_axes_temp = is_cube ? PushSystemTemp() : UINT32_MAX;
+          const u32 cube_direction_temp = is_cube ? PushSystemTemp() : UINT32_MAX;
+          if (is_cube) {
+            LoadCubeFace(coord_and_sampler_temp, cube_face_temp, cube_face_axes_temp,
+                         cube_direction_temp);
+          }
           if (instr.attributes.use_register_gradients) {
             if (register_gradient_aniso) {
               a_.OpMov(dxbc::Dest::R(grad_h_lod_temp, grad_mask),
@@ -1532,39 +1524,32 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
             }
             if (instr.attributes.unnormalized_coordinates &&
                 instr.dimension != xenos::FetchOpDimension::kCube) {
-              u32 grad_norm_mask = grad_mask;
-              if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
-                grad_norm_mask &= 0b0011;
-              }
-              REX_ASSERT((size_needed_components & grad_norm_mask) == grad_norm_mask);
-              a_.OpDiv(dxbc::Dest::R(grad_h_lod_temp, grad_norm_mask),
-                       dxbc::Src::R(grad_h_lod_temp), dxbc::Src::R(size_and_is_3d_temp));
-              a_.OpDiv(dxbc::Dest::R(grad_v_temp, grad_norm_mask), dxbc::Src::R(grad_v_temp),
-                       dxbc::Src::R(size_and_is_3d_temp));
-              if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
-                REX_ASSERT((size_needed_components & 0b1100) == 0b1100);
-                a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
-                a_.OpDiv(dxbc::Dest::R(grad_h_lod_temp, 0b0100),
-                         dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kZZZZ),
-                         dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
-                a_.OpDiv(dxbc::Dest::R(grad_v_temp, 0b0100),
-                         dxbc::Src::R(grad_v_temp, dxbc::Src::kZZZZ),
-                         dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
-                a_.OpEndIf();
+              REX_ASSERT((size_needed_components & grad_mask) == grad_mask);
+              for (u32 grad_temp : {grad_h_lod_temp, grad_v_temp}) {
+                a_.OpMul(dxbc::Dest::R(grad_temp, grad_mask), dxbc::Src::R(grad_temp),
+                         dxbc::Src::R(unnormalized_scale_temp));
+                a_.OpDiv(dxbc::Dest::R(grad_temp, grad_mask), dxbc::Src::R(grad_temp),
+                         dxbc::Src::R(size_and_is_3d_temp));
               }
             }
           } else {
             // Implicit gradients use coarse derivatives, as Direct3D 11.3 sampling does.
             // Those of a 1D fetch are of the coordinate before a wide texture moves it into a row.
-            dxbc::Src grad_coord(instr.dimension == xenos::FetchOpDimension::k1D
-                                     ? dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ)
-                                     : dxbc::Src::R(coord_and_sampler_temp));
+            dxbc::Src grad_coord(
+                instr.dimension == xenos::FetchOpDimension::k1D
+                    ? dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ)
+                    : dxbc::Src::R(is_cube ? cube_direction_temp : coord_and_sampler_temp));
             a_.OpDerivRTXCoarse(dxbc::Dest::R(grad_h_lod_temp, grad_mask), grad_coord);
             a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, grad_mask), dxbc::Src::R(grad_h_lod_temp),
                      lod_src);
             a_.OpDerivRTYCoarse(dxbc::Dest::R(grad_v_temp, grad_mask), grad_coord);
             a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask), dxbc::Src::R(grad_v_temp),
                      grad_scale_v);
+          }
+          if (is_cube) {
+            ProjectCubeGradients(cube_face_temp, cube_face_axes_temp, grad_h_lod_temp, grad_v_temp);
+            PopSystemTemp(3);
+            grad_component_count = 2;
           }
           if (instr.dimension == xenos::FetchOpDimension::k1D) {
             // Along a row of a wide 1D texture, the gradient grows by the width over the row's.
@@ -1627,98 +1612,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                dxbc::Src::R(signs_temp),
                dxbc::Src::LU(std::to_underlying(xenos::TextureSign::kSigned)));
 
-      dxbc::Src layer_lerp_factor_src(dxbc::Src::LF(0.0f));
       u32 srv_selection_temp = bindless_resources_used_ ? PushSystemTemp() : UINT32_MAX;
-      if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
-        bool vol_mag_filter_is_fetch_const =
-            instr.attributes.vol_mag_filter == xenos::TextureFilter::kUseFetchConst;
-        bool vol_min_filter_is_fetch_const =
-            instr.attributes.vol_min_filter == xenos::TextureFilter::kUseFetchConst;
-        bool vol_mag_filter_is_linear =
-            instr.attributes.vol_mag_filter == xenos::TextureFilter::kLinear;
-        bool vol_min_filter_is_linear =
-            instr.attributes.vol_min_filter == xenos::TextureFilter::kLinear;
-        if (grad_v_temp != UINT32_MAX &&
-            (vol_mag_filter_is_fetch_const || vol_min_filter_is_fetch_const ||
-             vol_mag_filter_is_linear != vol_min_filter_is_linear)) {
-          if (srv_selection_temp == UINT32_MAX) {
-            srv_selection_temp = PushSystemTemp();
-          }
-          layer_lerp_factor_src = dxbc::Src::R(srv_selection_temp, dxbc::Src::kZZZZ);
-          a_.OpMov(dxbc::Dest::R(srv_selection_temp, 0b0100), dxbc::Src::LF(0.0f));
-          REX_ASSERT((size_needed_components & 0b1000) == 0b1000);
-          a_.OpIf(false, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
-          a_.OpMax(dxbc::Dest::R(srv_selection_temp, 0b1000),
-                   dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kZZZZ),
-                   dxbc::Src::R(grad_v_temp, dxbc::Src::kZZZZ));
-          if (!instr.attributes.unnormalized_coordinates) {
-            REX_ASSERT((size_needed_components & 0b0100) == 0b0100);
-            a_.OpMul(dxbc::Dest::R(srv_selection_temp, 0b1000),
-                     dxbc::Src::R(srv_selection_temp, dxbc::Src::kWWWW),
-                     dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
-          }
-          // NaN is treated as magnification, and zero srv_selection_temp.w means magnifying.
-          a_.OpLT(dxbc::Dest::R(srv_selection_temp, 0b1000), dxbc::Src::LF(1.0f),
-                  dxbc::Src::R(srv_selection_temp, dxbc::Src::kWWWW));
-          if (vol_mag_filter_is_fetch_const || vol_min_filter_is_fetch_const) {
-            a_.OpIf(false, dxbc::Src::R(srv_selection_temp, dxbc::Src::kWWWW));
-            if (vol_mag_filter_is_fetch_const) {
-              a_.OpAnd(dxbc::Dest::R(srv_selection_temp, 0b1000),
-                       RequestTextureFetchConstantWord(tfetch_index, 4), dxbc::Src::LU(1));
-            } else {
-              a_.OpMov(dxbc::Dest::R(srv_selection_temp, 0b1000),
-                       dxbc::Src::LU(static_cast<u32>(vol_mag_filter_is_linear)));
-            }
-            a_.OpElse();
-            if (vol_min_filter_is_fetch_const) {
-              a_.OpUBFE(dxbc::Dest::R(srv_selection_temp, 0b1000), dxbc::Src::LU(1),
-                        dxbc::Src::LU(1), RequestTextureFetchConstantWord(tfetch_index, 4));
-            } else {
-              a_.OpMov(dxbc::Dest::R(srv_selection_temp, 0b1000),
-                       dxbc::Src::LU(static_cast<u32>(vol_min_filter_is_linear)));
-            }
-            a_.OpEndIf();
-            a_.OpIf(true, dxbc::Src::R(srv_selection_temp, dxbc::Src::kWWWW));
-          } else if (vol_mag_filter_is_linear) {
-            REX_ASSERT(!vol_min_filter_is_linear);
-            a_.OpIf(false, dxbc::Src::R(srv_selection_temp, dxbc::Src::kWWWW));
-          } else {
-            REX_ASSERT(vol_min_filter_is_linear);
-            REX_ASSERT(!vol_mag_filter_is_linear);
-            a_.OpIf(true, dxbc::Src::R(srv_selection_temp, dxbc::Src::kWWWW));
-          }
-          a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
-                   dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ), dxbc::Src::LF(-0.5f));
-          a_.OpFrc(dxbc::Dest::R(srv_selection_temp, 0b0100),
-                   dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
-          a_.OpEndIf();
-          a_.OpEndIf();
-        } else {
-          // Without gradients magnification (LOD 0) is assumed, staying within 2D layers.
-          if (vol_mag_filter_is_fetch_const || vol_mag_filter_is_linear) {
-            if (srv_selection_temp == UINT32_MAX) {
-              srv_selection_temp = PushSystemTemp();
-            }
-            layer_lerp_factor_src = dxbc::Src::R(srv_selection_temp, dxbc::Src::kZZZZ);
-            a_.OpMov(dxbc::Dest::R(srv_selection_temp, 0b0100), dxbc::Src::LF(0.0f));
-            REX_ASSERT((size_needed_components & 0b1000) == 0b1000);
-            a_.OpIf(false, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
-            if (vol_mag_filter_is_fetch_const) {
-              a_.OpAnd(dxbc::Dest::R(srv_selection_temp, 0b1000),
-                       RequestTextureFetchConstantWord(tfetch_index, 4), dxbc::Src::LU(1));
-              a_.OpIf(true, dxbc::Src::R(srv_selection_temp, dxbc::Src::kWWWW));
-            }
-            a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
-                     dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ), dxbc::Src::LF(-0.5f));
-            a_.OpFrc(dxbc::Dest::R(srv_selection_temp, 0b0100),
-                     dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
-            if (vol_mag_filter_is_fetch_const) {
-              a_.OpEndIf();
-            }
-            a_.OpEndIf();
-          }
-        }
-      }
       u32 result_first_component;
       rex::bit_scan_forward(used_result_nonzero_components, &result_first_component);
       dxbc::Src is_all_signed_src(dxbc::Src::R(is_signed_temp).Select(result_first_component));
@@ -1750,9 +1644,24 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                                  grad_exponent_temp, sampler, is_all_signed_src,
                                  srv_selection_temp);
       }
-      if (point_snap) {
-        SnapTextureCoordinates(tfetch_index, coord_and_sampler_temp, size_and_is_3d_temp,
-                               revert_resolution_scale_axes);
+      if (coordinate_snap) {
+        SnapTextureCoordinates(instr, coord_and_sampler_temp, size_and_is_3d_temp);
+      }
+      if (instr.dimension != xenos::FetchOpDimension::kCube) {
+        MirrorTextureCoordinatesToBorder(instr, coord_and_sampler_temp, size_and_is_3d_temp);
+      }
+
+      // Whether the depth filter of a 3D or stacked fetch is linear in X, the LOD choosing it in Y,
+      // and for a stacked texture, the weight of the second layer in Z and the layer in W.
+      const bool volume_filter_always_linear = instr.IsVolumeFilterAlwaysLinear();
+      const bool volume_filter_always_point = instr.IsVolumeFilterAlwaysPoint();
+      u32 volume_temp = UINT32_MAX;
+      if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+        volume_temp = PushSystemTemp();
+        if (!volume_filter_always_linear) {
+          LoadVolumeFilter(instr, size_and_is_3d_temp, grad_h_lod_temp, grad_v_temp, lod_src,
+                           volume_temp);
+        }
       }
 
       const auto sample = [&](u32 result_temp, const dxbc::Src& srv, u32 srv_grad_component_count) {
@@ -1774,7 +1683,11 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
         REX_ASSERT((size_needed_components & 0b1000) == 0b1000);
         a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
+        if (!volume_filter_always_linear) {
+          SnapVolumeSlice(instr, coord_and_sampler_temp, size_and_is_3d_temp, volume_temp);
+        }
       }
+      dxbc::Src layer_lerp_factor_src(dxbc::Src::R(volume_temp, dxbc::Src::kZZZZ));
       for (u32 is_stacked = 0;
            is_stacked < (instr.dimension == xenos::FetchOpDimension::k3DOrStacked ? 2u : 1u);
            ++is_stacked) {
@@ -1784,11 +1697,35 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         if (is_stacked) {
           srv_dimension = xenos::FetchOpDimension::k2D;
           srv_grad_component_count = 2;
-          layer_lerp_needed = layer_lerp_factor_src.type != dxbc::OperandType::kImmediate32;
+          layer_lerp_needed = !volume_filter_always_point;
           a_.OpElse();
-          // Floor the layer index, as D3D12 rounds to nearest even and Xenos addresses like 3D.
-          a_.OpRoundNI(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
-                       dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
+          dxbc::Dest layer_dest(dxbc::Dest::R(volume_temp, 0b1000));
+          dxbc::Src layer_src(dxbc::Src::R(volume_temp, dxbc::Src::kWWWW));
+          dxbc::Src layer_coord_src(dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
+          a_.OpMov(layer_dest, layer_coord_src);
+          if (layer_lerp_needed) {
+            // Linear filtering blends the layers with their centers around the coordinate, without
+            // its rounding offset.
+            a_.OpAdd(
+                layer_dest, layer_src,
+                dxbc::Src::LF(coordinate_snap ? -0.5f : -0.5f - kTextureCoordinateRoundingOffset));
+            if (!volume_filter_always_linear) {
+              a_.OpMovC(layer_dest, dxbc::Src::R(volume_temp, dxbc::Src::kXXXX), layer_src,
+                        layer_coord_src);
+            }
+          }
+          // With the fraction exact, and without infinities and NaN.
+          a_.OpMax(layer_dest, layer_src, dxbc::Src::LF(-static_cast<f32>(1 << 16)));
+          a_.OpMin(layer_dest, layer_src, dxbc::Src::LF(static_cast<f32>(1 << 16)));
+          if (layer_lerp_needed) {
+            a_.OpFrc(dxbc::Dest::R(volume_temp, 0b0100), layer_src);
+            if (!volume_filter_always_linear) {
+              a_.OpMovC(dxbc::Dest::R(volume_temp, 0b0100),
+                        dxbc::Src::R(volume_temp, dxbc::Src::kXXXX), layer_lerp_factor_src,
+                        dxbc::Src::LF(0.0f));
+            }
+          }
+          a_.OpRoundNI(layer_dest, layer_src);
         }
         u32 texture_binding_index_unsigned =
             FindOrAddTextureBinding(tfetch_index, srv_dimension, false);
@@ -1852,8 +1789,12 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
             a_.OpNE(dxbc::Dest::R(layer_value_temp, 0b0001), layer_lerp_factor_src,
                     dxbc::Src::LF(0.0f));
             a_.OpIf(true, dxbc::Src::R(layer_value_temp, dxbc::Src::kXXXX));
-            a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, 0b0100),
-                     dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ), dxbc::Src::LF(1.0f));
+            a_.OpAdd(dxbc::Dest::R(volume_temp, 0b1000),
+                     dxbc::Src::R(volume_temp, dxbc::Src::kWWWW), dxbc::Src::LF(1.0f));
+          }
+          if (is_stacked) {
+            AddressTextureLayer(tfetch_index, volume_temp, size_and_is_3d_temp,
+                                coord_and_sampler_temp);
           }
           a_.OpIf(false, is_all_signed_src);
           {
@@ -1933,6 +1874,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         a_.OpEndIf();
       }
 
+      if (volume_temp != UINT32_MAX) {
+        PopSystemTemp();
+      }
       if (srv_selection_temp != UINT32_MAX) {
         PopSystemTemp();
       }
@@ -1953,6 +1897,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     }
 
     PopSystemTemp();
+    if (unnormalized_scale_temp != UINT32_MAX) {
+      PopSystemTemp();
+    }
 
     // Gamma is applied after filtering as host sampler filtering is outside translator control.
     if (instr.opcode == FetchOpcode::kTextureFetch) {
@@ -2179,8 +2126,7 @@ void DXBCShaderTranslator::TextureFetchLOD(const ParsedTextureFetchInstruction& 
 u32 DXBCShaderTranslator::GetBindlessTextureSRVIndex(xenos::FetchOpDimension dimension) {
   u32& srv_index = dimension == xenos::FetchOpDimension::k3DOrStacked
                        ? srv_index_bindless_textures_3d_
-                   : dimension == xenos::FetchOpDimension::kCube ? srv_index_bindless_textures_cube_
-                                                                 : srv_index_bindless_textures_2d_;
+                       : srv_index_bindless_textures_2d_;
   if (srv_index == kBindingIndexUnallocated) {
     srv_index = srv_count_++;
   }
@@ -2263,9 +2209,8 @@ void DXBCShaderTranslator::TextureTriClampGradients(
                 dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ), dxbc::Src::LF(0.0f));
       break;
     case xenos::FetchOpDimension::kCube:
-      // The face coordinates span 2.
-      a_.OpMul(dxbc::Dest::R(scale_temp, 0b0111),
-               dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kXXXX), dxbc::Src::LF(0.5f));
+      a_.OpMov(dxbc::Dest::R(scale_temp, 0b0011),
+               dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kXXXX));
       break;
   }
 
@@ -2291,8 +2236,10 @@ void DXBCShaderTranslator::TextureTriClampGradients(
            dxbc::Src::R(lod_temp, dxbc::Src::kWWWW));
 
   // Implicit derivatives take the LOD of the host, which may be anisotropic, moved by what the
-  // biases change in the isotropic one. A 1D texture has no anisotropy.
-  if (!instr.attributes.use_register_gradients && instr.dimension != xenos::FetchOpDimension::k1D) {
+  // biases change in the isotropic one. A 1D texture has no anisotropy, and the derivatives of the
+  // layers of a cube map aren't those across its faces.
+  if (!instr.attributes.use_register_gradients && instr.dimension != xenos::FetchOpDimension::k1D &&
+      instr.dimension != xenos::FetchOpDimension::kCube) {
     REX_ASSERT(grad_exponent_temp != UINT32_MAX);
     a_.OpAdd(dxbc::Dest::R(lod_temp, 0b1100), dxbc::Src::R(lod_temp),
              -dxbc::Src::R(grad_exponent_temp, 0b01000000));
@@ -2367,48 +2314,321 @@ void DXBCShaderTranslator::TextureTriClampGradients(
   PopSystemTemp();
 }
 
-void DXBCShaderTranslator::SnapTextureCoordinates(u32 tfetch_index, u32 coord_temp, u32 size_temp,
-                                                  u32 scaled_offset_axes) {
-  const u32 size_host_temp = PushSystemTemp();
-  const u32 scratch_temp = PushSystemTemp();
-  dxbc::Dest coord_dest(dxbc::Dest::R(coord_temp, 0b0011));
-  dxbc::Src coord_src(dxbc::Src::R(coord_temp));
-  dxbc::Dest scratch_dest(dxbc::Dest::R(scratch_temp, 0b0011));
-  dxbc::Src scratch_src(dxbc::Src::R(scratch_temp));
-  dxbc::Src size_host_src(dxbc::Src::R(size_host_temp));
-  a_.OpMov(dxbc::Dest::R(size_host_temp, 0b0011), dxbc::Src::R(size_temp));
-  if (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) {
-    a_.OpAnd(
-        dxbc::Dest::R(scratch_temp, 0b0001),
-        LoadSystemConstant(SystemConstants::Index::kTexturesResolutionScaled,
-                           offsetof(SystemConstants, textures_resolution_scaled), dxbc::Src::kXXXX),
-        dxbc::Src::LU(UINT32_C(1) << tfetch_index));
-    a_.OpIf(true, dxbc::Src::R(scratch_temp, dxbc::Src::kXXXX));
-    a_.OpMul(dxbc::Dest::R(size_host_temp, 0b0011), size_host_src,
-             dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
-                           static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
-    a_.OpEndIf();
-  }
-  a_.OpAnd(dxbc::Dest::R(scratch_temp, 0b0001), LoadTextureConversionBits(tfetch_index),
-           dxbc::Src::LU(kTextureConversionPointSampledBit));
-  a_.OpIf(true, dxbc::Src::R(scratch_temp, dxbc::Src::kXXXX));
-  {
-    a_.OpMul(scratch_dest, coord_src, size_host_src);
-    a_.OpRoundNI(scratch_dest, scratch_src);
-    a_.OpAdd(scratch_dest, scratch_src, dxbc::Src::LF(0.5f));
-    a_.OpDiv(coord_dest, scratch_src, size_host_src);
-  }
-  a_.OpElse();
-  {
-    // In the texels of the instruction offsets.
-    const u32 unscaled_axes = 0b0011 & ~scaled_offset_axes;
-    if (unscaled_axes) {
-      a_.OpMov(dxbc::Dest::R(size_host_temp, unscaled_axes), dxbc::Src::R(size_temp));
+void DXBCShaderTranslator::LoadUnnormalizedCoordinateScale(u32 tfetch_index, u32 axes,
+                                                           u32 size_temp, u32 scale_temp) {
+  dxbc::Dest scale_dest(dxbc::Dest::R(scale_temp, axes));
+  dxbc::Src scale_src(dxbc::Src::R(scale_temp));
+  // The clamp modes of the axes in bits 10:12, 13:15 and 16:18 of word 0.
+  a_.OpUBFE(scale_dest, dxbc::Src::LU(3), dxbc::Src::LU(10, 13, 16, 0),
+            RequestTextureFetchConstantWord(tfetch_index, 0));
+  a_.OpUShR(scale_dest, dxbc::Src::LU(xenos::kUnnormalizedCoordinateClampModes), scale_src);
+  a_.OpAnd(scale_dest, scale_src, dxbc::Src::LU(1));
+  a_.OpMovC(scale_dest, scale_src, dxbc::Src::LF(1.0f), dxbc::Src::R(size_temp));
+}
+
+void DXBCShaderTranslator::LoadCubeFace(u32 coord_temp, u32 face_temp, u32 face_axes_temp,
+                                        u32 direction_temp) {
+  dxbc::Dest axis_dest(dxbc::Dest::R(face_temp, 0b1000));
+  dxbc::Src axis_src(dxbc::Src::R(face_temp, dxbc::Src::kWWWW));
+  dxbc::Dest sign_dest(dxbc::Dest::R(face_axes_temp, 0b1000));
+  dxbc::Src sign_src(dxbc::Src::R(face_axes_temp, dxbc::Src::kWWWW));
+  a_.OpMAd(dxbc::Dest::R(face_temp, 0b0011), dxbc::Src::R(coord_temp), dxbc::Src::LF(2.0f),
+           dxbc::Src::LF(-1.0f));
+  a_.OpMov(dxbc::Dest::R(face_temp, 0b0100), dxbc::Src::LF(1.0f));
+  // +X, -X, +Y, -Y, +Z, -Z.
+  a_.OpFToU(axis_dest, dxbc::Src::R(coord_temp, dxbc::Src::kZZZZ));
+  a_.OpAnd(sign_dest, axis_src, dxbc::Src::LU(1));
+  a_.OpMovC(sign_dest, sign_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(1.0f));
+  a_.OpUShR(axis_dest, axis_src, dxbc::Src::LU(1));
+  a_.OpSwitch(axis_src);
+  for (u32 axis = 0; axis < 3; ++axis) {
+    if (axis == 2) {
+      a_.OpDefault();
+    } else {
+      a_.OpCase(dxbc::Src::LU(axis));
     }
-    a_.OpDiv(scratch_dest, dxbc::Src::LF(kTextureCoordinateRoundingOffset), size_host_src);
-    a_.OpAdd(coord_dest, coord_src, scratch_src);
+    switch (axis) {
+      case 0:
+        a_.OpMov(dxbc::Dest::R(face_axes_temp, 0b0001), -sign_src);
+        a_.OpMov(dxbc::Dest::R(face_axes_temp, 0b0010), dxbc::Src::LF(-1.0f));
+        a_.OpMov(dxbc::Dest::R(face_axes_temp, 0b0100), sign_src);
+        break;
+      case 1:
+        a_.OpMov(dxbc::Dest::R(face_axes_temp, 0b0001), dxbc::Src::LF(1.0f));
+        a_.OpMov(dxbc::Dest::R(face_axes_temp, 0b0110), sign_src);
+        break;
+      default:
+        a_.OpMov(dxbc::Dest::R(face_axes_temp, 0b0101), sign_src);
+        a_.OpMov(dxbc::Dest::R(face_axes_temp, 0b0010), dxbc::Src::LF(-1.0f));
+        break;
+    }
+    a_.OpMul(dxbc::Dest::R(direction_temp, 0b0111),
+             dxbc::Src::R(face_temp, kCubeFaceAxisSwizzles[axis]),
+             dxbc::Src::R(face_axes_temp, kCubeFaceAxisSwizzles[axis]));
+    a_.OpBreak();
   }
-  a_.OpEndIf();
+  a_.OpEndSwitch();
+}
+
+void DXBCShaderTranslator::ProjectCubeGradients(u32 face_temp, u32 face_axes_temp, u32 grad_h_temp,
+                                                u32 grad_v_temp) {
+  const u32 grad_temps[] = {grad_h_temp, grad_v_temp};
+  // S, T and the major axis.
+  const u32 face_grad_temps[] = {PushSystemTemp(), PushSystemTemp()};
+  a_.OpSwitch(dxbc::Src::R(face_temp, dxbc::Src::kWWWW));
+  for (u32 axis = 0; axis < 3; ++axis) {
+    if (axis == 2) {
+      a_.OpDefault();
+    } else {
+      a_.OpCase(dxbc::Src::LU(axis));
+    }
+    for (u32 i = 0; i < 2; ++i) {
+      a_.OpMul(dxbc::Dest::R(face_grad_temps[i], 0b0111),
+               dxbc::Src::R(grad_temps[i], kCubeFaceAxisSwizzles[axis]),
+               dxbc::Src::R(face_axes_temp));
+    }
+    a_.OpBreak();
+  }
+  a_.OpEndSwitch();
+  // The derivative of the direction over its major axis, of coordinates spanning 2.
+  for (u32 i = 0; i < 2; ++i) {
+    dxbc::Dest grad_dest(dxbc::Dest::R(grad_temps[i], 0b0011));
+    a_.OpMAd(grad_dest, -dxbc::Src::R(face_temp),
+             dxbc::Src::R(face_grad_temps[i], dxbc::Src::kZZZZ), dxbc::Src::R(face_grad_temps[i]));
+    a_.OpMul(grad_dest, dxbc::Src::R(grad_temps[i]), dxbc::Src::LF(0.5f));
+  }
+  PopSystemTemp(2);
+}
+
+void DXBCShaderTranslator::LoadVolumeFilter(const ParsedTextureFetchInstruction& instr,
+                                            u32 size_and_is_3d_temp, u32 grad_h_temp,
+                                            u32 grad_v_temp, const dxbc::Src& lod,
+                                            u32 volume_temp) {
+  dxbc::Dest lod_dest(dxbc::Dest::R(volume_temp, 0b0010));
+  dxbc::Src lod_src(dxbc::Src::R(volume_temp, dxbc::Src::kYYYY));
+  if (grad_v_temp != UINT32_MAX) {
+    const u32 scale_temp = PushSystemTemp();
+    const u32 texels_temp = PushSystemTemp();
+    // Stacked texture layers have no mips.
+    a_.OpMov(dxbc::Dest::R(scale_temp, 0b0011), dxbc::Src::R(size_and_is_3d_temp));
+    a_.OpMovC(dxbc::Dest::R(scale_temp, 0b0100),
+              dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW),
+              dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ), dxbc::Src::LF(0.0f));
+    for (u32 i = 0; i < 2; ++i) {
+      a_.OpMul(dxbc::Dest::R(texels_temp, 0b0111), dxbc::Src::R(i ? grad_v_temp : grad_h_temp),
+               dxbc::Src::R(scale_temp));
+      a_.OpDP3(dxbc::Dest::R(volume_temp, 0b0001 << i), dxbc::Src::R(texels_temp),
+               dxbc::Src::R(texels_temp));
+    }
+    a_.OpMax(lod_dest, dxbc::Src::R(volume_temp, dxbc::Src::kXXXX), lod_src);
+    a_.OpLog(lod_dest, lod_src);
+    a_.OpMul(lod_dest, lod_src, dxbc::Src::LF(0.5f));
+    PopSystemTemp(2);
+  } else {
+    a_.OpMov(lod_dest, lod);
+  }
+  if (instr.IsVolumeFilterAlwaysPoint()) {
+    return;
+  }
+  // VolMagFilter and VolMinFilter in bits 0 and 1 of word 4.
+  dxbc::Dest is_linear_dest(dxbc::Dest::R(volume_temp, 0b0001));
+  dxbc::Src is_minified_src(dxbc::Src::R(volume_temp, dxbc::Src::kXXXX));
+  const auto filter_is_linear = [&](xenos::TextureFilter filter, u32 bit, u32 component) {
+    if (filter != xenos::TextureFilter::kUseFetchConst) {
+      return dxbc::Src::LU(static_cast<u32>(filter == xenos::TextureFilter::kLinear));
+    }
+    a_.OpUBFE(dxbc::Dest::R(volume_temp, 1 << component), dxbc::Src::LU(1), dxbc::Src::LU(bit),
+              RequestTextureFetchConstantWord(instr.operands[1].storage_index, 4));
+    return dxbc::Src::R(volume_temp).Select(component);
+  };
+  const dxbc::Src min_filter_is_linear = filter_is_linear(instr.attributes.vol_min_filter, 1, 2);
+  const dxbc::Src mag_filter_is_linear = filter_is_linear(instr.attributes.vol_mag_filter, 0, 3);
+  a_.OpLT(is_linear_dest, dxbc::Src::LF(0.0f), lod_src);
+  a_.OpMovC(is_linear_dest, is_minified_src, min_filter_is_linear, mag_filter_is_linear);
+}
+
+void DXBCShaderTranslator::SnapVolumeSlice(const ParsedTextureFetchInstruction& instr,
+                                           u32 coord_temp, u32 size_and_is_3d_temp,
+                                           u32 volume_temp) {
+  const u32 tfetch_index = instr.operands[1].storage_index;
+  const u32 level_temp = PushSystemTemp();
+  dxbc::Src min_level_src(dxbc::Src::R(level_temp, dxbc::Src::kXXXX));
+  dxbc::Dest max_level_dest(dxbc::Dest::R(level_temp, 0b0010));
+  dxbc::Src max_level_src(dxbc::Src::R(level_temp, dxbc::Src::kYYYY));
+  dxbc::Dest level_dest(dxbc::Dest::R(level_temp, 0b0100));
+  dxbc::Src level_src(dxbc::Src::R(level_temp, dxbc::Src::kZZZZ));
+  dxbc::Dest depth_dest(dxbc::Dest::R(level_temp, 0b1000));
+  dxbc::Src depth_src(dxbc::Src::R(level_temp, dxbc::Src::kWWWW));
+  // The nearest of the levels in bits 2:5 to 6:9 of word 4.
+  a_.OpUBFE(dxbc::Dest::R(level_temp, 0b0011), dxbc::Src::LU(4), dxbc::Src::LU(2, 6, 0, 0),
+            RequestTextureFetchConstantWord(tfetch_index, 4));
+  a_.OpUToF(dxbc::Dest::R(level_temp, 0b0011), dxbc::Src::R(level_temp));
+  if (instr.attributes.mip_filter == xenos::TextureFilter::kBaseMap) {
+    a_.OpMov(level_dest, min_level_src);
+  } else {
+    a_.OpMax(max_level_dest, max_level_src, min_level_src);
+    a_.OpMax(level_dest, dxbc::Src::R(volume_temp, dxbc::Src::kYYYY), min_level_src);
+    a_.OpMin(level_dest, level_src, max_level_src);
+    a_.OpAdd(level_dest, level_src, dxbc::Src::LF(0.5f));
+    a_.OpRoundNI(level_dest, level_src);
+    if (instr.attributes.mip_filter == xenos::TextureFilter::kUseFetchConst) {
+      a_.OpUBFE(depth_dest, dxbc::Src::LU(kTextureMipFilterBits),
+                dxbc::Src::LU(kTextureMipFilterShift),
+                RequestTextureFetchConstantWord(tfetch_index, 3));
+      a_.OpIEq(depth_dest, depth_src,
+               dxbc::Src::LU(std::to_underlying(xenos::TextureFilter::kBaseMap)));
+      a_.OpMovC(level_dest, depth_src, min_level_src, level_src);
+    }
+  }
+  a_.OpExp(depth_dest, -level_src);
+  a_.OpMul(depth_dest, depth_src, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
+  a_.OpRoundNI(depth_dest, depth_src);
+  a_.OpMax(depth_dest, depth_src, dxbc::Src::LF(1.0f));
+  // The host filters the depth like the other axes, so the center of the slice.
+  dxbc::Dest coord_dest(dxbc::Dest::R(coord_temp, 0b0100));
+  dxbc::Src coord_src(dxbc::Src::R(coord_temp, dxbc::Src::kZZZZ));
+  a_.OpMul(level_dest, coord_src, depth_src);
+  a_.OpRoundNI(level_dest, level_src);
+  a_.OpAdd(level_dest, level_src, dxbc::Src::LF(0.5f));
+  a_.OpDiv(level_dest, level_src, depth_src);
+  if (instr.IsVolumeFilterAlwaysPoint()) {
+    a_.OpMov(coord_dest, level_src);
+  } else {
+    a_.OpMovC(coord_dest, dxbc::Src::R(volume_temp, dxbc::Src::kXXXX), coord_src, level_src);
+  }
+  PopSystemTemp();
+}
+
+void DXBCShaderTranslator::AddressTextureLayer(u32 tfetch_index, u32 volume_temp,
+                                               u32 size_and_is_3d_temp, u32 coord_temp) {
+  const u32 scratch_temp = PushSystemTemp();
+  dxbc::Dest scratch_dest(dxbc::Dest::R(scratch_temp, 0b0001));
+  dxbc::Src scratch_src(dxbc::Src::R(scratch_temp, dxbc::Src::kXXXX));
+  dxbc::Dest period_dest(dxbc::Dest::R(scratch_temp, 0b0010));
+  dxbc::Src period_src(dxbc::Src::R(scratch_temp, dxbc::Src::kYYYY));
+  dxbc::Dest coord_dest(dxbc::Dest::R(coord_temp, 0b0100));
+  dxbc::Src coord_src(dxbc::Src::R(coord_temp, dxbc::Src::kZZZZ));
+  dxbc::Src layer_src(dxbc::Src::R(volume_temp, dxbc::Src::kWWWW));
+  dxbc::Src layer_count_src(dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
+  const auto modulo = [&](const dxbc::Src& divisor) {
+    a_.OpDiv(scratch_dest, layer_src, divisor);
+    a_.OpRoundNI(scratch_dest, scratch_src);
+    a_.OpMAd(coord_dest, -scratch_src, divisor, layer_src);
+  };
+  // The clamp mode of Z in bits 16:18 of word 0. The host clamps to the edge.
+  a_.OpUBFE(scratch_dest, dxbc::Src::LU(3), dxbc::Src::LU(16),
+            RequestTextureFetchConstantWord(tfetch_index, 0));
+  a_.OpSwitch(scratch_src);
+  a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kRepeat)));
+  modulo(layer_count_src);
+  a_.OpBreak();
+  a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kMirroredRepeat)));
+  a_.OpMul(period_dest, layer_count_src, dxbc::Src::LF(2.0f));
+  modulo(period_src);
+  a_.OpAdd(scratch_dest, period_src, dxbc::Src::LF(-1.0f));
+  a_.OpAdd(scratch_dest, scratch_src, -coord_src);
+  a_.OpMin(coord_dest, coord_src, scratch_src);
+  a_.OpBreak();
+  a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kMirrorClampToEdge)));
+  a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kMirrorClampToHalfway)));
+  a_.OpCase(dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kMirrorClampToBorder)));
+  a_.OpAdd(scratch_dest, -layer_src, dxbc::Src::LF(-1.0f));
+  a_.OpMax(coord_dest, layer_src, scratch_src);
+  a_.OpBreak();
+  a_.OpDefault();
+  a_.OpMov(coord_dest, layer_src);
+  a_.OpBreak();
+  a_.OpEndSwitch();
+  PopSystemTemp();
+}
+
+void DXBCShaderTranslator::SnapTextureCoordinates(const ParsedTextureFetchInstruction& instr,
+                                                  u32 coord_temp, u32 size_and_is_3d_temp) {
+  const u32 tfetch_index = instr.operands[1].storage_index;
+  const bool may_be_stacked = instr.dimension == xenos::FetchOpDimension::k3DOrStacked;
+  // The third coordinate of a cube map is the face.
+  const u32 axes = instr.dimension == xenos::FetchOpDimension::k1D ? 0b0001
+                   : may_be_stacked                                ? 0b0111
+                                                                   : 0b0011;
+  dxbc::Src is_3d_src(dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
+  const u32 size_host_temp = PushSystemTemp();
+  const u32 texels_temp = PushSystemTemp();
+  const u32 scratch_temp = PushSystemTemp();
+  dxbc::Dest size_host_dest(dxbc::Dest::R(size_host_temp, axes));
+  dxbc::Src size_host_src(dxbc::Src::R(size_host_temp));
+  dxbc::Dest texels_dest(dxbc::Dest::R(texels_temp, axes));
+  dxbc::Src texels_src(dxbc::Src::R(texels_temp));
+  dxbc::Dest scratch_dest(dxbc::Dest::R(scratch_temp, axes));
+  dxbc::Src scratch_src(dxbc::Src::R(scratch_temp));
+  // The host texels of the axes, a row of a wide 1D texture.
+  if (instr.dimension == xenos::FetchOpDimension::k1D) {
+    a_.OpMovC(size_host_dest, is_3d_src,
+              dxbc::Src::LF(static_cast<f32>(xenos::kTexture2DCubeMaxWidthHeight)),
+              dxbc::Src::R(size_and_is_3d_temp));
+  } else {
+    a_.OpMov(size_host_dest, dxbc::Src::R(size_and_is_3d_temp));
+    if (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) {
+      a_.OpAnd(dxbc::Dest::R(scratch_temp, 0b0001),
+               LoadSystemConstant(SystemConstants::Index::kTexturesResolutionScaled,
+                                  offsetof(SystemConstants, textures_resolution_scaled),
+                                  dxbc::Src::kXXXX),
+               dxbc::Src::LU(UINT32_C(1) << tfetch_index));
+      a_.OpIf(true, dxbc::Src::R(scratch_temp, dxbc::Src::kXXXX));
+      a_.OpMul(dxbc::Dest::R(size_host_temp, 0b0011), size_host_src,
+               dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
+                             static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
+      a_.OpEndIf();
+    }
+  }
+  a_.OpMul(texels_dest, dxbc::Src::R(coord_temp), size_host_src);
+  if (may_be_stacked) {
+    // The layers of a stacked texture aren't normalized.
+    a_.OpMovC(dxbc::Dest::R(texels_temp, 0b0100), is_3d_src, texels_src, dxbc::Src::R(coord_temp));
+  }
+  a_.OpMin(texels_dest, texels_src, dxbc::Src::LF(kTextureCoordinateMax));
+  a_.OpMax(texels_dest, texels_src, dxbc::Src::LF(-kTextureCoordinateMax));
+  const u32 error_temp = PushSystemTemp();
+  dxbc::Dest error_dest(dxbc::Dest::R(error_temp, axes));
+  dxbc::Src error_src(dxbc::Src::R(error_temp));
+  a_.OpMul(error_dest, size_host_src, dxbc::Src::LF(kTextureCoordinateInterpolationError));
+  a_.OpLT(scratch_dest, texels_src, dxbc::Src::LF(0.0f));
+  a_.OpMovC(error_dest, scratch_src, -error_src, error_src);
+  a_.OpAdd(texels_dest, texels_src, error_src);
+  PopSystemTemp();
+  a_.OpMul(texels_dest, texels_src, dxbc::Src::LF(kTextureCoordinateFractions));
+  a_.OpRoundZ(texels_dest, texels_src);
+  a_.OpMul(texels_dest, texels_src, dxbc::Src::LF(1.0f / kTextureCoordinateFractions));
+  a_.OpAdd(scratch_dest, texels_src, dxbc::Src::LF(kTextureCoordinateRoundingOffset));
+  a_.OpDiv(dxbc::Dest::R(coord_temp, axes), scratch_src, size_host_src);
+  if (may_be_stacked) {
+    a_.OpMovC(dxbc::Dest::R(coord_temp, 0b0100), is_3d_src, dxbc::Src::R(coord_temp), texels_src);
+  }
+  PopSystemTemp(3);
+}
+
+void DXBCShaderTranslator::MirrorTextureCoordinatesToBorder(
+    const ParsedTextureFetchInstruction& instr, u32 coord_temp, u32 size_and_is_3d_temp) {
+  const u32 axes = (1 << xenos::GetFetchOpDimensionComponentCount(instr.dimension)) - 1;
+  const u32 condition_temp = PushSystemTemp();
+  const u32 mirrored_temp = PushSystemTemp();
+  dxbc::Dest condition_dest(dxbc::Dest::R(condition_temp, axes));
+  dxbc::Src condition_src(dxbc::Src::R(condition_temp));
+  dxbc::Dest mirrored_dest(dxbc::Dest::R(mirrored_temp, axes));
+  dxbc::Src mirrored_src(dxbc::Src::R(mirrored_temp));
+  // The clamp modes of the axes in bits 10:12, 13:15 and 16:18 of word 0.
+  a_.OpUBFE(condition_dest, dxbc::Src::LU(3), dxbc::Src::LU(10, 13, 16, 0),
+            RequestTextureFetchConstantWord(instr.operands[1].storage_index, 0));
+  a_.OpIEq(condition_dest, condition_src,
+           dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kMirrorClampToBorder)));
+  if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+    // The clamp mode of the layers of a stacked texture is applied to their indices.
+    a_.OpAnd(dxbc::Dest::R(condition_temp, 0b0100), condition_src,
+             dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
+  }
+  // Nothing before the center of the first texel, where the filter would take the border.
+  a_.OpDiv(mirrored_dest, dxbc::Src::LF(0.5f), dxbc::Src::R(size_and_is_3d_temp));
+  a_.OpMax(mirrored_dest, dxbc::Src::R(coord_temp).Abs(), mirrored_src);
+  a_.OpMovC(dxbc::Dest::R(coord_temp, axes), condition_src, mirrored_src, dxbc::Src::R(coord_temp));
   PopSystemTemp(2);
 }
 

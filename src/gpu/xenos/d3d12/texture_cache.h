@@ -512,7 +512,6 @@ class D3D12TextureCache final : public TextureCache {
   enum class NullSRVDescriptorIndex : u8 {
     k2DArray,
     k3D,
-    kCube,
 
     kCount,
   };

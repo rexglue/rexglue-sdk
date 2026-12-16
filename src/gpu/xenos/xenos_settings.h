@@ -295,10 +295,12 @@ class XenosSettings : public SettingOwner {
               "Fetch 3D and stacked textures of 2D texture fetches as 3D fetches with Z from the "
               "third source component, instead of from a copy of slice 0",
               kRequiresRestart);
-  REX_SETTING(bool, texture_point_snap, false,
-              "Fetch point sampled normalized 2D textures at the center of the texel the "
-              "coordinates fall in, instead of with a 1.5/1024 texel rounding offset",
-              kRequiresRestart);
+  REX_SETTING(
+      bool, texture_coordinate_snap, true,
+      "Truncate texture coordinates to 1/64 of a texel like the console, which picks the "
+      "texels of point sampling and the weights of linear filtering, instead of only adding "
+      "a rounding offset of 1.5/1024 of a texel",
+      kRequiresRestart);
   REX_SETTING(
       bool, texture_gamma_before_filter, false,
       "Convert the gamma components of filtered DXT, DXN and CTX1 textures to linear when "

@@ -1257,7 +1257,7 @@ bool D3D12CommandProcessor::SetupContext() {
       root_bindless_sampler_range.RegisterSpace = 0;
       root_bindless_sampler_range.OffsetInDescriptorsFromTableStart = 0;
     }
-    D3D12_DESCRIPTOR_RANGE root_bindless_view_ranges[5];
+    D3D12_DESCRIPTOR_RANGE root_bindless_view_ranges[4];
     {
       auto& parameter = root_parameters_bindless[kRootParameterBindlessViewHeap];
       parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -1309,18 +1309,6 @@ bool D3D12CommandProcessor::SetupContext() {
         range.BaseShaderRegister = 0;
         range.RegisterSpace =
             static_cast<UINT>(DXBCShaderTranslator::SRVSpace::kBindlessTextures3D);
-        range.OffsetInDescriptorsFromTableStart =
-            static_cast<UINT>(SystemBindlessView::kUnboundedSRVsStart);
-      }
-      {
-        REX_ASSERT(parameter.DescriptorTable.NumDescriptorRanges <
-                   rex::CountOf(root_bindless_view_ranges));
-        auto& range = root_bindless_view_ranges[parameter.DescriptorTable.NumDescriptorRanges++];
-        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        range.NumDescriptors = UINT_MAX;
-        range.BaseShaderRegister = 0;
-        range.RegisterSpace =
-            static_cast<UINT>(DXBCShaderTranslator::SRVSpace::kBindlessTexturesCube);
         range.OffsetInDescriptorsFromTableStart =
             static_cast<UINT>(SystemBindlessView::kUnboundedSRVsStart);
       }
@@ -1669,14 +1657,6 @@ bool D3D12CommandProcessor::SetupContext() {
         nullptr, &null_srv_desc,
         provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
                                       std::to_underlying(SystemBindlessView::kNullTexture3D)));
-    null_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
-    null_srv_desc.TextureCube.MostDetailedMip = 0;
-    null_srv_desc.TextureCube.MipLevels = 1;
-    null_srv_desc.TextureCube.ResourceMinLODClamp = 0.0f;
-    device->CreateShaderResourceView(
-        nullptr, &null_srv_desc,
-        provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
-                                      std::to_underlying(SystemBindlessView::kNullTextureCube)));
     shared_memory_->WriteRawSRVDescriptor(
         provider.OffsetViewDescriptor(view_bindless_heap_cpu_start_,
                                       std::to_underlying(SystemBindlessView::kSharedMemoryRawSRV)));

@@ -24,6 +24,19 @@ namespace rex::gpu {
  */
 constexpr f32 kTextureCoordinateRoundingOffset = 1.5f / 1024.0f;
 
+/**
+ * The console truncates texture coordinates toward zero to this fraction of a texel of the base
+ * level before it picks the texels and the weights of linear filtering.
+ */
+constexpr f32 kTextureCoordinateFractions = 64.0f;
+/**
+ * Error of the host's interpolation in a normalized coordinate, added to its magnitude before the
+ * truncation so coordinates at texel centers don't blend 1/64 of the previous texel.
+ */
+constexpr f32 kTextureCoordinateInterpolationError = 1.0f / static_cast<f32>(1 << 21);
+/** Texel coordinates are clamped to it. NaN becomes it, as positive NaN and infinity are alike. */
+constexpr f32 kTextureCoordinateMax = static_cast<f32>(1 << 24);
+
 /** In the packed conversion, set for a fixed-point format fetched with a fraction num_format. */
 constexpr u32 kTextureConversionFractionBit = UINT32_C(1) << 24;
 /**

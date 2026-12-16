@@ -147,7 +147,6 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
      "gpu.vulkan.force_convert_quad_lists_to_triangle_lists"},
     {"xenos.vulkan_render_target_path", "gpu.vulkan.render_target_path"},
     {"xenos.vulkan_sparse_shared_memory", "gpu.vulkan.sparse_shared_memory"},
-    {"xenos.vulkan_cube_map_edge_filtering_off", "gpu.vulkan.cube_map_edge_filtering_off"},
     {"audio_maxqframes", "apu.max_queued_frames"},
     {"audio_mute", "apu.mute"},
     {"ffmpeg_verbose", "runtime.ffmpeg_verbose"},

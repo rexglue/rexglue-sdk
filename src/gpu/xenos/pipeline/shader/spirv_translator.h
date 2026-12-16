@@ -727,13 +727,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void SetFetch2DAs3D(bool enabled) { fetch_2d_as_3d_ = enabled; }
   bool IsFetch2DAs3D() const { return fetch_2d_as_3d_; }
   /**
-   * Fetches normalized 2D textures with point sampled fetch constants, by
-   * kTextureConversionPointSampledBit in texture_conversion_bits, at the center of the texel
-   * their coordinates fall in rather than with kTextureCoordinateRoundingOffset. Only for fetch
-   * instructions that may point sample.
+   * Sets whether the translated shaders truncate the coordinates of texture fetches to
+   * kTextureCoordinateFractions of a texel like the console instead of only adding
+   * kTextureCoordinateRoundingOffset. A resolution scaled texture has the fractions of host texels.
    */
-  void SetTexturePointSnap(bool enabled) { texture_point_snap_ = enabled; }
-  bool IsTexturePointSnap() const { return texture_point_snap_; }
+  void SetTextureCoordinateSnap(bool enabled) { texture_coordinate_snap_ = enabled; }
+  bool IsTextureCoordinateSnap() const { return texture_coordinate_snap_; }
   /**
    * Applies the trilinear threshold of the fetch constant's tri_clamp, as GetTriClampLOD in
    * gpu/xenos/texture_tri_clamp.h, to tfetch instructions whose mip filter may be linear: to an
@@ -1433,15 +1432,37 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id QueryTextureLOD(spv::Builder::TextureParameters& texture_parameters,
                           spv::Id image_unsigned, spv::Id image_signed, spv::Id sampler,
                           spv::Id is_all_signed);
+  /** A face of a cube map in the cube space, where the faces are 1 from the center. */
+  struct CubeFace {
+    spv::Id s_axis;
+    spv::Id t_axis;
+    spv::Id major_axis;
+    /** The coordinates along the axes from -1 to 1. */
+    spv::Id s;
+    spv::Id t;
+    spv::Id direction;
+  };
+  /** Returns the face from its coordinates from 0 to 1 and its index as floats. */
+  CubeFace GetCubeFace(const spv::Id (&coordinates)[3]);
+  /**
+   * Returns the float2 ID of the gradient of the coordinates from 0 to 1 in the plane of a face
+   * from the float3 gradient of the direction, which may lead to another face.
+   */
+  spv::Id GetCubeFaceGradient(const CubeFace& face, spv::Id direction_gradient);
+  /**
+   * Returns the float ID of the LOD of gradients without anisotropy, with the size in texels in the
+   * components of the type of the gradients.
+   */
+  spv::Id GetIsotropicLOD(spv::Id type_gradient, spv::Id gradient_h, spv::Id gradient_v,
+                          spv::Id texel_scale);
   /**
    * Returns the float ID of the LOD the host computes from the implicit derivatives of the
    * coordinates of a fetch of the dimension: of the 3D image or the stacked one by data_is_3d.
    */
   spv::Id QueryTextureFetchLOD(xenos::FetchOpDimension dimension, const spv::Id (&coordinates)[3],
-                               spv::Id image_2d_array_or_cube_unsigned,
-                               spv::Id image_2d_array_or_cube_signed, spv::Id image_3d_unsigned,
-                               spv::Id image_3d_signed, spv::Id sampler, spv::Id data_is_3d,
-                               spv::Id is_all_signed);
+                               spv::Id image_2d_array_unsigned, spv::Id image_2d_array_signed,
+                               spv::Id image_3d_unsigned, spv::Id image_3d_signed, spv::Id sampler,
+                               spv::Id data_is_3d, spv::Id is_all_signed);
   /** Reports whether a texture fetch takes its LOD from implicit or register gradients. */
   bool TextureFetchUsesComputedLOD(const ParsedTextureFetchInstruction& instr) const {
     return instr.attributes.use_computed_lod &&
@@ -2023,7 +2044,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool scaled_texture_offsets_ = true;
   /** Set by SetTextureFixedGuestValues. */
   /** Set by SetTexturePointSnap. */
-  bool texture_point_snap_ = false;
+  bool texture_coordinate_snap_ = false;
   /** Set by SetTextureTriClamp. */
   bool texture_tri_clamp_ = false;
   /** Whether the result of the ALU operation being translated may reach a sensitive use. */

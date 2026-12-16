@@ -75,7 +75,7 @@ struct SPIRVTranslateOptions {
   /** Binds 3D textures for 2D fetches, fetched as 3D in modifications with fetch_2d_as_3d. */
   bool fetch_2d_as_3d = false;
   /** Fetches point sampled normalized 2D textures at texel centers. */
-  bool texture_point_snap = false;
+  bool texture_coordinate_snap = false;
   /** Applies the trilinear threshold of tri_clamp. */
   bool texture_tri_clamp = false;
   /** Texture offsets and getWeights in host texels for resolution scaled textures. */
@@ -160,7 +160,7 @@ class PreparedSPIRV {
     translator.SetInterlockZpdCounter(options.interlock_zpd_counter);
     translator.SetHostRenderTargetExactUnorm(options.host_render_target_exact_unorm);
     translator.SetFetch2DAs3D(options.fetch_2d_as_3d);
-    translator.SetTexturePointSnap(options.texture_point_snap);
+    translator.SetTextureCoordinateSnap(options.texture_coordinate_snap);
     translator.SetTextureTriClamp(options.texture_tri_clamp);
     translator.SetScaledTextureOffsets(options.scaled_texture_offsets);
   }

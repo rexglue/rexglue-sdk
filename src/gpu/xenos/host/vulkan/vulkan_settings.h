@@ -139,8 +139,6 @@ class VulkanSettings : public SettingOwner {
       "description, addresses and vendor codes, and the last 16 submissions, when the device "
       "is lost",
       kInitOnly);
-  REX_SETTING(bool, cube_map_edge_filtering_off, false,
-              "Sample cube maps without edge filtering across faces");
   REX_SETTING(bool, compute_blit_upload, false,
               "Move loaded texture data into 2D, array and cube textures with a compute shader "
               "and an image copy instead of a buffer to image copy");

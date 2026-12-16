@@ -67,7 +67,6 @@ class VulkanDevice : public rex::NonCopyable {
 
     u32 maxImageDimension2D = 4096;
     u32 maxImageDimension3D = 256;
-    u32 maxImageDimensionCube = 4096;
     u32 maxImageArrayLayers = 256;
     u32 maxStorageBufferRange = static_cast<u32>(1) << 27;
     u32 maxSamplerAllocationCount = 4000;
@@ -186,10 +185,6 @@ class VulkanDevice : public rex::NonCopyable {
     // VK_KHR_dynamic_rendering (#55, promoted to 1.3)
 
     bool dynamicRendering = false;
-
-    // VK_EXT_non_seamless_cube_map (#423)
-
-    bool nonSeamlessCubeMap = false;
 
     // VK_EXT_custom_border_color
 

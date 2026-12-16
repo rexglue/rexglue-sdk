@@ -225,9 +225,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES_EXT>
       features_1_3_ext_shader_demote_to_helper_invocation;
-  VulkanFeatures<VkPhysicalDeviceNonSeamlessCubeMapFeaturesEXT,
-                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_NON_SEAMLESS_CUBE_MAP_FEATURES_EXT>
-      features_ext_non_seamless_cube_map;
   VulkanFeatures<VkPhysicalDeviceCustomBorderColorFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT>
       features_ext_custom_border_color;
@@ -309,9 +306,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (creation.ext_EXT_fragment_shader_interlock) {
       features_ext_fragment_shader_interlock.Link(supported_features_2, device_create_info);
-    }
-    if (creation.ext_EXT_non_seamless_cube_map) {
-      features_ext_non_seamless_cube_map.Link(supported_features_2, device_create_info);
     }
     if (device->extensions_.ext_EXT_custom_border_color) {
       features_ext_custom_border_color.Link(supported_features_2, device_create_info);
@@ -593,7 +587,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 
   REX_VK_LIMIT(maxImageDimension2D)
   REX_VK_LIMIT(maxImageDimension3D)
-  REX_VK_LIMIT(maxImageDimensionCube)
   REX_VK_LIMIT(maxImageArrayLayers)
   REX_VK_LIMIT(maxStorageBufferRange)
   REX_VK_LIMIT(maxSamplerAllocationCount)
@@ -718,12 +711,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     if (with_gpu_emulation) {
       REX_VK_FEATURE_2(features_ext_fragment_shader_interlock, fragmentShaderSampleInterlock)
       REX_VK_FEATURE_2(features_ext_fragment_shader_interlock, fragmentShaderPixelInterlock)
-    }
-  }
-
-  if (creation.ext_EXT_non_seamless_cube_map) {
-    if (with_gpu_emulation) {
-      REX_VK_FEATURE_2(features_ext_non_seamless_cube_map, nonSeamlessCubeMap)
     }
   }
 
