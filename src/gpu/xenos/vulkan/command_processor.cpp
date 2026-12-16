@@ -7867,9 +7867,12 @@ void VulkanCommandProcessor::UpdateDynamicState(
   SetScissor(scissor_rect);
 
   if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
-    // Constant 2^-24 bias units keep the guest absolute offset at every float depth.
+    // Constant 2^-24 bias units keep the guest absolute offset at every float depth. With unorm24,
+    // the default unit may be 2^-23.
     const bool depth_bias_force_unorm =
-        GetVulkanSettings().depth_bias_control.Get() &&
+        (GetVulkanSettings().depth_bias_control.Get() ||
+         regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format ==
+             xenos::DepthRenderTargetFormat::kD24S8) &&
         GetVulkanDevice()->GetProperties().SupportsExactForceUnormDepthBias();
     f32 depth_bias_constant_factor, depth_bias_slope_factor;
     draw_state::GetPreferredFacePolygonOffset(
