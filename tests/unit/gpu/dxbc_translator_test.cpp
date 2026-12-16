@@ -301,6 +301,42 @@ rex::test::DXBCShaderStats TranslateMemExport(const XenosOwner& settings) {
 
 }  // namespace
 
+REX_TEST_CASE("Every pixel of a DXBC draw at 1x with resolution scaling exports memory",
+              "[gpu][shader][resolution_scale][dxbc][memexport]") {
+  XenosOwner settings;
+  const std::vector<u32> ucode =
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant, true);
+  // Selections of all ones in place of the comparison of the host pixel with the exporting one.
+  auto count_native_exports = [&](u32 scale, bool native_draws, bool rov) {
+    rex::gpu::DXBCOptions options;
+    options.resolution_scale_native_draws = native_draws;
+    rex::test::PreparedDXBC prepared(
+        ucode, rex::xenos::ShaderType::kPixel, rov, settings,
+        rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+        [](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+          modification.pixel.interpolator_mask = 0;
+        },
+        scale, options);
+    REQUIRE(prepared.Translate());
+    const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(prepared.Bytes());
+    REQUIRE(stats.found);
+    u32 count = 0;
+    for (size_t i = 0; i < stats.sequence.size(); ++i) {
+      if (stats.sequence[i] == std::to_underlying(rex::gpu::dxbc::Opcode::kMovC)) {
+        const std::vector<DXBCOperand> movc = DecodeDXBCOperands(stats, i);
+        // X and Y, the rest is 0.
+        count += movc.size() == 4 && movc[2].immediate.size() == 4 &&
+                 movc[2].immediate[0] == UINT32_MAX && movc[2].immediate[1] == UINT32_MAX;
+      }
+    }
+    return count;
+  };
+  const u32 others = count_native_exports(2, false, false);
+  CHECK(count_native_exports(2, true, false) == others + 1);
+  CHECK(count_native_exports(1, true, false) == others);
+  CHECK(count_native_exports(2, true, true) == count_native_exports(2, false, true));
+}
+
 REX_TEST_CASE("The DXBC memexport adds the signed round bias to the value",
               "[gpu][shader][dxbc][memexport]") {
   XenosOwner settings;

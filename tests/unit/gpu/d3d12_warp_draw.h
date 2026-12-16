@@ -70,6 +70,8 @@ struct WARPDraw {
   rex::u32 color_float16_bits = 0;
   /** SystemConstants::alpha_to_mask. */
   rex::u32 alpha_to_mask = 0;
+  /** SystemConstants::draw_resolution_scale_native. */
+  rex::u32 draw_resolution_scale_native = 0;
   /** VGT_INDX_OFFSET for a translated vertex shader. */
   rex::u32 vertex_index_offset = 0;
   /** User clip plane 0 for one. */
@@ -298,6 +300,7 @@ class WARPDevice {
       system.color_unorm_max[0] = draws[i].color_unorm_max;
       system.color_float16_bits = draws[i].color_float16_bits;
       system.alpha_to_mask = draws[i].alpha_to_mask;
+      system.draw_resolution_scale_native = draws[i].draw_resolution_scale_native;
       if (multisample) {
         system.sample_count_log2[0] = multisample->samples >= 4;
         system.sample_count_log2[1] = multisample->samples >= 2;

@@ -661,6 +661,10 @@ void DXBCShaderTranslator::KeepTexelFractionInHostTexel(const ParsedTextureFetch
   a_.OpAdd(texels_dest, texels_src, -scratch_src);
   a_.OpLT(scratch_dest, dxbc::Src::LF(kTolerance), texels_src);
   a_.OpAnd(condition_dest, condition_src, scratch_src);
+  // Draws at 1x keep the coordinates.
+  if (IsResolutionScaleNativeDrawPossible()) {
+    a_.OpMovC(condition_dest, LoadDrawResolutionScaleNative(), dxbc::Src::LU(0), condition_src);
+  }
   a_.OpMul(texels_dest, texels_src, dxbc::Src::LF(scale[0] - 1.0f, scale[1] - 1.0f, 0.0f, 0.0f));
   a_.OpDiv(texels_dest, texels_src, dxbc::Src::R(size_offset_temp));
   a_.OpAdd(texels_dest, dxbc::Src::R(coord_temp), -texels_src);

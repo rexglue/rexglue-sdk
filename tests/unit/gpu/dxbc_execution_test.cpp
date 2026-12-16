@@ -751,6 +751,76 @@ REX_TEST_CASE("A DXBC shader rounding the position gets the guest pixel behind a
   }
 }
 
+REX_TEST_CASE("DXBC draws at 1x with resolution scaling take the position in guest pixels",
+              "[gpu][shader][resolution_scale][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  std::vector<WARPDraw> draws(2);
+  draws[1].draw_resolution_scale_native = 1;
+  Options options;
+  options.param_gen = true;
+  options.scale = 3;
+  options.dxbc.resolution_scale_native_draws = true;
+  for (bool guest_pixel : {false, true}) {
+    options.dxbc.param_gen_guest_pixel = guest_pixel;
+    const auto pixels =
+        Draw(device,
+             corpus::AssembleExecs({RoundPosition(), corpus::Export(kColor0, kParamGenRegister)}),
+             draws, 9, 6, nullptr, options);
+    for (u32 y = 0; y < 6; ++y) {
+      for (u32 x = 0; x < 9; ++x) {
+        CAPTURE(guest_pixel, x, y);
+        const Float4& scaled = pixels[0][y * 9 + x];
+        const f32 scaled_x = guest_pixel ? static_cast<f32>(x / 3) : static_cast<f32>(x) / 3.0f;
+        const f32 scaled_y = guest_pixel ? static_cast<f32>(y / 3) : static_cast<f32>(y) / 3.0f;
+        CHECK(std::abs(scaled[0] - scaled_x) < 1e-5f);
+        CHECK(std::abs(scaled[1] - scaled_y) < 1e-5f);
+        const Float4& native = pixels[1][y * 9 + x];
+        CHECK(native[0] == static_cast<f32>(x));
+        CHECK(native[1] == static_cast<f32>(y));
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC draws at 1x with resolution scaling take the alpha to mask offset per pixel",
+              "[gpu][shader][resolution_scale][alpha_to_mask][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  XenosOwner settings;
+  rex::gpu::DXBCOptions options;
+  options.resolution_scale_native_draws = true;
+  rex::test::PreparedDXBC prepared(
+      corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}),
+      rex::xenos::ShaderType::kPixel, false, settings,
+      rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+      [](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+        modification.pixel.interpolator_mask = 0;
+      },
+      2, options);
+  REQUIRE(prepared.Translate());
+  REQUIRE(prepared.IsValid());
+  // Only the left pixels of a quad have an offset, which the alpha passes the threshold with.
+  std::vector<WARPDraw> draws(2);
+  for (size_t i = 0; i < draws.size(); ++i) {
+    draws[i].constants[0] = {1.0f, 1.0f, 1.0f, 0.2f};
+    draws[i].alpha_to_mask = (1 << 8) | 0b00110011;
+    draws[i].draw_resolution_scale_native = static_cast<u32>(i);
+  }
+  const rex::test::WARPMultisample multisample = {4, 0b0001};
+  const auto results = device.Run(prepared.Bytes(), prepared.Shader(), draws, 8, 1, nullptr, {},
+                                  nullptr, nullptr, &multisample);
+  std::array<bool, 2> offset_pixels = {};
+  for (u32 x = 0; x < 8; ++x) {
+    CAPTURE(x);
+    const bool scaled = results[0][x][0] != -12345.0f;
+    const bool native = results[1][x][0] != -12345.0f;
+    // Pairs of host pixels in one guest pixel, then single ones.
+    CHECK(scaled == (results[0][x ^ 1][0] != -12345.0f));
+    CHECK(native != (results[1][x ^ 1][0] != -12345.0f));
+    offset_pixels[scaled] = true;
+  }
+  CHECK((offset_pixels[0] && offset_pixels[1]));
+}
+
 REX_TEST_CASE("DXBC fetches at the guest pixel restore the host pixel in scissor sized textures",
               "[gpu][shader][dxbc][warp]") {
   REQUIRE_WARP(device);
@@ -806,6 +876,7 @@ REX_TEST_CASE("DXBC keeps a texel fraction added to the position within the host
   const std::vector<u32> words =
       corpus::AssembleExecs({CoordinatesFromPosition(), Fetch({}), corpus::Export(kColor0, 1)});
   const WARPTexture texture = HostTexture(kSize);
+  options.dxbc.resolution_scale_native_draws = true;
   // Half a texel added in a fetch at the size of the target, then in a magnifying one.
   std::vector<WARPDraw> draws(2);
   for (size_t i = 0; i < draws.size(); ++i) {
@@ -828,6 +899,13 @@ REX_TEST_CASE("DXBC keeps a texel fraction added to the position within the host
       CHECK(on[1][pixel] == off[1][pixel]);
     }
   }
+  // Draws at 1x keep the coordinates.
+  for (WARPDraw& draw : draws) {
+    draw.draw_resolution_scale_native = 1;
+  }
+  const auto native_on = Draw(device, words, draws, kSize * 2, kSize * 2, &texture, options);
+  options.dxbc.param_gen_texel_fraction = false;
+  CHECK(native_on == Draw(device, words, draws, kSize * 2, kSize * 2, &texture, options));
 }
 
 REX_TEST_CASE("DXBC takes interpolants reaching a vertex fetch at the guest pixel center",
@@ -849,19 +927,23 @@ REX_TEST_CASE("DXBC takes interpolants reaching a vertex fetch at the guest pixe
   // A vertex fetch indexed by r0.x, which r0 is exported along with.
   const std::vector<u32> words =
       corpus::AssembleExecs({corpus::VertexFetchPosition(3, 0), corpus::Export(kColor0, 0)});
-  const std::vector<WARPDraw> draws(1);
+  std::vector<WARPDraw> draws(2);
+  draws[1].draw_resolution_scale_native = 1;
+  options.dxbc.resolution_scale_native_draws = true;
   for (bool enabled : {false, true}) {
     options.dxbc.vertex_fetch_guest_center = enabled;
-    const auto pixels = Draw(device, words, draws, 9, 6, nullptr, options)[0];
+    const auto results = Draw(device, words, draws, 9, 6, nullptr, options);
     for (u32 y = 0; y < 6; ++y) {
       for (u32 x = 0; x < 9; ++x) {
         CAPTURE(enabled, x, y);
-        const Float4& pixel = pixels[y * 9 + x];
+        const Float4& pixel = results[0][y * 9 + x];
         const f32 host_x = static_cast<f32>(x) + 0.5f;
         const f32 guest_x = static_cast<f32>(x / 3) * 3.0f + 1.5f;
         CHECK(std::abs(pixel[0] - (enabled ? guest_x : host_x)) < 1e-3f);
         CHECK(std::abs(pixel[1] - (static_cast<f32>(y) + 0.5f)) < 1e-3f);
         CHECK(std::abs(pixel[3] - host_x) < 1e-3f);
+        // A draw at 1x is at the guest pixel center already.
+        CHECK(std::abs(results[1][y * 9 + x][0] - host_x) < 1e-3f);
       }
     }
   }

@@ -63,6 +63,11 @@ struct DXBCOptions {
   bool param_gen_texel_fraction = false;
   /** XenosSettings::resolution_scale_vertex_fetch_guest_center. */
   bool vertex_fetch_guest_center = false;
+  /**
+   * RenderTargetCache::IsDrawScaleNativePossible: pixel shaders take the positions of draws at 1x,
+   * which SystemConstants::draw_resolution_scale_native flags, in guest pixels.
+   */
+  bool resolution_scale_native_draws = false;
   /** XenosSettings::texture_register_gradient_aniso. */
   bool register_gradient_aniso = false;
   /** XenosSettings::texture_fixed_guest_values. */
@@ -541,6 +546,12 @@ class DXBCShaderTranslator : public ShaderTranslator {
     u32 color_float16_bits;
 
     /**
+     * With DXBCOptions::resolution_scale_native_draws, 1 for a draw at 1x, kept there by
+     * draw_resolution_scale_threshold, whose positions are in guest pixels.
+     */
+    u32 draw_resolution_scale_native;
+
+    /**
      * host_render_target_unorm::GetColorUnormMax of each color render target, 0 to leave the
      * conversion to the host.
      */
@@ -624,6 +635,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
       kTexturesScissorSized,
       kColorFloat16Bits,
+      kDrawResolutionScaleNative,
 
       kColorUnormMax,
 
@@ -893,6 +905,33 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   Modification GetDXBCShaderModification() const {
     return Modification(GetCurrentTranslation().GetModification());
+  }
+
+  /** Whether the shader may be of a draw at 1x, with resolution_scale_native_draws. */
+  bool IsResolutionScaleNativeDrawPossible() const {
+    return options_.resolution_scale_native_draws && IsPixelShader() && !edram_rov_used_ &&
+           !is_depth_only_pixel_shader_ &&
+           (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);
+  }
+  dxbc::Src LoadDrawResolutionScaleNative() {
+    return LoadSystemConstant(SystemConstants::Index::kDrawResolutionScaleNative,
+                              offsetof(SystemConstants, draw_resolution_scale_native),
+                              dxbc::Src::kXXXX);
+  }
+  /**
+   * Returns native_value in draws at 1x with resolution_scale_native_draws, scaled_value otherwise.
+   *
+   * @param temp_pushed Set when a system temp holds the value, which the caller has to pop.
+   */
+  dxbc::Src SelectResolutionScaleNative(const dxbc::Src& native_value,
+                                        const dxbc::Src& scaled_value, bool& temp_pushed) {
+    temp_pushed = IsResolutionScaleNativeDrawPossible();
+    if (!temp_pushed) {
+      return scaled_value;
+    }
+    const u32 temp = PushSystemTemp();
+    a_.OpMovC(dxbc::Dest::R(temp), LoadDrawResolutionScaleNative(), native_value, scaled_value);
+    return dxbc::Src::R(temp);
   }
 
   /** Returns the register of the PsParamGen position, UINT32_MAX if not generated. */

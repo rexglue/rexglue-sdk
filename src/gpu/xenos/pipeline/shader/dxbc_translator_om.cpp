@@ -1510,10 +1510,16 @@ void DXBCShaderTranslator::CompletePixelShaderAlphaToMask() {
 
   in_position_used_ |= 0b0011;
   a_.OpFToU(dxbc::Dest::R(temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_));
-  // Every host pixel of a guest pixel takes that guest pixel's offset.
+  // Every host pixel of a guest pixel takes that guest pixel's offset, other than in draws at 1x.
   if (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) {
-    a_.OpUDiv(dxbc::Dest::R(temp, 0b0011), dxbc::Dest::Null(), dxbc::Src::R(temp),
-              dxbc::Src::LU(draw_resolution_scale_x_, draw_resolution_scale_y_, 1, 1));
+    bool scale_temp_pushed;
+    dxbc::Src scale_src(SelectResolutionScaleNative(
+        dxbc::Src::LU(1), dxbc::Src::LU(draw_resolution_scale_x_, draw_resolution_scale_y_, 1, 1),
+        scale_temp_pushed));
+    a_.OpUDiv(dxbc::Dest::R(temp, 0b0011), dxbc::Dest::Null(), dxbc::Src::R(temp), scale_src);
+    if (scale_temp_pushed) {
+      PopSystemTemp();
+    }
   }
   // The offset index in the quad is (x & 1) | ((y & 1) << 1).
   a_.OpAnd(temp_x_dest, temp_x_src, dxbc::Src::LU(1));

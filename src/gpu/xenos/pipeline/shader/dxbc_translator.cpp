@@ -611,8 +611,12 @@ void DXBCShaderTranslator::StartPixelShader() {
   if (IsGuestPixelCenterVertexFetchNeeded()) {
     guest_center_temp = PushSystemTemp();
     in_position_used_ |= 0b0011;
-    dxbc::Src scale_src(dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
-                                      static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
+    bool scale_temp_pushed;
+    dxbc::Src scale_src(SelectResolutionScaleNative(
+        dxbc::Src::LF(1.0f),
+        dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
+                      static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f),
+        scale_temp_pushed));
     // (floor(position / scale) + 0.5) * scale - position.
     a_.OpDiv(dxbc::Dest::R(guest_center_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_),
              scale_src);
@@ -622,6 +626,9 @@ void DXBCShaderTranslator::StartPixelShader() {
     a_.OpMul(dxbc::Dest::R(guest_center_temp, 0b0011), dxbc::Src::R(guest_center_temp), scale_src);
     a_.OpAdd(dxbc::Dest::R(guest_center_temp, 0b0011), dxbc::Src::R(guest_center_temp),
              -dxbc::Src::V1D(in_reg_ps_position_));
+    if (scale_temp_pushed) {
+      PopSystemTemp();
+    }
   }
   for (u32 i = 0; i < GetRegisterCount(); ++i) {
     if (i == param_gen_interpolator) {
@@ -671,19 +678,31 @@ void DXBCShaderTranslator::StartPixelShader() {
                                  (static_cast<u32>(draw_resolution_scale_y_ > 1) << 1);
     // The guest pixel's position is truncated after the resolution scale inversion, otherwise
     // truncating before it keeps the host pixel's place within the guest pixel.
+    bool scale_temp_pushed = false;
     if (resolution_scaled_axes && IsPSParamGenPositionGuestPixel()) {
+      dxbc::Src scale_src(SelectResolutionScaleNative(
+          dxbc::Src::LF(1.0f),
+          dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
+                        static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f),
+          scale_temp_pushed));
       a_.OpDiv(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_),
-               dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
-                             static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
+               scale_src);
       a_.OpRoundNI(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::R(param_gen_temp));
       resolution_scaled_axes = 0;
     } else {
       a_.OpRoundNI(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_));
     }
     if (resolution_scaled_axes) {
+      dxbc::Src inverse_scale_src(SelectResolutionScaleNative(
+          dxbc::Src::LF(1.0f),
+          dxbc::Src::LF(1.0f / static_cast<f32>(draw_resolution_scale_x_),
+                        1.0f / static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f),
+          scale_temp_pushed));
       a_.OpMul(dxbc::Dest::R(param_gen_temp, resolution_scaled_axes), dxbc::Src::R(param_gen_temp),
-               dxbc::Src::LF(1.0f / static_cast<f32>(draw_resolution_scale_x_),
-                             1.0f / static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
+               inverse_scale_src);
+    }
+    if (scale_temp_pushed) {
+      PopSystemTemp();
     }
     if (options_.window_offset_in_edram_base) {
       a_.OpAdd(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::R(param_gen_temp),
@@ -742,6 +761,12 @@ void DXBCShaderTranslator::StartPixelShader() {
       a_.OpIEq(dxbc::Dest::R(memexport_condition_temp, resolution_scaled_axes),
                dxbc::Src::R(memexport_condition_temp),
                dxbc::Src::LU(draw_resolution_scale_x_ >> 1, draw_resolution_scale_y_ >> 1, 0, 0));
+      // Every pixel of a draw at 1x is a guest pixel.
+      if (IsResolutionScaleNativeDrawPossible()) {
+        a_.OpMovC(dxbc::Dest::R(memexport_condition_temp, resolution_scaled_axes),
+                  LoadDrawResolutionScaleNative(), dxbc::Src::LU(UINT32_MAX),
+                  dxbc::Src::R(memexport_condition_temp));
+      }
       for (u32 i = 0; i < 2; ++i) {
         if (!(resolution_scaled_axes & (1 << i))) {
           continue;
@@ -1984,7 +2009,8 @@ const DXBCShaderTranslator::SystemConstantRDEF
         {"xe_guard_band_adj", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
 
         {"xe_textures_scissor_sized", ShaderRDEFTypeIndex::kUint, sizeof(u32)},
-        {"xe_color_float16_bits", ShaderRDEFTypeIndex::kUint, sizeof(u32), sizeof(u32) * 2},
+        {"xe_color_float16_bits", ShaderRDEFTypeIndex::kUint, sizeof(u32)},
+        {"xe_draw_resolution_scale_native", ShaderRDEFTypeIndex::kUint, sizeof(u32), sizeof(u32)},
 
         {"xe_color_unorm_max", ShaderRDEFTypeIndex::kUint4, sizeof(u32) * 4},
 
