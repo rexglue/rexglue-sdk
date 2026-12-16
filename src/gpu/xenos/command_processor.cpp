@@ -948,6 +948,9 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
     case PM4_XE_SWAP:
       result = ExecutePacketType3_XE_SWAP(reader, packet, count);
       break;
+    case PM4_XE_SET_SCALER:
+      result = ExecutePacketType3_XE_SET_SCALER(reader, packet, count);
+      break;
     case PM4_INDIRECT_BUFFER:
     case PM4_INDIRECT_BUFFER_PFD:
       result = ExecutePacketType3_INDIRECT_BUFFER(reader, packet, count);
@@ -1178,6 +1181,10 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   }
   reader->AdvanceRead((count - words_read) * sizeof(u32));
 
+  request.scaler = display_scaler_;
+
+  last_swap_ = request;
+  last_swap_fetch_ = register_file_->GetTextureFetch(0);
   IssueSwap(request);
   screen_extent_.OnSwap();
   if (graphics_system_) {
@@ -1187,6 +1194,35 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   // The vblank already advances the counter; a swap is not a hardware event.
   if (!GetXenosSettings().cp_counter_vblank_only.Get()) {
     ++counter_;
+  }
+  return true;
+}
+
+bool CommandProcessor::ExecutePacketType3_XE_SET_SCALER(memory::RingBuffer* reader,
+                                                        [[maybe_unused]] u32 packet, u32 count) {
+  u32 words_read = 0;
+  auto read = [&] { return words_read++ < count ? reader->ReadAndSwap<u32>() : 0; };
+  const u32 magic = read();
+  DisplayScaler scaler;
+  scaler.source_xy = read();
+  scaler.source_wh = read();
+  scaler.output_wh = read();
+  reader->AdvanceRead((count - std::min(words_read, count)) * sizeof(u32));
+  if (magic != kScalerSignature || scaler == display_scaler_) {
+    return true;
+  }
+  display_scaler_ = scaler;
+  if (last_swap_) {
+    const xenos::TextureFetch fetch = register_file_->GetTextureFetch(0);
+    auto set_fetch = [&](const xenos::TextureFetch& value) {
+      std::memcpy(
+          &register_file_->values[std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)],
+          &value, sizeof(value));
+    };
+    set_fetch(last_swap_fetch_);
+    last_swap_->scaler = scaler;
+    IssueSwap(*last_swap_);
+    set_fetch(fetch);
   }
   return true;
 }
@@ -1589,6 +1625,7 @@ void CommandProcessor::NoteScreenExtentDraw() {
 bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
                                               [[maybe_unused]] u32 packet, const char* opcode_name,
                                               u32 viz_query_condition, u32 count_remaining) {
+  last_swap_.reset();
   REX_ASSERT(count_remaining != 0);
   if (!count_remaining) {
     DropVizDraw();

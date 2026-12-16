@@ -52,6 +52,8 @@ struct Pass {
   /** The part of the output to write. */
   u32 width = 37, height = 18;
   bool swap_red_blue = false;
+  /** Where the source starts. */
+  u32 x = 0, y = 0;
   xenos::FrontBufferColorSpace color_space = xenos::FrontBufferColorSpace::kRGB;
 };
 
@@ -80,8 +82,8 @@ u32 CountMismatches(WARPDevice& device, const Pass& pass, std::span<const u32> t
                     const Expected& expected, f64 tolerance = 0.6 / 1023) {
   WARPDispatch dispatch;
   dispatch.groups = {(pass.width + 15) / 16, (pass.height + 7) / 8, 1};
-  dispatch.b0_constants = {pass.width, pass.height, pass.swap_red_blue,
-                           static_cast<u32>(pass.color_space)};
+  dispatch.b0_constants = {pass.width, pass.height,        pass.x,
+                           pass.y,     pass.swap_red_blue, static_cast<u32>(pass.color_space)};
   if (pass.pwl) {
     dispatch.source_format = DXGI_FORMAT_R16G16_UINT;
     for (u32 i = 0; i < 128 * 3; ++i) {
@@ -128,7 +130,7 @@ u32 CountMismatches(WARPDevice& device, const Pass& pass, std::span<const u32> t
             std::any_of(pixel, pixel + pixel_dwords, [](u32 dword) { return dword != 0; });
         continue;
       }
-      const Color source = expected(x, y);
+      const Color source = expected(pass.x + x, pass.y + y);
       std::array<f64, 4> color = {Ramp(pass, source[0], 0), Ramp(pass, source[1], 1),
                                   Ramp(pass, source[2], 2), 1.0};
       if (pass.fxaa_luma) {
@@ -185,6 +187,12 @@ REX_TEST_CASE("The gamma ramp is applied to each channel of the front buffer",
     pass.pwl = i & 1;
     pass.fxaa_luma = i & 2;
     pass.swap_red_blue = i & 4;
+    if (pass.swap_red_blue) {
+      pass.x = 11;
+      pass.y = 5;
+      pass.width = 20;
+      pass.height = 14;
+    }
     INFO("pwl " << pass.pwl << " fxaa " << pass.fxaa_luma << " swap " << pass.swap_red_blue);
     CHECK(CountMismatches(device, pass, texels,
                           [&](u32 x, u32 y) { return GetTexel(pass, texels, x, y); }) == 0);

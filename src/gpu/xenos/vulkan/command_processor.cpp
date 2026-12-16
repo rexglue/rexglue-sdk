@@ -2018,8 +2018,6 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
 }
 
 void VulkanCommandProcessor::IssueSwap(const SwapRequest& request) {
-  const u32 frontbuffer_width = request.width;
-  const u32 frontbuffer_height = request.height;
   REX_PROFILE_SCOPE("gpu");
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
@@ -2070,40 +2068,11 @@ void VulkanCommandProcessor::IssueSwap(const SwapRequest& request) {
     REXGPU_ERROR("XELOG_GPU PRESENT: swap_texture_view=NULL");
     return;
   }
-  // Swap textures may be allocation padded, so the swap packet frontbuffer region is preferred.
-  auto get_active_swap_dimension = [](u32 packet_unscaled, u32 source_unscaled,
-                                      u32 source_scaled) -> u32 {
-    if (!source_scaled) {
-      return 0;
-    }
-    u32 active_unscaled = packet_unscaled ? packet_unscaled : source_unscaled;
-    if (!active_unscaled) {
-      return source_scaled;
-    }
-    if (source_unscaled) {
-      active_unscaled = std::min(active_unscaled, source_unscaled);
-      u64 active_scaled =
-          (static_cast<u64>(active_unscaled) * source_scaled + (source_unscaled >> 1)) /
-          source_unscaled;
-      return static_cast<u32>(std::clamp<u64>(active_scaled, 1, source_scaled));
-    }
-    return std::min(active_unscaled, source_scaled);
-  };
-  u32 guest_output_width = get_active_swap_dimension(frontbuffer_width, frontbuffer_width_unscaled,
-                                                     frontbuffer_width_scaled);
-  u32 guest_output_height = get_active_swap_dimension(
-      frontbuffer_height, frontbuffer_height_unscaled, frontbuffer_height_scaled);
-  if (!guest_output_width) {
-    guest_output_width = frontbuffer_width_scaled
-                             ? frontbuffer_width_scaled
-                             : (frontbuffer_width ? frontbuffer_width : frontbuffer_width_unscaled);
-  }
-  if (!guest_output_height) {
-    guest_output_height =
-        frontbuffer_height_scaled
-            ? frontbuffer_height_scaled
-            : (frontbuffer_height ? frontbuffer_height : frontbuffer_height_unscaled);
-  }
+  const SwapRect source_rect =
+      GetSwapSourceRect(request, frontbuffer_width_unscaled, frontbuffer_height_unscaled,
+                        frontbuffer_width_scaled, frontbuffer_height_scaled);
+  const u32 guest_output_width = source_rect.width;
+  const u32 guest_output_height = source_rect.height;
   bool swap_source_scaled = frontbuffer_width_unscaled && frontbuffer_height_unscaled &&
                             (frontbuffer_width_scaled != frontbuffer_width_unscaled ||
                              frontbuffer_height_scaled != frontbuffer_height_unscaled);
@@ -2129,9 +2098,9 @@ void VulkanCommandProcessor::IssueSwap(const SwapRequest& request) {
       REXGPU_WARN(
           "Vulkan draw scale swap sizing with packet={}x{}, src_scaled={}x{}, "
           "src_unscaled={}x{}, active={}x{}",
-          frontbuffer_width, frontbuffer_height, frontbuffer_width_scaled,
-          frontbuffer_height_scaled, frontbuffer_width_unscaled, frontbuffer_height_unscaled,
-          guest_output_width, guest_output_height);
+          request.width, request.height, frontbuffer_width_scaled, frontbuffer_height_scaled,
+          frontbuffer_width_unscaled, frontbuffer_height_unscaled, guest_output_width,
+          guest_output_height);
     }
   }
   if (texture_cache_->IsDrawResolutionScaled() && !swap_source_scaled) {
@@ -2148,19 +2117,17 @@ void VulkanCommandProcessor::IssueSwap(const SwapRequest& request) {
   REXGPU_DEBUG(
       "XELOG_GPU PRESENT: swap_texture_view={:p} packet_size={}x{} src_size={}x{} "
       "src_unscaled={}x{} guest_output_size={}x{} format={}",
-      static_cast<void*>(swap_texture_view), frontbuffer_width, frontbuffer_height,
+      static_cast<void*>(swap_texture_view), request.width, request.height,
       frontbuffer_width_scaled, frontbuffer_height_scaled, frontbuffer_width_unscaled,
       frontbuffer_height_unscaled, guest_output_width, guest_output_height,
       static_cast<u32>(frontbuffer_format));
 
-  const VideoMode video_mode = title_info_.video_mode;
-  u32 display_width = std::max(static_cast<u32>(1), video_mode.width);
-  u32 display_height = std::max(static_cast<u32>(1), video_mode.height);
+  auto [display_width, display_height] = GetSwapDisplaySize(request, title_info_.video_mode);
   TryParsePresentAspect(GetXenosSettings().present_aspect.Get(), display_width, display_height);
 
   presenter->RefreshGuestOutput(
       guest_output_width, guest_output_height, display_width, display_height,
-      [this, &request, guest_output_width, guest_output_height, frontbuffer_format,
+      [this, &request, &source_rect, guest_output_width, guest_output_height, frontbuffer_format,
        swap_texture_view, swap_post_effect,
        swap_source_needs_rb_swap](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
         // Opens a submission when the swap is the only command in the frame.
@@ -2228,6 +2195,8 @@ void VulkanCommandProcessor::IssueSwap(const SwapRequest& request) {
         swap_apply_gamma_constants.size[1] = guest_output_height;
         swap_apply_gamma_constants.swap_red_blue =
             !vulkan_device->GetProperties().imageViewFormatSwizzle && swap_source_needs_rb_swap;
+        swap_apply_gamma_constants.source_offset[0] = source_rect.x;
+        swap_apply_gamma_constants.source_offset[1] = source_rect.y;
         swap_apply_gamma_constants.color_space = request.color_space;
         bool use_compute_gamma = swap_apply_gamma_compute_pipeline != VK_NULL_HANDLE;
 

@@ -280,13 +280,14 @@ void VdGetSystemCommandBuffer_entry(MappedVoid p0_ptr, MappedVoid p1_ptr) {
 void VdSetSystemCommandBufferGpuIdentifierAddress_entry([[maybe_unused]] MappedVoid unk) {}
 
 /**
- * Fills dest_ptr with NOP packets (0x80000000). The position and size arguments are unused.
+ * Fills dest_ptr with a packet for the rectangles, then with NOP packets. The title submits them
+ * after the swap.
  *
- * @param scaler_source_xy The source position, packed as (y << 16) | x.
- * @param scaler_source_wh The source size, packed as (h << 16) | w.
- * @param scaled_output_xy The output position, packed as (y << 16) | x.
- * @param scaled_output_wh The output size, packed as (h << 16) | w.
- * @param front_buffer_wh The front buffer size, packed as (h << 16) | w.
+ * @param scaler_source_xy The source position, packed as (x << 16) | y.
+ * @param scaler_source_wh The source size, packed as (w << 16) | h.
+ * @param scaled_output_xy The output position, packed as (x << 16) | y.
+ * @param scaled_output_wh The output size, packed as (w << 16) | h.
+ * @param front_buffer_wh The front buffer size, packed as (w << 16) | h.
  * @param vertical_filter_params The vertical filter parameters.
  * @param horizontal_filter_params The horizontal filter parameters.
  * @param unk9 Unused.
@@ -295,16 +296,24 @@ void VdSetSystemCommandBufferGpuIdentifierAddress_entry([[maybe_unused]] MappedV
  * @return The number of words written.
  */
 u32 VdInitializeScalerCommandBuffer_entry(
-    [[maybe_unused]] u32 scaler_source_xy, [[maybe_unused]] u32 scaler_source_wh,
-    [[maybe_unused]] u32 scaled_output_xy, [[maybe_unused]] u32 scaled_output_wh,
-    [[maybe_unused]] u32 front_buffer_wh, [[maybe_unused]] u32 vertical_filter_type,
+    u32 scaler_source_xy, u32 scaler_source_wh, [[maybe_unused]] u32 scaled_output_xy,
+    u32 scaled_output_wh, [[maybe_unused]] u32 front_buffer_wh,
+    [[maybe_unused]] u32 vertical_filter_type,
     [[maybe_unused]] GuestPtrT<X_D3DFILTER_PARAMETERS> vertical_filter_params,
     [[maybe_unused]] u32 horizontal_filter_type,
     [[maybe_unused]] GuestPtrT<X_D3DFILTER_PARAMETERS> horizontal_filter_params,
     [[maybe_unused]] MappedVoid unk9, MappedVoid dest_ptr, u32 dest_count) {
   auto dest = dest_ptr.AsArray<u32>();
-  for (size_t i = 0; i < dest_count; ++i) {
-    dest[i] = 0x80000000;
+  u32 offset = 0;
+  if (dest_count >= 5) {
+    dest[offset++] = xenos::BuildPacketType3(xenos::PM4_XE_SET_SCALER, 4);
+    dest[offset++] = rex::xenos::kScalerSignature;
+    dest[offset++] = scaler_source_xy;
+    dest[offset++] = scaler_source_wh;
+    dest[offset++] = scaled_output_wh;
+  }
+  for (u32 i = offset; i < dest_count; ++i) {
+    dest[i] = xenos::BuildPacketType2();
   }
   return dest_count;
 }

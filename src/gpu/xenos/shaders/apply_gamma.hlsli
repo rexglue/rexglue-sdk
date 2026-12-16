@@ -15,6 +15,8 @@
 
 layout(push_constant) uniform XeApplyGammaConstants {
   uint2 xe_apply_gamma_size;
+  // The first pixel of the source to show.
+  uint2 xe_apply_gamma_source_offset;
   // Nonzero if the view of the source can't swizzle and has red and blue swapped.
   uint xe_apply_gamma_swap_red_blue;
   // xenos::FrontBufferColorSpace.
@@ -40,6 +42,7 @@ layout(set = 2, binding = 0, rgb10_a2) writeonly uniform image2D xe_apply_gamma_
 
 cbuffer XeApplyGammaConstants : register(b0) {
   uint2 xe_apply_gamma_size;
+  uint2 xe_apply_gamma_source_offset;
   uint xe_apply_gamma_swap_red_blue;
   uint xe_apply_gamma_color_space;
 };
@@ -85,7 +88,7 @@ float XeApplyGammaRamp(uint value, uint component) {
 #endif
 
 float4 XeApplyGamma(uint2 pixel) {
-  float3 source = XE_APPLY_GAMMA_SOURCE(pixel);
+  float3 source = XE_APPLY_GAMMA_SOURCE(xe_apply_gamma_source_offset + pixel);
   if (xe_apply_gamma_swap_red_blue != 0u) {
     source = source.bgr;
   }

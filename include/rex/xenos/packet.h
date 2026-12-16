@@ -21,6 +21,8 @@ namespace rex::xenos {
 
 /** Signature that VdSwap writes as the first payload dword of its swap packet. */
 constexpr memory::FourCCT kSwapSignature = memory::make_fourcc("SWAP");
+/** The same for the packet of VdInitializeScalerCommandBuffer. */
+constexpr memory::FourCCT kScalerSignature = memory::make_fourcc("SCAL");
 
 /** Event values for VGT_EVENT_INITIATOR. */
 enum Event : u8 {
@@ -95,6 +97,7 @@ enum Type3Opcode : u8 {
   PM4_CONTEXT_UPDATE        = 0x5e, /**< Update the current context if needed. */
   PM4_INTERRUPT             = 0x54,
   PM4_XE_SWAP               = 0x64, /**< Opcode that VdSwap writes to present. */
+  PM4_XE_SET_SCALER         = 0x65, /**< What VdInitializeScalerCommandBuffer sets. */
   PM4_IM_STORE              = 0x2c, /**< Copy instruction memory to system memory. */
   PM4_SET_BIN_MASK_LO       = 0x60, /**< Set the low BIN_MASK dword for tiled rendering. */
   PM4_SET_BIN_MASK_HI       = 0x61,

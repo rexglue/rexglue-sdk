@@ -459,6 +459,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   };
   struct SwapApplyGammaConstants {
     u32 size[2];
+    u32 source_offset[2];
     u32 swap_red_blue;
     xenos::FrontBufferColorSpace color_space;
   };
