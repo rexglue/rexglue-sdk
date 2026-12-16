@@ -70,6 +70,8 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
           r0_x_may_be_written_ = true;
           break;
         case ControlFlowOpcode::kReturn:
+          // A return outside a call goes on here.
+          label_addresses_.insert(i * 2 + j + 1);
           uses_subroutines_ = true;
           break;
         case ControlFlowOpcode::kCondJmp:
