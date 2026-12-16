@@ -212,6 +212,7 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   using TextureCache::ScaledResolveRun;
   using TextureCache::ScaledResolveSkip;
   using TextureCache::SetFixedGuestValues;
+  using TextureCache::SetGammaBeforeFilter;
   using TextureCache::SetPointSnap;
   using TextureCache::Texture;
   using TextureCache::TextureKey;
@@ -248,6 +249,12 @@ class TestTextureCache final : public rex::gpu::TextureCache {
     return binding ? binding->texture : nullptr;
   }
 
+  /** The signed version bound to the fetch constant by the latest request, or null. */
+  const Texture* BoundSignedTexture(rex::u32 index) const {
+    const TextureBinding* binding = GetValidTextureBinding(index);
+    return binding ? binding->texture_signed : nullptr;
+  }
+
   bool CommitScaledResolveMemory(rex::u32, rex::u32, rex::u32) override { return true; }
 
  protected:
@@ -268,6 +275,9 @@ class TestTextureCache final : public rex::gpu::TextureCache {
  protected:
   bool IsScaledResolveSupportedForFormat(TextureKey) const override {
     return scaled_resolve_supported;
+  }
+  bool IsSignedVersionSeparateForFormat(TextureKey key) const override {
+    return key.linear_components != 0;
   }
   bool CanLoadScaledResolvesAt1x() const override { return scaled_resolves_at_1x; }
   bool IsWide1DTextureSupported() const override { return wide_1d_texture_supported; }

@@ -402,6 +402,9 @@ class D3D12TextureCache final : public TextureCache {
                                                         : host_format.dxgi_format_unsigned;
   }
   DXGI_FORMAT GetDXGIUnormFormat(TextureKey key) const {
+    if (key.linear_components) {
+      return DXGI_FORMAT_R16G16B16A16_UNORM;
+    }
     return GetDXGIUnormFormat(key.format, key.GetWidth(), key.GetHeight());
   }
 

@@ -386,6 +386,8 @@ class VulkanTextureCache final : public TextureCache {
   static const HostFormatPair kHostFormatDXNUnaligned;
   static const HostFormatPair kHostFormatDXT5AUnaligned;
   HostFormatPair host_formats_[64];
+  /** For keys with linear_components. */
+  HostFormatPair host_formats_linear_[64];
 
   VkPipelineLayout load_pipeline_layout_ = VK_NULL_HANDLE;
   std::array<VkPipeline, kLoadShaderCount> load_pipelines_{};

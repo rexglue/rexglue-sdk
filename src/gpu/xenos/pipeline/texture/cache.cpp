@@ -47,6 +47,14 @@ constexpr u32 GetLoadPackedConversion(u32 x, u32 y, u32 z, u32 w, u32 bytes_per_
          (static_cast<u32>(is_signed) << 17) | (static_cast<u32>(swap_yz) << 19);
 }
 
+/** The conversion of texture_load_packed for texels of 8 bits. */
+constexpr u32 kLoadPacked8Conversion = 8 | (1 << 24);
+
+/** The conversion of texture_load_linear_blocks, the block formats in the order it has them. */
+constexpr u32 GetLoadLinearBlockConversion(u32 block_format) {
+  return block_format;
+}
+
 /** The conversion of texture_load_32_float. */
 constexpr u32 GetLoadInteger32Conversion(u32 components_log2, bool is_signed) {
   return components_log2 | (static_cast<u32>(is_signed) << 2);
@@ -128,6 +136,21 @@ const TextureCache::LoadShaderInfo TextureCache::kLoadShaderInfo[kLoadShaderCoun
     {4, 4, 1, 0, kLoadSignedDXT5AConversion, true},
     {4, 4, 4, 0, kLoadSigned1111Conversion, true},
     {4, 4, 4, 0, kLoadSigned1111Conversion | kLoadSignedReversedConversion, true},
+    {4, 4, 8, 2, kLoadPacked8Conversion, true},
+    {4, 4, 8, 2, GetLoadPackedConversion(8, 8, 0, 0, 2, false), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(8, 8, 8, 8, 4, false), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(5, 5, 5, 1, 2, false), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(5, 6, 5, 0, 2, false), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(5, 5, 6, 0, 2, false), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(4, 4, 4, 4, 2, false), true},
+    {4, 4, 8, 2, GetLoadPackedConversion(10, 10, 10, 2, 4, false), true},
+    {4, 4, 8, 0, GetLoadLinearBlockConversion(0), true},
+    {4, 4, 8, 0, GetLoadLinearBlockConversion(1), true},
+    {4, 4, 8, 0, GetLoadLinearBlockConversion(2), true},
+    {4, 4, 8, 0, GetLoadLinearBlockConversion(3), true},
+    {4, 4, 8, 0, GetLoadLinearBlockConversion(4), true},
+    {4, 4, 8, 0, GetLoadLinearBlockConversion(5), true},
+    {4, 4, 8, 0, GetLoadLinearBlockConversion(6), true},
 };
 
 TextureCache::TextureCache(const xenos::RegisterFile& register_file, const XenosSettings& settings,
@@ -518,10 +541,14 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
       }
       u32 old_host_swizzle = binding.host_swizzle;
       binding.host_swizzle = GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(binding.key));
+      TextureKey signed_swizzle_key = binding.key;
+      signed_swizzle_key.linear_components = 0;
+      binding.host_swizzle_signed =
+          GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(signed_swizzle_key));
       binding.integer_scale_bits =
-          fixed_guest_values_ ? GetTextureFixedConversionBits(fetch, binding.swizzled_signs)
+          fixed_guest_values_ ? GetTextureFixedConversionBits(fetch, xenos::SwizzleSigns(fetch))
                               : GetIntegerScaleBits(fetch.format, fetch.num_format, fetch.swizzle,
-                                                    binding.swizzled_signs);
+                                                    xenos::SwizzleSigns(fetch));
       if (point_snap_ && IsTextureFetchPointSampled(fetch)) {
         binding.integer_scale_bits |= kTextureConversionPointSampledBit;
       }
@@ -552,8 +579,14 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
         if (any_sign_is_signed) {
           if (find_textures || !any_sign_was_signed) {
             TextureKey signed_key = binding.key;
-            signed_key.signed_separate = 1;
+            signed_key.linear_components = 0;
+            signed_key.signed_separate = IsSignedVersionSeparateForFormat(signed_key);
             binding.texture_signed = FindOrCreateTexture(signed_key);
+            load_signed_data = true;
+          }
+          // Without a separate signed version it may have mips generated in the unsigned view.
+          if (binding.texture_signed && !binding.texture_signed->GetKey().signed_separate &&
+              binding.texture_signed->MarkSampledSigned()) {
             load_signed_data = true;
           }
         } else {
@@ -1208,6 +1241,48 @@ bool TextureCache::LoadTextureData(Texture& texture) {
   return CommitPreparedTextureLoad(pending_load);
 }
 
+TextureCache::LoadShaderIndex TextureCache::GetLinearLoadShader(xenos::TextureFormat format) {
+  switch (format) {
+    case xenos::TextureFormat::k_8:
+      return kLoadShaderIndexR8ToLinearRGBA16;
+    case xenos::TextureFormat::k_8_8:
+      return kLoadShaderIndexRG8ToLinearRGBA16;
+    case xenos::TextureFormat::k_8_8_8_8:
+    case xenos::TextureFormat::k_8_8_8_8_AS_16_16_16_16:
+      return kLoadShaderIndexRGBA8ToLinearRGBA16;
+    case xenos::TextureFormat::k_1_5_5_5:
+      return kLoadShaderIndexR5G5B5A1ToLinearRGBA16;
+    case xenos::TextureFormat::k_5_6_5:
+      return kLoadShaderIndexR5G6B5ToLinearRGBA16;
+    case xenos::TextureFormat::k_6_5_5:
+      return kLoadShaderIndexR5G5B6ToLinearRGBA16;
+    case xenos::TextureFormat::k_4_4_4_4:
+      return kLoadShaderIndexRGBA4ToLinearRGBA16;
+    case xenos::TextureFormat::k_2_10_10_10:
+    case xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16:
+      return kLoadShaderIndexRGB10A2ToLinearRGBA16;
+    case xenos::TextureFormat::k_DXT1:
+    case xenos::TextureFormat::k_DXT1_AS_16_16_16_16:
+      return kLoadShaderIndexDXT1ToLinearRGBA16;
+    case xenos::TextureFormat::k_DXT2_3:
+    case xenos::TextureFormat::k_DXT2_3_AS_16_16_16_16:
+      return kLoadShaderIndexDXT3ToLinearRGBA16;
+    case xenos::TextureFormat::k_DXT4_5:
+    case xenos::TextureFormat::k_DXT4_5_AS_16_16_16_16:
+      return kLoadShaderIndexDXT5ToLinearRGBA16;
+    case xenos::TextureFormat::k_DXT3A:
+      return kLoadShaderIndexDXT3AToLinearRGBA16;
+    case xenos::TextureFormat::k_DXT5A:
+      return kLoadShaderIndexDXT5AToLinearRGBA16;
+    case xenos::TextureFormat::k_DXN:
+      return kLoadShaderIndexDXNToLinearRGBA16;
+    case xenos::TextureFormat::k_CTX1:
+      return kLoadShaderIndexCTX1ToLinearRGBA16;
+    default:
+      return kLoadShaderIndexUnknown;
+  }
+}
+
 void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fetch,
                                                   TextureKey& key_out,
                                                   u8* swizzled_signs_out) const {
@@ -1312,6 +1387,21 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
 
   if (swizzled_signs_out != nullptr) {
     *swizzled_signs_out = xenos::SwizzleSigns(fetch);
+    if (gamma_before_filter_ && !IsTextureFetchPointSampled(fetch) &&
+        GetLinearLoadShader(format) != kLoadShaderIndexUnknown) {
+      const xenos::TextureSign signs[] = {fetch.sign_x, fetch.sign_y, fetch.sign_z, fetch.sign_w};
+      for (u32 i = 0; i < 4; ++i) {
+        if (signs[i] == xenos::TextureSign::kGamma) {
+          key_out.linear_components |= UINT32_C(1) << i;
+        }
+        // The shader takes the linear components as unsigned.
+        const u32 sign_shift = i * 2;
+        if (static_cast<xenos::TextureSign>((*swizzled_signs_out >> sign_shift) & 0b11) ==
+            xenos::TextureSign::kGamma) {
+          *swizzled_signs_out &= static_cast<u8>(~(UINT32_C(0b11) << sign_shift));
+        }
+      }
+    }
   }
 }
 

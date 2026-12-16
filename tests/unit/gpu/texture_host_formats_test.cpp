@@ -47,7 +47,10 @@ constexpr bool IsEdramOnly(TextureFormat format) {
 }
 
 struct LoadInfo : rex::gpu::TextureCache {
+  using TextureCache::GetLinearLoadShader;
   using TextureCache::GetLoadShaderInfo;
+  using TextureCache::IsLinearBlockLoadShader;
+  using TextureCache::IsPackedLoadShader;
   using TextureCache::LoadShaderInfo;
 };
 
@@ -156,6 +159,28 @@ REX_TEST_CASE("The blocks of every texture format are whole bytes", "[gpu][textu
     CHECK(rex::xenos::FormatInfo::Get(format)->block_width == 32);
     CHECK(rex::xenos::FormatInfo::Get(format)->GetBytesPerBlock() == 4);
   }
+}
+
+REX_TEST_CASE("Linear load shaders write 16 bits per component of whole guest blocks",
+              "[gpu][texture_format]") {
+  using rex::gpu::TextureCache;
+  for (rex::u32 i = 0; i < 64; ++i) {
+    CAPTURE(i);
+    const auto format = static_cast<TextureFormat>(i);
+    const TextureCache::LoadShaderIndex load_shader = LoadInfo::GetLinearLoadShader(format);
+    const rex::xenos::FormatInfo& format_info = *rex::xenos::FormatInfo::Get(format);
+    if (load_shader == TextureCache::kLoadShaderIndexUnknown) {
+      continue;
+    }
+    CHECK(LoadInfo::GetLoadShaderInfo(load_shader).bytes_per_host_block == 8);
+    // Only the block compressed formats are decoded.
+    CHECK(LoadInfo::IsLinearBlockLoadShader(load_shader) == (format_info.block_width == 4));
+    CHECK(LoadInfo::IsPackedLoadShader(load_shader) == (format_info.block_width == 1));
+  }
+  CHECK(LoadInfo::GetLinearLoadShader(TextureFormat::k_16_16_16_16) ==
+        TextureCache::kLoadShaderIndexUnknown);
+  CHECK(LoadInfo::GetLinearLoadShader(TextureFormat::k_Cr_Y1_Cb_Y0_REP) ==
+        TextureCache::kLoadShaderIndexUnknown);
 }
 
 #if REX_PLATFORM_WIN32

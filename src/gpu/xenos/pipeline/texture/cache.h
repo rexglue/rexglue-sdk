@@ -191,7 +191,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
     u32 scaled_resolve : 1;
     u32 is_valid : 1;
-    u32 padding : 30;
+    /** Components converted from gamma to linear when loading, for 16 bits per component. */
+    u32 linear_components : 4;
+    u32 padding : 26;
 
     TextureKey() { Invalidate(); }
     void Invalidate() {
@@ -454,6 +456,22 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     kLoadShaderIndexDXT5AToR8SNorm,
     kLoadShaderIndexDXT3AAs1111ToRGBA8SNorm,
     kLoadShaderIndexDXT3AAs1111ToABGR8SNorm,
+    // With the gamma components of TextureKey::linear_components converted to linear.
+    kLoadShaderIndexR8ToLinearRGBA16,
+    kLoadShaderIndexRG8ToLinearRGBA16,
+    kLoadShaderIndexRGBA8ToLinearRGBA16,
+    kLoadShaderIndexR5G5B5A1ToLinearRGBA16,
+    kLoadShaderIndexR5G6B5ToLinearRGBA16,
+    kLoadShaderIndexR5G5B6ToLinearRGBA16,
+    kLoadShaderIndexRGBA4ToLinearRGBA16,
+    kLoadShaderIndexRGB10A2ToLinearRGBA16,
+    kLoadShaderIndexDXT1ToLinearRGBA16,
+    kLoadShaderIndexDXT3ToLinearRGBA16,
+    kLoadShaderIndexDXT5ToLinearRGBA16,
+    kLoadShaderIndexDXT3AToLinearRGBA16,
+    kLoadShaderIndexDXT5AToLinearRGBA16,
+    kLoadShaderIndexDXNToLinearRGBA16,
+    kLoadShaderIndexCTX1ToLinearRGBA16,
 
     kLoadShaderCount,
     kLoadShaderIndexUnknown = kLoadShaderCount,
@@ -492,6 +510,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
      */
     u32 integer_scale_bits;
     u32 host_swizzle;
+    /** Differs from host_swizzle for keys with linear_components. */
+    u32 host_swizzle_signed;
     /** Packed TextureSign values, 2 bits per component, after the fetch constant swizzle. */
     u8 swizzled_signs;
     Texture* texture;        /**< Unsigned version, or signed if the data is identical. */
@@ -502,6 +522,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     void Reset() {
       std::memset(this, 0, sizeof(*this));
       host_swizzle = xenos::REXGPU_SWIZZLE_0000;
+      host_swizzle_signed = xenos::REXGPU_SWIZZLE_0000;
       swizzled_signs = kSwizzledSignsUnsigned;
     }
   };
@@ -601,6 +622,19 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   /** Set in LoadConstants::conversion to write float16 instead of normalized components. */
   static constexpr u32 kLoadPackedToFloat16 = UINT32_C(1) << 18;
+  /** Position of TextureKey::linear_components in LoadConstants::conversion. */
+  static constexpr u32 kLoadLinearComponentsShift = 20;
+  /**
+   * Returns the load shader writing a format as RGBA16 with gamma components converted to linear,
+   * or kLoadShaderIndexUnknown for formats whose gamma components the shader converts after
+   * filtering.
+   */
+  static LoadShaderIndex GetLinearLoadShader(xenos::TextureFormat format);
+  /** Whether a load shader is texture_load_linear_blocks, which can write float16. */
+  static constexpr bool IsLinearBlockLoadShader(LoadShaderIndex load_shader_index) {
+    return load_shader_index >= kLoadShaderIndexDXT1ToLinearRGBA16 &&
+           load_shader_index <= kLoadShaderIndexCTX1ToLinearRGBA16;
+  }
   /** Whether a load shader is texture_load_packed, which can write float16. */
   static constexpr bool IsPackedLoadShader(LoadShaderIndex load_shader_index) {
     switch (load_shader_index) {
@@ -613,6 +647,14 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
       case kLoadShaderIndexR5G5B6ToRGBA16SNormWithRBGASwizzle:
       case kLoadShaderIndexRGBA4ToRGBA16SNorm:
       case kLoadShaderIndexRGB10A2ToRGBA16SNorm:
+      case kLoadShaderIndexR8ToLinearRGBA16:
+      case kLoadShaderIndexRG8ToLinearRGBA16:
+      case kLoadShaderIndexRGBA8ToLinearRGBA16:
+      case kLoadShaderIndexR5G5B5A1ToLinearRGBA16:
+      case kLoadShaderIndexR5G6B5ToLinearRGBA16:
+      case kLoadShaderIndexR5G5B6ToLinearRGBA16:
+      case kLoadShaderIndexRGBA4ToLinearRGBA16:
+      case kLoadShaderIndexRGB10A2ToLinearRGBA16:
         return true;
       default:
         return false;
@@ -641,6 +683,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * DXBCOptions::texture_point_snap.
    */
   void SetPointSnap(bool enabled) { point_snap_ = enabled; }
+  /** Requests the gamma components of filtered textures as TextureKey::linear_components. */
+  void SetGammaBeforeFilter(bool enabled) { gamma_before_filter_ = enabled; }
+  bool IsGammaBeforeFilter() const { return gamma_before_filter_; }
   bool LoadTextureData(Texture& texture);
   /**
    * Loads the base level, the mips or both from the shared memory or the scaled resolve memory.
@@ -795,6 +840,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   bool fixed_guest_values_ = false;
   /** Set by SetPointSnap. */
   bool point_snap_ = false;
+  /** Set by SetGammaBeforeFilter. */
+  bool gamma_before_filter_ = false;
 
   static const LoadShaderInfo kLoadShaderInfo[kLoadShaderCount];
 

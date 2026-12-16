@@ -15,9 +15,12 @@
 uint XePackedFieldBits(uint component) {
   return (xe_texture_load_conversion >> (component << 2u)) & 15u;
 }
-uint XePackedBytesLog2() { return ((xe_texture_load_conversion >> 16u) & 1u) + 1u; }
+uint XePackedBytesLog2() {
+  return (xe_texture_load_conversion & (1u << 24u)) != 0u
+             ? 0u
+             : ((xe_texture_load_conversion >> 16u) & 1u) + 1u;
+}
 bool XePackedIsSigned() { return (xe_texture_load_conversion & (1u << 17u)) != 0u; }
-bool XePackedToFloat16() { return (xe_texture_load_conversion & (1u << 18u)) != 0u; }
 bool XePackedSwapsYZ() { return (xe_texture_load_conversion & (1u << 19u)) != 0u; }
 
 float XeUnpackField(uint field, uint bits) {
@@ -47,17 +50,20 @@ uint2 XeUnpackTexel(uint texel) {
   bits = XePackedFieldBits(3u);
   // A shift by 32 is not defined.
   value.w = XeUnpackField(texel >> min(field_start, 31u), bits);
+  // Components that are not stored repeat the last one that is.
+  if (XePackedFieldBits(1u) == 0u) {
+    value.y = value.x;
+  }
+  if (XePackedFieldBits(2u) == 0u) {
+    value.z = value.y;
+  }
+  if (bits == 0u) {
+    value.w = value.z;
+  }
   if (XePackedSwapsYZ()) {
     value = value.xzyw;
   }
-  uint2 halves;
-  if (XePackedToFloat16()) {
-    halves = uint2(XeFloat2ToHalf(value.xy), XeFloat2ToHalf(value.zw));
-  } else {
-    int4 rounded = int4(round(value * (XePackedIsSigned() ? 32767.0 : 65535.0)));
-    halves = uint2(rounded.xz & 0xFFFF) | (uint2(rounded.yw) << 16u);
-  }
-  return halves;
+  return XeTextureLoadPack16(XeTextureLoadGammaToLinear(value), XePackedIsSigned());
 }
 
 XE_TEXTURE_LOAD_MAIN {
@@ -67,14 +73,20 @@ XE_TEXTURE_LOAD_MAIN {
   }
   uint bytes_log2 = XePackedBytesLog2();
   uint source = XeTextureLoadSourceDword(block, bytes_log2);
-  uint4 texels;
-  XE_BRANCH if (bytes_log2 == 1u) {
-    uint2 pairs =
-        XeEndianSwap32(uint4(XE_LOAD2(xe_texture_load_source, source), 0u, 0u),
-                       XeTextureLoadEndian()).xy;
-    texels = uint4(pairs.x & 0xFFFFu, pairs.x >> 16u, pairs.y & 0xFFFFu, pairs.y >> 16u);
+  uint4 texels = uint4(0u, 0u, 0u, 0u);
+  XE_BRANCH if (bytes_log2 == 2u) {
+    texels = XE_LOAD4(xe_texture_load_source, source);
+  } else if (bytes_log2 == 1u) {
+    texels.xy = XE_LOAD2(xe_texture_load_source, source);
   } else {
-    texels = XeEndianSwap32(XE_LOAD4(xe_texture_load_source, source), XeTextureLoadEndian());
+    texels.x = XE_LOAD(xe_texture_load_source, source);
+  }
+  texels = XeEndianSwap32(texels, XeTextureLoadEndian());
+  if (bytes_log2 == 1u) {
+    texels = uint4(texels.x & 0xFFFFu, texels.x >> 16u, texels.y & 0xFFFFu, texels.y >> 16u);
+  } else if (bytes_log2 == 0u) {
+    texels = uint4(texels.x & 0xFFu, (texels.x >> 8u) & 0xFFu, (texels.x >> 16u) & 0xFFu,
+                   texels.x >> 24u);
   }
   uint dest = XeTextureLoadDestDword(block, 8u, xe_texture_load_size_blocks.y);
   XE_STORE4(xe_texture_load_dest, dest, uint4(XeUnpackTexel(texels.x), XeUnpackTexel(texels.y)));

@@ -105,3 +105,33 @@ uint XeTextureLoadDestDword(uint3 host_block, uint bytes_per_host_block, uint ho
           host_block.x * bytes_per_host_block) >>
          2u;
 }
+
+// Converts a component from piecewise linear gamma, like xenos::PWLGammaToLinear.
+float XeGammaToLinear(float gamma) {
+  float value = gamma * 255.0;
+  // Divisions are not exact, and the pieces do not meet at 192.
+  float piece = value + (1.0 / 256.0);
+  float scale = piece >= 96.0 ? (piece >= 192.0 ? 8.0 : 4.0) : (piece >= 64.0 ? 2.0 : 1.0);
+  float offset =
+      piece >= 96.0 ? (piece >= 192.0 ? 1024.0 : 256.0) : (piece >= 64.0 ? 64.0 : 0.0);
+  float code = value * scale - offset;
+  return (code + floor(code * scale * (1.0 / 1024.0) + (1.0 / 1024.0))) * (1.0 / 1023.0);
+}
+
+// Converts the components in bits 20 to 23 of the conversion.
+float4 XeTextureLoadGammaToLinear(float4 value) {
+  uint components = xe_texture_load_conversion >> 20u;
+  return float4((components & 1u) != 0u ? XeGammaToLinear(value.x) : value.x,
+                (components & 2u) != 0u ? XeGammaToLinear(value.y) : value.y,
+                (components & 4u) != 0u ? XeGammaToLinear(value.z) : value.z,
+                (components & 8u) != 0u ? XeGammaToLinear(value.w) : value.w);
+}
+
+// 16 bits per component, float16 with bit 18 of the conversion and UNORM or SNORM otherwise.
+uint2 XeTextureLoadPack16(float4 value, bool is_signed) {
+  if ((xe_texture_load_conversion & (1u << 18u)) != 0u) {
+    return uint2(XeFloat2ToHalf(value.xy), XeFloat2ToHalf(value.zw));
+  }
+  int4 rounded = int4(round(value * (is_signed ? 32767.0 : 65535.0)));
+  return uint2(rounded.xz & 0xFFFF) | (uint2(rounded.yw) << 16u);
+}

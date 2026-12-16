@@ -43,6 +43,7 @@ namespace shaders {
 #include "../shaders/bytecode/d3d12_5_1/texture_load_16bpb_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_1bpp_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_32_float_cs.h"
+#include "../shaders/bytecode/d3d12_5_1/texture_load_linear_blocks_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_packed_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_packed_scaled_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_signed_blocks_cs.h"
@@ -93,6 +94,7 @@ D3D12TextureCache::D3D12TextureCache(Key, const xenos::RegisterFile& register_fi
       bindless_resources_used_(bindless_resources_used) {
   SetFixedGuestValues(settings.texture_fixed_guest_values.Get());
   SetPointSnap(settings.texture_point_snap.Get());
+  SetGammaBeforeFilter(settings.texture_gamma_before_filter.Get());
 }
 
 D3D12TextureCache::~D3D12TextureCache() {
@@ -234,6 +236,10 @@ bool D3D12TextureCache::Initialize() {
   for (u32 i = kLoadShaderIndexDXNToRG8SNorm; i <= kLoadShaderIndexDXT3AAs1111ToABGR8SNorm; ++i) {
     load_shader_code[i] = D3D12_SHADER_BYTECODE{shaders::kTextureLoadSignedBlocksCS,
                                                 sizeof(shaders::kTextureLoadSignedBlocksCS)};
+  }
+  for (u32 i = kLoadShaderIndexDXT1ToLinearRGBA16; i <= kLoadShaderIndexCTX1ToLinearRGBA16; ++i) {
+    load_shader_code[i] = D3D12_SHADER_BYTECODE{shaders::kTextureLoadLinearBlocksCS,
+                                                sizeof(shaders::kTextureLoadLinearBlocksCS)};
   }
   D3D12_SHADER_BYTECODE load_shader_code_scaled[kLoadShaderCount] = {};
   if (IsDrawResolutionScaled()) {
@@ -520,7 +526,7 @@ void D3D12TextureCache::WriteActiveTextureBindfulSRV(
         if (force_special_view && texture) {
           descriptor_index = FindOrCreateTextureDescriptor(*static_cast<D3D12Texture*>(texture),
                                                            xenos::DataDimension::k2DOrStacked, true,
-                                                           binding->host_swizzle);
+                                                           binding->host_swizzle_signed);
         } else {
           descriptor_index = d3d12_binding.descriptor_index_signed;
         }
@@ -592,9 +598,9 @@ u32 D3D12TextureCache::GetActiveTextureBindlessSRVIndex(
         texture = binding->texture;
       }
       if (texture) {
-        descriptor_index = FindOrCreateTextureDescriptor(*static_cast<D3D12Texture*>(texture),
-                                                         xenos::DataDimension::k2DOrStacked,
-                                                         use_signed, binding->host_swizzle);
+        descriptor_index = FindOrCreateTextureDescriptor(
+            *static_cast<D3D12Texture*>(texture), xenos::DataDimension::k2DOrStacked, use_signed,
+            use_signed ? binding->host_swizzle_signed : binding->host_swizzle);
       }
     } else {
       descriptor_index = host_shader_binding.is_signed ? d3d12_binding.descriptor_index_signed
@@ -1111,6 +1117,9 @@ DXGI_FORMAT D3D12TextureCache::GetDXGIResourceFormat(TextureKey key) const {
   if (key.signed_separate) {
     return GetDXGISignedFormat(key);
   }
+  if (key.linear_components) {
+    return GetDXGIUnormFormat(key);
+  }
   const HostFormat& host_format = kHostFormats[static_cast<u32>(key.format)];
   return IsDecompressionNeeded(key.format, key.GetWidth(), key.GetHeight())
              ? host_format.dxgi_format_uncompressed
@@ -1128,6 +1137,9 @@ DXGI_FORMAT D3D12TextureCache::GetDXGISignedFormat(TextureKey key) const {
 }
 
 TextureCache::LoadShaderIndex D3D12TextureCache::GetLoadShaderIndex(TextureKey key) const {
+  if (key.linear_components) {
+    return GetLinearLoadShader(key.format);
+  }
   const HostFormat& host_format = kHostFormats[static_cast<u32>(key.format)];
   if (key.signed_separate) {
     return host_format.load_shader_signed != kLoadShaderIndexUnknown
@@ -1141,6 +1153,9 @@ TextureCache::LoadShaderIndex D3D12TextureCache::GetLoadShaderIndex(TextureKey k
 }
 
 bool D3D12TextureCache::IsSignedVersionSeparateForFormat(TextureKey key) const {
+  if (key.linear_components) {
+    return true;
+  }
   const HostFormat& host_format = kHostFormats[static_cast<u32>(key.format)];
   if (host_format.load_shader_signed != kLoadShaderIndexUnknown) {
     return host_format.load_shader_signed != host_format.load_shader;
@@ -1167,7 +1182,8 @@ u32 D3D12TextureCache::GetHostFormatSwizzle(TextureKey key) const {
     }
     return arr;
   }();
-  u32 swizzle = kSwizzleCache[static_cast<u32>(key.format)];
+  u32 swizzle = key.linear_components ? static_cast<u32>(xenos::REXGPU_SWIZZLE_RGBA)
+                                      : kSwizzleCache[static_cast<u32>(key.format)];
   if (fill_lacking_components_) {
     swizzle = FillLackingComponents(key.format, swizzle);
   }
@@ -1405,7 +1421,7 @@ bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3
   }
 
   bool host_block_compressed = kHostFormats[static_cast<u32>(guest_format)].is_block_compressed &&
-                               !texture_key.signed_separate &&
+                               !texture_key.signed_separate && !texture_key.linear_components &&
                                !IsDecompressionNeeded(guest_format, width, height);
   u32 host_block_width = host_block_compressed ? block_width : 1;
   u32 host_block_height = host_block_compressed ? block_height : 1;
@@ -1582,7 +1598,8 @@ bool D3D12TextureCache::LoadHostTextureLevelsFromResidentMemory(D3D12Texture& d3
       static_cast<u32>(texture_key.tiled) | (static_cast<u32>(is_3d_tiling) << 1) |
       (static_cast<u32>(texture_key.endianness) << 2) | (texture_resolution_scale_x << 4) |
       (texture_resolution_scale_y << 7);
-  load_constants.conversion = load_shader_info.conversion;
+  load_constants.conversion =
+      load_shader_info.conversion | (texture_key.linear_components << kLoadLinearComponentsShift);
 
   // Base and mips can need different scaled resolve ranges, and descriptors need the buffer start.
   bool mips_source_set_up = false;
@@ -1896,9 +1913,9 @@ void D3D12TextureCache::UpdateHostTextureBindings(u32 fetch_constant_mask) {
                                           binding->key.dimension, false, binding->host_swizzle);
       }
       if (binding->texture_signed && xenos::HasSignedComponent(binding->swizzled_signs)) {
-        d3d12_binding.descriptor_index_signed =
-            FindOrCreateTextureDescriptor(*static_cast<D3D12Texture*>(binding->texture_signed),
-                                          binding->key.dimension, true, binding->host_swizzle);
+        d3d12_binding.descriptor_index_signed = FindOrCreateTextureDescriptor(
+            *static_cast<D3D12Texture*>(binding->texture_signed), binding->key.dimension, true,
+            binding->host_swizzle_signed);
       }
     } else {
       D3D12Texture* texture = static_cast<D3D12Texture*>(binding->texture);
@@ -1909,7 +1926,7 @@ void D3D12TextureCache::UpdateHostTextureBindings(u32 fetch_constant_mask) {
         }
         if (xenos::HasSignedComponent(binding->swizzled_signs)) {
           d3d12_binding.descriptor_index_signed = FindOrCreateTextureDescriptor(
-              *texture, binding->key.dimension, true, binding->host_swizzle);
+              *texture, binding->key.dimension, true, binding->host_swizzle_signed);
         }
       }
     }

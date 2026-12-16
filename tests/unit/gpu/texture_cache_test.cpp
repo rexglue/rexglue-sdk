@@ -1309,3 +1309,82 @@ REX_TEST_CASE_METHOD(Fixture, "Point snap marks the point sampled fetch constant
   CHECK(cache.GetActiveIntegerScaleBits(0) == (kScale | (1u << 26)));
   CHECK(cache.GetActiveIntegerScaleBits(1) == kScale);
 }
+
+REX_TEST_CASE_METHOD(Fixture, "Gamma components of filtered textures load as linear when set",
+                     "[gpu][texture]") {
+  using rex::xenos::TextureSign;
+  XenosOwner settings;
+  CHECK_FALSE(settings.texture_gamma_before_filter.Get());
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared);
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.sign_x = TextureSign::kGamma;
+  fetch.sign_y = TextureSign::kGamma;
+  fetch.sign_z = TextureSign::kUnsignedBiased;
+  // W, Z, Y, X.
+  fetch.swizzle = 3 | (2 << 3) | (1 << 6) | (0 << 9);
+  constexpr rex::u8 kSigns = (2 << 2) | (3 << 4) | (3 << 6);
+  fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+
+  TestTextureCache::TextureKey key;
+  rex::u8 signs;
+  cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
+  CHECK(key.linear_components == 0);
+  CHECK(signs == kSigns);
+
+  cache.SetGammaBeforeFilter(true);
+  cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
+  CHECK(key.linear_components == 0b0011);
+  CHECK(signs == (2 << 2));
+  // Front buffers have no signs.
+  cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
+  CHECK(key.linear_components == 0);
+  // Point sampled, the shader converts the same values.
+  fetch.mag_filter = rex::xenos::TextureFilter::kPoint;
+  cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
+  CHECK(key.linear_components == 0);
+  CHECK(signs == kSigns);
+  // A format without gamma.
+  fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+  fetch.format = rex::xenos::TextureFormat::k_16_16;
+  cache.GetTextureKeyFromFetchConstant(fetch, key, &signs);
+  CHECK(key.linear_components == 0);
+  CHECK(signs == kSigns);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "Signed components next to linear ones have their own texture",
+                     "[gpu][texture]") {
+  using rex::xenos::TextureSign;
+  XenosOwner settings;
+  auto& memory = rex::test::GetTestMemory();
+  FakeTitleContext title(memory);
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0x00100000, 64, 64);
+  fetch.sign_x = TextureSign::kGamma;
+  fetch.sign_w = TextureSign::kSigned;
+  fetch.min_filter = rex::xenos::TextureFilter::kLinear;
+  SetTextureFetch(registers, 0, fetch);
+  TestTextureCache cache(registers, settings, shared);
+  cache.SetGammaBeforeFilter(true);
+  cache.RequestTextures(1);
+  CHECK(cache.loads == 2);
+  REQUIRE(cache.BoundTexture(0) != nullptr);
+  REQUIRE(cache.BoundSignedTexture(0) != nullptr);
+  CHECK(cache.BoundTexture(0)->GetKey().linear_components == 0b0001);
+  CHECK(cache.BoundSignedTexture(0)->GetKey().linear_components == 0);
+  // The signed version of the format is not separate in this cache.
+  CHECK(cache.BoundSignedTexture(0)->GetKey().signed_separate == 0);
+
+  // Without the signed component, only the linear texture stays bound.
+  fetch.sign_w = TextureSign::kUnsigned;
+  SetTextureFetch(registers, 0, fetch);
+  cache.TextureFetchConstantWritten(0);
+  cache.RequestTextures(1);
+  CHECK(cache.loads == 2);
+  CHECK(cache.BoundTexture(0) != nullptr);
+  CHECK(cache.BoundSignedTexture(0) == nullptr);
+}
