@@ -11,7 +11,9 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <bit>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -70,6 +72,43 @@ std::unique_ptr<rex::gpu::Shader> AnalyzedMemExportShader(rex::test::SecondMemEx
 }
 
 }  // namespace
+
+REX_TEST_CASE("Earlier eM writes reach every branch of a shader", "[gpu][memexport]") {
+  namespace detail = rex::test::ucode_corpus_detail;
+  using Opcode = rex::xenos::ucode::ControlFlowOpcode;
+  using Export = rex::xenos::ucode::ExportRegister;
+  constexpr u32 kJump = std::to_underlying(Opcode::kCondJmp) << 12;
+  constexpr u32 kUnconditional = u32{1} << 13;
+  constexpr u32 kFirst = 5;
+  std::vector<u32> ucode(size_t{kFirst + 2} * 3);
+  // Jumps 1 and 2 may go to 8 and 6, and 3 always goes to 6, where the shader ends.
+  detail::WriteExec(ucode, 0, false, kFirst, 1, 0);
+  detail::WriteControlFlow(ucode, 1, 8, kJump);
+  detail::WriteControlFlow(ucode, 2, 6, kJump);
+  detail::WriteControlFlow(ucode, 3, 6 | kUnconditional, kJump);
+  detail::WriteExec(ucode, 6, true, kFirst + 1, 1, 0);
+  detail::WriteExec(ucode, 8, false, kFirst, 1, 0);
+  detail::WriteExec(ucode, 9, true, kFirst + 1, 1, 0);
+  const detail::Instruction instructions[] = {
+      detail::Export(std::to_underlying(Export::kExportData0), 1),
+      detail::Export(std::to_underlying(Export::kVSPosition), 0),
+  };
+  for (size_t i = 0; i < std::size(instructions); ++i) {
+    std::copy(instructions[i].words.begin(), instructions[i].words.end(),
+              ucode.begin() + static_cast<std::ptrdiff_t>(kFirst + i) * 3);
+  }
+  rex::gpu::Shader shader(rex::xenos::ShaderType::kVertex, 1, ucode.data(), ucode.size(),
+                          std::endian::native);
+  rex::string::StringBuffer disasm;
+  shader.AnalyzeUcode(disasm, {});
+  const auto& states = shader.GetControlFlowMemExportState();
+  REQUIRE(states.size() == 10);
+  CHECK(states[0].em_potentially_written_before == 0);
+  CHECK(states[4].em_potentially_written_before == 0);
+  CHECK(states[6].em_potentially_written_before == 1);
+  CHECK(states[8].em_potentially_written_before == 1);
+  CHECK(states[9].em_potentially_written_before == 1);
+}
 
 REX_TEST_CASE("A memexport stream is written when the host shader address checks pass",
               "[gpu][memexport]") {

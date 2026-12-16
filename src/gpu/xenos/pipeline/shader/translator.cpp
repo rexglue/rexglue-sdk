@@ -221,6 +221,7 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
 
   if (!cf_memexport_info_.empty()) {
     std::vector<u32> successor_stack;
+    const u32 cf_index_count = cf_pair_index_bound_ * 2;
     for (u32 i = 0; i < cf_pair_index_bound_; ++i) {
       ControlFlowInstruction em_writing_cf_ab[2];
       UnpackControlFlowInstructions(ucode_dwords_.data() + size_t{i} * 3, em_writing_cf_ab);
@@ -257,6 +258,14 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
                                         successor_cf_ab);
           const ControlFlowInstruction& successor_cf = successor_cf_ab[successor_cf_index & 1];
 
+          // Control flow past the last instruction ends the shader.
+          auto push_successor = [&](u32 cf_index) {
+            if (cf_index < cf_index_count) {
+              successor_stack.push_back(cf_index);
+            } else {
+              memexport_em_potentially_written_before_end_ |= em_written_by_cf_instr;
+            }
+          };
           bool next_instr_is_new_successor = true;
           switch (successor_cf.GetOpcode()) {
             case ControlFlowOpcode::kExecEnd:
@@ -269,19 +278,19 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
               memexport_em_potentially_written_before_end_ |= em_written_by_cf_instr;
               break;
             case ControlFlowOpcode::kLoopStart:
-              successor_stack.push_back(successor_cf.loop_start.GetAddress());
+              push_successor(successor_cf.loop_start.GetAddress());
               break;
             case ControlFlowOpcode::kLoopEnd:
-              successor_stack.push_back(successor_cf.loop_end.GetAddress());
+              push_successor(successor_cf.loop_end.GetAddress());
               break;
             case ControlFlowOpcode::kCondCall:
-              successor_stack.push_back(successor_cf.cond_call.GetAddress());
+              push_successor(successor_cf.cond_call.GetAddress());
               break;
             case ControlFlowOpcode::kReturn:
               next_instr_is_new_successor = false;
               break;
             case ControlFlowOpcode::kCondJmp:
-              successor_stack.push_back(successor_cf.cond_jmp.GetAddress());
+              push_successor(successor_cf.cond_jmp.GetAddress());
               if (successor_cf.cond_jmp.IsUnconditional()) {
                 next_instr_is_new_successor = false;
               }
@@ -293,11 +302,7 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
               break;
           }
           if (next_instr_is_new_successor) {
-            if (successor_cf_index < (cf_pair_index_bound_ << 1)) {
-              successor_stack.push_back(successor_cf_index + 1);
-            } else {
-              memexport_em_potentially_written_before_end_ |= em_written_by_cf_instr;
-            }
+            push_successor(successor_cf_index + 1);
           }
         }
       }
