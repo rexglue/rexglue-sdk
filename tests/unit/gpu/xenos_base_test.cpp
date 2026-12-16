@@ -1332,6 +1332,7 @@ std::vector<rex::u32> ReadVCounterValues(bool scanout, const rex::VideoMode& mod
     std::this_thread::yield();
   }
   driver.DetachTitle();
+  REQUIRE(driver.v_counter_scanout.Reset());
   driver.Shutdown();
   return values;
 }
@@ -1398,6 +1399,7 @@ REX_TEST_CASE_METHOD(Fixture, "a register WAIT_REG_MEM sees D1MODE_V_COUNTER run
   CHECK(WaitFor([&] { return Get(memory, rings.first_marker) == 0x11111111; }));
 
   driver.DetachTitle();
+  REQUIRE(driver.v_counter_scanout.Reset());
   driver.Shutdown();
 }
 

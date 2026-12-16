@@ -164,6 +164,7 @@ rex::u32 CounterAdvanceAcrossSwaps(bool vblank_only, rex::u32 swaps) {
   REQUIRE(RunRing(driver, memory, ring, packets, done));
   const rex::u32 advance = GetNative(memory, area + 4) - GetNative(memory, area);
   driver.DetachTitle();
+  REQUIRE(driver.cp_counter_vblank_only.Reset());
   driver.Shutdown();
   return advance;
 }

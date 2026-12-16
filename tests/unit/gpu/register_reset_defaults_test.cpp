@@ -129,6 +129,7 @@ std::unique_ptr<RegisterFile> RegistersAtAttach(bool reset_defaults) {
     }
   }
   driver.DetachTitle();
+  CHECK(driver.register_reset_defaults.Reset());
   driver.Shutdown();
   return regs;
 }
