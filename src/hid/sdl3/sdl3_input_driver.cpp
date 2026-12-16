@@ -402,7 +402,9 @@ void SDL3InputDriver::State::Pump() const {
   if (!running || !events_up) {
     return;
   }
-  std::ignore = context->RunOnUIThread([] { SDL_PumpEvents(); });
+  // Posted, not awaited: Pump runs under the input system mutex, which the UI thread also needs
+  // (a prompt's OK click), so waiting for the UI thread here deadlocked the title.
+  context->PostToUIThread([] { SDL_PumpEvents(); });
 }
 
 SDL3InputDriver::SDL3InputDriver() : SettingOwner("hid.sdl") {}
