@@ -5511,7 +5511,8 @@ bool VulkanCommandProcessor::RecordResolveDownscale(u32 written_address, u32 wri
   const xenos::FormatInfo* format_info =
       xenos::FormatInfo::Get(static_cast<u32>(copy_dest_info.copy_dest_format));
   u32 bits_per_pixel = format_info->bits_per_pixel;
-  if (bits_per_pixel != 8 && bits_per_pixel != 16 && bits_per_pixel != 32 && bits_per_pixel != 64) {
+  if (bits_per_pixel != 8 && bits_per_pixel != 16 && bits_per_pixel != 32 && bits_per_pixel != 64 &&
+      bits_per_pixel != 128) {
     return false;
   }
 

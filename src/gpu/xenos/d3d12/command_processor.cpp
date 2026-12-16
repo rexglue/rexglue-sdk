@@ -33,6 +33,7 @@
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/host_render_target_unorm.h"
 #include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
+#include "gpu/xenos/pipeline/texture/resolve_downscale.h"
 #include "gpu/xenos/occlusion_samples.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -3634,7 +3635,8 @@ bool D3D12CommandProcessor::RecordResolveDownscale(u32 written_address, u32 writ
   const xenos::FormatInfo* format_info =
       xenos::FormatInfo::Get(static_cast<u32>(copy_dest_info.copy_dest_format));
   u32 bits_per_pixel = format_info->bits_per_pixel;
-  if (bits_per_pixel != 8 && bits_per_pixel != 16 && bits_per_pixel != 32 && bits_per_pixel != 64) {
+  if (bits_per_pixel != 8 && bits_per_pixel != 16 && bits_per_pixel != 32 && bits_per_pixel != 64 &&
+      bits_per_pixel != 128) {
     return false;
   }
 
@@ -3642,7 +3644,11 @@ bool D3D12CommandProcessor::RecordResolveDownscale(u32 written_address, u32 writ
   if (!rex::bit_scan_forward(bits_per_pixel >> 3, &pixel_size_log2)) {
     return false;
   }
-  u32 tile_size_1x = 32 * 32 * (static_cast<u32>(1) << pixel_size_log2);
+  const ResolveDownscaleSetup setup =
+      GetResolveDownscaleSetup(pixel_size_log2, texture_cache_->GetDrawResolutionScaleX(),
+                               texture_cache_->GetDrawResolutionScaleY(),
+                               GetXenosSettings().readback_resolve_half_pixel_offset.Get());
+  u32 tile_size_1x = GetResolveDownscaleTileSize(setup.pixel_size_log2);
   u32 tile_count = written_length / tile_size_1x;
   if (!tile_count) {
     return false;
@@ -3705,11 +3711,13 @@ bool D3D12CommandProcessor::RecordResolveDownscale(u32 written_address, u32 writ
 
   const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
   ID3D12Device* device = provider.GetDevice();
-  u32 aligned_source_length = rex::RoundUpPow2(static_cast<u32>(source_length),
-                                               static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
+  // The kept sample of 16-byte pixels is a multiple of 16 bytes from the start.
+  u32 aligned_source_length =
+      rex::RoundUpPow2(static_cast<u32>(source_length) - setup.source_offset,
+                       static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
   gpu::d3d12::objects::CreateBufferRawSRV(device, downscale_descriptors[0].first,
                                           scaled_resolve_buffer, aligned_source_length,
-                                          source_offset);
+                                          source_offset + setup.source_offset);
   u32 aligned_written_length =
       rex::RoundUpPow2(written_length, static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
   gpu::d3d12::objects::CreateBufferRawUAV(device, downscale_descriptors[1].first,
@@ -3724,14 +3732,11 @@ bool D3D12CommandProcessor::RecordResolveDownscale(u32 written_address, u32 writ
   SetExternalPipeline(resolve_downscale_pipeline_.Get());
   deferred_command_list_.D3DSetComputeRootSignature(resolve_downscale_root_signature_.Get());
   ResolveDownscaleConstants constants;
-  constants.scale_x = texture_cache_->GetDrawResolutionScaleX();
-  constants.scale_y = texture_cache_->GetDrawResolutionScaleY();
-  constants.pixel_size_log2 = pixel_size_log2;
+  constants.scale_x = setup.scale_x;
+  constants.scale_y = setup.scale_y;
+  constants.pixel_size_log2 = setup.pixel_size_log2;
   constants.tile_count = tile_count;
-  constants.half_pixel_offset = (GetXenosSettings().readback_resolve_half_pixel_offset.Get() &&
-                                 (constants.scale_x > 1 || constants.scale_y > 1))
-                                    ? 1u
-                                    : 0u;
+  constants.half_pixel_offset = setup.half_pixel_offset;
   deferred_command_list_.D3DSetComputeRoot32BitConstants(
       static_cast<UINT>(ResolveDownscaleRootParameter::kConstants), sizeof(constants) / sizeof(u32),
       &constants, 0);
