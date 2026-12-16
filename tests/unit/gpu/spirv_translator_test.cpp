@@ -3061,8 +3061,10 @@ constexpr rex::xenos::ColorRenderTargetFormat kFixed10Formats[] = {
 
 /** Switches of a 10-bit blend factor: kZero, the 12 operand factors and kSrcAlphaSaturate. */
 constexpr u32 kFixed10FactorCases = 14;
-/** Switches of a float blend factor: the 12 operand factors and kSrcAlphaSaturate. */
+/** Switches of a float color blend factor: the 12 operand factors and kSrcAlphaSaturate. */
 constexpr u32 kFloatFactorCases = 13;
+/** Switches of a float alpha blend factor, where kSrcAlphaSaturate is 1 as the default. */
+constexpr u32 kFloatAlphaFactorCases = 12;
 /** Switches on a run time format among the fixed point formats, with 8_8_8_8 as the default. */
 constexpr u32 kFixed10FormatCases = 3;
 
@@ -3127,9 +3129,11 @@ REX_TEST_CASE("A baked fixed point format blends in 10-bit integers with the fix
     INFO("format " << std::to_underlying(format));
     const std::vector<u32> off = TranslateInterlockColor0Blend(false, format);
     const std::vector<u32> on = TranslateInterlockColor0Blend(true, format);
-    CHECK(CountSwitchesWithCases(off, kFloatFactorCases) == 4);
+    CHECK(CountSwitchesWithCases(off, kFloatFactorCases) == 2);
+    CHECK(CountSwitchesWithCases(off, kFloatAlphaFactorCases) == 2);
     CHECK(CountSwitchesWithCases(off, kFixed10FactorCases) == 0);
     CHECK(CountSwitchesWithCases(on, kFloatFactorCases) == 0);
+    CHECK(CountSwitchesWithCases(on, kFloatAlphaFactorCases) == 0);
     // Source and destination factors of the color and the alpha.
     CHECK(CountSwitchesWithCases(on, kFixed10FactorCases) == 4);
     CHECK(CountFormatSwitches(on) == 0);
@@ -3228,14 +3232,16 @@ REX_TEST_CASE("RT3 takes the 10-bit blend for a run time or a baked fixed point 
   };
   const std::vector<u32> run_time = translate(std::nullopt);
   CHECK(CountSwitchesWithCases(run_time, kFixed10FactorCases) == 4);
-  CHECK(CountSwitchesWithCases(run_time, kFloatFactorCases) == 4);
+  CHECK(CountSwitchesWithCases(run_time, kFloatFactorCases) == 2);
+  CHECK(CountSwitchesWithCases(run_time, kFloatAlphaFactorCases) == 2);
   CheckInterlockStructure(run_time);
   for (ColorRenderTargetFormat format : kColorRenderTargetFormats) {
     INFO("format " << std::to_underlying(format));
     const bool fixed = rex::gpu::interlock_fixed_blend::IsFixed10Format(format);
     const std::vector<u32> baked = translate(format);
     CHECK(CountSwitchesWithCases(baked, kFixed10FactorCases) == (fixed ? 4 : 0));
-    CHECK(CountSwitchesWithCases(baked, kFloatFactorCases) == (fixed ? 0 : 4));
+    CHECK(CountSwitchesWithCases(baked, kFloatFactorCases) == (fixed ? 0 : 2));
+    CHECK(CountSwitchesWithCases(baked, kFloatAlphaFactorCases) == (fixed ? 0 : 2));
     CheckInterlockStructure(baked);
   }
 }
