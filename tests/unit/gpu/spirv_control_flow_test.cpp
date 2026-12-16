@@ -1,6 +1,6 @@
 /**
  * @file        tests/unit/gpu/spirv_control_flow_test.cpp
- * @brief       The main loop, returns and predicates of translated SPIR-V shaders.
+ * @brief       The main loop, returns, predicates and kills of translated SPIR-V shaders.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.
@@ -59,6 +59,12 @@ void ForEachInstruction(const std::vector<u32>& words,
     visit(words[i] & 0xFFFF, words.data() + i, word_count);
     i += word_count;
   }
+}
+
+u32 CountOpcode(const std::vector<u32>& words, u32 counted) {
+  u32 count = 0;
+  ForEachInstruction(words, [&](u32 opcode, const u32*, u32) { count += opcode == counted; });
+  return count;
 }
 
 }  // namespace
@@ -155,4 +161,19 @@ REX_TEST_CASE("An instruction predicated on the result of setp_clr reads the pre
   CHECK(predicate_loads(Scalar::kAdds) == 1);
   CHECK(predicate_loads(Scalar::kSetpRstr) == 2);
   CHECK(predicate_loads(Scalar::kSetpClr) == 2);
+}
+
+REX_TEST_CASE("Only pixel shaders demote in SPIR-V for a kill", "[gpu][shader][spirv]") {
+  namespace detail = rex::test::ucode_corpus_detail;
+  using Scalar = rex::xenos::ucode::AluScalarOpcode;
+  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  constexpr u32 kOpDemoteToHelperInvocation = 5380;
+  const std::vector<u32> ucode = detail::AssembleExecs(
+      {detail::Alu(Vector::kKillGt, 1, false, 0b1111, {0, true}, {1, true}, {0, true}),
+       detail::Alu(Vector::kMax, 2, false, 0, {0, true}, {0, true}, {0, true}, Scalar::kKillsGt, 2,
+                   0b0001)});
+  rex::test::SPIRVTranslateOptions options;
+  CHECK(CountOpcode(rex::test::TranslateSPIRV(ucode, options), kOpDemoteToHelperInvocation) == 2);
+  options.type = rex::xenos::ShaderType::kVertex;
+  CHECK(CountOpcode(rex::test::TranslateSPIRV(ucode, options), kOpDemoteToHelperInvocation) == 0);
 }

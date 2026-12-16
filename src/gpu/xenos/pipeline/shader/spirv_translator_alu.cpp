@@ -268,6 +268,9 @@ spv::Id SPIRVShaderTranslator::ScalarEstimate(alu::ScalarEstimateOp op, spv::Id 
 
 void SPIRVShaderTranslator::KillPixel(spv::Id condition,
                                       u8 memexport_em_potentially_written_before) {
+  if (!IsPixelShader()) {
+    return;
+  }
   SPIRVBuilder::IfBuilder kill_if(condition, spv::SelectionControlMaskNone, *builder_);
   {
     ExportToMemory(memexport_em_potentially_written_before);
