@@ -82,6 +82,98 @@ D3D12_BLEND GetDualSourceBlend(D3D12_BLEND blend) {
   }
 }
 
+template <D3D12_PIPELINE_STATE_SUBOBJECT_TYPE kType, typename T>
+struct alignas(void*) PipelineStreamSubobject {
+  D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = kType;
+  T value;
+};
+
+/** Creates the pipeline with other stencil masks for back faces (D3D12 options 14). */
+HRESULT CreatePipelineWithBackStencilMasks(ID3D12Device* device,
+                                           const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc,
+                                           UINT8 back_read_mask, UINT8 back_write_mask,
+                                           ID3D12PipelineState** state_out) {
+  Microsoft::WRL::ComPtr<ID3D12Device2> device_2;
+  const HRESULT query_result = device->QueryInterface(IID_PPV_ARGS(&device_2));
+  if (FAILED(query_result)) {
+    return query_result;
+  }
+
+  const D3D12_DEPTH_STENCIL_DESC& depth_stencil = desc.DepthStencilState;
+  auto face = [&](const D3D12_DEPTH_STENCILOP_DESC& ops, UINT8 read_mask, UINT8 write_mask) {
+    return D3D12_DEPTH_STENCILOP_DESC1{ops.StencilFailOp, ops.StencilDepthFailOp,
+                                       ops.StencilPassOp, ops.StencilFunc,
+                                       read_mask,         write_mask};
+  };
+  D3D12_DEPTH_STENCIL_DESC2 depth_stencil_2 = {};
+  depth_stencil_2.DepthEnable = depth_stencil.DepthEnable;
+  depth_stencil_2.DepthWriteMask = depth_stencil.DepthWriteMask;
+  depth_stencil_2.DepthFunc = depth_stencil.DepthFunc;
+  depth_stencil_2.StencilEnable = depth_stencil.StencilEnable;
+  depth_stencil_2.FrontFace =
+      face(depth_stencil.FrontFace, depth_stencil.StencilReadMask, depth_stencil.StencilWriteMask);
+  depth_stencil_2.BackFace = face(depth_stencil.BackFace, back_read_mask, back_write_mask);
+
+  D3D12_RT_FORMAT_ARRAY rt_formats = {};
+  std::copy(std::begin(desc.RTVFormats), std::end(desc.RTVFormats), rt_formats.RTFormats);
+  rt_formats.NumRenderTargets = desc.NumRenderTargets;
+
+  struct {
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE,
+                            ID3D12RootSignature*>
+        root_signature;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS, D3D12_SHADER_BYTECODE> vs;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, D3D12_SHADER_BYTECODE> ps;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS, D3D12_SHADER_BYTECODE> ds;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS, D3D12_SHADER_BYTECODE> hs;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS, D3D12_SHADER_BYTECODE> gs;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, D3D12_BLEND_DESC> blend;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, UINT> sample_mask;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, D3D12_RASTERIZER_DESC>
+        rasterizer;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL2,
+                            D3D12_DEPTH_STENCIL_DESC2>
+        depth_stencil;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT,
+                            D3D12_INPUT_LAYOUT_DESC>
+        input_layout;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE,
+                            D3D12_INDEX_BUFFER_STRIP_CUT_VALUE>
+        ib_strip_cut_value;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY,
+                            D3D12_PRIMITIVE_TOPOLOGY_TYPE>
+        primitive_topology_type;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS,
+                            D3D12_RT_FORMAT_ARRAY>
+        rt_formats;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, DXGI_FORMAT>
+        dsv_format;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, DXGI_SAMPLE_DESC>
+        sample_desc;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS, D3D12_PIPELINE_STATE_FLAGS>
+        flags;
+  } stream;
+  stream.root_signature.value = desc.pRootSignature;
+  stream.vs.value = desc.VS;
+  stream.ps.value = desc.PS;
+  stream.ds.value = desc.DS;
+  stream.hs.value = desc.HS;
+  stream.gs.value = desc.GS;
+  stream.blend.value = desc.BlendState;
+  stream.sample_mask.value = desc.SampleMask;
+  stream.rasterizer.value = desc.RasterizerState;
+  stream.depth_stencil.value = depth_stencil_2;
+  stream.input_layout.value = desc.InputLayout;
+  stream.ib_strip_cut_value.value = desc.IBStripCutValue;
+  stream.primitive_topology_type.value = desc.PrimitiveTopologyType;
+  stream.rt_formats.value = rt_formats;
+  stream.dsv_format.value = desc.DSVFormat;
+  stream.sample_desc.value = desc.SampleDesc;
+  stream.flags.value = desc.Flags;
+  const D3D12_PIPELINE_STATE_STREAM_DESC stream_desc = {sizeof(stream), &stream};
+  return device_2->CreatePipelineState(&stream_desc, IID_PPV_ARGS(state_out));
+}
+
 }  // namespace
 
 DXBCOptions PipelineCache::GetDXBCOptions() const {
@@ -1524,16 +1616,25 @@ bool PipelineCache::GetCurrentStateDescription(
         description_out.stencil_enable = 1;
         bool stencil_backface_enable =
             primitive_polygonal && normalized_depth_control.backface_enable;
-        // Direct3D 12 has no per face masks, so back face ones apply only to back faces.
-        xenos::Register stencil_ref_mask_reg;
-        if (stencil_backface_enable && cull_front) {
-          stencil_ref_mask_reg = xenos::Register::RB_STENCILREFMASK_BF;
-        } else {
-          stencil_ref_mask_reg = xenos::Register::RB_STENCILREFMASK;
+        auto stencil_ref_mask =
+            regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK);
+        auto stencil_ref_mask_back = stencil_ref_mask;
+        if (stencil_backface_enable) {
+          const auto back_face =
+              regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF);
+          // With only one face drawn, its masks go to both.
+          if (cull_front) {
+            stencil_ref_mask = back_face;
+            stencil_ref_mask_back = back_face;
+          } else if (!cull_back && command_processor_.GetD3D12Provider()
+                                       .IsIndependentFrontAndBackStencilRefMaskSupported()) {
+            stencil_ref_mask_back = back_face;
+          }
         }
-        auto stencil_ref_mask = regs.Get<xenos::reg::RB_STENCILREFMASK>(stencil_ref_mask_reg);
         description_out.stencil_read_mask = stencil_ref_mask.stencilmask;
         description_out.stencil_write_mask = stencil_ref_mask.stencilwritemask;
+        description_out.stencil_back_read_mask = stencil_ref_mask_back.stencilmask;
+        description_out.stencil_back_write_mask = stencil_ref_mask_back.stencilwritemask;
         description_out.stencil_front_fail_op = normalized_depth_control.stencilfail;
         description_out.stencil_front_depth_fail_op = normalized_depth_control.stencilzfail;
         description_out.stencil_front_pass_op = normalized_depth_control.stencilzpass;
@@ -2869,7 +2970,15 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
 
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
   ID3D12PipelineState* state;
-  if (FAILED(device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state)))) {
+  const bool separate_stencil_masks =
+      state_desc.DepthStencilState.StencilEnable &&
+      (description.stencil_back_read_mask != description.stencil_read_mask ||
+       description.stencil_back_write_mask != description.stencil_write_mask);
+  if (FAILED(separate_stencil_masks
+                 ? CreatePipelineWithBackStencilMasks(
+                       device, state_desc, static_cast<UINT8>(description.stencil_back_read_mask),
+                       static_cast<UINT8>(description.stencil_back_write_mask), &state)
+                 : device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state)))) {
     if (runtime_description.pixel_shader != nullptr) {
       REXGPU_ERROR("Failed to create graphics pipeline with VS {:016X}, PS {:016X}",
                    runtime_description.vertex_shader->GetShader().GetUcodeDataHash(),

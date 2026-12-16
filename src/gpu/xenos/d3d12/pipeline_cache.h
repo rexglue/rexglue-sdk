@@ -276,11 +276,15 @@ class PipelineCache {
     xenos::StencilOp stencil_back_pass_op : 3;
     xenos::CompareFunction stencil_back_func : 3;
 
+    /** The front masks without support for separate ones. */
+    u32 stencil_back_read_mask : 8;
+    u32 stencil_back_write_mask : 8;
+
     PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];
 
     bool operator==(const PipelineDescription&) const = default;
 
-    static constexpr u32 kVersion = 0x20261215;
+    static constexpr u32 kVersion = 0x20261216;
   });
 
   REX_PACKED_STRUCT(PipelineStoredDescription, {
