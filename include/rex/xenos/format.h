@@ -378,6 +378,27 @@ constexpr bool IsColorResolveFormatBitwiseEquivalent(ColorRenderTargetFormat ren
   }
 }
 
+/**
+ * Whether a resolve destination with a number format stores the components of a render target of a
+ * bitwise equivalent format as they are. Float formats have no other encoding.
+ */
+constexpr bool IsColorResolveNumberFormatBitwiseEquivalent(ColorFormat color_format,
+                                                           SurfaceNumberFormat number_format) {
+  switch (color_format) {
+    case ColorFormat::k_16_FLOAT:
+    case ColorFormat::k_16_16_FLOAT:
+    case ColorFormat::k_16_16_16_16_FLOAT:
+    case ColorFormat::k_32_FLOAT:
+    case ColorFormat::k_32_32_FLOAT:
+    case ColorFormat::k_32_32_32_32_FLOAT:
+      return true;
+    default:
+      return number_format != SurfaceNumberFormat::kSignedRepeatingFraction &&
+             number_format != SurfaceNumberFormat::kUnsignedInteger &&
+             number_format != SurfaceNumberFormat::kSignedInteger;
+  }
+}
+
 // NOLINTNEXTLINE(performance-enum-size): Xenos bit field, MSVC packs per type
 enum class VertexFormat : u32 {
   kUndefined = 0,

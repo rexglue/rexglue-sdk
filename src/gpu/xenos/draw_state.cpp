@@ -1891,6 +1891,8 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
        xenos::IsColorResolveFormatBitwiseEquivalent(
            static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format),
            static_cast<xenos::ColorFormat>(copy_dest_info.copy_dest_format)) &&
+       xenos::IsColorResolveNumberFormatBitwiseEquivalent(copy_dest_info.copy_dest_format,
+                                                          copy_dest_info.copy_dest_number) &&
        (!pwl_gamma_source || IsResolvePWLGammaDestination(copy_dest_info.copy_dest_format,
                                                           copy_dest_info.copy_dest_number)))) {
     if (edram_info.msaa_samples >= xenos::MSAASamples::k4X) {

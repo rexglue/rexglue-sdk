@@ -296,10 +296,11 @@ TEST_CASE("Gamma resolve copies pick the shader and set the decode bit", "[gpu][
           Index::kFull8bpp);
     CHECK(bit == decode);
   }
-  // One sample to a signed 8_8_8_8 destination gets linear values, so it is not a copy.
+  // One sample to a signed 8_8_8_8 destination is converted, so it is not a copy.
   CHECK(pick(GammaCopy(false, xenos::MSAASamples::k1X, S::k0, F::k_8_8_8_8,
                        N::kSignedRepeatingFraction),
-             bit) == Index::kFast32bpp1x2xMSAA);
+             bit) == Index::kFull32bpp);
+  CHECK_FALSE(bit);
   CHECK(pick(GammaCopy(true, xenos::MSAASamples::k1X, S::k0, F::k_8_8_8_8,
                        N::kSignedRepeatingFraction),
              bit) == Index::kFull32bpp);

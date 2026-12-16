@@ -81,6 +81,7 @@ struct Copy {
   u32 format = 0;
   u32 dest_bpp_log2 = 2;
   xenos::ColorFormat dest_format = xenos::ColorFormat::k_8_8_8_8;
+  xenos::SurfaceNumberFormat dest_number = xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction;
   i32 exp_bias = 0;
   bool is_array = false;
   bool fixed16_s5_10 = false;
@@ -172,6 +173,7 @@ std::vector<u32> Run(WARPDevice& device, std::span<const u8> shader, u32 thread_
   dest_info.copy_dest_array = copy.is_array;
   dest_info.copy_dest_layer = copy.is_array ? kDestLayer : 0;
   dest_info.copy_dest_format = copy.dest_format;
+  dest_info.copy_dest_number = copy.dest_number;
   dest_info.copy_dest_exp_bias = copy.exp_bias;
   auto& dest_coordinates = constants.dest_relative.dest_coordinate_info;
   dest_coordinates.pitch_aligned_div_32 = kDestPitch / 32;
@@ -402,6 +404,83 @@ REX_TEST_CASE("Full resolve copies read 16-bit fixed components with their fract
               }
               return std::bit_cast<std::array<u32, 4>>(color);
             }) == 0);
+    }
+  }
+}
+
+REX_TEST_CASE("Full resolve copies convert to the number format of the destination",
+              "[gpu][resolve][dxbc][warp]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  using Number = xenos::SurfaceNumberFormat;
+  const std::vector<u32> edram = MakeEDRAM({1, 1});
+  struct Dest {
+    xenos::ColorFormat format;
+    u32 bpp_log2;
+    std::array<u32, 4> bits;
+    std::span<const u8> shader;
+  };
+  const Dest dests[] = {
+      {xenos::ColorFormat::k_8, 0, {8}, Bytes(shaders::kResolveFull8BPPCS)},
+      {xenos::ColorFormat::k_5_6_5, 1, {5, 6, 5}, Bytes(shaders::kResolveFull16BPPCS)},
+      {xenos::ColorFormat::k_8_8_8_8, 2, {8, 8, 8, 8}, Bytes(shaders::kResolveFull32BPPCS)},
+      {xenos::ColorFormat::k_2_10_10_10, 2, {10, 10, 10, 2}, Bytes(shaders::kResolveFull32BPPCS)},
+      {xenos::ColorFormat::k_16_16, 2, {16, 16}, Bytes(shaders::kResolveFull32BPPCS)},
+      {xenos::ColorFormat::k_16_16_16_16, 3, {16, 16, 16, 16}, Bytes(shaders::kResolveFull64BPPCS)},
+  };
+  for (const Dest& dest_info : dests) {
+    for (Number number : {Number::kUnsignedRepeatingFraction, Number::kSignedRepeatingFraction,
+                          Number::kUnsignedInteger, Number::kSignedInteger, Number::kFloat}) {
+      // Values from -32 to 32, then out of the range of the fractions.
+      for (i32 exp_bias : {-5, 2}) {
+        Copy copy;
+        copy.is_64bpp = true;
+        copy.format = static_cast<u32>(xenos::ColorRenderTargetFormat::k_16_16_16_16);
+        copy.dest_bpp_log2 = dest_info.bpp_log2;
+        copy.dest_format = dest_info.format;
+        copy.dest_number = number;
+        copy.exp_bias = exp_bias;
+        const std::vector<u32> dest =
+            Run(device, dest_info.shader, dest_info.bpp_log2 ? 4 : 8, copy, edram);
+        INFO("format " << static_cast<u32>(dest_info.format) << " number "
+                       << static_cast<u32>(number) << " exponent bias " << exp_bias);
+        CHECK(CountMismatches(copy, dest, [&](u32 x, u32 y) {
+                const u32 dword = SampleDword(copy, x, y, 0);
+                std::array<u32, 4> packed = {};
+                u32 offset = 0;
+                for (u32 c = 0; c < 4 && dest_info.bits[c]; ++c) {
+                  const f32 value = std::max(static_cast<f32>(static_cast<i16>(
+                                                 edram[dword + c / 2] >> (16 * (c & 1)))) *
+                                                 (32.0f / 32767.0f),
+                                             -32.0f) *
+                                    std::ldexp(1.0f, exp_bias);
+                  const u32 mask = (u32{1} << dest_info.bits[c]) - 1;
+                  const f32 max_signed = static_cast<f32>(mask >> 1);
+                  f32 scaled;
+                  switch (number) {
+                    case Number::kSignedRepeatingFraction:
+                      scaled = std::clamp(value, -1.0f, 1.0f) * max_signed;
+                      break;
+                    case Number::kUnsignedInteger:
+                      scaled = std::clamp(value, 0.0f, static_cast<f32>(mask));
+                      break;
+                    case Number::kSignedInteger:
+                      scaled = std::clamp(value, -max_signed - 1.0f, max_signed);
+                      break;
+                    default:
+                      scaled = std::clamp(value, 0.0f, 1.0f) * static_cast<f32>(mask);
+                      break;
+                  }
+                  packed[offset / 32] |=
+                      (static_cast<u32>(static_cast<i32>(std::floor(scaled + 0.5f))) & mask)
+                      << (offset % 32);
+                  offset += dest_info.bits[c];
+                }
+                return packed;
+              }) == 0);
+      }
     }
   }
 }

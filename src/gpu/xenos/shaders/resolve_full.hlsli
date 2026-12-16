@@ -106,11 +106,15 @@ float4 XeResolveLoadColor(uint edram_dword, XeResolveConversion conversion) {
   return color;
 }
 
+uint4 XeResolvePackFixed(float4 color, uint4 bits) {
+  return XePackFixed(color, bits, XeResolveDestNumber());
+}
+
 #if XE_RESOLVE_DEST_BPP == 8
 
 // 4 pixels of the destination from the channels that they take.
 uint XeResolvePack8(float4 values) {
-  uint4 packed = XePackUnorm(values, float4(255.0, 255.0, 255.0, 255.0));
+  uint4 packed = XeResolvePackFixed(values, uint4(8u, 8u, 8u, 8u));
   return packed.x | (packed.y << 8u) | (packed.z << 16u) | (packed.w << 24u);
 }
 
@@ -122,27 +126,27 @@ uint XeResolvePack16(float4 color) {
   // xenos::TextureFormat.
   switch (XeResolveDestFormat()) {
     case 3u:  // k_1_5_5_5
-      packed = XePackUnorm(color, float4(31.0, 31.0, 31.0, 1.0));
+      packed = XeResolvePackFixed(color, uint4(5u, 5u, 5u, 1u));
       value = packed.x | (packed.y << 5u) | (packed.z << 10u) | (packed.w << 15u);
       break;
     case 4u:  // k_5_6_5
-      packed = XePackUnorm(color, float4(31.0, 63.0, 31.0, 0.0));
+      packed = XeResolvePackFixed(color, uint4(5u, 6u, 5u, 0u));
       value = packed.x | (packed.y << 5u) | (packed.z << 11u);
       break;
     case 5u:  // k_6_5_5
-      packed = XePackUnorm(color, float4(31.0, 31.0, 63.0, 0.0));
+      packed = XeResolvePackFixed(color, uint4(5u, 5u, 6u, 0u));
       value = packed.x | (packed.y << 5u) | (packed.z << 10u);
       break;
     case 10u:  // k_8_8
-      packed = XePackUnorm(color, float4(255.0, 255.0, 0.0, 0.0));
+      packed = XeResolvePackFixed(color, uint4(8u, 8u, 0u, 0u));
       value = packed.x | (packed.y << 8u);
       break;
     case 15u:  // k_4_4_4_4
-      packed = XePackUnorm(color, float4(15.0, 15.0, 15.0, 15.0));
+      packed = XeResolvePackFixed(color, uint4(4u, 4u, 4u, 4u));
       value = packed.x | (packed.y << 4u) | (packed.z << 8u) | (packed.w << 12u);
       break;
     case 24u:  // k_16
-      value = XePackUnorm(color, float4(65535.0, 0.0, 0.0, 0.0)).x;
+      value = XeResolvePackFixed(color, uint4(16u, 0u, 0u, 0u)).x;
       break;
     default:  // k_16_FLOAT
       value = XeFloat2ToHalf(float2(color.x, 0.0));
@@ -161,27 +165,27 @@ uint XeResolvePack32(float4 color) {
     case 6u:   // k_8_8_8_8
     case 14u:  // k_8_8_8_8_A
     case 50u:  // k_8_8_8_8_AS_16_16_16_16
-      packed = XePackUnorm(color, float4(255.0, 255.0, 255.0, 255.0));
+      packed = XeResolvePackFixed(color, uint4(8u, 8u, 8u, 8u));
       value = packed.x | (packed.y << 8u) | (packed.z << 16u) | (packed.w << 24u);
       break;
     case 7u:   // k_2_10_10_10
     case 54u:  // k_2_10_10_10_AS_16_16_16_16
-      packed = XePackUnorm(color, float4(1023.0, 1023.0, 1023.0, 3.0));
+      packed = XeResolvePackFixed(color, uint4(10u, 10u, 10u, 2u));
       value = packed.x | (packed.y << 10u) | (packed.z << 20u) | (packed.w << 30u);
       break;
     case 16u:  // k_10_11_11
     case 55u:  // k_10_11_11_AS_16_16_16_16
-      packed = XePackUnorm(color, float4(2047.0, 2047.0, 1023.0, 0.0));
+      packed = XeResolvePackFixed(color, uint4(11u, 11u, 10u, 0u));
       value = packed.x | (packed.y << 11u) | (packed.z << 22u);
       break;
     case 17u:  // k_11_11_10
     case 56u:  // k_11_11_10_AS_16_16_16_16
-      packed = XePackUnorm(color, float4(1023.0, 2047.0, 2047.0, 0.0));
+      packed = XeResolvePackFixed(color, uint4(10u, 11u, 11u, 0u));
       value = packed.x | (packed.y << 10u) | (packed.z << 21u);
       break;
     case 13u:  // k_16_16_EDRAM
     case 25u:  // k_16_16
-      packed = XePackUnorm(color, float4(65535.0, 65535.0, 0.0, 0.0));
+      packed = XeResolvePackFixed(color, uint4(16u, 16u, 0u, 0u));
       value = packed.x | (packed.y << 16u);
       break;
     case 31u:  // k_16_16_FLOAT
@@ -203,7 +207,7 @@ uint2 XeResolvePack64(float4 color) {
   switch (XeResolveDestFormat()) {
     case 21u:  // k_16_16_16_16_EDRAM
     case 26u:  // k_16_16_16_16
-      packed = XePackUnorm(color, float4(65535.0, 65535.0, 65535.0, 65535.0));
+      packed = XeResolvePackFixed(color, uint4(16u, 16u, 16u, 16u));
       value = uint2(packed.x | (packed.y << 16u), packed.z | (packed.w << 16u));
       break;
     case 32u:  // k_16_16_16_16_FLOAT

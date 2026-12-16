@@ -125,7 +125,24 @@ float4 XeUnpackColor64(uint2 value, uint format, float fixed16_scale) {
   return color;
 }
 
-// Rounds components from 0 to 1 to integers from 0 to max_value.
-uint4 XePackUnorm(float4 color, float4 max_value) {
-  return uint4(saturate(color) * max_value + 0.5);
+// Converts components to integers of up to 16 bits with a xenos::SurfaceNumberFormat, halves up.
+uint4 XePackFixed(float4 color, uint4 bits, uint number) {
+  uint4 max_unsigned = (uint4(1u, 1u, 1u, 1u) << bits) - 1u;
+  float4 max_signed = float4(max_unsigned >> 1u);
+  float4 value;
+  switch (number) {
+    case 1u:  // kSignedRepeatingFraction
+      value = min(max(color, -1.0), 1.0) * max_signed;
+      break;
+    case 2u:  // kUnsignedInteger
+      value = min(max(color, 0.0), float4(max_unsigned));
+      break;
+    case 3u:  // kSignedInteger
+      value = min(max(color, -max_signed - 1.0), max_signed);
+      break;
+    default:
+      value = saturate(color) * float4(max_unsigned);
+      break;
+  }
+  return uint4(int4(floor(value + 0.5))) & max_unsigned;
 }
