@@ -21,8 +21,8 @@
 // Each thread handles one output pixel (one 32x32 tile = 1024 threads).
 //
 // By default, picks the top-left pixel of each scale_x * scale_y block.
-// When xe_downscale_half_pixel_offset is set, samples from (scale/2, scale/2)
-// within each block to compensate for the half-pixel offset becoming a
+// When xe_downscale_half_pixel_offset is set, samples from the first pixel past
+// the center of each block to compensate for the half-pixel offset becoming a
 // full-pixel offset at higher resolutions.
 //
 // The scaled data is not a flat scale_x * scale_y expansion of each texel. Each
@@ -56,8 +56,8 @@ layout(push_constant) uniform ResolveDownscaleConstants {
   uint xe_downscale_pixel_size_log2;   // 0=8bit, 1=16bit, 2=32bit, 3=64bit
   uint xe_downscale_tile_count;        // Number of 32x32 tiles to process
   uint xe_downscale_source_offset_bytes;   // Byte offset into source buffer
-  // When non-zero, apply half-pixel offset correction by sampling from
-  // (scale/2, scale/2) within each scaled block instead of (0, 0).
+  // When non-zero, apply half-pixel offset correction by sampling from the
+  // first pixel past the center of each scaled block instead of (0, 0).
   // This compensates for the D3D9-style half-pixel offset used by Xbox 360
   // games, which at Nx resolution scaling shifts rendered content by
   // (N/2, N/2) host pixels.
@@ -94,14 +94,15 @@ void main() {
   uint scale_xy = xe_downscale_scale_x * xe_downscale_scale_y;
   uint tile_size_scaled = tile_size_1x * scale_xy;
 
-  // Sample to keep in each scaled block: (0, 0), or (scale/2, scale/2) to
+  // Sample to keep in each scaled block: (0, 0), or the first past the center to
   // compensate for the D3D9-style half-pixel offset shifting content by
-  // (N/2, N/2) pixels at Nx resolution.
+  // (N/2, N/2) pixels at Nx resolution, as GetResolveDownscaleCenterSample in
+  // pipeline/texture/resolve_downscale.h.
   uint sample_x = 0u;
   uint sample_y = 0u;
   if (xe_downscale_half_pixel_offset != 0u && scale_xy > 1u) {
-    sample_x = xe_downscale_scale_x >> 1u;
-    sample_y = xe_downscale_scale_y >> 1u;
+    sample_x = min((xe_downscale_scale_x + 1u) >> 1u, xe_downscale_scale_x - 1u);
+    sample_y = min((xe_downscale_scale_y + 1u) >> 1u, xe_downscale_scale_y - 1u);
   }
 
   // Add source_offset_bytes to handle buffer-relative addressing. This must be

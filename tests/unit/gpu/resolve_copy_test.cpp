@@ -29,10 +29,12 @@
 
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
+#include "gpu/xenos/pipeline/texture/resolve_downscale.h"
 
 namespace {
 
 namespace shaders {
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_downscale_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_1x2xmsaa_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_1x2xmsaa_scaled_cs.h"
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/resolve_fast_32bpp_4xmsaa_cs.h"
@@ -400,6 +402,54 @@ REX_TEST_CASE("Full resolve copies read 16-bit fixed components with their fract
               }
               return std::bit_cast<std::array<u32, 4>>(color);
             }) == 0);
+    }
+  }
+}
+
+REX_TEST_CASE("The downscale shader keeps the planned sample of every pixel size",
+              "[gpu][shader][resolve][warp]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  for (u32 pixel_size_log2 = 0; pixel_size_log2 <= 4; ++pixel_size_log2) {
+    for (const Scale scale : {Scale{2, 2}, Scale{3, 3}, Scale{3, 1}, Scale{1, 2}}) {
+      for (const bool center : {false, true}) {
+        const rex::gpu::ResolveDownscaleSetup setup =
+            rex::gpu::GetResolveDownscaleSetup(pixel_size_log2, scale.x, scale.y, center);
+        const u32 area = scale.x * scale.y;
+        const u32 tile_size = rex::gpu::GetResolveDownscaleTileSize(setup.pixel_size_log2);
+        constexpr u32 kTiles = 2;
+        std::vector<u32> scaled(kTiles * tile_size * area / sizeof(u32));
+        for (u32 i = 0; i < scaled.size(); ++i) {
+          scaled[i] = i * 2654435761u ^ i >> 3;
+        }
+
+        WARPDispatch dispatch;
+        dispatch.groups = {kTiles, 1, 1};
+        dispatch.b0_constants = {setup.scale_x, setup.scale_y, setup.pixel_size_log2, kTiles,
+                                 setup.half_pixel_offset};
+        // The driver binds the source from the offset of the setup.
+        dispatch.source.assign(scaled.begin() + setup.source_offset / sizeof(u32), scaled.end());
+        dispatch.buffer.assign(kTiles * tile_size / sizeof(u32), 0xCDCDCDCD);
+        device.Dispatch(shaders::kResolveDownscaleCS, dispatch);
+
+        const u32 sample_x = center ? rex::gpu::GetResolveDownscaleCenterSample(scale.x) : 0;
+        const u32 sample_y = center ? rex::gpu::GetResolveDownscaleCenterSample(scale.y) : 0;
+        const auto* source = reinterpret_cast<const u8*>(scaled.data());
+        const auto* dest = reinterpret_cast<const u8*>(dispatch.buffer.data());
+        const u32 pixel_size = u32{1} << pixel_size_log2;
+        u32 mismatches = 0;
+        for (u32 offset = 0; offset < kTiles * tile_size; offset += pixel_size) {
+          const u32 tile = offset / tile_size * tile_size;
+          const u32 from = tile * area + rex::gpu::GetResolveDownscaleSourceOffset(
+                                             offset - tile, pixel_size_log2, scale.x, scale.y,
+                                             sample_x, sample_y);
+          mismatches += std::memcmp(dest + offset, source + from, pixel_size) != 0;
+        }
+        CAPTURE(pixel_size_log2, scale.x, scale.y, center);
+        CHECK(mismatches == 0);
+      }
     }
   }
 }

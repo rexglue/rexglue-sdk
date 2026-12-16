@@ -26,6 +26,7 @@ namespace {
 using rex::i32;
 using rex::u32;
 using rex::gpu::GetDirectResolveScaledDestOffset;
+using rex::gpu::GetResolveDownscaleCenterSample;
 using rex::gpu::GetResolveDownscaleSourceOffset;
 
 struct Scale {
@@ -73,8 +74,8 @@ REX_TEST_CASE("Resolve downscale reads each kept sample where the scaled resolve
   for (u32 bpb_log2 = 0; bpb_log2 <= 3; ++bpb_log2) {
     for (Scale scale : kScales) {
       for (bool center : {false, true}) {
-        u32 sample_x = center ? scale.x / 2 : 0;
-        u32 sample_y = center ? scale.y / 2 : 0;
+        u32 sample_x = center ? GetResolveDownscaleCenterSample(scale.x) : 0;
+        u32 sample_y = center ? GetResolveDownscaleCenterSample(scale.y) : 0;
         u32 mismatches = 0;
         u32 direct_mismatches = 0;
         for (u32 y = 0; y < kHeight; ++y) {
@@ -147,6 +148,16 @@ REX_TEST_CASE("Resolve downscale reads the column-major host runs of each guest 
   REQUIRE(GetResolveDownscaleSourceOffset(4, 0, 2, 1, 0, 0) == 8);
 }
 
+REX_TEST_CASE("The center sample kept by a downscale is the first past the pixel center",
+              "[gpu][texture][resolve]") {
+  CHECK(GetResolveDownscaleCenterSample(1) == 0);
+  CHECK(GetResolveDownscaleCenterSample(2) == 1);
+  CHECK(GetResolveDownscaleCenterSample(3) == 2);
+  CHECK(GetResolveDownscaleCenterSample(4) == 2);
+  CHECK(GetResolveDownscaleCenterSample(5) == 3);
+  CHECK(GetResolveDownscaleCenterSample(7) == 4);
+}
+
 REX_TEST_CASE("Downscale plans of runs keep their pixel sizes, tiles and ends",
               "[gpu][texture][resolve]") {
   using rex::gpu::GetResolveDownscaleRunPlan;
@@ -200,8 +211,8 @@ REX_TEST_CASE("A downscale plan writes the kept sample of every pixel of a run",
             const u32 shader_pixel_size = u32(1) << setup.pixel_size_log2;
             u32 sample_x = 0, sample_y = 0;
             if (setup.half_pixel_offset && setup.scale_x * setup.scale_y > 1) {
-              sample_x = setup.scale_x / 2;
-              sample_y = setup.scale_y / 2;
+              sample_x = GetResolveDownscaleCenterSample(setup.scale_x);
+              sample_y = GetResolveDownscaleCenterSample(setup.scale_y);
             }
             for (u32 rel = 0; rel < tile_size; rel += shader_pixel_size) {
               u32 source =
@@ -225,12 +236,12 @@ REX_TEST_CASE("A downscale plan writes the kept sample of every pixel of a run",
             std::copy_n(overflow.begin(), plan.remainder, run_1x.begin() + whole);
           }
           REQUIRE(plan.tile_count * tile_size + plan.remainder == run_length);
-          // Each pixel has the bytes of host pixel (scale / 2) or 0 of the scaled layout.
+          // Each pixel has the bytes of the center host pixel or 0 of the scaled layout.
           const u32 pixel_size = u32(1) << pixel_size_log2;
           const u32 run_bytes = pixel_size_log2 ? 16 : 8;
           const u32 run_pixels = run_bytes >> pixel_size_log2;
-          const u32 keep_x = center ? scale.x / 2 : 0;
-          const u32 keep_y = center ? scale.y / 2 : 0;
+          const u32 keep_x = center ? GetResolveDownscaleCenterSample(scale.x) : 0;
+          const u32 keep_y = center ? GetResolveDownscaleCenterSample(scale.y) : 0;
           u32 mismatches = 0;
           for (u32 offset = 0; offset < run_length; offset += pixel_size) {
             u32 address = run_start + offset;
