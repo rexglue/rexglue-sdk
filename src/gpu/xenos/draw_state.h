@@ -139,32 +139,16 @@ constexpr std::array<u32, 4> GetQuadStripOrder(bool provoking_vertex_last) {
   return provoking_vertex_last ? std::array<u32, 4>{0, 1, 3, 2} : std::array<u32, 4>{1, 2, 0, 3};
 }
 
-/** Host side of GetFlatInterpolatorCopies. */
-struct FlatInterpolationHost {
-  /** Interpolator locations of the stage before the rasterizer and of the pixel shader. */
-  u32 max_output_locations = 0;
-  u32 max_input_locations = 0;
-};
-
 /**
  * Returns the interpolators of interpolator_mask with a clear SQ_INTERPOLATOR_CNTL::param_shade
- * bit, which the pixel shader takes from Flat copies after the other interpolators, or 0 when the
- * draw keeps them interpolated: for points, whose host vertices share the interpolators, and when
- * the copies do not fit in the host locations.
+ * bit, or 0 for points, whose host vertices share the interpolators.
  */
-inline u32 GetFlatInterpolatorCopies(const xenos::RegisterFile& regs, u32 interpolator_mask,
-                                     const FlatInterpolationHost& host) {
-  const u32 flat = interpolator_mask &
-                   ~static_cast<u32>(regs.Get<xenos::reg::SQ_INTERPOLATOR_CNTL>().param_shade);
-  if (!flat ||
-      regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList) {
+inline u32 GetFlatInterpolators(const xenos::RegisterFile& regs, u32 interpolator_mask) {
+  if (regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList) {
     return 0;
   }
-  const u32 locations = 2 * static_cast<u32>(std::popcount(interpolator_mask));
-  if (locations > host.max_output_locations || locations > host.max_input_locations) {
-    return 0;
-  }
-  return flat;
+  return interpolator_mask &
+         ~static_cast<u32>(regs.Get<xenos::reg::SQ_INTERPOLATOR_CNTL>().param_shade);
 }
 
 /**

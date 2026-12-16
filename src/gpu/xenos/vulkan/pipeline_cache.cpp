@@ -815,29 +815,12 @@ bool VulkanPipelineCache::IsQuadGuestPixelSnapped(
          IsGuestPixelSnapEnabled();
 }
 
-u32 VulkanPipelineCache::GetMaxInterpolatorLocations(bool tessellated) const {
-  const auto& device_properties = command_processor_.GetVulkanDevice()->GetProperties();
-  u32 max_components = tessellated ? device_properties.maxTessellationEvaluationOutputComponents
-                                   : device_properties.maxVertexOutputComponents;
-  if (device_properties.geometryShader) {
-    max_components = std::min({max_components, device_properties.maxGeometryInputComponents,
-                               device_properties.maxGeometryOutputComponents});
-  }
-  return max_components / 4;
-}
-
-u32 VulkanPipelineCache::GetCurrentFlatInterpolators(
-    const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-    u32 interpolator_mask) const {
-  if (!command_processor_.GetXenosSettings().flat_interpolation.Get()) {
-    return 0;
-  }
-  const auto& device_properties = command_processor_.GetVulkanDevice()->GetProperties();
-  draw_state::FlatInterpolationHost host;
-  host.max_output_locations =
-      GetMaxInterpolatorLocations(primitive_processing_result.IsTessellated());
-  host.max_input_locations = device_properties.maxFragmentInputComponents / 4;
-  return draw_state::GetFlatInterpolatorCopies(register_file_, interpolator_mask, host);
+u32 VulkanPipelineCache::GetCurrentFlatInterpolators(u32 interpolator_mask) const {
+  return command_processor_.GetXenosSettings().flat_interpolation.Get()
+             ? draw_state::GetFlatInterpolators(
+                   register_file_,
+                   shader_translator_->GetFeatures().GetFlatInterpolatorCopyMask(interpolator_mask))
+             : 0;
 }
 
 SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderModification(
@@ -1850,22 +1833,6 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
       SPIRVShaderTranslator::Modification(description.pixel_shader_modification)
           .pixel.rt0_dual_source_blend) {
     return false;
-  }
-
-  // Stored flat interpolator copies must fit this device and come from the vertex shader.
-  if (description.pixel_shader_hash) {
-    const SPIRVShaderTranslator::Modification pixel_shader_modification(
-        description.pixel_shader_modification);
-    if (SPIRVShaderTranslator::AreInterpolatorsFlat(
-            pixel_shader_modification,
-            render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock)) {
-      const u32 locations = 2 * rex::BitCount(pixel_shader_modification.pixel.interpolator_mask);
-      if (locations > GetMaxInterpolatorLocations(vertex_shader_stage ==
-                                                  VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT) ||
-          locations > device_properties.maxFragmentInputComponents / 4) {
-        return false;
-      }
-    }
   }
 
   if (!device_properties.constantAlphaColorBlendFactors) {

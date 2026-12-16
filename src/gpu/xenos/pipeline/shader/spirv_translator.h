@@ -557,6 +557,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
     u32 max_storage_buffer_range;
 
+    /** Between all stages, besides the position and 8 clip and cull distances. */
+    u32 max_interpolator_locations;
+
     bool full_draw_index_uint32;
 
     bool vertex_pipeline_stores_and_atomics;
@@ -585,6 +588,17 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     bool interlock_quad_swaps;
     /** Host shader stages with subgroup votes, from GetSubgroupVoteStages. */
     VkShaderStageFlags subgroup_vote_stages;
+
+    /** Returns the lowest interpolators of the mask that have a location for a Flat copy. */
+    u32 GetFlatInterpolatorCopyMask(u32 interpolator_mask) const {
+      const u32 count = static_cast<u32>(std::popcount(interpolator_mask));
+      u32 copied = 0;
+      for (u32 i = count; i < max_interpolator_locations && interpolator_mask; ++i) {
+        copied |= interpolator_mask & (~interpolator_mask + 1);
+        interpolator_mask &= interpolator_mask - 1;
+      }
+      return copied;
+    }
   };
 
   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,
@@ -596,6 +610,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
         edram_fragment_shader_interlock_(edram_fragment_shader_interlock),
         draw_resolution_scale_x_(draw_resolution_scale_x ? draw_resolution_scale_x : 1),
         draw_resolution_scale_y_(draw_resolution_scale_y ? draw_resolution_scale_y : 1) {}
+
+  const Features& GetFeatures() const { return features_; }
 
   u64 GetDefaultVertexShaderModification(u32 dynamic_addressable_register_count,
                                          Shader::HostVertexShaderType host_vertex_shader_type =
@@ -1091,14 +1107,14 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     Modification modification = GetSPIRVShaderModification();
     if (IsVertexShader()) {
       return (modification.vertex.flat_interpolator_copies && !IsSPIRVComputeShader())
-                 ? modification.vertex.interpolator_mask
+                 ? features_.GetFlatInterpolatorCopyMask(modification.vertex.interpolator_mask)
                  : 0;
     }
     if (is_depth_only_fragment_shader_ ||
         !AreInterpolatorsFlat(modification, edram_fragment_shader_interlock_)) {
       return 0;
     }
-    return modification.pixel.interpolator_mask;
+    return features_.GetFlatInterpolatorCopyMask(modification.pixel.interpolator_mask);
   }
 
   /**

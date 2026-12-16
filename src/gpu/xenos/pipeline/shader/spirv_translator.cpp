@@ -34,9 +34,33 @@
 
 namespace rex::gpu {
 
+namespace {
+
+/** Locations left by the position and 8 clip and cull distances. */
+constexpr u32 GetInterpolatorLocations(u32 components) {
+  return components / 4 - 3;
+}
+
+u32 GetMaxInterpolatorLocations(const gpu::vulkan::VulkanDevice& vulkan_device) {
+  const auto& properties = vulkan_device.GetProperties();
+  u32 components =
+      std::min(properties.maxVertexOutputComponents, properties.maxFragmentInputComponents);
+  if (properties.tessellationShader) {
+    components = std::min(components, properties.maxTessellationEvaluationOutputComponents);
+  }
+  if (properties.geometryShader) {
+    components = std::min({components, properties.maxGeometryInputComponents,
+                           properties.maxGeometryOutputComponents});
+  }
+  return GetInterpolatorLocations(components);
+}
+
+}  // namespace
+
 SPIRVShaderTranslator::Features::Features(bool all)
     : spirv_version(all ? spv::Spv_1_5 : spv::Spv_1_0),
       max_storage_buffer_range(all ? UINT32_MAX : (128 * 1024 * 1024)),
+      max_interpolator_locations(GetInterpolatorLocations(all ? 128 : 64)),
       full_draw_index_uint32(all),
       vertex_pipeline_stores_and_atomics(all),
       fragment_stores_and_atomics(all),
@@ -55,6 +79,7 @@ SPIRVShaderTranslator::Features::Features(bool all)
 
 SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const vulkan_device)
     : max_storage_buffer_range(vulkan_device->GetProperties().maxStorageBufferRange),
+      max_interpolator_locations(GetMaxInterpolatorLocations(*vulkan_device)),
       full_draw_index_uint32(vulkan_device->GetProperties().fullDrawIndexUint32),
       vertex_pipeline_stores_and_atomics(
           vulkan_device->GetProperties().vertexPipelineStoresAndAtomics),

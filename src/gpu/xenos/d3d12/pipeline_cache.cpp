@@ -1010,11 +1010,8 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
   }
   if (command_processor_.GetXenosSettings().flat_interpolation.Get()) {
     // The inputs are declared constant, without copies.
-    draw_state::FlatInterpolationHost host;
-    host.max_output_locations = UINT32_MAX;
-    host.max_input_locations = UINT32_MAX;
     modification.SetFlatInterpolators(
-        draw_state::GetFlatInterpolatorCopies(regs, modification.pixel.interpolator_mask, host));
+        draw_state::GetFlatInterpolators(regs, modification.pixel.interpolator_mask));
   }
   modification.pixel.fetch_2d_as_3d = static_cast<u32>(
       shader_translator_->GetOptions().fetch_2d_as_3d && IsShaderFetching2DFrom3D(shader, regs));

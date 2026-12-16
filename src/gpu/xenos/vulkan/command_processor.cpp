@@ -3452,8 +3452,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                   static_cast<u32>(host_vertex_shader_type));
     }
 
-    interpolators_flat = pipeline_cache_->GetCurrentFlatInterpolators(primitive_processing_result,
-                                                                      interpolator_mask);
+    interpolators_flat = pipeline_cache_->GetCurrentFlatInterpolators(interpolator_mask);
     vertex_shader_modification = pipeline_cache_->GetCurrentVertexShaderModification(
         *vertex_shader, primitive_processing_result.host_vertex_shader_type, interpolator_mask,
         ps_param_gen_pos != UINT32_MAX, interpolators_flat != 0);

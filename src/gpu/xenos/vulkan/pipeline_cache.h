@@ -119,9 +119,7 @@ class VulkanPipelineCache {
    * gpu.xenos.flat_interpolation, 0 for none. Draws with any pass true to the shader
    * modifications.
    */
-  u32 GetCurrentFlatInterpolators(
-      const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-      u32 interpolator_mask) const;
+  u32 GetCurrentFlatInterpolators(u32 interpolator_mask) const;
   /** Whether translated shaders of the type fetch 3D textures of 2D fetches as 3D. */
   bool IsFetch2DAs3DPossible(bool is_pixel_shader) const {
     return shader_translator_->IsFetch2DAs3DPossible(is_pixel_shader);
@@ -393,9 +391,6 @@ class VulkanPipelineCache {
       PipelineDescription& description_out) const;
 
   bool IsPipelineSupported(const PipelineDescription& description) const;
-
-  /** Interpolator locations that every stage before the rasterizer has. */
-  u32 GetMaxInterpolatorLocations(bool tessellated) const;
   static bool IsGeometryShaderUsed(const PipelineDescription& description) {
     return description.geometry_shader != PipelineGeometryShader::kNone ||
            description.guest_pixel_snap || description.wide_lines;
