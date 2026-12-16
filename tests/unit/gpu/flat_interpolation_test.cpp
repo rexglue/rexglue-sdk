@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <map>
@@ -167,7 +168,11 @@ std::vector<u32> TranslatePixel(bool interpolators_flat, bool fsi = false,
       modification.SetParamGenInterpolator(3);
       modification.pixel.param_gen_point = 1;
     }
-    modification.pixel.interpolators_flat = interpolators_flat;
+    if (fsi) {
+      modification.pixel_interlock.interpolators_flat = interpolators_flat;
+    } else {
+      modification.pixel.interpolators_flat = interpolators_flat;
+    }
   };
   return rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 8), options);
 }
@@ -214,6 +219,10 @@ REX_TEST_CASE("Flat interpolator modification bits take free bits",
   CHECK(pixel.pixel.precise_interpolation == 0);
   CHECK(pixel.pixel.premultiply_source_alpha_fixed16_scaled == 0);
 
+  Modification pixel_interlock;
+  pixel_interlock.pixel_interlock.interpolators_flat = 1;
+  CHECK(pixel_interlock.value == u64{1} << 44);
+
   Modification vertex;
   vertex.vertex.flat_interpolator_copies = 1;
   // After guest_pixel_snap, the last vertex field.
@@ -258,17 +267,19 @@ REX_TEST_CASE("Flat interpolator copies coexist with barycentric interpolation",
   CHECK(interface.flat == kFlatInputs);
 }
 
-REX_TEST_CASE("Pixel shaders have no Flat copies without the bit or with the interlock",
+REX_TEST_CASE("Pixel shaders have Flat copies only with the bit of their render target path",
               "[gpu][vulkan][flat_interpolation]") {
   const Interface plain = Scan(TranslatePixel(false));
   CHECK(plain.input_locations == kInputs);
   CHECK(plain.flat.empty());
   CHECK_FALSE(plain.system_constant_chains.contains(
       plain.system_constant_indices.at("interpolators_flat")));
-  // On the interlock the bit belongs to rt2_format.
   const Interface interlock = Scan(TranslatePixel(true, true));
-  CHECK(interlock.input_locations == kInputs);
-  CHECK(interlock.flat.empty());
+  CHECK(interlock.input_locations == kInputsWithFlat);
+  CHECK(std::ranges::includes(interlock.flat, kFlatInputs));
+  const Interface interlock_plain = Scan(TranslatePixel(false, true));
+  CHECK(interlock_plain.input_locations == kInputs);
+  CHECK_FALSE(interlock_plain.flat.contains("xe_in_interpolator_flat_0"));
 }
 
 REX_TEST_CASE("Vertex shaders write a copy of every interpolator after the others",
@@ -340,7 +351,6 @@ u32 FlatCopies(u32 interpolator_mask, u32 param_shade, PrimitiveType type,
 
 /** MoltenVK on Apple GPUs: 124 vertex output and fragment input components. */
 constexpr rex::gpu::draw_state::FlatInterpolationHost kHost = {
-    .copies_supported = true,
     .max_output_locations = 31,
     .max_input_locations = 31,
 };
@@ -363,13 +373,9 @@ REX_TEST_CASE("Flat interpolators are those read with a clear param_shade bit",
   }
 }
 
-REX_TEST_CASE("Points and the interlock keep flat interpolators interpolated",
-              "[gpu][vulkan][flat_interpolation]") {
+REX_TEST_CASE("Points keep flat interpolators interpolated", "[gpu][vulkan][flat_interpolation]") {
   // Every corner of a point sprite has the same interpolators.
   CHECK(FlatCopies(0b1, 0, PrimitiveType::kPointList, kHost) == 0);
-  rex::gpu::draw_state::FlatInterpolationHost interlock = kHost;
-  interlock.copies_supported = false;
-  CHECK(FlatCopies(0b1, 0, PrimitiveType::kTriangleList, interlock) == 0);
 }
 
 REX_TEST_CASE("Flat interpolator copies must fit in the host interpolator locations",

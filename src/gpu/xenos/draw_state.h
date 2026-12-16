@@ -141,8 +141,6 @@ constexpr std::array<u32, 4> GetQuadStripOrder(bool provoking_vertex_last) {
 
 /** Host side of GetFlatInterpolatorCopies. */
 struct FlatInterpolationHost {
-  /** The pixel shader modification has a bit for the copies, which the interlock lacks. */
-  bool copies_supported = false;
   /** Interpolator locations of the stage before the rasterizer and of the pixel shader. */
   u32 max_output_locations = 0;
   u32 max_input_locations = 0;
@@ -158,7 +156,7 @@ inline u32 GetFlatInterpolatorCopies(const xenos::RegisterFile& regs, u32 interp
                                      const FlatInterpolationHost& host) {
   const u32 flat = interpolator_mask &
                    ~static_cast<u32>(regs.Get<xenos::reg::SQ_INTERPOLATOR_CNTL>().param_shade);
-  if (!flat || !host.copies_supported ||
+  if (!flat ||
       regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList) {
     return 0;
   }

@@ -1007,7 +1007,6 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
   if (command_processor_.GetXenosSettings().flat_interpolation.Get()) {
     // The inputs are declared constant, without copies.
     draw_state::FlatInterpolationHost host;
-    host.copies_supported = true;
     host.max_output_locations = UINT32_MAX;
     host.max_input_locations = UINT32_MAX;
     modification.SetFlatInterpolators(

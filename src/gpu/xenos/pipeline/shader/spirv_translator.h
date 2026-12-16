@@ -175,7 +175,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 dynamic_addressable_register_count : 8;
       /** As the formats below. */
       u32 rt3_format : xenos::kColorRenderTargetFormatBits;
-      u32 : 1;
+      /** As in pixel. */
+      u32 interpolators_flat : 1;
       u32 param_gen_point : 1;
       /** Begins the interlock after the shader and has no depth and stencil test. */
       u32 depth_stencil_off : 1;
@@ -794,13 +795,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
            depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
   }
 
-  /**
-   * Whether a pixel shader with the modification takes flat interpolators from their Flat copies.
-   * The interlock pixel modification has no bit for it.
-   */
+  /** Whether a pixel shader with the modification takes flat interpolators from Flat copies. */
   static bool AreInterpolatorsFlat(Modification modification,
                                    bool edram_fragment_shader_interlock) {
-    return !edram_fragment_shader_interlock && modification.pixel.interpolators_flat;
+    return edram_fragment_shader_interlock ? modification.pixel_interlock.interpolators_flat
+                                           : modification.pixel.interpolators_flat;
   }
 
   /** Returns 0 for a sample count left to run time, otherwise the sample count plus 1. */

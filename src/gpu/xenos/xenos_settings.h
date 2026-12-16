@@ -417,8 +417,7 @@ class XenosSettings : public SettingOwner {
               "Flat shade the pixel shader inputs with a clear SQ_INTERPOLATOR_CNTL param_shade "
               "bit from the first vertex of each primitive, or from the last with "
               "PA_SU_SC_MODE_CNTL provoking_vtx_last, which lines, triangle lists and triangle "
-              "strips need VK_EXT_provoking_vertex for. Not on the Vulkan fragment shader "
-              "interlock");
+              "strips need VK_EXT_provoking_vertex for");
   REX_SETTING(bool, screen_space_interpolation, false,
               "Interpolate the pixel shader inputs linearly in screen space for draws that set "
               "PA_SU_SC_MODE_CNTL persp_corr_dis, by dividing each vertex position and its clip "
