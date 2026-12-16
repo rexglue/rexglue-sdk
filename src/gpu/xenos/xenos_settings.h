@@ -277,18 +277,18 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(u32, draw_resolution_scale_threshold, 0,
               "With draw resolution scaling, keep render targets whose pitch, aligned to EDRAM "
               "tiles, is at most this many pixels at 1x, such as small bloom or depth of field "
-              "surfaces. 0 scales every render target. Vulkan host render targets only",
+              "surfaces. 0 scales every render target. Host render targets only",
               Range{0, 8192}, kRequiresRestart);
   REX_SETTING(bool, draw_resolution_scale_learn_volumes, false,
               "With draw resolution scaling, once a scaled resolve fills two or more slices of a "
               "3D or stacked texture, such as a color grading table, keep the render targets of "
-              "the pitch and sample count of its source at 1x. Vulkan host render targets only",
+              "the pitch and sample count of its source at 1x. Host render targets only",
               kRequiresRestart);
   REX_SETTING(bool, draw_resolution_scale_learn_downsamples, false,
               "With draw resolution scaling, once a draw reads a scaled color texture at least 1.5 "
               "times its size, as blur and luminance chains do, keep the render targets of its "
               "pitch and sample count at 1x from the next draw on, if they are narrower than half "
-              "of the widest drawn with color. Vulkan host render targets only",
+              "of the widest drawn with color. Host render targets only",
               kRequiresRestart);
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
   REX_SETTING(bool, draw_resolution_scaled_texture_offsets, true,

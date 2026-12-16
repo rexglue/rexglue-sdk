@@ -189,6 +189,7 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.param_gen_texel_fraction = xenos_settings.resolution_scale_param_gen_texel_fraction.Get();
   options.vertex_fetch_guest_center =
       xenos_settings.resolution_scale_vertex_fetch_guest_center.Get();
+  options.resolution_scale_native_draws = render_target_cache_.IsDrawScaleNativePossible();
   options.register_gradient_aniso = xenos_settings.texture_register_gradient_aniso.Get();
   options.texture_fixed_guest_values = xenos_settings.texture_fixed_guest_values.Get();
   options.texture_point_snap = xenos_settings.texture_point_snap.Get();
@@ -1595,6 +1596,12 @@ bool PipelineCache::GetCurrentStateDescription(
         static_cast<f32>(command_processor_.GetXenosSettings().depth_bias_decal_clamp.Get()));
     description_out.depth_bias = depth_bias.constant;
     description_out.depth_bias_slope_scaled = depth_bias.slope_scaled;
+    // Undoes the scale that the pipeline takes for draws at 1x.
+    if (render_target_cache_.IsDrawScaleNative()) {
+      description_out.depth_bias_slope_scaled /=
+          static_cast<f32>(std::max(render_target_cache_.GetDrawResolutionScaleX(),
+                                    render_target_cache_.GetDrawResolutionScaleY()));
+    }
   }
   if (tessellated && command_processor_.GetD3D12Settings().tessellation_wireframe.Get()) {
     description_out.fill_mode_wireframe = 1;

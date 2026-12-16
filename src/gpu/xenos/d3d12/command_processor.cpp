@@ -2558,6 +2558,11 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       vertex_shader->GetUsedTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
   texture_cache_->RequestTextures(used_texture_mask);
+  // A draw downsampling a scaled image renders its pitch class at 1x from the next draw on.
+  if (pixel_shader) {
+    render_target_cache_->LearnDownsamplingDraw(*texture_cache_,
+                                                pixel_shader->GetUsedTextureMaskAfterTranslation());
+  }
 
   // Bind the pipeline after everything that may bind other pipelines.
   if (current_guest_pipeline_ != pipeline_handle) {
@@ -2567,8 +2572,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     ff_depth_bias_update_needed_ = true;
   }
 
-  u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
-  u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
+  u32 draw_resolution_scale_x = render_target_cache_->GetDrawScaleX();
+  u32 draw_resolution_scale_y = render_target_cache_->GetDrawScaleY();
 
   bool convert_z_to_float24 =
       host_render_targets_used && (render_target_cache_->IsDepthFloat24ConvertedInPixelShader() ||
@@ -3398,13 +3403,13 @@ bool D3D12CommandProcessor::IssueResolve() {
   DebugMarkerScope debug_marker_scope{*this};
   if (readback_mode == ReadbackResolveMode::kDisabled) {
     u32 written_address, written_length;
+    bool written_scaled;
     if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                       written_address, written_length)) {
+                                       written_address, written_length, &written_scaled)) {
       return false;
     }
     // Unscaled resolves into imported guest memory change it even without readback.
-    if (shared_memory_->IsZeroCopy() && !texture_cache_->IsDrawResolutionScaled() &&
-        written_length) {
+    if (shared_memory_->IsZeroCopy() && !written_scaled && written_length) {
       NoteZeroCopyGuestWrite(written_address, written_length);
       AwaitZeroCopyOutput(zero_copy::GetResolveAwait(readback_mode));
     }
@@ -3421,8 +3426,9 @@ bool D3D12CommandProcessor::IssueResolve() {
 
 bool D3D12CommandProcessor::IssueCopyOnAccessPath() {
   u32 written_address, written_length;
+  bool written_scaled;
   if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                     written_address, written_length)) {
+                                     written_address, written_length, &written_scaled)) {
     return false;
   }
   if (!written_length || !GetPhysicalForWrite(physical_memory_, written_address, written_length)) {
@@ -3430,7 +3436,7 @@ bool D3D12CommandProcessor::IssueCopyOnAccessPath() {
   }
   // A scaled resolve reaches the shared memory buffer through its downscale, in whole 1x tiles.
   u32 copied_length = written_length;
-  if (texture_cache_->IsDrawResolutionScaled()) {
+  if (written_scaled) {
     if (RecordResolveDownscale(written_address, written_length, copied_length)) {
       if (!MirrorResolveDownscale(written_address, copied_length)) {
         copied_length = 0;
@@ -3482,15 +3488,16 @@ bool D3D12CommandProcessor::IsWrittenByGPU(PhysicalRange range) const {
 
 bool D3D12CommandProcessor::IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode) {
   u32 written_address, written_length;
+  bool written_scaled;
   if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                     written_address, written_length)) {
+                                     written_address, written_length, &written_scaled)) {
     return false;
   }
   if (!written_length) {
     return true;
   }
   // A scaled resolve reaches guest memory through its downscale, unscaled ones write it already.
-  if (texture_cache_->IsDrawResolutionScaled()) {
+  if (written_scaled) {
     u32 downscaled_length;
     if (!RecordResolveDownscale(written_address, written_length, downscaled_length)) {
       return true;
@@ -3509,8 +3516,9 @@ bool D3D12CommandProcessor::IssueCopyZeroCopyPath(ReadbackResolveMode readback_m
 
 bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
   u32 written_address, written_length;
+  bool written_scaled;
   if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                     written_address, written_length)) {
+                                     written_address, written_length, &written_scaled)) {
     return false;
   }
 
@@ -3522,7 +3530,6 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
     return true;
   }
 
-  bool is_scaled = texture_cache_->IsDrawResolutionScaled();
   u64 resolve_key = BuildReadbackResolveKey(written_address, written_length);
   ReadbackBuffer& rb = readback_buffers_[resolve_key];
   rb.last_used_frame = frame_current_;
@@ -3556,7 +3563,7 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
     return true;
   }
 
-  if (is_scaled) {
+  if (written_scaled) {
     u32 downscaled_length;
     if (!RecordResolveDownscale(written_address, written_length, downscaled_length)) {
       return true;
@@ -4314,8 +4321,8 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
       // The values the pipeline cache bakes without the dynamic depth bias.
       const f32 depth_bias_slope_scaled =
           depth_bias.slope_scaled *
-          static_cast<f32>(std::max(render_target_cache_->GetDrawResolutionScaleX(),
-                                    render_target_cache_->GetDrawResolutionScaleY()));
+          static_cast<f32>(std::max(render_target_cache_->GetDrawScaleX(),
+                                    render_target_cache_->GetDrawScaleY()));
       ff_depth_bias_update_needed_ |=
           std::bit_cast<u32>(ff_depth_bias_) != std::bit_cast<u32>(depth_bias_constant) ||
           std::bit_cast<u32>(ff_depth_bias_slope_scaled_) !=
@@ -4355,8 +4362,8 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
 
   bool edram_rov_used =
       render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
-  u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
-  u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
+  u32 draw_resolution_scale_x = render_target_cache_->GetDrawScaleX();
+  u32 draw_resolution_scale_y = render_target_cache_->GetDrawScaleY();
 
   // Fully overlapping render targets are not excluded, dynamic control flow may pick one of them.
   xenos::reg::RB_COLOR_INFO color_infos[4];
@@ -4594,6 +4601,11 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
   const u32 color_float16_bits = render_target_cache_->GetLastUpdateColorFloat16Bits();
   dirty |= system_constants_.color_float16_bits != color_float16_bits;
   system_constants_.color_float16_bits = color_float16_bits;
+
+  const u32 draw_resolution_scale_native =
+      static_cast<u32>(render_target_cache_->IsDrawScaleNative());
+  dirty |= system_constants_.draw_resolution_scale_native != draw_resolution_scale_native;
+  system_constants_.draw_resolution_scale_native = draw_resolution_scale_native;
 
   // Log2 of sample count, for alpha to mask and for ROV EDRAM addressing with MSAA.
   u32 sample_count_log2_x = rb_surface_info.msaa_samples >= xenos::MSAASamples::k4X ? 1 : 0;

@@ -170,6 +170,30 @@ bool D3D12RenderTargetCache::Initialize() {
   SetWindowOffsetInEDRAMBase(
       command_processor_.GetXenosSettings().window_offset_in_edram_base.Get());
   SetAliasedDepthReadOnly(command_processor_.GetXenosSettings().aliased_depth_read_only.Get());
+  u32 draw_resolution_scale_threshold =
+      command_processor_.GetXenosSettings().draw_resolution_scale_threshold.Get();
+  if (draw_resolution_scale_threshold &&
+      (path_ != Path::kHostRenderTargets || !IsDrawResolutionScaled())) {
+    REXGPU_WARN(
+        "D3D12RenderTargetCache: draw_resolution_scale_threshold needs host render targets and "
+        "draw resolution scaling, ignoring it");
+    draw_resolution_scale_threshold = 0;
+  }
+  SetDrawResolutionScaleThreshold(draw_resolution_scale_threshold);
+  bool learn_volumes =
+      command_processor_.GetXenosSettings().draw_resolution_scale_learn_volumes.Get();
+  bool learn_downsamples =
+      command_processor_.GetXenosSettings().draw_resolution_scale_learn_downsamples.Get();
+  if ((learn_volumes || learn_downsamples) &&
+      (path_ != Path::kHostRenderTargets || !IsDrawResolutionScaled())) {
+    REXGPU_WARN(
+        "D3D12RenderTargetCache: draw_resolution_scale_learn_volumes and "
+        "draw_resolution_scale_learn_downsamples need host render targets and draw resolution "
+        "scaling, ignoring them");
+    learn_volumes = false;
+    learn_downsamples = false;
+  }
+  SetNativePitchClassLearning(learn_volumes, learn_downsamples);
 
   u32 edram_buffer_size =
       xenos::kEDRAMSizeBytes * (GetDrawResolutionScaleX() * GetDrawResolutionScaleY());
@@ -320,6 +344,37 @@ bool D3D12RenderTargetCache::Initialize() {
         rex::string::ToUTF16(resolve_copy_shader_info.debug_name);
     resolve_copy_pipeline->SetName(reinterpret_cast<LPCWSTR>(resolve_copy_pipeline_name.c_str()));
     resolve_copy_pipelines_[i] = resolve_copy_pipeline;
+  }
+
+  // Resolves only from render targets at 1x copy at 1x into shared memory.
+  if (IsDrawScaleNativePossible()) {
+    resolve_copy_root_parameters[0].Constants.Num32BitValues =
+        sizeof(draw_state::ResolveCopyShaderConstants) / sizeof(u32);
+    resolve_copy_native_root_signature_ =
+        gpu::d3d12::objects::CreateRootSignature(provider, resolve_copy_root_signature_desc);
+    if (resolve_copy_native_root_signature_ == nullptr) {
+      REXGPU_ERROR(
+          "D3D12RenderTargetCache: Failed to create the 1x resolve copy root "
+          "signature");
+      Shutdown();
+      return false;
+    }
+    for (size_t i = 0; i < static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount); ++i) {
+      const char* debug_name = draw_state::kResolveCopyShaderInfo[i].debug_name;
+      ID3D12PipelineState* resolve_copy_pipeline = gpu::d3d12::objects::CreateComputePipeline(
+          device, kResolveCopyShaders[i].unscaled, kResolveCopyShaders[i].unscaled_size,
+          resolve_copy_native_root_signature_);
+      if (resolve_copy_pipeline == nullptr) {
+        REXGPU_ERROR("D3D12RenderTargetCache: Failed to create {} 1x resolve copy pipeline",
+                     debug_name);
+        Shutdown();
+        return false;
+      }
+      std::u16string resolve_copy_pipeline_name =
+          rex::string::ToUTF16(std::format("{} 1x", debug_name));
+      resolve_copy_pipeline->SetName(reinterpret_cast<LPCWSTR>(resolve_copy_pipeline_name.c_str()));
+      resolve_copy_native_pipelines_[i] = resolve_copy_pipeline;
+    }
   }
 
   // Read at initialization so pipelines stay consistent across titles in one instance.
@@ -972,6 +1027,10 @@ void D3D12RenderTargetCache::Shutdown(bool from_destructor) {
     gpu::d3d12::objects::ReleaseAndNull(pipeline);
   }
   gpu::d3d12::objects::ReleaseAndNull(resolve_copy_root_signature_);
+  for (auto& pipeline : resolve_copy_native_pipelines_) {
+    gpu::d3d12::objects::ReleaseAndNull(pipeline);
+  }
+  gpu::d3d12::objects::ReleaseAndNull(resolve_copy_native_root_signature_);
 
   gpu::d3d12::objects::ReleaseAndNull(edram_buffer_descriptor_heap_);
   gpu::d3d12::objects::ReleaseAndNull(edram_buffer_);
@@ -1108,10 +1167,13 @@ void D3D12RenderTargetCache::WriteEDRAMUintPow2UAVDescriptor(D3D12_CPU_DESCRIPTO
 
 bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory& shared_memory,
                                      D3D12TextureCache& texture_cache, u32& written_address_out,
-                                     u32& written_length_out) {
+                                     u32& written_length_out, bool* written_scaled_out) {
   REX_PROFILE_SCOPE("gpu");
   written_address_out = 0;
   written_length_out = 0;
+  if (written_scaled_out) {
+    *written_scaled_out = false;
+  }
 
   bool draw_resolution_scaled = IsDrawResolutionScaled();
 
@@ -1132,23 +1194,36 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
 
   bool copied = false;
   if (resolve_info.copy_dest_extent_length) {
+    u32 dump_base = 0;
+    u32 dump_row_length_used = 0;
+    u32 dump_rows = 0;
+    u32 dump_pitch = 0;
+    // A resolve only from render targets at 1x copies at 1x into shared memory.
+    bool copy_native = false;
+    if (GetPath() == Path::kHostRenderTargets) {
+      resolve_info.GetCopyEDRAMTileSpan(dump_base, dump_row_length_used, dump_rows, dump_pitch);
+      copy_native =
+          IsResolveSourceNativeOnly(dump_base, dump_row_length_used, dump_rows, dump_pitch);
+      if (copy_native &&
+          !draw_state::GetResolveInfo(GetXenosSettings(), GetRegisterFile(), memory, 1, 1,
+                                      fixed_16_truncated_to_minus_1_to_1,
+                                      fixed_16_truncated_to_minus_1_to_1, resolve_info)) {
+        return false;
+      }
+    }
+    bool copy_dest_scaled = draw_resolution_scaled && !copy_native;
     draw_state::ResolveCopyShaderConstants copy_shader_constants;
     u32 copy_group_count_x, copy_group_count_y;
-    draw_state::ResolveCopyShaderIndex copy_shader =
-        resolve_info.GetCopyShader(GetDrawResolutionScaleX(), GetDrawResolutionScaleY(),
-                                   copy_shader_constants, copy_group_count_x, copy_group_count_y);
+    draw_state::ResolveCopyShaderIndex copy_shader = resolve_info.GetCopyShader(
+        copy_native ? 1 : GetDrawResolutionScaleX(), copy_native ? 1 : GetDrawResolutionScaleY(),
+        copy_shader_constants, copy_group_count_x, copy_group_count_y);
     REX_ASSERT(copy_group_count_x && copy_group_count_y);
     if (copy_shader != draw_state::ResolveCopyShaderIndex::kUnknown) {
       bool direct_resolved = false;
       if (GetPath() == Path::kHostRenderTargets) {
-        u32 dump_base;
-        u32 dump_row_length_used;
-        u32 dump_rows;
-        u32 dump_pitch;
-        resolve_info.GetCopyEDRAMTileSpan(dump_base, dump_row_length_used, dump_rows, dump_pitch);
         // Read the render targets straight into shared memory where the copy would not convert
         // anything, otherwise dump the ones owning the source to edram_buffer_ for the copy.
-        if (command_processor_.GetXenosSettings().direct_host_resolve.Get()) {
+        if (command_processor_.GetXenosSettings().direct_host_resolve.Get() && !copy_native) {
           ++direct_resolve_attempt_count_;
           if (GetDirectResolveEligibility(resolve_info, copy_shader, dump_rectangles_) ==
               DirectResolveEligibility::kEligible) {
@@ -1162,8 +1237,8 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
             ++direct_resolve_fallback_count_;
           }
         }
-        if (!direct_resolved &&
-            !DumpRenderTargets(dump_base, dump_row_length_used, dump_rows, dump_pitch)) {
+        if (!direct_resolved && !DumpRenderTargets(dump_base, dump_row_length_used, dump_rows,
+                                                   dump_pitch, copy_native)) {
           REXGPU_FAIL(false,
                       "D3D12RenderTargetCache: Failed to dump host render targets for resolve");
         }
@@ -1171,14 +1246,18 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
 
       if (direct_resolved) {
         // Scaled when the draws are, like the copy.
-        texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
-                                          resolve_info.copy_dest_extent_length);
+        texture_cache.MarkRangeAsResolved(
+            resolve_info.copy_dest_extent_start, resolve_info.copy_dest_extent_length,
+            resolve_info.GetCopyDestPixelSizeLog2(), draw_resolution_scaled);
         written_address_out = resolve_info.copy_dest_extent_start;
         written_length_out = resolve_info.copy_dest_extent_length;
+        if (written_scaled_out) {
+          *written_scaled_out = draw_resolution_scaled;
+        }
         copied = true;
       } else {
         bool copy_dest_committed;
-        if (draw_resolution_scaled) {
+        if (copy_dest_scaled) {
           // Commits from the extent start, while the bound buffer begins at the base.
           copy_dest_committed =
               texture_cache.CommitScaledResolveMemory(resolve_info.copy_dest_extent_start,
@@ -1196,10 +1275,9 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
           gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptor_source;
           gpu::d3d12::objects::DescriptorCPUGPUHandlePair descriptors[2];
           if (command_processor_.RequestOneUseSingleViewDescriptors(
-                  bindless_resources_used_ ? static_cast<u32>(draw_resolution_scaled) : 2,
-                  descriptors)) {
+                  bindless_resources_used_ ? static_cast<u32>(copy_dest_scaled) : 2, descriptors)) {
             if (bindless_resources_used_) {
-              if (draw_resolution_scaled) {
+              if (copy_dest_scaled) {
                 descriptor_dest = descriptors[0];
               } else {
                 descriptor_dest = command_processor_.GetSystemBindlessViewHandlePair(
@@ -1209,13 +1287,13 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
                   D3D12CommandProcessor::SystemBindlessView::kEDRAMRawSRV);
             } else {
               descriptor_dest = descriptors[0];
-              if (!draw_resolution_scaled) {
+              if (!copy_dest_scaled) {
                 shared_memory.WriteRawUAVDescriptor(descriptor_dest.first);
               }
               descriptor_source = descriptors[1];
               WriteEDRAMRawSRVDescriptor(descriptor_source.first);
             }
-            if (draw_resolution_scaled) {
+            if (copy_dest_scaled) {
               texture_cache.CreateCurrentScaledResolveRangeRawUAV(descriptor_dest.first);
               texture_cache.TransitionCurrentScaledResolveRange(
                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -1224,10 +1302,12 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
             }
             TransitionEDRAMBuffer(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
-            command_list.D3DSetComputeRootSignature(resolve_copy_root_signature_);
+            // The unscaled copies of a native resolve with resolution scaling.
+            command_list.D3DSetComputeRootSignature(
+                copy_native ? resolve_copy_native_root_signature_ : resolve_copy_root_signature_);
             command_list.D3DSetComputeRootDescriptorTable(2, descriptor_source.second);
             command_list.D3DSetComputeRootDescriptorTable(1, descriptor_dest.second);
-            if (draw_resolution_scaled) {
+            if (copy_dest_scaled) {
               command_list.D3DSetComputeRoot32BitConstants(
                   0, sizeof(copy_shader_constants.dest_relative) / sizeof(u32),
                   &copy_shader_constants.dest_relative, 0);
@@ -1236,20 +1316,25 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
                   0, sizeof(copy_shader_constants) / sizeof(u32), &copy_shader_constants, 0);
             }
             command_processor_.SetExternalPipeline(
-                resolve_copy_pipelines_[static_cast<size_t>(copy_shader)]);
+                (copy_native ? resolve_copy_native_pipelines_
+                             : resolve_copy_pipelines_)[static_cast<size_t>(copy_shader)]);
             command_processor_.SubmitBarriers();
             command_list.D3DDispatch(copy_group_count_x, copy_group_count_y, 1);
 
-            if (draw_resolution_scaled) {
+            if (copy_dest_scaled) {
               texture_cache.MarkCurrentScaledResolveRangeUAVWritesCommitNeeded();
             } else {
               shared_memory.MarkUAVWritesCommitNeeded();
             }
 
-            texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
-                                              resolve_info.copy_dest_extent_length);
+            texture_cache.MarkRangeAsResolved(
+                resolve_info.copy_dest_extent_start, resolve_info.copy_dest_extent_length,
+                resolve_info.GetCopyDestPixelSizeLog2(), copy_dest_scaled);
             written_address_out = resolve_info.copy_dest_extent_start;
             written_length_out = resolve_info.copy_dest_extent_length;
+            if (written_scaled_out) {
+              *written_scaled_out = copy_dest_scaled;
+            }
             copied = true;
           }
         } else {
@@ -1257,6 +1342,9 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
               "D3D12RenderTargetCache: Failed to obtain the resolve destination "
               "memory region");
         }
+      }
+      if (copied && copy_dest_scaled) {
+        LearnResolveFillingVolumeSlices(resolve_info, texture_cache);
       }
     }
   } else {
@@ -1498,9 +1586,9 @@ std::unique_ptr<RenderTargetCache::RenderTarget> D3D12RenderTargetCache::CreateR
   D3D12_RESOURCE_DESC resource_desc;
   resource_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
   resource_desc.Alignment = 0;
-  resource_desc.Width = u64{key.GetWidth()} * GetDrawResolutionScaleX();
+  resource_desc.Width = u64{key.GetWidth()} * GetKeyScaleX(key);
   resource_desc.Height =
-      GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples) * GetDrawResolutionScaleY();
+      GetRenderTargetHeight(key.pitch_tiles_at_32bpp, key.msaa_samples) * GetKeyScaleY(key);
   resource_desc.DepthOrArraySize = 1;
   resource_desc.MipLevels = 1;
   if (key.is_depth) {
@@ -2350,14 +2438,23 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
   if (osgn_parameter_index_sv_stencil_ref != UINT32_MAX) {
     a.OpDclOutput(dxbc::Dest::OStencilRef());
   }
-  // 3 temps suffice, as texture loads can overwrite addressing temps after using them.
-  a.OpDclTemps(3);
+  // The sides may be in different scale classes. The host depth source has the destination's scale,
+  // as native render targets are not host depth sources.
+  u32 dest_scale_x = key.dest_scale_native ? 1 : GetDrawResolutionScaleX();
+  u32 dest_scale_y = key.dest_scale_native ? 1 : GetDrawResolutionScaleY();
+  u32 source_scale_x = key.source_scale_native ? 1 : GetDrawResolutionScaleX();
+  u32 source_scale_y = key.source_scale_native ? 1 : GetDrawResolutionScaleY();
+  bool native_to_scaled = key.source_scale_native && !key.dest_scale_native;
+  bool scaled_to_native = key.dest_scale_native && !key.source_scale_native;
 
-  u32 draw_resolution_scale_x = this->GetDrawResolutionScaleX();
-  u32 draw_resolution_scale_y = this->GetDrawResolutionScaleY();
+  // 3 temps suffice, as texture loads can overwrite addressing temps after using them, with a 4th
+  // for the destination pixel while a native source's is calculated.
+  a.OpDclTemps(native_to_scaled ? 4 : 3);
 
-  u32 tile_width_samples = xenos::kEDRAMTileWidthSamples * draw_resolution_scale_x;
-  u32 tile_height_samples = xenos::kEDRAMTileHeightSamples * draw_resolution_scale_y;
+  u32 tile_width_samples = xenos::kEDRAMTileWidthSamples * dest_scale_x;
+  u32 tile_height_samples = xenos::kEDRAMTileHeightSamples * dest_scale_y;
+  u32 source_tile_width_samples = xenos::kEDRAMTileWidthSamples * source_scale_x;
+  u32 source_tile_height_samples = xenos::kEDRAMTileHeightSamples * source_scale_y;
 
   a.OpFToU(dxbc::Dest::R(0, 0b0011), dxbc::Src::V1D(kInputRegisterPosition));
   u32 dest_tile_width_pixels =
@@ -2375,6 +2472,14 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
   // r0.z = 32bpp tile index relative to the destination base, r0.w and r1.x are free.
   a.OpUMAd(dxbc::Dest::R(0, 0b0100), dxbc::Src::R(1, dxbc::Src::kXXXX),
            dxbc::Src::R(0, dxbc::Src::kWWWW), dxbc::Src::R(0, dxbc::Src::kZZZZ));
+
+  // Between scale classes, the remapping below is done in guest pixels: a scaled destination
+  // reading a native source takes the guest pixel of its host pixel.
+  if (native_to_scaled) {
+    a.OpMov(dxbc::Dest::R(3, 0b0011), dxbc::Src::R(0));
+    a.OpUDiv(dxbc::Dest::R(0, 0b0011), dxbc::Dest::Null(), dxbc::Src::R(0),
+             dxbc::Src::LU(dest_scale_x, dest_scale_y, 1, 1));
+  }
 
   // Source is 64bpp or 32bpp, depth if only depth is available and color otherwise.
 
@@ -2561,13 +2666,37 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
     }
   }
 
+  if (native_to_scaled) {
+    // The host depth needs the destination pixel in r0.xy.
+    if (!source_tile_pixel_x_reg) {
+      a.OpMov(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(0, dxbc::Src::kXXXX));
+      source_tile_pixel_x_reg = 1;
+    }
+    if (!source_tile_pixel_y_reg) {
+      a.OpMov(dxbc::Dest::R(1, 0b0010), dxbc::Src::R(0, dxbc::Src::kYYYY));
+      source_tile_pixel_y_reg = 1;
+    }
+    a.OpMov(dxbc::Dest::R(0, 0b0011), dxbc::Src::R(3));
+  } else if (scaled_to_native) {
+    // A native destination takes the center host pixel of the guest pixel.
+    a.OpUMAd(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(source_tile_pixel_x_reg, dxbc::Src::kXXXX),
+             dxbc::Src::LU(source_scale_x), dxbc::Src::LU(source_scale_x >> 1));
+    source_tile_pixel_x_reg = 1;
+    a.OpUMAd(dxbc::Dest::R(1, 0b0010), dxbc::Src::R(source_tile_pixel_y_reg, dxbc::Src::kYYYY),
+             dxbc::Src::LU(source_scale_y), dxbc::Src::LU(source_scale_y >> 1));
+    source_tile_pixel_y_reg = 1;
+  }
+
   u32 source_pixel_width_dwords_log2 =
       static_cast<u32>(key.source_msaa_samples >= xenos::MSAASamples::k4X) +
       static_cast<u32>(source_is_64bpp);
+  // The second 32bpp pixel of a 64bpp one is the next of the same scale.
+  u32 source_second_pixel_offset = scaled_to_native ? source_scale_x : 1;
 
   if (source_is_color != dest_is_color) {
     // Color and depth / stencil swap 40 sample columns in the source tile, with r1.w as a temp.
-    u32 source_32bpp_tile_half_pixels = tile_width_samples >> (1 + source_pixel_width_dwords_log2);
+    u32 source_32bpp_tile_half_pixels =
+        source_tile_width_samples >> (1 + source_pixel_width_dwords_log2);
     a.OpULT(dxbc::Dest::R(1, 0b1000), dxbc::Src::R(source_tile_pixel_x_reg, dxbc::Src::kXXXX),
             dxbc::Src::LU(source_32bpp_tile_half_pixels));
     a.OpMovC(dxbc::Dest::R(1, 0b1000), dxbc::Src::R(1, dxbc::Src::kWWWW),
@@ -2587,11 +2716,12 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
            dxbc::Src::CB(cbuffer_index_address, kTransferCBVRegisterAddress, 0, dxbc::Src::kXXXX));
   a.OpUDiv(dxbc::Dest::R(1, 0b1000), dxbc::Dest::R(2, 0b0001), dxbc::Src::R(1, dxbc::Src::kWWWW),
            dxbc::Src::R(2, dxbc::Src::kXXXX));
-  a.OpUMAd(
-      dxbc::Dest::R(1, 0b0001), dxbc::Src::LU(tile_width_samples >> source_pixel_width_dwords_log2),
-      dxbc::Src::R(2, dxbc::Src::kXXXX), dxbc::Src::R(source_tile_pixel_x_reg, dxbc::Src::kXXXX));
+  a.OpUMAd(dxbc::Dest::R(1, 0b0001),
+           dxbc::Src::LU(source_tile_width_samples >> source_pixel_width_dwords_log2),
+           dxbc::Src::R(2, dxbc::Src::kXXXX),
+           dxbc::Src::R(source_tile_pixel_x_reg, dxbc::Src::kXXXX));
   a.OpUMAd(dxbc::Dest::R(1, 0b0010),
-           dxbc::Src::LU(tile_height_samples >>
+           dxbc::Src::LU(source_tile_height_samples >>
                          static_cast<u32>(key.source_msaa_samples >= xenos::MSAASamples::k2X)),
            dxbc::Src::R(1, dxbc::Src::kWWWW),
            dxbc::Src::R(source_tile_pixel_y_reg, dxbc::Src::kYYYY));
@@ -2619,7 +2749,8 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
           a.OpOr(dxbc::Dest::R(1, 0b0100), source_sample, dxbc::Src::LU(1));
           source_sample = dxbc::Src::R(1, dxbc::Src::kZZZZ);
         } else {
-          a.OpOr(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(1, dxbc::Src::kXXXX), dxbc::Src::LU(1));
+          a.OpIAdd(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(1, dxbc::Src::kXXXX),
+                   dxbc::Src::LU(source_second_pixel_offset));
         }
       }
     }
@@ -2641,7 +2772,8 @@ ID3D12PipelineState* const* D3D12RenderTargetCache::GetOrCreateTransferPipelines
                dxbc::Src::T(srv_index_color, kTransferSRVRegisterColor));
       }
       if (source_load_is_two_dwords && !i) {
-        a.OpOr(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(1, dxbc::Src::kXXXX), dxbc::Src::LU(1));
+        a.OpIAdd(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(1, dxbc::Src::kXXXX),
+                 dxbc::Src::LU(source_second_pixel_offset));
       }
     }
   }
@@ -3449,17 +3581,25 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
   bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
   D3D12_RECT clear_rect;
   if (resolve_clear_needed) {
+    // The render targets of a resolve clear share the pitch, so the scale too.
+    LONG clear_scale_x = static_cast<LONG>(GetDrawResolutionScaleX());
+    LONG clear_scale_y = static_cast<LONG>(GetDrawResolutionScaleY());
+    for (u32 i = 0; i < render_target_count; ++i) {
+      if (render_targets[i]) {
+        clear_scale_x = static_cast<LONG>(GetKeyScaleX(render_targets[i]->GetKey()));
+        clear_scale_y = static_cast<LONG>(GetKeyScaleY(render_targets[i]->GetKey()));
+        break;
+      }
+    }
     // The rectangle is clamped by the common render target cache setup.
-    clear_rect.left = static_cast<LONG>(resolve_clear_rectangle->x_pixels) *
-                      static_cast<LONG>(GetDrawResolutionScaleX());
-    clear_rect.top = static_cast<LONG>(resolve_clear_rectangle->y_pixels) *
-                     static_cast<LONG>(GetDrawResolutionScaleY());
+    clear_rect.left = static_cast<LONG>(resolve_clear_rectangle->x_pixels) * clear_scale_x;
+    clear_rect.top = static_cast<LONG>(resolve_clear_rectangle->y_pixels) * clear_scale_y;
     clear_rect.right = (static_cast<LONG>(resolve_clear_rectangle->x_pixels) +
                         static_cast<LONG>(resolve_clear_rectangle->width_pixels)) *
-                       static_cast<LONG>(GetDrawResolutionScaleX());
+                       clear_scale_x;
     clear_rect.bottom = (static_cast<LONG>(resolve_clear_rectangle->y_pixels) +
                          static_cast<LONG>(resolve_clear_rectangle->height_pixels)) *
-                        static_cast<LONG>(GetDrawResolutionScaleY());
+                        clear_scale_y;
   }
 
   // Stores host depth for the single depth destination whose host depth source is itself.
@@ -3678,8 +3818,6 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
 
   bool transfer_viewport_set = false;
   f32 pixels_to_ndc_unscaled = 2.0f / static_cast<f32>(D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION);
-  f32 pixels_to_ndc_x = pixels_to_ndc_unscaled * static_cast<f32>(GetDrawResolutionScaleX());
-  f32 pixels_to_ndc_y = pixels_to_ndc_unscaled * static_cast<f32>(GetDrawResolutionScaleY());
 
   TransferRootSignatureIndex last_transfer_root_signature_index =
       TransferRootSignatureIndex::kCount;
@@ -3737,6 +3875,10 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
       TransferShaderKey new_transfer_shader_key;
       new_transfer_shader_key.dest_msaa_samples = dest_rt_key.msaa_samples;
       new_transfer_shader_key.dest_resource_format = dest_rt_key.resource_format;
+      new_transfer_shader_key.dest_scale_native = dest_rt_key.scale_native;
+      // The rectangles are in guest pixels, scaled to the destination.
+      f32 pixels_to_ndc_x = pixels_to_ndc_unscaled * static_cast<f32>(GetKeyScaleX(dest_rt_key));
+      f32 pixels_to_ndc_y = pixels_to_ndc_unscaled * static_cast<f32>(GetKeyScaleY(dest_rt_key));
       u32 stencil_clear_rectangle_count = 0;
       for (u32 j = 0; j <= static_cast<u32>(need_stencil_bit_draws); ++j) {
         // j == 1 writes stencil bits, with their own root signature and no host depth source.
@@ -3765,6 +3907,11 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
           RenderTargetKey source_rt_key = source_d3d12_rt.GetKey();
           new_transfer_shader_key.source_msaa_samples = source_rt_key.msaa_samples;
           new_transfer_shader_key.source_resource_format = source_rt_key.resource_format;
+          new_transfer_shader_key.source_scale_native = source_rt_key.scale_native;
+          // Only render targets at the draw resolution scale are host depth sources.
+          REX_ASSERT(
+              !host_depth_source_d3d12_rt ||
+              (!host_depth_source_d3d12_rt->GetKey().scale_native && !dest_rt_key.scale_native));
           bool host_depth_source_is_copy = host_depth_source_d3d12_rt == &dest_d3d12_rt;
           new_transfer_shader_key.host_depth_source_is_copy = host_depth_source_is_copy;
           // The host depth copy buffer has only raw samples.
@@ -3817,18 +3964,18 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
                 transfer_stencil_clear_rectangles[j];
             stencil_clear_rect_write_ptr->left =
                 static_cast<LONG>(stencil_clear_rectangle.x_pixels) *
-                static_cast<LONG>(GetDrawResolutionScaleX());
+                static_cast<LONG>(GetKeyScaleX(dest_rt_key));
             stencil_clear_rect_write_ptr->top =
                 static_cast<LONG>(stencil_clear_rectangle.y_pixels) *
-                static_cast<LONG>(GetDrawResolutionScaleY());
+                static_cast<LONG>(GetKeyScaleY(dest_rt_key));
             stencil_clear_rect_write_ptr->right =
                 (static_cast<LONG>(stencil_clear_rectangle.x_pixels) +
                  static_cast<LONG>(stencil_clear_rectangle.width_pixels)) *
-                static_cast<LONG>(GetDrawResolutionScaleX());
+                static_cast<LONG>(GetKeyScaleX(dest_rt_key));
             stencil_clear_rect_write_ptr->bottom =
                 (static_cast<LONG>(stencil_clear_rectangle.y_pixels) +
                  static_cast<LONG>(stencil_clear_rectangle.height_pixels)) *
-                static_cast<LONG>(GetDrawResolutionScaleY());
+                static_cast<LONG>(GetKeyScaleY(dest_rt_key));
             ++stencil_clear_rect_write_ptr;
           }
         }
@@ -4365,8 +4512,8 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
   for (const ResolveCopyDumpRectangle& rectangle : dump_rectangles_) {
     RenderTargetKey rt_key = static_cast<D3D12RenderTarget*>(rectangle.render_target)->GetKey();
     // The direct shaders address the source from the resolve's tiles, without a period for a
-    // source in the next one or for tiles wrapped below its base.
-    if (rt_key.next_period ||
+    // source in the next one or for tiles wrapped below its base, and at the draw resolution scale.
+    if (rt_key.next_period || rt_key.scale_native ||
         dump_base + rectangle.row_first * dump_pitch + rectangle.row_first_start <
             rt_key.base_tiles) {
       return false;
@@ -4608,7 +4755,7 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
 }
 
 bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_length_used,
-                                               u32 dump_rows, u32 dump_pitch) {
+                                               u32 dump_rows, u32 dump_pitch, bool native_layout) {
   REX_PROFILE_SCOPE("gpu");
   REX_ASSERT(GetPath() == Path::kHostRenderTargets);
 
@@ -4652,6 +4799,8 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
     pipeline_key.msaa_samples = rt_key.msaa_samples;
     pipeline_key.resource_format = rt_key.resource_format;
     pipeline_key.is_depth = rt_key.is_depth;
+    pipeline_key.source_scale_native = rt_key.scale_native;
+    pipeline_key.native_layout = native_layout;
     dump_invocations_.emplace_back(rectangle, pipeline_key);
   }
   size_t edram_uav_indices[2] = {SIZE_MAX, SIZE_MAX};
@@ -4808,9 +4957,10 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
       }
       command_processor_.SubmitBarriers();
       // Each group covers 40x16 samples times scale, so a 32bpp tile takes two groups at 1x1 scale.
-      command_list.D3DDispatch((dispatch.width_tiles * GetDrawResolutionScaleX())
-                                   << static_cast<u32>(!format_is_64bpp),
-                               dispatch.height_tiles * GetDrawResolutionScaleY(), 1);
+      command_list.D3DDispatch(
+          (dispatch.width_tiles * (native_layout ? 1 : GetDrawResolutionScaleX()))
+              << static_cast<u32>(!format_is_64bpp),
+          dispatch.height_tiles * (native_layout ? 1 : GetDrawResolutionScaleY()), 1);
     }
     MarkEDRAMBufferModified();
   }

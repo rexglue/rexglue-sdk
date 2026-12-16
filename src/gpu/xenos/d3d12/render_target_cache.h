@@ -89,9 +89,12 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
    * @param texture_cache Texture cache to invalidate over the written range.
    * @param written_address_out Receives the start of the written range.
    * @param written_length_out Receives the length of the written range.
+   * @param written_scaled_out Receives whether the copy went to the resolution-scaled resolve
+   *        memory rather than shared memory, may be null.
    */
   bool Resolve(IPhysicalMemory& memory, D3D12SharedMemory& shared_memory,
-               D3D12TextureCache& texture_cache, u32& written_address_out, u32& written_length_out);
+               D3D12TextureCache& texture_cache, u32& written_address_out, u32& written_length_out,
+               bool* written_scaled_out = nullptr);
 
   bool IsGammaRenderTargetAsUnorm16() const { return gamma_render_target_as_unorm16_; }
   /** Whether draws may write 16-bit float host render targets as bits through unorm views. */
@@ -208,6 +211,10 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
       kResolveCopyShaders[static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount)];
   ID3D12PipelineState*
       resolve_copy_pipelines_[static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount)] = {};
+  /** The unscaled copies of resolves at 1x with resolution scaling. */
+  ID3D12RootSignature* resolve_copy_native_root_signature_ = nullptr;
+  ID3D12PipelineState* resolve_copy_native_pipelines_[static_cast<size_t>(
+      draw_state::ResolveCopyShaderIndex::kCount)] = {};
 
   class D3D12RenderTarget final : public RenderTarget {
    public:
@@ -422,6 +429,9 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
        * source does.
        */
       u32 host_depth_source_is_copy : 1;
+      /** The side is at 1x, kept there by draw_resolution_scale_threshold. */
+      u32 dest_scale_native : 1;
+      u32 source_scale_native : 1;
 
       // Last because it affects the root signature, extended by a stencil SRV for depth.
       static_assert(static_cast<size_t>(TransferMode::kCount) <= (static_cast<size_t>(1) << 3));
@@ -602,8 +612,10 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
    * ResolveRequest::GetCopyEDRAMTileSpan to edram_buffer_. The dump_* arguments are in tiles.
    *
    * @param dump_base The first tile.
+   * @param native_layout Dumps in the 1x layout, with every render target in the range at 1x.
    */
-  bool DumpRenderTargets(u32 dump_base, u32 dump_row_length_used, u32 dump_rows, u32 dump_pitch);
+  bool DumpRenderTargets(u32 dump_base, u32 dump_row_length_used, u32 dump_rows, u32 dump_pitch,
+                         bool native_layout);
 
   bool use_stencil_reference_output_ = false;
 
