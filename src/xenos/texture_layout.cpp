@@ -251,7 +251,7 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
     GuestTextureLayout::Level& level_layout = is_base ? layout.base : layout.mips[level];
 
     // Mip strides use power of 2 sizes aligned to 32x32x4 blocks, linear mip rows to 256 bytes and
-    // 32 texels.
+    // 32 blocks, level 0 of linear compressed textures to 256 bytes and 32 texels.
     u32 row_pitch_texels_unaligned;
     u32 z_layer_stride_texel_rows_unaligned;
     if (is_base) {
@@ -267,7 +267,8 @@ GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
     }
     u32 row_pitch_blocks_alignment =
         (!is_tiled && (!is_base || format_info->block_width > 1))
-            ? GetTextureLinearRowAlignmentBlocks(bytes_per_block, format_info->block_width)
+            ? GetTextureLinearRowAlignmentBlocks(bytes_per_block,
+                                                 is_base ? format_info->block_width : 1)
             : xenos::kTextureTileWidthHeight;
     u32 row_pitch_blocks_tile_aligned =
         rex::RoundUp(rex::RoundUpPow2(row_pitch_texels_unaligned, format_info->block_width) /

@@ -140,6 +140,15 @@ REX_TEST_CASE("Linear 96 bpp mip rows are whole blocks", "[gpu][texture]") {
   CHECK(layout.mips[1].row_pitch_bytes % 12 == 0);
 }
 
+REX_TEST_CASE("Linear compressed mip rows align to 32 blocks", "[gpu][texture]") {
+  const rex::xenos::GuestTextureLayout layout =
+      rex::xenos::GetGuestTextureLayout(rex::xenos::DataDimension::k2DOrStacked, 1, 32, 32, 1,
+                                        false, rex::xenos::TextureFormat::k_DXT4_5, false, true, 2);
+  CHECK(layout.base.row_pitch_bytes == 16 * 16);
+  CHECK(layout.mips[1].row_pitch_bytes == 32 * 16);
+  CHECK(layout.mips[2].row_pitch_bytes == 32 * 16);
+}
+
 REX_TEST_CASE("Linear 8 bpp mip rows still align to 256 bytes", "[gpu][texture]") {
   const rex::xenos::GuestTextureLayout layout =
       rex::xenos::GetGuestTextureLayout(rex::xenos::DataDimension::k2DOrStacked, 8, 256, 64, 1,
