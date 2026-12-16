@@ -39,6 +39,7 @@ uint XeEdramBaseTiles() { return (xe_resolve_edram_info >> 13u) & 2047u; }
 uint XeEdramFormat() { return (xe_resolve_edram_info >> 24u) & 15u; }
 uint XeEdramFormatIs64bpp() { return (xe_resolve_edram_info >> 28u) & 1u; }
 bool XeEdramDecodePwlGamma() { return (xe_resolve_edram_info & (1u << 30u)) != 0u; }
+bool XeEdramFixed16S5_10() { return (xe_resolve_edram_info & (1u << 31u)) != 0u; }
 
 // draw_state::ResolveCoordinates.
 uint2 XeResolveScale() {

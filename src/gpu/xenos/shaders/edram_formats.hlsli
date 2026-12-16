@@ -55,10 +55,9 @@ float XeFloat7e3ToFloat(uint value) {
   return value == 0u ? 0.0 : asfloat(((exponent + 124u) << 23u) | (mantissa << 16u));
 }
 
-// The two 16-bit fixed-point numbers of a dword, from -32 to 32.
-float2 XeFixed16ToFloat(uint value) {
-  return max(float2(int2(int(value << 16u), int(value)) >> 16) * (32.0 / 32767.0),
-             float2(-32.0, -32.0));
+// The two 16-bit fixed-point numbers of a dword, from -32 to 32, with the value of their lowest bit.
+float2 XeFixed16ToFloat(uint value, float scale) {
+  return max(float2(int2(int(value << 16u), int(value)) >> 16) * scale, float2(-32.0, -32.0));
 }
 
 // Whether pixels have more than two components.
@@ -68,7 +67,7 @@ bool XeColorFormatHasBlue(uint format) {
 }
 
 // Unpacks a pixel of 32 bits.
-float4 XeUnpackColor32(uint value, uint format) {
+float4 XeUnpackColor32(uint value, uint format, float fixed16_scale) {
   float4 color = float4(0.0, 0.0, 0.0, 0.0);
   switch (format) {
     case XE_COLOR_RT_8_8_8_8:
@@ -96,7 +95,7 @@ float4 XeUnpackColor32(uint value, uint format) {
       color.w = float(value >> 30u) * (1.0 / 3.0);
       break;
     case XE_COLOR_RT_16_16:
-      color.xy = XeFixed16ToFloat(value);
+      color.xy = XeFixed16ToFloat(value, fixed16_scale);
       break;
     case XE_COLOR_RT_16_16_FLOAT:
       color.xy = XeHalf2ToFloat(value);
@@ -109,11 +108,12 @@ float4 XeUnpackColor32(uint value, uint format) {
 }
 
 // Unpacks a pixel of 64 bits.
-float4 XeUnpackColor64(uint2 value, uint format) {
+float4 XeUnpackColor64(uint2 value, uint format, float fixed16_scale) {
   float4 color;
   switch (format) {
     case XE_COLOR_RT_16_16_16_16:
-      color = float4(XeFixed16ToFloat(value.x), XeFixed16ToFloat(value.y));
+      color = float4(XeFixed16ToFloat(value.x, fixed16_scale),
+                     XeFixed16ToFloat(value.y, fixed16_scale));
       break;
     case XE_COLOR_RT_16_16_16_16_FLOAT:
       color = float4(XeHalf2ToFloat(value.x), XeHalf2ToFloat(value.y));

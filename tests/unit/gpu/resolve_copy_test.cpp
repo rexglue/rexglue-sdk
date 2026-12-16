@@ -28,6 +28,7 @@
 #include <rex/xenos/texture.h>
 
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
 
 namespace {
 
@@ -53,7 +54,9 @@ namespace shaders {
 }  // namespace shaders
 
 using rex::f32;
+using rex::i16;
 using rex::i32;
+using rex::u16;
 using rex::u32;
 using rex::u64;
 using rex::u8;
@@ -78,6 +81,7 @@ struct Copy {
   xenos::ColorFormat dest_format = xenos::ColorFormat::k_8_8_8_8;
   i32 exp_bias = 0;
   bool is_array = false;
+  bool fixed16_s5_10 = false;
 };
 
 constexpr u32 kWidth = 96;
@@ -156,6 +160,7 @@ std::vector<u32> Run(WARPDevice& device, std::span<const u8> shader, u32 thread_
   edram_info.base_tiles = kEDRAMBaseTiles;
   edram_info.format = copy.format;
   edram_info.format_is_64bpp = copy.is_64bpp;
+  edram_info.fixed16_s5_10 = copy.fixed16_s5_10;
   auto& coordinates = constants.dest_relative.coordinate_info;
   coordinates.edram_offset_x_div_8 = kEDRAMOffsetX / 8;
   coordinates.width_div_8 = kWidth / 8;
@@ -358,6 +363,43 @@ REX_TEST_CASE("Full resolve copies average the selected samples and convert them
                 }
               }) == 0);
       }
+    }
+  }
+}
+
+REX_TEST_CASE("Full resolve copies read 16-bit fixed components with their fraction bits",
+              "[gpu][resolve][fixed16_edram][dxbc][warp]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  namespace fixed16 = rex::gpu::fixed16;
+  std::vector<u32> edram = MakeEDRAM({1, 1});
+  for (const bool is_64bpp : {false, true}) {
+    for (const bool s5_10 : {false, true}) {
+      Copy copy;
+      copy.is_64bpp = is_64bpp;
+      copy.format = static_cast<u32>(is_64bpp ? xenos::ColorRenderTargetFormat::k_16_16_16_16
+                                              : xenos::ColorRenderTargetFormat::k_16_16);
+      copy.dest_bpp_log2 = 4;
+      copy.dest_format = xenos::ColorFormat::k_32_32_32_32_FLOAT;
+      copy.fixed16_s5_10 = s5_10;
+      edram[SampleDword(copy, 0, 0, 0)] = 0x7FFF8000;
+      const std::vector<u32> dest =
+          Run(device, Bytes(shaders::kResolveFull128BPPCS), 2, copy, edram);
+      INFO("64bpp " << is_64bpp << " s5.10 " << s5_10);
+      CHECK(CountMismatches(copy, dest, [&](u32 x, u32 y) {
+              std::array<f32, 4> color = {};
+              const u32 dword = SampleDword(copy, x, y, 0);
+              for (u32 c = 0; c < (is_64bpp ? 4u : 2u); ++c) {
+                const u16 bits = static_cast<u16>(edram[dword + c / 2] >> (16 * (c & 1)));
+                color[c] =
+                    s5_10 ? fixed16::UnpackS5Point10(bits)
+                          : std::max(static_cast<f32>(static_cast<i16>(bits)) * (32.0f / 32767.0f),
+                                     -32.0f);
+              }
+              return std::bit_cast<std::array<u32, 4>>(color);
+            }) == 0);
     }
   }
 }

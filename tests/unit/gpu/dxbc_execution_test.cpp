@@ -38,6 +38,7 @@
 #include "gpu/xenos/host_render_target_unorm.h"
 #include "gpu/xenos/interlock_fixed_blend.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
 #include "gpu/xenos/pipeline/shader/interpreter.h"
 #include "gpu/xenos/texture_border_color_frac.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
@@ -1505,6 +1506,79 @@ REX_TEST_CASE("DXBC ROV blends 4 render targets of known formats like those of r
               "[.][gpu][shader][dxbc][warp_slow]") {
   REQUIRE_WARP(device);
   CheckROVKnownFormats(device, 0, false);
+}
+
+REX_TEST_CASE("DXBC ROV keeps 16-bit fixed colors with 10 fraction bits like the CPU model",
+              "[gpu][shader][fixed16_edram][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  using Format = rex::xenos::ColorRenderTargetFormat;
+  using rex::u16;
+  namespace fixed16 = rex::gpu::fixed16;
+  // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
+  std::mt19937 random(41);
+  std::uniform_real_distribution<f32> unit(-34.0f, 34.0f);
+  std::vector<WARPDraw> draws(1024);
+  rex::test::WARPEDRAM edram;
+  for (WARPDraw& draw : draws) {
+    for (f32& value : draw.constants[0]) {
+      switch (random() % 4) {
+        case 0:
+          value = kSpecialValues[random() % std::size(kSpecialValues)];
+          break;
+        case 1:
+          // Exact values and halves.
+          value = static_cast<f32>(static_cast<i32>(random() % 131072) - 65536) / 2048.0f;
+          break;
+        default:
+          value = unit(random);
+          break;
+      }
+    }
+    edram.dwords.push_back(static_cast<u32>(random()));
+  }
+  // Alternately written and added to the destination.
+  const std::vector<u32> before = edram.dwords;
+  edram.set = [&](rex::gpu::DXBCShaderTranslator::SystemConstants& system, size_t draw) {
+    system.edram_rt_format_flags[0] =
+        rex::gpu::RenderTargetCache::AddPSIColorFormatFlags(Format::k_16_16);
+    f32(&clamp)[4] = system.edram_rt_clamp[0];
+    u32(&keep_mask)[2] = system.edram_rt_keep_mask[0];
+    rex::gpu::RenderTargetCache::GetPSIColorClampsAndKeepMasks(Format::k_16_16, 0b1111, clamp[0],
+                                                               clamp[1], clamp[2], clamp[3],
+                                                               keep_mask[0], keep_mask[1], true);
+    system.edram_rt_blend_factors_ops[0] =
+        draw & 1 ? 0x01010101 : rex::gpu::draw_state::kBlendControlNoBlend;
+  };
+  XenosOwner settings;
+  rex::gpu::DXBCOptions options;
+  options.fixed16_s5_10 = true;
+  rex::test::PreparedDXBC prepared(
+      corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}),
+      rex::xenos::ShaderType::kPixel, true, settings,
+      rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+      [&](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+        modification.pixel.interpolator_mask = 0;
+        modification.pixel.rov_depth_stencil_disabled = 1;
+        modification.SetROVMSAASamples(rex::xenos::MSAASamples::k1X);
+        modification.SetROVColorFormat(0, Format::k_16_16);
+      },
+      1, options);
+  REQUIRE(prepared.Translate());
+  REQUIRE(prepared.IsValid());
+  device.Run(prepared.Bytes(), prepared.Shader(), draws, 1, 1, nullptr, {}, &edram);
+  for (u32 i = 0; i < draws.size(); ++i) {
+    for (u32 j = 0; j < 2; ++j) {
+      const f32 source = draws[i].constants[0][j];
+      const u16 dest = static_cast<u16>(before[i] >> (16 * j));
+      CAPTURE(i, j, source, dest);
+      // The source is clamped before the blending, with NaN to the minimum.
+      const f32 clamped = std::isnan(source)
+                              ? fixed16::kMin
+                              : std::clamp(source, fixed16::kMin, fixed16::kS5Point10Max);
+      CHECK(static_cast<u16>(edram.dwords[i] >> (16 * j)) ==
+            fixed16::PackS5Point10(i & 1 ? clamped + fixed16::UnpackS5Point10(dest) : clamped));
+    }
+  }
 }
 
 REX_TEST_CASE("DXBC converts host render target colors to their unorm value like the CPU model",

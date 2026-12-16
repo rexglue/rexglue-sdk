@@ -103,6 +103,7 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.texture_tri_clamp = xenos_settings.texture_tri_clamp.Get();
   options.interlock_fixed_point_blend = xenos_settings.interlock_fixed_point_blend.Get();
   options.host_render_target_exact_unorm = xenos_settings.host_render_target_exact_unorm.Get();
+  options.fixed16_s5_10 = render_target_cache_.IsFixed16S5Point10();
   options.interlock_zpd_counter = command_processor_.IsZpdInterlockCounterUsed();
   options.window_offset_in_edram_base = render_target_cache_.IsWindowOffsetInEDRAMBase();
   return options;
@@ -917,7 +918,7 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
       }
     }
-    // The command processor divides 16-bit fixed colors by 32 under the same condition.
+    // The command processor remaps 16-bit fixed colors under the same condition.
     const bool fixed16_remapped = !render_target_cache_.IsFixed16TruncatedToMinus1To1();
     const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
         draw_state::GetMinMaxSourceAlphaPremultiplyMasks(

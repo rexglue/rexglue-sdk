@@ -1841,6 +1841,7 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
       !is_depth && settings.resolve_pwl_gamma_decode.Get() &&
       static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format) ==
           xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA;
+  info_out.fixed16_s5_10 = settings.fixed16_render_target_s5_10.Get();
 
   info_out.copy_dest_info = rb_copy_dest_info;
   info_out.copy_dest_info.copy_dest_format = static_cast<xenos::ColorFormat>(dest_format);
@@ -1922,6 +1923,7 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
         REX_UNHANDLED_CASE(dest_format_info.bits_per_pixel);
     }
     edram_info.decode_pwl_gamma = static_cast<u32>(pwl_gamma_source);
+    edram_info.fixed16_s5_10 = static_cast<u32>(fixed16_s5_10);
   }
 
   constants_out.dest_relative.edram_info = edram_info;

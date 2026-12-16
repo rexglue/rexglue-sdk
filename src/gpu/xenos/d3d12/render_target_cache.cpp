@@ -4771,6 +4771,10 @@ bool D3D12RenderTargetCache::DumpRenderTargets(u32 dump_base, u32 dump_row_lengt
   return all_pipelines_available;
 }
 
+bool D3D12RenderTargetCache::IsFixed16S5Point10() const {
+  return command_processor_.GetXenosSettings().fixed16_render_target_s5_10.Get();
+}
+
 bool D3D12RenderTargetCache::IsFixed16TruncatedToMinus1To1() const {
   return GetPath() == Path::kHostRenderTargets &&
          !command_processor_.GetXenosSettings().snorm16_render_target_full_range.Get();

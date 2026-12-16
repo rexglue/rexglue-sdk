@@ -75,6 +75,11 @@ struct DXBCOptions {
   bool interlock_fixed_point_blend = false;
   /** XenosSettings::host_render_target_exact_unorm, without ROV. */
   bool host_render_target_exact_unorm = false;
+  /**
+   * XenosSettings::fixed16_render_target_s5_10: ROV packs and unpacks 16-bit fixed components with
+   * 10 fraction bits, and host render targets undo that remap for the blend inputs.
+   */
+  bool fixed16_s5_10 = false;
   /** XenosSettings::zpd_interlock_counter, with ROV. */
   bool interlock_zpd_counter = false;
   /** RenderTargetCache::IsWindowOffsetInEDRAMBase. */

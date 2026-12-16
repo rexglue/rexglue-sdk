@@ -48,6 +48,8 @@ struct XeResolveConversion {
   bool decode_gamma;
   bool encode_gamma;
   uint sample_count;
+  // The value of the lowest bit of 16-bit fixed-point components.
+  float fixed16_scale;
   // Applied to the sum of the samples.
   float factor;
 };
@@ -65,6 +67,7 @@ XeResolveConversion XeResolveGetConversion() {
     conversion.encode_gamma = XeResolveDestNumber() == 0u &&
                               (dest_format == 6u || dest_format == 14u || dest_format == 50u);
   }
+  conversion.fixed16_scale = XeEdramFixed16S5_10() ? (1.0 / 1024.0) : (32.0 / 32767.0);
   uint sample_select = XeResolveSampleSelect();
   conversion.sample_count = sample_select >= 6u ? 4u : (sample_select >= 4u ? 2u : 1u);
   conversion.factor = XeResolveExpBiasFactor() * (1.0 / float(conversion.sample_count));
@@ -81,11 +84,11 @@ float4 XeResolveLoadColor(uint edram_dword, XeResolveConversion conversion) {
     uint sample_dword = edram_dword + (i & 1u) * row_dwords + ((i >> 1u) << is_64bpp);
     float4 sample_color;
     XE_BRANCH if (conversion.source_is_64bpp) {
-      sample_color =
-          XeUnpackColor64(XE_LOAD2(xe_resolve_edram, sample_dword), conversion.source_format);
+      sample_color = XeUnpackColor64(XE_LOAD2(xe_resolve_edram, sample_dword),
+                                     conversion.source_format, conversion.fixed16_scale);
     } else {
-      sample_color =
-          XeUnpackColor32(XE_LOAD(xe_resolve_edram, sample_dword), conversion.source_format);
+      sample_color = XeUnpackColor32(XE_LOAD(xe_resolve_edram, sample_dword),
+                                     conversion.source_format, conversion.fixed16_scale);
     }
     color = i == 0u ? sample_color : color + sample_color;
   }

@@ -100,6 +100,11 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
    * instead of the needed -32 to 32. Per project configuration can override it.
    */
   bool IsFixed16TruncatedToMinus1To1() const;
+  /**
+   * Whether 16-bit fixed EDRAM components have 10 fraction bits, as in
+   * gpu/xenos/pipeline/render_target/fixed16_edram.h.
+   */
+  bool IsFixed16S5Point10() const;
 
   bool IsDepthFloat24Rounded() const { return depth_float24_round_; }
   bool IsDepthFloat24ConvertedInPixelShader() const {

@@ -1117,6 +1117,8 @@ union ResolveEDRAMLayout {
      * encode back to gamma only for 8_8_8_8 destinations (resolve_pwl_gamma_decode).
      */
     u32 decode_pwl_gamma : 1;
+    /** Full resolve copies of 16-bit fixed components have 10 fraction bits. */
+    u32 fixed16_s5_10 : 1;
   };
   ResolveEDRAMLayout() : packed(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(packed)); }
 };
@@ -1298,6 +1300,8 @@ struct REX_GPU_XENOS_API ResolveRequest {
    * linear (ResolveEDRAMLayout::decode_pwl_gamma).
    */
   bool decode_pwl_gamma = false;
+  /** Whether full resolves read 16-bit fixed components with 10 fraction bits. */
+  bool fixed16_s5_10 = false;
 
   bool IsCopyingDepth() const {
     return rb_copy_control.copy_src_select >= xenos::kMaxColorRenderTargets;

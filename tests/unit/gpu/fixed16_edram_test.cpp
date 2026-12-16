@@ -1,6 +1,6 @@
 /**
  * @file        tests/unit/gpu/fixed16_edram_test.cpp
- * @brief       16-bit fixed EDRAM components with 10 fraction bits on Vulkan.
+ * @brief       16-bit fixed EDRAM components with 10 fraction bits.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.
@@ -29,22 +29,8 @@
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
-#include "gpu/xenos/vulkan/resolve_fixed16_unpack.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
-
-#include "gpu/xenos/shaders/vulkan_spirv/resolve_fast_32bpp_1x2xmsaa_cs.h"
-#include "gpu/xenos/shaders/vulkan_spirv/resolve_fast_64bpp_4xmsaa_scaled_cs.h"
-#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_128bpp_cs.h"
-#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_128bpp_scaled_cs.h"
-#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_16bpp_cs.h"
-#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_16bpp_scaled_cs.h"
-#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_32bpp_cs.h"
-#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_32bpp_scaled_cs.h"
-#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_64bpp_cs.h"
-#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_64bpp_scaled_cs.h"
-#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_8bpp_cs.h"
-#include "gpu/xenos/shaders/vulkan_spirv/resolve_full_8bpp_scaled_cs.h"
 
 namespace {
 
@@ -218,83 +204,6 @@ REX_TEST_CASE("SPIR-V host 16-bit fixed blend inputs undo the s5.10 remap with s
   CHECK(CountConstants(on, Bits(32767.0f / 1024.0f)) == 1);
   // Nothing changes without the blend inputs.
   CHECK(TranslateFixed16(false, true) == TranslateFixed16(false, false));
-}
-
-struct ResolveShader {
-  const char* name;
-  std::span<const u32> words;
-  bool full;
-};
-
-#define REX_RESOLVE_SHADER(name, full) {#name, std::span<const u32>(name), full}
-const ResolveShader kResolveShaders[] = {
-    REX_RESOLVE_SHADER(kResolveFull8BPPCS, true),
-    REX_RESOLVE_SHADER(kResolveFull8BPPScaledCS, true),
-    REX_RESOLVE_SHADER(kResolveFull16BPPCS, true),
-    REX_RESOLVE_SHADER(kResolveFull16BPPScaledCS, true),
-    REX_RESOLVE_SHADER(kResolveFull32BPPCS, true),
-    REX_RESOLVE_SHADER(kResolveFull32BPPScaledCS, true),
-    REX_RESOLVE_SHADER(kResolveFull64BPPCS, true),
-    REX_RESOLVE_SHADER(kResolveFull64BPPScaledCS, true),
-    REX_RESOLVE_SHADER(kResolveFull128BPPCS, true),
-    REX_RESOLVE_SHADER(kResolveFull128BPPScaledCS, true),
-    REX_RESOLVE_SHADER(kResolveFast32BPP1x2xMSAACS, false),
-    REX_RESOLVE_SHADER(kResolveFast64BPP4xMSAAScaledCS, false),
-};
-#undef REX_RESOLVE_SHADER
-
-REX_TEST_CASE("The full resolve shaders take the s5.10 unpack scale from one constant",
-              "[gpu][vulkan][fixed16_edram]") {
-  using rex::gpu::vulkan::kResolveFixed16UnpackScale;
-  using rex::gpu::vulkan::kResolveFixed16UnpackScaleS5Point10;
-  using rex::gpu::vulkan::PatchResolveFixed16UnpackScale;
-  for (const ResolveShader& shader : kResolveShaders) {
-    CAPTURE(shader.name);
-    std::vector<u32> words(shader.words.begin(), shader.words.end());
-    REQUIRE(CountConstants(words, Bits(kResolveFixed16UnpackScale)) == (shader.full ? 1 : 0));
-    const u32 old_s5_10_count = CountConstants(words, Bits(kResolveFixed16UnpackScaleS5Point10));
-    CHECK(PatchResolveFixed16UnpackScale(words) == (shader.full ? 1 : 0));
-    CHECK(CountConstants(words, Bits(kResolveFixed16UnpackScale)) == 0);
-    CHECK(CountConstants(words, Bits(kResolveFixed16UnpackScaleS5Point10)) ==
-          old_s5_10_count + (shader.full ? 1 : 0));
-    // Only that word changes.
-    u32 changed_words = 0;
-    for (size_t i = 0; i < words.size(); ++i) {
-      changed_words += words[i] != shader.words[i];
-    }
-    CHECK(changed_words == (shader.full ? 1 : 0));
-  }
-}
-
-REX_TEST_CASE("The resolve patch replaces only 32-bit float constants",
-              "[gpu][vulkan][fixed16_edram]") {
-  // A header, a 32-bit uint type and constant, and a 32-bit float type and constant.
-  const u32 scale_bits = Bits(rex::gpu::vulkan::kResolveFixed16UnpackScale);
-  std::vector<u32> words = {
-      0x07230203,
-      0x00010000,
-      0,
-      10,
-      0,
-      (4 << 16) | spv::OpTypeInt,
-      1,
-      32,
-      0,
-      (4 << 16) | spv::OpConstant,
-      1,
-      2,
-      scale_bits,
-      (3 << 16) | spv::OpTypeFloat,
-      3,
-      32,
-      (4 << 16) | spv::OpConstant,
-      3,
-      4,
-      scale_bits,
-  };
-  CHECK(rex::gpu::vulkan::PatchResolveFixed16UnpackScale(words) == 1);
-  CHECK(words[12] == scale_bits);
-  CHECK(words[19] == Bits(rex::gpu::vulkan::kResolveFixed16UnpackScaleS5Point10));
 }
 
 }  // namespace

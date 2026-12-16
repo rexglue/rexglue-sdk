@@ -32,6 +32,7 @@
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/host_render_target_unorm.h"
+#include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
 #include "gpu/xenos/occlusion_samples.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -4355,7 +4356,8 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
     if (edram_rov_used) {
       RenderTargetCache::GetPSIColorClampsAndKeepMasks(
           color_info.color_format, (normalized_color_mask >> (i * 4)) & 0b1111, rt_clamp[i][0],
-          rt_clamp[i][1], rt_clamp[i][2], rt_clamp[i][3], rt_keep_masks[i][0], rt_keep_masks[i][1]);
+          rt_clamp[i][1], rt_clamp[i][2], rt_clamp[i][3], rt_keep_masks[i][0], rt_keep_masks[i][1],
+          render_target_cache_->IsFixed16S5Point10());
     }
   }
 
@@ -4611,16 +4613,15 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
     xenos::reg::RB_COLOR_INFO color_info = color_infos[i];
     // Exponent bias is in bits 20:25 of RB_COLOR_INFO.
     i32 color_exp_bias = color_info.color_exp_bias;
-    if (color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16 ||
-        color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16) {
-      if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
-          !render_target_cache_->IsFixed16TruncatedToMinus1To1()) {
-        // Remap from -32...32 to -1...1, losing blending correctness but keeping the range.
-        color_exp_bias -= 5;
-      }
-    }
-    auto color_exp_bias_scale =
+    f32 color_exp_bias_scale =
         std::bit_cast<f32>(static_cast<i32>(0x3F800000 + (color_exp_bias << 23)));
+    if ((color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16 ||
+         color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16) &&
+        render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
+        !render_target_cache_->IsFixed16TruncatedToMinus1To1()) {
+      // Remap from -32...32 to -1...1, losing blending correctness but keeping the range.
+      color_exp_bias_scale *= fixed16::GetHostRemap(render_target_cache_->IsFixed16S5Point10());
+    }
     dirty |= system_constants_.color_exp_bias[i] != color_exp_bias_scale;
     system_constants_.color_exp_bias[i] = color_exp_bias_scale;
     const u32 color_unorm_max =

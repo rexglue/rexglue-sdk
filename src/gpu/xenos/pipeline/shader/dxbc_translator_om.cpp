@@ -17,6 +17,7 @@
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
@@ -651,7 +652,9 @@ void DXBCShaderTranslator::ROVUnpackColor(u32 rt_index, u32 packed_temp, u32 pac
         a_.OpIBFE(color_components_dest, dxbc::Src::LU(16), dxbc::Src::LU(0, 16, 0, 16),
                   dxbc::Src::R(packed_temp, 0b01010000 + packed_temp_components * 0b01010101));
         a_.OpIToF(color_components_dest, dxbc::Src::R(color_temp));
-        a_.OpMul(color_components_dest, dxbc::Src::R(color_temp), dxbc::Src::LF(32.0f / 32767.0f));
+        a_.OpMul(color_components_dest, dxbc::Src::R(color_temp),
+                 dxbc::Src::LF(options_.fixed16_s5_10 ? 1.0f / fixed16::kS5Point10Scale
+                                                      : 32.0f / 32767.0f));
       } break;
       case Format::k_16_16_FLOAT:
       case Format::k_16_16_16_16_FLOAT: {
@@ -756,10 +759,17 @@ void DXBCShaderTranslator::ROVPackPreClampedColor(u32 rt_index, u32 color_temp, 
       case Format::k_16_16_16_16: {
         const u32 component_count = format == Format::k_16_16_16_16 ? 4 : 2;
         for (u32 j = 0; j < component_count; ++j) {
-          a_.OpGE(temp2_dest, dxbc::Src::R(color_temp).Select(j), dxbc::Src::LF(0.0f));
-          a_.OpMovC(temp2_dest, temp2_src, dxbc::Src::LF(0.5f), dxbc::Src::LF(-0.5f));
-          a_.OpMAd(temp1_dest, dxbc::Src::R(color_temp).Select(j), dxbc::Src::LF(32767.0f / 32.0f),
-                   temp2_src);
+          if (options_.fixed16_s5_10) {
+            // Rounded half up, so -0.5 packs to 0, and -32 to 0x8000.
+            a_.OpMAd(temp1_dest, dxbc::Src::R(color_temp).Select(j),
+                     dxbc::Src::LF(fixed16::kS5Point10Scale), dxbc::Src::LF(0.5f));
+            a_.OpRoundNI(temp1_dest, temp1_src);
+          } else {
+            a_.OpGE(temp2_dest, dxbc::Src::R(color_temp).Select(j), dxbc::Src::LF(0.0f));
+            a_.OpMovC(temp2_dest, temp2_src, dxbc::Src::LF(0.5f), dxbc::Src::LF(-0.5f));
+            a_.OpMAd(temp1_dest, dxbc::Src::R(color_temp).Select(j),
+                     dxbc::Src::LF(fixed16::kUnitScale), temp2_src);
+          }
           dxbc::Dest packed_dest_half(
               dxbc::Dest::R(packed_temp, 1 << (packed_temp_components + (j >> 1))));
           a_.OpFToI((j & 1) ? temp1_dest : packed_dest_half, temp1_src);
@@ -1317,8 +1327,9 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
       a_.OpEndIf();
     }
     if (i == 0 && IsRT0DualSourceBlendOutput()) {
-      // The blend factors take the source without the divide by 32 in the exponent bias.
-      a_.OpMul(dxbc::Dest::O(1), dxbc::Src::R(system_temp_color), dxbc::Src::LF(32.0f));
+      // The blend factors take the source without the 16-bit fixed remap in the exponent bias.
+      a_.OpMul(dxbc::Dest::O(1), dxbc::Src::R(system_temp_color),
+               dxbc::Src::LF(fixed16::GetHostRemapUndo(options_.fixed16_s5_10)));
     }
     const Modification::PixelShaderRTVModification pixel_modification =
         GetDXBCShaderModification().pixel_rtv;
@@ -1327,8 +1338,9 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
     dxbc::Src source_alpha = dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW);
     if ((premultiply_color || premultiply_alpha) &&
         ((pixel_modification.premultiply_source_alpha_fixed16_scaled >> i) & 1)) {
-      // The guest factor is the alpha before the 16-bit fixed divide by 32.
-      a_.OpMul(dxbc::Dest::R(gamma_temp, 0b0001), source_alpha, dxbc::Src::LF(32.0f));
+      // The guest factor is the alpha before the 16-bit fixed remap.
+      a_.OpMul(dxbc::Dest::R(gamma_temp, 0b0001), source_alpha,
+               dxbc::Src::LF(fixed16::GetHostRemapUndo(options_.fixed16_s5_10)));
       source_alpha = dxbc::Src::R(gamma_temp, dxbc::Src::kXXXX);
     }
     if (premultiply_color) {

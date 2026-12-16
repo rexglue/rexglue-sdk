@@ -252,6 +252,11 @@ class XenosSettings : public SettingOwner {
               "averaging, and encode back to gamma only for 8_8_8_8 destinations");
   REX_SETTING(bool, snorm16_render_target_full_range, true,
               "Use full range for SNORM16 render targets");
+  REX_SETTING(bool, fixed16_render_target_s5_10, false,
+              "Store 16-bit fixed render target components in the EDRAM with 10 fraction bits, "
+              "rounded half up, from -32 to 32767/1024, instead of -32 to 32 scaled to -32767 to "
+              "32767, in render targets, on the interlock path and in resolves",
+              kRequiresRestart);
   REX_SETTING(bool, direct_host_resolve, false,
               "Resolve from host render targets to shared memory when possible");
   REX_SETTING(bool, direct_host_resolve_scaled, false,

@@ -115,11 +115,6 @@ class VulkanSettings : public SettingOwner {
               "float16 bits through a 16-bit unorm view, converted as on fsi, instead of with the "
               "host's float16 conversion, when the device supports the views",
               kRequiresRestart);
-  REX_SETTING(bool, fixed16_render_target_s5_10, false,
-              "Store 16-bit fixed render target components in the EDRAM with 10 fraction bits, "
-              "rounded half up, from -32 to 32767/1024, instead of -32 to 32 scaled to -32767 to "
-              "32767, in fsi, framebuffer objects and resolves",
-              kRequiresRestart);
   REX_SETTING(bool, fixed16_remap_per_channel, false,
               "Remap the color and the alpha of 16-bit fixed framebuffer objects into -1 to 1 "
               "separately: an alpha the target doesn't store or the draw doesn't write, and a "
