@@ -1088,7 +1088,14 @@ bool D3D12RenderTargetCache::Update(bool is_rasterization_done,
           }
         }
       }
-      SetCommandListRenderTargets(depth_and_color_render_targets, last_update_color_float16_bits_);
+      std::array<RenderTarget*, 1 + xenos::kMaxColorRenderTargets> bound_render_targets;
+      std::copy_n(depth_and_color_render_targets, bound_render_targets.size(),
+                  bound_render_targets.begin());
+      if (!normalized_depth_control.z_enable && !normalized_depth_control.stencil_enable) {
+        // The pipeline has no depth format.
+        bound_render_targets[0] = nullptr;
+      }
+      SetCommandListRenderTargets(bound_render_targets.data(), last_update_color_float16_bits_);
     } break;
     case Path::kPixelShaderInterlock: {
       TransitionEDRAMBuffer(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
