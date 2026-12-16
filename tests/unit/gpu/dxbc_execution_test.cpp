@@ -23,6 +23,7 @@
 #include <optional>
 #include <random>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -87,6 +88,7 @@ struct Options {
   u32 scale = 1;
   u32 interpolator_mask = 0;
   rex::gpu::DXBCOptions dxbc;
+  bool fetch_2d_as_3d_modification = false;
   /** Required with interpolators. */
   std::vector<rex::u8> vertex_shader;
 };
@@ -101,6 +103,7 @@ std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>
       rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
       [&](rex::gpu::DXBCShaderTranslator::Modification& modification) {
         modification.pixel.interpolator_mask = options.interpolator_mask;
+        modification.pixel.fetch_2d_as_3d = options.fetch_2d_as_3d_modification;
         if (options.param_gen) {
           modification.SetParamGenInterpolator(kParamGenRegister);
         }
@@ -1023,6 +1026,115 @@ REX_TEST_CASE("The DXBC trilinear threshold moves the LOD like the CPU model",
       }
     }
   }
+}
+
+REX_TEST_CASE("DXBC 2D fetches read 3D and stacked textures at the third source component",
+              "[gpu][shader][dxbc][texture][warp]") {
+  REQUIRE_WARP(device);
+  constexpr u32 kSize = 4;
+  constexpr u32 kSlices = 8;
+  WARPTexture texture;
+  texture.width = kSize;
+  texture.height = kSize;
+  texture.depth_or_array_size = kSlices;
+  texture.slice_texel = [](u32, u32 x, u32 y, u32 z) {
+    return Float4{static_cast<f32>(x), static_cast<f32>(y), static_cast<f32>(z), 1.0f};
+  };
+  // The source swizzle takes the third component from W.
+  corpus::Instruction fetch = Fetch(FetchOptions{});
+  fetch.words[0] = (fetch.words[0] & ~(u32{0b111111} << 26)) | (u32{0b11'01'00} << 26);
+  const std::vector<u32> words =
+      corpus::AssembleExecs({LoadConstant(0, 0), fetch, corpus::Export(kColor0, 1)});
+  for (const bool is_3d : {false, true}) {
+    texture.is_3d = is_3d;
+    std::vector<WARPDraw> draws;
+    for (u32 slice = 0; slice < kSlices; ++slice) {
+      WARPDraw draw;
+      draw.fetch = MakeFetch(kSize, kSize);
+      if (is_3d) {
+        draw.fetch.dimension = DataDimension::k3D;
+        draw.fetch.size_3d.width = kSize - 1;
+        draw.fetch.size_3d.height = kSize - 1;
+        draw.fetch.size_3d.depth = kSlices - 1;
+      } else {
+        draw.fetch.stacked = 1;
+        draw.fetch.size_2d.stack_depth = kSlices - 1;
+      }
+      const f32 z = (static_cast<f32>(slice) + 0.5f) / static_cast<f32>(kSlices);
+      draw.constants[0] = {0.375f, 0.625f, 100.0f, z};
+      draws.push_back(draw);
+    }
+    Options options;
+    options.dxbc.fetch_2d_as_3d = true;
+    options.fetch_2d_as_3d_modification = true;
+    const auto results = Draw(device, words, draws, 1, 1, &texture, options);
+    for (u32 slice = 0; slice < kSlices; ++slice) {
+      CAPTURE(is_3d, slice);
+      CHECK(results[slice][0] == Float4{1.0f, 2.0f, static_cast<f32>(slice), 1.0f});
+    }
+    if (!is_3d) {
+      // The first slice without the modification, for which the third component is nothing.
+      options.fetch_2d_as_3d_modification = false;
+      for (const auto& result : Draw(device, words, draws, 1, 1, &texture, options)) {
+        CHECK(result[0] == Float4{1.0f, 2.0f, 0.0f, 1.0f});
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC 2D fetches bind the 3D textures of their fetch constant in every modification",
+              "[gpu][shader][dxbc][texture]") {
+  using BindingTuple = std::tuple<u32, FetchOpDimension, bool>;
+  const std::vector<BindingTuple> bindings_2d = {{0, FetchOpDimension::k2D, false},
+                                                 {0, FetchOpDimension::k2D, true}};
+  std::vector<BindingTuple> bindings_2d_3d = bindings_2d;
+  bindings_2d_3d.emplace_back(0, FetchOpDimension::k3DOrStacked, false);
+  bindings_2d_3d.emplace_back(0, FetchOpDimension::k3DOrStacked, true);
+  XenosOwner settings;
+  CHECK_FALSE(rex::gpu::DXBCOptions{}.fetch_2d_as_3d);
+  for (const auto type : {rex::xenos::ShaderType::kPixel, rex::xenos::ShaderType::kVertex}) {
+    const auto export_register = type == rex::xenos::ShaderType::kVertex
+                                     ? std::to_underlying(ucode::ExportRegister::kVSPosition)
+                                     : kColor0;
+    const std::vector<u32> words =
+        corpus::AssembleExecs({Fetch(FetchOptions{}), corpus::Export(export_register, 1)});
+    for (const bool rov : {false, true}) {
+      for (const bool modification_bit : {false, true}) {
+        for (const bool option : {false, true}) {
+          CAPTURE(std::to_underlying(type), rov, modification_bit, option);
+          rex::gpu::DXBCOptions options;
+          options.fetch_2d_as_3d = option;
+          rex::test::PreparedDXBC prepared(
+              words, type, rov, settings, rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+              [&](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+                if (type == rex::xenos::ShaderType::kVertex) {
+                  modification.vertex.fetch_2d_as_3d = modification_bit;
+                } else {
+                  modification.pixel.fetch_2d_as_3d = modification_bit;
+                }
+              },
+              1, options);
+          REQUIRE(prepared.Translate());
+          REQUIRE(prepared.IsValid());
+          std::vector<BindingTuple> bindings;
+          for (const auto& binding : prepared.Shader().GetTextureBindingsAfterTranslation()) {
+            bindings.emplace_back(binding.fetch_constant, binding.dimension,
+                                  static_cast<bool>(binding.is_signed));
+          }
+          CHECK(bindings == (option ? bindings_2d_3d : bindings_2d));
+        }
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("The DXBC fetch_2d_as_3d bit is the same in both pixel modifications",
+              "[gpu][shader][dxbc][texture]") {
+  using Modification = rex::gpu::DXBCShaderTranslator::Modification;
+  Modification modification;
+  modification.pixel.fetch_2d_as_3d = 1;
+  CHECK(modification.pixel_rtv.fetch_2d_as_3d == 1);
+  CHECK(modification.value == rex::u64{1} << 36);
 }
 
 REX_TEST_CASE("DXBC point sampled fetches take the texel their coordinates fall in",

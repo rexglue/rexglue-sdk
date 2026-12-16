@@ -36,6 +36,7 @@
 #include "gpu/xenos/pipeline/render_target/fixed16_edram.h"
 #include "gpu/xenos/pipeline/texture/resolve_downscale.h"
 #include "gpu/xenos/occlusion_samples.h"
+#include "gpu/xenos/texture_fetch_2d_as_3d.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -2558,7 +2559,14 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   u32 used_texture_mask =
       vertex_shader->GetUsedTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
-  texture_cache_->RequestTextures(used_texture_mask);
+  u32 textures_3d_as_2d_mask = used_texture_mask;
+  if (pipeline_cache_->IsFetch2DAs3DUsed()) {
+    textures_3d_as_2d_mask = GetShaderTextures3DAs2DMask(*vertex_shader, true);
+    if (pixel_shader != nullptr) {
+      textures_3d_as_2d_mask |= GetShaderTextures3DAs2DMask(*pixel_shader, true);
+    }
+  }
+  texture_cache_->RequestTextures(used_texture_mask, textures_3d_as_2d_mask);
   // A draw downsampling a scaled image renders its pitch class at 1x from the next draw on.
   if (pixel_shader) {
     render_target_cache_->LearnDownsamplingDraw(*texture_cache_,

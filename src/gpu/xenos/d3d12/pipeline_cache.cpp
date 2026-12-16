@@ -38,6 +38,7 @@
 #include "gpu/xenos/pipeline_priority.h"
 #include "gpu/xenos/pipeline_storage.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/texture_fetch_2d_as_3d.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include <rex/xenos/format.h>
@@ -188,6 +189,7 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
       xenos_settings.resolution_scale_vertex_fetch_guest_center.Get();
   options.resolution_scale_native_draws = render_target_cache_.IsDrawScaleNativePossible();
   options.register_gradient_aniso = xenos_settings.texture_register_gradient_aniso.Get();
+  options.fetch_2d_as_3d = xenos_settings.texture_fetch_2d_as_3d.Get();
   options.texture_fixed_guest_values = xenos_settings.texture_fixed_guest_values.Get();
   options.texture_point_snap = xenos_settings.texture_point_snap.Get();
   options.texture_tri_clamp = xenos_settings.texture_tri_clamp.Get();
@@ -971,6 +973,8 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
   modification.vertex.persp_corr_dis = static_cast<u32>(draw_state::IsPerspectiveCorrectionDisabled(
       regs, command_processor_.GetXenosSettings().screen_space_interpolation.Get(),
       interpolator_mask));
+  modification.vertex.fetch_2d_as_3d = static_cast<u32>(
+      shader_translator_->GetOptions().fetch_2d_as_3d && IsShaderFetching2DFrom3D(shader, regs));
 
   return modification;
 }
@@ -999,6 +1003,8 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
     modification.pixel.param_gen_point = static_cast<u32>(
         regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList);
   }
+  modification.pixel.fetch_2d_as_3d = static_cast<u32>(
+      shader_translator_->GetOptions().fetch_2d_as_3d && IsShaderFetching2DFrom3D(shader, regs));
 
   if (render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     using DepthStencilMode = DXBCShaderTranslator::Modification::DepthStencilMode;

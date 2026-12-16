@@ -70,6 +70,12 @@ struct DXBCOptions {
   bool resolution_scale_native_draws = false;
   /** XenosSettings::texture_register_gradient_aniso. */
   bool register_gradient_aniso = false;
+  /**
+   * XenosSettings::texture_fetch_2d_as_3d: 2D fetches and getCompTexLOD2D of every shader bind 3D
+   * textures, and in the modifications with fetch_2d_as_3d, they are 3D fetches with Z from the
+   * third source component.
+   */
+  bool fetch_2d_as_3d = false;
   /** XenosSettings::texture_fixed_guest_values. */
   bool texture_fixed_guest_values = false;
   /** XenosSettings::texture_point_snap. */
@@ -111,6 +117,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
                        u32 draw_resolution_scale_y = 1, bool force_emit_source_map = false);
   ~DXBCShaderTranslator() override;
 
+  const DXBCOptions& GetOptions() const { return options_; }
   void SetOptions(const DXBCOptions& options);
 
   union Modification {
@@ -118,7 +125,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
      * storage version. Only ever increase it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 0x20261215;
+    static constexpr u32 kVersion = 0x20261219;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -167,6 +174,11 @@ class DXBCShaderTranslator : public ShaderTranslator {
        * draw_state::IsPerspectiveCorrectionDisabled.
        */
       u32 persp_corr_dis : 1;
+      /**
+       * With DXBCOptions::fetch_2d_as_3d, a 2D fetch of the shader reads a 3D or stacked texture,
+       * so the 2D fetches are 3D ones.
+       */
+      u32 fetch_2d_as_3d : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
@@ -177,7 +189,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 interpolators_centroid : xenos::kMaxInterpolators;
       /** With ROV, the format of render target 3, as rov_rt0_format. */
       u32 rov_rt3_format : 4;
-      u32 : 1;
+      /** As vertex.fetch_2d_as_3d. */
+      u32 fetch_2d_as_3d : 1;
       /**
        * Must be set for point primitives and clear otherwise with a PsParamGen register. Enables
        * the point sprite coordinates input and changes the PsParamGen flag bits.
@@ -205,7 +218,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
     struct PixelShaderRTVModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
       u32 interpolators_centroid : xenos::kMaxInterpolators;
-      u32 : 5;
+      u32 : 4;
+      u32 fetch_2d_as_3d : 1;
       u32 param_gen_point : 1;
       u32 dynamic_addressable_register_count : 8;
       DepthStencilMode depth_stencil_mode : 2;
@@ -866,7 +880,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ProcessAllocInstruction(const ParsedAllocInstruction& instr, u8 export_em) override;
 
   void ProcessVertexFetchInstruction(const ParsedVertexFetchInstruction& instr) override;
-  void ProcessTextureFetchInstruction(const ParsedTextureFetchInstruction& instr) override;
+  void ProcessTextureFetchInstruction(const ParsedTextureFetchInstruction& guest_instr) override;
   void ProcessALUInstruction(const ParsedALUInstruction& instr,
                              u8 memexport_em_potentially_written_before) override;
 
@@ -914,6 +928,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   Modification GetDXBCShaderModification() const {
     return Modification(GetCurrentTranslation().GetModification());
+  }
+
+  /** Whether the 2D fetches of the translation are 3D ones. */
+  bool AreFetches2DAs3D() const {
+    const Modification modification = GetDXBCShaderModification();
+    return options_.fetch_2d_as_3d && (IsPixelShader() ? modification.pixel.fetch_2d_as_3d
+                                                       : modification.vertex.fetch_2d_as_3d) != 0;
   }
 
   /** Whether the shader may be of a draw at 1x, with resolution_scale_native_draws. */

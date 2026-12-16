@@ -19,7 +19,8 @@
 
 namespace rex::gpu {
 
-/** Whether the instruction is a 2D fetch that SPIRVShaderTranslator::SetFetch2DAs3D makes 3D. */
+/** Whether the instruction is a 2D fetch that the translators make 3D with texture_fetch_2d_as_3d.
+ */
 inline bool IsTextureFetch2DAs3DCandidate(const ParsedTextureFetchInstruction& instr) {
   return instr.dimension == xenos::FetchOpDimension::k2D &&
          (instr.opcode == xenos::ucode::FetchOpcode::kTextureFetch ||
@@ -49,7 +50,8 @@ inline bool IsShaderFetching2DFrom3D(const Shader& shader, const xenos::Register
  * texture_3d_to_2d gives a copy of slice 0: those of its 1D fetches, and of its 2D fetches unless
  * it fetches 2D as 3D. Only tfetch and getCompTexLOD sample.
  *
- * @param fetch_2d_as_3d Whether SPIRVShaderTranslator::IsFetch2DAs3DPossible for the shader.
+ * @param fetch_2d_as_3d Whether the shader's translations may, in the SPIR-V translator's
+ * IsFetch2DAs3DPossible.
  */
 inline u32 GetShaderTextures3DAs2DMask(const Shader& shader, bool fetch_2d_as_3d) {
   u32 mask = 0;

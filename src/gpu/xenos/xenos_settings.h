@@ -297,7 +297,7 @@ class XenosSettings : public SettingOwner {
               kRequiresRestart);
   REX_SETTING(bool, texture_fetch_2d_as_3d, false,
               "Fetch 3D and stacked textures of 2D texture fetches as 3D fetches with Z from the "
-              "third source component, instead of from a copy of slice 0. Vulkan only",
+              "third source component, instead of from a copy of slice 0",
               kRequiresRestart);
   REX_SETTING(bool, texture_fixed_guest_values, false,
               "Convert fixed-point texture fetches to the console's values: point sampled 4 to 6 "

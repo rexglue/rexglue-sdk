@@ -142,6 +142,9 @@ class PipelineCache {
     return reinterpret_cast<const Pipeline*>(handle)->root_signature.load(
         std::memory_order_acquire);
   }
+  /** Whether translated shaders fetch 3D textures of 2D fetches as 3D. */
+  bool IsFetch2DAs3DUsed() const { return shader_translator_->GetOptions().fetch_2d_as_3d; }
+
   /**
    * Returns the pipeline once created, creating it here if no creation thread has taken it yet,
    * else waiting for that thread. Null when creation failed. Processor thread only.

@@ -415,14 +415,15 @@ void D3D12TextureCache::EndFrame() {
   }
 }
 
-void D3D12TextureCache::RequestTextures(u32 used_texture_mask) {
+void D3D12TextureCache::RequestTextures(u32 used_texture_mask, u32 textures_3d_as_2d_mask) {
   REX_PROFILE_SCOPE("gpu");
 
+  textures_3d_as_2d_mask_ = textures_3d_as_2d_mask & used_texture_mask;
   TextureCache::RequestTextures(used_texture_mask);
 
   // Loading 3D as 2D textures may bind compute pipelines, so they are created here.
   if (command_processor_.GetXenosSettings().texture_3d_to_2d.Get()) {
-    u32 textures_3d = used_texture_mask;
+    u32 textures_3d = textures_3d_as_2d_mask_;
     u32 index_3d;
     while (rex::bit_scan_forward(textures_3d, &index_3d)) {
       textures_3d &= ~(static_cast<u32>(1) << index_3d);
@@ -503,7 +504,7 @@ void D3D12TextureCache::WriteActiveTextureBindfulSRV(
   Texture* texture = nullptr;
   u32 fetch_constant_index = host_shader_binding.fetch_constant;
   const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
-  if (binding && AreDimensionsCompatible(host_shader_binding.dimension, binding->key.dimension)) {
+  if (binding && IsHostBindingUsed(host_shader_binding, binding->key.dimension)) {
     bool force_special_view = binding->key.dimension == xenos::DataDimension::k3D &&
                               (host_shader_binding.dimension == xenos::FetchOpDimension::k1D ||
                                host_shader_binding.dimension == xenos::FetchOpDimension::k2D);
@@ -572,7 +573,7 @@ u32 D3D12TextureCache::GetActiveTextureBindlessSRVIndex(
   u32 descriptor_index = UINT32_MAX;
   u32 fetch_constant_index = host_shader_binding.fetch_constant;
   const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
-  if (binding && AreDimensionsCompatible(host_shader_binding.dimension, binding->key.dimension)) {
+  if (binding && IsHostBindingUsed(host_shader_binding, binding->key.dimension)) {
     bool force_special_view = binding->key.dimension == xenos::DataDimension::k3D &&
                               (host_shader_binding.dimension == xenos::FetchOpDimension::k1D ||
                                host_shader_binding.dimension == xenos::FetchOpDimension::k2D);

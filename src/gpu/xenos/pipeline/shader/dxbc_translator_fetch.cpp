@@ -20,6 +20,7 @@
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/texture_fetch_2d_as_3d.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/texture_register_gradient_aniso.h"
 #include "gpu/xenos/texture_tri_clamp.h"
@@ -673,7 +674,17 @@ void DXBCShaderTranslator::KeepTexelFractionInHostTexel(const ParsedTextureFetch
 }
 
 void DXBCShaderTranslator::ProcessTextureFetchInstruction(
-    const ParsedTextureFetchInstruction& instr) {
+    const ParsedTextureFetchInstruction& guest_instr) {
+  // With fetch_2d_as_3d, 2D fetches bind 3D textures too, and the modifications for 3D and stacked
+  // textures fetch them as 3D with Z from the third source component.
+  const bool fetch_2d_binds_3d =
+      options_.fetch_2d_as_3d && IsTextureFetch2DAs3DCandidate(guest_instr);
+  ParsedTextureFetchInstruction instr = guest_instr;
+  if (fetch_2d_binds_3d && AreFetches2DAs3D()) {
+    instr.dimension = xenos::FetchOpDimension::k3DOrStacked;
+    instr.operands[0].component_count = 3;
+  }
+
   if (emit_source_map_) {
     instruction_disassembly_buffer_.Reset();
     instr.Disassemble(&instruction_disassembly_buffer_);
@@ -778,6 +789,15 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         "getCompTexLOD used with explicit LOD or gradients, which contradicts MSDN", false);
     StoreResult(instr.result, dxbc::Src::LF(0.0f));
     return;
+  }
+
+  if (fetch_2d_binds_3d) {
+    // The bindings are the same, in the same order, in all modifications.
+    for (xenos::FetchOpDimension dimension :
+         {xenos::FetchOpDimension::k2D, xenos::FetchOpDimension::k3DOrStacked}) {
+      FindOrAddTextureBinding(tfetch_index, dimension, false);
+      FindOrAddTextureBinding(tfetch_index, dimension, true);
+    }
   }
 
   // A 2D fetch with register gradients takes the console's anisotropic taps.
