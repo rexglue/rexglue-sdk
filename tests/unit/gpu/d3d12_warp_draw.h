@@ -261,8 +261,12 @@ class WARPDevice {
     return SUCCEEDED(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline)));
   }
 
-  /** Sets the shared memory of the draws from address 0. Reads outside of it are 0. */
-  void SetSharedMemory(std::span<const rex::u32> dwords) {
+  /**
+   * Sets the shared memory of the draws from address 0. Reads outside of it are 0.
+   *
+   * @param unordered Whether it is bound for memory export.
+   */
+  void SetSharedMemory(std::span<const rex::u32> dwords, bool unordered = false) {
     const auto size = static_cast<rex::u32>(dwords.size_bytes());
     shared_memory_ = CreateBuffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
     void* mapped = nullptr;
@@ -270,6 +274,22 @@ class WARPDevice {
     std::memcpy(mapped, dwords.data(), size);
     shared_memory_->Unmap(0, nullptr);
     shared_memory_dwords_ = static_cast<rex::u32>(dwords.size());
+    shared_memory_unordered_ = unordered;
+    if (unordered) {
+      ComPtr<ID3D12Resource> buffer =
+          CreateBuffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, true);
+      ComPtr<ID3D12CommandAllocator> allocator;
+      ComPtr<ID3D12GraphicsCommandList> list;
+      REQUIRE(SUCCEEDED(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                        IID_PPV_ARGS(&allocator))));
+      REQUIRE(SUCCEEDED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                   allocator.Get(), nullptr, IID_PPV_ARGS(&list))));
+      list->CopyBufferRegion(buffer.Get(), 0, shared_memory_.Get(), 0, size);
+      Transition(list.Get(), buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST,
+                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      Execute(list.Get());
+      shared_memory_ = std::move(buffer);
+    }
   }
 
   /**
@@ -354,6 +374,9 @@ class WARPDevice {
                         << rex::gpu::DXBCShaderTranslator::kSysFlagAlphaPassIfLessShift);
       system.flags |= std::to_underlying(draws[i].alpha_function)
                       << rex::gpu::DXBCShaderTranslator::kSysFlagAlphaPassIfLessShift;
+      if (shared_memory_unordered_) {
+        system.flags |= rex::gpu::DXBCShaderTranslator::kSysFlagSharedMemoryIsUAV;
+      }
       system.alpha_test_reference = draws[i].alpha_reference;
       system.draw_resolution_scale_native = draws[i].draw_resolution_scale_native;
       if (multisample) {
@@ -1048,7 +1071,7 @@ class WARPDevice {
     return pipeline;
   }
 
-  /** The unordered access view is null, as is the other without SetSharedMemory. */
+  /** Only the view that SetSharedMemory was for is not null. */
   void WriteSharedMemoryViews(ID3D12DescriptorHeap* heap) {
     const D3D12_CPU_DESCRIPTOR_HANDLE start = heap->GetCPUDescriptorHandleForHeapStart();
     const rex::u32 increment =
@@ -1059,12 +1082,15 @@ class WARPDevice {
     srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     srv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
     srv.Buffer.NumElements = shared_memory_dwords_;
-    device_->CreateShaderResourceView(shared_memory_.Get(), &srv, start);
+    device_->CreateShaderResourceView(shared_memory_unordered_ ? nullptr : shared_memory_.Get(),
+                                      &srv, start);
     D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
     uav.Format = DXGI_FORMAT_R32_TYPELESS;
     uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
     uav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-    device_->CreateUnorderedAccessView(nullptr, nullptr, &uav, {start.ptr + increment});
+    uav.Buffer.NumElements = shared_memory_unordered_ ? shared_memory_dwords_ : 0;
+    device_->CreateUnorderedAccessView(shared_memory_unordered_ ? shared_memory_.Get() : nullptr,
+                                       nullptr, &uav, {start.ptr + increment});
   }
 
   void WriteEDRAMView(ID3D12DescriptorHeap* heap, ID3D12Resource* edram, rex::u32 size) {
@@ -1179,6 +1205,7 @@ class WARPDevice {
   ComPtr<ID3D12Device> device_;
   ComPtr<ID3D12Resource> shared_memory_;
   rex::u32 shared_memory_dwords_ = 0;
+  bool shared_memory_unordered_ = false;
   ComPtr<ID3D12CommandQueue> queue_;
   ComPtr<ID3D12Fence> fence_;
   rex::u64 fence_value_ = 0;

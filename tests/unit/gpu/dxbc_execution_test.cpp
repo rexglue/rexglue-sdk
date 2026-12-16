@@ -2880,7 +2880,7 @@ constexpr u32 kFetchMemoryAddress = 0x100;
 constexpr u32 kFetchMemoryDwords = 64;
 
 /** Random dwords in the memory of both the device and the interpreter. */
-void FillFetchMemory(WARPDevice& device, bool normal_floats) {
+void FillFetchMemory(WARPDevice& device, bool normal_floats, bool unordered = false) {
   // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
   std::mt19937 random(7);
   std::vector<u32> memory(kFetchMemoryAddress / sizeof(u32) + kFetchMemoryDwords + 64);
@@ -2891,7 +2891,7 @@ void FillFetchMemory(WARPDevice& device, bool normal_floats) {
       dword = (dword & 0x807FFFFF) | (((dword >> 23) % 100 + 70) << 23);
     }
   }
-  device.SetSharedMemory(memory);
+  device.SetSharedMemory(memory, unordered);
   std::memcpy(rex::test::GetTestMemory().TranslatePhysical<u32*>(0), memory.data(),
               memory.size() * sizeof(u32));
 }
@@ -2908,9 +2908,11 @@ WARPDraw VertexFetchDraw(f32 index, u32 size, u32 flags = 0) {
   return draw;
 }
 
-/** c0 to r0 and r1, then a vertex fetch indexed by r0.x to r1, exported. */
+/** c0 to r0 and r1, then fetch constant 0 indexed by r0.x to r1, exported. */
 std::vector<u32> VertexFetchUcode(u32 format, u32 swizzle, u32 stride, u32 fields) {
   corpus::Instruction instruction = corpus::VertexFetchPosition(1, 0);
+  // The helper's fetch constant is the last one, VertexFetchDraw sets the first.
+  instruction.words[0] &= ~(u32{0b1111111} << 20);
   instruction.words[1] = swizzle | (format << 16) | fields;
   instruction.words[2] = stride;
   return corpus::AssembleExecs(
@@ -2955,6 +2957,28 @@ REX_TEST_CASE("DXBC converts vertex fetches like the interpreter", "[gpu][shader
   FillFetchMemory(device, false);
   check(9, kSwizzleXYZW, 0);
   check(40, kSwizzleXYZW, 0);
+}
+
+REX_TEST_CASE("DXBC fetches every set of components with memory bound for memory export",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  constexpr u32 k32x4Float = std::to_underlying(rex::xenos::VertexFormat::k_32_32_32_32_FLOAT);
+  std::vector<WARPDraw> draws;
+  for (u32 i = 0; i < 4; ++i) {
+    draws.push_back(VertexFetchDraw(static_cast<f32>(i), kFetchMemoryDwords));
+  }
+  for (bool unordered : {false, true}) {
+    FillFetchMemory(device, true, unordered);
+    for (u32 components = 1; components < 16; ++components) {
+      // 0 in place of the components left out.
+      u32 swizzle = 0;
+      for (u32 i = 0; i < 4; ++i) {
+        swizzle |= (components & (1u << i) ? i : 4u) << (i * 3);
+      }
+      CAPTURE(unordered, components);
+      CheckLikeInterpreter(device, VertexFetchUcode(k32x4Float, swizzle, 4, 0), draws);
+    }
+  }
 }
 
 REX_TEST_CASE("DXBC limits vertex fetches to the buffer like the interpreter",
