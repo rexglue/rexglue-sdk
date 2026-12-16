@@ -613,8 +613,13 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
   }
   sampler_create_info.minLod = static_cast<f32>(parameters.mip_min_level);
   if (parameters.mip_base_map) {
-    REX_ASSERT(!parameters.mip_linear);
-    sampler_create_info.maxLod = sampler_create_info.minLod + 0.25f;
+    // 0.25 tells minification from magnification. Anisotropic filtering is linear for both, and
+    // between mips.
+    sampler_create_info.maxLod = sampler_create_info.minLod;
+    if (parameters.aniso_filter == xenos::AnisoFilter::kDisabled) {
+      REX_ASSERT(!parameters.mip_linear);
+      sampler_create_info.maxLod += 0.25f;
+    }
   } else {
     sampler_create_info.maxLod = VK_LOD_CLAMP_NONE;
   }
