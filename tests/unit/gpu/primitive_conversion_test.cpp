@@ -14,6 +14,7 @@
 
 #include <cstring>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <rex/settings_registry.h>
@@ -24,6 +25,7 @@
 
 #include "fake_title_context.h"
 #include "gpu_test_double.h"
+#include "gpu/xenos/guest_index_buffer.h"
 #include "gpu/xenos/primitive_processor.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "test_memory.h"
@@ -143,7 +145,9 @@ std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conver
     if (draw.format == IndexFormat::kInt16) {
       auto* guest = memory.TranslatePhysical<u16*>(kIndexBase);
       for (size_t i = 0; i < draw.indices.size(); ++i) {
-        guest[i] = rex::xenos::GPUSwap(static_cast<u16>(draw.indices[i]), draw.endian);
+        const size_t half = rex::gpu::AreIndexHalvesSwapped(draw.format, draw.endian) ? i ^ 1 : i;
+        guest[half] = rex::xenos::GPUSwap(static_cast<u16>(draw.indices[i]),
+                                          rex::gpu::GetSingleIndexEndian(draw.format, draw.endian));
       }
     } else {
       auto* guest = memory.TranslatePhysical<u32*>(kIndexBase);
@@ -161,7 +165,7 @@ std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conver
     initiator.num_indices = count;
     (*registers)[rex::xenos::Register::VGT_DRAW_INITIATOR] = initiator.value;
     rex::xenos::reg::VGT_DMA_SIZE dma_size{};
-    dma_size.num_words = count;
+    dma_size.num_words = draw.format == IndexFormat::kInt32 ? count * 2 : count;
     dma_size.swap_mode = draw.endian;
     (*registers)[rex::xenos::Register::VGT_DMA_SIZE] = dma_size.value;
     (*registers)[rex::xenos::Register::VGT_DMA_BASE] = kIndexBase;
@@ -661,3 +665,32 @@ REX_TEST_CASE_METHOD(MemoryFixture, "Tessellated lines are dropped without host 
   }
 }
 #endif
+
+REX_TEST_CASE_METHOD(MemoryFixture, "16 bit indices swapped as 32 bit ones are put in their order",
+                     "[gpu][primitive_processor]") {
+  for (const Endian endian : {Endian::k8in32, Endian::k16in32}) {
+    CAPTURE(std::to_underlying(endian));
+    // Drawn as it is. The values are the same with their bytes swapped, which the shader does.
+    const Outcome list = ProcessDraw({.type = PrimitiveType::kTriangleList,
+                                      .endian = endian,
+                                      .indices = {0x101, 0x202, 0x303, 0x404, 0x505, 0x606}});
+    REQUIRE(list.processed);
+    CHECK(list.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
+    CHECK(list.result.are_guest_index_halves_swapped);
+    CHECK(list.indices == std::vector<u32>{0x101, 0x202, 0x303, 0x404, 0x505, 0x606});
+    // Converted.
+    const Outcome quads = ProcessDraw({.type = PrimitiveType::kQuadStrip,
+                                       .endian = endian,
+                                       .indices = {0x101, 0x202, 0x303, 0x404}});
+    REQUIRE(quads.processed);
+    CHECK(quads.indices == std::vector<u32>{0x101, 0x202, 0x404, 0x101, 0x404, 0x303});
+    // With an odd count, whose last index is in the high half of its dword in memory.
+    const Outcome strip =
+        ProcessDraw({.type = PrimitiveType::kTriangleStrip,
+                     .endian = endian,
+                     .indices = {0x101, 0x202, 0x303, kReset16, 0x404, 0x505, 0x606},
+                     .reset = true});
+    REQUIRE(strip.processed);
+    CHECK(strip.indices == std::vector<u32>{0x101, 0x202, 0x303, kReset16, 0x404, 0x505, 0x606});
+  }
+}

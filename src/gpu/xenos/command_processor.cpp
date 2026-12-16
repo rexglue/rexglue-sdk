@@ -1644,6 +1644,8 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
   bool draw_succeeded = true;
   bool is_indexed = false;
   IndexBuffer index_buffer_info;
+  const u32 vgt_dma_base_before = (*register_file_)[xenos::Register::VGT_DMA_BASE];
+  const u32 vgt_dma_size_before = (*register_file_)[xenos::Register::VGT_DMA_SIZE];
   switch (vgt_draw_initiator.source_select) {
     case xenos::SourceSelect::kDMA: {
       is_indexed = true;
@@ -1672,12 +1674,13 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
       index_buffer_info.guest_base = vgt_dma_base & ~(index_size_bytes - 1);
       index_buffer_info.endianness = vgt_dma_size.swap_mode;
       index_buffer_info.format = vgt_draw_initiator.index_size;
-      index_buffer_info.length = static_cast<size_t>(vgt_dma_size.num_words) * index_size_bytes;
+      // In 16 bit units with both formats.
+      index_buffer_info.length = static_cast<size_t>(vgt_dma_size.num_words) * sizeof(u16);
       index_buffer_info.count = vgt_draw_initiator.num_indices;
     } break;
     case xenos::SourceSelect::kImmediate: {
-      // The indices follow in the packet, big endian like a guest index buffer, and are read from
-      // the buffer the packet is in.
+      // The indices follow in the packet, with the first 16 bit one in the low half of its dword,
+      // and are read from the buffer the packet is in.
       const size_t read_offset = reader->GetReadOffset();
       const size_t packet_bytes = static_cast<size_t>(count_remaining) * sizeof(u32);
       if (read_offset + packet_bytes > reader->GetCapacity()) {
@@ -1687,14 +1690,27 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
         break;
       }
       is_indexed = true;
-      const bool index_16 = vgt_draw_initiator.index_size == xenos::IndexFormat::kInt16;
       index_buffer_info.guest_base = reader_guest_base_ + static_cast<u32>(read_offset);
-      index_buffer_info.endianness = index_16 ? xenos::Endian::k8in16 : xenos::Endian::k8in32;
+      index_buffer_info.endianness = xenos::Endian::k8in32;
       index_buffer_info.format = vgt_draw_initiator.index_size;
       index_buffer_info.length =
-          std::min(packet_bytes, static_cast<size_t>(vgt_draw_initiator.num_indices) *
-                                     (index_16 ? sizeof(u16) : sizeof(u32)));
+          std::min(packet_bytes,
+                   rex::RoundUpPow2(static_cast<size_t>(vgt_draw_initiator.num_indices) *
+                                        (vgt_draw_initiator.index_size == xenos::IndexFormat::kInt16
+                                             ? sizeof(u16)
+                                             : sizeof(u32)),
+                                    sizeof(u32)));
       index_buffer_info.count = vgt_draw_initiator.num_indices;
+
+      // The draw is one with this index buffer.
+      xenos::reg::VGT_DRAW_INITIATOR dma_draw_initiator = vgt_draw_initiator;
+      dma_draw_initiator.source_select = xenos::SourceSelect::kDMA;
+      xenos::reg::VGT_DMA_SIZE dma_size{};
+      dma_size.num_words = static_cast<u32>(index_buffer_info.length / sizeof(u16));
+      dma_size.swap_mode = index_buffer_info.endianness;
+      (*register_file_)[xenos::Register::VGT_DRAW_INITIATOR] = dma_draw_initiator.value;
+      (*register_file_)[xenos::Register::VGT_DMA_BASE] = index_buffer_info.guest_base;
+      (*register_file_)[xenos::Register::VGT_DMA_SIZE] = dma_size.value;
     } break;
     case xenos::SourceSelect::kAutoIndex: {
       index_buffer_info.guest_base = 0;
@@ -1774,6 +1790,11 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
   // After the draw, whose vertex shader the backend analyzed.
   if (measure_screen_extent) {
     NoteScreenExtentDraw();
+  }
+  if (vgt_draw_initiator.source_select == xenos::SourceSelect::kImmediate) {
+    (*register_file_)[xenos::Register::VGT_DRAW_INITIATOR] = vgt_draw_initiator.value;
+    (*register_file_)[xenos::Register::VGT_DMA_BASE] = vgt_dma_base_before;
+    (*register_file_)[xenos::Register::VGT_DMA_SIZE] = vgt_dma_size_before;
   }
 
   // Keep processing after a skipped draw, as ending the buffer early breaks the title more often.

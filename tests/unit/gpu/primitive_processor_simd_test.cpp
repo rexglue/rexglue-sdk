@@ -472,7 +472,7 @@ std::vector<PatchDraw> DrawQuadPatches(const std::vector<u32>& host_words,
   initiator.num_indices = count;
   registers[rex::xenos::Register::VGT_DRAW_INITIATOR] = initiator.value;
   rex::xenos::reg::VGT_DMA_SIZE dma_size{};
-  dma_size.num_words = count;
+  dma_size.num_words = count * 2;
   dma_size.swap_mode = endian;
   registers[rex::xenos::Register::VGT_DMA_SIZE] = dma_size.value;
   registers[rex::xenos::Register::VGT_DMA_BASE] = kPatchBase;

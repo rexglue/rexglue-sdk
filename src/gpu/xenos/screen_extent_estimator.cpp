@@ -23,6 +23,7 @@
 #include <rex/xenos/ucode.h>
 
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/guest_index_buffer.h"
 #include "gpu/xenos/physical_memory.h"
 
 namespace rex::gpu {
@@ -218,22 +219,12 @@ bool ScreenExtentEstimator::IncludeVertices(const Shader& vertex_shader,
   const auto initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
   const auto dma_size = regs.Get<xenos::reg::VGT_DMA_SIZE>();
   const bool indexed = initiator.source_select == xenos::SourceSelect::kDMA;
-  const bool index_16 = initiator.index_size == xenos::IndexFormat::kInt16;
-  xenos::Endian index_endian = dma_size.swap_mode;
+  const GuestIndexBuffer index_buffer(initiator.index_size, dma_size.swap_mode,
+                                      regs[xenos::Register::VGT_DMA_BASE], dma_size.num_words);
   const u8* indices = nullptr;
   if (indexed) {
-    if (index_16) {
-      // Index endianness is handled as in the PrimitiveProcessor.
-      if (index_endian == xenos::Endian::k8in32) {
-        index_endian = xenos::Endian::k8in16;
-      } else if (index_endian == xenos::Endian::k16in32) {
-        index_endian = xenos::Endian::kNone;
-      }
-    }
-    const u32 index_size = index_16 ? sizeof(u16) : sizeof(u32);
-    indices = GetPhysicalForRead(
-        physical_memory_, regs[xenos::Register::VGT_DMA_BASE] & ~(index_size - 1),
-        std::min<u32>(dma_size.num_words, initiator.num_indices) * index_size);
+    indices = GetPhysicalForRead(physical_memory_, index_buffer.GetReadAddress(),
+                                 index_buffer.GetReadSize(initiator.num_indices));
     if (!indices) {
       return false;
     }
@@ -265,14 +256,7 @@ bool ScreenExtentEstimator::IncludeVertices(const Shader& vertex_shader,
   for (u32 i = 0; i < initiator.num_indices && known; ++i) {
     u32 vertex_index = i;
     if (indexed) {
-      if (i >= dma_size.num_words) {
-        vertex_index = 0;
-      } else if (index_16) {
-        vertex_index = reinterpret_cast<const u16*>(indices)[i];
-      } else {
-        vertex_index = reinterpret_cast<const u32*>(indices)[i];
-      }
-      vertex_index = xenos::GPUSwap(vertex_index, index_endian) & 0xFFFFFF;
+      vertex_index = index_buffer.Read(indices, i) & 0xFFFFFF;
       if (mode.multi_prim_ib_ena && vertex_index == reset_index) {
         rectangle_corners = 0;
         continue;

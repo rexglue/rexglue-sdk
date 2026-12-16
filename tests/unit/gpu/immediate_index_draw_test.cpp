@@ -40,7 +40,11 @@ class DrawRecordingCommandProcessor final : public rex::gpu::CommandProcessor {
   struct Draw {
     u32 index_count = 0;
     std::optional<IndexBuffer> index_buffer;
+    rex::xenos::reg::VGT_DRAW_INITIATOR initiator = {};
+    u32 dma_base = 0;
+    rex::xenos::reg::VGT_DMA_SIZE dma_size = {};
   };
+  u32 GetRegister(rex::xenos::Register index) const { return (*register_file_)[index]; }
   std::vector<Draw> draws;
 
  protected:
@@ -53,6 +57,9 @@ class DrawRecordingCommandProcessor final : public rex::gpu::CommandProcessor {
                  bool) override {
     Draw& draw = draws.emplace_back();
     draw.index_count = index_count;
+    draw.initiator.value = GetRegister(rex::xenos::Register::VGT_DRAW_INITIATOR);
+    draw.dma_base = GetRegister(rex::xenos::Register::VGT_DMA_BASE);
+    draw.dma_size.value = GetRegister(rex::xenos::Register::VGT_DMA_SIZE);
     if (index_buffer) {
       draw.index_buffer = *index_buffer;
     }
@@ -119,9 +126,16 @@ REX_TEST_CASE_METHOD(Fixture, "A draw with 16-bit indices in its packet reads th
   // After the packet header and the draw initiator.
   CHECK(index_buffer.guest_base == address + 8);
   CHECK(index_buffer.format == rex::xenos::IndexFormat::kInt16);
-  CHECK(index_buffer.endianness == rex::xenos::Endian::k8in16);
+  // Swaps whole dwords, as the first index is in the low half.
+  CHECK(index_buffer.endianness == rex::xenos::Endian::k8in32);
   CHECK(index_buffer.count == 3);
-  CHECK(index_buffer.length == 6);
+  CHECK(index_buffer.length == 8);
+  // The draw looks like one with an index buffer.
+  CHECK(draws[0].initiator.source_select == rex::xenos::SourceSelect::kDMA);
+  CHECK(draws[0].initiator.num_indices == 3);
+  CHECK(draws[0].dma_base == address + 8);
+  CHECK(draws[0].dma_size.num_words == 4);
+  CHECK(draws[0].dma_size.swap_mode == rex::xenos::Endian::k8in32);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "A draw with 32-bit indices in its packet reads them from there",
@@ -139,4 +153,5 @@ REX_TEST_CASE_METHOD(Fixture, "A draw with 32-bit indices in its packet reads th
   CHECK(index_buffer.endianness == rex::xenos::Endian::k8in32);
   CHECK(index_buffer.count == 3);
   CHECK(index_buffer.length == 12);
+  CHECK(draws[0].dma_size.num_words == 6);
 }

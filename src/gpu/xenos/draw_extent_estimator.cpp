@@ -22,6 +22,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_extent_estimator.h"
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/guest_index_buffer.h"
 #include "gpu/xenos/physical_memory.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -79,29 +80,13 @@ u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader,
   }
 
   auto vgt_dma_size = regs.Get<xenos::reg::VGT_DMA_SIZE>();
-  union {
-    const void* index_buffer;
-    const u16* index_buffer_16;
-    const u32* index_buffer_32;
-  };
-  xenos::Endian index_endian = vgt_dma_size.swap_mode;
+  const GuestIndexBuffer index_buffer(vgt_draw_initiator.index_size, vgt_dma_size.swap_mode,
+                                      regs[std::to_underlying(xenos::Register::VGT_DMA_BASE)],
+                                      vgt_dma_size.num_words);
+  const void* index_memory = nullptr;
   if (vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA) {
-    xenos::IndexFormat index_format = vgt_draw_initiator.index_size;
-    u32 index_buffer_base = regs[std::to_underlying(xenos::Register::VGT_DMA_BASE)];
-    if (index_format == xenos::IndexFormat::kInt16) {
-      // Index endianness is handled as in the PrimitiveProcessor.
-      if (index_endian == xenos::Endian::k8in32) {
-        index_endian = xenos::Endian::k8in16;
-      } else if (index_endian == xenos::Endian::k16in32) {
-        index_endian = xenos::Endian::kNone;
-      }
-      index_buffer_base &= ~static_cast<u32>(sizeof(u16) - 1);
-    } else {
-      REX_ASSERT(index_format == xenos::IndexFormat::kInt32);
-      index_buffer_base &= ~static_cast<u32>(sizeof(u32) - 1);
-    }
-    index_buffer = GetPhysicalToEndForRead(physical_memory_, index_buffer_base);
-    if (!index_buffer) {
+    index_memory = GetPhysicalToEndForRead(physical_memory_, index_buffer.GetReadAddress());
+    if (!index_memory) {
       return xenos::kTexture2DCubeMaxWidthHeight;
     }
   }
@@ -137,17 +122,8 @@ u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader,
   for (u32 i = 0; i < vgt_draw_initiator.num_indices; ++i) {
     u32 vertex_index;
     if (vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA) {
-      if (i < vgt_dma_size.num_words) {
-        if (vgt_draw_initiator.index_size == xenos::IndexFormat::kInt16) {
-          vertex_index = index_buffer_16[i];
-        } else {
-          vertex_index = index_buffer_32[i];
-        }
-        // The Xenos uses 24 bits of the index, as reset_indx is 24 bit.
-        vertex_index = xenos::GPUSwap(vertex_index, index_endian) & 0xFFFFFF;
-      } else {
-        vertex_index = 0;
-      }
+      // The Xenos uses 24 bits of the index, as reset_indx is 24 bit.
+      vertex_index = index_buffer.Read(index_memory, i) & 0xFFFFFF;
       if (pa_su_sc_mode_cntl.multi_prim_ib_ena && vertex_index == reset_index) {
         continue;
       }

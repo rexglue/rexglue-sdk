@@ -16,6 +16,7 @@
 
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
+#include "gpu/xenos/guest_index_buffer.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/primitive_processor.h"
 #include <rex/xenos/register.h>
@@ -329,18 +330,23 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
 
   u32 guest_draw_vertex_count = vgt_draw_initiator.num_indices;
   auto vgt_dma_size = regs.Get<xenos::reg::VGT_DMA_SIZE>();
+  // The size is in 16 bit units with both formats.
+  const u32 guest_dma_index_count =
+      vgt_dma_size.num_words >>
+      static_cast<u32>(vgt_draw_initiator.index_size == xenos::IndexFormat::kInt32);
   if (vgt_draw_initiator.source_select == xenos::SourceSelect::kDMA &&
-      guest_draw_vertex_count > vgt_dma_size.num_words) {
+      guest_draw_vertex_count > guest_dma_index_count) {
     REXGPU_WARN(
         "Primitive processor: {} vertices attempted to be drawn with an index "
         "buffer only containing {}. Should be fetching 0 indices instead of "
         "overflowing ones, but this is a rare situation, so not handled yet. "
         "Report the title to ReXGlue developers!",
-        guest_draw_vertex_count, static_cast<u32>(vgt_dma_size.num_words));
-    guest_draw_vertex_count = vgt_dma_size.num_words;
+        guest_draw_vertex_count, guest_dma_index_count);
+    guest_draw_vertex_count = guest_dma_index_count;
   }
   u32 line_loop_closing_index = 0;
   u32 guest_index_base = 0, guest_index_buffer_needed_bytes = 0;
+  bool are_guest_index_halves_swapped = false;
   CachedResult cacheable;
   cacheable.host_draw_vertex_count = guest_draw_vertex_count;
   cacheable.host_primitive_reset_enabled = false;
@@ -369,21 +375,10 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
       }
       xenos::IndexFormat guest_index_format = vgt_draw_initiator.index_size;
       cacheable.index_buffer_type = ProcessedIndexBufferType::kHostBuiltinForDMA;
-      xenos::Endian guest_index_endian = vgt_dma_size.swap_mode;
-      if (guest_index_format == xenos::IndexFormat::kInt16 &&
-          (guest_index_endian != xenos::Endian::kNone &&
-           guest_index_endian != xenos::Endian::k8in16)) {
-        REXGPU_WARN(
-            "Primitive processor: 32-bit endian swap mode {} is used for "
-            "16-bit indices. This shouldn't normally be happening, but report "
-            "the title to ReXGlue developers for investigation of the intended "
-            "behavior (ignore or swap across adjacent indices)! "
-            "Disabling the swap for 16-and-32 and replacing 8-in-32 "
-            "with 8-in-16.",
-            static_cast<u32>(guest_index_endian));
-        guest_index_endian = guest_index_endian == xenos::Endian::k8in32 ? xenos::Endian::k8in16
-                                                                         : xenos::Endian::kNone;
-      }
+      const xenos::Endian guest_index_endian =
+          GetSingleIndexEndian(guest_index_format, vgt_dma_size.swap_mode);
+      are_guest_index_halves_swapped =
+          AreIndexHalvesSwapped(guest_index_format, vgt_dma_size.swap_mode);
       cacheable.host_shader_index_endian = guest_index_endian;
       u32 index_size_log2 = guest_index_format == xenos::IndexFormat::kInt16 ? 1 : 2;
       // The base is aligned, masked here for safety. Mirrors above 512 MB are physical memory too.
@@ -543,21 +538,10 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
     }
     xenos::IndexFormat guest_index_format = vgt_draw_initiator.index_size;
     cacheable.host_index_format = guest_index_format;
-    xenos::Endian guest_index_endian = vgt_dma_size.swap_mode;
-    if (guest_index_format == xenos::IndexFormat::kInt16 &&
-        (guest_index_endian != xenos::Endian::kNone &&
-         guest_index_endian != xenos::Endian::k8in16)) {
-      REXGPU_WARN(
-          "Primitive processor: 32-bit endian swap mode {} is used for 16-bit "
-          "indices. This shouldn't normally be happening, but report the title "
-          "to ReXGlue developers for investigation of the intended behavior "
-          "(ignore or swap across adjacent indices)! "
-          "Disabling the swap for 16-and-32 and replacing 8-in-32 with "
-          "8-in-16.",
-          static_cast<u32>(guest_index_endian));
-      guest_index_endian = guest_index_endian == xenos::Endian::k8in32 ? xenos::Endian::k8in16
-                                                                       : xenos::Endian::kNone;
-    }
+    const xenos::Endian guest_index_endian =
+        GetSingleIndexEndian(guest_index_format, vgt_dma_size.swap_mode);
+    are_guest_index_halves_swapped =
+        AreIndexHalvesSwapped(guest_index_format, vgt_dma_size.swap_mode);
     bool guest_primitive_reset_enabled = false;
     u32 guest_primitive_reset_index_guest_endian = 0;
     if (tessellation_enabled && tessellation_mode == xenos::TessellationMode::kAdaptive) {
@@ -611,6 +595,27 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
       return false;
     }
 
+    auto get_guest_indices_16 = [&]() -> const u16* {
+      if (!are_guest_index_halves_swapped) {
+        return GetPhysicalForRead<u16>(physical_memory_, guest_index_base,
+                                       guest_index_buffer_needed_bytes);
+      }
+      const u32 first_half = (guest_index_base >> 1) & 1;
+      const auto halves =
+          GetPhysicalForRead<u16>(physical_memory_, guest_index_base & ~u32{3},
+                                  rex::RoundUpPow2(first_half * static_cast<u32>(sizeof(u16)) +
+                                                       guest_index_buffer_needed_bytes,
+                                                   u32{4}));
+      if (!halves) {
+        return nullptr;
+      }
+      ordered_index_halves_.resize(guest_draw_vertex_count);
+      for (u32 i = 0; i < guest_draw_vertex_count; ++i) {
+        ordered_index_halves_[i] = halves[(first_half + i) ^ 1];
+      }
+      return ordered_index_halves_.data();
+    };
+
     cacheable.host_index_format = guest_index_format;
     cacheable.host_shader_index_endian = guest_index_endian;
     u32 guest_index_mask_guest_endian = guest_index_format == xenos::IndexFormat::kInt16
@@ -619,14 +624,17 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
     if (host_primitive_type != guest_primitive_type) {
       // Reset and swap happen in conversion, as indirection only reads shared memory.
       CacheTransaction cache_transaction(
-          *this, CacheKey(guest_index_base, guest_draw_vertex_count, guest_index_format,
-                          guest_index_endian, guest_primitive_reset_enabled, guest_primitive_type,
-                          false, false, host_primitive_type == xenos::PrimitiveType::kQuadList));
+          *this,
+          CacheKey(guest_index_base, guest_draw_vertex_count, guest_index_format,
+                   vgt_dma_size.swap_mode, guest_primitive_reset_enabled, guest_primitive_type,
+                   false, false, host_primitive_type == xenos::PrimitiveType::kQuadList));
       if (cache_transaction.GetFoundResult()) {
         cacheable = *cache_transaction.GetFoundResult();
       } else {
-        const void* guest_indices_ptr =
-            GetPhysicalForRead(physical_memory_, guest_index_base, guest_index_buffer_needed_bytes);
+        const void* guest_indices_ptr = guest_index_format == xenos::IndexFormat::kInt16
+                                            ? static_cast<const void*>(get_guest_indices_16())
+                                            : GetPhysicalForRead(physical_memory_, guest_index_base,
+                                                                 guest_index_buffer_needed_bytes);
         if (!guest_indices_ptr) {
           return false;
         }
@@ -757,12 +765,11 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
             // The cache key omits the primitive type, as only the reset index is replaced.
             CacheTransaction cache_transaction(
                 *this, CacheKey(guest_index_base, guest_draw_vertex_count, guest_index_format,
-                                guest_index_endian, guest_primitive_reset_enabled));
+                                vgt_dma_size.swap_mode, guest_primitive_reset_enabled));
             if (cache_transaction.GetFoundResult()) {
               cacheable = *cache_transaction.GetFoundResult();
             } else {
-              auto guest_indices = GetPhysicalForRead<u16>(physical_memory_, guest_index_base,
-                                                           guest_index_buffer_needed_bytes);
+              const u16* guest_indices = get_guest_indices_16();
               if (!guest_indices) {
                 return false;
               }
@@ -848,6 +855,22 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
         }
       }
 
+      if (cacheable.index_buffer_type == ProcessedIndexBufferType::kGuestDMA &&
+          are_guest_index_halves_swapped) {
+        const u16* guest_indices = get_guest_indices_16();
+        if (!guest_indices) {
+          return false;
+        }
+        void* host_indices = RequestHostConvertedIndexBufferForCurrentFrame(
+            xenos::IndexFormat::kInt16, guest_draw_vertex_count, false, guest_index_base,
+            cacheable.host_index_buffer_handle);
+        if (!host_indices) {
+          return false;
+        }
+        std::memcpy(host_indices, guest_indices, guest_index_buffer_needed_bytes);
+        cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
+      }
+
       // Drivers like Vulkan without fullDrawIndexUint32 cannot fetch 32 bit DMA indices here.
       if (cacheable.index_buffer_type == ProcessedIndexBufferType::kGuestDMA &&
           guest_index_format == xenos::IndexFormat::kInt32 && !full_32bit_vertex_indices_used_ &&
@@ -910,6 +933,7 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
   result_out.line_loop_closing_index = line_loop_closing_index;
   result_out.index_buffer_type = cacheable.index_buffer_type;
   result_out.guest_index_base = guest_index_base;
+  result_out.are_guest_index_halves_swapped = are_guest_index_halves_swapped;
   result_out.host_index_format = cacheable.host_index_format;
   result_out.host_shader_index_endian = cacheable.host_shader_index_endian;
   result_out.host_tessellation_factors_24bit =

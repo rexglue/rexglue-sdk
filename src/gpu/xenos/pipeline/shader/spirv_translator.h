@@ -360,6 +360,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   struct SystemConstants {
     u32 flags;
+    /** Bit 0 is AreIndexHalvesSwapped. */
     u32 vertex_index_load_address;
     xenos::Endian vertex_index_endian;
     /** For non indexed line loop draws, the host vertex index that maps to guest vertex 0. */
@@ -1355,6 +1356,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                     bool& predicate_written);
 
   spv::Id EndianSwap32Uint(spv::Id value, spv::Id endian);
+  /** Returns the 16 bit index at an address based on vertex_index_load_address. */
+  spv::Id ExtractVertexIndex16(spv::Id dword, spv::Id address);
   spv::Id EndianSwap128Uint4(spv::Id value, spv::Id endian);
 
   /**

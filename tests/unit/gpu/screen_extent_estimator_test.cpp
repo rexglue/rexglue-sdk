@@ -147,7 +147,7 @@ class ExtentDraw {
   void SetIndexedDraw(xenos::PrimitiveType type, const std::vector<u32>& indices) {
     std::ranges::copy(indices, rex::test::GetTestMemory().TranslatePhysical<u32*>(kIndexBase));
     xenos::reg::VGT_DMA_SIZE dma_size{};
-    dma_size.num_words = static_cast<u32>(indices.size());
+    dma_size.num_words = static_cast<u32>(indices.size()) * 2;
     dma_size.swap_mode = xenos::Endian::kNone;
     Set(dma_size);
     (*registers_)[xenos::Register::VGT_DMA_BASE] = kIndexBase;

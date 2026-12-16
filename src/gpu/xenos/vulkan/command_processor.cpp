@@ -34,6 +34,7 @@
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/early_submission.h"
+#include "gpu/xenos/guest_index_buffer.h"
 #include "gpu/xenos/host_render_target_color.h"
 #include "gpu/xenos/occlusion_samples.h"
 #include "gpu/xenos/zpd_interlock_counter.h"
@@ -7844,9 +7845,11 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
 
   if (flags & (SPIRVShaderTranslator::kSysFlagVertexIndexLoad |
                SPIRVShaderTranslator::kSysFlagComputeOrPrimitiveVertexIndexLoad)) {
-    dirty |=
-        system_constants_.vertex_index_load_address != primitive_processing_result.guest_index_base;
-    system_constants_.vertex_index_load_address = primitive_processing_result.guest_index_base;
+    const u32 vertex_index_load_address =
+        primitive_processing_result.guest_index_base |
+        static_cast<u32>(primitive_processing_result.are_guest_index_halves_swapped);
+    dirty |= system_constants_.vertex_index_load_address != vertex_index_load_address;
+    system_constants_.vertex_index_load_address = vertex_index_load_address;
   }
 
   u32 vertex_index_reset =
@@ -7858,12 +7861,8 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   dirty |= system_constants_.compute_memexport_vertex_count != compute_memexport_vertex_count;
   system_constants_.compute_memexport_vertex_count = compute_memexport_vertex_count;
 
-  xenos::Endian guest_index_endian = vgt_dma_size.swap_mode;
-  if (vgt_draw_initiator.index_size == xenos::IndexFormat::kInt16 &&
-      guest_index_endian != xenos::Endian::kNone && guest_index_endian != xenos::Endian::k8in16) {
-    guest_index_endian =
-        guest_index_endian == xenos::Endian::k8in32 ? xenos::Endian::k8in16 : xenos::Endian::kNone;
-  }
+  const xenos::Endian guest_index_endian =
+      GetSingleIndexEndian(vgt_draw_initiator.index_size, vgt_dma_size.swap_mode);
   xenos::Endian index_endian =
       (flags & SPIRVShaderTranslator::kSysFlagComputeOrPrimitiveVertexIndexLoad)
           ? guest_index_endian
