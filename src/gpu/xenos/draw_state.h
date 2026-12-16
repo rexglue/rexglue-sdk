@@ -1526,4 +1526,14 @@ REX_GPU_XENOS_API bool GetResolveInfo(const XenosSettings& settings,
                                       bool fixed_rgba16_truncated_to_minus_1_to_1,
                                       ResolveRequest& info_out);
 
+/**
+ * Copies the float constants of a shader in the bitmap to its constant buffer, tightly packed, with
+ * what reads out of the range of the file give after a whole file.
+ *
+ * @param destination Space for Shader::ConstantRegisterMap::float_count constants.
+ */
+REX_GPU_XENOS_API void CopyFloatConstants(const xenos::RegisterFile& regs,
+                                          xenos::ShaderType shader_type,
+                                          const u64 (&float_bitmap)[4], void* destination);
+
 }  // namespace rex::gpu::draw_state

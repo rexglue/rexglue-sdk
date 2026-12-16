@@ -3976,6 +3976,7 @@ spv::Id SPIRVShaderTranslator::GetStorageAddressingIndex(
       GetCurrentShader().GetConstantRegisterMap();
   StartNewBlockIfTerminated();
   spv::Id base_pointer = spv::NoResult;
+  spv::Id base = spv::NoResult;
   switch (addressing_mode) {
     case InstructionStorageAddressingMode::kAbsolute: {
       u32 static_storage_index = storage_index;
@@ -3990,6 +3991,7 @@ spv::Id SPIRVShaderTranslator::GetStorageAddressingIndex(
     }
     case InstructionStorageAddressingMode::kAddressRegisterRelative:
       base_pointer = var_main_address_register_;
+      base = previous_address_register_;
       break;
     case InstructionStorageAddressingMode::kLoopRelative:
       id_vector_inner_temp_.clear();
@@ -4000,7 +4002,8 @@ spv::Id SPIRVShaderTranslator::GetStorageAddressingIndex(
   }
   REX_ASSERT(!is_float_constant || constant_register_map.float_dynamic_addressing);
   REX_ASSERT(base_pointer != spv::NoResult);
-  spv::Id index = builder_->createLoad(base_pointer, spv::NoPrecision);
+  spv::Id index =
+      base != spv::NoResult ? base : builder_->createLoad(base_pointer, spv::NoPrecision);
   if (storage_index) {
     index = builder_->createBinOp(spv::OpIAdd, type_int, index,
                                   builder_->makeIntConstant(static_cast<int>(storage_index)));
@@ -4015,18 +4018,19 @@ spv::Id SPIRVShaderTranslator::LoadOperandStorage(const InstructionOperand& oper
   StartNewBlockIfTerminated();
   spv::Id index_in_range = spv::NoResult;
   if (operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
-    u32 index_count;
     if (operand.storage_source == InstructionStorageSource::kRegister) {
       index = builder_->createBinOp(spv::OpBitwiseAnd, type_int, index,
                                     builder_->makeIntConstant(xenos::kMaxShaderTempRegisters - 1));
-      index_count = GetRegisterCount();
+      index_in_range = builder_->createBinOp(
+          spv::OpULessThan, type_bool, builder_->createUnaryOp(spv::OpBitcast, type_uint, index),
+          builder_->makeUintConstant(GetRegisterCount()));
+      index = builder_->createTriOp(spv::OpSelect, type_int, index_in_range, index, const_int_0_);
     } else {
-      index_count = GetCurrentShader().GetConstantRegisterMap().float_count;
+      index = builder_->CreateBinBuiltinCall(
+          type_uint, ext_inst_glsl_std_450_, GLSLstd450UMin,
+          builder_->createUnaryOp(spv::OpBitcast, type_uint, index),
+          builder_->makeUintConstant(Shader::ConstantRegisterMap::kOutOfRangeFloatConstant));
     }
-    index_in_range = builder_->createBinOp(
-        spv::OpULessThan, type_bool, builder_->createUnaryOp(spv::OpBitcast, type_uint, index),
-        builder_->makeUintConstant(index_count));
-    index = builder_->createTriOp(spv::OpSelect, type_int, index_in_range, index, const_int_0_);
   }
   spv::Id vec4_pointer = spv::NoResult;
   switch (operand.storage_source) {

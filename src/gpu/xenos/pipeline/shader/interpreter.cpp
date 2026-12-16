@@ -239,16 +239,15 @@ const std::array<f32, 4> ShaderInterpreter::GetFloatConstant(u32 address, bool i
   if (is_relative) {
     index += relative_address_is_a0 ? state_.address_register : state_.GetLoopAddress();
   }
-  if (index < 0) {
-    return std::array<f32, 4>();
-  }
   auto base_and_size_minus_1 = register_file_.Get<xenos::reg::SQ_VS_CONST>(
       shader_type_ == xenos::ShaderType::kVertex ? xenos::Register::SQ_VS_CONST
                                                  : xenos::Register::SQ_PS_CONST);
   if (static_cast<u32>(index) > base_and_size_minus_1.size) {
-    return std::array<f32, 4>();
+    // The console reads the first constant of the whole file, of the vertex shader.
+    index = 0;
+  } else {
+    index += base_and_size_minus_1.base;
   }
-  index += base_and_size_minus_1.base;
   if (index >= 512) {
     return std::array<f32, 4>();
   }
@@ -345,6 +344,7 @@ f32 ShaderInterpreter::AluScalarEstimate(alu::ScalarEstimateOp op, f32 value) co
 
 void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr) {
   f32 vector_result[4] = {};
+  i32 address_register = state_.address_register;
   xenos::ucode::AluVectorOpcode vector_opcode = instr.GetVectorOpcode();
   const xenos::ucode::AluVectorOpcodeTraits& vector_opcode_info =
       xenos::ucode::GetAluVectorOpcodeTraits(vector_opcode);
@@ -618,8 +618,8 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
         vector_result[3] = vector_operands[1][3];
       } break;
       case xenos::ucode::AluVectorOpcode::kMaxA: {
-        state_.address_register = static_cast<i32>(
-            std::floor(rex::clamp_float(vector_operands[0][3], -256.0f, 255.0f) + 0.5f));
+        address_register = static_cast<i32>(
+            std::floor(rex::clamp_float(vector_operands[0][3], -256.0f, 256.0f) + 0.5f));
         for (u32 i = 0; i < 4; ++i) {
           vector_result[i] = std::isgreaterequal(vector_operands[0][i], vector_operands[1][i])
                                  ? vector_operands[0][i]
@@ -687,6 +687,8 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
     default:
       break;
   }
+  // The scalar operands are read with the a0 from before the instruction.
+  state_.address_register = address_register;
   if (scalar_operand_component_count) {
     u32 scalar_src_absolute_mask = ~(static_cast<u32>(scalar_src_absolute) << 31);
     u32 scalar_src_negate_bit = static_cast<u32>(instr.IsSrcNegated(3)) << 31;
@@ -813,14 +815,14 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
     } break;
     case xenos::ucode::AluScalarOpcode::kMaxAs: {
       state_.address_register = static_cast<i32>(
-          std::floor(rex::clamp_float(scalar_operands[0], -256.0f, 255.0f) + 0.5f));
+          std::floor(rex::clamp_float(scalar_operands[0], -256.0f, 256.0f) + 0.5f));
       state_.previous_scalar = std::isgreaterequal(scalar_operands[0], scalar_operands[1])
                                    ? scalar_operands[0]
                                    : scalar_operands[1];
     } break;
     case xenos::ucode::AluScalarOpcode::kMaxAsf: {
       state_.address_register =
-          static_cast<i32>(std::floor(rex::clamp_float(scalar_operands[0], -256.0f, 255.0f)));
+          static_cast<i32>(std::floor(rex::clamp_float(scalar_operands[0], -256.0f, 256.0f)));
       state_.previous_scalar = std::isgreaterequal(scalar_operands[0], scalar_operands[1])
                                    ? scalar_operands[0]
                                    : scalar_operands[1];

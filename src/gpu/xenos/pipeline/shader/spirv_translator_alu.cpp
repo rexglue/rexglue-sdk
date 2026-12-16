@@ -125,6 +125,11 @@ void SPIRVShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& in
 
   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
 
+  if (instr.ScalarNeedsPreviousAddressRegister()) {
+    StartNewBlockIfTerminated();
+    previous_address_register_ = builder_->createLoad(var_main_address_register_, spv::NoPrecision);
+  }
+
   const u32 instruction_address = GetCurrentInstructionAddress();
   bool predicate_written_vector = false;
   alu_result_rounding_sensitive_ =
@@ -147,6 +152,7 @@ void SPIRVShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& in
       scalar_result = builder_->createLoad(var_main_previous_scalar_, spv::NoPrecision);
     }
   }
+  previous_address_register_ = spv::NoResult;
 
   StoreResult(instr.vector_and_constant_result, vector_result, CanStoreMemExportAddress(instr));
   StoreResult(instr.scalar_result, scalar_result, CanStoreScalarMemExportAddress());
@@ -340,7 +346,7 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
                                                      builder_->CreateNoContractionBinOp(
                                                          spv::OpFAdd, type_float, maxa_operand_0_w,
                                                          builder_->makeFloatConstant(0.5f))),
-                    builder_->makeFloatConstant(-256.0f), builder_->makeFloatConstant(255.0f))),
+                    builder_->makeFloatConstant(-256.0f), builder_->makeFloatConstant(256.0f))),
             var_main_address_register_);
       }
       if (!used_result_components) {
@@ -963,7 +969,7 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
                     type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp,
                     builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
                                                      GLSLstd450Floor, maxa_address),
-                    builder_->makeFloatConstant(-256.0f), builder_->makeFloatConstant(255.0f))),
+                    builder_->makeFloatConstant(-256.0f), builder_->makeFloatConstant(256.0f))),
             var_main_address_register_);
       }
       if (a == b) {

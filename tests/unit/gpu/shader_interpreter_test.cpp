@@ -57,6 +57,32 @@ f32 RunMulConstTemp(bool abs_constants) {
   return interpreter.GetTempRegisters()[4];
 }
 
+f32 RunRelativeConstant(rex::xenos::ShaderType shader_type, f32 address, u32 constant) {
+  std::array<u32, 9> ucode{};
+  ucode[0] = 1 | (2 << 12);
+  ucode[1] = kExecEnd << 12;
+  // maxa r0, r0, then max r1, c[a0 + constant], c[a0 + constant].
+  ucode[5] =
+      (std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMaxA) << 24) | (u32{0b111} << 29);
+  ucode[6] = 1 | (0b1111 << 16);
+  ucode[7] = u32{0b111} << 29;
+  ucode[8] = (constant << 8) | (constant << 16) |
+             (std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMax) << 24);
+  auto registers = std::make_unique<rex::xenos::RegisterFile>();
+  (*registers)[rex::xenos::Register::SQ_VS_CONST] = 0x000FF000;
+  (*registers)[rex::xenos::Register::SQ_PS_CONST] = 0x000FF100;
+  for (u32 i = 0; i < 512; ++i) {
+    (*registers)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_000_X) + i * 4] =
+        std::bit_cast<u32>(static_cast<f32>(i));
+  }
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  rex::gpu::ShaderInterpreter interpreter(*registers, title);
+  std::fill_n(interpreter.GetTempRegisters(), 4, address);
+  interpreter.SetShader(shader_type, ucode.data());
+  interpreter.Execute();
+  return interpreter.GetTempRegisters()[4];
+}
+
 /** Runs one scalar operation on r0.w, its result written to r1.x. */
 f32 RunScalarOnTemp(rex::xenos::ucode::AluScalarOpcode opcode, f32 operand) {
   std::array<u32, 6> ucode{};
@@ -292,6 +318,56 @@ REX_TEST_CASE(
     "A scalar constant and temp operation keeps the operand signs without the absolute flag",
     "[gpu][shader][interpreter]") {
   CHECK(RunMulConstTemp(false) == -6.0f);
+}
+
+REX_TEST_CASE("A scalar operation beside maxa reads its constant with the previous a0",
+              "[gpu][shader][interpreter]") {
+  std::array<u32, 9> ucode{};
+  ucode[0] = 1 | (2 << 12);
+  ucode[1] = kExecEnd << 12;
+  // maxa r0, r0 + nop, then maxa r1, r1 + maxs r2.x, c[a0 + 8].xx, with the scalar's a0 from r0.w.
+  constexpr u32 kMaxAOfTemps =
+      (std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMaxA) << 24) | (u32{0b11} << 30);
+  constexpr u32 kMaxs = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kMaxs);
+  constexpr u32 kRetainPrev = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kRetainPrev);
+  ucode[3] = kRetainPrev << 26;
+  ucode[5] = kMaxAOfTemps;
+  ucode[6] = (2 << 8) | (0b0001 << 20) | (kMaxs << 26);
+  ucode[7] = 0b01 | (u32{0b101} << 29);
+  ucode[8] = kMaxAOfTemps | (1 << 16) | (1 << 8) | 8;
+  auto registers = std::make_unique<rex::xenos::RegisterFile>();
+  (*registers)[rex::xenos::Register::SQ_VS_CONST] = 0x000FF000;
+  for (u32 i = 0; i < 1024; ++i) {
+    (*registers)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_000_X) + i] =
+        // NOLINTNEXTLINE(bugprone-integer-division): a constant has 4 components
+        std::bit_cast<u32>(static_cast<f32>(i / 4));
+  }
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  rex::gpu::ShaderInterpreter interpreter(*registers, title);
+  std::fill_n(interpreter.GetTempRegisters(), 4, 5.0f);
+  std::fill_n(interpreter.GetTempRegisters() + 4, 4, 40.0f);
+  interpreter.SetShader(rex::xenos::ShaderType::kVertex, ucode.data());
+  interpreter.Execute();
+  CHECK(interpreter.GetTempRegisters()[8] == 13.0f);
+}
+
+REX_TEST_CASE("Relative constants out of the range read constant 0 of the vertex shader",
+              "[gpu][shader][interpreter]") {
+  for (const auto shader_type : {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
+    const u32 base = shader_type == rex::xenos::ShaderType::kVertex ? 0 : 256;
+    CHECK(RunRelativeConstant(shader_type, 0.0f, 0) == static_cast<f32>(base));
+    CHECK(RunRelativeConstant(shader_type, 200.0f, 55) == static_cast<f32>(base + 255));
+    CHECK(RunRelativeConstant(shader_type, -20.0f, 25) == static_cast<f32>(base + 5));
+    for (const auto& [address, constant] : {std::pair{-1.0f, 0u},
+                                            {200.0f, 56u},
+                                            {255.0f, 1u},
+                                            {256.0f, 0u},
+                                            {1000.0f, 0u},
+                                            {-1000.0f, 255u}}) {
+      CAPTURE(address, constant);
+      CHECK(RunRelativeConstant(shader_type, address, constant) == 0.0f);
+    }
+  }
 }
 
 REX_TEST_CASE("Transcendental results are rounded to 21 mantissa bits, halfway away from zero",

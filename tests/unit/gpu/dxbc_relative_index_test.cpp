@@ -170,9 +170,12 @@ bool Writes(const Operand& destination, DXBCTempComponent target) {
 struct RelativeAccesses {
   u32 loads = 0;
   u32 stores = 0;
-  /** Accesses whose index is not a movc bounded by the ult before it, or has an offset. */
+  /**
+   * Accesses whose index has an offset or isn't bounded, for a register by a movc on the ult before
+   * it, for a float constant by a umin with the entry after the 256 constants.
+   */
   u32 unbounded = 0;
-  /** Loads whose value is not selected by the in range bit right after the load. */
+  /** Register loads whose value is not selected by the in range bit right after the load. */
   u32 unselected_loads = 0;
   /** The out of range index of every store. */
   std::vector<u32> store_sinks;
@@ -201,6 +204,15 @@ RelativeAccesses FindRelativeAccesses(const rex::test::DXBCShaderStats& stats) {
       }
       const bool is_store = o == 0;
       ++(is_store ? accesses.stores : accesses.loads);
+      if (operand.type == std::to_underlying(dxbc::OperandType::kConstantBuffer)) {
+        const std::vector<Operand> bound =
+            i ? ParseOperands(rex::test::InstructionDwords(stats, i - 1)) : std::vector<Operand>();
+        accesses.unbounded += operand.relative_offset || bound.size() != 3 ||
+                              !Is(stats.sequence[i - 1], dxbc::Opcode::kUMin) ||
+                              !Writes(bound[0], *operand.relative) || !bound[2].scalar_immediate ||
+                              bound[2].immediate != 256;
+        continue;
+      }
       // The index must be a movc on the in range bit from the ult right before it.
       bool bounded = false;
       std::optional<u32> sink;

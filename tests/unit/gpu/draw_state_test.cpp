@@ -1602,3 +1602,40 @@ REX_TEST_CASE("Resolves skip the half pixel offset fill when draws cover whole g
     CHECK(covered.color_edram_info.fill_half_pixel_offset == 0u);
   }
 }
+
+REX_TEST_CASE("Float constants are packed, and a whole file is followed by the first constant",
+              "[gpu][draw_state]") {
+  auto regs = std::make_unique<RegisterFile>();
+  for (u32 i = 0; i < 2048; ++i) {
+    (*regs)[std::to_underlying(Register::SHADER_CONSTANT_000_X) + i] = i;
+  }
+  using Map = rex::gpu::Shader::ConstantRegisterMap;
+  for (const auto shader_type : {rex::xenos::ShaderType::kVertex, rex::xenos::ShaderType::kPixel}) {
+    const u32 base = shader_type == rex::xenos::ShaderType::kVertex ? 0 : 1024;
+    std::array<u32, size_t{258} * 4> constants{};
+    constexpr u64 kSome[4] = {UINT64_C(1) << 63 | 2, 0, 1, UINT64_C(1) << 63};
+    CHECK_FALSE(Map::HasOutOfRangeFloatConstant(kSome));
+    rex::gpu::draw_state::CopyFloatConstants(*regs, shader_type, kSome, constants.data());
+    u32 position = 0;
+    for (const u32 index : {1u, 63u, 128u, 255u}) {
+      for (u32 i = 0; i < 4; ++i) {
+        CHECK(constants[position++] == base + index * 4 + i);
+      }
+    }
+    CHECK(constants[position] == 0);
+
+    constexpr u64 kAll[4] = {UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX};
+    CHECK(Map::HasOutOfRangeFloatConstant(kAll));
+    constants.fill(UINT32_MAX);
+    rex::gpu::draw_state::CopyFloatConstants(*regs, shader_type, kAll, constants.data());
+    u32 mismatches = 0;
+    for (u32 i = 0; i < 1024; ++i) {
+      mismatches += constants[i] != base + i;
+    }
+    CHECK(mismatches == 0);
+    for (u32 i = 0; i < 4; ++i) {
+      CHECK(constants[Map::kOutOfRangeFloatConstant * 4 + i] == i);
+      CHECK(constants[257 * 4 + i] == UINT32_MAX);
+    }
+  }
+}

@@ -2040,6 +2040,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   /** int count of the calls in progress, up to 4, created with the return addresses. */
   spv::Id var_main_call_depth_;
   spv::Id var_main_address_register_;
+  /** The a0 from before the current instruction if its scalar operation needs it, or NoResult. */
+  spv::Id previous_address_register_ = spv::NoResult;
   spv::Id var_main_previous_scalar_;
   /** int, `base + index * stride` in dwords from the last vfetch_full, needed by vfetch_mini. */
   spv::Id var_main_vfetch_address_;

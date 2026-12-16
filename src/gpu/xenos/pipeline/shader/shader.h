@@ -488,6 +488,12 @@ struct REX_GPU_XENOS_API ParsedALUInstruction {
   /** Reports whether the instruction has no effect, for translation and not disassembly. */
   bool IsNop() const;
 
+  /**
+   * Reports whether the scalar operation reads a constant relative to a0 beside a vector operation
+   * that writes a0. Both use the a0 from before the instruction.
+   */
+  bool ScalarNeedsPreviousAddressRegister() const;
+
   /** Returns the stream float constant index if this is a normal eA write, otherwise UINT32_MAX. */
   u32 GetMemExportStreamConstant() const;
 
@@ -642,10 +648,22 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
     /** Each bit is a storage index in [0-95]. */
     u32 vertex_fetch_bitmap[96 / 32];
 
+    /**
+     * Number of float constants in the buffer bound to the shader. With all 256 bound, constant 0
+     * of the vertex shader follows them at kOutOfRangeFloatConstant.
+     */
     u32 float_count;
 
     /** When set, float_bitmap is all 1 and tight packing must not be done. */
     bool float_dynamic_addressing;
+
+    /** Index that relative float constant reads out of the range of the file end up at. */
+    static constexpr u32 kOutOfRangeFloatConstant = 256;
+
+    /** Returns whether the bitmap has all constants, so constant 0 of the vertex shader follows. */
+    static constexpr bool HasOutOfRangeFloatConstant(const u64 (&float_bitmap)[4]) {
+      return (float_bitmap[0] & float_bitmap[1] & float_bitmap[2] & float_bitmap[3]) == UINT64_MAX;
+    }
 
     /**
      * Returns the index of the float4 constant as if all referenced float4 constants were tightly

@@ -1994,4 +1994,29 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
   return shader;
 }
 
+void CopyFloatConstants(const xenos::RegisterFile& regs, xenos::ShaderType shader_type,
+                        const u64 (&float_bitmap)[4], void* destination) {
+  constexpr size_t kConstantSize = sizeof(f32) * 4;
+  const u32 file_start = std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X);
+  const u32 shader_start = shader_type == xenos::ShaderType::kVertex
+                               ? file_start
+                               : std::to_underlying(xenos::Register::SHADER_CONSTANT_256_X);
+  u8* constants = static_cast<u8*>(destination);
+  if (Shader::ConstantRegisterMap::HasOutOfRangeFloatConstant(float_bitmap)) {
+    std::memcpy(constants, &regs[shader_start], kConstantSize * 256);
+    std::memcpy(constants + kConstantSize * Shader::ConstantRegisterMap::kOutOfRangeFloatConstant,
+                &regs[file_start], kConstantSize);
+    return;
+  }
+  for (u32 i = 0; i < 4; ++i) {
+    u64 remaining = float_bitmap[i];
+    u32 index;
+    while (rex::bit_scan_forward(remaining, &index)) {
+      remaining &= remaining - 1;
+      std::memcpy(constants, &regs[shader_start + (i << 8) + (index << 2)], kConstantSize);
+      constants += kConstantSize;
+    }
+  }
+}
+
 }  // namespace rex::gpu::draw_state

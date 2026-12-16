@@ -1917,6 +1917,11 @@ void D3D12CommandProcessor::WriteRegister(u32 index, u32 value) {
           cbuffer_binding_float_pixel_.up_to_date = false;
         }
       } else {
+        // What reads out of the range of the pixel shader's constants give.
+        if (!float_constant_index && Shader::ConstantRegisterMap::HasOutOfRangeFloatConstant(
+                                         current_float_constant_map_pixel_)) {
+          cbuffer_binding_float_pixel_.up_to_date = false;
+        }
         if (current_float_constant_map_vertex_[float_constant_index >> 6] &
             (1ull << (float_constant_index & 63))) {
           cbuffer_binding_float_vertex_.up_to_date = false;
@@ -1978,6 +1983,10 @@ void D3D12CommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u3
           (start_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
       u32 last_float_constant =
           (end_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
+      if (!first_float_constant && Shader::ConstantRegisterMap::HasOutOfRangeFloatConstant(
+                                       current_float_constant_map_pixel_)) {
+        cbuffer_binding_float_pixel_.up_to_date = false;
+      }
       if (first_float_constant < 256) {
         u32 last_vertex_constant = std::min(last_float_constant, 255u);
         if (range_has_any_constant_usage(current_float_constant_map_vertex_, first_float_constant,
@@ -4926,18 +4935,8 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
     if (float_constants == nullptr) {
       return false;
     }
-    for (u32 i = 0; i < 4; ++i) {
-      u64 float_constant_map_entry = float_constant_map_vertex.float_bitmap[i];
-      u32 float_constant_index;
-      while (rex::bit_scan_forward(float_constant_map_entry, &float_constant_index)) {
-        float_constant_map_entry &= ~(1ull << float_constant_index);
-        std::memcpy(float_constants,
-                    &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) + (i << 8) +
-                          (float_constant_index << 2)],
-                    4 * sizeof(f32));
-        float_constants += 4 * sizeof(f32);
-      }
-    }
+    draw_state::CopyFloatConstants(regs, xenos::ShaderType::kVertex,
+                                   current_float_constant_map_vertex_, float_constants);
     cbuffer_binding_float_vertex_.up_to_date = true;
     current_graphics_root_up_to_date_ &= ~(1u << root_parameter_float_constants_vertex);
   }
@@ -4949,22 +4948,8 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
     if (float_constants == nullptr) {
       return false;
     }
-    if (pixel_shader != nullptr) {
-      const Shader::ConstantRegisterMap& float_constant_map_pixel =
-          pixel_shader->GetConstantRegisterMap();
-      for (u32 i = 0; i < 4; ++i) {
-        u64 float_constant_map_entry = float_constant_map_pixel.float_bitmap[i];
-        u32 float_constant_index;
-        while (rex::bit_scan_forward(float_constant_map_entry, &float_constant_index)) {
-          float_constant_map_entry &= ~(1ull << float_constant_index);
-          std::memcpy(float_constants,
-                      &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_256_X) + (i << 8) +
-                            (float_constant_index << 2)],
-                      4 * sizeof(f32));
-          float_constants += 4 * sizeof(f32);
-        }
-      }
-    }
+    draw_state::CopyFloatConstants(regs, xenos::ShaderType::kPixel,
+                                   current_float_constant_map_pixel_, float_constants);
     cbuffer_binding_float_pixel_.up_to_date = true;
     current_graphics_root_up_to_date_ &= ~(1u << root_parameter_float_constants_pixel);
   }
