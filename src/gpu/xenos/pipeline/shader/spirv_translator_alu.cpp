@@ -1294,6 +1294,7 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
     }
     case xenos::ucode::AluScalarOpcode::kSetpClr:
       builder_->createStore(builder_->makeBoolConstant(false), var_main_predicate_);
+      predicate_written = true;
       return builder_->makeFloatConstant(FLT_MAX);
     case xenos::ucode::AluScalarOpcode::kSetpRstr: {
       spv::Id a = GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001);
