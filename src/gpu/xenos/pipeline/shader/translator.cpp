@@ -1341,6 +1341,19 @@ void Shader::GatherTextureFetchInformation(const TextureFetchInstruction& op,
 }
 
 /**
+ * The console writes all components of a memory export element. Those that neither operation has in
+ * its write mask are of the vector result, unless an earlier instruction may have written them.
+ */
+static void CompleteMemExportDataResult(u32 em_potentially_written_before,
+                                        ParsedALUInstruction& instr) {
+  InstructionResult& result = instr.vector_and_constant_result;
+  if (result.storage_target == InstructionStorageTarget::kExportData &&
+      !((em_potentially_written_before >> result.storage_index) & 1)) {
+    result.original_write_mask = 0b1111 & ~instr.scalar_result.original_write_mask;
+  }
+}
+
+/**
  * Gathers the disassembly, operands, results and kill state of an ALU instruction.
  *
  * Used memexport stream constants are stored because the CPU code needs addresses and sizes. eA is
@@ -1354,6 +1367,7 @@ void Shader::GatherALUInstructionInformation(const AluInstruction& op, u32 exec_
                                              string::StringBuffer* ucode_disasm) {
   ParsedALUInstruction instr;
   ParseAluInstruction(op, GetType(), instr);
+  CompleteMemExportDataResult(0, instr);
   if (ucode_disasm) {
     instr.Disassemble(ucode_disasm);
   }
@@ -1810,6 +1824,7 @@ void ShaderTranslator::TranslateExecInstructions(const ParsedExecInstruction& in
       auto& op = *reinterpret_cast<const AluInstruction*>(op_ptr);
       ParsedALUInstruction alu_instr;
       ParseAluInstruction(op, GetCurrentShader().GetType(), alu_instr);
+      CompleteMemExportDataResult(em_potentially_written_before, alu_instr);
       ProcessALUInstruction(alu_instr, em_potentially_written_before);
       if (alu_instr.vector_and_constant_result.storage_target ==
               InstructionStorageTarget::kExportData &&
