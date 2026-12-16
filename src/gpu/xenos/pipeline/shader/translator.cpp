@@ -94,6 +94,14 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
     }
   }
 
+  if (!AreExecsInUcode()) {
+    is_ucode_valid_ = false;
+    cf_pair_index_bound_ = 0;
+    label_addresses_.clear();
+    is_ucode_analyzed_ = true;
+    return;
+  }
+
   if (disasm) {
     disasm->Reset();
   }
@@ -246,7 +254,7 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer, const std::
               cf_memexport_info_[successor_cf_index];
           if ((successor_memexport_info.em_potentially_written_before & em_written_by_cf_instr) ==
               em_written_by_cf_instr) {
-            break;
+            continue;
           }
           if (!is_successor_graph_head) {
             successor_memexport_info.em_potentially_written_before |= em_written_by_cf_instr;
@@ -1152,6 +1160,22 @@ u32 Shader::GetInterpolatorInputMask(xenos::reg::SQ_PROGRAM_CNTL sq_program_cntl
   return interpolator_mask;
 }
 
+bool Shader::AreExecsInUcode() const {
+  const u32 instruction_bound = static_cast<u32>(ucode_dwords_.size() / 3);
+  for (u32 i = 0; i < cf_pair_index_bound_; ++i) {
+    ControlFlowInstruction cf_ab[2];
+    UnpackControlFlowInstructions(ucode_dwords_.data() + size_t{i} * 3, cf_ab);
+    for (const ControlFlowInstruction& cf : cf_ab) {
+      // All execs have the address and the count in the same bits.
+      if (IsControlFlowOpcodeExec(cf.GetOpcode()) &&
+          cf.exec.GetAddress() + cf.exec.GetCount() > instruction_bound) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
                                    xenos::ucode::VertexFetchInstruction& previous_vfetch_full,
                                    u32& unique_texture_bindings,
@@ -1496,6 +1520,14 @@ bool ShaderTranslator::TranslateAnalyzedShader(Shader::Translation& translation)
   translation_ = &translation;
 
   Reset();
+
+  if (!shader.IsUcodeValid()) {
+    EmitTranslationError("The ucode has execs past its end");
+    translation.errors_ = std::move(errors_);
+    translation.translated_binary_.clear();
+    translation.is_valid_ = false;
+    return false;
+  }
 
   register_count_ = shader.GetRegisterStaticAddressBound();
   if (shader.HasRegisterDynamicAddressing()) {

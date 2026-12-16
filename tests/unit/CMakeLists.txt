@@ -459,6 +459,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/buffer_range_readback_test.cpp
             gpu/alu_precision_dxbc_test.cpp
             gpu/float16_extended_range_dxbc_test.cpp
+            gpu/corrupt_ucode_test.cpp
             gpu/dxbc_translator_test.cpp
             gpu/edram_dump_shader_dxbc_test.cpp
             gpu/dxbc_pwl_gamma_test.cpp
