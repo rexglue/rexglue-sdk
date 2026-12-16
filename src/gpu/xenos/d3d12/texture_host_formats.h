@@ -304,10 +304,10 @@ inline constexpr D3D12TextureHostFormat kHostFormats[64] = {
     {DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8_UNORM, kLoadShaderIndexCTX1, DXGI_FORMAT_UNKNOWN,
      kLoadShaderIndexUnknown, false, DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown,
      xenos::REXGPU_SWIZZLE_RGGG},
-    // k_DXT3A_AS_1_1_1_1
+    // k_DXT3A_AS_1_1_1_1, red is in bit 0 and the load shader puts it in alpha.
     {DXGI_FORMAT_B4G4R4A4_UNORM, DXGI_FORMAT_B4G4R4A4_UNORM, kLoadShaderIndexDXT3AAs1111ToBGRA4,
      DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, false, DXGI_FORMAT_UNKNOWN,
-     kLoadShaderIndexUnknown, xenos::REXGPU_SWIZZLE_RGBA},
+     kLoadShaderIndexUnknown, REXGPU_SWIZZLE(A, B, G, R)},
     // k_8_8_8_8_GAMMA_EDRAM
     {DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown, DXGI_FORMAT_UNKNOWN,
      kLoadShaderIndexUnknown, false, DXGI_FORMAT_UNKNOWN, kLoadShaderIndexUnknown,
