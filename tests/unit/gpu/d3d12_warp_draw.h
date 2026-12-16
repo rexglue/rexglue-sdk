@@ -63,6 +63,9 @@ struct WARPDraw {
   rex::u8 texture_swizzled_signs = 0;
   /** SystemConstants::color_unorm_max of the target. */
   rex::u32 color_unorm_max = 0;
+  /** SystemConstants::color_exp_bias and color_alpha_exp_bias of the target. */
+  rex::f32 color_exp_bias = 1.0f;
+  rex::f32 color_alpha_exp_bias = 1.0f;
   /** VGT_INDX_OFFSET for a translated vertex shader. */
   rex::u32 vertex_index_offset = 0;
   /** User clip plane 0 for one. */
@@ -213,6 +216,7 @@ class WARPDevice {
    * @param width At most 16.
    * @param vertex_shader Of a triangle covering the target, if the pixel shader has interpolators.
    * @param edram For a translation with ROV, drawing 1 by 1 pixels unless it is shared.
+   * @param blend Of a translation without ROV, with the target cleared to -12345.
    * @return oC0 of the pixels of every draw, by draw, then Y, then X.
    */
   std::vector<std::vector<Float4>> Run(std::span<const rex::u8> pixel_shader,
@@ -220,7 +224,8 @@ class WARPDevice {
                                        std::span<const WARPDraw> draws, rex::u32 width,
                                        rex::u32 height, const WARPTexture* texture = nullptr,
                                        std::span<const rex::u8> vertex_shader = {},
-                                       WARPEDRAM* edram = nullptr) {
+                                       WARPEDRAM* edram = nullptr,
+                                       const D3D12_RENDER_TARGET_BLEND_DESC* blend = nullptr) {
     using SystemConstants = rex::gpu::DXBCShaderTranslator::SystemConstants;
     using rex::u32;
     REQUIRE(width <= 16);
@@ -229,7 +234,7 @@ class WARPDevice {
     REQUIRE((!edram || edram->queries.empty() || edram->queries.size() == draws.size()));
 
     ComPtr<ID3D12PipelineState> pipeline =
-        CreatePipeline(pixel_shader, vertex_shader, edram ? edram->host_samples : 0);
+        CreatePipeline(pixel_shader, vertex_shader, edram ? edram->host_samples : 0, blend);
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     REQUIRE(SUCCEEDED(
@@ -277,6 +282,8 @@ class WARPDevice {
       std::ranges::fill(system.texture_swizzled_signs,
                         u32{draws[i].texture_swizzled_signs} * 0x01010101);
       system.color_unorm_max[0] = draws[i].color_unorm_max;
+      system.color_exp_bias[0] = draws[i].color_exp_bias;
+      system.color_alpha_exp_bias[0] = draws[i].color_alpha_exp_bias;
       system.vertex_index_offset = draws[i].vertex_index_offset;
       std::ranges::copy(draws[i].param_gen_window_offset, system.param_gen_window_offset);
       std::ranges::copy(draws[i].user_clip_plane, system.user_clip_planes[0]);
@@ -827,7 +834,8 @@ class WARPDevice {
   /** With rov_samples, for ROV with that many coverage samples. */
   ComPtr<ID3D12PipelineState> CreatePipeline(std::span<const rex::u8> pixel_shader,
                                              std::span<const rex::u8> vertex_shader,
-                                             rex::u32 rov_samples) {
+                                             rex::u32 rov_samples,
+                                             const D3D12_RENDER_TARGET_BLEND_DESC* blend) {
 #include "gpu/xenos/shaders/bytecode/d3d12_5_1/fullscreen_cw_vs.h"
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
     desc.pRootSignature = root_signature_.Get();
@@ -836,6 +844,9 @@ class WARPDevice {
       desc.VS = {vertex_shader.data(), vertex_shader.size()};
     }
     desc.PS = {pixel_shader.data(), pixel_shader.size()};
+    if (blend) {
+      desc.BlendState.RenderTarget[0] = *blend;
+    }
     desc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     desc.SampleMask = UINT_MAX;
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;

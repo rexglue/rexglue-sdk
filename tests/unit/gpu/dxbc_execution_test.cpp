@@ -11,6 +11,8 @@
 
 #include "rex_test.h"
 
+#include <catch2/catch_approx.hpp>
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -1577,6 +1579,58 @@ REX_TEST_CASE("DXBC ROV keeps 16-bit fixed colors with 10 fraction bits like the
                               : std::clamp(source, fixed16::kMin, fixed16::kS5Point10Max);
       CHECK(static_cast<u16>(edram.dwords[i] >> (16 * j)) ==
             fixed16::PackS5Point10(i & 1 ? clamped + fixed16::UnpackS5Point10(dest) : clamped));
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC host render targets remap the 16-bit fixed color and alpha separately",
+              "[gpu][shader][fixed16_remap_per_channel][dual_source_blend][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  namespace fixed16 = rex::gpu::fixed16;
+  for (const bool s5_10 : {false, true}) {
+    const f32 remap = fixed16::GetHostRemap(s5_10);
+    WARPDraw draw;
+    draw.constants[0] = {8.0f, -4.0f, 31.0f, 0.25f};
+    draw.color_exp_bias = 2.0f * remap;
+    draw.color_alpha_exp_bias = 2.0f;
+    for (const bool per_channel : {false, true}) {
+      rex::gpu::DXBCOptions options;
+      options.fixed16_s5_10 = s5_10;
+      options.fixed16_remap_per_channel = per_channel;
+      XenosOwner settings;
+      rex::test::PreparedDXBC prepared(
+          corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}),
+          rex::xenos::ShaderType::kPixel, false, settings,
+          rex::gpu::GraphicsProvider::GPUVendorID::kNvidia,
+          [](rex::gpu::DXBCShaderTranslator::Modification& modification) {
+            modification.pixel.interpolator_mask = 0;
+            modification.pixel_rtv.rt0_dual_source_blend = 1;
+          },
+          1, options);
+      REQUIRE(prepared.Translate());
+      REQUIRE(prepared.IsValid());
+      // The source, and the source multiplied by the one the factors read.
+      D3D12_RENDER_TARGET_BLEND_DESC blend = {};
+      blend.BlendEnable = TRUE;
+      blend.SrcBlend = D3D12_BLEND_ONE;
+      blend.DestBlend = D3D12_BLEND_ZERO;
+      blend.BlendOp = D3D12_BLEND_OP_ADD;
+      blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+      blend.DestBlendAlpha = D3D12_BLEND_ZERO;
+      blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+      const Float4 source = device.Run(prepared.Bytes(), prepared.Shader(), {{draw}}, 1, 1, nullptr,
+                                       {}, nullptr, &blend)[0][0];
+      blend.SrcBlend = D3D12_BLEND_SRC1_COLOR;
+      blend.SrcBlendAlpha = D3D12_BLEND_SRC1_ALPHA;
+      const Float4 product = device.Run(prepared.Bytes(), prepared.Shader(), {{draw}}, 1, 1,
+                                        nullptr, {}, nullptr, &blend)[0][0];
+      for (u32 i = 0; i < 4; ++i) {
+        CAPTURE(s5_10, per_channel, i);
+        const f32 guest = draw.constants[0][i] * 2.0f;
+        const f32 scaled = i == 3 && per_channel ? guest : guest * remap;
+        CHECK(source[i] == Catch::Approx(scaled));
+        CHECK(product[i] == Catch::Approx(scaled * guest));
+      }
     }
   }
 }

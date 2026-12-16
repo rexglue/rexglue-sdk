@@ -115,12 +115,6 @@ class VulkanSettings : public SettingOwner {
               "float16 bits through a 16-bit unorm view, converted as on fsi, instead of with the "
               "host's float16 conversion, when the device supports the views",
               kRequiresRestart);
-  REX_SETTING(bool, fixed16_remap_per_channel, false,
-              "Remap the color and the alpha of 16-bit fixed framebuffer objects into -1 to 1 "
-              "separately: an alpha the target doesn't store or the draw doesn't write, and a "
-              "color or alpha whose source blend factor reads the destination, keep the guest "
-              "scale",
-              kRequiresRestart);
   REX_SETTING(bool, fragment_barycentric, false,
               "Interpolate pixel shader inputs from their vertex values with "
               "VK_KHR_fragment_shader_barycentric when the device supports it, so inputs equal "

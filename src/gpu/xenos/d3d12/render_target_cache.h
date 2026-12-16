@@ -105,6 +105,11 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
    * gpu/xenos/pipeline/render_target/fixed16_edram.h.
    */
   bool IsFixed16S5Point10() const;
+  /**
+   * Whether 16-bit fixed host render targets remap the color and the alpha separately, as
+   * draw_state::GetFixed16RemappedOutputs says.
+   */
+  bool IsFixed16RemapPerChannel() const;
 
   bool IsDepthFloat24Rounded() const { return depth_float24_round_; }
   bool IsDepthFloat24ConvertedInPixelShader() const {

@@ -666,7 +666,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
         color_rgba16_unorm_supported;
 
     fixed16_remap_per_channel_ =
-        command_processor_.GetVulkanSettings().fixed16_remap_per_channel.Get();
+        command_processor_.GetXenosSettings().fixed16_remap_per_channel.Get();
 
     depth_float24_round_ = command_processor_.GetXenosSettings().depth_float24_round.Get();
     depth_float24_convert_in_pixel_shader_ =

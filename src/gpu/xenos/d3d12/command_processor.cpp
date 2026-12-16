@@ -4615,13 +4615,30 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
     i32 color_exp_bias = color_info.color_exp_bias;
     f32 color_exp_bias_scale =
         std::bit_cast<f32>(static_cast<i32>(0x3F800000 + (color_exp_bias << 23)));
+    f32 color_alpha_exp_bias_scale = color_exp_bias_scale;
     if ((color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16 ||
          color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16) &&
         render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
         !render_target_cache_->IsFixed16TruncatedToMinus1To1()) {
       // Remap from -32...32 to -1...1, losing blending correctness but keeping the range.
-      color_exp_bias_scale *= fixed16::GetHostRemap(render_target_cache_->IsFixed16S5Point10());
+      const f32 remap = fixed16::GetHostRemap(render_target_cache_->IsFixed16S5Point10());
+      draw_state::Fixed16RemappedOutputs remapped;
+      if (render_target_cache_->IsFixed16RemapPerChannel()) {
+        remapped = draw_state::GetFixed16RemappedOutputs(
+            regs.Get<xenos::reg::RB_BLENDCONTROL>(
+                xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]),
+            color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16,
+            (normalized_color_mask >> (4 * i + 3)) & 1);
+      }
+      if (remapped.color) {
+        color_exp_bias_scale *= remap;
+      }
+      if (remapped.alpha) {
+        color_alpha_exp_bias_scale *= remap;
+      }
     }
+    dirty |= system_constants_.color_alpha_exp_bias[i] != color_alpha_exp_bias_scale;
+    system_constants_.color_alpha_exp_bias[i] = color_alpha_exp_bias_scale;
     dirty |= system_constants_.color_exp_bias[i] != color_exp_bias_scale;
     system_constants_.color_exp_bias[i] = color_exp_bias_scale;
     const u32 color_unorm_max =

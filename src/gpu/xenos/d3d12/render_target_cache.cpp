@@ -4775,6 +4775,11 @@ bool D3D12RenderTargetCache::IsFixed16S5Point10() const {
   return command_processor_.GetXenosSettings().fixed16_render_target_s5_10.Get();
 }
 
+bool D3D12RenderTargetCache::IsFixed16RemapPerChannel() const {
+  return GetPath() == Path::kHostRenderTargets &&
+         command_processor_.GetXenosSettings().fixed16_remap_per_channel.Get();
+}
+
 bool D3D12RenderTargetCache::IsFixed16TruncatedToMinus1To1() const {
   return GetPath() == Path::kHostRenderTargets &&
          !command_processor_.GetXenosSettings().snorm16_render_target_full_range.Get();

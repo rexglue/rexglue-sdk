@@ -80,6 +80,11 @@ struct DXBCOptions {
    * 10 fraction bits, and host render targets undo that remap for the blend inputs.
    */
   bool fixed16_s5_10 = false;
+  /**
+   * XenosSettings::fixed16_remap_per_channel: the alpha of host render targets takes
+   * SystemConstants::color_alpha_exp_bias, so 16-bit fixed ones can remap it apart from the color.
+   */
+  bool fixed16_remap_per_channel = false;
   /** XenosSettings::zpd_interlock_counter, with ROV. */
   bool interlock_zpd_counter = false;
   /** RenderTargetCache::IsWindowOffsetInEDRAMBase. */
@@ -530,6 +535,12 @@ class DXBCShaderTranslator : public ShaderTranslator {
     alignas(16) u32 color_unorm_max[4];
 
     /**
+     * Host render targets with DXBCOptions::fixed16_remap_per_channel, color_exp_bias of the alpha,
+     * which a 16-bit fixed render target may take without the remap.
+     */
+    f32 color_alpha_exp_bias[4];
+
+    /**
      * PA_SC_WINDOW_OFFSET added to the PsParamGen position, with the window offset in the EDRAM
      * bases, 0 with it in the viewport. Only shaders with DXBCOptions::window_offset_in_edram_base
      * or using the occlusion counter declare the constants from here.
@@ -602,6 +613,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
       kTexturesScissorSized,
 
       kColorUnormMax,
+
+      kColorAlphaExpBias,
 
       kParamGenWindowOffset,
 

@@ -1308,10 +1308,28 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
       continue;
     }
     u32 system_temp_color = system_temps_color_[i];
-    a_.OpMul(dxbc::Dest::R(system_temp_color), dxbc::Src::R(system_temp_color),
-             LoadSystemConstant(SystemConstants::Index::kColorExpBias,
-                                offsetof(SystemConstants, color_exp_bias) + sizeof(f32) * i,
-                                dxbc::Src::kXXXX));
+    const dxbc::Src color_exp_bias(LoadSystemConstant(
+        SystemConstants::Index::kColorExpBias,
+        offsetof(SystemConstants, color_exp_bias) + sizeof(f32) * i, dxbc::Src::kXXXX));
+    if (options_.fixed16_remap_per_channel) {
+      if (i == 0 && IsRT0DualSourceBlendOutput()) {
+        // Only needed with the color remapped, while the alpha may not be. The guest scale is the
+        // exponent bias without the remap of the color.
+        a_.OpMul(dxbc::Dest::R(gamma_temp, 0b0001), color_exp_bias,
+                 dxbc::Src::LF(fixed16::GetHostRemapUndo(options_.fixed16_s5_10)));
+        a_.OpMul(dxbc::Dest::O(1), dxbc::Src::R(system_temp_color),
+                 dxbc::Src::R(gamma_temp, dxbc::Src::kXXXX));
+      }
+      a_.OpMul(dxbc::Dest::R(system_temp_color, 0b0111), dxbc::Src::R(system_temp_color),
+               color_exp_bias);
+      a_.OpMul(dxbc::Dest::R(system_temp_color, 0b1000),
+               dxbc::Src::R(system_temp_color, dxbc::Src::kWWWW),
+               LoadSystemConstant(SystemConstants::Index::kColorAlphaExpBias,
+                                  offsetof(SystemConstants, color_alpha_exp_bias) + sizeof(f32) * i,
+                                  dxbc::Src::kXXXX));
+    } else {
+      a_.OpMul(dxbc::Dest::R(system_temp_color), dxbc::Src::R(system_temp_color), color_exp_bias);
+    }
     if (options_.host_render_target_exact_unorm) {
       ConvertHostRenderTargetUnorm(system_temp_color, i);
     }
@@ -1326,7 +1344,7 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToRTVs() {
       }
       a_.OpEndIf();
     }
-    if (i == 0 && IsRT0DualSourceBlendOutput()) {
+    if (i == 0 && IsRT0DualSourceBlendOutput() && !options_.fixed16_remap_per_channel) {
       // The blend factors take the source without the 16-bit fixed remap in the exponent bias.
       a_.OpMul(dxbc::Dest::O(1), dxbc::Src::R(system_temp_color),
                dxbc::Src::LF(fixed16::GetHostRemapUndo(options_.fixed16_s5_10)));

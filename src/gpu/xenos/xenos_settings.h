@@ -257,6 +257,12 @@ class XenosSettings : public SettingOwner {
               "rounded half up, from -32 to 32767/1024, instead of -32 to 32 scaled to -32767 to "
               "32767, in render targets, on the interlock path and in resolves",
               kRequiresRestart);
+  REX_SETTING(bool, fixed16_remap_per_channel, false,
+              "Remap the color and the alpha of 16-bit fixed host render targets into -1 to 1 "
+              "separately: an alpha the target doesn't store or the draw doesn't write, and a "
+              "color or alpha whose source blend factor reads the destination, keep the guest "
+              "scale",
+              kRequiresRestart);
   REX_SETTING(bool, direct_host_resolve, false,
               "Resolve from host render targets to shared memory when possible");
   REX_SETTING(bool, direct_host_resolve_scaled, false,

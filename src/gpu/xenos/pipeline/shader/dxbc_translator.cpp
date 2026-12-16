@@ -1987,6 +1987,8 @@ const DXBCShaderTranslator::SystemConstantRDEF
 
         {"xe_color_unorm_max", ShaderRDEFTypeIndex::kUint4, sizeof(u32) * 4},
 
+        {"xe_color_alpha_exp_bias", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
+
         {"xe_param_gen_window_offset", ShaderRDEFTypeIndex::kFloat2, sizeof(f32) * 2},
 
         {"xe_zpd_counter_index", ShaderRDEFTypeIndex::kUint, sizeof(u32), sizeof(u32)},
