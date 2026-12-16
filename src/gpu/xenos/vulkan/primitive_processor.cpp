@@ -47,9 +47,9 @@ bool VulkanPrimitiveProcessor::Initialize() {
     line_tessellation_supported =
         device_properties.tessellationShader && device_properties.tessellationIsolines;
     if (!line_tessellation_supported) {
-      REXGPU_WARN(
-          "VulkanPrimitiveProcessor: gpu.xenos.tessellate_lines is on, but the device lacks "
-          "isoline tessellation, so tessellated lines are dropped");
+      REXGPU_INFO(
+          "VulkanPrimitiveProcessor: the device lacks isoline tessellation, so tessellated lines "
+          "are dropped");
     }
   }
 
