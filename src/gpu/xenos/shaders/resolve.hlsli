@@ -53,6 +53,8 @@ uint2 XeResolveEdramOffset() {
   return uint2(xe_resolve_coordinate_info & 15u, (xe_resolve_coordinate_info >> 4u) & 1u)
          << 3u;
 }
+// Averages 8_8_8_8 and 2_10_10_10 as 10-bit integers.
+bool XeResolveAverageIntegers() { return (xe_resolve_coordinate_info & (1u << 22u)) != 0u; }
 // The width in host pixels.
 uint XeResolveWidth() {
   return (((xe_resolve_coordinate_info >> 5u) & 2047u) << 3u) * XeResolveScale().x;

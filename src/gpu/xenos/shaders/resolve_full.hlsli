@@ -198,6 +198,29 @@ uint XeResolvePack32(float4 color) {
   return value;
 }
 
+// The average of every sample of a pixel as 10-bit integers, truncated, in the format of the source.
+uint XeResolveAveragePixel32(uint edram_dword, bool is_2_10_10_10, uint sample_count, bool swap) {
+  uint row_dwords = 80u * XeResolveScale().x;
+  uint4 sum = uint4(0u, 0u, 0u, 0u);
+  XE_LOOP for (uint i = 0u; i < sample_count; ++i) {
+    uint value = XE_LOAD(xe_resolve_edram, edram_dword + (i & 1u) * row_dwords + (i >> 1u));
+    if (is_2_10_10_10) {
+      sum += uint4(value & 1023u, (value >> 10u) & 1023u, (value >> 20u) & 1023u,
+                   (value >> 30u) * 341u);
+    } else {
+      uint4 bytes = uint4(value & 255u, (value >> 8u) & 255u, (value >> 16u) & 255u, value >> 24u);
+      sum += (bytes << 2u) | (bytes >> 6u);
+    }
+  }
+  sum >>= sample_count >> 1u;
+  if (swap) {
+    sum = sum.zyxw;
+  }
+  return is_2_10_10_10 ? (sum.x | (sum.y << 10u) | (sum.z << 20u) | ((sum.w >> 8u) << 30u))
+                       : ((sum.x >> 2u) | ((sum.y >> 2u) << 8u) | ((sum.z >> 2u) << 16u) |
+                          ((sum.w >> 2u) << 24u));
+}
+
 #elif XE_RESOLVE_DEST_BPP == 64
 
 uint2 XeResolvePack64(float4 color) {
@@ -235,11 +258,23 @@ void XeResolveFull(uint2 thread_id) {
   bool has_alpha = XeColorFormatHasAlpha(conversion.source_format);
 #endif
 
+#if XE_RESOLVE_DEST_BPP == 32
+  bool average_integers = XeResolveAverageIntegers();
+  uint4 averages = uint4(0u, 0u, 0u, 0u);
+#endif
   float4 colors[XE_THREAD_PIXELS];
   XE_UNROLL for (uint i = 0u; i < XE_THREAD_PIXELS; ++i) {
-    uint source_x = max(pixel.x + i, first_covered.x);
-    float4 color =
-        XeResolveLoadColor(edram_dword + (source_x - pixel.x) * pixel_stride, conversion);
+    uint source_dword = edram_dword + (max(pixel.x + i, first_covered.x) - pixel.x) * pixel_stride;
+#if XE_RESOLVE_DEST_BPP == 32
+    XE_BRANCH if (average_integers) {
+      averages[i] = XeResolveAveragePixel32(
+          source_dword, conversion.source_format != XE_COLOR_RT_8_8_8_8, conversion.sample_count,
+          swap);
+      colors[i] = float4(0.0, 0.0, 0.0, 0.0);
+      continue;
+    }
+#endif
+    float4 color = XeResolveLoadColor(source_dword, conversion);
 #if XE_RESOLVE_DEST_BPP == 8
     // k_8 is the format of both L8 and A8 textures, and the swap selects alpha.
     if (swap) {
@@ -264,8 +299,11 @@ void XeResolveFull(uint2 thread_id) {
   XE_STORE2(xe_resolve_dest, dest_dword,
             XeEndianSwap32(packed.xyxy, endian == 1u ? 1u : 0u).xy);
 #elif XE_RESOLVE_DEST_BPP == 32
-  uint4 packed = uint4(XeResolvePack32(colors[0]), XeResolvePack32(colors[1]),
-                       XeResolvePack32(colors[2]), XeResolvePack32(colors[3]));
+  uint4 packed = averages;
+  XE_BRANCH if (!average_integers) {
+    packed = uint4(XeResolvePack32(colors[0]), XeResolvePack32(colors[1]),
+                   XeResolvePack32(colors[2]), XeResolvePack32(colors[3]));
+  }
   XE_STORE4(xe_resolve_dest, dest_dword, XeEndianSwap32(packed, endian));
 #elif XE_RESOLVE_DEST_BPP == 64
   uint4 packed_0 = uint4(XeResolvePack64(colors[0]), XeResolvePack64(colors[1]));

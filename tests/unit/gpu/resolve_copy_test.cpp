@@ -84,6 +84,7 @@ struct Copy {
   xenos::SurfaceNumberFormat dest_number = xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction;
   i32 exp_bias = 0;
   bool dest_swap = false;
+  bool average_integers = false;
   bool is_array = false;
   bool fixed16_s5_10 = false;
 };
@@ -170,6 +171,7 @@ std::vector<u32> Run(WARPDevice& device, std::span<const u8> shader, u32 thread_
   coordinates.width_div_8 = kWidth / 8;
   coordinates.draw_resolution_scale_x = copy.scale.x;
   coordinates.draw_resolution_scale_y = copy.scale.y;
+  coordinates.average_integers = copy.average_integers;
   auto& dest_info = constants.dest_relative.dest_info;
   dest_info.copy_dest_array = copy.is_array;
   dest_info.copy_dest_layer = copy.is_array ? kDestLayer : 0;
@@ -521,6 +523,88 @@ REX_TEST_CASE("Swapped 8 bit resolve copies take alpha", "[gpu][resolve][dxbc][w
             }) == 0);
     }
   }
+}
+
+REX_TEST_CASE("Integer resolve averages truncate sums of 10 bits per component",
+              "[gpu][resolve][dxbc][warp]") {
+  WARPDevice device;
+  if (!device.IsAvailable()) {
+    SKIP("no software Direct3D 12 device");
+  }
+  for (Scale scale : {Scale{1, 1}, Scale{2, 2}}) {
+    const std::vector<u32> edram = MakeEDRAM(scale);
+    for (bool is_2_10_10_10 : {false, true}) {
+      for (bool is_4x : {false, true}) {
+        Copy copy;
+        copy.scale = scale;
+        copy.msaa = is_4x ? xenos::MSAASamples::k4X : xenos::MSAASamples::k2X;
+        copy.sample_select = is_4x ? xenos::CopySampleSelect::k0123 : xenos::CopySampleSelect::k01;
+        copy.format = static_cast<u32>(is_2_10_10_10 ? xenos::ColorRenderTargetFormat::k_2_10_10_10
+                                                     : xenos::ColorRenderTargetFormat::k_8_8_8_8);
+        copy.dest_format =
+            is_2_10_10_10 ? xenos::ColorFormat::k_2_10_10_10 : xenos::ColorFormat::k_8_8_8_8;
+        copy.dest_swap = is_4x;
+        copy.average_integers = true;
+        const std::vector<u32> dest = Run(device,
+                                          scale.x != 1 ? Bytes(shaders::kResolveFull32BPPScaledCS)
+                                                       : Bytes(shaders::kResolveFull32BPPCS),
+                                          4, copy, edram);
+        INFO("scale " << scale.x << " 2_10_10_10 " << is_2_10_10_10 << " 4x " << is_4x);
+        CHECK(CountMismatches(copy, dest, [&](u32 x, u32 y) {
+                std::array<u32, 4> sum = {};
+                const u32 samples = is_4x ? 4 : 2;
+                for (u32 sample = 0; sample < samples; ++sample) {
+                  const u32 value = edram[SampleDword(copy, x, y, sample)];
+                  for (u32 c = 0; c < 4; ++c) {
+                    if (!is_2_10_10_10) {
+                      const u32 byte = value >> (8 * c) & 0xFF;
+                      sum[c] += byte * 4 + byte / 64;
+                    } else {
+                      sum[c] += c == 3 ? (value >> 30) * 341 : value >> (10 * c) & 0x3FF;
+                    }
+                  }
+                }
+                if (copy.dest_swap) {
+                  std::swap(sum[0], sum[2]);
+                }
+                u32 packed = 0;
+                for (u32 c = 0; c < 4; ++c) {
+                  const u32 average = sum[c] / samples;
+                  packed |= is_2_10_10_10 ? (c == 3 ? average >> 8 : average) << (10 * c)
+                                          : (average >> 2) << (8 * c);
+                }
+                return std::array<u32, 4>{packed};
+              }) == 0);
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("Only resolves of every sample to the same format average as integers",
+              "[gpu][resolve]") {
+  using Source = xenos::ColorRenderTargetFormat;
+  using Dest = xenos::ColorFormat;
+  using Samples = xenos::CopySampleSelect;
+  xenos::reg::RB_COPY_DEST_INFO dest_info{};
+  dest_info.copy_dest_format = Dest::k_8_8_8_8;
+  const auto can = [&](Source source, xenos::MSAASamples msaa, Samples samples) {
+    return draw_state::CanAverageResolveAsIntegers(source, msaa, samples, dest_info);
+  };
+  CHECK(can(Source::k_8_8_8_8, xenos::MSAASamples::k2X, Samples::k01));
+  CHECK(can(Source::k_8_8_8_8, xenos::MSAASamples::k4X, Samples::k0123));
+  CHECK_FALSE(can(Source::k_8_8_8_8, xenos::MSAASamples::k4X, Samples::k01));
+  CHECK_FALSE(can(Source::k_8_8_8_8, xenos::MSAASamples::k1X, Samples::k0));
+  CHECK_FALSE(can(Source::k_8_8_8_8_GAMMA, xenos::MSAASamples::k4X, Samples::k0123));
+  CHECK_FALSE(can(Source::k_2_10_10_10, xenos::MSAASamples::k4X, Samples::k0123));
+  dest_info.copy_dest_exp_bias = 1;
+  CHECK_FALSE(can(Source::k_8_8_8_8, xenos::MSAASamples::k4X, Samples::k0123));
+  dest_info.copy_dest_exp_bias = 0;
+  dest_info.copy_dest_number = xenos::SurfaceNumberFormat::kUnsignedInteger;
+  CHECK_FALSE(can(Source::k_8_8_8_8, xenos::MSAASamples::k4X, Samples::k0123));
+  dest_info.copy_dest_number = xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction;
+  dest_info.copy_dest_format = Dest::k_2_10_10_10;
+  CHECK(can(Source::k_2_10_10_10, xenos::MSAASamples::k4X, Samples::k0123));
+  CHECK_FALSE(can(Source::k_2_10_10_10_FLOAT, xenos::MSAASamples::k4X, Samples::k0123));
 }
 
 REX_TEST_CASE("The downscale shader keeps the planned sample of every pixel size",

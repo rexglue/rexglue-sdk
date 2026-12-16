@@ -1135,6 +1135,29 @@ constexpr bool IsResolvePWLGammaDestination(xenos::ColorFormat format,
 }
 
 /**
+ * Whether a resolve averages every sample of 8_8_8_8 or 2_10_10_10 to the same unsigned format with
+ * no exponent bias, which resolve_integer_average does with 10 bits per component.
+ */
+constexpr bool CanAverageResolveAsIntegers(xenos::ColorRenderTargetFormat source_format,
+                                           xenos::MSAASamples msaa_samples,
+                                           xenos::CopySampleSelect sample_select,
+                                           xenos::reg::RB_COPY_DEST_INFO dest_info) {
+  if (dest_info.copy_dest_exp_bias ||
+      dest_info.copy_dest_number != xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction) {
+    return false;
+  }
+  if (!(msaa_samples == xenos::MSAASamples::k2X && sample_select == xenos::CopySampleSelect::k01) &&
+      !(msaa_samples == xenos::MSAASamples::k4X &&
+        sample_select == xenos::CopySampleSelect::k0123)) {
+    return false;
+  }
+  return (source_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
+          source_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
+          source_format == xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10) &&
+         xenos::IsColorResolveFormatBitwiseEquivalent(source_format, dest_info.copy_dest_format);
+}
+
+/**
  * The full resolve copy's output for a color component of an 8_8_8_8_GAMMA source with
  * decode_pwl_gamma, as the shaders compute it.
  *
@@ -1168,6 +1191,8 @@ union ResolveCoordinates {
     /** Range 1 to 7. */
     u32 draw_resolution_scale_x : 3;
     u32 draw_resolution_scale_y : 3;
+    /** Full resolve copies average 8_8_8_8 and 2_10_10_10 as integers (resolve_integer_average). */
+    u32 average_integers : 1;
   };
   ResolveCoordinates() : packed(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(packed)); }
 };
@@ -1302,6 +1327,8 @@ struct REX_GPU_XENOS_API ResolveRequest {
   bool decode_pwl_gamma = false;
   /** Whether full resolves read 16-bit fixed components with 10 fraction bits. */
   bool fixed16_s5_10 = false;
+  /** Whether copies that CanAverageResolveAsIntegers set ResolveCoordinates::average_integers. */
+  bool integer_average = false;
 
   bool IsCopyingDepth() const {
     return rb_copy_control.copy_src_select >= xenos::kMaxColorRenderTargets;

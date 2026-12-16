@@ -246,6 +246,10 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, resolve_pwl_gamma_decode, false,
               "Full resolves of 8_8_8_8_GAMMA render targets decode the samples to linear before "
               "averaging, and encode back to gamma only for 8_8_8_8 destinations");
+  REX_SETTING(bool, resolve_integer_average, false,
+              "Average all the samples of 8_8_8_8 and 2_10_10_10 render targets resolved to the "
+              "same format as integers of 10 bits per component, truncating, instead of as floats, "
+              "rounding to nearest");
   REX_SETTING(bool, snorm16_render_target_full_range, true,
               "Use full range for SNORM16 render targets");
   REX_SETTING(bool, float16_render_target_bits, false,

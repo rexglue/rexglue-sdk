@@ -1842,6 +1842,7 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
       static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format) ==
           xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA;
   info_out.fixed16_s5_10 = settings.fixed16_render_target_s5_10.Get();
+  info_out.integer_average = settings.resolve_integer_average.Get();
 
   info_out.copy_dest_info = rb_copy_dest_info;
   info_out.copy_dest_info.copy_dest_format = static_cast<xenos::ColorFormat>(dest_format);
@@ -1930,6 +1931,12 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
 
   constants_out.dest_relative.edram_info = edram_info;
   constants_out.dest_relative.coordinate_info = coordinate_info;
+  constants_out.dest_relative.coordinate_info.average_integers =
+      integer_average && !is_depth &&
+      CanAverageResolveAsIntegers(
+          static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format),
+          color_edram_info.msaa_samples, copy_dest_coordinate_info.copy_sample_select,
+          copy_dest_info);
   constants_out.dest_relative.dest_info = copy_dest_info;
   constants_out.dest_relative.dest_coordinate_info = copy_dest_coordinate_info;
   constants_out.dest_base = copy_dest_base;
