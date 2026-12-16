@@ -39,6 +39,8 @@ namespace shaders {
 #include "../shaders/vulkan_spirv/texture_load_128bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_128bpb_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_16bpb_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_1bpp_cs.h"
+#include "../shaders/vulkan_spirv/texture_load_32_float_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_packed_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_packed_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_signed_blocks_cs.h"
@@ -2749,6 +2751,16 @@ bool VulkanTextureCache::Initialize() {
        host_format_16_16_16_16.format_signed.format == VK_FORMAT_R16G16B16A16_SNORM) ||
       (host_format_16_16_16_16.format_unsigned.format == VK_FORMAT_R16G16B16A16_SFLOAT &&
        host_format_16_16_16_16.format_signed.format == VK_FORMAT_R16G16B16A16_SFLOAT);
+  // These are loaded like the plain 16 bit formats.
+  for (xenos::TextureFormat format :
+       {xenos::TextureFormat::k_16_MPEG, xenos::TextureFormat::k_16_INTERLACED,
+        xenos::TextureFormat::k_16_MPEG_INTERLACED}) {
+    host_formats_[std::to_underlying(format)] = host_format_16;
+  }
+  for (xenos::TextureFormat format :
+       {xenos::TextureFormat::k_16_16_MPEG, xenos::TextureFormat::k_16_16_MPEG_INTERLACED}) {
+    host_formats_[std::to_underlying(format)] = host_format_16_16;
+  }
 
   for (size_t i = 0; i < rex::CountOf(host_formats_); ++i) {
     HostFormatPair& host_format = host_formats_[i];
@@ -3023,6 +3035,18 @@ bool VulkanTextureCache::Initialize() {
       load_shader_code[i] =
           std::make_pair(shaders::kTextureLoadPackedCS, sizeof(shaders::kTextureLoadPackedCS));
     }
+  }
+  for (u32 i = kLoadShaderIndexR32UNormToFloat; i <= kLoadShaderIndexRGB32FloatToRGBA32Float; ++i) {
+    load_shader_code[i] =
+        std::make_pair(shaders::kTextureLoad32FloatCS, sizeof(shaders::kTextureLoad32FloatCS));
+  }
+  for (u32 i = kLoadShaderIndex1bppToR8; i <= kLoadShaderIndex1bppReversedToR8SNorm; ++i) {
+    load_shader_code[i] =
+        std::make_pair(shaders::kTextureLoad1BPPCS, sizeof(shaders::kTextureLoad1BPPCS));
+  }
+  for (u32 i = kLoadShaderIndex32As8; i <= kLoadShaderIndex32As88; ++i) {
+    load_shader_code[i] =
+        std::make_pair(shaders::kTextureLoad32BPBCS, sizeof(shaders::kTextureLoad32BPBCS));
   }
   for (u32 i = kLoadShaderIndexDXNToRG8SNorm; i <= kLoadShaderIndexDXT3AAs1111ToABGR8SNorm; ++i) {
     load_shader_code[i] = std::make_pair(shaders::kTextureLoadSignedBlocksCS,

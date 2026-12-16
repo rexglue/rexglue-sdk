@@ -33,6 +33,19 @@ constexpr rex::u32 Index(TextureFormat format) {
 constexpr TextureFormat kAliases[] = {TextureFormat::k_8_A, TextureFormat::k_8_B,
                                       TextureFormat::k_8_8_8_8_A};
 
+/** Formats only render targets can have. */
+constexpr bool IsEdramOnly(TextureFormat format) {
+  switch (format) {
+    case TextureFormat::k_16_16_EDRAM:
+    case TextureFormat::k_16_16_16_16_EDRAM:
+    case TextureFormat::k_8_8_8_8_GAMMA_EDRAM:
+    case TextureFormat::k_2_10_10_10_FLOAT_EDRAM:
+      return true;
+    default:
+      return false;
+  }
+}
+
 struct LoadInfo : rex::gpu::TextureCache {
   using TextureCache::GetLoadShaderInfo;
   using TextureCache::LoadShaderInfo;
@@ -101,6 +114,17 @@ REX_TEST_CASE("Every Vulkan host format has a load shader", "[gpu][texture_forma
   }
 }
 
+REX_TEST_CASE("Vulkan has unsigned and signed host formats for every texture format",
+              "[gpu][texture_format][vulkan]") {
+  using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
+  for (rex::u32 i = 0; i < 64; ++i) {
+    CAPTURE(i);
+    const bool is_usable = !IsEdramOnly(TextureFormat(i));
+    CHECK((kBestHostFormats[i].format_unsigned.format != VK_FORMAT_UNDEFINED) == is_usable);
+    CHECK((kBestHostFormats[i].format_signed.format != VK_FORMAT_UNDEFINED) == is_usable);
+  }
+}
+
 REX_TEST_CASE("Load shaders write texels of the size of the Vulkan host format",
               "[gpu][texture_format][vulkan]") {
   using rex::gpu::vulkan::texture_host_formats::kBestHostFormats;
@@ -119,6 +143,19 @@ REX_TEST_CASE("Load shaders write texels of the size of the Vulkan host format",
         4);
   CHECK(LoadInfo::GetLoadShaderInfo(LoadInfo::kLoadShaderIndexBGRG8ToRGB8).bytes_per_host_block ==
         4);
+}
+
+REX_TEST_CASE("The blocks of every texture format are whole bytes", "[gpu][texture_format]") {
+  for (rex::u32 i = 0; i < 64; ++i) {
+    CAPTURE(i);
+    const rex::xenos::FormatInfo* info = rex::xenos::FormatInfo::Get(i);
+    CHECK(info->block_width * info->block_height * info->bits_per_pixel % 8 == 0);
+    CHECK(info->GetBytesPerBlock() != 0);
+  }
+  for (TextureFormat format : {TextureFormat::k_1, TextureFormat::k_1_REVERSE}) {
+    CHECK(rex::xenos::FormatInfo::Get(format)->block_width == 32);
+    CHECK(rex::xenos::FormatInfo::Get(format)->GetBytesPerBlock() == 4);
+  }
 }
 
 #if REX_PLATFORM_WIN32

@@ -41,6 +41,8 @@ namespace shaders {
 #include "../shaders/bytecode/d3d12_5_1/texture_load_128bpb_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_128bpb_scaled_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_16bpb_cs.h"
+#include "../shaders/bytecode/d3d12_5_1/texture_load_1bpp_cs.h"
+#include "../shaders/bytecode/d3d12_5_1/texture_load_32_float_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_packed_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_packed_scaled_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_signed_blocks_cs.h"
@@ -216,6 +218,18 @@ bool D3D12TextureCache::Initialize() {
       load_shader_code[i] = D3D12_SHADER_BYTECODE{shaders::kTextureLoadPackedCS,
                                                   sizeof(shaders::kTextureLoadPackedCS)};
     }
+  }
+  for (u32 i = kLoadShaderIndexR32UNormToFloat; i <= kLoadShaderIndexRGB32FloatToRGBA32Float; ++i) {
+    load_shader_code[i] = D3D12_SHADER_BYTECODE{shaders::kTextureLoad32FloatCS,
+                                                sizeof(shaders::kTextureLoad32FloatCS)};
+  }
+  for (u32 i = kLoadShaderIndex1bppToR8; i <= kLoadShaderIndex1bppReversedToR8SNorm; ++i) {
+    load_shader_code[i] =
+        D3D12_SHADER_BYTECODE{shaders::kTextureLoad1BPPCS, sizeof(shaders::kTextureLoad1BPPCS)};
+  }
+  for (u32 i = kLoadShaderIndex32As8; i <= kLoadShaderIndex32As88; ++i) {
+    load_shader_code[i] =
+        D3D12_SHADER_BYTECODE{shaders::kTextureLoad32BPBCS, sizeof(shaders::kTextureLoad32BPBCS)};
   }
   for (u32 i = kLoadShaderIndexDXNToRG8SNorm; i <= kLoadShaderIndexDXT3AAs1111ToABGR8SNorm; ++i) {
     load_shader_code[i] = D3D12_SHADER_BYTECODE{shaders::kTextureLoadSignedBlocksCS,

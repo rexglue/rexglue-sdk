@@ -19,8 +19,8 @@ namespace rex::xenos {
     {xenos::TextureFormat::texture_format, #texture_format, FormatType::format, block_width, block_height, bits_per_pixel, {c0, c1, c2, c3}, fixed}
 const FormatInfo* FormatInfo::Get(u32 gpu_format) {
   static const FormatInfo kFormatInfos[64] = {
-      REX_FORMAT_INFO(k_1_REVERSE                , kUncompressed, 1, 1, 1, 0, 0, 0, 0, false),
-      REX_FORMAT_INFO(k_1                        , kUncompressed, 1, 1, 1, 0, 0, 0, 0, false),
+      REX_FORMAT_INFO(k_1_REVERSE                , kCompressed,  32, 1, 1, 0, 0, 0, 0, false),
+      REX_FORMAT_INFO(k_1                        , kCompressed,  32, 1, 1, 0, 0, 0, 0, false),
       REX_FORMAT_INFO(k_8                        , kResolvable,   1, 1, 8, 8, 0, 0, 0, true),
       REX_FORMAT_INFO(k_1_5_5_5                  , kResolvable,   1, 1, 16, 5, 5, 5, 1, true),
       REX_FORMAT_INFO(k_5_6_5                    , kResolvable,   1, 1, 16, 5, 6, 5, 0, true),
@@ -64,7 +64,7 @@ const FormatInfo* FormatInfo::Get(u32 gpu_format) {
       REX_FORMAT_INFO(k_16_16_MPEG               , kUncompressed, 1, 1, 32, 0, 0, 0, 0, false),
       REX_FORMAT_INFO(k_8_INTERLACED             , kUncompressed, 1, 1, 8, 0, 0, 0, 0, false),
       REX_FORMAT_INFO(k_32_AS_8_INTERLACED       , kCompressed,   4, 1, 8, 0, 0, 0, 0, false),
-      REX_FORMAT_INFO(k_32_AS_8_8_INTERLACED     , kCompressed,   1, 1, 16, 0, 0, 0, 0, false),
+      REX_FORMAT_INFO(k_32_AS_8_8_INTERLACED     , kCompressed,   2, 1, 16, 0, 0, 0, 0, false),
       REX_FORMAT_INFO(k_16_INTERLACED            , kUncompressed, 1, 1, 16, 0, 0, 0, 0, false),
       REX_FORMAT_INFO(k_16_MPEG_INTERLACED       , kUncompressed, 1, 1, 16, 0, 0, 0, 0, false),
       REX_FORMAT_INFO(k_16_16_MPEG_INTERLACED    , kUncompressed, 1, 1, 32, 0, 0, 0, 0, false),

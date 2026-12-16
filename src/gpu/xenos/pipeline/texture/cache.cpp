@@ -47,6 +47,17 @@ constexpr u32 GetLoadPackedConversion(u32 x, u32 y, u32 z, u32 w, u32 bytes_per_
          (static_cast<u32>(is_signed) << 17) | (static_cast<u32>(swap_yz) << 19);
 }
 
+/** The conversion of texture_load_32_float. */
+constexpr u32 GetLoadInteger32Conversion(u32 components_log2, bool is_signed) {
+  return components_log2 | (static_cast<u32>(is_signed) << 2);
+}
+constexpr u32 kLoadFloat3Conversion = 2 | (1 << 3);
+
+/** The conversion of texture_load_1bpp. */
+constexpr u32 GetLoadBitConversion(bool is_reversed, bool is_signed) {
+  return static_cast<u32>(is_reversed) | (static_cast<u32>(is_signed) << 1);
+}
+
 /** Conversions of texture_load_signed_blocks. */
 constexpr u32 kLoadSignedDXT5AConversion = 0;
 constexpr u32 kLoadSignedDXNConversion = 1 << 0;
@@ -100,6 +111,19 @@ const TextureCache::LoadShaderInfo TextureCache::kLoadShaderInfo[kLoadShaderCoun
     {4, 4, 8, 2, GetLoadPackedConversion(5, 5, 6, 0, 2, true, true), true},
     {4, 4, 8, 2, GetLoadPackedConversion(4, 4, 4, 4, 2, true), true},
     {4, 4, 8, 2, GetLoadPackedConversion(10, 10, 10, 2, 4, true), true},
+    {4, 4, 4, 2, GetLoadInteger32Conversion(0, false), true},
+    {4, 4, 4, 2, GetLoadInteger32Conversion(0, true), true},
+    {4, 4, 8, 1, GetLoadInteger32Conversion(1, false), true},
+    {4, 4, 8, 1, GetLoadInteger32Conversion(1, true), true},
+    {4, 4, 16, 0, GetLoadInteger32Conversion(2, false), true},
+    {4, 4, 16, 0, GetLoadInteger32Conversion(2, true), true},
+    {4, 4, 16, 0, kLoadFloat3Conversion, true},
+    {4, 4, 1, 0, GetLoadBitConversion(false, false), true},
+    {4, 4, 1, 0, GetLoadBitConversion(false, true), true},
+    {4, 4, 1, 0, GetLoadBitConversion(true, false), true},
+    {4, 4, 1, 0, GetLoadBitConversion(true, true), true},
+    {4, 4, 1, 3},
+    {4, 4, 2, 3},
     {4, 4, 2, 0, kLoadSignedDXNConversion, true},
     {4, 4, 1, 0, kLoadSignedDXT5AConversion, true},
     {4, 4, 4, 0, kLoadSigned1111Conversion, true},
