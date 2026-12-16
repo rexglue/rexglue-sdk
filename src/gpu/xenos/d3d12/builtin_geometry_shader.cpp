@@ -18,6 +18,7 @@
 #include <cstring>
 #include <utility>
 
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "thirdparty/dxbc/DXBCChecksum.h"
@@ -771,9 +772,10 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
     }
   }
 
+  const u32 flat_vertex = key.provoking_vertex_last ? input_primitive_vertex_count - 1 : 0;
   // The input vertex an output vertex takes an interpolator from.
   const auto get_interpolator_vertex = [&](const dxbc::Index& vertex, u32 interpolator) {
-    return ((key.interpolators_flat >> interpolator) & 1) ? dxbc::Index(0) : vertex;
+    return ((key.interpolators_flat >> interpolator) & 1) ? dxbc::Index(flat_vertex) : vertex;
   };
 
   const u32 clip_distance_vector_count = (input_clip_distance_count + 3) / 4;
@@ -804,7 +806,7 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
       for (u32 j = 0; j < key.interpolator_count; ++j) {
         a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
                 ((key.interpolators_flat >> j) & 1)
-                    ? dxbc::Src::V2D(0, input_register_interpolators + j)
+                    ? dxbc::Src::V2D(flat_vertex, input_register_interpolators + j)
                     : dxbc::Src::R(snap.GetValueRegister(i, j)));
       }
       if (key.has_point_coordinates) {
@@ -1082,7 +1084,7 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
         u32 input_register_interpolator = input_register_interpolators + j;
         if ((key.interpolators_flat >> j) & 1) {
           a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
-                  dxbc::Src::V2D(0, input_register_interpolator));
+                  dxbc::Src::V2D(flat_vertex, input_register_interpolator));
           continue;
         }
         a.OpAdd(dxbc::Dest::R(1), -dxbc::Src::V2D(dxbc::Index(0, 0), input_register_interpolator),
@@ -1116,17 +1118,18 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
     } break;
 
     case PipelineGeometryShader::kQuadList: {
+      const std::array<u32, 4> quad_strip_order =
+          draw_state::GetQuadStripOrder(key.provoking_vertex_last);
       if (key.guest_pixel_snap) {
         DXBCGuestPixelSnap snap(a, stat, 4, static_cast<u32>(snapped_value_masks.size()));
         for (u32 i = 0; i < 4; ++i) {
-          load_snapped_vertex(snap, i, dxbc::Index(i ^ (i >> 1)));
+          load_snapped_vertex(snap, i, dxbc::Index(quad_strip_order[i]));
         }
         emit_snapped_strip(snap, 4);
         break;
       }
-      // Triangle strip order is 0, 1, 3, 2 like GL_QUAD_STRIP.
       for (u32 i = 0; i < 4; ++i) {
-        u32 input_vertex_index = i ^ (i >> 1);
+        u32 input_vertex_index = quad_strip_order[i];
         for (u32 j = 0; j < key.interpolator_count; ++j) {
           a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
                   dxbc::Src::V2D(get_interpolator_vertex(input_vertex_index, j),

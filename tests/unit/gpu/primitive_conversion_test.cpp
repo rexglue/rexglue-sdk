@@ -67,8 +67,11 @@ struct Draw {
   u32 count = 0;
   bool reset = false;
   u32 reset_index = kReset16;
+  /** PA_SU_SC_MODE_CNTL::provoking_vtx_last. */
+  bool last = false;
   bool convert = true;
   bool fans_supported = false;
+  bool convert_quad_lists = false;
   bool full_32bit_indices = true;
   bool tessellated = false;
   TessellationMode mode = TessellationMode::kDiscrete;
@@ -129,6 +132,8 @@ std::vector<u32> ReadHostIndices(const RecordingPrimitiveProcessor& processor,
 /** Processes each draw in order with one processor, so later draws may reuse cached indices. */
 std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conversions = nullptr) {
   XenosOwner settings;
+  REQUIRE(
+      settings.force_convert_quad_lists_to_triangle_lists.Set(draws.front().convert_quad_lists));
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
   TestSharedMemory shared(title);
@@ -171,6 +176,7 @@ std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conver
     (*registers)[rex::xenos::Register::VGT_DMA_BASE] = kIndexBase;
     rex::xenos::reg::PA_SU_SC_MODE_CNTL mode{};
     mode.multi_prim_ib_ena = draw.reset;
+    mode.provoking_vtx_last = draw.last;
     (*registers)[rex::xenos::Register::PA_SU_SC_MODE_CNTL] = mode.value;
     rex::xenos::reg::VGT_MULTI_PRIM_IB_RESET_INDX reset{};
     reset.reset_indx = draw.reset_index;
@@ -204,7 +210,7 @@ Outcome ProcessDraw(const Draw& draw) {
 REX_TEST_CASE_METHOD(MemoryFixture,
                      "An auto indexed quad strip is drawn as a triangle list of its quads",
                      "[gpu][primitive_processor]") {
-  // Quad i is (2i, 2i + 1, 2i + 3, 2i + 2), and the seventh vertex starts no quad.
+  // Quad i is (2i, 2i + 1, 2i + 3, 2i + 2), and the seventh vertex starts one with the eighth.
   const Outcome outcome = ProcessDraw(
       {.type = PrimitiveType::kQuadStrip, .source = SourceSelect::kAutoIndex, .count = 7});
   REQUIRE(outcome.processed);
@@ -213,15 +219,15 @@ REX_TEST_CASE_METHOD(MemoryFixture,
   CHECK(outcome.result.host_vertex_shader_type == rex::gpu::Shader::HostVertexShaderType::kVertex);
   CHECK(outcome.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
   CHECK_FALSE(outcome.result.host_primitive_reset_enabled);
-  CHECK(outcome.indices == std::vector<u32>{0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4});
+  CHECK(outcome.indices == std::vector<u32>{0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4, 4, 5, 7, 4, 7, 6});
 
-  // Fewer than four vertices make no quad.
+  // Any vertex makes a quad.
   for (const u32 count : {0u, 1u, 2u, 3u}) {
     CAPTURE(count);
-    const Outcome empty = ProcessDraw(
+    const Outcome small = ProcessDraw(
         {.type = PrimitiveType::kQuadStrip, .source = SourceSelect::kAutoIndex, .count = count});
-    REQUIRE(empty.processed);
-    CHECK(empty.result.host_draw_vertex_count == 0);
+    REQUIRE(small.processed);
+    CHECK(small.result.host_draw_vertex_count == (count ? 6 : 0));
   }
 }
 
@@ -289,7 +295,8 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A polygon is drawn as a triangle fan",
   CHECK(auto_indexed.result.guest_primitive_type == PrimitiveType::kPolygon);
   CHECK(auto_indexed.result.host_primitive_type == PrimitiveType::kTriangleList);
   CHECK(auto_indexed.result.index_buffer_type == PrimitiveProcessor::kHostBuiltinForAuto);
-  CHECK(auto_indexed.indices == std::vector<u32>{1, 2, 0, 2, 3, 0, 3, 4, 0});
+  // The flat color is from the first vertex of the polygon.
+  CHECK(auto_indexed.indices == std::vector<u32>{0, 1, 2, 0, 2, 3, 0, 3, 4});
 
   const Outcome reset = ProcessDraw({.type = PrimitiveType::kPolygon,
                                      .indices = {10, 11, 12, 13, kReset16, 20, 21, 22},
@@ -298,7 +305,7 @@ REX_TEST_CASE_METHOD(MemoryFixture, "A polygon is drawn as a triangle fan",
   CHECK(reset.result.host_primitive_type == PrimitiveType::kTriangleList);
   CHECK(reset.result.index_buffer_type == PrimitiveProcessor::kHostConverted);
   CHECK_FALSE(reset.result.host_primitive_reset_enabled);
-  CHECK(reset.indices == std::vector<u32>{11, 12, 10, 12, 13, 10, 21, 22, 20});
+  CHECK(reset.indices == std::vector<u32>{10, 11, 12, 10, 12, 13, 20, 21, 22});
 
   // A host that draws fans draws the polygon as one.
   const Outcome host_fan = ProcessDraw({.type = PrimitiveType::kPolygon,
@@ -693,4 +700,71 @@ REX_TEST_CASE_METHOD(MemoryFixture, "16 bit indices swapped as 32 bit ones are p
     REQUIRE(strip.processed);
     CHECK(strip.indices == std::vector<u32>{0x101, 0x202, 0x303, kReset16, 0x404, 0x505, 0x606});
   }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture, "Converted triangles have the vertex of the flat color first",
+                     "[gpu][primitive_processor][flat_interpolation]") {
+  struct Case {
+    PrimitiveType type;
+    std::vector<u32> first;
+    std::vector<u32> last;
+  };
+  const Case cases[] = {
+      {PrimitiveType::kTriangleFan, {1, 2, 0, 2, 3, 0}, {2, 0, 1, 3, 0, 2}},
+      {PrimitiveType::kPolygon, {0, 1, 2, 0, 2, 3}, {0, 1, 2, 0, 2, 3}},
+      // Split where both triangles have it.
+      {PrimitiveType::kQuadList, {0, 1, 2, 0, 2, 3}, {3, 0, 1, 3, 1, 2}},
+      {PrimitiveType::kQuadStrip, {0, 1, 3, 0, 3, 2}, {3, 0, 1, 3, 2, 0}},
+  };
+  for (const Case& c : cases) {
+    for (const bool last : {false, true}) {
+      CAPTURE(static_cast<u32>(c.type), last);
+      const Outcome auto_indexed = ProcessDraw({.type = c.type,
+                                                .source = SourceSelect::kAutoIndex,
+                                                .count = 4,
+                                                .last = last,
+                                                .convert_quad_lists = true});
+      REQUIRE(auto_indexed.processed);
+      CHECK(auto_indexed.result.host_primitive_type == PrimitiveType::kTriangleList);
+      CHECK(auto_indexed.indices == (last ? c.last : c.first));
+      const Outcome indexed = ProcessDraw(
+          {.type = c.type, .indices = {0, 1, 2, 3}, .last = last, .convert_quad_lists = true});
+      REQUIRE(indexed.processed);
+      CHECK(indexed.indices == (last ? c.last : c.first));
+    }
+  }
+}
+
+REX_TEST_CASE_METHOD(MemoryFixture, "Auto indexed draws complete their last primitive",
+                     "[gpu][primitive_processor]") {
+  struct Case {
+    PrimitiveType type;
+    std::array<u32, 7> completed;
+  };
+  const Case cases[] = {
+      {PrimitiveType::kPointList, {0, 1, 2, 3, 4, 5, 6}},
+      {PrimitiveType::kLineList, {0, 2, 2, 4, 4, 6, 6}},
+      {PrimitiveType::kLineStrip, {0, 2, 2, 3, 4, 5, 6}},
+      {PrimitiveType::kTriangleList, {0, 3, 3, 3, 6, 6, 6}},
+      {PrimitiveType::kTriangleFan, {0, 3, 3, 3, 4, 5, 6}},
+      {PrimitiveType::kTriangleStrip, {0, 3, 3, 3, 4, 5, 6}},
+      {PrimitiveType::kRectangleList, {0, 3, 3, 3, 6, 6, 6}},
+      {PrimitiveType::kQuadList, {0, 4, 4, 4, 4, 8, 8}},
+      {PrimitiveType::kQuadStrip, {0, 4, 4, 4, 4, 6, 6}},
+      {PrimitiveType::kPolygon, {0, 3, 3, 3, 4, 5, 6}},
+  };
+  for (const Case& c : cases) {
+    for (u32 count = 0; count < c.completed.size(); ++count) {
+      CAPTURE(static_cast<u32>(c.type), count);
+      const Outcome outcome =
+          ProcessDraw({.type = c.type, .source = SourceSelect::kAutoIndex, .count = count});
+      REQUIRE(outcome.processed);
+      CHECK(outcome.result.guest_draw_vertex_count == c.completed[count]);
+    }
+  }
+  // Vertex counts stay 16 bit.
+  const Outcome most = ProcessDraw(
+      {.type = PrimitiveType::kQuadList, .source = SourceSelect::kAutoIndex, .count = 0xFFFF});
+  REQUIRE(most.processed);
+  CHECK(most.result.guest_draw_vertex_count == 0xFFFF);
 }

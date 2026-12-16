@@ -24,6 +24,7 @@
 
 #include "d3d12_warp_draw.h"
 #include "gpu/xenos/d3d12/builtin_geometry_shader.h"
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include "gpu/xenos/scaled_line_expansion.h"
 #include "guest_pixel_snap_model.h"
@@ -163,8 +164,11 @@ REX_TEST_CASE("The d3d12 geometry shaders move screen-aligned edges to guest pix
     D3D12_PRIMITIVE_TOPOLOGY_TYPE topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     if (type == PipelineGeometryShader::kQuadList) {
       // Around the quad.
-      std::swap(inputs[2], inputs[3]);
-      std::swap(input_values[2], input_values[3]);
+      const std::array<u32, 4> order = rex::gpu::draw_state::GetQuadStripOrder(false);
+      for (u32 i = 0; i < 4; ++i) {
+        inputs[order[i]] = strip[i];
+        input_values[order[i]] = strip_values[i];
+      }
       topology = D3D_PRIMITIVE_TOPOLOGY_LINELIST_ADJ;
       topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
     } else if (type == PipelineGeometryShader::kRectangleList) {
@@ -231,7 +235,7 @@ REX_TEST_CASE("The d3d12 geometry shaders move screen-aligned edges to guest pix
   }
 }
 
-REX_TEST_CASE("The d3d12 geometry shaders give every vertex the flat interpolators of the first",
+REX_TEST_CASE("The d3d12 geometry shaders give every vertex the flat interpolators of one",
               "[gpu][dxbc][flat_interpolation]") {
   WARPDevice device;
   const std::vector<u8> vertex_shader = WARPDevice::CompileVertexShader(kVertexShader);
@@ -265,12 +269,13 @@ REX_TEST_CASE("The d3d12 geometry shaders give every vertex the flat interpolato
                                              : D3D_PRIMITIVE_TOPOLOGY_LINELIST_ADJ;
       topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
     }
-    const auto emit = [&](u32 interpolators_flat) {
+    const auto emit = [&](u32 interpolators_flat, bool provoking_vertex_last) {
       GeometryShaderKey key;
       key.type = primitive.type;
       key.interpolator_count = 2;
       key.guest_pixel_snap = primitive.snap;
       key.interpolators_flat = interpolators_flat;
+      key.provoking_vertex_last = provoking_vertex_last;
       return Emit(device, vertex_shader, key, topology, topology_type,
                   {positions.begin(), positions.begin() + primitive.vertex_count},
                   {values.begin(), values.begin() + primitive.vertex_count},
@@ -283,18 +288,62 @@ REX_TEST_CASE("The d3d12 geometry shaders give every vertex the flat interpolato
                     system.snap_center_offset = c.center_offset;
                   });
     };
-    const std::vector<std::vector<Float4>> smooth = emit(0);
-    for (u32 interpolators_flat = 1; interpolators_flat < 4; ++interpolators_flat) {
-      CAPTURE(static_cast<int>(primitive.type), primitive.snap, interpolators_flat);
-      const std::vector<std::vector<Float4>> vertices = emit(interpolators_flat);
+    for (u32 i = 2; i < 8; ++i) {
+      const u32 interpolators_flat = i >> 1;
+      const bool provoking_vertex_last = i & 1;
+      CAPTURE(static_cast<int>(primitive.type), primitive.snap, interpolators_flat,
+              provoking_vertex_last);
+      const Float4& flat = values[provoking_vertex_last ? primitive.vertex_count - 1 : 0];
+      const std::vector<std::vector<Float4>> smooth = emit(0, provoking_vertex_last);
+      const std::vector<std::vector<Float4>> vertices =
+          emit(interpolators_flat, provoking_vertex_last);
       REQUIRE(vertices.size() == smooth.size());
       REQUIRE(!vertices.empty());
-      for (size_t i = 0; i < vertices.size(); ++i) {
-        CHECK(vertices[i][0] == smooth[i][0]);
-        CHECK(vertices[i][1] == ((interpolators_flat & 0b01) ? values[0] : smooth[i][1]));
-        CHECK(vertices[i][2] ==
-              ((interpolators_flat & 0b10) ? Float4{4.0f, 3.0f, 2.0f, 1.0f} : smooth[i][2]));
+      for (size_t j = 0; j < vertices.size(); ++j) {
+        CHECK(vertices[j][0] == smooth[j][0]);
+        CHECK(vertices[j][1] == ((interpolators_flat & 0b01) ? flat : smooth[j][1]));
+        CHECK(vertices[j][2] == ((interpolators_flat & 0b10)
+                                     ? Float4{flat[3], flat[2], flat[1], flat[0]}
+                                     : smooth[j][2]));
       }
     }
+  }
+}
+
+REX_TEST_CASE("The d3d12 geometry shader splits quads at the vertex of the flat color",
+              "[gpu][dxbc][flat_interpolation]") {
+  WARPDevice device;
+  const std::vector<u8> vertex_shader = WARPDevice::CompileVertexShader(kVertexShader);
+  if (!device.IsAvailable() || vertex_shader.empty()) {
+    SKIP("no software device or shader compiler");
+  }
+  const std::vector<Float4> positions = {{0.0f, 0.0f, 0.0f, 1.0f},
+                                         {1.0f, 0.0f, 0.0f, 1.0f},
+                                         {2.0f, 0.0f, 0.0f, 1.0f},
+                                         {3.0f, 0.0f, 0.0f, 1.0f}};
+  for (const bool provoking_vertex_last : {false, true}) {
+    CAPTURE(provoking_vertex_last);
+    GeometryShaderKey key;
+    key.type = PipelineGeometryShader::kQuadList;
+    key.interpolator_count = 2;
+    key.provoking_vertex_last = provoking_vertex_last;
+    const std::vector<std::vector<Float4>> vertices =
+        Emit(device, vertex_shader, key, D3D_PRIMITIVE_TOPOLOGY_LINELIST_ADJ,
+             D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE, positions, positions, [](SystemConstants&) {});
+    // The corners of both triangles, each from its smallest one, keeping the winding.
+    std::vector<std::array<u32, 3>> triangles;
+    REQUIRE(vertices.size() % 3 == 0);
+    for (size_t i = 0; i < vertices.size(); i += 3) {
+      std::array<u32, 3> triangle;
+      for (size_t j = 0; j < 3; ++j) {
+        triangle[j] = static_cast<u32>(vertices[i + j][0][0]);
+      }
+      std::ranges::rotate(triangle, std::ranges::min_element(triangle));
+      triangles.push_back(triangle);
+    }
+    std::ranges::sort(triangles);
+    using Triangles = std::vector<std::array<u32, 3>>;
+    CHECK(triangles == (provoking_vertex_last ? Triangles{{0, 1, 3}, {1, 2, 3}}
+                                              : Triangles{{0, 1, 2}, {0, 2, 3}}));
   }
 }

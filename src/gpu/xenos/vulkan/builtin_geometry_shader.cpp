@@ -13,6 +13,8 @@
 
 #include "gpu/xenos/vulkan/builtin_geometry_shader.h"
 
+#include "gpu/xenos/draw_state.h"
+
 #include <array>
 #include <cstddef>
 #include <format>
@@ -334,6 +336,19 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     ++output_location;
   }
 
+  const u32 flat_interpolator_count = key.flat_interpolator_copies ? key.interpolator_count : 0;
+  std::array<spv::Id, xenos::kMaxInterpolators> out_flat_interpolators;
+  for (u32 i = 0; i < flat_interpolator_count; ++i) {
+    out_flat_interpolators[i] =
+        builder.createVariable(spv::NoPrecision, spv::StorageClassOutput, type_float4,
+                               std::format("xe_out_interpolator_flat_{}", i).c_str());
+    builder.addDecoration(out_flat_interpolators[i], spv::DecorationLocation,
+                          static_cast<int>(output_location));
+    builder.addDecoration(out_flat_interpolators[i], spv::DecorationInvariant);
+    main_interface.push_back(out_flat_interpolators[i]);
+    ++output_location;
+  }
+
   u32 input_location = 0;
 
   std::array<spv::Id, xenos::kMaxInterpolators> in_interpolators;
@@ -357,6 +372,18 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
         "xe_in_point_size");
     builder.addDecoration(in_point_size, spv::DecorationLocation, static_cast<int>(input_location));
     main_interface.push_back(in_point_size);
+    ++input_location;
+  }
+
+  std::array<spv::Id, xenos::kMaxInterpolators> in_flat_interpolators;
+  for (u32 i = 0; i < flat_interpolator_count; ++i) {
+    in_flat_interpolators[i] = builder.createVariable(
+        spv::NoPrecision, spv::StorageClassInput,
+        builder.makeArrayType(type_float4, const_input_primitive_vertex_count, 0),
+        std::format("xe_in_interpolator_flat_{}", i).c_str());
+    builder.addDecoration(in_flat_interpolators[i], spv::DecorationLocation,
+                          static_cast<int>(input_location));
+    main_interface.push_back(in_flat_interpolators[i]);
     ++input_location;
   }
 
@@ -504,6 +531,22 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     }
   }
 
+  // After every OpEmitVertex all output variables are undefined, so the copies are written again.
+  auto emit_vertex = [&]() {
+    const spv::Id flat_vertex_index = builder.makeIntConstant(
+        key.provoking_vertex_last ? static_cast<i32>(input_primitive_vertex_count - 1) : 0);
+    for (u32 i = 0; i < flat_interpolator_count; ++i) {
+      id_vector_temp.clear();
+      id_vector_temp.push_back(flat_vertex_index);
+      builder.createStore(
+          builder.createLoad(builder.createAccessChain(spv::StorageClassInput,
+                                                       in_flat_interpolators[i], id_vector_temp),
+                             spv::NoPrecision),
+          out_flat_interpolators[i]);
+    }
+    builder.createNoResultOp(spv::OpEmitVertex);
+  };
+
   // One vertex of a primitive that is built from its input vertices.
   struct VertexValues {
     std::array<spv::Id, xenos::kMaxInterpolators> interpolators = {};
@@ -602,7 +645,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
             builder.createCompositeConstruct(type_clip_distances, vertices[i].clip_distances),
             builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex, id_vector_temp));
       }
-      builder.createNoResultOp(spv::OpEmitVertex);
+      emit_vertex();
     }
     builder.createNoResultOp(spv::OpEndPrimitive);
   };
@@ -924,7 +967,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
                               builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex,
                                                         id_vector_temp));
         }
-        builder.createNoResultOp(spv::OpEmitVertex);
+        emit_vertex();
       }
       builder.createNoResultOp(spv::OpEndPrimitive);
     } break;
@@ -1061,7 +1104,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
                               builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex,
                                                         id_vector_temp));
         }
-        builder.createNoResultOp(spv::OpEmitVertex);
+        emit_vertex();
       }
 
       for (u32 i = 0; i < key.interpolator_count; ++i) {
@@ -1142,7 +1185,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
             vertex_clip_distance_v3,
             builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex, id_vector_temp));
       }
-      builder.createNoResultOp(spv::OpEmitVertex);
+      emit_vertex();
       builder.createNoResultOp(spv::OpEndPrimitive);
     } break;
 
@@ -1156,12 +1199,13 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     } break;
 
     case PipelineGeometryShader::kQuadList: {
+      const std::array<u32, 4> quad_strip_order =
+          draw_state::GetQuadStripOrder(key.provoking_vertex_last);
       if (key.guest_pixel_snap) {
-        // Strip order 0, 1, 3, 2, with vertex 3 of the strip completing the rectangle.
         std::array<VertexValues, 4> strip_vertices;
         for (u32 i = 0; i < 4; ++i) {
           strip_vertices[i] =
-              load_vertex_values(builder.makeIntConstant(static_cast<i32>(i ^ (i >> 1))));
+              load_vertex_values(builder.makeIntConstant(static_cast<i32>(quad_strip_order[i])));
         }
         emit_snapped_strip(strip_vertices, 4);
         break;
@@ -1175,9 +1219,8 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
         const_point_coordinates_zero = builder.makeCompositeConstant(type_float2, id_vector_temp);
       }
 
-      // Strip order 0, 1, 3, 2 as for GL_QUAD_STRIP.
       for (u32 i = 0; i < 4; ++i) {
-        spv::Id const_vertex_index = builder.makeIntConstant(static_cast<i32>(i ^ (i >> 1)));
+        spv::Id const_vertex_index = builder.makeIntConstant(static_cast<i32>(quad_strip_order[i]));
         id_vector_temp.clear();
         id_vector_temp.push_back(const_vertex_index);
         for (u32 j = 0; j < key.interpolator_count; ++j) {
@@ -1209,7 +1252,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
                               builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex,
                                                         id_vector_temp));
         }
-        builder.createNoResultOp(spv::OpEmitVertex);
+        emit_vertex();
       }
       builder.createNoResultOp(spv::OpEndPrimitive);
     } break;
@@ -1371,7 +1414,7 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
                               builder.createAccessChain(spv::StorageClassOutput, out_gl_per_vertex,
                                                         id_vector_temp));
         }
-        builder.createNoResultOp(spv::OpEmitVertex);
+        emit_vertex();
       }
       builder.createNoResultOp(spv::OpEndPrimitive);
     } break;

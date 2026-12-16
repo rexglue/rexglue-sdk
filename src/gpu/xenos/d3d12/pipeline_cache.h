@@ -274,6 +274,8 @@ class PipelineCache {
      * without a geometry shader of their own get a kSnappedTriangles one.
      */
     u32 guest_pixel_snap : 1;
+    /** The geometry shader takes flat interpolators from the last vertex of each primitive. */
+    u32 provoking_vertex_last : 1;
 
     u32 stencil_write_mask : 8;
     xenos::StencilOp stencil_front_fail_op : 3;
@@ -366,7 +368,7 @@ class PipelineCache {
       PipelineRuntimeDescription& runtime_description_out, bool for_placeholder = false);
 
   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
-                                   bool guest_pixel_snap,
+                                   bool guest_pixel_snap, bool provoking_vertex_last,
                                    DXBCShaderTranslator::Modification vertex_shader_modification,
                                    DXBCShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);

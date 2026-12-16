@@ -716,6 +716,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
       pipeline_runtime_description.geometry_shader =
           GetGeometryShaderKey(
               pipeline_description.geometry_shader, pipeline_description.guest_pixel_snap != 0,
+              pipeline_description.provoking_vertex_last != 0,
               DXBCShaderTranslator::Modification(pipeline_description.vertex_shader_modification),
               DXBCShaderTranslator::Modification(pipeline_description.pixel_shader_modification),
               pipeline_geometry_shader_key)
@@ -1572,10 +1573,18 @@ bool PipelineCache::GetCurrentStateDescription(
         break;
     }
   }
+  description_out.provoking_vertex_last = static_cast<u32>(draw_state::IsHostProvokingVertexLast(
+      regs,
+      pixel_shader && DXBCShaderTranslator::Modification(pixel_shader->GetModification())
+                              .GetFlatInterpolators() != 0,
+      description_out.geometry_shader != PipelineGeometryShader::kNone ||
+          description_out.guest_pixel_snap,
+      false));
   GeometryShaderKey geometry_shader_key;
   runtime_description_out.geometry_shader =
       GetGeometryShaderKey(
           description_out.geometry_shader, description_out.guest_pixel_snap != 0,
+          description_out.provoking_vertex_last != 0,
           DXBCShaderTranslator::Modification(vertex_shader->GetModification()),
           DXBCShaderTranslator::Modification(pixel_shader ? pixel_shader->GetModification() : 0),
           geometry_shader_key)
@@ -1808,7 +1817,7 @@ bool PipelineCache::IsGuestPixelSnapEnabled() const {
 }
 
 bool PipelineCache::GetGeometryShaderKey(
-    PipelineGeometryShader geometry_shader_type, bool guest_pixel_snap,
+    PipelineGeometryShader geometry_shader_type, bool guest_pixel_snap, bool provoking_vertex_last,
     DXBCShaderTranslator::Modification vertex_shader_modification,
     DXBCShaderTranslator::Modification pixel_shader_modification, GeometryShaderKey& key_out) {
   if (geometry_shader_type == PipelineGeometryShader::kNone) {
@@ -1840,6 +1849,7 @@ bool PipelineCache::GetGeometryShaderKey(
     interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
     key.interpolators_flat |= ((interpolators_flat >> interpolator_index) & 1) << i;
   }
+  key.provoking_vertex_last = static_cast<u32>(provoking_vertex_last);
   key_out = key;
   return true;
 }

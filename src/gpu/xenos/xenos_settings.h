@@ -77,7 +77,7 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, convert_2d_strips, false,
               "Draw 2D line and triangle strips as line and triangle strips instead of dropping "
               "them");
-  REX_SETTING(bool, convert_quad_strips_and_polygons, false,
+  REX_SETTING(bool, convert_quad_strips_and_polygons, true,
               "Draw quad strips and polygons as triangle lists, and tessellated quad strips as "
               "quad lists, instead of dropping them");
   REX_SETTING(i32, primitive_processor_cache_min_indices, 0,
@@ -413,11 +413,12 @@ class XenosSettings : public SettingOwner {
               "Write a vertex serial number to r2.x of vertex shaders for draws that set "
               "SQ_PROGRAM_CNTL gen_index_vtx: the vertex index before the base offset, masked to "
               "24 bits. Not in tessellation domain shaders");
-  REX_SETTING(bool, flat_interpolation, false,
+  REX_SETTING(bool, flat_interpolation, true,
               "Flat shade the pixel shader inputs with a clear SQ_INTERPOLATOR_CNTL param_shade "
-              "bit from the first vertex of each primitive, or, on Vulkan, from the last with "
-              "PA_SU_SC_MODE_CNTL provoking_vtx_last and VK_EXT_provoking_vertex. Not on the "
-              "Vulkan fragment shader interlock");
+              "bit from the first vertex of each primitive, or from the last with "
+              "PA_SU_SC_MODE_CNTL provoking_vtx_last, which lines, triangle lists and triangle "
+              "strips need VK_EXT_provoking_vertex for. Not on the Vulkan fragment shader "
+              "interlock");
   REX_SETTING(bool, screen_space_interpolation, false,
               "Interpolate the pixel shader inputs linearly in screen space for draws that set "
               "PA_SU_SC_MODE_CNTL persp_corr_dis, by dividing each vertex position and its clip "

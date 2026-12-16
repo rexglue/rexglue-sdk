@@ -60,6 +60,13 @@ union GeometryShaderKey {
     u32 discard_band_cull_distances : 1;
     /** Moves the edges of screen-aligned rectangles and triangles to guest pixel boundaries. */
     u32 guest_pixel_snap : 1;
+    /**
+     * Every vertex gets the Flat copies of the interpolators, which follow the other inputs, from
+     * the first input vertex, or from the last with provoking_vertex_last.
+     */
+    u32 flat_interpolator_copies : 1;
+    /** PA_SU_SC_MODE_CNTL::provoking_vtx_last, which quads are split by too. */
+    u32 provoking_vertex_last : 1;
   };
 
   GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }

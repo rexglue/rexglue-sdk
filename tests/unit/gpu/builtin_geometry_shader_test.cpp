@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -227,6 +228,34 @@ REX_TEST_CASE("Vulkan built-in geometry shaders take the input primitive of thei
     CHECK(Contains(modes, c.input));
     CHECK(Contains(modes, spv::ExecutionModeOutputTriangleStrip));
     CHECK(Contains(modes, spv::ExecutionModeOutputVertices));
+  }
+}
+
+REX_TEST_CASE("Vulkan built-in geometry shaders pass the flat interpolator copies",
+              "[gpu][vulkan][flat_interpolation]") {
+  for (const PipelineGeometryShader type :
+       {PipelineGeometryShader::kRectangleList, PipelineGeometryShader::kQuadList,
+        PipelineGeometryShader::kLineList, PipelineGeometryShader::kSnappedTriangles}) {
+    CAPTURE(static_cast<u32>(type));
+    GeometryShaderKey key = MakeKey(type, 2, 1);
+    key.guest_pixel_snap = type == PipelineGeometryShader::kSnappedTriangles;
+    const auto count_interface = [](const std::vector<unsigned int>& words, u32 storage_class) {
+      return std::ranges::count(GetInterfaceStorageClasses(words), storage_class);
+    };
+    const SPIRVShaderTranslator::Features features(true);
+    const std::vector<unsigned int> smooth = BuildGeometryShader(key, features);
+    key.flat_interpolator_copies = 1;
+    const std::vector<unsigned int> flat = BuildGeometryShader(key, features);
+    CHECK(count_interface(flat, spv::StorageClassInput) ==
+          count_interface(smooth, spv::StorageClassInput) + 2);
+    CHECK(count_interface(flat, spv::StorageClassOutput) ==
+          count_interface(smooth, spv::StorageClassOutput) + 2);
+    // Both copies are written again for every vertex.
+    const u32 vertex_count = type == PipelineGeometryShader::kSnappedTriangles ? 3 : 4;
+    CHECK(CountOpcode(flat, spv::OpStore) == CountOpcode(smooth, spv::OpStore) + 2 * vertex_count);
+    CHECK(CountOpcode(flat, spv::OpEmitVertex) == CountOpcode(smooth, spv::OpEmitVertex));
+    key.provoking_vertex_last = 1;
+    CHECK(BuildGeometryShader(key, features) != flat);
   }
 }
 

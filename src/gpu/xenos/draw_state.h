@@ -130,12 +130,19 @@ inline bool IsRasterizedAsFilledTriangles(const xenos::RegisterFile& regs, bool 
           pa_su_sc_mode_cntl.polymode_back_ptype >= xenos::PolygonType::kTriangles);
 }
 
+/**
+ * Returns the vertices of a quad list's quad in the order of a triangle strip that splits it like
+ * the GPU, with the vertex that gives the flat color in both triangles: (v0, v1, v2) and
+ * (v0, v2, v3), or (v0, v1, v3) and (v1, v2, v3) with PA_SU_SC_MODE_CNTL::provoking_vtx_last.
+ */
+constexpr std::array<u32, 4> GetQuadStripOrder(bool provoking_vertex_last) {
+  return provoking_vertex_last ? std::array<u32, 4>{0, 1, 3, 2} : std::array<u32, 4>{1, 2, 0, 3};
+}
+
 /** Host side of GetFlatInterpolatorCopies. */
 struct FlatInterpolationHost {
   /** The pixel shader modification has a bit for the copies, which the interlock lacks. */
   bool copies_supported = false;
-  /** A built-in geometry shader, which does not pass the copies, expands the primitives. */
-  bool geometry_shader = false;
   /** Interpolator locations of the stage before the rasterizer and of the pixel shader. */
   u32 max_output_locations = 0;
   u32 max_input_locations = 0;
@@ -151,7 +158,7 @@ inline u32 GetFlatInterpolatorCopies(const xenos::RegisterFile& regs, u32 interp
                                      const FlatInterpolationHost& host) {
   const u32 flat = interpolator_mask &
                    ~static_cast<u32>(regs.Get<xenos::reg::SQ_INTERPOLATOR_CNTL>().param_shade);
-  if (!flat || !host.copies_supported || host.geometry_shader ||
+  if (!flat || !host.copies_supported ||
       regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList) {
     return 0;
   }
@@ -163,24 +170,33 @@ inline u32 GetFlatInterpolatorCopies(const xenos::RegisterFile& regs, u32 interp
 }
 
 /**
- * Whether the host takes the Flat interpolator copies from the last vertex of each primitive, for
- * PA_SU_SC_MODE_CNTL::provoking_vtx_last, rather than from the first. Triangle fans, polygons,
- * quad lists and quad strips, which become triangle lists, and rectangle lists keep the first
- * vertex.
+ * Whether flat interpolators are taken from the last vertex of each host primitive, for
+ * PA_SU_SC_MODE_CNTL::provoking_vtx_last, rather than from the first. Triangle fans, polygons and
+ * quad strips are converted with that vertex first.
+ *
+ * @param geometry_shader A built-in geometry shader takes them.
+ * @param host_provoking_vertex_last Whether the host can take them without one.
  */
 inline bool IsHostProvokingVertexLast(const xenos::RegisterFile& regs, bool interpolators_flat,
-                                      bool host_provoking_vertex_last) {
-  if (!interpolators_flat || !host_provoking_vertex_last ||
-      !regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().provoking_vtx_last) {
+                                      bool geometry_shader, bool host_provoking_vertex_last) {
+  if (!regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().provoking_vtx_last) {
     return false;
   }
-  switch (regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type) {
+  const xenos::PrimitiveType type = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type;
+  if (type == xenos::PrimitiveType::kQuadList) {
+    // Also for the split of the quads.
+    return geometry_shader;
+  }
+  if (!interpolators_flat || !(geometry_shader || host_provoking_vertex_last)) {
+    return false;
+  }
+  switch (type) {
     case xenos::PrimitiveType::kTriangleFan:
     case xenos::PrimitiveType::kPolygon:
-    case xenos::PrimitiveType::kQuadList:
     case xenos::PrimitiveType::kQuadStrip:
-    case xenos::PrimitiveType::kRectangleList:
       return false;
+    case xenos::PrimitiveType::kRectangleList:
+      return geometry_shader;
     default:
       return true;
   }

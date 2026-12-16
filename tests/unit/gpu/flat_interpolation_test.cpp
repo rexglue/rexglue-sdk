@@ -341,7 +341,6 @@ u32 FlatCopies(u32 interpolator_mask, u32 param_shade, PrimitiveType type,
 /** MoltenVK on Apple GPUs: 124 vertex output and fragment input components. */
 constexpr rex::gpu::draw_state::FlatInterpolationHost kHost = {
     .copies_supported = true,
-    .geometry_shader = false,
     .max_output_locations = 31,
     .max_input_locations = 31,
 };
@@ -364,14 +363,10 @@ REX_TEST_CASE("Flat interpolators are those read with a clear param_shade bit",
   }
 }
 
-REX_TEST_CASE("Points, geometry shaders and the interlock keep flat interpolators interpolated",
+REX_TEST_CASE("Points and the interlock keep flat interpolators interpolated",
               "[gpu][vulkan][flat_interpolation]") {
   // Every corner of a point sprite has the same interpolators.
   CHECK(FlatCopies(0b1, 0, PrimitiveType::kPointList, kHost) == 0);
-  rex::gpu::draw_state::FlatInterpolationHost geometry_shader = kHost;
-  geometry_shader.geometry_shader = true;
-  CHECK(FlatCopies(0b1, 0, PrimitiveType::kRectangleList, geometry_shader) == 0);
-  CHECK(FlatCopies(0b1, 0, PrimitiveType::kQuadList, geometry_shader) == 0);
   rex::gpu::draw_state::FlatInterpolationHost interlock = kHost;
   interlock.copies_supported = false;
   CHECK(FlatCopies(0b1, 0, PrimitiveType::kTriangleList, interlock) == 0);
@@ -400,7 +395,8 @@ REX_TEST_CASE("Flat interpolator copies must fit in the host interpolator locati
 namespace {
 
 bool ProvokingVertexLast(bool provoking_vtx_last, bool interpolators_flat, bool host_last,
-                         PrimitiveType type = PrimitiveType::kTriangleList) {
+                         PrimitiveType type = PrimitiveType::kTriangleList,
+                         bool geometry_shader = false) {
   auto regs = std::make_unique<RegisterFile>();
   reg::VGT_DRAW_INITIATOR initiator{};
   initiator.prim_type = type;
@@ -408,7 +404,8 @@ bool ProvokingVertexLast(bool provoking_vtx_last, bool interpolators_flat, bool 
   reg::PA_SU_SC_MODE_CNTL mode{};
   mode.provoking_vtx_last = provoking_vtx_last;
   (*regs)[reg::PA_SU_SC_MODE_CNTL::kRegisterIndex] = mode.value;
-  return rex::gpu::draw_state::IsHostProvokingVertexLast(*regs, interpolators_flat, host_last);
+  return rex::gpu::draw_state::IsHostProvokingVertexLast(*regs, interpolators_flat, geometry_shader,
+                                                         host_last);
 }
 
 }  // namespace
@@ -427,12 +424,21 @@ REX_TEST_CASE("The host takes the last vertex for flat interpolators with provok
   CHECK_FALSE(ProvokingVertexLast(true, false, true));
   // Hosts without VK_EXT_provoking_vertex per pipeline keep the first vertex.
   CHECK_FALSE(ProvokingVertexLast(true, true, false));
-  // Triangle lists from fans, polygons and quads have the last guest vertex elsewhere, and
-  // expanded rectangles copy their first guest vertex to every corner.
+  // Triangle lists from fans, polygons and quads already have it first, and rectangles expanded in
+  // the vertex shader copy their first guest vertex to every corner.
   for (const PrimitiveType type :
        {PrimitiveType::kTriangleFan, PrimitiveType::kPolygon, PrimitiveType::kQuadList,
         PrimitiveType::kQuadStrip, PrimitiveType::kRectangleList}) {
     CAPTURE(static_cast<u32>(type));
     CHECK_FALSE(ProvokingVertexLast(true, true, true, type));
+  }
+  // Geometry shaders take it without VK_EXT_provoking_vertex, and split quads by it.
+  for (const PrimitiveType type : {PrimitiveType::kTriangleList, PrimitiveType::kLineStrip,
+                                   PrimitiveType::kQuadList, PrimitiveType::kRectangleList}) {
+    CAPTURE(static_cast<u32>(type));
+    CHECK(ProvokingVertexLast(true, true, false, type, true));
+    CHECK(ProvokingVertexLast(true, false, false, type, true) ==
+          (type == PrimitiveType::kQuadList));
+    CHECK_FALSE(ProvokingVertexLast(false, true, false, type, true));
   }
 }

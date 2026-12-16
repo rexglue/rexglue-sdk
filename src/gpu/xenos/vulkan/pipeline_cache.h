@@ -252,7 +252,10 @@ class VulkanPipelineCache {
      * without a geometry shader of their own get a kSnappedTriangles one.
      */
     u32 guest_pixel_snap : 1;
-    /** Flat interpolators take the last vertex of each primitive, from VK_EXT_provoking_vertex. */
+    /**
+     * Flat interpolators take the last vertex of each primitive, from the geometry shader or
+     * VK_EXT_provoking_vertex.
+     */
     u32 provoking_vertex_last : 1;
     /** Every sample at the pixel center, for a clear PA_SU_SC_MODE_CNTL::msaa_enable. */
     u32 center_sample_locations : 1;
@@ -391,11 +394,15 @@ class VulkanPipelineCache {
 
   bool IsPipelineSupported(const PipelineDescription& description) const;
 
-  /** Whether a built-in geometry shader expands the primitives, as GetCurrentStateDescription. */
-  static bool IsGeometryShaderUsed(
-      const PrimitiveProcessor::ProcessingResult& primitive_processing_result);
+  /** Interpolator locations that every stage before the rasterizer has. */
+  u32 GetMaxInterpolatorLocations(bool tessellated) const;
+  static bool IsGeometryShaderUsed(const PipelineDescription& description) {
+    return description.geometry_shader != PipelineGeometryShader::kNone ||
+           description.guest_pixel_snap || description.wide_lines;
+  }
   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
                                    bool guest_pixel_snap, bool wide_lines,
+                                   bool provoking_vertex_last,
                                    SPIRVShaderTranslator::Modification vertex_shader_modification,
                                    SPIRVShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);
