@@ -247,7 +247,7 @@ class PipelineCache {
      */
     u32 primitive_topology_type_or_tessellation_mode : 2;
     /** 0 for non kVertex host_vertex_shader_type. */
-    PipelineGeometryShader geometry_shader : 2;
+    PipelineGeometryShader geometry_shader : 3;
     u32 fill_mode_wireframe : 1;
     PipelineCullMode cull_mode : 2;
     u32 front_counter_clockwise : 1;
@@ -279,7 +279,7 @@ class PipelineCache {
 
     bool operator==(const PipelineDescription&) const = default;
 
-    static constexpr u32 kVersion = 0x20261216;
+    static constexpr u32 kVersion = 0x20261217;
   });
 
   REX_PACKED_STRUCT(PipelineStoredDescription, {
@@ -384,6 +384,7 @@ class PipelineCache {
   // Read once so every translator and draw agree.
   bool unknown_memexport_streams_written_;
   bool memexport_console_conversion_;
+  bool resolution_scale_wide_lines_;
 
   string::StringBuffer ucode_disasm_buffer_;
   /** Processor thread only; each creation thread has its own. */

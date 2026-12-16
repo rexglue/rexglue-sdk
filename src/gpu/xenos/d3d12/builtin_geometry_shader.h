@@ -27,12 +27,14 @@ enum class PipelineGeometryShader : u32 {
   kPointList,
   kRectangleList,
   kQuadList,
+  /** Lines one guest pixel wide, as ExpandScaledLine in scaled_line_expansion.h. */
+  kLineList,
 };
 
 union GeometryShaderKey {
   u32 key;
   struct {
-    PipelineGeometryShader type : 2;
+    PipelineGeometryShader type : 3;
     u32 interpolator_count : 5;
     u32 user_clip_plane_count : 3;
     u32 user_clip_plane_cull : 1;

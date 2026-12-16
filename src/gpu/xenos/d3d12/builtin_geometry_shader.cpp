@@ -63,7 +63,8 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
 
   u32 system_cbuffer_size_vector_aligned_bytes = 0;
 
-  if (key.type == PipelineGeometryShader::kPointList) {
+  if (key.type == PipelineGeometryShader::kPointList ||
+      key.type == PipelineGeometryShader::kLineList) {
     name_ptr = static_cast<u32>((shader_out.size() - rdef_position_dwords) * sizeof(u32));
     u32 rdef_name_ptr_float2 = name_ptr;
     name_ptr += dxbc::AppendAlignedString(shader_out, "float2");
@@ -488,6 +489,12 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
       output_primitive_topology = dxbc::PrimitiveTopology::kTriangleStrip;
       max_output_vertex_count = 4;
       break;
+    case PipelineGeometryShader::kLineList:
+      input_primitive = dxbc::Primitive::kLine;
+      input_primitive_vertex_count = 2;
+      output_primitive_topology = dxbc::PrimitiveTopology::kTriangleStrip;
+      max_output_vertex_count = 4;
+      break;
     default:
       REX_UNHANDLED_CASE(key.type);
   }
@@ -858,6 +865,70 @@ std::vector<u32> BuildGeometryShader(GeometryShaderKey key) {
           a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
         }
         a.OpMov(dxbc::Dest::O(output_register_position),
+                dxbc::Src::V2D(input_vertex_index, input_register_position));
+        for (u32 j = 0; j < input_clip_distance_count; j += 4) {
+          a.OpMov(dxbc::Dest::O(
+                      output_register_clip_distances + (j >> 2),
+                      (UINT32_C(1) << std::min(input_clip_distance_count - j, UINT32_C(4))) - 1),
+                  dxbc::Src::V2D(input_vertex_index,
+                                 input_register_clip_and_cull_distances + (j >> 2)));
+        }
+        a.OpEmitStream(stream);
+      }
+      a.OpCutStream(stream);
+    } break;
+
+    case PipelineGeometryShader::kLineList: {
+      stat.temp_register_count = std::max(UINT32_C(2), stat.temp_register_count);
+      dxbc::Src half_pixel_ndc_src(dxbc::Src::CB(
+          0, std::to_underlying(DXBCShaderTranslator::CbufferRegister::kSystemConstants),
+          offsetof(DXBCShaderTranslator::SystemConstants, point_screen_diameter_to_ndc_radius) >> 4,
+          ((offsetof(DXBCShaderTranslator::SystemConstants,
+                     point_screen_diameter_to_ndc_radius[0]) >>
+            2) &
+           3) |
+              (((offsetof(DXBCShaderTranslator::SystemConstants,
+                          point_screen_diameter_to_ndc_radius[1]) >>
+                 2) &
+                3)
+               << 2)));
+      // The vertices in half guest pixels in r0.xy and r1.xy.
+      for (u32 i = 0; i < 2; ++i) {
+        a.OpDiv(dxbc::Dest::R(i, 0b0100), dxbc::Src::LF(1.0f),
+                dxbc::Src::V2D(i, input_register_position, dxbc::Src::kWWWW));
+        a.OpMul(dxbc::Dest::R(i, 0b0011), dxbc::Src::V2D(i, input_register_position, 0b0100),
+                dxbc::Src::R(i, dxbc::Src::kZZZZ));
+        a.OpDiv(dxbc::Dest::R(i, 0b0011), dxbc::Src::R(i, 0b0100), half_pixel_ndc_src);
+      }
+      // The direction in r0.xy, 1 / length in r0.z. Drops lines without a length or with a NaN.
+      a.OpAdd(dxbc::Dest::R(0, 0b0011), dxbc::Src::R(1, 0b0100), -dxbc::Src::R(0, 0b0100));
+      a.OpDP2(dxbc::Dest::R(0, 0b0100), dxbc::Src::R(0, 0b0100), dxbc::Src::R(0, 0b0100));
+      a.OpSqRt(dxbc::Dest::R(0, 0b0100), dxbc::Src::R(0, dxbc::Src::kZZZZ));
+      a.OpLT(dxbc::Dest::R(0, 0b1000), dxbc::Src::LF(0.0f), dxbc::Src::R(0, dxbc::Src::kZZZZ));
+      a.OpRetC(false, dxbc::Src::R(0, dxbc::Src::kWWWW));
+      a.OpDiv(dxbc::Dest::R(0, 0b0100), dxbc::Src::LF(1.0f), dxbc::Src::R(0, dxbc::Src::kZZZZ));
+      // Half a guest pixel along the normal, in NDC, in r1.xy.
+      a.OpMul(dxbc::Dest::R(1, 0b0001), -dxbc::Src::R(0, dxbc::Src::kYYYY),
+              dxbc::Src::R(0, dxbc::Src::kZZZZ));
+      a.OpMul(dxbc::Dest::R(1, 0b0010), dxbc::Src::R(0, dxbc::Src::kXXXX),
+              dxbc::Src::R(0, dxbc::Src::kZZZZ));
+      a.OpMul(dxbc::Dest::R(1, 0b0011), dxbc::Src::R(1, 0b0100), half_pixel_ndc_src);
+      for (u32 i = 0; i < 4; ++i) {
+        u32 input_vertex_index = i >> 1;
+        for (u32 j = 0; j < key.interpolator_count; ++j) {
+          a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
+                  dxbc::Src::V2D(input_vertex_index, input_register_interpolators + j));
+        }
+        if (key.has_point_coordinates) {
+          a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
+        }
+        a.OpMul(dxbc::Dest::R(0, 0b0011), dxbc::Src::R(1, 0b0100),
+                dxbc::Src::V2D(input_vertex_index, input_register_position, dxbc::Src::kWWWW));
+        a.OpAdd(dxbc::Dest::R(0, 0b0011),
+                dxbc::Src::V2D(input_vertex_index, input_register_position, 0b0100),
+                (i & 1) ? dxbc::Src::R(0, 0b0100) : -dxbc::Src::R(0, 0b0100));
+        a.OpMov(dxbc::Dest::O(output_register_position, 0b0011), dxbc::Src::R(0, 0b0100));
+        a.OpMov(dxbc::Dest::O(output_register_position, 0b1100),
                 dxbc::Src::V2D(input_vertex_index, input_register_position));
         for (u32 j = 0; j < input_clip_distance_count; j += 4) {
           a.OpMov(dxbc::Dest::O(

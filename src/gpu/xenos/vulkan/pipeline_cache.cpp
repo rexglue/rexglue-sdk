@@ -102,7 +102,7 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
       scaled_texture_offsets_(
           command_processor.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get()),
       resolution_scale_wide_lines_(
-          command_processor.GetVulkanSettings().resolution_scale_wide_lines.Get()) {}
+          command_processor.GetXenosSettings().resolution_scale_wide_lines.Get()) {}
 
 void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
   if (shader.IsUcodeAnalyzed()) {

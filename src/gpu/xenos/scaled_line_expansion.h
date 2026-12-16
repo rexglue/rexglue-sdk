@@ -1,5 +1,5 @@
 /**
- * @file        gpu/xenos/vulkan/scaled_line_expansion.h
+ * @file        gpu/xenos/scaled_line_expansion.h
  * @brief       Quads one guest pixel wide that the line geometry shader draws for scaled lines.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
@@ -16,7 +16,7 @@
 
 #include <rex/types.h>
 
-namespace rex::gpu::vulkan {
+namespace rex::gpu {
 
 /**
  * The corners of the quad, one guest pixel wide and centered on the line, that the
@@ -63,4 +63,4 @@ inline bool ExpandScaledLine(const std::array<std::array<f32, 4>, 2>& positions,
   return true;
 }
 
-}  // namespace rex::gpu::vulkan
+}  // namespace rex::gpu

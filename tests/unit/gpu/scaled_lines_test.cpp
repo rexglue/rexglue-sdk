@@ -21,16 +21,16 @@
 
 #include <rex/settings_registry.h>
 
-#include "gpu/xenos/host/vulkan/vulkan_settings.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
+#include "gpu/xenos/scaled_line_expansion.h"
 #include "gpu/xenos/vulkan/builtin_geometry_shader.h"
-#include "gpu/xenos/vulkan/scaled_line_expansion.h"
+#include "gpu/xenos/xenos_settings.h"
 
 namespace {
 
 using rex::f32;
 using rex::u32;
-using rex::gpu::vulkan::ExpandScaledLine;
+using rex::gpu::ExpandScaledLine;
 using Corners = std::array<std::array<f32, 4>, 4>;
 using Positions = std::array<std::array<f32, 4>, 2>;
 
@@ -49,9 +49,9 @@ std::array<f32, 2> HostPixels(const std::array<f32, 4>& a, const std::array<f32,
           (b[1] / b[3] - a[1] / a[3]) * 0.5f * static_cast<f32>(512 * scale)};
 }
 
-struct VulkanOwner : rex::gpu::vulkan::VulkanSettings {
-  VulkanOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
-  ~VulkanOwner() { REX_SETTINGS().Unregister(*this); }
+struct XenosOwner : rex::gpu::XenosSettings {
+  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
 };
 
 }  // namespace
@@ -168,7 +168,7 @@ REX_TEST_CASE("The line geometry shader turns each line into a strip of 4 vertic
 
 REX_TEST_CASE("Scaled lines one guest pixel wide are off unless set",
               "[gpu][vulkan][resolution_scale][lines][settings]") {
-  VulkanOwner settings;
+  XenosOwner settings;
   CHECK_FALSE(settings.resolution_scale_wide_lines.Get());
   CHECK(settings.resolution_scale_wide_lines.GetDefaultText() == "false");
 }

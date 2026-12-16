@@ -157,10 +157,12 @@ struct WARPDispatch {
   rex::u32 buffer_format_dwords = 1;
 };
 
-/** A tessellated draw of a translated domain shader. */
+/** A tessellated draw of a translated domain shader, or one with a geometry shader. */
 struct WARPPatchDraw {
   D3D12_SHADER_BYTECODE vertex_shader = {};
   D3D12_SHADER_BYTECODE hull_shader = {};
+  D3D12_SHADER_BYTECODE geometry_shader = {};
+  D3D12_PRIMITIVE_TOPOLOGY_TYPE topology_type = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
   D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
   std::vector<rex::u32> indices;
   std::array<Float4, 8> constants = {};
@@ -510,9 +512,11 @@ class WARPDevice {
   }
 
   /**
-   * Draws patches with a translated domain shader, capturing what the tessellator makes of them.
+   * Draws patches with a translated domain shader, capturing what the tessellator makes of them, or
+   * with a geometry shader, capturing what it emits.
    *
-   * @param interpolator_count Of the domain shader.
+   * @param domain_shader Empty for a geometry shader draw.
+   * @param interpolator_count Of the last shader.
    * @return The position and the interpolators of every vertex, by primitive.
    */
   std::vector<std::vector<Float4>> RunPatches(std::span<const rex::u8> domain_shader,
@@ -909,7 +913,7 @@ class WARPDevice {
     return pipeline;
   }
 
-  /** A pipeline that writes the vertices of the domain shader to stream output 0. */
+  /** A pipeline that writes the vertices of the last shader to stream output 0. */
   ComPtr<ID3D12PipelineState> CreatePatchPipeline(std::span<const rex::u8> domain_shader,
                                                   rex::u32 interpolator_count,
                                                   const WARPPatchDraw& draw) {
@@ -923,12 +927,13 @@ class WARPDevice {
     desc.VS = draw.vertex_shader;
     desc.HS = draw.hull_shader;
     desc.DS = {domain_shader.data(), domain_shader.size()};
+    desc.GS = draw.geometry_shader;
     desc.StreamOutput = {entries.data(), static_cast<UINT>(entries.size()), &stride, 1,
                          D3D12_SO_NO_RASTERIZED_STREAM};
     desc.SampleMask = UINT_MAX;
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
+    desc.PrimitiveTopologyType = draw.topology_type;
     desc.SampleDesc.Count = 1;
     ComPtr<ID3D12PipelineState> pipeline;
     REQUIRE(SUCCEEDED(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline))));

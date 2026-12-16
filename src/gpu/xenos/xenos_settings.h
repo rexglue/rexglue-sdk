@@ -322,6 +322,10 @@ class XenosSettings : public SettingOwner {
               "that the scaled layout does not fit, such as packed-block ones, from the center "
               "sample of each resolved pixel, instead of loading them scaled or from memory the "
               "resolve did not write. Vulkan only");
+  REX_SETTING(bool, resolution_scale_wide_lines, false,
+              "With draw resolution scaling, draw lines one guest pixel wide, as quads from a "
+              "geometry shader, instead of one host pixel wide. Needs geometry shaders",
+              kRequiresRestart);
   REX_SETTING(bool, resolution_scale_param_gen_guest_pixel, false,
               "With draw resolution scaling, give pixel shaders that round the X or Y of the "
               "PsParamGen position the guest pixel's position instead of the host pixel's, and "

@@ -212,7 +212,9 @@ PipelineCache::PipelineCache(D3D12CommandProcessor& command_processor,
       unknown_memexport_streams_written_(
           command_processor.GetXenosSettings().memexport_unknown_streams.Get()),
       memexport_console_conversion_(
-          command_processor.GetXenosSettings().memexport_console_conversion.Get()) {
+          command_processor.GetXenosSettings().memexport_console_conversion.Get()),
+      resolution_scale_wide_lines_(
+          command_processor.GetXenosSettings().resolution_scale_wide_lines.Get()) {
   shader_translator_ = CreateShaderTranslator();
 
   if (render_target_cache.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
@@ -1526,6 +1528,15 @@ bool PipelineCache::GetCurrentStateDescription(
         break;
       case xenos::PrimitiveType::kQuadList:
         description_out.geometry_shader = PipelineGeometryShader::kQuadList;
+        break;
+      case xenos::PrimitiveType::kLineList:
+      case xenos::PrimitiveType::kLineStrip:
+        // Host lines are one host pixel wide, guest lines one guest pixel.
+        description_out.geometry_shader =
+            resolution_scale_wide_lines_ && (render_target_cache_.GetDrawScaleX() > 1 ||
+                                             render_target_cache_.GetDrawScaleY() > 1)
+                ? PipelineGeometryShader::kLineList
+                : PipelineGeometryShader::kNone;
         break;
       default:
         description_out.geometry_shader = PipelineGeometryShader::kNone;
