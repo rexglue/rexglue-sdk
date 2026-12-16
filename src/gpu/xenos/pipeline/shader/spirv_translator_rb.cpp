@@ -2986,8 +2986,9 @@ std::array<spv::Id, 4> SPIRVShaderTranslator::FSIUnpackColor(
     spv::Id component_width = builder_->makeUintConstant(16);
     spv::Id component_scale = builder_->makeFloatConstant(
         fixed16_s5_10_ ? 1.0f / fixed16::kS5Point10Scale : 32.0f / 32767.0f);
-    // s5.10 keeps values below -1.
-    spv::Id component_min = fixed16_s5_10_ ? spv::NoResult : builder_->makeFloatConstant(-1.0f);
+    // Only -32768 is below the range, and only without s5.10.
+    spv::Id component_min =
+        fixed16_s5_10_ ? spv::NoResult : builder_->makeFloatConstant(fixed16::kMin);
     std::array<spv::Id, 2> color_packed_signed;
     for (u32 j = 0; j <= static_cast<u32>(is_64bpp); ++j) {
       color_packed_signed[j] = builder_->createUnaryOp(spv::OpBitcast, type_int, color_packed[j]);

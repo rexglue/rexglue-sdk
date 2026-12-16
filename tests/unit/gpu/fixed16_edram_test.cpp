@@ -196,9 +196,9 @@ REX_TEST_CASE("SPIR-V interlock 16-bit fixed packs and unpacks with 10 fraction 
   CHECK(CountConstants(on, Bits(1024.0f)) == 1);
   CHECK(CountConstants(on, Bits(1.0f / 1024.0f)) == 1);
   CHECK(CountConstants(on, Bits(32767.0f / 1024.0f)) == 1);
-  // Each pack rounds with a floor, and the unpack keeps values below -1.
+  // Each pack rounds with a floor, and the unpack of neither clamps at -1.
   CHECK(CountExtInst(on, GLSLstd450Floor) > CountExtInst(off, GLSLstd450Floor));
-  CHECK(CountConstants(off, Bits(-1.0f)) == 1);
+  CHECK(CountConstants(off, Bits(-1.0f)) == 0);
   CHECK(CountConstants(on, Bits(-1.0f)) == 0);
 }
 
