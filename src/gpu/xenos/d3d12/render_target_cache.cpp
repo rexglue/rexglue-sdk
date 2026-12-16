@@ -155,9 +155,8 @@ bool D3D12RenderTargetCache::Initialize() {
     path_ = Path::kPixelShaderInterlock;
   } else {
 #if 1
-    path_ = provider.GetAdapterVendorID() == gpu::GraphicsProvider::GPUVendorID::kIntel
-                ? Path::kPixelShaderInterlock
-                : Path::kHostRenderTargets;
+    path_ =
+        provider.IsAdapterIntelBeforeArc() ? Path::kPixelShaderInterlock : Path::kHostRenderTargets;
 #else
     path_ = provider.GetAdapterVendorID() == gpu::GraphicsProvider::GPUVendorID::kAMD
                 ? Path::kHostRenderTargets
@@ -382,7 +381,7 @@ bool D3D12RenderTargetCache::Initialize() {
       command_processor_.GetD3D12Settings().native_stencil_value_output.Get() &&
       provider.IsPSSpecifiedStencilReferenceSupported() &&
       (command_processor_.GetD3D12Settings().native_stencil_value_output_intel.Get() ||
-       provider.GetAdapterVendorID() != gpu::GraphicsProvider::GPUVendorID::kIntel);
+       !provider.IsAdapterIntelBeforeArc());
 
   if (path_ == Path::kHostRenderTargets) {
     float16_render_target_bits_ =
