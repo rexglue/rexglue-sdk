@@ -683,6 +683,11 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       scalar_operands[1] = GetTempRegister(
           instr.GetScalarConstRegOpSrcTempReg(),
           false)[xenos::ucode::AluInstruction::GetSwizzledComponentIndex(scalar_src_swizzle, 0)];
+      // The register is read for both when they have the same component.
+      if (xenos::ucode::AluInstruction::GetSwizzledComponentIndex(scalar_src_swizzle, 3) ==
+          xenos::ucode::AluInstruction::GetSwizzledComponentIndex(scalar_src_swizzle, 0)) {
+        scalar_operands[0] = scalar_operands[1];
+      }
     } break;
     default:
       break;

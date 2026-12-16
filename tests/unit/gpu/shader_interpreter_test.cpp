@@ -37,21 +37,22 @@ using rex::u32;
 constexpr u32 kExecEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExecEnd);
 constexpr u32 kMulsc0 = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kMulsc0);
 
-std::array<u32, 6> MulConstTempProgram(bool abs_constants) {
+std::array<u32, 6> MulConstTempProgram(bool abs_constants, u32 swizzle) {
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12);
   ucode[1] = kExecEnd << 12;
   ucode[3] = (static_cast<u32>(abs_constants) << 7) | (1 << 8) | (0b0001 << 20) | (kMulsc0 << 26);
+  ucode[4] = swizzle;
   return ucode;
 }
 
-f32 RunMulConstTemp(bool abs_constants) {
+f32 RunMulConstTemp(bool abs_constants, u32 swizzle = 0) {
   auto registers = std::make_unique<rex::xenos::RegisterFile>();
   (*registers)[rex::xenos::Register::SHADER_CONSTANT_000_W] = std::bit_cast<u32>(-2.0f);
   rex::test::FakeTitleContext title(rex::test::GetTestMemory());
   rex::gpu::ShaderInterpreter interpreter(*registers, title);
   interpreter.GetTempRegisters()[0] = 3.0f;
-  const auto ucode = MulConstTempProgram(abs_constants);
+  const auto ucode = MulConstTempProgram(abs_constants, swizzle);
   interpreter.SetShader(rex::xenos::ShaderType::kVertex, ucode.data());
   interpreter.Execute();
   return interpreter.GetTempRegisters()[4];
@@ -318,6 +319,12 @@ REX_TEST_CASE(
     "A scalar constant and temp operation keeps the operand signs without the absolute flag",
     "[gpu][shader][interpreter]") {
   CHECK(RunMulConstTemp(false) == -6.0f);
+}
+
+REX_TEST_CASE("A scalar constant and temp operation with one component for both reads the register",
+              "[gpu][shader][interpreter]") {
+  // The constant's component is the last of the swizzle, relative to w.
+  CHECK(RunMulConstTemp(false, 0b01'00'00'00) == 9.0f);
 }
 
 REX_TEST_CASE("A scalar operation beside maxa reads its constant with the previous a0",
