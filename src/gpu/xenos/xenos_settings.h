@@ -379,13 +379,17 @@ class XenosSettings : public SettingOwner {
               "instead of the host result rounded to 21 mantissa bits",
               kRequiresRestart);
   REX_SETTING(bool, alu_round_toward_zero, false,
-              "Round vertex shader sums and products toward zero, unfused and with overflow "
-              "saturating, instead of to nearest even",
+              "Compute vertex shader sums, products and dot products bit for bit like the console, "
+              "which cuts them toward zero, instead of rounding to nearest even",
               kRequiresRestart);
   REX_SETTING(bool, alu_precision_all_vertex_results, false,
               "Apply alu_exact_scalar_estimates and alu_round_toward_zero to every vertex shader "
               "result, not only those that may reach an index, an address, a memory export, a "
               "floor or the position's Z or W",
+              kRequiresRestart);
+  REX_SETTING(bool, alu_precision_pixel_shaders, false,
+              "Apply alu_exact_scalar_estimates and alu_round_toward_zero to every pixel shader "
+              "result too",
               kRequiresRestart);
   REX_SETTING(bool, float16_extended_range, false,
               "Convert 16 bit floats of memory exports with the console's extended range, where "

@@ -1850,7 +1850,10 @@ inline u32 GetAluVectorOpNeededSourceComponents(AluVectorOpcode vector_opcode, u
       components = used_result_components ? (src_index == 3 ? 0b0001 : 0b0011) : 0;
       break;
     case AluVectorOpcode::kCube:
-      components = used_result_components ? 0b1111 : 0;
+      // The major axis is chosen from 1.zw and 2.w. The T coordinate also needs X, and S needs Y.
+      components = used_result_components
+                       ? (used_result_components & 0b0011) | (src_index == 1 ? 0b1100 : 0b1000)
+                       : 0;
       break;
     case AluVectorOpcode::kSetpEqPush:
     case AluVectorOpcode::kSetpNePush:

@@ -3621,11 +3621,15 @@ spv::Id SPIRVShaderTranslator::ReplaceNaNWithInfinity(spv::Id color, spv::Id col
     is_nan = builder_->createBinOp(spv::OpLogicalAnd, type_bool4, is_nan,
                                    builder_->smearScalar(spv::NoPrecision, condition, type_bool4));
   }
-  const spv::Id infinity = builder_->createUnaryOp(
-      spv::OpBitcast, type_float4,
-      builder_->createBinOp(spv::OpBitwiseAnd, type_uint4,
-                            builder_->createUnaryOp(spv::OpBitcast, type_uint4, color_unbiased),
-                            builder_->SmearUintConstant(0xFF800000, type_uint4)));
+  // The sign is the console's only with its arithmetic. Otherwise all NaNs are like those that the
+  // console generates, which are negative.
+  const spv::Id infinity_bits =
+      StepsTowardZero() ? builder_->createBinOp(
+                              spv::OpBitwiseAnd, type_uint4,
+                              builder_->createUnaryOp(spv::OpBitcast, type_uint4, color_unbiased),
+                              builder_->SmearUintConstant(0xFF800000, type_uint4))
+                        : builder_->SmearUintConstant(0xFF800000, type_uint4);
+  const spv::Id infinity = builder_->createUnaryOp(spv::OpBitcast, type_float4, infinity_bits);
   return builder_->createTriOp(spv::OpSelect, type_float4, is_nan, infinity, color);
 }
 
@@ -3878,15 +3882,20 @@ spv::Id SPIRVShaderTranslator::FSIFloatToUnorm(spv::Id value, u32 bits) {
   spv::Id float_0 = const_float_vectors_0[component_count - 1];
   spv::Id float_1 = const_float_vectors_1[component_count - 1];
 
-  spv::Id negative = builder_->createBinOp(
-      spv::OpINotEqual, bool_type,
-      builder_->createBinOp(spv::OpShiftRightLogical, uint_type,
-                            builder_->createUnaryOp(spv::OpBitcast, uint_type, value),
-                            builder_->SmearUintConstant(31, uint_type)),
-      builder_->SmearUintConstant(0, uint_type));
-  value = builder_->createTriOp(
-      spv::OpSelect, float_type, builder_->createUnaryOp(spv::OpIsNan, bool_type, value),
-      builder_->createTriOp(spv::OpSelect, float_type, negative, float_0, float_1), value);
+  // See ReplaceNaNWithInfinity.
+  spv::Id nan_value = float_0;
+  if (StepsTowardZero()) {
+    spv::Id negative = builder_->createBinOp(
+        spv::OpINotEqual, bool_type,
+        builder_->createBinOp(spv::OpShiftRightLogical, uint_type,
+                              builder_->createUnaryOp(spv::OpBitcast, uint_type, value),
+                              builder_->SmearUintConstant(31, uint_type)),
+        builder_->SmearUintConstant(0, uint_type));
+    nan_value = builder_->createTriOp(spv::OpSelect, float_type, negative, float_0, float_1);
+  }
+  value = builder_->createTriOp(spv::OpSelect, float_type,
+                                builder_->createUnaryOp(spv::OpIsNan, bool_type, value), nan_value,
+                                value);
   // x * 2^23 is exact, so the conversion truncates to 23 fraction bits.
   spv::Id truncated = builder_->createUnaryOp(
       spv::OpConvertFToU, uint_type,

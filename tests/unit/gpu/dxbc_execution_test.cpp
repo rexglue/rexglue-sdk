@@ -34,6 +34,7 @@
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 
+#include "alu_precision_scope.h"
 #include "d3d12_warp_draw.h"
 #include "dxbc_translate_fixture.h"
 #include "fake_title_context.h"
@@ -2099,6 +2100,9 @@ void CheckROVFixedPointBlend(WARPDevice& device, bool known_format) {
       std::ranges::copy(blend.constant, system.edram_blend_constant);
     };
 
+    // NaN converts by its sign only with the console's arithmetic.
+    rex::test::ScopedAluPrecision precision(
+        rex::gpu::alu::Precision{.round_toward_zero = true, .pixel_shaders = true});
     XenosOwner settings;
     rex::gpu::DXBCOptions options;
     options.interlock_fixed_point_blend = true;
@@ -2348,6 +2352,8 @@ REX_TEST_CASE("DXBC ROV keeps 16-bit fixed colors with 10 fraction bits like the
     system.edram_rt_blend_factors_ops[0] =
         draw & 1 ? 0x01010101 : rex::gpu::draw_state::kBlendControlNoBlend;
   };
+  rex::test::ScopedAluPrecision precision(
+      rex::gpu::alu::Precision{.round_toward_zero = true, .pixel_shaders = true});
   XenosOwner settings;
   rex::gpu::DXBCOptions options;
   options.fixed16_s5_10 = true;
@@ -2685,18 +2691,25 @@ REX_TEST_CASE("DXBC converts host render target colors to their unorm value like
   }
   Options options;
   options.dxbc.host_render_target_exact_color = true;
-  const auto results =
-      Draw(device, corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}), draws,
-           1, 1, nullptr, options);
-  for (size_t i = 0; i < draws.size(); ++i) {
-    for (u32 j = 0; j < 4; ++j) {
-      const f32 value = draws[i].constants[0][j];
-      const u32 max_value = (draws[i].color_conversion >> (j == 3 ? 16 : 0)) & 0xFFFF;
-      CAPTURE(i, j, value, max_value);
-      if (max_value) {
-        CHECK(results[i][0][j] == model::ConvertComponent(value, max_value));
-      } else if (!std::isnan(value)) {
-        CHECK(SameFloat(results[i][0][j], value));
+  for (const bool exact_arithmetic : {false, true}) {
+    rex::test::ScopedAluPrecision precision(rex::gpu::alu::Precision{
+        .round_toward_zero = exact_arithmetic, .pixel_shaders = exact_arithmetic});
+    const auto results =
+        Draw(device, corpus::AssembleExecs({LoadConstant(0, 0), corpus::Export(kColor0, 0)}), draws,
+             1, 1, nullptr, options);
+    for (size_t i = 0; i < draws.size(); ++i) {
+      for (u32 j = 0; j < 4; ++j) {
+        const f32 value = draws[i].constants[0][j];
+        const u32 max_value = (draws[i].color_conversion >> (j == 3 ? 16 : 0)) & 0xFFFF;
+        CAPTURE(i, j, value, max_value);
+        if (max_value) {
+          // Without the console's arithmetic, the sign of a NaN isn't known.
+          CHECK(results[i][0][j] == (std::isnan(value) && !exact_arithmetic
+                                         ? 0.0f
+                                         : model::ConvertComponent(value, max_value)));
+        } else if (!std::isnan(value)) {
+          CHECK(SameFloat(results[i][0][j], value));
+        }
       }
     }
   }

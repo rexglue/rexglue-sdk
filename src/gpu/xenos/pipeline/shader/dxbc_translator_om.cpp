@@ -829,12 +829,15 @@ void DXBCShaderTranslator::FloatToUnorm(u32 temp, const dxbc::Src& max_value) {
   dxbc::Src src(dxbc::Src::R(temp));
   dxbc::Dest scratch_dest(dxbc::Dest::R(scratch_temp));
   dxbc::Src scratch_src(dxbc::Src::R(scratch_temp));
-  // NaN converts by its sign like an infinity.
-  a_.OpAnd(dxbc::Dest::R(nan_temp), src, dxbc::Src::LU(0x7FFFFFFF));
-  a_.OpULT(dxbc::Dest::R(nan_temp), dxbc::Src::LU(0x7F800000), dxbc::Src::R(nan_temp));
-  a_.OpILT(scratch_dest, src, dxbc::Src::LI(0));
-  a_.OpMovC(scratch_dest, scratch_src, dxbc::Src::LF(0.0f), dxbc::Src::LF(1.0f));
-  a_.OpMovC(dest, dxbc::Src::R(nan_temp), scratch_src, src);
+  // NaN converts by its sign like an infinity, see ReplaceNaNWithInfinity. Without the console's
+  // arithmetic, the saturation below makes it 0.
+  if (RoundsTowardZero()) {
+    a_.OpAnd(dxbc::Dest::R(nan_temp), src, dxbc::Src::LU(0x7FFFFFFF));
+    a_.OpULT(dxbc::Dest::R(nan_temp), dxbc::Src::LU(0x7F800000), dxbc::Src::R(nan_temp));
+    a_.OpILT(scratch_dest, src, dxbc::Src::LI(0));
+    a_.OpMovC(scratch_dest, scratch_src, dxbc::Src::LF(0.0f), dxbc::Src::LF(1.0f));
+    a_.OpMovC(dest, dxbc::Src::R(nan_temp), scratch_src, src);
+  }
   // x * 2^23 is exact, so the conversion truncates to 23 fraction bits.
   a_.OpMov(dest, src, true);
   a_.OpMul(dest, src, dxbc::Src::LF(8388608.0f));
@@ -1236,7 +1239,13 @@ void DXBCShaderTranslator::ReplaceNaNWithInfinity(u32 color_temp, const dxbc::Sr
   if (condition) {
     a_.OpMovC(dxbc::Dest::R(nan_temp), *condition, dxbc::Src::R(nan_temp), dxbc::Src::LU(0));
   }
-  a_.OpAnd(dxbc::Dest::R(infinity_temp), color_src, dxbc::Src::LU(0xFF800000));
+  // The sign is the console's only with its arithmetic. Otherwise all NaNs are like those that the
+  // console generates, which are negative.
+  if (RoundsTowardZero()) {
+    a_.OpAnd(dxbc::Dest::R(infinity_temp), color_src, dxbc::Src::LU(0xFF800000));
+  } else {
+    a_.OpMov(dxbc::Dest::R(infinity_temp), dxbc::Src::LU(0xFF800000));
+  }
   a_.OpMovC(dxbc::Dest::R(color_temp), dxbc::Src::R(nan_temp), dxbc::Src::R(infinity_temp),
             color_src);
   PopSystemTemp(2);

@@ -68,12 +68,19 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
         return builder_.createBinOp(spv::OpISub, type_uint_, a, b);
       case alu::IntOp::kMultiply:
         return builder_.createBinOp(spv::OpIMul, type_uint_, a, b);
+      case alu::IntOp::kMultiplyHigh: {
+        const spv::Id product = builder_.createBinOp(
+            spv::OpUMulExtended, builder_.makeStructResultType(type_uint_, type_uint_), a, b);
+        return builder_.createCompositeExtract(product, type_uint_, 1);
+      }
       case alu::IntOp::kMin:
         return builder_.CreateBinBuiltinCall(type_uint_, translator_.ext_inst_glsl_std_450_,
                                              GLSLstd450UMin, a, b);
       case alu::IntOp::kMax:
         return builder_.CreateBinBuiltinCall(type_uint_, translator_.ext_inst_glsl_std_450_,
                                              GLSLstd450UMax, a, b);
+      case alu::IntOp::kSignedShiftRight:
+        return builder_.createBinOp(spv::OpShiftRightArithmetic, type_uint_, a, b);
       case alu::IntOp::kSignedMax:
         return builder_.CreateBinBuiltinCall(type_uint_, translator_.ext_inst_glsl_std_450_,
                                              GLSLstd450SMax, a, b);
@@ -109,9 +116,10 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
                                         value));
   }
   std::array<Value, 4> Coefficients(alu::ScalarEstimateOp op, Value segment) {
-    static constexpr const char* kNames[] = {"xe_var_rcp_coefficients", "xe_var_rsq_coefficients",
+    static constexpr const char* kNames[] = {"xe_var_rcp_coefficients",  "xe_var_rsq_coefficients",
                                              "xe_var_sqrt_coefficients", "xe_var_exp_coefficients",
-                                             "xe_var_log_coefficients"};
+                                             "xe_var_log_coefficients",  "xe_var_sin_coefficients",
+                                             "xe_var_cos_coefficients"};
     const alu::ScalarEstimate& estimate = alu::GetScalarEstimate(op);
     spv::Id& var_coefficients =
         translator_.var_main_estimate_coefficients_[static_cast<size_t>(op)];
@@ -146,57 +154,14 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
   /** The bits of a float or a float vector. */
   Value Bits(spv::Id value) { return builder_.createUnaryOp(spv::OpBitcast, type_uint_, value); }
   spv::Id FromBits(Value bits) { return builder_.createUnaryOp(spv::OpBitcast, type_float_, bits); }
-  Value FloatConstant(f32 value) {
-    spv::Id scalar = builder_.makeFloatConstant(value);
-    if (component_count_ == 1) {
-      return scalar;
-    }
-    std::vector<spv::Id> components(component_count_, scalar);
-    return builder_.makeCompositeConstant(type_float_, components);
-  }
-  Value Float(alu::FloatOp op, Value a, Value b) {
-    switch (op) {
-      case alu::FloatOp::kAdd:
-        return builder_.CreateNoContractionBinOp(spv::OpFAdd, type_float_, a, b);
-      case alu::FloatOp::kSubtract:
-        return builder_.CreateNoContractionBinOp(spv::OpFSub, type_float_, a, b);
-      case alu::FloatOp::kMultiply:
-        return builder_.CreateNoContractionBinOp(spv::OpFMul, type_float_, a, b);
-    }
-    return spv::NoResult;
-  }
-  Value Absolute(Value a) {
-    return builder_.CreateUnaryBuiltinCall(type_float_, translator_.ext_inst_glsl_std_450_,
-                                           GLSLstd450FAbs, a);
-  }
-  Value Compare(alu::FloatCompare op, Value a, Value b) {
-    switch (op) {
-      case alu::FloatCompare::kEqual:
-        return builder_.createBinOp(spv::OpFOrdEqual, type_bool_, a, b);
-      case alu::FloatCompare::kNotEqual:
-        return builder_.createBinOp(spv::OpFOrdNotEqual, type_bool_, a, b);
-      case alu::FloatCompare::kLess:
-        return builder_.createBinOp(spv::OpFOrdLessThan, type_bool_, a, b);
-    }
-    return spv::NoResult;
-  }
   Value Logical(alu::BoolOp op, Value a, Value b) {
     switch (op) {
       case alu::BoolOp::kAnd:
         return builder_.createBinOp(spv::OpLogicalAnd, type_bool_, a, b);
       case alu::BoolOp::kOr:
         return builder_.createBinOp(spv::OpLogicalOr, type_bool_, a, b);
-      case alu::BoolOp::kNotEqual:
-        return builder_.createBinOp(spv::OpLogicalNotEqual, type_bool_, a, b);
     }
     return spv::NoResult;
-  }
-  Value StepDown(Value a) {
-    const spv::Id one = Constant(1);
-    return builder_.createUnaryOp(
-        spv::OpBitcast, type_float_,
-        builder_.createBinOp(spv::OpISub, type_uint_,
-                             builder_.createUnaryOp(spv::OpBitcast, type_uint_, a), one));
   }
 
  private:

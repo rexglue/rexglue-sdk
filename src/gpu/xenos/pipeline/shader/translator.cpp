@@ -2089,16 +2089,18 @@ std::atomic<u32> alu_precision_bits{0};
 void SetAluPrecision(const alu::Precision& precision) {
   alu_precision_bits.store(static_cast<u32>(precision.exact_scalar_estimates) |
                                (static_cast<u32>(precision.round_toward_zero) << 1) |
-                               (static_cast<u32>(precision.all_vertex_results) << 2),
+                               (static_cast<u32>(precision.all_vertex_results) << 2) |
+                               (static_cast<u32>(precision.pixel_shaders) << 3),
                            std::memory_order_relaxed);
 }
 
 alu::Precision GetAluPrecision() {
   const u32 bits = alu_precision_bits.load(std::memory_order_relaxed);
   alu::Precision precision;
-  precision.exact_scalar_estimates = (bits & 0b001) != 0;
-  precision.round_toward_zero = (bits & 0b010) != 0;
-  precision.all_vertex_results = (bits & 0b100) != 0;
+  precision.exact_scalar_estimates = (bits & 0b0001) != 0;
+  precision.round_toward_zero = (bits & 0b0010) != 0;
+  precision.all_vertex_results = (bits & 0b0100) != 0;
+  precision.pixel_shaders = (bits & 0b1000) != 0;
   return precision;
 }
 

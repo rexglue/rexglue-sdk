@@ -1517,6 +1517,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void BoundRelativeRegisterIndex(InstructionStorageAddressingMode addressing_mode, u32 offset,
                                   u32 out_of_range_index);
+  /** Saturates with the console's handling of NaNs and denormals if RoundsTowardZero. */
+  void EmitALUSaturate(const dxbc::Dest& dest, const dxbc::Src& src);
   /**
    * Writes src, which must be usable as a vector `mov` source including to x#, to an instruction
    * result target.
@@ -1605,20 +1607,28 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   /** Emits the shared ALU precision code steps into new system temps, see alu_precision_code.h. */
   class ALUCodeEmitter;
-  /** Whether sums and products of the current ALU operation round toward zero. */
-  bool RoundsTowardZero() const {
-    return alu_precision_.round_toward_zero && IsVertexShader() &&
-           (alu_precision_.all_vertex_results || alu_result_rounding_sensitive_);
+  /** Whether the alu_precision settings apply to the result of the current ALU operation. */
+  bool UsesALUPrecision() const {
+    return IsVertexShader() ? alu_precision_.all_vertex_results || alu_result_rounding_sensitive_
+                            : alu_precision_.pixel_shaders;
   }
+  /** Whether sums and products of the current ALU operation are the console's. */
+  bool RoundsTowardZero() const { return alu_precision_.round_toward_zero && UsesALUPrecision(); }
   /** Writes a guest ALU sum or product to dest, see RoundsTowardZero. */
   void EmitALUAdd(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
   void EmitALUMultiply(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
-  /** Writes a - floor(a) to dest, see RoundsTowardZero. */
+  /** Writes FRC, or TRUNC or FLOOR, of a to dest, see RoundsTowardZero. */
   void EmitALUFraction(const dxbc::Dest& dest, const dxbc::Src& a);
+  void EmitALURound(const dxbc::Dest& dest, const dxbc::Src& a, bool is_truncation);
   /**
-   * Writes RCP, RSQ, SQRT, EXP or LOG of a float to ps: the console's estimate with
-   * alu_exact_scalar_estimates for vertex shader results it applies to, otherwise the host result
-   * rounded to 21 mantissa bits.
+   * With RoundsTowardZero, copies the components of src to a temp with denormals as zeros for a
+   * comparison, and adds it to temp_count. Otherwise returns src.
+   */
+  dxbc::Src LoadALUComparisonOperand(const dxbc::Src& src, u32 components, u32& temp_count);
+  /**
+   * Writes RCP, RSQ, SQRT, EXP, LOG, SIN or COS of a float to ps: the console's estimate with
+   * alu_exact_scalar_estimates for vertex shader results it applies to, otherwise the host result,
+   * rounded to 21 mantissa bits except for SIN and COS.
    */
   void EmitScalarEstimate(alu::ScalarEstimateOp op, const dxbc::Src& value);
   void ProcessScalarAluOperation(const ParsedALUInstruction& instr,

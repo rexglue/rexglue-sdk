@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <memory>
 #include <random>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -50,6 +51,27 @@ using Scalar = rex::xenos::ucode::AluScalarOpcode;
 
 u32 Bits(f32 value) {
   return std::bit_cast<u32>(value);
+}
+
+f32 Add(f32 a, f32 b) {
+  return std::bit_cast<f32>(alu::AddBits(Bits(a), Bits(b)));
+}
+
+f32 Multiply(f32 a, f32 b) {
+  return std::bit_cast<f32>(alu::MultiplyBits(Bits(a), Bits(b)));
+}
+
+f32 MultiplyAdd(f32 a, f32 b, f32 c) {
+  return std::bit_cast<f32>(alu::MultiplyAddBits(Bits(a), Bits(b), Bits(c)));
+}
+
+f32 Dot(std::vector<f32> a, std::vector<f32> b, f32 addend = 0.0f) {
+  std::vector<u32> a_bits, b_bits;
+  for (size_t i = 0; i < a.size(); ++i) {
+    a_bits.push_back(Bits(a[i]));
+    b_bits.push_back(Bits(b[i]));
+  }
+  return std::bit_cast<f32>(alu::DotBits(a_bits, b_bits, Bits(addend)));
 }
 
 /** Error of an estimate in units in the last place of the exact value. */
@@ -109,14 +131,17 @@ REX_TEST_CASE("The console's RCP, RSQ, SQRT, EXP and LOG handle zeros, denormals
               "[gpu][alu_precision]") {
   const f32 denormal = std::bit_cast<f32>(u32{1});
   const f32 nan = std::bit_cast<f32>(0x7FC12345u);
-  for (f32 (*op)(f32) : {alu::Rcp, alu::Rsq, alu::Sqrt, alu::Exp, alu::Log}) {
+  for (f32 (*op)(f32) : {alu::Rcp, alu::Rsq, alu::Sqrt, alu::Exp, alu::Log, alu::Sin, alu::Cos}) {
     CHECK(Bits(op(nan)) == 0x7FC12345u);
   }
   CHECK(Bits(alu::Rcp(denormal)) == 0x7F800000u);
   CHECK(Bits(alu::Rcp(-0.0f)) == 0xFF800000u);
   CHECK(Bits(alu::Rcp(-INFINITY)) == 0x80000000u);
-  CHECK(alu::Rcp(0x1p126f) == 0x1p-126f);
-  // Below the normal range is +0 whatever the sign.
+  CHECK(alu::Rcp(0x1p125f) == 0x1p-125f);
+  // Up to the smallest normal value is +0 whatever the sign.
+  CHECK(Bits(alu::Rcp(0x1p126f)) == 0u);
+  CHECK(Bits(alu::Rcp(-0x1p126f)) == 0u);
+  CHECK(Bits(alu::Rcp(std::nextafter(-0x1p126f, 0.0f))) == 0x80800001u);
   CHECK(Bits(alu::Rcp(-0x1p127f)) == 0u);
   CHECK(Bits(alu::Rsq(0.0f)) == 0x7F800000u);
   CHECK(Bits(alu::Rsq(-1.0f)) == 0xFFC00000u);
@@ -149,9 +174,50 @@ REX_TEST_CASE("The console's RCP, RSQ, SQRT, EXP and LOG are within 3 units of t
     // Absolute for LOG, whose result crosses 0, in units of 2^-23.
     max_error[4] = std::max(max_error[4], std::abs(f64{alu::Log(x)} - std::log2(f64{x})) * 0x1p23);
   }
-  for (f64 error : max_error) {
-    CHECK(error < 3.0);
+  for (u32 i = 0; i <= std::to_underlying(alu::ScalarEstimateOp::kLog); ++i) {
+    CHECK(max_error[i] < 3.0);
   }
+}
+
+REX_TEST_CASE("The console's SIN and COS are exact at zero and beyond pi", "[gpu][alu_precision]") {
+  CHECK(Bits(alu::Sin(1.0f)) == 0x3F576AA4u);
+  CHECK(Bits(alu::Cos(1.0f)) == 0x3F0A513Fu);
+  CHECK(Bits(alu::Sin(-1.0f)) == 0xBF576AA4u);
+  CHECK(Bits(alu::Cos(-1.0f)) == 0x3F0A513Fu);
+  // Zeros and denormals.
+  CHECK(Bits(alu::Sin(0.0f)) == 0u);
+  CHECK(Bits(alu::Sin(-0.0f)) == 0x80000000u);
+  CHECK(Bits(alu::Sin(std::bit_cast<f32>(0x807FFFFFu))) == 0x80000000u);
+  CHECK(alu::Cos(std::bit_cast<f32>(0x807FFFFFu)) == 1.0f);
+  for (f32 angle : {3.14159274f, -3.14159274f, 4.0f, -100.0f, 1.0e30f}) {
+    CHECK(Bits(alu::Sin(angle)) == 0u);
+    CHECK(alu::Cos(angle) == -1.0f);
+  }
+  CHECK(Bits(alu::Sin(INFINITY)) == 0xFFC00000u);
+  CHECK(Bits(alu::Cos(-INFINITY)) == 0xFFC00000u);
+  f64 max_error = 0.0;
+  for (u32 i = 0; i <= 100000; ++i) {
+    const f32 angle = static_cast<f32>(i) * (3.14159f / 100000.0f);
+    max_error = std::max({max_error, std::abs(f64{alu::Sin(angle)} - std::sin(f64{angle})),
+                          std::abs(f64{alu::Cos(angle)} - std::cos(f64{angle}))});
+  }
+  CHECK(max_error < 0x1.2p-22);
+}
+
+REX_TEST_CASE("Comparisons flush denormals, and saturation keeps NaN", "[gpu][alu_precision]") {
+  CHECK(alu::FlushDenormalBits(0x007FFFFFu) == 0u);
+  CHECK(alu::FlushDenormalBits(0x80000001u) == 0x80000000u);
+  CHECK(alu::FlushDenormalBits(0x80800000u) == 0x80800000u);
+  CHECK(alu::FlushDenormalBits(0x7FC00001u) == 0x7FC00001u);
+  CHECK(alu::SaturateBits(0x00000001u) == 0x00000001u);
+  CHECK(alu::SaturateBits(0x80000000u) == 0u);
+  CHECK(alu::SaturateBits(0x80000001u) == 0u);
+  CHECK(alu::SaturateBits(0x3F000000u) == 0x3F000000u);
+  CHECK(alu::SaturateBits(0x3F800001u) == 0x3F800000u);
+  CHECK(alu::SaturateBits(0x7F800000u) == 0x3F800000u);
+  CHECK(alu::SaturateBits(0xFF800000u) == 0u);
+  CHECK(alu::SaturateBits(0x7F800001u) == 0x7F800001u);
+  CHECK(alu::SaturateBits(0xFFC00000u) == 0xFFC00000u);
 }
 
 REX_TEST_CASE("The scalar estimate tables match the ops that use them", "[gpu][alu_precision]") {
@@ -160,6 +226,9 @@ REX_TEST_CASE("The scalar estimate tables match the ops that use them", "[gpu][a
   CHECK(&alu::GetScalarEstimate(alu::ScalarEstimateOp::kSqrt) == &alu::kSqrtEstimate);
   CHECK(&alu::GetScalarEstimate(alu::ScalarEstimateOp::kExp) == &alu::kExpEstimate);
   CHECK(&alu::GetScalarEstimate(alu::ScalarEstimateOp::kLog) == &alu::kLogEstimate);
+  CHECK(&alu::GetScalarEstimate(alu::ScalarEstimateOp::kSin) == &alu::kSinEstimate);
+  CHECK(&alu::GetScalarEstimate(alu::ScalarEstimateOp::kCos) == &alu::kCosEstimate);
+  CHECK(alu::ScalarEstimateResult(alu::ScalarEstimateOp::kSin, 3.0f) == alu::Sin(3.0f));
   CHECK(alu::ScalarEstimateResult(alu::ScalarEstimateOp::kRsq, 3.0f) == alu::Rsq(3.0f));
   CHECK(alu::ScalarEstimateResult(alu::ScalarEstimateOp::kLog, 3.0f) == alu::Log(3.0f));
 }
@@ -180,12 +249,16 @@ REX_TEST_CASE("Sums and products toward zero drop the bits past the mantissa",
     // Both are exact as doubles with these exponents.
     const f64 sum = f64{a} + f64{b};
     if (sum != 0.0 && std::abs(sum) >= 0x1p-126) {
-      CHECK(Bits(alu::AddTowardZero(a, b)) == Bits(TruncateToFloat(sum)));
-      CHECK(Bits(alu::SubtractTowardZero(a, -b)) == Bits(TruncateToFloat(sum)));
+      CHECK(Bits(Add(a, b)) == Bits(TruncateToFloat(sum)));
       sums_rounded_away += static_cast<u32>(std::abs(f64{a + b}) > std::abs(sum));
     }
     const f64 product = f64{a} * f64{b};
-    CHECK(Bits(alu::MultiplyTowardZero(a, b)) == Bits(TruncateToFloat(product)));
+    CHECK(Bits(Multiply(a, b)) == Bits(TruncateToFloat(product)));
+    const f32 c = random_float();
+    const f64 multiply_add = f64{TruncateToFloat(product)} + f64{c};
+    if (std::abs(multiply_add) >= 0x1p-100) {
+      CHECK(Bits(MultiplyAdd(a, b, c)) == Bits(TruncateToFloat(multiply_add)));
+    }
     products_rounded_away += static_cast<u32>(std::abs(f64{a * b}) > std::abs(product));
   }
   // Rounding to nearest went away from zero often enough for the check to mean something.
@@ -195,23 +268,73 @@ REX_TEST_CASE("Sums and products toward zero drop the bits past the mantissa",
 
 REX_TEST_CASE("Sums and products toward zero saturate overflow and keep exact results",
               "[gpu][alu_precision]") {
-  CHECK(alu::AddTowardZero(1.0f, 0x1.8p-24f) == 1.0f);
+  CHECK(Add(1.0f, 0x1.8p-24f) == 1.0f);
   CHECK(1.0f + 0x1.8p-24f == 0x1.000002p0f);
-  CHECK(alu::AddTowardZero(-1.0f, -0x1.8p-24f) == -1.0f);
-  CHECK(alu::AddTowardZero(1.5f, 2.25f) == 3.75f);
-  CHECK(Bits(alu::AddTowardZero(1.0f, -1.0f)) == 0u);
-  CHECK(alu::AddTowardZero(FLT_MAX, FLT_MAX) == FLT_MAX);
-  CHECK(alu::SubtractTowardZero(-FLT_MAX, FLT_MAX) == -FLT_MAX);
-  CHECK(alu::AddTowardZero(INFINITY, 1.0f) == INFINITY);
-  CHECK(alu::AddTowardZero(-INFINITY, 1.0f) == -INFINITY);
-  CHECK(alu::AddTowardZero(1.0f, -INFINITY) == -INFINITY);
-  CHECK(alu::AddTowardZero(-INFINITY, -INFINITY) == -INFINITY);
-  CHECK(alu::SubtractTowardZero(-INFINITY, 1.0f) == -INFINITY);
-  CHECK(std::isnan(alu::AddTowardZero(INFINITY, -INFINITY)));
-  CHECK(alu::MultiplyTowardZero(-FLT_MAX, 2.0f) == -FLT_MAX);
-  CHECK(alu::MultiplyTowardZero(INFINITY, 2.0f) == INFINITY);
-  CHECK(alu::MultiplyTowardZero(3.0f, 0.5f) == 1.5f);
-  CHECK(std::isnan(alu::MultiplyTowardZero(NAN, 2.0f)));
+  CHECK(Add(-1.0f, -0x1.8p-24f) == -1.0f);
+  CHECK(Add(1.0f, -0x1p-100f) == 0x1.fffffep-1f);
+  CHECK(Add(1.5f, 2.25f) == 3.75f);
+  CHECK(Add(FLT_MAX, FLT_MAX) == FLT_MAX);
+  CHECK(Add(INFINITY, 1.0f) == INFINITY);
+  CHECK(Add(1.0f, -INFINITY) == -INFINITY);
+  CHECK(Add(-INFINITY, -INFINITY) == -INFINITY);
+  CHECK(Multiply(-FLT_MAX, 2.0f) == -FLT_MAX);
+  CHECK(Multiply(INFINITY, 2.0f) == INFINITY);
+  CHECK(Multiply(3.0f, 0.5f) == 1.5f);
+}
+
+REX_TEST_CASE("Sums and products keep the signs of zeros and the bits of NaNs",
+              "[gpu][alu_precision]") {
+  CHECK(Bits(Add(1.0f, -1.0f)) == 0u);
+  CHECK(Bits(Add(-0.0f, -0.0f)) == 0x80000000u);
+  CHECK(Bits(Add(-0.0f, 0.0f)) == 0u);
+  // Denormals are zeros of their sign, and results below the normal range become zeros.
+  CHECK(alu::AddBits(0x80000001u, 0x807FFFFFu) == 0x80000000u);
+  CHECK(Bits(Add(-0x1p-126f, 0x1.8p-126f)) == 0u);
+  CHECK(Bits(Multiply(-0x1p-100f, 0x1p-100f)) == 0x80000000u);
+  // Zero times anything is +0.
+  CHECK(Bits(Multiply(-0.0f, 2.0f)) == 0u);
+  CHECK(alu::MultiplyBits(0u, 0x7FC00000u) == 0u);
+  CHECK(alu::MultiplyBits(0x00000001u, 0xFF800000u) == 0u);
+  CHECK(Bits(MultiplyAdd(-0.0f, 2.0f, -0.0f)) == 0u);
+  // The first NaN passes through, even a signaling one.
+  CHECK(alu::AddBits(0x7F800001u, 0xFFC00000u) == 0x7F800001u);
+  CHECK(alu::AddBits(0x3F800000u, 0xFFFFFFFFu) == 0xFFFFFFFFu);
+  CHECK(alu::MultiplyBits(0x7F800000u, 0x7F800001u) == 0x7F800001u);
+  CHECK(alu::MultiplyAddBits(0x3F800000u, 0x7F800001u, 0xFFC00000u) == 0x7F800001u);
+  CHECK(alu::MultiplyAddBits(0u, 0x7F800001u, 0xFFC12345u) == 0xFFC12345u);
+  CHECK(alu::AddBits(0x7F800000u, 0xFF800000u) == alu::kGeneratedNaN);
+  CHECK(alu::MultiplyAddBits(0x7F800000u, 0x3F800000u, 0xFF800000u) == alu::kGeneratedNaN);
+  CHECK(Bits(Dot({1.0f, INFINITY}, {1.0f, 1.0f}, -INFINITY)) == alu::kGeneratedNaN);
+  CHECK(Dot({1.0f, INFINITY, 2.0f}, {1.0f, -1.0f, 1.0f}) == -INFINITY);
+  CHECK(Dot({0.0f, INFINITY}, {NAN, 0.0f}, 3.0f) == 3.0f);
+  CHECK(Bits(Dot({1.0f, 1.0f}, {std::bit_cast<f32>(0x7F800001u), 1.0f})) == alu::kGeneratedNaN);
+  CHECK(Bits(Dot({1.0f, -1.0f}, {1.0f, 1.0f})) == 0u);
+}
+
+REX_TEST_CASE("A multiply-add cuts its product, which can't overflow", "[gpu][alu_precision]") {
+  // (1 + 2^-23)^2 - 1 is 2^-22 + 2^-46, and the cut product loses the last term.
+  CHECK(MultiplyAdd(0x1.000002p0f, 0x1.000002p0f, -1.0f) == 0x1p-22f);
+  CHECK(std::fma(0x1.000002p0f, 0x1.000002p0f, -1.0f) == 0x1.000001p-22f);
+  CHECK(MultiplyAdd(0x1p100f, 0x1p28f, -FLT_MAX) == 0x1p104f);
+  CHECK(Add(Multiply(0x1p100f, 0x1p28f), -FLT_MAX) == 0.0f);
+  CHECK(MultiplyAdd(0x1p-100f, 0x1p-27f, 0x1p-126f) == 0x1.8p-126f);
+  CHECK(MultiplyAdd(0x1p100f, 0x1p100f, 1.0f) == FLT_MAX);
+}
+
+REX_TEST_CASE("Dot products add from the last term to the first", "[gpu][alu_precision]") {
+  CHECK(Dot({1.0f, 2.0f, 3.0f, 4.0f}, {5.0f, 6.0f, 7.0f, 8.0f}) == 70.0f);
+  CHECK(Dot({1.0f, 2.0f}, {3.0f, 4.0f}, 5.0f) == 16.0f);
+  // The small term survives only if the large ones cancel first.
+  CHECK(Dot({0x1p-30f, 1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}) == 0.0f);
+  CHECK(Dot({1.0f, -1.0f, 0x1p-30f}, {1.0f, 1.0f, 1.0f}) == 0.0f);
+  // What cancelled leaves its exponent, so the next term is rounded down to its grid.
+  CHECK(Dot({0x1.8p-24f, 1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}) == 0x1p-24f);
+  CHECK(Dot({-0x1.8p-24f, 1.0f, -1.0f}, {1.0f, 1.0f, 1.0f}) == -0x1p-23f);
+  // One bit more than a float is kept between the terms.
+  CHECK(Dot({0x1p-24f, 0x1p-24f, 1.0f}, {1.0f, 1.0f, 1.0f}) == 0x1.000002p0f);
+  CHECK(Dot({0x1p-25f, 0x1p-25f, 1.0f}, {1.0f, 1.0f, 1.0f}) == 1.0f);
+  CHECK(Dot({FLT_MAX, FLT_MAX, -FLT_MAX}, {1.0f, 1.0f, 1.0f}) == FLT_MAX);
+  CHECK(Dot({0x1p100f, 0x1p100f}, {0x1p100f, -0x1p100f}, 1.0f) == 0.0f);
 }
 
 /**
@@ -249,10 +372,15 @@ class CPUCodeEmitter {
         return a - b;
       case alu::IntOp::kMultiply:
         return a * b;
+      case alu::IntOp::kMultiplyHigh:
+        return static_cast<u32>((u64{a} * b) >> 32);
       case alu::IntOp::kMin:
         return std::min(a, b);
       case alu::IntOp::kMax:
         return std::max(a, b);
+      case alu::IntOp::kSignedShiftRight:
+        misused_ |= b >= 32;
+        return static_cast<u32>(static_cast<i32>(a) >> (b & 31));
       case alu::IntOp::kSignedMax:
         return static_cast<u32>(std::max(static_cast<i32>(a), static_cast<i32>(b)));
     }
@@ -292,44 +420,15 @@ class CPUCodeEmitter {
     return {row[0], row[1], row[2], row[3]};
   }
 
-  Value FloatConstant(f32 value) { return Bits(value); }
-  Value Float(alu::FloatOp op, u32 a, u32 b) {
-    const f32 a_float = std::bit_cast<f32>(a), b_float = std::bit_cast<f32>(b);
-    switch (op) {
-      case alu::FloatOp::kAdd:
-        return Bits(a_float + b_float);
-      case alu::FloatOp::kSubtract:
-        return Bits(a_float - b_float);
-      case alu::FloatOp::kMultiply:
-        return Bits(a_float * b_float);
-    }
-    return 0;
-  }
-  Value Absolute(u32 a) { return a & 0x7FFFFFFF; }
-  Value Compare(alu::FloatCompare op, u32 a, u32 b) {
-    const f32 a_float = std::bit_cast<f32>(a), b_float = std::bit_cast<f32>(b);
-    switch (op) {
-      case alu::FloatCompare::kEqual:
-        return a_float == b_float;
-      case alu::FloatCompare::kNotEqual:
-        return std::islessgreater(a_float, b_float);
-      case alu::FloatCompare::kLess:
-        return std::isless(a_float, b_float);
-    }
-    return 0;
-  }
   Value Logical(alu::BoolOp op, u32 a, u32 b) {
     switch (op) {
       case alu::BoolOp::kAnd:
         return a & b;
       case alu::BoolOp::kOr:
         return a | b;
-      case alu::BoolOp::kNotEqual:
-        return a ^ b;
     }
     return 0;
   }
-  Value StepDown(u32 a) { return a - 1; }
 
  private:
   bool zero_highest_bit_32_;
@@ -348,7 +447,8 @@ REX_TEST_CASE("The shader code steps of the console's estimates give the CPU res
               "[gpu][alu_precision]") {
   constexpr alu::ScalarEstimateOp kOps[] = {
       alu::ScalarEstimateOp::kRcp, alu::ScalarEstimateOp::kRsq, alu::ScalarEstimateOp::kSqrt,
-      alu::ScalarEstimateOp::kExp, alu::ScalarEstimateOp::kLog};
+      alu::ScalarEstimateOp::kExp, alu::ScalarEstimateOp::kLog, alu::ScalarEstimateOp::kSin,
+      alu::ScalarEstimateOp::kCos};
   std::vector<u32> inputs = {0x00000000u, 0x80000000u, 0x00000001u, 0x807FFFFFu, 0x00800000u,
                              0x3F800000u, 0xBF800000u, 0x7F7FFFFFu, 0xFF7FFFFFu, 0x7F800000u,
                              0xFF800000u, 0x7FC00000u, 0xFFC12345u, 0x7F800001u, 0x43000000u,
@@ -376,111 +476,88 @@ REX_TEST_CASE("The shader code steps of the console's estimates give the CPU res
   }
 }
 
-REX_TEST_CASE("The shader code steps of toward zero sums and products give the CPU results",
+REX_TEST_CASE("The shader code steps of flushing, saturation and rounding give the CPU results",
+              "[gpu][alu_precision]") {
+  CPUCodeEmitter emitter;
+  u32 mismatches = 0;
+  for (u32 sign : {0u, 0x80000000u}) {
+    for (u64 magnitude = 0; magnitude < 0x80000000u; magnitude += 4093) {
+      for (u32 bits : {sign | static_cast<u32>(magnitude),
+                       sign | (0x7F7FF000u + static_cast<u32>(magnitude >> 18))}) {
+        mismatches += alu::EmitFlushDenormal(emitter, bits) != alu::FlushDenormalBits(bits);
+        mismatches += alu::EmitSaturate(emitter, bits) != alu::SaturateBits(bits);
+        const f32 value = std::bit_cast<f32>(bits);
+        const u32 expected =
+            std::isnan(value) ? bits
+                              : Bits(std::floor(std::bit_cast<f32>(alu::FlushDenormalBits(bits))));
+        mismatches += alu::EmitRoundToInteger(emitter, bits, Bits(std::floor(value))) != expected;
+      }
+    }
+  }
+  CHECK(mismatches == 0);
+  CHECK_FALSE(emitter.IsMisused());
+}
+
+REX_TEST_CASE("The shader code steps of sums and products give the CPU results",
               "[gpu][alu_precision]") {
   // NOLINTNEXTLINE(bugprone-random-generator-seed): a fixed seed repeats a failure
   std::mt19937 random(2);
-  std::uniform_int_distribution<u32> mantissa(0, (u32{1} << 23) - 1);
-  std::uniform_int_distribution<u32> exponent(127 - 30, 127 + 30);
-  std::uniform_int_distribution<u32> sign(0, 1);
-  auto random_float = [&] {
-    return (sign(random) << 31) | (exponent(random) << 23) | mantissa(random);
-  };
-  u32 sum_mismatches = 0, product_mismatches = 0;
-  for (u32 i = 0; i < 50000; ++i) {
-    const u32 a = random_float(), b = random_float();
-    CPUCodeEmitter emitter;
-    if (alu::EmitAddTowardZero(emitter, a, b) !=
-        Bits(alu::AddTowardZero(std::bit_cast<f32>(a), std::bit_cast<f32>(b)))) {
-      ++sum_mismatches;
+  std::uniform_int_distribution<u32> any(0, UINT32_MAX);
+  std::uniform_int_distribution<u32> percent(0, 99);
+  std::uniform_int_distribution<i32> offset(-30, 30);
+  constexpr u32 kSpecial[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x807FFFFFu, 0x00800000u,
+                              0x80800000u, 0x3F800000u, 0xBF800000u, 0x3F800001u, 0x7F7FFFFFu,
+                              0xFF7FFFFFu, 0x7F000001u, 0xFEFFFFFFu, 0x7F800000u, 0xFF800000u,
+                              0x7FC00000u, 0xFFC12345u, 0x7F800001u, 0x0D000001u, 0x8C7FFFFFu};
+  u32 mismatches[4] = {};
+  bool misused = false;
+  for (u32 i = 0; i < 200000; ++i) {
+    // Exponents near each other, or anywhere with special values in between.
+    const bool is_near = (i & 1) != 0;
+    auto random_float = [&] {
+      if (!is_near) {
+        return percent(random) < 20 ? kSpecial[any(random) % std::size(kSpecial)] : any(random);
+      }
+      return (any(random) & 0x807FFFFFu) | (static_cast<u32>(127 + offset(random) / 2) << 23);
+    };
+    std::array<u32, 4> a, b;
+    for (u32 j = 0; j < 4; ++j) {
+      a[j] = random_float();
+      b[j] = random_float();
     }
-    if (alu::EmitMultiplyTowardZero(emitter, a, b) !=
-        Bits(alu::MultiplyTowardZero(std::bit_cast<f32>(a), std::bit_cast<f32>(b)))) {
-      ++product_mismatches;
+    // Often two products that nearly cancel.
+    if (percent(random) < 40) {
+      const u32 from = any(random) & 3, to = any(random) & 3;
+      a[to] = a[from] ^ 0x80000000u;
+      b[to] = b[from] + (any(random) & 3);
     }
-  }
-  CHECK(sum_mismatches == 0);
-  CHECK(product_mismatches == 0);
-
-  // Every normal exponent, skipping products below the normal range.
-  std::uniform_int_distribution<u32> any_exponent(1, 254);
-  u32 wide_sum_mismatches = 0, wide_product_mismatches = 0, wide_products_rounded_away = 0;
-  for (u32 i = 0; i < 50000; ++i) {
-    const u32 a = (sign(random) << 31) | (any_exponent(random) << 23) | mantissa(random);
-    const u32 b = (sign(random) << 31) | (any_exponent(random) << 23) | mantissa(random);
-    const f32 a_float = std::bit_cast<f32>(a), b_float = std::bit_cast<f32>(b);
-    CPUCodeEmitter emitter;
-    if (alu::EmitAddTowardZero(emitter, a, b) != Bits(alu::AddTowardZero(a_float, b_float))) {
-      ++wide_sum_mismatches;
-    }
-    const f64 exact = f64{a_float} * f64{b_float};
-    if (std::abs(exact) < 0x1p-126) {
-      continue;
-    }
-    if (alu::EmitMultiplyTowardZero(emitter, a, b) !=
-        Bits(alu::MultiplyTowardZero(a_float, b_float))) {
-      if (++wide_product_mismatches <= 4) {
-        UNSCOPED_INFO("product " << std::hex << a << " " << b);
+    const u32 c = random_float();
+    CPUCodeEmitter emitter((i & 2) != 0);
+    alu::SumCodeEmitter sums(emitter);
+    mismatches[0] += static_cast<u32>(sums.Add(a[0], b[0]) != alu::AddBits(a[0], b[0]));
+    mismatches[1] += static_cast<u32>(sums.Multiply(a[0], b[0]) != alu::MultiplyBits(a[0], b[0]));
+    mismatches[2] +=
+        static_cast<u32>(sums.MultiplyAdd(a[0], b[0], c) != alu::MultiplyAddBits(a[0], b[0], c));
+    for (size_t count = 2; count <= 4; ++count) {
+      const auto a_terms = std::span<const u32>(a).first(count);
+      const auto b_terms = std::span<const u32>(b).first(count);
+      const u32* addend = count == 2 ? &c : nullptr;
+      if (sums.Dot(a_terms, b_terms, addend) !=
+          alu::DotBits(a_terms, b_terms, addend ? *addend : 0)) {
+        if (++mismatches[3] <= 4) {
+          UNSCOPED_INFO("dot " << count << std::hex << " " << a[0] << " " << a[1] << " " << a[2]
+                               << " " << a[3] << " . " << b[0] << " " << b[1] << " " << b[2] << " "
+                               << b[3] << " + " << c);
+        }
       }
     }
-    wide_products_rounded_away += static_cast<u32>(
-        std::abs(f64{a_float * b_float}) > std::abs(exact) && std::abs(exact) > 0x1p100);
+    misused |= emitter.IsMisused();
   }
-  CHECK(wide_sum_mismatches == 0);
-  CHECK(wide_product_mismatches == 0);
-  CHECK(wide_products_rounded_away > 100);
-
-  // Overflow saturates, infinity and NaN operands pass through.
-  CPUCodeEmitter emitter;
-  CHECK(alu::EmitMultiplyTowardZero(emitter, Bits(0x1p100f), Bits(-0x1p100f)) == Bits(-FLT_MAX));
-  CHECK(alu::EmitAddTowardZero(emitter, Bits(FLT_MAX), Bits(FLT_MAX)) == Bits(FLT_MAX));
-  CHECK(alu::EmitAddTowardZero(emitter, Bits(INFINITY), Bits(1.0f)) == Bits(INFINITY));
-  CHECK(alu::EmitMultiplyTowardZero(emitter, Bits(-INFINITY), Bits(2.0f)) == Bits(-INFINITY));
-  CHECK(std::isnan(std::bit_cast<f32>(alu::EmitAddTowardZero(emitter, Bits(NAN), Bits(1.0f)))));
-  CHECK(alu::EmitAddTowardZero(emitter, Bits(1.0f), Bits(-1.0f)) == 0u);
-  CHECK(alu::EmitAddTowardZero(emitter, Bits(1.0f), Bits(0x1.8p-24f)) == Bits(1.0f));
-
-  // Every pair of special and extreme operands.
-  const u32 special[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x807FFFFFu, 0x00800000u,
-                         0x80800000u, 0x3F800000u, 0xBF800000u, 0x3F800001u, 0x7F7FFFFFu,
-                         0xFF7FFFFFu, 0x7F000001u, 0xFEFFFFFFu, 0x7F800000u, 0xFF800000u,
-                         0x7FC00000u, 0xFFC12345u, 0x0D000001u, 0x8C7FFFFFu};
-  u32 special_mismatches = 0;
-  for (u32 a : special) {
-    for (u32 b : special) {
-      const u32 sum = alu::EmitAddTowardZero(emitter, a, b);
-      const u32 expected = Bits(alu::AddTowardZero(std::bit_cast<f32>(a), std::bit_cast<f32>(b)));
-      if (sum != expected &&
-          !(std::isnan(std::bit_cast<f32>(sum)) && std::isnan(std::bit_cast<f32>(expected)))) {
-        ++special_mismatches;
-        UNSCOPED_INFO("sum " << std::hex << a << " " << b);
-      }
-      const f64 exact = f64{std::bit_cast<f32>(a)} * f64{std::bit_cast<f32>(b)};
-      if (exact != 0.0 && std::abs(exact) < 0x1p-126) {
-        continue;
-      }
-      const u32 product = alu::EmitMultiplyTowardZero(emitter, a, b);
-      const u32 expected_product =
-          Bits(alu::MultiplyTowardZero(std::bit_cast<f32>(a), std::bit_cast<f32>(b)));
-      if (product != expected_product && !(std::isnan(std::bit_cast<f32>(product)) &&
-                                           std::isnan(std::bit_cast<f32>(expected_product)))) {
-        ++special_mismatches;
-        UNSCOPED_INFO("product " << std::hex << a << " " << b);
-      }
-    }
-  }
-  CHECK(special_mismatches == 0);
-
-  // A large operand still steps a product that rounded away from zero.
-  const f32 large = 0x1.8p120f;
-  f32 multiplier = 1.0f;
-  while (std::abs(f64{large * multiplier}) <= std::abs(f64{large} * f64{multiplier})) {
-    multiplier = std::nextafter(multiplier, 2.0f);
-  }
-  CHECK(alu::EmitMultiplyTowardZero(emitter, Bits(large), Bits(multiplier)) ==
-        Bits(std::nextafter(large * multiplier, 0.0f)));
-  CHECK(alu::EmitMultiplyTowardZero(emitter, Bits(-large), Bits(multiplier)) ==
-        Bits(std::nextafter(-large * multiplier, 0.0f)));
+  CHECK(mismatches[0] == 0);
+  CHECK(mismatches[1] == 0);
+  CHECK(mismatches[2] == 0);
+  CHECK(mismatches[3] == 0);
+  CHECK_FALSE(misused);
 }
 
 /** Runs one scalar operation on r0.w, or r0.wx for two operands, its result written to r1.x. */
@@ -512,6 +589,8 @@ REX_TEST_CASE("The interpreter gives the console's estimates in vertex shaders w
   CHECK(InterpretScalar(kVertex, Scalar::kSqrt, 3.0f) == 0x3FDDB3D7u);
   CHECK(InterpretScalar(kVertex, Scalar::kExp, 0.25f) == 0x3F9837F0u);
   CHECK(InterpretScalar(kVertex, Scalar::kLog, 3.0f) == 0x3FCAE00Du);
+  CHECK(InterpretScalar(kVertex, Scalar::kSin, 1.0f) == 0x3F576AA4u);
+  CHECK(InterpretScalar(kVertex, Scalar::kCos, 1.0f) == 0x3F0A513Fu);
   CHECK(InterpretScalar(rex::xenos::ShaderType::kPixel, Scalar::kRcp, 3.0f) == 0x3EAAAAACu);
 }
 
@@ -520,13 +599,12 @@ REX_TEST_CASE("The interpreter rounds vertex shader products toward zero with th
   constexpr auto kVertex = rex::xenos::ShaderType::kVertex;
   // A square that rounds away from zero to nearest.
   f32 operand = 1.1f;
-  while (Bits(alu::MultiplyTowardZero(operand, operand)) == Bits(operand * operand)) {
+  while (Bits(Multiply(operand, operand)) == Bits(operand * operand)) {
     operand = std::nextafter(operand, 2.0f);
   }
   CHECK(InterpretScalar(kVertex, Scalar::kMuls, operand) == Bits(operand * operand));
   rex::test::ScopedAluPrecision scope(false, true);
-  CHECK(InterpretScalar(kVertex, Scalar::kMuls, operand) ==
-        Bits(alu::MultiplyTowardZero(operand, operand)));
+  CHECK(InterpretScalar(kVertex, Scalar::kMuls, operand) == Bits(Multiply(operand, operand)));
   CHECK(InterpretScalar(rex::xenos::ShaderType::kPixel, Scalar::kMuls, operand) ==
         Bits(operand * operand));
   // frc is x - floor(x), stepped toward zero.

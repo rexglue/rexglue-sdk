@@ -128,9 +128,13 @@ class ShaderInterpreter {
   };
 
   static f32 FlushDenormal(f32 value) {
-    u32 bits = std::bit_cast<u32>(value);
-    bits &= (bits & UINT32_C(0x7F800000)) ? ~UINT32_C(0) : (UINT32_C(1) << 31);
-    return std::bit_cast<f32>(bits);
+    return std::bit_cast<f32>(alu::FlushDenormalBits(std::bit_cast<u32>(value)));
+  }
+  /** Comparisons see denormals as zeros. All are false with a NaN. */
+  static bool IsEqual(f32 a, f32 b) { return FlushDenormal(a) == FlushDenormal(b); }
+  static bool IsGreater(f32 a, f32 b) { return std::isgreater(FlushDenormal(a), FlushDenormal(b)); }
+  static bool IsGreaterEqual(f32 a, f32 b) {
+    return std::isgreaterequal(FlushDenormal(a), FlushDenormal(b));
   }
 
   u32 GetTempRegisterIndex(u32 address, bool is_relative) const {
@@ -149,10 +153,19 @@ class ShaderInterpreter {
   bool RoundsTowardZero() const {
     return shader_type_ == xenos::ShaderType::kVertex && alu_precision_.round_toward_zero;
   }
-  /** Guest ALU sums and products, rounded toward zero with alu_round_toward_zero. */
+  /**
+   * Guest ALU sums and products, the console's with alu_round_toward_zero. 0 or a denormal times
+   * anything is +0, and the terms of a dot product are added from the last one to the first.
+   */
+  f32 LoadAluOperand(f32 value) const;
+  f32 AluFloor(f32 value) const;
+  f32 AluTruncate(f32 value) const;
+  f32 AluSaturate(f32 value) const;
   f32 AluAdd(f32 a, f32 b) const;
   f32 AluSubtract(f32 a, f32 b) const;
   f32 AluMultiply(f32 a, f32 b) const;
+  f32 AluMultiplyAdd(f32 a, f32 b, f32 c) const;
+  f32 AluDot(std::span<const f32> a, std::span<const f32> b, f32 addend) const;
   /**
    * RCP, RSQ, SQRT, EXP or LOG: the console's estimate with alu_exact_scalar_estimates in vertex
    * shaders, otherwise the host result rounded to 21 mantissa bits.

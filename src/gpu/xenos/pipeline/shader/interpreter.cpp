@@ -10,10 +10,13 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <numbers>
+#include <span>
 
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/shader/interpreter.h"
@@ -262,7 +265,7 @@ const std::array<f32, 4> ShaderInterpreter::GetFloatConstant(u32 address, bool i
 f32 ShaderInterpreter::Max4(const f32* lanes) {
   f32 result = lanes[3];
   for (u32 i = 3; i-- > 0;) {
-    if (std::isgreaterequal(lanes[i], result)) {
+    if (IsGreaterEqual(lanes[i], result)) {
       result = lanes[i];
     }
   }
@@ -270,7 +273,7 @@ f32 ShaderInterpreter::Max4(const f32* lanes) {
 }
 
 bool ShaderInterpreter::MulsPrev2Multiplies(f32 previous_scalar, f32 b) {
-  return std::isgreater(previous_scalar, -FLT_MAX) && std::isgreater(b, 0.0f);
+  return IsGreater(previous_scalar, -FLT_MAX) && IsGreater(b, 0.0f);
 }
 
 f32 ShaderInterpreter::CubeMajorAxisTimes2(f32 major_axis) {
@@ -306,15 +309,64 @@ f32 ShaderInterpreter::ReduceFloatPrecision(f32 value, u32 mantissa_bits) {
 }
 
 f32 ShaderInterpreter::AluAdd(f32 a, f32 b) const {
-  return RoundsTowardZero() ? alu::AddTowardZero(a, b) : a + b;
+  return RoundsTowardZero()
+             ? std::bit_cast<f32>(alu::AddBits(std::bit_cast<u32>(a), std::bit_cast<u32>(b)))
+             : a + b;
+}
+
+f32 ShaderInterpreter::LoadAluOperand(f32 value) const {
+  return RoundsTowardZero() ? value : FlushDenormal(value);
+}
+
+f32 ShaderInterpreter::AluFloor(f32 value) const {
+  return std::isnan(value) ? value : std::floor(FlushDenormal(value));
+}
+
+f32 ShaderInterpreter::AluTruncate(f32 value) const {
+  return std::isnan(value) ? value : std::trunc(FlushDenormal(value));
+}
+
+f32 ShaderInterpreter::AluSaturate(f32 value) const {
+  return RoundsTowardZero() ? std::bit_cast<f32>(alu::SaturateBits(std::bit_cast<u32>(value)))
+                            : rex::saturate(value);
 }
 
 f32 ShaderInterpreter::AluSubtract(f32 a, f32 b) const {
-  return RoundsTowardZero() ? alu::SubtractTowardZero(a, b) : a - b;
+  return AluAdd(a, -b);
 }
 
 f32 ShaderInterpreter::AluMultiply(f32 a, f32 b) const {
-  return RoundsTowardZero() ? alu::MultiplyTowardZero(a, b) : a * b;
+  if (RoundsTowardZero()) {
+    return std::bit_cast<f32>(alu::MultiplyBits(std::bit_cast<u32>(a), std::bit_cast<u32>(b)));
+  }
+  // Direct3D 9 gives +0 for 0 or denormal * anything.
+  return a != 0.0f && b != 0.0f ? a * b : 0.0f;
+}
+
+f32 ShaderInterpreter::AluMultiplyAdd(f32 a, f32 b, f32 c) const {
+  if (RoundsTowardZero()) {
+    return std::bit_cast<f32>(
+        alu::MultiplyAddBits(std::bit_cast<u32>(a), std::bit_cast<u32>(b), std::bit_cast<u32>(c)));
+  }
+  return AluMultiply(a, b) + c;
+}
+
+f32 ShaderInterpreter::AluDot(std::span<const f32> a, std::span<const f32> b, f32 addend) const {
+  if (RoundsTowardZero()) {
+    std::array<u32, 4> a_bits, b_bits;
+    for (size_t i = 0; i < a.size(); ++i) {
+      a_bits[i] = std::bit_cast<u32>(a[i]);
+      b_bits[i] = std::bit_cast<u32>(b[i]);
+    }
+    return std::bit_cast<f32>(alu::DotBits(std::span<const u32>(a_bits).first(a.size()),
+                                           std::span<const u32>(b_bits).first(a.size()),
+                                           std::bit_cast<u32>(addend)));
+  }
+  f32 sum = addend;
+  for (size_t i = a.size(); i-- > 0;) {
+    sum += AluMultiply(a[i], b[i]);
+  }
+  return sum;
 }
 
 f32 ShaderInterpreter::AluScalarEstimate(alu::ScalarEstimateOp op, f32 value) const {
@@ -335,6 +387,11 @@ f32 ShaderInterpreter::AluScalarEstimate(alu::ScalarEstimateOp op, f32 value) co
     case alu::ScalarEstimateOp::kExp:
       result = std::exp2(value);
       break;
+    // Angles beyond pi are pi, and the result isn't rounded.
+    case alu::ScalarEstimateOp::kSin:
+      return std::sin(rex::clamp_float(value, -std::numbers::pi_v<f32>, std::numbers::pi_v<f32>));
+    case alu::ScalarEstimateOp::kCos:
+      return std::cos(rex::clamp_float(value, -std::numbers::pi_v<f32>, std::numbers::pi_v<f32>));
     default:
       result = std::log2(value);
       break;
@@ -376,7 +433,7 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       u32 vector_src_swizzle = instr.GetSrcSwizzle(1 + i);
       for (u32 j = 0; j < 4; ++j) {
         f32 vector_src_component =
-            FlushDenormal(vector_src_ptr[xenos::ucode::AluInstruction::GetSwizzledComponentIndex(
+            LoadAluOperand(vector_src_ptr[xenos::ucode::AluInstruction::GetSwizzledComponentIndex(
                 vector_src_swizzle, j)]);
         vector_src_component = std::bit_cast<f32>(
             (std::bit_cast<u32>(vector_src_component) & vector_src_absolute_mask) ^
@@ -402,142 +459,116 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       } break;
       case xenos::ucode::AluVectorOpcode::kMax: {
         for (u32 i = 0; i < 4; ++i) {
-          vector_result[i] = std::isgreaterequal(vector_operands[0][i], vector_operands[1][i])
+          vector_result[i] = IsGreaterEqual(vector_operands[0][i], vector_operands[1][i])
                                  ? vector_operands[0][i]
                                  : vector_operands[1][i];
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kMin: {
         for (u32 i = 0; i < 4; ++i) {
-          vector_result[i] = std::isless(vector_operands[0][i], vector_operands[1][i])
+          vector_result[i] = IsGreater(vector_operands[1][i], vector_operands[0][i])
                                  ? vector_operands[0][i]
                                  : vector_operands[1][i];
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kSeq: {
         for (u32 i = 0; i < 4; ++i) {
-          vector_result[i] = static_cast<f32>(vector_operands[0][i] == vector_operands[1][i]);
+          vector_result[i] =
+              static_cast<f32>(IsEqual(vector_operands[0][i], vector_operands[1][i]));
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kSgt: {
         for (u32 i = 0; i < 4; ++i) {
           vector_result[i] =
-              static_cast<f32>(std::isgreater(vector_operands[0][i], vector_operands[1][i]));
+              static_cast<f32>(IsGreater(vector_operands[0][i], vector_operands[1][i]));
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kSge: {
         for (u32 i = 0; i < 4; ++i) {
           vector_result[i] =
-              static_cast<f32>(std::isgreaterequal(vector_operands[0][i], vector_operands[1][i]));
+              static_cast<f32>(IsGreaterEqual(vector_operands[0][i], vector_operands[1][i]));
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kSne: {
         for (u32 i = 0; i < 4; ++i) {
-          vector_result[i] = static_cast<f32>(vector_operands[0][i] != vector_operands[1][i]);
+          vector_result[i] =
+              static_cast<f32>(!IsEqual(vector_operands[0][i], vector_operands[1][i]));
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kFrc: {
         for (u32 i = 0; i < 4; ++i) {
-          vector_result[i] = AluSubtract(vector_operands[0][i], std::floor(vector_operands[0][i]));
+          vector_result[i] = AluSubtract(vector_operands[0][i], AluFloor(vector_operands[0][i]));
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kTrunc: {
         for (u32 i = 0; i < 4; ++i) {
-          vector_result[i] = std::trunc(vector_operands[0][i]);
+          vector_result[i] = AluTruncate(vector_operands[0][i]);
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kFloor: {
         for (u32 i = 0; i < 4; ++i) {
-          vector_result[i] = std::floor(vector_operands[0][i]);
+          vector_result[i] = AluFloor(vector_operands[0][i]);
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kMad: {
         for (u32 i = 0; i < 4; ++i) {
-          // Direct3D 9 gives +0 for 0 or denormal * anything, and +0 + -0 is +0, so always add.
-          vector_result[i] = AluAdd((vector_operands[0][i] != 0.0f && vector_operands[1][i] != 0.0f)
-                                        ? AluMultiply(vector_operands[0][i], vector_operands[1][i])
-                                        : 0.0f,
-                                    vector_operands[2][i]);
+          vector_result[i] =
+              AluMultiplyAdd(vector_operands[0][i], vector_operands[1][i], vector_operands[2][i]);
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kCndEq: {
         for (u32 i = 0; i < 4; ++i) {
           vector_result[i] =
-              vector_operands[0][i] == 0.0f ? vector_operands[1][i] : vector_operands[2][i];
+              IsEqual(vector_operands[0][i], 0.0f) ? vector_operands[1][i] : vector_operands[2][i];
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kCndGe: {
         for (u32 i = 0; i < 4; ++i) {
-          vector_result[i] = std::isgreaterequal(vector_operands[0][i], 0.0f)
-                                 ? vector_operands[1][i]
-                                 : vector_operands[2][i];
+          vector_result[i] = IsGreaterEqual(vector_operands[0][i], 0.0f) ? vector_operands[1][i]
+                                                                         : vector_operands[2][i];
         }
       } break;
       case xenos::ucode::AluVectorOpcode::kCndGt: {
         for (u32 i = 0; i < 4; ++i) {
-          vector_result[i] = std::isgreater(vector_operands[0][i], 0.0f) ? vector_operands[1][i]
-                                                                         : vector_operands[2][i];
+          vector_result[i] = IsGreater(vector_operands[0][i], 0.0f) ? vector_operands[1][i]
+                                                                    : vector_operands[2][i];
         }
       } break;
-      case xenos::ucode::AluVectorOpcode::kDp4: {
-        vector_result[0] = 0.0f;
-        for (u32 i = 0; i < 4; ++i) {
-          // Direct3D 9 gives +0 for 0 or denormal * anything, and +0 + -0 is +0, so always add.
-          vector_result[0] = AluAdd(vector_result[0],
-                                    (vector_operands[0][i] != 0.0f && vector_operands[1][i] != 0.0f)
-                                        ? AluMultiply(vector_operands[0][i], vector_operands[1][i])
-                                        : 0.0f);
-        }
-        replicate_vector_result_x = true;
-      } break;
-      case xenos::ucode::AluVectorOpcode::kDp3: {
-        vector_result[0] = 0.0f;
-        for (u32 i = 0; i < 3; ++i) {
-          // Direct3D 9 gives +0 for 0 or denormal * anything, and +0 + -0 is +0, so always add.
-          vector_result[0] = AluAdd(vector_result[0],
-                                    (vector_operands[0][i] != 0.0f && vector_operands[1][i] != 0.0f)
-                                        ? AluMultiply(vector_operands[0][i], vector_operands[1][i])
-                                        : 0.0f);
-        }
-        replicate_vector_result_x = true;
-      } break;
+      case xenos::ucode::AluVectorOpcode::kDp4:
+      case xenos::ucode::AluVectorOpcode::kDp3:
       case xenos::ucode::AluVectorOpcode::kDp2Add: {
-        // Add even for zero operands because +0 + -0 must be +0.
-        vector_result[0] = 0.0f;
-        for (u32 i = 0; i < 2; ++i) {
-          // Direct3D 9 gives +0 for 0 or denormal * anything.
-          vector_result[0] = AluAdd(vector_result[0],
-                                    (vector_operands[0][i] != 0.0f && vector_operands[1][i] != 0.0f)
-                                        ? AluMultiply(vector_operands[0][i], vector_operands[1][i])
-                                        : 0.0f);
-        }
-        vector_result[0] = AluAdd(vector_result[0], vector_operands[2][0]);
+        const bool is_dp2add = vector_opcode == xenos::ucode::AluVectorOpcode::kDp2Add;
+        const size_t count = vector_opcode == xenos::ucode::AluVectorOpcode::kDp4 ? 4
+                             : is_dp2add                                          ? 2
+                                                                                  : 3;
+        vector_result[0] = AluDot(std::span<const f32>(vector_operands[0], count),
+                                  std::span<const f32>(vector_operands[1], count),
+                                  is_dp2add ? vector_operands[2][0] : 0.0f);
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kCube: {
-        // Operand [0] is .z_xy.
-        f32 x = vector_operands[0][2];
-        f32 y = vector_operands[0][3];
-        f32 z = vector_operands[0][0];
-        f32 x_abs = std::abs(x), y_abs = std::abs(y), z_abs = std::abs(z);
+        // The operands are usually .zzxy and .yxzz, and other swizzles read the same lanes.
+        const f32* a = vector_operands[0];
+        const f32* b = vector_operands[1];
+        const f32 x_abs = std::abs(a[2]), y_abs = std::abs(a[3]), z_abs = std::abs(b[3]);
         // Result is T coordinate, S coordinate, 2 * major axis, face ID.
-        if (z_abs >= x_abs && z_abs >= y_abs) {
-          bool z_negative = std::isless(z, 0.0f);
-          vector_result[0] = -y;
-          vector_result[1] = z_negative ? -x : x;
-          vector_result[2] = z;
+        if (IsGreaterEqual(z_abs, x_abs) && IsGreaterEqual(z_abs, y_abs)) {
+          const bool z_negative = IsGreater(0.0f, b[3]);
+          vector_result[0] = -b[0];
+          vector_result[1] = z_negative ? -b[1] : b[1];
+          vector_result[2] = b[3];
           vector_result[3] = z_negative ? 5.0f : 4.0f;
-        } else if (y_abs >= x_abs) {
-          bool y_negative = std::isless(y, 0.0f);
-          vector_result[0] = y_negative ? -z : z;
-          vector_result[1] = x;
-          vector_result[2] = y;
+        } else if (IsGreaterEqual(y_abs, x_abs)) {
+          const bool y_negative = IsGreater(0.0f, a[3]);
+          vector_result[0] = y_negative ? -a[0] : a[0];
+          vector_result[1] = b[1];
+          vector_result[2] = a[3];
           vector_result[3] = y_negative ? 3.0f : 2.0f;
         } else {
-          bool x_negative = std::isless(x, 0.0f);
-          vector_result[0] = -y;
-          vector_result[1] = x_negative ? z : -z;
-          vector_result[2] = x;
+          const bool x_negative = IsGreater(0.0f, a[2]);
+          vector_result[0] = -b[0];
+          vector_result[1] = x_negative ? a[1] : -a[1];
+          vector_result[2] = a[2];
           vector_result[3] = x_negative ? 1.0f : 0.0f;
         }
         vector_result[2] = CubeMajorAxisTimes2(vector_result[2]);
@@ -547,65 +578,70 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kSetpEqPush: {
-        state_.predicate = vector_operands[0][3] == 0.0f && vector_operands[1][3] == 0.0f;
-        vector_result[0] = (vector_operands[0][0] == 0.0f && vector_operands[1][0] == 0.0f)
-                               ? 0.0f
-                               : vector_operands[0][0] + 1.0f;
+        state_.predicate =
+            IsEqual(vector_operands[0][3], 0.0f) && IsEqual(vector_operands[1][3], 0.0f);
+        vector_result[0] =
+            (IsEqual(vector_operands[0][0], 0.0f) && IsEqual(vector_operands[1][0], 0.0f))
+                ? 0.0f
+                : AluAdd(vector_operands[0][0], 1.0f);
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kSetpNePush: {
-        state_.predicate = vector_operands[0][3] == 0.0f && vector_operands[1][3] != 0.0f;
-        vector_result[0] = (vector_operands[0][0] == 0.0f && vector_operands[1][0] != 0.0f)
-                               ? 0.0f
-                               : vector_operands[0][0] + 1.0f;
+        state_.predicate =
+            IsEqual(vector_operands[0][3], 0.0f) && !IsEqual(vector_operands[1][3], 0.0f);
+        vector_result[0] =
+            (IsEqual(vector_operands[0][0], 0.0f) && !IsEqual(vector_operands[1][0], 0.0f))
+                ? 0.0f
+                : AluAdd(vector_operands[0][0], 1.0f);
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kSetpGtPush: {
         state_.predicate =
-            vector_operands[0][3] == 0.0f && std::isgreater(vector_operands[1][3], 0.0f);
+            IsEqual(vector_operands[0][3], 0.0f) && IsGreater(vector_operands[1][3], 0.0f);
         vector_result[0] =
-            (vector_operands[0][0] == 0.0f && std::isgreater(vector_operands[1][0], 0.0f))
+            (IsEqual(vector_operands[0][0], 0.0f) && IsGreater(vector_operands[1][0], 0.0f))
                 ? 0.0f
-                : vector_operands[0][0] + 1.0f;
+                : AluAdd(vector_operands[0][0], 1.0f);
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kSetpGePush: {
         state_.predicate =
-            vector_operands[0][3] == 0.0f && std::isgreaterequal(vector_operands[1][3], 0.0f);
+            IsEqual(vector_operands[0][3], 0.0f) && IsGreaterEqual(vector_operands[1][3], 0.0f);
         vector_result[0] =
-            (vector_operands[0][0] == 0.0f && std::isgreaterequal(vector_operands[1][0], 0.0f))
+            (IsEqual(vector_operands[0][0], 0.0f) && IsGreaterEqual(vector_operands[1][0], 0.0f))
                 ? 0.0f
-                : vector_operands[0][0] + 1.0f;
+                : AluAdd(vector_operands[0][0], 1.0f);
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kKillEq: {
-        vector_result[0] = static_cast<f32>(vector_operands[0][0] == vector_operands[1][0] ||
-                                            vector_operands[0][1] == vector_operands[1][1] ||
-                                            vector_operands[0][2] == vector_operands[1][2] ||
-                                            vector_operands[0][3] == vector_operands[1][3]);
+        vector_result[0] = static_cast<f32>(IsEqual(vector_operands[0][0], vector_operands[1][0]) ||
+                                            IsEqual(vector_operands[0][1], vector_operands[1][1]) ||
+                                            IsEqual(vector_operands[0][2], vector_operands[1][2]) ||
+                                            IsEqual(vector_operands[0][3], vector_operands[1][3]));
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kKillGt: {
         vector_result[0] =
-            static_cast<f32>(std::isgreater(vector_operands[0][0], vector_operands[1][0]) ||
-                             std::isgreater(vector_operands[0][1], vector_operands[1][1]) ||
-                             std::isgreater(vector_operands[0][2], vector_operands[1][2]) ||
-                             std::isgreater(vector_operands[0][3], vector_operands[1][3]));
+            static_cast<f32>(IsGreater(vector_operands[0][0], vector_operands[1][0]) ||
+                             IsGreater(vector_operands[0][1], vector_operands[1][1]) ||
+                             IsGreater(vector_operands[0][2], vector_operands[1][2]) ||
+                             IsGreater(vector_operands[0][3], vector_operands[1][3]));
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kKillGe: {
         vector_result[0] =
-            static_cast<f32>(std::isgreaterequal(vector_operands[0][0], vector_operands[1][0]) ||
-                             std::isgreaterequal(vector_operands[0][1], vector_operands[1][1]) ||
-                             std::isgreaterequal(vector_operands[0][2], vector_operands[1][2]) ||
-                             std::isgreaterequal(vector_operands[0][3], vector_operands[1][3]));
+            static_cast<f32>(IsGreaterEqual(vector_operands[0][0], vector_operands[1][0]) ||
+                             IsGreaterEqual(vector_operands[0][1], vector_operands[1][1]) ||
+                             IsGreaterEqual(vector_operands[0][2], vector_operands[1][2]) ||
+                             IsGreaterEqual(vector_operands[0][3], vector_operands[1][3]));
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kKillNe: {
-        vector_result[0] = static_cast<f32>(vector_operands[0][0] != vector_operands[1][0] ||
-                                            vector_operands[0][1] != vector_operands[1][1] ||
-                                            vector_operands[0][2] != vector_operands[1][2] ||
-                                            vector_operands[0][3] != vector_operands[1][3]);
+        vector_result[0] =
+            static_cast<f32>(!IsEqual(vector_operands[0][0], vector_operands[1][0]) ||
+                             !IsEqual(vector_operands[0][1], vector_operands[1][1]) ||
+                             !IsEqual(vector_operands[0][2], vector_operands[1][2]) ||
+                             !IsEqual(vector_operands[0][3], vector_operands[1][3]));
         replicate_vector_result_x = true;
       } break;
       case xenos::ucode::AluVectorOpcode::kDst: {
@@ -621,7 +657,7 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
         address_register = static_cast<i32>(
             std::floor(rex::clamp_float(vector_operands[0][3], -256.0f, 256.0f) + 0.5f));
         for (u32 i = 0; i < 4; ++i) {
-          vector_result[i] = std::isgreaterequal(vector_operands[0][i], vector_operands[1][i])
+          vector_result[i] = IsGreaterEqual(vector_operands[0][i], vector_operands[1][i])
                                  ? vector_operands[0][i]
                                  : vector_operands[1][i];
         }
@@ -698,7 +734,7 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
     u32 scalar_src_absolute_mask = ~(static_cast<u32>(scalar_src_absolute) << 31);
     u32 scalar_src_negate_bit = static_cast<u32>(instr.IsSrcNegated(3)) << 31;
     for (u32 i = 0; i < scalar_operand_component_count; ++i) {
-      f32 scalar_operand = FlushDenormal(scalar_operands[i]);
+      f32 scalar_operand = LoadAluOperand(scalar_operands[i]);
       scalar_operand = std::bit_cast<f32>(
           (std::bit_cast<u32>(scalar_operand) & scalar_src_absolute_mask) ^ scalar_src_negate_bit);
       scalar_operands[i] = scalar_operand;
@@ -716,57 +752,48 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
     case xenos::ucode::AluScalarOpcode::kMuls:
     case xenos::ucode::AluScalarOpcode::kMulsc0:
     case xenos::ucode::AluScalarOpcode::kMulsc1: {
-      // Direct3D 9 gives +0 for 0 or denormal * anything.
-      state_.previous_scalar = (scalar_operands[0] != 0.0f && scalar_operands[1] != 0.0f)
-                                   ? AluMultiply(scalar_operands[0], scalar_operands[1])
-                                   : 0.0f;
+      state_.previous_scalar = AluMultiply(scalar_operands[0], scalar_operands[1]);
     } break;
     case xenos::ucode::AluScalarOpcode::kMulsPrev: {
-      // Direct3D 9 gives +0 for 0 or denormal * anything.
-      state_.previous_scalar = (scalar_operands[0] != 0.0f && state_.previous_scalar != 0.0f)
-                                   ? AluMultiply(scalar_operands[0], state_.previous_scalar)
-                                   : 0.0f;
+      state_.previous_scalar = AluMultiply(scalar_operands[0], state_.previous_scalar);
     } break;
     case xenos::ucode::AluScalarOpcode::kMulsPrev2: {
       if (!MulsPrev2Multiplies(state_.previous_scalar, scalar_operands[1])) {
         state_.previous_scalar = -FLT_MAX;
       } else {
-        // Direct3D 9 gives +0 for 0 or denormal * anything.
-        state_.previous_scalar = (scalar_operands[0] != 0.0f && state_.previous_scalar != 0.0f)
-                                     ? AluMultiply(scalar_operands[0], state_.previous_scalar)
-                                     : 0.0f;
+        state_.previous_scalar = AluMultiply(scalar_operands[0], state_.previous_scalar);
       }
     } break;
     case xenos::ucode::AluScalarOpcode::kMaxs: {
-      state_.previous_scalar = std::isgreaterequal(scalar_operands[0], scalar_operands[1])
+      state_.previous_scalar = IsGreaterEqual(scalar_operands[0], scalar_operands[1])
                                    ? scalar_operands[0]
                                    : scalar_operands[1];
     } break;
     case xenos::ucode::AluScalarOpcode::kMins: {
-      state_.previous_scalar = std::isless(scalar_operands[0], scalar_operands[1])
+      state_.previous_scalar = IsGreater(scalar_operands[1], scalar_operands[0])
                                    ? scalar_operands[0]
                                    : scalar_operands[1];
     } break;
     case xenos::ucode::AluScalarOpcode::kSeqs: {
-      state_.previous_scalar = static_cast<f32>(scalar_operands[0] == 0.0f);
+      state_.previous_scalar = static_cast<f32>(IsEqual(scalar_operands[0], 0.0f));
     } break;
     case xenos::ucode::AluScalarOpcode::kSgts: {
-      state_.previous_scalar = static_cast<f32>(std::isgreater(scalar_operands[0], 0.0f));
+      state_.previous_scalar = static_cast<f32>(IsGreater(scalar_operands[0], 0.0f));
     } break;
     case xenos::ucode::AluScalarOpcode::kSges: {
-      state_.previous_scalar = static_cast<f32>(std::isgreaterequal(scalar_operands[0], 0.0f));
+      state_.previous_scalar = static_cast<f32>(IsGreaterEqual(scalar_operands[0], 0.0f));
     } break;
     case xenos::ucode::AluScalarOpcode::kSnes: {
-      state_.previous_scalar = static_cast<f32>(scalar_operands[0] != 0.0f);
+      state_.previous_scalar = static_cast<f32>(!IsEqual(scalar_operands[0], 0.0f));
     } break;
     case xenos::ucode::AluScalarOpcode::kFrcs: {
-      state_.previous_scalar = AluSubtract(scalar_operands[0], std::floor(scalar_operands[0]));
+      state_.previous_scalar = AluSubtract(scalar_operands[0], AluFloor(scalar_operands[0]));
     } break;
     case xenos::ucode::AluScalarOpcode::kTruncs: {
-      state_.previous_scalar = std::trunc(scalar_operands[0]);
+      state_.previous_scalar = AluTruncate(scalar_operands[0]);
     } break;
     case xenos::ucode::AluScalarOpcode::kFloors: {
-      state_.previous_scalar = std::floor(scalar_operands[0]);
+      state_.previous_scalar = AluFloor(scalar_operands[0]);
     } break;
     case xenos::ucode::AluScalarOpcode::kExp: {
       state_.previous_scalar = AluScalarEstimate(alu::ScalarEstimateOp::kExp, scalar_operands[0]);
@@ -821,14 +848,14 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
     case xenos::ucode::AluScalarOpcode::kMaxAs: {
       state_.address_register = static_cast<i32>(
           std::floor(rex::clamp_float(scalar_operands[0], -256.0f, 256.0f) + 0.5f));
-      state_.previous_scalar = std::isgreaterequal(scalar_operands[0], scalar_operands[1])
+      state_.previous_scalar = IsGreaterEqual(scalar_operands[0], scalar_operands[1])
                                    ? scalar_operands[0]
                                    : scalar_operands[1];
     } break;
     case xenos::ucode::AluScalarOpcode::kMaxAsf: {
       state_.address_register =
           static_cast<i32>(std::floor(rex::clamp_float(scalar_operands[0], -256.0f, 256.0f)));
-      state_.previous_scalar = std::isgreaterequal(scalar_operands[0], scalar_operands[1])
+      state_.previous_scalar = IsGreaterEqual(scalar_operands[0], scalar_operands[1])
                                    ? scalar_operands[0]
                                    : scalar_operands[1];
     } break;
@@ -841,25 +868,25 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       state_.previous_scalar = AluSubtract(scalar_operands[0], state_.previous_scalar);
     } break;
     case xenos::ucode::AluScalarOpcode::kSetpEq: {
-      state_.predicate = scalar_operands[0] == 0.0f;
+      state_.predicate = IsEqual(scalar_operands[0], 0.0f);
       state_.previous_scalar = static_cast<f32>(!state_.predicate);
     } break;
     case xenos::ucode::AluScalarOpcode::kSetpNe: {
-      state_.predicate = scalar_operands[0] != 0.0f;
+      state_.predicate = !IsEqual(scalar_operands[0], 0.0f);
       state_.previous_scalar = static_cast<f32>(!state_.predicate);
     } break;
     case xenos::ucode::AluScalarOpcode::kSetpGt: {
-      state_.predicate = std::isgreater(scalar_operands[0], 0.0f);
+      state_.predicate = IsGreater(scalar_operands[0], 0.0f);
       state_.previous_scalar = static_cast<f32>(!state_.predicate);
     } break;
     case xenos::ucode::AluScalarOpcode::kSetpGe: {
-      state_.predicate = std::isgreaterequal(scalar_operands[0], 0.0f);
+      state_.predicate = IsGreaterEqual(scalar_operands[0], 0.0f);
       state_.previous_scalar = static_cast<f32>(!state_.predicate);
     } break;
     case xenos::ucode::AluScalarOpcode::kSetpInv: {
-      state_.predicate = scalar_operands[0] == 1.0f;
+      state_.predicate = IsEqual(scalar_operands[0], 1.0f);
       state_.previous_scalar =
-          state_.predicate ? 0.0f : (scalar_operands[0] == 0.0f ? 1.0f : scalar_operands[0]);
+          state_.predicate ? 0.0f : (IsEqual(scalar_operands[0], 0.0f) ? 1.0f : scalar_operands[0]);
     } break;
     case xenos::ucode::AluScalarOpcode::kSetpPop: {
       f32 new_counter = AluSubtract(scalar_operands[0], 1.0f);
@@ -871,32 +898,32 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
       state_.previous_scalar = FLT_MAX;
     } break;
     case xenos::ucode::AluScalarOpcode::kSetpRstr: {
-      state_.predicate = scalar_operands[0] == 0.0f;
+      state_.predicate = IsEqual(scalar_operands[0], 0.0f);
       state_.previous_scalar = state_.predicate ? 0.0f : scalar_operands[0];
     } break;
     case xenos::ucode::AluScalarOpcode::kKillsEq: {
-      state_.previous_scalar = static_cast<f32>(scalar_operands[0] == 0.0f);
+      state_.previous_scalar = static_cast<f32>(IsEqual(scalar_operands[0], 0.0f));
     } break;
     case xenos::ucode::AluScalarOpcode::kKillsGt: {
-      state_.previous_scalar = static_cast<f32>(std::isgreater(scalar_operands[0], 0.0f));
+      state_.previous_scalar = static_cast<f32>(IsGreater(scalar_operands[0], 0.0f));
     } break;
     case xenos::ucode::AluScalarOpcode::kKillsGe: {
-      state_.previous_scalar = static_cast<f32>(std::isgreaterequal(scalar_operands[0], 0.0f));
+      state_.previous_scalar = static_cast<f32>(IsGreaterEqual(scalar_operands[0], 0.0f));
     } break;
     case xenos::ucode::AluScalarOpcode::kKillsNe: {
-      state_.previous_scalar = static_cast<f32>(scalar_operands[0] != 0.0f);
+      state_.previous_scalar = static_cast<f32>(!IsEqual(scalar_operands[0], 0.0f));
     } break;
     case xenos::ucode::AluScalarOpcode::kKillsOne: {
-      state_.previous_scalar = static_cast<f32>(scalar_operands[0] == 1.0f);
+      state_.previous_scalar = static_cast<f32>(IsEqual(scalar_operands[0], 1.0f));
     } break;
     case xenos::ucode::AluScalarOpcode::kSqrt: {
       state_.previous_scalar = AluScalarEstimate(alu::ScalarEstimateOp::kSqrt, scalar_operands[0]);
     } break;
     case xenos::ucode::AluScalarOpcode::kSin: {
-      state_.previous_scalar = std::sin(scalar_operands[0]);
+      state_.previous_scalar = AluScalarEstimate(alu::ScalarEstimateOp::kSin, scalar_operands[0]);
     } break;
     case xenos::ucode::AluScalarOpcode::kCos: {
-      state_.previous_scalar = std::cos(scalar_operands[0]);
+      state_.previous_scalar = AluScalarEstimate(alu::ScalarEstimateOp::kCos, scalar_operands[0]);
     } break;
     case xenos::ucode::AluScalarOpcode::kRetainPrev: {
     } break;
@@ -907,7 +934,7 @@ void ShaderInterpreter::ExecuteALUInstruction(xenos::ucode::AluInstruction instr
 
   if (instr.IsVectorClamped()) {
     for (u32 i = 0; i < 4; ++i) {
-      vector_result[i] = rex::saturate(vector_result[i]);
+      vector_result[i] = AluSaturate(vector_result[i]);
     }
   }
   f32 scalar_result =

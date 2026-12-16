@@ -67,11 +67,17 @@ class DXBCShaderTranslator::ALUCodeEmitter {
       case alu::IntOp::kMultiply:
         a_.OpUMul(dxbc::Dest::Null(), dest, a, b);
         break;
+      case alu::IntOp::kMultiplyHigh:
+        a_.OpUMul(dest, dxbc::Dest::Null(), a, b);
+        break;
       case alu::IntOp::kMin:
         a_.OpUMin(dest, a, b);
         break;
       case alu::IntOp::kMax:
         a_.OpUMax(dest, a, b);
+        break;
+      case alu::IntOp::kSignedShiftRight:
+        a_.OpIShR(dest, a, b);
         break;
       case alu::IntOp::kSignedMax:
         a_.OpIMax(dest, a, b);
@@ -129,47 +135,16 @@ class DXBCShaderTranslator::ALUCodeEmitter {
     if (!value.absolute && !value.negate) {
       return value;
     }
-    const auto [dest, result] = NewValue();
-    a_.OpMov(dest, value);
+    Value result = value.WithModifiers(false, false);
+    if (value.absolute) {
+      result = Int(alu::IntOp::kAnd, result, Constant(0x7FFFFFFF));
+    }
+    if (value.negate) {
+      result = Int(alu::IntOp::kXor, result, Constant(UINT32_C(0x80000000)));
+    }
     return result;
   }
 
-  Value FloatConstant(f32 value) { return dxbc::Src::LF(value); }
-  Value Float(alu::FloatOp op, const Value& a, const Value& b) {
-    const auto [dest, result] = NewValue();
-    switch (op) {
-      case alu::FloatOp::kAdd:
-        a_.OpAdd(dest, a, b);
-        break;
-      case alu::FloatOp::kSubtract:
-        a_.OpAdd(dest, a, -b);
-        break;
-      case alu::FloatOp::kMultiply:
-        a_.OpMul(dest, a, b);
-        break;
-    }
-    return result;
-  }
-  Value Absolute(const Value& a) { return a.Abs(); }
-  Value Compare(alu::FloatCompare op, const Value& a, const Value& b) {
-    const auto [dest, result] = NewValue();
-    switch (op) {
-      case alu::FloatCompare::kEqual:
-        a_.OpEq(dest, a, b);
-        break;
-      case alu::FloatCompare::kNotEqual: {
-        // ne is unordered, true for NaN.
-        const auto [greater_dest, greater] = NewValue();
-        a_.OpLT(dest, a, b);
-        a_.OpLT(greater_dest, b, a);
-        return Logical(alu::BoolOp::kOr, result, greater);
-      }
-      case alu::FloatCompare::kLess:
-        a_.OpLT(dest, a, b);
-        break;
-    }
-    return result;
-  }
   Value Logical(alu::BoolOp op, const Value& a, const Value& b) {
     const auto [dest, result] = NewValue();
     switch (op) {
@@ -179,15 +154,7 @@ class DXBCShaderTranslator::ALUCodeEmitter {
       case alu::BoolOp::kOr:
         a_.OpOr(dest, a, b);
         break;
-      case alu::BoolOp::kNotEqual:
-        a_.OpXOr(dest, a, b);
-        break;
     }
-    return result;
-  }
-  Value StepDown(const Value& a) {
-    const auto [dest, result] = NewValue();
-    a_.OpIAdd(dest, a, dxbc::Src::LI(-1));
     return result;
   }
 

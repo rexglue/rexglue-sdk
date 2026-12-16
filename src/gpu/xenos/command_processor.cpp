@@ -156,6 +156,7 @@ bool CommandProcessor::Initialize() {
   alu_precision.exact_scalar_estimates = GetXenosSettings().alu_exact_scalar_estimates.Get();
   alu_precision.round_toward_zero = GetXenosSettings().alu_round_toward_zero.Get();
   alu_precision.all_vertex_results = GetXenosSettings().alu_precision_all_vertex_results.Get();
+  alu_precision.pixel_shaders = GetXenosSettings().alu_precision_pixel_shaders.Get();
   SetAluPrecision(alu_precision);
   SetFloat16ExtendedRange(GetXenosSettings().float16_extended_range.Get());
   SetFloat16ExtendedRangeRenderTargets(

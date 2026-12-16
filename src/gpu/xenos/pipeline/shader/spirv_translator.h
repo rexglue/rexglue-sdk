@@ -1318,24 +1318,38 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
   /** Emits the shared ALU precision code steps, see alu_precision_code.h. */
   class ALUCodeEmitter;
-  /** Whether alu_round_toward_zero applies, to vertex shaders only. */
-  bool RoundsTowardZero() const { return alu_precision_.round_toward_zero && IsVertexShader(); }
-  /**
-   * Whether sums and products of the current ALU operation are stepped toward zero. Not the
-   * toward zero rounding mode, which would also round the host's own math such as fetch
-   * normalization and the viewport transform.
-   */
-  bool StepsTowardZero() const {
-    return RoundsTowardZero() &&
-           (alu_precision_.all_vertex_results || alu_result_rounding_sensitive_);
+  /** Whether the alu_precision settings apply to the result of the current ALU operation. */
+  bool UsesALUPrecision() const {
+    return IsVertexShader() ? alu_precision_.all_vertex_results || alu_result_rounding_sensitive_
+                            : alu_precision_.pixel_shaders;
   }
-  /** Guest ALU sums and products of floats or float vectors, see RoundsTowardZero. */
+  /**
+   * Whether sums and products of the current ALU operation are the console's. Not the toward zero
+   * rounding mode, which would also round the host's own math such as fetch normalization and the
+   * viewport transform.
+   */
+  bool StepsTowardZero() const { return alu_precision_.round_toward_zero && UsesALUPrecision(); }
+  /** Guest ALU sums and products of floats or float vectors, see StepsTowardZero. */
   spv::Id ALUAdd(spv::Id a, spv::Id b);
   spv::Id ALUSubtract(spv::Id a, spv::Id b);
   spv::Id ALUMultiply(spv::Id a, spv::Id b);
+  /** Sign changes, of NaNs too with StepsTowardZero. */
+  spv::Id ALUNegate(spv::Id value);
+  spv::Id ALUAbsolute(spv::Id value);
+  /** Compares with the OpF* op, with denormals as zeros with StepsTowardZero. */
+  spv::Id ALUCompare(spv::Op op, spv::Id a, spv::Id b);
+  /** FRC, TRUNC or FLOOR. */
+  spv::Id ALUFraction(spv::Id value);
+  spv::Id ALUTruncate(spv::Id value);
+  spv::Id ALUFloor(spv::Id value);
+  /** The saturate modifier, which keeps NaN with StepsTowardZero and gives 0 for it otherwise. */
+  spv::Id ALUSaturate(spv::Id value);
+  /** Only if StepsTowardZero. */
+  spv::Id ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c);
   /**
-   * RCP, RSQ, SQRT, EXP or LOG of a float: the console's estimate with alu_exact_scalar_estimates
-   * for vertex shader results it applies to, otherwise the host result rounded to 21 mantissa bits.
+   * RCP, RSQ, SQRT, EXP, LOG, SIN or COS of a float: the console's estimate with
+   * alu_exact_scalar_estimates for vertex shader results it applies to, otherwise the host result,
+   * rounded to 21 mantissa bits except for SIN and COS.
    */
   spv::Id ScalarEstimate(alu::ScalarEstimateOp op, spv::Id value);
   /**

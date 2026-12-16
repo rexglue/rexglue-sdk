@@ -14,10 +14,14 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <span>
 
 #include <rex/types.h>
 
@@ -29,9 +33,12 @@ namespace rex::gpu::alu {
  * nearest).
  */
 struct Precision {
-  /** RCP, RSQ, SQRT, EXP and LOG of vertex shaders give the console's estimate. */
+  /** RCP, RSQ, SQRT, EXP, LOG, SIN and COS give the console's estimate. */
   bool exact_scalar_estimates = false;
-  /** Vertex shader sums and products round toward zero, unfused, with overflow saturating. */
+  /**
+   * Sums and products are the console's, see AddBits, MultiplyBits, MultiplyAddBits, DotBits, and
+   * so are denormals in comparisons, and NaNs in sign changes, rounding and the saturate modifier.
+   */
   bool round_toward_zero = false;
   /**
    * The two above apply to every vertex shader result instead of only the results that may reach a
@@ -39,13 +46,16 @@ struct Precision {
    * the position's Z or W.
    */
   bool all_vertex_results = false;
+  /** They also apply to every pixel shader result. */
+  bool pixel_shaders = false;
 
   bool operator==(const Precision&) const = default;
 };
 
 /**
  * The RCP, RSQ, SQRT, EXP and LOG of the shader ALU each evaluate a cubic in the low bits of the
- * mantissa, or of the fraction for EXP, with the integer coefficients of one of 32 segments.
+ * mantissa, or of the fraction for EXP, with the integer coefficients of one of 32 segments. SIN
+ * and COS do it in the low bits of an angle within [0, pi / 4], which takes 26 segments.
  */
 struct ScalarEstimate {
   /** Offset bits below a sticky bit that the square leaves out. */
@@ -70,8 +80,10 @@ enum class ScalarEstimateOp : u8 {
   kSqrt,
   kExp,
   kLog,
+  kSin,
+  kCos,
 };
-inline constexpr u32 kScalarEstimateOpCount = 5;
+inline constexpr u32 kScalarEstimateOpCount = 7;
 
 // Fitted to every mantissa of each function on two binades on the console.
 inline constexpr ScalarEstimate kRcpEstimate = {
@@ -205,6 +217,59 @@ inline constexpr ScalarEstimate kLogEstimate = {
     },
 };
 
+// Fitted to 345,000 angles on the console.
+inline constexpr ScalarEstimate kSinEstimate = {
+    5,
+    14,
+    6,
+    12,
+    7,
+    true,
+    {
+        {0, 1048574, 0, 172},           {1048405, 1048064, 512, 170},
+        {2095786, 1046529, 1023, 170},  {3141122, 1043971, 1534, 170},
+        {4183389, 1040394, 2044, 169},  {5221572, 1035802, 2550, 168},
+        {6254656, 1030197, 3055, 167},  {7281633, 1023588, 3556, 166},
+        {8301499, 1015977, 4055, 166},  {9313259, 1007377, 4548, 163},
+        {10315924, 997790, 5039, 163},  {11308516, 987232, 5522, 160},
+        {12290066, 975708, 6002, 158},  {13259615, 963232, 6475, 156},
+        {14216216, 949815, 6942, 153},  {15158935, 935470, 7403, 151},
+        {16086851, 920212, 7856, 148},  {16999059, 904056, 8301, 146},
+        {17894668, 887015, 8740, 144},  {18772803, 869111, 9167, 140},
+        {19632606, 850357, 9587, 137},  {20473239, 830772, 9998, 134},
+        {21293880, 810376, 10398, 130}, {22093727, 789188, 10790, 128},
+        {22872001, 767232, 11169, 123}, {23627940, 744525, 11538, 119},
+    },
+};
+inline constexpr ScalarEstimate kCosEstimate = {
+    5,
+    14,
+    6,
+    12,
+    7,
+    false,
+    {
+        {33554431, 0, 16387, 2},        {33538049, 32763, 16378, 8},
+        {33488917, 65493, 16354, 13},   {33407083, 98161, 16315, 18},
+        {33292629, 130731, 16258, 24},  {33145664, 163174, 16186, 29},
+        {32966333, 195459, 16099, 34},  {32754812, 227551, 15995, 40},
+        {32511305, 259423, 15877, 45},  {32236052, 291040, 15743, 50},
+        {31929322, 322372, 15592, 55},  {31591412, 353392, 15428, 60},
+        {31222654, 384065, 15248, 65},  {30823408, 414364, 15053, 70},
+        {30394063, 444256, 14842, 75},  {29935039, 473717, 14618, 79},
+        {29446784, 502715, 14381, 84},  {28929774, 531220, 14127, 89},
+        {28384516, 559208, 13861, 93},  {27811540, 586650, 13581, 98},
+        {27211406, 613520, 13289, 102}, {26584702, 639788, 12982, 106},
+        {25932037, 665435, 12664, 110}, {25254051, 690430, 12332, 114},
+        {24551404, 714751, 11990, 118}, {23824783, 738374, 11633, 122},
+    },
+};
+
+/** Angles of SIN and COS in fixed point with 24 fraction bits. */
+inline constexpr u32 kEstimateHalfPi = 26353589;
+inline constexpr u32 kEstimatePi = kEstimateHalfPi * 2;
+inline constexpr u32 kEstimateQuarterPi = kEstimateHalfPi / 2;
+
 constexpr const ScalarEstimate& GetScalarEstimate(ScalarEstimateOp op) {
   switch (op) {
     case ScalarEstimateOp::kRcp:
@@ -215,6 +280,10 @@ constexpr const ScalarEstimate& GetScalarEstimate(ScalarEstimateOp op) {
       return kSqrtEstimate;
     case ScalarEstimateOp::kExp:
       return kExpEstimate;
+    case ScalarEstimateOp::kSin:
+      return kSinEstimate;
+    case ScalarEstimateOp::kCos:
+      return kCosEstimate;
     case ScalarEstimateOp::kLog:
       break;
   }
@@ -256,6 +325,16 @@ constexpr EstimateTerms GetEstimateTerms(const ScalarEstimate& estimate, const u
   }
   terms.cubic = RoundToOdd1(cubic >> estimate.cubic_shift);
   return terms;
+}
+
+/** A float from a magnitude with 25 fraction bits, the low bits truncated, or +0. */
+constexpr u32 PackFixed25(u32 magnitude, u32 sign) {
+  if (!magnitude) {
+    return 0;
+  }
+  const u32 msb = 31 - static_cast<u32>(std::countl_zero(magnitude));
+  const u32 significand = msb >= 23 ? magnitude >> (msb - 23) : magnitude << (23 - msb);
+  return sign | ((msb + 102) << 23) | (significand & 0x7FFFFF);
 }
 
 /** The 24-bit mantissa of RCP or RSQ in [2^23, 2^24] for a result in [0.5, 1]. */
@@ -307,8 +386,8 @@ constexpr f32 Rcp(f32 value) {
     const i32 magnitude = (INT32_C(252) - static_cast<i32>(exponent)) * (INT32_C(1) << 23) +
                           static_cast<i32>(detail::ReciprocalMantissa(
                               kRcpEstimate, 18, (bits >> 18) & 0x1F, bits & 0x3FFFF));
-    // Results below the normal range are +0 whatever the sign.
-    result = magnitude >= (INT32_C(1) << 23) ? sign | static_cast<u32>(magnitude) : 0;
+    // Results up to the smallest normal value are +0 whatever the sign.
+    result = magnitude > (INT32_C(1) << 23) ? sign | static_cast<u32>(magnitude) : 0;
   }
   return std::bit_cast<f32>(result);
 }
@@ -441,16 +520,70 @@ constexpr f32 Log(f32 value) {
       magnitude = ((126 - exponent) << 25) | (mantissa_log ^ 0x1FFFFFF);
       sign = UINT32_C(0x80000000);
     }
-    if (!magnitude) {
-      result = 0;
-    } else {
-      // Normalized with the low bits truncated.
-      const u32 msb = 31 - static_cast<u32>(std::countl_zero(magnitude));
-      const u32 significand = msb >= 23 ? magnitude >> (msb - 23) : magnitude << (23 - msb);
-      result = sign | ((msb + 102) << 23) | (significand & 0x7FFFFF);
-    }
+    result = detail::PackFixed25(magnitude, sign);
   }
   return std::bit_cast<f32>(result);
+}
+
+namespace detail {
+
+constexpr f32 SinOrCos(f32 value, bool is_cos) {
+  const u32 bits = std::bit_cast<u32>(value);
+  const u32 exponent = (bits >> 23) & 0xFF;
+  if ((bits & UINT32_C(0x7FFFFFFF)) > UINT32_C(0x7F800000)) {
+    return value;
+  }
+  if (exponent == 0xFF) {
+    return std::bit_cast<f32>(UINT32_C(0xFFC00000));
+  }
+  u32 sign = is_cos ? 0 : bits & UINT32_C(0x80000000);
+  if (!exponent) {
+    // Denormals are zero.
+    return is_cos ? 1.0f : std::bit_cast<f32>(sign);
+  }
+  // The magnitude truncated to fixed point. Angles beyond pi are pi.
+  const u32 significand = (bits & 0x7FFFFF) | 0x800000;
+  const u32 angle = std::min(exponent < 126 ? significand >> std::min(126 - exponent, UINT32_C(24))
+                                            : significand << std::min(exponent - 126, UINT32_C(3)),
+                             kEstimatePi);
+  if (!angle) {
+    return std::bit_cast<f32>(is_cos ? UINT32_C(0x3F7FFFFF) : sign | UINT32_C(0x33800000));
+  }
+  const bool is_obtuse = angle > kEstimateHalfPi;
+  const u32 acute = is_obtuse ? kEstimatePi - angle : angle;
+  if (is_cos && is_obtuse) {
+    sign = UINT32_C(0x80000000);
+  }
+  // sin(x) = cos(pi / 2 - x) and the other way around.
+  const bool is_complement = acute > kEstimateQuarterPi;
+  const u32 reduced = is_complement ? kEstimateHalfPi - acute : acute;
+  const bool use_cos = is_cos != is_complement;
+  const ScalarEstimate& estimate = use_cos ? kCosEstimate : kSinEstimate;
+  const u32* coefficients = estimate.coefficients[reduced >> 19];
+  const u32 offset = reduced & 0x7FFFF;
+  const EstimateTerms terms = GetEstimateTerms(estimate, coefficients, offset);
+  const u32 linear =
+      (coefficients[1] * (offset >> 12) + ((coefficients[1] * (offset & 0xFFF)) >> 12)) >> 7;
+  const u32 quadratic = coefficients[2] * terms.square;
+  const u32 cubic = terms.cubic * terms.square_coarse;
+  // The result with 25 fraction bits.
+  u32 magnitude = use_cos ? coefficients[0] - linear - ((quadratic - cubic + 0x7FFF) >> 15)
+                          : coefficients[0] + linear - ((quadratic + cubic + 0x7FFF) >> 15);
+  // COS is exact at the ends of the quadrants.
+  magnitude += use_cos && !reduced;
+  return std::bit_cast<f32>(PackFixed25(magnitude, magnitude ? sign : 0));
+}
+
+}  // namespace detail
+
+/** The shader ALU SIN as the console computes it, bit for bit. */
+constexpr f32 Sin(f32 value) {
+  return detail::SinOrCos(value, false);
+}
+
+/** The shader ALU COS as the console computes it, bit for bit. */
+constexpr f32 Cos(f32 value) {
+  return detail::SinOrCos(value, true);
 }
 
 constexpr f32 ScalarEstimateResult(ScalarEstimateOp op, f32 value) {
@@ -463,46 +596,218 @@ constexpr f32 ScalarEstimateResult(ScalarEstimateOp op, f32 value) {
       return Sqrt(value);
     case ScalarEstimateOp::kExp:
       return Exp(value);
+    case ScalarEstimateOp::kSin:
+      return Sin(value);
+    case ScalarEstimateOp::kCos:
+      return Cos(value);
     case ScalarEstimateOp::kLog:
       break;
   }
   return Log(value);
 }
 
-/**
- * Takes a sum or product of a and b that rounded to nearest toward zero: saturates overflow from
- * finite operands, or steps a result that rounded away from zero back toward it.
- */
-inline f32 RoundTowardZero(f32 rounded, bool rounded_away, f32 a, f32 b) {
-  if (std::isinf(rounded) && std::isfinite(a) && std::isfinite(b)) {
-    return std::copysign(FLT_MAX, rounded);
+/** The NaN of infinity minus infinity, and of a dot product with a NaN in it. */
+inline constexpr u32 kGeneratedNaN = UINT32_C(0xFFC00000);
+
+/** A denormal as a zero of its sign, as comparisons, floor and trunc see it. */
+constexpr u32 FlushDenormalBits(u32 bits) {
+  return (bits & 0x7F800000) ? bits : bits & UINT32_C(0x80000000);
+}
+
+/** The saturate modifier: NaN and positive denormals are unchanged, and -0 becomes +0. */
+constexpr u32 SaturateBits(u32 bits) {
+  if ((bits & 0x7FFFFFFF) > 0x7F800000) {
+    return bits;
   }
-  return rounded_away ? std::nextafter(rounded, 0.0f) : rounded;
+  return (bits >> 31) ? 0 : std::min(bits, UINT32_C(0x3F800000));
 }
 
-/** a + b rounded toward zero, as the shader ALU sums. */
-inline f32 AddTowardZero(f32 a, f32 b) {
-  const f32 sum = a + b;
-  // Two-sum error of the rounded sum, exact unless it overflowed.
-  const f32 b_rounded = sum - a;
-  const f32 error = (a - (sum - b_rounded)) + (b - b_rounded);
-  // Ordered, as the shader code compares: a NaN error from an infinite operand doesn't step.
-  return RoundTowardZero(
-      sum, sum != 0.0f && std::islessgreater(error, 0.0f) && (error < 0.0f) != (sum < 0.0f), a, b);
+namespace sum_detail {
+
+constexpr bool IsNaN(u32 bits) {
+  return (bits & 0x7FFFFFFF) > 0x7F800000;
+}
+constexpr bool IsInfinity(u32 bits) {
+  return (bits & 0x7FFFFFFF) == 0x7F800000;
+}
+/** Denormals are zeros of their sign. */
+constexpr bool IsZero(u32 bits) {
+  return !(bits & 0x7F800000);
 }
 
-inline f32 SubtractTowardZero(f32 a, f32 b) {
-  return AddTowardZero(a, -b);
+/** mantissa * 2^(exponent - 150), negated if negative. The mantissa is 0 or has 24 bits. */
+struct Term {
+  bool negative = false;
+  u32 mantissa = 0;
+  i32 exponent = 0;
+};
+
+constexpr Term GetTerm(u32 bits) {
+  if (IsZero(bits)) {
+    return {(bits >> 31) != 0};
+  }
+  return {(bits >> 31) != 0, (bits & 0x7FFFFF) | 0x800000, static_cast<i32>((bits >> 23) & 0xFF)};
 }
 
-/** a * b rounded toward zero, as the shader ALU multiplies. */
-inline f32 MultiplyTowardZero(f32 a, f32 b) {
-  const f32 product = a * b;
-  // The product of two floats is exact as a double.
-  return RoundTowardZero(
-      product,
-      std::abs(static_cast<f64>(product)) > std::abs(static_cast<f64>(a) * static_cast<f64>(b)), a,
-      b);
+/** The product cut to 24 bits, with no limit on its exponent. A zero product is +0. */
+constexpr Term GetProduct(u32 a, u32 b) {
+  if (IsZero(a) || IsZero(b)) {
+    return {};
+  }
+  const Term a_term = GetTerm(a), b_term = GetTerm(b);
+  const u64 product = static_cast<u64>(a_term.mantissa) * b_term.mantissa;
+  const u32 shift = (product >> 47) ? 24 : 23;
+  return {a_term.negative != b_term.negative, static_cast<u32>(product >> shift),
+          a_term.exponent + b_term.exponent - 150 + static_cast<i32>(shift)};
+}
+
+/** magnitude * 2^(exponent - 150) cut to 24 bits. Overflow saturates and denormals are flushed. */
+constexpr u32 Pack(bool negative, u64 magnitude, i32 exponent) {
+  const u32 sign = static_cast<u32>(negative) << 31;
+  if (!magnitude) {
+    return sign;
+  }
+  const i32 excess_bits = static_cast<i32>(std::bit_width(magnitude)) - 24;
+  const u64 mantissa = excess_bits > 0 ? magnitude >> excess_bits : magnitude << -excess_bits;
+  exponent += excess_bits;
+  if (exponent >= 255) {
+    return sign | 0x7F7FFFFF;
+  }
+  if (exponent <= 0) {
+    return sign;
+  }
+  return sign | (static_cast<u32>(exponent) << 23) | (static_cast<u32>(mantissa) & 0x7FFFFF);
+}
+
+/** a + b of finite terms, exact until it is packed. */
+constexpr u32 AddTerms(const Term& a, const Term& b) {
+  if (!a.mantissa && !b.mantissa) {
+    return Pack(a.negative && b.negative, 0, 0);
+  }
+  if (!a.mantissa || !b.mantissa) {
+    const Term& term = a.mantissa ? a : b;
+    return Pack(term.negative, term.mantissa, term.exponent);
+  }
+  const Term& larger = a.exponent >= b.exponent ? a : b;
+  const Term& smaller = a.exponent >= b.exponent ? b : a;
+  // Below two bits under the larger term, only whether anything is left matters.
+  const u32 shift = static_cast<u32>(std::min(larger.exponent - smaller.exponent, 31));
+  const i64 large_mantissa = static_cast<i64>(larger.mantissa) << 31;
+  const i64 small_mantissa = static_cast<i64>(smaller.mantissa) << (31 - shift);
+  const i64 sum =
+      large_mantissa + (larger.negative == smaller.negative ? small_mantissa : -small_mantissa);
+  if (!sum) {
+    return 0;
+  }
+  return Pack(larger.negative != (sum < 0), static_cast<u64>(sum < 0 ? -sum : sum),
+              larger.exponent - 31);
+}
+
+constexpr u32 AddSpecial(u32 a, u32 b) {
+  if (IsNaN(a)) {
+    return a;
+  }
+  if (IsNaN(b)) {
+    return b;
+  }
+  if (IsInfinity(a)) {
+    return IsInfinity(b) && a != b ? kGeneratedNaN : a;
+  }
+  return b;
+}
+
+/** Whether the product is an infinity or a NaN: a zero factor wins over both. */
+constexpr bool IsProductSpecial(u32 a, u32 b) {
+  return !IsZero(a) && !IsZero(b) && (IsNaN(a) || IsNaN(b) || IsInfinity(a) || IsInfinity(b));
+}
+
+constexpr u32 GetSpecialProduct(u32 a, u32 b) {
+  return IsNaN(a) ? a : IsNaN(b) ? b : UINT32_C(0x7F800000) | ((a ^ b) & UINT32_C(0x80000000));
+}
+
+}  // namespace sum_detail
+
+/** a + b cut toward zero, as the shader ALU sums. */
+constexpr u32 AddBits(u32 a, u32 b) {
+  using namespace sum_detail;
+  if (IsNaN(a) || IsNaN(b) || IsInfinity(a) || IsInfinity(b)) {
+    return AddSpecial(a, b);
+  }
+  return AddTerms(GetTerm(a), GetTerm(b));
+}
+
+/** a * b cut toward zero, as the shader ALU multiplies. 0 times anything is +0. */
+constexpr u32 MultiplyBits(u32 a, u32 b) {
+  using namespace sum_detail;
+  if (IsProductSpecial(a, b)) {
+    return GetSpecialProduct(a, b);
+  }
+  const Term product = GetProduct(a, b);
+  return Pack(product.negative, product.mantissa, product.exponent);
+}
+
+/**
+ * a * b + c as the shader ALU does it: the product is cut to 24 bits but can't overflow or
+ * underflow, and the sum is cut again.
+ */
+constexpr u32 MultiplyAddBits(u32 a, u32 b, u32 c) {
+  using namespace sum_detail;
+  if (IsProductSpecial(a, b)) {
+    return AddSpecial(GetSpecialProduct(a, b), c);
+  }
+  if (IsNaN(c) || IsInfinity(c)) {
+    return c;
+  }
+  return AddTerms(GetProduct(a, b), GetTerm(c));
+}
+
+/**
+ * a . b as the shader ALU sums it, plus addend for DP2ADD, +0 otherwise. The terms are added from
+ * the last one to the first one, each sum rounded down to one bit below the 24 bits of the largest
+ * term so far. The sum is not normalized when terms cancel.
+ */
+constexpr u32 DotBits(std::span<const u32> a, std::span<const u32> b, u32 addend = 0) {
+  using namespace sum_detail;
+  std::array<Term, 5> terms;
+  u32 special = 0;
+  auto add_special = [&](u32 bits) {
+    bits = IsNaN(bits) ? kGeneratedNaN : bits;
+    special = special && special != bits ? kGeneratedNaN : bits;
+  };
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (IsProductSpecial(a[i], b[i])) {
+      add_special(GetSpecialProduct(a[i], b[i]));
+    } else {
+      terms[i] = GetProduct(a[i], b[i]);
+    }
+  }
+  if (IsNaN(addend) || IsInfinity(addend)) {
+    add_special(addend);
+  } else {
+    terms[a.size()] = GetTerm(addend);
+  }
+  if (special) {
+    return special;
+  }
+  // In halves of the last mantissa bit at the exponent.
+  i64 sum = 0;
+  i32 exponent = INT16_MIN;
+  for (size_t i = a.size() + 1; i-- > 0;) {
+    if ((sum < 0 ? -sum : sum) >> 25) {
+      sum >>= 1;
+      ++exponent;
+    }
+    const Term& term = terms[i];
+    if (!term.mantissa) {
+      continue;
+    }
+    const i64 value = static_cast<i64>(term.mantissa) * (term.negative ? -2 : 2);
+    const i32 larger_exponent = std::max(exponent, term.exponent);
+    sum = (sum >> std::min(larger_exponent - exponent, 31)) +
+          (value >> std::min(larger_exponent - term.exponent, 31));
+    exponent = larger_exponent;
+  }
+  return Pack(sum < 0, static_cast<u64>(sum < 0 ? -sum : sum), exponent - 1);
 }
 
 }  // namespace rex::gpu::alu

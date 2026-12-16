@@ -141,17 +141,19 @@ REX_TEST_CASE("Vertex shaders round toward zero without the SPIR-V rounding mode
 REX_TEST_CASE("Only rounding-sensitive vertex results step to zero by default",
               "[gpu][shader][alu_precision]") {
   const std::vector<u32> insensitive = InsensitiveVertexUcode();
-  const u32 insensitive_multiplies = Translate(insensitive, kVertex, kOff).Count(spv::OpFMul);
-  CHECK(Translate(insensitive, kVertex, kTowardZero).Count(spv::OpFMul) == insensitive_multiplies);
-  // Every result with alu_precision_all_vertex_results: the product split and its error terms.
-  CHECK(Translate(insensitive, kVertex, alu::Precision{false, true, true}).Count(spv::OpFMul) >
-        insensitive_multiplies + 4);
+  CHECK(Translate(insensitive, kVertex, kOff).Count(spv::OpUMulExtended) == 0);
+  CHECK(Translate(insensitive, kVertex, kTowardZero).Count(spv::OpUMulExtended) == 0);
+  // Every result with alu_precision_all_vertex_results.
+  CHECK(Translate(insensitive, kVertex, alu::Precision{false, true, true})
+            .Count(spv::OpUMulExtended) >= 1);
 
   const std::vector<u32> sensitive = SensitiveVertexUcode();
-  CHECK(Translate(sensitive, kVertex, kTowardZero).Count(spv::OpFMul) >
-        Translate(sensitive, kVertex, kOff).Count(spv::OpFMul) + 4);
-  CHECK(Translate(PixelUcode(), kPixel, alu::Precision{false, true, true}).Count(spv::OpFMul) ==
-        Translate(PixelUcode(), kPixel, kOff).Count(spv::OpFMul));
+  CHECK(Translate(sensitive, kVertex, kOff).Count(spv::OpUMulExtended) == 0);
+  CHECK(Translate(sensitive, kVertex, kTowardZero).Count(spv::OpUMulExtended) >= 1);
+  CHECK(Translate(PixelUcode(), kPixel, alu::Precision{false, true, true})
+            .Count(spv::OpUMulExtended) == 0);
+  CHECK(Translate(PixelUcode(), kPixel, alu::Precision{false, true, false, true})
+            .Count(spv::OpUMulExtended) >= 1);
 }
 
 REX_TEST_CASE("The console's estimates are emitted for rounding-sensitive vertex results only",
@@ -169,6 +171,8 @@ REX_TEST_CASE("The console's estimates are emitted for rounding-sensitive vertex
   CHECK(Translate(InsensitiveVertexUcode(), kVertex, alu::Precision{true, false, true})
             .HasName(rcp_coefficients));
   CHECK_FALSE(Translate(PixelUcode(), kPixel, kAll).HasName(rcp_coefficients));
+  CHECK(Translate(PixelUcode(), kPixel, alu::Precision{true, false, false, true})
+            .HasName(rcp_coefficients));
 }
 
 }  // namespace
