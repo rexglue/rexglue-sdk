@@ -5500,9 +5500,6 @@ bool VulkanCommandProcessor::ReadBackResolveWithTransferQueue(ReadbackResolveMod
 bool VulkanCommandProcessor::RecordResolveDownscale(u32 written_address, u32 written_length,
                                                     const ReadbackBuffer* readback_slot,
                                                     u32 slot_index, u32& downscaled_length_out) {
-  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
-  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
-  const VkDevice device = vulkan_device->GetDevice();
   downscaled_length_out = 0;
 
   if (!resolve_downscale_pipeline_ || !resolve_downscale_pipeline_layout_) {
@@ -5522,7 +5519,11 @@ bool VulkanCommandProcessor::RecordResolveDownscale(u32 written_address, u32 wri
   if (!rex::bit_scan_forward(bits_per_pixel >> 3, &pixel_size_log2)) {
     return false;
   }
-  u32 tile_size_1x = 32 * 32 * (static_cast<u32>(1) << pixel_size_log2);
+  const ResolveDownscaleSetup setup =
+      GetResolveDownscaleSetup(pixel_size_log2, texture_cache_->GetDrawResolutionScaleX(),
+                               texture_cache_->GetDrawResolutionScaleY(),
+                               GetXenosSettings().readback_resolve_half_pixel_offset.Get());
+  u32 tile_size_1x = GetResolveDownscaleTileSize(setup.pixel_size_log2);
   u32 tile_count = written_length / tile_size_1x;
   if (!tile_count) {
     return false;
@@ -5537,8 +5538,7 @@ bool VulkanCommandProcessor::RecordResolveDownscale(u32 written_address, u32 wri
     return false;
   }
 
-  VkBuffer scaled_resolve_buffer = texture_cache_->GetScaledResolveBuffer();
-  if (scaled_resolve_buffer == VK_NULL_HANDLE || scaled_start > static_cast<u64>(UINT32_MAX)) {
+  if (texture_cache_->GetScaledResolveBuffer() == VK_NULL_HANDLE) {
     return false;
   }
 
@@ -5547,7 +5547,7 @@ bool VulkanCommandProcessor::RecordResolveDownscale(u32 written_address, u32 wri
     VkBuffer new_buffer = VK_NULL_HANDLE;
     VkDeviceMemory new_memory = VK_NULL_HANDLE;
     if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
-            vulkan_device, downscale_buffer_size,
+            GetVulkanDevice(), downscale_buffer_size,
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             gpu::vulkan::objects::MemoryPurpose::kDeviceLocal, new_buffer, new_memory)) {
       REXGPU_FAIL(false, "Failed to create a {} MB Vulkan resolve downscale buffer",
@@ -5568,31 +5568,6 @@ bool VulkanCommandProcessor::RecordResolveDownscale(u32 written_address, u32 wri
     return false;
   }
 
-  VkDescriptorSet descriptor_set =
-      AllocateSingleTransientDescriptor(SingleTransientDescriptorLayout::kStorageBufferPairCompute);
-  if (descriptor_set == VK_NULL_HANDLE) {
-    return false;
-  }
-
-  VkDescriptorBufferInfo buffer_infos[2] = {};
-  buffer_infos[0].buffer = scaled_resolve_buffer;
-  buffer_infos[0].offset = 0;
-  buffer_infos[0].range = VK_WHOLE_SIZE;
-  buffer_infos[1].buffer = resolve_downscale_buffer_;
-  buffer_infos[1].offset = 0;
-  buffer_infos[1].range = written_length;
-
-  VkWriteDescriptorSet descriptor_writes[2] = {};
-  for (u32 i = 0; i < 2; ++i) {
-    descriptor_writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    descriptor_writes[i].dstSet = descriptor_set;
-    descriptor_writes[i].dstBinding = i;
-    descriptor_writes[i].descriptorCount = 1;
-    descriptor_writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    descriptor_writes[i].pBufferInfo = &buffer_infos[i];
-  }
-  dfn.vkUpdateDescriptorSets(device, 2, descriptor_writes, 0, nullptr);
-
   texture_cache_->UseScaledResolveBufferForRead();
   if (readback_slot) {
     OrderReadbackSlotWrite(*readback_slot, slot_index);
@@ -5612,25 +5587,9 @@ bool VulkanCommandProcessor::RecordResolveDownscale(u32 written_address, u32 wri
       VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &pre_barrier, 0, nullptr);
 
-  BindExternalComputePipeline(resolve_downscale_pipeline_);
-
-  ResolveDownscaleConstants constants;
-  constants.scale_x = texture_cache_->GetDrawResolutionScaleX();
-  constants.scale_y = texture_cache_->GetDrawResolutionScaleY();
-  constants.pixel_size_log2 = pixel_size_log2;
-  constants.tile_count = tile_count;
-  constants.source_offset_bytes = static_cast<u32>(scaled_start);
-  constants.half_pixel_offset = (GetXenosSettings().readback_resolve_half_pixel_offset.Get() &&
-                                 (constants.scale_x > 1 || constants.scale_y > 1))
-                                    ? 1u
-                                    : 0u;
-  deferred_command_buffer_.CmdVkPushConstants(resolve_downscale_pipeline_layout_,
-                                              VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants),
-                                              &constants);
-  deferred_command_buffer_.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE,
-                                                   resolve_downscale_pipeline_layout_, 0, 1,
-                                                   &descriptor_set, 0, nullptr);
-  deferred_command_buffer_.CmdVkDispatch(tile_count, 1, 1);
+  if (!DispatchResolveDownscale(setup, scaled_start, tile_count, resolve_downscale_buffer_, 0)) {
+    return false;
+  }
 
   VkBufferMemoryBarrier downscale_barrier = {};
   downscale_barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
