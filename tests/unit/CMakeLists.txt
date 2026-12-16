@@ -454,6 +454,7 @@ if (REXGLUE_GPU_D3D12)
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/shader/dxbc_translator_om.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/pipeline/render_target/edram_dump_shader_dxbc.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/d3d12/buffer_range_readback.cpp
+            ${PROJECT_SOURCE_DIR}/src/gpu/xenos/d3d12/builtin_geometry_shader.cpp
             ${PROJECT_SOURCE_DIR}/src/gpu/xenos/d3d12/tessellation.cpp
             ${_dxbc_checksum}
             gpu/buffer_range_readback_test.cpp

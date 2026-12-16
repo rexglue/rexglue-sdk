@@ -27,6 +27,7 @@
 #include <vector>
 
 #include <rex/assert.h>
+#include "gpu/xenos/d3d12/builtin_geometry_shader.h"
 #include "gpu/xenos/d3d12/render_target_cache.h"
 #include "gpu/xenos/d3d12/shader.h"
 #include "gpu/xenos/draw_state.h"
@@ -185,14 +186,6 @@ class PipelineCache {
   };
 
   // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-  enum class PipelineGeometryShader : u32 {
-    kNone,
-    kPointList,
-    kRectangleList,
-    kQuadList,
-  };
-
-  // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
   enum class PipelineCullMode : u32 {
     kNone,
     kFront,
@@ -304,31 +297,6 @@ class PipelineCache {
 
   struct Pipeline;
 
-  union GeometryShaderKey {
-    u32 key;
-    struct {
-      PipelineGeometryShader type : 2;
-      u32 interpolator_count : 5;
-      u32 user_clip_plane_count : 3;
-      u32 user_clip_plane_cull : 1;
-      u32 has_vertex_kill_and : 1;
-      u32 has_point_size : 1;
-      u32 has_point_coordinates : 1;
-      /** PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
-      u32 point_ps_ucp_mode : 2;
-      /** Raw position clip and cull distances, see DXBCShaderTranslator::Modification. */
-      u32 z_clip_distances : 1;
-      u32 guard_band_clip_distances : 1;
-      u32 discard_band_cull_distances : 1;
-    };
-
-    GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
-
-    using Hasher = rex::KeyHasher<GeometryShaderKey>;
-    bool operator==(const GeometryShaderKey& other_key) const { return key == other_key.key; }
-    bool operator!=(const GeometryShaderKey& other_key) const { return !(*this == other_key); }
-  };
-
   DXBCOptions GetDXBCOptions() const;
   /** Creates a translator for this device and render target path. */
   std::unique_ptr<DXBCShaderTranslator> CreateShaderTranslator() const;
@@ -387,12 +355,6 @@ class PipelineCache {
                                    DXBCShaderTranslator::Modification vertex_shader_modification,
                                    DXBCShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);
-  /**
-   * Builds a DXBC geometry shader container for the key.
-   *
-   * @param shader_out Receives the container dwords.
-   */
-  static void CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<u32>& shader_out);
   const std::vector<u32>& GetGeometryShader(GeometryShaderKey key);
 
   /** Creates the pipeline state object, or returns null on failure. */
