@@ -20,7 +20,8 @@
 #define XE_RUN_PIXELS_LOG2 2u
 #endif
 
-uint4 XeResolveLoadRun(uint edram_dword) {
+uint4 XeResolveLoadRun(uint2 pixel) {
+  uint edram_dword = XeEdramSampleDword(pixel, XeResolveFirstSample());
 #if XE_RESOLVE_64BPP
 #if XE_RESOLVE_4X
   return uint4(XE_LOAD2(xe_resolve_edram, edram_dword), XE_LOAD2(xe_resolve_edram, edram_dword + 4u));
@@ -67,14 +68,14 @@ uint4 XeResolveConvertRun(uint4 pixels) {
 void XeResolveFast(uint2 thread_id) {
   uint2 pixel = uint2(thread_id.x << (XE_RUN_PIXELS_LOG2 + 1u), thread_id.y);
   XE_BRANCH if (pixel.x >= XeResolveWidth()) { return; }
+  uint run_pixels = 1u << XE_RUN_PIXELS_LOG2;
   uint2 source = pixel;
 #if XE_RESOLVE_SCALED
   uint2 first_covered = XeResolveFirstCoveredPixel();
   source.y = max(source.y, first_covered.y);
 #endif
-  uint edram_dword = XeEdramSampleDword(source, XeResolveFirstSample());
-  uint4 run_0 = XeResolveLoadRun(edram_dword);
-  uint4 run_1 = XeResolveLoadRun(edram_dword + (XeEdramPixelStrideDwords() << XE_RUN_PIXELS_LOG2));
+  uint4 run_0 = XeResolveLoadRun(source);
+  uint4 run_1 = XeResolveLoadRun(uint2(source.x + run_pixels, source.y));
 #if XE_RESOLVE_SCALED
   XE_BRANCH if (pixel.x == 0u && first_covered.x != 0u) {
 #if XE_RESOLVE_64BPP

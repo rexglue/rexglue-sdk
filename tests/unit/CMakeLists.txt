@@ -469,6 +469,7 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_parallel_translation_test.cpp
             gpu/dxbc_clip_distances_test.cpp
             gpu/dxbc_execution_test.cpp
+            gpu/resolve_copy_test.cpp
             gpu/dxbc_tessellation_test.cpp
             gpu/window_offset_dxbc_test.cpp
             gpu/dxbc_dual_source_blend_test.cpp

@@ -120,11 +120,15 @@ struct WARPEDRAM {
   }
 };
 
-/** A compute dispatch with a buffer written and optionally a texture read. */
+/** A compute dispatch with a buffer written and optionally a texture or a buffer read. */
 struct WARPDispatch {
   std::array<rex::u32, 3> groups = {1, 1, 1};
   /** The root constants b0 and b1. */
   std::array<rex::u32, 2> constants = {};
+  /** All of b0 in place of its one constant if not empty. */
+  std::vector<rex::u32> b0_constants;
+  /** The raw buffer t0 in place of the texture if not empty. */
+  std::vector<rex::u32> source;
   /** The 2D texture t0 with tightly packed rows of texels, none without a format. */
   DXGI_FORMAT texture_format = DXGI_FORMAT_UNKNOWN;
   rex::u32 texture_width = 0;
@@ -560,6 +564,8 @@ class WARPDevice {
   void Dispatch(std::span<const rex::u8> compute_shader, WARPDispatch& dispatch) {
     using rex::u32;
     const bool has_texture = dispatch.texture_format != DXGI_FORMAT_UNKNOWN;
+    const bool has_source = !dispatch.source.empty();
+    REQUIRE(!(has_texture && has_source));
     const D3D12_DESCRIPTOR_RANGE ranges[] = {{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0},
                                              {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 1}};
     D3D12_ROOT_PARAMETER parameters[3] = {};
@@ -567,8 +573,11 @@ class WARPDevice {
       parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
       parameters[i].Constants = {i, 0, 1};
     }
+    if (!dispatch.b0_constants.empty()) {
+      parameters[0].Constants.Num32BitValues = static_cast<UINT>(dispatch.b0_constants.size());
+    }
     parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[2].DescriptorTable = {has_texture ? 2u : 1u, ranges};
+    parameters[2].DescriptorTable = {has_texture || has_source ? 2u : 1u, ranges};
     D3D12_ROOT_SIGNATURE_DESC root_signature_desc = {};
     root_signature_desc.NumParameters = static_cast<UINT>(std::size(parameters));
     root_signature_desc.pParameters = parameters;
@@ -661,11 +670,32 @@ class WARPDevice {
       device_->CreateShaderResourceView(texture.Get(), nullptr, view);
     }
 
+    ComPtr<ID3D12Resource> source;
+    if (has_source) {
+      const u32 source_size = static_cast<u32>(sizeof(u32) * dispatch.source.size());
+      source = CreateBuffer(source_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+      REQUIRE(SUCCEEDED(source->Map(0, nullptr, &mapped)));
+      std::memcpy(mapped, dispatch.source.data(), source_size);
+      source->Unmap(0, nullptr);
+      D3D12_SHADER_RESOURCE_VIEW_DESC source_view = {};
+      source_view.Format = DXGI_FORMAT_R32_TYPELESS;
+      source_view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+      source_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      source_view.Buffer.NumElements = static_cast<UINT>(dispatch.source.size());
+      source_view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+      view.ptr += device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+      device_->CreateShaderResourceView(source.Get(), &source_view, view);
+    }
+
     ID3D12DescriptorHeap* const heap = views.Get();
     list->SetDescriptorHeaps(1, &heap);
     list->SetComputeRootSignature(root_signature.Get());
     for (u32 i = 0; i < 2; ++i) {
       list->SetComputeRoot32BitConstant(i, dispatch.constants[i], 0);
+    }
+    if (!dispatch.b0_constants.empty()) {
+      list->SetComputeRoot32BitConstants(0, static_cast<UINT>(dispatch.b0_constants.size()),
+                                         dispatch.b0_constants.data(), 0);
     }
     list->SetComputeRootDescriptorTable(2, views->GetGPUDescriptorHandleForHeapStart());
     list->Dispatch(dispatch.groups[0], dispatch.groups[1], dispatch.groups[2]);
