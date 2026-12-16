@@ -2487,9 +2487,17 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     // Dual-source blending allows RT0 alone, not the targets kept bound from earlier draws.
     render_target_cache_->UnbindRenderTargetsAfterRT0();
   }
+  const bool depth_float24_converted_before_update =
+      render_target_cache_->IsDrawDepthFloat24Converted();
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
                                     normalized_color_mask, *vertex_shader)) {
     return false;
+  }
+  // The update decides whether the depth is converted to float24.
+  if (pixel_shader && render_target_cache_->IsDrawDepthFloat24Converted() !=
+                          depth_float24_converted_before_update) {
+    pixel_shader_modification = pipeline_cache_->GetCurrentPixelShaderModification(
+        *pixel_shader, interpolator_mask, ps_param_gen_pos, normalized_depth_control);
   }
 
   // Translation precedes the pipeline, which needs the used textures and render target formats.
@@ -2562,7 +2570,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
 
   bool convert_z_to_float24 =
-      host_render_targets_used && render_target_cache_->IsDepthFloat24ConvertedInPixelShader();
+      host_render_targets_used && (render_target_cache_->IsDepthFloat24ConvertedInPixelShader() ||
+                                   render_target_cache_->IsDrawDepthFloat24Converted());
   bool ps_writes_depth = pixel_shader && pixel_shader->IsDepthWritten();
 
   // Pipelines with one sample, including those without render targets, use the standard ones.

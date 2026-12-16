@@ -230,7 +230,7 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, depth_float24_guest_precision, false,
               "Convert the depth of draws testing float24 depth that has only the guest's "
               "precision, such as depth loaded from a color render target, to float24 in the pixel "
-              "shader, so the same geometry compares equal. Vulkan only",
+              "shader, so the same geometry compares equal",
               kRequiresRestart);
   REX_SETTING(bool, window_offset_in_edram_base, false,
               "Put whole tile negative window offsets, which predicated tiling sets for each "

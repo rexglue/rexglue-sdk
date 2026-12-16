@@ -140,6 +140,8 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   void RenderTargetReused(RenderTarget& render_target, RenderTargetKey old_key) override;
 
   bool IsHostDepthEncodingDifferent(xenos::DepthRenderTargetFormat format) const override;
+  bool IsDepthFloat24ConversionSupported() const override { return true; }
+  bool IsDepthFloat24ConversionRounded() const override { return depth_float24_round_; }
 
   bool IsGammaFormatHostStorageSeparate() const override;
 

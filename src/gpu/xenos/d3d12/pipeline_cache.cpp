@@ -1002,7 +1002,8 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
 
   if (render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     using DepthStencilMode = DXBCShaderTranslator::Modification::DepthStencilMode;
-    if (render_target_cache_.IsDepthFloat24ConvertedInPixelShader() &&
+    if ((render_target_cache_.IsDepthFloat24ConvertedInPixelShader() ||
+         render_target_cache_.IsDrawDepthFloat24Converted()) &&
         normalized_depth_control.z_enable &&
         regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format ==
             xenos::DepthRenderTargetFormat::kD24FS8) {
@@ -1658,6 +1659,13 @@ bool PipelineCache::GetCurrentStateDescription(
             bound_depth_and_color_render_target_formats[0]);
         depth_stencil_bound_and_used = true;
       }
+      description_out.depth_float24_convert =
+          static_cast<u32>(!pixel_shader &&
+                           (render_target_cache_.IsDepthFloat24ConvertedInPixelShader() ||
+                            render_target_cache_.IsDrawDepthFloat24Converted()) &&
+                           (description_out.depth_func != xenos::CompareFunction::kAlways ||
+                            description_out.depth_write) &&
+                           description_out.depth_format == xenos::DepthRenderTargetFormat::kD24FS8);
     } else {
       description_out.depth_func = xenos::CompareFunction::kAlways;
     }
@@ -2767,9 +2775,7 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
     state_desc.PS.pShaderBytecode = depth_only_pixel_shader_.data();
     state_desc.PS.BytecodeLength = depth_only_pixel_shader_.size();
   } else {
-    if (render_target_cache_.IsDepthFloat24ConvertedInPixelShader() &&
-        (description.depth_func != xenos::CompareFunction::kAlways || description.depth_write) &&
-        description.depth_format == xenos::DepthRenderTargetFormat::kD24FS8) {
+    if (description.depth_float24_convert) {
       if (render_target_cache_.IsDepthFloat24Rounded()) {
         state_desc.PS.pShaderBytecode = shaders::kFloat24RoundPS;
         state_desc.PS.BytecodeLength = sizeof(shaders::kFloat24RoundPS);

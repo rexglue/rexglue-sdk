@@ -265,6 +265,8 @@ class PipelineCache {
     u32 depth_write : 1;
     u32 stencil_enable : 1;
     u32 stencil_read_mask : 8;
+    /** Converts the depth to float24 in the depth-only pixel shader without a pixel shader. */
+    u32 depth_float24_convert : 1;
 
     u32 stencil_write_mask : 8;
     xenos::StencilOp stencil_front_fail_op : 3;
