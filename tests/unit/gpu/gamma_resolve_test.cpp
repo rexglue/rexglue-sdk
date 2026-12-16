@@ -121,6 +121,7 @@ draw_state::ResolveRequest GammaCopy(bool decode, xenos::MSAASamples msaa,
                                      xenos::ColorFormat dest_format,
                                      xenos::SurfaceNumberFormat dest_number, i32 exp_bias = 0) {
   draw_state::ResolveRequest request{};
+  request.rb_copy_control.copy_command = xenos::CopyCommand::kConvert;
   request.color_edram_info.pitch_tiles = 16;
   request.color_edram_info.msaa_samples = msaa;
   request.color_edram_info.format =

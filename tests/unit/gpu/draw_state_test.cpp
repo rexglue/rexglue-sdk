@@ -1513,6 +1513,40 @@ REX_TEST_CASE("A null copy command resolves only its clear", "[gpu][draw_state]"
   CHECK(info.copy_dest_extent_length == 0);
 }
 
+REX_TEST_CASE("A raw copy command copies the bits to any format of the same size",
+              "[gpu][draw_state]") {
+  using rex::xenos::ColorFormat;
+  using rex::xenos::ColorRenderTargetFormat;
+  using rex::xenos::CopyCommand;
+  using rex::xenos::CopySampleSelect;
+  using Index = rex::gpu::draw_state::ResolveCopyShaderIndex;
+  const auto pick = [](CopyCommand command, ColorRenderTargetFormat source, ColorFormat dest,
+                       CopySampleSelect samples = CopySampleSelect::k0, rex::i32 exp_bias = 0) {
+    rex::gpu::draw_state::ResolveRequest request{};
+    request.rb_copy_control.copy_command = command;
+    request.color_edram_info.format = std::to_underlying(source);
+    request.color_edram_info.format_is_64bpp = rex::xenos::IsColorRenderTargetFormat64bpp(source);
+    request.copy_dest_info.copy_dest_format = dest;
+    request.copy_dest_info.copy_dest_exp_bias = exp_bias;
+    request.copy_dest_coordinate_info.copy_sample_select = samples;
+    rex::gpu::draw_state::ResolveCopyShaderConstants constants;
+    rex::u32 group_count_x, group_count_y;
+    return request.GetCopyShader(1, 1, constants, group_count_x, group_count_y);
+  };
+  // 1.0 of 16 bits fixed is 0x0400 in both, and 0xFFFF after a conversion.
+  constexpr ColorRenderTargetFormat kFixed = ColorRenderTargetFormat::k_16_16_16_16;
+  CHECK(pick(CopyCommand::kRaw, kFixed, ColorFormat::k_16_16_16_16) == Index::kFast64bpp1x2xMSAA);
+  CHECK(pick(CopyCommand::kConvert, kFixed, ColorFormat::k_16_16_16_16) == Index::kFull64bpp);
+  CHECK(pick(CopyCommand::kRaw, kFixed, ColorFormat::k_16_16_16_16, CopySampleSelect::k1, 3) ==
+        Index::kFast64bpp1x2xMSAA);
+  CHECK(pick(CopyCommand::kRaw, ColorRenderTargetFormat::k_2_10_10_10_FLOAT,
+             ColorFormat::k_2_10_10_10) == Index::kFast32bpp1x2xMSAA);
+  // Samples to average, or pixels of another size, have no bits to copy.
+  CHECK(pick(CopyCommand::kRaw, kFixed, ColorFormat::k_16_16_16_16, CopySampleSelect::k01) ==
+        Index::kFull64bpp);
+  CHECK(pick(CopyCommand::kRaw, kFixed, ColorFormat::k_16_16) == Index::kFull32bpp);
+}
+
 REX_TEST_CASE("A comparing copy command addresses the destination in blocks", "[gpu][draw_state]") {
   using rex::xenos::TextureFormat;
   reg::RB_COPY_CONTROL copy_control{};

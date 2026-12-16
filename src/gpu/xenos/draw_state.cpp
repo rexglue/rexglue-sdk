@@ -1892,6 +1892,30 @@ u32 ResolveRequest::GetCopyDestPixelSizeLog2() const {
           ->GetBytesPerBlock());
 }
 
+bool ResolveRequest::IsCopyingBits() const {
+  if (IsComparing()) {
+    return false;
+  }
+  if (IsCopyingDepth()) {
+    return true;
+  }
+  if (!xenos::IsSingleCopySampleSelected(copy_dest_coordinate_info.copy_sample_select)) {
+    return false;
+  }
+  if (rb_copy_control.copy_command == xenos::CopyCommand::kRaw) {
+    return GetCopyDestPixelSizeLog2() == (color_edram_info.format_is_64bpp ? 3 : 2);
+  }
+  // Decoding and encoding back a single gamma sample is a copy, but a linear destination is not.
+  return !copy_dest_info.copy_dest_exp_bias &&
+         xenos::IsColorResolveFormatBitwiseEquivalent(
+             static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format),
+             static_cast<xenos::ColorFormat>(copy_dest_info.copy_dest_format)) &&
+         xenos::IsColorResolveNumberFormatBitwiseEquivalent(copy_dest_info.copy_dest_format,
+                                                            copy_dest_info.copy_dest_number) &&
+         (!decode_pwl_gamma || IsResolvePWLGammaDestination(copy_dest_info.copy_dest_format,
+                                                            copy_dest_info.copy_dest_number));
+}
+
 ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x,
                                                      u32 draw_resolution_scale_y,
                                                      ResolveCopyShaderConstants& constants_out,
@@ -1901,21 +1925,9 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
   bool is_depth = IsCopyingDepth();
   ResolveEDRAMLayout edram_info = is_depth ? depth_edram_info : color_edram_info;
   bool source_is_64bpp = !is_depth && color_edram_info.format_is_64bpp != 0;
-  // Decoding and encoding back a single gamma sample is a copy, but a linear destination is not.
-  bool pwl_gamma_source = !is_depth && decode_pwl_gamma;
   if (IsComparing()) {
     shader = ResolveCopyShaderIndex::kCompare;
-  } else if (is_depth ||
-             (!copy_dest_info.copy_dest_exp_bias &&
-              xenos::IsSingleCopySampleSelected(copy_dest_coordinate_info.copy_sample_select) &&
-              xenos::IsColorResolveFormatBitwiseEquivalent(
-                  static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format),
-                  static_cast<xenos::ColorFormat>(copy_dest_info.copy_dest_format)) &&
-              xenos::IsColorResolveNumberFormatBitwiseEquivalent(copy_dest_info.copy_dest_format,
-                                                                 copy_dest_info.copy_dest_number) &&
-              (!pwl_gamma_source ||
-               IsResolvePWLGammaDestination(copy_dest_info.copy_dest_format,
-                                            copy_dest_info.copy_dest_number)))) {
+  } else if (IsCopyingBits()) {
     if (edram_info.msaa_samples >= xenos::MSAASamples::k4X) {
       shader = source_is_64bpp ? ResolveCopyShaderIndex::kFast64bpp4xMSAA
                                : ResolveCopyShaderIndex::kFast32bpp4xMSAA;
@@ -1945,7 +1957,7 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
       default:
         REX_UNHANDLED_CASE(dest_format_info.bits_per_pixel);
     }
-    edram_info.decode_pwl_gamma = static_cast<u32>(pwl_gamma_source);
+    edram_info.decode_pwl_gamma = static_cast<u32>(!is_depth && decode_pwl_gamma);
     edram_info.fixed16_s5_10 = static_cast<u32>(fixed16_s5_10);
   }
 

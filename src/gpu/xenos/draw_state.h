@@ -1376,6 +1376,9 @@ struct REX_GPU_XENOS_API ResolveRequest {
     return rb_copy_control.copy_src_select >= xenos::kMaxColorRenderTargets;
   }
 
+  /** Whether the bits of the source are copied, to a format of the same size. */
+  bool IsCopyingBits() const;
+
   /**
    * Returns the EDRAM tile span of the copy source, see GetResolveEDRAMTileSpan.
    *
