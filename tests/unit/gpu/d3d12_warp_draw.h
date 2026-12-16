@@ -70,6 +70,8 @@ struct WARPDraw {
   rex::u32 color_float16_bits = 0;
   /** SystemConstants::alpha_to_mask. */
   rex::u32 alpha_to_mask = 0;
+  rex::xenos::CompareFunction alpha_function = rex::xenos::CompareFunction::kAlways;
+  rex::f32 alpha_reference = 0.0f;
   /** SystemConstants::draw_resolution_scale_native. */
   rex::u32 draw_resolution_scale_native = 0;
   /** VGT_INDX_OFFSET for a translated vertex shader. */
@@ -320,6 +322,11 @@ class WARPDevice {
       system.color_unorm_max[0] = draws[i].color_unorm_max;
       system.color_float16_bits = draws[i].color_float16_bits;
       system.alpha_to_mask = draws[i].alpha_to_mask;
+      system.flags &= ~(std::to_underlying(rex::xenos::CompareFunction::kAlways)
+                        << rex::gpu::DXBCShaderTranslator::kSysFlagAlphaPassIfLessShift);
+      system.flags |= std::to_underlying(draws[i].alpha_function)
+                      << rex::gpu::DXBCShaderTranslator::kSysFlagAlphaPassIfLessShift;
+      system.alpha_test_reference = draws[i].alpha_reference;
       system.draw_resolution_scale_native = draws[i].draw_resolution_scale_native;
       if (multisample) {
         system.sample_count_log2[0] = multisample->samples >= 4;

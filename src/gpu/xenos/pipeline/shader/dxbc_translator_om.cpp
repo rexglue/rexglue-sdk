@@ -2179,46 +2179,56 @@ void DXBCShaderTranslator::CompletePixelShader() {
       dxbc::Src alpha_test_reference_src(
           LoadSystemConstant(SystemConstants::Index::kAlphaTestReference,
                              offsetof(SystemConstants, alpha_test_reference), dxbc::Src::kXXXX));
-      dxbc::Src fuzzy_epsilon = dxbc::Src::LF(1e-3f);
-      // Not equal must be true for NaN, unlike less or greater.
-      a_.OpIEq(alpha_test_op_dest, alpha_test_mask_src,
-               dxbc::Src::LU(std::to_underlying(xenos::CompareFunction::kNotEqual)));
-      a_.OpIf(true, alpha_test_op_src);
-      {
-        if (options_.fuzzy_alpha_epsilon) {
-          a_.OpAdd(alpha_test_fuzzy_diff_dest, alpha_src, -alpha_test_reference_src);
-          a_.OpLT(alpha_test_mask_dest, alpha_test_fuzzy_diff_src.Abs(), fuzzy_epsilon);
-          a_.OpNot(alpha_test_mask_dest, alpha_test_mask_src);
-        } else {
-          a_.OpNE(alpha_test_mask_dest, alpha_src, alpha_test_reference_src);
-        }
-      }
-      a_.OpElse();
-      {
-        if (options_.fuzzy_alpha_epsilon) {
-          a_.OpAdd(alpha_test_fuzzy_diff_dest, alpha_src, -fuzzy_epsilon);
-          a_.OpLT(alpha_test_op_dest, alpha_test_fuzzy_diff_src, alpha_test_reference_src);
-          a_.OpOr(alpha_test_op_dest, alpha_test_op_src, dxbc::Src::LU(~static_cast<u32>(1 << 0)));
-          a_.OpAnd(alpha_test_mask_dest, alpha_test_mask_src, alpha_test_op_src);
-          a_.OpAdd(alpha_test_fuzzy_diff_dest, alpha_src, -alpha_test_reference_src);
-          a_.OpLT(alpha_test_op_dest, alpha_test_fuzzy_diff_src.Abs(), fuzzy_epsilon);
-          a_.OpOr(alpha_test_op_dest, alpha_test_op_src, dxbc::Src::LU(~static_cast<u32>(1 << 1)));
-          a_.OpAnd(alpha_test_mask_dest, alpha_test_mask_src, alpha_test_op_src);
-          a_.OpAdd(alpha_test_fuzzy_diff_dest, alpha_src, fuzzy_epsilon);
-          a_.OpLT(alpha_test_op_dest, alpha_test_reference_src, alpha_test_fuzzy_diff_src);
-          a_.OpOr(alpha_test_op_dest, alpha_test_op_src, dxbc::Src::LU(~static_cast<u32>(1 << 2)));
-          a_.OpAnd(alpha_test_mask_dest, alpha_test_mask_src, alpha_test_op_src);
-        } else {
-          a_.OpLT(alpha_test_op_dest, alpha_src, alpha_test_reference_src);
-          a_.OpOr(alpha_test_op_dest, alpha_test_op_src, dxbc::Src::LU(~static_cast<u32>(1 << 0)));
-          a_.OpAnd(alpha_test_mask_dest, alpha_test_mask_src, alpha_test_op_src);
-          a_.OpEq(alpha_test_op_dest, alpha_src, alpha_test_reference_src);
-          a_.OpOr(alpha_test_op_dest, alpha_test_op_src, dxbc::Src::LU(~static_cast<u32>(1 << 1)));
-          a_.OpAnd(alpha_test_mask_dest, alpha_test_mask_src, alpha_test_op_src);
-          a_.OpLT(alpha_test_op_dest, alpha_test_reference_src, alpha_src);
-          a_.OpOr(alpha_test_op_dest, alpha_test_op_src, dxbc::Src::LU(~static_cast<u32>(1 << 2)));
-          a_.OpAnd(alpha_test_mask_dest, alpha_test_mask_src, alpha_test_op_src);
-        }
+      if (options_.fuzzy_alpha_epsilon) {
+        dxbc::Src fuzzy_epsilon = dxbc::Src::LF(1e-3f);
+        // Not equal must be true for NaN, unlike less or greater.
+        a_.OpIEq(alpha_test_op_dest, alpha_test_mask_src,
+                 dxbc::Src::LU(std::to_underlying(xenos::CompareFunction::kNotEqual)));
+        a_.OpIf(true, alpha_test_op_src);
+        a_.OpAdd(alpha_test_fuzzy_diff_dest, alpha_src, -alpha_test_reference_src);
+        a_.OpLT(alpha_test_mask_dest, alpha_test_fuzzy_diff_src.Abs(), fuzzy_epsilon);
+        a_.OpNot(alpha_test_mask_dest, alpha_test_mask_src);
+        a_.OpElse();
+        a_.OpAdd(alpha_test_fuzzy_diff_dest, alpha_src, -fuzzy_epsilon);
+        a_.OpLT(alpha_test_op_dest, alpha_test_fuzzy_diff_src, alpha_test_reference_src);
+        a_.OpOr(alpha_test_op_dest, alpha_test_op_src, dxbc::Src::LU(~static_cast<u32>(1 << 0)));
+        a_.OpAnd(alpha_test_mask_dest, alpha_test_mask_src, alpha_test_op_src);
+        a_.OpAdd(alpha_test_fuzzy_diff_dest, alpha_src, -alpha_test_reference_src);
+        a_.OpLT(alpha_test_op_dest, alpha_test_fuzzy_diff_src.Abs(), fuzzy_epsilon);
+        a_.OpOr(alpha_test_op_dest, alpha_test_op_src, dxbc::Src::LU(~static_cast<u32>(1 << 1)));
+        a_.OpAnd(alpha_test_mask_dest, alpha_test_mask_src, alpha_test_op_src);
+        a_.OpAdd(alpha_test_fuzzy_diff_dest, alpha_src, fuzzy_epsilon);
+        a_.OpLT(alpha_test_op_dest, alpha_test_reference_src, alpha_test_fuzzy_diff_src);
+        a_.OpOr(alpha_test_op_dest, alpha_test_op_src, dxbc::Src::LU(~static_cast<u32>(1 << 2)));
+        a_.OpAnd(alpha_test_mask_dest, alpha_test_mask_src, alpha_test_op_src);
+        a_.OpEndIf();
+      } else {
+        // As SPIRVShaderTranslator::AlphaTest.
+        const u32 bits_temp = PushSystemTemp();
+        const auto bits_dest = [&](u32 i) { return dxbc::Dest::R(bits_temp, 1 << i); };
+        const auto bits_src = [&](u32 i) { return dxbc::Src::R(bits_temp).Select(i); };
+        a_.OpAnd(bits_dest(0), alpha_src, dxbc::Src::LU(0x7FFFFFFF));
+        a_.OpAnd(bits_dest(1), alpha_test_reference_src, dxbc::Src::LU(0x7FFFFFFF));
+        // X - whether a NaN is compared.
+        a_.OpUMax(bits_dest(2), bits_src(0), bits_src(1));
+        a_.OpOr(bits_dest(1), bits_src(0), bits_src(1));
+        a_.OpULT(bits_dest(0), dxbc::Src::LU(0x7F800000), bits_src(2));
+        // Y - whether the alpha is equal.
+        a_.OpIEq(bits_dest(1), bits_src(1), dxbc::Src::LU(0));
+        a_.OpIEq(bits_dest(2), alpha_src, alpha_test_reference_src);
+        a_.OpOr(bits_dest(1), bits_src(1), bits_src(2));
+        // Z - whether the alpha is less if not equal.
+        a_.OpAnd(bits_dest(2), alpha_src, alpha_test_reference_src);
+        a_.OpILT(bits_dest(2), bits_src(2), dxbc::Src::LI(0));
+        a_.OpILT(bits_dest(3), alpha_src, alpha_test_reference_src);
+        a_.OpOr(bits_dest(2), bits_src(2), bits_src(3));
+        a_.OpMovC(bits_dest(2), bits_src(2), dxbc::Src::LU(0b001), dxbc::Src::LU(0b100));
+        a_.OpMovC(bits_dest(1), bits_src(1), dxbc::Src::LU(0b010), bits_src(2));
+        a_.OpAnd(bits_dest(1), bits_src(1), alpha_test_mask_src);
+        a_.OpIEq(alpha_test_mask_dest, alpha_test_mask_src,
+                 dxbc::Src::LU(std::to_underlying(xenos::CompareFunction::kNotEqual)));
+        a_.OpMovC(alpha_test_mask_dest, bits_src(0), alpha_test_mask_src, bits_src(1));
+        PopSystemTemp();
       }
       a_.OpEndIf();
       if (edram_rov_used_) {
@@ -2232,9 +2242,7 @@ void DXBCShaderTranslator::CompletePixelShader() {
 
     CompletePixelShaderAlphaToMask();
 
-    if (edram_rov_used_) {
-      a_.OpEndIf();
-    }
+    if (edram_rov_used_) {}
   }
 
   if (edram_rov_used_) {

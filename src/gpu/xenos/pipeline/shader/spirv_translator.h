@@ -1616,6 +1616,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * TL, BL, TR, BR for 4x. 2x corresponds to Vulkan samples 1, 0 with native 2x MSAA and 0, 3 with
    * 2x as 4x, and 4x corresponds to 0, 2, 1, 3.
    */
+  /**
+   * Returns whether the alpha passes the xenos::CompareFunction, not kAlways, against the
+   * reference. As on the console, denormals are not flushed, and of two different negative numbers,
+   * the alpha is always the lesser one.
+   */
+  spv::Id AlphaTest(spv::Id function, spv::Id alpha, spv::Id reference);
+
   void FSILoadSampleMask(spv::Id msaa_samples);
   /**
    * A 32bpp tile is 80x16 samples in 2 half tiles of 40x16 and a 64bpp tile is 40x16. Depth and

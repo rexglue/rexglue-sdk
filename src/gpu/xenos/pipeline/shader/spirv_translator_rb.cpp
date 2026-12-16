@@ -521,43 +521,8 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
           builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
                                       id_vector_temp_),
           spv::NoPrecision);
-      SPIRVBuilder::IfBuilder if_alpha_test_function_is_not_equal(
-          builder_->createBinOp(
-              spv::OpIEqual, type_bool, alpha_test_function,
-              builder_->makeUintConstant(std::to_underlying(xenos::CompareFunction::kNotEqual))),
-          spv::SelectionControlDontFlattenMask, *builder_, 1, 2);
-      spv::Id alpha_test_result_not_equal;
-      {
-        alpha_test_result_not_equal = builder_->createBinOp(spv::OpFUnordNotEqual, type_bool,
-                                                            alpha_test_alpha, alpha_test_reference);
-      }
-      if_alpha_test_function_is_not_equal.MakeBeginElse();
-      spv::Id alpha_test_result_non_not_equal;
-      {
-        static const spv::Op kAlphaTestOps[] = {spv::OpFOrdLessThan, spv::OpFOrdEqual,
-                                                spv::OpFOrdGreaterThan};
-        for (u32 i = 0; i < 3; ++i) {
-          spv::Id alpha_test_comparison_result = builder_->createBinOp(
-              spv::OpLogicalAnd, type_bool,
-              builder_->createBinOp(kAlphaTestOps[i], type_bool, alpha_test_alpha,
-                                    alpha_test_reference),
-              builder_->createBinOp(
-                  spv::OpINotEqual, type_bool,
-                  builder_->createBinOp(spv::OpBitwiseAnd, type_uint, alpha_test_function,
-                                        builder_->makeUintConstant(UINT32_C(1) << i)),
-                  const_uint_0_));
-          if (i) {
-            alpha_test_result_non_not_equal =
-                builder_->createBinOp(spv::OpLogicalOr, type_bool, alpha_test_result_non_not_equal,
-                                      alpha_test_comparison_result);
-          } else {
-            alpha_test_result_non_not_equal = alpha_test_comparison_result;
-          }
-        }
-      }
-      if_alpha_test_function_is_not_equal.MakeEndIf();
-      spv::Id alpha_test_result = if_alpha_test_function_is_not_equal.CreateMergePhi(
-          alpha_test_result_not_equal, alpha_test_result_non_not_equal);
+      spv::Id alpha_test_result =
+          AlphaTest(alpha_test_function, alpha_test_alpha, alpha_test_reference);
       if (edram_fragment_shader_interlock_ && !features_.demote_to_helper_invocation) {
         fsi_pixel_potentially_killed = true;
         fsi_sample_mask_in_rt_0_alpha_tests =
@@ -1698,6 +1663,49 @@ spv::Id SPIRVShaderTranslator::LoadMSAASamplesFromFlags() {
   return builder_->createTriOp(spv::OpBitFieldUExtract, type_uint, main_system_constant_flags_,
                                builder_->makeUintConstant(kSysFlagMSAASamplesShift),
                                builder_->makeUintConstant(2));
+}
+
+spv::Id SPIRVShaderTranslator::AlphaTest(spv::Id function, spv::Id alpha, spv::Id reference) {
+  const spv::Id const_magnitude_mask = builder_->makeUintConstant(0x7FFFFFFF);
+  const spv::Id const_less = builder_->makeUintConstant(0b001);
+  const spv::Id const_equal = builder_->makeUintConstant(0b010);
+  const spv::Id const_greater = builder_->makeUintConstant(0b100);
+  std::array<spv::Id, 2> bits;
+  std::array<spv::Id, 2> magnitude;
+  for (u32 i = 0; i < 2; ++i) {
+    bits[i] = builder_->createUnaryOp(spv::OpBitcast, type_uint, i ? reference : alpha);
+    magnitude[i] =
+        builder_->createBinOp(spv::OpBitwiseAnd, type_uint, bits[i], const_magnitude_mask);
+  }
+  const spv::Id ordered = builder_->createBinOp(
+      spv::OpULessThanEqual, type_bool,
+      builder_->CreateBinBuiltinCall(type_uint, ext_inst_glsl_std_450_, GLSLstd450UMax,
+                                     magnitude[0], magnitude[1]),
+      builder_->makeUintConstant(0x7F800000));
+  const spv::Id equal = builder_->createBinOp(
+      spv::OpLogicalOr, type_bool,
+      builder_->createBinOp(spv::OpIEqual, type_bool, bits[0], bits[1]),
+      builder_->createBinOp(
+          spv::OpIEqual, type_bool,
+          builder_->createBinOp(spv::OpBitwiseOr, type_uint, magnitude[0], magnitude[1]),
+          const_uint_0_));
+  const spv::Id less = builder_->createBinOp(
+      spv::OpLogicalOr, type_bool,
+      builder_->createBinOp(spv::OpSLessThan, type_bool, bits[0], bits[1]),
+      builder_->createBinOp(spv::OpSLessThan, type_bool,
+                            builder_->createBinOp(spv::OpBitwiseAnd, type_uint, bits[0], bits[1]),
+                            const_uint_0_));
+  const spv::Id relation = builder_->createTriOp(
+      spv::OpSelect, type_uint, equal, const_equal,
+      builder_->createTriOp(spv::OpSelect, type_uint, less, const_less, const_greater));
+  return builder_->createTriOp(
+      spv::OpSelect, type_bool, ordered,
+      builder_->createBinOp(spv::OpINotEqual, type_bool,
+                            builder_->createBinOp(spv::OpBitwiseAnd, type_uint, function, relation),
+                            const_uint_0_),
+      builder_->createBinOp(
+          spv::OpIEqual, type_bool, function,
+          builder_->makeUintConstant(std::to_underlying(xenos::CompareFunction::kNotEqual))));
 }
 
 void SPIRVShaderTranslator::FSILoadSampleMask(spv::Id msaa_samples) {
