@@ -482,6 +482,18 @@ REX_TEST_CASE("Vulkan fine derivatives are taken as per pixel except on MoltenVK
   }
 }
 
+REX_TEST_CASE("Vulkan views of 4:2:2 formats may be swizzled except on MoltenVK", "[gpu][vulkan]") {
+  using rex::gpu::vulkan::AreSwizzled422ImageViewsSupported;
+  CHECK_FALSE(AreSwizzled422ImageViewsSupported(VK_DRIVER_ID_MOLTENVK));
+  for (const VkDriverId driver :
+       {VkDriverId(0), VK_DRIVER_ID_NVIDIA_PROPRIETARY, VK_DRIVER_ID_MESA_RADV,
+        VK_DRIVER_ID_AMD_PROPRIETARY, VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS,
+        VK_DRIVER_ID_MESA_KOSMICKRISP}) {
+    CAPTURE(static_cast<u32>(driver));
+    CHECK(AreSwizzled422ImageViewsSupported(driver));
+  }
+}
+
 REX_TEST_CASE("Vulkan fragment quad swaps need quad operations in fragment shaders",
               "[gpu][vulkan]") {
   using rex::gpu::vulkan::AreFragmentQuadSwapsSupported;

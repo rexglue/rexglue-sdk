@@ -278,6 +278,14 @@ inline bool AreFineDerivativesPerPixel(const VkDriverId driver_id) {
   return driver_id != VK_DRIVER_ID_MOLTENVK;
 }
 
+/**
+ * Whether image views of the 4:2:2 formats may have a component swizzle. MoltenVK fails to create
+ * them.
+ */
+inline bool AreSwizzled422ImageViewsSupported(const VkDriverId driver_id) {
+  return driver_id != VK_DRIVER_ID_MOLTENVK;
+}
+
 /** Whether fragment shaders may use OpGroupNonUniformQuadSwap. */
 inline bool AreFragmentQuadSwapsSupported(
     const VkShaderStageFlags subgroup_supported_stages,
