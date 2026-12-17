@@ -49,8 +49,19 @@ spv::Id SPIRVBuilder::CreateNoContractionUnaryOp(spv::Op op_code, spv::Id type_i
 spv::Id SPIRVBuilder::CreateNoContractionBinOp(spv::Op op_code, spv::Id type_id, spv::Id operand1,
                                                spv::Id operand2) {
   spv::Id result = createBinOp(op_code, type_id, operand1, operand2);
-  addDecoration(result, spv::DecorationNoContraction);
+  if (!contracts_only_direct_products_ || ((op_code == spv::OpFAdd || op_code == spv::OpFSub) &&
+                                           (IsProduct(operand1) || IsProduct(operand2)))) {
+    addDecoration(result, spv::DecorationNoContraction);
+  }
   return result;
+}
+
+bool SPIRVBuilder::IsProduct(spv::Id operand) const {
+  while (getOpCode(operand) == spv::OpFNegate) {
+    operand = module.getInstruction(operand)->getIdOperand(0);
+  }
+  const spv::Op op_code = getOpCode(operand);
+  return op_code == spv::OpFMul || op_code == spv::OpVectorTimesScalar;
 }
 
 spv::Id SPIRVBuilder::SmearUintConstant(u32 value, spv::Id value_type) {

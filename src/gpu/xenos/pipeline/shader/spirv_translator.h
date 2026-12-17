@@ -574,6 +574,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     bool denorm_flush_to_zero_float32;
     bool rounding_mode_rte_float32;
 
+    /** SPIRVBuilder::SetContractsOnlyDirectProducts. */
+    bool contracts_only_direct_products;
+
     bool fragment_shader_sample_interlock;
 
     bool demote_to_helper_invocation;

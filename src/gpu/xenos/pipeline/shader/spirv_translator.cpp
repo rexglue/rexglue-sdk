@@ -25,6 +25,7 @@
 #include <format>
 
 #include <rex/assert.h>
+#include "gpu/xenos/host/vulkan/vulkan_device_request.h"
 #include "gpu/xenos/pipeline/shader/spirv.h"
 #include "gpu/xenos/pipeline/shader/spirv_guest_pixel_snap.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
@@ -70,6 +71,7 @@ SPIRVShaderTranslator::Features::Features(bool all)
       signed_zero_inf_nan_preserve_float32(all),
       denorm_flush_to_zero_float32(all),
       rounding_mode_rte_float32(all),
+      contracts_only_direct_products(false),
       fragment_shader_sample_interlock(all),
       demote_to_helper_invocation(all),
       sample_rate_shading(all),
@@ -91,6 +93,9 @@ SPIRVShaderTranslator::Features::Features(const gpu::vulkan::VulkanDevice* const
           vulkan_device->GetProperties().shaderSignedZeroInfNanPreserveFloat32),
       denorm_flush_to_zero_float32(vulkan_device->GetProperties().shaderDenormFlushToZeroFloat32),
       rounding_mode_rte_float32(vulkan_device->GetProperties().shaderRoundingModeRTEFloat32),
+      contracts_only_direct_products(
+          signed_zero_inf_nan_preserve_float32 &&
+          gpu::vulkan::ContractsOnlyDirectProducts(vulkan_device->GetProperties().driverID)),
       fragment_shader_sample_interlock(
           vulkan_device->GetProperties().fragmentShaderSampleInterlock),
       demote_to_helper_invocation(vulkan_device->GetProperties().shaderDemoteToHelperInvocation),
@@ -217,6 +222,7 @@ u32 SPIRVShaderTranslator::GetModificationRegisterCount() const {
 void SPIRVShaderTranslator::StartTranslation() {
   builder_ = std::make_unique<SPIRVBuilder>(features_.spirv_version, (kSPIRVMagicToolID << 16) | 1,
                                             nullptr);
+  builder_->SetContractsOnlyDirectProducts(features_.contracts_only_direct_products);
   alu_precision_ = GetAluPrecision();
   float16_extended_range_ = IsFloat16ExtendedRange();
   float16_extended_range_render_targets_ = IsFloat16ExtendedRangeRenderTargets();

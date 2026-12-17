@@ -286,6 +286,15 @@ inline bool AreSwizzled422ImageViewsSupported(const VkDriverId driver_id) {
   return driver_id != VK_DRIVER_ID_MOLTENVK;
 }
 
+/**
+ * Whether the driver contracts only sums with a product as a direct operand in shaders that
+ * preserve infinity and NaN. MoltenVK compiles those in Metal's safe math mode, and turns every
+ * operation with NoContraction into a function call.
+ */
+inline bool ContractsOnlyDirectProducts(const VkDriverId driver_id) {
+  return driver_id == VK_DRIVER_ID_MOLTENVK;
+}
+
 /** Whether fragment shaders may use OpGroupNonUniformQuadSwap. */
 inline bool AreFragmentQuadSwapsSupported(
     const VkShaderStageFlags subgroup_supported_stages,

@@ -11,11 +11,13 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -3709,6 +3711,71 @@ std::set<u32> ConstantMultiples(const SPIRVValueGraph& graph, f32 constant) {
 }
 
 }  // namespace
+
+namespace {
+
+/** The instructions of a module apart from its NoContraction decorations, and their targets. */
+struct NoContractionModule {
+  std::vector<u32> other_words;
+  std::set<u32> decorated;
+  /** The sums with a product or a negated product as an operand. */
+  std::set<u32> sums_of_products;
+};
+
+NoContractionModule SplitNoContraction(const std::vector<u32>& words) {
+  NoContractionModule module;
+  std::set<u32> products;
+  for (size_t i = 5; i < words.size();) {
+    const u32 word_count = words[i] >> 16;
+    REQUIRE(word_count);
+    const u32 op = words[i] & 0xFFFFu;
+    if (op == spv::OpDecorate && words[i + 2] == spv::DecorationNoContraction) {
+      module.decorated.insert(words[i + 1]);
+      i += word_count;
+      continue;
+    }
+    module.other_words.insert(module.other_words.end(),
+                              words.begin() + static_cast<std::ptrdiff_t>(i),
+                              words.begin() + static_cast<std::ptrdiff_t>(i + word_count));
+    if (op == spv::OpFMul || op == spv::OpVectorTimesScalar ||
+        (op == spv::OpFNegate && products.contains(words[i + 3]))) {
+      products.insert(words[i + 2]);
+    } else if ((op == spv::OpFAdd || op == spv::OpFSub) &&
+               (products.contains(words[i + 3]) || products.contains(words[i + 4]))) {
+      module.sums_of_products.insert(words[i + 2]);
+    }
+    i += word_count;
+  }
+  return module;
+}
+
+}  // namespace
+
+REX_TEST_CASE("contracts_only_direct_products decorates only the sums of products",
+              "[gpu][shader]") {
+  for (bool pixel : {false, true}) {
+    for (bool exact_color : {false, true}) {
+      CAPTURE(pixel, exact_color);
+      rex::test::SPIRVTranslateOptions options;
+      options.type = pixel ? rex::xenos::ShaderType::kPixel : rex::xenos::ShaderType::kVertex;
+      options.features = rex::gpu::SPIRVShaderTranslator::Features(true);
+      options.texture_coordinate_snap = pixel;
+      options.host_render_target_exact_color = exact_color;
+      const std::vector<u32> ucode =
+          pixel ? rex::test::BuildPixelUcode(2, 24) : rex::test::BuildVertexUcode(24, 4);
+      const NoContractionModule all = SplitNoContraction(rex::test::TranslateSPIRV(ucode, options));
+      options.features->contracts_only_direct_products = true;
+      const NoContractionModule direct =
+          SplitNoContraction(rex::test::TranslateSPIRV(ucode, options));
+      CHECK(direct.other_words == all.other_words);
+      std::set<u32> expected;
+      std::ranges::set_intersection(all.decorated, all.sums_of_products,
+                                    std::inserter(expected, expected.end()));
+      CHECK(direct.decorated == expected);
+      CHECK(direct.decorated.size() < all.decorated.size());
+    }
+  }
+}
 
 REX_TEST_CASE("texture_coordinate_snap is on by default", "[gpu][texture]") {
   XenosOwner settings;
