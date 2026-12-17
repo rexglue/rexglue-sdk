@@ -33,6 +33,7 @@ enum class IntOp : u8 {
   kMultiply,
   kMin,
   kMax,
+  kSignedMax,
 };
 
 /** Unsigned unless signed. */

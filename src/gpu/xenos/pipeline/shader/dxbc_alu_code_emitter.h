@@ -73,6 +73,9 @@ class DXBCShaderTranslator::ALUCodeEmitter {
       case alu::IntOp::kMax:
         a_.OpUMax(dest, a, b);
         break;
+      case alu::IntOp::kSignedMax:
+        a_.OpIMax(dest, a, b);
+        break;
     }
     return result;
   }

@@ -253,6 +253,8 @@ class CPUCodeEmitter {
         return std::min(a, b);
       case alu::IntOp::kMax:
         return std::max(a, b);
+      case alu::IntOp::kSignedMax:
+        return static_cast<u32>(std::max(static_cast<i32>(a), static_cast<i32>(b)));
     }
     return 0;
   }

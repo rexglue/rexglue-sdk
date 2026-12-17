@@ -1739,6 +1739,49 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu][sha
   }
 }
 
+REX_TEST_CASE("DXBC adds the exponent bias of 32-bit float textures to the exponent field",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  // Component values by texel, with mantissas to keep when the exponent doesn't fit.
+  constexpr u32 kTexels[][4] = {{0x3FC00000, 0xBFC00000, 0x00812345, 0x80812345},
+                                {0x7F412345, 0xFF412345, 0x7F7FFFFF, 0x00800000},
+                                {0x70412345, 0x10412345, 0x00000000, 0x80000000}};
+  WARPTexture texture;
+  texture.width = static_cast<u32>(std::size(kTexels));
+  texture.texel = [&](u32, u32 x, u32) { return std::bit_cast<Float4>(kTexels[x]); };
+  std::vector<WARPDraw> draws;
+  for (i32 bias = -32; bias < 32; ++bias) {
+    for (u32 x = 0; x < texture.width; ++x) {
+      WARPDraw draw;
+      draw.fetch = MakeFetch(texture.width, 1);
+      draw.fetch.format = rex::xenos::TextureFormat::k_32_32_32_32_FLOAT;
+      draw.fetch.exp_adjust = bias;
+      draw.texture_conversion_bits = rex::gpu::GetTextureConversionBits(draw.fetch, 0);
+      draw.constants[0] = {(static_cast<f32>(x) + 0.5f) / static_cast<f32>(texture.width), 0.5f,
+                           0.0f, 0.0f};
+      draws.push_back(draw);
+    }
+  }
+  const auto results = Draw(
+      device, corpus::AssembleExecs({LoadConstant(0, 0), Fetch({}), corpus::Export(kColor0, 1)}),
+      draws, 1, 1, &texture, Options());
+  for (size_t i = 0; i < draws.size(); ++i) {
+    const i32 bias = draws[i].fetch.exp_adjust;
+    for (u32 j = 0; j < 4; ++j) {
+      const u32 bits = kTexels[i % texture.width][j];
+      rex::gpu::fetch::HostCodeEmitter emitter;
+      u32 expected =
+          rex::gpu::fetch::EmitTextureExponentBias(emitter, bits, static_cast<u32>(bias));
+      if (!(expected & 0x7F800000)) {
+        // The export to the render target flushes denormals.
+        expected &= 0x80000000;
+      }
+      CAPTURE(bias, bits);
+      CHECK(std::bit_cast<u32>(results[i][0][j]) == expected);
+    }
+  }
+}
+
 REX_TEST_CASE("DXBC register gradients take the anisotropic taps of the CPU model",
               "[gpu][shader][dxbc][warp]") {
   REQUIRE_WARP(device);

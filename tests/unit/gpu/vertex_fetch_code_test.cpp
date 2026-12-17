@@ -62,7 +62,9 @@ u32 Convert(i64 value, u32 width, bool is_signed, bool is_normalized) {
 
 u32 BiasExponent(u32 bits, i32 bias) {
   fetch::HostCodeEmitter emitter;
-  return fetch::EmitExponentBias(emitter, bits, bias);
+  const u32 biased = fetch::EmitVertexExponentBias(emitter, bits, bias);
+  CHECK(fetch::EmitTextureExponentBias(emitter, bits, static_cast<u32>(bias)) == biased);
+  return biased;
 }
 
 }  // namespace
@@ -108,7 +110,7 @@ REX_TEST_CASE("Integer vertex fetch components are rounded toward zero", "[gpu][
   CHECK(std::bit_cast<u32>(fetch::FixedToFloat(0, 32, true, true)) == 0);
 }
 
-REX_TEST_CASE("The exponent bias of a vertex fetch is added to the exponent field",
+REX_TEST_CASE("The exponent bias of a fetch is added to the exponent field",
               "[gpu][vertex_fetch]") {
   CHECK(BiasExponent(std::bit_cast<u32>(1.5f), 3) == std::bit_cast<u32>(12.0f));
   CHECK(BiasExponent(std::bit_cast<u32>(-1.5f), -2) == std::bit_cast<u32>(-0.375f));

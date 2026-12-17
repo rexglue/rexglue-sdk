@@ -74,6 +74,9 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
       case alu::IntOp::kMax:
         return builder_.CreateBinBuiltinCall(type_uint_, translator_.ext_inst_glsl_std_450_,
                                              GLSLstd450UMax, a, b);
+      case alu::IntOp::kSignedMax:
+        return builder_.CreateBinBuiltinCall(type_uint_, translator_.ext_inst_glsl_std_450_,
+                                             GLSLstd450SMax, a, b);
     }
     return spv::NoResult;
   }
@@ -140,6 +143,9 @@ class SPIRVShaderTranslator::ALUCodeEmitter {
     return coefficients;
   }
 
+  /** The bits of a float or a float vector. */
+  Value Bits(spv::Id value) { return builder_.createUnaryOp(spv::OpBitcast, type_uint_, value); }
+  spv::Id FromBits(Value bits) { return builder_.createUnaryOp(spv::OpBitcast, type_float_, bits); }
   Value FloatConstant(f32 value) {
     spv::Id scalar = builder_.makeFloatConstant(value);
     if (component_count_ == 1) {

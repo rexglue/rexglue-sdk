@@ -49,6 +49,15 @@ constexpr u32 kTextureConversionSnapBit = UINT32_C(1) << 25;
  * texels are whole.
  */
 constexpr u32 kTextureConversionPointSampledBit = UINT32_C(1) << 26;
+/**
+ * In the packed conversion of a format that is not fixed-point, set if the exponent bias is added
+ * to the exponent field, as a product could be too small or too large for a float.
+ */
+constexpr u32 kTextureConversionAddExponentBit = UINT32_C(1) << 27;
+/** The bits that equal kTextureConversionAddExponentBit then. Fractions have others in its place.
+ */
+constexpr u32 kTextureConversionAddExponentMask =
+    kTextureConversionAddExponentBit | kTextureConversionFractionBit;
 /** The fields of the 4 result components in the packed conversion, 6 bits each. */
 constexpr u32 kTextureConversionFieldBits = 6;
 constexpr u32 kTextureConversionFieldMask = (UINT32_C(1) << kTextureConversionFieldBits) - 1;
@@ -118,6 +127,13 @@ inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzle
       point_sampled && !HasTextureFractionalIntegers(fetch) ? kTextureConversionPointSampledBit : 0;
   const xenos::FormatInfo& format_info = *xenos::FormatInfo::Get(fetch.format);
   if (!format_info.fixed) {
+    const bool is_32_bit_float = fetch.format == xenos::TextureFormat::k_32_FLOAT ||
+                                 fetch.format == xenos::TextureFormat::k_32_32_FLOAT ||
+                                 fetch.format == xenos::TextureFormat::k_32_32_32_FLOAT ||
+                                 fetch.format == xenos::TextureFormat::k_32_32_32_32_FLOAT;
+    if (is_32_bit_float && fetch.exp_adjust) {
+      bits |= kTextureConversionAddExponentBit;
+    }
     return bits;
   }
   u32 stored_components = 1;

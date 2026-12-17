@@ -95,32 +95,60 @@ constexpr bool IsExponentBiasExact(xenos::VertexFormat format) {
 }
 
 /**
- * Emits the exponent bias of a vertex fetch for float bits. It is added to the exponent field and
- * the mantissa is kept. Zero, denormals, infinity and NaN are not changed, a sum below 1 gives
- * exponent 0 and one above 255 gives 254.
+ * Emits the exponent bias of a fetch for float bits. It is added to the exponent field and the
+ * mantissa is kept. Zero, denormals, infinity and NaN are not changed, a sum below 1 gives exponent
+ * 0 and one above 255 gives 254.
+ *
+ * @param bias_exponent Returns the limited sum for an exponent field.
  */
-template <typename Emitter>
-Emitter::Value EmitExponentBias(Emitter& e, typename Emitter::Value bits, i32 bias) {
+template <typename Emitter, typename BiasExponent>
+Emitter::Value EmitExponentBias(Emitter& e, typename Emitter::Value bits,
+                                const BiasExponent& bias_exponent) {
   using Value = Emitter::Value;
   using alu::IntCompare;
   using alu::IntOp;
   const Value exponent =
       e.Int(IntOp::kAnd, e.Int(IntOp::kShiftRight, bits, e.Constant(23)), e.Constant(0xFF));
-  auto increase = [&]() {
-    const Value sum = e.Int(IntOp::kAdd, exponent, e.Constant(static_cast<u32>(bias)));
-    return e.Select(e.Compare(IntCompare::kGreater, sum, e.Constant(255)), e.Constant(254), sum);
-  };
-  auto decrease = [&]() {
-    const Value amount = e.Constant(static_cast<u32>(-bias));
-    return e.Int(IntOp::kSubtract, e.Int(IntOp::kMax, exponent, amount), amount);
-  };
-  const Value biased = bias >= 0 ? increase() : decrease();
+  const Value biased = bias_exponent(exponent);
   const Value result = e.Int(IntOp::kOr, e.Int(IntOp::kAnd, bits, e.Constant(UINT32_C(0x807FFFFF))),
                              e.Int(IntOp::kShiftLeft, biased, e.Constant(23)));
   // Exponents 1 to 254.
   const Value is_normal = e.Compare(
       IntCompare::kLess, e.Int(IntOp::kSubtract, exponent, e.Constant(1)), e.Constant(254));
   return e.Select(is_normal, result, bits);
+}
+
+/** Emits the exponent bias of a vertex fetch instruction. */
+template <typename Emitter>
+Emitter::Value EmitVertexExponentBias(Emitter& e, typename Emitter::Value bits, i32 bias) {
+  using Value = Emitter::Value;
+  using alu::IntCompare;
+  using alu::IntOp;
+  return EmitExponentBias(e, bits, [&](const Value& exponent) {
+    if (bias >= 0) {
+      const Value sum = e.Int(IntOp::kAdd, exponent, e.Constant(static_cast<u32>(bias)));
+      return e.Select(e.Compare(IntCompare::kGreater, sum, e.Constant(255)), e.Constant(254), sum);
+    }
+    const Value amount = e.Constant(static_cast<u32>(-bias));
+    return e.Int(IntOp::kSubtract, e.Int(IntOp::kMax, exponent, amount), amount);
+  });
+}
+
+/**
+ * Emits the exponent bias of a texture fetch constant.
+ *
+ * @param bias Signed, a value for each component.
+ */
+template <typename Emitter>
+Emitter::Value EmitTextureExponentBias(Emitter& e, typename Emitter::Value bits,
+                                       typename Emitter::Value bias) {
+  using Value = Emitter::Value;
+  using alu::IntCompare;
+  using alu::IntOp;
+  return EmitExponentBias(e, bits, [&](const Value& exponent) {
+    const Value sum = e.Int(IntOp::kSignedMax, e.Int(IntOp::kAdd, exponent, bias), e.Constant(0));
+    return e.Select(e.Compare(IntCompare::kGreater, sum, e.Constant(255)), e.Constant(254), sum);
+  });
 }
 
 /** Calculates the steps above for one component on the CPU. */
@@ -153,6 +181,8 @@ class HostCodeEmitter {
         return a < b ? a : b;
       case alu::IntOp::kMax:
         return a > b ? a : b;
+      case alu::IntOp::kSignedMax:
+        return static_cast<i32>(a) > static_cast<i32>(b) ? a : b;
     }
     return 0;
   }

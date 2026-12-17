@@ -438,7 +438,7 @@ void DXBCShaderTranslator::ProcessVertexFetchInstruction(
     } else {
       ALUCodeEmitter emitter(*this, used_format_components);
       a_.OpMov(result_unpacked_dest,
-               fetch::EmitExponentBias(emitter, result_src, instr.attributes.exp_adjust));
+               fetch::EmitVertexExponentBias(emitter, result_src, instr.attributes.exp_adjust));
     }
   }
 
@@ -1929,22 +1929,41 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
   }
 
   if (instr.opcode == FetchOpcode::kTextureFetch) {
-    u32 exp_adjust_temp = PushSystemTemp();
-    a_.OpIBFE(dxbc::Dest::R(exp_adjust_temp, 0b0001), dxbc::Src::LU(6), dxbc::Src::LU(13),
+    const u32 exp_adjust_temp = PushSystemTemp();
+    dxbc::Dest exp_adjust_dest(dxbc::Dest::R(exp_adjust_temp, 0b0001));
+    dxbc::Src exp_adjust_src(dxbc::Src::R(exp_adjust_temp, dxbc::Src::kXXXX));
+    dxbc::Dest add_exponent_dest(dxbc::Dest::R(exp_adjust_temp, 0b0010));
+    dxbc::Src add_exponent_src(dxbc::Src::R(exp_adjust_temp, dxbc::Src::kYYYY));
+    a_.OpIBFE(exp_adjust_dest, dxbc::Src::LU(6), dxbc::Src::LU(13),
               RequestTextureFetchConstantWord(tfetch_index, 3));
-    a_.OpIMAd(dxbc::Dest::R(exp_adjust_temp, 0b0001),
-              dxbc::Src::R(exp_adjust_temp, dxbc::Src::kXXXX),
-              dxbc::Src::LI(static_cast<i32>(1) << 23), dxbc::Src::LF(1.0f));
     // The swizzle's constant 1 isn't biased.
-    const u32 component_scale_temp = PushSystemTemp();
-    a_.OpAnd(dxbc::Dest::R(component_scale_temp, used_result_nonzero_components),
+    const u32 is_constant_temp = PushSystemTemp();
+    dxbc::Src is_constant_src(dxbc::Src::R(is_constant_temp));
+    a_.OpAnd(dxbc::Dest::R(is_constant_temp, used_result_nonzero_components),
              RequestTextureFetchConstantWord(tfetch_index, 3),
              dxbc::Src::LU(1 << 3, 1 << 6, 1 << 9, 1 << 12));
-    a_.OpMovC(dxbc::Dest::R(component_scale_temp, used_result_nonzero_components),
-              dxbc::Src::R(component_scale_temp), dxbc::Src::LF(1.0f),
-              dxbc::Src::R(exp_adjust_temp, dxbc::Src::kXXXX));
-    a_.OpMul(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components),
-             dxbc::Src::R(system_temp_result_), dxbc::Src::R(component_scale_temp));
+    dxbc::Dest result_dest(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components));
+    dxbc::Src result_src(dxbc::Src::R(system_temp_result_));
+    a_.OpAnd(add_exponent_dest, LoadTextureConversionBits(tfetch_index),
+             dxbc::Src::LU(kTextureConversionAddExponentMask));
+    a_.OpIEq(add_exponent_dest, add_exponent_src, dxbc::Src::LU(kTextureConversionAddExponentBit));
+    a_.OpIf(true, add_exponent_src);
+    {
+      ALUCodeEmitter emitter(*this, used_result_nonzero_components);
+      a_.OpMovC(result_dest, is_constant_src, result_src,
+                fetch::EmitTextureExponentBias(emitter, result_src, exp_adjust_src));
+    }
+    a_.OpElse();
+    {
+      a_.OpIMAd(exp_adjust_dest, exp_adjust_src, dxbc::Src::LI(static_cast<i32>(1) << 23),
+                dxbc::Src::LF(1.0f));
+      const u32 component_scale_temp = PushSystemTemp();
+      a_.OpMovC(dxbc::Dest::R(component_scale_temp, used_result_nonzero_components),
+                is_constant_src, dxbc::Src::LF(1.0f), exp_adjust_src);
+      a_.OpMul(result_dest, result_src, dxbc::Src::R(component_scale_temp));
+      PopSystemTemp();
+    }
+    a_.OpEndIf();
     PopSystemTemp(2);
   }
 

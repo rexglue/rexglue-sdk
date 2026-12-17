@@ -1117,7 +1117,7 @@ void ShaderInterpreter::ExecuteVertexFetchInstruction(xenos::ucode::VertexFetchI
             fetch::FixedToFloat(value, widths[i], instr.IsSigned(), instr.IsNormalized()));
       }
       if (const i32 exp_adjust = instr.GetExpAdjust()) {
-        bits = fetch::EmitExponentBias(emitter, bits, exp_adjust);
+        bits = fetch::EmitVertexExponentBias(emitter, bits, exp_adjust);
       }
       result_bits[i] = bits;
     }

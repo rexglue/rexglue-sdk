@@ -142,6 +142,29 @@ REX_TEST_CASE("The packed conversion of fractions", "[gpu][texture]") {
             AllSigns(TextureSign::kSigned)) == (Fields(7, 20, 20, 7) | kFraction | MinField(7)));
 }
 
+REX_TEST_CASE("The exponent bias of 32-bit float textures is added", "[gpu][texture]") {
+  for (const auto& [format, is_added] : std::initializer_list<std::pair<TextureFormat, bool>>{
+           {TextureFormat::k_32_FLOAT, true},
+           {TextureFormat::k_32_32_FLOAT, true},
+           {TextureFormat::k_32_32_32_32_FLOAT, true},
+           {TextureFormat::k_16_16_16_16_FLOAT, false},
+           {TextureFormat::k_2_10_10_10, false},
+           {TextureFormat::k_16_16, false}}) {
+    for (u32 num_format : {0u, 1u}) {
+      rex::xenos::TextureFetch fetch = MakeFetch(format, true, num_format);
+      const auto adds_exponent = [&]() {
+        return (rex::gpu::GetTextureConversionBits(fetch, kUnsigned) &
+                rex::gpu::kTextureConversionAddExponentMask) ==
+               rex::gpu::kTextureConversionAddExponentBit;
+      };
+      CAPTURE(static_cast<int>(format), num_format);
+      CHECK_FALSE(adds_exponent());
+      fetch.exp_adjust = -3;
+      CHECK(adds_exponent() == is_added);
+    }
+  }
+}
+
 REX_TEST_CASE("The packed conversion of integers and floats", "[gpu][texture]") {
   using rex::gpu::GetTextureConversionBits;
   CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_8_8_8_8, true, 1),

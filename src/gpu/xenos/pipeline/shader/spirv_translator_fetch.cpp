@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cmath>
 #include <memory>
@@ -451,9 +452,9 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
       ALUCodeEmitter emitter(*this, used_format_component_count);
       result = builder_->createUnaryOp(
           spv::OpBitcast, result_type,
-          fetch::EmitExponentBias(emitter,
-                                  builder_->createUnaryOp(spv::OpBitcast, uint_type, result),
-                                  instr.attributes.exp_adjust));
+          fetch::EmitVertexExponentBias(emitter,
+                                        builder_->createUnaryOp(spv::OpBitcast, uint_type, result),
+                                        instr.attributes.exp_adjust));
     }
   }
   StoreResult(instr.result, result);
@@ -2838,28 +2839,63 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                  instr.IsPointSamplingPossible(use_computed_lod),
                                  used_result_nonzero_components, result);
 
-        spv::Id result_exponent_bias = builder_->CreateBinBuiltinCall(
-            type_float, ext_inst_glsl_std_450_, GLSLstd450Ldexp, const_float_1,
+        spv::Id exponent_bias =
             builder_->createTriOp(spv::OpBitFieldSExtract, type_int, fetch_constant_word_3_signed,
-                                  builder_->makeUintConstant(13), builder_->makeUintConstant(6)));
-        {
-          u32 result_remaining_components = used_result_nonzero_components;
-          u32 result_component_index;
-          while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {
-            result_remaining_components &= ~(UINT32_C(1) << result_component_index);
-            // The swizzle's constant 1 isn't biased.
-            spv::Id swizzle_is_constant = builder_->createBinOp(
-                spv::OpINotEqual, type_bool,
-                builder_->createBinOp(
-                    spv::OpBitwiseAnd, type_int, fetch_constant_word_3_signed,
-                    builder_->makeIntConstant(INT32_C(1) << (1 + 3 * result_component_index + 2))),
-                builder_->makeIntConstant(0));
-            result[result_component_index] = builder_->createTriOp(
-                spv::OpSelect, type_float, swizzle_is_constant, result[result_component_index],
-                builder_->CreateNoContractionBinOp(
-                    spv::OpFMul, type_float, result[result_component_index], result_exponent_bias));
+                                  builder_->makeUintConstant(13), builder_->makeUintConstant(6));
+        // The swizzle's constant 1 isn't biased.
+        auto unless_constant = [&](u32 component, spv::Id biased) {
+          spv::Id swizzle_is_constant = builder_->createBinOp(
+              spv::OpINotEqual, type_bool,
+              builder_->createBinOp(
+                  spv::OpBitwiseAnd, type_int, fetch_constant_word_3_signed,
+                  builder_->makeIntConstant(INT32_C(1) << (1 + 3 * component + 2))),
+              const_int_0_);
+          return builder_->createTriOp(spv::OpSelect, type_float, swizzle_is_constant,
+                                       result[component], biased);
+        };
+        auto for_each_component = [&](auto&& bias) {
+          u32 components = used_result_nonzero_components;
+          u32 component;
+          while (rex::bit_scan_forward(components, &component)) {
+            components &= ~(UINT32_C(1) << component);
+            bias(component);
           }
+        };
+        std::array<spv::Id, 4> result_added = {}, result_multiplied = {};
+        // Uniform, so branching.
+        SPIRVBuilder::IfBuilder if_add_exponent(
+            builder_->createBinOp(
+                spv::OpIEqual, type_bool,
+                builder_->createBinOp(
+                    spv::OpBitwiseAnd, type_uint, conversion_bits,
+                    builder_->makeUintConstant(kTextureConversionAddExponentMask)),
+                builder_->makeUintConstant(kTextureConversionAddExponentBit)),
+            spv::SelectionControlDontFlattenMask, *builder_);
+        {
+          ALUCodeEmitter emitter(*this);
+          spv::Id exponent_bias_bits =
+              builder_->createUnaryOp(spv::OpBitcast, type_uint, exponent_bias);
+          for_each_component([&](u32 component) {
+            result_added[component] = unless_constant(
+                component, emitter.FromBits(fetch::EmitTextureExponentBias(
+                               emitter, emitter.Bits(result[component]), exponent_bias_bits)));
+          });
         }
+        if_add_exponent.MakeBeginElse();
+        {
+          spv::Id exponent_bias_factor = builder_->CreateBinBuiltinCall(
+              type_float, ext_inst_glsl_std_450_, GLSLstd450Ldexp, const_float_1, exponent_bias);
+          for_each_component([&](u32 component) {
+            result_multiplied[component] = unless_constant(
+                component, builder_->CreateNoContractionBinOp(
+                               spv::OpFMul, type_float, result[component], exponent_bias_factor));
+          });
+        }
+        if_add_exponent.MakeEndIf();
+        for_each_component([&](u32 component) {
+          result[component] =
+              if_add_exponent.CreateMergePhi(result_added[component], result_multiplied[component]);
+        });
       }
     }
   }
