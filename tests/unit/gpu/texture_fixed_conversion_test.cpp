@@ -126,7 +126,22 @@ REX_TEST_CASE("The packed conversion of fractions", "[gpu][texture]") {
         (Fields(5, 5, 5, 8) | kFraction | kSnap | kPointSampled));
   // Not rounded.
   CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_2_10_10_10, true), kUnsigned) ==
-        (Fields(10, 10, 10, 8) | kFraction | kPointSampled | MinField(20)));
+        (Fields(10, 10, 10, 8) | kFraction | kSnap | kPointSampled | MinField(20)));
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_2_10_10_10, false), kUnsigned) ==
+        (Fields(10, 10, 10, 8) | kFraction | MinField(20)));
+  // Twice the bits.
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_2_10_10_10_AS_16_16_16_16, true),
+                                 AllSigns(TextureSign::kSigned)) ==
+        (Fields(9, 9, 9, 1) | kFraction | kSnap | kPointSampled | MinField(7)));
+  // Gamma has the steps of the whole field, or 16 bits if expanded.
+  for (const auto& [format, bits] : std::initializer_list<std::pair<TextureFormat, u32>>{
+           {TextureFormat::k_2_10_10_10, Fields(10, 10, 10, 8) | kSnap | MinField(20)},
+           {TextureFormat::k_2_10_10_10_AS_16_16_16_16, Fields(8, 8, 8, 8) | MinField(7)}}) {
+    rex::xenos::TextureFetch fetch = MakeFetch(format, true);
+    fetch.sign_x = fetch.sign_y = fetch.sign_z = fetch.sign_w = TextureSign::kGamma;
+    CHECK((GetTextureConversionBits(fetch, AllSigns(TextureSign::kGamma)) & ~kPointSampled) ==
+          (bits | kFraction));
+  }
   CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_16_16, false), kUnsigned) ==
         (Fields(16, 16, 16, 16) | kFraction | MinField(7)));
   CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_8_8_8_8, false),

@@ -406,7 +406,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     kLoadShaderIndexGBGR8ToRGB8,
     kLoadShaderIndexBGRG8ToRGBG8,
     kLoadShaderIndexBGRG8ToRGB8,
-    kLoadShaderIndexDepthUnorm,
     kLoadShaderIndexDepthFloat,
     kLoadShaderIndex1bppToR8,
     kLoadShaderIndex1bppReversedToR8,
@@ -458,7 +457,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     kLoadShaderIndexRGB10A2ToRGBA16SNorm,
     // texture_load_32_float, with gamma conversion for those that are not signed.
     kLoadShaderIndexDepthSNorm,
-    kLoadShaderIndexDepthGamma,
+    kLoadShaderIndexDepthUnorm,
     kLoadShaderIndexR32UNormToFloat,
     kLoadShaderIndexR32SNormToFloat,
     kLoadShaderIndexRG32UNormToFloat,

@@ -1654,9 +1654,11 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu][sha
   REQUIRE_WARP(device);
   using Format = rex::xenos::TextureFormat;
   using Sign = rex::xenos::TextureSign;
-  constexpr Format kFormats[] = {
-      Format::k_8_8_8_8,    Format::k_5_6_5,       Format::k_1_5_5_5,          Format::k_4_4_4_4,
-      Format::k_2_10_10_10, Format::k_16_16_16_16, Format::k_32_32_32_32_FLOAT};
+  constexpr Format kFormats[] = {Format::k_8_8_8_8,     Format::k_5_6_5,
+                                 Format::k_1_5_5_5,     Format::k_4_4_4_4,
+                                 Format::k_2_10_10_10,  Format::k_2_10_10_10_AS_16_16_16_16,
+                                 Format::k_16_16_16_16, Format::k_24_8,
+                                 Format::k_32_32_32_32, Format::k_32_32_32_32_FLOAT};
   constexpr u32 kSize = 16;
   for (TextureFilter mag_filter : {TextureFilter::kUseFetchConst, TextureFilter::kLinear}) {
     std::vector<WARPDraw> draws;

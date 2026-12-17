@@ -41,7 +41,8 @@ constexpr f32 kTextureCoordinateMax = static_cast<f32>(1 << 24);
 constexpr u32 kTextureConversionFractionBit = UINT32_C(1) << 24;
 /**
  * In the packed conversion, set for point sampled fractions of 4 to 6 bits, which hosts may decode
- * as 8 bits and the console expands from the stored value.
+ * as 8 bits, and of 10 and 11 bits, which may be loaded as 16. The console expands the stored
+ * value.
  */
 constexpr u32 kTextureConversionSnapBit = UINT32_C(1) << 25;
 /**
@@ -67,6 +68,8 @@ constexpr u32 kTextureConversionMinFieldShift = 27;
 constexpr u32 kTextureConversionFilteredMinField = 7;
 /** The least field that rounds no fraction of 10 to 16 bits. */
 constexpr u32 kTextureConversionExactMinField = 20;
+/** The least field of integers loaded as fractions of 2^n, not of 2^n - 1. */
+constexpr u32 kTextureConversionWideField = 23;
 
 /** Whether the fetch constant samples a single texel: point filters and mips, no anisotropy. */
 constexpr bool IsTextureFetchPointSampled(const xenos::TextureFetch& fetch) {
@@ -77,15 +80,19 @@ constexpr bool IsTextureFetchPointSampled(const xenos::TextureFetch& fetch) {
          fetch.aniso_filter == xenos::AnisoFilter::kDisabled;
 }
 
+/** Whether a component is gamma. */
+constexpr bool HasTextureGamma(const xenos::TextureFetch& fetch) {
+  return fetch.sign_x == xenos::TextureSign::kGamma || fetch.sign_y == xenos::TextureSign::kGamma ||
+         fetch.sign_z == xenos::TextureSign::kGamma || fetch.sign_w == xenos::TextureSign::kGamma;
+}
+
 /**
  * Whether the integers of single texels are fractional on the console: what DXT5A, DXN and CTX1
  * interpolate, and the linear values of gamma components of other formats than those with up to 8
  * bits per component.
  */
 constexpr bool HasTextureFractionalIntegers(const xenos::TextureFetch& fetch) {
-  const bool has_gamma =
-      fetch.sign_x == xenos::TextureSign::kGamma || fetch.sign_y == xenos::TextureSign::kGamma ||
-      fetch.sign_z == xenos::TextureSign::kGamma || fetch.sign_w == xenos::TextureSign::kGamma;
+  const bool has_gamma = HasTextureGamma(fetch);
   switch (fetch.format) {
     case xenos::TextureFormat::k_DXT5A:
     case xenos::TextureFormat::k_DXN:
@@ -137,10 +144,9 @@ inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzle
     return bits;
   }
   u32 stored_components = 1;
-  bool has_4_bits = false, has_5_or_6_bits = false, has_over_8_bits = false;
-  // Fractions have 16 bits then.
-  const bool is_expanded =
-      xenos::IsExpandedTo16Format(fetch.format) && HasTextureFractionalIntegers(fetch);
+  bool has_4_bits = false, has_5_or_6_bits = false, has_10_or_11_bits = false,
+       has_over_8_bits = false;
+  const bool is_expanded = xenos::IsExpandedTo16Format(fetch.format);
   for (u32 i = 0; i < 4; ++i) {
     const u32 width = format_info.component_bits[i];
     if (width) {
@@ -148,8 +154,9 @@ inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzle
     }
     has_4_bits |= width == 4;
     has_5_or_6_bits |= width == 5 || width == 6;
-    has_over_8_bits |= (width == 10 || width == 11) && !is_expanded;
+    has_10_or_11_bits |= width == 10 || width == 11;
   }
+  has_over_8_bits = has_10_or_11_bits && !is_expanded;
   const bool fraction = !fetch.num_format;
   for (u32 i = 0; i < 4; ++i) {
     const u32 source_component = (fetch.swizzle >> (i * 3)) & 0b111;
@@ -170,7 +177,8 @@ inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzle
           has_over_8_bits |= width == 16;
           break;
         case xenos::TextureSign::kGamma:
-          field = 8;
+          // The bytes of 10 and 11 bits are converted, but the fraction is that of the whole field.
+          field = fraction && !is_expanded && (width == 10 || width == 11) ? width : 8;
           break;
         default:
           field = !fraction || (point_sampled && (width == 5 || width == 6)) ? width
@@ -182,7 +190,8 @@ inline u32 GetTextureConversionBits(const xenos::TextureFetch& fetch, u8 swizzle
   }
   if (fraction) {
     bits |= kTextureConversionFractionBit;
-    if (point_sampled && (has_4_bits || has_5_or_6_bits)) {
+    if (point_sampled && (has_4_bits || has_5_or_6_bits ||
+                          (has_10_or_11_bits && !(is_expanded && HasTextureGamma(fetch))))) {
       bits |= kTextureConversionSnapBit;
     }
     const u32 min_field = has_over_8_bits                    ? kTextureConversionExactMinField
@@ -236,34 +245,39 @@ inline f32 ConvertTextureGamma(f32 value, bool point_sampled) {
  * The fraction of a component with its field, rounded and clamped to -1.
  *
  * @param snap Whether the fetch instruction may sample a single texel and
- *     kTextureConversionSnapBit is set, for a multiple of 1 / (2^field - 1).
+ *     kTextureConversionSnapBit is set, for a multiple of 1 / (2^field - 1) before the rounding.
  * @param min_field The least field, at least kTextureConversionFilteredMinField where the fetch
  *     instruction can't sample a single texel.
  */
 inline f32 ConvertTextureFraction(f32 value, u32 field, u32 min_field, bool snap) {
-  field = std::max(field, min_field);
   if (snap) {
-    const f32 steps = std::max(std::ldexp(1.0f, static_cast<int>(field)) - 1.0f, 1.0f);
+    const u32 snap_field = std::max(field, std::min(min_field, kTextureConversionFilteredMinField));
+    const f32 steps = std::max(std::ldexp(1.0f, static_cast<int>(snap_field)) - 1.0f, 1.0f);
     value = RoundTextureConversionEven(value * steps) / steps;
   }
-  const f32 scale = std::ldexp(1.0f, static_cast<int>(2 * field));
+  const f32 scale = std::ldexp(1.0f, static_cast<int>(2 * std::max(field, min_field)));
   return std::max(RoundTextureConversionEven(value * scale) / scale, -1.0f);
 }
 
 /**
  * The integer of a component with its field: scaled by 2^field - 1, or 0.5 with an offset of -0.5
- * for 1 bit unsigned-biased, then rounded when point sampled.
+ * for 1 bit unsigned-biased, then rounded when point sampled. From kTextureConversionWideField up,
+ * scaled by 2^field, truncated when point sampled, and at most what 2^field - 1 is truncated to.
  *
  * @param point_sampled Whether the fetch instruction may and the fetch constant does sample a
  *     single texel.
  */
 inline f32 ConvertTextureInteger(f32 value, u32 field, bool point_sampled) {
-  f32 scale = std::ldexp(1.0f, static_cast<int>(field)) - 1.0f;
+  const bool is_wide = field >= kTextureConversionWideField;
+  f32 scale = std::ldexp(1.0f, static_cast<int>(field)) - (is_wide ? 0.0f : 1.0f);
   const f32 offset = std::min(scale, 0.5f) - 0.5f;
   scale = std::max(scale, 0.5f);
   const f32 scaled = value * scale;
-  const f32 result = scaled + offset;
-  return point_sampled ? RoundTextureConversionEven(result) : result;
+  f32 result = scaled + offset;
+  if (point_sampled) {
+    result = is_wide ? std::trunc(result) : RoundTextureConversionEven(result);
+  }
+  return std::min(result, is_wide ? std::trunc(std::nextafter(scale, 0.0f)) : scale);
 }
 
 }  // namespace rex::gpu

@@ -3356,12 +3356,20 @@ void SPIRVShaderTranslator::ConvertTextureFixedPoint(spv::Id conversion_bits,
       if (point_sampling_possible) {
         SPIRVBuilder::IfBuilder if_snap(has_bits(kTextureConversionSnapBit),
                                         spv::SelectionControlDontFlattenMask, *builder_);
+        spv::Id snap_fields = builder_->CreateBinBuiltinCall(
+            type_uint4, ext_inst_glsl_std_450_, GLSLstd450UMax, fields,
+            builder_->smearScalar(
+                spv::NoPrecision,
+                builder_->CreateBinBuiltinCall(
+                    type_uint, ext_inst_glsl_std_450_, GLSLstd450UMin, min_field,
+                    builder_->makeUintConstant(kTextureConversionFilteredMinField)),
+                type_uint4));
         spv::Id steps = builder_->CreateBinBuiltinCall(
             type_float4, ext_inst_glsl_std_450_, GLSLstd450FMax,
             builder_->CreateNoContractionBinOp(
                 spv::OpFSub, type_float4,
                 bitcast_float(builder_->createBinOp(spv::OpIAdd, type_uint4, const_uint4_bits_1,
-                                                    shift_left(fraction_fields, 23))),
+                                                    shift_left(snap_fields, 23))),
                 const_float4_1),
             const_float4_1);
         snapped =
@@ -3388,11 +3396,19 @@ void SPIRVShaderTranslator::ConvertTextureFixedPoint(spv::Id conversion_bits,
     spv::Id integer;
     {
       // As ConvertTextureInteger.
-      spv::Id scale = builder_->CreateNoContractionBinOp(
-          spv::OpFSub, type_float4,
-          bitcast_float(builder_->createBinOp(spv::OpIAdd, type_uint4, const_uint4_bits_1,
-                                              shift_left(fields, 23))),
-          const_float4_1);
+      spv::Id is_wide = builder_->createBinOp(spv::OpUGreaterThanEqual, type_bool4, fields,
+                                              smear_uint(kTextureConversionWideField));
+      spv::Id scale = bitcast_float(builder_->createBinOp(
+          spv::OpIAdd, type_uint4, const_uint4_bits_1, shift_left(fields, 23)));
+      // The float below, for the highest integer.
+      spv::Id wide_max = builder_->CreateUnaryBuiltinCall(
+          type_float4, ext_inst_glsl_std_450_, GLSLstd450Trunc,
+          bitcast_float(builder_->createBinOp(
+              spv::OpISub, type_uint4, builder_->createUnaryOp(spv::OpBitcast, type_uint4, scale),
+              smear_uint(1))));
+      scale = builder_->createTriOp(
+          spv::OpSelect, type_float4, is_wide, scale,
+          builder_->CreateNoContractionBinOp(spv::OpFSub, type_float4, scale, const_float4_1));
       spv::Id const_float4_half = smear_float(0.5f);
       spv::Id offset = builder_->CreateNoContractionBinOp(
           spv::OpFSub, type_float4,
@@ -3409,8 +3425,16 @@ void SPIRVShaderTranslator::ConvertTextureFixedPoint(spv::Id conversion_bits,
         integer = builder_->createTriOp(
             spv::OpSelect, type_float4,
             builder_->smearScalar(spv::NoPrecision, is_point_sampled, type_bool4),
-            round_even(integer), integer);
+            builder_->createTriOp(
+                spv::OpSelect, type_float4, is_wide,
+                builder_->CreateUnaryBuiltinCall(type_float4, ext_inst_glsl_std_450_,
+                                                 GLSLstd450Trunc, integer),
+                round_even(integer)),
+            integer);
       }
+      integer = builder_->CreateBinBuiltinCall(
+          type_float4, ext_inst_glsl_std_450_, GLSLstd450FMin, integer,
+          builder_->createTriOp(spv::OpSelect, type_float4, is_wide, wide_max, scale));
     }
     if_fraction.MakeEndIf();
     converted = if_fraction.CreateMergePhi(fraction, integer);

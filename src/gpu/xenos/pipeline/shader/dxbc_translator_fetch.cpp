@@ -2068,16 +2068,18 @@ void DXBCShaderTranslator::ConvertTextureFixedPoint(u32 tfetch_index, bool point
   if_any_bits(kTextureConversionFractionBit);
   {
     // As ConvertTextureFraction.
-    a_.OpUShR(dxbc::Dest::R(scale_temp, 0b0001), packed,
-              dxbc::Src::LU(kTextureConversionMinFieldShift));
-    if (!point_sampling_possible) {
-      a_.OpUMax(dxbc::Dest::R(scale_temp, 0b0001), dxbc::Src::R(scale_temp, dxbc::Src::kXXXX),
-                dxbc::Src::LU(kTextureConversionFilteredMinField));
-    }
-    a_.OpUMax(field_dest, field_src, dxbc::Src::R(scale_temp, dxbc::Src::kXXXX));
+    const auto load_min_field = [&]() {
+      a_.OpUShR(dxbc::Dest::R(scale_temp, 0b0001), packed,
+                dxbc::Src::LU(kTextureConversionMinFieldShift));
+    };
+    const dxbc::Src min_field_src(dxbc::Src::R(scale_temp, dxbc::Src::kXXXX));
     if (point_sampling_possible) {
       if_any_bits(kTextureConversionSnapBit);
-      a_.OpIShL(scale_dest, field_src, dxbc::Src::LU(23));
+      load_min_field();
+      a_.OpUMin(dxbc::Dest::R(scale_temp, 0b0001), min_field_src,
+                dxbc::Src::LU(kTextureConversionFilteredMinField));
+      a_.OpUMax(scale_dest, field_src, min_field_src);
+      a_.OpIShL(scale_dest, scale_src, dxbc::Src::LU(23));
       a_.OpIAdd(scale_dest, scale_src, bits_1);
       a_.OpAdd(scale_dest, scale_src, dxbc::Src::LF(-1.0f));
       a_.OpMax(scale_dest, scale_src, dxbc::Src::LF(1.0f));
@@ -2086,6 +2088,12 @@ void DXBCShaderTranslator::ConvertTextureFixedPoint(u32 tfetch_index, bool point
       a_.OpDiv(result_dest, result_src, scale_src);
       a_.OpEndIf();
     }
+    load_min_field();
+    if (!point_sampling_possible) {
+      a_.OpUMax(dxbc::Dest::R(scale_temp, 0b0001), min_field_src,
+                dxbc::Src::LU(kTextureConversionFilteredMinField));
+    }
+    a_.OpUMax(field_dest, field_src, min_field_src);
     a_.OpIShL(field_dest, field_src, dxbc::Src::LU(24));
     a_.OpIAdd(scale_dest, field_src, bits_1);
     a_.OpMul(result_dest, result_src, scale_src);
@@ -2097,20 +2105,38 @@ void DXBCShaderTranslator::ConvertTextureFixedPoint(u32 tfetch_index, bool point
   a_.OpElse();
   {
     // As ConvertTextureInteger.
+    const u32 wide_temp = PushSystemTemp();
+    dxbc::Dest wide_dest(dxbc::Dest::R(wide_temp, result_components));
+    dxbc::Src wide_src(dxbc::Src::R(wide_temp));
+    const u32 offset_temp = PushSystemTemp();
+    dxbc::Dest offset_dest(dxbc::Dest::R(offset_temp, result_components));
+    dxbc::Src offset_src(dxbc::Src::R(offset_temp));
+    a_.OpUGE(wide_dest, field_src, dxbc::Src::LU(kTextureConversionWideField));
     a_.OpIShL(scale_dest, field_src, dxbc::Src::LU(23));
     a_.OpIAdd(scale_dest, scale_src, bits_1);
-    a_.OpAdd(scale_dest, scale_src, dxbc::Src::LF(-1.0f));
-    a_.OpMin(field_dest, scale_src, dxbc::Src::LF(0.5f));
-    a_.OpAdd(field_dest, field_src, dxbc::Src::LF(-0.5f));
+    a_.OpAdd(offset_dest, scale_src, dxbc::Src::LF(-1.0f));
+    a_.OpMovC(scale_dest, wide_src, scale_src, offset_src);
+    a_.OpMin(offset_dest, scale_src, dxbc::Src::LF(0.5f));
+    a_.OpAdd(offset_dest, offset_src, dxbc::Src::LF(-0.5f));
     a_.OpMax(scale_dest, scale_src, dxbc::Src::LF(0.5f));
     a_.OpMul(result_dest, result_src, scale_src);
-    a_.OpAdd(result_dest, result_src, field_src);
+    a_.OpAdd(result_dest, result_src, offset_src);
     if (point_sampling_possible) {
       // A single texel is an integer, which hosts may not decode exactly.
-      if_any_bits(kTextureConversionPointSampledBit);
+      a_.OpAnd(dxbc::Dest::R(offset_temp, 0b0001), packed,
+               dxbc::Src::LU(kTextureConversionPointSampledBit));
+      a_.OpIf(true, dxbc::Src::R(offset_temp, dxbc::Src::kXXXX));
+      a_.OpRoundZ(offset_dest, result_src);
       a_.OpRoundNE(result_dest, result_src);
+      a_.OpMovC(result_dest, wide_src, offset_src, result_src);
       a_.OpEndIf();
     }
+    // The float below, for the highest integer.
+    a_.OpIAdd(offset_dest, scale_src, dxbc::Src::LI(-1));
+    a_.OpRoundZ(offset_dest, offset_src);
+    a_.OpMovC(scale_dest, wide_src, offset_src, scale_src);
+    a_.OpMin(result_dest, result_src, scale_src);
+    PopSystemTemp(2);
   }
   a_.OpEndIf();
   a_.OpEndIf();

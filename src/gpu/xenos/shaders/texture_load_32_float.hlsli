@@ -17,7 +17,7 @@ bool XeComponentsAreSigned() { return (xe_texture_load_conversion & 4u) != 0u; }
 // 3 floats, which only linear textures can have.
 bool XeIsFloat3() { return (xe_texture_load_conversion & 8u) != 0u; }
 bool XeComponentsAreFloat() { return (xe_texture_load_conversion & 16u) != 0u; }
-// The depth of 24_8.
+// The depth of 24_8, in the highest bits.
 bool XeComponentsAre24Bits() { return (xe_texture_load_conversion & 32u) != 0u; }
 
 // 10 of each 16 bits are converted in texels of 64 bits.
@@ -27,24 +27,41 @@ uint XeGamma32ToLinear(uint value) {
                                   : XeGammaBytesToLinear(value, 15u);
 }
 
+// The highest 3 bytes are converted.
+float XeGamma32ToFraction(uint value) {
+  uint linear_bytes = XeComponentsLog2() == 1u ? XeGamma32ToLinear(value)
+                                               : XeGammaBytesToLinear(value, 14u);
+  uint high_bits = (linear_bytes >> 31u) + ((linear_bytes >> 23u) & 1u) +
+                   ((linear_bytes >> 15u) & 1u);
+  uint fraction = (linear_bytes >> 24u) * 257u + ((linear_bytes >> 16u) & 0xFFu) +
+                  ((high_bits + 1u) >> 1u);
+  return float(min(fraction, 65536u)) / 65536.0;
+}
+
 uint XeComponentToFloat(uint value, uint component) {
   bool is_gamma = XeTextureLoadIsGamma(component);
   if (XeComponentsAreFloat()) {
     return is_gamma ? XeGamma32ToLinear(value) : value;
   }
+  if (is_gamma) {
+    return asuint(XeGamma32ToFraction(value));
+  }
+  uint integer_bits = 32u;
   if (XeComponentsAre24Bits()) {
-    value >>= 8u;
-    if (XeComponentsAreSigned()) {
-      return asuint(max(float(int(value << 8u) >> 8) / 8388607.0, -1.0));
-    }
-    return is_gamma ? asuint(float(XeGammaBytesToLinear(value, 7u)) / (255.0 * 65536.0))
-                    : asuint(float(value) / 16777215.0);
+    value &= 0xFFFFFF00u;
+    integer_bits = 24u;
   }
-  if (XeComponentsAreSigned()) {
-    return asuint(max(float(int(value)) * (1.0 / 2147483647.0), -1.0));
-  }
-  return is_gamma ? asuint(float(XeGamma32ToLinear(value)) / (255.0 * 16777216.0))
-                  : asuint(float(value) * (1.0 / 4294967295.0));
+  // Divided by 2^n - 1, rounded to 32 bits, or 31 if signed, and truncated to those of a float.
+  bool is_signed = XeComponentsAreSigned();
+  bool is_negative = is_signed && (value >> 31u) != 0u;
+  uint magnitude = is_negative ? 0u - value : value;
+  uint rounded =
+      magnitude + (((magnitude >> (integer_bits - (is_signed ? 2u : 1u))) + 1u) >> 1u);
+  bool is_one = is_signed ? rounded >= 0x80000000u : rounded < magnitude;
+  float result = float(rounded & ~(rounded >> 24u)) *
+                 (is_signed ? 1.0 / 2147483648.0 : 1.0 / 4294967296.0);
+  result = is_one ? 1.0 : result;
+  return asuint(is_negative ? -result : result);
 }
 
 XE_TEXTURE_LOAD_MAIN {

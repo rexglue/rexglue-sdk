@@ -42,6 +42,7 @@ namespace shaders {
 #include "../shaders/bytecode/d3d12_5_1/texture_load_128bpb_scaled_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_1bpp_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_32_float_cs.h"
+#include "../shaders/bytecode/d3d12_5_1/texture_load_32_float_scaled_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_packed_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_packed_scaled_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_32bpb_cs.h"
@@ -55,8 +56,6 @@ namespace shaders {
 #include "../shaders/bytecode/d3d12_5_1/texture_load_convert_scaled_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_depth_float_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_depth_float_scaled_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_depth_unorm_cs.h"
-#include "../shaders/bytecode/d3d12_5_1/texture_load_depth_unorm_scaled_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_gbgr8_grgb8_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/texture_load_gbgr8_rgb8_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/mip_generate_3d_cs.h"
@@ -162,8 +161,6 @@ bool D3D12TextureCache::Initialize() {
       shaders::kTextureLoadBGRG8RGBG8CS, sizeof(shaders::kTextureLoadBGRG8RGBG8CS)};
   load_shader_code[kLoadShaderIndexBGRG8ToRGB8] = D3D12_SHADER_BYTECODE{
       shaders::kTextureLoadBGRG8RGB8CS, sizeof(shaders::kTextureLoadBGRG8RGB8CS)};
-  load_shader_code[kLoadShaderIndexDepthUnorm] = D3D12_SHADER_BYTECODE{
-      shaders::kTextureLoadDepthUNormCS, sizeof(shaders::kTextureLoadDepthUNormCS)};
   load_shader_code[kLoadShaderIndexDepthFloat] = D3D12_SHADER_BYTECODE{
       shaders::kTextureLoadDepthFloatCS, sizeof(shaders::kTextureLoadDepthFloatCS)};
   for (u32 i = kLoadShaderIndex32As8; i <= kLoadShaderIndex32As88; ++i) {
@@ -198,8 +195,6 @@ bool D3D12TextureCache::Initialize() {
         shaders::kTextureLoad64BPBScaledCS, sizeof(shaders::kTextureLoad64BPBScaledCS)};
     load_shader_code_scaled[kLoadShaderIndex128bpb] = D3D12_SHADER_BYTECODE{
         shaders::kTextureLoad128BPBScaledCS, sizeof(shaders::kTextureLoad128BPBScaledCS)};
-    load_shader_code_scaled[kLoadShaderIndexDepthUnorm] = D3D12_SHADER_BYTECODE{
-        shaders::kTextureLoadDepthUNormScaledCS, sizeof(shaders::kTextureLoadDepthUNormScaledCS)};
     load_shader_code_scaled[kLoadShaderIndexDepthFloat] = D3D12_SHADER_BYTECODE{
         shaders::kTextureLoadDepthFloatScaledCS, sizeof(shaders::kTextureLoadDepthFloatScaledCS)};
     for (u32 i = 0; i < kLoadShaderCount; ++i) {
@@ -210,6 +205,9 @@ bool D3D12TextureCache::Initialize() {
       } else if (IsPackedLoadShader(load_shader_index)) {
         load_shader_code_scaled[i] = D3D12_SHADER_BYTECODE{
             shaders::kTextureLoadPackedScaledCS, sizeof(shaders::kTextureLoadPackedScaledCS)};
+      } else if (Is32FloatLoadShader(load_shader_index)) {
+        load_shader_code_scaled[i] = D3D12_SHADER_BYTECODE{
+            shaders::kTextureLoad32FloatScaledCS, sizeof(shaders::kTextureLoad32FloatScaledCS)};
       }
     }
   }

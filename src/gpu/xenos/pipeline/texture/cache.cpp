@@ -123,7 +123,6 @@ const TextureCache::LoadShaderInfo TextureCache::kLoadShaderInfo[kLoadShaderCoun
     {4, 4, 4, 3},
     {4, 4, 4, 3},
     {4, 4, 4, 3},
-    {4, 4, 4, 3},
     {4, 4, 1, 0, GetLoadBitConversion(false), true},
     {4, 4, 1, 0, GetLoadBitConversion(true), true},
     // texture_load_convert.
@@ -1304,7 +1303,7 @@ TextureCache::LoadShaderIndex TextureCache::GetLinearLoadShader(xenos::TextureFo
     case xenos::TextureFormat::k_16_16_16_16_FLOAT:
       return kLoadShaderIndexRGBA16Float;
     case xenos::TextureFormat::k_24_8:
-      return kLoadShaderIndexDepthGamma;
+      return kLoadShaderIndexDepthUnorm;
     case xenos::TextureFormat::k_32:
       return kLoadShaderIndexR32UNormToFloat;
     case xenos::TextureFormat::k_32_32:
