@@ -3708,6 +3708,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
 
   PrimitiveProcessor::ProcessingResult primitive_processing_result;
   u32 interpolators_flat = 0;
+  u32 texture_fetch_variant = 0;
   SPIRVShaderTranslator::Modification vertex_shader_modification;
   SPIRVShaderTranslator::Modification pixel_shader_modification;
   VulkanShader::VulkanTranslation* vertex_shader_translation;
@@ -3776,11 +3777,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     vertex_shader_modification = pipeline_cache_->GetCurrentVertexShaderModification(
         *vertex_shader, primitive_processing_result.host_vertex_shader_type, interpolator_mask,
         ps_param_gen_pos != UINT32_MAX, interpolators_flat != 0);
-    pixel_shader_modification = pixel_shader
-                                    ? pipeline_cache_->GetCurrentPixelShaderModification(
-                                          *pixel_shader, interpolator_mask, ps_param_gen_pos,
-                                          normalized_depth_control, interpolators_flat != 0)
-                                    : SPIRVShaderTranslator::Modification(0);
+    texture_fetch_variant =
+        pixel_shader ? texture_cache_->GetCurrentTextureFetchVariant(*pixel_shader) : 0;
+    pixel_shader_modification =
+        pixel_shader ? pipeline_cache_->GetCurrentPixelShaderModification(
+                           *pixel_shader, interpolator_mask, ps_param_gen_pos,
+                           normalized_depth_control, interpolators_flat != 0, texture_fetch_variant)
+                     : SPIRVShaderTranslator::Modification(0);
 
     // Translate the shaders now to obtain the sampler bindings.
     vertex_shader_translation = static_cast<VulkanShader::VulkanTranslation*>(
@@ -3900,7 +3903,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     SPIRVShaderTranslator::Modification updated_pixel_shader_modification =
         pipeline_cache_->GetCurrentPixelShaderModification(
             *pixel_shader, interpolator_mask, ps_param_gen_pos, normalized_depth_control,
-            interpolators_flat != 0);
+            interpolators_flat != 0, texture_fetch_variant);
     if (updated_pixel_shader_modification.value != pixel_shader_modification.value) {
       pixel_shader_modification = updated_pixel_shader_modification;
       pixel_shader_translation = static_cast<VulkanShader::VulkanTranslation*>(

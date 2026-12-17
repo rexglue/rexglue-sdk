@@ -1506,7 +1506,11 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
 
         spv::Id swizzled_signs[4] = {};
         spv::Id result_is_signed[4] = {};
-        spv::Id is_all_signed = spv::NoResult;
+        const u32 fetch_variant = GetFetchVariant();
+        const bool is_never_signed =
+            fetch_variant && !(fetch_variant & kTextureFetchPlainSignedBit);
+        spv::Id is_all_signed = is_never_signed ? builder_->makeBoolConstant(false) : spv::NoResult;
+        // None if no component can be signed.
         spv::Id is_any_signed = spv::NoResult;
         spv::Id const_uint_2 = builder_->makeUintConstant(2);
         spv::Id const_uint_sign_signed =
@@ -1521,6 +1525,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                 builder_->makeUintConstant(swizzled_signs_word_offset + 2 * result_component_index),
                 const_uint_2);
             swizzled_signs[result_component_index] = result_component_sign;
+            if (is_never_signed) {
+              result_is_signed[result_component_index] = is_all_signed;
+              continue;
+            }
             spv::Id is_component_signed = builder_->createBinOp(
                 spv::OpIEqual, type_bool, result_component_sign, const_uint_sign_signed);
             result_is_signed[result_component_index] = is_component_signed;
@@ -1985,7 +1993,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                        : normalized;
           }
         }
-        {
+        if (!fetch_variant || instr.dimension == xenos::FetchOpDimension::kCube) {
           // The samplers of the axes with halfway clamp modes and kMirrorClampToBorder clamp to the
           // border.
           const bool is_cube = instr.dimension == xenos::FetchOpDimension::kCube;
@@ -2020,6 +2028,9 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               coordinates[i] = builder_->CreateTriBuiltinCall(type_float, ext_inst_glsl_std_450_,
                                                               GLSLstd450NClamp, coordinates[i],
                                                               const_float_0, const_float_1);
+            }
+            if (fetch_variant) {
+              continue;
             }
             // kMirrorClampToHalfway and kMirrorClampToBorder. Nothing before the center of the
             // first texel, where the filter would take the border.
@@ -2771,99 +2782,6 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           }
         }
 
-        {
-          u32 result_remaining_components = used_result_nonzero_components;
-          u32 result_component_index;
-          while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {
-            result_remaining_components &= ~(UINT32_C(1) << result_component_index);
-            spv::Id sample_result_component_unsigned =
-                features_.image_view_format_swizzle
-                    ? builder_->createCompositeExtract(sample_result_unsigned, type_float,
-                                                       result_component_index)
-                    : result[result_component_index];
-            spv::Block& block_sign_head = *builder_->getBuildPoint();
-            spv::Block* block_sign_signed =
-                features_.image_view_format_swizzle ? &builder_->makeNewBlock() : nullptr;
-            spv::Block& block_sign_unsigned_biased = builder_->makeNewBlock();
-            spv::Block& block_sign_gamma_start = builder_->makeNewBlock();
-            spv::Block& block_sign_merge = builder_->makeNewBlock();
-            builder_->createSelectionMerge(&block_sign_merge, spv::SelectionControlDontFlattenMask);
-            {
-              std::unique_ptr<spv::Instruction> sign_switch_op =
-                  std::make_unique<spv::Instruction>(spv::OpSwitch);
-              sign_switch_op->addIdOperand(swizzled_signs[result_component_index]);
-              sign_switch_op->addIdOperand(block_sign_merge.getId());
-              if (block_sign_signed) {
-                sign_switch_op->addImmediateOperand(
-                    std::to_underlying(xenos::TextureSign::kSigned));
-                sign_switch_op->addIdOperand(block_sign_signed->getId());
-              }
-              sign_switch_op->addImmediateOperand(
-                  std::to_underlying(xenos::TextureSign::kUnsignedBiased));
-              sign_switch_op->addIdOperand(block_sign_unsigned_biased.getId());
-              sign_switch_op->addImmediateOperand(std::to_underlying(xenos::TextureSign::kGamma));
-              sign_switch_op->addIdOperand(block_sign_gamma_start.getId());
-              builder_->getBuildPoint()->addInstruction(std::move(sign_switch_op));
-            }
-            if (block_sign_signed) {
-              block_sign_signed->addPredecessor(&block_sign_head);
-            }
-            block_sign_unsigned_biased.addPredecessor(&block_sign_head);
-            block_sign_gamma_start.addPredecessor(&block_sign_head);
-            block_sign_merge.addPredecessor(&block_sign_head);
-            spv::Id sample_result_component_signed = sample_result_component_unsigned;
-            if (block_sign_signed) {
-              builder_->setBuildPoint(block_sign_signed);
-              sample_result_component_signed = builder_->createCompositeExtract(
-                  sample_result_signed, type_float, result_component_index);
-              builder_->createBranch(&block_sign_merge);
-            }
-            builder_->setBuildPoint(&block_sign_unsigned_biased);
-            spv::Id sample_result_component_unsigned_biased = DecodeTextureUnsignedBiased(
-                sample_result_component_unsigned, conversion_bits, result_component_index);
-            builder_->createBranch(&block_sign_merge);
-            builder_->setBuildPoint(&block_sign_gamma_start);
-            spv::Id sample_result_component_gamma =
-                ConvertTextureGamma(sample_result_component_unsigned, is_point_sampled);
-            builder_->createBranch(&block_sign_merge);
-            builder_->setBuildPoint(&block_sign_merge);
-            {
-              std::unique_ptr<spv::Instruction> sign_phi_op = std::make_unique<spv::Instruction>(
-                  builder_->getUniqueId(), type_float, spv::OpPhi);
-              if (block_sign_signed) {
-                sign_phi_op->addIdOperand(sample_result_component_signed);
-                sign_phi_op->addIdOperand(block_sign_signed->getId());
-              }
-              sign_phi_op->addIdOperand(sample_result_component_unsigned_biased);
-              sign_phi_op->addIdOperand(block_sign_unsigned_biased.getId());
-              sign_phi_op->addIdOperand(sample_result_component_gamma);
-              sign_phi_op->addIdOperand(block_sign_gamma_start.getId());
-              sign_phi_op->addIdOperand(sample_result_component_unsigned);
-              sign_phi_op->addIdOperand(block_sign_head.getId());
-              result[result_component_index] = sign_phi_op->getResultId();
-              builder_->getBuildPoint()->addInstruction(std::move(sign_phi_op));
-            }
-          }
-        }
-
-        ConvertTextureFixedPoint(conversion_bits, is_point_sampled,
-                                 instr.IsPointSamplingPossible(use_computed_lod),
-                                 used_result_nonzero_components, result);
-
-        spv::Id exponent_bias =
-            builder_->createTriOp(spv::OpBitFieldSExtract, type_int, fetch_constant_word_3_signed,
-                                  builder_->makeUintConstant(13), builder_->makeUintConstant(6));
-        // The swizzle's constant 1 isn't biased.
-        auto unless_constant = [&](u32 component, spv::Id biased) {
-          spv::Id swizzle_is_constant = builder_->createBinOp(
-              spv::OpINotEqual, type_bool,
-              builder_->createBinOp(
-                  spv::OpBitwiseAnd, type_int, fetch_constant_word_3_signed,
-                  builder_->makeIntConstant(INT32_C(1) << (1 + 3 * component + 2))),
-              const_int_0_);
-          return builder_->createTriOp(spv::OpSelect, type_float, swizzle_is_constant,
-                                       result[component], biased);
-        };
         auto for_each_component = [&](auto&& bias) {
           u32 components = used_result_nonzero_components;
           u32 component;
@@ -2872,41 +2790,186 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             bias(component);
           }
         };
-        std::array<spv::Id, 4> result_added = {}, result_multiplied = {};
-        // Uniform, so branching.
-        SPIRVBuilder::IfBuilder if_add_exponent(
-            builder_->createBinOp(
-                spv::OpIEqual, type_bool,
+        if (fetch_variant) {
+          // Selected, as a branch per fetch would wait for its sample.
+          spv::Id is_rounded = builder_->createBinOp(
+              spv::OpINotEqual, type_bool,
+              builder_->createBinOp(spv::OpBitwiseAnd, type_uint, conversion_bits,
+                                    builder_->makeUintConstant(kTextureConversionFractionBit)),
+              const_uint_0_);
+          for_each_component([&](u32 component) {
+            spv::Id value = features_.image_view_format_swizzle
+                                ? builder_->createCompositeExtract(sample_result_unsigned,
+                                                                   type_float, component)
+                                : result[component];
+            if (features_.image_view_format_swizzle && !is_never_signed) {
+              value = builder_->createTriOp(
+                  spv::OpSelect, type_float, result_is_signed[component],
+                  builder_->createCompositeExtract(sample_result_signed, type_float, component),
+                  value);
+            }
+            if (fetch_variant & kTextureFetchPlainGammaBit) {
+              value = builder_->createTriOp(
+                  spv::OpSelect, type_float,
+                  builder_->createBinOp(
+                      spv::OpIEqual, type_bool, swizzled_signs[component],
+                      builder_->makeUintConstant(std::to_underlying(xenos::TextureSign::kGamma))),
+                  ConvertTextureGamma(value, is_point_sampled), value);
+            }
+            auto steps = [&](f32 unsigned_steps, f32 signed_steps) {
+              spv::Id constant = builder_->makeFloatConstant(unsigned_steps);
+              return is_never_signed ? constant
+                                     : builder_->createTriOp(
+                                           spv::OpSelect, type_float, result_is_signed[component],
+                                           builder_->makeFloatConstant(signed_steps), constant);
+            };
+            spv::Id rounded = builder_->CreateNoContractionBinOp(
+                spv::OpFMul, type_float,
+                builder_->CreateUnaryBuiltinCall(
+                    type_float, ext_inst_glsl_std_450_, GLSLstd450RoundEven,
+                    builder_->CreateNoContractionBinOp(
+                        spv::OpFMul, type_float, value,
+                        steps(kTexturePlainSteps, kTexturePlainSignedSteps))),
+                steps(1.0f / kTexturePlainSteps, 1.0f / kTexturePlainSignedSteps));
+            if (!is_never_signed) {
+              rounded =
+                  builder_->CreateBinBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450FMax,
+                                                 rounded, builder_->makeFloatConstant(-1.0f));
+            }
+            result[component] =
+                builder_->createTriOp(spv::OpSelect, type_float, is_rounded, rounded, value);
+          });
+        } else {
+          {
+            u32 result_remaining_components = used_result_nonzero_components;
+            u32 result_component_index;
+            while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {
+              result_remaining_components &= ~(UINT32_C(1) << result_component_index);
+              spv::Id sample_result_component_unsigned =
+                  features_.image_view_format_swizzle
+                      ? builder_->createCompositeExtract(sample_result_unsigned, type_float,
+                                                         result_component_index)
+                      : result[result_component_index];
+              spv::Block& block_sign_head = *builder_->getBuildPoint();
+              spv::Block* block_sign_signed =
+                  features_.image_view_format_swizzle ? &builder_->makeNewBlock() : nullptr;
+              spv::Block& block_sign_unsigned_biased = builder_->makeNewBlock();
+              spv::Block& block_sign_gamma_start = builder_->makeNewBlock();
+              spv::Block& block_sign_merge = builder_->makeNewBlock();
+              builder_->createSelectionMerge(&block_sign_merge,
+                                             spv::SelectionControlDontFlattenMask);
+              {
+                std::unique_ptr<spv::Instruction> sign_switch_op =
+                    std::make_unique<spv::Instruction>(spv::OpSwitch);
+                sign_switch_op->addIdOperand(swizzled_signs[result_component_index]);
+                sign_switch_op->addIdOperand(block_sign_merge.getId());
+                if (block_sign_signed) {
+                  sign_switch_op->addImmediateOperand(
+                      std::to_underlying(xenos::TextureSign::kSigned));
+                  sign_switch_op->addIdOperand(block_sign_signed->getId());
+                }
+                sign_switch_op->addImmediateOperand(
+                    std::to_underlying(xenos::TextureSign::kUnsignedBiased));
+                sign_switch_op->addIdOperand(block_sign_unsigned_biased.getId());
+                sign_switch_op->addImmediateOperand(std::to_underlying(xenos::TextureSign::kGamma));
+                sign_switch_op->addIdOperand(block_sign_gamma_start.getId());
+                builder_->getBuildPoint()->addInstruction(std::move(sign_switch_op));
+              }
+              if (block_sign_signed) {
+                block_sign_signed->addPredecessor(&block_sign_head);
+              }
+              block_sign_unsigned_biased.addPredecessor(&block_sign_head);
+              block_sign_gamma_start.addPredecessor(&block_sign_head);
+              block_sign_merge.addPredecessor(&block_sign_head);
+              spv::Id sample_result_component_signed = sample_result_component_unsigned;
+              if (block_sign_signed) {
+                builder_->setBuildPoint(block_sign_signed);
+                sample_result_component_signed = builder_->createCompositeExtract(
+                    sample_result_signed, type_float, result_component_index);
+                builder_->createBranch(&block_sign_merge);
+              }
+              builder_->setBuildPoint(&block_sign_unsigned_biased);
+              spv::Id sample_result_component_unsigned_biased = DecodeTextureUnsignedBiased(
+                  sample_result_component_unsigned, conversion_bits, result_component_index);
+              builder_->createBranch(&block_sign_merge);
+              builder_->setBuildPoint(&block_sign_gamma_start);
+              spv::Id sample_result_component_gamma =
+                  ConvertTextureGamma(sample_result_component_unsigned, is_point_sampled);
+              builder_->createBranch(&block_sign_merge);
+              builder_->setBuildPoint(&block_sign_merge);
+              {
+                std::unique_ptr<spv::Instruction> sign_phi_op = std::make_unique<spv::Instruction>(
+                    builder_->getUniqueId(), type_float, spv::OpPhi);
+                if (block_sign_signed) {
+                  sign_phi_op->addIdOperand(sample_result_component_signed);
+                  sign_phi_op->addIdOperand(block_sign_signed->getId());
+                }
+                sign_phi_op->addIdOperand(sample_result_component_unsigned_biased);
+                sign_phi_op->addIdOperand(block_sign_unsigned_biased.getId());
+                sign_phi_op->addIdOperand(sample_result_component_gamma);
+                sign_phi_op->addIdOperand(block_sign_gamma_start.getId());
+                sign_phi_op->addIdOperand(sample_result_component_unsigned);
+                sign_phi_op->addIdOperand(block_sign_head.getId());
+                result[result_component_index] = sign_phi_op->getResultId();
+                builder_->getBuildPoint()->addInstruction(std::move(sign_phi_op));
+              }
+            }
+          }
+
+          ConvertTextureFixedPoint(conversion_bits, is_point_sampled,
+                                   instr.IsPointSamplingPossible(use_computed_lod),
+                                   used_result_nonzero_components, result);
+
+          spv::Id exponent_bias =
+              builder_->createTriOp(spv::OpBitFieldSExtract, type_int, fetch_constant_word_3_signed,
+                                    builder_->makeUintConstant(13), builder_->makeUintConstant(6));
+          // The swizzle's constant 1 isn't biased.
+          auto unless_constant = [&](u32 component, spv::Id biased) {
+            spv::Id swizzle_is_constant = builder_->createBinOp(
+                spv::OpINotEqual, type_bool,
                 builder_->createBinOp(
-                    spv::OpBitwiseAnd, type_uint, conversion_bits,
-                    builder_->makeUintConstant(kTextureConversionAddExponentMask)),
-                builder_->makeUintConstant(kTextureConversionAddExponentBit)),
-            spv::SelectionControlDontFlattenMask, *builder_);
-        {
-          ALUCodeEmitter emitter(*this);
-          spv::Id exponent_bias_bits =
-              builder_->createUnaryOp(spv::OpBitcast, type_uint, exponent_bias);
+                    spv::OpBitwiseAnd, type_int, fetch_constant_word_3_signed,
+                    builder_->makeIntConstant(INT32_C(1) << (1 + 3 * component + 2))),
+                const_int_0_);
+            return builder_->createTriOp(spv::OpSelect, type_float, swizzle_is_constant,
+                                         result[component], biased);
+          };
+          std::array<spv::Id, 4> result_added = {}, result_multiplied = {};
+          // Uniform, so branching.
+          SPIRVBuilder::IfBuilder if_add_exponent(
+              builder_->createBinOp(
+                  spv::OpIEqual, type_bool,
+                  builder_->createBinOp(
+                      spv::OpBitwiseAnd, type_uint, conversion_bits,
+                      builder_->makeUintConstant(kTextureConversionAddExponentMask)),
+                  builder_->makeUintConstant(kTextureConversionAddExponentBit)),
+              spv::SelectionControlDontFlattenMask, *builder_);
+          {
+            ALUCodeEmitter emitter(*this);
+            spv::Id exponent_bias_bits =
+                builder_->createUnaryOp(spv::OpBitcast, type_uint, exponent_bias);
+            for_each_component([&](u32 component) {
+              result_added[component] = unless_constant(
+                  component, emitter.FromBits(fetch::EmitTextureExponentBias(
+                                 emitter, emitter.Bits(result[component]), exponent_bias_bits)));
+            });
+          }
+          if_add_exponent.MakeBeginElse();
+          {
+            spv::Id exponent_bias_factor = builder_->CreateBinBuiltinCall(
+                type_float, ext_inst_glsl_std_450_, GLSLstd450Ldexp, const_float_1, exponent_bias);
+            for_each_component([&](u32 component) {
+              result_multiplied[component] = unless_constant(
+                  component, builder_->CreateNoContractionBinOp(
+                                 spv::OpFMul, type_float, result[component], exponent_bias_factor));
+            });
+          }
+          if_add_exponent.MakeEndIf();
           for_each_component([&](u32 component) {
-            result_added[component] = unless_constant(
-                component, emitter.FromBits(fetch::EmitTextureExponentBias(
-                               emitter, emitter.Bits(result[component]), exponent_bias_bits)));
+            result[component] = if_add_exponent.CreateMergePhi(result_added[component],
+                                                               result_multiplied[component]);
           });
         }
-        if_add_exponent.MakeBeginElse();
-        {
-          spv::Id exponent_bias_factor = builder_->CreateBinBuiltinCall(
-              type_float, ext_inst_glsl_std_450_, GLSLstd450Ldexp, const_float_1, exponent_bias);
-          for_each_component([&](u32 component) {
-            result_multiplied[component] = unless_constant(
-                component, builder_->CreateNoContractionBinOp(
-                               spv::OpFMul, type_float, result[component], exponent_bias_factor));
-          });
-        }
-        if_add_exponent.MakeEndIf();
-        for_each_component([&](u32 component) {
-          result[component] =
-              if_add_exponent.CreateMergePhi(result_added[component], result_multiplied[component]);
-        });
       }
     }
   }
@@ -3038,20 +3101,23 @@ void SPIRVShaderTranslator::SampleTexture(spv::Builder::TextureParameters& textu
                                           spv::Id sampler, spv::Id is_any_unsigned,
                                           spv::Id is_any_signed, spv::Id& result_unsigned_out,
                                           spv::Id& result_signed_out) {
+  auto sample = [&](spv::Id image) {
+    // OpSampledImage must be in the same block as its use.
+    texture_parameters.sampler = builder_->createBinOp(
+        spv::OpSampledImage, builder_->makeSampledImageType(builder_->getTypeId(image)), image,
+        sampler);
+    return builder_->createTextureCall(spv::NoPrecision, type_float4, false, false, false, false,
+                                       false, texture_parameters, image_operands_mask);
+  };
+  if (is_any_signed == spv::NoResult) {
+    result_unsigned_out = sample(image_unsigned);
+    result_signed_out = const_float4_0;
+    return;
+  }
   for (u32 i = 0; i < 2; ++i) {
     SPIRVBuilder::IfBuilder sign_if(i ? is_any_signed : is_any_unsigned,
                                     spv::SelectionControlDontFlattenMask, *builder_);
-    spv::Id sign_result;
-    {
-      spv::Id image = i ? image_signed : image_unsigned;
-      // OpSampledImage must be in the same block as its use.
-      texture_parameters.sampler = builder_->createBinOp(
-          spv::OpSampledImage, builder_->makeSampledImageType(builder_->getTypeId(image)), image,
-          sampler);
-      sign_result =
-          builder_->createTextureCall(spv::NoPrecision, type_float4, false, false, false, false,
-                                      false, texture_parameters, image_operands_mask);
-    }
+    spv::Id sign_result = sample(i ? image_signed : image_unsigned);
     sign_if.MakeEndIf();
     (i ? result_signed_out : result_unsigned_out) =
         sign_if.CreateMergePhi(sign_result, const_float4_0);

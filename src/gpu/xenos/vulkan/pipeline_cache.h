@@ -133,7 +133,8 @@ class VulkanPipelineCache {
       u32 interpolator_mask, bool ps_param_gen_used, bool flat_interpolator_copies) const;
   SPIRVShaderTranslator::Modification GetCurrentPixelShaderModification(
       const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
-      xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool interpolators_flat) const;
+      xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool interpolators_flat,
+      u32 texture_fetch_variant) const;
 
   /**
    * With translation_deferred_out, shaders not yet translated may be left to the pipeline creation

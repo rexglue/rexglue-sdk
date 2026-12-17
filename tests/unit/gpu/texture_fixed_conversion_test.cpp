@@ -24,6 +24,7 @@
 namespace {
 
 using rex::f32;
+using rex::i32;
 using rex::u32;
 using rex::xenos::TextureFormat;
 using rex::xenos::TextureSign;
@@ -127,8 +128,13 @@ REX_TEST_CASE("The packed conversion of fractions", "[gpu][texture]") {
   // Not rounded.
   CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_2_10_10_10, true), kUnsigned) ==
         (Fields(10, 10, 10, 8) | kFraction | kSnap | kPointSampled | MinField(20)));
-  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_2_10_10_10, false), kUnsigned) ==
-        (Fields(10, 10, 10, 8) | kFraction | MinField(20)));
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_2_10_10_10, false), kUnsigned) == 0);
+  CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_2_10_10_10, false),
+                                 AllSigns(TextureSign::kSigned)) ==
+        (Fields(9, 9, 9, 1) | kFraction | MinField(20)));
+  CHECK(GetTextureConversionBits(
+            MakeFetch(TextureFormat::k_24_8, true, 0, rex::xenos::REXGPU_SWIZZLE_RRRR),
+            kUnsigned) == kPointSampled);
   // Twice the bits.
   CHECK(GetTextureConversionBits(MakeFetch(TextureFormat::k_2_10_10_10_AS_16_16_16_16, true),
                                  AllSigns(TextureSign::kSigned)) ==
@@ -329,4 +335,95 @@ REX_TEST_CASE("The integers of blocks with fractions and of wide gamma component
   CHECK_FALSE(is_point_sampled(TextureFormat::k_DXT5A, TextureSign::kSigned));
   CHECK(is_point_sampled(TextureFormat::k_8_8_8_8_AS_16_16_16_16, TextureSign::kUnsigned));
   CHECK_FALSE(is_point_sampled(TextureFormat::k_8_8_8_8_AS_16_16_16_16, TextureSign::kGamma));
+}
+
+REX_TEST_CASE("Plain texture fetches convert like the packed conversion", "[gpu][texture]") {
+  using namespace rex::gpu;
+  u32 plain_count = 0;
+  for (u32 format = 0; format < 64; ++format) {
+    for (u32 sign = 0; sign < 4; ++sign) {
+      for (const bool point_sampled : {false, true}) {
+        for (const u32 num_format : {0u, 1u}) {
+          const rex::u8 signs = AllSigns(static_cast<TextureSign>(sign));
+          const rex::xenos::TextureFetch fetch =
+              MakeFetch(static_cast<TextureFormat>(format), point_sampled, num_format);
+          const u32 bits = GetTextureConversionBits(fetch, signs);
+          const u32 variant = GetTextureFetchVariant(fetch, signs, bits);
+          if (!variant) {
+            continue;
+          }
+          CAPTURE(format, sign, point_sampled, num_format);
+          ++plain_count;
+          const bool is_signed = sign == std::to_underlying(TextureSign::kSigned);
+          CHECK(sign != std::to_underlying(TextureSign::kUnsignedBiased));
+          CHECK(((variant & kTextureFetchPlainSignedBit) != 0) == is_signed);
+          CHECK(((variant & kTextureFetchPlainGammaBit) != 0) ==
+                (sign == std::to_underlying(TextureSign::kGamma)));
+          if (!(bits & (kPointSampled - 1))) {
+            continue;
+          }
+          REQUIRE((bits & (kFraction | kSnap)) == kFraction);
+          const f32 steps = is_signed ? kTexturePlainSignedSteps : kTexturePlainSteps;
+          for (u32 i = 0; i < 4; ++i) {
+            for (i32 n = is_signed ? -1000 : 0; n <= 1000; ++n) {
+              const f32 value = static_cast<f32>(n) / 1000.0f;
+              const f32 plain = std::max(RoundTextureConversionEven(value * steps) / steps, -1.0f);
+              REQUIRE(plain == ConvertTextureFraction(value, (bits >> (6 * i)) & 63,
+                                                      bits >> kTextureConversionMinFieldShift,
+                                                      false));
+            }
+          }
+        }
+      }
+    }
+  }
+  CHECK(plain_count > 40);
+}
+
+REX_TEST_CASE("Texture fetch variants of common and uncommon textures", "[gpu][texture]") {
+  using namespace rex::gpu;
+  using rex::xenos::ClampMode;
+  const auto variant = [](const rex::xenos::TextureFetch& fetch, rex::u8 signs = kUnsigned) {
+    return GetTextureFetchVariant(fetch, signs, GetTextureConversionBits(fetch, signs));
+  };
+  constexpr u32 kPlain = kTextureFetchPlainBit;
+  for (const TextureFormat format :
+       {TextureFormat::k_8_8_8_8, TextureFormat::k_5_6_5, TextureFormat::k_DXT1,
+        TextureFormat::k_DXT4_5, TextureFormat::k_2_10_10_10, TextureFormat::k_24_8,
+        TextureFormat::k_16_16_16_16_FLOAT, TextureFormat::k_32_FLOAT}) {
+    CAPTURE(static_cast<u32>(format));
+    CHECK(variant(MakeFetch(format, false)) == kPlain);
+    CHECK(variant(MakeFetch(format, false), AllSigns(TextureSign::kUnsignedBiased)) == 0);
+  }
+  const rex::xenos::TextureFetch color = MakeFetch(TextureFormat::k_8_8_8_8, false);
+  CHECK(variant(color, AllSigns(TextureSign::kSigned)) == (kPlain | kTextureFetchPlainSignedBit));
+  CHECK(variant(color, Signs(TextureSign::kGamma, TextureSign::kGamma, TextureSign::kGamma,
+                             TextureSign::kUnsigned)) == (kPlain | kTextureFetchPlainGammaBit));
+  // Snapped, more bits, and integers.
+  CHECK(variant(MakeFetch(TextureFormat::k_5_6_5, true)) == 0);
+  CHECK(variant(MakeFetch(TextureFormat::k_16_16, false)) == 0);
+  CHECK(variant(MakeFetch(TextureFormat::k_8_8_8_8, false, 1)) == 0);
+  rex::xenos::TextureFetch biased = color;
+  biased.exp_adjust = 1;
+  CHECK(variant(biased) == 0);
+  for (u32 i = 0; i < 8; ++i) {
+    const ClampMode clamp = static_cast<ClampMode>(i);
+    const bool is_plain = i <= 3 || clamp == ClampMode::kClampToBorder;
+    CAPTURE(i);
+    rex::xenos::TextureFetch clamped = color;
+    clamped.dimension = rex::xenos::DataDimension::k2DOrStacked;
+    clamped.clamp_z = clamp;
+    CHECK(variant(clamped) == kPlain);
+    clamped.dimension = rex::xenos::DataDimension::k3D;
+    CHECK(variant(clamped) == (is_plain ? kPlain : 0));
+    clamped = color;
+    clamped.clamp_x = clamp;
+    CHECK(variant(clamped) == (is_plain ? kPlain : 0));
+    clamped = color;
+    clamped.clamp_y = clamp;
+    CHECK(variant(clamped) == (is_plain ? kPlain : 0));
+  }
+  CHECK(CombineTextureFetchVariants(kPlain, kPlain | kTextureFetchPlainSignedBit) ==
+        (kPlain | kTextureFetchPlainSignedBit));
+  CHECK(CombineTextureFetchVariants(kPlain, 0) == 0);
 }

@@ -980,7 +980,7 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
 
 DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModification(
     const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const {
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 texture_fetch_variant) const {
   REX_ASSERT(shader.GetType() == xenos::ShaderType::kPixel);
   REX_ASSERT(shader.IsUcodeAnalyzed());
   const auto& regs = register_file_;
@@ -1039,6 +1039,7 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
         draw_state::GetMinMaxSourceAlphaPremultiplyMasks(
             regs, draw_state::GetNormalizedColorMask(regs, shader.GetWritesColorTargets()),
             fixed16_remapped, fixed16_remapped, render_target_cache_.IsFixed16RemapPerChannel());
+    modification.pixel_rtv.texture_fetch_variant = texture_fetch_variant;
     modification.pixel_rtv.premultiply_color_by_source_alpha = premultiply.color;
     modification.pixel_rtv.premultiply_alpha_by_source_alpha = premultiply.alpha;
     modification.pixel_rtv.premultiply_source_alpha_fixed16_scaled = premultiply.fixed16_scaled;

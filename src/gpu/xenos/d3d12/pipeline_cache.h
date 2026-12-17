@@ -102,7 +102,7 @@ class PipelineCache {
       u32 interpolator_mask) const;
   DXBCShaderTranslator::Modification GetCurrentPixelShaderModification(
       const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
-      xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const;
+      xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 texture_fetch_variant) const;
 
   /**
    * Configures the pipeline for the current state. When draw_state::IsRasterizationDone is false,

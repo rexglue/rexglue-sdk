@@ -26,6 +26,7 @@
 #include <rex/xenos/state.h>
 #include <rex/xenos/ucode.h>
 #include "gpu/xenos/pipeline/shader/translator.h"
+#include "gpu/xenos/texture_fixed_conversion.h"
 #include <rex/math.h>
 #include <rex/string/text.h>
 #include "gpu/xenos/host/graphics_provider.h"
@@ -123,7 +124,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
      * storage version. Only ever increase it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 0x20261219;
+    static constexpr u32 kVersion = 0x20261220;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -224,7 +225,9 @@ class DXBCShaderTranslator : public ShaderTranslator {
     struct PixelShaderRTVModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
       u32 interpolators_centroid : xenos::kMaxInterpolators;
-      u32 : 4;
+      /** GetTextureFetchVariant for all textures that tfetch instructions use. */
+      u32 texture_fetch_variant : kTextureFetchVariantBits;
+      u32 : 1;
       u32 fetch_2d_as_3d : 1;
       u32 param_gen_point : 1;
       u32 dynamic_addressable_register_count : 8;
@@ -970,6 +973,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
                                                        : modification.vertex.fetch_2d_as_3d) != 0;
   }
 
+  /** From GetTextureFetchVariant, for the tfetch instructions of the translation. */
+  u32 GetFetchVariant() const {
+    return IsPixelShader() && !edram_rov_used_
+               ? GetDXBCShaderModification().pixel_rtv.texture_fetch_variant
+               : 0;
+  }
+
   /** Whether the shader may be of a draw at 1x, with resolution_scale_native_draws. */
   bool IsResolutionScaleNativeDrawPossible() const {
     return options_.resolution_scale_native_draws && IsPixelShader() && !edram_rov_used_ &&
@@ -1100,6 +1110,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void DecodeTextureUnsignedBiasedComponent(u32 tfetch_index, u32 component);
   /** Converts a component of the fetch result in place, as ConvertTextureGamma. */
   void ConvertTextureGammaComponent(u32 tfetch_index, u32 component, bool point_sampling_possible);
+  /**
+   * Converts the fetch result in place, after the sampling, for the textures of GetFetchVariant.
+   *
+   * @param signs_temp Temp with the sign of each component.
+   */
+  void ConvertPlainTextureFetch(u32 tfetch_index, u32 signs_temp, bool point_sampling_possible,
+                                u32 result_components);
   /**
    * Converts the fetch result in place, after the signs, as ConvertTextureFraction and
    * ConvertTextureInteger.

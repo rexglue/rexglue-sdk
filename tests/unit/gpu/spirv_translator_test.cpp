@@ -3602,6 +3602,64 @@ REX_TEST_CASE("Only fetches that may point sample snap narrow components and rou
 
 namespace {
 
+std::vector<u32> TranslateFetchVariant(u32 variant, bool fsi = false) {
+  rex::test::SPIRVTranslateOptions options;
+  options.fsi = fsi;
+  if (!fsi) {
+    options.edit_modification =
+        [variant](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
+          modification.pixel.texture_fetch_variant = variant;
+        };
+  }
+  return rex::test::TranslateSPIRV(BuildFixedConversionUcode(), options);
+}
+
+}  // namespace
+
+REX_TEST_CASE("Fetches of plain textures sample once and have no general conversion",
+              "[gpu][texture]") {
+  using namespace rex::gpu;
+  const auto has_constant = [](const std::vector<u32>& words, f32 value) {
+    for (size_t i = 5; i < words.size(); i += words[i] >> 16) {
+      if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpConstant &&
+          words[i + 3] == std::bit_cast<u32>(value)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const std::vector<u32> general = TranslateFetchVariant(0);
+  CHECK(CountOpcode(general, spv::OpImageSampleExplicitLod) == 2);
+  CHECK(CountOpcode(general, spv::OpSwitch) >= 4);
+  CHECK(CountGLSL(general, GLSLstd450Ldexp) >= 1);
+  for (const u32 bits : {0u, kTextureFetchPlainSignedBit, kTextureFetchPlainGammaBit,
+                         kTextureFetchPlainSignedBit | kTextureFetchPlainGammaBit}) {
+    CAPTURE(bits);
+    const std::vector<u32> plain = TranslateFetchVariant(kTextureFetchPlainBit | bits);
+    CHECK(CountOpcode(plain, spv::OpImageSampleExplicitLod) ==
+          ((bits & kTextureFetchPlainSignedBit) ? 2 : 1));
+    CHECK(CountOpcode(plain, spv::OpSwitch) + 4 == CountOpcode(general, spv::OpSwitch));
+    CHECK(CountOpcode(plain, spv::OpBranchConditional) <
+          CountOpcode(general, spv::OpBranchConditional));
+    CHECK(CountGLSL(plain, GLSLstd450Ldexp) < CountGLSL(general, GLSLstd450Ldexp));
+    // One rounding per component, with other steps if signed.
+    CHECK(CountGLSL(plain, GLSLstd450RoundEven) == 4);
+    CHECK(has_constant(plain, kTexturePlainSteps));
+    CHECK(has_constant(plain, kTexturePlainSignedSteps) ==
+          ((bits & kTextureFetchPlainSignedBit) != 0));
+    // The highest piece of the gamma curve.
+    CHECK(has_constant(plain, -255.0f) == ((bits & kTextureFetchPlainGammaBit) != 0));
+  }
+}
+
+REX_TEST_CASE("The interlock has no variants of texture fetches", "[gpu][texture]") {
+  const std::vector<u32> words = TranslateFetchVariant(0, true);
+  CHECK(CountOpcode(words, spv::OpImageSampleExplicitLod) == 2);
+  CHECK(CountGLSL(words, GLSLstd450Ldexp) >= 1);
+}
+
+namespace {
+
 /** tfetch r1, r0, tf0 exported to oC0, with the instruction's mag filter, dimension and
  * coordinates. */
 std::vector<u32> BuildDimensionUcode(rex::xenos::TextureFilter mag_filter,

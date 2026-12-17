@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
+#include <optional>
 #include <utility>
 
 #include <xxhash.h>
@@ -20,6 +21,7 @@
 #include <rex/chrono.h>
 #include <rex/platform/perf.h>
 #include "gpu/xenos/physical_memory.h"
+#include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/texture_lacking_components.h"
@@ -526,6 +528,35 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
   texture.LogAction(load_base || load_mips ? "Loaded" : "Kept unchanged");
 
   return true;
+}
+
+u32 TextureCache::GetCurrentTextureFetchVariant(const Shader& shader) {
+  std::optional<u32> shader_variant;
+  for (const Shader::TextureBinding& binding : shader.GetTextureBindings()) {
+    if (binding.fetch_instr.opcode != xenos::ucode::FetchOpcode::kTextureFetch) {
+      continue;
+    }
+    const u32 index = static_cast<u32>(binding.fetch_constant);
+    u32& variant = texture_fetch_variants_[index];
+    if (!(texture_fetch_variants_in_sync_ & (UINT32_C(1) << index))) {
+      texture_fetch_variants_in_sync_ |= UINT32_C(1) << index;
+      const xenos::TextureFetch fetch = GetRegisterFile().GetTextureFetch(index);
+      u8 swizzled_signs = xenos::SwizzleSigns(fetch);
+      const u32 conversion_bits = GetTextureConversionBits(fetch, swizzled_signs);
+      variant = GetTextureFetchVariant(fetch, swizzled_signs, conversion_bits);
+      if (variant & kTextureFetchPlainGammaBit) {
+        // Gamma components converted when loading are unsigned in the shader.
+        TextureKey key;
+        GetTextureKeyFromFetchConstant(fetch, key, &swizzled_signs);
+        if (key.is_valid) {
+          variant = GetTextureFetchVariant(fetch, swizzled_signs, conversion_bits);
+        }
+      }
+    }
+    shader_variant =
+        shader_variant ? CombineTextureFetchVariants(*shader_variant, variant) : variant;
+  }
+  return shader_variant.value_or(0);
 }
 
 void TextureCache::RequestTextures(u32 used_texture_mask) {

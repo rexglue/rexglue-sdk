@@ -90,6 +90,7 @@ struct Options {
   u32 interpolator_mask = 0;
   rex::gpu::DXBCOptions dxbc;
   bool fetch_2d_as_3d_modification = false;
+  u32 texture_fetch_variant = 0;
   u32 flat_interpolators = 0;
   /** Required with interpolators. */
   std::vector<rex::u8> vertex_shader;
@@ -106,6 +107,7 @@ std::vector<std::vector<Float4>> Draw(WARPDevice& device, const std::vector<u32>
       [&](rex::gpu::DXBCShaderTranslator::Modification& modification) {
         modification.pixel.interpolator_mask = options.interpolator_mask;
         modification.pixel.fetch_2d_as_3d = options.fetch_2d_as_3d_modification;
+        modification.pixel_rtv.texture_fetch_variant = options.texture_fetch_variant;
         if (options.param_gen) {
           modification.SetParamGenInterpolator(kParamGenRegister);
         }
@@ -1662,6 +1664,7 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu][sha
   constexpr u32 kSize = 16;
   for (TextureFilter mag_filter : {TextureFilter::kUseFetchConst, TextureFilter::kLinear}) {
     std::vector<WARPDraw> draws;
+    std::vector<u32> variants;
     std::vector<Float4> expected;
     for (Format format : kFormats) {
       for (u32 num_format : {0u, 1u}) {
@@ -1709,6 +1712,8 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu][sha
                 }
               }
               draws.push_back(draw);
+              variants.push_back(rex::gpu::GetTextureFetchVariant(
+                  guest, draw.texture_swizzled_signs, draw.texture_conversion_bits));
               expected.push_back(value);
             }
           }
@@ -1736,6 +1741,75 @@ REX_TEST_CASE("DXBC converts fixed point fetches like the CPU model", "[gpu][sha
       for (u32 component = 0; component < 4; ++component) {
         const f32 tolerance = std::max(std::abs(expected[i][component]), 1.0f) * 0x1p-22f;
         CHECK(std::abs(results[i][0][component] - expected[i][component]) <= tolerance);
+      }
+    }
+    // Every variant gives the same as the general translation for its textures.
+    for (u32 variant = rex::gpu::kTextureFetchPlainBit;
+         variant < (u32{1} << rex::gpu::kTextureFetchVariantBits); variant += 2) {
+      std::vector<WARPDraw> variant_draws;
+      std::vector<size_t> indices;
+      for (size_t i = 0; i < draws.size(); ++i) {
+        if (rex::gpu::CombineTextureFetchVariants(variant, variants[i]) == variant) {
+          variant_draws.push_back(draws[i]);
+          indices.push_back(i);
+        }
+      }
+      REQUIRE_FALSE(variant_draws.empty());
+      options.texture_fetch_variant = variant;
+      const auto variant_results = Draw(
+          device,
+          corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)}),
+          variant_draws, 1, 1, &texture, options);
+      for (size_t i = 0; i < indices.size(); ++i) {
+        const WARPDraw& draw = variant_draws[i];
+        CAPTURE(static_cast<int>(mag_filter), variant, draw.texture_conversion_bits,
+                draw.texture_swizzled_signs, draw.constants[0]);
+        CHECK(std::bit_cast<std::array<u32, 4>>(variant_results[i][0]) ==
+              std::bit_cast<std::array<u32, 4>>(results[indices[i]][0]));
+      }
+    }
+  }
+}
+
+REX_TEST_CASE("DXBC variants for plain textures address like the general translation",
+              "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  WARPTexture texture;
+  texture.width = 16;
+  texture.height = 16;
+  texture.texel = [](u32, u32 x, u32 y) {
+    return Float4{static_cast<f32>(x), static_cast<f32>(y), 0.5f, 1.0f};
+  };
+  for (const FetchOpDimension dimension : {FetchOpDimension::k2D, FetchOpDimension::kCube}) {
+    std::vector<WARPDraw> draws;
+    for (u32 clamp = 0; clamp < 8; ++clamp) {
+      for (i32 x = -40; x <= 40; ++x) {
+        WARPDraw draw;
+        draw.fetch = MakeFetch(texture.width, texture.height);
+        draw.fetch.clamp_x = draw.fetch.clamp_y = static_cast<ClampMode>(clamp);
+        if (rex::gpu::GetTextureFetchVariant(draw.fetch, 0, 0) != rex::gpu::kTextureFetchPlainBit) {
+          continue;
+        }
+        draw.constants[0] = {static_cast<f32>(x) / 19.0f, static_cast<f32>(-x) / 23.0f,
+                             static_cast<f32>(x & 1), 0.0f};
+        draws.push_back(draw);
+      }
+    }
+    REQUIRE(draws.size() == 5 * 81);
+    FetchOptions fetch;
+    fetch.dimension = dimension;
+    for (const bool coordinate_snap : {false, true}) {
+      Options options;
+      options.dxbc.texture_coordinate_snap = coordinate_snap;
+      const std::vector<u32> words =
+          corpus::AssembleExecs({LoadConstant(0, 0), Fetch(fetch), corpus::Export(kColor0, 1)});
+      const auto general = Draw(device, words, draws, 1, 1, &texture, options);
+      options.texture_fetch_variant = rex::gpu::kTextureFetchPlainBit;
+      const auto plain = Draw(device, words, draws, 1, 1, &texture, options);
+      for (size_t i = 0; i < draws.size(); ++i) {
+        CAPTURE(static_cast<int>(dimension), coordinate_snap, i, draws[i].constants[0]);
+        CHECK(std::bit_cast<std::array<u32, 4>>(plain[i][0]) ==
+              std::bit_cast<std::array<u32, 4>>(general[i][0]));
       }
     }
   }

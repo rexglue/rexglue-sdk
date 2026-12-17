@@ -1607,17 +1607,23 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       a_.OpMov(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components),
                dxbc::Src::LF(0.0f));
 
+      const u32 fetch_variant = GetFetchVariant();
+      const bool is_never_signed = fetch_variant && !(fetch_variant & kTextureFetchPlainSignedBit);
       u32 is_signed_temp = PushSystemTemp();
-      a_.OpIEq(dxbc::Dest::R(is_signed_temp, used_result_nonzero_components),
-               dxbc::Src::R(signs_temp),
-               dxbc::Src::LU(std::to_underlying(xenos::TextureSign::kSigned)));
+      if (!is_never_signed) {
+        a_.OpIEq(dxbc::Dest::R(is_signed_temp, used_result_nonzero_components),
+                 dxbc::Src::R(signs_temp),
+                 dxbc::Src::LU(std::to_underlying(xenos::TextureSign::kSigned)));
+      }
 
       u32 srv_selection_temp = bindless_resources_used_ ? PushSystemTemp() : UINT32_MAX;
       u32 result_first_component;
       rex::bit_scan_forward(used_result_nonzero_components, &result_first_component);
       dxbc::Src is_all_signed_src(dxbc::Src::R(is_signed_temp).Select(result_first_component));
       dxbc::Src is_any_signed_src(dxbc::Src::R(is_signed_temp).Select(result_first_component));
-      if (used_result_nonzero_components != (1 << result_first_component)) {
+      if (is_never_signed) {
+        is_all_signed_src = dxbc::Src::LU(0);
+      } else if (used_result_nonzero_components != (1 << result_first_component)) {
         if (srv_selection_temp == UINT32_MAX) {
           srv_selection_temp = PushSystemTemp();
         }
@@ -1647,7 +1653,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       if (coordinate_snap) {
         SnapTextureCoordinates(instr, coord_and_sampler_temp, size_and_is_3d_temp);
       }
-      ClampTextureCoordinatesToBorder(instr, coord_and_sampler_temp, size_and_is_3d_temp);
+      if (!fetch_variant || instr.dimension == xenos::FetchOpDimension::kCube) {
+        ClampTextureCoordinatesToBorder(instr, coord_and_sampler_temp, size_and_is_3d_temp);
+      }
 
       // Whether the depth filter of a 3D or stacked fetch is linear in X, the LOD choosing it in Y,
       // and for a stacked texture, the weight of the second layer in Z and the layer in W.
@@ -1794,7 +1802,9 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
             AddressTextureLayer(tfetch_index, volume_temp, size_and_is_3d_temp,
                                 coord_and_sampler_temp);
           }
-          a_.OpIf(false, is_all_signed_src);
+          if (!is_never_signed) {
+            a_.OpIf(false, is_all_signed_src);
+          }
           {
             if (bindless_resources_used_) {
               REX_ASSERT(srv_selection_temp != UINT32_MAX);
@@ -1811,30 +1821,32 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
             }
             sample(layer_value_temp, srv_unsigned, srv_grad_component_count);
           }
-          a_.OpEndIf();
-          a_.OpIf(true, is_any_signed_src);
-          {
-            u32 signed_temp = PushSystemTemp();
-            if (bindless_resources_used_) {
-              REX_ASSERT(srv_selection_temp != UINT32_MAX);
-              if (cbuffer_index_descriptor_indices_ == kBindingIndexUnallocated) {
-                cbuffer_index_descriptor_indices_ = cbuffer_count_++;
+          if (!is_never_signed) {
+            a_.OpEndIf();
+            a_.OpIf(true, is_any_signed_src);
+            {
+              u32 signed_temp = PushSystemTemp();
+              if (bindless_resources_used_) {
+                REX_ASSERT(srv_selection_temp != UINT32_MAX);
+                if (cbuffer_index_descriptor_indices_ == kBindingIndexUnallocated) {
+                  cbuffer_index_descriptor_indices_ = cbuffer_count_++;
+                }
+                u32 texture_bindless_descriptor_index =
+                    texture_binding_signed.bindless_descriptor_index;
+                a_.OpMov(dxbc::Dest::R(srv_selection_temp, 0b1000),
+                         dxbc::Src::CB(cbuffer_index_descriptor_indices_,
+                                       std::to_underlying(CbufferRegister::kDescriptorIndices),
+                                       texture_bindless_descriptor_index >> 2)
+                             .Select(texture_bindless_descriptor_index & 3));
               }
-              u32 texture_bindless_descriptor_index =
-                  texture_binding_signed.bindless_descriptor_index;
-              a_.OpMov(dxbc::Dest::R(srv_selection_temp, 0b1000),
-                       dxbc::Src::CB(cbuffer_index_descriptor_indices_,
-                                     std::to_underlying(CbufferRegister::kDescriptorIndices),
-                                     texture_bindless_descriptor_index >> 2)
-                           .Select(texture_bindless_descriptor_index & 3));
+              sample(signed_temp, srv_signed, srv_grad_component_count);
+              a_.OpMovC(dxbc::Dest::R(layer_value_temp, used_result_nonzero_components),
+                        dxbc::Src::R(is_signed_temp), dxbc::Src::R(signed_temp),
+                        dxbc::Src::R(layer_value_temp));
+              PopSystemTemp();
             }
-            sample(signed_temp, srv_signed, srv_grad_component_count);
-            a_.OpMovC(dxbc::Dest::R(layer_value_temp, used_result_nonzero_components),
-                      dxbc::Src::R(is_signed_temp), dxbc::Src::R(signed_temp),
-                      dxbc::Src::R(layer_value_temp));
-            PopSystemTemp();
+            a_.OpEndIf();
           }
-          a_.OpEndIf();
           if (is_stacked) {
             a_.OpLT(dxbc::Dest::R(layer_border_flags_temp, 0b0010),
                     dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ), dxbc::Src::LF(0.0f));
@@ -1902,7 +1914,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     // Gamma is applied after filtering as host sampler filtering is outside translator control.
     if (instr.opcode == FetchOpcode::kTextureFetch) {
       REX_ASSERT(signs_temp != UINT32_MAX);
-      for (u32 i = 0; i < 4; ++i) {
+      for (u32 i = 0; i < 4 && !GetFetchVariant(); ++i) {
         if (!(used_result_nonzero_components & (1 << i))) {
           continue;
         }
@@ -1916,8 +1928,14 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         a_.OpBreak();
         a_.OpEndSwitch();
       }
-      ConvertTextureFixedPoint(tfetch_index, instr.IsPointSamplingPossible(use_computed_lod),
-                               used_result_nonzero_components);
+      if (GetFetchVariant()) {
+        ConvertPlainTextureFetch(tfetch_index, signs_temp,
+                                 instr.IsPointSamplingPossible(use_computed_lod),
+                                 used_result_nonzero_components);
+      } else {
+        ConvertTextureFixedPoint(tfetch_index, instr.IsPointSamplingPossible(use_computed_lod),
+                                 used_result_nonzero_components);
+      }
     }
     if (signs_temp != UINT32_MAX) {
       PopSystemTemp();
@@ -1928,7 +1946,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
     PopSystemTemp();
   }
 
-  if (instr.opcode == FetchOpcode::kTextureFetch) {
+  if (instr.opcode == FetchOpcode::kTextureFetch && !GetFetchVariant()) {
     const u32 exp_adjust_temp = PushSystemTemp();
     dxbc::Dest exp_adjust_dest(dxbc::Dest::R(exp_adjust_temp, 0b0001));
     dxbc::Src exp_adjust_src(dxbc::Src::R(exp_adjust_temp, dxbc::Src::kXXXX));
@@ -2032,13 +2050,58 @@ void DXBCShaderTranslator::ConvertTextureGammaComponent(u32 tfetch_index, u32 co
   if (point_sampling_possible) {
     a_.OpAnd(condition_dest, LoadTextureConversionBits(tfetch_index),
              dxbc::Src::LU(kTextureConversionPointSampledBit));
-    a_.OpIf(true, condition_src);
-    a_.OpAdd(value_dest, value_src, dxbc::Src::LF(0.5f + 1.0f / 256.0f));
-    a_.OpRoundNI(value_dest, value_src);
-    a_.OpEndIf();
+    a_.OpAdd(dxbc::Dest::R(piece_temp, 0b0001), value_src, dxbc::Src::LF(0.5f + 1.0f / 256.0f));
+    a_.OpRoundNI(dxbc::Dest::R(piece_temp, 0b0001), piece_src);
+    a_.OpMovC(value_dest, condition_src, piece_src, value_src);
   }
   a_.OpDiv(value_dest, value_src, dxbc::Src::LF(255.0f));
   PopSystemTemp();
+}
+
+void DXBCShaderTranslator::ConvertPlainTextureFetch(u32 tfetch_index, u32 signs_temp,
+                                                    bool point_sampling_possible,
+                                                    u32 result_components) {
+  const u32 fetch_variant = GetFetchVariant();
+  // Selected, as a branch per fetch would wait for its sample.
+  dxbc::Dest result_dest(dxbc::Dest::R(system_temp_result_, result_components));
+  dxbc::Src result_src(dxbc::Src::R(system_temp_result_));
+  const u32 value_temp = PushSystemTemp();
+  dxbc::Dest value_dest(dxbc::Dest::R(value_temp, result_components));
+  dxbc::Src value_src(dxbc::Src::R(value_temp));
+  const u32 condition_temp = PushSystemTemp();
+  dxbc::Dest condition_dest(dxbc::Dest::R(condition_temp, result_components));
+  dxbc::Src condition_src(dxbc::Src::R(condition_temp));
+  if (fetch_variant & kTextureFetchPlainGammaBit) {
+    a_.OpMov(value_dest, result_src);
+    for (u32 i = 0; i < 4; ++i) {
+      if (result_components & (1 << i)) {
+        ConvertTextureGammaComponent(tfetch_index, i, point_sampling_possible);
+      }
+    }
+    a_.OpIEq(condition_dest, dxbc::Src::R(signs_temp),
+             dxbc::Src::LU(std::to_underlying(xenos::TextureSign::kGamma)));
+    a_.OpMovC(result_dest, condition_src, result_src, value_src);
+  }
+  if (fetch_variant & kTextureFetchPlainSignedBit) {
+    a_.OpIEq(condition_dest, dxbc::Src::R(signs_temp),
+             dxbc::Src::LU(std::to_underlying(xenos::TextureSign::kSigned)));
+    a_.OpMovC(value_dest, condition_src, dxbc::Src::LF(kTexturePlainSignedSteps),
+              dxbc::Src::LF(kTexturePlainSteps));
+    a_.OpMul(value_dest, result_src, value_src);
+    a_.OpRoundNE(value_dest, value_src);
+    a_.OpMovC(condition_dest, condition_src, dxbc::Src::LF(1.0f / kTexturePlainSignedSteps),
+              dxbc::Src::LF(1.0f / kTexturePlainSteps));
+    a_.OpMul(value_dest, value_src, condition_src);
+    a_.OpMax(value_dest, value_src, dxbc::Src::LF(-1.0f));
+  } else {
+    a_.OpMul(value_dest, result_src, dxbc::Src::LF(kTexturePlainSteps));
+    a_.OpRoundNE(value_dest, value_src);
+    a_.OpMul(value_dest, value_src, dxbc::Src::LF(1.0f / kTexturePlainSteps));
+  }
+  a_.OpAnd(dxbc::Dest::R(condition_temp, 0b0001), LoadTextureConversionBits(tfetch_index),
+           dxbc::Src::LU(kTextureConversionFractionBit));
+  a_.OpMovC(result_dest, dxbc::Src::R(condition_temp, dxbc::Src::kXXXX), value_src, result_src);
+  PopSystemTemp(2);
 }
 
 void DXBCShaderTranslator::ConvertTextureFixedPoint(u32 tfetch_index, bool point_sampling_possible,

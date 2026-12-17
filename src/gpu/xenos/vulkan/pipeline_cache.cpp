@@ -922,7 +922,8 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
 
 SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderModification(
     const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool interpolators_flat) const {
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool interpolators_flat,
+    u32 texture_fetch_variant) const {
   REX_ASSERT(shader.GetType() == xenos::ShaderType::kPixel);
   REX_ASSERT(shader.IsUcodeAnalyzed());
   const auto& regs = register_file_;
@@ -994,6 +995,7 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
     modification.pixel.interpolators_flat = static_cast<u32>(interpolators_flat);
     modification.pixel.fetch_2d_as_3d = static_cast<u32>(
         shader_translator_->IsFetch2DAs3DPossible(true) && IsShaderFetching2DFrom3D(shader, regs));
+    modification.pixel.texture_fetch_variant = texture_fetch_variant;
   } else {
     SPIRVShaderTranslator::SetInterlockPixelModification(
         modification,

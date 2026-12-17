@@ -24,6 +24,7 @@
 #include "gpu/xenos/pipeline/shader/alu_precision.h"
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/translator.h"
+#include "gpu/xenos/texture_fixed_conversion.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -43,7 +44,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Added to PipelineDescription::kVersion for the pipeline storage version. Only ever increase
      * it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 17;
+    static constexpr u32 kVersion = 18;
 
     // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
     enum class DepthStencilMode : u32 {
@@ -124,8 +125,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 interpolators_centroid : xenos::kMaxInterpolators;
       /** From SQ_PROGRAM_CNTL. */
       u32 dynamic_addressable_register_count : 8;
-      /** Formats of the interlock modification. */
-      u32 : 5;
+      /**
+       * Bits 40:42, host render targets only, GetTextureFetchVariant for all textures that tfetch
+       * instructions use. The interlock modification has formats here.
+       */
+      u32 texture_fetch_variant : kTextureFetchVariantBits;
+      u32 : 2;
       /** Set for point primitives and clear for others with a PsParamGen register. */
       u32 param_gen_point : 1;
       DepthStencilMode depth_stencil_mode : 2;
@@ -1015,6 +1020,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     return depth_stencil_mode == Modification::DepthStencilMode::kFloat24Truncating ||
            depth_stencil_mode == Modification::DepthStencilMode::kFloat24Rounding;
   }
+  /** From GetTextureFetchVariant, for the tfetch instructions of the translation. */
+  u32 GetFetchVariant() const {
+    return IsPixelShader() && !edram_fragment_shader_interlock_
+               ? GetSPIRVShaderModification().pixel.texture_fetch_variant
+               : 0;
+  }
   /** Whether the 2D fetches of the translation are 3D ones. */
   bool AreFetches2DAs3D() const {
     if (!IsFetch2DAs3DPossible(IsPixelShader())) {
@@ -1410,7 +1421,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @param image_signed Signed texture ID.
    * @param sampler Sampler ID.
    * @param is_any_unsigned Bool ID that is true when any component is unsigned.
-   * @param is_any_signed Bool ID that is true when any component is signed.
+   * @param is_any_signed Bool ID that is true when any component is signed, NoResult to sample only
+   *     the unsigned texture.
    * @param result_unsigned_out Receives the unsigned sample.
    * @param result_signed_out Receives the signed sample.
    */

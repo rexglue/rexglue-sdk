@@ -28,6 +28,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/pipeline/texture/host_extent.h"
 #include "gpu/xenos/shared_memory.h"
+#include "gpu/xenos/texture_fixed_conversion.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -37,6 +38,8 @@
 #include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
+
+class Shader;
 
 /**
  * Manages host copies of guest textures, untiling and converting format and endianness from the
@@ -122,9 +125,16 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     u32 bit_count = last_index - first_index + 1;
     u32 mask = bit_count == 32 ? UINT32_MAX : ((UINT32_C(1) << bit_count) - 1) << first_index;
     texture_bindings_in_sync_ &= ~mask;
+    texture_fetch_variants_in_sync_ &= ~mask;
   }
 
   virtual void RequestTextures(u32 used_texture_mask);
+
+  /**
+   * GetTextureFetchVariant for all textures that tfetch instructions of the shader use, from the
+   * fetch constants in the registers, before requesting the textures.
+   */
+  u32 GetCurrentTextureFetchVariant(const Shader& shader);
 
   // Active textures are those of the latest RequestTextures call.
 
@@ -891,6 +901,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   std::array<TextureBinding, xenos::kTextureFetchConstantCount> texture_bindings_;
   u32 texture_bindings_in_sync_ = 0;
+  /** Fetch constants whose texture_fetch_variants_ are up to date. */
+  u32 texture_fetch_variants_in_sync_ = 0;
+  std::array<u32, xenos::kTextureFetchConstantCount> texture_fetch_variants_ = {};
   /** Bindings to check for outdated textures at their next use. */
   u32 texture_bindings_outdated_check_ = 0;
 };
