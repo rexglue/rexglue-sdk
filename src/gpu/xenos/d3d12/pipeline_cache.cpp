@@ -57,11 +57,6 @@
 
 namespace rex::gpu::d3d12 {
 
-namespace shaders {
-#include "../shaders/bytecode/d3d12_5_1/float24_round_ps.h"
-#include "../shaders/bytecode/d3d12_5_1/float24_truncate_ps.h"
-}  // namespace shaders
-
 namespace {
 
 /** Blend reading the pixel shader's o1 in place of one reading the source color or alpha. */
@@ -221,6 +216,11 @@ PipelineCache::PipelineCache(D3D12CommandProcessor& command_processor,
 
   if (render_target_cache.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
     depth_only_pixel_shader_ = shader_translator_->CreateDepthOnlyPixelShader();
+  } else {
+    using DepthStencilMode = DXBCShaderTranslator::Modification::DepthStencilMode;
+    depth_only_pixel_shader_ = shader_translator_->CreateDepthOnlyPixelShader(
+        render_target_cache.IsDepthFloat24Rounded() ? DepthStencilMode::kFloat24Rounding
+                                                    : DepthStencilMode::kFloat24Truncating);
   }
 }
 
@@ -1940,19 +1940,9 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
     }
     state_desc.PS.pShaderBytecode = runtime_description.pixel_shader->GetTranslatedBinary().data();
     state_desc.PS.BytecodeLength = runtime_description.pixel_shader->GetTranslatedBinary().size();
-  } else if (edram_rov_used) {
+  } else if (edram_rov_used || description.depth_float24_convert) {
     state_desc.PS.pShaderBytecode = depth_only_pixel_shader_.data();
     state_desc.PS.BytecodeLength = depth_only_pixel_shader_.size();
-  } else {
-    if (description.depth_float24_convert) {
-      if (render_target_cache_.IsDepthFloat24Rounded()) {
-        state_desc.PS.pShaderBytecode = shaders::kFloat24RoundPS;
-        state_desc.PS.BytecodeLength = sizeof(shaders::kFloat24RoundPS);
-      } else {
-        state_desc.PS.pShaderBytecode = shaders::kFloat24TruncatePS;
-        state_desc.PS.BytecodeLength = sizeof(shaders::kFloat24TruncatePS);
-      }
-    }
   }
 
   if (runtime_description.geometry_shader != nullptr) {

@@ -775,7 +775,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
    *
    * Resets the translator state.
    */
-  std::vector<u8> CreateDepthOnlyPixelShader();
+  std::vector<u8> CreateDepthOnlyPixelShader(Modification::DepthStencilMode depth_stencil_mode =
+                                                 Modification::DepthStencilMode::kNoModifiers);
 
   /**
    * Converts a color externally clamped to [0, 31.875] to 7e3 floating point in bits 0 to 9,

@@ -2432,6 +2432,23 @@ REX_TEST_CASE("DXBC host render targets remap the 16-bit fixed color and alpha s
   }
 }
 
+REX_TEST_CASE(
+    "The DXBC shader for 24-bit float depth without a guest pixel shader needs a position",
+    "[gpu][shader][dxbc][warp]") {
+  REQUIRE_WARP(device);
+  using DepthStencilMode = rex::gpu::DXBCShaderTranslator::Modification::DepthStencilMode;
+  XenosOwner settings;
+  rex::gpu::DXBCShaderTranslator translator(
+      settings, {}, rex::gpu::GraphicsProvider::GPUVendorID::kNvidia, true, false);
+  const std::vector<u8> unconverted = translator.CreateDepthOnlyPixelShader();
+  for (DepthStencilMode mode :
+       {DepthStencilMode::kFloat24Truncating, DepthStencilMode::kFloat24Rounding}) {
+    const std::vector<u8> shader = translator.CreateDepthOnlyPixelShader(mode);
+    CHECK(shader.size() > unconverted.size());
+    CHECK(device.CanDrawDepthOnly(shader));
+  }
+}
+
 REX_TEST_CASE("The DXBC alpha test compares like the console", "[gpu][shader][dxbc][warp]") {
   REQUIRE_WARP(device);
   using rex::xenos::CompareFunction;

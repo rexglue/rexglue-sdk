@@ -241,6 +241,26 @@ class WARPDevice {
   ID3D12Device* GetDevice() const { return device_.Get(); }
   ID3D12CommandQueue* GetQueue() const { return queue_.Get(); }
 
+  /** Whether a pixel shader without colors links to a vertex shader that has only a position. */
+  bool CanDrawDepthOnly(std::span<const rex::u8> pixel_shader) const {
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/fullscreen_cw_vs.h"
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
+    desc.pRootSignature = root_signature_.Get();
+    desc.VS = {kFullscreenCWVS, sizeof(kFullscreenCWVS)};
+    desc.PS = {pixel_shader.data(), pixel_shader.size()};
+    desc.SampleMask = UINT_MAX;
+    desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    desc.DepthStencilState.DepthEnable = TRUE;
+    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    desc.SampleDesc.Count = 1;
+    ComPtr<ID3D12PipelineState> pipeline;
+    return SUCCEEDED(device_->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline)));
+  }
+
   /** Sets the shared memory of the draws from address 0. Reads outside of it are 0. */
   void SetSharedMemory(std::span<const rex::u32> dwords) {
     const auto size = static_cast<rex::u32>(dwords.size_bytes());

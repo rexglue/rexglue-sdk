@@ -2194,6 +2194,8 @@ void DXBCShaderTranslator::CompletePixelShader() {
   if (is_depth_only_pixel_shader_) {
     if (edram_rov_used_) {
       CompletePixelShaderWriteToROV();
+    } else if (IsDSVWritingFloat24Depth()) {
+      CompletePixelShaderDSVDepthTo24Bit();
     }
     return;
   }
