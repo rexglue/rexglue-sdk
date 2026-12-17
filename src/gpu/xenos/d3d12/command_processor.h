@@ -290,6 +290,8 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   void OnPrimaryBufferEnd() override;
   void OnGuestSync(readback::GuestSync sync) override;
+  void OnPacketMemoryWrite(u32 address, u32 length) override;
+  void OnFetchCacheInvalidate() override;
   void SubmitBeforeGuestWrite() override;
   void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
 

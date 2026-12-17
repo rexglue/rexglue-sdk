@@ -737,6 +737,11 @@ void CommandProcessor::WriteRegisterBlockRangeFromMem(u32 start_index, u32* base
   WriteRegistersFromMem(start_index + 0x2000, base, num_registers);
 }
 
+void CommandProcessor::StorePacketDword(u32 address, u32 value) {
+  StoreReleaseSwapped(physical_memory_, address, value);
+  OnPacketMemoryWrite(address & kPhysicalAddressMask & ~u32(3), sizeof(u32));
+}
+
 void CommandProcessor::SyncCoherency() {
   REX_PROFILE_SCOPE("gpu");
 
@@ -765,6 +770,9 @@ void CommandProcessor::SyncCoherency() {
 
   // The status clears only once the guest may read the range.
   OnGuestSync(readback::GuestSync::kCoherency);
+  if (status_host.vc_action_ena || status_host.tc_action_ena) {
+    OnFetchCacheInvalidate();
+  }
   regs_volatile[std::to_underlying(xenos::Register::COHER_STATUS_HOST)] = 0;
 }
 
@@ -1365,7 +1373,7 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
   u32 reg_val = ReadRegisterValue(reg_addr);
 
   AwaitGpuCompletionsBeforeGuestWrite();
-  StoreReleaseSwapped(physical_memory_, mem_addr, reg_val);
+  StorePacketDword(mem_addr, reg_val);
 
   return true;
 }
@@ -1376,7 +1384,7 @@ bool CommandProcessor::ExecutePacketType3_MEM_WRITE(memory::RingBuffer* reader,
   AwaitGpuCompletionsBeforeGuestWrite();
   for (u32 i = 0; i < count - 1; i++) {
     u32 write_data = reader->ReadAndSwap<u32>();
-    StoreReleaseSwapped(physical_memory_, write_addr, write_data);
+    StorePacketDword(write_addr, write_data);
     write_addr += 4;
   }
 
@@ -1432,7 +1440,7 @@ bool CommandProcessor::ExecutePacketType3_COND_WRITE(memory::RingBuffer* reader,
   if (matched) {
     if (wait_info & 0x100) {
       AwaitGpuCompletionsBeforeGuestWrite();
-      StoreReleaseSwapped(physical_memory_, write_reg_addr, write_data);
+      StorePacketDword(write_reg_addr, write_data);
     } else {
       WriteRegister(write_reg_addr, write_data);
     }
@@ -1471,7 +1479,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
   AwaitGpuCompletionsBeforeGuestWrite();
   // The guest takes the stored value as all work before it being done.
   OnGuestSync(readback::GuestSync::kFence);
-  StoreReleaseSwapped(physical_memory_, address, data_value);
+  StorePacketDword(address, data_value);
   return true;
 }
 
@@ -1490,6 +1498,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
   // GPU_SCREENEXTENT words, swapped by the packet's GPUENDIAN (D3D uses k8in16).
   WarnIfStoreFailed(StoreReleaseWordsWithEndian(physical_memory_, address, extents),
                     address & ~u32(3));
+  OnPacketMemoryWrite(address & kPhysicalAddressMask & ~u32(3), sizeof(extents));
   return true;
 }
 

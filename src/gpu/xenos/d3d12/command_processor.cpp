@@ -2667,6 +2667,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   }
   REX_PERF_ADD("vertex_fetch_range_requests", static_cast<i64>(draw_request_ranges_.size()));
 
+  if (memexport_used) {
+    shared_memory_->ApplyCommandProcessorWrites();
+  }
   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
     draw_request_ranges_.emplace_back(memexport_range.base_address_dwords << 2,
                                       memexport_range.size_bytes);
@@ -3317,6 +3320,18 @@ void D3D12CommandProcessor::FlushDeferredMemexportBeforeGuestRead(
   }
 }
 
+void D3D12CommandProcessor::OnPacketMemoryWrite(u32 address, u32 length) {
+  if (shared_memory_) {
+    shared_memory_->RangeWrittenByCommandProcessor(address, length);
+  }
+}
+
+void D3D12CommandProcessor::OnFetchCacheInvalidate() {
+  if (shared_memory_) {
+    shared_memory_->ApplyCommandProcessorWrites();
+  }
+}
+
 void D3D12CommandProcessor::OnGuestSync(readback::GuestSync sync) {
   SubmitResolveOutput();
   if (memexport_deferred_.ShouldFlush(sync)) {
@@ -3376,6 +3391,7 @@ void D3D12CommandProcessor::NoteZeroCopyGuestWrite(u32 address, u32 length) {
 }
 
 bool D3D12CommandProcessor::IssueCopy() {
+  shared_memory_->ApplyCommandProcessorWrites();
   const bool result = IssueResolve();
   // A destination the CPU read recently is submitted now, outside the debug marker.
   if (resolve_read_watch_ && resolve_read_watch_->TakeSubmitRequest()) {

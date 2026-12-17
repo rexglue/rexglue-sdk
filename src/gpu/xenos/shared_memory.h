@@ -132,6 +132,19 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   void RangeWrittenByGPU(u32 start, u32 length);
 
   /**
+   * Records a store of the command processor to guest memory. Fetches see it after
+   * ApplyCommandProcessorWrites, as on the console after a fetch cache invalidate. Runs on the GPU
+   * thread.
+   */
+  void RangeWrittenByCommandProcessor(u32 start, u32 length);
+
+  /**
+   * Invalidates the pages of the recorded command processor stores, except the ones holding data
+   * the GPU wrote. Runs on the GPU thread, also before the GPU writes memory.
+   */
+  void ApplyCommandProcessorWrites();
+
+  /**
    * Returns true when every page of the range holds the current guest data, uploaded or written by
    * the GPU and not invalidated by the CPU since.
    *
@@ -248,6 +261,8 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
    * @param length The range length in bytes, not zero.
    */
   bool AreAllPagesValidUnlocked(u32 start, u32 length);
+  /** Like AreAllPagesValidUnlocked, for at least one page of the range. */
+  bool IsAnyPageValidUnlocked(u32 page_first, u32 page_last);
 
   /**
    * Finds the pages of sorted, merged ranges that are not valid, and uploads them.
@@ -280,6 +295,10 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   std::vector<std::pair<u32, u32>> upload_ranges_;
   /** Ranges merged by RequestRanges, used only on the GPU thread. */
   std::vector<std::pair<u32, u32>> merged_ranges_;
+
+  static constexpr size_t kMaxCommandProcessorWrites = 64;
+  /** First and last pages of the command processor stores not applied, for the GPU thread. */
+  std::vector<std::pair<u32, u32>> command_processor_writes_;
 
   // Members below are guarded by the memory watch lock.
 

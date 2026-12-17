@@ -149,6 +149,7 @@ add_executable(
   gpu/viz_query_test.cpp
   gpu/screen_extent_test.cpp
   gpu/submission_page_tracker_test.cpp
+  gpu/packet_memory_write_test.cpp
   gpu/screen_extent_estimator_test.cpp
   gpu/guest_endian_test.cpp
   gpu/readback_policy_test.cpp

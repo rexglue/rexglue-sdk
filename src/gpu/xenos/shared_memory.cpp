@@ -306,6 +306,44 @@ void SharedMemory::RangeWrittenByGPU(u32 start, u32 length) {
   MarkRangeValid(start, length, true);
 }
 
+void SharedMemory::RangeWrittenByCommandProcessor(u32 start, u32 length) {
+  if (length == 0 || start >= kBufferSize) {
+    return;
+  }
+  length = std::min(length, kBufferSize - start);
+  const u32 page_first = start >> page_size_log2_;
+  const u32 page_last = (start + length - 1) >> page_size_log2_;
+  // A page that is not valid is uploaded with the store on its next use.
+  if (!IsAnyPageValidUnlocked(page_first, page_last) ||
+      std::ranges::any_of(command_processor_writes_, [&](const std::pair<u32, u32>& pages) {
+        return page_first >= pages.first && page_last <= pages.second;
+      })) {
+    return;
+  }
+  if (command_processor_writes_.size() >= kMaxCommandProcessorWrites) {
+    ApplyCommandProcessorWrites();
+  }
+  command_processor_writes_.emplace_back(page_first, page_last);
+}
+
+void SharedMemory::ApplyCommandProcessorWrites() {
+  if (command_processor_writes_.empty()) {
+    return;
+  }
+  auto lock = AcquireLock();
+  const u32 page_size = u32{1} << page_size_log2_;
+  for (const auto& [page_first, page_last] : command_processor_writes_) {
+    for (u32 page = page_first; page <= page_last; ++page) {
+      const u64 page_bit = u64{1} << (page & 63);
+      if ((system_page_flags_valid_[page >> 6] & page_bit) &&
+          !(system_page_flags_valid_and_gpu_written_[page >> 6] & page_bit)) {
+        OnPhysicalWrite({page << page_size_log2_, page_size}, true);
+      }
+    }
+  }
+  command_processor_writes_.clear();
+}
+
 bool SharedMemory::IsRangeValid(const ScopeGuard&, u32 start, u32 length) const {
   if (length == 0 || start >= kBufferSize) {
     return true;
@@ -394,6 +432,17 @@ bool SharedMemory::AreAllPagesValidUnlocked(u32 start, u32 length) {
     }
   }
   return true;
+}
+
+bool SharedMemory::IsAnyPageValidUnlocked(u32 page_first, u32 page_last) {
+  for (u32 page = page_first; page <= page_last; ++page) {
+    const u64 valid =
+        std::atomic_ref<u64>(system_page_flags_valid_[page >> 6]).load(std::memory_order_relaxed);
+    if (valid & (u64{1} << (page & 63))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool SharedMemory::AllocateSparseHostGPUMemoryRange([[maybe_unused]] u32 offset_allocations,

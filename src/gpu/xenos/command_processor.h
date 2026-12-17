@@ -284,6 +284,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * Before the command stream writes guest memory or raises an interrupt: completion work writes
    * guest memory first, as the GPU orders those writes.
    */
+  /** Stores a dword of a packet to guest memory, with the swap in the address's low 2 bits. */
+  void StorePacketDword(u32 address, u32 value);
   void AwaitGpuCompletionsBeforeGuestWrite() {
     SubmitBeforeGuestWrite();
     if (HasPendingGpuCompletions()) {
@@ -370,6 +372,10 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * so output the guest reads after one must reach guest memory here. The default does nothing.
    */
   virtual void OnGuestSync([[maybe_unused]] readback::GuestSync sync) {}
+  /** Called after a packet stored to guest memory, with the physical address of the store. */
+  virtual void OnPacketMemoryWrite([[maybe_unused]] u32 address, [[maybe_unused]] u32 length) {}
+  /** Called where fetches have to see the stores of the packets before. */
+  virtual void OnFetchCacheInvalidate() {}
   /**
    * Called whenever the command processor is about to wait for work to arrive, and for every
    * WAIT_REG_MEM poll that did not match, before the back-off.
