@@ -1044,8 +1044,13 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
     modification.pixel_rtv.premultiply_color_by_source_alpha = premultiply.color;
     modification.pixel_rtv.premultiply_alpha_by_source_alpha = premultiply.alpha;
     modification.pixel_rtv.premultiply_source_alpha_fixed16_scaled = premultiply.fixed16_scaled;
+    // Direct3D 12 has no MIN and MAX with a second source.
+    const auto rt0_blend_control =
+        regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
     modification.pixel_rtv.rt0_dual_source_blend =
         static_cast<u32>(command_processor_.GetD3D12Settings().dual_source_blend.Get() &&
+                         !draw_state::IsBlendMinMax(rt0_blend_control.color_comb_fcn) &&
+                         !draw_state::IsBlendMinMax(rt0_blend_control.alpha_comb_fcn) &&
                          draw_state::IsRT0DualSourceBlendNeeded(
                              regs, shader.GetWritesColorTargets(), fixed16_remapped,
                              fixed16_remapped, render_target_cache_.IsFixed16RemapPerChannel()));

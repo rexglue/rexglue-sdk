@@ -994,10 +994,6 @@ bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
   }
   auto blend_control =
       regs.Get<xenos::reg::RB_BLENDCONTROL>(xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[0]);
-  // MIN and MAX ignore the factors on the host.
-  auto is_min_max = [](xenos::BlendOp op) {
-    return op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax;
-  };
   if (remap_per_channel) {
     const Fixed16RemappedOutputs remapped = GetFixed16RemappedOutputs(
         blend_control, format == xenos::ColorRenderTargetFormat::k_16_16_16_16,
@@ -1010,8 +1006,8 @@ bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
       return factor == xenos::BlendFactor::kSrcAlpha ||
              factor == xenos::BlendFactor::kOneMinusSrcAlpha;
     };
-    const bool color_min_max = is_min_max(blend_control.color_comb_fcn);
-    const bool alpha_min_max = is_min_max(blend_control.alpha_comb_fcn);
+    const bool color_min_max = IsBlendMinMax(blend_control.color_comb_fcn);
+    const bool alpha_min_max = IsBlendMinMax(blend_control.alpha_comb_fcn);
     const bool reads_color = !color_min_max && (is_source_color(blend_control.color_srcblend) ||
                                                 is_source_color(blend_control.color_destblend));
     // In the alpha slot, the color factors read the alpha.
@@ -1022,10 +1018,10 @@ bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
                             IsSourceBlendFactor(blend_control.alpha_destblend)));
     return remapped.color && (reads_color || (reads_alpha && remapped.alpha));
   }
-  return (!is_min_max(blend_control.color_comb_fcn) &&
+  return (!IsBlendMinMax(blend_control.color_comb_fcn) &&
           (IsSourceBlendFactor(blend_control.color_srcblend) ||
            IsSourceBlendFactor(blend_control.color_destblend))) ||
-         (!is_min_max(blend_control.alpha_comb_fcn) &&
+         (!IsBlendMinMax(blend_control.alpha_comb_fcn) &&
           (IsSourceBlendFactor(blend_control.alpha_srcblend) ||
            IsSourceBlendFactor(blend_control.alpha_destblend)));
 }
