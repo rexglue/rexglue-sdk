@@ -1932,46 +1932,57 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               break;
             }
             REX_ASSERT(snap_size[i] != spv::NoResult);
-            spv::Id texel = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float,
-                                                               coordinates[i], snap_size[i]);
+            // In fractions of a texel.
+            spv::Id fractions_size = builder_->CreateNoContractionBinOp(
+                spv::OpFMul, type_float, snap_size[i],
+                builder_->makeFloatConstant(kTextureCoordinateFractions));
+            spv::Id fractions = builder_->CreateNoContractionBinOp(spv::OpFMul, type_float,
+                                                                   coordinates[i], fractions_size);
             if (i == 2) {
               // The layers of a stacked texture aren't normalized.
-              texel = builder_->createTriOp(spv::OpSelect, type_float, data_is_3d, texel,
-                                            coordinates[i]);
+              fractions = builder_->createTriOp(
+                  spv::OpSelect, type_float, data_is_3d, fractions,
+                  builder_->CreateNoContractionBinOp(
+                      spv::OpFMul, type_float, coordinates[i],
+                      builder_->makeFloatConstant(kTextureCoordinateFractions)));
             }
-            texel = builder_->CreateBinBuiltinCall(
+            constexpr f32 kFractionsMax = kTextureCoordinateMax * kTextureCoordinateFractions;
+            fractions = builder_->CreateBinBuiltinCall(
                 type_float, ext_inst_glsl_std_450_, GLSLstd450NMax,
                 builder_->CreateBinBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450NMin,
-                                               texel,
-                                               builder_->makeFloatConstant(kTextureCoordinateMax)),
-                builder_->makeFloatConstant(-kTextureCoordinateMax));
-            texel = builder_->CreateNoContractionBinOp(
-                spv::OpFMul, type_float,
-                builder_->CreateUnaryBuiltinCall(
-                    type_float, ext_inst_glsl_std_450_, GLSLstd450Trunc,
-                    builder_->CreateNoContractionBinOp(
-                        spv::OpFMul, type_float,
-                        builder_->CreateNoContractionBinOp(
-                            spv::OpFAdd, type_float, texel,
-                            builder_->CreateNoContractionBinOp(
-                                spv::OpFMul, type_float,
-                                builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
-                                                                 GLSLstd450FSign, texel),
-                                builder_->CreateNoContractionBinOp(
-                                    spv::OpFMul, type_float, snap_size[i],
-                                    builder_->makeFloatConstant(
-                                        kTextureCoordinateInterpolationError)))),
-                        builder_->makeFloatConstant(kTextureCoordinateFractions))),
-                builder_->makeFloatConstant(1.0f / kTextureCoordinateFractions));
+                                               fractions,
+                                               builder_->makeFloatConstant(kFractionsMax)),
+                builder_->makeFloatConstant(-kFractionsMax));
+            // The error with the sign of the coordinate.
+            spv::Id error = builder_->CreateNoContractionBinOp(
+                spv::OpFMul, type_float, fractions_size,
+                builder_->makeFloatConstant(kTextureCoordinateInterpolationError));
+            error = builder_->createUnaryOp(
+                spv::OpBitcast, type_float,
+                builder_->createBinOp(
+                    spv::OpBitwiseOr, type_uint,
+                    builder_->createUnaryOp(spv::OpBitcast, type_uint, error),
+                    builder_->createBinOp(
+                        spv::OpBitwiseAnd, type_uint,
+                        builder_->createUnaryOp(spv::OpBitcast, type_uint, fractions),
+                        builder_->makeUintConstant(UINT32_C(1) << 31))));
+            fractions = builder_->CreateUnaryBuiltinCall(
+                type_float, ext_inst_glsl_std_450_, GLSLstd450Trunc,
+                builder_->CreateNoContractionBinOp(spv::OpFAdd, type_float, fractions, error));
             spv::Id normalized = builder_->CreateNoContractionBinOp(
                 spv::OpFDiv, type_float,
                 builder_->CreateNoContractionBinOp(
-                    spv::OpFAdd, type_float, texel,
-                    builder_->makeFloatConstant(kTextureCoordinateRoundingOffset)),
-                snap_size[i]);
-            coordinates[i] = i == 2 ? builder_->createTriOp(spv::OpSelect, type_float, data_is_3d,
-                                                            normalized, texel)
-                                    : normalized;
+                    spv::OpFAdd, type_float, fractions,
+                    builder_->makeFloatConstant(kTextureCoordinateRoundingOffset *
+                                                kTextureCoordinateFractions)),
+                fractions_size);
+            coordinates[i] =
+                i == 2 ? builder_->createTriOp(
+                             spv::OpSelect, type_float, data_is_3d, normalized,
+                             builder_->CreateNoContractionBinOp(
+                                 spv::OpFMul, type_float, fractions,
+                                 builder_->makeFloatConstant(1.0f / kTextureCoordinateFractions)))
+                       : normalized;
           }
         }
         {

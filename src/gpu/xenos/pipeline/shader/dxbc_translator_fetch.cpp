@@ -2623,27 +2623,34 @@ void DXBCShaderTranslator::SnapTextureCoordinates(const ParsedTextureFetchInstru
       a_.OpEndIf();
     }
   }
+  // In fractions of a texel.
+  a_.OpMul(size_host_dest, size_host_src, dxbc::Src::LF(kTextureCoordinateFractions));
   a_.OpMul(texels_dest, dxbc::Src::R(coord_temp), size_host_src);
   if (may_be_stacked) {
     // The layers of a stacked texture aren't normalized.
-    a_.OpMovC(dxbc::Dest::R(texels_temp, 0b0100), is_3d_src, texels_src, dxbc::Src::R(coord_temp));
+    a_.OpMul(dxbc::Dest::R(scratch_temp, 0b0100), dxbc::Src::R(coord_temp),
+             dxbc::Src::LF(kTextureCoordinateFractions));
+    a_.OpMovC(dxbc::Dest::R(texels_temp, 0b0100), is_3d_src, texels_src, scratch_src);
   }
-  a_.OpMin(texels_dest, texels_src, dxbc::Src::LF(kTextureCoordinateMax));
-  a_.OpMax(texels_dest, texels_src, dxbc::Src::LF(-kTextureCoordinateMax));
+  constexpr f32 kFractionsMax = kTextureCoordinateMax * kTextureCoordinateFractions;
+  a_.OpMin(texels_dest, texels_src, dxbc::Src::LF(kFractionsMax));
+  a_.OpMax(texels_dest, texels_src, dxbc::Src::LF(-kFractionsMax));
+  // The error with the sign of the coordinate.
   const u32 error_temp = PushSystemTemp();
   dxbc::Dest error_dest(dxbc::Dest::R(error_temp, axes));
   dxbc::Src error_src(dxbc::Src::R(error_temp));
   a_.OpMul(error_dest, size_host_src, dxbc::Src::LF(kTextureCoordinateInterpolationError));
-  a_.OpLT(scratch_dest, texels_src, dxbc::Src::LF(0.0f));
-  a_.OpMovC(error_dest, scratch_src, -error_src, error_src);
+  a_.OpAnd(scratch_dest, texels_src, dxbc::Src::LU(UINT32_C(1) << 31));
+  a_.OpOr(error_dest, error_src, scratch_src);
   a_.OpAdd(texels_dest, texels_src, error_src);
   PopSystemTemp();
-  a_.OpMul(texels_dest, texels_src, dxbc::Src::LF(kTextureCoordinateFractions));
   a_.OpRoundZ(texels_dest, texels_src);
-  a_.OpMul(texels_dest, texels_src, dxbc::Src::LF(1.0f / kTextureCoordinateFractions));
-  a_.OpAdd(scratch_dest, texels_src, dxbc::Src::LF(kTextureCoordinateRoundingOffset));
+  a_.OpAdd(scratch_dest, texels_src,
+           dxbc::Src::LF(kTextureCoordinateRoundingOffset * kTextureCoordinateFractions));
   a_.OpDiv(dxbc::Dest::R(coord_temp, axes), scratch_src, size_host_src);
   if (may_be_stacked) {
+    a_.OpMul(dxbc::Dest::R(texels_temp, 0b0100), texels_src,
+             dxbc::Src::LF(1.0f / kTextureCoordinateFractions));
     a_.OpMovC(dxbc::Dest::R(coord_temp, 0b0100), is_3d_src, dxbc::Src::R(coord_temp), texels_src);
   }
   PopSystemTemp(3);

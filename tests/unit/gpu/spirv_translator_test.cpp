@@ -3650,7 +3650,9 @@ REX_TEST_CASE("texture_coordinate_snap truncates the coordinates to 1/64 of a te
     const std::vector<u32> words = TranslateCoordinateSnap(true, dimension);
     const std::vector<u32> host = TranslateCoordinateSnap(false, dimension);
     CHECK(CountGLSL(words, GLSLstd450Trunc) == CountGLSL(host, GLSLstd450Trunc) + axis_count);
-    CHECK(ConstantMultiples(SPIRVValueGraph(words), 64.0f).size() == axis_count);
+    // The layers of a stacked texture aren't multiplied by the size.
+    CHECK(ConstantMultiples(SPIRVValueGraph(words), 64.0f).size() ==
+          axis_count + (dimension == FetchOpDimension::k3DOrStacked ? 1 : 0));
     CHECK(ConstantMultiples(SPIRVValueGraph(host), 64.0f).empty());
   }
 }
