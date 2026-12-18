@@ -259,6 +259,9 @@ REX_TEST_CASE("SPIR-V memory exports pack float16 with the extended range only w
   const std::vector<u32> off = TranslateSPIRV(ucode, rex::xenos::ShaderType::kVertex, false, false);
   const std::vector<u32> on = TranslateSPIRV(ucode, rex::xenos::ShaderType::kVertex, false, true);
   REQUIRE(CountExtInst(off, kPackHalf2x16) == 4);
+  // Rounded to nearest even before the pack.
+  CHECK(CountConstants(off, 0xFFFFE000) == 1);
+  CHECK(CountConstants(on, 0xFFFFE000) == 1);
   CHECK(CountConstants(off, kExtendedMaxBits) == 0);
   CHECK(CountConstants(on, kExtendedMaxBits) == 1);
   CHECK(CountConstants(on, kIeeeMaxBits) == 1);

@@ -892,6 +892,14 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   static spv::Id Float32x2ToFloat16x2ExtendedRange(SPIRVBuilder& builder, spv::Id float2,
                                                    spv::Id ext_inst_glsl_std_450);
   /**
+   * Rounds two floats to the nearest float16 values, ties to even, for PackHalf2x16. Magnitudes
+   * from 65536 up, infinity and NaN are left unchanged.
+   *
+   * @param float2 32 bit float2 to round.
+   * @return ID of the rounded float2.
+   */
+  static spv::Id RoundFloat32x2ToFloat16(SPIRVBuilder& builder, spv::Id float2);
+  /**
    * Unpacks two Xenos float16 values with the extended range, as UnpackHalf2x16 but with exponent
    * 31 read as finite values.
    *

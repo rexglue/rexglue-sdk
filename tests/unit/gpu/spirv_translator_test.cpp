@@ -1646,6 +1646,8 @@ REX_TEST_CASE("A baked RT0 format packs and unpacks with the code of that format
     CHECK(HasFloatConstant(words, 32767.0f / 32.0f) == (code == FormatCode::k16));
     CHECK((CountGLSLInstructions(words, GLSLstd450PackHalf2x16) != 0) ==
           (code == FormatCode::k16Float));
+    // Float16 rounds to nearest even before the pack.
+    CHECK(HasFloatConstant(words, 1.0f / 16777216.0f) == (code == FormatCode::k16Float));
     // Unpack.
     CHECK(HasFloatConstant(words, 1.0f / 255.0f) == is_8888);
     CHECK(HasFloatConstant(words, 255.0f * 1024.0f) == is_gamma);

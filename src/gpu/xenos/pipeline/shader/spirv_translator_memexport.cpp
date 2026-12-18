@@ -606,7 +606,8 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
     return float16_extended_range_
                ? Float32x2ToFloat16x2ExtendedRange(*builder_, float2, ext_inst_glsl_std_450_)
                : builder_->CreateUnaryBuiltinCall(type_uint, ext_inst_glsl_std_450_,
-                                                  GLSLstd450PackHalf2x16, float2);
+                                                  GLSLstd450PackHalf2x16,
+                                                  RoundFloat32x2ToFloat16(*builder_, float2));
   };
 
   format_switch.MakeBeginCase(static_cast<unsigned int>(xenos::ColorFormat::k_16_FLOAT));

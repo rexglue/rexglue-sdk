@@ -193,6 +193,73 @@ spv::Id SPIRVShaderTranslator::Float7e3To32(SPIRVBuilder& builder, spv::Id f10_u
   return f32;
 }
 
+spv::Id SPIRVShaderTranslator::RoundFloat32x2ToFloat16(SPIRVBuilder& builder, spv::Id float2) {
+  spv::Id type_bool2 = builder.makeVectorType(builder.makeBoolType(), 2);
+  spv::Id type_uint2 = builder.makeVectorType(builder.makeUintType(32), 2);
+  spv::Id type_float2 = builder.makeVectorType(builder.makeFloatType(32), 2);
+  auto make_uint2_constant = [&](u32 value) {
+    spv::Id component = builder.makeUintConstant(value);
+    return builder.makeCompositeConstant(type_uint2, {component, component});
+  };
+  auto op = [&](spv::Op opcode, spv::Id type, spv::Id a, spv::Id b) {
+    return builder.createBinOp(opcode, type, a, b);
+  };
+  spv::Id const_1 = make_uint2_constant(1);
+
+  spv::Id bits = builder.createUnaryOp(spv::OpBitcast, type_uint2, float2);
+  spv::Id sign = op(spv::OpBitwiseAnd, type_uint2, bits, make_uint2_constant(0x80000000u));
+  spv::Id magnitude = op(spv::OpBitwiseAnd, type_uint2, bits, make_uint2_constant(0x7FFFFFFFu));
+
+  // Normal float16: 10 mantissa bits, ties to even.
+  spv::Id normal = op(
+      spv::OpBitwiseAnd, type_uint2,
+      op(spv::OpIAdd, type_uint2,
+         op(spv::OpIAdd, type_uint2, magnitude, make_uint2_constant(0xFFFu)),
+         op(spv::OpBitwiseAnd, type_uint2,
+            op(spv::OpShiftRightLogical, type_uint2, magnitude, make_uint2_constant(13)), const_1)),
+      make_uint2_constant(0xFFFFE000u));
+
+  // Denormal float16: steps of 2^-24, ties to even.
+  spv::Id mantissa =
+      op(spv::OpBitwiseOr, type_uint2,
+         op(spv::OpBitwiseAnd, type_uint2, magnitude, make_uint2_constant(0x7FFFFFu)),
+         make_uint2_constant(0x800000u));
+  spv::Id shift = op(spv::OpISub, type_uint2, make_uint2_constant(126),
+                     op(spv::OpShiftRightLogical, type_uint2, magnitude, make_uint2_constant(23)));
+  shift = builder.createTriOp(spv::OpSelect, type_uint2,
+                              op(spv::OpULessThan, type_bool2, shift, make_uint2_constant(31)),
+                              shift, make_uint2_constant(31));
+  spv::Id steps = op(spv::OpShiftRightLogical, type_uint2, mantissa, shift);
+  spv::Id remainder = op(spv::OpBitwiseAnd, type_uint2, mantissa,
+                         op(spv::OpISub, type_uint2,
+                            op(spv::OpShiftLeftLogical, type_uint2, const_1, shift), const_1));
+  spv::Id half =
+      op(spv::OpShiftLeftLogical, type_uint2, const_1, op(spv::OpISub, type_uint2, shift, const_1));
+  steps = op(spv::OpIAdd, type_uint2, steps,
+             builder.createTriOp(spv::OpSelect, type_uint2,
+                                 op(spv::OpUGreaterThan, type_bool2,
+                                    op(spv::OpIAdd, type_uint2, remainder,
+                                       op(spv::OpBitwiseAnd, type_uint2, steps, const_1)),
+                                    half),
+                                 const_1, make_uint2_constant(0)));
+  spv::Id step_size = builder.makeFloatConstant(1.0f / 16777216.0f);
+  spv::Id denormal = builder.createUnaryOp(
+      spv::OpBitcast, type_uint2,
+      op(spv::OpFMul, type_float2, builder.createUnaryOp(spv::OpConvertUToF, type_float2, steps),
+         builder.makeCompositeConstant(type_float2, {step_size, step_size})));
+
+  spv::Id rounded = op(spv::OpBitwiseOr, type_uint2, sign,
+                       builder.createTriOp(spv::OpSelect, type_uint2,
+                                           op(spv::OpUGreaterThanEqual, type_bool2, magnitude,
+                                              make_uint2_constant(0x38800000u)),
+                                           normal, denormal));
+  return builder.createUnaryOp(spv::OpBitcast, type_float2,
+                               builder.createTriOp(spv::OpSelect, type_uint2,
+                                                   op(spv::OpULessThan, type_bool2, magnitude,
+                                                      make_uint2_constant(0x47800000u)),
+                                                   rounded, bits));
+}
+
 spv::Id SPIRVShaderTranslator::Float32x2ToFloat16x2ExtendedRange(SPIRVBuilder& builder,
                                                                  spv::Id float2,
                                                                  spv::Id ext_inst_glsl_std_450) {
@@ -209,20 +276,22 @@ spv::Id SPIRVShaderTranslator::Float32x2ToFloat16x2ExtendedRange(SPIRVBuilder& b
   float2 = builder.createTriOp(spv::OpSelect, type_float2,
                                builder.createUnaryOp(spv::OpIsNan, type_bool2, float2),
                                make_float2_constant(0.0f), float2);
-  spv::Id standard = builder.CreateUnaryBuiltinCall(type_uint, ext_inst_glsl_std_450,
-                                                    GLSLstd450PackHalf2x16, float2);
+  spv::Id standard =
+      builder.CreateUnaryBuiltinCall(type_uint, ext_inst_glsl_std_450, GLSLstd450PackHalf2x16,
+                                     RoundFloat32x2ToFloat16(builder, float2));
   // Above the IEEE range, clamp, halve, convert and move up one exponent. The halved exponents are
   // 30 at most, so the addition never carries into the other half.
   spv::Id extended = builder.createBinOp(
       spv::OpIAdd, type_uint,
       builder.CreateUnaryBuiltinCall(
           type_uint, ext_inst_glsl_std_450, GLSLstd450PackHalf2x16,
-          builder.createBinOp(
-              spv::OpFMul, type_float2,
-              builder.CreateTriBuiltinCall(type_float2, ext_inst_glsl_std_450, GLSLstd450FClamp,
-                                           float2, make_float2_constant(-float16::kExtendedMax),
-                                           make_float2_constant(float16::kExtendedMax)),
-              make_float2_constant(0.5f))),
+          RoundFloat32x2ToFloat16(
+              builder, builder.createBinOp(spv::OpFMul, type_float2,
+                                           builder.CreateTriBuiltinCall(
+                                               type_float2, ext_inst_glsl_std_450, GLSLstd450FClamp,
+                                               float2, make_float2_constant(-float16::kExtendedMax),
+                                               make_float2_constant(float16::kExtendedMax)),
+                                           make_float2_constant(0.5f)))),
       builder.makeUintConstant(float16::kExponentOne * 0x00010001u));
   spv::Id overflow = builder.createBinOp(
       spv::OpFOrdGreaterThan, type_bool2,
@@ -2909,8 +2978,9 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::PackColorFloat16(spv::Id color_flo
     uint_vector_temp_.push_back(2 * i + 1);
     packed[i] = builder_->CreateUnaryBuiltinCall(
         type_uint, ext_inst_glsl_std_450_, GLSLstd450PackHalf2x16,
-        builder_->createRvalueSwizzle(spv::NoPrecision, type_float2, color_clamped,
-                                      uint_vector_temp_));
+        RoundFloat32x2ToFloat16(
+            *builder_, builder_->createRvalueSwizzle(spv::NoPrecision, type_float2, color_clamped,
+                                                     uint_vector_temp_)));
   }
   return packed;
 }
