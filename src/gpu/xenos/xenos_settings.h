@@ -104,9 +104,6 @@ class XenosSettings : public SettingOwner {
               "Use the not equal test for depth transfer");
   REX_SETTING(bool, gamma_render_target_as_unorm16, true,
               "Use R16G16B16A16_UNORM for gamma render targets (more accurate than sRGB)");
-  REX_SETTING(bool, resolve_pwl_gamma_decode, false,
-              "Full resolves of 8_8_8_8_GAMMA render targets decode the samples to linear before "
-              "averaging, and encode back to gamma only for 8_8_8_8 destinations");
   REX_SETTING(bool, snorm16_render_target_full_range, true,
               "Use full range for SNORM16 render targets");
   REX_SETTING(bool, direct_host_resolve, false,
