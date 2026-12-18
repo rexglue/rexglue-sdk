@@ -1429,7 +1429,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantSnapCenterOffset,
     kSystemConstantZpdCounterIndex,
     kSystemConstantDrawResolutionScaleNative,
-    kSystemConstantColorConversion,
+    kSystemConstantColorUnormMax,
     kSystemConstantParamGenWindowOffset,
   };
   spv::Id uniform_system_constants_;

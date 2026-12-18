@@ -17,7 +17,6 @@
 #include <rex/xenos/fetch.h>
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
-#include "gpu/xenos/pipeline/shader/float16_extended_range.h"
 #include <rex/bit.h>
 
 namespace rex::gpu {

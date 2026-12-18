@@ -766,15 +766,13 @@ void DXBCShaderTranslator::ROVPackPreClampedColor(u32 rt_index, u32 color_temp, 
         for (u32 j = 0; j < component_count; ++j) {
           dxbc::Dest packed_dest_half(
               dxbc::Dest::R(packed_temp, 1 << (packed_temp_components + (j >> 1))));
+          a_.OpF32ToF16((j & 1) ? temp1_dest : packed_dest_half,
+                        dxbc::Src::R(color_temp).Select(j));
           if (j & 1) {
-            a_.OpBFI(packed_dest_half, dxbc::Src::LU(16), dxbc::Src::LU(16),
-                     dxbc::Src::R(f16_temp).Select(j),
+            a_.OpBFI(packed_dest_half, dxbc::Src::LU(16), dxbc::Src::LU(16), temp1_src,
                      dxbc::Src::R(packed_temp).Select(packed_temp_components + (j >> 1)));
-          } else {
-            a_.OpMov(packed_dest_half, dxbc::Src::R(f16_temp).Select(j));
           }
         }
-        PopSystemTemp();
       } break;
       default:
         if (packed_temp != color_temp) {
@@ -1239,6 +1237,11 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
     a_.OpAnd(temp_x_dest, temp_x_src, dxbc::Src::LU(1 << (8 + i)));
     a_.OpIf(true, temp_x_src);
 
+    a_.OpMul(dxbc::Dest::R(system_temps_color_[i]), dxbc::Src::R(system_temps_color_[i]),
+             LoadSystemConstant(SystemConstants::Index::kColorExpBias,
+                                offsetof(SystemConstants, color_exp_bias) + sizeof(f32) * i,
+                                dxbc::Src::kXXXX));
+
     dxbc::Src rt_format_flags_src(LoadSystemConstant(
         SystemConstants::Index::kEDRAMRTFormatFlags,
         offsetof(SystemConstants, edram_rt_format_flags) + sizeof(u32) * i, dxbc::Src::kXXXX));
@@ -1247,20 +1250,6 @@ void DXBCShaderTranslator::CompletePixelShaderWriteToROV() {
     const std::optional<xenos::ColorRenderTargetFormat> rt_format = GetROVColorFormat(i);
     const u32 rt_format_flags =
         rt_format ? RenderTargetCache::AddPSIColorFormatFlags(*rt_format) : 0;
-
-    constexpr u32 kFixedPointFlags = RenderTargetCache::kPSIColorFormatFlagFixedPointColor |
-                                     RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha;
-    if (!rt_format) {
-      a_.OpAnd(temp_x_dest, rt_format_flags_src, dxbc::Src::LU(kFixedPointFlags));
-      ReplaceNaNWithInfinity(system_temps_color_[i], &temp_x_src);
-    } else if (rt_format_flags & kFixedPointFlags) {
-      ReplaceNaNWithInfinity(system_temps_color_[i], nullptr);
-    }
-    a_.OpMul(dxbc::Dest::R(system_temps_color_[i]), dxbc::Src::R(system_temps_color_[i]),
-             LoadSystemConstant(SystemConstants::Index::kColorExpBias,
-                                offsetof(SystemConstants, color_exp_bias) + sizeof(f32) * i,
-                                dxbc::Src::kXXXX));
-
     const bool rt_64bpp = (rt_format_flags & RenderTargetCache::kPSIColorFormatFlag64bpp) != 0;
     // Tests a format flag into flag_dest in the shader.
     auto test_format_flag = [&](const dxbc::Dest& flag_dest, u32 flag) {

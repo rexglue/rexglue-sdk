@@ -924,15 +924,6 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
               const_uint_0_);
         };
 
-        constexpr u32 kFixedPointFlags = RenderTargetCache::kPSIColorFormatFlagFixedPointColor |
-                                         RenderTargetCache::kPSIColorFormatFlagFixedPointAlpha;
-        if (!rt_baked_format) {
-          color =
-              ReplaceNaNWithInfinity(color, color_unbiased, rt_has_format_flag(kFixedPointFlags));
-        } else if (RenderTargetCache::AddPSIColorFormatFlags(*rt_baked_format) & kFixedPointFlags) {
-          color = ReplaceNaNWithInfinity(color, color_unbiased, spv::NoResult);
-        }
-
         spv::Id rt_is_64bpp = rt_has_format_flag(RenderTargetCache::kPSIColorFormatFlag64bpp);
         // Known at translation time for a baked format.
         std::optional<bool> rt_baked_64bpp;
