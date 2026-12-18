@@ -1453,6 +1453,27 @@ REX_TEST_CASE("DXBC converts vertex fetches like the interpreter", "[gpu]") {
   check(40, kSwizzleXYZW, 0);
 }
 
+REX_TEST_CASE("DXBC fetches every set of components with memory bound for memory export", "[gpu]") {
+  REQUIRE_WARP(device);
+  constexpr u32 k32x4Float = std::to_underlying(rex::xenos::VertexFormat::k_32_32_32_32_FLOAT);
+  std::vector<WARPDraw> draws;
+  for (u32 i = 0; i < 4; ++i) {
+    draws.push_back(VertexFetchDraw(static_cast<f32>(i), kFetchMemoryDwords));
+  }
+  for (bool unordered : {false, true}) {
+    FillFetchMemory(device, true, unordered);
+    for (u32 components = 1; components < 16; ++components) {
+      // 0 in place of the components left out.
+      u32 swizzle = 0;
+      for (u32 i = 0; i < 4; ++i) {
+        swizzle |= (components & (1u << i) ? i : 4u) << (i * 3);
+      }
+      CAPTURE(unordered, components);
+      CheckLikeInterpreter(device, VertexFetchUcode(k32x4Float, swizzle, 4, 0), draws);
+    }
+  }
+}
+
 REX_TEST_CASE("DXBC limits vertex fetches to the buffer like the interpreter", "[gpu]") {
   REQUIRE_WARP(device);
   FillFetchMemory(device, true);
