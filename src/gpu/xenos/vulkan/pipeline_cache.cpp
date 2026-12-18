@@ -1334,8 +1334,6 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
     description_out.rasterizer_discard = 1;
     return true;
   }
-  description_out.center_sample_locations =
-      static_cast<u32>(render_target_cache_.IsDrawAtPixelCenter(regs, render_pass_key));
   if (primitive_polygonal) {
     // A polygon mode serves both faces, the lowest type (points lowest, triangles highest) wins.
     bool cull_front = pa_su_sc_mode_cntl.cull_front;

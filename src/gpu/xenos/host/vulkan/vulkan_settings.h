@@ -60,11 +60,6 @@ class VulkanSettings : public SettingOwner {
               "Render target implementation path. When empty, the driver uses host framebuffers",
               Allowed("", "fbo", "fsi"), kInitOnly);
   REX_SETTING(bool, sparse_shared_memory, true, "Use sparse shared memory", kRequiresRestart);
-  REX_SETTING(bool, center_sample_locations, false,
-              "Rasterize draws that clear PA_SU_SC_MODE_CNTL msaa_enable into 2x and 4x MSAA host "
-              "render targets with every sample at the pixel center, with "
-              "VK_EXT_sample_locations when the device supports variable sample locations",
-              kInitOnly);
   REX_SETTING(bool, float16_render_target_bits, false,
               "Write 16_16_FLOAT and 16_16_16_16_FLOAT render targets that a draw doesn't blend as "
               "float16 bits through a 16-bit unorm view, converted as on fsi, instead of with the "

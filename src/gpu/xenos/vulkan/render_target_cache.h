@@ -167,41 +167,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
   /**
   }
-  /**
-   * Returns the pixel center sample locations of pipelines rasterizing at the host sample count,
-   * or nullptr when draws that clear msaa_enable keep the other locations.
-   */
-  const VkSampleLocationsInfoEXT* GetCenterSampleLocationsInfo(
-      VkSampleCountFlagBits host_samples) const {
-    if (host_samples != VK_SAMPLE_COUNT_2_BIT && host_samples != VK_SAMPLE_COUNT_4_BIT) {
-      return nullptr;
-    }
-    const VkSampleLocationsInfoEXT& info =
-        center_sample_locations_info_[host_samples == VK_SAMPLE_COUNT_4_BIT];
-    return info.sampleLocationsCount ? &info : nullptr;
-  }
-  /** Whether draws at the guest sample count that clear msaa_enable use the center locations. */
-  bool AreCenterSampleLocationsUsed(xenos::MSAASamples msaa_samples,
-                                    bool subpass_has_attachments) const {
-    if (!subpass_has_attachments) {
-      return false;
-    }
-    switch (msaa_samples) {
-      case xenos::MSAASamples::k2X:
-        return GetCenterSampleLocationsInfo(IsMSAA2xSupported(true)
-                                                ? VK_SAMPLE_COUNT_2_BIT
-                                                : VK_SAMPLE_COUNT_4_BIT) != nullptr;
-      case xenos::MSAASamples::k4X:
-        return GetCenterSampleLocationsInfo(VK_SAMPLE_COUNT_4_BIT) != nullptr;
-      default:
-        return false;
-    }
-  }
-  /** Whether the draw rasterizes every sample at the pixel center in the render pass. */
-  bool IsDrawAtPixelCenter(const xenos::RegisterFile& regs, RenderPassKey render_pass_key) const {
-    return draw_state::AreSamplesAtPixelCenter(regs, render_pass_key.msaa_samples) &&
-           AreCenterSampleLocationsUsed(render_pass_key.msaa_samples,
-                                        render_pass_key.depth_and_color_used != 0);
    * Whether the interlock pixel shaders keep whole quads executing after the early depth test with
    * quad swaps, as the driver's fine derivatives don't tell the pixels of a quad apart.
    */
@@ -813,10 +778,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
   bool msaa_2x_attachments_supported_ = false;
   bool msaa_2x_no_attachments_supported_ = false;
-  /** By whether the host sample count is 4. sampleLocationsCount is 0 when not used. */
-  // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization): set before use
-  VkSampleLocationsInfoEXT center_sample_locations_info_[2] = {};
-  VkSampleLocationEXT center_sample_locations_[2][4] = {};
   bool color_16bit_transfer_uint_formats_supported_ = true;
   bool color_32bit_transfer_uint_formats_supported_ = true;
   bool color_rg16_draw_format_fallback_to_float_ = false;
