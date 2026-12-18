@@ -399,13 +399,6 @@ class VulkanPipelineCache {
       tessellation_control_shaders_;
 
   VkShaderModule depth_only_fragment_shader_ = VK_NULL_HANDLE;
-  /** Shared by every thread creating guest pipelines, or null if it could not be created. */
-  VkPipelineCache vk_pipeline_cache_ = VK_NULL_HANDLE;
-  /** Where gpu.vulkan.pipeline_cache_storage keeps the pipeline cache, empty when not kept. */
-  std::filesystem::path pipeline_cache_file_path_;
-  /** Replaces the pipeline cache with one from the file, when the creation threads are idle. */
-  void LoadPipelineCacheFile();
-  void SavePipelineCacheFile();
   VkShaderModule depth_float24_truncate_fragment_shader_ = VK_NULL_HANDLE;
   VkShaderModule depth_float24_round_fragment_shader_ = VK_NULL_HANDLE;
 
