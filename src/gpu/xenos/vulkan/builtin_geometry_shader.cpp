@@ -16,6 +16,7 @@
 #include "gpu/xenos/draw_state.h"
 
 #include <array>
+#include <bit>
 #include <format>
 #include <memory>
 #include <utility>
@@ -281,7 +282,11 @@ std::vector<unsigned int> BuildGeometryShader(GeometryShaderKey key,
     ++output_location;
   }
 
-  const u32 flat_interpolator_count = key.flat_interpolator_copies ? key.interpolator_count : 0;
+  const u32 flat_interpolator_count =
+      key.flat_interpolator_copies
+          ? static_cast<u32>(std::popcount(
+                features.GetFlatInterpolatorCopyMask((UINT32_C(1) << key.interpolator_count) - 1)))
+          : 0;
   std::array<spv::Id, xenos::kMaxInterpolators> out_flat_interpolators;
   for (u32 i = 0; i < flat_interpolator_count; ++i) {
     out_flat_interpolators[i] =

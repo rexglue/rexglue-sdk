@@ -220,7 +220,7 @@ REX_TEST_CASE("Flat interpolator modification bits take free bits", "[gpu]") {
 
   Modification pixel_interlock;
   pixel_interlock.pixel_interlock.interpolators_flat = 1;
-  CHECK(pixel_interlock.value == u64{1} << 44);
+  CHECK(pixel_interlock.value == u64{1} << 63);
 
   Modification vertex;
   vertex.vertex.flat_interpolator_copies = 1;
@@ -253,7 +253,8 @@ REX_TEST_CASE("Flat interpolator copies follow the point coordinates", "[gpu]") 
   CHECK(interface.flat == kFlatInputs);
 }
 
-REX_TEST_CASE("Pixel shaders have no Flat copies without the bit or with the interlock", "[gpu]") {
+REX_TEST_CASE("Pixel shaders have Flat copies only with the bit of their render target path",
+              "[gpu]") {
   const Interface plain = Scan(TranslatePixel(false));
   CHECK(plain.input_locations == kInputs);
   CHECK(plain.flat.empty());
@@ -348,8 +349,7 @@ REX_TEST_CASE("Flat interpolators are those read with a clear param_shade bit", 
   }
 }
 
-REX_TEST_CASE("Points, geometry shaders and the interlock keep flat interpolators interpolated",
-              "[gpu]") {
+REX_TEST_CASE("Points keep flat interpolators interpolated", "[gpu]") {
   // Every corner of a point sprite has the same interpolators.
   CHECK(FlatInterpolators(0b1, 0, PrimitiveType::kPointList) == 0);
 }
@@ -372,23 +372,26 @@ REX_TEST_CASE("The lowest interpolators get the Flat copies that the host has lo
   CHECK(features.GetFlatInterpolatorCopyMask(0xFFFF) == 0);
 }
 
-REX_TEST_CASE("Flat interpolator copies must fit in the host interpolator locations", "[gpu]") {
-  // 15 interpolators and their copies fit in 30 locations, 16 do not fit in 31.
-  CHECK(FlatCopies(0x7FFF, 0xFFFE, PrimitiveType::kTriangleList, kHost) == 0b1);
-  CHECK(FlatCopies(0xFFFF, 0xFFFE, PrimitiveType::kTriangleList, kHost) == 0);
-  // The Vulkan minimum of 64 components holds 8 interpolators with their copies.
-  rex::gpu::draw_state::FlatInterpolationHost minimum = kHost;
-  minimum.max_output_locations = 16;
-  minimum.max_input_locations = 16;
-  CHECK(FlatCopies(0x00FF, 0, PrimitiveType::kTriangleList, minimum) == 0x00FF);
-  CHECK(FlatCopies(0x01FF, 0, PrimitiveType::kTriangleList, minimum) == 0);
-  // Either stage limits.
-  rex::gpu::draw_state::FlatInterpolationHost output = kHost;
-  output.max_output_locations = 15;
-  CHECK(FlatCopies(0xFF, 0, PrimitiveType::kTriangleList, output) == 0);
-  rex::gpu::draw_state::FlatInterpolationHost input = kHost;
-  input.max_input_locations = 15;
-  CHECK(FlatCopies(0xFF, 0, PrimitiveType::kTriangleList, input) == 0);
+REX_TEST_CASE("Shaders with 16 interpolators stay within the host locations", "[gpu]") {
+  rex::test::SPIRVTranslateOptions options;
+  options.type = rex::xenos::ShaderType::kVertex;
+  options.edit_modification = [](Modification& modification) {
+    modification.vertex.interpolator_mask = 0xFFFF;
+    modification.vertex.flat_interpolator_copies = 1;
+  };
+  const Interface vertex =
+      Scan(rex::test::TranslateSPIRV(rex::test::BuildVertexUcode(4, 16), options));
+  CHECK(vertex.output_locations.size() == 29);
+  CHECK(vertex.output_locations.at("xe_out_interpolator_flat_12") == 28);
+  options.type = rex::xenos::ShaderType::kPixel;
+  options.edit_modification = [](Modification& modification) {
+    modification.pixel.interpolator_mask = 0xFFFF;
+    modification.pixel.interpolators_flat = 1;
+  };
+  const Interface pixel =
+      Scan(rex::test::TranslateSPIRV(rex::test::BuildPixelUcode(1, 16), options));
+  CHECK(pixel.input_locations.size() == 29);
+  CHECK(pixel.input_locations.at("xe_in_interpolator_flat_12") == 28);
 }
 
 namespace {

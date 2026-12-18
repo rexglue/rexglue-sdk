@@ -661,19 +661,10 @@ VulkanShader* VulkanPipelineCache::LoadShader(xenos::ShaderType shader_type,
   return raw;
 }
 
-u32 VulkanPipelineCache::GetCurrentFlatInterpolators(
-    const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-    u32 interpolator_mask) const {
-  const auto& device_properties = command_processor_.GetVulkanDevice()->GetProperties();
-  draw_state::FlatInterpolationHost host;
-  host.copies_supported =
-      render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets;
-  host.max_output_locations = (primitive_processing_result.IsTessellated()
-                                   ? device_properties.maxTessellationEvaluationOutputComponents
-                                   : device_properties.maxVertexOutputComponents) /
-                              4;
-  host.max_input_locations = device_properties.maxFragmentInputComponents / 4;
-  return draw_state::GetFlatInterpolatorCopies(register_file_, interpolator_mask, host);
+u32 VulkanPipelineCache::GetCurrentFlatInterpolators(u32 interpolator_mask) const {
+  return draw_state::GetFlatInterpolators(
+      register_file_,
+      shader_translator_->GetFeatures().GetFlatInterpolatorCopyMask(interpolator_mask));
 }
 
 SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderModification(

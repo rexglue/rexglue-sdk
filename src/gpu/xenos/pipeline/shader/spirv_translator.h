@@ -12,6 +12,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -153,6 +154,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 rt0_format : xenos::kColorRenderTargetFormatBits;
       u32 rt1_format : xenos::kColorRenderTargetFormatBits;
       u32 rt2_format : xenos::kColorRenderTargetFormatBits;
+      /** As in pixel. */
+      u32 interpolators_flat : 1;
     } pixel_interlock;
     u64 value = 0;
 
@@ -470,6 +473,17 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * fine derivatives. Configuration, off in both constructors.
      */
     bool interlock_quad_swaps;
+
+    /** Returns the lowest interpolators of the mask that have a location for a Flat copy. */
+    u32 GetFlatInterpolatorCopyMask(u32 interpolator_mask) const {
+      const u32 count = static_cast<u32>(std::popcount(interpolator_mask));
+      u32 copied = 0;
+      for (u32 i = count; i < max_interpolator_locations && interpolator_mask; ++i) {
+        copied |= interpolator_mask & (~interpolator_mask + 1);
+        interpolator_mask &= interpolator_mask - 1;
+      }
+      return copied;
+    }
   };
 
   SPIRVShaderTranslator(const Features& features, bool native_2x_msaa_with_attachments,

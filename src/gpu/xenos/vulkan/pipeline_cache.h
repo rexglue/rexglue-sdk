@@ -94,9 +94,7 @@ class VulkanPipelineCache {
    * for none. Draws with any pass true to the shader
    * modifications.
    */
-  u32 GetCurrentFlatInterpolators(
-      const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
-      u32 interpolator_mask) const;
+  u32 GetCurrentFlatInterpolators(u32 interpolator_mask) const;
 
   // The shader must have microcode analyzed.
   SPIRVShaderTranslator::Modification GetCurrentVertexShaderModification(

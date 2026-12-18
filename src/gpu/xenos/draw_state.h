@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -101,15 +100,6 @@ inline bool IsPrimitivePolygonal(const xenos::RegisterFile& regs) {
 constexpr std::array<u32, 4> GetQuadStripOrder(bool provoking_vertex_last) {
   return provoking_vertex_last ? std::array<u32, 4>{0, 1, 3, 2} : std::array<u32, 4>{1, 2, 0, 3};
 }
-
-/** Host side of GetFlatInterpolatorCopies. */
-struct FlatInterpolationHost {
-  /** The pixel shader modification has a bit for the copies, which the interlock lacks. */
-  bool copies_supported = false;
-  /** Interpolator locations of the stage before the rasterizer and of the pixel shader. */
-  u32 max_output_locations = 0;
-  u32 max_input_locations = 0;
-};
 
 /**
  * Returns the interpolators of interpolator_mask with a clear SQ_INTERPOLATOR_CNTL::param_shade
