@@ -52,19 +52,6 @@ class REX_GPU_XENOS_API ShaderTranslator : public rex::NonCopyable {
    */
   bool TranslateAnalyzedShader(Shader::Translation& translation);
 
-  /**
-   * Also stores eA writes that are not a MAD with a c# addend. The CPU cannot know where they
-   * write, so a draw using them must treat all of memory as written. Off, they are dropped.
-   */
-  void SetUnknownMemExportStreamsWritten(bool written) {
-    unknown_memexport_streams_written_ = written;
-  }
-  bool AreUnknownMemExportStreamsWritten() const { return unknown_memexport_streams_written_; }
-
-  /** Converts memexport data with the console model of memexport::Conversion::kConsole. */
-  void SetMemExportConsoleConversion(bool console) { memexport_console_conversion_ = console; }
-  bool IsMemExportConsoleConversion() const { return memexport_console_conversion_; }
-
  protected:
   ShaderTranslator();
 
@@ -77,16 +64,6 @@ class REX_GPU_XENOS_API ShaderTranslator : public rex::NonCopyable {
 
   /** Register count from SQ_PROGRAM_CNTL, stored by the implementation in its modification bits. */
   virtual u32 GetModificationRegisterCount() const { return xenos::kMaxShaderTempRegisters; }
-
-  /** Whether the vector eA write of the instruction is stored. */
-  bool CanStoreMemExportAddress(const ParsedALUInstruction& instr) const {
-    return unknown_memexport_streams_written_ || instr.GetMemExportStreamConstant() != UINT32_MAX;
-  }
-  /**
-   * Whether the scalar eA write of an instruction is stored. A scalar eA component is not in the
-   * vector mask, so such an instruction is never a MAD with a c# addend to all of eA.
-   */
-  bool CanStoreScalarMemExportAddress() const { return unknown_memexport_streams_written_; }
 
   bool IsVertexShader() const { return GetCurrentShader().GetType() == xenos::ShaderType::kVertex; }
   bool IsPixelShader() const { return GetCurrentShader().GetType() == xenos::ShaderType::kPixel; }
@@ -150,9 +127,6 @@ class REX_GPU_XENOS_API ShaderTranslator : public rex::NonCopyable {
   std::vector<Shader::Error> errors_;
 
   u32 register_count_ = 0;
-
-  bool unknown_memexport_streams_written_ = false;
-  bool memexport_console_conversion_ = false;
 
   u32 cf_index_ = 0;
 

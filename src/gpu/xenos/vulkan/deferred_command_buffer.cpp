@@ -197,20 +197,6 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
                              args.first_index, args.vertex_offset, args.first_instance);
       } break;
 
-      case Command::kVkBeginConditionalRendering: {
-        auto& args = *reinterpret_cast<const ArgsVkBeginConditionalRendering*>(stream);
-        VkConditionalRenderingBeginInfoEXT begin_info = {};
-        begin_info.sType = VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT;
-        begin_info.buffer = args.buffer;
-        begin_info.offset = args.offset;
-        begin_info.flags = args.flags;
-        dfn.vkCmdBeginConditionalRenderingEXT(command_buffer, &begin_info);
-      } break;
-
-      case Command::kVkEndConditionalRendering:
-        dfn.vkCmdEndConditionalRenderingEXT(command_buffer);
-        break;
-
       case Command::kVkEndQuery: {
         auto& args = *reinterpret_cast<const ArgsVkEndQuery*>(stream);
         dfn.vkCmdEndQuery(command_buffer, args.query_pool, args.query);

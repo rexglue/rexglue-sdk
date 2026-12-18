@@ -29,7 +29,6 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/occlusion_samples.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -142,166 +141,8 @@ void D3D12CommandProcessor::InitializeShaderStorage(const std::filesystem::path&
   pipeline_cache_->InitializeShaderStorage(cache_root, title_id, blocking);
 }
 
-class D3D12CommandProcessor::ZpdHost {
- public:
-  explicit ZpdHost(D3D12CommandProcessor& command_processor,
-                   xenos::DepthSampleCounts* sample_counts = nullptr, u32 address = 0)
-      : cp_(command_processor), sample_counts_(sample_counts), address_(address) {}
-
-  bool BeginSubmission() { return cp_.BeginSubmission(true); }
-
-  bool OpenSegment(u32& host_index) {
-    if (!cp_.submission_open_) {
-      return false;
-    }
-    if (!cp_.AcquireHostOcclusionQuery(host_index)) {
-      return false;
-    }
-    cp_.deferred_command_list_.D3DBeginQuery(cp_.occlusion_query_heap_.Get(),
-                                             D3D12_QUERY_TYPE_OCCLUSION, host_index);
-    return true;
-  }
-
-  void EndSegment(u32 host_index, bool keep) {
-    cp_.deferred_command_list_.D3DEndQuery(cp_.occlusion_query_heap_.Get(),
-                                           D3D12_QUERY_TYPE_OCCLUSION, host_index);
-    if (keep) {
-      cp_.deferred_command_list_.D3DResolveQueryData(
-          cp_.occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, host_index, 1,
-          cp_.occlusion_query_readback_.Get(), sizeof(u64) * host_index);
-    }
-  }
-
-  bool Resolve(std::span<const u32> host_indices, u64& host_samples) {
-    if (!cp_.EndSubmission(false)) {
-      return false;
-    }
-    u64 last_submission = cp_.submission_current_ ? cp_.submission_current_ - 1 : 0;
-    cp_.CheckSubmissionFence(last_submission);
-    if (cp_.submission_completed_ < last_submission || !cp_.occlusion_query_readback_mapping_) {
-      return false;
-    }
-    host_samples = 0;
-    for (u32 host_index : host_indices) {
-      host_samples += std::min(cp_.occlusion_query_readback_mapping_[host_index], ~host_samples);
-    }
-    return true;
-  }
-
-  bool RetireLater(std::span<const u32> host_indices) {
-    if (!sample_counts_ || !cp_.GetXenosSettings().zpd_async_retire.Get()) {
-      return false;
-    }
-    ZpdRetire retire;
-    retire.host_indices.assign(host_indices.begin(), host_indices.end());
-    retire.address = address_;
-    retire.scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
-    retire.scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
-    retire.sequence = cp_.zpd_report_retires_.Add(address_);
-    cp_.zpd_query_slots_.MarkPending(host_indices);
-    // The END marker stays in the report until the result is written.
-    cp_.RunOnGpuCompletion([cp = &cp_, retire = std::move(retire)](bool completed) {
-      cp->RetireZpdResult(retire, completed);
-    });
-    return true;
-  }
-
-  bool ResolveLater(std::span<const u32> host_indices, u64 ticket) {
-    if (!cp_.GetXenosSettings().zpd_async_retire.Get()) {
-      return false;
-    }
-    ZpdRetire retire;
-    retire.host_indices.assign(host_indices.begin(), host_indices.end());
-    retire.scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
-    retire.scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
-    retire.running_ticket = ticket;
-    cp_.zpd_query_slots_.MarkPending(host_indices);
-    cp_.RunOnGpuCompletion([cp = &cp_, retire = std::move(retire)](bool completed) {
-      cp->RetireZpdResult(retire, completed);
-    });
-    return true;
-  }
-
-  u32 NormalizeSamples(u64 host_samples) const {
-    u32 scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
-    u32 scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
-    return NormalizeOcclusionSamples(host_samples, scale_x, scale_y);
-  }
-
-  u32 FakeSamples() const {
-    const i32 fake_sample_count = cp_.GetXenosSettings().query_occlusion_fake_sample_count.Get();
-    return fake_sample_count > 0 ? static_cast<u32>(fake_sample_count) : 0;
-  }
-
-  void WriteReport(u32 address, u32 samples, bool is_end) {
-    cp_.zpd_report_retires_.Supersede(address);
-    auto* sample_counts = GetPhysicalForWrite<xenos::DepthSampleCounts>(
-        cp_.physical_memory_, address, sizeof(xenos::DepthSampleCounts));
-    if (is_end) {
-      cp_.WriteGuestOcclusionResult(sample_counts, samples);
-    } else if (sample_counts) {
-      WriteSampleCounts(*sample_counts, samples);
-    }
-  }
-
-  void WriteReportFallback(u32 address, bool is_end) {
-    cp_.zpd_report_retires_.Supersede(address);
-    auto* sample_counts = GetPhysicalForWrite<xenos::DepthSampleCounts>(
-        cp_.physical_memory_, address, sizeof(xenos::DepthSampleCounts));
-    if (sample_counts) {
-      cp_.WriteFakeSampleCounts(*sample_counts, is_end);
-    }
-  }
-
-  void WriteZero() {
-    if (sample_counts_) {
-      cp_.zpd_report_retires_.Supersede(address_);
-      WriteSampleCounts(*sample_counts_, 0);
-    }
-  }
-
-  void WriteFake() {
-    if (sample_counts_) {
-      cp_.zpd_report_retires_.Supersede(address_);
-      cp_.WriteFakeSampleCounts(*sample_counts_, true);
-    }
-  }
-
-  void WriteResult(u64 host_samples) {
-    u32 scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
-    u32 scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
-    cp_.zpd_report_retires_.Supersede(address_);
-    cp_.WriteGuestOcclusionResult(sample_counts_,
-                                  NormalizeOcclusionSamples(host_samples, scale_x, scale_y));
-  }
-
-  void OnDisabled(ZpdQueryLifecycle::DisableReason reason) {
-    REXGPU_WARN(
-        "D3D12CommandProcessor: Host occlusion queries are off for the session after a {} "
-        "failure, using fake sample counts",
-        ZpdQueryLifecycle::GetDisableReasonName(reason));
-  }
-
- private:
-  D3D12CommandProcessor& cp_;
-  xenos::DepthSampleCounts* sample_counts_;
-  u32 address_;
-};
-
 bool D3D12CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,
                                                                u32 packet, u32 count) {
-  // A survey cannot overlap the occlusion query this event may begin.
-  if (GetXenosSettings().occlusion_query_enable.Get() && occlusion_query_resources_available_) {
-    InterruptVizSurvey();
-  }
-  if (GetXenosSettings().zpd_query_lifecycle.Get()) {
-    return ExecuteZpdLifecycleEvent(reader, count);
-  }
-  // The ZPD model switches here, on the command processor thread.
-  AbandonZpdLifecycleQuery(true);
-  // Results the lifecycle deferred land before this model writes reports directly.
-  AwaitGpuCompletionsBeforeGuestWrite();
-
   if (!GetXenosSettings().occlusion_query_enable.Get() || !occlusion_query_resources_available_) {
     return CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
   }
@@ -1678,7 +1519,6 @@ bool D3D12CommandProcessor::SetupContext() {
   }
 
   occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
-  InitializeVizQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   InitializeGPUTiming();
 #endif
@@ -1692,7 +1532,6 @@ void D3D12CommandProcessor::ShutdownContext() {
   window_title_state_.store(0, std::memory_order_release);
   AwaitAllQueueOperationsCompletion();
   InvalidateAllVertexBufferResidency();
-  ShutdownVizQueryResources();
   ShutdownOcclusionQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   ShutdownGPUTiming();
@@ -1734,8 +1573,6 @@ void D3D12CommandProcessor::ShutdownContext() {
     }
   }
   memexport_readback_buffers_.clear();
-  memexport_deferred_.Clear();
-  memexport_changed_bytes_pending_.Clear();
 
   gpu::d3d12::objects::ReleaseAndNull(scratch_buffer_);
   scratch_buffer_size_ = 0;
@@ -2302,7 +2139,8 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
 }
 
 void D3D12CommandProcessor::OnPrimaryBufferEnd() {
-  if (GetD3D12Settings().submit_on_primary_buffer_end.Get() && submission_open_) {
+  if (GetD3D12Settings().submit_on_primary_buffer_end.Get() && submission_open_ &&
+      CanEndSubmissionImmediately()) {
     EndSubmission(false);
   }
 }
@@ -2315,7 +2153,7 @@ Shader* D3D12CommandProcessor::LoadShader(xenos::ShaderType shader_type,
 
 bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType primitive_type,
                                       [[maybe_unused]] u32 index_count,
-                                      IndexBuffer* index_buffer_info,
+                                      [[maybe_unused]] IndexBuffer* index_buffer_info,
                                       [[maybe_unused]] bool major_mode_explicit) {
   REX_PROFILE_SCOPE("gpu");
 
@@ -2370,8 +2208,6 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     }
   }
   bool memexport_used = memexport_used_vertex || memexport_used_pixel;
-
-  FlushDeferredMemexportBeforeGuestRead(index_buffer_info);
 
   if (!BeginSubmission(true)) {
     return false;
@@ -2433,27 +2269,13 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   }
   void* pipeline_handle;
   ID3D12RootSignature* root_signature;
-  // A skipped draw would add nothing to the occlusion query measuring it.
-  const bool skip_allowed =
-      MaySkipDrawForPendingPipeline(zpd_lifecycle_, GetXenosSettings().zpd_query_lifecycle.Get(),
-                                    GetXenosSettings().zpd_await_pending_pipelines.Get());
-  const u64 pipeline_awaits = pipeline_cache_->GetDrawPipelineAwaitCount();
   if (!pipeline_cache_->ConfigurePipeline(
           vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
           normalized_depth_control, normalized_color_mask, bound_depth_and_color_render_target_bits,
-          bound_depth_and_color_render_target_formats, &pipeline_handle, &root_signature,
-          skip_allowed)) {
+          bound_depth_and_color_render_target_formats, &pipeline_handle, &root_signature)) {
     return false;
   }
-  // A memexport draw may also await its pipeline outside a query.
-  if (!skip_allowed && pipeline_cache_->GetDrawPipelineAwaitCount() != pipeline_awaits) {
-    zpd_lifecycle_.CountPipelineAwait();
-  }
-  // Without async compilation or during the storage warm-up, a draw waits for a pipeline still
-  // being created instead of skipping.
-  if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr &&
-      (pipeline_cache_->MayDrawSkipPendingPipeline() ||
-       pipeline_cache_->AwaitD3D12PipelineByHandle(pipeline_handle) == nullptr)) {
+  if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
     return true;
   }
   // The async placeholder root signature may have been replaced since ConfigurePipeline read it.
@@ -2518,19 +2340,13 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
 
   const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
   RevalidateVertexBufferResidency(shared_memory_->GetInvalidationGeneration());
-  VertexFetchRangeNarrower vfetch_narrower;
-  VertexIndexRange vfetch_indices;
-  if (IsVertexIndexInR0X(primitive_processing_result.host_vertex_shader_type) &&
-      GetIndexRangeRequestIndices(vfetch_indices)) {
-    vfetch_narrower = VertexFetchRangeNarrower(*vertex_shader, pixel_shader, vfetch_indices);
-  }
   draw_request_ranges_.clear();
   u64 vfetch_gathered[2] = {};
   const VertexFetchGatherResult vfetch_gather = GatherVertexFetchRanges(
       constant_map_vertex.vertex_fetch_bitmap, vertex_buffers_in_sync_,
       GetXenosSettings().allow_invalid_fetch_constants.Get(),
-      [&regs](u32 index) { return regs.GetVertexFetch(index); }, vfetch_narrower,
-      draw_request_ranges_, vfetch_gathered);
+      [&regs](u32 index) { return regs.GetVertexFetch(index); }, draw_request_ranges_,
+      vfetch_gathered);
   switch (vfetch_gather.error) {
     case VertexFetchGatherError::kNone:
       break;
@@ -2562,9 +2378,8 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   const bool memexport_whole_memory =
       memexport_used &&
       draw_state::IsMemExportWholeMemory(draw_state::ClassifyMemExportDestinations(
-          pipeline_cache_->AreUnknownMemExportStreamsWritten() &&
-              ((memexport_used_vertex && vertex_shader->HasUnknownMemExportStream()) ||
-               (memexport_used_pixel && pixel_shader->HasUnknownMemExportStream())),
+          (memexport_used_vertex && vertex_shader->HasUnknownMemExportStream()) ||
+              (memexport_used_pixel && pixel_shader->HasUnknownMemExportStream()),
           memexport_ranges_.size(),
           (!memexport_used_vertex ||
            draw_state::AreMemExportRangesComplete(regs, *vertex_shader)) &&
@@ -2578,19 +2393,6 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
                   "memexport destinations");
     }
   }
-
-  u32 memexport_readback_size = 0;
-  if (memexport_used && IsReadbackMemexportEnabled()) {
-    for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-      memexport_readback_size += memexport_range.size_bytes;
-    }
-  }
-  const bool memexport_readback_at_sync =
-      memexport_readback_size && GetXenosSettings().readback_memexport_await_at_sync.Get();
-  // Snapshot the export ranges before the draw so the readback can tell what it changed.
-  const bool memexport_readback_snapshot =
-      memexport_readback_size && GetXenosSettings().readback_memexport_changed_bytes.Get() &&
-      SnapshotMemexportForReadback(memexport_readback_size, memexport_readback_at_sync);
 
   D3D_PRIMITIVE_TOPOLOGY primitive_topology;
   if (primitive_processing_result.IsTessellated()) {
@@ -2654,23 +2456,6 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   SetPrimitiveTopology(primitive_topology);
   // Must not call anything that may change the primitive topology from now on.
 
-  // Draws with side effects in memory stay unconditional, so a false negative cannot lose them.
-  const bool viz_predicated = viz_draw_predicate_ != kNoVizPredicate && !memexport_used;
-  auto begin_viz_predicate = [&]() {
-    viz_draw_recorded_ = true;
-    if (viz_predicated) {
-      deferred_command_list_.D3DSetPredication(viz_predicate_buffer_.Get(),
-                                               sizeof(u64) * viz_draw_predicate_,
-                                               D3D12_PREDICATION_OP_EQUAL_ZERO);
-    }
-  };
-  auto end_viz_predicate = [&]() {
-    if (viz_predicated) {
-      deferred_command_list_.D3DSetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-      REX_PERF_INC("viz_predicated_draws");
-    }
-  };
-
   if (primitive_processing_result.index_buffer_type ==
       PrimitiveProcessor::ProcessedIndexBufferType::kNone) {
     if (memexport_used) {
@@ -2681,10 +2466,8 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     SubmitBarriers();
     REX_PERF_INC("draw_calls");
     REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
-    begin_viz_predicate();
     deferred_command_list_.D3DDrawInstanced(primitive_processing_result.host_draw_vertex_count, 1,
                                             0, 0);
-    end_viz_predicate();
   } else {
     D3D12_INDEX_BUFFER_VIEW index_buffer_view;
     index_buffer_view.SizeInBytes = primitive_processing_result.host_draw_vertex_count;
@@ -2740,10 +2523,8 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     SubmitBarriers();
     REX_PERF_INC("draw_calls");
     REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
-    begin_viz_predicate();
     deferred_command_list_.D3DDrawIndexedInstanced(
         primitive_processing_result.host_draw_vertex_count, 1, 0, 0, 0);
-    end_viz_predicate();
     if (scratch_index_buffer != nullptr) {
       ReleaseScratchGPUBuffer(scratch_index_buffer, D3D12_RESOURCE_STATE_INDEX_BUFFER);
     }
@@ -2760,24 +2541,17 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
                                           memexport_range.size_bytes);
       }
     }
-    if (memexport_readback_size != 0) {
-      // Output staged before the setting changed is older, so it is written first.
-      if (!memexport_readback_at_sync && !memexport_deferred_.empty()) {
-        FlushDeferredMemexportReadback();
+    if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
+      u32 memexport_total_size = 0;
+      for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+        memexport_total_size += memexport_range.size_bytes;
       }
-      if (memexport_readback_at_sync) {
-        StageMemexportReadback(
-            memexport_readback_size, memexport_readback_snapshot,
-            readback::IsDeferredExportAwaited(
-                memexport_used_vertex, memexport_used_pixel,
-                GetXenosSettings().readback_memexport_sync_vertex_exports.Get()));
-      } else if (memexport_readback_snapshot) {
-        IssueDrawMemexportReadbackChangedBytes(memexport_readback_size,
-                                               GetXenosSettings().readback_memexport_fast.Get());
-      } else if (GetXenosSettings().readback_memexport_fast.Get()) {
-        IssueDrawMemexportReadbackFastPath(memexport_readback_size);
-      } else {
-        IssueDrawMemexportReadbackFullPath(memexport_readback_size);
+      if (memexport_total_size != 0) {
+        if (GetXenosSettings().readback_memexport_fast.Get()) {
+          IssueDrawMemexportReadbackFastPath(memexport_total_size);
+        } else {
+          IssueDrawMemexportReadbackFullPath(memexport_total_size);
+        }
       }
     }
   }
@@ -2789,8 +2563,6 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) {
   if (!total_size || memexport_ranges_.empty()) {
     return true;
   }
-  // Changes of earlier draws are older than this copy, so they are written first.
-  FlushPendingChangedBytes();
 
   ID3D12Resource* readback_buffer = RequestReadbackBuffer(total_size);
   if (!readback_buffer) {
@@ -2839,18 +2611,50 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
   if (!total_size || memexport_ranges_.empty()) {
     return true;
   }
-  // Changes of earlier draws are older than this copy, so they are written first.
-  FlushPendingChangedBytes();
 
   const u64 readback_key =
       BuildMemexportReadbackKey(memexport_ranges_.front().base_address_dwords, total_size);
   ReadbackBuffer& readback = memexport_readback_buffers_[readback_key];
   readback.last_used_frame = frame_current_;
 
+  auto prepare_readback_slot = [&](u32 index, u32 size) -> bool {
+    if (readback.buffers[index] && readback.mapped_data[index] && size <= readback.sizes[index]) {
+      return true;
+    }
+
+    const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
+    ID3D12Device* device = provider.GetDevice();
+    D3D12_RESOURCE_DESC buffer_desc;
+    gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, size, D3D12_RESOURCE_FLAG_NONE);
+    ID3D12Resource* buffer = nullptr;
+    if (FAILED(device->CreateCommittedResource(
+            &gpu::d3d12::objects::kHeapPropertiesReadback, provider.GetHeapFlagCreateNotZeroed(),
+            &buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buffer)))) {
+      return false;
+    }
+
+    D3D12_RANGE read_range = {0, size};
+    void* mapped_data = nullptr;
+    if (FAILED(buffer->Map(0, &read_range, &mapped_data))) {
+      buffer->Release();
+      return false;
+    }
+
+    // The old buffer may still be the target of an earlier copy.
+    RetireReadbackSlot(readback, index);
+
+    readback.buffers[index] = buffer;
+    readback.mapped_data[index] = mapped_data;
+    readback.sizes[index] = size;
+    readback.submission_written[index] = 0;
+    readback.written_size[index] = 0;
+    return true;
+  };
+
   const u32 write_index = readback.current_index;
   const u32 read_index = 1 - write_index;
   const u32 readback_size = AlignReadbackBufferSize(total_size);
-  if (!AcquireMemexportReadbackSlot(readback, write_index, readback_size)) {
+  if (!prepare_readback_slot(write_index, readback_size)) {
     return IssueDrawMemexportReadbackFullPath(total_size);
   }
 
@@ -2894,297 +2698,13 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
   return true;
 }
 
-bool D3D12CommandProcessor::AcquireMemexportReadbackSlot(ReadbackBuffer& readback, u32 index,
-                                                         u32 size) {
-  if (readback.buffers[index] && readback.mapped_data[index] && size <= readback.sizes[index]) {
-    return true;
-  }
-
-  const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
-  ID3D12Device* device = provider.GetDevice();
-  D3D12_RESOURCE_DESC buffer_desc;
-  gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, size, D3D12_RESOURCE_FLAG_NONE);
-  ID3D12Resource* buffer = nullptr;
-  if (FAILED(device->CreateCommittedResource(
-          &gpu::d3d12::objects::kHeapPropertiesReadback, provider.GetHeapFlagCreateNotZeroed(),
-          &buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buffer)))) {
-    return false;
-  }
-
-  D3D12_RANGE read_range = {0, size};
-  void* mapped_data = nullptr;
-  if (FAILED(buffer->Map(0, &read_range, &mapped_data))) {
-    buffer->Release();
-    return false;
-  }
-
-  // The old buffer may still be the target of an earlier copy.
-  RetireReadbackSlot(readback, index);
-
-  readback.buffers[index] = buffer;
-  readback.mapped_data[index] = mapped_data;
-  readback.sizes[index] = size;
-  readback.submission_written[index] = 0;
-  readback.written_size[index] = 0;
-  return true;
-}
-
-bool D3D12CommandProcessor::SnapshotMemexportForReadback(u32 total_size, bool deferred) {
-  if (!readback::CanReadBackChangedBytes(total_size) || memexport_ranges_.empty()) {
-    return false;
-  }
-  u64 key;
-  if (deferred) {
-    const std::vector<readback::DeferredRange> ranges = GetMemexportDeferredRanges();
-    key = readback::BuildDeferredReadbackKey(ranges, true);
-    // Ranges staged again before a sync point keep the snapshot from before their first draw.
-    if (memexport_deferred_.CanReuseSnapshot(key, ranges)) {
-      memexport_readback_buffers_[key].last_used_frame = frame_current_;
-      return true;
-    }
-    if (memexport_deferred_.Find(key)) {
-      return false;
-    }
-  } else {
-    key = readback::GetChangedBytesReadbackKey(
-        BuildMemexportReadbackKey(memexport_ranges_.front().base_address_dwords, total_size));
-  }
-  ReadbackBuffer& readback = memexport_readback_buffers_[key];
-  readback.last_used_frame = frame_current_;
-  // A staged slot is written and read whole, so it uses only the first buffer.
-  const u32 write_index = deferred ? 0 : readback.current_index;
-  // The key's last draw writes this slot's changes, so it is only pending if that failed.
-  if (!deferred && memexport_changed_bytes_pending_.Contains(key, write_index)) {
-    return false;
-  }
-  if (!AcquireMemexportReadbackSlot(
-          readback, write_index,
-          AlignReadbackBufferSize(readback::GetChangedBytesSlotSize(total_size)))) {
-    return false;
-  }
-
-  shared_memory_->UseAsCopySource();
-  SubmitBarriers();
-  ID3D12Resource* shared_memory_buffer = shared_memory_->GetBuffer();
-  u32 snapshot_offset = 0;
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    deferred_command_list_.D3DCopyBufferRegion(
-        readback.buffers[write_index], snapshot_offset, shared_memory_buffer,
-        memexport_range.base_address_dwords << 2, memexport_range.size_bytes);
-    snapshot_offset += memexport_range.size_bytes;
-  }
-  return true;
-}
-
-void D3D12CommandProcessor::IssueDrawMemexportReadbackChangedBytes(u32 total_size, bool fast) {
-  const u64 key = readback::GetChangedBytesReadbackKey(
-      BuildMemexportReadbackKey(memexport_ranges_.front().base_address_dwords, total_size));
-  ReadbackBuffer& readback = memexport_readback_buffers_[key];
-  const u32 write_index = readback.current_index;
-  const u32 read_index = 1 - write_index;
-  const u32 slot_length = readback::GetChangedBytesSlotSize(total_size);
-
-  // The output goes after the snapshot, which the copies before the draw wrote.
-  shared_memory_->UseAsCopySource();
-  SubmitBarriers();
-  ID3D12Resource* shared_memory_buffer = shared_memory_->GetBuffer();
-  u32 output_offset = total_size;
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    deferred_command_list_.D3DCopyBufferRegion(
-        readback.buffers[write_index], output_offset, shared_memory_buffer,
-        memexport_range.base_address_dwords << 2, memexport_range.size_bytes);
-    output_offset += memexport_range.size_bytes;
-  }
-  readback.submission_written[write_index] = submission_current_;
-  readback.written_size[write_index] = slot_length;
-  memexport_changed_bytes_pending_.Push(
-      {key, write_index, submission_current_, total_size, GetMemexportDeferredRanges()});
-
-  CheckSubmissionFence(0);
-  readback::SlotView previous_slot;
-  previous_slot.mapped = readback.buffers[read_index] && readback.mapped_data[read_index];
-  previous_slot.size = readback.sizes[read_index];
-  previous_slot.written_size = readback.written_size[read_index];
-  previous_slot.submission_written = readback.submission_written[read_index];
-  const readback::ChangedBytesApplyPlan plan = readback::PlanChangedBytesApply(
-      fast, previous_slot, slot_length, memexport_changed_bytes_pending_, key, read_index,
-      submission_completed_);
-  readback.current_index = read_index;
-  if (plan.await_all) {
-    FlushPendingChangedBytes();
-  } else {
-    WritePendingChangedBytes(plan.apply_count);
-  }
-}
-
-void D3D12CommandProcessor::WritePendingChangedBytes(size_t count) {
-  for (const readback::PendingChangedBytes& entry :
-       memexport_changed_bytes_pending_.TakeFront(count)) {
-    auto it = memexport_readback_buffers_.find(entry.key);
-    if (it == memexport_readback_buffers_.end() || !it->second.buffers[entry.index] ||
-        !it->second.mapped_data[entry.index]) {
-      continue;
-    }
-    ReadbackBuffer& readback = it->second;
-    [[maybe_unused]] const u32 written = readback::WriteReadbackRanges(
-        entry.ranges, entry.total_size, true,
-        static_cast<const u8*>(readback.mapped_data[entry.index]),
-        [this](u32 address, u32 length) -> u8* {
-          return GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(), address,
-                                         length);
-        });
-    REX_PERF_ADD("memexport_readback_changed_bytes", written);
-  }
-}
-
-void D3D12CommandProcessor::FlushPendingChangedBytes() {
-  if (memexport_changed_bytes_pending_.empty()) {
-    return;
-  }
-  CheckSubmissionFence(0);
-  if (memexport_changed_bytes_pending_.CountReady(submission_completed_) <
-          memexport_changed_bytes_pending_.size() &&
-      !AwaitAllQueueOperationsCompletion()) {
-    REXGPU_ERROR("Failed to await completion of Direct3D 12 memexport readback");
-    memexport_changed_bytes_pending_.Clear();
-    return;
-  }
-  WritePendingChangedBytes(memexport_changed_bytes_pending_.size());
-}
-
-std::vector<readback::DeferredRange> D3D12CommandProcessor::GetMemexportDeferredRanges() const {
-  std::vector<readback::DeferredRange> ranges;
-  ranges.reserve(memexport_ranges_.size());
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    ranges.push_back({memexport_range.base_address_dwords << 2, memexport_range.size_bytes});
-  }
-  return ranges;
-}
-
-void D3D12CommandProcessor::StageMemexportReadback(u32 total_size, bool changed_bytes,
-                                                   bool awaited) {
-  if (!total_size || memexport_ranges_.empty()) {
-    return;
-  }
-  // Changes of earlier draws are older than this output, so they are written first.
-  FlushPendingChangedBytes();
-  std::vector<readback::DeferredRange> ranges = GetMemexportDeferredRanges();
-  const u64 key = readback::BuildDeferredReadbackKey(ranges, changed_bytes);
-  ReadbackBuffer& readback = memexport_readback_buffers_[key];
-  readback.last_used_frame = frame_current_;
-  const u32 slot_length =
-      changed_bytes ? readback::GetChangedBytesSlotSize(total_size) : total_size;
-  // The snapshot acquired a changed bytes slot. A key staged for other ranges is a hash collision.
-  if (!changed_bytes) {
-    const readback::DeferredReadback* staged = memexport_deferred_.Find(key);
-    if ((staged && staged->ranges != ranges) ||
-        !AcquireMemexportReadbackSlot(readback, 0, AlignReadbackBufferSize(slot_length))) {
-      // The full path writes guest memory now, so older staged output must land first.
-      FlushDeferredMemexportReadback();
-      IssueDrawMemexportReadbackFullPath(total_size);
-      return;
-    }
-  }
-
-  // A copy staged again into the slot is ordered after the earlier one by the draw between them,
-  // whose shared memory UAV transition waits for the earlier copy.
-  shared_memory_->UseAsCopySource();
-  SubmitBarriers();
-  ID3D12Resource* shared_memory_buffer = shared_memory_->GetBuffer();
-  u32 output_offset = changed_bytes ? total_size : 0;
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    deferred_command_list_.D3DCopyBufferRegion(
-        readback.buffers[0], output_offset, shared_memory_buffer,
-        memexport_range.base_address_dwords << 2, memexport_range.size_bytes);
-    output_offset += memexport_range.size_bytes;
-  }
-  readback.submission_written[0] = submission_current_;
-  readback.written_size[0] = slot_length;
-
-  readback::DeferredReadback entry;
-  entry.key = key;
-  entry.submission = submission_current_;
-  entry.total_size = total_size;
-  entry.changed_bytes = changed_bytes;
-  entry.awaited = awaited;
-  entry.ranges = std::move(ranges);
-  memexport_deferred_.Stage(std::move(entry));
-}
-
-void D3D12CommandProcessor::FlushDeferredMemexportReadback() {
-  if (memexport_deferred_.empty()) {
-    return;
-  }
-  const u64 flush_submission = memexport_deferred_.GetFlushSubmission();
-  CheckSubmissionFence(flush_submission);
-  if (submission_completed_ < flush_submission) {
-    if (device_removed_) {
-      memexport_deferred_.Clear();
-    } else {
-      // Kept for the next sync point.
-      REXGPU_ERROR("Failed to await completion of Direct3D 12 staged memexport readback");
-    }
-    return;
-  }
-
-  for (const readback::DeferredReadback& entry : memexport_deferred_.Take()) {
-    auto it = memexport_readback_buffers_.find(entry.key);
-    if (it == memexport_readback_buffers_.end() || !it->second.buffers[0] ||
-        !it->second.mapped_data[0]) {
-      continue;
-    }
-    ReadbackBuffer& readback = it->second;
-    [[maybe_unused]] const u32 written = readback::WriteDeferredReadback(
-        entry, static_cast<const u8*>(readback.mapped_data[0]),
-        [this](u32 address, u32 length) -> u8* {
-          return GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(), address,
-                                         length);
-        });
-    if (entry.changed_bytes) {
-      REX_PERF_ADD("memexport_readback_changed_bytes", written);
-    }
-  }
-}
-
-void D3D12CommandProcessor::FlushDeferredMemexportBeforeGuestRead(
-    const IndexBuffer* index_buffer_info) {
-  if (memexport_deferred_.empty()) {
-    return;
-  }
-  bool flush;
-  {
-    auto shared_memory_lock = shared_memory_->AcquireLock();
-    flush = memexport_deferred_.MustFlushBeforeGuestRead(
-        index_buffer_info ? index_buffer_info->guest_base : 0,
-        index_buffer_info ? static_cast<u32>(index_buffer_info->length) : 0,
-        [&](u32 address, u32 length) {
-          return shared_memory_->IsRangeValid(shared_memory_lock, address, length);
-        });
-  }
-  if (flush) {
-    FlushDeferredMemexportReadback();
-  }
-}
-
-void D3D12CommandProcessor::OnGuestSync(readback::GuestSync sync) {
-  if (memexport_deferred_.ShouldFlush(sync)) {
-    FlushDeferredMemexportReadback();
-  }
-}
-
 bool D3D12CommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
-  ReadbackResolveMode readback_mode =
-      GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
-  // A resolve read back to guest memory must land after older export output staged there.
-  if (readback_mode != ReadbackResolveMode::kDisabled) {
-    FlushDeferredMemexportReadback();
-  } else {
-    FlushDeferredMemexportBeforeGuestRead(nullptr);
-  }
   if (!BeginSubmission(true)) {
     return false;
   }
+  ReadbackResolveMode readback_mode =
+      GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
   if (readback_mode == ReadbackResolveMode::kDisabled) {
     u32 written_address, written_length;
     return render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
@@ -3528,8 +3048,6 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
     resources_for_deletion_.pop_front();
   }
 
-  RetireGpuCompletions(submission_completed_);
-
   shared_memory_->CompletedSubmissionUpdated();
 
   render_target_cache_->CompletedSubmissionUpdated();
@@ -3659,10 +3177,6 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     primitive_processor_->BeginSubmission();
 
     texture_cache_->BeginSubmission(submission_current_);
-
-    // An occlusion query spanning submissions continues here.
-    ZpdHost zpd_host(*this);
-    zpd_lifecycle_.OnSubmissionBegin(zpd_host);
   }
 
   if (is_opening_frame) {
@@ -3734,15 +3248,6 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
   if (submission_open_) {
     REX_ASSERT(!scratch_buffer_used_);
 
-    // A survey's query cannot span command lists, so the survey stays visible.
-    InterruptVizSurvey();
-
-    // A query spanning command lists closes its segment here and resumes in the next one.
-    ZpdHost zpd_host(*this);
-    if (zpd_lifecycle_.OnSubmissionEnd(zpd_host)) {
-      REX_PERF_INC("zpd_query_splits");
-    }
-
     if (active_occlusion_query_.valid && occlusion_query_heap_) {
       deferred_command_list_.D3DEndQuery(occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION,
                                          active_occlusion_query_.host_index);
@@ -3810,10 +3315,6 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
     }
     frame_open_ = false;
     closed_frame_submissions_[(frame_current_++) % kQueueFrames] = submission_current_ - 1;
-    // Export output no sync point asked for does not stay staged past the frame.
-    if (!submission_open_) {
-      OnGuestSync(readback::GuestSync::kFrameEnd);
-    }
 
     if (cache_clear_requested_ && AwaitAllQueueOperationsCompletion()) {
       cache_clear_requested_ = false;
@@ -3849,6 +3350,11 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
   }
 
   return true;
+}
+
+bool D3D12CommandProcessor::CanEndSubmissionImmediately() const {
+  return !submission_open_ || GetXenosSettings().async_shader_compilation.Get() ||
+         !pipeline_cache_->IsCreatingPipelines();
 }
 
 void D3D12CommandProcessor::ClearCommandAllocatorCache() {
@@ -5064,10 +4570,6 @@ void D3D12CommandProcessor::EvictOldReadbackBuffers(
   std::vector<readback::EvictionCandidate> candidates;
   candidates.reserve(buffer_map.size());
   for (const auto& [key, readback] : buffer_map) {
-    // A staged or pending slot is written to guest memory before it may go.
-    if (memexport_deferred_.Find(key) || memexport_changed_bytes_pending_.Contains(key)) {
-      continue;
-    }
     candidates.push_back({key, readback.last_used_frame});
   }
   for (u64 key : readback::SelectEvictions(candidates, frame_current_, kMaxReadbackBuffers,
@@ -5105,77 +4607,8 @@ ID3D12Resource* D3D12CommandProcessor::RequestReadbackBuffer(u32 size) {
   return readback_buffer_;
 }
 
-void D3D12CommandProcessor::InitializeVizQueryResources() {
-  ShutdownVizQueryResources();
-  ID3D12Device* device = GetD3D12Provider().GetDevice();
-  if (!device) {
-    return;
-  }
-  D3D12_QUERY_HEAP_DESC heap_desc;
-  heap_desc.Type = D3D12_QUERY_HEAP_TYPE_OCCLUSION;
-  heap_desc.Count = kVizQueryCount;
-  heap_desc.NodeMask = 0;
-  if (FAILED(device->CreateQueryHeap(&heap_desc, IID_PPV_ARGS(&viz_query_heap_)))) {
-    REXGPU_WARN("D3D12CommandProcessor: Failed to create the visibility query heap");
-    viz_query_heap_.Reset();
-    return;
-  }
-  D3D12_RESOURCE_DESC buffer_desc;
-  gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, sizeof(u64) * kVizQueryCount,
-                                              D3D12_RESOURCE_FLAG_NONE);
-  viz_predicate_buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
-  if (FAILED(device->CreateCommittedResource(&gpu::d3d12::objects::kHeapPropertiesDefault,
-                                             GetD3D12Provider().GetHeapFlagCreateNotZeroed(),
-                                             &buffer_desc, viz_predicate_buffer_state_, nullptr,
-                                             IID_PPV_ARGS(&viz_predicate_buffer_)))) {
-    REXGPU_WARN("D3D12CommandProcessor: Failed to create the visibility predicate buffer");
-    ShutdownVizQueryResources();
-  }
-}
-
-void D3D12CommandProcessor::ShutdownVizQueryResources() {
-  InterruptVizSurvey();
-  viz_tracker_.Reset();
-  viz_predicate_buffer_.Reset();
-  viz_query_heap_.Reset();
-}
-
-bool D3D12CommandProcessor::OpenVizSurvey(u32 id) {
-  if (!viz_query_heap_ || !BeginSubmission(true)) {
-    return false;
-  }
-  // Only zero or not matters.
-  deferred_command_list_.D3DBeginQuery(viz_query_heap_.Get(), D3D12_QUERY_TYPE_BINARY_OCCLUSION,
-                                       id);
-  return true;
-}
-
-bool D3D12CommandProcessor::CloseVizSurvey(u32 id, bool keep) {
-  if (!viz_query_heap_ || !submission_open_) {
-    return false;
-  }
-  deferred_command_list_.D3DEndQuery(viz_query_heap_.Get(), D3D12_QUERY_TYPE_BINARY_OCCLUSION, id);
-  if (!keep || !viz_predicate_buffer_) {
-    return false;
-  }
-  PushTransitionBarrier(viz_predicate_buffer_.Get(), viz_predicate_buffer_state_,
-                        D3D12_RESOURCE_STATE_COPY_DEST);
-  viz_predicate_buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
-  SubmitBarriers();
-  deferred_command_list_.D3DResolveQueryData(viz_query_heap_.Get(),
-                                             D3D12_QUERY_TYPE_BINARY_OCCLUSION, id, 1,
-                                             viz_predicate_buffer_.Get(), sizeof(u64) * id);
-  PushTransitionBarrier(viz_predicate_buffer_.Get(), viz_predicate_buffer_state_,
-                        D3D12_RESOURCE_STATE_PREDICATION);
-  viz_predicate_buffer_state_ = D3D12_RESOURCE_STATE_PREDICATION;
-  return true;
-}
-
 bool D3D12CommandProcessor::InitializeOcclusionQueryResources() {
   active_occlusion_query_ = {};
-  zpd_lifecycle_.Reset();
-  zpd_query_slots_.Reset(kMaxOcclusionQueries);
-  zpd_report_retires_.Reset();
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
   occlusion_query_heap_.Reset();
@@ -5229,13 +4662,6 @@ bool D3D12CommandProcessor::InitializeOcclusionQueryResources() {
 
 void D3D12CommandProcessor::ShutdownOcclusionQueryResources() {
   DisableHostOcclusionQueries();
-  // Deferred results read the readback buffer.
-  if (zpd_query_slots_.GetPendingCount()) {
-    AwaitAllQueueOperationsCompletion();
-    if (zpd_query_slots_.GetPendingCount()) {
-      gpu_completion_queue_.Cancel();
-    }
-  }
 
   if (occlusion_query_readback_ && occlusion_query_readback_mapping_) {
     occlusion_query_readback_->Unmap(0, nullptr);
@@ -5323,7 +4749,6 @@ void D3D12CommandProcessor::CollectGPUTimestamps(u64 first_submission, u64 last_
 #endif
 
 void D3D12CommandProcessor::DisableHostOcclusionQueries() {
-  AbandonZpdLifecycleQuery();
   if (active_occlusion_query_.valid && occlusion_query_heap_) {
     u32 host_index = active_occlusion_query_.host_index;
     // Clear before EndSubmission so its safety net does not issue a second EndQuery.
@@ -5352,7 +4777,7 @@ bool D3D12CommandProcessor::BeginGuestOcclusionQuery(u32 sample_count_address) {
   }
 
   u32 host_index = 0;
-  if (!AcquireHostOcclusionQuery(host_index)) {
+  if (!AcquireOcclusionQueryIndex(host_index)) {
     return false;
   }
   if (!BeginSubmission(true)) {
@@ -5399,141 +4824,32 @@ bool D3D12CommandProcessor::EndGuestOcclusionQuery(xenos::DepthSampleCounts* sam
     return false;
   }
 
-  u32 scale_x = texture_cache_ ? texture_cache_->GetDrawResolutionScaleX() : 1;
-  u32 scale_y = texture_cache_ ? texture_cache_->GetDrawResolutionScaleY() : 1;
-  u32 samples =
-      NormalizeOcclusionSamples(occlusion_query_readback_mapping_[host_index], scale_x, scale_y);
+  u64 samples = occlusion_query_readback_mapping_[host_index];
+  samples = NormalizeOcclusionSamples(samples);
   WriteGuestOcclusionResult(sample_counts, samples);
   return true;
 }
 
-bool D3D12CommandProcessor::ExecuteZpdLifecycleEvent(memory::RingBuffer* reader, u32 count) {
-  // The ZPD model switches here, on the command processor thread.
-  AbandonGuestOcclusionQuery();
-  u32 address = 0;
-  xenos::DepthSampleCounts* sample_counts = ReadZpdEvent(reader, count, address);
-  if (!sample_counts) {
-    return true;
+u64 D3D12CommandProcessor::NormalizeOcclusionSamples(u64 samples) const {
+  if (samples == 0 || !texture_cache_) {
+    return samples;
   }
-  const bool host_queries = GetXenosSettings().occlusion_query_enable.Get() &&
-                            occlusion_query_resources_available_ && occlusion_query_heap_ &&
-                            occlusion_query_readback_mapping_ != nullptr;
-  ZpdHost host(*this, sample_counts, address);
-  const bool running_requested = GetXenosSettings().zpd_running_counter.Get();
-  if (running_requested != zpd_lifecycle_.IsRunningRequested() || zpd_lifecycle_.IsStopPending()) {
-    // Reports the other mode deferred land first.
-    AwaitGpuCompletionsBeforeGuestWrite();
-    zpd_lifecycle_.SetRunning(host, running_requested);
+  u64 scale_x = texture_cache_->GetDrawResolutionScaleX();
+  u64 scale_y = texture_cache_->GetDrawResolutionScaleY();
+  u64 scale = scale_x * scale_y;
+  if (scale <= 1) {
+    return samples;
   }
-  const bool running = zpd_lifecycle_.IsRunning();
-  bool is_end = IsZpdEndReport(*sample_counts);
-  // With no query to end, a marker whose result is pending is stale: the GPU wrote that result
-  // before this event, so this is a BEGIN reusing the report.
-  const bool maybe_stale =
-      running ? zpd_lifecycle_.MayHoldStaleEndMarker(address)
-              : !zpd_lifecycle_.IsActive() && zpd_report_retires_.IsPending(address);
-  if (is_end && maybe_stale) {
-    AwaitGpuCompletions();
-    is_end = IsZpdEndReport(*sample_counts);
-  }
-  if (running) {
-    zpd_lifecycle_.OnRunningEvent(host, is_end, address, host_queries);
-  } else {
-    zpd_lifecycle_.OnEvent(host, is_end, address, host_queries);
-  }
-  return true;
-}
-
-void D3D12CommandProcessor::AbandonGuestOcclusionQuery() {
-  if (!active_occlusion_query_.valid) {
-    return;
-  }
-  u32 host_index = active_occlusion_query_.host_index;
-  active_occlusion_query_ = {};
-  if (submission_open_ && occlusion_query_heap_) {
-    deferred_command_list_.D3DEndQuery(occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION,
-                                       host_index);
-  }
-}
-
-void D3D12CommandProcessor::AbandonZpdLifecycleQuery(bool drop) {
-  if (!zpd_lifecycle_.IsTracking()) {
-    return;
-  }
-  ZpdHost host(*this);
-  if (drop) {
-    zpd_lifecycle_.Drop(host);
-  } else {
-    zpd_lifecycle_.Abandon(host);
-  }
-}
-
-bool D3D12CommandProcessor::AcquireHostOcclusionQuery(u32& host_index) {
-  AcquireOcclusionQueryIndex(host_index);
-  const u32 index = host_index;
-  if (zpd_query_slots_.IsPending(index) &&
-      !AwaitGpuCompletionsUntil(
-          gpu_completion_queue_, submission_open_ ? submission_current_ : 0,
-          [this](u64 submission) { CheckSubmissionFence(submission); },
-          [this, index] { return !zpd_query_slots_.IsPending(index); })) {
-    return false;
-  }
-  zpd_query_slots_.TakeForUse(index);
-  return true;
-}
-
-void D3D12CommandProcessor::RetireZpdResult(const ZpdRetire& retire, bool completed) {
-  const bool running = retire.running_ticket != 0;
-  const bool write = !running && zpd_report_retires_.Finish(retire.address, retire.sequence);
-  auto* sample_counts =
-      write ? GetPhysicalForWrite<xenos::DepthSampleCounts>(physical_memory_, retire.address,
-                                                            sizeof(xenos::DepthSampleCounts))
-            : nullptr;
-  if (!completed || !occlusion_query_readback_mapping_) {
-    zpd_query_slots_.Release(retire.host_indices, false);
-    if (running) {
-      ZpdHost host(*this);
-      zpd_lifecycle_.OnIntervalResolved(host, retire.running_ticket, false, 0);
-    } else if (sample_counts) {
-      WriteFakeSampleCounts(*sample_counts, true);
-    }
-    return;
-  }
-  u64 host_samples = 0;
-  for (u32 host_index : retire.host_indices) {
-    host_samples += std::min(occlusion_query_readback_mapping_[host_index], ~host_samples);
-  }
-  zpd_query_slots_.Release(retire.host_indices, false);
-  if (running) {
-    ZpdHost host(*this);
-    zpd_lifecycle_.OnIntervalResolved(
-        host, retire.running_ticket, true,
-        NormalizeOcclusionSamples(host_samples, retire.scale_x, retire.scale_y));
-    return;
-  }
-  WriteGuestOcclusionResult(
-      sample_counts, NormalizeOcclusionSamples(host_samples, retire.scale_x, retire.scale_y));
-}
-
-void D3D12CommandProcessor::PollGpuCompletions() {
-  // Completion work waiting for the open submission needs it submitted.
-  if (submission_open_ && gpu_completion_queue_.GetNewestSubmission() >= submission_current_) {
-    EndSubmission(false);
-  }
-  CheckSubmissionFence(0);
-}
-
-void D3D12CommandProcessor::AwaitGpuCompletions() {
-  AwaitAllGpuCompletions(gpu_completion_queue_,
-                         [this](u64 submission) { CheckSubmissionFence(submission); });
+  return (samples + (scale >> 1)) / scale;
 }
 
 void D3D12CommandProcessor::WriteGuestOcclusionResult(xenos::DepthSampleCounts* sample_counts,
-                                                      u32 samples) {
+                                                      u64 samples) {
   if (!sample_counts) {
     return;
   }
-  WriteSampleCounts(*sample_counts, samples);
+  u32 clamped = samples > static_cast<u64>(UINT32_MAX) ? UINT32_MAX : static_cast<u32>(samples);
+  WriteSampleCounts(*sample_counts, clamped);
   REX_PERF_INC("zpd_host_results");
 }
 

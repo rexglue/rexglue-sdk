@@ -56,9 +56,6 @@ add_executable(
   gpu/ucode_corpus_test.cpp
   gpu/spirv_translation_benchmark_test.cpp
   gpu/translation_threads_test.cpp
-  gpu/translation_claims_test.cpp
-  gpu/once_publication_test.cpp
-  gpu/spirv_shader_bindings_test.cpp
   gpu/draw_path_benchmark_test.cpp
   gpu/draw_extent_estimator_test.cpp
   gpu/tessellation_glsl_test.cpp
@@ -73,26 +70,17 @@ add_executable(
   gpu/vulkan_binding_benchmark_test.cpp
   gpu/geometry_shader_distances_test.cpp
   gpu/pipeline_storage_test.cpp
-  gpu/pipeline_storage_warmup_test.cpp
   gpu/pipeline_creation_failure_test.cpp
-  gpu/register_reset_defaults_test.cpp
   gpu/render_target_cache_test.cpp
   gpu/register_run_test.cpp
-  gpu/occlusion_samples_test.cpp
   gpu/query_events_test.cpp
-  gpu/zpd_query_lifecycle_test.cpp
-  gpu/zpd_running_counter_test.cpp
-  gpu/gpu_completion_queue_test.cpp
   gpu/async_pipeline_creation_test.cpp
-  gpu/zpd_pass_segments_test.cpp
-  gpu/viz_query_test.cpp
   gpu/screen_extent_test.cpp
   gpu/guest_endian_test.cpp
   gpu/readback_policy_test.cpp
   gpu/memexport_destinations_test.cpp
   gpu/memexport_format_test.cpp
   gpu/vertex_buffer_sync_test.cpp
-  gpu/index_range_requests_test.cpp
   gpu/pipeline_creation_queue_test.cpp
   gpu/edram_dump_shader_test.cpp
   gpu/direct_resolve_test.cpp
@@ -395,7 +383,6 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_translation_benchmark_test.cpp
             gpu/dxbc_rov_specialization_test.cpp
             gpu/dxbc_shader_bindings_test.cpp
-            gpu/dxbc_parallel_translation_test.cpp
   )
   target_include_directories(unit_tests PRIVATE ${PROJECT_SOURCE_DIR})
   set_source_files_properties(
