@@ -1091,11 +1091,7 @@ u32 D3D12TextureCache::GetHostFormatSwizzle(TextureKey key) const {
     }
     return arr;
   }();
-  u32 swizzle = kSwizzleCache[static_cast<u32>(key.format)];
-  if (fill_lacking_components_) {
-    swizzle = FillLackingComponents(key.format, swizzle);
-  }
-  return swizzle;
+  return FillLackingComponents(key.format, kSwizzleCache[static_cast<u32>(key.format)]);
 }
 
 u32 D3D12TextureCache::GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const {

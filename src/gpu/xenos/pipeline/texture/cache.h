@@ -428,8 +428,6 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * @return Packed host swizzle.
    */
   virtual u32 GetHostFormatSwizzle(TextureKey key) const = 0;
-  /** gpu.xenos.fill_lacking_components, which takes effect on a restart. */
-  bool fill_lacking_components_ = false;
 
   virtual u32 GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const = 0;
   virtual u32 GetMaxHostTextureDepthOrArraySize(xenos::DataDimension dimension) const = 0;

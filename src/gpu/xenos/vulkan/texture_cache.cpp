@@ -780,11 +780,7 @@ bool VulkanTextureCache::IsScaledResolveSupportedForFormat(TextureKey key) const
 }
 
 u32 VulkanTextureCache::GetHostFormatSwizzle(TextureKey key) const {
-  u32 swizzle = GetHostFormatPair(key).swizzle;
-  if (fill_lacking_components_) {
-    swizzle = FillLackingComponents(key.format, swizzle);
-  }
-  return swizzle;
+  return FillLackingComponents(key.format, GetHostFormatPair(key).swizzle);
 }
 
 u32 VulkanTextureCache::GetMaxHostTextureWidthHeight(xenos::DataDimension dimension) const {

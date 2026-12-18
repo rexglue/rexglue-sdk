@@ -48,7 +48,6 @@ TextureCache::TextureCache(const xenos::RegisterFile& register_file, const Xenos
       shared_memory_(shared_memory),
       draw_resolution_scale_x_(draw_resolution_scale_x),
       draw_resolution_scale_y_(draw_resolution_scale_y) {
-  fill_lacking_components_ = settings.fill_lacking_components.Get();
   REX_ASSERT(draw_resolution_scale_x >= 1);
   REX_ASSERT(draw_resolution_scale_x <= kMaxDrawResolutionScaleAlongAxis);
   REX_ASSERT(draw_resolution_scale_y >= 1);

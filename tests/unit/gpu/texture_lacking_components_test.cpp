@@ -11,12 +11,10 @@
 
 #include "rex_test.h"
 
-#include <rex/settings_registry.h>
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 
 #include "gpu/xenos/texture_lacking_components.h"
-#include "gpu/xenos/xenos_settings.h"
 
 using rex::gpu::FillLackingComponents;
 using rex::xenos::TextureFormat;
@@ -49,15 +47,10 @@ REX_TEST_CASE("Three-component textures read their first component as the fourth
         REXGPU_SWIZZLE(R, B, G, R));
 }
 
-REX_TEST_CASE("Other textures keep the host swizzle and the setting starts off", "[gpu][texture]") {
+REX_TEST_CASE("Other textures keep the host swizzle", "[gpu][texture]") {
   for (const TextureFormat format : {TextureFormat::k_8_8_8_8, TextureFormat::k_16_16_EDRAM,
                                      TextureFormat::k_32_32_32_FLOAT, TextureFormat::k_8}) {
     CHECK(FillLackingComponents(format, rex::xenos::REXGPU_SWIZZLE_RGGG) ==
           rex::xenos::REXGPU_SWIZZLE_RGGG);
   }
-  struct XenosOwner : rex::gpu::XenosSettings {
-    XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
-    ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
-  } settings;
-  CHECK_FALSE(settings.fill_lacking_components.Get());
 }
