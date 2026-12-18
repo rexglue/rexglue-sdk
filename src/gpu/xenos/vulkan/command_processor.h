@@ -17,8 +17,6 @@
 #include <deque>
 #include <functional>
 #include <memory>
-#include <mutex>
-#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -32,8 +30,6 @@
 #include <rex/utility.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/resolve_read_watch.h"
-#include "gpu/xenos/zero_copy_policy.h"
 #include "gpu/xenos/vulkan/constant_buffer_binding.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
@@ -49,14 +45,10 @@
 #include "gpu/xenos/host/vulkan/linked_type_descriptor_set_allocator.h"
 #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
 #include "gpu/xenos/host/vulkan/vulkan_provider.h"
-#include "gpu/xenos/host/vulkan/vulkan_submission_tracker.h"
 #include "gpu/xenos/host/vulkan/vulkan_upload_buffer_pool.h"
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
-#include "gpu/xenos/submission_history.h"
-#include "gpu/xenos/zpd_pass_segments.h"
-#include "gpu/xenos/zpd_query_lifecycle.h"
 
 namespace rex::gpu::vulkan {
 
@@ -65,8 +57,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   enum class SingleTransientDescriptorLayout : u8 {
     kStorageBufferCompute,
     kStorageBufferPairCompute,
-    /** A storage buffer at binding 0 and a storage image at binding 1. */
-    kStorageBufferAndImageCompute,
     kCount,
   };
 
@@ -148,12 +138,6 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   const VulkanSettings& GetVulkanSettings() const;
 
-  /**
-   * Whether render target cache passes use dynamic rendering rather than render passes. Render
-   * passes are kept for sample locations that need VkRenderPassSampleLocationsBeginInfoEXT.
-   */
-  bool IsDynamicRenderingUsed() const;
-
   gpu::vulkan::VulkanDevice* GetVulkanDevice() const {
     return static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system_->GetProvider())
         ->GetVulkanDevice();
@@ -209,8 +193,6 @@ class VulkanCommandProcessor : public CommandProcessor {
    * @param old_layout Layout before the barrier.
    * @param new_layout Layout after the barrier.
    * @param skip_if_equal Whether to skip the barrier when source and destination are equal.
-   * @param sample_locations Sample locations of a depth image, valid until the barriers are
-   *                         submitted.
    * @return True when the barrier was inserted and not skipped.
    */
   bool PushImageMemoryBarrier(VkImage image, const VkImageSubresourceRange& subresource_range,
@@ -220,8 +202,7 @@ class VulkanCommandProcessor : public CommandProcessor {
                               VkImageLayout new_layout,
                               u32 src_queue_family_index = VK_QUEUE_FAMILY_IGNORED,
                               u32 dst_queue_family_index = VK_QUEUE_FAMILY_IGNORED,
-                              bool skip_if_equal = true,
-                              const VkSampleLocationsInfoEXT* sample_locations = nullptr);
+                              bool skip_if_equal = true);
   /**
    * @param force_end_render_pass Whether to end the render pass even without barriers.
    * @return True when barriers were submitted, which closes the render pass.
@@ -248,20 +229,14 @@ class VulkanCommandProcessor : public CommandProcessor {
     return descriptor_set_layouts_single_transient_[static_cast<size_t>(
         transient_descriptor_layout)];
   }
-  /**
-   * Destroys an image, its view and its memory once the current submission completes. Any may be
-   * null.
-   */
-  void DestroyImageWhenIdle(VkImage image, VkImageView image_view, VkDeviceMemory memory);
-
   // A frame must be open.
   VkDescriptorSet AllocateSingleTransientDescriptor(
       SingleTransientDescriptorLayout transient_descriptor_layout);
 
-  // The returned reference is valid until a cache clear. pipeline_layouts_mutex_ must be held.
+  // The returned reference is valid until a cache clear.
   VkDescriptorSetLayout GetTextureDescriptorSetLayout(bool is_vertex, size_t texture_count,
                                                       size_t sampler_count);
-  // The returned reference is valid until a cache clear. Callable from pipeline creation threads.
+  // The returned reference is valid until a cache clear.
   const VulkanPipelineCache::IPipelineLayoutProvider* GetPipelineLayout(
       size_t texture_count_pixel, size_t sampler_count_pixel, size_t texture_count_vertex,
       size_t sampler_count_vertex);
@@ -300,31 +275,14 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool SetupContext() override;
   void ShutdownContext() override;
 
-  u64 GetGpuSubmissionOfRecordedWork() const override {
-    return submission_open_ ? GetCurrentSubmission() : GetCurrentSubmission() - 1;
-  }
-  u64 GetGpuCompletedSubmission() const override { return submission_completed_; }
-  void PollGpuCompletions() override;
-  void AwaitGpuCompletions() override;
-
   void WriteRegister(u32 index, u32 value) override;
   void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) override;
   bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
                                           u32 count) override;
 
-  bool IsVizPredicationAvailable() const override { return viz_query_pool_ != VK_NULL_HANDLE; }
-  bool OpenVizSurvey(u32 id) override;
-  bool CloseVizSurvey(u32 id, bool keep) override;
-  bool IsZpdHostQueryOpen() const override {
-    return active_occlusion_query_.valid || zpd_lifecycle_.IsActive();
-  }
-
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
   void OnPrimaryBufferEnd() override;
-  void OnGuestSync(readback::GuestSync sync) override;
-  void SubmitBeforeGuestWrite() override;
-  void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
@@ -487,11 +445,6 @@ class VulkanCommandProcessor : public CommandProcessor {
    * @return True when the submission completed, otherwise it stays open.
    */
   bool EndSubmission(bool is_swap);
-  /** Ends the submission early by gpu.vulkan.early_submission_draws when the GPU is about to idle.
-   */
-  void EndSubmissionIfGpuAboutToIdle();
-  /** Draws issued in the submission being recorded. */
-  u32 submission_draw_count_ = 0;
   bool AwaitAllQueueOperationsCompletion() {
     CheckSubmissionFenceAndDeviceLoss(GetCurrentSubmission());
     return !submission_open_ && submissions_in_flight_fences_.empty();
@@ -500,77 +453,15 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool CanEndSubmissionImmediately() const;
 
   void ClearTransientDescriptorPools();
-  /** IssueCopy within the debug marker of the resolve. */
-  bool IssueResolve();
   bool IssueCopyReadbackResolvePath();
-  /**
-   * Reads a resolve back with gpu.vulkan.readback_transfer_queue. A read of the previous slot
-   * leaves the copy of the new output into host memory to the transfer queue, from a device local
-   * snapshot the graphics queue writes, once the graphics submission is submitted.
-   */
-  bool ReadBackResolveWithTransferQueue(ReadbackResolveMode readback_mode, u64 resolve_key,
-                                        u32 written_address, u32 written_length);
-  /** Resolves into imported guest memory and awaits the output as the readback mode says. */
-  bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
-  /**
-   * Resolves into the shared memory buffer and leaves the output there until the CPU accesses its
-   * destination, a scaled resolve after its downscale.
-   */
-  bool IssueCopyOnAccessPath();
-  /** Records a resolve for ResolveReadWatch and arms the read watch over its destination. */
-  void NoteResolveForAccess(u32 address, u32 length, bool copyable);
-  /** Submits recorded resolve output, so an access can copy it. */
-  void SubmitResolveOutput();
-  /**
-   * Copies ranges of the shared memory buffer into guest memory from the accessing thread and
-   * waits for it, through a readback buffer, or only waits with zero copy. Called one copy at a
-   * time by resolve_read_watch_.
-   */
-  bool CopyResolveOutputToGuest(std::span<const PhysicalRange> ranges);
-  void DestroyResolveFaultCopy();
-  /**
-   * Makes GPU output that lands in guest memory reach it as the await says, and before the next
-   * sync point unless gpu.xenos.zero_copy_unordered_output is on.
-   */
-  void AwaitZeroCopyOutput(zero_copy::OutputAwait await);
-  /**
-   * Tells the primitive processor that recorded commands write a range of imported guest memory,
-   * now and again once they complete, as no write watch sees those writes.
-   */
-  void NoteZeroCopyGuestWrite(u32 address, u32 length);
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
-  /**
-   * Before a draw, copies its export ranges into a changed bytes slot, or the slot staged for a
-   * guest sync point when deferred. False when it did not.
-   */
-  bool SnapshotMemexportForReadback(u32 total_size, bool deferred);
-  /** After a draw snapshotted for readback, writes back only the bytes exports changed. */
-  void IssueDrawMemexportReadbackChangedBytes(u32 total_size, bool fast);
-  /** Writes the oldest count pending changed bytes slots to guest memory. */
-  void WritePendingChangedBytes(size_t count);
-  /** Writes every pending changed bytes slot, awaiting the queue when a copy is in flight. */
-  void FlushPendingChangedBytes();
-  /** The draw's export ranges as staged readback ranges. */
-  std::vector<readback::DeferredRange> GetMemexportDeferredRanges() const;
-  /** After a draw, copies its export output into a slot written at the next guest sync point. */
-  void StageMemexportReadback(u32 total_size, bool changed_bytes, bool awaited);
-  /** Awaits the newest staged copy and writes every staged slot to guest memory. */
-  void FlushDeferredMemexportReadback();
-  /**
-   * Before a draw or copy, writes the staged output if the draw's indices overlap it or a CPU write
-   * invalidated a staged range, which a request would upload from guest memory.
-   */
-  void FlushDeferredMemexportBeforeGuestRead(const IndexBuffer* index_buffer_info);
 
   void SplitPendingBarrier();
 
   void DestroyScratchBuffer();
   bool InitializeOcclusionQueryResources();
   void ShutdownOcclusionQueryResources();
-  /** Creates the visibility survey query pool and predicate buffer with conditional rendering. */
-  void InitializeVizQueryResources();
-  void ShutdownVizQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** Creates the timestamp query pool when perf.gpu_timing is set and the queue has timestamps. */
   void InitializeGPUTiming();
@@ -581,52 +472,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool BeginGuestOcclusionQuery(u32 sample_count_address);
   bool EndGuestOcclusionQuery(u32 sample_count_address);
   void DisableHostOcclusionQueries();
-  void WriteGuestOcclusionResult(u32 sample_count_address, u32 samples);
-  /** Makes the occlusion query readback visible to the host on non-coherent memory. */
-  void InvalidateOcclusionQueryReadback();
-  /** Adapts host queries to ZpdQueryLifecycle. */
-  class ZpdHost;
-  /** Runs one EVENT_WRITE_ZPD through zpd_lifecycle_. */
-  bool ExecuteZpdLifecycleEvent(memory::RingBuffer* reader, u32 count);
-  /** Ends the per-address query without a result, when the ZPD model switches. */
-  void AbandonGuestOcclusionQuery();
-  /**
-   * Ends the lifecycle query without a result. With drop, for a switch to the per-address model,
-   * also writes its queued reports and forgets its open queries.
-   */
-  void AbandonZpdLifecycleQuery(bool drop = false);
-  /**
-   * Takes a host occlusion query slot, waiting for a deferred retire that still reads it.
-   *
-   * @param reset_on_host Receives whether the slot was reset on the host, needing no reset.
-   * @return False when the slot cannot be freed without ending the open submission.
-   */
-  bool AcquireHostOcclusionQuery(u32& host_index, bool& reset_on_host);
-  /** A lifecycle END result written once its submission completes. */
-  struct ZpdRetire {
-    std::vector<u32> host_indices;
-    u32 address = 0;
-    u32 scale_x = 1;
-    u32 scale_y = 1;
-    u64 sequence = 0;
-    // Nonzero for a running counter interval, which goes back to zpd_lifecycle_.
-    u64 running_ticket = 0;
-  };
-  void RetireZpdResult(const ZpdRetire& retire, bool completed);
-  /** Whether lifecycle queries keep their segments inside guest render passes. */
-  bool ZpdInPassSegmentsEnabled() const;
-  /** Resets slots for segments that begin inside a render pass. Outside a render pass only. */
-  void PrepareZpdPassSlots();
-  /** Begins a segment inside a guest render pass, or defers it to the next one. */
-  bool OpenZpdPassSegment(u32& host_index);
-  /** Lets the rest of a query that used its in-pass budget span render passes. */
-  void LeaveZpdPassSegmentsIfExhausted();
-  /** Opens the deferred segment of an active query once a guest render pass has begun. */
-  void BeginZpdPassSegment();
-  /** Ends the segment begun inside the render pass, before the render pass ends. */
-  void EndZpdPassSegment();
-  /** Copies the results of segments ended inside render passes. Outside a render pass only. */
-  void FlushZpdSegmentCopies();
+  u64 NormalizeOcclusionSamples(u64 samples) const;
+  void WriteGuestOcclusionResult(u32 sample_count_address, u64 samples);
   struct ReadbackBuffer {
     VkBuffer buffers[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     VkDeviceMemory memories[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -634,70 +481,13 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 sizes[2] = {0, 0};
     u64 submission_written[2] = {0, 0};
     u32 written_size[2] = {0, 0};
-    /** Device local copies of resolve output that the transfer queue copies into the slots. */
-    VkBuffer snapshot_buffers[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-    VkDeviceMemory snapshot_memories[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-    u32 snapshot_sizes[2] = {0, 0};
-    /**
-     * Transfer submission of the copy filling a slot, readback::kTransferCopyPending before it is
-     * submitted, or 0 when the graphics queue wrote the slot.
-     */
-    u64 transfer_submission[2] = {0, 0};
     u32 current_index = 0;
     u64 last_used_frame = 0;
   };
   /** Orders a new copy into a slot after the slot's previous copy. */
   void OrderReadbackSlotWrite(const ReadbackBuffer& readback, u32 index);
-  /** Orders a new copy into a slot's snapshot after the snapshot's previous copy. */
-  void OrderReadbackSnapshotWrite(const ReadbackBuffer& readback, u32 index);
-  /** Makes a resolve readback slot mapped and at least size bytes large. */
-  bool AcquireResolveReadbackSlot(ReadbackBuffer& readback, u32 index, u32 size);
-  /** Makes a resolve readback slot's snapshot at least size bytes large. */
-  bool AcquireReadbackSnapshot(ReadbackBuffer& readback, u32 index, u32 size);
-  /** Unmaps a slot and destroys its buffers now or after its last write completes. */
+  /** Unmaps a slot and destroys its buffer now or after its last write completes. */
   void RetireReadbackSlot(ReadbackBuffer& readback, u32 index);
-  /** Destroys a slot's snapshot now or after its last write completes. */
-  void RetireReadbackSnapshot(ReadbackBuffer& readback, u32 index);
-  /** Whether gpu.vulkan.readback_transfer_queue copies resolve readback on its own queue. */
-  bool IsReadbackTransferQueueUsed() const { return readback_transfer_tracker_ != nullptr; }
-  /** Updates the completed readback transfer submission and reclaims what completed copies used. */
-  u64 UpdateReadbackTransferCompleted();
-  /** Awaits a readback transfer submission. Returns whether it completed. */
-  bool AwaitReadbackTransfer(u64 submission);
-  /**
-   * Lets a slot be written or destroyed: drops its transfer copy that is not submitted, or awaits
-   * the one running. Returns false when the await failed.
-   */
-  bool ReleaseReadbackSlotTransfer(ReadbackBuffer& readback, u64 key, u32 index);
-  /** Forgets the transfer copies not submitted, leaving their slots without a write. */
-  void DropReadbackTransferCopies();
-  /** Returns an unsignaled semaphore for a graphics submission to signal to the transfer queue. */
-  VkSemaphore AcquireReadbackTransferSemaphore();
-  /**
-   * Submits the recorded slot copies to the transfer queue, waiting for the graphics submission
-   * that signals semaphore.
-   */
-  void SubmitReadbackTransferCopies(VkSemaphore semaphore, u64 graphics_submission);
-  void ShutdownReadbackTransfer();
-  /**
-   * Records the downscale of the scaled resolve just done into resolve_downscale_buffer_, ready
-   * for transfer reads.
-   *
-   * @param readback_slot The slot the downscale is copied into next, ordered after its last copy,
-   *                      or null.
-   * @param downscaled_length_out The bytes of the whole 1x tiles written.
-   */
-  bool RecordResolveDownscale(u32 written_address, u32 written_length,
-                              const ReadbackBuffer* readback_slot, u32 slot_index,
-                              u32& downscaled_length_out);
-  /**
-   * Copies a recorded downscale into shared memory, where an unscaled resolve writes.
-   *
-   * @return Whether the copy was recorded.
-   */
-  bool MirrorResolveDownscale(u32 written_address, u32 length);
-  /** Makes a memexport readback slot mapped and at least size bytes large. */
-  bool AcquireMemexportReadbackSlot(ReadbackBuffer& readback, u32 index, u32 size);
   void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map);
   struct ResolveDownscaleConstants {
     u32 scale_x;
@@ -769,18 +559,13 @@ class VulkanCommandProcessor : public CommandProcessor {
   u64 frame_current_ = 1;
 
   /**
-   * Command buffer labels for frame capture tools, with gpu.vulkan.debug_markers or under
-   * RenderDoc, when the instance has VK_EXT_debug_utils.
+   * Command buffer labels for frame capture tools, under RenderDoc when the instance has
+   * VK_EXT_debug_utils.
    */
   bool debug_markers_enabled_ = false;
   void PushDebugMarker(std::string_view label);
   void PopDebugMarker();
   void InsertDebugMarker(std::string_view label);
-
-  /** The last submissions, logged when the device is lost, kept with gpu.vulkan.device_fault. */
-  SubmissionHistory submission_history_;
-  bool submission_history_enabled_ = false;
-  void LogSubmissionHistory();
   u64 frame_completed_ = 0;
   u64 closed_frame_submissions_[kMaxFramesInFlight] = {};
 
@@ -812,8 +597,6 @@ class VulkanCommandProcessor : public CommandProcessor {
       descriptor_set_layouts_single_transient_{};
   VkDescriptorSetLayout descriptor_set_layout_shared_memory_and_edram_ = VK_NULL_HANDLE;
 
-  /** Guards the texture descriptor set layouts and the pipeline layouts. */
-  std::mutex pipeline_layouts_mutex_;
   /** Referenced by pipeline_layouts_. */
   std::unordered_map<TextureDescriptorSetLayoutKey, VkDescriptorSetLayout,
                      TextureDescriptorSetLayoutKey::Hasher>
@@ -826,11 +609,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   static const VkDescriptorPoolSize kDescriptorPoolSizeUniformBufferDynamic;
   static const VkDescriptorPoolSize kDescriptorPoolSizeStorageBuffer;
   static const VkDescriptorPoolSize kDescriptorPoolSizeTextures[2];
-  static const VkDescriptorPoolSize kDescriptorPoolSizeStorageBufferAndImage[2];
   gpu::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_uniform_buffer_;
   gpu::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_storage_buffer_;
-  gpu::vulkan::LinkedTypeDescriptorSetAllocator
-      transient_descriptor_allocator_storage_buffer_and_image_;
   std::deque<UsedSingleTransientDescriptor> single_transient_descriptors_used_;
   std::array<std::vector<VkDescriptorSet>,
              static_cast<size_t>(SingleTransientDescriptorLayout::kCount)>
@@ -848,8 +628,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::unique_ptr<VulkanSharedMemory> shared_memory_;
 
   std::unique_ptr<VulkanPrimitiveProcessor> primitive_processor_;
-  // GPU writes to imported guest memory that the primitive processor is told of on completion.
-  zero_copy::PendingGuestWrites zero_copy_pending_writes_;
 
   std::unique_ptr<VulkanRenderTargetCache> render_target_cache_;
 
@@ -925,28 +703,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkDeviceMemory resolve_downscale_buffer_memory_ = VK_NULL_HANDLE;
   u32 resolve_downscale_buffer_size_ = 0;
 
-  /** Forwards read watch accesses to resolve_read_watch_. */
-  class ResolveReadListener final : public IPhysicalReadListener {
-   public:
-    void OnPhysicalRead(PhysicalRange range, PhysicalReadAccess access) override {
-      watch->OnAccess(range, access);
-    }
-    ResolveReadWatch* watch = nullptr;
-  };
-  /** Output of on_access resolves, created by the first one. */
-  std::unique_ptr<ResolveReadWatch> resolve_read_watch_;
-  ResolveReadListener resolve_read_listener_;
-  ScopeGuard resolve_read_listener_guard_;
-  /** Used by CopyResolveOutputToGuest only. */
-  VkCommandPool resolve_fault_command_pool_ = VK_NULL_HANDLE;
-  VkCommandBuffer resolve_fault_command_buffer_ = VK_NULL_HANDLE;
-  VkFence resolve_fault_fence_ = VK_NULL_HANDLE;
-  VkBuffer resolve_fault_readback_buffer_ = VK_NULL_HANDLE;
-  VkDeviceMemory resolve_fault_readback_memory_ = VK_NULL_HANDLE;
-  void* resolve_fault_readback_mapping_ = nullptr;
-  u32 resolve_fault_readback_size_ = 0;
-  std::vector<VkBufferCopy> resolve_fault_copy_regions_;
-
   VkImage swap_fxaa_source_image_ = VK_NULL_HANDLE;
   VkDeviceMemory swap_fxaa_source_image_memory_ = VK_NULL_HANDLE;
   VkImageView swap_fxaa_source_image_view_ = VK_NULL_HANDLE;
@@ -980,11 +736,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   u64 scratch_buffer_last_usage_submission_ = 0;
   bool scratch_buffer_used_ = false;
 
-  // A query per visibility ID, and a 32-bit predicate per ID for conditional rendering.
-  VkQueryPool viz_query_pool_ = VK_NULL_HANDLE;
-  VkBuffer viz_predicate_buffer_ = VK_NULL_HANDLE;
-  VkDeviceMemory viz_predicate_memory_ = VK_NULL_HANDLE;
-
   VkQueryPool occlusion_query_pool_ = VK_NULL_HANDLE;
   VkBuffer occlusion_query_readback_buffer_ = VK_NULL_HANDLE;
   VkDeviceMemory occlusion_query_readback_memory_ = VK_NULL_HANDLE;
@@ -997,34 +748,8 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 host_index = UINT32_MAX;
     bool valid = false;
   } active_occlusion_query_;
-  ZpdQueryLifecycle zpd_lifecycle_;
-  ZpdQuerySlots zpd_query_slots_;
-  ZpdReportRetires zpd_report_retires_;
-  ZpdResetSlotPool zpd_reset_slots_;
-  ZpdSegmentCopies zpd_segment_copies_;
-  // The active lifecycle query keeps its segments inside guest render passes.
-  bool zpd_in_pass_query_ = false;
-  // The open segment began inside the current render pass and must end in it.
-  bool zpd_segment_in_pass_ = false;
-  // The current render pass draws guest geometry, not an EDRAM transfer.
-  bool in_guest_render_pass_ = false;
-  // A segment opens as a guest render pass begins, so the pass must not end.
-  bool zpd_pass_beginning_ = false;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
-  /** Submissions of resolve readback copies with gpu.vulkan.readback_transfer_queue, or null. */
-  std::unique_ptr<gpu::vulkan::VulkanSubmissionTracker> readback_transfer_tracker_;
-  /** Slot copies the transfer queue runs after the open graphics submission. */
-  readback::TransferCopyQueue readback_transfer_copies_;
-  std::vector<CommandBuffer> readback_transfer_command_buffers_writable_;
-  /** Pairs of transfer submission and what it uses, sorted by submission. */
-  std::deque<std::pair<u64, CommandBuffer>> readback_transfer_command_buffers_submitted_;
-  std::vector<VkSemaphore> readback_transfer_semaphores_free_;
-  std::deque<std::pair<u64, VkSemaphore>> readback_transfer_semaphores_submitted_;
-  /** Memexport readback slots copied at draws and written at the next guest sync point. */
-  readback::DeferredReadbackQueue memexport_deferred_;
-  /** Changed bytes slots of draws not yet written to guest memory, in draw order. */
-  readback::ChangedBytesQueue memexport_changed_bytes_pending_;
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */
@@ -1079,13 +804,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkImageView current_transfer_dest_view_ = VK_NULL_HANDLE;
   bool in_render_pass_ = false;
 
-  /**
-   * Exactly one of the title and external graphics pipelines is bound, the other is null. A title
-   * pipeline bound late is current_guest_graphics_pipeline_late_ instead, with both null.
-   */
+  /** Exactly one of the title and external graphics pipelines is bound, the other is null. */
   VkPipeline current_guest_graphics_pipeline_;
-  /** Pipeline cache handle of the late bound title pipeline. */
-  void* current_guest_graphics_pipeline_late_ = nullptr;
   VkPipeline current_external_graphics_pipeline_;
   VkPipeline current_external_compute_pipeline_;
 

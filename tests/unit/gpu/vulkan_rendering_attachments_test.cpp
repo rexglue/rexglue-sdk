@@ -59,7 +59,7 @@ RenderingAttachmentViews ViewsForKey(u32 depth_and_color_used) {
 }  // namespace
 
 REX_TEST_CASE("The dynamic rendering color count is one past the highest used color slot",
-              "[gpu][vulkan]") {
+              "[gpu]") {
   CHECK(GetRenderingColorAttachmentCount(0b00000) == 0);
   CHECK(GetRenderingColorAttachmentCount(0b00001) == 0);
   CHECK(GetRenderingColorAttachmentCount(0b00010) == 1);
@@ -68,8 +68,7 @@ REX_TEST_CASE("The dynamic rendering color count is one past the highest used co
   CHECK(GetRenderingColorAttachmentCount(0b11111) == 4);
 }
 
-REX_TEST_CASE("Every dynamic rendering color slot below the count is a valid attachment",
-              "[gpu][vulkan]") {
+REX_TEST_CASE("Every dynamic rendering color slot below the count is a valid attachment", "[gpu]") {
   // A VkRenderingInfo color array element must be a valid structure even with no view.
   for (u32 key = 0; key < 32; ++key) {
     CAPTURE(key);
@@ -96,7 +95,7 @@ REX_TEST_CASE("Every dynamic rendering color slot below the count is a valid att
   }
 }
 
-REX_TEST_CASE("A gap between dynamic rendering color slots has no view", "[gpu][vulkan]") {
+REX_TEST_CASE("A gap between dynamic rendering color slots has no view", "[gpu]") {
   // Color 0 and 2 bound, color 1 masked out.
   Attachments a = Build(0b01010, ViewsForKey(0b01010));
   REQUIRE(a.color_count == 3);
@@ -108,7 +107,7 @@ REX_TEST_CASE("A gap between dynamic rendering color slots has no view", "[gpu][
   CHECK(a.stencil.sType == VkStructureType(0));
 }
 
-REX_TEST_CASE("Dynamic rendering slots follow the key even without a bound view", "[gpu][vulkan]") {
+REX_TEST_CASE("Dynamic rendering slots follow the key even without a bound view", "[gpu]") {
   // The pipeline declares its slots from the key alone, so the begin info must too.
   RenderingAttachmentViews views;
   views.color[0] = FakeView(0x20);
@@ -123,7 +122,7 @@ REX_TEST_CASE("Dynamic rendering slots follow the key even without a bound view"
   CHECK(a.stencil.sType == VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);
 }
 
-REX_TEST_CASE("Dynamic rendering depth and stencil share the depth view", "[gpu][vulkan]") {
+REX_TEST_CASE("Dynamic rendering depth and stencil share the depth view", "[gpu]") {
   Attachments a = Build(0b00001, ViewsForKey(0b00001));
   CHECK(a.color_count == 0);
   CHECK(a.depth.sType == VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO);

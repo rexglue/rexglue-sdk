@@ -19,8 +19,6 @@ add_executable(
   hid/virtual_key_test.cpp
   kernel/heap_allocation_test.cpp
   kernel/access_violation_test.cpp
-  kernel/read_watch_test.cpp
-  kernel/read_watch_files_test.cpp
   kernel/memory_budget_test.cpp
   kernel/kernel_pool_test.cpp
   base/byte_swap_test.cpp
@@ -38,7 +36,6 @@ add_executable(
   gpu/texture_wide_1d_test.cpp
   gpu/texture_host_extent_test.cpp
   gpu/texture_host_formats_test.cpp
-  gpu/texture_upload_blit_test.cpp
   gpu/resolve_downscale_test.cpp
   gpu/texture_border_color_test.cpp
   gpu/texture_border_color_frac_test.cpp
@@ -50,7 +47,6 @@ add_executable(
   gpu/spirv_control_flow_test.cpp
   gpu/spirv_subgroup_vote_test.cpp
   gpu/debug_markers_test.cpp
-  gpu/submission_history_test.cpp
   gpu/texture_lacking_components_test.cpp
   gpu/texture_fetch_2d_as_3d_test.cpp
   gpu/texture_fixed_conversion_test.cpp
@@ -60,12 +56,8 @@ add_executable(
   gpu/texture_cache_benchmark_test.cpp
   gpu/headless_test.cpp
   gpu/draw_state_test.cpp
-  gpu/guard_band_test.cpp
-  gpu/point_sprite_test.cpp
   gpu/vulkan_blend_factor_test.cpp
   gpu/immediate_index_draw_test.cpp
-  gpu/early_submission_test.cpp
-  gpu/late_bound_pipeline_test.cpp
   gpu/dual_source_blend_test.cpp
   gpu/draw_range_gather_test.cpp
   gpu/dxbc_operand_test.cpp
@@ -81,9 +73,6 @@ add_executable(
   gpu/ucode_corpus_test.cpp
   gpu/spirv_translation_benchmark_test.cpp
   gpu/translation_threads_test.cpp
-  gpu/translation_claims_test.cpp
-  gpu/once_publication_test.cpp
-  gpu/spirv_shader_bindings_test.cpp
   gpu/draw_path_benchmark_test.cpp
   gpu/draw_extent_estimator_test.cpp
   gpu/tessellation_glsl_test.cpp
@@ -99,40 +88,24 @@ add_executable(
   gpu/vulkan_device_fault_test.cpp
   gpu/vulkan_rendering_attachments_test.cpp
   gpu/vulkan_interlock_render_passes_test.cpp
-  gpu/vulkan_sample_locations_test.cpp
-  gpu/xenos_sample_positions_test.cpp
-  gpu/fragment_barycentric_test.cpp
   gpu/vulkan_binding_benchmark_test.cpp
   gpu/geometry_shader_distances_test.cpp
   gpu/pipeline_storage_test.cpp
-  gpu/pipeline_storage_warmup_test.cpp
   gpu/pipeline_creation_failure_test.cpp
-  gpu/register_reset_defaults_test.cpp
   gpu/render_target_cache_test.cpp
   gpu/register_run_test.cpp
-  gpu/occlusion_samples_test.cpp
   gpu/query_events_test.cpp
-  gpu/zpd_query_lifecycle_test.cpp
-  gpu/zpd_running_counter_test.cpp
-  gpu/gpu_completion_queue_test.cpp
   gpu/async_pipeline_creation_test.cpp
-  gpu/zpd_pass_segments_test.cpp
-  gpu/viz_query_test.cpp
   gpu/screen_extent_test.cpp
   gpu/guest_endian_test.cpp
   gpu/readback_policy_test.cpp
-  gpu/resolve_read_watch_test.cpp
-  gpu/zero_copy_policy_test.cpp
   gpu/memexport_destinations_test.cpp
   gpu/memexport_format_test.cpp
   gpu/vertex_buffer_sync_test.cpp
-  gpu/index_range_requests_test.cpp
-  gpu/memexport_index_ranges_test.cpp
   gpu/pipeline_creation_queue_test.cpp
   gpu/edram_dump_shader_test.cpp
   gpu/direct_resolve_test.cpp
   gpu/pwl_gamma_test.cpp
-  gpu/gamma_resolve_test.cpp
   kernel/be_ptr_test.cpp
   kernel/exit_title_test.cpp
   kernel/xam_input_test.cpp
@@ -320,7 +293,6 @@ add_executable(
   kernel/runtime_error_test.cpp
   kernel/runtime_interfaces_test.cpp
   kernel/memory_view_test.cpp
-  kernel/physical_host_view_test.cpp
   kernel/setting_keys_test.cpp
   kernel/title_launch_test.cpp
   kernel/title_runtime_test.cpp
@@ -434,7 +406,6 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_translation_benchmark_test.cpp
             gpu/dxbc_rov_specialization_test.cpp
             gpu/dxbc_shader_bindings_test.cpp
-            gpu/dxbc_parallel_translation_test.cpp
             gpu/dxbc_clip_distances_test.cpp
             gpu/dxbc_dual_source_blend_test.cpp
   )

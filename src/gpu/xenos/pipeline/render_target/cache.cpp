@@ -21,8 +21,6 @@
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/pipeline/shader/float16_extended_range.h"
-#include "gpu/xenos/pipeline/shader/shader.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -98,13 +96,9 @@ void RenderTargetCache::GetPSIColorClampsAndKeepMasks(xenos::ColorRenderTargetFo
       }
       break;
     case xenos::ColorRenderTargetFormat::k_16_16_FLOAT:
-    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT: {
-      // No NaNs on the Xbox 360 GPU. Exponent 31 holds finite values when the interlock pack and
-      // unpack emulate the extended range.
-      const f32 float16_max =
-          IsFloat16ExtendedRangeRenderTargets() ? float16::kExtendedMax : float16::kIeeeMax;
-      clamp_rgb_low = clamp_alpha_low = -float16_max;
-      clamp_rgb_high = clamp_alpha_high = float16_max;
+    case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT:
+      clamp_rgb_low = clamp_alpha_low = -65504.0f;
+      clamp_rgb_high = clamp_alpha_high = 65504.0f;
       if (!(write_mask & 0b0001)) {
         keep_mask_low |= 0xFFFFu;
       }
@@ -121,7 +115,7 @@ void RenderTargetCache::GetPSIColorClampsAndKeepMasks(xenos::ColorRenderTargetFo
       } else {
         write_mask &= 0b0011;
       }
-    } break;
+      break;
     case xenos::ColorRenderTargetFormat::k_32_FLOAT:
       clamp_rgb_low = clamp_alpha_low = clamp_rgb_high = clamp_alpha_high = std::nanf("");
       write_mask &= 0b0001;
@@ -771,13 +765,11 @@ DirectResolveEligibility RenderTargetCache::GetDirectResolveEligibility(
   rectangles_out.clear();
   bool host_render_targets = GetPath() == Path::kHostRenderTargets;
   bool resolution_scaled = IsDrawResolutionScaled();
-  bool scaled_layout = GetXenosSettings().direct_host_resolve_scaled.Get();
   bool is_depth = resolve_info.IsCopyingDepth();
   draw_state::ResolveEDRAMLayout edram_info =
       is_depth ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
-  DirectResolveEligibility eligibility =
-      ClassifyDirectResolve(host_render_targets, copy_shader, resolution_scaled, is_depth,
-                            edram_info, 0, {}, scaled_layout);
+  DirectResolveEligibility eligibility = ClassifyDirectResolve(
+      host_render_targets, copy_shader, resolution_scaled, is_depth, edram_info, 0, {});
   if (eligibility != DirectResolveEligibility::kNoOwnership) {
     return eligibility;
   }
@@ -796,8 +788,7 @@ DirectResolveEligibility RenderTargetCache::GetDirectResolveEligibility(
     source.tile_count = rectangle.GetTileCount(row_length_used);
   }
   return ClassifyDirectResolve(host_render_targets, copy_shader, resolution_scaled, is_depth,
-                               edram_info, static_cast<u64>(row_length_used) * rows, sources,
-                               scaled_layout);
+                               edram_info, static_cast<u64>(row_length_used) * rows, sources);
 }
 
 bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(

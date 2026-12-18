@@ -71,8 +71,7 @@ std::unique_ptr<rex::gpu::Shader> AnalyzedMemExportShader(rex::test::SecondMemEx
 
 }  // namespace
 
-REX_TEST_CASE("A memexport stream is written when the host shader address checks pass",
-              "[gpu][memexport]") {
+REX_TEST_CASE("A memexport stream is written when the host shader address checks pass", "[gpu]") {
   CHECK(draw_state::IsMemExportStreamWritten(MakeStream(ColorFormat::k_8_8_8_8)));
   CHECK(draw_state::IsMemExportStreamWritten(MakeStream(ColorFormat::k_32_32_32_32_FLOAT)));
   // The unused format bits below the Z marker are not checked.
@@ -85,8 +84,7 @@ REX_TEST_CASE("A memexport stream is written when the host shader address checks
   CHECK(draw_state::IsMemExportStreamWritten(any_y));
 }
 
-REX_TEST_CASE("The host shader eA checks accept a stream constant plus an index",
-              "[gpu][memexport]") {
+REX_TEST_CASE("The host shader eA checks accept a stream constant plus an index", "[gpu]") {
   using rex::xenos::kMemExportAddressCheckShifts;
   using rex::xenos::kMemExportAddressCheckValues;
   const MemExportStream stream = MakeStream(ColorFormat::k_32_32_32_32_FLOAT, 0x3FFFFFFF, 0x7FFFFF);
@@ -107,7 +105,7 @@ REX_TEST_CASE("The host shader eA checks accept a stream constant plus an index"
   CHECK(32 - kMemExportAddressCheckShifts[2] == 12);
 }
 
-REX_TEST_CASE("A memexport stream the host shader drops is not written", "[gpu][memexport]") {
+REX_TEST_CASE("A memexport stream the host shader drops is not written", "[gpu]") {
   MemExportStream bad_x = MakeStream(ColorFormat::k_8_8_8_8);
   bad_x.dword_0 &= ~(u32{3} << 30);
   CHECK_FALSE(draw_state::IsMemExportStreamWritten(bad_x));
@@ -129,7 +127,7 @@ REX_TEST_CASE("A memexport stream the host shader drops is not written", "[gpu][
   CHECK_FALSE(draw_state::IsMemExportStreamWritten(MemExportStream{}));
 }
 
-REX_TEST_CASE("Memexport ranges follow the streams the host shader writes", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport ranges follow the streams the host shader writes", "[gpu]") {
   const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kConstant);
   REQUIRE(shader->GetMemExportStreamConstants().size() == 2);
   auto regs = std::make_unique<RegisterFile>();
@@ -161,7 +159,7 @@ REX_TEST_CASE("Memexport ranges follow the streams the host shader writes", "[gp
   }
 }
 
-REX_TEST_CASE("Memexport ranges mask the stream base to physical memory", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport ranges mask the stream base to physical memory", "[gpu]") {
   const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kConstant);
   REQUIRE(shader->GetMemExportStreamConstants().size() == 2);
   auto regs = std::make_unique<RegisterFile>();
@@ -188,8 +186,7 @@ REX_TEST_CASE("Memexport ranges mask the stream base to physical memory", "[gpu]
   }
 }
 
-REX_TEST_CASE("Memexport ranges read the float constant bank the host shaders use",
-              "[gpu][memexport]") {
+REX_TEST_CASE("Memexport ranges read the float constant bank the host shaders use", "[gpu]") {
   auto regs = std::make_unique<RegisterFile>();
   // SQ_PS_CONST of 0, which the drivers accept, still uploads pixel constants from c256.
   (*regs)[std::to_underlying(rex::xenos::Register::SQ_VS_CONST)] = 0;
@@ -216,7 +213,7 @@ REX_TEST_CASE("Memexport ranges read the float constant bank the host shaders us
   }
 }
 
-REX_TEST_CASE("Memexport destinations are known, none or unknown", "[gpu][memexport]") {
+REX_TEST_CASE("Memexport destinations are known, none or unknown", "[gpu]") {
   using draw_state::MemExportDestinations;
   CHECK(draw_state::ClassifyMemExportDestinations(false, 0, true) == MemExportDestinations::kNone);
   CHECK(draw_state::ClassifyMemExportDestinations(false, 2, true) == MemExportDestinations::kKnown);
@@ -233,8 +230,7 @@ REX_TEST_CASE("Memexport destinations are known, none or unknown", "[gpu][memexp
   CHECK(draw_state::IsMemExportWholeMemory(MemExportDestinations::kUnknown));
 }
 
-REX_TEST_CASE("Mixed known and unknown memexport streams take the whole memory",
-              "[gpu][memexport]") {
+REX_TEST_CASE("Mixed known and unknown memexport streams take the whole memory", "[gpu]") {
   const auto shader = AnalyzedMemExportShader(rex::test::SecondMemExportStream::kAddressRelative);
   REQUIRE(shader->HasUnknownMemExportStream());
   auto regs = std::make_unique<RegisterFile>();
@@ -251,7 +247,7 @@ REX_TEST_CASE("Mixed known and unknown memexport streams take the whole memory",
 }
 
 REX_TEST_CASE("Memexport ranges are complete only when the eA markers come from the streams",
-              "[gpu][memexport]") {
+              "[gpu]") {
   auto regs = std::make_unique<RegisterFile>();
   const auto set_float = [&regs](u32 constant, u32 component, float value) {
     (*regs)[std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_000_X) + 4 * constant +
@@ -299,39 +295,16 @@ REX_TEST_CASE("Memexport ranges are complete only when the eA markers come from 
   }
 }
 
-REX_TEST_CASE("The SPIR-V translator stores an unknown eA only when asked", "[gpu][memexport]") {
-  using rex::test::SecondMemExportStream;
-  rex::test::SPIRVTranslateOptions options;
-  options.type = rex::xenos::ShaderType::kVertex;
-  auto translate = [&](SecondMemExportStream second, bool unknown_written) {
-    const std::vector<u32> ucode = rex::test::BuildMemExportVertexUcode(second);
-    rex::test::PreparedSPIRV prepared(ucode, options);
-    auto translator = rex::test::PreparedSPIRV::MakeTranslator(options);
-    translator->SetUnknownMemExportStreamsWritten(unknown_written);
-    REQUIRE(prepared.Translate(*translator));
-    REQUIRE(prepared.GetTranslation().IsValid());
-    return prepared.Words();
-  };
-  CHECK(translate(SecondMemExportStream::kConstant, false) ==
-        translate(SecondMemExportStream::kConstant, true));
-  const std::vector<u32> dropped = translate(SecondMemExportStream::kAddressRelative, false);
-  const std::vector<u32> stored = translate(SecondMemExportStream::kAddressRelative, true);
-  CHECK(stored != dropped);
-  CHECK(stored.size() > dropped.size());
-}
-
-REX_TEST_CASE("A scalar eA write is an unknown stream stored with the setting",
-              "[gpu][memexport]") {
+REX_TEST_CASE("A scalar eA write is an unknown stream the SPIR-V translator stores", "[gpu]") {
   using rex::test::SecondMemExportStream;
   REQUIRE(AnalyzedMemExportShader(SecondMemExportStream::kScalarW)->HasUnknownMemExportStream());
   rex::test::SPIRVTranslateOptions options;
   options.type = rex::xenos::ShaderType::kVertex;
   // Counts OpStore, as the scalar W is one more store to eA.
-  auto count_stores = [&](SecondMemExportStream second, bool unknown_written) {
+  auto count_stores = [&](SecondMemExportStream second) {
     const std::vector<u32> ucode = rex::test::BuildMemExportVertexUcode(second);
     rex::test::PreparedSPIRV prepared(ucode, options);
     auto translator = rex::test::PreparedSPIRV::MakeTranslator(options);
-    translator->SetUnknownMemExportStreamsWritten(unknown_written);
     REQUIRE(prepared.Translate(*translator));
     REQUIRE(prepared.GetTranslation().IsValid());
     const std::vector<u32> words = prepared.Words();
@@ -345,14 +318,11 @@ REX_TEST_CASE("A scalar eA write is an unknown stream stored with the setting",
     }
     return stores;
   };
-  CHECK(count_stores(SecondMemExportStream::kScalarW, true) >
-        count_stores(SecondMemExportStream::kVectorXYZ, true));
-  CHECK(count_stores(SecondMemExportStream::kScalarW, false) ==
-        count_stores(SecondMemExportStream::kVectorXYZ, false));
+  CHECK(count_stores(SecondMemExportStream::kScalarW) >
+        count_stores(SecondMemExportStream::kVectorXYZ));
 }
 
-REX_TEST_CASE("Byte ranges overlap with addresses wrapping at the buffer size",
-              "[gpu][memexport]") {
+REX_TEST_CASE("Byte ranges overlap with addresses wrapping at the buffer size", "[gpu]") {
   constexpr u32 kSize = 0x1000;
   CHECK(draw_state::DoWrappedByteRangesOverlap(0x100, 0x10, 0x108, 0x10, kSize));
   CHECK(draw_state::DoWrappedByteRangesOverlap(0x108, 0x10, 0x100, 0x10, kSize));
@@ -375,8 +345,7 @@ REX_TEST_CASE("Byte ranges overlap with addresses wrapping at the buffer size",
   CHECK(draw_state::DoWrappedByteRangesOverlap(0x800, 0x4, 0x10, kSize, kSize));
 }
 
-REX_TEST_CASE("Memexporting draws copy guest indices only when an export may write them",
-              "[gpu][memexport]") {
+REX_TEST_CASE("Memexporting draws copy guest indices only when an export may write them", "[gpu]") {
   constexpr u32 kSize = u32{1} << 29;
   const std::vector<draw_state::MemExportRange> ranges = {
       draw_state::MemExportRange(0x1000, 0x400), draw_state::MemExportRange(0x2000, 0x100)};
@@ -401,8 +370,7 @@ REX_TEST_CASE("Memexporting draws copy guest indices only when an export may wri
   CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x5000, 0x20, false, mirrored, kSize));
 }
 
-REX_TEST_CASE("A memexporting shader selects synchronous pipeline creation with the setting",
-              "[gpu][memexport]") {
+REX_TEST_CASE("A memexporting shader selects synchronous pipeline creation", "[gpu]") {
   using rex::test::SecondMemExportStream;
   const auto analyzed = [](rex::xenos::ShaderType type, const std::vector<u32>& ucode) {
     auto shader = std::make_unique<rex::gpu::Shader>(type, 2, ucode.data(), ucode.size(),
@@ -422,44 +390,10 @@ REX_TEST_CASE("A memexporting shader selects synchronous pipeline creation with 
   REQUIRE(export_vertex->GetMemExportEMWritten());
   REQUIRE(export_pixel->GetMemExportEMWritten());
 
-  // Off keeps every pipeline async.
-  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, export_pixel.get(), false));
-  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, export_pixel.get(), false));
-  // On, either stage exporting creates the pipeline at the draw.
-  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, plain_pixel.get(), true));
-  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, nullptr, true));
-  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, plain_pixel.get(), true));
-  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, nullptr, true));
-  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, export_pixel.get(), true));
-}
-
-REX_TEST_CASE("A pipeline without a pixel shader is created asynchronously only with the setting",
-              "[gpu][memexport]") {
-  using rex::test::SecondMemExportStream;
-  const std::vector<u32> plain_vertex_ucode = rex::test::BuildVertexUcode(2, 1);
-  const std::vector<u32> plain_pixel_ucode = rex::test::BuildTrivialPixelUcode();
-  rex::gpu::Shader plain_vertex(rex::xenos::ShaderType::kVertex, 2, plain_vertex_ucode.data(),
-                                plain_vertex_ucode.size(), std::endian::native);
-  rex::gpu::Shader plain_pixel(rex::xenos::ShaderType::kPixel, 3, plain_pixel_ucode.data(),
-                               plain_pixel_ucode.size(), std::endian::native);
-  rex::string::StringBuffer disasm;
-  plain_vertex.AnalyzeUcode(disasm, {});
-  plain_pixel.AnalyzeUcode(disasm, {});
-  const auto export_vertex = AnalyzedMemExportShader(SecondMemExportStream::kConstant);
-  const auto export_pixel = AnalyzedMemExportShader(SecondMemExportStream::kConstant, true);
-  REQUIRE(export_vertex->GetMemExportEMWritten());
-
-  // A pixel shader allows it whatever the setting, and memexport is left to the sync setting.
-  for (const bool vertex_only : {false, true}) {
-    CAPTURE(vertex_only);
-    CHECK(draw_state::AreAsyncPipelineShadersAllowed(plain_vertex, &plain_pixel, vertex_only));
-    CHECK(draw_state::AreAsyncPipelineShadersAllowed(*export_vertex, &plain_pixel, vertex_only));
-    CHECK(
-        draw_state::AreAsyncPipelineShadersAllowed(plain_vertex, export_pixel.get(), vertex_only));
-  }
-  // Without one only with the setting, and never with a memexporting vertex shader.
-  CHECK_FALSE(draw_state::AreAsyncPipelineShadersAllowed(plain_vertex, nullptr, false));
-  CHECK(draw_state::AreAsyncPipelineShadersAllowed(plain_vertex, nullptr, true));
-  CHECK_FALSE(draw_state::AreAsyncPipelineShadersAllowed(*export_vertex, nullptr, false));
-  CHECK_FALSE(draw_state::AreAsyncPipelineShadersAllowed(*export_vertex, nullptr, true));
+  // Either stage exporting creates the pipeline at the draw.
+  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, plain_pixel.get()));
+  CHECK(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, nullptr));
+  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, plain_pixel.get()));
+  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*export_vertex, nullptr));
+  CHECK_FALSE(draw_state::IsAsyncPipelineCreationAllowed(*plain_vertex, export_pixel.get()));
 }

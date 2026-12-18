@@ -11,12 +11,9 @@
 
 #include "rex_test.h"
 
-#include <algorithm>
-#include <cstdio>
 #include <memory>
 #include <vector>
 
-#include <rex/memory.h>
 #include <rex/settings_registry.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
@@ -68,12 +65,6 @@ rex::u32 TextureBytes(TestTextureCache& cache, const rex::xenos::RegisterFile& r
 }
 
 /** A CPU write of exactly the range, as from a write fault. */
-/** The size shared memory invalidates a CPU write by: the host page, at least the 4 KiB guest one.
- */
-rex::u32 HostPage() {
-  return std::max<rex::u32>(4096, static_cast<rex::u32>(rex::memory::GetPageSize()));
-}
-
 void WriteFromCpu(TestSharedMemory& shared, rex::u32 address, rex::u32 length) {
   auto lock = shared.AcquireLock();
   shared.OnPhysicalWrite({address, length}, true);
@@ -278,7 +269,7 @@ REX_TEST_CASE_METHOD(
 
 REX_TEST_CASE_METHOD(Fixture,
                      "An active binding key goes stale when a scaled resolve switches the texture",
-                     "[gpu][texture_cache][resolution_scale]") {
+                     "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
@@ -324,7 +315,7 @@ REX_TEST_CASE_METHOD(Fixture,
 
 REX_TEST_CASE_METHOD(Fixture,
                      "An active binding key goes stale when its texture is destroyed and recreated",
-                     "[gpu][texture_cache]") {
+                     "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
@@ -350,357 +341,6 @@ REX_TEST_CASE_METHOD(Fixture,
   CHECK(after.texture_uid != before.texture_uid);
   CHECK_FALSE(cache.IsActiveTextureBindingKeyUpToDate(0, before));
   CHECK(cache.IsActiveTextureBindingKeyUpToDate(0, after));
-}
-
-REX_TEST_CASE_METHOD(Fixture,
-                     "A scaled texture generates the mips no resolve wrote only when set to",
-                     "[gpu][texture_cache][resolution_scale]") {
-  XenosOwner settings;
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  TestSharedMemory shared(title);
-  rex::xenos::RegisterFile registers;
-  constexpr rex::u32 kMipAddress = 0x02000000;
-  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(TextureAddress(0), 256, 256);
-  fetch.mip_address = kMipAddress >> 12;
-  fetch.mip_max_level = 8;
-  fetch.packed_mips = 1;
-  SetTextureFetch(registers, 0, fetch);
-  TestTextureCache cache(registers, settings, shared, 2, 2);
-  cache.scaled_resolve_supported = true;
-  TestTextureCache::TextureKey key;
-  cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
-  REQUIRE(key.is_valid);
-  REQUIRE(key.mip_max_level == 8);
-  const rex::xenos::GuestTextureLayout layout = key.GetGuestLayout();
-  REQUIRE(layout.packed_level == 4);
-
-  // Only the base is a resolve output.
-  cache.MarkRangeAsResolved(TextureAddress(0), layout.base.level_data_extent_bytes);
-  cache.RequestTextures(1);
-  const TestTextureCache::Texture* texture = cache.BoundTexture(0);
-  REQUIRE(texture != nullptr);
-  REQUIRE(texture->GetKey().scaled_resolve == 1);
-  CHECK_FALSE(cache.IsRangeScaledResolved(kMipAddress, layout.mips_total_extent_bytes));
-  // Off by default: every mip loads, as before.
-  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0);
-
-  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.resolution_scale_mips", "true"));
-  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0b1'1111'1110);
-  // The title resolves into level 1 (DestLevel 1): it loads, level 2 on is generated.
-  cache.MarkRangeAsResolved(kMipAddress + layout.mip_offsets_bytes[1],
-                            layout.mips[1].level_data_extent_bytes);
-  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0b1'1111'1100);
-  // Every stored mip resolved, the packed tail included: nothing is generated.
-  cache.MarkRangeAsResolved(kMipAddress, layout.mips_total_extent_bytes);
-  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0);
-  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.resolution_scale_mips"));
-  CHECK_FALSE(settings.resolution_scale_mips.Get());
-}
-
-REX_TEST_CASE_METHOD(Fixture,
-                     "A resolved scaled mip below one no resolve wrote loads instead of generating",
-                     "[gpu][texture_cache][resolution_scale]") {
-  XenosOwner settings;
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  TestSharedMemory shared(title);
-  rex::xenos::RegisterFile registers;
-  constexpr rex::u32 kMipAddress = 0x02000000;
-  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(TextureAddress(0), 256, 256);
-  fetch.mip_address = kMipAddress >> 12;
-  fetch.mip_max_level = 8;
-  fetch.packed_mips = 1;
-  SetTextureFetch(registers, 0, fetch);
-  TestTextureCache cache(registers, settings, shared, 2, 2);
-  cache.scaled_resolve_supported = true;
-  TestTextureCache::TextureKey key;
-  cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
-  REQUIRE(key.is_valid);
-  const rex::xenos::GuestTextureLayout layout = key.GetGuestLayout();
-  REQUIRE(layout.packed_level == 4);
-  // Each of mips 1 to 3 is stored in its own pages.
-  REQUIRE(layout.mip_offsets_bytes[2] - layout.mip_offsets_bytes[1] >= 4096);
-  REQUIRE(layout.mip_offsets_bytes[3] - layout.mip_offsets_bytes[2] >= 4096);
-
-  // The base and DestLevel 1 to 3 are resolve outputs, then the CPU overwrites mip 1.
-  cache.MarkRangeAsResolved(TextureAddress(0), layout.base.level_data_extent_bytes);
-  for (rex::u32 level = 1; level <= 3; ++level) {
-    cache.MarkRangeAsResolved(kMipAddress + layout.mip_offsets_bytes[level],
-                              layout.mips[level].level_data_extent_bytes);
-  }
-  WriteFromCpu(shared, kMipAddress + layout.mip_offsets_bytes[1],
-               layout.mips[1].level_data_extent_bytes);
-  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.resolution_scale_mips", "true"));
-  cache.RequestTextures(1);
-  const TestTextureCache::Texture* texture = cache.BoundTexture(0);
-  REQUIRE(texture != nullptr);
-  REQUIRE(texture->GetKey().scaled_resolve == 1);
-  // Mip 1 and the packed tail are generated; mips 2 and 3 still load the scaled resolves.
-  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0b1'1111'0010);
-  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.resolution_scale_mips"));
-}
-
-REX_TEST_CASE_METHOD(Fixture,
-                     "Mips generated in the unsigned view load again once the texture is fetched "
-                     "signed",
-                     "[gpu][texture_cache][resolution_scale]") {
-  XenosOwner settings;
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  TestSharedMemory shared(title);
-  rex::xenos::RegisterFile registers;
-  constexpr rex::u32 kMipAddress = 0x02000000;
-  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(TextureAddress(0), 256, 256);
-  fetch.mip_address = kMipAddress >> 12;
-  fetch.mip_max_level = 8;
-  fetch.packed_mips = 1;
-  SetTextureFetch(registers, 0, fetch);
-  TestTextureCache cache(registers, settings, shared, 2, 2);
-  cache.scaled_resolve_supported = true;
-  cache.generates_scaled_mips = true;
-  TestTextureCache::TextureKey key;
-  cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
-  REQUIRE(key.is_valid);
-  cache.MarkRangeAsResolved(TextureAddress(0), key.GetGuestLayout().base.level_data_extent_bytes);
-  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.resolution_scale_mips", "true"));
-
-  rex::xenos::TextureFetch fetch_signed = fetch;
-  fetch_signed.sign_x = rex::xenos::TextureSign::kSigned;
-
-  SECTION("A shared signed view") {
-    cache.shared_signed_view = true;
-    cache.RequestTextures(1);
-    const TestTextureCache::Texture* texture = cache.BoundTexture(0);
-    REQUIRE(texture != nullptr);
-    REQUIRE(texture->GetKey().scaled_resolve == 1);
-    CHECK(cache.loads == 1);
-    CHECK(cache.generated_mips == 0b1'1111'1110);
-    CHECK(cache.mip_loads == 0);
-
-    // The first signed fetch drops the generated mips, which load from memory.
-    SetTextureFetch(registers, 0, fetch_signed);
-    cache.TextureFetchConstantWritten(0);
-    cache.RequestTextures(1);
-    CHECK(cache.BoundTexture(0) == texture);
-    CHECK(texture->IsSampledSigned());
-    CHECK(cache.loads == 2);
-    CHECK(cache.generated_mips == 0);
-    CHECK(cache.mip_loads == 1);
-
-    // Back to unsigned, the texture stays as it is, and later loads generate nothing.
-    SetTextureFetch(registers, 0, fetch);
-    cache.TextureFetchConstantWritten(0);
-    cache.RequestTextures(1);
-    SetTextureFetch(registers, 0, fetch_signed);
-    cache.TextureFetchConstantWritten(0);
-    cache.RequestTextures(1);
-    CHECK(cache.loads == 2);
-    WriteFromCpu(shared, TextureAddress(0), 16);
-    cache.MarkRangeAsResolved(TextureAddress(0), key.GetGuestLayout().base.level_data_extent_bytes);
-    cache.RequestTextures(1);
-    CHECK(cache.loads == 3);
-    CHECK(cache.generated_mips == 0);
-  }
-  SECTION("No shared signed view") {
-    cache.RequestTextures(1);
-    REQUIRE(cache.BoundTexture(0) != nullptr);
-    CHECK(cache.loads == 1);
-    CHECK(cache.generated_mips == 0b1'1111'1110);
-    // A signed fetch reads the same format, so the generated mips stay.
-    SetTextureFetch(registers, 0, fetch_signed);
-    cache.TextureFetchConstantWritten(0);
-    cache.RequestTextures(1);
-    CHECK(cache.loads == 1);
-    CHECK(cache.mip_loads == 0);
-  }
-  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.resolution_scale_mips"));
-}
-
-REX_TEST_CASE_METHOD(Fixture, "An unscaled texture never generates mips",
-                     "[gpu][texture_cache][resolution_scale]") {
-  XenosOwner settings;
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  TestSharedMemory shared(title);
-  rex::xenos::RegisterFile registers;
-  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(TextureAddress(0), 256, 256);
-  fetch.mip_address = 0x02000000 >> 12;
-  fetch.mip_max_level = 8;
-  fetch.packed_mips = 1;
-  SetTextureFetch(registers, 0, fetch);
-  TestTextureCache cache(registers, settings, shared, 2, 2);
-  cache.scaled_resolve_supported = true;
-  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.resolution_scale_mips", "true"));
-  cache.RequestTextures(1);
-  const TestTextureCache::Texture* texture = cache.BoundTexture(0);
-  REQUIRE(texture != nullptr);
-  CHECK(texture->GetKey().scaled_resolve == 0);
-  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0);
-  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.resolution_scale_mips"));
-}
-
-REX_TEST_CASE_METHOD(Fixture, "A scaled texture without a base generates no mips",
-                     "[gpu][texture_cache][resolution_scale]") {
-  XenosOwner settings;
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  TestSharedMemory shared(title);
-  rex::xenos::RegisterFile registers;
-  constexpr rex::u32 kMipAddress = 0x02000000;
-  rex::xenos::TextureFetch fetch = MakeTextureFetch2D(0, 256, 256);
-  fetch.mip_address = kMipAddress >> 12;
-  fetch.mip_max_level = 8;
-  fetch.packed_mips = 1;
-  SetTextureFetch(registers, 0, fetch);
-  TestTextureCache cache(registers, settings, shared, 2, 2);
-  cache.scaled_resolve_supported = true;
-  TestTextureCache::TextureKey key;
-  cache.GetTextureKeyFromFetchConstant(fetch, key, nullptr);
-  REQUIRE(key.is_valid);
-  REQUIRE(key.base_page == 0);
-  const rex::xenos::GuestTextureLayout layout = key.GetGuestLayout();
-  // Level 1 resolved makes the texture scaled; levels 2 on have nothing to come from.
-  cache.MarkRangeAsResolved(kMipAddress, layout.mips[1].level_data_extent_bytes);
-  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.resolution_scale_mips", "true"));
-  cache.RequestTextures(1);
-  const TestTextureCache::Texture* texture = cache.BoundTexture(0);
-  REQUIRE(texture != nullptr);
-  REQUIRE(texture->GetKey().scaled_resolve == 1);
-  CHECK(cache.GetScaledResolveMipGenerationMask(*texture) == 0);
-  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.resolution_scale_mips"));
-}
-
-REX_TEST_CASE_METHOD(Fixture,
-                     "A CPU write into part of a mirrored scaled resolve unmarks all of it",
-                     "[gpu][texture_cache][resolution_scale]") {
-  XenosOwner settings;
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  TestSharedMemory shared(title);
-  rex::xenos::RegisterFile registers;
-  SetTextureFetches(registers, 1);
-  TestTextureCache cache(registers, settings, shared, 2, 2);
-  cache.scaled_resolve_supported = true;
-  const rex::u32 texture_bytes = TextureBytes(cache, registers);
-  REQUIRE(texture_bytes > 4096);
-  const rex::u32 rest = TextureAddress(0) + 4096;
-
-  cache.MarkRangeAsResolved(TextureAddress(0), texture_bytes);
-  cache.MarkScaledResolveMirrored(TextureAddress(0), texture_bytes);
-  cache.RequestTextures(1);
-  REQUIRE(cache.BoundTexture(0) != nullptr);
-  REQUIRE(cache.BoundTexture(0)->GetKey().scaled_resolve == 1);
-
-  WriteFromCpu(shared, TextureAddress(0), 4096);
-  CHECK_FALSE(cache.IsRangeScaledResolved(rest, texture_bytes - 4096));
-  cache.RequestTextures(1);
-  REQUIRE(cache.BoundTexture(0) != nullptr);
-  CHECK(cache.BoundTexture(0)->GetKey().scaled_resolve == 0);
-}
-
-REX_TEST_CASE_METHOD(Fixture, "A CPU write into part of a scaled resolve only unmarks its pages",
-                     "[gpu][texture_cache][resolution_scale]") {
-  XenosOwner settings;
-  const rex::u32 page = HostPage();
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  TestSharedMemory shared(title);
-  rex::xenos::RegisterFile registers;
-  SetTextureFetch(registers, 0, MakeTextureFetch2D(TextureAddress(0), 128, 128));
-  TestTextureCache cache(registers, settings, shared, 2, 2);
-  cache.scaled_resolve_supported = true;
-  const rex::u32 texture_bytes = TextureBytes(cache, registers);
-  const rex::u32 rest = TextureAddress(0) + page;
-
-  SECTION("Not mirrored") {
-    cache.MarkRangeAsResolved(TextureAddress(0), texture_bytes);
-  }
-  SECTION("Mirrored, then resolved over without a mirror") {
-    cache.MarkRangeAsResolved(TextureAddress(0), texture_bytes);
-    cache.MarkScaledResolveMirrored(TextureAddress(0), texture_bytes);
-    cache.MarkRangeAsResolved(TextureAddress(0), texture_bytes);
-  }
-  WriteFromCpu(shared, TextureAddress(0), page);
-  CHECK_FALSE(cache.IsRangeScaledResolved(TextureAddress(0), page));
-  CHECK(cache.IsRangeScaledResolved(rest, texture_bytes - page));
-}
-
-REX_TEST_CASE_METHOD(
-    Fixture, "A mirrored resolve over part of an earlier mirrored one keeps the whole extent",
-    "[gpu][texture_cache][resolution_scale]") {
-  XenosOwner settings;
-  const rex::u32 page = HostPage();
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  TestSharedMemory shared(title);
-  rex::xenos::RegisterFile registers;
-  TestTextureCache cache(registers, settings, shared, 2, 2);
-  const rex::u32 address = TextureAddress(0);
-
-  // In the order of a resolve with a mirror: marked as resolved, then recorded as mirrored.
-  cache.MarkRangeAsResolved(address, 4 * page);
-  cache.MarkScaledResolveMirrored(address, 4 * page);
-  // A smaller one at the same address, like the next level of a downsampling chain.
-  cache.MarkRangeAsResolved(address, page);
-  SECTION("Mirrored") {
-    cache.MarkScaledResolveMirrored(address, page);
-    // An unrelated resolve elsewhere stays marked.
-    cache.MarkRangeAsResolved(address + 8 * page, page);
-
-    WriteFromCpu(shared, address + 3 * page, 16);
-    CHECK_FALSE(cache.IsRangeScaledResolved(address, 4 * page));
-    CHECK(cache.IsRangeScaledResolved(address + 8 * page, page));
-    // The record is gone: a new partial write does not reach further.
-    cache.MarkRangeAsResolved(address, 4 * page);
-    WriteFromCpu(shared, address, 16);
-    CHECK(cache.IsRangeScaledResolved(address + page, 3 * page));
-  }
-  SECTION("Not mirrored") {
-    // Shared memory lacks the smaller one, so a write into the rest only unmarks its page.
-    WriteFromCpu(shared, address + 3 * page, 16);
-    CHECK(cache.IsRangeScaledResolved(address, 3 * page));
-    CHECK_FALSE(cache.IsRangeScaledResolved(address + 3 * page, page));
-    // The dropped record is not restored by a later mirrored resolve elsewhere.
-    cache.MarkRangeAsResolved(address + 8 * page, page);
-    cache.MarkScaledResolveMirrored(address + 8 * page, page);
-    WriteFromCpu(shared, address + 8 * page, 16);
-    CHECK(cache.IsRangeScaledResolved(address, 3 * page));
-  }
-}
-
-REX_TEST_CASE_METHOD(Fixture, "Mirrored resolves next to each other stay separate",
-                     "[gpu][texture_cache][resolution_scale]") {
-  XenosOwner settings;
-  const rex::u32 page = HostPage();
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  TestSharedMemory shared(title);
-  rex::xenos::RegisterFile registers;
-  TestTextureCache cache(registers, settings, shared, 2, 2);
-  const rex::u32 address = TextureAddress(0);
-
-  cache.MarkRangeAsResolved(address, 2 * page);
-  cache.MarkScaledResolveMirrored(address, 2 * page);
-  cache.MarkRangeAsResolved(address + 2 * page, 2 * page);
-  cache.MarkScaledResolveMirrored(address + 2 * page, 2 * page);
-  WriteFromCpu(shared, address + 3 * page, 16);
-  CHECK_FALSE(cache.IsRangeScaledResolved(address + 2 * page, 2 * page));
-  CHECK(cache.IsRangeScaledResolved(address, page));
-  CHECK(cache.IsRangeScaledResolved(address + page, page));
-}
-
-REX_TEST_CASE("Scaled mip generation and resolve mirroring are off unless set",
-              "[gpu][texture_cache][resolution_scale][settings]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.resolution_scale_mips.Get());
-  CHECK(settings.resolution_scale_mips.GetDefaultText() == "false");
-  CHECK_FALSE(settings.readback_resolve_mirror.Get());
-  CHECK(settings.readback_resolve_mirror.GetDefaultText() == "false");
-  REQUIRE(REX_SETTINGS().SetText("gpu.xenos.readback_resolve_mirror", "true"));
-  CHECK(settings.readback_resolve_mirror.Get());
-  REQUIRE(REX_SETTINGS().Reset("gpu.xenos.readback_resolve_mirror"));
-  CHECK_FALSE(settings.readback_resolve_mirror.Get());
 }
 
 REX_TEST_CASE_METHOD(Fixture, "Two bindings of one texture load it once", "[gpu][texture_cache]") {
@@ -778,7 +418,7 @@ REX_TEST_CASE_METHOD(Fixture, "A write to one of 8 bound textures updates no hos
 }
 
 REX_TEST_CASE_METHOD(Fixture, "A texture outside the cache reloads through its own watch",
-                     "[gpu][texture_cache]") {
+                     "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
@@ -812,7 +452,7 @@ REX_TEST_CASE_METHOD(Fixture, "A texture outside the cache reloads through its o
 }
 
 REX_TEST_CASE_METHOD(Fixture, "The host extent of a texture is scaled only for a scaled resolve",
-                     "[gpu][texture_cache][resolution_scale]") {
+                     "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);
@@ -835,38 +475,8 @@ REX_TEST_CASE_METHOD(Fixture, "The host extent of a texture is scaled only for a
   CHECK(scaled.depth_or_array_size == 1);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "A texture cache applies the 2x1 packed mip placement setting",
-                     "[gpu][texture_cache][settings]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.texture_packed_mip_2x1_along_x.Get());
-  auto& memory = rex::test::GetTestMemory();
-  FakeTitleContext title(memory);
-  TestSharedMemory shared(title);
-  rex::xenos::RegisterFile registers;
-  {
-    TestTextureCache cache(registers, settings, shared);
-    CHECK_FALSE(rex::xenos::IsPackedMip2x1AlongX());
-  }
-  {
-    // Puts the setting and the placement back even when an assertion leaves the test early.
-    struct AlongXGuard {
-      ~AlongXGuard() {
-        if (!REX_SETTINGS().Reset("gpu.xenos.texture_packed_mip_2x1_along_x")) {
-          std::fprintf(stderr, "2x1 placement setting reset failed\n");
-        }
-        rex::xenos::SetPackedMip2x1AlongX(false);
-      }
-    } along_x_guard;
-    REQUIRE(REX_SETTINGS().SetText("gpu.xenos.texture_packed_mip_2x1_along_x", "true"));
-    TestTextureCache cache(registers, settings, shared);
-    CHECK(rex::xenos::IsPackedMip2x1AlongX());
-  }
-  CHECK_FALSE(settings.texture_packed_mip_2x1_along_x.Get());
-  CHECK_FALSE(rex::xenos::IsPackedMip2x1AlongX());
-}
-
 REX_TEST_CASE_METHOD(Fixture, "An 8-bit alias format shares the texture of the format it aliases",
-                     "[gpu][texture_cache][texture_format]") {
+                     "[gpu]") {
   XenosOwner settings;
   auto& memory = rex::test::GetTestMemory();
   FakeTitleContext title(memory);

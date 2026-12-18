@@ -24,7 +24,6 @@
 #include <rex/kernel/object/file_object.h>
 #include <rex/platform/sync.h>
 
-#include <algorithm>
 #include <span>
 #include "kernel/title_state.h"
 
@@ -84,15 +83,6 @@ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32
                 memory::PageAccess::kReadWrite) {
           result = X_STATUS_ACCESS_VIOLATION;
         } else {
-          if (buffer_physical_heap) {
-            // Read watched pages get their contents in whole 4 KiB pages, so the pages the read
-            // only partly covers get them now, for the read to land over them.
-            const u64 file_size = file->GetInfo().size;
-            buffer_physical_heap->ProvideReadWatchedEdgePages(
-                buffer_address,
-                static_cast<u32>(std::min<u64>(
-                    buffer_length, byte_offset < file_size ? file_size - byte_offset : 0)));
-          }
           auto read = file->Read(
               std::span<u8>(buffer_physical_heap
                                 ? memory->TranslatePhysical(
@@ -107,16 +97,7 @@ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32
           }
           if (XSUCCEEDED(result)) {
             if (buffer_physical_heap) {
-              // The read replaced the contents it covers, and the rest of the buffer keeps them.
-              const u32 read_length = static_cast<u32>(std::min<size_t>(buffer_length, bytes_read));
-              if (read_length) {
-                buffer_physical_heap->TriggerCallbacks(buffer_address, read_length, true, true,
-                                                       true, true);
-              }
-              if (read_length < buffer_length) {
-                buffer_physical_heap->TriggerCallbacks(buffer_address + read_length,
-                                                       buffer_length - read_length, true, true);
-              }
+              buffer_physical_heap->TriggerCallbacks(buffer_address, buffer_length, true, true);
             }
 
             if (byte_offset) {
@@ -274,23 +255,6 @@ X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u3
 
 X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
                            u64 byte_offset, u32* out_bytes_written, u32 apc_context) {
-  // Read watched contents reach guest memory first, and the host reads them through the raw
-  // physical view, where a read of a watched page cannot fail. Outside the file lock, as a read
-  // callback may wait for the GPU.
-  auto* memory = StateOf(runtime).GetAddressSpace();
-  const u8* buffer = memory->TranslateVirtual(buffer_address);
-  if (buffer_length && UINT32_MAX - buffer_address >= buffer_length - 1) {
-    rex::kernel::BaseHeap* buffer_heap = memory->LookupHeap(buffer_address);
-    if (buffer_heap && buffer_heap->GetHeapType() == kernel::HeapType::kGuestPhysical &&
-        memory->LookupHeap(buffer_address + (buffer_length - 1)) == buffer_heap) {
-      auto* buffer_physical_heap = static_cast<rex::kernel::PhysicalHeap*>(buffer_heap);
-      if (buffer_physical_heap->TriggerReadCallbacks(buffer_address, buffer_length)) {
-        buffer =
-            memory->TranslatePhysical(buffer_physical_heap->GetPhysicalAddress(buffer_address));
-      }
-    }
-  }
-
   std::lock_guard<std::mutex> lock(file_lock);
   if (byte_offset == static_cast<u64>(-1)) {
     byte_offset = position_;
@@ -298,7 +262,10 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
 
   size_t bytes_written = 0;
   X_STATUS result = X_STATUS_SUCCESS;
-  auto written = file->Write(std::span<const u8>(buffer, buffer_length), byte_offset);
+  auto written = file->Write(
+      std::span<const u8>(StateOf(runtime).GetAddressSpace()->TranslateVirtual(buffer_address),
+                          buffer_length),
+      byte_offset);
   if (written) {
     bytes_written = *written;
   } else {

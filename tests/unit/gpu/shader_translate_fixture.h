@@ -42,8 +42,6 @@ struct SPIRVTranslateOptions {
   std::optional<rex::gpu::SPIRVShaderTranslator::Features> features;
   /** Changes the chosen modification when set. */
   std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit_modification;
-  /** Converts memexport data with the console model. */
-  bool memexport_console_conversion = false;
   /** Takes the console's anisotropic taps for 2D fetches with register gradients. */
   bool register_gradient_aniso = false;
   /** Draw resolution scale on both axes. */
@@ -129,7 +127,6 @@ class PreparedSPIRV {
  private:
   static void Configure(rex::gpu::SPIRVShaderTranslator& translator,
                         const SPIRVTranslateOptions& options) {
-    translator.SetMemExportConsoleConversion(options.memexport_console_conversion);
     translator.SetRegisterGradientAniso(options.register_gradient_aniso);
     translator.SetResolutionScaleParamGenGuestPixel(options.resolution_scale_param_gen_guest_pixel);
     translator.SetResolutionScaleParamGenTexelFraction(
