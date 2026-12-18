@@ -76,6 +76,13 @@ std::vector<u32> RandomProgram(std::mt19937& random) {
       // No exports: an export to a register the shader type lacks stops Debug builds at an
       // assertion in the ALU parser.
       word &= ~(UINT32_C(1) << 15);
+      // Scalar opcodes stay at or below retain_prev (50) and vector opcodes at or below maxa (29).
+      // The translators stop Debug builds at an assertion for higher opcodes.
+      const u32 scalar_opcode = (word >> 26) % 51;
+      word = (word & ~(UINT32_C(0x3F) << 26)) | (scalar_opcode << 26);
+      u32& vector_word = ucode[(pairs + i) * 3 + 2];
+      const u32 vector_opcode = ((vector_word >> 24) & 0x1F) % 30;
+      vector_word = (vector_word & ~(UINT32_C(0x1F) << 24)) | (vector_opcode << 24);
     }
   }
   std::vector<u64> control_flow(pairs * 2);
