@@ -283,7 +283,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
   void OnPrimaryBufferEnd() override;
-  void OnGuestSync(readback::GuestSync sync) override;
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
@@ -457,28 +456,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool IssueCopyReadbackResolvePath();
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
-  /**
-   * Before a draw, copies its export ranges into a changed bytes slot, or the slot staged for a
-   * guest sync point when deferred. False when it did not.
-   */
-  bool SnapshotMemexportForReadback(u32 total_size, bool deferred);
-  /** After a draw snapshotted for readback, writes back only the bytes exports changed. */
-  void IssueDrawMemexportReadbackChangedBytes(u32 total_size, bool fast);
-  /** Writes the oldest count pending changed bytes slots to guest memory. */
-  void WritePendingChangedBytes(size_t count);
-  /** Writes every pending changed bytes slot, awaiting the queue when a copy is in flight. */
-  void FlushPendingChangedBytes();
-  /** The draw's export ranges as staged readback ranges. */
-  std::vector<readback::DeferredRange> GetMemexportDeferredRanges() const;
-  /** After a draw, copies its export output into a slot written at the next guest sync point. */
-  void StageMemexportReadback(u32 total_size, bool changed_bytes, bool awaited);
-  /** Awaits the newest staged copy and writes every staged slot to guest memory. */
-  void FlushDeferredMemexportReadback();
-  /**
-   * Before a draw or copy, writes the staged output if the draw's indices overlap it or a CPU write
-   * invalidated a staged range, which a request would upload from guest memory.
-   */
-  void FlushDeferredMemexportBeforeGuestRead(const IndexBuffer* index_buffer_info);
 
   void SplitPendingBarrier();
 
@@ -511,8 +488,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OrderReadbackSlotWrite(const ReadbackBuffer& readback, u32 index);
   /** Unmaps a slot and destroys its buffer now or after its last write completes. */
   void RetireReadbackSlot(ReadbackBuffer& readback, u32 index);
-  /** Makes a memexport readback slot mapped and at least size bytes large. */
-  bool AcquireMemexportReadbackSlot(ReadbackBuffer& readback, u32 index, u32 size);
   void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map);
   struct ResolveDownscaleConstants {
     u32 scale_x;
@@ -765,10 +740,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   } active_occlusion_query_;
   std::unordered_map<u64, ReadbackBuffer> readback_buffers_;
   std::unordered_map<u64, ReadbackBuffer> memexport_readback_buffers_;
-  /** Memexport readback slots copied at draws and written at the next guest sync point. */
-  readback::DeferredReadbackQueue memexport_deferred_;
-  /** Changed bytes slots of draws not yet written to guest memory, in draw order. */
-  readback::ChangedBytesQueue memexport_changed_bytes_pending_;
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   /** perf.gpu_timing state, a begin and an end timestamp per ring slot. */

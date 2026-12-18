@@ -93,17 +93,6 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, readback_memexport_fast, true,
               "Use fast double buffered memexport readback when possible, with automatic fallback "
               "to full synchronous readback");
-  REX_SETTING(bool, readback_memexport_changed_bytes, false,
-              "Memexport readback writes only the bytes a draw changed, so CPU writes to the rest "
-              "of an export range since the draw are kept. Adds a copy of each range before the "
-              "draw");
-  REX_SETTING(bool, readback_memexport_await_at_sync, false,
-              "Memexport readback copies at the draw but writes guest memory at the next guest "
-              "sync point (fence, interrupt, coherency request or frame end), after one GPU wait, "
-              "instead of at the draw. Replaces the fast and full readback while on");
-  REX_SETTING(bool, readback_memexport_sync_vertex_exports, true,
-              "With readback_memexport_await_at_sync, vertex shader exports are also written at "
-              "fences, interrupts and coherency requests. Off leaves them for the frame end");
   REX_SETTING(bool, memexport_unknown_streams, false,
               "Do memory exports whose eA is not a MAD with a stream constant addend. Each draw "
               "that may do one marks all of guest memory as GPU written. Off drops those exports",

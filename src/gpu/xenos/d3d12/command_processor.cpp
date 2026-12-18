@@ -1576,8 +1576,6 @@ void D3D12CommandProcessor::ShutdownContext() {
     }
   }
   memexport_readback_buffers_.clear();
-  memexport_deferred_.Clear();
-  memexport_changed_bytes_pending_.Clear();
 
   gpu::d3d12::objects::ReleaseAndNull(scratch_buffer_);
   scratch_buffer_size_ = 0;
@@ -2158,7 +2156,7 @@ Shader* D3D12CommandProcessor::LoadShader(xenos::ShaderType shader_type,
 
 bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType primitive_type,
                                       [[maybe_unused]] u32 index_count,
-                                      IndexBuffer* index_buffer_info,
+                                      [[maybe_unused]] IndexBuffer* index_buffer_info,
                                       [[maybe_unused]] bool major_mode_explicit) {
   REX_PROFILE_SCOPE("gpu");
 
@@ -2213,8 +2211,6 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     }
   }
   bool memexport_used = memexport_used_vertex || memexport_used_pixel;
-
-  FlushDeferredMemexportBeforeGuestRead(index_buffer_info);
 
   if (!BeginSubmission(true)) {
     return false;
@@ -2400,19 +2396,6 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     }
   }
 
-  u32 memexport_readback_size = 0;
-  if (memexport_used && IsReadbackMemexportEnabled()) {
-    for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-      memexport_readback_size += memexport_range.size_bytes;
-    }
-  }
-  const bool memexport_readback_at_sync =
-      memexport_readback_size && GetXenosSettings().readback_memexport_await_at_sync.Get();
-  // Snapshot the export ranges before the draw so the readback can tell what it changed.
-  const bool memexport_readback_snapshot =
-      memexport_readback_size && GetXenosSettings().readback_memexport_changed_bytes.Get() &&
-      SnapshotMemexportForReadback(memexport_readback_size, memexport_readback_at_sync);
-
   D3D_PRIMITIVE_TOPOLOGY primitive_topology;
   if (primitive_processing_result.IsTessellated()) {
     switch (primitive_processing_result.host_primitive_type) {
@@ -2560,24 +2543,17 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
                                           memexport_range.size_bytes);
       }
     }
-    if (memexport_readback_size != 0) {
-      // Output staged before the setting changed is older, so it is written first.
-      if (!memexport_readback_at_sync && !memexport_deferred_.empty()) {
-        FlushDeferredMemexportReadback();
+    if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
+      u32 memexport_total_size = 0;
+      for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+        memexport_total_size += memexport_range.size_bytes;
       }
-      if (memexport_readback_at_sync) {
-        StageMemexportReadback(
-            memexport_readback_size, memexport_readback_snapshot,
-            readback::IsDeferredExportAwaited(
-                memexport_used_vertex, memexport_used_pixel,
-                GetXenosSettings().readback_memexport_sync_vertex_exports.Get()));
-      } else if (memexport_readback_snapshot) {
-        IssueDrawMemexportReadbackChangedBytes(memexport_readback_size,
-                                               GetXenosSettings().readback_memexport_fast.Get());
-      } else if (GetXenosSettings().readback_memexport_fast.Get()) {
-        IssueDrawMemexportReadbackFastPath(memexport_readback_size);
-      } else {
-        IssueDrawMemexportReadbackFullPath(memexport_readback_size);
+      if (memexport_total_size != 0) {
+        if (GetXenosSettings().readback_memexport_fast.Get()) {
+          IssueDrawMemexportReadbackFastPath(memexport_total_size);
+        } else {
+          IssueDrawMemexportReadbackFullPath(memexport_total_size);
+        }
       }
     }
   }
@@ -2589,8 +2565,6 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) {
   if (!total_size || memexport_ranges_.empty()) {
     return true;
   }
-  // Changes of earlier draws are older than this copy, so they are written first.
-  FlushPendingChangedBytes();
 
   ID3D12Resource* readback_buffer = RequestReadbackBuffer(total_size);
   if (!readback_buffer) {
@@ -2639,18 +2613,50 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
   if (!total_size || memexport_ranges_.empty()) {
     return true;
   }
-  // Changes of earlier draws are older than this copy, so they are written first.
-  FlushPendingChangedBytes();
 
   const u64 readback_key =
       BuildMemexportReadbackKey(memexport_ranges_.front().base_address_dwords, total_size);
   ReadbackBuffer& readback = memexport_readback_buffers_[readback_key];
   readback.last_used_frame = frame_current_;
 
+  auto prepare_readback_slot = [&](u32 index, u32 size) -> bool {
+    if (readback.buffers[index] && readback.mapped_data[index] && size <= readback.sizes[index]) {
+      return true;
+    }
+
+    const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
+    ID3D12Device* device = provider.GetDevice();
+    D3D12_RESOURCE_DESC buffer_desc;
+    gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, size, D3D12_RESOURCE_FLAG_NONE);
+    ID3D12Resource* buffer = nullptr;
+    if (FAILED(device->CreateCommittedResource(
+            &gpu::d3d12::objects::kHeapPropertiesReadback, provider.GetHeapFlagCreateNotZeroed(),
+            &buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buffer)))) {
+      return false;
+    }
+
+    D3D12_RANGE read_range = {0, size};
+    void* mapped_data = nullptr;
+    if (FAILED(buffer->Map(0, &read_range, &mapped_data))) {
+      buffer->Release();
+      return false;
+    }
+
+    // The old buffer may still be the target of an earlier copy.
+    RetireReadbackSlot(readback, index);
+
+    readback.buffers[index] = buffer;
+    readback.mapped_data[index] = mapped_data;
+    readback.sizes[index] = size;
+    readback.submission_written[index] = 0;
+    readback.written_size[index] = 0;
+    return true;
+  };
+
   const u32 write_index = readback.current_index;
   const u32 read_index = 1 - write_index;
   const u32 readback_size = AlignReadbackBufferSize(total_size);
-  if (!AcquireMemexportReadbackSlot(readback, write_index, readback_size)) {
+  if (!prepare_readback_slot(write_index, readback_size)) {
     return IssueDrawMemexportReadbackFullPath(total_size);
   }
 
@@ -2694,297 +2700,13 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
   return true;
 }
 
-bool D3D12CommandProcessor::AcquireMemexportReadbackSlot(ReadbackBuffer& readback, u32 index,
-                                                         u32 size) {
-  if (readback.buffers[index] && readback.mapped_data[index] && size <= readback.sizes[index]) {
-    return true;
-  }
-
-  const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
-  ID3D12Device* device = provider.GetDevice();
-  D3D12_RESOURCE_DESC buffer_desc;
-  gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, size, D3D12_RESOURCE_FLAG_NONE);
-  ID3D12Resource* buffer = nullptr;
-  if (FAILED(device->CreateCommittedResource(
-          &gpu::d3d12::objects::kHeapPropertiesReadback, provider.GetHeapFlagCreateNotZeroed(),
-          &buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buffer)))) {
-    return false;
-  }
-
-  D3D12_RANGE read_range = {0, size};
-  void* mapped_data = nullptr;
-  if (FAILED(buffer->Map(0, &read_range, &mapped_data))) {
-    buffer->Release();
-    return false;
-  }
-
-  // The old buffer may still be the target of an earlier copy.
-  RetireReadbackSlot(readback, index);
-
-  readback.buffers[index] = buffer;
-  readback.mapped_data[index] = mapped_data;
-  readback.sizes[index] = size;
-  readback.submission_written[index] = 0;
-  readback.written_size[index] = 0;
-  return true;
-}
-
-bool D3D12CommandProcessor::SnapshotMemexportForReadback(u32 total_size, bool deferred) {
-  if (!readback::CanReadBackChangedBytes(total_size) || memexport_ranges_.empty()) {
-    return false;
-  }
-  u64 key;
-  if (deferred) {
-    const std::vector<readback::DeferredRange> ranges = GetMemexportDeferredRanges();
-    key = readback::BuildDeferredReadbackKey(ranges, true);
-    // Ranges staged again before a sync point keep the snapshot from before their first draw.
-    if (memexport_deferred_.CanReuseSnapshot(key, ranges)) {
-      memexport_readback_buffers_[key].last_used_frame = frame_current_;
-      return true;
-    }
-    if (memexport_deferred_.Find(key)) {
-      return false;
-    }
-  } else {
-    key = readback::GetChangedBytesReadbackKey(
-        BuildMemexportReadbackKey(memexport_ranges_.front().base_address_dwords, total_size));
-  }
-  ReadbackBuffer& readback = memexport_readback_buffers_[key];
-  readback.last_used_frame = frame_current_;
-  // A staged slot is written and read whole, so it uses only the first buffer.
-  const u32 write_index = deferred ? 0 : readback.current_index;
-  // The key's last draw writes this slot's changes, so it is only pending if that failed.
-  if (!deferred && memexport_changed_bytes_pending_.Contains(key, write_index)) {
-    return false;
-  }
-  if (!AcquireMemexportReadbackSlot(
-          readback, write_index,
-          AlignReadbackBufferSize(readback::GetChangedBytesSlotSize(total_size)))) {
-    return false;
-  }
-
-  shared_memory_->UseAsCopySource();
-  SubmitBarriers();
-  ID3D12Resource* shared_memory_buffer = shared_memory_->GetBuffer();
-  u32 snapshot_offset = 0;
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    deferred_command_list_.D3DCopyBufferRegion(
-        readback.buffers[write_index], snapshot_offset, shared_memory_buffer,
-        memexport_range.base_address_dwords << 2, memexport_range.size_bytes);
-    snapshot_offset += memexport_range.size_bytes;
-  }
-  return true;
-}
-
-void D3D12CommandProcessor::IssueDrawMemexportReadbackChangedBytes(u32 total_size, bool fast) {
-  const u64 key = readback::GetChangedBytesReadbackKey(
-      BuildMemexportReadbackKey(memexport_ranges_.front().base_address_dwords, total_size));
-  ReadbackBuffer& readback = memexport_readback_buffers_[key];
-  const u32 write_index = readback.current_index;
-  const u32 read_index = 1 - write_index;
-  const u32 slot_length = readback::GetChangedBytesSlotSize(total_size);
-
-  // The output goes after the snapshot, which the copies before the draw wrote.
-  shared_memory_->UseAsCopySource();
-  SubmitBarriers();
-  ID3D12Resource* shared_memory_buffer = shared_memory_->GetBuffer();
-  u32 output_offset = total_size;
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    deferred_command_list_.D3DCopyBufferRegion(
-        readback.buffers[write_index], output_offset, shared_memory_buffer,
-        memexport_range.base_address_dwords << 2, memexport_range.size_bytes);
-    output_offset += memexport_range.size_bytes;
-  }
-  readback.submission_written[write_index] = submission_current_;
-  readback.written_size[write_index] = slot_length;
-  memexport_changed_bytes_pending_.Push(
-      {key, write_index, submission_current_, total_size, GetMemexportDeferredRanges()});
-
-  CheckSubmissionFence(0);
-  readback::SlotView previous_slot;
-  previous_slot.mapped = readback.buffers[read_index] && readback.mapped_data[read_index];
-  previous_slot.size = readback.sizes[read_index];
-  previous_slot.written_size = readback.written_size[read_index];
-  previous_slot.submission_written = readback.submission_written[read_index];
-  const readback::ChangedBytesApplyPlan plan = readback::PlanChangedBytesApply(
-      fast, previous_slot, slot_length, memexport_changed_bytes_pending_, key, read_index,
-      submission_completed_);
-  readback.current_index = read_index;
-  if (plan.await_all) {
-    FlushPendingChangedBytes();
-  } else {
-    WritePendingChangedBytes(plan.apply_count);
-  }
-}
-
-void D3D12CommandProcessor::WritePendingChangedBytes(size_t count) {
-  for (const readback::PendingChangedBytes& entry :
-       memexport_changed_bytes_pending_.TakeFront(count)) {
-    auto it = memexport_readback_buffers_.find(entry.key);
-    if (it == memexport_readback_buffers_.end() || !it->second.buffers[entry.index] ||
-        !it->second.mapped_data[entry.index]) {
-      continue;
-    }
-    ReadbackBuffer& readback = it->second;
-    [[maybe_unused]] const u32 written = readback::WriteReadbackRanges(
-        entry.ranges, entry.total_size, true,
-        static_cast<const u8*>(readback.mapped_data[entry.index]),
-        [this](u32 address, u32 length) -> u8* {
-          return GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(), address,
-                                         length);
-        });
-    REX_PERF_ADD("memexport_readback_changed_bytes", written);
-  }
-}
-
-void D3D12CommandProcessor::FlushPendingChangedBytes() {
-  if (memexport_changed_bytes_pending_.empty()) {
-    return;
-  }
-  CheckSubmissionFence(0);
-  if (memexport_changed_bytes_pending_.CountReady(submission_completed_) <
-          memexport_changed_bytes_pending_.size() &&
-      !AwaitAllQueueOperationsCompletion()) {
-    REXGPU_ERROR("Failed to await completion of Direct3D 12 memexport readback");
-    memexport_changed_bytes_pending_.Clear();
-    return;
-  }
-  WritePendingChangedBytes(memexport_changed_bytes_pending_.size());
-}
-
-std::vector<readback::DeferredRange> D3D12CommandProcessor::GetMemexportDeferredRanges() const {
-  std::vector<readback::DeferredRange> ranges;
-  ranges.reserve(memexport_ranges_.size());
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    ranges.push_back({memexport_range.base_address_dwords << 2, memexport_range.size_bytes});
-  }
-  return ranges;
-}
-
-void D3D12CommandProcessor::StageMemexportReadback(u32 total_size, bool changed_bytes,
-                                                   bool awaited) {
-  if (!total_size || memexport_ranges_.empty()) {
-    return;
-  }
-  // Changes of earlier draws are older than this output, so they are written first.
-  FlushPendingChangedBytes();
-  std::vector<readback::DeferredRange> ranges = GetMemexportDeferredRanges();
-  const u64 key = readback::BuildDeferredReadbackKey(ranges, changed_bytes);
-  ReadbackBuffer& readback = memexport_readback_buffers_[key];
-  readback.last_used_frame = frame_current_;
-  const u32 slot_length =
-      changed_bytes ? readback::GetChangedBytesSlotSize(total_size) : total_size;
-  // The snapshot acquired a changed bytes slot. A key staged for other ranges is a hash collision.
-  if (!changed_bytes) {
-    const readback::DeferredReadback* staged = memexport_deferred_.Find(key);
-    if ((staged && staged->ranges != ranges) ||
-        !AcquireMemexportReadbackSlot(readback, 0, AlignReadbackBufferSize(slot_length))) {
-      // The full path writes guest memory now, so older staged output must land first.
-      FlushDeferredMemexportReadback();
-      IssueDrawMemexportReadbackFullPath(total_size);
-      return;
-    }
-  }
-
-  // A copy staged again into the slot is ordered after the earlier one by the draw between them,
-  // whose shared memory UAV transition waits for the earlier copy.
-  shared_memory_->UseAsCopySource();
-  SubmitBarriers();
-  ID3D12Resource* shared_memory_buffer = shared_memory_->GetBuffer();
-  u32 output_offset = changed_bytes ? total_size : 0;
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    deferred_command_list_.D3DCopyBufferRegion(
-        readback.buffers[0], output_offset, shared_memory_buffer,
-        memexport_range.base_address_dwords << 2, memexport_range.size_bytes);
-    output_offset += memexport_range.size_bytes;
-  }
-  readback.submission_written[0] = submission_current_;
-  readback.written_size[0] = slot_length;
-
-  readback::DeferredReadback entry;
-  entry.key = key;
-  entry.submission = submission_current_;
-  entry.total_size = total_size;
-  entry.changed_bytes = changed_bytes;
-  entry.awaited = awaited;
-  entry.ranges = std::move(ranges);
-  memexport_deferred_.Stage(std::move(entry));
-}
-
-void D3D12CommandProcessor::FlushDeferredMemexportReadback() {
-  if (memexport_deferred_.empty()) {
-    return;
-  }
-  const u64 flush_submission = memexport_deferred_.GetFlushSubmission();
-  CheckSubmissionFence(flush_submission);
-  if (submission_completed_ < flush_submission) {
-    if (device_removed_) {
-      memexport_deferred_.Clear();
-    } else {
-      // Kept for the next sync point.
-      REXGPU_ERROR("Failed to await completion of Direct3D 12 staged memexport readback");
-    }
-    return;
-  }
-
-  for (const readback::DeferredReadback& entry : memexport_deferred_.Take()) {
-    auto it = memexport_readback_buffers_.find(entry.key);
-    if (it == memexport_readback_buffers_.end() || !it->second.buffers[0] ||
-        !it->second.mapped_data[0]) {
-      continue;
-    }
-    ReadbackBuffer& readback = it->second;
-    [[maybe_unused]] const u32 written = readback::WriteDeferredReadback(
-        entry, static_cast<const u8*>(readback.mapped_data[0]),
-        [this](u32 address, u32 length) -> u8* {
-          return GetPhysicalForWriteback(physical_memory_, primitive_processor_.get(), address,
-                                         length);
-        });
-    if (entry.changed_bytes) {
-      REX_PERF_ADD("memexport_readback_changed_bytes", written);
-    }
-  }
-}
-
-void D3D12CommandProcessor::FlushDeferredMemexportBeforeGuestRead(
-    const IndexBuffer* index_buffer_info) {
-  if (memexport_deferred_.empty()) {
-    return;
-  }
-  bool flush;
-  {
-    auto shared_memory_lock = shared_memory_->AcquireLock();
-    flush = memexport_deferred_.MustFlushBeforeGuestRead(
-        index_buffer_info ? index_buffer_info->guest_base : 0,
-        index_buffer_info ? static_cast<u32>(index_buffer_info->length) : 0,
-        [&](u32 address, u32 length) {
-          return shared_memory_->IsRangeValid(shared_memory_lock, address, length);
-        });
-  }
-  if (flush) {
-    FlushDeferredMemexportReadback();
-  }
-}
-
-void D3D12CommandProcessor::OnGuestSync(readback::GuestSync sync) {
-  if (memexport_deferred_.ShouldFlush(sync)) {
-    FlushDeferredMemexportReadback();
-  }
-}
-
 bool D3D12CommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
-  ReadbackResolveMode readback_mode =
-      GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
-  // A resolve read back to guest memory must land after older export output staged there.
-  if (readback_mode != ReadbackResolveMode::kDisabled) {
-    FlushDeferredMemexportReadback();
-  } else {
-    FlushDeferredMemexportBeforeGuestRead(nullptr);
-  }
   if (!BeginSubmission(true)) {
     return false;
   }
+  ReadbackResolveMode readback_mode =
+      GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
   if (readback_mode == ReadbackResolveMode::kDisabled) {
     u32 written_address, written_length;
     return render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
@@ -3577,10 +3299,6 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
     }
     frame_open_ = false;
     closed_frame_submissions_[(frame_current_++) % kQueueFrames] = submission_current_ - 1;
-    // Export output no sync point asked for does not stay staged past the frame.
-    if (!submission_open_) {
-      OnGuestSync(readback::GuestSync::kFrameEnd);
-    }
 
     if (cache_clear_requested_ && AwaitAllQueueOperationsCompletion()) {
       cache_clear_requested_ = false;
@@ -4836,10 +4554,6 @@ void D3D12CommandProcessor::EvictOldReadbackBuffers(
   std::vector<readback::EvictionCandidate> candidates;
   candidates.reserve(buffer_map.size());
   for (const auto& [key, readback] : buffer_map) {
-    // A staged or pending slot is written to guest memory before it may go.
-    if (memexport_deferred_.Find(key) || memexport_changed_bytes_pending_.Contains(key)) {
-      continue;
-    }
     candidates.push_back({key, readback.last_used_frame});
   }
   for (u64 key : readback::SelectEvictions(candidates, frame_current_, kMaxReadbackBuffers,
