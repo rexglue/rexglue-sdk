@@ -18,7 +18,6 @@
 #include <rex/platform/perf.h>
 #include "gpu/xenos/pipeline/shader/shader.h"
 #include "gpu/xenos/primitive_processor.h"
-#include "gpu/xenos/draw_state.h"
 #include <rex/xenos/register.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -270,7 +269,6 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out) {
       REX_ASSERT_ALWAYS();
       return false;
     }
-    tessellation_mode = draw_state::GetTessellationMode(tessellation_mode, host_vertex_shader_type);
   } else {
     host_vertex_shader_type = Shader::HostVertexShaderType::kVertex;
     switch (guest_primitive_type) {

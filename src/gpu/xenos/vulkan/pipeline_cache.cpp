@@ -710,8 +710,8 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
 
   modification.vertex.interpolator_mask = interpolator_mask;
   if (Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type)) {
-    modification.vertex.tessellation_mode = static_cast<u32>(draw_state::GetTessellationMode(
-        regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode, host_vertex_shader_type));
+    modification.vertex.tessellation_mode =
+        static_cast<u32>(regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode);
   } else {
     modification.vertex.tessellation_mode = 0;
   }

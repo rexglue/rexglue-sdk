@@ -1,6 +1,6 @@
 /**
- * @file        gpu/xenos/shaders/tessellation.hlsli
- * @brief       Constants and signatures of the hull shaders.
+ * @file        gpu/xenos/shaders/line_tessellation.hlsli
+ * @brief       Constants and signatures of the hull shaders of tessellated lines.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>
  *              All rights reserved.

@@ -308,10 +308,6 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"user_clip_planes", offsetof(SystemConstants, user_clip_planes), type_float4_array_6},
       {"vertex_index_min", offsetof(SystemConstants, vertex_index_min), type_uint},
       {"vertex_index_max", offsetof(SystemConstants, vertex_index_max), type_uint},
-      {"tessellation_factor_range_min", offsetof(SystemConstants, tessellation_factor_range_min),
-       type_float},
-      {"tessellation_factor_range_max", offsetof(SystemConstants, tessellation_factor_range_max),
-       type_float},
       {"ndc_scale", offsetof(SystemConstants, ndc_scale), type_float3},
       {"point_vertex_diameter_min", offsetof(SystemConstants, point_vertex_diameter_min),
        type_float},
@@ -1240,9 +1236,7 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
           break;
         case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
         case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-          builder_->addExecutionMode(function_main_, IsDiscreteTriangleTessEvalShader()
-                                                         ? spv::ExecutionModeQuads
-                                                         : spv::ExecutionModeTriangles);
+          builder_->addExecutionMode(function_main_, spv::ExecutionModeTriangles);
           break;
         case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
         case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
@@ -1944,14 +1938,7 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
             builder_->createLoad(input_patch_control_point_indices_, spv::NoPrecision), type_float,
             component);
       };
-      const bool guest_coordinates = shader_modification.vertex.tessellation_mode ==
-                                         std::to_underlying(xenos::TessellationMode::kContinuous) ||
-                                     IsDiscreteTriangleTessEvalShader();
-      if (guest_coordinates) {
-        StartGuestTessEvalShader(shader_modification.vertex.host_vertex_shader_type);
-      }
-      switch (guest_coordinates ? Shader::HostVertexShaderType::kVertex
-                                : shader_modification.vertex.host_vertex_shader_type) {
+      switch (shader_modification.vertex.host_vertex_shader_type) {
         case Shader::HostVertexShaderType::kLineDomainCPIndexed:
           store_register_component(0, 0, load_tess_coord_component(0));
           store_register_component(0, 1, load_patch_control_point_index(0));

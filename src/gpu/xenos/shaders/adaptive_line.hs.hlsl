@@ -12,7 +12,7 @@
 // bytecode/d3d12_5_1/adaptive_line_hs.h is built with
 // fxc /T hs_5_1 /E main /all_resources_bound /Qstrip_reflect /Qstrip_debug /Qstrip_priv
 
-#include "tessellation.hlsli"
+#include "line_tessellation.hlsli"
 
 XeLineFactors XePatchConstant(InputPatch<XeAdaptiveControlPoint, 1> xe_input_patch) {
   // Already clamped in the vertex shader.

@@ -3583,9 +3583,9 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
   dirty |= system_constants_.flags != flags;
   system_constants_.flags = flags;
 
+  // The tessellation factor range is offset by 1.0.
   draw_state::HostTessellationFactorRange tessellation_factor_range =
-      draw_state::GetHostTessellationFactorRange(regs,
-                                                 primitive_processing_result.tessellation_mode);
+      draw_state::GetHostTessellationFactorRange(regs);
   dirty |= system_constants_.tessellation_factor_range_min != tessellation_factor_range.min;
   system_constants_.tessellation_factor_range_min = tessellation_factor_range.min;
   dirty |= system_constants_.tessellation_factor_range_max != tessellation_factor_range.max;

@@ -509,15 +509,13 @@ REX_GPU_XENOS_API void GetHostBlendConstant(const xenos::RegisterFile& regs,
 
 /** Host tessellation factor range (segments per edge) for the guest levels. */
 struct HostTessellationFactorRange {
-  /** Minimum of the factors in adaptive mode, the length of a segment in continuous mode. */
   f32 min;
-  /** Maximum of the factors in adaptive mode, the factor in others. */
   f32 max;
 };
 
 /** Returns the host factor range from VGT_HOS_MIN/MAX_TESS_LEVEL, offset by 1.0. */
 REX_GPU_XENOS_API HostTessellationFactorRange
-GetHostTessellationFactorRange(const xenos::RegisterFile& regs, xenos::TessellationMode mode);
+GetHostTessellationFactorRange(const xenos::RegisterFile& regs);
 
 /** The RB_BLENDCONTROL bits of the blend factors and operations. */
 constexpr u32 kBlendControlFactorsOpsMask = 0x1FFF1FFF;

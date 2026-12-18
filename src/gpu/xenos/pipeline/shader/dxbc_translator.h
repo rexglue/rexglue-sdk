@@ -1067,26 +1067,6 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void StartVertexShaderLoadVertexIndex();
   void StartVertexOrDomainShader();
   /**
-   * Writes the registers a domain shader starts with in continuous mode, where the host gives
-   * evenly spaced points. As from the guest tessellator, the coordinates are the place from the
-   * nearest corner, with the guest's spacing, and the control point indices or the order of the
-   * patch vertices say which corner that is.
-   */
-  void StartContinuousDomainShader(Shader::HostVertexShaderType host_vertex_shader_type);
-  /**
-   * The same for a triangle list in discrete mode. The host tessellates a quad, folded here into
-   * the even grid of the guest's triangles, as the host has rings of triangles instead.
-   */
-  void StartDiscreteTriangleDomainShader();
-  /** Returns whether StartDiscreteTriangleDomainShader is used, so the host's domain is a quad. */
-  bool IsDiscreteTriangleDomainShader() const {
-    const auto& modification = GetDXBCShaderModification().vertex;
-    return IsDXBCDomainShader() &&
-           modification.host_vertex_shader_type ==
-               Shader::HostVertexShaderType::kTriangleDomainCPIndexed &&
-           modification.tessellation_mode == std::to_underlying(xenos::TessellationMode::kDiscrete);
-  }
-  /**
    * Loads the ROV sample coverage and EDRAM addressing parameters.
    *
    * 4x MSAA coverage maps the top right sample to 2 and the bottom left to 1, the opposite of

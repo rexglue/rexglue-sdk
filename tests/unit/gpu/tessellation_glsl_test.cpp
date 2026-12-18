@@ -200,9 +200,6 @@ REX_TEST_CASE("the discrete and continuous control shaders use the factor range 
                         "xe_system_cbuffer.xe_tessellation_factor_range_max;") !=
           std::string::npos);
     CHECK(triangle.find("gl_TessLevelInner[0] = tessellation_factor;") != std::string::npos);
-    // The host tessellates a quad for the even grid of a triangle.
-    CHECK((triangle.find("gl_TessLevelInner[1] = tessellation_factor_along_rows;") !=
-           std::string::npos) == (mode == TessellationMode::kDiscrete));
     const std::string quad = GetTessellationControlShaderGLSL(
         Shader::HostVertexShaderType::kQuadDomainCPIndexed, mode, 4, 4);
     CHECK(quad.find("gl_TessLevelOuter[3] = tessellation_factor;") != std::string::npos);

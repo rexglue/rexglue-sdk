@@ -881,10 +881,6 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
           host_vertex_shader_type));
 
   modification.vertex.interpolator_mask = interpolator_mask;
-  if (Shader::IsHostVertexShaderTypeDomain(host_vertex_shader_type)) {
-    modification.vertex.tessellation_mode = static_cast<u32>(draw_state::GetTessellationMode(
-        regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode, host_vertex_shader_type));
-  }
 
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
   u32 user_clip_planes = pa_cl_clip_cntl.clip_disable ? 0 : pa_cl_clip_cntl.ucp_ena;

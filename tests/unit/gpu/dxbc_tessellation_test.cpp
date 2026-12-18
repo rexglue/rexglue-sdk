@@ -188,11 +188,8 @@ REX_TEST_CASE("The hull shaders take as many control points as their patch topol
     for (const TessellationMode mode : {TessellationMode::kDiscrete, TessellationMode::kContinuous,
                                         TessellationMode::kAdaptive}) {
       CAPTURE(static_cast<u32>(domain.type), static_cast<u32>(mode));
-      // Only triangle lists are drawn in discrete mode, see draw_state::GetTessellationMode.
       const u32 control_points =
-          mode == TessellationMode::kDiscrete && domain.type != HostType::kTriangleDomainCPIndexed
-              ? 0
-              : rex::gpu::vulkan::GetTessellationInputControlPointCount(domain.type, mode);
+          rex::gpu::vulkan::GetTessellationInputControlPointCount(domain.type, mode);
       const D3D12_SHADER_BYTECODE hull_shader = GetTessellationHullShader(mode, domain.type);
       CHECK((hull_shader.pShaderBytecode != nullptr) == (control_points != 0));
       if (!control_points) {
@@ -232,29 +229,32 @@ REX_TEST_CASE("DXBC draws tessellated lines as the segments of one isoline",
     };
   };
   for (const bool relative : {false, true}) {
-    constexpr auto mode = TessellationMode::kContinuous;
-    CAPTURE(relative);
-    const std::vector<Isoline> lines =
-        DrawLines(device, {HostType::kLineDomainCPIndexed, mode, PrimitiveType::kLineList, indices,
-                           relative, set(4.0f)});
-    REQUIRE(lines.size() == 3);
-    constexpr Float4 kLines[] = {{0.0f, 15.0f, 16.0f}, {0.0f, 17.0f, 18.0f}, {0.0f, 100.0f, 8.0f}};
-    for (size_t i = 0; i < lines.size(); ++i) {
-      CAPTURE(i);
-      CHECK(lines[i].r0 == kLines[i]);
-      CheckSpacing(lines[i].u, EqualSpacing(4));
-    }
+    for (const TessellationMode mode :
+         {TessellationMode::kDiscrete, TessellationMode::kContinuous}) {
+      CAPTURE(relative, static_cast<u32>(mode));
+      const std::vector<Isoline> lines =
+          DrawLines(device, {HostType::kLineDomainCPIndexed, mode, PrimitiveType::kLineList,
+                             indices, relative, set(4.0f)});
+      REQUIRE(lines.size() == 3);
+      constexpr Float4 kLines[] = {
+          {0.0f, 15.0f, 16.0f}, {0.0f, 17.0f, 18.0f}, {0.0f, 100.0f, 8.0f}};
+      for (size_t i = 0; i < lines.size(); ++i) {
+        CAPTURE(i);
+        CHECK(lines[i].r0 == kLines[i]);
+        CheckSpacing(lines[i].u, EqualSpacing(4));
+      }
 
-    // r0 is (u, 0, i0) for line patches.
-    const std::vector<Isoline> patches =
-        DrawLines(device, {HostType::kLineDomainPatchIndexed, mode, PrimitiveType::kLinePatch,
-                           indices, relative, set(2.0f)});
-    REQUIRE(patches.size() == 6);
-    constexpr f32 kPatches[] = {15.0f, 16.0f, 17.0f, 18.0f, 100.0f, 8.0f};
-    for (size_t i = 0; i < patches.size(); ++i) {
-      CAPTURE(i);
-      CHECK(patches[i].r0 == Float4{0.0f, 0.0f, kPatches[i]});
-      CheckSpacing(patches[i].u, EqualSpacing(2));
+      // r0 is (u, 0, i0) for line patches.
+      const std::vector<Isoline> patches =
+          DrawLines(device, {HostType::kLineDomainPatchIndexed, mode, PrimitiveType::kLinePatch,
+                             indices, relative, set(2.0f)});
+      REQUIRE(patches.size() == 6);
+      constexpr f32 kPatches[] = {15.0f, 16.0f, 17.0f, 18.0f, 100.0f, 8.0f};
+      for (size_t i = 0; i < patches.size(); ++i) {
+        CAPTURE(i);
+        CHECK(patches[i].r0 == Float4{0.0f, 0.0f, kPatches[i]});
+        CheckSpacing(patches[i].u, EqualSpacing(2));
+      }
     }
   }
 }
@@ -276,6 +276,9 @@ REX_TEST_CASE("DXBC spaces the segments of lines by the tessellation mode",
       REQUIRE(lines.size() == 1);
       return lines[0].u;
     };
+    CheckSpacing(draw(TessellationMode::kDiscrete, 1.0f), {0.0f, 1.0f});
+    CheckSpacing(draw(TessellationMode::kDiscrete, 5.0f), EqualSpacing(5));
+    CheckSpacing(draw(TessellationMode::kDiscrete, 64.0f), EqualSpacing(64));
     CheckSpacing(draw(TessellationMode::kContinuous, 64.0f), EqualSpacing(64));
     // Halfway from 4 to 6 segments, the two new ones in a symmetric place.
     const std::vector<f32> fractional = draw(TessellationMode::kContinuous, 5.0f);

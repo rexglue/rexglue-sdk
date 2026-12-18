@@ -22,6 +22,11 @@ namespace shaders {
 #include "../shaders/bytecode/d3d12_5_1/continuous_quad_4cp_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/continuous_triangle_1cp_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/continuous_triangle_3cp_hs.h"
+#include "../shaders/bytecode/d3d12_5_1/discrete_line_1cp_hs.h"
+#include "../shaders/bytecode/d3d12_5_1/discrete_line_2cp_hs.h"
+#include "../shaders/bytecode/d3d12_5_1/discrete_quad_1cp_hs.h"
+#include "../shaders/bytecode/d3d12_5_1/discrete_quad_4cp_hs.h"
+#include "../shaders/bytecode/d3d12_5_1/discrete_triangle_1cp_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/discrete_triangle_3cp_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/tessellation_adaptive_vs.h"
 #include "../shaders/bytecode/d3d12_5_1/tessellation_indexed_vs.h"
@@ -47,10 +52,22 @@ D3D12_SHADER_BYTECODE GetTessellationHullShader(
     Shader::HostVertexShaderType host_vertex_shader_type) {
   switch (tessellation_mode) {
     case xenos::TessellationMode::kDiscrete:
-      // The other types are continuous, see draw_state::GetTessellationMode.
-      return host_vertex_shader_type == Shader::HostVertexShaderType::kTriangleDomainCPIndexed
-                 ? Bytecode(shaders::kDiscreteTriangle3CPHS)
-                 : D3D12_SHADER_BYTECODE{};
+      switch (host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+          return Bytecode(shaders::kDiscreteLine2CPHS);
+        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+          return Bytecode(shaders::kDiscreteLine1CPHS);
+        case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
+          return Bytecode(shaders::kDiscreteTriangle3CPHS);
+        case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
+          return Bytecode(shaders::kDiscreteTriangle1CPHS);
+        case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
+          return Bytecode(shaders::kDiscreteQuad4CPHS);
+        case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
+          return Bytecode(shaders::kDiscreteQuad1CPHS);
+        default:
+          return {};
+      }
     case xenos::TessellationMode::kContinuous:
       switch (host_vertex_shader_type) {
         case Shader::HostVertexShaderType::kLineDomainCPIndexed:

@@ -417,15 +417,6 @@ void DXBCShaderTranslator::StartVertexOrDomainShader() {
   // x# registers are accessible only by mov load or store, so compute in a temporary.
   Shader::HostVertexShaderType host_vertex_shader_type =
       GetDXBCShaderModification().vertex.host_vertex_shader_type;
-  if (IsDiscreteTriangleDomainShader()) {
-    StartDiscreteTriangleDomainShader();
-    return;
-  }
-  if (IsDXBCDomainShader() && GetDXBCShaderModification().vertex.tessellation_mode ==
-                                  std::to_underlying(xenos::TessellationMode::kContinuous)) {
-    StartContinuousDomainShader(host_vertex_shader_type);
-    return;
-  }
   switch (host_vertex_shader_type) {
     case Shader::HostVertexShaderType::kVertex:
       StartVertexShaderLoadVertexIndex();
@@ -2567,8 +2558,7 @@ void DXBCShaderTranslator::WritePatchConstantSignature() {
   dxbc::SystemValueName tess_factor_inside_system_value = dxbc::SystemValueName::kUndefined;
   Shader::HostVertexShaderType host_vertex_shader_type =
       GetDXBCShaderModification().vertex.host_vertex_shader_type;
-  switch (IsDiscreteTriangleDomainShader() ? Shader::HostVertexShaderType::kQuadDomainCPIndexed
-                                           : host_vertex_shader_type) {
+  switch (host_vertex_shader_type) {
     case Shader::HostVertexShaderType::kLineDomainCPIndexed:
     case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
       tess_factor_edge_count = 2;
@@ -2931,8 +2921,7 @@ void DXBCShaderTranslator::WriteShaderCode() {
         break;
       case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
         control_point_count = 3;
-        tessellator_domain = IsDiscreteTriangleDomainShader() ? dxbc::TessellatorDomain::kQuad
-                                                              : dxbc::TessellatorDomain::kTriangle;
+        tessellator_domain = dxbc::TessellatorDomain::kTriangle;
         break;
       case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
         control_point_count = 1;
