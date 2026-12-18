@@ -34,7 +34,7 @@ constexpr f32 kTextureCoordinateFractions = 64.0f;
  * truncation so coordinates at texel centers don't blend 1/64 of the previous texel.
  */
 constexpr f32 kTextureCoordinateInterpolationError = 1.0f / static_cast<f32>(1 << 21);
-/** Texel coordinates are clamped to it. NaN becomes it, as positive NaN and infinity are alike. */
+/** Texel coordinates are clamped to it with their sign. NaN becomes it with the sign of the NaN. */
 constexpr f32 kTextureCoordinateMax = static_cast<f32>(1 << 24);
 
 /** In the packed conversion, set for a fixed-point format fetched with a fraction num_format. */

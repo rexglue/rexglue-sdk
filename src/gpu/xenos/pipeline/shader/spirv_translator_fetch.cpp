@@ -1517,12 +1517,23 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               texel = builder_->createTriOp(spv::OpSelect, type_float, data_is_3d, texel,
                                             coordinates[i]);
             }
-            texel = builder_->CreateBinBuiltinCall(
-                type_float, ext_inst_glsl_std_450_, GLSLstd450NMax,
-                builder_->CreateBinBuiltinCall(type_float, ext_inst_glsl_std_450_, GLSLstd450NMin,
-                                               texel,
-                                               builder_->makeFloatConstant(kTextureCoordinateMax)),
-                builder_->makeFloatConstant(-kTextureCoordinateMax));
+            // NaN takes the limit of its sign.
+            spv::Id texel_sign =
+                builder_->createBinOp(spv::OpBitwiseAnd, type_uint,
+                                      builder_->createUnaryOp(spv::OpBitcast, type_uint, texel),
+                                      builder_->makeUintConstant(UINT32_C(0x80000000)));
+            texel = builder_->createUnaryOp(
+                spv::OpBitcast, type_float,
+                builder_->createBinOp(
+                    spv::OpBitwiseOr, type_uint,
+                    builder_->createUnaryOp(
+                        spv::OpBitcast, type_uint,
+                        builder_->CreateBinBuiltinCall(
+                            type_float, ext_inst_glsl_std_450_, GLSLstd450NMin,
+                            builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                             GLSLstd450FAbs, texel),
+                            builder_->makeFloatConstant(kTextureCoordinateMax))),
+                    texel_sign));
             texel = builder_->CreateNoContractionBinOp(
                 spv::OpFMul, type_float,
                 builder_->CreateUnaryBuiltinCall(
@@ -1756,27 +1767,6 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               texture_parameters.gradY = builder_->createRvalueSwizzle(
                   spv::NoPrecision, type_float2, gradients_v, uint_vector_temp_);
             }
-            // Linear filtering blends the layers with their centers around the coordinate, without
-            // its rounding offset.
-            spv::Id layer_coordinate = coordinates[2];
-            if (!vol_filter_always_point) {
-              spv::Id layer_coordinate_linear = builder_->CreateNoContractionBinOp(
-                  spv::OpFAdd, type_float, layer_coordinate,
-                  builder_->makeFloatConstant(
-                      coordinate_snap ? -0.5f : -0.5f - kTextureCoordinateRoundingOffset));
-              layer_coordinate =
-                  vol_filter_always_linear
-                      ? layer_coordinate_linear
-                      : builder_->createTriOp(spv::OpSelect, type_float, vol_filter_is_linear,
-                                              layer_coordinate_linear, layer_coordinate);
-            }
-            // With the fraction exact, and without infinities and NaN.
-            layer_coordinate = builder_->CreateTriBuiltinCall(
-                type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp, layer_coordinate,
-                builder_->makeFloatConstant(-static_cast<f32>(1 << 16)),
-                builder_->makeFloatConstant(static_cast<f32>(1 << 16)));
-            spv::Id layer_0 = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
-                                                               GLSLstd450Floor, layer_coordinate);
             auto load_fetch_constant_word = [&](u32 word_offset) {
               id_vector_temp_.clear();
               id_vector_temp_.push_back(const_int_0_);
@@ -1795,6 +1785,51 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                 spv::OpUGreaterThanEqual, type_bool, layer_clamp_mode,
                 builder_->makeUintConstant(std::to_underlying(xenos::ClampMode::kClampToBorder)));
             spv::Id layer_count = size[2];
+            // Repeat and mirrored repeat wrap the coordinate before the half layer of linear
+            // filtering and the clamp below, which would lose the layer of a large one.
+            spv::Id layer_period = builder_->CreateNoContractionBinOp(
+                spv::OpFMul, type_float, layer_count,
+                builder_->createTriOp(
+                    spv::OpSelect, type_float,
+                    builder_->createBinOp(spv::OpIEqual, type_bool, layer_clamp_mode,
+                                          builder_->makeUintConstant(std::to_underlying(
+                                              xenos::ClampMode::kMirroredRepeat))),
+                    builder_->makeFloatConstant(2.0f), const_float_1));
+            spv::Id layer_coordinate_wrapped = builder_->CreateNoContractionBinOp(
+                spv::OpFSub, type_float, coordinates[2],
+                builder_->CreateNoContractionBinOp(
+                    spv::OpFMul, type_float,
+                    builder_->CreateUnaryBuiltinCall(
+                        type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
+                        builder_->CreateNoContractionBinOp(spv::OpFDiv, type_float, coordinates[2],
+                                                           layer_period)),
+                    layer_period));
+            // Linear filtering blends the layers with their centers around the coordinate, without
+            // its rounding offset.
+            spv::Id layer_coordinate = builder_->createTriOp(
+                spv::OpSelect, type_float,
+                builder_->createBinOp(spv::OpULessThanEqual, type_bool, layer_clamp_mode,
+                                      builder_->makeUintConstant(
+                                          std::to_underlying(xenos::ClampMode::kMirroredRepeat))),
+                layer_coordinate_wrapped, coordinates[2]);
+            if (!vol_filter_always_point) {
+              spv::Id layer_coordinate_linear = builder_->CreateNoContractionBinOp(
+                  spv::OpFAdd, type_float, layer_coordinate,
+                  builder_->makeFloatConstant(
+                      coordinate_snap ? -0.5f : -0.5f - kTextureCoordinateRoundingOffset));
+              layer_coordinate =
+                  vol_filter_always_linear
+                      ? layer_coordinate_linear
+                      : builder_->createTriOp(spv::OpSelect, type_float, vol_filter_is_linear,
+                                              layer_coordinate_linear, layer_coordinate);
+            }
+            // With the fraction exact, and without infinities and NaN.
+            layer_coordinate = builder_->CreateTriBuiltinCall(
+                type_float, ext_inst_glsl_std_450_, GLSLstd450NClamp, layer_coordinate,
+                builder_->makeFloatConstant(-static_cast<f32>(1 << 16)),
+                builder_->makeFloatConstant(static_cast<f32>(1 << 16)));
+            spv::Id layer_0 = builder_->CreateUnaryBuiltinCall(type_float, ext_inst_glsl_std_450_,
+                                                               GLSLstd450Floor, layer_coordinate);
             auto address_layer = [&](spv::Id layer) {
               auto is_mode = [&](xenos::ClampMode mode) {
                 return builder_->createBinOp(spv::OpIEqual, type_bool, layer_clamp_mode,

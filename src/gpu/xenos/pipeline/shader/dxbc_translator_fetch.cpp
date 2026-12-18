@@ -1384,6 +1384,32 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           dxbc::Dest layer_dest(dxbc::Dest::R(volume_temp, 0b1000));
           dxbc::Src layer_src(dxbc::Src::R(volume_temp, dxbc::Src::kWWWW));
           dxbc::Src layer_coord_src(dxbc::Src::R(coord_and_sampler_temp, dxbc::Src::kZZZZ));
+          {
+            // Repeat and mirrored repeat wrap the coordinate before the half layer of linear
+            // filtering and the clamp below, which would lose the layer of a large one.
+            const u32 wrap_temp = PushSystemTemp();
+            dxbc::Src mode_src(dxbc::Src::R(wrap_temp, dxbc::Src::kXXXX));
+            dxbc::Dest period_dest(dxbc::Dest::R(wrap_temp, 0b0010));
+            dxbc::Src period_src(dxbc::Src::R(wrap_temp, dxbc::Src::kYYYY));
+            dxbc::Dest quotient_dest(dxbc::Dest::R(wrap_temp, 0b0100));
+            dxbc::Src quotient_src(dxbc::Src::R(wrap_temp, dxbc::Src::kZZZZ));
+            // The clamp mode of Z in bits 16:18 of word 0.
+            a_.OpUBFE(dxbc::Dest::R(wrap_temp, 0b0001), dxbc::Src::LU(3), dxbc::Src::LU(16),
+                      RequestTextureFetchConstantWord(tfetch_index, 0));
+            a_.OpUGE(dxbc::Dest::R(wrap_temp, 0b1000), mode_src,
+                     dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kClampToEdge)));
+            a_.OpIf(false, dxbc::Src::R(wrap_temp, dxbc::Src::kWWWW));
+            a_.OpIEq(dxbc::Dest::R(wrap_temp, 0b0001), mode_src,
+                     dxbc::Src::LU(std::to_underlying(xenos::ClampMode::kMirroredRepeat)));
+            a_.OpMovC(period_dest, mode_src, dxbc::Src::LF(2.0f), dxbc::Src::LF(1.0f));
+            a_.OpMul(period_dest, period_src, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
+            a_.OpDiv(quotient_dest, layer_coord_src, period_src);
+            a_.OpRoundNI(quotient_dest, quotient_src);
+            a_.OpMul(quotient_dest, quotient_src, period_src);
+            a_.OpAdd(dxbc::Dest::R(coord_and_sampler_temp, 0b0100), layer_coord_src, -quotient_src);
+            a_.OpEndIf();
+            PopSystemTemp();
+          }
           a_.OpMov(layer_dest, layer_coord_src);
           if (layer_lerp_needed) {
             // Linear filtering blends the layers with their centers around the coordinate, without
@@ -2161,8 +2187,10 @@ void DXBCShaderTranslator::SnapTextureCoordinates(const ParsedTextureFetchInstru
     // The layers of a stacked texture aren't normalized.
     a_.OpMovC(dxbc::Dest::R(texels_temp, 0b0100), is_3d_src, texels_src, dxbc::Src::R(coord_temp));
   }
-  a_.OpMin(texels_dest, texels_src, dxbc::Src::LF(kTextureCoordinateMax));
-  a_.OpMax(texels_dest, texels_src, dxbc::Src::LF(-kTextureCoordinateMax));
+  // NaN takes the limit of its sign.
+  a_.OpAnd(scratch_dest, texels_src, dxbc::Src::LU(UINT32_C(0x80000000)));
+  a_.OpMin(texels_dest, texels_src.Abs(), dxbc::Src::LF(kTextureCoordinateMax));
+  a_.OpOr(texels_dest, texels_src, scratch_src);
   const u32 error_temp = PushSystemTemp();
   dxbc::Dest error_dest(dxbc::Dest::R(error_temp, axes));
   dxbc::Src error_src(dxbc::Src::R(error_temp));
