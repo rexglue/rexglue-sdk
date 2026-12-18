@@ -867,9 +867,11 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
       result = ExecutePacketType3_EVENT_WRITE(reader, packet, count);
       break;
     case PM4_EVENT_WRITE_SHD:
-    // Cache flush done: the same initiator, address and data layout as SHD.
-    case PM4_EVENT_WRITE_CFL:
       result = ExecutePacketType3_EVENT_WRITE_SHD(reader, packet, count);
+      break;
+    case PM4_EVENT_WRITE_CFL:
+      reader->AdvanceRead(count * sizeof(u32));
+      result = true;
       break;
     case PM4_EVENT_WRITE_EXT:
       REX_PERF_INC("extent_events");
