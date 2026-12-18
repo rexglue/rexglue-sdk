@@ -3527,9 +3527,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   const bool memexport_whole_memory =
       memexport_writes_possible &&
       draw_state::IsMemExportWholeMemory(draw_state::ClassifyMemExportDestinations(
-          pipeline_cache_->AreUnknownMemExportStreamsWritten() &&
-              ((memexport_used_vertex && vertex_shader->HasUnknownMemExportStream()) ||
-               (memexport_used_pixel && pixel_shader->HasUnknownMemExportStream())),
+          (memexport_used_vertex && vertex_shader->HasUnknownMemExportStream()) ||
+              (memexport_used_pixel && pixel_shader->HasUnknownMemExportStream()),
           memexport_ranges_.size(),
           (!memexport_used_vertex ||
            draw_state::AreMemExportRangesComplete(regs, *vertex_shader)) &&

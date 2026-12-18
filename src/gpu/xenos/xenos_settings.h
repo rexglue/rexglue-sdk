@@ -93,10 +93,6 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, readback_memexport_fast, true,
               "Use fast double buffered memexport readback when possible, with automatic fallback "
               "to full synchronous readback");
-  REX_SETTING(bool, memexport_unknown_streams, false,
-              "Do memory exports whose eA is not a MAD with a stream constant addend. Each draw "
-              "that may do one marks all of guest memory as GPU written. Off drops those exports",
-              kRequiresRestart);
   REX_SETTING(
       bool, async_shader_compilation, true,
       "Compile shaders and create pipelines asynchronously in background threads. This reduces "

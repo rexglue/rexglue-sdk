@@ -171,30 +171,20 @@ REX_TEST_CASE("A pixel shader modification edit reaches the DXBC translation", "
         rex::test::CountOpcode(generic, rex::gpu::dxbc::Opcode::kMul) + 1);
 }
 
-REX_TEST_CASE("The DXBC translator stores an unknown eA only when asked",
-              "[gpu][shader][dxbc][memexport]") {
+REX_TEST_CASE("The DXBC translator stores a scalar eA write with the vector eA", "[gpu]") {
   using rex::test::SecondMemExportStream;
   XenosOwner settings;
-  auto translate = [&](SecondMemExportStream second, bool unknown_written) {
+  auto translate = [&](SecondMemExportStream second) {
     const std::vector<u32> ucode = rex::test::BuildMemExportVertexUcode(second);
     rex::test::PreparedDXBC prepared(ucode, rex::xenos::ShaderType::kVertex, false, settings);
-    prepared.Translator().SetUnknownMemExportStreamsWritten(unknown_written);
     REQUIRE(prepared.Translate());
     REQUIRE(prepared.IsValid());
     const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(prepared.Bytes());
     REQUIRE(stats.found);
     return stats.sequence;
   };
-  CHECK(translate(SecondMemExportStream::kConstant, false) ==
-        translate(SecondMemExportStream::kConstant, true));
-  const std::vector<u32> dropped = translate(SecondMemExportStream::kAddressRelative, false);
-  const std::vector<u32> stored = translate(SecondMemExportStream::kAddressRelative, true);
-  CHECK(stored.size() > dropped.size());
-  // A scalar eA.w is stored with the vector eA.xyz, and dropped with it.
-  CHECK(translate(SecondMemExportStream::kScalarW, true).size() >
-        translate(SecondMemExportStream::kVectorXYZ, true).size());
-  CHECK(translate(SecondMemExportStream::kScalarW, false).size() ==
-        translate(SecondMemExportStream::kVectorXYZ, false).size());
+  CHECK(translate(SecondMemExportStream::kScalarW).size() >
+        translate(SecondMemExportStream::kVectorXYZ).size());
 }
 
 REX_TEST_CASE("The DXBC memexport checks all 12 bits of the Z marker of eA",

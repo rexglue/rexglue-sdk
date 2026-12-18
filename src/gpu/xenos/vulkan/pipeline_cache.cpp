@@ -69,9 +69,7 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
     : command_processor_(command_processor),
       register_file_(register_file),
       render_target_cache_(render_target_cache),
-      guest_shader_vertex_stages_(guest_shader_vertex_stages),
-      unknown_memexport_streams_written_(
-          command_processor.GetXenosSettings().memexport_unknown_streams.Get()) {}
+      guest_shader_vertex_stages_(guest_shader_vertex_stages) {}
 
 void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
   if (shader.IsUcodeAnalyzed()) {
@@ -93,7 +91,6 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock,
       render_target_cache_.GetDrawResolutionScaleX(),
       render_target_cache_.GetDrawResolutionScaleY());
-  translator->SetUnknownMemExportStreamsWritten(unknown_memexport_streams_written_);
   return translator;
 }
 

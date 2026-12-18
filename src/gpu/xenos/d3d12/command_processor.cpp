@@ -2379,9 +2379,8 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   const bool memexport_whole_memory =
       memexport_used &&
       draw_state::IsMemExportWholeMemory(draw_state::ClassifyMemExportDestinations(
-          pipeline_cache_->AreUnknownMemExportStreamsWritten() &&
-              ((memexport_used_vertex && vertex_shader->HasUnknownMemExportStream()) ||
-               (memexport_used_pixel && pixel_shader->HasUnknownMemExportStream())),
+          (memexport_used_vertex && vertex_shader->HasUnknownMemExportStream()) ||
+              (memexport_used_pixel && pixel_shader->HasUnknownMemExportStream()),
           memexport_ranges_.size(),
           (!memexport_used_vertex ||
            draw_state::AreMemExportRangesComplete(regs, *vertex_shader)) &&

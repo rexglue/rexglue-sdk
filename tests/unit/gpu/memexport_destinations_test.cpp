@@ -299,39 +299,16 @@ REX_TEST_CASE("Memexport ranges are complete only when the eA markers come from 
   }
 }
 
-REX_TEST_CASE("The SPIR-V translator stores an unknown eA only when asked", "[gpu][memexport]") {
-  using rex::test::SecondMemExportStream;
-  rex::test::SPIRVTranslateOptions options;
-  options.type = rex::xenos::ShaderType::kVertex;
-  auto translate = [&](SecondMemExportStream second, bool unknown_written) {
-    const std::vector<u32> ucode = rex::test::BuildMemExportVertexUcode(second);
-    rex::test::PreparedSPIRV prepared(ucode, options);
-    auto translator = rex::test::PreparedSPIRV::MakeTranslator(options);
-    translator->SetUnknownMemExportStreamsWritten(unknown_written);
-    REQUIRE(prepared.Translate(*translator));
-    REQUIRE(prepared.GetTranslation().IsValid());
-    return prepared.Words();
-  };
-  CHECK(translate(SecondMemExportStream::kConstant, false) ==
-        translate(SecondMemExportStream::kConstant, true));
-  const std::vector<u32> dropped = translate(SecondMemExportStream::kAddressRelative, false);
-  const std::vector<u32> stored = translate(SecondMemExportStream::kAddressRelative, true);
-  CHECK(stored != dropped);
-  CHECK(stored.size() > dropped.size());
-}
-
-REX_TEST_CASE("A scalar eA write is an unknown stream stored with the setting",
-              "[gpu][memexport]") {
+REX_TEST_CASE("A scalar eA write is an unknown stream the SPIR-V translator stores", "[gpu]") {
   using rex::test::SecondMemExportStream;
   REQUIRE(AnalyzedMemExportShader(SecondMemExportStream::kScalarW)->HasUnknownMemExportStream());
   rex::test::SPIRVTranslateOptions options;
   options.type = rex::xenos::ShaderType::kVertex;
   // Counts OpStore, as the scalar W is one more store to eA.
-  auto count_stores = [&](SecondMemExportStream second, bool unknown_written) {
+  auto count_stores = [&](SecondMemExportStream second) {
     const std::vector<u32> ucode = rex::test::BuildMemExportVertexUcode(second);
     rex::test::PreparedSPIRV prepared(ucode, options);
     auto translator = rex::test::PreparedSPIRV::MakeTranslator(options);
-    translator->SetUnknownMemExportStreamsWritten(unknown_written);
     REQUIRE(prepared.Translate(*translator));
     REQUIRE(prepared.GetTranslation().IsValid());
     const std::vector<u32> words = prepared.Words();
@@ -345,10 +322,8 @@ REX_TEST_CASE("A scalar eA write is an unknown stream stored with the setting",
     }
     return stores;
   };
-  CHECK(count_stores(SecondMemExportStream::kScalarW, true) >
-        count_stores(SecondMemExportStream::kVectorXYZ, true));
-  CHECK(count_stores(SecondMemExportStream::kScalarW, false) ==
-        count_stores(SecondMemExportStream::kVectorXYZ, false));
+  CHECK(count_stores(SecondMemExportStream::kScalarW) >
+        count_stores(SecondMemExportStream::kVectorXYZ));
 }
 
 REX_TEST_CASE("Byte ranges overlap with addresses wrapping at the buffer size",

@@ -69,8 +69,6 @@ class PipelineCache {
   D3D12Shader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
   /** Analyzes shader microcode on the translator thread. */
   void AnalyzeShaderUCode(Shader& shader);
-  /** Whether translated shaders store eA writes without a stream constant addend. */
-  bool AreUnknownMemExportStreamsWritten() const { return unknown_memexport_streams_written_; }
 
   /**
    * Returns the shader modification for the current state. The shader must have microcode
@@ -341,8 +339,6 @@ class PipelineCache {
   const xenos::RegisterFile& register_file_;
   const D3D12RenderTargetCache& render_target_cache_;
   bool bindless_resources_used_;
-  // Read once so every translator and draw agree.
-  bool unknown_memexport_streams_written_;
 
   string::StringBuffer ucode_disasm_buffer_;
   /** Used on the processor thread and, under translation_request_lock_, the creation threads. */
