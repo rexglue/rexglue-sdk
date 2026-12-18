@@ -629,17 +629,14 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
       ((height_used << static_cast<u32>(msaa_samples >= xenos::MSAASamples::k2X)) +
        (xenos::kEDRAMTileHeightSamples - 1)) /
       xenos::kEDRAMTileHeightSamples * pitch_tiles_at_32bpp;
-  // With the window offset in the bases, or with render_target_ranges_from_scissor_top and the
-  // scissor below the top row, the ranges start at the scissor, without clamping between the
-  // bases. An x offset moves the range by its tiles, past the pitch at the scissor's right.
+  // With the window offset in the bases, the ranges start at the scissor, without clamping between
+  // the bases. An x offset moves the range by its tiles, past the pitch at the scissor's right.
   bool ranges_from_scissor = false;
   u32 start_used_tiles_at_32bpp = 0;
-  draw_state::Scissor scissor{};
-  if (window_offset_tiles || settings_.render_target_ranges_from_scissor_top.Get()) {
-    draw_state::GetScissor(regs, scissor, true, window_offset_tiles != 0);
-    ranges_from_scissor = window_offset_tiles || scissor.offset[1];
-  }
-  if (ranges_from_scissor) {
+  if (window_offset_tiles) {
+    draw_state::Scissor scissor;
+    draw_state::GetScissor(regs, scissor, true, true);
+    ranges_from_scissor = true;
     start_used_tiles_at_32bpp =
         (scissor.offset[1] << static_cast<u32>(msaa_samples >= xenos::MSAASamples::k2X)) /
             xenos::kEDRAMTileHeightSamples * pitch_tiles_at_32bpp +
