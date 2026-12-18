@@ -1032,8 +1032,8 @@ void DXBCShaderTranslator::PostTranslation() {
     return;
   }
   DXBCShader* dxbc_shader = dynamic_cast<DXBCShader*>(&translation.GetShader());
-  // A translation that loses the write waits for it, as it counts as done once this returns.
-  if (dxbc_shader && dxbc_shader->bindings_publication_.EnterOrWait()) {
+  if (dxbc_shader &&
+      !dxbc_shader->bindings_setup_entered_.test_and_set(std::memory_order_relaxed)) {
     dxbc_shader->translated_texture_bindings_.clear();
     dxbc_shader->translated_texture_bindings_.reserve(texture_bindings_.size());
     dxbc_shader->used_texture_mask_ = 0;
@@ -1058,7 +1058,11 @@ void DXBCShaderTranslator::PostTranslation() {
       shader_binding.mip_filter = translator_binding.mip_filter;
       shader_binding.aniso_filter = translator_binding.aniso_filter;
     }
-    dxbc_shader->bindings_publication_.Publish();
+    dxbc_shader->bindings_published_.store(true, std::memory_order_release);
+    dxbc_shader->bindings_published_.notify_all();
+  } else if (dxbc_shader) {
+    // Another translation is writing the bindings; they must be readable once this one is done.
+    dxbc_shader->bindings_published_.wait(false, std::memory_order_acquire);
   }
 }
 

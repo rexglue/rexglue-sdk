@@ -1244,7 +1244,6 @@ enum class Opcode : u8 {
   kIMul = 38,
   kINE = 39,
   kIShL = 41,
-  kIShR = 42,
   kIToF = 43,
   kLabel = 44,
   kLd = 45,
@@ -1526,10 +1525,6 @@ class Assembler {
   }
   void OpIShL(const Dest& dest, const Src& value, const Src& shift) {
     EmitAluOp(Opcode::kIShL, 0b11, dest, value, shift);
-    ++stat_.int_instruction_count;
-  }
-  void OpIShR(const Dest& dest, const Src& value, const Src& shift) {
-    EmitAluOp(Opcode::kIShR, 0b11, dest, value, shift);
     ++stat_.int_instruction_count;
   }
   void OpIToF(const Dest& dest, const Src& src) {

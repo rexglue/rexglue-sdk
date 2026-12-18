@@ -589,8 +589,6 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   struct VertexBinding {
     struct Attribute {
       ParsedVertexFetchInstruction fetch_instr;
-      /** Fetched at the vertex index the shader starts with in r0.x, before anything writes it. */
-      bool fetched_with_vertex_index = false;
     };
 
     int binding_index;
@@ -760,17 +758,6 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
 
   /** Microcode disassembly in D3D format. Empty when analyzed without disassembly. */
   const std::string& GetUcodeDisassembly() const { return ucode_disassembly_; }
-
-  const std::vector<VertexBinding>& GetVertexBindings() const { return vertex_bindings_; }
-  /** Returns the binding of a vertex fetch constant, or null if no fetch result is used from it. */
-  const VertexBinding* GetVertexBinding(u32 fetch_constant) const {
-    for (const VertexBinding& vertex_binding : vertex_bindings_) {
-      if (vertex_binding.fetch_constant == fetch_constant) {
-        return &vertex_binding;
-      }
-    }
-    return nullptr;
-  }
 
   const std::vector<TextureBinding>& GetTextureBindings() const { return texture_bindings_; }
 
@@ -964,7 +951,6 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
                              xenos::ucode::VertexFetchInstruction& previous_vfetch_full,
                              u32& unique_texture_bindings, string::StringBuffer* ucode_disasm);
   void GatherVertexFetchInformation(const xenos::ucode::VertexFetchInstruction& op,
-                                    const ParsedExecInstruction& exec,
                                     xenos::ucode::VertexFetchInstruction& previous_vfetch_full,
                                     string::StringBuffer* ucode_disasm);
   void GatherTextureFetchInformation(const xenos::ucode::TextureFetchInstruction& op,

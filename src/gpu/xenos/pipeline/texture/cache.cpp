@@ -52,8 +52,6 @@ TextureCache::TextureCache(const xenos::RegisterFile& register_file, const Xenos
   REX_ASSERT(draw_resolution_scale_y >= 1);
   REX_ASSERT(draw_resolution_scale_y <= kMaxDrawResolutionScaleAlongAxis);
 
-  xenos::SetPackedMip2x1AlongX(settings_.texture_packed_mip_2x1_along_x.Get());
-
   if (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) {
     constexpr u32 kScaledResolvePageDwordCount = SharedMemory::kBufferSize / 4096 / 32;
     scaled_resolve_pages_ = std::make_unique<u32[]>(kScaledResolvePageDwordCount);
@@ -161,61 +159,10 @@ void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled) 
       scaled_resolve_pages_[i] |= add_bits;
       scaled_resolve_pages_l2_[i >> 6] |= UINT64_C(1) << (i & 63);
     }
-    // Shared memory no longer holds an earlier resolve here. A mirrored one is recorded after,
-    // and then shared memory holds both, so the dropped extent is kept for it.
-    scaled_resolve_dropped_page_first_ = UINT32_MAX;
-    scaled_resolve_dropped_page_last_ = 0;
-    for (auto it = scaled_resolve_extents_.begin();
-         it != scaled_resolve_extents_.end() && it->first <= page_last;) {
-      if (it->second >= page_first) {
-        scaled_resolve_dropped_page_first_ =
-            std::min(scaled_resolve_dropped_page_first_, it->first);
-        scaled_resolve_dropped_page_last_ = std::max(scaled_resolve_dropped_page_last_, it->second);
-        it = scaled_resolve_extents_.erase(it);
-      } else {
-        ++it;
-      }
-    }
   }
 
   // Toggling a texture between scaled and unscaled relies on this invalidation.
   GetSharedMemory().RangeWrittenByGPU(start_unscaled, length_unscaled);
-}
-
-void TextureCache::MarkScaledResolveMirrored(u32 start_unscaled, u32 length_unscaled) {
-  if (!IsDrawResolutionScaled() || !length_unscaled) {
-    return;
-  }
-  start_unscaled &= 0x1FFFFFFF;
-  length_unscaled = std::min(length_unscaled, 0x20000000 - start_unscaled);
-  u32 page_first = start_unscaled >> 12;
-  u32 page_last = (start_unscaled + length_unscaled - 1) >> 12;
-  auto watch_lock = GetSharedMemory().AcquireLock();
-  // A resolve over part of an earlier mirrored one, like the next level of a downsampling chain,
-  // leaves shared memory holding both, so a CPU write into either unmarks both.
-  if (scaled_resolve_dropped_page_first_ <= page_last &&
-      scaled_resolve_dropped_page_last_ >= page_first) {
-    page_first = std::min(page_first, scaled_resolve_dropped_page_first_);
-    page_last = std::max(page_last, scaled_resolve_dropped_page_last_);
-  }
-  scaled_resolve_dropped_page_first_ = UINT32_MAX;
-  scaled_resolve_dropped_page_last_ = 0;
-  // Records left over the extent are merged into it.
-  for (auto it = scaled_resolve_extents_.begin();
-       it != scaled_resolve_extents_.end() && it->first <= page_last;) {
-    if (it->second >= page_first) {
-      page_first = std::min(page_first, it->first);
-      page_last = std::max(page_last, it->second);
-      it = scaled_resolve_extents_.erase(it);
-    } else {
-      ++it;
-    }
-  }
-  // Past the limit, a CPU write unmarks only the pages it writes, as without records.
-  if (scaled_resolve_extents_.size() >= kMaxScaledResolveExtents) {
-    scaled_resolve_extents_.clear();
-  }
-  scaled_resolve_extents_.emplace(page_first, page_last);
 }
 
 u32 TextureCache::GuestToHostSwizzle(u32 guest_swizzle, u32 host_format_swizzle) {
@@ -428,10 +375,6 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
           load_unsigned_data = true;
         }
         binding.texture_signed = nullptr;
-        // Mips generated in the unsigned view are wrong for a signed fetch, so they load.
-        if (any_sign_is_signed && binding.texture && binding.texture->MarkSampledSigned()) {
-          load_unsigned_data = true;
-        }
       }
       if (binding.texture != old_texture || binding.texture_signed != old_texture_signed) {
         bindings_changed |= index_bit;
@@ -627,27 +570,6 @@ void TextureCache::Texture::MarkAsUsed() {
   texture_cache_.texture_used_last_ = this;
 }
 
-bool TextureCache::Texture::MarkSampledSigned() {
-  if (sampled_signed_) {
-    return false;
-  }
-  sampled_signed_ = true;
-  // Mips generated in the unsigned view are wrong for a signed fetch.
-  if (!shared_signed_view_ || !scaled_mips_generated_ || !GetGuestMipsSize()) {
-    return false;
-  }
-  scaled_mips_generated_ = false;
-  SharedMemory& shared_memory = GetTextureCache().GetSharedMemory();
-  auto watch_lock = shared_memory.AcquireLock();
-  if (mips_watch_handle_) {
-    shared_memory.UnwatchMemoryRange(watch_lock, mips_watch_handle_);
-    mips_watch_handle_ = nullptr;
-  }
-  mips_outdated_ = true;
-  outdated_mask_.fetch_or(kOutdatedBitMips, std::memory_order_release);
-  return true;
-}
-
 void TextureCache::Texture::WatchCallback(bool is_mip) {
   if (is_mip) {
     REX_ASSERT(GetGuestMipsSize() != 0);
@@ -749,9 +671,11 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
     rebased_pitch_texels = rex::RoundUpPow2(rebased_pitch_texels, format_info->block_width);
     rebased_pitch_texels = rex::RoundUpPow2(rebased_pitch_texels, xenos::kTextureTileWidthHeight);
     if (!key.tiled) {
-      u32 rebased_pitch_blocks =
-          rex::RoundUp(rebased_pitch_texels / format_info->block_width,
-                       xenos::GetTextureLinearRowAlignmentBlocks(format_info->GetBytesPerBlock()));
+      u32 rebased_pitch_blocks = rebased_pitch_texels / format_info->block_width;
+      u32 rebased_row_pitch_bytes = rebased_pitch_blocks * format_info->GetBytesPerBlock();
+      rebased_row_pitch_bytes =
+          rex::RoundUpPow2(rebased_row_pitch_bytes, xenos::kTextureLinearRowAlignmentBytes);
+      rebased_pitch_blocks = rebased_row_pitch_bytes / format_info->GetBytesPerBlock();
       rebased_pitch_texels = rebased_pitch_blocks * format_info->block_width;
     }
     u32 rebased_pitch = std::max(rebased_pitch_texels >> 5, UINT32_C(1));
@@ -1043,20 +967,6 @@ bool TextureCache::IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled
   return false;
 }
 
-u32 TextureCache::GetScaledResolveMipGenerationMask(const Texture& texture) {
-  const TextureKey& key = texture.GetKey();
-  u32 mask = 0;
-  // Without a base there is nothing to generate from.
-  if (key.scaled_resolve && key.mip_max_level && key.base_page &&
-      settings_.resolution_scale_mips.Get() &&
-      !(texture.HasSharedSignedView() && texture.IsSampledSigned())) {
-    mask = GetScaledMipGenerationMask(
-        texture.GetGuestLayout(), key.mip_max_level, key.mip_page << 12,
-        [this](u32 start, u32 length) { return IsRangeScaledResolved(start, length); });
-  }
-  return mask;
-}
-
 void TextureCache::ScaledResolveGlobalWatchCallbackThunk(void* context, u32 address_first,
                                                          u32 address_last,
                                                          bool invalidated_by_gpu) {
@@ -1071,26 +981,8 @@ void TextureCache::ScaledResolveGlobalWatchCallback(u32 address_first, u32 addre
     // Resolves set these bits themselves, so invalidations by the GPU are ignored.
     return;
   }
-  u32 page_first = address_first >> 12;
-  u32 page_last = address_last >> 12;
-  if (!UnmarkScaledResolvePages(page_first, page_last)) {
-    return;
-  }
-  // A texture over the rest of a mirrored resolve the write lands in would still load the scaled
-  // data, as a range is scaled if any page is, and miss the write. Shared memory holds it all.
-  for (auto it = scaled_resolve_extents_.begin();
-       it != scaled_resolve_extents_.end() && it->first <= page_last;) {
-    if (it->second < page_first) {
-      ++it;
-      continue;
-    }
-    UnmarkScaledResolvePages(it->first, it->second);
-    it = scaled_resolve_extents_.erase(it);
-  }
-}
-
-bool TextureCache::UnmarkScaledResolvePages(u32 resolve_page_first, u32 resolve_page_last) {
-  bool unmarked = false;
+  u32 resolve_page_first = address_first >> 12;
+  u32 resolve_page_last = address_last >> 12;
   u32 resolve_block_first = resolve_page_first >> 5;
   u32 resolve_block_last = resolve_page_last >> 5;
   u32 resolve_l2_block_first = resolve_block_first >> 6;
@@ -1116,16 +1008,12 @@ bool TextureCache::UnmarkScaledResolvePages(u32 resolve_page_first, u32 resolve_
       if (resolve_block_index == resolve_block_last && (resolve_page_last & 31) != 31) {
         resolve_keep_bits |= ~((UINT32_C(1) << ((resolve_page_last & 31) + 1)) - 1);
       }
-      if (scaled_resolve_pages_[resolve_block_index] & ~resolve_keep_bits) {
-        unmarked = true;
-      }
       scaled_resolve_pages_[resolve_block_index] &= resolve_keep_bits;
       if (scaled_resolve_pages_[resolve_block_index] == 0) {
         scaled_resolve_pages_l2_[i] &= ~(UINT64_C(1) << resolve_block_relative_index);
       }
     }
   }
-  return unmarked;
 }
 
 }  // namespace rex::gpu

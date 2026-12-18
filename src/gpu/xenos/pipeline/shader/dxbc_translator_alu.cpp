@@ -1166,10 +1166,8 @@ void DXBCShaderTranslator::ProcessALUInstruction(const ParsedALUInstruction& ins
   alu_result_rounding_sensitive_ = false;
 
   StoreResult(instr.vector_and_constant_result,
-              dxbc::Src::R(system_temp_result_, vector_result_swizzle),
-              CanStoreMemExportAddress(instr));
-  StoreResult(instr.scalar_result, dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kXXXX),
-              CanStoreScalarMemExportAddress());
+              dxbc::Src::R(system_temp_result_, vector_result_swizzle), true);
+  StoreResult(instr.scalar_result, dxbc::Src::R(system_temp_ps_pc_p0_a0_, dxbc::Src::kXXXX), true);
 
   if (predicate_written_vector || predicate_written_scalar) {
     cf_exec_predicate_written_ = true;

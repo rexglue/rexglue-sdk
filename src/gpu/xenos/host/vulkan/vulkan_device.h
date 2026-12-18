@@ -132,10 +132,6 @@ class VulkanDevice : public rex::NonCopyable {
 
     bool scalarBlockLayout = false;
 
-    // VK_EXT_host_query_reset (#262, promoted to 1.2)
-
-    bool hostQueryReset = false;
-
     // VK_KHR_portability_subset (#164)
 
     bool constantAlphaColorBlendFactors = false;
@@ -188,10 +184,6 @@ class VulkanDevice : public rex::NonCopyable {
     // VK_EXT_robustness2
 
     bool nullDescriptor = false;
-
-    // VK_EXT_conditional_rendering (#82)
-
-    bool conditionalRendering = false;
   };
 
   /**
@@ -224,8 +216,6 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_EXT_robustness2 = false;
     bool ext_1_3_KHR_maintenance4 = false;
     bool ext_1_3_KHR_dynamic_rendering = false;
-    bool ext_1_2_EXT_host_query_reset = false;
-    bool ext_EXT_conditional_rendering = false;
   };
 
   const Extensions& GetExtensions() const { return extensions_; }
@@ -251,8 +241,6 @@ class VulkanDevice : public rex::NonCopyable {
 #include "gpu/xenos/host/vulkan/functions/device_1_1_khr_bind_memory2.inc"
 #include "gpu/xenos/host/vulkan/functions/device_1_3_khr_maintenance4.inc"
 #include "gpu/xenos/host/vulkan/functions/device_1_3_khr_dynamic_rendering.inc"
-#include "gpu/xenos/host/vulkan/functions/device_1_2_ext_host_query_reset.inc"
-#include "gpu/xenos/host/vulkan/functions/device_ext_conditional_rendering.inc"
 #undef REX_VK_FUNCTION_PROMOTED
 #undef REX_VK_FUNCTION
   };

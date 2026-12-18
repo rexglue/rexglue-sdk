@@ -214,51 +214,6 @@ class DeferredCommandBuffer {
         regions, sizeof(VkBufferImageCopy) * region_count);
   }
 
-  VkImageBlit* CmdVkBlitImageEmplace(VkImage src_image, VkImageLayout src_image_layout,
-                                     VkImage dst_image, VkImageLayout dst_image_layout,
-                                     u32 region_count, VkFilter filter) {
-    const size_t header_size = rex::RoundUpPow2(sizeof(ArgsVkBlitImage), alignof(VkImageBlit));
-    u8* args_ptr = reinterpret_cast<u8*>(
-        WriteCommand(Command::kVkBlitImage, header_size + sizeof(VkImageBlit) * region_count));
-    auto& args = *reinterpret_cast<ArgsVkBlitImage*>(args_ptr);
-    args.src_image = src_image;
-    args.src_image_layout = src_image_layout;
-    args.dst_image = dst_image;
-    args.dst_image_layout = dst_image_layout;
-    args.region_count = region_count;
-    args.filter = filter;
-    return reinterpret_cast<VkImageBlit*>(args_ptr + header_size);
-  }
-  void CmdVkBlitImage(VkImage src_image, VkImageLayout src_image_layout, VkImage dst_image,
-                      VkImageLayout dst_image_layout, u32 region_count, const VkImageBlit* regions,
-                      VkFilter filter) {
-    std::memcpy(CmdVkBlitImageEmplace(src_image, src_image_layout, dst_image, dst_image_layout,
-                                      region_count, filter),
-                regions, sizeof(VkImageBlit) * region_count);
-  }
-
-  VkImageCopy* CmdVkCopyImageEmplace(VkImage src_image, VkImageLayout src_image_layout,
-                                     VkImage dst_image, VkImageLayout dst_image_layout,
-                                     u32 region_count) {
-    const size_t header_size = rex::RoundUpPow2(sizeof(ArgsVkCopyImage), alignof(VkImageCopy));
-    u8* args_ptr = reinterpret_cast<u8*>(
-        WriteCommand(Command::kVkCopyImage, header_size + sizeof(VkImageCopy) * region_count));
-    auto& args = *reinterpret_cast<ArgsVkCopyImage*>(args_ptr);
-    args.src_image = src_image;
-    args.src_image_layout = src_image_layout;
-    args.dst_image = dst_image;
-    args.dst_image_layout = dst_image_layout;
-    args.region_count = region_count;
-    return reinterpret_cast<VkImageCopy*>(args_ptr + header_size);
-  }
-  void CmdVkCopyImage(VkImage src_image, VkImageLayout src_image_layout, VkImage dst_image,
-                      VkImageLayout dst_image_layout, u32 region_count,
-                      const VkImageCopy* regions) {
-    std::memcpy(CmdVkCopyImageEmplace(src_image, src_image_layout, dst_image, dst_image_layout,
-                                      region_count),
-                regions, sizeof(VkImageCopy) * region_count);
-  }
-
   void CmdVkCopyQueryPoolResults(VkQueryPool query_pool, u32 first_query, u32 query_count,
                                  VkBuffer dst_buffer, VkDeviceSize dst_offset, VkDeviceSize stride,
                                  VkQueryResultFlags flags) {
@@ -299,17 +254,6 @@ class DeferredCommandBuffer {
     args.vertex_offset = vertex_offset;
     args.first_instance = first_instance;
   }
-
-  // Requires VK_EXT_conditional_rendering.
-  void CmdVkBeginConditionalRenderingEXT(VkBuffer buffer, VkDeviceSize offset,
-                                         VkConditionalRenderingFlagsEXT flags) {
-    auto& args = *reinterpret_cast<ArgsVkBeginConditionalRendering*>(WriteCommand(
-        Command::kVkBeginConditionalRendering, sizeof(ArgsVkBeginConditionalRendering)));
-    args.buffer = buffer;
-    args.offset = offset;
-    args.flags = flags;
-  }
-  void CmdVkEndConditionalRenderingEXT() { WriteCommand(Command::kVkEndConditionalRendering, 0); }
 
   void CmdVkEndQuery(VkQueryPool query_pool, u32 query) {
     auto& args = *reinterpret_cast<ArgsVkEndQuery*>(
@@ -417,12 +361,10 @@ class DeferredCommandBuffer {
     kVkBindIndexBuffer,
     kVkBindPipeline,
     kVkBindVertexBuffers,
-    kVkBlitImage,
     kVkClearAttachments,
     kVkClearColorImage,
     kVkCopyBuffer,
     kVkCopyBufferToImage,
-    kVkCopyImage,
     kVkCopyQueryPoolResults,
     kVkDispatch,
     kVkDraw,
@@ -441,8 +383,6 @@ class DeferredCommandBuffer {
     kVkSetStencilReference,
     kVkSetStencilWriteMask,
     kVkSetViewport,
-    kVkBeginConditionalRendering,
-    kVkEndConditionalRendering,
   };
 
   using Stream = gpu::DeferredStream<Command>;
@@ -469,12 +409,6 @@ class DeferredCommandBuffer {
     bool has_stencil_attachment;
     // Followed by a VkRenderingAttachmentInfo per color, then depth and stencil if present.
     static_assert(alignof(VkRenderingAttachmentInfo) <= alignof(uintmax_t));
-  };
-
-  struct ArgsVkBeginConditionalRendering {
-    VkBuffer buffer;
-    VkDeviceSize offset;
-    VkConditionalRenderingFlagsEXT flags;
   };
 
   struct ArgsVkBeginQuery {
@@ -535,27 +469,6 @@ class DeferredCommandBuffer {
     u32 region_count;
     // Followed by aligned VkBufferCopy[].
     static_assert(alignof(VkBufferCopy) <= alignof(uintmax_t));
-  };
-
-  struct ArgsVkBlitImage {
-    VkImage src_image;
-    VkImageLayout src_image_layout;
-    VkImage dst_image;
-    VkImageLayout dst_image_layout;
-    u32 region_count;
-    VkFilter filter;
-    // Followed by aligned VkImageBlit[].
-    static_assert(alignof(VkImageBlit) <= alignof(uintmax_t));
-  };
-
-  struct ArgsVkCopyImage {
-    VkImage src_image;
-    VkImageLayout src_image_layout;
-    VkImage dst_image;
-    VkImageLayout dst_image_layout;
-    u32 region_count;
-    // Followed by aligned VkImageCopy[].
-    static_assert(alignof(VkImageCopy) <= alignof(uintmax_t));
   };
 
   struct ArgsVkCopyBufferToImage {

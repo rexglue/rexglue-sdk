@@ -11,14 +11,11 @@
 
 #include "rex_test.h"
 
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <thread>
-#include <utility>
 #include <vector>
 
-#include <rex/xenos/format.h>
 #include <rex/xenos/packet.h>
 
 #include "fake_driver_context.h"
@@ -35,10 +32,6 @@ struct Fixture {
   Fixture() { rex::test::ReleaseTestMemory(); }
   ~Fixture() { rex::test::ReleaseTestMemory(); }
 };
-
-rex::u32 GetNative(rex::kernel::GuestAddressSpace& memory, rex::u32 physical) {
-  return *memory.TranslatePhysical<const volatile rex::u32*>(physical);
-}
 
 // Pairs with the CP thread's release store so later plain reads see its writes.
 rex::u32 GetNativeAcquire(rex::kernel::GuestAddressSpace& memory, rex::u32 physical) {
@@ -71,7 +64,7 @@ bool RunRing(rex::gpu::null::NullXenosGraphicsDriver& driver,
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "WAIT_IB_PFD_COMPLETE is skipped without dropping the ring",
-                     "[gpu][pm4]") {
+                     "[gpu]") {
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
   rex::test::FakeDriverContext context;
@@ -94,12 +87,8 @@ REX_TEST_CASE_METHOD(Fixture, "WAIT_IB_PFD_COMPLETE is skipped without dropping 
   driver.Shutdown();
 }
 
-REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_CFL writes its fence in every endian mode",
-                     "[gpu][pm4]") {
-  constexpr std::array<rex::xenos::Endian, 4> kEndians = {
-      rex::xenos::Endian::kNone, rex::xenos::Endian::k8in16, rex::xenos::Endian::k8in32,
-      rex::xenos::Endian::k16in32};
-  constexpr rex::u32 kFence = 0x12345678;
+REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_CFL is skipped without writing memory", "[gpu]") {
+  constexpr rex::u32 kUntouched = 0xEEEEEEEE;
   // GPUINITIATOR_CACHE_FLUSH_AND_INV_EVENT.
   constexpr rex::u32 kInitiator = 22;
 
@@ -115,69 +104,13 @@ REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_CFL writes its fence in every endian 
   const rex::u32 ring = memory.GetPhysicalAddress(block);
   const rex::u32 area = ring + 0x2000;
   const rex::u32 done = ring + 0x3000;
+  *memory.TranslatePhysical<be_u32*>(area) = kUntouched;
 
-  std::vector<rex::u32> packets;
-  for (rex::u32 i = 0; i < kEndians.size(); ++i) {
-    packets.insert(packets.end(),
-                   {rex::xenos::BuildPacketType3(rex::xenos::PM4_EVENT_WRITE_CFL, 3), kInitiator,
-                    (area + i * 4) | std::to_underlying(kEndians[i]), kFence});
-  }
-  REQUIRE(RunRing(driver, memory, ring, packets, done));
-  for (rex::u32 i = 0; i < kEndians.size(); ++i) {
-    CAPTURE(i);
-    CHECK(GetNative(memory, area + i * 4) == rex::xenos::GPUSwap(kFence, kEndians[i]));
-  }
+  CHECK(RunRing(driver, memory, ring,
+                {rex::xenos::BuildPacketType3(rex::xenos::PM4_EVENT_WRITE_CFL, 3), kInitiator, area,
+                 0x12345678},
+                done));
+  CHECK(*memory.TranslatePhysical<be_u32*>(area) == kUntouched);
   driver.DetachTitle();
   driver.Shutdown();
-}
-
-namespace {
-
-// Returns how far the counter that EVENT_WRITE_SHD stores with its use counter
-// bit set advances across the given number of XE_SWAP packets.
-rex::u32 CounterAdvanceAcrossSwaps(bool vblank_only, rex::u32 swaps) {
-  // GPUINITIATOR_CACHE_FLUSH_AND_INV_EVENT with the use counter bit.
-  constexpr rex::u32 kInitiator = 22 | 0x80000000;
-
-  auto& memory = rex::test::GetTestMemory();
-  rex::test::FakeTitleContext title(memory);
-  rex::test::FakeDriverContext context;
-  rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
-  REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
-  REQUIRE(driver.cp_counter_vblank_only.Set(vblank_only));
-
-  const rex::u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
-  REQUIRE(block != 0);
-  const rex::u32 ring = memory.GetPhysicalAddress(block);
-  const rex::u32 area = ring + 0x2000;
-  const rex::u32 done = ring + 0x3000;
-
-  std::vector<rex::u32> packets = {rex::xenos::BuildPacketType3(rex::xenos::PM4_EVENT_WRITE_SHD, 3),
-                                   kInitiator, area, 0};
-  for (rex::u32 i = 0; i < swaps; ++i) {
-    packets.insert(packets.end(), {rex::xenos::BuildPacketType3(rex::xenos::PM4_XE_SWAP, 4),
-                                   rex::xenos::kSwapSignature, 0, 0, 0});
-  }
-  packets.insert(packets.end(), {rex::xenos::BuildPacketType3(rex::xenos::PM4_EVENT_WRITE_SHD, 3),
-                                 kInitiator, area + 4, 0});
-  REQUIRE(RunRing(driver, memory, ring, packets, done));
-  const rex::u32 advance = GetNative(memory, area + 4) - GetNative(memory, area);
-  driver.DetachTitle();
-  driver.Shutdown();
-  return advance;
-}
-
-}  // namespace
-
-REX_TEST_CASE_METHOD(Fixture, "XE_SWAP leaves the vblank counter alone when vblank only",
-                     "[gpu][pm4]") {
-  // Only vblanks may advance it; 64 cannot elapse while the packets run.
-  constexpr rex::u32 kSwaps = 64;
-  CHECK(CounterAdvanceAcrossSwaps(true, kSwaps) < kSwaps);
-}
-
-REX_TEST_CASE_METHOD(Fixture, "XE_SWAP advances the counter when not vblank only", "[gpu][pm4]") {
-  constexpr rex::u32 kSwaps = 64;
-  CHECK(CounterAdvanceAcrossSwaps(false, kSwaps) >= kSwaps);
 }

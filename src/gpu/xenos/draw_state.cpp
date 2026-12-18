@@ -845,11 +845,8 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
       (rb_copy_dest_pitch.copy_dest_pitch + (xenos::kTextureTileWidthHeight - 1)) >>
       xenos::kTextureTileWidthHeightLog2;
   info_out.copy_dest_coordinate_info.pitch_aligned_div_32 = copy_dest_pitch_aligned_div_32;
-  u32 copy_dest_height = GetResolveCopyDestSliceHeight(
-      rb_copy_dest_info, rb_copy_dest_pitch,
-      regs[std::to_underlying(xenos::Register::RB_COPY_SURFACE_SLICE)]);
   info_out.copy_dest_coordinate_info.height_aligned_div_32 =
-      (copy_dest_height + (xenos::kTextureTileWidthHeight - 1)) >>
+      (rb_copy_dest_pitch.copy_dest_height + (xenos::kTextureTileWidthHeight - 1)) >>
       xenos::kTextureTileWidthHeightLog2;
   const xenos::FormatInfo& dest_format_info = *xenos::FormatInfo::Get(dest_format);
   if (is_depth || dest_format_info.type == xenos::FormatType::kResolvable) {
@@ -882,17 +879,19 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
     u32 dest_base_x = dest_addr_x0 & ~dest_base_relative_x_mask;
     u32 dest_base_y = dest_addr_y0 & ~dest_base_relative_y_mask;
     if (rb_copy_dest_info.copy_dest_array) {
-      copy_dest_base_adjusted +=
-          xenos::GetTiledOffset3D(static_cast<i32>(dest_base_x), static_cast<i32>(dest_base_y), 0,
-                                  rb_copy_dest_pitch.copy_dest_pitch, copy_dest_height, bpp_log2);
+      copy_dest_base_adjusted += xenos::GetTiledOffset3D(
+          static_cast<i32>(dest_base_x), static_cast<i32>(dest_base_y), 0,
+          rb_copy_dest_pitch.copy_dest_pitch, rb_copy_dest_pitch.copy_dest_height, bpp_log2);
       copy_dest_extent_start =
           dest_addr_base + xenos::GetTiledAddressLowerBound3D(
                                dest_addr_x0, dest_addr_y0, rb_copy_dest_info.copy_dest_layer,
-                               rb_copy_dest_pitch.copy_dest_pitch, copy_dest_height, bpp_log2);
+                               rb_copy_dest_pitch.copy_dest_pitch,
+                               rb_copy_dest_pitch.copy_dest_height, bpp_log2);
       copy_dest_extent_end =
           dest_addr_base + xenos::GetTiledAddressUpperBound3D(
                                dest_addr_x1, dest_addr_y1, rb_copy_dest_info.copy_dest_layer + 1,
-                               rb_copy_dest_pitch.copy_dest_pitch, copy_dest_height, bpp_log2);
+                               rb_copy_dest_pitch.copy_dest_pitch,
+                               rb_copy_dest_pitch.copy_dest_height, bpp_log2);
     } else {
       copy_dest_base_adjusted +=
           xenos::GetTiledOffset2D(static_cast<i32>(dest_base_x), static_cast<i32>(dest_base_y),
@@ -978,10 +977,6 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
     info_out.color_original_base = 0;
   }
   info_out.color_edram_info = color_edram_info;
-  info_out.decode_pwl_gamma =
-      !is_depth && settings.resolve_pwl_gamma_decode.Get() &&
-      static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format) ==
-          xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA;
 
   info_out.copy_dest_info = rb_copy_dest_info;
   info_out.copy_dest_info.copy_dest_format = static_cast<xenos::ColorFormat>(dest_format);
@@ -1016,16 +1011,12 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
   bool is_depth = IsCopyingDepth();
   ResolveEDRAMLayout edram_info = is_depth ? depth_edram_info : color_edram_info;
   bool source_is_64bpp = !is_depth && color_edram_info.format_is_64bpp != 0;
-  // Decoding and encoding back a single gamma sample is a copy, but a linear destination is not.
-  bool pwl_gamma_source = !is_depth && decode_pwl_gamma;
   if (is_depth ||
       (!copy_dest_info.copy_dest_exp_bias &&
        xenos::IsSingleCopySampleSelected(copy_dest_coordinate_info.copy_sample_select) &&
        xenos::IsColorResolveFormatBitwiseEquivalent(
            static_cast<xenos::ColorRenderTargetFormat>(color_edram_info.format),
-           static_cast<xenos::ColorFormat>(copy_dest_info.copy_dest_format)) &&
-       (!pwl_gamma_source || IsResolvePWLGammaDestination(copy_dest_info.copy_dest_format,
-                                                          copy_dest_info.copy_dest_number)))) {
+           static_cast<xenos::ColorFormat>(copy_dest_info.copy_dest_format)))) {
     if (edram_info.msaa_samples >= xenos::MSAASamples::k4X) {
       shader = source_is_64bpp ? ResolveCopyShaderIndex::kFast64bpp4xMSAA
                                : ResolveCopyShaderIndex::kFast32bpp4xMSAA;
@@ -1055,7 +1046,6 @@ ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x
       default:
         REX_UNHANDLED_CASE(dest_format_info.bits_per_pixel);
     }
-    edram_info.decode_pwl_gamma = static_cast<u32>(pwl_gamma_source);
   }
 
   constants_out.dest_relative.edram_info = edram_info;
