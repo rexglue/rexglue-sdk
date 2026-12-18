@@ -19,8 +19,6 @@ add_executable(
   hid/virtual_key_test.cpp
   kernel/heap_allocation_test.cpp
   kernel/access_violation_test.cpp
-  kernel/read_watch_test.cpp
-  kernel/read_watch_files_test.cpp
   kernel/memory_budget_test.cpp
   kernel/kernel_pool_test.cpp
   base/byte_swap_test.cpp
@@ -92,7 +90,6 @@ add_executable(
   gpu/screen_extent_test.cpp
   gpu/guest_endian_test.cpp
   gpu/readback_policy_test.cpp
-  gpu/resolve_read_watch_test.cpp
   gpu/zero_copy_policy_test.cpp
   gpu/memexport_destinations_test.cpp
   gpu/memexport_format_test.cpp

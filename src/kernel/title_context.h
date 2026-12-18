@@ -26,7 +26,6 @@ class TitleRuntime;
 /** The physical memory, write watch, guest interrupts and achievements of a TitleRuntime. */
 class TitleContext final : public IPhysicalMemory,
                            public IPhysicalWriteWatch,
-                           public IPhysicalReadWatch,
                            public IGuestInterrupts,
                            public IAchievementRegistry {
  public:
@@ -50,9 +49,6 @@ class TitleContext final : public IPhysicalMemory,
   [[nodiscard]] ScopeGuard AddWriteListener(IPhysicalWriteListener& listener) override;
   void WatchPhysicalWrites(PhysicalRange range) override;
   [[nodiscard]] ScopeGuard LockWriteWatches() override;
-  IPhysicalReadWatch* GetReadWatch() override { return this; }
-  [[nodiscard]] ScopeGuard AddReadListener(IPhysicalReadListener& listener) override;
-  void WatchPhysicalReads(PhysicalRange range) override;
   [[nodiscard]] Result<void> RaiseGraphicsInterrupt(u32 source, u32 cpu) override;
   [[nodiscard]] Result<ScopeGuard> StartHostThread(
       std::string_view name, MoveOnlyFunction<void(std::stop_token)> fn) override;

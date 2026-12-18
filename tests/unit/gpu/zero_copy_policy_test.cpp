@@ -163,7 +163,6 @@ REX_TEST_CASE("Zero copy turns resolve readback modes into awaits", "[gpu][zero_
   CHECK(GetResolveAwait(ReadbackResolveMode::kFast) == OutputAwait::kNone);
   CHECK(GetResolveAwait(ReadbackResolveMode::kSome) == OutputAwait::kAtSync);
   CHECK(GetResolveAwait(ReadbackResolveMode::kFull) == OutputAwait::kNow);
-  CHECK(GetResolveAwait(ReadbackResolveMode::kOnAccess) == OutputAwait::kNone);
 }
 
 REX_TEST_CASE("Zero copy turns memexport readback settings into awaits", "[gpu][zero_copy]") {

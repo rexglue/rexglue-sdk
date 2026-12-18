@@ -52,20 +52,6 @@ REX_TEST_CASE("The legacy readback resolve bool selects fast mode", "[gpu]") {
   REQUIRE(ParseResolveMode("bogus") == ReadbackResolveMode::kDisabled);
 }
 
-REX_TEST_CASE("On access resolve readback is planned as fast by a backend reading it back",
-              "[gpu][readback]") {
-  REQUIRE(ParseResolveMode("on_access") == ReadbackResolveMode::kOnAccess);
-  constexpr u32 kLength = 4096;
-  for (const SlotView& slot :
-       {SlotView{}, WrittenSlot(kLength, 3), WrittenSlot(kLength, 6), WrittenSlot(kLength, 9)}) {
-    const ResolveReadPlan on_access =
-        PlanResolveRead(ReadbackResolveMode::kOnAccess, slot, kLength, 5, 9);
-    const ResolveReadPlan fast = PlanResolveRead(ReadbackResolveMode::kFast, slot, kLength, 5, 9);
-    CHECK(on_access.source == fast.source);
-    CHECK(on_access.await_submission == fast.await_submission);
-  }
-}
-
 REX_TEST_CASE("An evicted readback slot is not destroyed before its submission completes",
               "[gpu]") {
   // Written in submission 7, only 5 has completed: destroy after 7.

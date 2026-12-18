@@ -92,7 +92,7 @@ enum class OutputAwait : u8 {
 
 /**
  * The readback mode of a resolve as an await: full waits at the resolve, some at the next sync
- * point, fast, on_access and none never wait.
+ * point, fast and none never wait.
  */
 constexpr OutputAwait GetResolveAwait(ReadbackResolveMode mode) {
   switch (mode) {
@@ -102,7 +102,6 @@ constexpr OutputAwait GetResolveAwait(ReadbackResolveMode mode) {
       return OutputAwait::kAtSync;
     case ReadbackResolveMode::kDisabled:
     case ReadbackResolveMode::kFast:
-    case ReadbackResolveMode::kOnAccess:
       break;
   }
   return OutputAwait::kNone;

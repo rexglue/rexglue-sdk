@@ -17,7 +17,6 @@
 #include <deque>
 #include <functional>
 #include <memory>
-#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -31,7 +30,6 @@
 #include <rex/utility.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/resolve_read_watch.h"
 #include "gpu/xenos/zero_copy_policy.h"
 #include "gpu/xenos/vulkan/constant_buffer_binding.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
@@ -287,7 +285,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
   void OnPrimaryBufferEnd() override;
-  void SubmitBeforeGuestWrite() override;
   void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
@@ -464,27 +461,9 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool CanEndSubmissionImmediately() const;
 
   void ClearTransientDescriptorPools();
-  /** IssueCopy within the debug marker of the resolve. */
-  bool IssueResolve();
   bool IssueCopyReadbackResolvePath();
   /** Resolves into imported guest memory and awaits the output as the readback mode says. */
   bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
-  /**
-   * Resolves into the shared memory buffer and leaves the output there until the CPU accesses its
-   * destination, a scaled resolve after its downscale.
-   */
-  bool IssueCopyOnAccessPath();
-  /** Records a resolve for ResolveReadWatch and arms the read watch over its destination. */
-  void NoteResolveForAccess(u32 address, u32 length, bool copyable);
-  /** Submits recorded resolve output, so an access can copy it. */
-  void SubmitResolveOutput();
-  /**
-   * Copies ranges of the shared memory buffer into guest memory from the accessing thread and
-   * waits for it, through a readback buffer, or only waits with zero copy. Called one copy at a
-   * time by resolve_read_watch_.
-   */
-  bool CopyResolveOutputToGuest(std::span<const PhysicalRange> ranges);
-  void DestroyResolveFaultCopy();
   /**
    * Makes GPU output that lands in guest memory reach it as the await says, and before the next
    * sync point unless gpu.xenos.zero_copy_unordered_output is on.
@@ -767,28 +746,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkBuffer resolve_downscale_buffer_ = VK_NULL_HANDLE;
   VkDeviceMemory resolve_downscale_buffer_memory_ = VK_NULL_HANDLE;
   u32 resolve_downscale_buffer_size_ = 0;
-
-  /** Forwards read watch accesses to resolve_read_watch_. */
-  class ResolveReadListener final : public IPhysicalReadListener {
-   public:
-    void OnPhysicalRead(PhysicalRange range, PhysicalReadAccess access) override {
-      watch->OnAccess(range, access);
-    }
-    ResolveReadWatch* watch = nullptr;
-  };
-  /** Output of on_access resolves, created by the first one. */
-  std::unique_ptr<ResolveReadWatch> resolve_read_watch_;
-  ResolveReadListener resolve_read_listener_;
-  ScopeGuard resolve_read_listener_guard_;
-  /** Used by CopyResolveOutputToGuest only. */
-  VkCommandPool resolve_fault_command_pool_ = VK_NULL_HANDLE;
-  VkCommandBuffer resolve_fault_command_buffer_ = VK_NULL_HANDLE;
-  VkFence resolve_fault_fence_ = VK_NULL_HANDLE;
-  VkBuffer resolve_fault_readback_buffer_ = VK_NULL_HANDLE;
-  VkDeviceMemory resolve_fault_readback_memory_ = VK_NULL_HANDLE;
-  void* resolve_fault_readback_mapping_ = nullptr;
-  u32 resolve_fault_readback_size_ = 0;
-  std::vector<VkBufferCopy> resolve_fault_copy_regions_;
 
   VkImage swap_fxaa_source_image_ = VK_NULL_HANDLE;
   VkDeviceMemory swap_fxaa_source_image_memory_ = VK_NULL_HANDLE;
