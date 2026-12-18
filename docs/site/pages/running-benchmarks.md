@@ -184,9 +184,7 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `host_viewport_recomputed` | GPU, both drivers | Draws that computed the host viewport instead of reusing the one of an earlier draw |
 | `zpd_events` | GPU, both drivers | Z pass done events (`PM4_EVENT_WRITE_ZPD`), which begin or end an occlusion query |
 | `zpd_host_results` | GPU, both drivers | Occlusion query results the host GPU counted and wrote to the guest, instead of the fake sample count |
-| `zpd_query_splits` | GPU, both drivers | With `gpu.xenos.zpd_query_lifecycle`, submission ends inside an occlusion query, where its host query closes a segment and resumes in the next submission |
 | `viz_query_events` | GPU, both drivers | Visibility query begin and end packets (`PM4_VIZ_QUERY`) |
-| `viz_predicated_draws` | GPU, both drivers | With `gpu.xenos.viz_predication`, conditional draws recorded under a host predicate from their ID's survey |
 | `extent_events` | GPU, both drivers | Screen extent events (`PM4_EVENT_WRITE_EXT`) |
 | `xma_frames_decoded` | kernel | XMA audio decode passes that did work |
 | `functions_dispatched` | kernel | Guest functions the host called |
