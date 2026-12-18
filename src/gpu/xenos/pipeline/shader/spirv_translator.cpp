@@ -322,7 +322,6 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"edram_blend_constant", offsetof(SystemConstants, edram_blend_constant), type_float4},
       {"texture_integer_scale_bits", offsetof(SystemConstants, texture_integer_scale_bits),
        type_uint4_array_8},
-      {"color_float16_bits", offsetof(SystemConstants, color_float16_bits), type_uint},
       {"color_alpha_exp_bias", offsetof(SystemConstants, color_alpha_exp_bias), type_float4},
       {"zpd_counter_index", offsetof(SystemConstants, zpd_counter_index), type_uint},
       {"color_unorm_max", offsetof(SystemConstants, color_unorm_max), type_uint4},

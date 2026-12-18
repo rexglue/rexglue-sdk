@@ -60,9 +60,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       xenos::ColorRenderTargetFormat color_2_view_format : xenos::kColorRenderTargetFormatBits;
       xenos::ColorRenderTargetFormat color_3_view_format : xenos::kColorRenderTargetFormatBits;
       u32 color_rts_use_transfer_formats : 1;
-      /** 16-bit float color render targets attached through their 16-bit unorm view. */
-      u32 color_float16_bits : xenos::kMaxColorRenderTargets;
-      u32 padding : 3;
+      u32 padding : 7;
     };
     u32 key = 0;
     using Hasher = rex::KeyHasher<RenderPassKey>;
@@ -135,11 +133,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   bool IsFixedRGBA16TruncatedToMinus1To1() const;
   bool IsGammaRenderTargetAsUnorm16() const { return gamma_render_target_as_unorm16_; }
   /**
-   * Whether draws that don't blend a 16-bit float color render target write its float16 bits
-   * through a 16-bit unorm view.
-   */
-  bool IsFloat16RenderTargetBitsUsed() const { return float16_render_target_bits_; }
-  /**
    * Whether 16-bit fixed render target components have 10 fraction bits in the EDRAM, as in
    * gpu/xenos/pipeline/render_target/fixed16_edram.h.
    */
@@ -202,8 +195,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       xenos::ColorRenderTargetFormat format,
       xenos::MSAASamples msaa_samples = xenos::MSAASamples::k1X,
       bool* is_integer_out = nullptr) const;
-  /** Format of a color attachment of a render pass, which must use the attachment. */
-  VkFormat GetRenderPassColorVulkanFormat(RenderPassKey key, u32 color_rt_index) const;
 
  protected:
   u32 GetMaxRenderTargetWidth() const override;
@@ -328,7 +319,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
                        VkImage image, VkDeviceMemory memory, VkImageView view_depth_color,
                        VkImageView view_depth_stencil, VkImageView view_stencil,
                        VkImageView view_srgb, VkImageView view_color_transfer_separate,
-                       VkImageView view_color_float16_bits,
                        size_t descriptor_set_index_transfer_source)
         : RenderTarget(key),
           render_target_cache_(render_target_cache),
@@ -339,7 +329,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
           view_stencil_(view_stencil),
           view_srgb_(view_srgb),
           view_color_transfer_separate_(view_color_transfer_separate),
-          view_color_float16_bits_(view_color_float16_bits),
           descriptor_set_index_transfer_source_(descriptor_set_index_transfer_source) {}
     ~VulkanRenderTarget();
 
@@ -352,8 +341,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       return view_color_transfer_separate_ != VK_NULL_HANDLE ? view_color_transfer_separate_
                                                              : view_depth_color_;
     }
-    /** The 16-bit unorm view of a 16-bit float target, VK_NULL_HANDLE if not created. */
-    VkImageView GetViewColorFloat16Bits() const { return view_color_float16_bits_; }
     VkDescriptorSet GetDescriptorSetTransferSource() const {
       gpu::vulkan::SingleLayoutDescriptorSetPool& descriptor_set_pool =
           GetKey().is_depth ? *render_target_cache_.descriptor_set_pool_sampled_image_x2_
@@ -402,7 +389,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     VkImageView view_stencil_;
     VkImageView view_srgb_;
     VkImageView view_color_transfer_separate_;
-    VkImageView view_color_float16_bits_;
 
     /** Two sampled images for depth and stencil, one for color. */
     size_t descriptor_set_index_transfer_source_;
@@ -766,7 +752,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   bool DumpRenderTargets(u32 dump_base, u32 dump_row_length_used, u32 dump_rows, u32 dump_pitch);
 
   bool gamma_render_target_as_unorm16_ = false;
-  bool float16_render_target_bits_ = false;
   bool fixed16_s5_10_ = false;
   bool fixed16_remap_per_channel_ = false;
 

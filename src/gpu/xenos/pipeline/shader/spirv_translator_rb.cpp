@@ -1502,46 +1502,6 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
           }
         }
 
-        if (float16_render_target_bits_) {
-          // A 16-bit float target drawn through its 16-bit unorm view takes the float16 bits
-          // divided by 65535, which the view stores exactly.
-          id_vector_temp_.clear();
-          id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantColorFloat16Bits));
-          spv::Id is_float16_bits = builder_->createBinOp(
-              spv::OpINotEqual, type_bool,
-              builder_->createBinOp(
-                  spv::OpBitwiseAnd, type_uint,
-                  builder_->createLoad(
-                      builder_->createAccessChain(spv::StorageClassUniform,
-                                                  uniform_system_constants_, id_vector_temp_),
-                      spv::NoPrecision),
-                  builder_->makeUintConstant(UINT32_C(1) << color_target_index)),
-              const_uint_0_);
-          SPIRVBuilder::IfBuilder if_float16_bits(is_float16_bits,
-                                                  spv::SelectionControlDontFlattenMask, *builder_);
-          spv::Id color_float16_bits;
-          {
-            const std::array<spv::Id, 2> packed = PackColorFloat16(color);
-            spv::Id const_uint_16 = builder_->makeUintConstant(16);
-            id_vector_temp_.clear();
-            for (u32 i = 0; i < 2; ++i) {
-              id_vector_temp_.push_back(builder_->createTriOp(
-                  spv::OpBitFieldUExtract, type_uint, packed[i], const_uint_0_, const_uint_16));
-              id_vector_temp_.push_back(builder_->createBinOp(spv::OpShiftRightLogical, type_uint,
-                                                              packed[i], const_uint_16));
-            }
-            spv::Id bits = builder_->createCompositeConstruct(type_uint4, id_vector_temp_);
-            id_vector_temp_.clear();
-            id_vector_temp_.resize(4, builder_->makeFloatConstant(kFloat16BitsUnorm16Scale));
-            color_float16_bits = builder_->CreateNoContractionBinOp(
-                spv::OpFMul, type_float4,
-                builder_->createUnaryOp(spv::OpConvertUToF, type_float4, bits),
-                builder_->makeCompositeConstant(type_float4, id_vector_temp_));
-          }
-          if_float16_bits.MakeEndIf();
-          color = if_float16_bits.CreateMergePhi(color_float16_bits, color);
-        }
-
         builder_->createStore(color, color_variable);
       }
     }
@@ -2846,47 +2806,6 @@ std::array<spv::Id, 2> SPIRVShaderTranslator::FSIClampAndPackColor(
   id_vector_temp_.push_back(packed_32_float[1]);
   id_vector_temp_.push_back(block_format_32_float_end.getId());
   packed[1] = builder_->createOp(spv::OpPhi, type_uint, id_vector_temp_);
-  return packed;
-}
-
-std::array<spv::Id, 2> SPIRVShaderTranslator::PackColorFloat16(spv::Id color_float4) {
-  std::array<spv::Id, 2> packed;
-  if (float16_extended_range_render_targets_) {
-    // The conversion flushes NaN to 0 and clamps.
-    for (u32 i = 0; i < 2; ++i) {
-      uint_vector_temp_.clear();
-      uint_vector_temp_.push_back(2 * i);
-      uint_vector_temp_.push_back(2 * i + 1);
-      packed[i] = Float32x2ToFloat16x2ExtendedRange(
-          *builder_,
-          builder_->createRvalueSwizzle(spv::NoPrecision, type_float2, color_float4,
-                                        uint_vector_temp_),
-          ext_inst_glsl_std_450_);
-    }
-    return packed;
-  }
-  id_vector_temp_.clear();
-  id_vector_temp_.resize(4, builder_->makeFloatConstant(-65504.0f));
-  spv::Id const_float4_minus_float16_max =
-      builder_->makeCompositeConstant(type_float4, id_vector_temp_);
-  id_vector_temp_.clear();
-  id_vector_temp_.resize(4, builder_->makeFloatConstant(65504.0f));
-  spv::Id const_float4_float16_max = builder_->makeCompositeConstant(type_float4, id_vector_temp_);
-  spv::Id color_clamped = builder_->CreateTriBuiltinCall(
-      type_float4, ext_inst_glsl_std_450_, GLSLstd450FClamp,
-      builder_->createTriOp(spv::OpSelect, type_float4,
-                            builder_->createUnaryOp(spv::OpIsNan, type_bool4, color_float4),
-                            const_float4_0, color_float4),
-      const_float4_minus_float16_max, const_float4_float16_max);
-  for (u32 i = 0; i < 2; ++i) {
-    uint_vector_temp_.clear();
-    uint_vector_temp_.push_back(2 * i);
-    uint_vector_temp_.push_back(2 * i + 1);
-    packed[i] = builder_->CreateUnaryBuiltinCall(
-        type_uint, ext_inst_glsl_std_450_, GLSLstd450PackHalf2x16,
-        builder_->createRvalueSwizzle(spv::NoPrecision, type_float2, color_clamped,
-                                      uint_vector_temp_));
-  }
   return packed;
 }
 

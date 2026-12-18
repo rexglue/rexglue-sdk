@@ -60,11 +60,6 @@ class VulkanSettings : public SettingOwner {
               "Render target implementation path. When empty, the driver uses host framebuffers",
               Allowed("", "fbo", "fsi"), kInitOnly);
   REX_SETTING(bool, sparse_shared_memory, true, "Use sparse shared memory", kRequiresRestart);
-  REX_SETTING(bool, float16_render_target_bits, false,
-              "Write 16_16_FLOAT and 16_16_16_16_FLOAT render targets that a draw doesn't blend as "
-              "float16 bits through a 16-bit unorm view, converted as on fsi, instead of with the "
-              "host's float16 conversion, when the device supports the views",
-              kRequiresRestart);
   REX_SETTING(bool, fixed16_render_target_s5_10, false,
               "Store 16-bit fixed render target components in the EDRAM with 10 fraction bits, "
               "rounded half up, from -32 to 32767/1024, instead of -32 to 32 scaled to -32767 to "

@@ -44,8 +44,6 @@ struct SPIRVTranslateOptions {
   std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit_modification;
   /** Draw resolution scale on both axes. */
   rex::u32 draw_resolution_scale = 1;
-  /** Host render targets: writes float16 bits to the targets the system constants select. */
-  bool float16_render_target_bits = false;
   /** 16-bit fixed render target components with 10 fraction bits. */
   bool fixed16_s5_10 = false;
   /** Host render targets: the alpha takes its own exponent bias scale. */
@@ -119,13 +117,12 @@ class PreparedSPIRV {
   const rex::gpu::Shader::Translation& GetTranslation() const { return *translation_; }
 
  private:
-    translator.SetFloat16RenderTargetBits(options.float16_render_target_bits);
-    translator.SetFixed16S5Point10(options.fixed16_s5_10);
-    translator.SetFixed16RemapPerChannel(options.fixed16_remap_per_channel);
-    translator.SetWindowOffsetInEDRAMBase(options.window_offset_in_edram_base);
-    translator.SetInterlockFixedPointBlend(options.interlock_fixed_point_blend);
-    translator.SetInterlockZpdCounter(options.interlock_zpd_counter);
-    translator.SetHostRenderTargetExactUnorm(options.host_render_target_exact_unorm);
+  translator.SetFixed16S5Point10(options.fixed16_s5_10);
+  translator.SetFixed16RemapPerChannel(options.fixed16_remap_per_channel);
+  translator.SetWindowOffsetInEDRAMBase(options.window_offset_in_edram_base);
+  translator.SetInterlockFixedPointBlend(options.interlock_fixed_point_blend);
+  translator.SetInterlockZpdCounter(options.interlock_zpd_counter);
+  translator.SetHostRenderTargetExactUnorm(options.host_render_target_exact_unorm);
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(
       const SPIRVTranslateOptions& options) {
     if (options.features) {

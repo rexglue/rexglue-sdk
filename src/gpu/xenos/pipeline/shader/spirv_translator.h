@@ -403,12 +403,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     alignas(16) u32 texture_integer_scale_bits[32];
 
     /**
-     * Host render targets with SetFloat16RenderTargetBits, a bit per 16-bit float render target
-     * that the draw writes as float16 bits through its 16-bit unorm view.
-     */
-    u32 color_float16_bits;
-
-    /**
      * Host render targets with SetFixed16RemapPerChannel, color_exp_bias of the alpha, which a
      * 16-bit fixed render target may take without the remap.
      */
@@ -517,12 +511,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   u64 GetDefaultPixelShaderModification(u32 dynamic_addressable_register_count) const override;
 
   /**
-   * Host render targets: the pixel shader writes the float16 bits of the color, divided by 65535,
-   * to the 16-bit float render targets that SystemConstants::color_float16_bits selects, which are
-   * attached through a 16-bit unorm view. They are converted as on the fragment shader interlock.
-   */
-  void SetFloat16RenderTargetBits(bool enabled) { float16_render_target_bits_ = enabled; }
-  bool IsFloat16RenderTargetBitsUsed() const { return float16_render_target_bits_; }
   /**
    * 16-bit fixed render target components have 10 fraction bits, as in
    * gpu/xenos/pipeline/render_target/fixed16_edram.h: the fragment shader interlock packs and
@@ -536,10 +524,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetFixed16RemapPerChannel(bool enabled) { fixed16_remap_per_channel_ = enabled; }
   bool IsFixed16RemapPerChannel() const { return fixed16_remap_per_channel_; }
-  /** The float16 bits are multiplied by it for the 16-bit unorm view. */
-  static constexpr f32 kFloat16BitsUnorm16Scale = 1.0f / 65535.0f;
-
-  /**
 
   /**
    * Adds the param_gen_window_offset system constant to the PsParamGen position, for draws with
@@ -1279,11 +1263,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   std::array<spv::Id, 2> FSIClampAndPackColor(
       spv::Id color_float4, spv::Id format_with_flags,
       std::optional<xenos::ColorRenderTargetFormat> format = std::nullopt);
-  /**
-   * Packs a float4 color to float16 as two uints, as FSIClampAndPackColor does, with NaN as 0 and
-   * clamped to the IEEE or, with float16_extended_range_render_targets, the extended range.
-   */
-  std::array<spv::Id, 2> PackColorFloat16(spv::Id color_float4);
   /** As FSIClampAndPackColor, the other way. */
   std::array<spv::Id, 4> FSIUnpackColor(
       std::array<spv::Id, 2> color_packed, spv::Id format_with_flags,
@@ -1527,7 +1506,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureIntegerScaleBits,
-    kSystemConstantColorFloat16Bits,
     kSystemConstantColorAlphaExpBias,
     kSystemConstantZpdCounterIndex,
     kSystemConstantColorUnormMax,
@@ -1625,8 +1603,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_tfetch_gradients_h_;
   spv::Id var_main_tfetch_gradients_v_;
   spv::Id var_main_registers_;
-  /** Set by SetFloat16RenderTargetBits. */
-  bool float16_render_target_bits_ = false;
   /** Set by SetFixed16S5Point10. */
   bool fixed16_s5_10_ = false;
   /** Set by SetFixed16RemapPerChannel. */
