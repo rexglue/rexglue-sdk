@@ -59,9 +59,15 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 opens 2 or 6 channels", "[apu][sdl3]") {
   REQUIRE(driver->Initialize(context).has_value());
   std::atomic<int> pulls{0};
   std::atomic<bool> aligned{true};
+  std::atomic<bool> one_frame_period{true};
   auto channels = driver->OpenDevice(6, [&](std::span<rex::f32> samples, rex::u32 count) {
     if (samples.empty() || samples.size() % count != 0) {
       aligned = false;
+    }
+    // Regression: the driver requests one 256-sample guest frame per SDL
+    // device period; larger pulls make guest callbacks arrive in bursts.
+    if (samples.size() != 256 * count) {
+      one_frame_period = false;
     }
     std::ranges::fill(samples, 0.0f);
     ++pulls;
@@ -74,6 +80,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 opens 2 or 6 channels", "[apu][sdl3]") {
   }
   CHECK(pulls >= 5);
   CHECK(aligned);
+  CHECK(one_frame_period);
   driver->CloseDevice();
   driver->Shutdown();
 }
