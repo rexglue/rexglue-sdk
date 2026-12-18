@@ -35,7 +35,7 @@ class DrawRecordingCommandProcessor final : public rex::gpu::CommandProcessor {
                                 rex::test::FakeTitleContext& title)
       : CommandProcessor(&driver, rex::TitleInfo{}, title, title, title) {}
 
-  void IssueSwap(const rex::gpu::SwapRequest&) override {}
+  void IssueSwap(u32, u32, u32) override {}
 
   struct Draw {
     u32 index_count = 0;

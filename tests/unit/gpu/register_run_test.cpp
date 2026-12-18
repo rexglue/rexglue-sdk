@@ -65,7 +65,7 @@ class RegisterRunCommandProcessor final : public rex::gpu::CommandProcessor {
                               rex::test::FakeTitleContext& title)
       : CommandProcessor(&driver, rex::TitleInfo{}, title, title, title) {}
 
-  void IssueSwap(const rex::gpu::SwapRequest&) override {}
+  void IssueSwap(u32, u32, u32) override {}
 
   void WriteRegister(u32 index, u32 value) override {
     ++write_register_calls;

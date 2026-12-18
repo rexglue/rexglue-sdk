@@ -116,7 +116,7 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   /**
    * Issues a swap. The front buffer may be a texture written by the CPU, not a resolve destination.
    */
-  virtual void IssueSwap(const SwapRequest& request) = 0;
+  virtual void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) = 0;
 
   /**
    * Initializes the shader storage. May run on another thread while the command processor is
@@ -324,11 +324,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
    * @return True when the packet executed.
    */
   bool ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, u32 packet, u32 count);
-  /**
-   * Sets the display scaler. Direct3D submits a change after the swap that it is for, so that swap
-   * is shown again if nothing was drawn since.
-   */
-  bool ExecutePacketType3_XE_SET_SCALER(memory::RingBuffer* reader, u32 packet, u32 count);
   bool ExecutePacketType3_INDIRECT_BUFFER(memory::RingBuffer* reader, u32 packet, u32 count);
   bool ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reader, u32 packet, u32 count);
   /**
@@ -430,11 +425,6 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   std::vector<u32> me_bin_;
 
   u32 counter_ = 0;
-
-  DisplayScaler display_scaler_;
-  /** The last swap and the fetch constant of its front buffer, until the next draw. */
-  std::optional<SwapRequest> last_swap_;
-  xenos::TextureFetch last_swap_fetch_;
 
   u32 primary_buffer_ptr_ = 0;
   u32 primary_buffer_size_ = 0;

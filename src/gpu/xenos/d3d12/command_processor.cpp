@@ -1779,7 +1779,8 @@ void D3D12CommandProcessor::OnGammaRampPWLValueWritten() {
   gamma_ramp_pwl_up_to_date_ = false;
 }
 
-void D3D12CommandProcessor::IssueSwap(const SwapRequest& request) {
+void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
+                                      u32 frontbuffer_height) {
   REX_PROFILE_SCOPE("gpu");
   vertex_buffers_in_sync_[0] = 0;
   vertex_buffers_in_sync_[1] = 0;
@@ -1812,13 +1813,41 @@ void D3D12CommandProcessor::IssueSwap(const SwapRequest& request) {
     return;
   }
   D3D12_RESOURCE_DESC swap_texture_desc = swap_texture_resource->GetDesc();
-  const u32 source_width_scaled = static_cast<u32>(swap_texture_desc.Width);
-  const u32 source_height_scaled = static_cast<u32>(swap_texture_desc.Height);
-  const SwapRect source_rect =
-      GetSwapSourceRect(request, frontbuffer_width_unscaled, frontbuffer_height_unscaled,
-                        source_width_scaled, source_height_scaled);
-  const u32 guest_output_width = source_rect.width;
-  const u32 guest_output_height = source_rect.height;
+  // Swap textures may be allocation padded, so use the swap packet region scaled to the source.
+  u32 source_width_scaled = static_cast<u32>(swap_texture_desc.Width);
+  u32 source_height_scaled = static_cast<u32>(swap_texture_desc.Height);
+  auto get_active_swap_dimension = [](u32 packet_unscaled, u32 source_unscaled,
+                                      u32 source_scaled) -> u32 {
+    if (!source_scaled) {
+      return 0;
+    }
+    u32 active_unscaled = packet_unscaled ? packet_unscaled : source_unscaled;
+    if (!active_unscaled) {
+      return source_scaled;
+    }
+    if (source_unscaled) {
+      active_unscaled = std::min(active_unscaled, source_unscaled);
+      u64 active_scaled =
+          (static_cast<u64>(active_unscaled) * source_scaled + (source_unscaled >> 1)) /
+          source_unscaled;
+      return static_cast<u32>(std::clamp<u64>(active_scaled, 1, source_scaled));
+    }
+    return std::min(active_unscaled, source_scaled);
+  };
+  u32 guest_output_width =
+      get_active_swap_dimension(frontbuffer_width, frontbuffer_width_unscaled, source_width_scaled);
+  u32 guest_output_height = get_active_swap_dimension(
+      frontbuffer_height, frontbuffer_height_unscaled, source_height_scaled);
+  if (!guest_output_width) {
+    guest_output_width = source_width_scaled
+                             ? source_width_scaled
+                             : (frontbuffer_width ? frontbuffer_width : frontbuffer_width_unscaled);
+  }
+  if (!guest_output_height) {
+    guest_output_height = source_height_scaled ? source_height_scaled
+                                               : (frontbuffer_height ? frontbuffer_height
+                                                                     : frontbuffer_height_unscaled);
+  }
   bool swap_source_scaled = frontbuffer_width_unscaled && frontbuffer_height_unscaled &&
                             (source_width_scaled != frontbuffer_width_unscaled ||
                              source_height_scaled != frontbuffer_height_unscaled);
@@ -1834,13 +1863,14 @@ void D3D12CommandProcessor::IssueSwap(const SwapRequest& request) {
     }
   }
 
-  auto [display_width, display_height] = GetSwapDisplaySize(request, title_info_.video_mode);
+  const VideoMode video_mode = title_info_.video_mode;
+  u32 display_width = std::max(static_cast<u32>(1), video_mode.width);
+  u32 display_height = std::max(static_cast<u32>(1), video_mode.height);
   TryParsePresentAspect(GetXenosSettings().present_aspect.Get(), display_width, display_height);
 
   presenter->RefreshGuestOutput(
       guest_output_width, guest_output_height, display_width, display_height,
-      [this, &request, &source_rect, &swap_texture_srv_desc, frontbuffer_format,
-       swap_texture_resource, guest_output_width,
+      [this, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource, guest_output_width,
        guest_output_height](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
         const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
         ID3D12Device* device = provider.GetDevice();
@@ -1982,12 +2012,9 @@ void D3D12CommandProcessor::IssueSwap(const SwapRequest& request) {
         gamma_ramp_buffer_state_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
         deferred_command_list_.D3DSetComputeRootSignature(apply_gamma_root_signature_.Get());
-        ApplyGammaConstants apply_gamma_constants = {};
+        ApplyGammaConstants apply_gamma_constants;
         apply_gamma_constants.size[0] = guest_output_width;
         apply_gamma_constants.size[1] = guest_output_height;
-        apply_gamma_constants.source_offset[0] = source_rect.x;
-        apply_gamma_constants.source_offset[1] = source_rect.y;
-        apply_gamma_constants.color_space = request.color_space;
         deferred_command_list_.D3DSetComputeRoot32BitConstants(
             static_cast<UINT>(ApplyGammaRootParameter::kConstants),
             sizeof(apply_gamma_constants) / sizeof(u32), &apply_gamma_constants, 0);

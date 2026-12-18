@@ -26,7 +26,7 @@ class NullCommandProcessor final : public CommandProcessor {
                        IGuestInterrupts& interrupts);
   ~NullCommandProcessor() override;
 
-  void IssueSwap(const SwapRequest& request) override;
+  void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
  protected:
   bool SetupContext() override;

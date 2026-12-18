@@ -853,9 +853,6 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
     case PM4_XE_SWAP:
       result = ExecutePacketType3_XE_SWAP(reader, packet, count);
       break;
-    case PM4_XE_SET_SCALER:
-      result = ExecutePacketType3_XE_SET_SCALER(reader, packet, count);
-      break;
     case PM4_INDIRECT_BUFFER:
     case PM4_INDIRECT_BUFFER_PFD:
       result = ExecutePacketType3_INDIRECT_BUFFER(reader, packet, count);
@@ -1047,18 +1044,10 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   u32 magic = reader->ReadAndSwap<memory::FourCCT>();
   REX_ASSERT(magic == kSwapSignature);
 
-  SwapRequest request;
-  request.frontbuffer_ptr = reader->ReadAndSwap<u32>();
-  request.width = reader->ReadAndSwap<u32>();
-  request.height = reader->ReadAndSwap<u32>();
-  u32 words_read = 4;
-  if (count > words_read) {
-    request.color_space = static_cast<xenos::FrontBufferColorSpace>(reader->ReadAndSwap<u32>());
-    ++words_read;
-  }
-  reader->AdvanceRead((count - words_read) * sizeof(u32));
-
-  request.scaler = display_scaler_;
+  u32 frontbuffer_ptr = reader->ReadAndSwap<u32>();
+  u32 frontbuffer_width = reader->ReadAndSwap<u32>();
+  u32 frontbuffer_height = reader->ReadAndSwap<u32>();
+  reader->AdvanceRead((count - 4) * sizeof(u32));
 
   IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
   if (graphics_system_) {
@@ -1066,35 +1055,6 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   }
 
   ++counter_;
-  return true;
-}
-
-bool CommandProcessor::ExecutePacketType3_XE_SET_SCALER(memory::RingBuffer* reader,
-                                                        [[maybe_unused]] u32 packet, u32 count) {
-  u32 words_read = 0;
-  auto read = [&] { return words_read++ < count ? reader->ReadAndSwap<u32>() : 0; };
-  const u32 magic = read();
-  DisplayScaler scaler;
-  scaler.source_xy = read();
-  scaler.source_wh = read();
-  scaler.output_wh = read();
-  reader->AdvanceRead((count - std::min(words_read, count)) * sizeof(u32));
-  if (magic != kScalerSignature || scaler == display_scaler_) {
-    return true;
-  }
-  display_scaler_ = scaler;
-  if (last_swap_) {
-    const xenos::TextureFetch fetch = register_file_->GetTextureFetch(0);
-    auto set_fetch = [&](const xenos::TextureFetch& value) {
-      std::memcpy(
-          &register_file_->values[std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)],
-          &value, sizeof(value));
-    };
-    set_fetch(last_swap_fetch_);
-    last_swap_->scaler = scaler;
-    IssueSwap(*last_swap_);
-    set_fetch(fetch);
-  }
   return true;
 }
 
