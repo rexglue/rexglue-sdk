@@ -758,7 +758,6 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
     modification.pixel.premultiply_color_by_source_alpha = premultiply.color;
     modification.pixel.premultiply_alpha_by_source_alpha = premultiply.alpha;
     modification.pixel.rt0_dual_source_blend = static_cast<u32>(
-        command_processor_.GetVulkanSettings().dual_source_blend.Get() &&
         command_processor_.GetVulkanDevice()->GetProperties().SupportsDualSourceBlend() &&
         draw_state::IsRT0DualSourceBlendNeeded(
             regs, shader.GetWritesColorTargets(),
