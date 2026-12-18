@@ -2141,25 +2141,20 @@ void DXBCShaderTranslator::SnapTextureCoordinates(const ParsedTextureFetchInstru
   dxbc::Src texels_src(dxbc::Src::R(texels_temp));
   dxbc::Dest scratch_dest(dxbc::Dest::R(scratch_temp, axes));
   dxbc::Src scratch_src(dxbc::Src::R(scratch_temp));
-  // The host texels of the axes, a row of a wide 1D texture.
-  if (instr.dimension == xenos::FetchOpDimension::k1D) {
-    a_.OpMovC(size_host_dest, is_3d_src,
-              dxbc::Src::LF(static_cast<f32>(xenos::kTexture2DCubeMaxWidthHeight)),
-              dxbc::Src::R(size_and_is_3d_temp));
-  } else {
-    a_.OpMov(size_host_dest, dxbc::Src::R(size_and_is_3d_temp));
-    if (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) {
-      a_.OpAnd(dxbc::Dest::R(scratch_temp, 0b0001),
-               LoadSystemConstant(SystemConstants::Index::kTexturesResolutionScaled,
-                                  offsetof(SystemConstants, textures_resolution_scaled),
-                                  dxbc::Src::kXXXX),
-               dxbc::Src::LU(UINT32_C(1) << tfetch_index));
-      a_.OpIf(true, dxbc::Src::R(scratch_temp, dxbc::Src::kXXXX));
-      a_.OpMul(dxbc::Dest::R(size_host_temp, 0b0011), size_host_src,
-               dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
-                             static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
-      a_.OpEndIf();
-    }
+  // The host texels of the axes.
+  a_.OpMov(size_host_dest, dxbc::Src::R(size_and_is_3d_temp));
+  if (instr.dimension != xenos::FetchOpDimension::k1D &&
+      (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1)) {
+    a_.OpAnd(
+        dxbc::Dest::R(scratch_temp, 0b0001),
+        LoadSystemConstant(SystemConstants::Index::kTexturesResolutionScaled,
+                           offsetof(SystemConstants, textures_resolution_scaled), dxbc::Src::kXXXX),
+        dxbc::Src::LU(UINT32_C(1) << tfetch_index));
+    a_.OpIf(true, dxbc::Src::R(scratch_temp, dxbc::Src::kXXXX));
+    a_.OpMul(dxbc::Dest::R(size_host_temp, 0b0011), size_host_src,
+             dxbc::Src::LF(static_cast<f32>(draw_resolution_scale_x_),
+                           static_cast<f32>(draw_resolution_scale_y_), 1.0f, 1.0f));
+    a_.OpEndIf();
   }
   a_.OpMul(texels_dest, dxbc::Src::R(coord_temp), size_host_src);
   if (may_be_stacked) {

@@ -1474,7 +1474,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           // The host texels of the axes.
           const u32 snap_axis_count = xenos::GetFetchOpDimensionComponentCount(instr.dimension);
           spv::Id snap_size[3] = {size[0], size[1], size[2]};
-          if (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1) {
+          if (instr.dimension != xenos::FetchOpDimension::k1D &&
+              (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1)) {
             spv::Id resolution_scaled = texture_resolution_scaled;
             if (resolution_scaled == spv::NoResult) {
               id_vector_temp_.clear();
