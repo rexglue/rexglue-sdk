@@ -16,7 +16,6 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <random>
 #include <span>
@@ -1192,44 +1191,12 @@ REX_TEST_CASE("the host tessellation factor range is the guest level range plus 
 
 namespace {
 
-// Host segment counts: integer partitioning rounds up, fractional even rounds up to even.
-float IntegerSegments(float factor) {
-  return std::ceil(std::max(factor, 1.0f));
-}
+// Host segment counts: fractional even partitioning rounds up to even.
 float FractionalEvenSegments(float factor) {
   return 2.0f * std::ceil(std::max(factor, 2.0f) / 2.0f);
 }
 
 }  // namespace
-
-REX_TEST_CASE("the discrete tessellation factor truncates the guest level",
-              "[gpu][draw_state][tessellation]") {
-  using rex::gpu::draw_state::GetDiscreteTessellationFactor;
-  // Level 3 subdivides each edge with 3 points into 4 segments.
-  CHECK(GetDiscreteTessellationFactor(3.0f) == 4.0f);
-  CHECK(GetDiscreteTessellationFactor(3.5f) == 4.0f);
-  CHECK(GetDiscreteTessellationFactor(3.99f) == 4.0f);
-  CHECK(GetDiscreteTessellationFactor(1.0f) == 2.0f);
-  CHECK(GetDiscreteTessellationFactor(14.0f) == 15.0f);
-  CHECK(GetDiscreteTessellationFactor(0.5f) == 1.0f);
-  CHECK(GetDiscreteTessellationFactor(0.0f) == 1.0f);
-  CHECK(GetDiscreteTessellationFactor(-2.5f) == 1.0f);
-  CHECK(GetDiscreteTessellationFactor(std::numeric_limits<float>::quiet_NaN()) == 1.0f);
-}
-
-REX_TEST_CASE("discrete tessellation gives one more segment than the truncated level",
-              "[gpu][draw_state][tessellation]") {
-  // NOLINTNEXTLINE(bugprone-float-loop-counter): any levels do
-  for (float level = 1.0f; level <= 14.0f; level += 0.1f) {
-    CAPTURE(level);
-    auto regs = MakeTessellationRegisters(rex::xenos::TessellationMode::kDiscrete, 1.0f, level);
-    const auto range = rex::gpu::draw_state::GetHostTessellationFactorRange(*regs);
-    CHECK(range.max == std::trunc(range.max));
-    CHECK(IntegerSegments(range.max) == std::trunc(level) + 1.0f);
-    // The minimum only clamps per-edge factors and stays as is.
-    CHECK(range.min == 2.0f);
-  }
-}
 
 REX_TEST_CASE("continuous tessellation adds segments only after odd levels",
               "[gpu][draw_state][tessellation]") {

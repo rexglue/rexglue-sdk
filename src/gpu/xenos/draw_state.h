@@ -419,27 +419,13 @@ REX_GPU_XENOS_API void GetHostBlendConstant(const xenos::RegisterFile& regs,
                                             u32 bound_depth_and_color_render_target_bits,
                                             bool constant_alpha_color_factors, f32 constant_out[4]);
 
-/**
- * Host tessellation factor of a discrete mode guest level: the level is truncated to a whole number
- * of inner points, so the edge has that many plus one equal segments. Below 0 and NaN give 1.
- */
-inline f32 GetDiscreteTessellationFactor(f32 level) {
-  if (!(level >= 0.0f)) {
-    return 1.0f;
-  }
-  return std::trunc(level) + 1.0f;
-}
-
 /** Host tessellation factor range (segments per edge) for the guest levels. */
 struct HostTessellationFactorRange {
   f32 min;
   f32 max;
 };
 
-/**
- * Returns the host factor range from VGT_HOS_MIN/MAX_TESS_LEVEL, offset by 1.0. In discrete mode
- * the maximum, the factor of the draw, is truncated as GetDiscreteTessellationFactor does.
- */
+/** Returns the host factor range from VGT_HOS_MIN/MAX_TESS_LEVEL, offset by 1.0. */
 REX_GPU_XENOS_API HostTessellationFactorRange
 GetHostTessellationFactorRange(const xenos::RegisterFile& regs);
 
