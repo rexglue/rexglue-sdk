@@ -74,9 +74,7 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
       render_target_cache_(render_target_cache),
       guest_shader_vertex_stages_(guest_shader_vertex_stages),
       scaled_texture_offsets_(
-          command_processor.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get()),
-      resolution_scale_wide_lines_(
-          command_processor.GetVulkanSettings().resolution_scale_wide_lines.Get()) {}
+          command_processor.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get()) {}
 
 void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
   if (shader.IsUcodeAnalyzed()) {
@@ -733,10 +731,6 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
   modification.vertex.cull_distances_as_clip =
       static_cast<u32>(distance_modes.cull_distances_as_clip);
 
-  modification.vertex.guest_pixel_snap = static_cast<u32>(
-      host_vertex_shader_type == Shader::HostVertexShaderType::kRectangleListAsTriangleStrip &&
-      IsGuestPixelSnapEnabled());
-
   if (host_vertex_shader_type == Shader::HostVertexShaderType::kPointListAsTriangleStrip) {
     modification.vertex.output_point_parameters = static_cast<u32>(ps_param_gen_used);
   } else {
@@ -1259,27 +1253,13 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
           primitive_topology = PipelinePrimitiveTopology::kPointList;
           break;
         case xenos::PrimitiveType::kLineList:
+          primitive_topology = PipelinePrimitiveTopology::kLineList;
+          break;
         case xenos::PrimitiveType::kLineStrip:
-          // Host lines are one host pixel wide, guest lines one guest pixel. The geometry shader
-          // has no flat interpolator copies.
-          description_out.wide_lines = static_cast<u32>(
-              resolution_scale_wide_lines_ && device_properties.geometryShader &&
-              (render_target_cache_.GetDrawScaleX() > 1 ||
-               render_target_cache_.GetDrawScaleY() > 1) &&
-              !(pixel_shader &&
-                SPIRVShaderTranslator::AreInterpolatorsFlat(
-                    SPIRVShaderTranslator::Modification(description_out.pixel_shader_modification),
-                    render_target_cache_.GetPath() ==
-                        RenderTargetCache::Path::kPixelShaderInterlock)));
-          primitive_topology =
-              primitive_processing_result.host_primitive_type == xenos::PrimitiveType::kLineList
-                  ? PipelinePrimitiveTopology::kLineList
-                  : PipelinePrimitiveTopology::kLineStrip;
+          primitive_topology = PipelinePrimitiveTopology::kLineStrip;
           break;
         case xenos::PrimitiveType::kTriangleList:
           primitive_topology = PipelinePrimitiveTopology::kTriangleList;
-          description_out.guest_pixel_snap = static_cast<u32>(IsQuadGuestPixelSnapped(
-              primitive_processing_result, device_properties.geometryShader != 0));
           break;
         case xenos::PrimitiveType::kTriangleFan:
           // Primitive processing converts triangle fans to triangle lists.
@@ -1287,18 +1267,14 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
           return false;
         case xenos::PrimitiveType::kTriangleStrip:
           primitive_topology = PipelinePrimitiveTopology::kTriangleStrip;
-          description_out.guest_pixel_snap = static_cast<u32>(IsQuadGuestPixelSnapped(
-              primitive_processing_result, device_properties.geometryShader != 0));
           break;
         case xenos::PrimitiveType::kRectangleList:
           geometry_shader = PipelineGeometryShader::kRectangleList;
           primitive_topology = PipelinePrimitiveTopology::kTriangleList;
-          description_out.guest_pixel_snap = static_cast<u32>(IsGuestPixelSnapEnabled());
           break;
         case xenos::PrimitiveType::kQuadList:
           geometry_shader = PipelineGeometryShader::kQuadList;
           primitive_topology = PipelinePrimitiveTopology::kLineListWithAdjacency;
-          description_out.guest_pixel_snap = static_cast<u32>(IsGuestPixelSnapEnabled());
           break;
         default:
           return false;
@@ -1431,8 +1407,7 @@ bool VulkanPipelineCache::IsPipelineSupported(const PipelineDescription& descrip
       command_processor_.GetVulkanDevice()->GetProperties();
 
   if (!device_properties.geometryShader &&
-      (description.geometry_shader != PipelineGeometryShader::kNone ||
-       description.guest_pixel_snap || description.wide_lines)) {
+      description.geometry_shader != PipelineGeometryShader::kNone) {
     return false;
   }
 
@@ -1602,17 +1577,11 @@ VkShaderModule VulkanPipelineCache::GetTessellationControlShader(
 }
 
 bool VulkanPipelineCache::GetGeometryShaderKey(
-    PipelineGeometryShader geometry_shader_type, bool guest_pixel_snap, bool wide_lines,
+    PipelineGeometryShader geometry_shader_type,
     SPIRVShaderTranslator::Modification vertex_shader_modification,
     SPIRVShaderTranslator::Modification pixel_shader_modification, GeometryShaderKey& key_out) {
   if (geometry_shader_type == PipelineGeometryShader::kNone) {
-    if (wide_lines) {
-      geometry_shader_type = PipelineGeometryShader::kLineList;
-    } else if (guest_pixel_snap) {
-      geometry_shader_type = PipelineGeometryShader::kSnappedTriangles;
-    } else {
-      return false;
-    }
+    return false;
   }
   // AsTriangleStrip host vertex shaders are the fallback for hosts without geometry shaders.
   if (vertex_shader_modification.vertex.host_vertex_shader_type ==
@@ -2717,8 +2686,7 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
 
   VkShaderModule geometry_shader = VK_NULL_HANDLE;
   GeometryShaderKey geometry_shader_key;
-  if (GetGeometryShaderKey(description.geometry_shader, description.guest_pixel_snap != 0,
-                           description.wide_lines != 0, vertex_shader_modification,
+  if (GetGeometryShaderKey(description.geometry_shader, vertex_shader_modification,
                            pixel_shader_modification, geometry_shader_key)) {
     geometry_shader = GetGeometryShader(geometry_shader_key);
     if (geometry_shader == VK_NULL_HANDLE) {

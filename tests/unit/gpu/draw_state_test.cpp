@@ -134,8 +134,7 @@ rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, r
   (*regs)[std::to_underlying(rex::xenos::Register::RB_COPY_DEST_BASE)] = dest_base;
 
   rex::gpu::draw_state::ResolveRequest info;
-  REQUIRE(rex::gpu::draw_state::GetResolveInfo(settings, *regs, memory, scale, scale, false, false,
-                                               info, whole_guest_pixels_covered));
+  REQUIRE(rex::gpu::draw_state::GetResolveInfo(settings, *regs, memory, 1, 1, false, false, info));
   return info;
 }
 

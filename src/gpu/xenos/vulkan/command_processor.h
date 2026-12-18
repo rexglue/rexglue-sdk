@@ -254,16 +254,6 @@ class VulkanCommandProcessor : public CommandProcessor {
                                                    VkPipelineStageFlags initial_stage_mask,
                                                    VkAccessFlags initial_access_mask);
 
-  bool CanDispatchResolveDownscale() const { return resolve_downscale_pipeline_ != VK_NULL_HANDLE; }
-  /**
-   * Records downscale dispatches writing tile_count tiles of 1x data at dest_offset in dest_buffer
-   * from the scaled resolve data at scaled_offset. The caller orders the accesses to both buffers.
-   *
-   * @param dest_offset A multiple of minStorageBufferOffsetAlignment.
-   */
-  bool DispatchResolveDownscale(const ResolveDownscaleSetup& setup, u64 scaled_offset,
-                                u32 tile_count, VkBuffer dest_buffer, VkDeviceSize dest_offset);
-
   /**
    * Binds a graphics pipeline for host specific purposes, invalidating the affected state.
    * Keep flags are false after binding a pipeline with static state or when the caller bypasses

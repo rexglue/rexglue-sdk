@@ -11,14 +11,11 @@
 
 #include "rex_test.h"
 
-#include <algorithm>
 #include <vector>
 
 #include <rex/types.h>
 #include <rex/xenos/texture.h>
 
-#include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/pipeline/render_target/direct_resolve.h"
 #include "gpu/xenos/pipeline/texture/resolve_downscale.h"
 
 namespace {
@@ -66,16 +63,12 @@ REX_TEST_CASE("Resolve downscale reads each kept sample where the scaled resolve
   // Two tiles across and down, so the tile base and the tile order are covered too.
   constexpr u32 kPitch = 64;
   constexpr u32 kHeight = 64;
-  rex::gpu::draw_state::ResolveCopyDestCoordinates dest_coordinate_info;
-  dest_coordinate_info.pitch_aligned_div_32 = kPitch / 32;
-  dest_coordinate_info.height_aligned_div_32 = kHeight / 32;
   for (u32 bpb_log2 = 0; bpb_log2 <= 3; ++bpb_log2) {
     for (Scale scale : kScales) {
       for (bool center : {false, true}) {
         u32 sample_x = center ? scale.x / 2 : 0;
         u32 sample_y = center ? scale.y / 2 : 0;
         u32 mismatches = 0;
-        u32 direct_mismatches = 0;
         for (u32 y = 0; y < kHeight; ++y) {
           for (u32 x = 0; x < kPitch; ++x) {
             u32 guest = static_cast<u32>(rex::xenos::GetTiledOffset2D(
@@ -86,18 +79,11 @@ REX_TEST_CASE("Resolve downscale reads each kept sample where the scaled resolve
             if (address != ReferenceScaledAddress(host_x, host_y, kPitch, bpb_log2, scale)) {
               ++mismatches;
             }
-            // The scaled direct resolve writes the same layout (16bpp and up).
-            if (bpb_log2 &&
-                address != GetDirectResolveScaledDestOffset(0, dest_coordinate_info.packed, host_x,
-                                                            host_y, bpb_log2, scale.x, scale.y)) {
-              ++direct_mismatches;
-            }
           }
         }
         INFO("bpb_log2 " << bpb_log2 << " scale " << scale.x << "x" << scale.y << " center "
                          << center);
         REQUIRE(mismatches == 0);
-        REQUIRE(direct_mismatches == 0);
       }
     }
   }

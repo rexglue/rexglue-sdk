@@ -57,8 +57,6 @@ TextureCache::TextureCache(const xenos::RegisterFile& register_file, const Xenos
     constexpr u32 kScaledResolvePageDwordCount = SharedMemory::kBufferSize / 4096 / 32;
     scaled_resolve_pages_ = std::make_unique<u32[]>(kScaledResolvePageDwordCount);
     std::memset(scaled_resolve_pages_l2_, 0, sizeof(scaled_resolve_pages_l2_));
-    scaled_resolve_page_pixel_sizes_log2_ = std::make_unique<u8[]>(SharedMemory::kBufferSize >> 12);
-    scaled_resolve_page_sequences_ = std::make_unique<u32[]>(SharedMemory::kBufferSize >> 12);
     scaled_resolve_global_watch_handle_ =
         shared_memory.RegisterGlobalWatch(ScaledResolveGlobalWatchCallbackThunk, this);
   }
@@ -138,43 +136,19 @@ void TextureCache::BeginFrame() {
   ResetTextureBindings();
 }
 
-void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled, u32 pixel_size_log2,
-                                       bool resolution_scaled) {
+void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled) {
   if (length_unscaled == 0) {
     return;
   }
   start_unscaled &= 0x1FFFFFFF;
   length_unscaled = std::min(length_unscaled, 0x20000000 - start_unscaled);
 
-  if (IsDrawResolutionScaled() && !resolution_scaled) {
-    // The data is in shared memory, as after a CPU write.
-    u32 page_first = start_unscaled >> 12;
-    u32 page_last = (start_unscaled + length_unscaled - 1) >> 12;
-    auto watch_lock = GetSharedMemory().AcquireLock();
-    UnmarkScaledResolvePages(page_first, page_last);
-    // As in ScaledResolveGlobalWatchCallback, shared memory holds all of a mirrored resolve it
-    // lands in.
-    for (auto it = scaled_resolve_extents_.begin();
-         it != scaled_resolve_extents_.end() && it->first <= page_last;) {
-      if (it->second < page_first) {
-        ++it;
-        continue;
-      }
-      UnmarkScaledResolvePages(it->first, it->second);
-      it = scaled_resolve_extents_.erase(it);
-    }
-    scaled_resolve_dropped_page_first_ = UINT32_MAX;
-    scaled_resolve_dropped_page_last_ = 0;
-  } else if (IsDrawResolutionScaled()) {
+  if (IsDrawResolutionScaled()) {
     u32 page_first = start_unscaled >> 12;
     u32 page_last = (start_unscaled + length_unscaled - 1) >> 12;
     u32 block_first = page_first >> 5;
     u32 block_last = page_last >> 5;
     auto watch_lock = GetSharedMemory().AcquireLock();
-    std::fill_n(scaled_resolve_page_pixel_sizes_log2_.get() + page_first,
-                page_last - page_first + 1, static_cast<u8>(pixel_size_log2));
-    std::fill_n(scaled_resolve_page_sequences_.get() + page_first, page_last - page_first + 1,
-                ++scaled_resolve_sequence_);
     for (u32 i = block_first; i <= block_last; ++i) {
       u32 add_bits = UINT32_MAX;
       if (i == block_first) {
@@ -666,56 +640,8 @@ u32 TextureCache::GetIntegerScaleBits(xenos::TextureFormat guest_format, u32 num
   return scale_bits;
 }
 
-const char* TextureCache::GetScaledResolveSkipReason(ScaledResolveSkip skip) {
-  switch (skip) {
-    case ScaledResolveSkip::kPackedBlock:
-      return "its format packs texels in blocks";
-    case ScaledResolveSkip::k3D:
-      return "it is 3D";
-    case ScaledResolveSkip::kStackedTable:
-      return "one resolve wrote its first two slices";
-    case ScaledResolveSkip::kPixelSize:
-      return "the newest resolve under it has pixels of another size";
-    default:
-      return "it fits";
-  }
-}
-
-TextureCache::ScaledResolveSkip TextureCache::GetScaledResolveSkip(
-    const TextureKey& key, const xenos::GuestTextureLayout& layout) {
-  if (!IsLoadingUnfitScaledResolvesAt1x()) {
-    return ScaledResolveSkip::kNone;
-  }
-  const xenos::FormatInfo* format_info = xenos::FormatInfo::Get(key.format);
-  if (format_info->type == xenos::FormatType::kCompressed) {
-    return ScaledResolveSkip::kPackedBlock;
-  }
-  if (key.dimension == xenos::DataDimension::k3D) {
-    return ScaledResolveSkip::k3D;
-  }
-  // A table built in slices, like a color grading one.
-  if (key.dimension == xenos::DataDimension::k2DOrStacked && key.GetDepthOrArraySize() > 1 &&
-      AreScaledResolvePagesFromOneResolve(
-          key.base_page << 12, (key.base_page << 12) + layout.base.array_layer_stride_bytes)) {
-    return ScaledResolveSkip::kStackedTable;
-  }
-  // The pixel size of the newest resolve, not of older ones past its end.
-  u32 newest_sequence = 0;
-  u32 newest_pixel_size_log2 = UINT32_MAX;
-  FindNewestScaledResolve(key.base_page << 12, layout.base.level_data_extent_bytes, newest_sequence,
-                          newest_pixel_size_log2);
-  FindNewestScaledResolve(key.mip_page << 12, layout.mips_total_extent_bytes, newest_sequence,
-                          newest_pixel_size_log2);
-  if (newest_pixel_size_log2 != UINT32_MAX &&
-      (UINT32_C(1) << newest_pixel_size_log2) != format_info->GetBytesPerBlock()) {
-    return ScaledResolveSkip::kPixelSize;
-  }
-  return ScaledResolveSkip::kNone;
-}
-
 TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
   REX_PROFILE_SCOPE("gpu");
-  ScaledResolveSkip scaled_resolve_skip = ScaledResolveSkip::kNone;
   if (IsDrawResolutionScaled() && key.tiled && IsScaledResolveSupportedForFormat(key)) {
     xenos::GuestTextureLayout scaled_resolve_guest_layout = key.GetGuestLayout();
     if ((scaled_resolve_guest_layout.base.level_data_extent_bytes &&
@@ -724,19 +650,7 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
         (scaled_resolve_guest_layout.mips_total_extent_bytes &&
          IsRangeScaledResolved(key.mip_page << 12,
                                scaled_resolve_guest_layout.mips_total_extent_bytes))) {
-      if (settings_.draw_resolution_scale_learn_volumes.Get() &&
-          (key.dimension == xenos::DataDimension::k3D ||
-           (key.dimension == xenos::DataDimension::k2DOrStacked &&
-            key.GetDepthOrArraySize() > 1))) {
-        ScaledResolveVolume& volume = scaled_resolve_volumes_[key.base_page << 12];
-        volume.width = std::max(volume.width, key.GetWidth());
-        volume.height = std::max(volume.height, key.GetHeight());
-        if (scaled_resolve_volumes_.size() > kMaxScaledResolveVolumes) {
-          scaled_resolve_volumes_.clear();
-        }
-      }
-      scaled_resolve_skip = GetScaledResolveSkip(key, scaled_resolve_guest_layout);
-      key.scaled_resolve = scaled_resolve_skip == ScaledResolveSkip::kNone;
+      key.scaled_resolve = 1;
     }
   }
 
@@ -832,10 +746,6 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
   }
   REX_PROFILE_PLOT("gpu/texture_cache/textures", textures_.size());
   texture->LogAction("Created");
-  if (scaled_resolve_skip != ScaledResolveSkip::kNone) {
-    REXGPU_TRACE("It loads at 1x over scaled resolve data, as {}",
-                 GetScaledResolveSkipReason(scaled_resolve_skip));
-  }
   return texture;
 }
 
@@ -1023,9 +933,7 @@ void TextureCache::UpdateTexturesTotalHostMemoryUsage(u64 add, u64 subtract) {
       static_cast<u32>((textures_total_host_memory_usage_ + ((UINT32_C(1) << 20) - 1)) >> 20));
 }
 
-template <typename PageFunction>
-bool TextureCache::ForEachScaledResolvePage(u32 start_unscaled, u32 length_unscaled,
-                                            PageFunction&& page_function) {
+bool TextureCache::IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled) {
   if (!IsDrawResolutionScaled()) {
     return false;
   }
@@ -1055,19 +963,15 @@ bool TextureCache::ForEachScaledResolvePage(u32 start_unscaled, u32 length_unsca
     while (rex::bit_scan_forward(l2_block, &block_relative_index)) {
       l2_block &= ~(UINT64_C(1) << block_relative_index);
       u32 block_index = (i << 6) + block_relative_index;
-      u32 block = scaled_resolve_pages_[block_index];
+      u32 check_bits = UINT32_MAX;
       if (block_index == block_first) {
-        block &= ~((UINT32_C(1) << (page_first & 31)) - 1);
+        check_bits &= ~((UINT32_C(1) << (page_first & 31)) - 1);
       }
       if (block_index == block_last && (page_last & 31) != 31) {
-        block &= (UINT32_C(1) << ((page_last & 31) + 1)) - 1;
+        check_bits &= (UINT32_C(1) << ((page_last & 31) + 1)) - 1;
       }
-      u32 page_relative_index;
-      while (rex::bit_scan_forward(block, &page_relative_index)) {
-        block &= ~(UINT32_C(1) << page_relative_index);
-        if (!page_function((block_index << 5) + page_relative_index)) {
-          return true;
-        }
+      if (scaled_resolve_pages_[block_index] & check_bits) {
+        return true;
       }
     }
   }

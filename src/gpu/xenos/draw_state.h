@@ -932,9 +932,6 @@ struct REX_GPU_XENOS_API ResolveRequest {
                                        ResolveCopyShaderConstants& constants_out,
                                        u32& group_count_x_out, u32& group_count_y_out) const;
 
-  /** Log2 of the bytes per pixel of the copy destination format. */
-  u32 GetCopyDestPixelSizeLog2() const;
-
   bool IsClearingDepth() const { return rb_copy_control.depth_clear_enable != 0; }
 
   bool IsClearingColor() const {
@@ -1013,15 +1010,12 @@ struct REX_GPU_XENOS_API ResolveRequest {
  * @param fixed_rg16_truncated_to_minus_1_to_1 True when 16_16 is emulated as snorm in -1...1.
  * @param fixed_rgba16_truncated_to_minus_1_to_1 True when 16_16_16_16 is emulated as snorm.
  * @param info_out Receives the resolve info.
- * @param whole_guest_pixels_covered True when screen-aligned draws cover whole guest pixels at
- *        resolution scale, which skips the fill of the half pixel offset gap.
  */
 REX_GPU_XENOS_API bool GetResolveInfo(const XenosSettings& settings,
                                       const xenos::RegisterFile& regs, IPhysicalMemory& memory,
                                       u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
                                       bool fixed_rg16_truncated_to_minus_1_to_1,
                                       bool fixed_rgba16_truncated_to_minus_1_to_1,
-                                      ResolveRequest& info_out,
-                                      bool whole_guest_pixels_covered = false);
+                                      ResolveRequest& info_out);
 
 }  // namespace rex::gpu::draw_state

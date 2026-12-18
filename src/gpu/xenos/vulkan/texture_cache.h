@@ -145,7 +145,6 @@ class VulkanTextureCache final : public TextureCache {
     return CommitScaledResolveMemory(start_unscaled, length_unscaled, length_scaled_alignment_log2);
   }
   VkBuffer GetScaledResolveBuffer() const { return scaled_resolve_buffer_; }
-  u64 GetScaledResolveBufferSize() const { return scaled_resolve_buffer_size_; }
   void UseScaledResolveBufferForRead();
   void UseScaledResolveBufferForWrite(u64 written_start_scaled, u64 written_length_scaled);
 

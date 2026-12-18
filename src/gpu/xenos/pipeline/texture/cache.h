@@ -499,21 +499,10 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     const TextureBinding& binding = texture_bindings_[fetch_constant_index];
     return binding.key.is_valid ? &binding : nullptr;
   }
-  /** The key of the active texture loaded scaled from resolve data, or null. */
-  const TextureKey* GetActiveScaledResolveTextureKey(u32 fetch_constant_index) const;
   /** Called when a texture binding changes, for the implementation to update dependent state. */
   virtual void UpdateHostTextureBindings(u32 /*fetch_constant_mask*/) {}
 
  private:
-  /** The largest slice of the 3D and stacked textures over scaled resolve data at an address. */
-  struct ScaledResolveVolume {
-    u32 width = 0;
-    u32 height = 0;
-  };
-  /** For IsResolveFillingVolumeSlices, by base address, cleared past kMaxScaledResolveVolumes. */
-  std::map<u32, ScaledResolveVolume> scaled_resolve_volumes_;
-  static constexpr size_t kMaxScaledResolveVolumes = 256;
-
   // Trivial, so the request arrays are not cleared on each call.
   struct PendingTextureLoad {
     Texture* texture;

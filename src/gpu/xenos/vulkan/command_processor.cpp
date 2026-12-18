@@ -34,7 +34,6 @@
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/shader/shader.h"
-#include "gpu/xenos/pipeline/shader/spirv_guest_pixel_snap.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/title.h>
 #include <rex/xenos/register.h>
@@ -3311,12 +3310,11 @@ VulkanCommandProcessor::ScratchBufferAcquisition VulkanCommandProcessor::Acquire
   VkDeviceMemory new_scratch_buffer_memory;
   VkBuffer new_scratch_buffer;
   // VK_BUFFER_USAGE_TRANSFER_SRC_BIT and _STORAGE_BUFFER_BIT serve texture loading,
-  // _TRANSFER_DST_BIT the 1x sources of textures over scaled resolves, _INDEX_BUFFER_BIT the guest
-  // DMA index snapshots of memexporting draws.
+  // _INDEX_BUFFER_BIT the guest DMA index snapshots of memexporting draws.
   if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
           vulkan_device, size,
-          VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+          VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+              VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
           gpu::vulkan::objects::MemoryPurpose::kDeviceLocal, new_scratch_buffer,
           new_scratch_buffer_memory)) {
     REXGPU_FAIL(ScratchBufferAcquisition(),
@@ -4228,9 +4226,8 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
   const VkDevice device = vulkan_device->GetDevice();
 
   u32 written_address, written_length;
-  bool written_scaled;
   if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                     written_address, written_length, &written_scaled)) {
+                                     written_address, written_length)) {
     return false;
   }
 
@@ -5601,8 +5598,8 @@ void VulkanCommandProcessor::UpdateDynamicState(
   REX_PROFILE_SCOPE("gpu");
 
   const xenos::RegisterFile& regs = *register_file_;
-  u32 draw_resolution_scale_x = render_target_cache_->GetDrawScaleX();
-  u32 draw_resolution_scale_y = render_target_cache_->GetDrawScaleY();
+  u32 draw_resolution_scale_x = texture_cache_ ? texture_cache_->GetDrawResolutionScaleX() : 1;
+  u32 draw_resolution_scale_y = texture_cache_ ? texture_cache_->GetDrawResolutionScaleY() : 1;
 
   // Window parameters follow r200UpdateWindow in Mesa's r200_state.c.
 
@@ -5829,8 +5826,8 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
 
   bool edram_fragment_shader_interlock =
       render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
-  u32 draw_resolution_scale_x = render_target_cache_->GetDrawScaleX();
-  u32 draw_resolution_scale_y = render_target_cache_->GetDrawScaleY();
+  u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
+  u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
 
   // Overlapping render targets stay because shaders may pick one with dynamic control flow.
   xenos::reg::RB_COLOR_INFO color_infos[xenos::kMaxColorRenderTargets];
@@ -6077,27 +6074,6 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     system_constants_.point_screen_diameter_to_ndc_radius[1] =
         point_screen_diameter_to_ndc_radius_y;
   }
-
-  // Guest pixel mapping for moving the edges of rectangles and single quads to guest pixels.
-  GuestPixelSnapConstants snap_constants = {};
-  if ((vgt_draw_initiator.prim_type == xenos::PrimitiveType::kRectangleList ||
-       primitive_processing_result.IsQuadSized()) &&
-      pipeline_cache_->IsGuestPixelSnapEnabled()) {
-    snap_constants = GetGuestPixelSnapConstants(viewport_info.xy_offset, viewport_info.xy_extent,
-                                                draw_resolution_scale_x, draw_resolution_scale_y,
-                                                regs.Get<xenos::reg::PA_SU_VTX_CNTL>(),
-                                                GetXenosSettings().half_pixel_offset.Get());
-  }
-  for (u32 i = 0; i < 2; ++i) {
-    dirty |= system_constants_.snap_ndc_to_guest_scale[i] != snap_constants.ndc_to_guest_scale[i];
-    dirty |= system_constants_.snap_ndc_to_guest_offset[i] != snap_constants.ndc_to_guest_offset[i];
-    system_constants_.snap_ndc_to_guest_scale[i] = snap_constants.ndc_to_guest_scale[i];
-    system_constants_.snap_ndc_to_guest_offset[i] = snap_constants.ndc_to_guest_offset[i];
-  }
-  dirty |= system_constants_.snap_quantization != snap_constants.quantization;
-  dirty |= system_constants_.snap_center_offset != snap_constants.center_offset;
-  system_constants_.snap_quantization = snap_constants.quantization;
-  system_constants_.snap_center_offset = snap_constants.center_offset;
 
   u32 textures_resolution_scaled = 0;
   {

@@ -772,8 +772,7 @@ const ResolveCopyShaderTraits
 bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& regs,
                     IPhysicalMemory& memory, u32 draw_resolution_scale_x,
                     u32 draw_resolution_scale_y, bool fixed_rg16_truncated_to_minus_1_to_1,
-                    bool fixed_rgba16_truncated_to_minus_1_to_1, ResolveRequest& info_out,
-                    bool whole_guest_pixels_covered) {
+                    bool fixed_rgba16_truncated_to_minus_1_to_1, ResolveRequest& info_out) {
   info_out.coordinate_info.packed = 0;
   info_out.height_div_8 = 0;
 
@@ -1005,7 +1004,7 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
   u32 edram_base_offset_tiles = base_offset_y_tiles * surface_pitch_tiles + base_offset_x_tiles;
 
   bool fill_half_pixel_offset =
-      (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) && !whole_guest_pixels_covered &&
+      (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) &&
       settings.resolve_resolution_scale_fill_half_pixel_offset.Get() &&
       settings.half_pixel_offset.Get() &&
       regs.Get<xenos::reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero;
@@ -1072,13 +1071,6 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
       dest_format_info.name, rb_copy_dest_base, copy_dest_extent_start, copy_dest_extent_end);
 
   return true;
-}
-
-u32 ResolveRequest::GetCopyDestPixelSizeLog2() const {
-  return rex::log2_floor(
-      xenos::FormatInfo::Get(static_cast<xenos::TextureFormat>(copy_dest_info.copy_dest_format))
-          ->bits_per_pixel >>
-      3);
 }
 
 ResolveCopyShaderIndex ResolveRequest::GetCopyShader(u32 draw_resolution_scale_x,

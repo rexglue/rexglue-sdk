@@ -105,13 +105,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    *
    * @param written_address_out Receives the written address, 0 when nothing was written.
    * @param written_length_out Receives the written length, 0 when nothing was written.
-   * @param written_scaled_out Receives whether the copy went to the resolution-scaled resolve
-   *        memory rather than shared memory, may be null.
    * @return True on success.
    */
   bool Resolve(IPhysicalMemory& memory, VulkanSharedMemory& shared_memory,
-               VulkanTextureCache& texture_cache, u32& written_address_out, u32& written_length_out,
-               bool* written_scaled_out = nullptr);
+               VulkanTextureCache& texture_cache, u32& written_address_out,
+               u32& written_length_out);
 
   bool Update(bool is_rasterization_done, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
               u32 normalized_color_mask, const Shader& vertex_shader) override;
@@ -276,13 +274,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       kResolveCopyShaders[static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount)];
   std::array<VkPipeline, static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount)>
       resolve_copy_pipelines_{};
-  /**
-   * Unscaled copies into shared memory for resolves only from render targets kept at 1x, created
-   * only when IsDrawScaleNativePossible.
-   */
-  VkPipelineLayout resolve_copy_native_pipeline_layout_ = VK_NULL_HANDLE;
-  std::array<VkPipeline, static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount)>
-      resolve_copy_native_pipelines_{};
 
   /** On the fragment shader interlock path it only passes parameters to pipeline setup. */
   RenderPassKey last_update_render_pass_key_;
@@ -402,9 +393,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     /** Range is [0, 2047]. */
     u32 depth_base_tiles : xenos::kEDRAMBaseTilesBits;
     u32 color_0_base_tiles : xenos::kEDRAMBaseTilesBits;
-    /** RenderTargetKey::scale_native of the render targets. */
-    u32 scale_native : 1;
-    u32 padding_0 : 1;
+    u32 padding_0 : 2;
 
     u32 color_1_base_tiles : xenos::kEDRAMBaseTilesBits;
     u32 color_2_base_tiles : xenos::kEDRAMBaseTilesBits;
@@ -540,9 +529,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
        */
       xenos::MSAASamples host_depth_source_msaa_samples : xenos::kMSAASamplesBits;
       u32 source_resource_format : xenos::kRenderTargetFormatBits;
-      /** RenderTargetKey::scale_native of each side. */
-      u32 dest_scale_native : 1;
-      u32 source_scale_native : 1;
 
       static_assert(static_cast<size_t>(TransferMode::kCount) <= (static_cast<size_t>(1) << 4));
       /**
@@ -743,12 +729,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    * @param dump_base First EDRAM tile to dump.
    * @param dump_row_length_used Used row length in tiles.
    * @param dump_pitch Row pitch in tiles.
-   * @param native_layout Whether to dump in the 1x layout, for a resolve only from render targets
-   *        kept at 1x by draw_resolution_scale_threshold.
    * @return True on success.
    */
-  bool DumpRenderTargets(u32 dump_base, u32 dump_row_length_used, u32 dump_rows, u32 dump_pitch,
-                         bool native_layout);
+  bool DumpRenderTargets(u32 dump_base, u32 dump_row_length_used, u32 dump_rows, u32 dump_pitch);
 
   bool gamma_render_target_as_unorm16_ = false;
 

@@ -46,7 +46,6 @@
 #include "gpu/xenos/primitive_processor.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/blend_factor_map.h"
-#include "gpu/xenos/vulkan/builtin_geometry_shader.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include <rex/xenos/packet.h>
@@ -133,6 +132,14 @@ class VulkanPipelineCache {
   });
 
   // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
+  enum class PipelineGeometryShader : u32 {
+    kNone,
+    kPointList,
+    kRectangleList,
+    kQuadList,
+  };
+
+  // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
   enum class PipelinePrimitiveTopology : u32 {
     kPointList,
     kLineList,
@@ -203,7 +210,7 @@ class VulkanPipelineCache {
     /** Filled only for the attachments present in the render pass object. */
     PipelineRenderTarget render_targets[xenos::kMaxColorRenderTargets];
 
-    static constexpr u32 kVersion = 0x20261215;
+    static constexpr u32 kVersion = 0x20261214;
     PipelineDescription() {
       Reset();
     }
@@ -348,7 +355,6 @@ class VulkanPipelineCache {
   static bool IsGeometryShaderUsed(
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result);
   static bool GetGeometryShaderKey(PipelineGeometryShader geometry_shader_type,
-                                   bool guest_pixel_snap, bool wide_lines,
                                    SPIRVShaderTranslator::Modification vertex_shader_modification,
                                    SPIRVShaderTranslator::Modification pixel_shader_modification,
                                    GeometryShaderKey& key_out);
@@ -377,7 +383,6 @@ class VulkanPipelineCache {
   VulkanRenderTargetCache& render_target_cache_;
   VkShaderStageFlags guest_shader_vertex_stages_;
   bool scaled_texture_offsets_;
-  bool resolution_scale_wide_lines_;
 
   string::StringBuffer ucode_disasm_buffer_;
   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;

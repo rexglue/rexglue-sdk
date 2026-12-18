@@ -753,22 +753,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                GetCurrentShader().IsDepthWritten());
   }
 
-  /** Whether the shader may be of a draw at 1x, with SetResolutionScaleNativeDraws. */
-  bool IsResolutionScaleNativeDrawPossible() const {
-    return resolution_scale_native_draws_ && IsPixelShader() && !edram_fragment_shader_interlock_ &&
-           !is_depth_only_fragment_shader_ &&
-           (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);
-  }
-  /** native_value in draws at 1x with SetResolutionScaleNativeDraws, scaled_value otherwise. */
-  spv::Id SelectResolutionScaleNative(spv::Id type, spv::Id native_value,
-                                      spv::Id scaled_value) const {
-    if (main_draw_resolution_scale_native_ == spv::NoResult) {
-      return scaled_value;
-    }
-    return builder_->createTriOp(spv::OpSelect, type, main_draw_resolution_scale_native_,
-                                 native_value, scaled_value);
-  }
-
   u32 GetModificationInterpolatorMask() const {
     Modification modification = GetSPIRVShaderModification();
     return IsVertexShader() ? modification.vertex.interpolator_mask
@@ -1480,8 +1464,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   std::vector<spv::Id> main_interface_;
   spv::Function* function_main_;
   spv::Id main_system_constant_flags_;
-  /** Bool, whether SystemConstants::draw_resolution_scale_native is set, or NoResult. */
-  spv::Id main_draw_resolution_scale_native_;
   spv::Id var_main_predicate_;
   spv::Id var_main_loop_count_;
   spv::Id var_main_loop_address_;

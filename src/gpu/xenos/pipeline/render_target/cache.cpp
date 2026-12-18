@@ -340,12 +340,6 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
                                xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                u32 normalized_color_mask, const Shader& vertex_shader) {
   const xenos::RegisterFile& regs = GetRegisterFile();
-  if (native_pitch_class_to_learn_ != UINT32_MAX) {
-    LearnNativePitchClass(native_pitch_class_to_learn_ / 3,
-                          static_cast<xenos::MSAASamples>(native_pitch_class_to_learn_ % 3),
-                          NativePitchClassReason::kDownsample);
-    native_pitch_class_to_learn_ = UINT32_MAX;
-  }
   bool interlock_barrier_only = GetPath() == Path::kPixelShaderInterlock;
 
   auto rb_surface_info = regs.Get<xenos::reg::RB_SURFACE_INFO>();
@@ -358,9 +352,6 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   }
   u32 msaa_samples_x_log2 = static_cast<u32>(msaa_samples >= xenos::MSAASamples::k4X);
   u32 pitch_pixels = rb_surface_info.surface_pitch;
-  if (normalized_color_mask && IsLearningNativePitchClasses(NativePitchClassReason::kDownsample)) {
-    widest_color_surface_pitch_ = std::max(widest_color_surface_pitch_, pitch_pixels);
-  }
   REX_ASSERT(pitch_pixels || !is_rasterization_done);
   if (!pitch_pixels) {
     is_rasterization_done = false;
@@ -373,11 +364,10 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
   u32 pitch_tiles_at_32bpp =
       ((pitch_pixels << msaa_samples_x_log2) + (xenos::kEDRAMTileWidthSamples - 1)) /
       xenos::kEDRAMTileWidthSamples;
-  bool scale_native = IsScaleNativeForPitch(pitch_tiles_at_32bpp, msaa_samples);
   if (!interlock_barrier_only) {
     u32 pitch_pixels_tile_aligned_scaled = pitch_tiles_at_32bpp *
                                            (xenos::kEDRAMTileWidthSamples >> msaa_samples_x_log2) *
-                                           (scale_native ? 1 : GetDrawResolutionScaleX());
+                                           GetDrawResolutionScaleX();
     u32 max_render_target_width = GetMaxRenderTargetWidth();
     if (pitch_pixels_tile_aligned_scaled > max_render_target_width) {
       REXGPU_FAIL(false,
@@ -769,34 +759,6 @@ void RenderTargetCache::GetResolveCopyRectanglesToDump(
   }
 }
 
-bool RenderTargetCache::IsResolveSourceNativeOnly(u32 base, u32 row_length, u32 rows,
-                                                  u32 pitch) const {
-  if (!IsDrawScaleNativePossible()) {
-    return false;
-  }
-  std::vector<ResolveCopyDumpRectangle> rectangles;
-  GetResolveCopyRectanglesToDump(base, row_length, rows, pitch, rectangles);
-  return !rectangles.empty() &&
-         std::ranges::all_of(rectangles, [](const ResolveCopyDumpRectangle& rectangle) {
-           return rectangle.render_target->GetKey().scale_native != 0;
-         });
-}
-
-void RenderTargetCache::LearnResolveFillingVolumeSlices(
-    const draw_state::ResolveRequest& resolve_info, const TextureCache& texture_cache) {
-  if (!IsLearningNativePitchClasses(NativePitchClassReason::kVolumeSlices) ||
-      !texture_cache.IsResolveFillingVolumeSlices(resolve_info.copy_dest_extent_start,
-                                                  resolve_info.coordinate_info.width_div_8 * 8,
-                                                  resolve_info.height_div_8 * 8)) {
-    return;
-  }
-  const draw_state::ResolveEDRAMLayout& edram_info =
-      resolve_info.IsCopyingDepth() ? resolve_info.depth_edram_info : resolve_info.color_edram_info;
-  LearnNativePitchClass(
-      edram_info.format_is_64bpp ? edram_info.pitch_tiles >> 1 : edram_info.pitch_tiles,
-      edram_info.msaa_samples, NativePitchClassReason::kVolumeSlices);
-}
-
 DirectResolveEligibility RenderTargetCache::GetDirectResolveEligibility(
     const draw_state::ResolveRequest& resolve_info, draw_state::ResolveCopyShaderIndex copy_shader,
     std::vector<ResolveCopyDumpRectangle>& rectangles_out) const {
@@ -873,8 +835,7 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
                 xenos::kTexture2DCubeMaxWidthHeight);
   }
   u32 pitch_pixels = pitch_tiles_at_32bpp * (xenos::kEDRAMTileWidthSamples >> msaa_samples_x_log2);
-  bool scale_native = IsScaleNativeForPitch(pitch_tiles_at_32bpp, msaa_samples);
-  u32 pitch_pixels_scaled = pitch_pixels * (scale_native ? 1 : GetDrawResolutionScaleX());
+  u32 pitch_pixels_scaled = pitch_pixels * GetDrawResolutionScaleX();
   u32 max_render_target_width = GetMaxRenderTargetWidth();
   if (pitch_pixels_scaled > max_render_target_width) {
     REXGPU_FAIL(false,
@@ -965,7 +926,6 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
     depth_render_target_key.msaa_samples = msaa_samples;
     depth_render_target_key.is_depth = 1;
     depth_render_target_key.resource_format = resolve_info.depth_edram_info.format;
-    depth_render_target_key.scale_native = static_cast<u32>(scale_native);
     depth_render_target = GetOrCreateRenderTarget(depth_render_target_key);
     if (!depth_render_target) {
       depth_render_target_key = RenderTargetKey();
@@ -981,7 +941,6 @@ bool RenderTargetCache::PrepareHostRenderTargetsResolveClear(
     color_render_target_key.is_depth = 0;
     color_render_target_key.resource_format = static_cast<u32>(GetColorResourceFormat(
         static_cast<xenos::ColorRenderTargetFormat>(resolve_info.color_edram_info.format)));
-    color_render_target_key.scale_native = static_cast<u32>(scale_native);
     color_render_target = GetOrCreateRenderTarget(color_render_target_key);
     if (!color_render_target) {
       color_render_target_key = RenderTargetKey();

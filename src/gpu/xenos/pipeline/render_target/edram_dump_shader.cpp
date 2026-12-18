@@ -51,9 +51,7 @@ bool IsUintSourceFormat(xenos::ColorRenderTargetFormat format) {
 
 std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
                                            const EDRAMDumpShaderOptions& options) {
-  if (!key.IsFormatDumpable() ||
-      (key.direct_resolve && (key.source_scale_native || key.native_layout)) ||
-      (key.native_layout && !key.source_scale_native)) {
+  if (!key.IsFormatDumpable()) {
     return {};
   }
   // A direct resolve writes the unscaled destination layout only.
@@ -423,18 +421,16 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
   };
 
   if (!key.direct_resolve) {
-    u32 layout_scale_x = key.native_layout ? 1 : options.resolution_scale_x;
-    u32 layout_scale_y = key.native_layout ? 1 : options.resolution_scale_y;
     spv::Id rectangle_sample_x = builder.createCompositeExtract(global_invocation_id, type_uint, 0);
-    u32 tile_width =
-        (xenos::kEDRAMTileWidthSamples >> static_cast<u32>(format_is_64bpp)) * layout_scale_x;
+    u32 tile_width = (xenos::kEDRAMTileWidthSamples >> static_cast<u32>(format_is_64bpp)) *
+                     options.resolution_scale_x;
     spv::Id const_tile_width = builder.makeUintConstant(tile_width);
     spv::Id rectangle_tile_index_x =
         builder.createBinOp(spv::OpUDiv, type_uint, rectangle_sample_x, const_tile_width);
     spv::Id tile_sample_x =
         builder.createBinOp(spv::OpUMod, type_uint, rectangle_sample_x, const_tile_width);
     spv::Id rectangle_sample_y = builder.createCompositeExtract(global_invocation_id, type_uint, 1);
-    u32 tile_height = xenos::kEDRAMTileHeightSamples * layout_scale_y;
+    u32 tile_height = xenos::kEDRAMTileHeightSamples * options.resolution_scale_y;
     spv::Id const_tile_height = builder.makeUintConstant(tile_height);
     spv::Id rectangle_tile_index_y =
         builder.createBinOp(spv::OpUDiv, type_uint, rectangle_sample_y, const_tile_height);
@@ -541,17 +537,6 @@ std::vector<u32> BuildEDRAMDumpShaderSPIRV(EDRAMDumpShaderKey key,
                 1, options.msaa_2x_attachments_supported)),
             builder.makeUintConstant(draw_state::GetD3D10SampleIndexForGuest2xMSAA(
                 0, options.msaa_2x_attachments_supported)));
-      }
-    }
-    // A native source fills every host pixel of its guest pixel in the scaled layout.
-    if (key.source_scale_native) {
-      if (layout_scale_x > 1) {
-        source_pixel_x = builder.createBinOp(spv::OpUDiv, type_uint, source_pixel_x,
-                                             builder.makeUintConstant(layout_scale_x));
-      }
-      if (layout_scale_y > 1) {
-        source_pixel_y = builder.createBinOp(spv::OpUDiv, type_uint, source_pixel_y,
-                                             builder.makeUintConstant(layout_scale_y));
       }
     }
 
