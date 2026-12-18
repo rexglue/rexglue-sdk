@@ -428,16 +428,6 @@ struct REX_GPU_XENOS_API ParsedTextureFetchInstruction {
             attributes.aniso_filter == xenos::AnisoFilter::kUseFetchConst);
   }
 
-  /**
-   * Whether a tfetch may take the center of the texel its coordinates fall in rather than the
-   * rounding offset: normalized 2D fetches that may point sample.
-   */
-  bool IsTexelCenterSnapPossible(bool use_computed_lod) const {
-    return opcode == xenos::ucode::FetchOpcode::kTextureFetch &&
-           dimension == xenos::FetchOpDimension::k2D && !attributes.unnormalized_coordinates &&
-           IsPointSamplingPossible(use_computed_lod);
-  }
-
   void Disassemble(string::StringBuffer* out) const;
 };
 

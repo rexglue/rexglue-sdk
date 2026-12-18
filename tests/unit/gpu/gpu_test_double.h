@@ -194,7 +194,6 @@ class TestTextureCache final : public rex::gpu::TextureCache {
   using TextureCache::GetTextureKeyFromFetchConstant;
   using TextureCache::LoadTextureData;
   using TextureCache::SetFixedGuestValues;
-  using TextureCache::SetPointSnap;
   using TextureCache::Texture;
   using TextureCache::TextureKey;
 

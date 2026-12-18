@@ -377,8 +377,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Integer num_format on fixed-point textures, accessed as uint4[8] (std140). Each dword
      * packs the scale that turns normalized host samples back into guest integer values,
      * 5 bits per component: bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
-     * With SetTextureFixedGuestValues, the conversion of GetTextureFixedConversionBits. With
-     * SetTexturePointSnap, kTextureConversionPointSampledBit for a point sampled fetch constant.
+     * With SetTextureFixedGuestValues, the conversion of GetTextureFixedConversionBits.
      */
     alignas(16) u32 texture_integer_scale_bits[32];
   };
@@ -550,14 +549,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetTextureFixedGuestValues(bool enabled) { texture_fixed_guest_values_ = enabled; }
   bool IsTextureFixedGuestValues() const { return texture_fixed_guest_values_; }
-  /**
-   * Fetches normalized 2D textures with point sampled fetch constants, by
-   * kTextureConversionPointSampledBit in texture_integer_scale_bits, at the center of the texel
-   * their coordinates fall in rather than with kTextureCoordinateRoundingOffset. Only for fetch
-   * instructions that may point sample.
-   */
-  void SetTexturePointSnap(bool enabled) { texture_point_snap_ = enabled; }
-  bool IsTexturePointSnap() const { return texture_point_snap_; }
   /**
    * With draw resolution scaling, fetches of resolution scaled textures take their offsets in host
    * texels and getWeights its weights between host texels, as GetTextureResolutionScaleAxes. On by
@@ -1611,8 +1602,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool scaled_texture_offsets_ = true;
   /** Set by SetTextureFixedGuestValues. */
   bool texture_fixed_guest_values_ = false;
-  /** Set by SetTexturePointSnap. */
-  bool texture_point_snap_ = false;
   spv::Id var_main_memexport_address_;
   spv::Id var_main_memexport_data_[xenos::ucode::kMaxMemExportElementCount];
   /** uint bit field of the eM# elements written by the invocation since the last memory write. */

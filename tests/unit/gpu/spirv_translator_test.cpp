@@ -3095,103 +3095,6 @@ REX_TEST_CASE("Only fetches that may point sample expand narrow components and r
 
 namespace {
 
-/** tfetch r1, r0, tf0 exported to oC0, with the instruction's mag filter, dimension and
- * coordinates. */
-std::vector<u32> BuildPointSnapUcode(rex::xenos::TextureFilter mag_filter,
-                                     rex::xenos::FetchOpDimension dimension, bool unnormalized) {
-  namespace detail = rex::test::ucode_corpus_detail;
-  detail::Instruction fetch = detail::TextureFetch2D(1, 0, 0);
-  fetch.words[0] |= u32{unnormalized} << 25;
-  fetch.words[1] = (fetch.words[1] & ~(u32{0b11} << 12)) | (std::to_underlying(mag_filter) << 12);
-  fetch.words[2] = (fetch.words[2] & ~(u32{0b11} << 14)) | (std::to_underlying(dimension) << 14);
-  return detail::AssembleExecs(
-      {fetch, detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)});
-}
-
-std::vector<u32> TranslatePointSnap(
-    bool point_snap,
-    rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst,
-    rex::xenos::FetchOpDimension dimension = rex::xenos::FetchOpDimension::k2D,
-    bool unnormalized = false) {
-  rex::test::SPIRVTranslateOptions options;
-  options.texture_point_snap = point_snap;
-  return rex::test::TranslateSPIRV(BuildPointSnapUcode(mag_filter, dimension, unnormalized),
-                                   options);
-}
-
-/** The OpFAdd results with a constant second operand. */
-std::set<u32> ConstantSums(const SPIRVValueGraph& graph, f32 constant) {
-  return graph.Results(spv::OpFAdd, [&](const u32* op) {
-    return graph.ConstantBits(op[4]) == std::bit_cast<u32>(constant);
-  });
-}
-
-}  // namespace
-
-REX_TEST_CASE("texture_point_snap is off by default", "[gpu][texture]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.texture_point_snap.Get());
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
-                                             true, false);
-  CHECK_FALSE(translator.IsTexturePointSnap());
-}
-
-REX_TEST_CASE("texture_point_snap fetches point sampled fetch constants at texel centers",
-              "[gpu][texture]") {
-  const std::vector<u32> words = TranslatePointSnap(true);
-  const std::vector<u32> host = TranslatePointSnap(false);
-  const SPIRVValueGraph graph(words);
-  const SPIRVValueGraph host_graph(host);
-  // The point sampled bit chooses between floor(x * size) + 0.5 and the rounding offset.
-  CHECK(AndsWith(graph, u32{1} << 26).size() == 1);
-  CHECK(AndsWith(host_graph, u32{1} << 26).empty());
-  CHECK(CountGLSL(words, GLSLstd450Floor) == CountGLSL(host, GLSLstd450Floor) + 2);
-  const std::set<u32> centers = ConstantSums(graph, 0.5f);
-  CHECK(centers.size() == ConstantSums(host_graph, 0.5f).size() + 2);
-  CHECK(SystemConstantElementAccesses(words, "texture_integer_scale_bits").size() == 1);
-}
-
-REX_TEST_CASE("texture_point_snap leaves fetches that can't point sample or aren't normalized 2D",
-              "[gpu][texture]") {
-  using rex::xenos::FetchOpDimension;
-  using rex::xenos::TextureFilter;
-  const auto check = [](const std::vector<u32>& words, const std::vector<u32>& host) {
-    const SPIRVValueGraph graph(words);
-    CHECK(AndsWith(graph, u32{1} << 26).empty());
-    CHECK(CountGLSL(words, GLSLstd450Floor) == CountGLSL(host, GLSLstd450Floor));
-  };
-  check(TranslatePointSnap(true, TextureFilter::kLinear),
-        TranslatePointSnap(false, TextureFilter::kLinear));
-  check(TranslatePointSnap(true, TextureFilter::kUseFetchConst, FetchOpDimension::k3DOrStacked),
-        TranslatePointSnap(false, TextureFilter::kUseFetchConst, FetchOpDimension::k3DOrStacked));
-  check(TranslatePointSnap(true, TextureFilter::kUseFetchConst, FetchOpDimension::k2D, true),
-        TranslatePointSnap(false, TextureFilter::kUseFetchConst, FetchOpDimension::k2D, true));
-}
-
-REX_TEST_CASE("texture_point_snap snaps resolution scaled textures to host texel centers",
-              "[gpu][texture][resolution_scale]") {
-  rex::test::SPIRVTranslateOptions options;
-  options.texture_point_snap = true;
-  options.draw_resolution_scale = 3;
-  const std::vector<u32> words =
-      rex::test::TranslateSPIRV(BuildPointSnapUcode(rex::xenos::TextureFilter::kUseFetchConst,
-                                                    rex::xenos::FetchOpDimension::k2D, false),
-                                options);
-  const SPIRVValueGraph graph(words);
-  const std::set<u32> centers = ConstantSums(graph, 0.5f);
-  REQUIRE(centers.size() == 2);
-  // The size of each axis by the scale for a resolution scaled texture.
-  const std::set<u32> size_host = graph.Results(spv::OpFMul, [&](const u32* op) {
-    return graph.ConstantBits(op[4]) == std::bit_cast<u32>(3.0f);
-  });
-  CHECK(size_host.size() == 2);
-  for (const u32 center : centers) {
-    CHECK(graph.DependsOn(center, size_host));
-  }
-}
-
-namespace {
-
 /** A fetch of the opcode into r1 from r0.xy and tf0 with OffsetX 0.5, exported to oC0. */
 std::vector<u32> BuildOffsetUcode(rex::xenos::ucode::FetchOpcode opcode) {
   namespace detail = rex::test::ucode_corpus_detail;
@@ -3264,26 +3167,6 @@ REX_TEST_CASE("getWeights of resolution scaled textures is between host texels w
                        return unscaled_graph.ConstantBits(op[4]) == std::bit_cast<u32>(2.0f);
                      })
             .empty());
-}
-
-REX_TEST_CASE("texture_point_snap keeps host texel centers without scaled texture offsets",
-              "[gpu][texture][resolution_scale]") {
-  rex::test::SPIRVTranslateOptions options;
-  options.texture_point_snap = true;
-  options.draw_resolution_scale = 3;
-  options.scaled_texture_offsets = false;
-  const std::vector<u32> words =
-      rex::test::TranslateSPIRV(BuildPointSnapUcode(rex::xenos::TextureFilter::kUseFetchConst,
-                                                    rex::xenos::FetchOpDimension::k2D, false),
-                                options);
-  const SPIRVValueGraph graph(words);
-  CHECK(SystemConstantAccesses(words, "textures_resolution_scaled").size() == 1);
-  CHECK(graph
-            .Results(spv::OpFMul,
-                     [&](const u32* op) {
-                       return graph.ConstantBits(op[4]) == std::bit_cast<u32>(3.0f);
-                     })
-            .size() == 2);
 }
 
 REX_TEST_CASE("resolution_scale_param_gen_texel_fraction keeps guest texels without scaled offsets",

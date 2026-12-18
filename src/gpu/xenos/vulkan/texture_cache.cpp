@@ -1796,7 +1796,6 @@ VulkanTextureCache::VulkanTextureCache(Key, const xenos::RegisterFile& register_
       command_processor_(command_processor),
       guest_shader_pipeline_stages_(guest_shader_pipeline_stages) {
   SetFixedGuestValues(settings.texture_fixed_guest_values.Get());
-  SetPointSnap(settings.texture_point_snap.Get());
 }
 
 bool VulkanTextureCache::InitializeScaledResolveBuffer() {
