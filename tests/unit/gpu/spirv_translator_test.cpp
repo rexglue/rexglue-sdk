@@ -26,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/settings_registry.h>
 #include <rex/string/text.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
@@ -38,6 +39,7 @@
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline/render_target/cache.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
+#include "gpu/xenos/xenos_settings.h"
 #include "shader_translate_fixture.h"
 #include "ucode_corpus.h"
 
@@ -2397,6 +2399,34 @@ REX_TEST_CASE("A 2D fetch scales each register gradient by the exponent bias of 
 
 namespace {
 
+struct XenosOwner : rex::gpu::XenosSettings {
+  XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
+  ~XenosOwner() { REX_SETTINGS().Unregister(*this); }
+};
+
+/** Index of the named member of the system constants block, UINT32_MAX if absent. */
+u32 SystemConstantMember(const std::vector<u32>& words, const std::string& name) {
+  constexpr u32 kOpMemberName = 6;
+  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
+    const u32 count = words[i] >> 16;
+    if ((words[i] & 0xFFFF) == kOpMemberName && NameString(words, i + 3, i + count) == name) {
+      return words[i + 2];
+    }
+  }
+  return UINT32_MAX;
+}
+
+/** The OpAccessChain results into the system constants at the member. */
+std::set<u32> SystemConstantAccesses(const std::vector<u32>& words, const std::string& name) {
+  const SPIRVValueGraph graph(words);
+  const u32 block = graph.Named("xe_uniform_system_constants");
+  const u32 member = SystemConstantMember(words, name);
+  return graph.Results(spv::OpAccessChain, [&](const u32* instruction) {
+    return (instruction[0] >> 16) == 5 && instruction[3] == block &&
+           graph.ConstantBits(instruction[4]) == member;
+  });
+}
+
 /** The OpAccessChain results into the system constants at the member, with any element indices. */
 std::set<u32> SystemConstantElementAccesses(const std::vector<u32>& words,
                                             const std::string& name) {
@@ -2571,6 +2601,24 @@ REX_TEST_CASE("getWeights of resolution scaled textures is between host texels w
                      })
             .empty());
 }
+
+namespace {
+
+/** Counts the module's member decorations of the given kind. */
+u32 CountMemberDecorations(const std::vector<u32>& words, spv::Decoration decoration) {
+  u32 count = 0;
+  for (size_t i = 5; i < words.size();) {
+    const u32 word_count = words[i] >> 16;
+    if (!word_count) {
+      break;
+    }
+    count += (words[i] & 0xFFFFu) == spv::OpMemberDecorate && words[i + 3] == decoration;
+    i += word_count;
+  }
+  return count;
+}
+
+}  // namespace
 
 REX_TEST_CASE("A SPIR-V memexport shader translates without store support", "[gpu]") {
   for (bool pixel : {false, true}) {
