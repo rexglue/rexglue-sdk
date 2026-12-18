@@ -44,14 +44,6 @@ struct SPIRVTranslateOptions {
   std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit_modification;
   /** Takes the console's anisotropic taps for 2D fetches with register gradients. */
   bool register_gradient_aniso = false;
-  /** Draw resolution scale on both axes. */
-  rex::u32 draw_resolution_scale = 1;
-  /** Gives pixel shaders rounding the PsParamGen position the guest pixel's position. */
-  bool resolution_scale_param_gen_guest_pixel = false;
-  /** Keeps texel fractions added to the PsParamGen position within the host texel. */
-  bool resolution_scale_param_gen_texel_fraction = false;
-  /** Takes interpolants reaching a vertex fetch address at the guest pixel center. */
-  bool resolution_scale_vertex_fetch_guest_center = false;
   /** Converts fixed-point fetches to the console's values. */
   bool texture_fixed_guest_values = false;
   /** Texture offsets and getWeights in host texels for resolution scaled textures. */
@@ -62,10 +54,10 @@ struct SPIRVTranslateOptions {
 class PreparedSPIRV {
  public:
   explicit PreparedSPIRV(std::span<const rex::u32> ucode, const SPIRVTranslateOptions& options = {})
-      : translator_(MakeFeatures(options), !options.fsi, !options.fsi, options.fsi,
-                    options.draw_resolution_scale, options.draw_resolution_scale),
+      : translator_(MakeFeatures(options), !options.fsi, !options.fsi, options.fsi),
         shader_(options.type, 1, ucode.data(), ucode.size(), std::endian::native) {
-    Configure(translator_, options);
+    translator_.SetMemExportConsoleConversion(options.memexport_console_conversion);
+    translator_.SetRegisterGradientAniso(options.register_gradient_aniso);
     rex::string::StringBuffer disassembly;
     shader_.AnalyzeUcode(disassembly, "");
     const rex::u32 register_count = shader_.GetDynamicAddressableRegisterCount(2);
@@ -96,9 +88,9 @@ class PreparedSPIRV {
   static std::unique_ptr<rex::gpu::SPIRVShaderTranslator> MakeTranslator(
       const SPIRVTranslateOptions& options) {
     auto translator = std::make_unique<rex::gpu::SPIRVShaderTranslator>(
-        MakeFeatures(options), !options.fsi, !options.fsi, options.fsi,
-        options.draw_resolution_scale, options.draw_resolution_scale);
-    Configure(*translator, options);
+        MakeFeatures(options), !options.fsi, !options.fsi, options.fsi);
+    translator->SetMemExportConsoleConversion(options.memexport_console_conversion);
+    translator->SetRegisterGradientAniso(options.register_gradient_aniso);
     return translator;
   }
 
@@ -115,18 +107,8 @@ class PreparedSPIRV {
   const rex::gpu::Shader::Translation& GetTranslation() const { return *translation_; }
 
  private:
-  static void Configure(rex::gpu::SPIRVShaderTranslator& translator,
-                        const SPIRVTranslateOptions& options) {
-    translator.SetRegisterGradientAniso(options.register_gradient_aniso);
-    translator.SetResolutionScaleParamGenGuestPixel(options.resolution_scale_param_gen_guest_pixel);
-    translator.SetResolutionScaleParamGenTexelFraction(
-        options.resolution_scale_param_gen_texel_fraction);
-    translator.SetResolutionScaleVertexFetchGuestCenter(
-        options.resolution_scale_vertex_fetch_guest_center);
-    translator.SetTextureFixedGuestValues(options.texture_fixed_guest_values);
-    translator.SetScaledTextureOffsets(options.scaled_texture_offsets);
-  }
-
+  translator.SetTextureFixedGuestValues(options.texture_fixed_guest_values);
+  translator.SetScaledTextureOffsets(options.scaled_texture_offsets);
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(
       const SPIRVTranslateOptions& options) {
     if (options.features) {

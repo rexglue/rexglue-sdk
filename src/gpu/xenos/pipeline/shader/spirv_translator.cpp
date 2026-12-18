@@ -286,7 +286,6 @@ void SPIRVShaderTranslator::StartTranslation() {
        offsetof(SystemConstants, point_screen_diameter_to_ndc_radius), type_float2},
       {"textures_resolution_scaled", offsetof(SystemConstants, textures_resolution_scaled),
        type_uint},
-      {"textures_scissor_sized", offsetof(SystemConstants, textures_scissor_sized), type_uint},
       {"texture_swizzled_signs", offsetof(SystemConstants, texture_swizzled_signs),
        type_uint4_array_2},
       {"texture_swizzles", offsetof(SystemConstants, texture_swizzles), type_uint4_array_4},
@@ -1650,36 +1649,6 @@ u32 SPIRVShaderTranslator::GetPSParamGenInterpolator() const {
              : UINT32_MAX;
 }
 
-bool SPIRVShaderTranslator::IsPSParamGenPositionGuestPixel() const {
-  // One host pixel does the memory export of its guest pixel, and rounding the position relies on
-  // it being whole.
-  const u32 param_gen_interpolator = GetPSParamGenInterpolator();
-  return param_gen_interpolator != UINT32_MAX &&
-         (IsMemoryExportUsed() ||
-          (resolution_scale_param_gen_guest_pixel_ &&
-           (GetCurrentShader().GetEntryRoundingSensitiveComponents(param_gen_interpolator) &
-            0b0011)));
-}
-
-bool SPIRVShaderTranslator::IsGuestPixelCenterVertexFetchNeeded() const {
-  if (!resolution_scale_vertex_fetch_guest_center_ || !IsPixelShader() ||
-      is_depth_only_fragment_shader_ ||
-      (draw_resolution_scale_x_ <= 1 && draw_resolution_scale_y_ <= 1)) {
-    return false;
-  }
-  const u32 param_gen_interpolator = GetPSParamGenInterpolator();
-  u32 interpolators_remaining = GetModificationInterpolatorMask();
-  u32 interpolator_index;
-  while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
-    interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
-    if (interpolator_index != param_gen_interpolator &&
-        GetCurrentShader().GetEntryVertexFetchAddressComponents(interpolator_index)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 void SPIRVShaderTranslator::StartNewBlockIfTerminated() {
   if (!builder_->getBuildPoint()->isTerminated()) {
     return;
@@ -2866,8 +2835,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
   bool memexport_resolution_scaled = GetCurrentShader().GetMemExportEMWritten() &&
                                      (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);
   if (edram_fragment_shader_interlock_ || param_gen_needed || memexport_resolution_scaled ||
-      float24_depth_from_fragment_coordinates || alpha_to_coverage_possible ||
-      IsGuestPixelCenterVertexFetchNeeded()) {
+      float24_depth_from_fragment_coordinates || alpha_to_coverage_possible) {
     input_fragment_coordinates_ = builder_->createVariable(spv::NoPrecision, spv::StorageClassInput,
                                                            type_float4, "gl_FragCoord");
     builder_->addDecoration(input_fragment_coordinates_, spv::DecorationBuiltIn,
@@ -3137,73 +3105,10 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
   u32 param_gen_interpolator = GetPSParamGenInterpolator();
 
   u32 interpolator_mask = GetModificationInterpolatorMask();
-  // Interpolants that may reach a vertex fetch address are moved along their derivatives to the
-  // guest pixel center, where the console samples the pixel, from the host pixel.
-  spv::Id guest_pixel_center_offsets[2] = {};
-  const bool guest_pixel_center_vertex_fetch = IsGuestPixelCenterVertexFetchNeeded();
-  if (guest_pixel_center_vertex_fetch) {
-    REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
-    const u32 pixel_scales[] = {draw_resolution_scale_x_, draw_resolution_scale_y_};
-    for (u32 i = 0; i < 2; ++i) {
-      if (pixel_scales[i] <= 1) {
-        guest_pixel_center_offsets[i] = const_float_0;
-        continue;
-      }
-      id_vector_temp_.clear();
-      id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
-      spv::Id host_position = builder_->createLoad(
-          builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
-                                      id_vector_temp_),
-          spv::NoPrecision);
-      spv::Id pixel_scale = builder_->makeFloatConstant(static_cast<f32>(pixel_scales[i]));
-      // (floor(position / scale) + 0.5) * scale - position.
-      spv::Id guest_center = builder_->CreateNoContractionBinOp(
-          spv::OpFMul, type_float,
-          builder_->CreateNoContractionBinOp(
-              spv::OpFAdd, type_float,
-              builder_->CreateUnaryBuiltinCall(
-                  type_float, ext_inst_glsl_std_450_, GLSLstd450Floor,
-                  builder_->CreateNoContractionBinOp(spv::OpFDiv, type_float, host_position,
-                                                     pixel_scale)),
-              builder_->makeFloatConstant(0.5f)),
-          pixel_scale);
-      guest_pixel_center_offsets[i] =
-          builder_->CreateNoContractionBinOp(spv::OpFSub, type_float, guest_center, host_position);
-    }
-  }
-
   for (u32 i = 0; i < GetRegisterCount(); ++i) {
     if (i == param_gen_interpolator) {
       continue;
     }
-      const u32 guest_center_components =
-          guest_pixel_center_vertex_fetch
-              ? GetCurrentShader().GetEntryVertexFetchAddressComponents(i)
-              : 0;
-      if (guest_center_components) {
-        spv::Id guest_center = builder_->CreateNoContractionBinOp(
-            spv::OpFAdd, type_float4, interpolated,
-            builder_->CreateNoContractionBinOp(
-                spv::OpFAdd, type_float4,
-                builder_->CreateNoContractionBinOp(
-                    spv::OpVectorTimesScalar, type_float4,
-                    builder_->createUnaryOp(spv::OpDPdx, type_float4, interpolated),
-                    guest_pixel_center_offsets[0]),
-                builder_->CreateNoContractionBinOp(
-                    spv::OpVectorTimesScalar, type_float4,
-                    builder_->createUnaryOp(spv::OpDPdy, type_float4, interpolated),
-                    guest_pixel_center_offsets[1])));
-        // The components at the guest pixel center from the second vector.
-        std::unique_ptr<spv::Instruction> shuffle_op = std::make_unique<spv::Instruction>(
-            builder_->getUniqueId(), type_float4, spv::OpVectorShuffle);
-        shuffle_op->addIdOperand(interpolated);
-        shuffle_op->addIdOperand(guest_center);
-        for (u32 j = 0; j < 4; ++j) {
-          shuffle_op->addImmediateOperand(((guest_center_components >> j) & 1) ? 4 + j : j);
-        }
-        interpolated = shuffle_op->getResultId();
-        builder_->getBuildPoint()->addInstruction(std::move(shuffle_op));
-      }
     id_vector_temp_.clear();
     id_vector_temp_.push_back(builder_->makeIntConstant(static_cast<int>(i)));
     builder_->createStore(
@@ -3219,9 +3124,9 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
     // OpFNegate flips the sign bit of 0.0 only since SPIR-V 1.5 revision 2, so use OpBitwiseXor.
     spv::Id const_sign_bit = builder_->makeUintConstant(UINT32_C(1) << 31);
     REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
-    // The guest pixel's position is truncated after the resolution scale inversion, otherwise
-    // truncating before it keeps the host pixel's place within the guest pixel.
-    const bool param_gen_guest_pixel = IsPSParamGenPositionGuestPixel();
+    // A memory exporting shader gets the guest pixel's position, as each of its host pixels
+    // exports for it. Others keep the host pixel's place within the guest pixel.
+    const bool param_gen_guest_pixel = IsMemoryExportUsed();
     auto param_gen_position = [&](int component, u32 scale) {
       id_vector_temp_.clear();
       id_vector_temp_.push_back(builder_->makeIntConstant(component));

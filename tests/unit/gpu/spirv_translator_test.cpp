@@ -2179,14 +2179,12 @@ namespace {
  * Translates a pixel shader at 2x resolution scale with PsParamGen in r1 and counts the Floor
  * instructions taking a position already divided by 2.
  */
-u32 CountParamGenPositionsDividedBy2(std::span<const u32> ucode,
-                                     bool param_gen_guest_pixel = false) {
+u32 CountParamGenPositionsDividedBy2(std::span<const u32> ucode) {
   constexpr u32 kOpExtInst = 12;
   constexpr u32 kOpConstant = 43;
   constexpr u32 kOpFDiv = 136;
   rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
                                              true, false, 2, 2);
-  translator.SetResolutionScaleParamGenGuestPixel(param_gen_guest_pixel);
   rex::gpu::SPIRVShader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
                                std::endian::native);
   rex::string::StringBuffer disassembly;
@@ -2229,29 +2227,6 @@ REX_TEST_CASE("A memory exporting pixel shader gets the guest pixel position at 
   CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildMemExportVertexUcode(
             rex::test::SecondMemExportStream::kConstant, true)) == 2);
   CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildPixelUcode(1, 1)) == 0);
-}
-
-REX_TEST_CASE(
-    "resolution_scale_param_gen_guest_pixel gives a pixel shader rounding the position "
-    "the guest pixel position",
-    "[gpu]") {
-  namespace corpus = rex::test::ucode_corpus_detail;
-  using Vector = rex::xenos::ucode::AluVectorOpcode;
-  constexpr u32 kColor0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0);
-  // frc r2.xy, r1, as when taking the parity of the position.
-  const std::vector<u32> frc_xy = corpus::AssembleExecs({
-      corpus::Alu(Vector::kFrc, 2, false, 0b0011, {1, true}, {1, true}, {0, true}),
-      corpus::Export(kColor0, 2),
-  });
-  CHECK(CountParamGenPositionsDividedBy2(frc_xy, true) == 2);
-  CHECK(CountParamGenPositionsDividedBy2(frc_xy, false) == 0);
-  // Rounding only Z and W, not the position, keeps the host pixel's place.
-  const std::vector<u32> frc_zw = corpus::AssembleExecs({
-      corpus::Alu(Vector::kFrc, 2, false, 0b1100, {1, true}, {1, true}, {0, true}),
-      corpus::Export(kColor0, 2),
-  });
-  CHECK(CountParamGenPositionsDividedBy2(frc_zw, true) == 0);
-  CHECK(CountParamGenPositionsDividedBy2(rex::test::BuildPixelUcode(1, 1), true) == 0);
 }
 
 namespace {
@@ -2365,7 +2340,6 @@ class SPIRVValueGraph {
       case spv::OpShiftLeftLogical:
       case spv::OpShiftRightLogical:
       case spv::OpBitwiseAnd:
-      case spv::OpINotEqual:
       case spv::OpBitFieldSExtract:
       case spv::OpBitFieldUExtract:
       case spv::OpPhi:
@@ -2579,232 +2553,6 @@ REX_TEST_CASE("texture_register_gradient_aniso leaves other fetches to the host"
 
 namespace {
 
-/** Options translating at the scale with PsParamGen in r1 and r0 interpolated. */
-rex::test::SPIRVTranslateOptions ParamGenOptions(u32 scale) {
-  rex::test::SPIRVTranslateOptions options;
-  options.draw_resolution_scale = scale;
-  options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
-    modification.pixel.interpolator_mask = 0b11;
-    modification.pixel.param_gen_enable = 1;
-    modification.pixel.param_gen_interpolator = 1;
-  };
-  return options;
-}
-
-/** Index of the named member of the system constants block, UINT32_MAX if absent. */
-u32 SystemConstantMember(const std::vector<u32>& words, const std::string& name) {
-  constexpr u32 kOpMemberName = 6;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    const u32 count = words[i] >> 16;
-    if ((words[i] & 0xFFFF) == kOpMemberName && NameString(words, i + 3, i + count) == name) {
-      return words[i + 2];
-    }
-  }
-  return UINT32_MAX;
-}
-
-/** The OpAccessChain results into the system constants at the member. */
-std::set<u32> SystemConstantAccesses(const std::vector<u32>& words, const std::string& name) {
-  const SPIRVValueGraph graph(words);
-  const u32 block = graph.Named("xe_uniform_system_constants");
-  const u32 member = SystemConstantMember(words, name);
-  return graph.Results(spv::OpAccessChain, [&](const u32* instruction) {
-    return (instruction[0] >> 16) == 5 && instruction[3] == block &&
-           graph.ConstantBits(instruction[4]) == member;
-  });
-}
-
-/** The coordinates of every implicit or explicit LOD image sample. */
-std::vector<u32> SampleCoordinates(const std::vector<u32>& words) {
-  std::vector<u32> coordinates;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    const auto op = static_cast<spv::Op>(words[i] & 0xFFFF);
-    if (op == spv::OpImageSampleImplicitLod || op == spv::OpImageSampleExplicitLod) {
-      coordinates.push_back(words[i + 4]);
-    }
-  }
-  return coordinates;
-}
-
-namespace corpus = rex::test::ucode_corpus_detail;
-using Vector = rex::xenos::ucode::AluVectorOpcode;
-constexpr u32 kColor0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0);
-
-/** floor r2.xy, r1 then tfetch2D r3, r<coordinates>, tf0, with PsParamGen in r1. */
-std::vector<u32> BuildRoundedPositionFetchUcode(u32 coordinates) {
-  return corpus::AssembleExecs({
-      corpus::Alu(Vector::kFloor, 2, false, 0b0011, {1, true}, {1, true}, {0, true}),
-      corpus::TextureFetch2D(3, coordinates, 0),
-      corpus::Alu(Vector::kAdd, 3, false, 0b1111, {3, true}, {2, true}, {0, true}),
-      corpus::Export(kColor0, 3),
-  });
-}
-
-}  // namespace
-
-REX_TEST_CASE(
-    "A fetch at the guest pixel position restores the host pixel in scissor sized "
-    "textures",
-    "[gpu][texture]") {
-  rex::test::SPIRVTranslateOptions options = ParamGenOptions(2);
-  options.resolution_scale_param_gen_guest_pixel = true;
-  const std::vector<u32> words =
-      rex::test::TranslateSPIRV(BuildRoundedPositionFetchUcode(1), options);
-  const std::set<u32> scissor_sized = SystemConstantAccesses(words, "textures_scissor_sized");
-  REQUIRE(scissor_sized.size() == 1);
-  const SPIRVValueGraph graph(words);
-  const std::vector<u32> coordinates = SampleCoordinates(words);
-  REQUIRE(!coordinates.empty());
-  for (u32 coordinate : coordinates) {
-    CHECK(graph.DependsOn(coordinate, scissor_sized));
-  }
-}
-
-REX_TEST_CASE("Only fetches at the guest pixel position read textures_scissor_sized",
-              "[gpu][texture]") {
-  rex::test::SPIRVTranslateOptions options = ParamGenOptions(2);
-  // Off.
-  CHECK(
-      SystemConstantAccesses(rex::test::TranslateSPIRV(BuildRoundedPositionFetchUcode(1), options),
-                             "textures_scissor_sized")
-          .empty());
-  options.resolution_scale_param_gen_guest_pixel = true;
-  // At the interpolant r0.
-  CHECK(
-      SystemConstantAccesses(rex::test::TranslateSPIRV(BuildRoundedPositionFetchUcode(0), options),
-                             "textures_scissor_sized")
-          .empty());
-  // The position not rounded, so at the host pixel.
-  CHECK(SystemConstantAccesses(rex::test::TranslateSPIRV(corpus::AssembleExecs({
-                                                             corpus::TextureFetch2D(3, 1, 0),
-                                                             corpus::Export(kColor0, 3),
-                                                         }),
-                                                         options),
-                               "textures_scissor_sized")
-            .empty());
-  // Not scaled.
-  rex::test::SPIRVTranslateOptions unscaled = ParamGenOptions(1);
-  unscaled.resolution_scale_param_gen_guest_pixel = true;
-  CHECK(
-      SystemConstantAccesses(rex::test::TranslateSPIRV(BuildRoundedPositionFetchUcode(1), unscaled),
-                             "textures_scissor_sized")
-          .empty());
-}
-
-namespace {
-
-/** Counts the instructions of the opcode. */
-size_t CountOps(const std::vector<u32>& words, spv::Op op) {
-  size_t count = 0;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    count += static_cast<spv::Op>(words[i] & 0xFFFF) == op;
-  }
-  return count;
-}
-
-}  // namespace
-
-REX_TEST_CASE(
-    "resolution_scale_param_gen_texel_fraction keeps a fetch at the host pixel position "
-    "within the host texel",
-    "[gpu][texture]") {
-  // The OpDPdxCoarse and OpDPdyCoarse counts with the setting off and on.
-  const auto derivatives = [](const std::vector<u32>& ucode,
-                              rex::test::SPIRVTranslateOptions options) {
-    std::array<size_t, 4> counts;
-    for (u32 i = 0; i < 2; ++i) {
-      options.resolution_scale_param_gen_texel_fraction = i != 0;
-      const std::vector<u32> words = rex::test::TranslateSPIRV(ucode, options);
-      counts[size_t{i} * 2] = CountOps(words, spv::OpDPdxCoarse);
-      counts[size_t{i} * 2 + 1] = CountOps(words, spv::OpDPdyCoarse);
-    }
-    return counts;
-  };
-  // tfetch2D r3, r1, tf0 at the unrounded position, whether X and Y step by one host texel per
-  // host pixel.
-  const std::vector<u32> ucode = corpus::AssembleExecs({
-      corpus::TextureFetch2D(3, 1, 0),
-      corpus::Export(kColor0, 3),
-  });
-  const std::array<size_t, 4> at_position = derivatives(ucode, ParamGenOptions(2));
-  CHECK(at_position[2] == at_position[0] + 2);
-  CHECK(at_position[3] == at_position[1] + 2);
-  // Not at an interpolant, the guest pixel position, or without resolution scale.
-  const std::array<size_t, 4> at_interpolant =
-      derivatives(BuildRoundedPositionFetchUcode(0), ParamGenOptions(2));
-  CHECK(at_interpolant[2] == at_interpolant[0]);
-  CHECK(at_interpolant[3] == at_interpolant[1]);
-  rex::test::SPIRVTranslateOptions guest_pixel = ParamGenOptions(2);
-  guest_pixel.resolution_scale_param_gen_guest_pixel = true;
-  const std::array<size_t, 4> at_guest_pixel =
-      derivatives(BuildRoundedPositionFetchUcode(1), guest_pixel);
-  CHECK(at_guest_pixel[2] == at_guest_pixel[0]);
-  CHECK(at_guest_pixel[3] == at_guest_pixel[1]);
-  const std::array<size_t, 4> unscaled = derivatives(ucode, ParamGenOptions(1));
-  CHECK(unscaled[2] == unscaled[0]);
-  CHECK(unscaled[3] == unscaled[1]);
-}
-
-namespace {
-
-/** The literal components of every OpVectorShuffle of two float4 vectors. */
-std::vector<std::array<u32, 4>> Float4Shuffles(const std::vector<u32>& words) {
-  std::vector<std::array<u32, 4>> shuffles;
-  for (size_t i = 5; i < words.size() && (words[i] >> 16); i += words[i] >> 16) {
-    if (static_cast<spv::Op>(words[i] & 0xFFFF) == spv::OpVectorShuffle && (words[i] >> 16) == 9) {
-      shuffles.push_back({words[i + 5], words[i + 6], words[i + 7], words[i + 8]});
-    }
-  }
-  return shuffles;
-}
-
-/** mul r2.x, r0.y, c0 then a vertex fetch indexed by r2.x, with r0 and r1 interpolated. */
-std::vector<u32> BuildInterpolatedVertexFetchUcode() {
-  corpus::Instruction mul =
-      corpus::Alu(Vector::kMul, 2, false, 0b0001, {0, true}, {0, false}, {0, true});
-  // X of source 1 from its Y.
-  mul.words[1] |= u32{1} << 16;
-  return corpus::AssembleExecs({
-      mul,
-      corpus::VertexFetchPosition(3, 2),
-      corpus::Alu(Vector::kAdd, 3, false, 0b1111, {3, true}, {1, true}, {0, true}),
-      corpus::Export(kColor0, 3),
-  });
-}
-
-}  // namespace
-
-REX_TEST_CASE(
-    "resolution_scale_vertex_fetch_guest_center takes interpolants reaching a vertex "
-    "fetch address at the guest pixel center",
-    "[gpu]") {
-  rex::test::SPIRVTranslateOptions options;
-  options.draw_resolution_scale = 2;
-  options.edit_modification = [](rex::gpu::SPIRVShaderTranslator::Modification& modification) {
-    modification.pixel.interpolator_mask = 0b11;
-  };
-  const std::vector<u32> off =
-      rex::test::TranslateSPIRV(BuildInterpolatedVertexFetchUcode(), options);
-  CHECK(CountOps(off, spv::OpDPdx) == 0);
-  options.resolution_scale_vertex_fetch_guest_center = true;
-  const std::vector<u32> on =
-      rex::test::TranslateSPIRV(BuildInterpolatedVertexFetchUcode(), options);
-  // Only r0, with Y from the guest pixel center.
-  CHECK(CountOps(on, spv::OpDPdx) == 1);
-  CHECK(CountOps(on, spv::OpDPdy) == 1);
-  size_t guest_center_shuffles = 0;
-  for (const std::array<u32, 4>& shuffle : Float4Shuffles(on)) {
-    guest_center_shuffles += shuffle == std::array<u32, 4>{0, 5, 2, 3};
-  }
-  CHECK(guest_center_shuffles == 1);
-  // Without resolution scale.
-  options.draw_resolution_scale = 1;
-  CHECK(CountOps(rex::test::TranslateSPIRV(BuildInterpolatedVertexFetchUcode(), options),
-                 spv::OpDPdx) == 0);
-}
-
-namespace {
-
 /** The OpAccessChain results into the system constants at the member, with any element indices. */
 std::set<u32> SystemConstantElementAccesses(const std::vector<u32>& words,
                                             const std::string& name) {
@@ -2984,39 +2732,6 @@ REX_TEST_CASE("getWeights of resolution scaled textures is between host texels w
                      })
             .empty());
 }
-
-REX_TEST_CASE("resolution_scale_param_gen_texel_fraction keeps guest texels without scaled offsets",
-              "[gpu][texture][resolution_scale]") {
-  const std::vector<u32> ucode = corpus::AssembleExecs({
-      corpus::TextureFetch2D(3, 1, 0),
-      corpus::Export(kColor0, 3),
-  });
-  rex::test::SPIRVTranslateOptions options = ParamGenOptions(2);
-  options.scaled_texture_offsets = false;
-  const std::vector<u32> plain = rex::test::TranslateSPIRV(ucode, options);
-  options.resolution_scale_param_gen_texel_fraction = true;
-  const std::vector<u32> words = rex::test::TranslateSPIRV(ucode, options);
-  CHECK(CountOps(words, spv::OpDPdxCoarse) == CountOps(plain, spv::OpDPdxCoarse));
-  CHECK(CountOps(words, spv::OpDPdyCoarse) == CountOps(plain, spv::OpDPdyCoarse));
-}
-
-namespace {
-
-/** Counts the module's member decorations of the given kind. */
-u32 CountMemberDecorations(const std::vector<u32>& words, spv::Decoration decoration) {
-  u32 count = 0;
-  for (size_t i = 5; i < words.size();) {
-    const u32 word_count = words[i] >> 16;
-    if (!word_count) {
-      break;
-    }
-    count += (words[i] & 0xFFFFu) == spv::OpMemberDecorate && words[i + 3] == decoration;
-    i += word_count;
-  }
-  return count;
-}
-
-}  // namespace
 
 REX_TEST_CASE("A SPIR-V memexport shader translates without store support",
               "[gpu][shader][memexport]") {

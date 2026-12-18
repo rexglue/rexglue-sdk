@@ -124,22 +124,6 @@ class XenosSettings : public SettingOwner {
               "results rounded to 16 fractional bits, unsigned-biased components decoded as "
               "signed offset binary, and point sampled integer results rounded. Vulkan only",
               kRequiresRestart);
-  REX_SETTING(bool, resolution_scale_param_gen_guest_pixel, false,
-              "With draw resolution scaling, give pixel shaders that round the X or Y of the "
-              "PsParamGen position the guest pixel's position instead of the host pixel's, and "
-              "restore the host pixel's place within the guest texel for fetches at that position "
-              "from scaled resolves the size of the scissor. Vulkan only",
-              kRequiresRestart);
-  REX_SETTING(bool, resolution_scale_param_gen_texel_fraction, false,
-              "With draw resolution scaling, keep a fraction of a guest texel added to the "
-              "PsParamGen position within the host texel in fetches mapping the host pixels to the "
-              "host texels one to one, instead of scaling it to host texels. Vulkan only",
-              kRequiresRestart);
-  REX_SETTING(bool, resolution_scale_vertex_fetch_guest_center, false,
-              "With draw resolution scaling, take pixel shader interpolants that may reach a "
-              "vertex fetch address at the guest pixel center instead of the host pixel. Vulkan "
-              "only",
-              kRequiresRestart);
               kRequiresRestart);
   REX_SETTING(bool, texture_register_gradient_aniso, false,
               "Filter 2D texture fetches with register gradients with the console's anisotropic "

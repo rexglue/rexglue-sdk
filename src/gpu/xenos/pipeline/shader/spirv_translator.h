@@ -287,12 +287,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     f32 point_screen_diameter_to_ndc_radius[2];
     /** 1 bit per texture fetch constant that references a draw resolution scaled texture. */
     u32 textures_resolution_scaled;
-    /**
-     * 1 bit per texture fetch constant that references a 2D draw resolution scaled resolve texture
-     * the guest size of the scissor, for fetches at the guest pixel restoring the host pixel's
-     * place.
-     */
-    u32 textures_scissor_sized;
 
     /**
      * Post swizzle TextureSign per byte for each needed component of the 32 used texture
@@ -470,44 +464,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   void SetRegisterGradientAniso(bool enabled) { register_gradient_aniso_ = enabled; }
   bool IsRegisterGradientAniso() const { return register_gradient_aniso_; }
-
-  /**
-   * Gives pixel shaders whose PsParamGen position X or Y may reach a rounding-sensitive use the
-   * guest pixel's position at resolution scale, and 2D fetches at coordinates only from that
-   * position the host pixel's place within the guest texel when the texture is in
-   * SystemConstants::textures_scissor_sized. Off, only memory exporting shaders get the guest
-   * pixel's position.
-   */
-  void SetResolutionScaleParamGenGuestPixel(bool enabled) {
-    resolution_scale_param_gen_guest_pixel_ = enabled;
-  }
-  bool IsResolutionScaleParamGenGuestPixel() const {
-    return resolution_scale_param_gen_guest_pixel_;
-  }
-
-  /**
-   * Keeps a fraction of a guest texel added to the PsParamGen position at the host pixel within the
-   * host texel, for 2D fetches at coordinates only from the position that step by one host texel
-   * per host pixel at resolution scale.
-   */
-  void SetResolutionScaleParamGenTexelFraction(bool enabled) {
-    resolution_scale_param_gen_texel_fraction_ = enabled;
-  }
-  bool IsResolutionScaleParamGenTexelFraction() const {
-    return resolution_scale_param_gen_texel_fraction_;
-  }
-
-  /**
-   * Takes the pixel shader interpolant components that may reach a vertex fetch address at the
-   * guest pixel center through their derivatives at resolution scale, rather than at the host
-   * pixel.
-   */
-  void SetResolutionScaleVertexFetchGuestCenter(bool enabled) {
-    resolution_scale_vertex_fetch_guest_center_ = enabled;
-  }
-  bool IsResolutionScaleVertexFetchGuestCenter() const {
-    return resolution_scale_vertex_fetch_guest_center_;
-  }
 
   /**
    * Converts fixed-point texture fetches to the console's values with the conversion
@@ -783,18 +739,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * PsParamGen need not be written.
    */
   u32 GetPSParamGenInterpolator() const;
-  /**
-   * Whether the PsParamGen position is the guest pixel's, rather than keeping the host pixel's
-   * place within the guest pixel.
-   */
-  bool IsPSParamGenPositionGuestPixel() const;
-  /**
-   * Returns the axes, bit 0 for X and bit 1 for Y, of the coordinates of a 2D texture fetch that
-   * may be calculated only from the PsParamGen position, on axes with resolution scale.
-   */
-  u32 GetParamGenTextureFetchAxes(const ParsedTextureFetchInstruction& instr) const;
-  /** Whether interpolants that may reach a vertex fetch address are taken at the guest center. */
-  bool IsGuestPixelCenterVertexFetchNeeded() const;
 
   /** Starts a new block when the last instruction, such as OpBranch, terminated the current one. */
   void StartNewBlockIfTerminated();
@@ -1398,7 +1342,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantPointConstantDiameter,
     kSystemConstantPointScreenDiameterToNDCRadius,
     kSystemConstantTexturesResolutionScaled,
-    kSystemConstantTexturesScissorSized,
     kSystemConstantTextureSwizzledSigns,
     kSystemConstantTextureSwizzles,
     kSystemConstantAlphaTestReference,
@@ -1511,12 +1454,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_registers_;
   /** Set by SetRegisterGradientAniso. */
   bool register_gradient_aniso_ = false;
-  /** Set by SetResolutionScaleParamGenGuestPixel. */
-  bool resolution_scale_param_gen_guest_pixel_ = false;
-  /** Set by SetResolutionScaleParamGenTexelFraction. */
-  bool resolution_scale_param_gen_texel_fraction_ = false;
-  /** Set by SetResolutionScaleVertexFetchGuestCenter. */
-  bool resolution_scale_vertex_fetch_guest_center_ = false;
   /** Set by SetScaledTextureOffsets. */
   bool scaled_texture_offsets_ = true;
   /** Set by SetTextureFixedGuestValues. */

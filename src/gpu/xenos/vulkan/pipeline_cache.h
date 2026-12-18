@@ -87,10 +87,6 @@ class VulkanPipelineCache {
   VulkanShader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
   // Analyze shader microcode on the translator thread.
   void AnalyzeShaderUCode(Shader& shader);
-  /** Whether translated shaders may take the guest pixel's position when they round it. */
-  bool IsResolutionScaleParamGenGuestPixel() const {
-    return resolution_scale_param_gen_guest_pixel_;
-  }
 
   // The shader must have microcode analyzed.
   SPIRVShaderTranslator::Modification GetCurrentVertexShaderModification(
@@ -374,9 +370,6 @@ class VulkanPipelineCache {
   VulkanRenderTargetCache& render_target_cache_;
   VkShaderStageFlags guest_shader_vertex_stages_;
   bool register_gradient_aniso_;
-  bool resolution_scale_param_gen_guest_pixel_;
-  bool resolution_scale_param_gen_texel_fraction_;
-  bool resolution_scale_vertex_fetch_guest_center_;
   bool texture_fixed_guest_values_;
   bool scaled_texture_offsets_;
 
