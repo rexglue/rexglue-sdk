@@ -106,10 +106,6 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, direct_host_resolve, true,
               "Resolve from host render targets to shared memory when possible");
   REX_SETTING(bool, texture_3d_to_2d, true, "Sample 3D textures as 2D textures");
-  REX_SETTING(bool, scalar_b_from_z_with_3src_vector, false,
-              "Read the second component of a two component scalar operation from the Z swizzle "
-              "instead of X when the co-issued vector operation reads three sources",
-              kRequiresRestart);
 
  protected:
   XenosSettings() : SettingOwner("gpu.xenos") {}
