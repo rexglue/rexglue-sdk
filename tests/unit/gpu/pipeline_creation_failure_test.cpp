@@ -59,7 +59,7 @@ bool Draw(FakePipeline& pipeline, Succeeds&& succeeds) {
 
 }  // namespace
 
-REX_TEST_CASE("A pipeline that did not fail needs no failure action", "[gpu][pipeline][failure]") {
+REX_TEST_CASE("A pipeline that did not fail needs no failure action", "[gpu]") {
   PipelineCreationFailure failure;
   CHECK_FALSE(failure.IsFailed());
   CHECK(failure.Resolve(false, false) == FailedPipelineAction::kNone);
@@ -71,7 +71,7 @@ REX_TEST_CASE("A pipeline that did not fail needs no failure action", "[gpu][pip
   CHECK(failure.IsFromStorage());
 }
 
-REX_TEST_CASE("A failed pipeline a draw asked for stays failed", "[gpu][pipeline][failure]") {
+REX_TEST_CASE("A failed pipeline a draw asked for stays failed", "[gpu]") {
   PipelineCreationFailure failure;
   failure.MarkFailed();
   CHECK(failure.IsFailed());
@@ -84,8 +84,7 @@ REX_TEST_CASE("A failed pipeline a draw asked for stays failed", "[gpu][pipeline
   CHECK(failure.IsFailed());
 }
 
-REX_TEST_CASE("A failed stored pipeline is rebuilt once and then fails for good",
-              "[gpu][pipeline][failure]") {
+REX_TEST_CASE("A failed stored pipeline is rebuilt once and then fails for good", "[gpu]") {
   PipelineCreationFailure failure;
   failure.MarkFromStorage();
   failure.MarkFailed();
@@ -99,7 +98,7 @@ REX_TEST_CASE("A failed stored pipeline is rebuilt once and then fails for good"
   CHECK(failure.Resolve(false, false) == FailedPipelineAction::kFail);
 }
 
-REX_TEST_CASE("A pipeline failure copies with the pipeline", "[gpu][pipeline][failure]") {
+REX_TEST_CASE("A pipeline failure copies with the pipeline", "[gpu]") {
   PipelineCreationFailure stored_failed;
   stored_failed.MarkFromStorage();
   stored_failed.MarkFailed();
@@ -113,8 +112,7 @@ REX_TEST_CASE("A pipeline failure copies with the pipeline", "[gpu][pipeline][fa
   CHECK(stored_failed.Resolve(false, false) == FailedPipelineAction::kRebuild);
 }
 
-REX_TEST_CASE("Draws of a failing pipeline create it once, or twice when it is stored",
-              "[gpu][pipeline][failure]") {
+REX_TEST_CASE("Draws of a failing pipeline create it once, or twice when it is stored", "[gpu]") {
   auto never = [](int) { return false; };
   SECTION("a pipeline a draw asked for") {
     FakePipeline pipeline;

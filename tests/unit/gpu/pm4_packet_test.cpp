@@ -64,7 +64,7 @@ bool RunRing(rex::gpu::null::NullXenosGraphicsDriver& driver,
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "WAIT_IB_PFD_COMPLETE is skipped without dropping the ring",
-                     "[gpu][pm4]") {
+                     "[gpu]") {
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
   rex::test::FakeDriverContext context;
