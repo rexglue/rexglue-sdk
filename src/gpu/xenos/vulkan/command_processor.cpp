@@ -4525,6 +4525,11 @@ bool VulkanCommandProcessor::InitializeOcclusionQueryResources() {
     return false;
   }
 
+  if (!vulkan_device->GetProperties().occlusionQueryPrecise) {
+    REXGPU_WARN(
+        "VulkanCommandProcessor: occlusionQueryPrecise is not supported, occlusion sample counts "
+        "may be inexact");
+  }
   occlusion_query_resources_available_ = true;
   return true;
 }
@@ -4627,13 +4632,18 @@ void VulkanCommandProcessor::CollectGPUTimestamps(u64 first_submission, u64 last
 
 void VulkanCommandProcessor::DisableHostOcclusionQueries() {
   if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {
+    u32 host_index = active_occlusion_query_.host_index;
+    // Clear before EndSubmission so its safety net does not issue a second EndQuery.
+    active_occlusion_query_ = {};
     if (BeginSubmission(true)) {
-      deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_,
-                                             active_occlusion_query_.host_index);
+      // The query began outside a render pass, so it must end outside one.
+      EndRenderPass();
+      deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_, host_index);
       EndSubmission(false);
     }
+  } else {
+    active_occlusion_query_ = {};
   }
-  active_occlusion_query_ = {};
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
 }
@@ -4662,7 +4672,10 @@ bool VulkanCommandProcessor::BeginGuestOcclusionQuery(u32 sample_count_address) 
 
   DeferredCommandBuffer& command_buffer = GetDeferredCommandBuffer();
   command_buffer.CmdVkResetQueryPool(occlusion_query_pool_, host_index, 1);
-  command_buffer.CmdVkBeginQuery(occlusion_query_pool_, host_index, 0);
+  // Guests read exact sample counts, which only the precise bit guarantees.
+  command_buffer.CmdVkBeginQuery(
+      occlusion_query_pool_, host_index,
+      GetVulkanDevice()->GetProperties().occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
   active_occlusion_query_.sample_count_address = sample_count_address;
   active_occlusion_query_.host_index = host_index;
   active_occlusion_query_.valid = true;
@@ -4690,6 +4703,9 @@ bool VulkanCommandProcessor::EndGuestOcclusionQuery(u32 sample_count_address) {
   command_buffer.CmdVkCopyQueryPoolResults(
       occlusion_query_pool_, host_index, 1, occlusion_query_readback_buffer_,
       sizeof(u64) * host_index, sizeof(u64), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+  PushBufferMemoryBarrier(occlusion_query_readback_buffer_, sizeof(u64) * host_index, sizeof(u64),
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                          VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
 
   if (!EndSubmission(false)) {
     return false;
@@ -4741,6 +4757,7 @@ void VulkanCommandProcessor::WriteGuestOcclusionResult(u32 sample_count_address,
   }
   u32 clamped = samples > static_cast<u64>(UINT32_MAX) ? UINT32_MAX : static_cast<u32>(samples);
   WriteSampleCounts(*sample_counts, clamped);
+  REX_PERF_INC("zpd_host_results");
 }
 
 void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submission) {
@@ -5122,13 +5139,14 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
   if (submission_open_) {
     REX_ASSERT(!scratch_buffer_used_);
 
+    EndRenderPass();
+
+    // The query began outside a render pass, so it must end outside one.
     if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {
       deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_,
                                              active_occlusion_query_.host_index);
       active_occlusion_query_ = {};
     }
-
-    EndRenderPass();
 
     pipeline_cache_->EndSubmission();
 

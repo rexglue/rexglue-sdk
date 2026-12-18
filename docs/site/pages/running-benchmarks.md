@@ -182,6 +182,10 @@ A counter counts what happened in one frame, unless the table marks it as a gaug
 | `pm4_read_ptr_writebacks` | GPU, both drivers | Stores of the ring buffer read pointer to the title's write-back address, including the store when the title enables write-back |
 | `pm4_burst_dwords` | GPU, both drivers | Dwords the command processor read from the primary ring buffer, not counting indirect buffers |
 | `host_viewport_recomputed` | GPU, both drivers | Draws that computed the host viewport instead of reusing the one of an earlier draw |
+| `zpd_events` | GPU, both drivers | Z pass done events (`PM4_EVENT_WRITE_ZPD`), which begin or end an occlusion query |
+| `zpd_host_results` | GPU, both drivers | Occlusion query results the host GPU counted and wrote to the guest, instead of the fake sample count |
+| `viz_query_events` | GPU, both drivers | Visibility query begin and end packets (`PM4_VIZ_QUERY`) |
+| `extent_events` | GPU, both drivers | Screen extent events (`PM4_EVENT_WRITE_EXT`) |
 | `xma_frames_decoded` | kernel | XMA audio decode passes that did work |
 | `functions_dispatched` | kernel | Guest functions the host called |
 | `interrupt_dispatches` | kernel | Guest interrupt callbacks run |

@@ -37,6 +37,7 @@
 #include <rex/platform/thread.h>
 #include <rex/utility.h>
 #include <rex/platform/sync.h>
+#include "gpu/xenos/screen_extent.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/xenos_export.h"
 

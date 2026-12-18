@@ -4812,6 +4812,7 @@ void D3D12CommandProcessor::WriteGuestOcclusionResult(xenos::DepthSampleCounts* 
   }
   u32 clamped = samples > static_cast<u64>(UINT32_MAX) ? UINT32_MAX : static_cast<u32>(samples);
   WriteSampleCounts(*sample_counts, clamped);
+  REX_PERF_INC("zpd_host_results");
 }
 
 void D3D12CommandProcessor::WriteGammaRampSRV(bool is_pwl,
