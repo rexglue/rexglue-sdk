@@ -2139,7 +2139,8 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
 }
 
 void D3D12CommandProcessor::OnPrimaryBufferEnd() {
-  if (GetD3D12Settings().submit_on_primary_buffer_end.Get() && submission_open_) {
+  if (GetD3D12Settings().submit_on_primary_buffer_end.Get() && submission_open_ &&
+      CanEndSubmissionImmediately()) {
     EndSubmission(false);
   }
 }
@@ -2274,11 +2275,7 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
           bound_depth_and_color_render_target_formats, &pipeline_handle, &root_signature)) {
     return false;
   }
-  // Without async compilation or during the storage warm-up, a draw waits for a pipeline still
-  // being created instead of skipping.
-  if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr &&
-      (pipeline_cache_->MayDrawSkipPendingPipeline() ||
-       pipeline_cache_->AwaitD3D12PipelineByHandle(pipeline_handle) == nullptr)) {
+  if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
     return true;
   }
   // The async placeholder root signature may have been replaced since ConfigurePipeline read it.
@@ -3335,6 +3332,11 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
   }
 
   return true;
+}
+
+bool D3D12CommandProcessor::CanEndSubmissionImmediately() const {
+  return !submission_open_ || GetXenosSettings().async_shader_compilation.Get() ||
+         !pipeline_cache_->IsCreatingPipelines();
 }
 
 void D3D12CommandProcessor::ClearCommandAllocatorCache() {

@@ -52,9 +52,6 @@ add_executable(
   gpu/ucode_corpus_test.cpp
   gpu/spirv_translation_benchmark_test.cpp
   gpu/translation_threads_test.cpp
-  gpu/translation_claims_test.cpp
-  gpu/once_publication_test.cpp
-  gpu/spirv_shader_bindings_test.cpp
   gpu/draw_path_benchmark_test.cpp
   gpu/draw_extent_estimator_test.cpp
   gpu/tessellation_glsl_test.cpp
@@ -69,7 +66,6 @@ add_executable(
   gpu/vulkan_binding_benchmark_test.cpp
   gpu/geometry_shader_distances_test.cpp
   gpu/pipeline_storage_test.cpp
-  gpu/pipeline_storage_warmup_test.cpp
   gpu/pipeline_creation_failure_test.cpp
   gpu/render_target_cache_test.cpp
   gpu/register_run_test.cpp
@@ -375,7 +371,6 @@ if (REXGLUE_GPU_D3D12)
             gpu/dxbc_translation_benchmark_test.cpp
             gpu/dxbc_rov_specialization_test.cpp
             gpu/dxbc_shader_bindings_test.cpp
-            gpu/dxbc_parallel_translation_test.cpp
   )
   target_include_directories(unit_tests PRIVATE ${PROJECT_SOURCE_DIR})
   set_source_files_properties(

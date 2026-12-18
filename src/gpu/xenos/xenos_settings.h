@@ -93,11 +93,6 @@ class XenosSettings : public SettingOwner {
       bool, async_shader_compilation, true,
       "Compile shaders and create pipelines asynchronously in background threads. This reduces "
       "stutter but may cause brief visual artifacts while pipelines are being prepared");
-  REX_SETTING(bool, pipeline_storage_background_warmup, false,
-              "Create the pipelines loaded from the shader storage on background threads while the "
-              "title starts, instead of before the first draw. Draws wait for a stored pipeline "
-              "still being created, and no draw is skipped while the warm-up runs",
-              kRequiresRestart);
   REX_SETTING(bool, native_2x_msaa, true, "Enable native 2x MSAA");
   REX_SETTING(bool, depth_float24_round, false, "Round float24 depth values");
   REX_SETTING(bool, depth_float24_convert_in_pixel_shader, false,
