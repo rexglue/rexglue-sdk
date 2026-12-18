@@ -706,6 +706,11 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
 
   bool IsUcodeAnalyzed() const { return is_ucode_analyzed_; }
   /**
+   * Whether every exec is inside the ucode. Other shaders, such as ones that a title wrote over,
+   * are analyzed as empty and don't translate.
+   */
+  bool IsUcodeValid() const { return is_ucode_valid_; }
+  /**
    * Analyzes the microcode and gathers the information below. Formats the ucode disassembly only
    * when dump_path is set or the gpu log category is enabled at kDev.
    *
@@ -757,6 +762,8 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   bool HasUnknownMemExportMultiplier() const { return memexport_multiplier_unknown_; }
 
   const std::set<u32>& GetLabelAddresses() const { return label_addresses_; }
+  /** Whether the control flow has a call or a return. */
+  bool UsesSubroutines() const { return uses_subroutines_; }
 
   /** Returns the exclusive upper bound of the indexes of paired control flow instructions. */
   u32 GetCFPairIndexBound() const { return cf_pair_index_bound_; }
@@ -861,12 +868,14 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   u64 ucode_data_hash_;
 
   bool is_ucode_analyzed_ = false;
+  bool is_ucode_valid_ = true;
 
   std::string ucode_disassembly_;
   std::vector<VertexBinding> vertex_bindings_;
   std::vector<TextureBinding> texture_bindings_;
   ConstantRegisterMap constant_register_map_ = {};
   std::set<u32> label_addresses_;
+  bool uses_subroutines_ = false;
   u32 cf_pair_index_bound_ = 0;
   u32 register_static_address_bound_ = 0;
   u32 writes_interpolators_ = 0;
@@ -896,6 +905,7 @@ class REX_GPU_XENOS_API Shader : public rex::NonCopyable {
   u32 ucode_storage_index_ = UINT32_MAX;
 
  private:
+  bool AreExecsInUcode() const;
   void GatherExecInformation(const ParsedExecInstruction& instr,
                              xenos::ucode::VertexFetchInstruction& previous_vfetch_full,
                              u32& unique_texture_bindings, string::StringBuffer* ucode_disasm);

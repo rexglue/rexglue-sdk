@@ -109,6 +109,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
       /** Value of PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
       u32 point_ps_ucp_mode : 2;
       Shader::HostVertexShaderType host_vertex_shader_type : Shader::kHostVertexShaderTypeBitCount;
+      /** Writes a vertex serial number to r2.x, draw_state::IsVertexGenIndexWritten. */
+      u32 gen_index_vtx : 1;
+      /**
+       * Divides the position and the clip and cull distances by |W|,
+       * draw_state::IsPerspectiveCorrectionDisabled.
+       */
+      u32 persp_corr_dis : 1;
     } vertex;
     struct PixelShaderModification {
       u32 interpolator_mask : xenos::kMaxInterpolators;
@@ -134,6 +141,14 @@ class DXBCShaderTranslator : public ShaderTranslator {
       u32 rov_rt2_format : 4;
       /** With ROV, set when every render target the draw writes has no blending. */
       u32 rov_no_blend : 1;
+      /**
+       * Set by SetFlatInterpolators: interpolators_centroid has the interpolators of
+       * interpolator_mask that take the value of the first vertex, instead of the ones sampled at
+       * the centroid.
+       */
+      u32 interpolators_flat : 1;
+      /** With interpolators_flat, whether the others are sampled at the centroid. */
+      u32 interpolators_smooth_centroid : 1;
     } pixel;
     /**
      * Pixel modification without ROV. The fields after depth_stencil_mode reuse the ROV fields of
@@ -160,6 +175,9 @@ class DXBCShaderTranslator : public ShaderTranslator {
        * pre-multiply takes the source alpha * 32, undoing the 16-bit fixed divide by 32.
        */
       u32 premultiply_source_alpha_fixed16_scaled : xenos::kMaxColorRenderTargets;
+      u32 : 1;
+      u32 interpolators_flat : 1;
+      u32 interpolators_smooth_centroid : 1;
     } pixel_rtv;
 
     /** Render targets 0 to this count - 1 can have a ROV format fixed at translation. */
@@ -181,6 +199,35 @@ class DXBCShaderTranslator : public ShaderTranslator {
       REX_STATIC_ASSERT_SIZE(*this, sizeof(value));
     }
 
+    /** The interpolators of interpolator_mask sampled at the centroid. */
+    u32 GetCentroidInterpolators() const {
+      if (pixel.interpolators_flat) {
+        return pixel.interpolators_smooth_centroid
+                   ? pixel.interpolator_mask & ~u32{pixel.interpolators_centroid}
+                   : 0;
+      }
+      return pixel.interpolators_centroid & pixel.interpolator_mask;
+    }
+    /** The interpolators of interpolator_mask that take the value of the first vertex. */
+    u32 GetFlatInterpolators() const {
+      return pixel.interpolators_flat ? pixel.interpolators_centroid & pixel.interpolator_mask : 0;
+    }
+    /**
+     * To be set after the other interpolator fields. Where only a part of the other interpolators
+     * is sampled at the centroid, they all are at the center.
+     */
+    void SetFlatInterpolators(u32 interpolators) {
+      interpolators &= pixel.interpolator_mask;
+      if (!interpolators) {
+        return;
+      }
+      const u32 smooth = pixel.interpolator_mask & ~interpolators;
+      pixel.interpolators_smooth_centroid =
+          static_cast<u32>(smooth && (GetCentroidInterpolators() & smooth) == smooth);
+      pixel.interpolators_centroid =
+          (pixel.interpolators_centroid & ~u32{pixel.interpolator_mask}) | interpolators;
+      pixel.interpolators_flat = 1;
+    }
     /** With ROV, the guest sample count the pixel shader is for, nullopt for the run-time one. */
     std::optional<xenos::MSAASamples> GetROVMSAASamples() const {
       const u32 mode = static_cast<u32>(pixel.depth_stencil_mode);
@@ -697,6 +744,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void ProcessExecInstructionEnd(const ParsedExecInstruction& instr) override;
   void ProcessLoopStartInstruction(const ParsedLoopStartInstruction& instr) override;
   void ProcessLoopEndInstruction(const ParsedLoopEndInstruction& instr) override;
+  void ProcessCallInstruction(const ParsedCallInstruction& instr) override;
+  void ProcessReturnInstruction(const ParsedReturnInstruction& instr) override;
   void ProcessJumpInstruction(const ParsedJumpInstruction& instr) override;
   void ProcessAllocInstruction(const ParsedAllocInstruction& instr, u8 export_em) override;
 
@@ -771,6 +820,20 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   bool IsSwitchControlFlowUsed() const;
 
+  /** Reports whether a texture fetch takes its LOD from implicit or register gradients. */
+  bool TextureFetchUsesComputedLOD(const ParsedTextureFetchInstruction& instr) const {
+    return instr.attributes.use_computed_lod &&
+           (IsPixelShader() || instr.attributes.use_register_gradients);
+  }
+  /**
+   * Writes the explicit LOD, or the bias of a computed one: the LOD bias of the fetch constant, the
+   * register LOD and the LOD bias of the instruction.
+   *
+   * @param lod_dest One component of a temporary register.
+   * @param lod_src The same component.
+   */
+  void TextureFetchLOD(const ParsedTextureFetchInstruction& instr, const dxbc::Dest& lod_dest,
+                       const dxbc::Src& lod_src);
   /**
    * Allocates consecutive internal r# registers.
    *
@@ -1291,6 +1354,11 @@ class DXBCShaderTranslator : public ShaderTranslator {
   u32 system_temp_al_;
   /** Loop counter stack with the active loop in .x, holding the remaining iteration count. */
   u32 system_temp_loop_count_;
+  /**
+   * Return addresses of the calls in progress, the innermost in X, 0 for a free entry. Allocated
+   * only if the shader has calls or returns.
+   */
+  u32 system_temp_return_addresses_ = UINT32_MAX;
   u32 system_temp_grad_h_lod_;
   /**
    * The .w component holds `base + index * stride` in bytes from the last vfetch_full for

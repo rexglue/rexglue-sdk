@@ -379,6 +379,15 @@ void DXBCShaderTranslator::StartVertexShaderLoadVertexIndex() {
     a_.OpBreak();
     a_.OpEndSwitch();
 
+    if (GetDXBCShaderModification().vertex.gen_index_vtx && GetRegisterCount() > 2) {
+      // The index before the base offset.
+      a_.OpAnd(swap_temp_dest, index_src, dxbc::Src::LU(xenos::kVertexIndexMask));
+      a_.OpUToF(swap_temp_dest, swap_temp_src);
+      a_.OpMov(
+          uses_register_dynamic_addressing ? dxbc::Dest::X(0, 2, 0b0001) : dxbc::Dest::R(2, 0b0001),
+          swap_temp_src);
+    }
+
     if (!uses_register_dynamic_addressing) {
       a_.OpMov(swap_temp_dest, dxbc::Src::LF(0.0f));
     }
@@ -411,6 +420,34 @@ void DXBCShaderTranslator::StartVertexOrDomainShader() {
   switch (host_vertex_shader_type) {
     case Shader::HostVertexShaderType::kVertex:
       StartVertexShaderLoadVertexIndex();
+      break;
+
+    case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+      if (GetRegisterCount() >= 1) {
+        dxbc::Dest r0_dest(uses_register_dynamic_addressing ? dxbc::Dest::X(0, 0)
+                                                            : dxbc::Dest::R(0));
+        in_domain_location_used_ |= 0b0001;
+        a_.OpMov(r0_dest.Mask(0b0001), dxbc::Src::VDomain(dxbc::Src::kXXXX));
+        in_control_point_index_used_ = true;
+        for (u32 i = 0; i < 2; ++i) {
+          a_.OpMov(r0_dest.Mask(0b0010 << i),
+                   dxbc::Src::VICP(i, kInRegisterDSControlPointIndex, dxbc::Src::kXXXX));
+        }
+      }
+      break;
+
+    case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+      if (GetRegisterCount() >= 1) {
+        dxbc::Dest r0_dest(uses_register_dynamic_addressing ? dxbc::Dest::X(0, 0)
+                                                            : dxbc::Dest::R(0));
+        in_domain_location_used_ |= 0b0001;
+        a_.OpMov(r0_dest.Mask(0b0001), dxbc::Src::VDomain(dxbc::Src::kXXXX));
+        // r0.y holds the patch vertex order, 0.0 is identity.
+        a_.OpMov(r0_dest.Mask(0b0010), dxbc::Src::LF(0.0f));
+        in_control_point_index_used_ = true;
+        a_.OpMov(r0_dest.Mask(0b0100),
+                 dxbc::Src::VICP(0, kInRegisterDSControlPointIndex, dxbc::Src::kXXXX));
+      }
       break;
 
     case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
@@ -725,6 +762,10 @@ void DXBCShaderTranslator::StartTranslation() {
     system_temp_grad_h_lod_ = PushSystemTemp(0b1111);
     system_temp_grad_v_vfetch_address_ = PushSystemTemp(0b1111);
   }
+  system_temp_return_addresses_ = UINT32_MAX;
+  if (!is_depth_only_pixel_shader_ && GetCurrentShader().UsesSubroutines()) {
+    system_temp_return_addresses_ = PushSystemTemp(0b1111);
+  }
   system_temp_relative_index_ = UINT32_MAX;
   if (!is_depth_only_pixel_shader_ &&
       (GetCurrentShader().HasRegisterDynamicAddressing() ||
@@ -778,6 +819,21 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
   a_.OpEndIf();
 
   Modification shader_modification = GetDXBCShaderModification();
+
+  // Distances divided with the position are kept in temporaries until its W is known.
+  const u32 clip_cull_distance_count = shader_modification.GetVertexClipDistanceCount() +
+                                       shader_modification.GetVertexCullDistanceCount();
+  const u32 divided_distance_temp_count =
+      shader_modification.vertex.persp_corr_dis ? (clip_cull_distance_count + 3) >> 2 : 0;
+  const u32 divided_distance_temp =
+      divided_distance_temp_count ? PushSystemTemp(0, divided_distance_temp_count) : UINT32_MAX;
+  const auto distance_dest = [&](u32 component) {
+    const u32 mask = UINT32_C(1) << (component & 3);
+    return divided_distance_temp_count
+               ? dxbc::Dest::R(divided_distance_temp + (component >> 2), mask)
+               : dxbc::Dest::O(out_reg_vs_clip_cull_distances_ + (component >> 2), mask);
+  };
+
   u32 clip_distance_next_component = 0;
   u32 cull_distance_next_component = shader_modification.GetVertexClipDistanceCount();
 
@@ -785,9 +841,7 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
                                                        ? cull_distance_next_component
                                                        : clip_distance_next_component;
   for (u32 i = 0; i < shader_modification.vertex.user_clip_plane_count; ++i) {
-    a_.OpDP4(dxbc::Dest::O(
-                 out_reg_vs_clip_cull_distances_ + (ucp_clip_cull_distance_next_component_ref >> 2),
-                 UINT32_C(1) << (ucp_clip_cull_distance_next_component_ref & 3)),
+    a_.OpDP4(distance_dest(ucp_clip_cull_distance_next_component_ref),
              dxbc::Src::R(system_temp_position_),
              LoadSystemConstant(SystemConstants::Index::kUserClipPlanes,
                                 offsetof(SystemConstants, user_clip_planes) + sizeof(f32) * 4 * i,
@@ -814,9 +868,7 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
              dxbc::Src::LU(UINT32_C(0x7FFFFFFF)));
   }
   if (shader_modification.vertex.vertex_kill_and) {
-    dxbc::Dest vertex_kill_dest(
-        dxbc::Dest::O(out_reg_vs_clip_cull_distances_ + (cull_distance_next_component >> 2),
-                      UINT32_C(1) << (cull_distance_next_component & 3)));
+    dxbc::Dest vertex_kill_dest(distance_dest(cull_distance_next_component));
     if (shader_writes_vertex_kill) {
       a_.OpMovC(vertex_kill_dest, temp_x_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(0.0f));
     } else {
@@ -831,6 +883,35 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
     }
   }
 
+  // PA_SU_SC_MODE_CNTL::persp_corr_dis: the position and the distances divided by |W|, for
+  // interpolation in screen space with the clipping unchanged.
+  if (shader_modification.vertex.persp_corr_dis) {
+    const dxbc::Dest position_dest(dxbc::Dest::R(system_temp_position_));
+    const dxbc::Src position_src(dxbc::Src::R(system_temp_position_));
+    const dxbc::Src w_src(position_src.Select(3));
+    const dxbc::Src w_kept_src(dxbc::Src::R(temp, dxbc::Src::kYYYY));
+    // Zero, denormal, infinite and NaN W, as for a killed vertex, are kept.
+    a_.OpGE(dxbc::Dest::R(temp, 0b0001), w_src.Abs(),
+            dxbc::Src::LF(std::numeric_limits<f32>::min()));
+    a_.OpGE(dxbc::Dest::R(temp, 0b0010), dxbc::Src::LF(std::numeric_limits<f32>::max()),
+            w_src.Abs());
+    a_.OpAnd(dxbc::Dest::R(temp, 0b0010), temp_x_src, w_kept_src);
+    a_.OpIf(true, w_kept_src);
+    a_.OpDiv(position_dest.Mask(0b0111), position_src, w_src.Abs());
+    for (u32 i = 0; i < divided_distance_temp_count; ++i) {
+      a_.OpDiv(dxbc::Dest::R(divided_distance_temp + i), dxbc::Src::R(divided_distance_temp + i),
+               w_src.Abs());
+    }
+    a_.OpLT(temp_x_dest, w_src, dxbc::Src::LF(0.0f));
+    a_.OpMovC(position_dest.Mask(0b1000), temp_x_src, dxbc::Src::LF(-1.0f), dxbc::Src::LF(1.0f));
+    a_.OpEndIf();
+    for (u32 i = 0; i < divided_distance_temp_count; ++i) {
+      const u32 count = std::min(clip_cull_distance_count - 4 * i, UINT32_C(4));
+      a_.OpMov(dxbc::Dest::O(out_reg_vs_clip_cull_distances_ + i, (UINT32_C(1) << count) - 1),
+               dxbc::Src::R(divided_distance_temp + i));
+    }
+  }
+
   a_.OpMov(dxbc::Dest::O(out_reg_vs_position_), dxbc::Src::R(system_temp_position_));
 
   if (out_reg_vs_point_size_ != UINT32_MAX) {
@@ -838,6 +919,9 @@ void DXBCShaderTranslator::CompleteVertexOrDomainShader() {
              dxbc::Src::R(system_temp_point_size_edge_flag_kill_vertex_, dxbc::Src::kXXXX));
   }
 
+  if (divided_distance_temp_count) {
+    PopSystemTemp(divided_distance_temp_count);
+  }
   PopSystemTemp();
 }
 
@@ -854,6 +938,9 @@ void DXBCShaderTranslator::CompleteShaderCode() {
     a_.OpEndLoop();
 
     if (system_temp_relative_index_ != UINT32_MAX) {
+      PopSystemTemp();
+    }
+    if (system_temp_return_addresses_ != UINT32_MAX) {
       PopSystemTemp();
     }
     PopSystemTemp(6);
@@ -1566,6 +1653,56 @@ void DXBCShaderTranslator::ProcessLoopEndInstruction(const ParsedLoopEndInstruct
     PopSystemTemp();
     JumpToLabel(instr.loop_body_address);
   }
+  a_.OpEndIf();
+}
+
+void DXBCShaderTranslator::ProcessCallInstruction(const ParsedCallInstruction& instr) {
+  if (emit_source_map_) {
+    instruction_disassembly_buffer_.Reset();
+    instr.Disassemble(&instruction_disassembly_buffer_);
+  }
+
+  ParsedExecInstruction::Type type;
+  if (instr.type == ParsedCallInstruction::Type::kConditional) {
+    type = ParsedExecInstruction::Type::kConditional;
+  } else if (instr.type == ParsedCallInstruction::Type::kPredicated) {
+    type = ParsedExecInstruction::Type::kPredicated;
+  } else {
+    type = ParsedExecInstruction::Type::kUnconditional;
+  }
+  UpdateExecConditionalsAndEmitDisassembly(type, instr.bool_constant_index, instr.condition);
+
+  CloseInstructionPredication();
+
+  // The stack has 4 entries, and a call with none free is skipped. A return address is never 0.
+  REX_ASSERT(system_temp_return_addresses_ != UINT32_MAX);
+  a_.OpIf(false, dxbc::Src::R(system_temp_return_addresses_, dxbc::Src::kWWWW));
+  a_.OpMov(dxbc::Dest::R(system_temp_return_addresses_, 0b1110),
+           dxbc::Src::R(system_temp_return_addresses_, 0b10010000));
+  a_.OpMov(dxbc::Dest::R(system_temp_return_addresses_, 0b0001),
+           dxbc::Src::LU(instr.dword_index + 1));
+  JumpToLabel(instr.target_address);
+  a_.OpEndIf();
+}
+
+void DXBCShaderTranslator::ProcessReturnInstruction(const ParsedReturnInstruction& instr) {
+  if (emit_source_map_) {
+    instruction_disassembly_buffer_.Reset();
+    instr.Disassemble(&instruction_disassembly_buffer_);
+  }
+  UpdateExecConditionalsAndEmitDisassembly(ParsedExecInstruction::Type::kUnconditional, 0, false);
+
+  CloseInstructionPredication();
+
+  // A return outside a call is skipped.
+  REX_ASSERT(system_temp_return_addresses_ != UINT32_MAX);
+  a_.OpIf(true, dxbc::Src::R(system_temp_return_addresses_, dxbc::Src::kXXXX));
+  a_.OpMov(dxbc::Dest::R(system_temp_ps_pc_p0_a0_, 0b0010),
+           dxbc::Src::R(system_temp_return_addresses_, dxbc::Src::kXXXX));
+  a_.OpMov(dxbc::Dest::R(system_temp_return_addresses_, 0b0111),
+           dxbc::Src::R(system_temp_return_addresses_, 0b111001));
+  a_.OpMov(dxbc::Dest::R(system_temp_return_addresses_, 0b1000), dxbc::Src::LU(0));
+  a_.OpContinue();
   a_.OpEndIf();
 }
 
@@ -2379,6 +2516,11 @@ void DXBCShaderTranslator::WritePatchConstantSignature() {
   Shader::HostVertexShaderType host_vertex_shader_type =
       GetDXBCShaderModification().vertex.host_vertex_shader_type;
   switch (host_vertex_shader_type) {
+    case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+    case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+      tess_factor_edge_count = 2;
+      tess_factor_edge_system_value = dxbc::SystemValueName::kFinalLineDensityTessFactor;
+      break;
     case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
     case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
       tess_factor_edge_count = 3;
@@ -2412,6 +2554,10 @@ void DXBCShaderTranslator::WritePatchConstantSignature() {
       tess_factor_edge.register_index = i;
       tess_factor_edge.mask = 0b0001;
     }
+    if (tess_factor_edge_system_value == dxbc::SystemValueName::kFinalLineDensityTessFactor) {
+      // Isolines have the number of lines, then the segments of each.
+      tess_factors_edge[1].system_value = dxbc::SystemValueName::kFinalLineDetailTessFactor;
+    }
   }
 
   size_t tess_factor_inside_position = shader_object_.size();
@@ -2439,14 +2585,16 @@ void DXBCShaderTranslator::WritePatchConstantSignature() {
     }
   }
   semantic_offset += dxbc::AppendAlignedString(shader_object_, "SV_TessFactor");
-  {
-    auto tess_factors_inside = reinterpret_cast<dxbc::SignatureParameter*>(
-        shader_object_.data() + tess_factor_inside_position);
-    for (u32 i = 0; i < tess_factor_inside_count; ++i) {
-      tess_factors_inside[i].semantic_name_ptr = semantic_offset;
+  if (tess_factor_inside_count) {
+    {
+      auto tess_factors_inside = reinterpret_cast<dxbc::SignatureParameter*>(
+          shader_object_.data() + tess_factor_inside_position);
+      for (u32 i = 0; i < tess_factor_inside_count; ++i) {
+        tess_factors_inside[i].semantic_name_ptr = semantic_offset;
+      }
     }
+    semantic_offset += dxbc::AppendAlignedString(shader_object_, "SV_InsideTessFactor");
   }
-  semantic_offset += dxbc::AppendAlignedString(shader_object_, "SV_InsideTessFactor");
 
   {
     auto& header = *reinterpret_cast<dxbc::Signature*>(shader_object_.data() + blob_position);
@@ -2720,6 +2868,14 @@ void DXBCShaderTranslator::WriteShaderCode() {
   if (IsDXBCDomainShader()) {
     dxbc::TessellatorDomain tessellator_domain = dxbc::TessellatorDomain::kTriangle;
     switch (shader_modification.vertex.host_vertex_shader_type) {
+      case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+        control_point_count = 2;
+        tessellator_domain = dxbc::TessellatorDomain::kIsoline;
+        break;
+      case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+        control_point_count = 1;
+        tessellator_domain = dxbc::TessellatorDomain::kIsoline;
+        break;
       case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
         control_point_count = 3;
         tessellator_domain = dxbc::TessellatorDomain::kTriangle;
@@ -2919,6 +3075,8 @@ void DXBCShaderTranslator::WriteShaderCode() {
     bool is_writing_float24_depth = IsDSVWritingFloat24Depth();
     bool shader_writes_depth = GetCurrentShader().IsDepthWritten();
     u32 interpolator_register_index = in_reg_ps_interpolators_;
+    const u32 interpolators_flat = shader_modification.GetFlatInterpolators();
+    const u32 interpolators_centroid = shader_modification.GetCentroidInterpolators();
     u32 interpolators_remaining = GetModificationInterpolatorMask();
     u32 interpolator_index;
     while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
@@ -2926,11 +3084,14 @@ void DXBCShaderTranslator::WriteShaderCode() {
       if (interpolator_index >= GetRegisterCount()) {
         break;
       }
-      ao_.OpDclInputPS(
-          (shader_modification.pixel.interpolators_centroid & (UINT32_C(1) << interpolator_index))
-              ? dxbc::InterpolationMode::kLinearCentroid
-              : dxbc::InterpolationMode::kLinear,
-          dxbc::Dest::V1D(interpolator_register_index));
+      const u32 interpolator_bit = UINT32_C(1) << interpolator_index;
+      dxbc::InterpolationMode interpolation_mode = dxbc::InterpolationMode::kLinear;
+      if (interpolators_flat & interpolator_bit) {
+        interpolation_mode = dxbc::InterpolationMode::kConstant;
+      } else if (interpolators_centroid & interpolator_bit) {
+        interpolation_mode = dxbc::InterpolationMode::kLinearCentroid;
+      }
+      ao_.OpDclInputPS(interpolation_mode, dxbc::Dest::V1D(interpolator_register_index));
       ++interpolator_register_index;
     }
     if (in_reg_ps_point_coordinates_ != UINT32_MAX) {

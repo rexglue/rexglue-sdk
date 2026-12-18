@@ -367,6 +367,8 @@ enum class SystemValueName : u32 {
   kFinalQuadInsideTessFactor = 12,
   kFinalTriEdgeTessFactor = 13,
   kFinalTriInsideTessFactor = 14,
+  kFinalLineDetailTessFactor = 15,
+  kFinalLineDensityTessFactor = 16,
 };
 
 // D3D_REGISTER_COMPONENT_TYPE

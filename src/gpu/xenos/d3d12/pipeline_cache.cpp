@@ -36,6 +36,7 @@
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/d3d12/pipeline_cache.h"
 #include "gpu/xenos/d3d12/render_target_cache.h"
+#include "gpu/xenos/d3d12/tessellation.h"
 #include "gpu/xenos/format/dxbc.h"
 #include "gpu/xenos/pipeline_priority.h"
 #include "gpu/xenos/pipeline_storage.h"
@@ -59,20 +60,8 @@
 namespace rex::gpu::d3d12 {
 
 namespace shaders {
-#include "../shaders/bytecode/d3d12_5_1/adaptive_quad_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/adaptive_triangle_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/continuous_quad_1cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/continuous_quad_4cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/continuous_triangle_1cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/continuous_triangle_3cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/discrete_quad_1cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/discrete_quad_4cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/discrete_triangle_1cp_hs.h"
-#include "../shaders/bytecode/d3d12_5_1/discrete_triangle_3cp_hs.h"
 #include "../shaders/bytecode/d3d12_5_1/float24_round_ps.h"
 #include "../shaders/bytecode/d3d12_5_1/float24_truncate_ps.h"
-#include "../shaders/bytecode/d3d12_5_1/tessellation_adaptive_vs.h"
-#include "../shaders/bytecode/d3d12_5_1/tessellation_indexed_vs.h"
 }  // namespace shaders
 
 namespace {
@@ -91,6 +80,99 @@ D3D12_BLEND GetDualSourceBlend(D3D12_BLEND blend) {
     default:
       return blend;
   }
+}
+
+template <D3D12_PIPELINE_STATE_SUBOBJECT_TYPE Type, typename T>
+struct alignas(void*) PipelineStreamSubobject {
+  D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = Type;
+  T value;
+};
+
+/** Creates the pipeline with other stencil masks for back faces (D3D12 options 14). */
+HRESULT CreatePipelineWithBackStencilMasks(ID3D12Device* device,
+                                           const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc,
+                                           UINT8 back_read_mask, UINT8 back_write_mask,
+                                           ID3D12PipelineState** state_out) {
+  Microsoft::WRL::ComPtr<ID3D12Device2> device_2;
+  const HRESULT query_result = device->QueryInterface(IID_PPV_ARGS(&device_2));
+  if (FAILED(query_result)) {
+    return query_result;
+  }
+
+  const D3D12_DEPTH_STENCIL_DESC& depth_stencil = desc.DepthStencilState;
+  auto face = [&](const D3D12_DEPTH_STENCILOP_DESC& ops, UINT8 read_mask, UINT8 write_mask) {
+    return D3D12_DEPTH_STENCILOP_DESC1{ops.StencilFailOp, ops.StencilDepthFailOp,
+                                       ops.StencilPassOp, ops.StencilFunc,
+                                       read_mask,         write_mask};
+  };
+  const D3D12_DEPTH_STENCIL_DESC2 depth_stencil_2 = {
+      .DepthEnable = depth_stencil.DepthEnable,
+      .DepthWriteMask = depth_stencil.DepthWriteMask,
+      .DepthFunc = depth_stencil.DepthFunc,
+      .StencilEnable = depth_stencil.StencilEnable,
+      .FrontFace = face(depth_stencil.FrontFace, depth_stencil.StencilReadMask,
+                        depth_stencil.StencilWriteMask),
+      .BackFace = face(depth_stencil.BackFace, back_read_mask, back_write_mask),
+      .DepthBoundsTestEnable = FALSE};
+
+  D3D12_RT_FORMAT_ARRAY rt_formats = {};
+  std::copy(std::begin(desc.RTVFormats), std::end(desc.RTVFormats), rt_formats.RTFormats);
+  rt_formats.NumRenderTargets = desc.NumRenderTargets;
+
+  struct {
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE,
+                            ID3D12RootSignature*>
+        root_signature;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS, D3D12_SHADER_BYTECODE> vs;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, D3D12_SHADER_BYTECODE> ps;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS, D3D12_SHADER_BYTECODE> ds;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS, D3D12_SHADER_BYTECODE> hs;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS, D3D12_SHADER_BYTECODE> gs;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, D3D12_BLEND_DESC> blend;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, UINT> sample_mask;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, D3D12_RASTERIZER_DESC>
+        rasterizer;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL2,
+                            D3D12_DEPTH_STENCIL_DESC2>
+        depth_stencil;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT,
+                            D3D12_INPUT_LAYOUT_DESC>
+        input_layout;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE,
+                            D3D12_INDEX_BUFFER_STRIP_CUT_VALUE>
+        ib_strip_cut_value;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY,
+                            D3D12_PRIMITIVE_TOPOLOGY_TYPE>
+        primitive_topology_type;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS,
+                            D3D12_RT_FORMAT_ARRAY>
+        rt_formats;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, DXGI_FORMAT>
+        dsv_format;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, DXGI_SAMPLE_DESC>
+        sample_desc;
+    PipelineStreamSubobject<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS, D3D12_PIPELINE_STATE_FLAGS>
+        flags;
+  } stream;
+  stream.root_signature.value = desc.pRootSignature;
+  stream.vs.value = desc.VS;
+  stream.ps.value = desc.PS;
+  stream.ds.value = desc.DS;
+  stream.hs.value = desc.HS;
+  stream.gs.value = desc.GS;
+  stream.blend.value = desc.BlendState;
+  stream.sample_mask.value = desc.SampleMask;
+  stream.rasterizer.value = desc.RasterizerState;
+  stream.depth_stencil.value = depth_stencil_2;
+  stream.input_layout.value = desc.InputLayout;
+  stream.ib_strip_cut_value.value = desc.IBStripCutValue;
+  stream.primitive_topology_type.value = desc.PrimitiveTopologyType;
+  stream.rt_formats.value = rt_formats;
+  stream.dsv_format.value = desc.DSVFormat;
+  stream.sample_desc.value = desc.SampleDesc;
+  stream.flags.value = desc.Flags;
+  const D3D12_PIPELINE_STATE_STREAM_DESC stream_desc = {sizeof(stream), &stream};
+  return device_2->CreatePipelineState(&stream_desc, IID_PPV_ARGS(state_out));
 }
 
 }  // namespace
@@ -814,6 +896,11 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
       (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b001) &&
       regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type == xenos::PrimitiveType::kPointList);
 
+  modification.vertex.gen_index_vtx =
+      static_cast<u32>(draw_state::IsVertexGenIndexWritten(regs, host_vertex_shader_type));
+  modification.vertex.persp_corr_dis =
+      static_cast<u32>(draw_state::IsPerspectiveCorrectionDisabled(regs, interpolator_mask));
+
   return modification;
 }
 
@@ -846,6 +933,13 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
     modification.pixel.param_gen_interpolator = 0;
     modification.pixel.param_gen_point = 0;
   }
+  // The inputs are declared constant, without copies.
+  draw_state::FlatInterpolationHost flat_host;
+  flat_host.copies_supported = true;
+  flat_host.max_output_locations = UINT32_MAX;
+  flat_host.max_input_locations = UINT32_MAX;
+  modification.SetFlatInterpolators(
+      draw_state::GetFlatInterpolatorCopies(regs, modification.pixel.interpolator_mask, flat_host));
 
   if (render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
     using DepthStencilMode = DXBCShaderTranslator::Modification::DepthStencilMode;
@@ -924,7 +1018,6 @@ bool PipelineCache::ConfigurePipeline(
                  xenos::VertexShaderExportMode::kPosition2VectorsEdge &&
              register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
                  xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
-  REX_ASSERT(!(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().gen_index_vtx));
   // Ucode analysis runs on the main thread, translation may be deferred to background threads.
   if (!vertex_shader->GetShader().IsUcodeAnalyzed()) {
     vertex_shader->GetShader().AnalyzeUcode(
@@ -1441,16 +1534,25 @@ bool PipelineCache::GetCurrentStateDescription(
         description_out.stencil_enable = 1;
         bool stencil_backface_enable =
             primitive_polygonal && normalized_depth_control.backface_enable;
-        // Direct3D 12 has no per face masks, so back face ones apply only to back faces.
-        xenos::Register stencil_ref_mask_reg;
-        if (stencil_backface_enable && cull_front) {
-          stencil_ref_mask_reg = xenos::Register::RB_STENCILREFMASK_BF;
-        } else {
-          stencil_ref_mask_reg = xenos::Register::RB_STENCILREFMASK;
+        auto stencil_ref_mask =
+            regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK);
+        auto stencil_ref_mask_back = stencil_ref_mask;
+        if (stencil_backface_enable) {
+          const auto back_face =
+              regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF);
+          // With only one face drawn, its masks go to both.
+          if (cull_front) {
+            stencil_ref_mask = back_face;
+            stencil_ref_mask_back = back_face;
+          } else if (!cull_back && command_processor_.GetD3D12Provider()
+                                       .IsIndependentFrontAndBackStencilRefMaskSupported()) {
+            stencil_ref_mask_back = back_face;
+          }
         }
-        auto stencil_ref_mask = regs.Get<xenos::reg::RB_STENCILREFMASK>(stencil_ref_mask_reg);
         description_out.stencil_read_mask = stencil_ref_mask.stencilmask;
         description_out.stencil_write_mask = stencil_ref_mask.stencilwritemask;
+        description_out.stencil_back_read_mask = stencil_ref_mask_back.stencilmask;
+        description_out.stencil_back_write_mask = stencil_ref_mask_back.stencilwritemask;
         description_out.stencil_front_fail_op = normalized_depth_control.stencilfail;
         description_out.stencil_front_depth_fail_op = normalized_depth_control.stencilzfail;
         description_out.stencil_front_pass_op = normalized_depth_control.stencilzpass;
@@ -1582,6 +1684,14 @@ bool PipelineCache::GetGeometryShaderKey(
   key.has_point_size = vertex_shader_modification.vertex.output_point_size;
   key.has_point_coordinates = pixel_shader_modification.pixel.param_gen_point;
   key.point_ps_ucp_mode = vertex_shader_modification.vertex.point_ps_ucp_mode;
+  // The inputs of the pixel shader are packed.
+  const u32 interpolators_flat = pixel_shader_modification.GetFlatInterpolators();
+  u32 interpolators_remaining = pixel_shader_modification.pixel.interpolator_mask;
+  u32 interpolator_index;
+  for (u32 i = 0; rex::bit_scan_forward(interpolators_remaining, &interpolator_index); ++i) {
+    interpolators_remaining &= ~(UINT32_C(1) << interpolator_index);
+    key.interpolators_flat |= ((interpolators_flat >> interpolator_index) & 1) << i;
+  }
   key_out = key;
   return true;
 }
@@ -2137,6 +2247,11 @@ void PipelineCache::CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<
     }
   }
 
+  // The input vertex an output vertex takes an interpolator from.
+  const auto get_interpolator_vertex = [&](const dxbc::Index& vertex, u32 interpolator) {
+    return ((key.interpolators_flat >> interpolator) & 1) ? dxbc::Index(0) : vertex;
+  };
+
   switch (key.type) {
     case PipelineGeometryShader::kPointList: {
       dxbc::Src point_size_src(dxbc::Src::CB(
@@ -2346,7 +2461,8 @@ void PipelineCache::CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<
         dxbc::Index input_vertex_index(0, i);
         for (u32 j = 0; j < key.interpolator_count; ++j) {
           a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
-                  dxbc::Src::V2D(input_vertex_index, input_register_interpolators + j));
+                  dxbc::Src::V2D(get_interpolator_vertex(input_vertex_index, j),
+                                 input_register_interpolators + j));
         }
         if (key.has_point_coordinates) {
           a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
@@ -2367,6 +2483,11 @@ void PipelineCache::CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<
       stat.temp_register_count = std::max(UINT32_C(2), stat.temp_register_count);
       for (u32 j = 0; j < key.interpolator_count; ++j) {
         u32 input_register_interpolator = input_register_interpolators + j;
+        if ((key.interpolators_flat >> j) & 1) {
+          a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
+                  dxbc::Src::V2D(0, input_register_interpolator));
+          continue;
+        }
         a.OpAdd(dxbc::Dest::R(1), -dxbc::Src::V2D(dxbc::Index(0, 0), input_register_interpolator),
                 dxbc::Src::V2D(dxbc::Index(0, 1), input_register_interpolator));
         a.OpAdd(dxbc::Dest::R(1), dxbc::Src::R(1),
@@ -2403,7 +2524,8 @@ void PipelineCache::CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<
         u32 input_vertex_index = i ^ (i >> 1);
         for (u32 j = 0; j < key.interpolator_count; ++j) {
           a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
-                  dxbc::Src::V2D(input_vertex_index, input_register_interpolators + j));
+                  dxbc::Src::V2D(get_interpolator_vertex(input_vertex_index, j),
+                                 input_register_interpolators + j));
         }
         if (key.has_point_coordinates) {
           a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
@@ -2521,78 +2643,11 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
     state_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
     xenos::TessellationMode tessellation_mode = static_cast<xenos::TessellationMode>(
         description.primitive_topology_type_or_tessellation_mode);
-    if (tessellation_mode == xenos::TessellationMode::kAdaptive) {
-      state_desc.VS.pShaderBytecode = shaders::kTessellationAdaptiveVS;
-      state_desc.VS.BytecodeLength = sizeof(shaders::kTessellationAdaptiveVS);
-    } else {
-      state_desc.VS.pShaderBytecode = shaders::kTessellationIndexedVS;
-      state_desc.VS.BytecodeLength = sizeof(shaders::kTessellationIndexedVS);
-    }
-    switch (tessellation_mode) {
-      case xenos::TessellationMode::kDiscrete:
-        switch (host_vertex_shader_type) {
-          case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kDiscreteTriangle3CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kDiscreteTriangle3CPHS);
-            break;
-          case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kDiscreteTriangle1CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kDiscreteTriangle1CPHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kDiscreteQuad4CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kDiscreteQuad4CPHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kDiscreteQuad1CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kDiscreteQuad1CPHS);
-            break;
-          default:
-            REX_UNHANDLED_CASE(host_vertex_shader_type);
-            return nullptr;
-        }
-        break;
-      case xenos::TessellationMode::kContinuous:
-        switch (host_vertex_shader_type) {
-          case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kContinuousTriangle3CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kContinuousTriangle3CPHS);
-            break;
-          case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kContinuousTriangle1CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kContinuousTriangle1CPHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kContinuousQuad4CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kContinuousQuad4CPHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kContinuousQuad1CPHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kContinuousQuad1CPHS);
-            break;
-          default:
-            REX_UNHANDLED_CASE(host_vertex_shader_type);
-            return nullptr;
-        }
-        break;
-      case xenos::TessellationMode::kAdaptive:
-        switch (host_vertex_shader_type) {
-          case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kAdaptiveTriangleHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kAdaptiveTriangleHS);
-            break;
-          case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
-            state_desc.HS.pShaderBytecode = shaders::kAdaptiveQuadHS;
-            state_desc.HS.BytecodeLength = sizeof(shaders::kAdaptiveQuadHS);
-            break;
-          default:
-            REX_UNHANDLED_CASE(host_vertex_shader_type);
-            return nullptr;
-        }
-        break;
-      default:
-        REX_UNHANDLED_CASE(tessellation_mode);
-        return nullptr;
+    state_desc.VS = GetTessellationVertexShader(tessellation_mode);
+    state_desc.HS = GetTessellationHullShader(tessellation_mode, host_vertex_shader_type);
+    if (!state_desc.HS.pShaderBytecode) {
+      REX_UNHANDLED_CASE(host_vertex_shader_type);
+      return nullptr;
     }
     state_desc.DS.pShaderBytecode = runtime_description.vertex_shader->GetTranslatedBinary().data();
     state_desc.DS.BytecodeLength = runtime_description.vertex_shader->GetTranslatedBinary().size();
@@ -2836,7 +2891,15 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
 
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
   ID3D12PipelineState* state;
-  if (FAILED(device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state)))) {
+  const bool separate_stencil_masks =
+      state_desc.DepthStencilState.StencilEnable &&
+      (description.stencil_back_read_mask != description.stencil_read_mask ||
+       description.stencil_back_write_mask != description.stencil_write_mask);
+  if (FAILED(separate_stencil_masks
+                 ? CreatePipelineWithBackStencilMasks(
+                       device, state_desc, static_cast<UINT8>(description.stencil_back_read_mask),
+                       static_cast<UINT8>(description.stencil_back_write_mask), &state)
+                 : device->CreateGraphicsPipelineState(&state_desc, IID_PPV_ARGS(&state)))) {
     if (runtime_description.pixel_shader != nullptr) {
       REXGPU_ERROR("Failed to create graphics pipeline with VS {:016X}, PS {:016X}",
                    runtime_description.vertex_shader->GetShader().GetUcodeDataHash(),

@@ -26,6 +26,9 @@ using namespace xenos::ucode;
 
 void DXBCShaderTranslator::KillPixel(bool condition, const dxbc::Src& condition_src,
                                      u8 memexport_em_potentially_written_before) {
+  if (!IsPixelShader()) {
+    return;
+  }
   a_.OpIf(condition, condition_src);
   // Perform outstanding memory exports before the invocation goes inactive and UAV writes stop.
   ExportToMemory(memexport_em_potentially_written_before);

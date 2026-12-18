@@ -611,8 +611,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
 
   u32 tfetch_index = instr.operands[1].storage_index;
 
-  bool use_computed_lod = instr.attributes.use_computed_lod &&
-                          (IsPixelShader() || instr.attributes.use_register_gradients);
+  bool use_computed_lod = TextureFetchUsesComputedLOD(instr);
   if (instr.opcode == FetchOpcode::kGetTextureComputedLOD &&
       (!use_computed_lod || instr.attributes.use_register_gradients)) {
     REX_ASSERT_ALWAYS();
@@ -759,6 +758,27 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
       // Fetch constants store the size minus 1.
       a_.OpIAdd(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components & 0b0111),
                 dxbc::Src::R(size_and_is_3d_temp), dxbc::Src::LU(1));
+      // Unnormalized coordinates address the texels of the mip a fetch constant locks the sampler
+      // to with an equal minimum and maximum level, so its size is the denominator.
+      if (instr.opcode == FetchOpcode::kTextureFetch &&
+          instr.dimension == xenos::FetchOpDimension::k2D &&
+          instr.attributes.unnormalized_coordinates) {
+        u32 size_mask = size_needed_components & 0b0011;
+        u32 locked_mip_temp = PushSystemTemp();
+        a_.OpUBFE(dxbc::Dest::R(locked_mip_temp, 0b1100), dxbc::Src::LU(0, 0, 4, 4),
+                  dxbc::Src::LU(0, 0, 2, 6), RequestTextureFetchConstantWord(tfetch_index, 4));
+        a_.OpUShR(dxbc::Dest::R(locked_mip_temp, size_mask), dxbc::Src::R(size_and_is_3d_temp),
+                  dxbc::Src::R(locked_mip_temp, dxbc::Src::kZZZZ));
+        a_.OpUMax(dxbc::Dest::R(locked_mip_temp, size_mask), dxbc::Src::R(locked_mip_temp),
+                  dxbc::Src::LU(1));
+        a_.OpIEq(dxbc::Dest::R(locked_mip_temp, 0b0100),
+                 dxbc::Src::R(locked_mip_temp, dxbc::Src::kZZZZ),
+                 dxbc::Src::R(locked_mip_temp, dxbc::Src::kWWWW));
+        a_.OpMovC(dxbc::Dest::R(size_and_is_3d_temp, size_mask),
+                  dxbc::Src::R(locked_mip_temp, dxbc::Src::kZZZZ), dxbc::Src::R(locked_mip_temp),
+                  dxbc::Src::R(size_and_is_3d_temp));
+        PopSystemTemp();
+      }
       a_.OpUToF(dxbc::Dest::R(size_and_is_3d_temp, size_needed_components & 0b0111),
                 dxbc::Src::R(size_and_is_3d_temp));
     }
@@ -1179,24 +1199,7 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
         lod_src = dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kWWWW);
         // Explicit LOD adds specified LOD, sampler bias and instruction bias, in 11.3 fixed point.
         dxbc::Dest lod_dest(dxbc::Dest::R(grad_h_lod_temp, 0b1000));
-        // Fetch constant LOD bias is stored multiplied by 32.
-        a_.OpIBFE(lod_dest, dxbc::Src::LU(10), dxbc::Src::LU(12),
-                  RequestTextureFetchConstantWord(tfetch_index, 4));
-        a_.OpIToF(lod_dest, lod_src);
-        if (instr.attributes.use_register_lod) {
-          a_.OpMAd(lod_dest, lod_src, dxbc::Src::LF(1.0f / 32.0f),
-                   dxbc::Src::R(system_temp_grad_h_lod_, dxbc::Src::kWWWW));
-          if (instr.attributes.lod_bias != 0.0f) {
-            a_.OpAdd(lod_dest, lod_src, dxbc::Src::LF(instr.attributes.lod_bias));
-          }
-        } else {
-          if (instr.attributes.lod_bias != 0.0f) {
-            a_.OpMAd(lod_dest, lod_src, dxbc::Src::LF(1.0f / 32.0f),
-                     dxbc::Src::LF(instr.attributes.lod_bias));
-          } else {
-            a_.OpMul(lod_dest, lod_src, dxbc::Src::LF(1.0f / 32.0f));
-          }
-        }
+        TextureFetchLOD(instr, lod_dest, lod_src);
         if (use_computed_lod) {
           grad_v_temp = PushSystemTemp();
           switch (instr.dimension) {
@@ -1213,13 +1216,21 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
           }
           REX_ASSERT(grad_component_count != 0);
           u32 grad_mask = (1 << grad_component_count) - 1;
-          a_.OpExp(lod_dest, lod_src);
+          // The gradient exponent biases in bits 22:26 and 27:31 of word 4 scale each axis's
+          // gradients by a power of 2. The horizontal scale is left in the LOD component.
+          dxbc::Src grad_scale_v(dxbc::Src::R(grad_v_temp, dxbc::Src::kWWWW));
+          a_.OpIBFE(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::LU(0, 0, 5, 5),
+                    dxbc::Src::LU(0, 0, 22, 27), RequestTextureFetchConstantWord(tfetch_index, 4));
+          a_.OpIToF(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp));
+          a_.OpAdd(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp), lod_src);
+          a_.OpExp(dxbc::Dest::R(grad_v_temp, 0b1100), dxbc::Src::R(grad_v_temp));
+          a_.OpMov(lod_dest, dxbc::Src::R(grad_v_temp, dxbc::Src::kZZZZ));
           if (instr.attributes.use_register_gradients) {
             // Register gradients are in the cube space for cube maps.
             a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, grad_mask),
                      dxbc::Src::R(system_temp_grad_h_lod_), lod_src);
             a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask),
-                     dxbc::Src::R(system_temp_grad_v_vfetch_address_), lod_src);
+                     dxbc::Src::R(system_temp_grad_v_vfetch_address_), grad_scale_v);
             if (instr.attributes.unnormalized_coordinates &&
                 instr.dimension != xenos::FetchOpDimension::kCube) {
               u32 grad_norm_mask = grad_mask;
@@ -1231,15 +1242,17 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                        dxbc::Src::R(grad_h_lod_temp), dxbc::Src::R(size_and_is_3d_temp));
               a_.OpDiv(dxbc::Dest::R(grad_v_temp, grad_norm_mask), dxbc::Src::R(grad_v_temp),
                        dxbc::Src::R(size_and_is_3d_temp));
-              REX_ASSERT((size_needed_components & 0b1100) == 0b1100);
-              a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
-              a_.OpDiv(dxbc::Dest::R(grad_h_lod_temp, 0b0100),
-                       dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kZZZZ),
-                       dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
-              a_.OpDiv(dxbc::Dest::R(grad_v_temp, 0b0100),
-                       dxbc::Src::R(grad_v_temp, dxbc::Src::kZZZZ),
-                       dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
-              a_.OpEndIf();
+              if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+                REX_ASSERT((size_needed_components & 0b1100) == 0b1100);
+                a_.OpIf(true, dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kWWWW));
+                a_.OpDiv(dxbc::Dest::R(grad_h_lod_temp, 0b0100),
+                         dxbc::Src::R(grad_h_lod_temp, dxbc::Src::kZZZZ),
+                         dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
+                a_.OpDiv(dxbc::Dest::R(grad_v_temp, 0b0100),
+                         dxbc::Src::R(grad_v_temp, dxbc::Src::kZZZZ),
+                         dxbc::Src::R(size_and_is_3d_temp, dxbc::Src::kZZZZ));
+                a_.OpEndIf();
+              }
             }
           } else {
             // Implicit gradients use coarse derivatives, as Direct3D 11.3 sampling does.
@@ -1249,7 +1262,8 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
                      lod_src);
             a_.OpDerivRTYCoarse(dxbc::Dest::R(grad_v_temp, grad_mask),
                                 dxbc::Src::R(coord_and_sampler_temp));
-            a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask), dxbc::Src::R(grad_v_temp), lod_src);
+            a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask), dxbc::Src::R(grad_v_temp),
+                     grad_scale_v);
           }
           if (instr.dimension == xenos::FetchOpDimension::k1D) {
             a_.OpMov(dxbc::Dest::R(grad_h_lod_temp, 0b0010), dxbc::Src::LF(0.0f));
@@ -1694,4 +1708,26 @@ void DXBCShaderTranslator::ProcessTextureFetchInstruction(
   StoreResult(instr.result, dxbc::Src::R(system_temp_result_));
 }
 
+void DXBCShaderTranslator::TextureFetchLOD(const ParsedTextureFetchInstruction& instr,
+                                           const dxbc::Dest& lod_dest, const dxbc::Src& lod_src) {
+  // The LOD bias of the fetch constant, in bits 12:21 of word 4, is stored multiplied by 32.
+  a_.OpIBFE(lod_dest, dxbc::Src::LU(10), dxbc::Src::LU(12),
+            RequestTextureFetchConstantWord(instr.operands[1].storage_index, 4));
+  a_.OpIToF(lod_dest, lod_src);
+  // A vertex shader's computed LOD without register gradients is that of zero gradients, which the
+  // register LOD doesn't bias.
+  if (instr.attributes.use_register_lod &&
+      !(instr.attributes.use_computed_lod && !TextureFetchUsesComputedLOD(instr))) {
+    a_.OpMAd(lod_dest, lod_src, dxbc::Src::LF(1.0f / 32.0f),
+             dxbc::Src::R(system_temp_grad_h_lod_, dxbc::Src::kWWWW));
+    if (instr.attributes.lod_bias != 0.0f) {
+      a_.OpAdd(lod_dest, lod_src, dxbc::Src::LF(instr.attributes.lod_bias));
+    }
+  } else if (instr.attributes.lod_bias != 0.0f) {
+    a_.OpMAd(lod_dest, lod_src, dxbc::Src::LF(1.0f / 32.0f),
+             dxbc::Src::LF(instr.attributes.lod_bias));
+  } else {
+    a_.OpMul(lod_dest, lod_src, dxbc::Src::LF(1.0f / 32.0f));
+  }
+}
 }  // namespace rex::gpu

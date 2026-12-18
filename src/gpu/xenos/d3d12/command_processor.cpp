@@ -25,6 +25,7 @@
 #include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h"
 #include "gpu/xenos/d3d12/shader.h"
+#include "gpu/xenos/d3d12/tessellation.h"
 #include <rex/title.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_range_gather.h"
@@ -2405,32 +2406,16 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
 
   D3D_PRIMITIVE_TOPOLOGY primitive_topology;
   if (primitive_processing_result.IsTessellated()) {
-    switch (primitive_processing_result.host_primitive_type) {
-      case xenos::PrimitiveType::kTriangleList:
-        primitive_topology = D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST;
-        break;
-      case xenos::PrimitiveType::kQuadList:
-        primitive_topology = D3D_PRIMITIVE_TOPOLOGY_4_CONTROL_POINT_PATCHLIST;
-        break;
-      case xenos::PrimitiveType::kTrianglePatch:
-        primitive_topology =
-            (regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode == xenos::TessellationMode::kAdaptive)
-                ? D3D_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST
-                : D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST;
-        break;
-      case xenos::PrimitiveType::kQuadPatch:
-        primitive_topology =
-            (regs.Get<xenos::reg::VGT_HOS_CNTL>().tess_mode == xenos::TessellationMode::kAdaptive)
-                ? D3D_PRIMITIVE_TOPOLOGY_4_CONTROL_POINT_PATCHLIST
-                : D3D_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST;
-        break;
-      default:
-        REXGPU_ERROR(
-            "Host tessellated primitive type {} returned by the primitive "
-            "processor is not supported by the Direct3D 12 command processor",
-            static_cast<u32>(primitive_processing_result.host_primitive_type));
-        REX_UNHANDLED_CASE(primitive_processing_result.host_primitive_type);
-        return false;
+    primitive_topology =
+        GetTessellationPatchTopology(primitive_processing_result.host_primitive_type,
+                                     primitive_processing_result.tessellation_mode);
+    if (primitive_topology == D3D_PRIMITIVE_TOPOLOGY_UNDEFINED) {
+      REXGPU_ERROR(
+          "Host tessellated primitive type {} returned by the primitive "
+          "processor is not supported by the Direct3D 12 command processor",
+          static_cast<u32>(primitive_processing_result.host_primitive_type));
+      REX_UNHANDLED_CASE(primitive_processing_result.host_primitive_type);
+      return false;
     }
   } else {
     switch (primitive_processing_result.host_primitive_type) {
