@@ -70,6 +70,41 @@ bool Contains(const std::vector<u32>& values, u32 value) {
   return false;
 }
 
+/** Storage classes of the variables in the interface of the only entry point. */
+std::vector<u32> GetInterfaceStorageClasses(const std::vector<unsigned int>& words) {
+  std::vector<u32> interface_ids;
+  std::vector<std::pair<u32, u32>> variables;
+  for (size_t i = 5; i < words.size();) {
+    const u32 word_count = words[i] >> 16;
+    if (!word_count) {
+      break;
+    }
+    const u32 opcode = words[i] & 0xFFFFu;
+    if (opcode == spv::OpEntryPoint) {
+      // The name is null-terminated, padded to whole words.
+      size_t operand = i + 3;
+      while (operand < i + word_count && (words[operand] >> 24)) {
+        ++operand;
+      }
+      for (++operand; operand < i + word_count; ++operand) {
+        interface_ids.push_back(words[operand]);
+      }
+    } else if (opcode == spv::OpVariable) {
+      variables.emplace_back(words[i + 2], words[i + 3]);
+    }
+    i += word_count;
+  }
+  std::vector<u32> storage_classes;
+  for (u32 id : interface_ids) {
+    for (const auto& [variable, storage_class] : variables) {
+      if (variable == id) {
+        storage_classes.push_back(storage_class);
+      }
+    }
+  }
+  return storage_classes;
+}
+
 GeometryShaderKey MakeKey(PipelineGeometryShader type, u32 interpolator_count,
                           u32 user_clip_plane_count) {
   GeometryShaderKey key;
@@ -121,4 +156,21 @@ REX_TEST_CASE("Vulkan built-in geometry shaders follow the SPIR-V version and fl
   REQUIRE(words_1_5.size() > 5);
   CHECK(words_1_5[1] == 0x00010500u);
   CHECK(Contains(GetExecutionModes(words_1_5), spv::ExecutionModeRoundingModeRTE));
+}
+
+REX_TEST_CASE(
+    "Vulkan built-in geometry shaders list their uniforms in the interface from SPIR-V 1.4",
+    "[gpu][vulkan]") {
+  // Point list expansion reads the system constants.
+  const GeometryShaderKey key = MakeKey(PipelineGeometryShader::kPointList, 1, 0);
+  for (u32 spirv_version : {0x00010000u, 0x00010300u, 0x00010400u, 0x00010500u}) {
+    CAPTURE(spirv_version);
+    SPIRVShaderTranslator::Features features(false);
+    features.spirv_version = spirv_version;
+    const std::vector<u32> storage_classes =
+        GetInterfaceStorageClasses(BuildGeometryShader(key, features));
+    CHECK(Contains(storage_classes, spv::StorageClassInput));
+    CHECK(Contains(storage_classes, spv::StorageClassOutput));
+    CHECK(Contains(storage_classes, spv::StorageClassUniform) == (spirv_version >= 0x00010400u));
+  }
 }
