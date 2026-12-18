@@ -2436,44 +2436,28 @@ std::vector<u32> BuildFixedConversionUcode(
 }
 
 std::vector<u32> TranslateFixedConversion(
-    bool fixed_guest_values,
     rex::xenos::TextureFilter mag_filter = rex::xenos::TextureFilter::kUseFetchConst) {
-  rex::test::SPIRVTranslateOptions options;
-  options.texture_fixed_guest_values = fixed_guest_values;
-  return rex::test::TranslateSPIRV(BuildFixedConversionUcode(mag_filter), options);
+  return rex::test::TranslateSPIRV(BuildFixedConversionUcode(mag_filter));
 }
 
 }  // namespace
 
-REX_TEST_CASE("texture_fixed_guest_values is off by default", "[gpu][texture]") {
-  XenosOwner settings;
-  CHECK_FALSE(settings.texture_fixed_guest_values.Get());
-  rex::gpu::SPIRVShaderTranslator translator(rex::gpu::SPIRVShaderTranslator::Features(true), true,
-                                             true, false);
-  CHECK_FALSE(translator.IsTextureFixedGuestValues());
-}
-
-REX_TEST_CASE("texture_fixed_guest_values reads 6 bit fields with the sign of each component",
+REX_TEST_CASE("Fixed-point fetches read 6 bit fields with the sign of each component",
               "[gpu][texture]") {
-  const std::vector<u32> words = TranslateFixedConversion(true);
-  const std::vector<u32> host = TranslateFixedConversion(false);
+  const std::vector<u32> words = TranslateFixedConversion();
   const SPIRVValueGraph graph(words);
-  const SPIRVValueGraph host_graph(host);
   CHECK(SystemConstantElementAccesses(words, "texture_integer_scale_bits").size() == 1);
-  CHECK(SystemConstantElementAccesses(host, "texture_integer_scale_bits").size() == 1);
   for (u32 i = 0; i < 4; ++i) {
     CAPTURE(i);
-    // The bit count of an unsigned-biased component, and the 5 bit fields without the setting.
+    // The bit count of an unsigned-biased component, and no 5 bit integer scale fields.
     CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 6 * i, 4).size() == 1);
     CHECK(graph.BitFieldExtracts(spv::OpBitFieldUExtract, 5 * i, 5).empty());
-    CHECK(host_graph.BitFieldExtracts(spv::OpBitFieldUExtract, 5 * i, 5).size() == 1);
   }
   // Fixed-point formats, normalized num_format, any bit count, point sampled.
   CHECK(AndsWith(graph, (u32{1} << 26) - 1).size() == 1);
   CHECK(AndsWith(graph, u32{1} << 24).size() == 1);
   CHECK(AndsWith(graph, (u32{1} << 24) - 1).size() == 1);
   CHECK(AndsWith(graph, u32{1} << 26).size() == 1);
-  CHECK(AndsWith(host_graph, u32{1} << 24).empty());
   // Rounded to 16 fractional bits.
   const std::set<u32> q16 = graph.Results(spv::OpVectorTimesScalar, [&](const u32* op) {
     return graph.ConstantBits(op[4]) == std::bit_cast<u32>(65536.0f);
@@ -2484,21 +2468,14 @@ REX_TEST_CASE("texture_fixed_guest_values reads 6 bit fields with the sign of ea
   REQUIRE(q16.size() == 1);
   REQUIRE(q16_back.size() == 1);
   CHECK(graph.DependsOn(*q16_back.begin(), q16));
-  CHECK(host_graph
-            .Results(spv::OpVectorTimesScalar,
-                     [&](const u32* op) {
-                       return host_graph.ConstantBits(op[4]) == std::bit_cast<u32>(65536.0f);
-                     })
-            .empty());
 }
 
 REX_TEST_CASE("Only fetches that may point sample expand narrow components and round integers",
               "[gpu][texture]") {
   // The texel of an expanded component, the 16 fractional bits, and the integer.
-  CHECK(CountGLSL(TranslateFixedConversion(true), GLSLstd450RoundEven) == 3);
-  CHECK(CountGLSL(TranslateFixedConversion(true, rex::xenos::TextureFilter::kLinear),
+  CHECK(CountGLSL(TranslateFixedConversion(), GLSLstd450RoundEven) == 3);
+  CHECK(CountGLSL(TranslateFixedConversion(rex::xenos::TextureFilter::kLinear),
                   GLSLstd450RoundEven) == 1);
-  CHECK(CountGLSL(TranslateFixedConversion(false), GLSLstd450RoundEven) == 0);
 }
 
 namespace {

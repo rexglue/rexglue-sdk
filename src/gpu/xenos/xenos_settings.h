@@ -110,12 +110,6 @@ class XenosSettings : public SettingOwner {
               "With draw resolution scaling, take the texture fetch offsets and getWeights of "
               "resolution scaled textures in host texels instead of guest texels",
               kRequiresRestart);
-  REX_SETTING(bool, texture_fixed_guest_values, false,
-              "Convert fixed-point texture fetches to the console's values: point sampled 4 to 6 "
-              "bit unsigned components expanded by repeating their bits, unsigned normalized "
-              "results rounded to 16 fractional bits, unsigned-biased components decoded as "
-              "signed offset binary, and point sampled integer results rounded. Vulkan only",
-              kRequiresRestart);
               kRequiresRestart);
 
  protected:

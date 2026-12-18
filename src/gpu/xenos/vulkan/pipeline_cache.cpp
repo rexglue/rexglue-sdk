@@ -72,8 +72,6 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
       register_file_(register_file),
       render_target_cache_(render_target_cache),
       guest_shader_vertex_stages_(guest_shader_vertex_stages),
-      texture_fixed_guest_values_(
-          command_processor.GetXenosSettings().texture_fixed_guest_values.Get()),
       scaled_texture_offsets_(
           command_processor.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get()) {}
 
@@ -98,7 +96,6 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock,
       render_target_cache_.GetDrawResolutionScaleX(),
       render_target_cache_.GetDrawResolutionScaleY());
-  translator->SetTextureFixedGuestValues(texture_fixed_guest_values_);
   translator->SetScaledTextureOffsets(scaled_texture_offsets_);
   return translator;
 }

@@ -42,8 +42,6 @@ struct SPIRVTranslateOptions {
   std::optional<rex::gpu::SPIRVShaderTranslator::Features> features;
   /** Changes the chosen modification when set. */
   std::function<void(rex::gpu::SPIRVShaderTranslator::Modification&)> edit_modification;
-  /** Converts fixed-point fetches to the console's values. */
-  bool texture_fixed_guest_values = false;
   /** Texture offsets and getWeights in host texels for resolution scaled textures. */
   bool scaled_texture_offsets = true;
 };
@@ -103,7 +101,6 @@ class PreparedSPIRV {
   const rex::gpu::Shader::Translation& GetTranslation() const { return *translation_; }
 
  private:
-  translator.SetTextureFixedGuestValues(options.texture_fixed_guest_values);
   translator.SetScaledTextureOffsets(options.scaled_texture_offsets);
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(
       const SPIRVTranslateOptions& options) {

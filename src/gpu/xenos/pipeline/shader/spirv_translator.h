@@ -365,7 +365,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Integer num_format on fixed-point textures, accessed as uint4[8] (std140). Each dword
      * packs the scale that turns normalized host samples back into guest integer values,
      * 5 bits per component: bits 0:3 = component bits - 1, bit 4 = signed. Zero means no scale.
-     * With SetTextureFixedGuestValues, the conversion of GetTextureFixedConversionBits.
+     * The SPIR-V translator reads the conversion of GetTextureFixedConversionBits instead.
      */
     alignas(16) u32 texture_integer_scale_bits[32];
   };
@@ -457,14 +457,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                              Shader::HostVertexShaderType::kVertex) const override;
   u64 GetDefaultPixelShaderModification(u32 dynamic_addressable_register_count) const override;
 
-  /**
-   * Converts fixed-point texture fetches to the console's values with the conversion
-   * GetTextureFixedConversionBits packs in texture_integer_scale_bits, as ConvertTextureNormalized
-   * and ConvertTextureInteger in gpu/xenos/texture_fixed_conversion.h, and unsigned-biased
-   * components as DecodeTextureUnsignedBiased. Off, the system constant holds GetIntegerScaleBits.
-   */
-  void SetTextureFixedGuestValues(bool enabled) { texture_fixed_guest_values_ = enabled; }
-  bool IsTextureFixedGuestValues() const { return texture_fixed_guest_values_; }
   /**
    * With draw resolution scaling, fetches of resolution scaled textures take their offsets in host
    * texels and getWeights its weights between host texels, as GetTextureResolutionScaleAxes. On by
@@ -1032,8 +1024,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                           spv::Id image_unsigned, spv::Id image_signed, spv::Id sampler,
                           spv::Id is_all_signed);
   /**
-   * Converts the fixed-point result components after the signs with
-   * SetTextureFixedGuestValues.
+   * Converts the fixed-point result components after the signs to the console's values with the
+   * conversion GetTextureFixedConversionBits packs in texture_integer_scale_bits, as
+   * ConvertTextureNormalized and ConvertTextureInteger in gpu/xenos/texture_fixed_conversion.h.
    *
    * @param integer_scale_bits_packed The fetch constant's GetTextureFixedConversionBits.
    * @param result_components The components of result to replace.
@@ -1424,8 +1417,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_registers_;
   /** Set by SetScaledTextureOffsets. */
   bool scaled_texture_offsets_ = true;
-  /** Set by SetTextureFixedGuestValues. */
-  bool texture_fixed_guest_values_ = false;
   spv::Id var_main_memexport_address_;
   spv::Id var_main_memexport_data_[xenos::ucode::kMaxMemExportElementCount];
   /** uint bit field of the eM# elements written by the invocation since the last memory write. */

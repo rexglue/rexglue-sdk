@@ -466,7 +466,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
                                  u32 guest_swizzle, u8 swizzled_signs);
   /**
    * Packs GetTextureFixedConversionBits in the bindings instead of GetIntegerScaleBits, for
-   * shaders translated with SPIRVShaderTranslator::SetTextureFixedGuestValues.
+   * shaders translated by SPIRVShaderTranslator.
    */
   void SetFixedGuestValues(bool enabled) { fixed_guest_values_ = enabled; }
   bool LoadTextureData(Texture& texture);
