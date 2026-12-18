@@ -92,25 +92,6 @@ class XenosSettings : public SettingOwner {
               "uploads and write faults for buffers filled draw by draw, one range request per "
               "such buffer per draw");
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
-  REX_SETTING(bool, zpd_query_lifecycle, false,
-              "Measure each occlusion query from its begin to its end report with host queries, "
-              "across submissions. Off keeps one host query per report address");
-  REX_SETTING(bool, zpd_async_retire, false,
-              "With zpd_query_lifecycle, write an occlusion query result once the GPU finishes it "
-              "instead of waiting for the GPU at the end report");
-  REX_SETTING(bool, zpd_await_pending_pipelines, true,
-              "With zpd_query_lifecycle, a draw inside an occlusion query waits for its pipeline "
-              "instead of being skipped while async_shader_compilation creates it");
-  REX_SETTING(bool, zpd_running_counter, false,
-              "With zpd_query_lifecycle, write every occlusion report with a running sample count "
-              "measured between reports, so overlapping queries each get their own count");
-  REX_SETTING(bool, viz_predication, false,
-              "Measure visibility query surveys with host occlusion queries and skip the draws "
-              "conditional on an ID they found not visible, on the GPU. Off draws them all");
-  REX_SETTING(bool, screen_extent_init_empty, false,
-              "Screen extent queries report the empty box when nothing was drawn since they began, "
-              "and the full screen and Z range otherwise. Off reports the full screen with Z 0 to "
-              "1 every time");
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");

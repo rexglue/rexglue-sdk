@@ -29,7 +29,6 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/occlusion_samples.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -142,166 +141,8 @@ void D3D12CommandProcessor::InitializeShaderStorage(const std::filesystem::path&
   pipeline_cache_->InitializeShaderStorage(cache_root, title_id, blocking);
 }
 
-class D3D12CommandProcessor::ZpdHost {
- public:
-  explicit ZpdHost(D3D12CommandProcessor& command_processor,
-                   xenos::DepthSampleCounts* sample_counts = nullptr, u32 address = 0)
-      : cp_(command_processor), sample_counts_(sample_counts), address_(address) {}
-
-  bool BeginSubmission() { return cp_.BeginSubmission(true); }
-
-  bool OpenSegment(u32& host_index) {
-    if (!cp_.submission_open_) {
-      return false;
-    }
-    if (!cp_.AcquireHostOcclusionQuery(host_index)) {
-      return false;
-    }
-    cp_.deferred_command_list_.D3DBeginQuery(cp_.occlusion_query_heap_.Get(),
-                                             D3D12_QUERY_TYPE_OCCLUSION, host_index);
-    return true;
-  }
-
-  void EndSegment(u32 host_index, bool keep) {
-    cp_.deferred_command_list_.D3DEndQuery(cp_.occlusion_query_heap_.Get(),
-                                           D3D12_QUERY_TYPE_OCCLUSION, host_index);
-    if (keep) {
-      cp_.deferred_command_list_.D3DResolveQueryData(
-          cp_.occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION, host_index, 1,
-          cp_.occlusion_query_readback_.Get(), sizeof(u64) * host_index);
-    }
-  }
-
-  bool Resolve(std::span<const u32> host_indices, u64& host_samples) {
-    if (!cp_.EndSubmission(false)) {
-      return false;
-    }
-    u64 last_submission = cp_.submission_current_ ? cp_.submission_current_ - 1 : 0;
-    cp_.CheckSubmissionFence(last_submission);
-    if (cp_.submission_completed_ < last_submission || !cp_.occlusion_query_readback_mapping_) {
-      return false;
-    }
-    host_samples = 0;
-    for (u32 host_index : host_indices) {
-      host_samples += std::min(cp_.occlusion_query_readback_mapping_[host_index], ~host_samples);
-    }
-    return true;
-  }
-
-  bool RetireLater(std::span<const u32> host_indices) {
-    if (!sample_counts_ || !cp_.GetXenosSettings().zpd_async_retire.Get()) {
-      return false;
-    }
-    ZpdRetire retire;
-    retire.host_indices.assign(host_indices.begin(), host_indices.end());
-    retire.address = address_;
-    retire.scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
-    retire.scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
-    retire.sequence = cp_.zpd_report_retires_.Add(address_);
-    cp_.zpd_query_slots_.MarkPending(host_indices);
-    // The END marker stays in the report until the result is written.
-    cp_.RunOnGpuCompletion([cp = &cp_, retire = std::move(retire)](bool completed) {
-      cp->RetireZpdResult(retire, completed);
-    });
-    return true;
-  }
-
-  bool ResolveLater(std::span<const u32> host_indices, u64 ticket) {
-    if (!cp_.GetXenosSettings().zpd_async_retire.Get()) {
-      return false;
-    }
-    ZpdRetire retire;
-    retire.host_indices.assign(host_indices.begin(), host_indices.end());
-    retire.scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
-    retire.scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
-    retire.running_ticket = ticket;
-    cp_.zpd_query_slots_.MarkPending(host_indices);
-    cp_.RunOnGpuCompletion([cp = &cp_, retire = std::move(retire)](bool completed) {
-      cp->RetireZpdResult(retire, completed);
-    });
-    return true;
-  }
-
-  u32 NormalizeSamples(u64 host_samples) const {
-    u32 scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
-    u32 scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
-    return NormalizeOcclusionSamples(host_samples, scale_x, scale_y);
-  }
-
-  u32 FakeSamples() const {
-    const i32 fake_sample_count = cp_.GetXenosSettings().query_occlusion_fake_sample_count.Get();
-    return fake_sample_count > 0 ? static_cast<u32>(fake_sample_count) : 0;
-  }
-
-  void WriteReport(u32 address, u32 samples, bool is_end) {
-    cp_.zpd_report_retires_.Supersede(address);
-    auto* sample_counts = GetPhysicalForWrite<xenos::DepthSampleCounts>(
-        cp_.physical_memory_, address, sizeof(xenos::DepthSampleCounts));
-    if (is_end) {
-      cp_.WriteGuestOcclusionResult(sample_counts, samples);
-    } else if (sample_counts) {
-      WriteSampleCounts(*sample_counts, samples);
-    }
-  }
-
-  void WriteReportFallback(u32 address, bool is_end) {
-    cp_.zpd_report_retires_.Supersede(address);
-    auto* sample_counts = GetPhysicalForWrite<xenos::DepthSampleCounts>(
-        cp_.physical_memory_, address, sizeof(xenos::DepthSampleCounts));
-    if (sample_counts) {
-      cp_.WriteFakeSampleCounts(*sample_counts, is_end);
-    }
-  }
-
-  void WriteZero() {
-    if (sample_counts_) {
-      cp_.zpd_report_retires_.Supersede(address_);
-      WriteSampleCounts(*sample_counts_, 0);
-    }
-  }
-
-  void WriteFake() {
-    if (sample_counts_) {
-      cp_.zpd_report_retires_.Supersede(address_);
-      cp_.WriteFakeSampleCounts(*sample_counts_, true);
-    }
-  }
-
-  void WriteResult(u64 host_samples) {
-    u32 scale_x = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleX() : 1;
-    u32 scale_y = cp_.texture_cache_ ? cp_.texture_cache_->GetDrawResolutionScaleY() : 1;
-    cp_.zpd_report_retires_.Supersede(address_);
-    cp_.WriteGuestOcclusionResult(sample_counts_,
-                                  NormalizeOcclusionSamples(host_samples, scale_x, scale_y));
-  }
-
-  void OnDisabled(ZpdQueryLifecycle::DisableReason reason) {
-    REXGPU_WARN(
-        "D3D12CommandProcessor: Host occlusion queries are off for the session after a {} "
-        "failure, using fake sample counts",
-        ZpdQueryLifecycle::GetDisableReasonName(reason));
-  }
-
- private:
-  D3D12CommandProcessor& cp_;
-  xenos::DepthSampleCounts* sample_counts_;
-  u32 address_;
-};
-
 bool D3D12CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,
                                                                u32 packet, u32 count) {
-  // A survey cannot overlap the occlusion query this event may begin.
-  if (GetXenosSettings().occlusion_query_enable.Get() && occlusion_query_resources_available_) {
-    InterruptVizSurvey();
-  }
-  if (GetXenosSettings().zpd_query_lifecycle.Get()) {
-    return ExecuteZpdLifecycleEvent(reader, count);
-  }
-  // The ZPD model switches here, on the command processor thread.
-  AbandonZpdLifecycleQuery(true);
-  // Results the lifecycle deferred land before this model writes reports directly.
-  AwaitGpuCompletionsBeforeGuestWrite();
-
   if (!GetXenosSettings().occlusion_query_enable.Get() || !occlusion_query_resources_available_) {
     return CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
   }
@@ -1681,7 +1522,6 @@ bool D3D12CommandProcessor::SetupContext() {
   }
 
   occlusion_query_resources_available_ = InitializeOcclusionQueryResources();
-  InitializeVizQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   InitializeGPUTiming();
 #endif
@@ -1695,7 +1535,6 @@ void D3D12CommandProcessor::ShutdownContext() {
   window_title_state_.store(0, std::memory_order_release);
   AwaitAllQueueOperationsCompletion();
   InvalidateAllVertexBufferResidency();
-  ShutdownVizQueryResources();
   ShutdownOcclusionQueryResources();
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   ShutdownGPUTiming();
@@ -2437,21 +2276,11 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   }
   void* pipeline_handle;
   ID3D12RootSignature* root_signature;
-  // A skipped draw would add nothing to the occlusion query measuring it.
-  const bool skip_allowed =
-      MaySkipDrawForPendingPipeline(zpd_lifecycle_, GetXenosSettings().zpd_query_lifecycle.Get(),
-                                    GetXenosSettings().zpd_await_pending_pipelines.Get());
-  const u64 pipeline_awaits = pipeline_cache_->GetDrawPipelineAwaitCount();
   if (!pipeline_cache_->ConfigurePipeline(
           vertex_shader_translation, pixel_shader_translation, primitive_processing_result,
           normalized_depth_control, normalized_color_mask, bound_depth_and_color_render_target_bits,
-          bound_depth_and_color_render_target_formats, &pipeline_handle, &root_signature,
-          skip_allowed)) {
+          bound_depth_and_color_render_target_formats, &pipeline_handle, &root_signature)) {
     return false;
-  }
-  // A memexport draw may also await its pipeline outside a query.
-  if (!skip_allowed && pipeline_cache_->GetDrawPipelineAwaitCount() != pipeline_awaits) {
-    zpd_lifecycle_.CountPipelineAwait();
   }
   if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
     return true;
@@ -2652,23 +2481,6 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
   SetPrimitiveTopology(primitive_topology);
   // Must not call anything that may change the primitive topology from now on.
 
-  // Draws with side effects in memory stay unconditional, so a false negative cannot lose them.
-  const bool viz_predicated = viz_draw_predicate_ != kNoVizPredicate && !memexport_used;
-  auto begin_viz_predicate = [&]() {
-    viz_draw_recorded_ = true;
-    if (viz_predicated) {
-      deferred_command_list_.D3DSetPredication(viz_predicate_buffer_.Get(),
-                                               sizeof(u64) * viz_draw_predicate_,
-                                               D3D12_PREDICATION_OP_EQUAL_ZERO);
-    }
-  };
-  auto end_viz_predicate = [&]() {
-    if (viz_predicated) {
-      deferred_command_list_.D3DSetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-      REX_PERF_INC("viz_predicated_draws");
-    }
-  };
-
   if (primitive_processing_result.index_buffer_type ==
       PrimitiveProcessor::ProcessedIndexBufferType::kNone) {
     if (memexport_used) {
@@ -2679,10 +2491,8 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     SubmitBarriers();
     REX_PERF_INC("draw_calls");
     REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
-    begin_viz_predicate();
     deferred_command_list_.D3DDrawInstanced(primitive_processing_result.host_draw_vertex_count, 1,
                                             0, 0);
-    end_viz_predicate();
   } else {
     D3D12_INDEX_BUFFER_VIEW index_buffer_view;
     index_buffer_view.SizeInBytes = primitive_processing_result.host_draw_vertex_count;
@@ -2738,10 +2548,8 @@ bool D3D12CommandProcessor::IssueDraw([[maybe_unused]] xenos::PrimitiveType prim
     SubmitBarriers();
     REX_PERF_INC("draw_calls");
     REX_PERF_ADD("vertices_processed", primitive_processing_result.host_draw_vertex_count);
-    begin_viz_predicate();
     deferred_command_list_.D3DDrawIndexedInstanced(
         primitive_processing_result.host_draw_vertex_count, 1, 0, 0, 0);
-    end_viz_predicate();
     if (scratch_index_buffer != nullptr) {
       ReleaseScratchGPUBuffer(scratch_index_buffer, D3D12_RESOURCE_STATE_INDEX_BUFFER);
     }
@@ -3508,8 +3316,6 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
     resources_for_deletion_.pop_front();
   }
 
-  RetireGpuCompletions(submission_completed_);
-
   shared_memory_->CompletedSubmissionUpdated();
 
   render_target_cache_->CompletedSubmissionUpdated();
@@ -3639,10 +3445,6 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     primitive_processor_->BeginSubmission();
 
     texture_cache_->BeginSubmission(submission_current_);
-
-    // An occlusion query spanning submissions continues here.
-    ZpdHost zpd_host(*this);
-    zpd_lifecycle_.OnSubmissionBegin(zpd_host);
   }
 
   if (is_opening_frame) {
@@ -3713,15 +3515,6 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
 
   if (submission_open_) {
     REX_ASSERT(!scratch_buffer_used_);
-
-    // A survey's query cannot span command lists, so the survey stays visible.
-    InterruptVizSurvey();
-
-    // A query spanning command lists closes its segment here and resumes in the next one.
-    ZpdHost zpd_host(*this);
-    if (zpd_lifecycle_.OnSubmissionEnd(zpd_host)) {
-      REX_PERF_INC("zpd_query_splits");
-    }
 
     if (active_occlusion_query_.valid && occlusion_query_heap_) {
       deferred_command_list_.D3DEndQuery(occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION,
@@ -5090,77 +4883,8 @@ ID3D12Resource* D3D12CommandProcessor::RequestReadbackBuffer(u32 size) {
   return readback_buffer_;
 }
 
-void D3D12CommandProcessor::InitializeVizQueryResources() {
-  ShutdownVizQueryResources();
-  ID3D12Device* device = GetD3D12Provider().GetDevice();
-  if (!device) {
-    return;
-  }
-  D3D12_QUERY_HEAP_DESC heap_desc;
-  heap_desc.Type = D3D12_QUERY_HEAP_TYPE_OCCLUSION;
-  heap_desc.Count = kVizQueryCount;
-  heap_desc.NodeMask = 0;
-  if (FAILED(device->CreateQueryHeap(&heap_desc, IID_PPV_ARGS(&viz_query_heap_)))) {
-    REXGPU_WARN("D3D12CommandProcessor: Failed to create the visibility query heap");
-    viz_query_heap_.Reset();
-    return;
-  }
-  D3D12_RESOURCE_DESC buffer_desc;
-  gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, sizeof(u64) * kVizQueryCount,
-                                              D3D12_RESOURCE_FLAG_NONE);
-  viz_predicate_buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
-  if (FAILED(device->CreateCommittedResource(&gpu::d3d12::objects::kHeapPropertiesDefault,
-                                             GetD3D12Provider().GetHeapFlagCreateNotZeroed(),
-                                             &buffer_desc, viz_predicate_buffer_state_, nullptr,
-                                             IID_PPV_ARGS(&viz_predicate_buffer_)))) {
-    REXGPU_WARN("D3D12CommandProcessor: Failed to create the visibility predicate buffer");
-    ShutdownVizQueryResources();
-  }
-}
-
-void D3D12CommandProcessor::ShutdownVizQueryResources() {
-  InterruptVizSurvey();
-  viz_tracker_.Reset();
-  viz_predicate_buffer_.Reset();
-  viz_query_heap_.Reset();
-}
-
-bool D3D12CommandProcessor::OpenVizSurvey(u32 id) {
-  if (!viz_query_heap_ || !BeginSubmission(true)) {
-    return false;
-  }
-  // Only zero or not matters.
-  deferred_command_list_.D3DBeginQuery(viz_query_heap_.Get(), D3D12_QUERY_TYPE_BINARY_OCCLUSION,
-                                       id);
-  return true;
-}
-
-bool D3D12CommandProcessor::CloseVizSurvey(u32 id, bool keep) {
-  if (!viz_query_heap_ || !submission_open_) {
-    return false;
-  }
-  deferred_command_list_.D3DEndQuery(viz_query_heap_.Get(), D3D12_QUERY_TYPE_BINARY_OCCLUSION, id);
-  if (!keep || !viz_predicate_buffer_) {
-    return false;
-  }
-  PushTransitionBarrier(viz_predicate_buffer_.Get(), viz_predicate_buffer_state_,
-                        D3D12_RESOURCE_STATE_COPY_DEST);
-  viz_predicate_buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
-  SubmitBarriers();
-  deferred_command_list_.D3DResolveQueryData(viz_query_heap_.Get(),
-                                             D3D12_QUERY_TYPE_BINARY_OCCLUSION, id, 1,
-                                             viz_predicate_buffer_.Get(), sizeof(u64) * id);
-  PushTransitionBarrier(viz_predicate_buffer_.Get(), viz_predicate_buffer_state_,
-                        D3D12_RESOURCE_STATE_PREDICATION);
-  viz_predicate_buffer_state_ = D3D12_RESOURCE_STATE_PREDICATION;
-  return true;
-}
-
 bool D3D12CommandProcessor::InitializeOcclusionQueryResources() {
   active_occlusion_query_ = {};
-  zpd_lifecycle_.Reset();
-  zpd_query_slots_.Reset(kMaxOcclusionQueries);
-  zpd_report_retires_.Reset();
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
   occlusion_query_heap_.Reset();
@@ -5214,13 +4938,6 @@ bool D3D12CommandProcessor::InitializeOcclusionQueryResources() {
 
 void D3D12CommandProcessor::ShutdownOcclusionQueryResources() {
   DisableHostOcclusionQueries();
-  // Deferred results read the readback buffer.
-  if (zpd_query_slots_.GetPendingCount()) {
-    AwaitAllQueueOperationsCompletion();
-    if (zpd_query_slots_.GetPendingCount()) {
-      gpu_completion_queue_.Cancel();
-    }
-  }
 
   if (occlusion_query_readback_ && occlusion_query_readback_mapping_) {
     occlusion_query_readback_->Unmap(0, nullptr);
@@ -5308,7 +5025,6 @@ void D3D12CommandProcessor::CollectGPUTimestamps(u64 first_submission, u64 last_
 #endif
 
 void D3D12CommandProcessor::DisableHostOcclusionQueries() {
-  AbandonZpdLifecycleQuery();
   if (active_occlusion_query_.valid && occlusion_query_heap_) {
     u32 host_index = active_occlusion_query_.host_index;
     // Clear before EndSubmission so its safety net does not issue a second EndQuery.
@@ -5337,7 +5053,7 @@ bool D3D12CommandProcessor::BeginGuestOcclusionQuery(u32 sample_count_address) {
   }
 
   u32 host_index = 0;
-  if (!AcquireHostOcclusionQuery(host_index)) {
+  if (!AcquireOcclusionQueryIndex(host_index)) {
     return false;
   }
   if (!BeginSubmission(true)) {
@@ -5384,141 +5100,32 @@ bool D3D12CommandProcessor::EndGuestOcclusionQuery(xenos::DepthSampleCounts* sam
     return false;
   }
 
-  u32 scale_x = texture_cache_ ? texture_cache_->GetDrawResolutionScaleX() : 1;
-  u32 scale_y = texture_cache_ ? texture_cache_->GetDrawResolutionScaleY() : 1;
-  u32 samples =
-      NormalizeOcclusionSamples(occlusion_query_readback_mapping_[host_index], scale_x, scale_y);
+  u64 samples = occlusion_query_readback_mapping_[host_index];
+  samples = NormalizeOcclusionSamples(samples);
   WriteGuestOcclusionResult(sample_counts, samples);
   return true;
 }
 
-bool D3D12CommandProcessor::ExecuteZpdLifecycleEvent(memory::RingBuffer* reader, u32 count) {
-  // The ZPD model switches here, on the command processor thread.
-  AbandonGuestOcclusionQuery();
-  u32 address = 0;
-  xenos::DepthSampleCounts* sample_counts = ReadZpdEvent(reader, count, address);
-  if (!sample_counts) {
-    return true;
+u64 D3D12CommandProcessor::NormalizeOcclusionSamples(u64 samples) const {
+  if (samples == 0 || !texture_cache_) {
+    return samples;
   }
-  const bool host_queries = GetXenosSettings().occlusion_query_enable.Get() &&
-                            occlusion_query_resources_available_ && occlusion_query_heap_ &&
-                            occlusion_query_readback_mapping_ != nullptr;
-  ZpdHost host(*this, sample_counts, address);
-  const bool running_requested = GetXenosSettings().zpd_running_counter.Get();
-  if (running_requested != zpd_lifecycle_.IsRunningRequested() || zpd_lifecycle_.IsStopPending()) {
-    // Reports the other mode deferred land first.
-    AwaitGpuCompletionsBeforeGuestWrite();
-    zpd_lifecycle_.SetRunning(host, running_requested);
+  u64 scale_x = texture_cache_->GetDrawResolutionScaleX();
+  u64 scale_y = texture_cache_->GetDrawResolutionScaleY();
+  u64 scale = scale_x * scale_y;
+  if (scale <= 1) {
+    return samples;
   }
-  const bool running = zpd_lifecycle_.IsRunning();
-  bool is_end = IsZpdEndReport(*sample_counts);
-  // With no query to end, a marker whose result is pending is stale: the GPU wrote that result
-  // before this event, so this is a BEGIN reusing the report.
-  const bool maybe_stale =
-      running ? zpd_lifecycle_.MayHoldStaleEndMarker(address)
-              : !zpd_lifecycle_.IsActive() && zpd_report_retires_.IsPending(address);
-  if (is_end && maybe_stale) {
-    AwaitGpuCompletions();
-    is_end = IsZpdEndReport(*sample_counts);
-  }
-  if (running) {
-    zpd_lifecycle_.OnRunningEvent(host, is_end, address, host_queries);
-  } else {
-    zpd_lifecycle_.OnEvent(host, is_end, address, host_queries);
-  }
-  return true;
-}
-
-void D3D12CommandProcessor::AbandonGuestOcclusionQuery() {
-  if (!active_occlusion_query_.valid) {
-    return;
-  }
-  u32 host_index = active_occlusion_query_.host_index;
-  active_occlusion_query_ = {};
-  if (submission_open_ && occlusion_query_heap_) {
-    deferred_command_list_.D3DEndQuery(occlusion_query_heap_.Get(), D3D12_QUERY_TYPE_OCCLUSION,
-                                       host_index);
-  }
-}
-
-void D3D12CommandProcessor::AbandonZpdLifecycleQuery(bool drop) {
-  if (!zpd_lifecycle_.IsTracking()) {
-    return;
-  }
-  ZpdHost host(*this);
-  if (drop) {
-    zpd_lifecycle_.Drop(host);
-  } else {
-    zpd_lifecycle_.Abandon(host);
-  }
-}
-
-bool D3D12CommandProcessor::AcquireHostOcclusionQuery(u32& host_index) {
-  AcquireOcclusionQueryIndex(host_index);
-  const u32 index = host_index;
-  if (zpd_query_slots_.IsPending(index) &&
-      !AwaitGpuCompletionsUntil(
-          gpu_completion_queue_, submission_open_ ? submission_current_ : 0,
-          [this](u64 submission) { CheckSubmissionFence(submission); },
-          [this, index] { return !zpd_query_slots_.IsPending(index); })) {
-    return false;
-  }
-  zpd_query_slots_.TakeForUse(index);
-  return true;
-}
-
-void D3D12CommandProcessor::RetireZpdResult(const ZpdRetire& retire, bool completed) {
-  const bool running = retire.running_ticket != 0;
-  const bool write = !running && zpd_report_retires_.Finish(retire.address, retire.sequence);
-  auto* sample_counts =
-      write ? GetPhysicalForWrite<xenos::DepthSampleCounts>(physical_memory_, retire.address,
-                                                            sizeof(xenos::DepthSampleCounts))
-            : nullptr;
-  if (!completed || !occlusion_query_readback_mapping_) {
-    zpd_query_slots_.Release(retire.host_indices, false);
-    if (running) {
-      ZpdHost host(*this);
-      zpd_lifecycle_.OnIntervalResolved(host, retire.running_ticket, false, 0);
-    } else if (sample_counts) {
-      WriteFakeSampleCounts(*sample_counts, true);
-    }
-    return;
-  }
-  u64 host_samples = 0;
-  for (u32 host_index : retire.host_indices) {
-    host_samples += std::min(occlusion_query_readback_mapping_[host_index], ~host_samples);
-  }
-  zpd_query_slots_.Release(retire.host_indices, false);
-  if (running) {
-    ZpdHost host(*this);
-    zpd_lifecycle_.OnIntervalResolved(
-        host, retire.running_ticket, true,
-        NormalizeOcclusionSamples(host_samples, retire.scale_x, retire.scale_y));
-    return;
-  }
-  WriteGuestOcclusionResult(
-      sample_counts, NormalizeOcclusionSamples(host_samples, retire.scale_x, retire.scale_y));
-}
-
-void D3D12CommandProcessor::PollGpuCompletions() {
-  // Completion work waiting for the open submission needs it submitted.
-  if (submission_open_ && gpu_completion_queue_.GetNewestSubmission() >= submission_current_) {
-    EndSubmission(false);
-  }
-  CheckSubmissionFence(0);
-}
-
-void D3D12CommandProcessor::AwaitGpuCompletions() {
-  AwaitAllGpuCompletions(gpu_completion_queue_,
-                         [this](u64 submission) { CheckSubmissionFence(submission); });
+  return (samples + (scale >> 1)) / scale;
 }
 
 void D3D12CommandProcessor::WriteGuestOcclusionResult(xenos::DepthSampleCounts* sample_counts,
-                                                      u32 samples) {
+                                                      u64 samples) {
   if (!sample_counts) {
     return;
   }
-  WriteSampleCounts(*sample_counts, samples);
+  u32 clamped = samples > static_cast<u64>(UINT32_MAX) ? UINT32_MAX : static_cast<u32>(samples);
+  WriteSampleCounts(*sample_counts, clamped);
   REX_PERF_INC("zpd_host_results");
 }
 

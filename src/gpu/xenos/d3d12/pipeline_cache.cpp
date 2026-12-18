@@ -629,7 +629,6 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
       pipelines_.emplace(description_hash, std::move(new_pipeline_owner));
       REX_PROFILE_PLOT("gpu/pipeline_cache/pipelines", pipelines_.size());
       if (!creation_threads_.empty()) {
-        new_pipeline->creation.MarkQueued();
         {
           std::lock_guard<std::mutex> lock(creation_request_lock_);
           creation_queue_.push(new_pipeline);
@@ -899,7 +898,7 @@ bool PipelineCache::ConfigurePipeline(
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
     u32 bound_depth_and_color_render_target_bits,
     const u32* bound_depth_and_color_render_target_formats, void** pipeline_handle_out,
-    ID3D12RootSignature** root_signature_out, bool skip_allowed) {
+    ID3D12RootSignature** root_signature_out) {
   REX_PROFILE_SCOPE("gpu");
 
   REX_ASSERT(pipeline_handle_out != nullptr);
@@ -912,7 +911,7 @@ bool PipelineCache::ConfigurePipeline(
       xenos_settings.async_memexport_sync.Get());
   // A draw that cannot be skipped translates its shaders and creates its pipeline now.
   bool use_async = xenos_settings.async_shader_compilation.Get() && !creation_threads_.empty() &&
-                   pixel_shader != nullptr && skip_allowed && async_allowed;
+                   pixel_shader != nullptr && async_allowed;
 
   // Edge flags are not supported as polygon primitives are not.
   REX_ASSERT(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
@@ -987,7 +986,7 @@ bool PipelineCache::ConfigurePipeline(
 
   // A pipeline queued before must not skip a draw that needs it now.
   auto await_if_queued = [&](Pipeline& queued) {
-    if (!skip_allowed || (!async_allowed && xenos_settings.async_expedite.Get())) {
+    if (!async_allowed && xenos_settings.async_expedite.Get()) {
       AwaitPendingPipeline(&queued);
     } else if (!async_allowed && queued.creation.IsPending()) {
       AwaitPipelineCreation();
@@ -1032,7 +1031,6 @@ bool PipelineCache::ConfigurePipeline(
         bound_rts, shader_writes_color_targets, shader_writes_depth);
     new_pipeline->pending_vertex_shader = vertex_shader;
     new_pipeline->pending_pixel_shader = pixel_shader;
-    new_pipeline->creation.MarkQueued();
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
       creation_queue_.push(new_pipeline);
@@ -2981,42 +2979,21 @@ void PipelineCache::CreationThread(size_t thread_index) {
       // The busy count stays raised until creation completes so the event is not set early.
       pipeline_to_create = creation_queue_.top();
       creation_queue_.pop();
-      // A draw that could not wait already created it.
-      if (!pipeline_to_create->creation.TakeForWorker()) {
-        continue;
-      }
       ++creation_threads_busy_;
     }
 
-    CreateQueuedPipeline(pipeline_to_create);
+    PipelineRuntimeDescription runtime_description;
+    if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
+      pipeline_to_create->state.store(nullptr, std::memory_order_release);
+    } else {
+      pipeline_to_create->state.store(CreateD3D12Pipeline(runtime_description),
+                                      std::memory_order_release);
+    }
 
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
-      pipeline_to_create->creation.MarkDone();
       --creation_threads_busy_;
     }
-    creation_done_cond_.notify_all();
-  }
-}
-
-ID3D12PipelineState* PipelineCache::CreateQueuedPipeline(Pipeline* pipeline) {
-  PipelineRuntimeDescription runtime_description;
-  ID3D12PipelineState* state = nullptr;
-  if (PrepareRuntimeDescriptionForQueuedCreation(pipeline, runtime_description)) {
-    state = CreateD3D12Pipeline(runtime_description);
-  }
-  pipeline->state.store(state, std::memory_order_release);
-  return state;
-}
-
-void PipelineCache::AwaitPendingPipeline(Pipeline* pipeline) {
-  if (AwaitAsyncPipelineForDraw(pipeline->creation, creation_request_lock_, creation_done_cond_,
-                                [&]() {
-                                  if (CreateQueuedPipeline(pipeline)) {
-                                    REX_PERF_INC("pipelines_created_on_gpu_thread");
-                                  }
-                                })) {
-    ++draw_pipeline_awaits_;
   }
 }
 
@@ -3032,15 +3009,17 @@ size_t PipelineCache::CreateQueuedPipelinesOnProcessorThread() {
       }
       pipeline_to_create = creation_queue_.top();
       creation_queue_.pop();
-      if (!pipeline_to_create->creation.TakeForWorker()) {
-        continue;
-      }
     }
-    if (CreateQueuedPipeline(pipeline_to_create)) {
+    PipelineRuntimeDescription runtime_description;
+    if (!PrepareRuntimeDescriptionForQueuedCreation(pipeline_to_create, runtime_description)) {
+      pipeline_to_create->state.store(nullptr, std::memory_order_release);
+      continue;
+    }
+    ID3D12PipelineState* state = CreateD3D12Pipeline(runtime_description);
+    if (state) {
       ++created_count;
     }
-    FinishAsyncPipelineCreation(pipeline_to_create->creation, creation_request_lock_,
-                                creation_done_cond_);
+    pipeline_to_create->state.store(state, std::memory_order_release);
   }
   return created_count;
 }

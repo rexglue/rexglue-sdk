@@ -39,7 +39,6 @@
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
 #include <rex/memory.h>
-#include "gpu/xenos/async_pipeline_creation.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/pipeline_priority.h"
 #include "gpu/xenos/pipeline_storage.h"
@@ -816,8 +815,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
     const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
     VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
-    const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out,
-    bool skip_allowed) {
+    const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out) {
   REX_PROFILE_SCOPE("gpu");
 
   if (!TranslateShaders(vertex_shader, pixel_shader)) {
@@ -867,7 +865,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
       xenos_settings.async_memexport_sync.Get());
   // A pipeline queued before must not skip a draw that needs it now.
   auto await_if_queued = [&](const std::pair<const PipelineDescription, Pipeline>& queued) {
-    if (!skip_allowed || (!async_allowed && xenos_settings.async_expedite.Get())) {
+    if (!async_allowed && xenos_settings.async_expedite.Get()) {
       AwaitPendingPipeline(const_cast<std::pair<const PipelineDescription, Pipeline>&>(queued));
     } else if (!async_allowed && queued.second.creation.IsPending()) {
       AwaitPipelineCreation();
@@ -891,7 +889,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
 
   // A draw that cannot be skipped creates its pipeline now.
   bool use_async = xenos_settings.async_shader_compilation.Get() && !creation_threads_.empty() &&
-                   pixel_shader && skip_allowed && async_allowed;
+                   pixel_shader && async_allowed;
   u8 async_priority = pipeline_priority::kPriorityLowest;
   if (use_async) {
     u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);
@@ -945,7 +943,6 @@ bool VulkanPipelineCache::ConfigurePipeline(
     pipeline.second.pipeline_layout.store(creation_arguments_real.pipeline_layout,
                                           std::memory_order_release);
     pipeline.second.is_placeholder.store(true, std::memory_order_release);
-    pipeline.second.creation.MarkQueued();
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
       creation_queue_.push(creation_arguments_real);
@@ -995,26 +992,6 @@ void VulkanPipelineCache::AwaitPipelineCreation() {
   }
   creation_request_cond_.notify_all();
   rex::platform::Wait(creation_completion_event_.get(), false);
-}
-
-void VulkanPipelineCache::AwaitPendingPipeline(
-    std::pair<const PipelineDescription, Pipeline>& pipeline) {
-  if (!AwaitAsyncPipelineForDraw(
-          pipeline.second.creation, creation_request_lock_, creation_done_cond_, [&]() {
-            PipelineCreationArguments creation_arguments;
-            if (TryGetPipelineCreationArgumentsForDescription(pipeline.first, &pipeline,
-                                                              creation_arguments) &&
-                CreatePipeline(creation_arguments)) {
-              REX_PERF_INC("pipelines_created_on_gpu_thread");
-            } else {
-              // The next draw retries on the command processor thread.
-              pipeline.second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
-            }
-            pipeline.second.is_placeholder.store(false, std::memory_order_release);
-          })) {
-    return;
-  }
-  ++draw_pipeline_awaits_;
 }
 
 void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
@@ -3148,10 +3125,6 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
       }
       creation_arguments = creation_queue_.top();
       creation_queue_.pop();
-      // A draw that could not wait already created it.
-      if (!creation_arguments.pipeline->second.creation.TakeForWorker()) {
-        continue;
-      }
       ++creation_threads_busy_;
     }
 
@@ -3163,10 +3136,8 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
 
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
-      creation_arguments.pipeline->second.creation.MarkDone();
       --creation_threads_busy_;
     }
-    creation_done_cond_.notify_all();
   }
 }
 
