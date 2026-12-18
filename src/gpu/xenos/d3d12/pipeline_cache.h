@@ -286,6 +286,9 @@ class PipelineCache {
       u32 has_point_coordinates : 1;
       /** PA_CL_CLIP_CNTL::ps_ucp_mode for point primitives. */
       u32 point_ps_ucp_mode : 2;
+      /** Vectors of the interpolators that every vertex takes from the first one, for flat shading.
+       */
+      u32 interpolators_flat : 16;
     };
 
     GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }

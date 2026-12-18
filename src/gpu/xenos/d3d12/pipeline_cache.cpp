@@ -2248,6 +2248,11 @@ void PipelineCache::CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<
     }
   }
 
+  // The input vertex an output vertex takes an interpolator from.
+  const auto get_interpolator_vertex = [&](const dxbc::Index& vertex, u32 interpolator) {
+    return ((key.interpolators_flat >> interpolator) & 1) ? dxbc::Index(0) : vertex;
+  };
+
   switch (key.type) {
     case PipelineGeometryShader::kPointList: {
       dxbc::Src point_size_src(dxbc::Src::CB(
@@ -2457,7 +2462,8 @@ void PipelineCache::CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<
         dxbc::Index input_vertex_index(0, i);
         for (u32 j = 0; j < key.interpolator_count; ++j) {
           a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
-                  dxbc::Src::V2D(input_vertex_index, input_register_interpolators + j));
+                  dxbc::Src::V2D(get_interpolator_vertex(input_vertex_index, j),
+                                 input_register_interpolators + j));
         }
         if (key.has_point_coordinates) {
           a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
@@ -2478,6 +2484,11 @@ void PipelineCache::CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<
       stat.temp_register_count = std::max(UINT32_C(2), stat.temp_register_count);
       for (u32 j = 0; j < key.interpolator_count; ++j) {
         u32 input_register_interpolator = input_register_interpolators + j;
+        if ((key.interpolators_flat >> j) & 1) {
+          a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
+                  dxbc::Src::V2D(0, input_register_interpolator));
+          continue;
+        }
         a.OpAdd(dxbc::Dest::R(1), -dxbc::Src::V2D(dxbc::Index(0, 0), input_register_interpolator),
                 dxbc::Src::V2D(dxbc::Index(0, 1), input_register_interpolator));
         a.OpAdd(dxbc::Dest::R(1), dxbc::Src::R(1),
@@ -2514,7 +2525,8 @@ void PipelineCache::CreateDXBCGeometryShader(GeometryShaderKey key, std::vector<
         u32 input_vertex_index = i ^ (i >> 1);
         for (u32 j = 0; j < key.interpolator_count; ++j) {
           a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
-                  dxbc::Src::V2D(input_vertex_index, input_register_interpolators + j));
+                  dxbc::Src::V2D(get_interpolator_vertex(input_vertex_index, j),
+                                 input_register_interpolators + j));
         }
         if (key.has_point_coordinates) {
           a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
