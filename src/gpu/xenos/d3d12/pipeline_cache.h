@@ -75,8 +75,6 @@ class PipelineCache {
   D3D12Shader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
   /** Analyzes shader microcode on the translator thread. */
   void AnalyzeShaderUCode(Shader& shader);
-  /** Whether translated shaders store eA writes without a stream constant addend. */
-  bool AreUnknownMemExportStreamsWritten() const { return unknown_memexport_streams_written_; }
 
   /**
    * Returns the shader modification for the current state. The shader must have microcode
@@ -107,11 +105,7 @@ class PipelineCache {
                          xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                          u32 normalized_color_mask, u32 bound_depth_and_color_render_target_bits,
                          const u32* bound_depth_and_color_render_target_formats,
-                         void** pipeline_handle_out, ID3D12RootSignature** root_signature_out,
-                         bool skip_allowed = true);
-
-  /** Pending pipelines a draw that could not be skipped created or waited for. */
-  u64 GetDrawPipelineAwaitCount() const { return draw_pipeline_awaits_; }
+                         void** pipeline_handle_out, ID3D12RootSignature** root_signature_out);
 
   /**
    * Returns a pipeline by its handle, waiting for deferred creation, or null when creation failed.
@@ -396,9 +390,6 @@ class PipelineCache {
   const xenos::RegisterFile& register_file_;
   const D3D12RenderTargetCache& render_target_cache_;
   bool bindless_resources_used_;
-  // Read once so every translator and draw agree.
-  bool unknown_memexport_streams_written_;
-  bool memexport_console_conversion_;
 
   string::StringBuffer ucode_disasm_buffer_;
   /** Processor thread only; each creation thread has its own. */
@@ -488,8 +479,6 @@ class PipelineCache {
    * @return The number of pipelines created.
    */
   size_t CreateQueuedPipelinesOnProcessorThread();
-  /** Waits until the creation threads have created every queued pipeline. */
-  void AwaitPipelineCreation();
   /** Creates a pipeline still queued on this thread, or waits for the thread creating it. */
   void AwaitPendingPipeline(Pipeline* pipeline);
   std::mutex creation_request_lock_;
@@ -501,7 +490,6 @@ class PipelineCache {
    * not trigger before this is 0. Protected with creation_request_lock_.
    */
   size_t creation_threads_busy_ = 0;
-  u64 draw_pipeline_awaits_ = 0;
   /** Manual reset event set by the thread creating the last queued pipeline. */
   std::unique_ptr<rex::platform::Event> creation_completion_event_;
   /**

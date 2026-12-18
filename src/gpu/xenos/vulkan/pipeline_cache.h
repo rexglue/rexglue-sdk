@@ -89,8 +89,6 @@ class VulkanPipelineCache {
   VulkanShader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
   // Analyze shader microcode on the translator thread.
   void AnalyzeShaderUCode(Shader& shader);
-  /** Whether translated shaders store eA writes without a stream constant addend. */
-  bool AreUnknownMemExportStreamsWritten() const { return unknown_memexport_streams_written_; }
 
   // The shader must have microcode analyzed.
   SPIRVShaderTranslator::Modification GetCurrentVertexShaderModification(
@@ -114,11 +112,9 @@ class VulkanPipelineCache {
       xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
       VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
       const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out = nullptr,
-      bool translation_deferred = false, bool skip_allowed = true);
+      bool translation_deferred = false);
   /** Waits until the creation and warm-up threads have created every queued pipeline. */
   void AwaitPipelineCreation();
-  /** Pending pipelines a draw that could not be skipped created or waited for. */
-  u64 GetDrawPipelineAwaitCount() const { return draw_pipeline_awaits_; }
   /** Whether the background storage warm-up still has stored pipelines to create. */
   bool IsStorageWarmUpRunning() const { return storage_warmup_.IsRunning(); }
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
@@ -424,9 +420,6 @@ class VulkanPipelineCache {
   const xenos::RegisterFile& register_file_;
   VulkanRenderTargetCache& render_target_cache_;
   VkShaderStageFlags guest_shader_vertex_stages_;
-  // Read once so every translator and draw agree.
-  bool unknown_memexport_streams_written_;
-  bool memexport_console_conversion_;
 
   string::StringBuffer ucode_disasm_buffer_;
   std::unique_ptr<SPIRVShaderTranslator> shader_translator_;
@@ -465,7 +458,6 @@ class VulkanPipelineCache {
   std::unordered_map<PipelineDescription, Pipeline, PipelineDescription::Hasher> pipelines_;
 
   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
-  u64 draw_pipeline_awaits_ = 0;
 
   void StorageWriteThread();
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;

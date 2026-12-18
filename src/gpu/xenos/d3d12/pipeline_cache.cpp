@@ -92,11 +92,7 @@ PipelineCache::PipelineCache(D3D12CommandProcessor& command_processor,
     : command_processor_(command_processor),
       register_file_(register_file),
       render_target_cache_(render_target_cache),
-      bindless_resources_used_(bindless_resources_used),
-      unknown_memexport_streams_written_(
-          command_processor.GetXenosSettings().memexport_unknown_streams.Get()),
-      memexport_console_conversion_(
-          command_processor.GetXenosSettings().memexport_console_conversion.Get()) {
+      bindless_resources_used_(bindless_resources_used) {
   shader_translator_ = CreateShaderTranslator();
 
   if (render_target_cache.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock) {
@@ -113,8 +109,6 @@ std::unique_ptr<DXBCShaderTranslator> PipelineCache::CreateShaderTranslator() co
       !render_target_cache_.IsGammaRenderTargetAsUnorm16(),
       render_target_cache_.IsMSAA2xSupported(), render_target_cache_.GetDrawResolutionScaleX(),
       render_target_cache_.GetDrawResolutionScaleY(), provider.GetGraphicsAnalysis() != nullptr);
-  translator->SetUnknownMemExportStreamsWritten(unknown_memexport_streams_written_);
-  translator->SetMemExportConsoleConversion(memexport_console_conversion_);
   return translator;
 }
 
@@ -742,23 +736,6 @@ bool PipelineCache::MayDrawSkipPendingPipeline() const {
       IsStorageWarmUpRunning());
 }
 
-void PipelineCache::AwaitPipelineCreation() {
-  if (creation_threads_.empty()) {
-    return;
-  }
-  {
-    std::lock_guard<std::mutex> lock(creation_request_lock_);
-    if (creation_queue_.empty() && creation_threads_busy_ == 0) {
-      return;
-    }
-    // The last creation thread to go idle sets the event.
-    creation_completion_event_->Reset();
-    creation_completion_set_event_ = true;
-  }
-  creation_request_cond_.notify_all();
-  rex::platform::Wait(creation_completion_event_.get(), false);
-}
-
 void PipelineCache::ShutdownShaderStorage() {
   storage_.Shutdown();
 }
@@ -918,7 +895,7 @@ bool PipelineCache::ConfigurePipeline(
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
     u32 bound_depth_and_color_render_target_bits,
     const u32* bound_depth_and_color_render_target_formats, void** pipeline_handle_out,
-    ID3D12RootSignature** root_signature_out, bool skip_allowed) {
+    ID3D12RootSignature** root_signature_out) {
   REX_PROFILE_SCOPE("gpu");
 
   REX_ASSERT(pipeline_handle_out != nullptr);
@@ -927,13 +904,11 @@ bool PipelineCache::ConfigurePipeline(
   const XenosSettings& xenos_settings = command_processor_.GetXenosSettings();
   // The command processor analyzed the ucode of both shaders for their memexport use.
   bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
-      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
-      xenos_settings.async_memexport_sync.Get());
+      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr);
   // Nothing is skipped while the storage warm-up runs, so new pipelines are created here then, as
   // they are for a draw that cannot be skipped.
   bool use_async = xenos_settings.async_shader_compilation.Get() && !creation_threads_.empty() &&
-                   pixel_shader != nullptr && !IsStorageWarmUpRunning() && skip_allowed &&
-                   async_allowed;
+                   pixel_shader != nullptr && !IsStorageWarmUpRunning() && async_allowed;
 
   // Edge flags are not supported as polygon primitives are not.
   REX_ASSERT(register_file_.Get<xenos::reg::SQ_PROGRAM_CNTL>().vs_export_mode !=
@@ -991,10 +966,8 @@ bool PipelineCache::ConfigurePipeline(
   Pipeline* rebuild_pipeline = nullptr;
   // A pipeline queued before must not skip a draw that needs it now.
   auto await_if_queued = [&](Pipeline& queued) {
-    if (!skip_allowed || (!async_allowed && xenos_settings.async_expedite.Get())) {
+    if (!async_allowed) {
       AwaitPendingPipeline(&queued);
-    } else if (!async_allowed && queued.creation_pending.load(std::memory_order_acquire)) {
-      AwaitPipelineCreation();
     }
   };
   if (current_pipeline_ != nullptr && current_pipeline_->description.description == description) {
@@ -3125,7 +3098,6 @@ bool PipelineCache::TakeFailedPipelineRebuild(Pipeline& pipeline) {
 void PipelineCache::AwaitPendingPipeline(Pipeline* pipeline) {
   if (pipeline->creation_pending.load(std::memory_order_acquire)) {
     AwaitD3D12PipelineByHandle(pipeline);
-    ++draw_pipeline_awaits_;
   }
 }
 

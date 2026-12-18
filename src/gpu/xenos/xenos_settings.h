@@ -82,35 +82,7 @@ class XenosSettings : public SettingOwner {
               "Invalidate only the pages a CPU write touches instead of up to 64 pages around it. "
               "Fewer texture reloads, more write faults",
               kRequiresRestart);
-  REX_SETTING(bool, vertex_buffer_cpu_write_sync, false,
-              "Request the vertex buffers of a draw again after a CPU write to guest memory, even "
-              "when their fetch constants are unchanged. Off requests each vertex fetch constant "
-              "once per frame until it is rewritten, so a CPU write between draws can be missed");
-  REX_SETTING(bool, index_range_requests, false,
-              "Request only the vertex buffer elements a draw can fetch, from its lowest to its "
-              "highest vertex index, when every fetch from the buffer uses the vertex index. Fewer "
-              "uploads and write faults for buffers filled draw by draw, one range request per "
-              "such buffer per draw");
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
-  REX_SETTING(bool, zpd_query_lifecycle, false,
-              "Measure each occlusion query from its begin to its end report with host queries, "
-              "across submissions. Off keeps one host query per report address");
-  REX_SETTING(bool, zpd_async_retire, false,
-              "With zpd_query_lifecycle, write an occlusion query result once the GPU finishes it "
-              "instead of waiting for the GPU at the end report");
-  REX_SETTING(bool, zpd_await_pending_pipelines, true,
-              "With zpd_query_lifecycle, a draw inside an occlusion query waits for its pipeline "
-              "instead of being skipped while async_shader_compilation creates it");
-  REX_SETTING(bool, zpd_running_counter, false,
-              "With zpd_query_lifecycle, write every occlusion report with a running sample count "
-              "measured between reports, so overlapping queries each get their own count");
-  REX_SETTING(bool, viz_predication, false,
-              "Measure visibility query surveys with host occlusion queries and skip the draws "
-              "conditional on an ID they found not visible, on the GPU. Off draws them all");
-  REX_SETTING(bool, screen_extent_init_empty, false,
-              "Screen extent queries report the empty box when nothing was drawn since they began, "
-              "and the full screen and Z range otherwise. Off reports the full screen with Z 0 to "
-              "1 every time");
   REX_SETTING(bool, cp_counter_vblank_only, false,
               "Advance the command processor counter only on vblank, not also on each swap");
   REX_SETTING(bool, v_counter_scanout, false,
@@ -126,39 +98,10 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, readback_memexport_fast, true,
               "Use fast double buffered memexport readback when possible, with automatic fallback "
               "to full synchronous readback");
-  REX_SETTING(bool, readback_memexport_changed_bytes, false,
-              "Memexport readback writes only the bytes a draw changed, so CPU writes to the rest "
-              "of an export range since the draw are kept. Adds a copy of each range before the "
-              "draw");
-  REX_SETTING(bool, readback_memexport_await_at_sync, false,
-              "Memexport readback copies at the draw but writes guest memory at the next guest "
-              "sync point (fence, interrupt, coherency request or frame end), after one GPU wait, "
-              "instead of at the draw. Replaces the fast and full readback while on");
-  REX_SETTING(bool, readback_memexport_sync_vertex_exports, true,
-              "With readback_memexport_await_at_sync, vertex shader exports are also written at "
-              "fences, interrupts and coherency requests. Off leaves them for the frame end");
-  REX_SETTING(bool, memexport_unknown_streams, false,
-              "Do memory exports whose eA is not a MAD with a stream constant addend. Each draw "
-              "that may do one marks all of guest memory as GPU written. Off drops those exports",
-              kRequiresRestart);
-  REX_SETTING(bool, memexport_console_conversion, false,
-              "Convert memory export data with the console model: NaN saturates by sign, "
-              "normalized channels round from 23 bit fixed point, integer channels round half up, "
-              "and swap_rb makes 32_FLOAT export alpha and 32_32_FLOAT red and alpha. Off uses the "
-              "Direct3D conversion rules",
-              kRequiresRestart);
   REX_SETTING(
       bool, async_shader_compilation, true,
       "Compile shaders and create pipelines asynchronously in background threads. This reduces "
       "stutter but may cause brief visual artifacts while pipelines are being prepared");
-  REX_SETTING(bool, async_memexport_sync, false,
-              "With async_shader_compilation, create the pipeline of a memexport draw at the draw "
-              "instead of skipping the draw until a background thread creates it, as a skipped "
-              "draw loses its guest memory writes. The first such draw of each pipeline may hitch");
-  REX_SETTING(bool, async_expedite, false,
-              "When a draw that must not be skipped needs a pipeline still queued for a background "
-              "thread, create that pipeline at the draw, or wait only for the thread building it, "
-              "instead of waiting for every queued pipeline. Applies to async_memexport_sync");
   REX_SETTING(bool, pipeline_storage_background_warmup, false,
               "Create the pipelines loaded from the shader storage on background threads while the "
               "title starts, instead of before the first draw. Draws wait for a stored pipeline "

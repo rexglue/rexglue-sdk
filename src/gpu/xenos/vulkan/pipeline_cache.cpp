@@ -70,11 +70,7 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
     : command_processor_(command_processor),
       register_file_(register_file),
       render_target_cache_(render_target_cache),
-      guest_shader_vertex_stages_(guest_shader_vertex_stages),
-      unknown_memexport_streams_written_(
-          command_processor.GetXenosSettings().memexport_unknown_streams.Get()),
-      memexport_console_conversion_(
-          command_processor.GetXenosSettings().memexport_console_conversion.Get()) {}
+      guest_shader_vertex_stages_(guest_shader_vertex_stages) {}
 
 void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
   if (shader.IsUcodeAnalyzed()) {
@@ -96,8 +92,6 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock,
       render_target_cache_.GetDrawResolutionScaleX(),
       render_target_cache_.GetDrawResolutionScaleY());
-  translator->SetUnknownMemExportStreamsWritten(unknown_memexport_streams_written_);
-  translator->SetMemExportConsoleConversion(memexport_console_conversion_);
   return translator;
 }
 
@@ -838,7 +832,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask,
     VulkanRenderTargetCache::RenderPassKey render_pass_key, VkPipeline& pipeline_out,
     const IPipelineLayoutProvider*& pipeline_layout_out, void** pipeline_handle_out,
-    bool translation_deferred, bool skip_allowed) {
+    bool translation_deferred) {
   REX_PROFILE_SCOPE("gpu");
 
   REX_ASSERT(!translation_deferred || pixel_shader != nullptr);
@@ -885,21 +879,17 @@ bool VulkanPipelineCache::ConfigurePipeline(
   }
   const XenosSettings& xenos_settings = command_processor_.GetXenosSettings();
   bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
-      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
-      xenos_settings.async_memexport_sync.Get());
+      vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr);
   // The command processor translates now the shaders of a draw that must not be skipped.
-  REX_ASSERT(!translation_deferred || (skip_allowed && async_allowed));
+  REX_ASSERT(!translation_deferred || async_allowed);
   // A pending pipeline is being created on a creation thread. Its draws are skipped, or wait.
   auto await_if_queued = [&](const std::pair<const PipelineDescription, Pipeline>& queued) {
     if (translation_deferred) {
       return;
     }
     auto& pending = const_cast<std::pair<const PipelineDescription, Pipeline>&>(queued);
-    if (!skip_allowed || !MayDrawSkipPendingPipeline() ||
-        (!async_allowed && xenos_settings.async_expedite.Get())) {
+    if (!MayDrawSkipPendingPipeline() || !async_allowed) {
       AwaitPendingPipeline(pending);
-    } else if (!async_allowed && queued.second.is_placeholder.load(std::memory_order_acquire)) {
-      AwaitPipelineCreation();
     }
   };
   if (last_pipeline_ && last_pipeline_->first == description) {
@@ -924,7 +914,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
   // A draw that cannot be skipped creates its pipeline now.
   bool use_async = translation_deferred ||
                    (xenos_settings.async_shader_compilation.Get() && !creation_threads_.empty() &&
-                    pixel_shader && !IsStorageWarmUpRunning() && skip_allowed && async_allowed);
+                    pixel_shader && !IsStorageWarmUpRunning() && async_allowed);
   u8 async_priority = pipeline_priority::kPriorityLowest;
   if (use_async) {
     u32 bound_rts = pipeline_priority::GetBoundRTMaskFromNormalizedColorMask(normalized_color_mask);
@@ -1084,9 +1074,6 @@ bool VulkanPipelineCache::MayDrawSkipPendingPipeline() const {
 
 void VulkanPipelineCache::AwaitPendingPipeline(
     std::pair<const PipelineDescription, Pipeline>& pipeline) {
-  if (pipeline.second.is_placeholder.load(std::memory_order_acquire)) {
-    ++draw_pipeline_awaits_;
-  }
   bool created_here = pipeline_storage::AwaitQueuedCreation(
       pipeline.second.is_placeholder, pipeline.second.creation_taken, [&] {
         PipelineCreationArguments creation_arguments;
