@@ -101,7 +101,6 @@ add_executable(
   gpu/aliased_depth_read_only_test.cpp
   gpu/register_run_test.cpp
   gpu/query_events_test.cpp
-  gpu/zpd_interlock_counter_test.cpp
   gpu/async_pipeline_creation_test.cpp
   gpu/screen_extent_test.cpp
   gpu/guest_endian_test.cpp

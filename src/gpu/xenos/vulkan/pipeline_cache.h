@@ -385,7 +385,6 @@ class VulkanPipelineCache {
   VulkanRenderTargetCache& render_target_cache_;
   VkShaderStageFlags guest_shader_vertex_stages_;
   bool interlock_fixed_point_blend_;
-  bool interlock_zpd_counter_;
   bool host_render_target_exact_unorm_;
   bool scaled_texture_offsets_;
 

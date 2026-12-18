@@ -160,7 +160,6 @@ void SPIRVShaderTranslator::Reset() {
   var_main_kill_pixel_ = spv::NoResult;
   var_main_fragment_depth_ = spv::NoResult;
   var_main_fsi_color_written_ = spv::NoResult;
-  var_main_fsi_zpd_samples_ = spv::NoResult;
   var_main_call_return_addresses_ = spv::NoResult;
   var_main_call_depth_ = spv::NoResult;
 
@@ -322,7 +321,6 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"edram_blend_constant", offsetof(SystemConstants, edram_blend_constant), type_float4},
       {"texture_integer_scale_bits", offsetof(SystemConstants, texture_integer_scale_bits),
        type_uint4_array_8},
-      {"zpd_counter_index", offsetof(SystemConstants, zpd_counter_index), type_uint},
       {"color_unorm_max", offsetof(SystemConstants, color_unorm_max), type_uint4},
       {"param_gen_window_offset", offsetof(SystemConstants, param_gen_window_offset), type_float2},
   };
@@ -2927,31 +2925,6 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
     if (features_.spirv_version >= spv::Spv_1_4) {
       main_interface_.push_back(buffer_edram_);
     }
-
-    buffer_zpd_counter_ = spv::NoResult;
-    if (interlock_zpd_counter_) {
-      id_vector_temp_.clear();
-      id_vector_temp_.push_back(builder_->makeRuntimeArray(type_uint));
-      builder_->addDecoration(id_vector_temp_.back(), spv::DecorationArrayStride, sizeof(u32));
-      spv::Id type_zpd_counter = builder_->makeStructType(id_vector_temp_, "XeZpdCounter");
-      builder_->addMemberName(type_zpd_counter, 0, "counter");
-      builder_->addMemberDecoration(type_zpd_counter, 0, spv::DecorationRestrict);
-      builder_->addMemberDecoration(type_zpd_counter, 0, spv::DecorationOffset, 0);
-      builder_->addDecoration(type_zpd_counter, features_.spirv_version >= spv::Spv_1_3
-                                                    ? spv::DecorationBlock
-                                                    : spv::DecorationBufferBlock);
-      buffer_zpd_counter_ = builder_->createVariable(spv::NoPrecision,
-                                                     features_.spirv_version >= spv::Spv_1_3
-                                                         ? spv::StorageClassStorageBuffer
-                                                         : spv::StorageClassUniform,
-                                                     type_zpd_counter, "xe_zpd_counter");
-      builder_->addDecoration(buffer_zpd_counter_, spv::DecorationDescriptorSet,
-                              static_cast<int>(kDescriptorSetSharedMemoryAndEDRAM));
-      builder_->addDecoration(buffer_zpd_counter_, spv::DecorationBinding, 2);
-      if (features_.spirv_version >= spv::Spv_1_4) {
-        main_interface_.push_back(buffer_zpd_counter_);
-      }
-    }
   }
 
   bool param_gen_needed =
@@ -3127,12 +3100,6 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
               spv::NoResult);
     var_main_fragment_depth_ = spv::NoResult;
     var_main_fsi_color_written_ = spv::NoResult;
-    var_main_fsi_zpd_samples_ = spv::NoResult;
-    if (interlock_zpd_counter_) {
-      var_main_fsi_zpd_samples_ =
-          builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_uint,
-                                   "xe_var_fsi_zpd_samples", const_uint_0_);
-    }
     if (GetCurrentShader().IsDepthWritten()) {
       var_main_fragment_depth_ =
           builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_float,

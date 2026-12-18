@@ -48,8 +48,6 @@ struct SPIRVTranslateOptions {
   bool window_offset_in_edram_base = false;
   /** Blends the fixed point formats in 10-bit integers on the interlock path. */
   bool interlock_fixed_point_blend = false;
-  /** Counts the occlusion samples in the interlock counter buffer. */
-  bool interlock_zpd_counter = false;
   /** Converts fixed point host render target colors to their unorm value. */
   bool host_render_target_exact_unorm = false;
   /** Texture offsets and getWeights in host texels for resolution scaled textures. */
@@ -115,7 +113,6 @@ class PreparedSPIRV {
  private:
   translator.SetWindowOffsetInEDRAMBase(options.window_offset_in_edram_base);
   translator.SetInterlockFixedPointBlend(options.interlock_fixed_point_blend);
-  translator.SetInterlockZpdCounter(options.interlock_zpd_counter);
   translator.SetHostRenderTargetExactUnorm(options.host_render_target_exact_unorm);
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(
       const SPIRVTranslateOptions& options) {

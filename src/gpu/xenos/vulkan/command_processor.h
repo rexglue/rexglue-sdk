@@ -49,7 +49,6 @@
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
 #include "gpu/xenos/xenos_counters.h"
 #endif
-#include "gpu/xenos/zpd_interlock_counter.h"
 
 namespace rex::gpu::vulkan {
 
@@ -138,8 +137,6 @@ class VulkanCommandProcessor : public CommandProcessor {
                                bool blocking) override;
 
   const VulkanSettings& GetVulkanSettings() const;
-  /** Whether interlock draws count occlusion samples in the shader counter buffer. */
-  bool IsZpdInterlockCounterUsed() const { return zpd_counter_buffer_ != VK_NULL_HANDLE; }
 
   gpu::vulkan::VulkanDevice* GetVulkanDevice() const {
     return static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system_->GetProvider())
@@ -754,11 +751,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   VkDeviceSize occlusion_query_readback_memory_size_ = 0;
   u8* occlusion_query_readback_mapping_ = nullptr;
   bool occlusion_query_resources_available_ = false;
-  // With gpu.xenos.zpd_interlock_counter on the interlock path, the zpd_interlock_counter slots.
-  VkBuffer zpd_counter_buffer_ = VK_NULL_HANDLE;
-  VkDeviceMemory zpd_counter_memory_ = VK_NULL_HANDLE;
-  // The slot the draws add to now, zpd_interlock_counter::kNoSlot for none.
-  u32 zpd_counter_slot_ = UINT32_MAX;
   struct ActiveOcclusionQuery {
     u32 sample_count_address = 0;
     u32 host_index = UINT32_MAX;

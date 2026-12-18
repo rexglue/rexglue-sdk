@@ -22,7 +22,6 @@
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/interlock_fixed_blend.h"
-#include "gpu/xenos/zpd_interlock_counter.h"
 #include <rex/bit.h>
 
 namespace rex::gpu {
@@ -840,10 +839,6 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
       }
     }
 
-    if (interlock_zpd_counter_) {
-      FSICountZpdSamples();
-    }
-
     if (color_write_depth_stencil_condition != spv::NoResult) {
       block_fsi_if_after_depth_stencil = &builder_->makeNewBlock();
       block_fsi_if_after_depth_stencil_merge = &builder_->makeNewBlock();
@@ -1543,9 +1538,6 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
     }
 
     builder_->createNoResultOp(spv::OpEndInvocationInterlockEXT);
-    if (interlock_zpd_counter_) {
-      FSIAddZpdSamples();
-    }
   }
 }
 
@@ -3560,74 +3552,6 @@ spv::Id SPIRVShaderTranslator::ConvertHostRenderTargetUnorm(spv::Id color, u32 c
   }
   if_unorm.MakeEndIf();
   return if_unorm.CreateMergePhi(color_unorm, color);
-}
-
-void SPIRVShaderTranslator::FSICountZpdSamples() {
-  REX_ASSERT(var_main_fsi_zpd_samples_ != spv::NoResult);
-  // Bits 0:3 are the samples that passed, 4:7 the deferred depth and stencil writes.
-  builder_->createStore(
-      builder_->createBinOp(
-          spv::OpIAdd, type_uint, builder_->createLoad(var_main_fsi_zpd_samples_, spv::NoPrecision),
-          builder_->createUnaryOp(
-              spv::OpBitCount, type_uint,
-              builder_->createBinOp(spv::OpBitwiseAnd, type_uint, main_fsi_sample_mask_,
-                                    builder_->makeUintConstant((UINT32_C(1) << 4) - 1)))),
-      var_main_fsi_zpd_samples_);
-}
-
-void SPIRVShaderTranslator::FSIAddZpdSamples() {
-  REX_ASSERT(var_main_fsi_zpd_samples_ != spv::NoResult && buffer_zpd_counter_ != spv::NoResult);
-  REX_ASSERT(input_fragment_coordinates_ != spv::NoResult);
-  spv::Id sample_count = builder_->createLoad(var_main_fsi_zpd_samples_, spv::NoPrecision);
-  id_vector_temp_.clear();
-  id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantZpdCounterIndex));
-  spv::Id counter_index =
-      builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
-                                                       uniform_system_constants_, id_vector_temp_),
-                           spv::NoPrecision);
-  SPIRVBuilder::IfBuilder if_samples_counted(
-      builder_->createBinOp(
-          spv::OpLogicalAnd, type_bool,
-          builder_->createBinOp(spv::OpINotEqual, type_bool, counter_index,
-                                builder_->makeUintConstant(zpd_interlock_counter::kNoSlot)),
-          builder_->createBinOp(spv::OpINotEqual, type_bool, sample_count, const_uint_0_)),
-      spv::SelectionControlDontFlattenMask, *builder_);
-  // The copy of the pixel's position in a 4x4 tile.
-  spv::Id const_uint_3 = builder_->makeUintConstant(3);
-  auto tile_coordinate = [&](i32 component) {
-    id_vector_temp_.clear();
-    id_vector_temp_.push_back(builder_->makeIntConstant(component));
-    return builder_->createBinOp(
-        spv::OpBitwiseAnd, type_uint,
-        builder_->createUnaryOp(
-            spv::OpConvertFToU, type_uint,
-            builder_->createLoad(
-                builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
-                                            id_vector_temp_),
-                spv::NoPrecision)),
-        const_uint_3);
-  };
-  spv::Id copy_index = builder_->createBinOp(
-      spv::OpBitwiseOr, type_uint, tile_coordinate(0),
-      builder_->createBinOp(spv::OpShiftLeftLogical, type_uint, tile_coordinate(1),
-                            builder_->makeUintConstant(2)));
-  spv::Id counter_word = builder_->createBinOp(
-      spv::OpIAdd, type_uint,
-      builder_->createBinOp(spv::OpIMul, type_uint, counter_index,
-                            builder_->makeUintConstant(zpd_interlock_counter::kSlotWords)),
-      builder_->createBinOp(spv::OpIMul, type_uint, copy_index,
-                            builder_->makeUintConstant(zpd_interlock_counter::kCopyStrideWords)));
-  id_vector_temp_.clear();
-  id_vector_temp_.push_back(const_int_0_);
-  id_vector_temp_.push_back(builder_->createUnaryOp(spv::OpBitcast, type_int, counter_word));
-  builder_->CreateQuadOp(spv::OpAtomicIAdd, type_uint,
-                         builder_->createAccessChain(features_.spirv_version >= spv::Spv_1_3
-                                                         ? spv::StorageClassStorageBuffer
-                                                         : spv::StorageClassUniform,
-                                                     buffer_zpd_counter_, id_vector_temp_),
-                         builder_->makeUintConstant(static_cast<u32>(spv::ScopeDevice)),
-                         const_uint_0_, sample_count);
-  if_samples_counted.MakeEndIf();
 }
 
 bool SPIRVShaderTranslator::FSIBlendsInFixed10(xenos::ColorRenderTargetFormat format) const {

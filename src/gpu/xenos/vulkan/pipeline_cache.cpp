@@ -75,7 +75,6 @@ VulkanPipelineCache::VulkanPipelineCache(VulkanCommandProcessor& command_process
       guest_shader_vertex_stages_(guest_shader_vertex_stages),
       interlock_fixed_point_blend_(
           command_processor.GetXenosSettings().interlock_fixed_point_blend.Get()),
-      interlock_zpd_counter_(command_processor.IsZpdInterlockCounterUsed()),
       host_render_target_exact_unorm_(
           command_processor.GetXenosSettings().host_render_target_exact_unorm.Get()),
       scaled_texture_offsets_(
@@ -104,7 +103,6 @@ std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslat
       render_target_cache_.GetDrawResolutionScaleY());
   translator->SetWindowOffsetInEDRAMBase(render_target_cache_.IsWindowOffsetInEDRAMBase());
   translator->SetInterlockFixedPointBlend(interlock_fixed_point_blend_);
-  translator->SetInterlockZpdCounter(interlock_zpd_counter_);
   translator->SetHostRenderTargetExactUnorm(host_render_target_exact_unorm_ &&
                                             render_target_cache_.GetPath() ==
                                                 RenderTargetCache::Path::kHostRenderTargets);
