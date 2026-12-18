@@ -541,11 +541,6 @@ void TextureCache::RequestTextures(u32 used_texture_mask) {
             binding.texture_signed = FindOrCreateTexture(signed_key);
             load_signed_data = true;
           }
-          // Without a separate signed version it may have mips generated in the unsigned view.
-          if (binding.texture_signed && !binding.texture_signed->GetKey().signed_separate &&
-              binding.texture_signed->MarkSampledSigned()) {
-            load_signed_data = true;
-          }
         } else {
           binding.texture_signed = nullptr;
         }
