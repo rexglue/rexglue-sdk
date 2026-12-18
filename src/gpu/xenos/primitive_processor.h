@@ -112,8 +112,6 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
     u32 line_loop_closing_index;
     ProcessedIndexBufferType index_buffer_type;
     u32 guest_index_base;
-    /** See AreIndexHalvesSwapped. */
-    bool are_guest_index_halves_swapped;
     xenos::IndexFormat host_index_format;
     xenos::Endian host_shader_index_endian;
     /**
@@ -687,8 +685,6 @@ class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
   size_t builtin_ib_offset_quad_lists_to_triangle_lists_ = SIZE_MAX;
 
   std::deque<SinglePrimitiveRange> single_primitive_ranges_;
-  /** The 16 bit indices of a draw with AreIndexHalvesSwapped in their order. */
-  std::vector<u16> ordered_index_halves_;
 
   /**
    * Converted indices are cached for reuse within a frame. Buckets are 256 KB, as the largest

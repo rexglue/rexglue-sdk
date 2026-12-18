@@ -5983,11 +5983,9 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
 
   if (flags & (SPIRVShaderTranslator::kSysFlagVertexIndexLoad |
                SPIRVShaderTranslator::kSysFlagComputeOrPrimitiveVertexIndexLoad)) {
-    const u32 vertex_index_load_address =
-        primitive_processing_result.guest_index_base |
-        static_cast<u32>(primitive_processing_result.are_guest_index_halves_swapped);
-    dirty |= system_constants_.vertex_index_load_address != vertex_index_load_address;
-    system_constants_.vertex_index_load_address = vertex_index_load_address;
+    dirty |=
+        system_constants_.vertex_index_load_address != primitive_processing_result.guest_index_base;
+    system_constants_.vertex_index_load_address = primitive_processing_result.guest_index_base;
   }
 
   u32 vertex_index_reset =
@@ -5999,8 +5997,12 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   dirty |= system_constants_.compute_memexport_vertex_count != compute_memexport_vertex_count;
   system_constants_.compute_memexport_vertex_count = compute_memexport_vertex_count;
 
-  const xenos::Endian guest_index_endian =
-      GetSingleIndexEndian(vgt_draw_initiator.index_size, vgt_dma_size.swap_mode);
+  xenos::Endian guest_index_endian = vgt_dma_size.swap_mode;
+  if (vgt_draw_initiator.index_size == xenos::IndexFormat::kInt16 &&
+      guest_index_endian != xenos::Endian::kNone && guest_index_endian != xenos::Endian::k8in16) {
+    guest_index_endian =
+        guest_index_endian == xenos::Endian::k8in32 ? xenos::Endian::k8in16 : xenos::Endian::kNone;
+  }
   xenos::Endian index_endian =
       (flags & SPIRVShaderTranslator::kSysFlagComputeOrPrimitiveVertexIndexLoad)
           ? guest_index_endian

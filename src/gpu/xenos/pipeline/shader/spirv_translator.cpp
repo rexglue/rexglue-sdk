@@ -875,11 +875,17 @@ std::vector<u8> SPIRVShaderTranslator::CompleteTranslation() {
                                         builder_->createBinOp(spv::OpShiftRightLogical, type_uint,
                                                               rectangle_vertex_index_address,
                                                               builder_->makeUintConstant(2))));
-            rectangle_loaded_vertex_index =
-                builder_->createTriOp(spv::OpSelect, type_uint, rectangle_vertex_index_is_32bit,
-                                      rectangle_loaded_vertex_index,
-                                      ExtractVertexIndex16(rectangle_loaded_vertex_index,
-                                                           rectangle_vertex_index_address));
+            rectangle_loaded_vertex_index = builder_->createTriOp(
+                spv::OpSelect, type_uint, rectangle_vertex_index_is_32bit,
+                rectangle_loaded_vertex_index,
+                builder_->createTriOp(
+                    spv::OpBitFieldUExtract, type_uint, rectangle_loaded_vertex_index,
+                    builder_->createBinOp(spv::OpShiftLeftLogical, type_uint,
+                                          builder_->createBinOp(spv::OpBitwiseAnd, type_uint,
+                                                                rectangle_vertex_index_address,
+                                                                builder_->makeUintConstant(2)),
+                                          builder_->makeUintConstant(3)),
+                    builder_->makeUintConstant(16)));
             id_vector_temp_.clear();
             id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantVertexIndexEndian));
             rectangle_loaded_vertex_index = EndianSwap32Uint(
@@ -2120,7 +2126,13 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
                                                             vertex_index_address, const_uint_2)));
           loaded_vertex_index = builder_->createTriOp(
               spv::OpSelect, type_uint, vertex_index_is_32bit, loaded_vertex_index,
-              ExtractVertexIndex16(loaded_vertex_index, vertex_index_address));
+              builder_->createTriOp(
+                  spv::OpBitFieldUExtract, type_uint, loaded_vertex_index,
+                  builder_->createBinOp(spv::OpShiftLeftLogical, type_uint,
+                                        builder_->createBinOp(spv::OpBitwiseAnd, type_uint,
+                                                              vertex_index_address, const_uint_2),
+                                        builder_->makeUintConstant(4 - 1)),
+                  builder_->makeUintConstant(16)));
           id_vector_temp_.clear();
           id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantVertexIndexEndian));
           loaded_vertex_index = EndianSwap32Uint(
@@ -2179,7 +2191,14 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
                                       builder_->makeUintConstant(2))));
             loaded_vertex_index = builder_->createTriOp(
                 spv::OpSelect, type_uint, compute_vertex_index_is_32bit, loaded_vertex_index,
-                ExtractVertexIndex16(loaded_vertex_index, vertex_index_address));
+                builder_->createTriOp(
+                    spv::OpBitFieldUExtract, type_uint, loaded_vertex_index,
+                    builder_->createBinOp(
+                        spv::OpShiftLeftLogical, type_uint,
+                        builder_->createBinOp(spv::OpBitwiseAnd, type_uint, vertex_index_address,
+                                              builder_->makeUintConstant(2)),
+                        builder_->makeUintConstant(3)),
+                    builder_->makeUintConstant(16)));
             id_vector_temp_.clear();
             id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantVertexIndexEndian));
             loaded_vertex_index = EndianSwap32Uint(
@@ -2331,7 +2350,14 @@ void SPIRVShaderTranslator::StartVertexOrTessEvalShaderInMain() {
                                       builder_->makeUintConstant(2))));
             loaded_vertex_index = builder_->createTriOp(
                 spv::OpSelect, type_uint, compute_vertex_index_is_32bit, loaded_vertex_index,
-                ExtractVertexIndex16(loaded_vertex_index, vertex_index_address));
+                builder_->createTriOp(
+                    spv::OpBitFieldUExtract, type_uint, loaded_vertex_index,
+                    builder_->createBinOp(
+                        spv::OpShiftLeftLogical, type_uint,
+                        builder_->createBinOp(spv::OpBitwiseAnd, type_uint, vertex_index_address,
+                                              builder_->makeUintConstant(2)),
+                        builder_->makeUintConstant(3)),
+                    builder_->makeUintConstant(16)));
             id_vector_temp_.clear();
             id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantVertexIndexEndian));
             loaded_vertex_index = EndianSwap32Uint(
@@ -4008,21 +4034,6 @@ void SPIRVShaderTranslator::StoreResult(const InstructionResult& result, spv::Id
   }
 
   builder_->createStore(value_to_store, target_pointer);
-}
-
-spv::Id SPIRVShaderTranslator::ExtractVertexIndex16(spv::Id dword, spv::Id address) {
-  // Bit 0 of the address, which no index uses, flips bit 1.
-  const spv::Id half =
-      builder_->createBinOp(spv::OpBitwiseXor, type_uint, address,
-                            builder_->createBinOp(spv::OpShiftLeftLogical, type_uint, address,
-                                                  builder_->makeUintConstant(1)));
-  return builder_->createTriOp(
-      spv::OpBitFieldUExtract, type_uint, dword,
-      builder_->createBinOp(
-          spv::OpShiftLeftLogical, type_uint,
-          builder_->createBinOp(spv::OpBitwiseAnd, type_uint, half, builder_->makeUintConstant(2)),
-          builder_->makeUintConstant(3)),
-      builder_->makeUintConstant(16));
 }
 
 spv::Id SPIRVShaderTranslator::EndianSwap32Uint(spv::Id value, spv::Id endian) {
