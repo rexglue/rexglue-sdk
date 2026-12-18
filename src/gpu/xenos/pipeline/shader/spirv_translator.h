@@ -13,7 +13,6 @@
 
 #include <array>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -492,16 +491,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                          Shader::HostVertexShaderType host_vertex_shader_type =
                                              Shader::HostVertexShaderType::kVertex) const override;
   u64 GetDefaultPixelShaderModification(u32 dynamic_addressable_register_count) const override;
-
-  /**
-
-  /**
-   * On the interlock path, blends and writes 8_8_8_8, 8_8_8_8_GAMMA, 2_10_10_10 and
-   * 2_10_10_10_AS_10_10_10_10 in 10-bit integers, as gpu/xenos/interlock_fixed_blend.h. Off, they
-   * blend in floats.
-   */
-  void SetInterlockFixedPointBlend(bool enabled) { interlock_fixed_point_blend_ = enabled; }
-  bool IsInterlockFixedPointBlend() const { return interlock_fixed_point_blend_; }
 
   /**
    * On the host render target path, converts the color of a render target with a nonzero
@@ -1288,45 +1277,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    */
   spv::Id ConvertHostRenderTargetUnorm(spv::Id color, u32 color_target_index);
 
-  /** Reports whether a format blends in 10-bit integers with SetInterlockFixedPointBlend. */
-  bool FSIBlendsInFixed10(xenos::ColorRenderTargetFormat format) const;
-  /**
-   * A float scalar or vector to an n-bit unorm uint: clamped, truncated to 23 fraction bits, then
-   * rounded half up. NaN converts by its sign like an infinity.
-   */
-  spv::Id FSIFloatToUnorm(spv::Id value, u32 bits);
-  /** A uint or uint3 8-bit unorm widened to 10 bits by bit replication. */
-  spv::Id FSIWiden8To10(spv::Id value);
-  /** uint3 10-bit linear to 8-bit gamma, the curve of the render target. */
-  spv::Id FSILinearToGamma8(spv::Id linear);
-  /** uint3 8-bit gamma to 10-bit linear. */
-  spv::Id FSIGamma8ToLinear10(spv::Id gamma);
-  /** The uint4 10-bit blending operands of an exported color, quantized to the format first. */
-  spv::Id FSISourceToFixed10(spv::Id color, xenos::ColorRenderTargetFormat format);
-  /** The uint4 10-bit blending operands of a stored pixel. */
-  spv::Id FSIUnpackToFixed10(spv::Id packed, xenos::ColorRenderTargetFormat format);
-  /** A blend factor of the uint4 10-bit operands, for the color (uint3) or the alpha (uint). */
-  spv::Id FSIBlendFactorFixed10(spv::Id factor, bool is_alpha, spv::Id source, spv::Id dest,
-                                spv::Id constant);
-  /** Blends the uint4 10-bit operands into a uint4 10-bit result. */
-  spv::Id FSIBlendFixed10(spv::Id source, spv::Id dest, spv::Id constant, spv::Id color_equation,
-                          spv::Id color_source_factor, spv::Id color_dest_factor,
-                          spv::Id alpha_equation, spv::Id alpha_source_factor,
-                          spv::Id alpha_dest_factor);
-  /** Packs uint3 color and uint alpha fields, at the widths the format stores. */
-  spv::Id FSIPackFixedFields(spv::Id rgb, spv::Id alpha, xenos::ColorRenderTargetFormat format);
-  /** Narrows a uint4 10-bit blend result to the fields of the format and packs it. */
-  spv::Id FSIPackFixed10(spv::Id value, xenos::ColorRenderTargetFormat format);
-  /** Converts and packs an unblended float4 color into a FSIBlendsInFixed10 format. */
-  spv::Id FSIPackUnitColor(spv::Id color, xenos::ColorRenderTargetFormat format);
-  /**
-   * Switches on a run time format among the FSIBlendsInFixed10 formats, 8_8_8_8 being the default,
-   * and returns the phi of what emit returns for each.
-   */
-  spv::Id FSIFixed10FormatSwitch(
-      spv::Id format_with_flags, spv::Id result_type,
-      const std::function<spv::Id(xenos::ColorRenderTargetFormat)>& emit);
-
   Features features_;
   bool native_2x_msaa_with_attachments_;
   bool native_2x_msaa_no_attachments_;
@@ -1545,8 +1495,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   spv::Id var_main_tfetch_gradients_h_;
   spv::Id var_main_tfetch_gradients_v_;
   spv::Id var_main_registers_;
-  /** Set by SetInterlockFixedPointBlend. */
-  bool interlock_fixed_point_blend_ = false;
   /** Set by SetHostRenderTargetExactUnorm. */
   bool host_render_target_exact_unorm_ = false;
   /** Set by SetScaledTextureOffsets. */

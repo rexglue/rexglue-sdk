@@ -37,7 +37,6 @@ add_executable(
   gpu/texture_host_formats_test.cpp
   gpu/resolve_downscale_test.cpp
   gpu/texture_border_color_test.cpp
-  gpu/interlock_fixed_blend_test.cpp
   gpu/host_render_target_unorm_test.cpp
   gpu/primitive_processor_simd_test.cpp
   gpu/primitive_conversion_test.cpp

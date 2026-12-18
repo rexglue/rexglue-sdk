@@ -382,7 +382,6 @@ class VulkanPipelineCache {
   const xenos::RegisterFile& register_file_;
   VulkanRenderTargetCache& render_target_cache_;
   VkShaderStageFlags guest_shader_vertex_stages_;
-  bool interlock_fixed_point_blend_;
   bool host_render_target_exact_unorm_;
   bool scaled_texture_offsets_;
 
