@@ -1415,17 +1415,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureConversionBits,
-    kSystemConstantGuardBandAdj,
-    kSystemConstantColorFloat16Bits,
-    kSystemConstantColorAlphaExpBias,
-    kSystemConstantSnapNDCToGuestScale,
-    kSystemConstantSnapNDCToGuestOffset,
-    kSystemConstantSnapQuantization,
-    kSystemConstantSnapCenterOffset,
-    kSystemConstantZpdCounterIndex,
-    kSystemConstantDrawResolutionScaleNative,
-    kSystemConstantColorUnormMax,
-    kSystemConstantParamGenWindowOffset,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;
