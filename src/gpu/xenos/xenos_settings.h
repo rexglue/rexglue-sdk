@@ -89,10 +89,6 @@ class XenosSettings : public SettingOwner {
               "Fewer texture reloads, more write faults",
               kRequiresRestart);
   REX_SETTING(bool, occlusion_query_enable, true, "Enable host occlusion query handling");
-  REX_SETTING(f64, depth_bias_decal_clamp, 0.0,
-              "Smallest positive polygon offset on host render targets, against z-fighting decals. "
-              "0 leaves the offset as the title sets it",
-              Range{0.0, 1.0});
   REX_SETTING(bool, readback_resolve_half_pixel_offset, false,
               "When draw resolution scaling is active, sample from the center of each scaled block "
               "during resolve readback downscale");

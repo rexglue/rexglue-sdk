@@ -5655,9 +5655,8 @@ void VulkanCommandProcessor::UpdateDynamicState(
     const bool depth_bias_force_unorm =
         GetVulkanDevice()->GetProperties().SupportsExactForceUnormDepthBias();
     f32 depth_bias_constant_factor, depth_bias_slope_factor;
-    draw_state::GetPreferredFacePolygonOffset(
-        regs, primitive_polygonal, depth_bias_slope_factor, depth_bias_constant_factor,
-        static_cast<f32>(GetXenosSettings().depth_bias_decal_clamp.Get()));
+    draw_state::GetPreferredFacePolygonOffset(regs, primitive_polygonal, depth_bias_slope_factor,
+                                              depth_bias_constant_factor);
     // Host render targets always store guest float24 [0, 1] as [0, 0.5].
     depth_bias_constant_factor *= draw_state::GetD3D10PolygonOffsetFactor(
         regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format, depth_bias_force_unorm, true);
