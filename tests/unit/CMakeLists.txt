@@ -96,7 +96,6 @@ add_executable(
   gpu/pipeline_storage_test.cpp
   gpu/pipeline_creation_failure_test.cpp
   gpu/render_target_cache_test.cpp
-  gpu/depth_float24_guest_precision_test.cpp
   gpu/window_offset_in_edram_base_test.cpp
   gpu/aliased_depth_read_only_test.cpp
   gpu/register_run_test.cpp

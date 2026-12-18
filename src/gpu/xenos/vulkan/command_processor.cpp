@@ -3679,20 +3679,6 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                     normalized_color_mask, *vertex_shader)) {
     return draw_fail("render_target_update");
   }
-  // The update decides whether the depth is converted to float24. The sampler bindings don't
-  // depend on the modification.
-  if (pixel_shader && render_target_cache_->IsDrawDepthFloat24Converted() !=
-                          depth_float24_converted_before_update) {
-    SPIRVShaderTranslator::Modification updated_pixel_shader_modification =
-        pipeline_cache_->GetCurrentPixelShaderModification(
-            *pixel_shader, interpolator_mask, ps_param_gen_pos, normalized_depth_control,
-            interpolators_flat != 0);
-    if (updated_pixel_shader_modification.value != pixel_shader_modification.value) {
-      pixel_shader_modification = updated_pixel_shader_modification;
-      pixel_shader_translation = static_cast<VulkanShader::VulkanTranslation*>(
-          pixel_shader->GetOrCreateTranslation(pixel_shader_modification.value));
-    }
-  }
 
   // The pipeline needs the render target cache render pass and translates the shaders.
   VkPipeline pipeline;
