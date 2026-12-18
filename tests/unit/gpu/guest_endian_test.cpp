@@ -221,7 +221,6 @@ REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_EXT writes the screen extent in its e
   }
   REQUIRE(GetBig(memory, writeback) == packets.size());
 
-  REQUIRE_FALSE(driver.screen_extent_init_empty.Get());
   const rex::gpu::ScreenExtentReport& report = rex::gpu::kScreenExtentLegacyReport;
   const std::vector<u8> little_endian = LittleEndianWords(report);
   for (u32 i = 0; i < kEndians.size(); ++i) {

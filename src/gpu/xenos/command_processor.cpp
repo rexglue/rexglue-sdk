@@ -1284,7 +1284,6 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE(memory::RingBuffer* reader
                                                       [[maybe_unused]] u32 packet, u32 count) {
   u32 initiator = reader->ReadAndSwap<u32>();
   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
-  OnEventInitiator(initiator & 0x3F);
   if (count == 1) {
   } else {
     REX_ASSERT_ALWAYS();
@@ -1301,7 +1300,6 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
   u32 value = reader->ReadAndSwap<u32>();
 
   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
-  OnEventInitiator(initiator & 0x3F);
   u32 data_value;
   if ((initiator >> 31) & 0x1) {
     data_value = counter_;
@@ -1320,8 +1318,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
   u32 address = reader->ReadAndSwap<u32>();
   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
 
-  const ScreenExtentReport extents =
-      screen_extent_.Report(GetXenosSettings().screen_extent_init_empty.Get());
+  const ScreenExtentReport& extents = kScreenExtentLegacyReport;
   AwaitGpuCompletionsBeforeGuestWrite();
   // GPU_SCREENEXTENT words, swapped by the packet's GPUENDIAN (D3D uses k8in16).
   WarnIfStoreFailed(StoreReleaseWordsWithEndian(physical_memory_, address, extents),
@@ -1434,10 +1431,6 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
   vgt_draw_initiator.value = reader->ReadAndSwap<u32>();
   --count_remaining;
   WriteRegister(std::to_underlying(xenos::Register::VGT_DRAW_INITIATOR), vgt_draw_initiator.value);
-  // Any draw counts, even one skipped or dropped later, so the extent is never too small.
-  if (vgt_draw_initiator.num_indices) {
-    screen_extent_.OnDraw();
-  }
 
   bool draw_succeeded = true;
   bool is_indexed = false;
