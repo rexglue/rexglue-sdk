@@ -950,6 +950,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   /** Only in vertex shaders. */
   spv::Id ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c);
   /**
+   * Compares floats or float vectors with a float comparison op. In vertex shaders denormal
+   * operands compare as zeros of their sign, as on the console, also on hosts that keep denormals.
+   */
+  spv::Id ALUCompare(spv::Op op, spv::Id a, spv::Id b);
+  /**
    * Conditionally discards the current fragment and changes the build point. Outstanding memory
    * exports are performed first.
    *

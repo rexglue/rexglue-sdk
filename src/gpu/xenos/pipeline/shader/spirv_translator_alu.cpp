@@ -75,6 +75,25 @@ spv::Id SPIRVShaderTranslator::ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c) {
       alu::SumCodeEmitter(emitter).MultiplyAdd(emitter.Bits(a), emitter.Bits(b), emitter.Bits(c)));
 }
 
+spv::Id SPIRVShaderTranslator::ALUCompare(spv::Op op, spv::Id a, spv::Id b) {
+  const u32 component_count = static_cast<u32>(builder_->getNumComponents(a));
+  if (IsVertexShader()) {
+    ALUCodeEmitter emitter(*this, component_count);
+    for (spv::Id* operand : {&a, &b}) {
+      if (builder_->isConstant(*operand)) {
+        continue;
+      }
+      const spv::Id bits = emitter.Bits(*operand);
+      *operand = emitter.FromBits(emitter.Select(
+          emitter.Compare(alu::IntCompare::kEqual,
+                          emitter.Int(alu::IntOp::kAnd, bits, emitter.Constant(0x7F800000)),
+                          emitter.Constant(0)),
+          emitter.Int(alu::IntOp::kAnd, bits, emitter.Constant(UINT32_C(0x80000000))), bits));
+    }
+  }
+  return builder_->createBinOp(op, type_bool_vectors[component_count - 1], a, b);
+}
+
 void SPIRVShaderTranslator::KillPixel(spv::Id condition,
                                       u8 memexport_em_potentially_written_before) {
   if (!IsPixelShader()) {
@@ -357,11 +376,9 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
       if (!identical) {
         REX_ASSERT(static_cast<u32>(builder_->getNumComponents(operand_0_per_component)) ==
                    used_result_component_count);
-        return builder_->createTriOp(
-            spv::OpSelect, result_type,
-            builder_->createBinOp(op, type_bool_vectors[used_result_component_count - 1],
-                                  operand_0_per_component, operand_1),
-            operand_0_per_component, operand_1);
+        return builder_->createTriOp(spv::OpSelect, result_type,
+                                     ALUCompare(op, operand_0_per_component, operand_1),
+                                     operand_0_per_component, operand_1);
       }
       REX_ASSERT(used_result_component_count > 1);
       id_vector_temp_.clear();
@@ -378,8 +395,7 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
         if (!(identical & (1 << component_index))) {
           spv::Id operand_1_component = builder_->createCompositeExtract(operand_1, type_float, i);
           result_component = builder_->createTriOp(
-              spv::OpSelect, type_float,
-              builder_->createBinOp(op, type_bool, result_component, operand_1_component),
+              spv::OpSelect, type_float, ALUCompare(op, result_component, operand_1_component),
               result_component, operand_1_component);
         }
         id_vector_temp_.push_back(result_component);
@@ -393,13 +409,11 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
     case xenos::ucode::AluVectorOpcode::kSne:
       return builder_->createTriOp(
           spv::OpSelect, result_type,
-          builder_->createBinOp(
-              static_cast<spv::Op>(kOps[static_cast<size_t>(instr.vector_opcode)]),
-              type_bool_vectors[used_result_component_count - 1],
-              GetOperandComponents(operand_storage[0], instr.vector_operands[0],
-                                   used_result_components),
-              GetOperandComponents(operand_storage[1], instr.vector_operands[1],
-                                   used_result_components)),
+          ALUCompare(static_cast<spv::Op>(kOps[static_cast<size_t>(instr.vector_opcode)]),
+                     GetOperandComponents(operand_storage[0], instr.vector_operands[0],
+                                          used_result_components),
+                     GetOperandComponents(operand_storage[1], instr.vector_operands[1],
+                                          used_result_components)),
           const_float_vectors_1[used_result_component_count - 1],
           const_float_vectors_0[used_result_component_count - 1]);
 
@@ -417,12 +431,10 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
     case xenos::ucode::AluVectorOpcode::kCndGt:
       return builder_->createTriOp(
           spv::OpSelect, result_type,
-          builder_->createBinOp(
-              static_cast<spv::Op>(kOps[static_cast<size_t>(instr.vector_opcode)]),
-              type_bool_vectors[used_result_component_count - 1],
-              GetOperandComponents(operand_storage[0], instr.vector_operands[0],
-                                   used_result_components),
-              const_float_vectors_0[used_result_component_count - 1]),
+          ALUCompare(static_cast<spv::Op>(kOps[static_cast<size_t>(instr.vector_opcode)]),
+                     GetOperandComponents(operand_storage[0], instr.vector_operands[0],
+                                          used_result_components),
+                     const_float_vectors_0[used_result_component_count - 1]),
           GetOperandComponents(operand_storage[1], instr.vector_operands[1],
                                used_result_components),
           GetOperandComponents(operand_storage[2], instr.vector_operands[2],
@@ -930,7 +942,7 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
       spv::Id condition = builder_->createBinOp(
           spv::OpLogicalAnd, type_bool,
           builder_->createBinOp(spv::OpFOrdGreaterThan, type_bool, ps, const_float_max_neg),
-          builder_->createBinOp(spv::OpFOrdGreaterThan, type_bool, b, const_float_0));
+          ALUCompare(spv::OpFOrdGreaterThan, b, const_float_0));
       SPIRVBuilder::IfBuilder multiply_if(condition, spv::SelectionControlMaskNone, *builder_);
       spv::Id product;
       {
@@ -976,10 +988,8 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
       }
       return builder_->createTriOp(
           spv::OpSelect, type_float,
-          builder_->createBinOp(
-              static_cast<spv::Op>(kOps[static_cast<size_t>(instr.scalar_opcode)]), type_bool, a,
-              b),
-          a, b);
+          ALUCompare(static_cast<spv::Op>(kOps[static_cast<size_t>(instr.scalar_opcode)]), a, b), a,
+          b);
     }
 
     case xenos::ucode::AluScalarOpcode::kSeqs:
@@ -988,10 +998,9 @@ spv::Id SPIRVShaderTranslator::ProcessScalarALUOperation(const ParsedALUInstruct
     case xenos::ucode::AluScalarOpcode::kSnes:
       return builder_->createTriOp(
           spv::OpSelect, type_float,
-          builder_->createBinOp(
-              static_cast<spv::Op>(kOps[static_cast<size_t>(instr.scalar_opcode)]), type_bool,
-              GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001),
-              const_float_0),
+          ALUCompare(static_cast<spv::Op>(kOps[static_cast<size_t>(instr.scalar_opcode)]),
+                     GetOperandComponents(operand_storage[0], instr.scalar_operands[0], 0b0001),
+                     const_float_0),
           const_float_1, const_float_0);
 
     case xenos::ucode::AluScalarOpcode::kFrcs:
