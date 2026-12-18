@@ -104,6 +104,8 @@ class PreparedSPIRV {
 
   const rex::gpu::Shader::Translation& GetTranslation() const { return *translation_; }
 
+  const rex::gpu::SPIRVShader& GetShader() const { return shader_; }
+
  private:
   static rex::gpu::SPIRVShaderTranslator::Features MakeFeatures(
       const SPIRVTranslateOptions& options) {

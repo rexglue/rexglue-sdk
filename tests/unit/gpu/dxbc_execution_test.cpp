@@ -258,12 +258,6 @@ TextureFetch MakeFetch(u32 width, u32 height) {
 
 }  // namespace
 
-#define REQUIRE_WARP(device)                \
-  WARPDevice device;                        \
-  if (!device.IsAvailable()) {              \
-    SKIP("no software Direct3D 12 device"); \
-  }
-
 REX_TEST_CASE("DXBC cube doubles the major axis like the interpreter",
               "[gpu]") {
   REQUIRE_WARP(device);
