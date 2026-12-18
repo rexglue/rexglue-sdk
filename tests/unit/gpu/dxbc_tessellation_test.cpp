@@ -172,8 +172,7 @@ void CheckSpacing(const std::vector<f32>& actual, const std::vector<f32>& expect
 
 }  // namespace
 
-REX_TEST_CASE("The hull shaders take as many control points as their patch topology has",
-              "[gpu]") {
+REX_TEST_CASE("The hull shaders take as many control points as their patch topology has", "[gpu]") {
   struct Domain {
     PrimitiveType primitive_type;
     HostType type;
@@ -209,8 +208,7 @@ REX_TEST_CASE("The hull shaders take as many control points as their patch topol
         D3D_PRIMITIVE_TOPOLOGY_UNDEFINED);
 }
 
-REX_TEST_CASE("DXBC draws tessellated lines as the segments of one isoline",
-              "[gpu]") {
+REX_TEST_CASE("DXBC draws tessellated lines as the segments of one isoline", "[gpu]") {
   REQUIRE_WARP(device);
   // Big endian indices, with the offset and the limits of the draw.
   const std::vector<u32> guest_indices = {10, 11, 12, 0xFF00000D, 200, 1};
@@ -260,8 +258,7 @@ REX_TEST_CASE("DXBC draws tessellated lines as the segments of one isoline",
   }
 }
 
-REX_TEST_CASE("DXBC spaces the segments of lines by the tessellation mode",
-              "[gpu]") {
+REX_TEST_CASE("DXBC spaces the segments of lines by the tessellation mode", "[gpu]") {
   REQUIRE_WARP(device);
   for (const HostType type : {HostType::kLineDomainCPIndexed, HostType::kLineDomainPatchIndexed}) {
     CAPTURE(static_cast<u32>(type));
@@ -296,8 +293,7 @@ REX_TEST_CASE("DXBC spaces the segments of lines by the tessellation mode",
   }
 }
 
-REX_TEST_CASE("DXBC splits adaptive line patches by the factor of each",
-              "[gpu]") {
+REX_TEST_CASE("DXBC splits adaptive line patches by the factor of each", "[gpu]") {
   REQUIRE_WARP(device);
   // The host adds 1 to the factors and clamps them.
   std::vector<u32> factors;
