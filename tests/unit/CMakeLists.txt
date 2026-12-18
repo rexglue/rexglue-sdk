@@ -93,7 +93,6 @@ add_executable(
   gpu/memexport_destinations_test.cpp
   gpu/memexport_format_test.cpp
   gpu/vertex_buffer_sync_test.cpp
-  gpu/memexport_index_ranges_test.cpp
   gpu/pipeline_creation_queue_test.cpp
   gpu/edram_dump_shader_test.cpp
   gpu/direct_resolve_test.cpp

@@ -104,11 +104,6 @@ class XenosSettings : public SettingOwner {
               "With zero_copy_shared_memory, resolve and memexport output with readback none or "
               "fast is not awaited at the next guest sync point, so it may land in guest memory "
               "after the guest reused it");
-  REX_SETTING(bool, memexport_index_ranges, false,
-              "Bound the memory export ranges of a vertex shader to the elements the draw can "
-              "write, when the shader computes the export index from the vertex index outside "
-              "conditions and loops. Less guest memory is requested, marked GPU written and read "
-              "back. Vulkan only");
   REX_SETTING(
       bool, async_shader_compilation, true,
       "Compile shaders and create pipelines asynchronously in background threads. This reduces "

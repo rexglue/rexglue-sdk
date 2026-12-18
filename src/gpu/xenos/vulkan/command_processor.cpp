@@ -3476,13 +3476,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                   "Vertex shader memexport draw encountered without "
                   "vertexPipelineStoresAndAtomics support");
     }
-    VertexIndexRange memexport_vertex_indices;
-    draw_state::AddMemExportRanges(
-        regs, *vertex_shader, memexport_ranges_,
-        GetMemExportVertexIndexRange(regs, GetXenosSettings().memexport_index_ranges.Get(),
-                                     memexport_vertex_indices)
-            ? &memexport_vertex_indices
-            : nullptr);
+    draw_state::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
   }
 
   bool primitive_polygonal = draw_state::IsPrimitivePolygonal(regs);
