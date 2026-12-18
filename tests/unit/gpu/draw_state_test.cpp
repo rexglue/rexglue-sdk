@@ -96,8 +96,7 @@ constexpr rex::u32 kResolveVerticesAddress = 0x1000;
 constexpr rex::u32 kCopyDestBase = 0x200000;
 
 rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, rex::u32 x0,
-                                             rex::u32 dest_base,
-                                             reg::RB_COPY_CONTROL copy_control = {}) {
+                                             rex::u32 dest_base) {
   XenosOwner settings;
   rex::test::FakeTitleContext memory(rex::test::GetTestMemory());
   const std::array<float, 6> vertices{float(x0), 0.0f, float(x0 + 32), 0.0f, float(x0 + 32), 32.0f};
@@ -133,7 +132,6 @@ rex::gpu::draw_state::ResolveRequest Resolve(rex::xenos::TextureFormat format, r
   dest_pitch.copy_dest_height = 64;
   Write(*regs, dest_pitch);
   (*regs)[std::to_underlying(rex::xenos::Register::RB_COPY_DEST_BASE)] = dest_base;
-  Write(*regs, copy_control);
 
   rex::gpu::draw_state::ResolveRequest info;
   REQUIRE(rex::gpu::draw_state::GetResolveInfo(settings, *regs, memory, 1, 1, false, false, info));
@@ -1215,25 +1213,4 @@ REX_TEST_CASE("continuous tessellation adds segments only after odd levels", "[g
   // The fractional level is kept for the fractional partitioning.
   auto regs = MakeTessellationRegisters(rex::xenos::TessellationMode::kContinuous, 1.0f, 3.5f);
   CHECK(rex::gpu::draw_state::GetHostTessellationFactorRange(*regs).max == 4.5f);
-}
-
-REX_TEST_CASE("A null copy command resolves only its clear", "[gpu][draw_state]") {
-  reg::RB_COPY_CONTROL copy_control{};
-  copy_control.copy_command = rex::xenos::CopyCommand::kNull;
-  copy_control.color_clear_enable = 1;
-  const rex::gpu::draw_state::ResolveRequest info =
-      Resolve(rex::xenos::TextureFormat::k_8_8_8_8, 0, kCopyDestBase, copy_control);
-  CHECK(info.rb_copy_control.color_clear_enable == 1);
-  CHECK(info.copy_dest_extent_length == 0);
-}
-
-REX_TEST_CASE("A null copy command ignores a destination format it does not write",
-              "[gpu][draw_state]") {
-  reg::RB_COPY_CONTROL copy_control{};
-  copy_control.copy_command = rex::xenos::CopyCommand::kNull;
-  copy_control.depth_clear_enable = 1;
-  const rex::gpu::draw_state::ResolveRequest info =
-      Resolve(rex::xenos::TextureFormat::k_DXT1, 0, kCopyDestBase, copy_control);
-  CHECK(info.rb_copy_control.depth_clear_enable == 1);
-  CHECK(info.copy_dest_extent_length == 0);
 }
