@@ -22,7 +22,6 @@
 #include <rex/platform/perf.h>
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/physical_memory.h"
-#include "gpu/xenos/zero_copy_policy.h"
 #include "gpu/xenos/xenos_counters.h"
 #include "gpu/xenos/d3d12/d3d12_xenos_graphics_driver.h"
 #include "gpu/xenos/d3d12/shader.h"
@@ -1609,7 +1608,6 @@ void D3D12CommandProcessor::ShutdownContext() {
 
   pipeline_cache_.reset();
 
-  zero_copy_pending_writes_.Clear();
   primitive_processor_.reset();
 
   // Root signatures are used by pipelines, so they are freed after the pipelines.
@@ -2559,16 +2557,6 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                                           memexport_range.size_bytes);
       }
     }
-    if (shared_memory_->IsZeroCopy()) {
-      if (memexport_whole_memory) {
-        NoteZeroCopyGuestWrite(0, SharedMemory::kBufferSize);
-      } else {
-        for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-          NoteZeroCopyGuestWrite(memexport_range.base_address_dwords << 2,
-                                 memexport_range.size_bytes);
-        }
-      }
-    }
     if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
       u32 memexport_total_size = 0;
       for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
@@ -2581,12 +2569,6 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           IssueDrawMemexportReadbackFullPath(memexport_total_size);
         }
       }
-    }
-    if (shared_memory_->IsZeroCopy()) {
-      AwaitZeroCopyOutput(zero_copy::GetMemexportAwait(
-          IsReadbackMemexportEnabled(), GetXenosSettings().readback_memexport_await_at_sync.Get(),
-          GetXenosSettings().readback_memexport_fast.Get(), memexport_used_vertex,
-          memexport_used_pixel, GetXenosSettings().readback_memexport_sync_vertex_exports.Get()));
     }
   }
 
@@ -2732,40 +2714,6 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
   return true;
 }
 
-void D3D12CommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 attempt) {
-  CommandProcessor::PrepareForWait(is_memory, address, attempt);
-  // GPU output polled for in guest memory lands only once its submission runs.
-  if (shared_memory_ && shared_memory_->IsZeroCopy() &&
-      zero_copy::SubmitsForMemoryWait(is_memory, attempt, submission_open_)) {
-    EndSubmission(false);
-  }
-}
-
-void D3D12CommandProcessor::AwaitZeroCopyOutput(zero_copy::OutputAwait await) {
-  switch (zero_copy::GetZeroCopyOutputAwait(await,
-                                            GetXenosSettings().zero_copy_unordered_output.Get())) {
-    case zero_copy::OutputAwait::kNone:
-      break;
-    case zero_copy::OutputAwait::kAtSync:
-      // The next guest memory write, fence or interrupt awaits queued completion work.
-      RunOnGpuCompletion([](bool) {});
-      break;
-    case zero_copy::OutputAwait::kNow:
-      CheckSubmissionFence(submission_current_);
-      break;
-  }
-}
-
-void D3D12CommandProcessor::NoteZeroCopyGuestWrite(u32 address, u32 length) {
-  if (!length || !primitive_processor_) {
-    return;
-  }
-  // Conversions made until the commands complete read the old bytes, so they are dropped then too.
-  address &= kPhysicalAddressMask;
-  primitive_processor_->OnPhysicalWrite({address, length}, true);
-  zero_copy_pending_writes_.Add(GetGpuSubmissionOfRecordedWork(), address, length);
-}
-
 bool D3D12CommandProcessor::IssueCopy() {
   REX_PROFILE_SCOPE("gpu");
   if (!BeginSubmission(true)) {
@@ -2783,49 +2731,10 @@ bool D3D12CommandProcessor::IssueCopy() {
       GetReadbackResolveMode(GetD3D12Settings().readback_resolve.Get());
   if (readback_mode == ReadbackResolveMode::kDisabled) {
     u32 written_address, written_length;
-    if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                       written_address, written_length)) {
-      return false;
-    }
-    // Unscaled resolves into imported guest memory change it even without readback.
-    if (shared_memory_->IsZeroCopy() && !texture_cache_->IsDrawResolutionScaled() &&
-        written_length) {
-      NoteZeroCopyGuestWrite(written_address, written_length);
-      AwaitZeroCopyOutput(zero_copy::GetResolveAwait(readback_mode));
-    }
-    return true;
-  }
-  if (shared_memory_->IsZeroCopy()) {
-    return IssueCopyZeroCopyPath(readback_mode);
+    return render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
+                                         written_address, written_length);
   }
   return IssueCopyReadbackResolvePath();
-}
-
-bool D3D12CommandProcessor::IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode) {
-  u32 written_address, written_length;
-  if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                     written_address, written_length)) {
-    return false;
-  }
-  if (!written_length) {
-    return true;
-  }
-  // A scaled resolve reaches guest memory through its downscale, unscaled ones write it already.
-  if (texture_cache_->IsDrawResolutionScaled()) {
-    u32 downscaled_length;
-    if (!RecordResolveDownscale(written_address, written_length, downscaled_length)) {
-      return true;
-    }
-    const bool mirrored = MirrorResolveDownscale(written_address, downscaled_length);
-    EndResolveDownscale();
-    if (!mirrored) {
-      return true;
-    }
-    written_length = downscaled_length;
-  }
-  NoteZeroCopyGuestWrite(written_address, written_length);
-  AwaitZeroCopyOutput(zero_copy::GetResolveAwait(readback_mode));
-  return true;
 }
 
 bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
@@ -2878,10 +2787,129 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
   }
 
   if (is_scaled) {
-    u32 downscaled_length;
-    if (!RecordResolveDownscale(written_address, written_length, downscaled_length)) {
+    if (!resolve_downscale_pipeline_ || !resolve_downscale_root_signature_) {
       return true;
     }
+
+    xenos::reg::RB_COPY_DEST_INFO copy_dest_info =
+        register_file_->Get<xenos::reg::RB_COPY_DEST_INFO>();
+    const xenos::FormatInfo* format_info =
+        xenos::FormatInfo::Get(static_cast<u32>(copy_dest_info.copy_dest_format));
+    u32 bits_per_pixel = format_info->bits_per_pixel;
+    if (bits_per_pixel != 8 && bits_per_pixel != 16 && bits_per_pixel != 32 &&
+        bits_per_pixel != 64) {
+      return true;
+    }
+
+    u32 pixel_size_log2;
+    if (!rex::bit_scan_forward(bits_per_pixel >> 3, &pixel_size_log2)) {
+      return true;
+    }
+    u32 tile_size_1x = 32 * 32 * (static_cast<u32>(1) << pixel_size_log2);
+    u32 tile_count = written_length / tile_size_1x;
+    if (!tile_count) {
+      return true;
+    }
+
+    u32 scaled_length = static_cast<u32>(texture_cache_->GetCurrentScaledResolveRangeLength());
+    u64 scaled_address = texture_cache_->GetCurrentScaledResolveRangeStart();
+    if (!scaled_length) {
+      return true;
+    }
+
+    u32 downscale_buffer_size = AlignReadbackBufferSize(written_length);
+    if (downscale_buffer_size > resolve_downscale_buffer_size_) {
+      const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
+      ID3D12Device* device = provider.GetDevice();
+      D3D12_RESOURCE_DESC buffer_desc;
+      gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, downscale_buffer_size,
+                                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+      ID3D12Resource* buffer = nullptr;
+      if (FAILED(device->CreateCommittedResource(
+              &gpu::d3d12::objects::kHeapPropertiesDefault, provider.GetHeapFlagCreateNotZeroed(),
+              &buffer_desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+              IID_PPV_ARGS(&buffer)))) {
+        REXGPU_FAIL(true, "Failed to create a {} MB resolve downscale buffer",
+                    downscale_buffer_size >> 20);
+      }
+      if (resolve_downscale_buffer_) {
+        resources_for_deletion_.emplace_back(GetCurrentSubmission(),
+                                             resolve_downscale_buffer_.Detach());
+      }
+      resolve_downscale_buffer_.Attach(buffer);
+      resolve_downscale_buffer_size_ = downscale_buffer_size;
+    }
+
+    if (!resolve_downscale_buffer_) {
+      return true;
+    }
+
+    ID3D12Resource* scaled_resolve_buffer = texture_cache_->GetCurrentScaledResolveBufferResource();
+    size_t scaled_resolve_buffer_index = texture_cache_->GetCurrentScaledResolveBufferIndex();
+    if (!scaled_resolve_buffer) {
+      return true;
+    }
+    u64 scaled_buffer_base = static_cast<u64>(scaled_resolve_buffer_index) << 30;
+    // The current range starts at the copy destination base, which may precede the written range.
+    u32 scale_area =
+        texture_cache_->GetDrawResolutionScaleX() * texture_cache_->GetDrawResolutionScaleY();
+    u64 written_scaled_address = static_cast<u64>(written_address) * scale_area;
+    u64 source_length = static_cast<u64>(tile_count) * tile_size_1x * scale_area;
+    if (scaled_address < scaled_buffer_base || written_scaled_address < scaled_address ||
+        written_scaled_address + source_length > scaled_address + scaled_length ||
+        (written_scaled_address & (D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT - 1))) {
+      return true;
+    }
+    u64 source_offset = written_scaled_address - scaled_buffer_base;
+
+    gpu::d3d12::objects::DescriptorCPUGPUHandlePair downscale_descriptors[2];
+    if (!RequestOneUseSingleViewDescriptors(2, downscale_descriptors)) {
+      return true;
+    }
+
+    const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
+    ID3D12Device* device = provider.GetDevice();
+    u32 aligned_source_length = rex::RoundUpPow2(
+        static_cast<u32>(source_length), static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
+    gpu::d3d12::objects::CreateBufferRawSRV(device, downscale_descriptors[0].first,
+                                            scaled_resolve_buffer, aligned_source_length,
+                                            source_offset);
+    u32 aligned_written_length =
+        rex::RoundUpPow2(written_length, static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
+    gpu::d3d12::objects::CreateBufferRawUAV(device, downscale_descriptors[1].first,
+                                            resolve_downscale_buffer_.Get(), aligned_written_length,
+                                            0);
+
+    PushUAVBarrier(scaled_resolve_buffer);
+    texture_cache_->TransitionCurrentScaledResolveRange(
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    SubmitBarriers();
+
+    SetExternalPipeline(resolve_downscale_pipeline_.Get());
+    deferred_command_list_.D3DSetComputeRootSignature(resolve_downscale_root_signature_.Get());
+    ResolveDownscaleConstants constants;
+    constants.scale_x = texture_cache_->GetDrawResolutionScaleX();
+    constants.scale_y = texture_cache_->GetDrawResolutionScaleY();
+    constants.pixel_size_log2 = pixel_size_log2;
+    constants.tile_count = tile_count;
+    constants.half_pixel_offset = (GetXenosSettings().readback_resolve_half_pixel_offset.Get() &&
+                                   (constants.scale_x > 1 || constants.scale_y > 1))
+                                      ? 1u
+                                      : 0u;
+    deferred_command_list_.D3DSetComputeRoot32BitConstants(
+        static_cast<UINT>(ResolveDownscaleRootParameter::kConstants),
+        sizeof(constants) / sizeof(u32), &constants, 0);
+    deferred_command_list_.D3DSetComputeRootDescriptorTable(
+        static_cast<UINT>(ResolveDownscaleRootParameter::kSource), downscale_descriptors[0].second);
+    deferred_command_list_.D3DSetComputeRootDescriptorTable(
+        static_cast<UINT>(ResolveDownscaleRootParameter::kDestination),
+        downscale_descriptors[1].second);
+    deferred_command_list_.D3DDispatch(tile_count, 1, 1);
+
+    PushUAVBarrier(resolve_downscale_buffer_.Get());
+    PushTransitionBarrier(resolve_downscale_buffer_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                          D3D12_RESOURCE_STATE_COPY_SOURCE);
+    SubmitBarriers();
     deferred_command_list_.D3DCopyBufferRegion(rb.buffers[write_index], 0,
                                                resolve_downscale_buffer_.Get(), 0, written_length);
     PushTransitionBarrier(resolve_downscale_buffer_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -2943,160 +2971,7 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
   return true;
 }
 
-bool D3D12CommandProcessor::RecordResolveDownscale(u32 written_address, u32 written_length,
-                                                   u32& downscaled_length_out) {
-  downscaled_length_out = 0;
-  if (!resolve_downscale_pipeline_ || !resolve_downscale_root_signature_) {
-    return false;
-  }
-
-  xenos::reg::RB_COPY_DEST_INFO copy_dest_info =
-      register_file_->Get<xenos::reg::RB_COPY_DEST_INFO>();
-  const xenos::FormatInfo* format_info =
-      xenos::FormatInfo::Get(static_cast<u32>(copy_dest_info.copy_dest_format));
-  u32 bits_per_pixel = format_info->bits_per_pixel;
-  if (bits_per_pixel != 8 && bits_per_pixel != 16 && bits_per_pixel != 32 && bits_per_pixel != 64) {
-    return false;
-  }
-
-  u32 pixel_size_log2;
-  if (!rex::bit_scan_forward(bits_per_pixel >> 3, &pixel_size_log2)) {
-    return false;
-  }
-  u32 tile_size_1x = 32 * 32 * (static_cast<u32>(1) << pixel_size_log2);
-  u32 tile_count = written_length / tile_size_1x;
-  if (!tile_count) {
-    return false;
-  }
-
-  u32 scaled_length = static_cast<u32>(texture_cache_->GetCurrentScaledResolveRangeLength());
-  u64 scaled_address = texture_cache_->GetCurrentScaledResolveRangeStart();
-  if (!scaled_length) {
-    return false;
-  }
-
-  u32 downscale_buffer_size = AlignReadbackBufferSize(written_length);
-  if (downscale_buffer_size > resolve_downscale_buffer_size_) {
-    const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
-    ID3D12Device* device = provider.GetDevice();
-    D3D12_RESOURCE_DESC buffer_desc;
-    gpu::d3d12::objects::FillBufferResourceDesc(buffer_desc, downscale_buffer_size,
-                                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    ID3D12Resource* buffer = nullptr;
-    if (FAILED(device->CreateCommittedResource(
-            &gpu::d3d12::objects::kHeapPropertiesDefault, provider.GetHeapFlagCreateNotZeroed(),
-            &buffer_desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&buffer)))) {
-      REXGPU_FAIL(false, "Failed to create a {} MB resolve downscale buffer",
-                  downscale_buffer_size >> 20);
-    }
-    if (resolve_downscale_buffer_) {
-      resources_for_deletion_.emplace_back(GetCurrentSubmission(),
-                                           resolve_downscale_buffer_.Detach());
-    }
-    resolve_downscale_buffer_.Attach(buffer);
-    resolve_downscale_buffer_size_ = downscale_buffer_size;
-  }
-
-  if (!resolve_downscale_buffer_) {
-    return false;
-  }
-
-  ID3D12Resource* scaled_resolve_buffer = texture_cache_->GetCurrentScaledResolveBufferResource();
-  size_t scaled_resolve_buffer_index = texture_cache_->GetCurrentScaledResolveBufferIndex();
-  if (!scaled_resolve_buffer) {
-    return false;
-  }
-  u64 scaled_buffer_base = static_cast<u64>(scaled_resolve_buffer_index) << 30;
-  // The current range starts at the copy destination base, which may precede the written range.
-  u32 scale_area =
-      texture_cache_->GetDrawResolutionScaleX() * texture_cache_->GetDrawResolutionScaleY();
-  u64 written_scaled_address = static_cast<u64>(written_address) * scale_area;
-  u64 source_length = static_cast<u64>(tile_count) * tile_size_1x * scale_area;
-  if (scaled_address < scaled_buffer_base || written_scaled_address < scaled_address ||
-      written_scaled_address + source_length > scaled_address + scaled_length ||
-      (written_scaled_address & (D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT - 1))) {
-    return false;
-  }
-  u64 source_offset = written_scaled_address - scaled_buffer_base;
-
-  gpu::d3d12::objects::DescriptorCPUGPUHandlePair downscale_descriptors[2];
-  if (!RequestOneUseSingleViewDescriptors(2, downscale_descriptors)) {
-    return false;
-  }
-
-  const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
-  ID3D12Device* device = provider.GetDevice();
-  u32 aligned_source_length = rex::RoundUpPow2(static_cast<u32>(source_length),
-                                               static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
-  gpu::d3d12::objects::CreateBufferRawSRV(device, downscale_descriptors[0].first,
-                                          scaled_resolve_buffer, aligned_source_length,
-                                          source_offset);
-  u32 aligned_written_length =
-      rex::RoundUpPow2(written_length, static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
-  gpu::d3d12::objects::CreateBufferRawUAV(device, downscale_descriptors[1].first,
-                                          resolve_downscale_buffer_.Get(), aligned_written_length,
-                                          0);
-
-  PushUAVBarrier(scaled_resolve_buffer);
-  texture_cache_->TransitionCurrentScaledResolveRange(
-      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-  SubmitBarriers();
-
-  SetExternalPipeline(resolve_downscale_pipeline_.Get());
-  deferred_command_list_.D3DSetComputeRootSignature(resolve_downscale_root_signature_.Get());
-  ResolveDownscaleConstants constants;
-  constants.scale_x = texture_cache_->GetDrawResolutionScaleX();
-  constants.scale_y = texture_cache_->GetDrawResolutionScaleY();
-  constants.pixel_size_log2 = pixel_size_log2;
-  constants.tile_count = tile_count;
-  constants.half_pixel_offset = (GetXenosSettings().readback_resolve_half_pixel_offset.Get() &&
-                                 (constants.scale_x > 1 || constants.scale_y > 1))
-                                    ? 1u
-                                    : 0u;
-  deferred_command_list_.D3DSetComputeRoot32BitConstants(
-      static_cast<UINT>(ResolveDownscaleRootParameter::kConstants), sizeof(constants) / sizeof(u32),
-      &constants, 0);
-  deferred_command_list_.D3DSetComputeRootDescriptorTable(
-      static_cast<UINT>(ResolveDownscaleRootParameter::kSource), downscale_descriptors[0].second);
-  deferred_command_list_.D3DSetComputeRootDescriptorTable(
-      static_cast<UINT>(ResolveDownscaleRootParameter::kDestination),
-      downscale_descriptors[1].second);
-  deferred_command_list_.D3DDispatch(tile_count, 1, 1);
-
-  PushUAVBarrier(resolve_downscale_buffer_.Get());
-  PushTransitionBarrier(resolve_downscale_buffer_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                        D3D12_RESOURCE_STATE_COPY_SOURCE);
-  SubmitBarriers();
-  downscaled_length_out = tile_count * tile_size_1x;
-  return true;
-}
-
-bool D3D12CommandProcessor::MirrorResolveDownscale(u32 written_address, u32 length) {
-  if (!length || !shared_memory_->RequestRange(written_address, length)) {
-    return false;
-  }
-  shared_memory_->UseAsCopyDestination();
-  SubmitBarriers();
-  deferred_command_list_.D3DCopyBufferRegion(shared_memory_->GetBuffer(), written_address,
-                                             resolve_downscale_buffer_.Get(), 0, length);
-  texture_cache_->MarkScaledResolveMirrored(written_address, length);
-  return true;
-}
-
-void D3D12CommandProcessor::EndResolveDownscale() {
-  PushTransitionBarrier(resolve_downscale_buffer_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
-                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-  texture_cache_->TransitionCurrentScaledResolveRange(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-  SubmitBarriers();
-}
-
 void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
-  // Nothing completes after a removal, so queued work is never known to have completed.
-  if (device_removed_) {
-    gpu_completion_queue_.Cancel();
-    return;
-  }
-
   auto wait_for_fence_event = [this]() {
     REX_PROFILE_SCOPE("gpu");
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
@@ -3140,13 +3015,6 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
       wait_for_fence_event();
       submission_completed_ = submission_fence_->GetCompletedValue();
     }
-  }
-  if (submission_completed_ == UINT64_MAX) {
-    // A removed device reports UINT64_MAX as completed, though the GPU never ran the rest.
-    submission_completed_ = submission_completed_before;
-    OnDeviceRemoved(GetD3D12Provider().GetDevice());
-    gpu_completion_queue_.Cancel();
-    return;
   }
   if (submission_completed_ < await_submission) {
     REXGPU_ERROR("Failed to await a submission completion Direct3D 12 fence");
@@ -3193,13 +3061,6 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
     resources_for_deletion_.pop_front();
   }
 
-  if (!zero_copy_pending_writes_.empty()) {
-    zero_copy_pending_writes_.Retire(submission_completed_, [this](u32 address, u32 length) {
-      if (primitive_processor_) {
-        primitive_processor_->OnPhysicalWrite({address, length}, true);
-      }
-    });
-  }
   shared_memory_->CompletedSubmissionUpdated();
 
   render_target_cache_->CompletedSubmissionUpdated();
@@ -3207,22 +3068,6 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
   primitive_processor_->CompletedSubmissionUpdated();
 
   texture_cache_->CompletedSubmissionUpdated(submission_completed_);
-}
-
-void D3D12CommandProcessor::OnDeviceRemoved(ID3D12Device* device) {
-  if (device_removed_) {
-    return;
-  }
-  device_removed_ = true;
-  HRESULT device_removed_reason = device->GetDeviceRemovedReason();
-  if (SUCCEEDED(device_removed_reason)) {
-    device_removed_reason = DXGI_ERROR_DEVICE_REMOVED;
-  }
-  LogDeviceRemovalDiagnostics(device, device_removed_reason);
-  if (graphics_system_) {
-    graphics_system_->OnHostGPULossFromAnyThread(device_removed_reason !=
-                                                 DXGI_ERROR_DEVICE_REMOVED);
-  }
 }
 
 void D3D12CommandProcessor::LogDeviceRemovalDiagnostics(ID3D12Device* device, HRESULT reason) {
@@ -3293,8 +3138,14 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
   }
 
   ID3D12Device* device = GetD3D12Provider().GetDevice();
-  if (FAILED(device->GetDeviceRemovedReason())) {
-    OnDeviceRemoved(device);
+  HRESULT device_removed_reason = device->GetDeviceRemovedReason();
+  if (FAILED(device_removed_reason)) {
+    device_removed_ = true;
+    LogDeviceRemovalDiagnostics(device, device_removed_reason);
+    if (graphics_system_) {
+      graphics_system_->OnHostGPULossFromAnyThread(device_removed_reason !=
+                                                   DXGI_ERROR_DEVICE_REMOVED);
+    }
     return false;
   }
 

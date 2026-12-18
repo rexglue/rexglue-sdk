@@ -89,21 +89,6 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, readback_memexport_fast, true,
               "Use fast double buffered memexport readback when possible, with automatic fallback "
               "to full synchronous readback");
-  REX_SETTING(bool, zero_copy_shared_memory, false,
-              "Import guest memory as the GPU shared memory buffer when the device can, so "
-              "nothing is uploaded and resolve and memexport output lands in guest memory by "
-              "itself. Readback then waits instead of copying: full at the command, the other "
-              "modes at the next guest sync point (none and fast never with "
-              "zero_copy_unordered_output). Fast on unified memory GPUs, slow on discrete ones",
-              kRequiresRestart);
-  REX_SETTING(bool, zero_copy_await_gpu_reads, false,
-              "With zero_copy_shared_memory, fences, interrupts and coherency requests also wait "
-              "for every recorded GPU command, since the GPU reads guest memory when its commands "
-              "run, so data the guest reuses after a fence may otherwise still be read");
-  REX_SETTING(bool, zero_copy_unordered_output, false,
-              "With zero_copy_shared_memory, resolve and memexport output with readback none or "
-              "fast is not awaited at the next guest sync point, so it may land in guest memory "
-              "after the guest reused it");
   REX_SETTING(
       bool, async_shader_compilation, true,
       "Compile shaders and create pipelines asynchronously in background threads. This reduces "

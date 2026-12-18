@@ -36,7 +36,6 @@
 #include "gpu/xenos/pipeline/shader/dxbc_translator.h"
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/zero_copy_policy.h"
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include "gpu/xenos/host/d3d12/d3d12_descriptor_heap_pool.h"
@@ -236,7 +235,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
   void OnPrimaryBufferEnd() override;
-  void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
 
   Shader* LoadShader(xenos::ShaderType shader_type, u32 guest_address, const u32* host_address,
                      u32 dword_count) override;
@@ -351,8 +349,6 @@ class D3D12CommandProcessor : public CommandProcessor {
     CheckSubmissionFence(submission_current_);
     return submission_completed_ + 1 >= submission_current_;
   }
-  // Marks the device removed once, logging why and reporting the loss to the host.
-  void OnDeviceRemoved(ID3D12Device* device);
   void LogDeviceRemovalDiagnostics(ID3D12Device* device, HRESULT reason);
 
   void UpdateDebugMarkersEnabled();
@@ -395,33 +391,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool UpdateBindings(const D3D12Shader* vertex_shader, const D3D12Shader* pixel_shader,
                       ID3D12RootSignature* root_signature, bool shared_memory_is_uav);
   bool IssueCopyReadbackResolvePath();
-  /** Resolves into guest memory placed as the buffer and awaits it as the readback mode says. */
-  bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
-  /**
-   * Makes GPU output that lands in guest memory reach it as the await says, and before the next
-   * sync point unless gpu.xenos.zero_copy_unordered_output is on.
-   */
-  void AwaitZeroCopyOutput(zero_copy::OutputAwait await);
-  /**
-   * Tells the primitive processor that recorded commands write a range of guest memory placed as
-   * the buffer, now and again once they complete, as no write watch sees those writes.
-   */
-  void NoteZeroCopyGuestWrite(u32 address, u32 length);
-  /**
-   * Records the downscale of the scaled resolve just done into resolve_downscale_buffer_, left a
-   * copy source until EndResolveDownscale.
-   *
-   * @param downscaled_length_out The bytes of the whole 1x tiles written.
-   */
-  bool RecordResolveDownscale(u32 written_address, u32 written_length, u32& downscaled_length_out);
-  /**
-   * Copies a recorded downscale into shared memory, where an unscaled resolve writes.
-   *
-   * @return Whether the copy was recorded.
-   */
-  bool MirrorResolveDownscale(u32 written_address, u32 length);
-  /** Returns the downscale buffer and the scaled resolve range to unordered access. */
-  void EndResolveDownscale();
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
 
@@ -555,8 +524,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   ID3D12RootSignature* root_signature_bindless_ds_ = nullptr;
 
   std::unique_ptr<D3D12PrimitiveProcessor> primitive_processor_;
-  // GPU writes to guest memory placed as the buffer, told to the primitive processor on completion.
-  zero_copy::PendingGuestWrites zero_copy_pending_writes_;
 
   std::unique_ptr<PipelineCache> pipeline_cache_;
 

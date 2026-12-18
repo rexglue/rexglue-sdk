@@ -43,7 +43,6 @@
 #include "gpu/xenos/host/renderdoc_api.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/xenos_counters.h"
-#include "gpu/xenos/zero_copy_policy.h"
 #include "gpu/xenos/host/present_policy.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
@@ -1903,7 +1902,6 @@ void VulkanCommandProcessor::ShutdownContext() {
 
   render_target_cache_.reset();
 
-  zero_copy_pending_writes_.Clear();
   primitive_processor_.reset();
 
   shared_memory_.reset();
@@ -3956,16 +3954,6 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                                         memexport_range.size_bytes);
     }
   }
-  if (memexport_writes_possible && shared_memory_->IsZeroCopy()) {
-    if (memexport_whole_memory) {
-      NoteZeroCopyGuestWrite(0, SharedMemory::kBufferSize);
-    } else {
-      for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-        NoteZeroCopyGuestWrite(memexport_range.base_address_dwords << 2,
-                               memexport_range.size_bytes);
-      }
-    }
-  }
 
   if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
     u32 memexport_total_size = 0;
@@ -3979,12 +3967,6 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         IssueDrawMemexportReadbackFullPath(memexport_total_size);
       }
     }
-  }
-  if (memexport_writes_possible && shared_memory_->IsZeroCopy()) {
-    AwaitZeroCopyOutput(zero_copy::GetMemexportAwait(
-        IsReadbackMemexportEnabled(), GetXenosSettings().readback_memexport_await_at_sync.Get(),
-        GetXenosSettings().readback_memexport_fast.Get(), memexport_used_vertex,
-        memexport_used_pixel, GetXenosSettings().readback_memexport_sync_vertex_exports.Get()));
   }
 
   return true;
@@ -4182,40 +4164,6 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
   return true;
 }
 
-void VulkanCommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 attempt) {
-  CommandProcessor::PrepareForWait(is_memory, address, attempt);
-  // GPU output polled for in imported guest memory lands only once its submission runs.
-  if (shared_memory_ && shared_memory_->IsZeroCopy() &&
-      zero_copy::SubmitsForMemoryWait(is_memory, attempt, submission_open_)) {
-    EndSubmission(false);
-  }
-}
-
-void VulkanCommandProcessor::AwaitZeroCopyOutput(zero_copy::OutputAwait await) {
-  switch (zero_copy::GetZeroCopyOutputAwait(await,
-                                            GetXenosSettings().zero_copy_unordered_output.Get())) {
-    case zero_copy::OutputAwait::kNone:
-      break;
-    case zero_copy::OutputAwait::kAtSync:
-      // The next guest memory write, fence or interrupt awaits queued completion work.
-      RunOnGpuCompletion([](bool) {});
-      break;
-    case zero_copy::OutputAwait::kNow:
-      CheckSubmissionFenceAndDeviceLoss(GetCurrentSubmission());
-      break;
-  }
-}
-
-void VulkanCommandProcessor::NoteZeroCopyGuestWrite(u32 address, u32 length) {
-  if (!length || !primitive_processor_) {
-    return;
-  }
-  // Conversions made until the commands complete read the old bytes, so they are dropped then too.
-  address &= kPhysicalAddressMask;
-  primitive_processor_->OnPhysicalWrite({address, length}, true);
-  zero_copy_pending_writes_.Add(GetGpuSubmissionOfRecordedWork(), address, length);
-}
-
 void VulkanCommandProcessor::PushDebugMarker(std::string_view label) {
   if (debug_markers_enabled_) {
     deferred_command_buffer_.CmdVkBeginDebugUtilsLabel(label);
@@ -4252,48 +4200,11 @@ bool VulkanCommandProcessor::IssueCopy() {
       GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());
   if (readback_mode == ReadbackResolveMode::kDisabled) {
     u32 written_address, written_length;
-    if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                       written_address, written_length)) {
-      return false;
-    }
-    // Unscaled resolves into imported guest memory change it even without readback.
-    if (shared_memory_->IsZeroCopy() && !texture_cache_->IsDrawResolutionScaled() &&
-        written_length) {
-      NoteZeroCopyGuestWrite(written_address, written_length);
-      AwaitZeroCopyOutput(zero_copy::GetResolveAwait(readback_mode));
-    }
-    return true;
+    return render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
+                                         written_address, written_length);
   }
 
-  if (shared_memory_->IsZeroCopy()) {
-    return IssueCopyZeroCopyPath(readback_mode);
-  }
   return IssueCopyReadbackResolvePath();
-}
-
-bool VulkanCommandProcessor::IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode) {
-  u32 written_address, written_length;
-  if (!render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
-                                     written_address, written_length)) {
-    return false;
-  }
-  if (!written_length) {
-    return true;
-  }
-  // A scaled resolve reaches guest memory through its downscale, unscaled ones write it already.
-  if (texture_cache_->IsDrawResolutionScaled()) {
-    u32 downscaled_length;
-    if (!RecordResolveDownscale(written_address, written_length, nullptr, 0, downscaled_length)) {
-      return true;
-    }
-    if (!MirrorResolveDownscale(written_address, downscaled_length)) {
-      return true;
-    }
-    written_length = downscaled_length;
-  }
-  NoteZeroCopyGuestWrite(written_address, written_length);
-  AwaitZeroCopyOutput(zero_copy::GetResolveAwait(readback_mode));
-  return true;
 }
 
 bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
@@ -4364,11 +4275,145 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
   }
 
   if (is_scaled) {
-    u32 downscaled_length;
-    if (!RecordResolveDownscale(written_address, written_length, &readback, write_index,
-                                downscaled_length)) {
+    if (!resolve_downscale_pipeline_ || !resolve_downscale_pipeline_layout_) {
       return true;
     }
+
+    xenos::reg::RB_COPY_DEST_INFO copy_dest_info =
+        register_file_->Get<xenos::reg::RB_COPY_DEST_INFO>();
+    const xenos::FormatInfo* format_info =
+        xenos::FormatInfo::Get(static_cast<u32>(copy_dest_info.copy_dest_format));
+    u32 bits_per_pixel = format_info->bits_per_pixel;
+    if (bits_per_pixel != 8 && bits_per_pixel != 16 && bits_per_pixel != 32 &&
+        bits_per_pixel != 64) {
+      return true;
+    }
+
+    u32 pixel_size_log2;
+    if (!rex::bit_scan_forward(bits_per_pixel >> 3, &pixel_size_log2)) {
+      return true;
+    }
+    u32 tile_size_1x = 32 * 32 * (static_cast<u32>(1) << pixel_size_log2);
+    u32 tile_count = written_length / tile_size_1x;
+    if (!tile_count) {
+      return true;
+    }
+
+    u64 scaled_start = 0, scaled_length = 0;
+    if (!texture_cache_->GetScaledResolveRange(written_address, written_length, 0, scaled_start,
+                                               scaled_length)) {
+      return true;
+    }
+    if (!scaled_length) {
+      return true;
+    }
+
+    VkBuffer scaled_resolve_buffer = texture_cache_->GetScaledResolveBuffer();
+    if (scaled_resolve_buffer == VK_NULL_HANDLE || scaled_start > static_cast<u64>(UINT32_MAX)) {
+      return true;
+    }
+
+    u32 downscale_buffer_size = AlignReadbackBufferSize(written_length);
+    if (downscale_buffer_size > resolve_downscale_buffer_size_) {
+      VkBuffer new_buffer = VK_NULL_HANDLE;
+      VkDeviceMemory new_memory = VK_NULL_HANDLE;
+      if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
+              vulkan_device, downscale_buffer_size,
+              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+              gpu::vulkan::objects::MemoryPurpose::kDeviceLocal, new_buffer, new_memory)) {
+        REXGPU_FAIL(true, "Failed to create a {} MB Vulkan resolve downscale buffer",
+                    downscale_buffer_size >> 20);
+      }
+      // Earlier downscales in this or an in-flight submission may still use the old buffer.
+      if (resolve_downscale_buffer_ != VK_NULL_HANDLE) {
+        destroy_buffers_.emplace_back(GetCurrentSubmission(), resolve_downscale_buffer_);
+      }
+      if (resolve_downscale_buffer_memory_ != VK_NULL_HANDLE) {
+        destroy_memory_.emplace_back(GetCurrentSubmission(), resolve_downscale_buffer_memory_);
+      }
+      resolve_downscale_buffer_ = new_buffer;
+      resolve_downscale_buffer_memory_ = new_memory;
+      resolve_downscale_buffer_size_ = downscale_buffer_size;
+    }
+    if (resolve_downscale_buffer_ == VK_NULL_HANDLE) {
+      return true;
+    }
+
+    VkDescriptorSet descriptor_set = AllocateSingleTransientDescriptor(
+        SingleTransientDescriptorLayout::kStorageBufferPairCompute);
+    if (descriptor_set == VK_NULL_HANDLE) {
+      return true;
+    }
+
+    VkDescriptorBufferInfo buffer_infos[2] = {};
+    buffer_infos[0].buffer = scaled_resolve_buffer;
+    buffer_infos[0].offset = 0;
+    buffer_infos[0].range = VK_WHOLE_SIZE;
+    buffer_infos[1].buffer = resolve_downscale_buffer_;
+    buffer_infos[1].offset = 0;
+    buffer_infos[1].range = written_length;
+
+    VkWriteDescriptorSet descriptor_writes[2] = {};
+    for (u32 i = 0; i < 2; ++i) {
+      descriptor_writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      descriptor_writes[i].dstSet = descriptor_set;
+      descriptor_writes[i].dstBinding = i;
+      descriptor_writes[i].descriptorCount = 1;
+      descriptor_writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      descriptor_writes[i].pBufferInfo = &buffer_infos[i];
+    }
+    dfn.vkUpdateDescriptorSets(device, 2, descriptor_writes, 0, nullptr);
+
+    texture_cache_->UseScaledResolveBufferForRead();
+    OrderReadbackSlotWrite(readback, write_index);
+    SubmitBarriers(true);
+
+    VkBufferMemoryBarrier pre_barrier = {};
+    pre_barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    pre_barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    pre_barrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    pre_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    pre_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    pre_barrier.buffer = resolve_downscale_buffer_;
+    pre_barrier.offset = 0;
+    pre_barrier.size = written_length;
+    deferred_command_buffer_.CmdVkPipelineBarrier(
+        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &pre_barrier, 0, nullptr);
+
+    BindExternalComputePipeline(resolve_downscale_pipeline_);
+
+    ResolveDownscaleConstants constants;
+    constants.scale_x = texture_cache_->GetDrawResolutionScaleX();
+    constants.scale_y = texture_cache_->GetDrawResolutionScaleY();
+    constants.pixel_size_log2 = pixel_size_log2;
+    constants.tile_count = tile_count;
+    constants.source_offset_bytes = static_cast<u32>(scaled_start);
+    constants.half_pixel_offset = (GetXenosSettings().readback_resolve_half_pixel_offset.Get() &&
+                                   (constants.scale_x > 1 || constants.scale_y > 1))
+                                      ? 1u
+                                      : 0u;
+    deferred_command_buffer_.CmdVkPushConstants(resolve_downscale_pipeline_layout_,
+                                                VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants),
+                                                &constants);
+    deferred_command_buffer_.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE,
+                                                     resolve_downscale_pipeline_layout_, 0, 1,
+                                                     &descriptor_set, 0, nullptr);
+    deferred_command_buffer_.CmdVkDispatch(tile_count, 1, 1);
+
+    VkBufferMemoryBarrier downscale_barrier = {};
+    downscale_barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    downscale_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    downscale_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    downscale_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    downscale_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    downscale_barrier.buffer = resolve_downscale_buffer_;
+    downscale_barrier.offset = 0;
+    downscale_barrier.size = written_length;
+    deferred_command_buffer_.CmdVkPipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                                  VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1,
+                                                  &downscale_barrier, 0, nullptr);
+
     VkBufferCopy readback_region = {};
     readback_region.srcOffset = 0;
     readback_region.dstOffset = 0;
@@ -4442,174 +4487,6 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
       std::memcpy(destination, readback.mapped_data[read_index], written_length);
     }
   }
-  return true;
-}
-
-bool VulkanCommandProcessor::RecordResolveDownscale(u32 written_address, u32 written_length,
-                                                    const ReadbackBuffer* readback_slot,
-                                                    u32 slot_index, u32& downscaled_length_out) {
-  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
-  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
-  const VkDevice device = vulkan_device->GetDevice();
-  downscaled_length_out = 0;
-
-  if (!resolve_downscale_pipeline_ || !resolve_downscale_pipeline_layout_) {
-    return false;
-  }
-
-  xenos::reg::RB_COPY_DEST_INFO copy_dest_info =
-      register_file_->Get<xenos::reg::RB_COPY_DEST_INFO>();
-  const xenos::FormatInfo* format_info =
-      xenos::FormatInfo::Get(static_cast<u32>(copy_dest_info.copy_dest_format));
-  u32 bits_per_pixel = format_info->bits_per_pixel;
-  if (bits_per_pixel != 8 && bits_per_pixel != 16 && bits_per_pixel != 32 && bits_per_pixel != 64) {
-    return false;
-  }
-
-  u32 pixel_size_log2;
-  if (!rex::bit_scan_forward(bits_per_pixel >> 3, &pixel_size_log2)) {
-    return false;
-  }
-  u32 tile_size_1x = 32 * 32 * (static_cast<u32>(1) << pixel_size_log2);
-  u32 tile_count = written_length / tile_size_1x;
-  if (!tile_count) {
-    return false;
-  }
-
-  u64 scaled_start = 0, scaled_length = 0;
-  if (!texture_cache_->GetScaledResolveRange(written_address, written_length, 0, scaled_start,
-                                             scaled_length)) {
-    return false;
-  }
-  if (!scaled_length) {
-    return false;
-  }
-
-  VkBuffer scaled_resolve_buffer = texture_cache_->GetScaledResolveBuffer();
-  if (scaled_resolve_buffer == VK_NULL_HANDLE || scaled_start > static_cast<u64>(UINT32_MAX)) {
-    return false;
-  }
-
-  u32 downscale_buffer_size = AlignReadbackBufferSize(written_length);
-  if (downscale_buffer_size > resolve_downscale_buffer_size_) {
-    VkBuffer new_buffer = VK_NULL_HANDLE;
-    VkDeviceMemory new_memory = VK_NULL_HANDLE;
-    if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
-            vulkan_device, downscale_buffer_size,
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            gpu::vulkan::objects::MemoryPurpose::kDeviceLocal, new_buffer, new_memory)) {
-      REXGPU_FAIL(false, "Failed to create a {} MB Vulkan resolve downscale buffer",
-                  downscale_buffer_size >> 20);
-    }
-    // Earlier downscales in this or an in-flight submission may still use the old buffer.
-    if (resolve_downscale_buffer_ != VK_NULL_HANDLE) {
-      destroy_buffers_.emplace_back(GetCurrentSubmission(), resolve_downscale_buffer_);
-    }
-    if (resolve_downscale_buffer_memory_ != VK_NULL_HANDLE) {
-      destroy_memory_.emplace_back(GetCurrentSubmission(), resolve_downscale_buffer_memory_);
-    }
-    resolve_downscale_buffer_ = new_buffer;
-    resolve_downscale_buffer_memory_ = new_memory;
-    resolve_downscale_buffer_size_ = downscale_buffer_size;
-  }
-  if (resolve_downscale_buffer_ == VK_NULL_HANDLE) {
-    return false;
-  }
-
-  VkDescriptorSet descriptor_set =
-      AllocateSingleTransientDescriptor(SingleTransientDescriptorLayout::kStorageBufferPairCompute);
-  if (descriptor_set == VK_NULL_HANDLE) {
-    return false;
-  }
-
-  VkDescriptorBufferInfo buffer_infos[2] = {};
-  buffer_infos[0].buffer = scaled_resolve_buffer;
-  buffer_infos[0].offset = 0;
-  buffer_infos[0].range = VK_WHOLE_SIZE;
-  buffer_infos[1].buffer = resolve_downscale_buffer_;
-  buffer_infos[1].offset = 0;
-  buffer_infos[1].range = written_length;
-
-  VkWriteDescriptorSet descriptor_writes[2] = {};
-  for (u32 i = 0; i < 2; ++i) {
-    descriptor_writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    descriptor_writes[i].dstSet = descriptor_set;
-    descriptor_writes[i].dstBinding = i;
-    descriptor_writes[i].descriptorCount = 1;
-    descriptor_writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    descriptor_writes[i].pBufferInfo = &buffer_infos[i];
-  }
-  dfn.vkUpdateDescriptorSets(device, 2, descriptor_writes, 0, nullptr);
-
-  texture_cache_->UseScaledResolveBufferForRead();
-  if (readback_slot) {
-    OrderReadbackSlotWrite(*readback_slot, slot_index);
-  }
-  SubmitBarriers(true);
-
-  VkBufferMemoryBarrier pre_barrier = {};
-  pre_barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-  pre_barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-  pre_barrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-  pre_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  pre_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  pre_barrier.buffer = resolve_downscale_buffer_;
-  pre_barrier.offset = 0;
-  pre_barrier.size = written_length;
-  deferred_command_buffer_.CmdVkPipelineBarrier(
-      VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &pre_barrier, 0, nullptr);
-
-  BindExternalComputePipeline(resolve_downscale_pipeline_);
-
-  ResolveDownscaleConstants constants;
-  constants.scale_x = texture_cache_->GetDrawResolutionScaleX();
-  constants.scale_y = texture_cache_->GetDrawResolutionScaleY();
-  constants.pixel_size_log2 = pixel_size_log2;
-  constants.tile_count = tile_count;
-  constants.source_offset_bytes = static_cast<u32>(scaled_start);
-  constants.half_pixel_offset = (GetXenosSettings().readback_resolve_half_pixel_offset.Get() &&
-                                 (constants.scale_x > 1 || constants.scale_y > 1))
-                                    ? 1u
-                                    : 0u;
-  deferred_command_buffer_.CmdVkPushConstants(resolve_downscale_pipeline_layout_,
-                                              VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants),
-                                              &constants);
-  deferred_command_buffer_.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE,
-                                                   resolve_downscale_pipeline_layout_, 0, 1,
-                                                   &descriptor_set, 0, nullptr);
-  deferred_command_buffer_.CmdVkDispatch(tile_count, 1, 1);
-
-  VkBufferMemoryBarrier downscale_barrier = {};
-  downscale_barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-  downscale_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-  downscale_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-  downscale_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  downscale_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  downscale_barrier.buffer = resolve_downscale_buffer_;
-  downscale_barrier.offset = 0;
-  downscale_barrier.size = written_length;
-  deferred_command_buffer_.CmdVkPipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1,
-                                                &downscale_barrier, 0, nullptr);
-  downscaled_length_out = tile_count * tile_size_1x;
-  return true;
-}
-
-bool VulkanCommandProcessor::MirrorResolveDownscale(u32 written_address, u32 length) {
-  if (!length || !shared_memory_->RequestRange(written_address, length)) {
-    return false;
-  }
-  shared_memory_->Use(VulkanSharedMemory::Usage::kTransferDestination,
-                      std::pair<u32, u32>(written_address, length));
-  SubmitBarriers(true);
-  VkBufferCopy mirror_region = {};
-  mirror_region.srcOffset = 0;
-  mirror_region.dstOffset = written_address;
-  mirror_region.size = length;
-  deferred_command_buffer_.CmdVkCopyBuffer(resolve_downscale_buffer_, shared_memory_->GetBuffer(),
-                                           1, &mirror_region);
-  texture_cache_->MarkScaledResolveMirrored(written_address, length);
   return true;
 }
 
@@ -5125,13 +5002,6 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     }
     dfn.vkFreeMemory(device, destroy_pair.second, nullptr);
     destroy_memory_.pop_front();
-  }
-  if (!zero_copy_pending_writes_.empty()) {
-    zero_copy_pending_writes_.Retire(submission_completed_, [this](u32 address, u32 length) {
-      if (primitive_processor_) {
-        primitive_processor_->OnPhysicalWrite({address, length}, true);
-      }
-    });
   }
 }
 

@@ -30,7 +30,6 @@
 #include <rex/utility.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/zero_copy_policy.h"
 #include "gpu/xenos/vulkan/constant_buffer_binding.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
@@ -284,7 +283,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
   void OnPrimaryBufferEnd() override;
-  void PrepareForWait(bool is_memory, u32 address, u32 attempt) override;
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
 
@@ -456,18 +454,6 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   void ClearTransientDescriptorPools();
   bool IssueCopyReadbackResolvePath();
-  /** Resolves into imported guest memory and awaits the output as the readback mode says. */
-  bool IssueCopyZeroCopyPath(ReadbackResolveMode readback_mode);
-  /**
-   * Makes GPU output that lands in guest memory reach it as the await says, and before the next
-   * sync point unless gpu.xenos.zero_copy_unordered_output is on.
-   */
-  void AwaitZeroCopyOutput(zero_copy::OutputAwait await);
-  /**
-   * Tells the primitive processor that recorded commands write a range of imported guest memory,
-   * now and again once they complete, as no write watch sees those writes.
-   */
-  void NoteZeroCopyGuestWrite(u32 address, u32 length);
   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
 
@@ -502,23 +488,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OrderReadbackSlotWrite(const ReadbackBuffer& readback, u32 index);
   /** Unmaps a slot and destroys its buffer now or after its last write completes. */
   void RetireReadbackSlot(ReadbackBuffer& readback, u32 index);
-  /**
-   * Records the downscale of the scaled resolve just done into resolve_downscale_buffer_, ready
-   * for transfer reads.
-   *
-   * @param readback_slot The slot the downscale is copied into next, ordered after its last copy,
-   *                      or null.
-   * @param downscaled_length_out The bytes of the whole 1x tiles written.
-   */
-  bool RecordResolveDownscale(u32 written_address, u32 written_length,
-                              const ReadbackBuffer* readback_slot, u32 slot_index,
-                              u32& downscaled_length_out);
-  /**
-   * Copies a recorded downscale into shared memory, where an unscaled resolve writes.
-   *
-   * @return Whether the copy was recorded.
-   */
-  bool MirrorResolveDownscale(u32 written_address, u32 length);
   void EvictOldReadbackBuffers(std::unordered_map<u64, ReadbackBuffer>& buffer_map);
   struct ResolveDownscaleConstants {
     u32 scale_x;
@@ -659,8 +628,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::unique_ptr<VulkanSharedMemory> shared_memory_;
 
   std::unique_ptr<VulkanPrimitiveProcessor> primitive_processor_;
-  // GPU writes to imported guest memory that the primitive processor is told of on completion.
-  zero_copy::PendingGuestWrites zero_copy_pending_writes_;
 
   std::unique_ptr<VulkanRenderTargetCache> render_target_cache_;
 

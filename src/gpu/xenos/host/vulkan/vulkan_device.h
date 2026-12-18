@@ -39,15 +39,13 @@ class VulkanDevice : public rex::NonCopyable {
    * @param with_gpu_emulation True to require and enable the GPU emulation features.
    * @param with_swapchain True to require swapchain and presentation support.
    * @param settings The gpu.vulkan settings.
-   * @param import_host_memory True to enable host memory import for the shared memory buffer.
    * @return The device, or null when unsupported or creation fails.
    */
   static std::unique_ptr<VulkanDevice> CreateIfSupported(const VulkanInstance* vulkan_instance,
                                                          VkPhysicalDevice physical_device,
                                                          bool with_gpu_emulation,
                                                          bool with_swapchain,
-                                                         const VulkanSettings& settings,
-                                                         bool import_host_memory = false);
+                                                         const VulkanSettings& settings);
 
   ~VulkanDevice();
 
@@ -209,11 +207,6 @@ class VulkanDevice : public rex::NonCopyable {
     // VK_EXT_device_fault (#342)
 
     bool deviceFault = false;
-
-    // VK_EXT_external_memory_host (#179)
-
-    /** Alignment of an imported host pointer and size, 0 without the extension. */
-    VkDeviceSize minImportedHostPointerAlignment = 0;
   };
 
   /**
@@ -250,8 +243,6 @@ class VulkanDevice : public rex::NonCopyable {
     bool ext_EXT_depth_bias_control = false;
     // Usable when Properties::deviceFault is set.
     bool ext_EXT_device_fault = false;
-    // Usable when Functions::vkGetMemoryHostPointerPropertiesEXT is loaded.
-    bool ext_EXT_external_memory_host = false;
   };
 
   const Extensions& GetExtensions() const { return extensions_; }
@@ -279,7 +270,6 @@ class VulkanDevice : public rex::NonCopyable {
 #include "gpu/xenos/host/vulkan/functions/device_1_3_khr_dynamic_rendering.inc"
 #include "gpu/xenos/host/vulkan/functions/device_ext_depth_bias_control.inc"
 #include "gpu/xenos/host/vulkan/functions/device_ext_device_fault.inc"
-#include "gpu/xenos/host/vulkan/functions/device_ext_external_memory_host.inc"
 #undef REX_VK_FUNCTION_PROMOTED
 #undef REX_VK_FUNCTION
   };
